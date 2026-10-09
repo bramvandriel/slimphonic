@@ -1,0 +1,605 @@
+//! The Web catalogue's inspector: one entry's details in its own OS window, opened from a
+//! row's "Details…" or a double-click on an installed row. Reads the catalogue and
+//! `WebCatalog::status_of` every frame (so a running download shows live) and acts only
+//! through `web_tab::apply`, like the row menu does. Closing never cancels a job.
+//!
+//! `plans/20261009.WebPluginCatalog.md` section 2.6.
+
+use super::file_browser::{open_url, LeftTab};
+use super::web_tab::{
+    apply, download_fraction, draw_download_bar, draw_download_confirm, format_size, row_actions,
+    row_status, state_label, RowAction,
+};
+use super::window_placement::EditorWindow;
+use crate::app_web_catalog::{EntryStatus, JobState};
+use crate::theme;
+use crate::web_catalog::manifest::{Archive, Entry, PluginKind};
+use crate::SlimphonicApp;
+
+const SIZE: egui::Vec2 = egui::vec2(420.0, 560.0);
+const IMAGE_SIDE: f32 = 96.0;
+
+/// One button of the inspector's bottom row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum InspectorButton {
+    Install,
+    Update,
+    Cancel,
+    Uninstall,
+    Dismiss,
+    OpenLink,
+    Homepage,
+    Source,
+    Close,
+}
+
+impl InspectorButton {
+    fn label(self) -> &'static str {
+        match self {
+            InspectorButton::Install => "Install",
+            InspectorButton::Update => "Update",
+            InspectorButton::Cancel => "Cancel",
+            InspectorButton::Uninstall => "Uninstall",
+            InspectorButton::Dismiss => "Dismiss",
+            InspectorButton::OpenLink => "Open download page",
+            InspectorButton::Homepage => "Homepage",
+            InspectorButton::Source => "Source",
+            InspectorButton::Close => "Close",
+        }
+    }
+
+    /// The row action behind it, for the buttons the row menu has too.
+    fn row_action(self) -> Option<RowAction> {
+        Some(match self {
+            InspectorButton::Install => RowAction::Install,
+            InspectorButton::Update => RowAction::Update,
+            InspectorButton::Cancel => RowAction::Cancel,
+            InspectorButton::Uninstall => RowAction::Uninstall,
+            InspectorButton::Dismiss => RowAction::Dismiss,
+            InspectorButton::OpenLink => RowAction::OpenLink,
+            InspectorButton::Homepage => RowAction::OpenHomepage,
+            InspectorButton::Source | InspectorButton::Close => return None,
+        })
+    }
+}
+
+/// The buttons for this state, in order: the row menu's actions (derived from the same
+/// function, so the two never disagree), then Source, then Close.
+pub(super) fn inspector_buttons(status: &EntryStatus) -> Vec<InspectorButton> {
+    let mut out: Vec<InspectorButton> = row_actions(status)
+        .into_iter()
+        .map(|a| match a {
+            RowAction::Install => InspectorButton::Install,
+            RowAction::Update => InspectorButton::Update,
+            RowAction::Cancel => InspectorButton::Cancel,
+            RowAction::Uninstall => InspectorButton::Uninstall,
+            RowAction::Dismiss => InspectorButton::Dismiss,
+            RowAction::OpenLink => InspectorButton::OpenLink,
+            RowAction::OpenHomepage => InspectorButton::Homepage,
+        })
+        .collect();
+    out.push(InspectorButton::Source);
+    out.push(InspectorButton::Close);
+    out
+}
+
+/// A stable window key per catalogue entry (`EditorWindow` keys are numbers).
+pub(super) fn placement_key(catalog_id: &str) -> EditorWindow {
+    EditorWindow::WebInspector(egui::Id::new(("web_inspector", catalog_id)).value())
+}
+
+fn viewport_id(catalog_id: &str) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("web_inspector", catalog_id))
+}
+
+/// "installed 1.3.4, 1.3.5 available" / "installed 1.3.4" / the catalogue's version.
+pub(super) fn version_line(entry: &Entry, status: &EntryStatus) -> Option<String> {
+    match status {
+        EntryStatus::UpdateAvailable { installed, latest } => Some(format!(
+            "installed {}, {latest} available",
+            installed.version
+        )),
+        EntryStatus::Installed(r) | EntryStatus::RestartToLoad(r) => {
+            Some(format!("installed {}", r.version))
+        }
+        _ => entry.linux_install().and_then(|i| i.version.clone()),
+    }
+}
+
+fn archive_label(archive: Archive) -> Option<&'static str> {
+    Some(match archive {
+        Archive::TarGz | Archive::Tgz => "tar.gz",
+        Archive::TarXz => "tar.xz",
+        Archive::Zip => "zip",
+        Archive::SevenZ => "7z",
+        Archive::Deb => "deb",
+        Archive::None => return None,
+    })
+}
+
+/// "CLAP · VST3", and which one gets installed when both exist.
+pub(super) fn formats_line(entry: &Entry) -> String {
+    let (clap, vst3) = (entry.formats.clap.is_some(), entry.formats.vst3.is_some());
+    match (clap, vst3) {
+        (true, true) => "CLAP · VST3 (installs the CLAP)".to_string(),
+        (true, false) => "CLAP".to_string(),
+        (false, true) => "VST3".to_string(),
+        (false, false) => String::new(),
+    }
+}
+
+/// Everything the user should be warned about, in the order shown.
+pub(super) fn warnings(entry: &Entry, status: &EntryStatus) -> Vec<String> {
+    let mut out = Vec::new();
+    if entry.experimental {
+        out.push("Alpha build: it may crash or change between releases.".to_string());
+    }
+    if entry.rolling_tag {
+        out.push(
+            "Rolling release: the checksum may go stale until the catalogue is updated."
+                .to_string(),
+        );
+    }
+    if let Some(install) = entry.linux_install() {
+        out.extend(install.distro_hint.clone());
+        out.extend(install.post_install_notes.clone());
+    }
+    match status {
+        EntryStatus::NeedsTool(tool) => out.push(format!("Needs {tool} installed to unpack.")),
+        EntryStatus::Quarantined => out.push(
+            "Its file stopped the app while loading last time, so it is skipped.".to_string(),
+        ),
+        EntryStatus::RestartToLoad(_) => {
+            out.push("Restart Slimphonic to load the new files.".to_string())
+        }
+        EntryStatus::Busy(JobState::Failed(reason)) => out.push(format!("Failed: {reason}")),
+        _ => {}
+    }
+    out
+}
+
+fn kind_label(kind: PluginKind) -> &'static str {
+    match kind {
+        PluginKind::Instrument => "Instrument",
+        PluginKind::Effect => "Effect",
+        PluginKind::Both => "Instrument + effect",
+    }
+}
+
+fn chip(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::none()
+        .fill(ui.visuals().widgets.noninteractive.weak_bg_fill)
+        .rounding(8.0)
+        .inner_margin(egui::Margin::symmetric(6.0, 1.0))
+        .show(ui, |ui| ui.label(egui::RichText::new(text).small().weak()));
+}
+
+/// The accent square with the name's initial, until images are fetched.
+fn placeholder_image(ui: &mut egui::Ui, name: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(IMAGE_SIDE), egui::Sense::hover());
+    let accent = theme::palette().daw_accent;
+    ui.painter()
+        .rect_filled(rect, 8.0, accent.gamma_multiply(0.35));
+    let initial = name
+        .chars()
+        .next()
+        .map_or(String::new(), |c| c.to_uppercase().to_string());
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        initial,
+        egui::FontId::proportional(IMAGE_SIDE * 0.5),
+        accent,
+    );
+}
+
+fn field(ui: &mut egui::Ui, label: &str, value: impl Into<String>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(label);
+        ui.add(egui::Label::new(value.into()).selectable(true));
+    });
+}
+
+/// Draws the scrolling content; true when the licence link was clicked.
+fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus) -> bool {
+    let mut open_license = false;
+    ui.horizontal(|ui| {
+        placeholder_image(ui, &entry.name);
+        ui.vertical(|ui| {
+            ui.heading(&entry.name);
+            ui.weak(&entry.vendor);
+            let (label, hover) = state_label(status);
+            let response = ui.label(label);
+            if let Some(hover) = hover {
+                response.on_hover_text(hover);
+            }
+        });
+    });
+    if let Some(fraction) = download_fraction(status) {
+        draw_download_bar(ui, fraction);
+    }
+    ui.add_space(6.0);
+
+    ui.horizontal_wrapped(|ui| {
+        chip(ui, kind_label(entry.kind));
+        for feature in entry.formats.clap.iter().flat_map(|c| &c.features) {
+            chip(ui, feature);
+        }
+    });
+    ui.add_space(4.0);
+    if let Some(version) = version_line(entry, status) {
+        field(ui, "Version", version);
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.weak("Licence");
+        if ui
+            .link(&entry.license.spdx)
+            .on_hover_text(&entry.license.url)
+            .clicked()
+        {
+            open_license = true;
+        }
+    });
+    field(ui, "Formats", formats_line(entry));
+    if let Some(install) = entry.linux_install() {
+        let mut parts = Vec::new();
+        if let Some(bytes) = install.size_bytes {
+            parts.push(format_size(bytes));
+        }
+        parts.extend(archive_label(install.archive).map(str::to_string));
+        if !parts.is_empty() {
+            field(ui, "Download", parts.join(" · "));
+        }
+    }
+    ui.separator();
+    ui.add(egui::Label::new(&entry.description).selectable(true));
+
+    if entry.score.editors_pick {
+        ui.add_space(6.0);
+        ui.strong("Editor's pick ★");
+    }
+    if !entry.score.note.is_empty() {
+        ui.add(egui::Label::new(&entry.score.note).selectable(true));
+    }
+    if let Some(tested) = &entry.score.tested_with {
+        field(ui, "Tested with", tested.clone());
+    }
+    if let Some(github) = &entry.github {
+        ui.add_space(6.0);
+        let snap = &github.snapshot;
+        let mut parts = Vec::new();
+        if let Some(stars) = snap.stars {
+            parts.push(format!("{stars} stars"));
+        }
+        parts.push(format!("latest release {}", snap.latest_release));
+        if let Some(pushed) = &snap.pushed_at {
+            parts.push(format!("last push {pushed}"));
+        }
+        field(ui, "GitHub", parts.join(" · "));
+        ui.weak(format!("as of {}", snap.at));
+    }
+    if matches!(status, EntryStatus::LinkOnly(_)) {
+        ui.add_space(6.0);
+        ui.label("Slimphonic does not download this one: its own page has the installer.");
+    }
+    let warns = warnings(entry, status);
+    if !warns.is_empty() {
+        ui.add_space(6.0);
+        let colour = ui.visuals().warn_fg_color;
+        for warn in warns {
+            ui.add(egui::Label::new(
+                egui::RichText::new(format!("⚠ {warn}")).color(colour),
+            ));
+        }
+    }
+    open_license
+}
+
+/// The bottom row; the clicked button, if any.
+fn draw_buttons(
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    buttons: &[InspectorButton],
+) -> Option<InspectorButton> {
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        for &button in buttons {
+            let label = match button {
+                InspectorButton::OpenLink => entry
+                    .linux_install()
+                    .and_then(|i| i.link_label.clone())
+                    .unwrap_or_else(|| button.label().to_string()),
+                _ => button.label().to_string(),
+            };
+            if ui.button(label).clicked() {
+                clicked = Some(button);
+            }
+        }
+    });
+    clicked
+}
+
+/// Runs a button: the shared row actions through `apply`, Source and Close here.
+fn run_button(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, button: InspectorButton) {
+    match button {
+        InspectorButton::Close => app.web_tab.inspector = None,
+        InspectorButton::Source => {
+            let url = app.web_catalog.catalog.entry(id).map(|e| e.source.clone());
+            if let Some(Err(message)) = url.map(|u| open_url(ctx, &u)) {
+                app.status_message = Some(message);
+            }
+        }
+        other => {
+            if let Some(action) = other.row_action() {
+                apply(ctx, app, id, action);
+            }
+        }
+    }
+}
+
+impl SlimphonicApp {
+    /// Draws the open inspector, if any, as its own native window; mirrors
+    /// `draw_automation_editor_windows`.
+    pub(crate) fn draw_web_inspector(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.web_tab.inspector.clone() else {
+            return;
+        };
+        let Some(entry) = self.web_catalog.catalog.entry(&id).cloned() else {
+            self.web_tab.inspector = None;
+            return;
+        };
+        let viewport = viewport_id(&id);
+        let key = placement_key(&id);
+        let builder = egui::ViewportBuilder::default()
+            .with_title(format!("{} - plugin details", entry.name))
+            .with_inner_size(SIZE)
+            .with_min_inner_size(egui::vec2(320.0, 320.0))
+            .with_resizable(true)
+            .with_active(true);
+        let builder = self.window_placements.place(builder, key, viewport, SIZE);
+
+        let status = row_status(&self.web_catalog, &id);
+        let buttons = inspector_buttons(&status);
+        let running = matches!(&status, EntryStatus::Busy(job) if job.is_active());
+        let mut clicked = None;
+        let mut close = false;
+        let mut open_license = false;
+        let placements = &mut self.window_placements;
+        ctx.show_viewport_immediate(viewport, builder, |ctx, _class| {
+            placements.observe(key, ctx.input(|i| i.viewport().outer_rect).map(|r| r.min));
+            if running {
+                // The job's progress is read from the catalogue each frame.
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            egui::TopBottomPanel::bottom("web_inspector_buttons").show(ctx, |ui| {
+                ui.add_space(4.0);
+                clicked = draw_buttons(ui, &entry, &buttons);
+                ui.add_space(4.0);
+            });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| open_license = draw_content(ui, &entry, &status));
+            });
+            close =
+                ctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
+        });
+
+        if open_license {
+            if let Err(message) = open_url(ctx, &entry.license.url) {
+                self.status_message = Some(message);
+            }
+        }
+        if let Some(button) = clicked {
+            run_button(ctx, self, &id, button);
+        }
+        if close {
+            self.web_tab.inspector = None;
+        }
+        // The Web tab draws its own confirmation; with another tab showing, nobody would.
+        if self.left_tab != LeftTab::Web {
+            draw_download_confirm(ctx, self);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Record;
+    use crate::web_catalog::tools::Tool;
+    use InspectorButton::*;
+
+    fn record(version: &str) -> Record {
+        Record {
+            catalog_id: "x".into(),
+            version: version.into(),
+            files: Vec::new(),
+            installed_at: 0,
+        }
+    }
+
+    fn first_entry() -> Entry {
+        crate::web_catalog::manifest::Catalog::embedded(&mut Default::default()).plugins[0].clone()
+    }
+
+    #[test]
+    fn buttons_follow_the_state_and_always_end_with_source_and_close() {
+        let r = record("1");
+        let upd = EntryStatus::UpdateAvailable {
+            installed: &r,
+            latest: "2",
+        };
+        let job = |j: &JobState| inspector_buttons(&EntryStatus::Busy(j));
+        let check = |status: &EntryStatus, head: &[InspectorButton]| {
+            let got = inspector_buttons(status);
+            let (body, end) = got.split_at(got.len() - 2);
+            assert_eq!(end, [Source, Close], "{status:?}");
+            assert_eq!(body, head, "{status:?}");
+        };
+        check(&EntryStatus::NotInstalled, &[Install, Homepage]);
+        check(&EntryStatus::Installed(&r), &[Uninstall, Homepage]);
+        check(&upd, &[Update, Uninstall, Homepage]);
+        check(&EntryStatus::RestartToLoad(&r), &[Uninstall, Homepage]);
+        check(&EntryStatus::Quarantined, &[Uninstall, Homepage]);
+        check(&EntryStatus::LinkOnly("u"), &[OpenLink, Homepage]);
+        check(&EntryStatus::InstalledBySystem("/x".into()), &[Homepage]);
+        check(&EntryStatus::NeedsTool(Tool::SevenZ), &[Homepage]);
+        for running in [
+            JobState::Queued,
+            JobState::Downloading { bytes: 1, total: 2 },
+            JobState::Verifying,
+            JobState::Extracting,
+            JobState::Probing,
+            JobState::Placing,
+        ] {
+            assert_eq!(job(&running), [Cancel, Homepage, Source, Close]);
+        }
+        assert_eq!(job(&JobState::Uninstalling), [Homepage, Source, Close]);
+        for ended in [JobState::Failed("x".into()), JobState::Cancelled] {
+            assert_eq!(job(&ended), [Install, Dismiss, Homepage, Source, Close]);
+        }
+    }
+
+    #[test]
+    fn the_version_line_names_both_versions_on_an_update() {
+        let entry = first_entry();
+        let r = record("1.3.4");
+        let upd = EntryStatus::UpdateAvailable {
+            installed: &r,
+            latest: "1.3.5",
+        };
+        assert_eq!(
+            version_line(&entry, &upd).unwrap(),
+            "installed 1.3.4, 1.3.5 available"
+        );
+        assert_eq!(
+            version_line(&entry, &EntryStatus::Installed(&r)).unwrap(),
+            "installed 1.3.4"
+        );
+        assert_eq!(
+            version_line(&entry, &EntryStatus::NotInstalled),
+            entry.linux_install().unwrap().version
+        );
+    }
+
+    #[test]
+    fn warnings_cover_alpha_rolling_and_the_installs_own_notes() {
+        let mut entry = first_entry();
+        entry.experimental = true;
+        entry.rolling_tag = true;
+        for i in entry.install.values_mut() {
+            i.distro_hint = Some("apt install foo".into());
+            i.post_install_notes = Some("Restart your session.".into());
+        }
+        let w = warnings(&entry, &EntryStatus::Quarantined);
+        assert_eq!(w.len(), 5, "{w:?}");
+        assert!(w[0].contains("Alpha") && w[1].contains("Rolling"), "{w:?}");
+        assert!(w.contains(&"apt install foo".to_string()));
+        assert!(w.contains(&"Restart your session.".to_string()));
+    }
+
+    fn app() -> (egui::Context, SlimphonicApp) {
+        let ctx = egui::Context::default();
+        let app = SlimphonicApp::new(ctx.clone(), None, None);
+        (ctx, app)
+    }
+
+    fn frame(ctx: &egui::Context, app: &mut SlimphonicApp) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 1000.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| app.draw_web_inspector(ctx))
+    }
+
+    #[test]
+    fn the_inspector_draws_for_every_embedded_entry() {
+        let (ctx, mut app) = app();
+        let ids: Vec<String> = app
+            .web_catalog
+            .catalog
+            .plugins
+            .iter()
+            .map(|e| e.catalog_id.clone())
+            .collect();
+        assert!(!ids.is_empty());
+        for id in ids {
+            app.web_tab.inspector = Some(id.clone());
+            let output = frame(&ctx, &mut app);
+            assert!(!output.shapes.is_empty(), "{id} drew nothing");
+            assert_eq!(app.web_tab.inspector.as_deref(), Some(id.as_str()));
+        }
+    }
+
+    #[test]
+    fn the_homepage_and_source_buttons_queue_their_urls() {
+        let (ctx, mut app) = app();
+        let entry = first_entry();
+        for (button, url) in [
+            (Homepage, entry.homepage.clone()),
+            (Source, entry.source.clone()),
+        ] {
+            let output = ctx.run(Default::default(), |ctx| {
+                run_button(ctx, &mut app, &entry.catalog_id, button)
+            });
+            let opened = output.platform_output.open_url.expect("a url was queued");
+            assert_eq!(opened.url, url);
+            assert!(opened.new_tab);
+        }
+    }
+
+    #[test]
+    fn opening_another_entry_replaces_the_inspector_and_close_clears_it() {
+        let (ctx, mut app) = app();
+        let ids: Vec<String> = app
+            .web_catalog
+            .catalog
+            .plugins
+            .iter()
+            .take(2)
+            .map(|e| e.catalog_id.clone())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        app.web_tab.inspector = Some(ids[0].clone());
+        frame(&ctx, &mut app);
+        app.web_tab.inspector = Some(ids[1].clone());
+        frame(&ctx, &mut app);
+        assert_eq!(app.web_tab.inspector.as_deref(), Some(ids[1].as_str()));
+        run_button(&ctx, &mut app, &ids[1], Close);
+        assert_eq!(app.web_tab.inspector, None);
+        frame(&ctx, &mut app);
+    }
+
+    #[test]
+    fn the_placement_key_is_stable_per_entry_and_places_the_window_once() {
+        use crate::ui::window_placement::{RootFrame, WindowPlacements};
+        assert_eq!(placement_key("a"), placement_key("a"));
+        assert_ne!(placement_key("a"), placement_key("b"));
+        let mut placements = WindowPlacements::default();
+        placements.begin_frame(RootFrame {
+            content_origin: Some(egui::pos2(0.0, 0.0)),
+            pointer: Some(egui::pos2(100.0, 100.0)),
+            ..Default::default()
+        });
+        let key = placement_key("a");
+        let viewport = viewport_id("a");
+        assert!(placements.position_for(key, viewport, SIZE).is_some());
+        assert!(placements.position_for(key, viewport, SIZE).is_none());
+    }
+
+    #[test]
+    fn the_inspector_glyphs_exist_in_the_ui_font() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            let missing: Vec<char> = ['★', '⚠']
+                .into_iter()
+                .filter(|c| !ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), *c)))
+                .collect();
+            assert!(missing.is_empty(), "{missing:?} would draw as boxes");
+        });
+    }
+}

@@ -25,6 +25,8 @@ pub(crate) enum EditorWindow {
     PianoRoll(u64),
     /// An automation clip's editor, by clip id.
     Automation(u64),
+    /// A Web catalogue entry's inspector, by `web_inspector::placement_key`'s hash of its id.
+    WebInspector(u64),
 }
 
 /// The top-left at which to open a window of `outer_size`: `remembered` if

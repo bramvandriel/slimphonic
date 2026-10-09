@@ -21,6 +21,8 @@ pub(crate) struct WebTabState {
     pub(crate) selected_entry: Option<String>,
     /// An install waiting for the user's yes: the entry and its download size.
     pub(crate) pending_download: Option<(String, u64)>,
+    /// The entry whose inspector window is open (one at a time).
+    pub(crate) inspector: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,7 +38,7 @@ pub(crate) enum RowAction {
 }
 
 impl RowAction {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             RowAction::Install => "Install",
             RowAction::Update => "Update",
@@ -51,7 +53,10 @@ impl RowAction {
 
 /// The status a row shows: a finished job that failed or was cancelled outranks the derived
 /// status (which only reports running jobs), until it is dismissed or retried.
-fn row_status<'a>(catalog: &'a crate::app_web_catalog::WebCatalog, id: &str) -> EntryStatus<'a> {
+pub(super) fn row_status<'a>(
+    catalog: &'a crate::app_web_catalog::WebCatalog,
+    id: &str,
+) -> EntryStatus<'a> {
     match catalog.job_of(id).map(|j| &j.state) {
         Some(state @ (JobState::Failed(_) | JobState::Cancelled)) => EntryStatus::Busy(state),
         _ => catalog.status_of(id),
@@ -194,12 +199,7 @@ struct Row {
 fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
     let status = row_status(&app.web_catalog, &entry.catalog_id);
     let (label, state_hover) = state_label(&status);
-    let progress = match &status {
-        EntryStatus::Busy(JobState::Downloading { bytes, total }) if *total > 0 => {
-            Some((*bytes as f64 / *total as f64).clamp(0.0, 1.0) as f32)
-        }
-        _ => None,
-    };
+    let progress = download_fraction(&status);
     let link_button = match &status {
         EntryStatus::LinkOnly(_) => Some(
             entry
@@ -224,10 +224,30 @@ fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
     }
 }
 
+/// How far a running download is, when its size is known.
+pub(super) fn download_fraction(status: &EntryStatus) -> Option<f32> {
+    match status {
+        EntryStatus::Busy(JobState::Downloading { bytes, total }) if *total > 0 => {
+            Some((*bytes as f64 / *total as f64).clamp(0.0, 1.0) as f32)
+        }
+        _ => None,
+    }
+}
+
+/// The thin accent bar under a row (and in the inspector) while a download runs.
+pub(super) fn draw_download_bar(ui: &mut egui::Ui, fraction: f32) {
+    ui.add(
+        egui::ProgressBar::new(fraction)
+            .desired_height(3.0)
+            .fill(theme::palette().daw_accent),
+    );
+}
+
 /// What a frame's clicks asked for; applied after the rows are drawn.
 enum Intent {
     Select(String),
     Do(String, RowAction),
+    Details(String),
 }
 
 /// One row: the name (truncated, with its weak suffix) and, right-aligned, the state label or
@@ -363,6 +383,7 @@ pub(super) fn draw_web_tab(ui: &mut egui::Ui, app: &mut SlimphonicApp) {
         match intent {
             Intent::Select(id) => app.web_tab.selected_entry = Some(id),
             Intent::Do(id, action) => apply(ui.ctx(), app, &id, action),
+            Intent::Details(id) => app.web_tab.inspector = Some(id),
         }
     }
     draw_download_confirm(ui.ctx(), app);
@@ -383,15 +404,21 @@ fn draw_one(
     } else {
         let click = list_click(ui, egui::Id::new(("web_row", &row.id)), &response);
         if click.is_double() {
-            // C8: inspector. An installed entry's double-click opens it.
-            if let Some(action) = row.on_double_click {
-                intents.push(Intent::Do(row.id.clone(), action));
-            }
+            // Where a double-click has nothing to start (an installed entry), it opens
+            // the inspector.
+            intents.push(match row.on_double_click {
+                Some(action) => Intent::Do(row.id.clone(), action),
+                None => Intent::Details(row.id.clone()),
+            });
         } else if click.is_single() {
             intents.push(Intent::Select(row.id.clone()));
         }
     }
     response.context_menu(|ui| {
+        if ui.button("Details…").clicked() {
+            intents.push(Intent::Details(row.id.clone()));
+            ui.close_menu();
+        }
         for action in &row.actions {
             if ui.button(action.label()).clicked() {
                 intents.push(Intent::Do(row.id.clone(), *action));
@@ -400,15 +427,11 @@ fn draw_one(
         }
     });
     if let Some(fraction) = row.progress {
-        ui.add(
-            egui::ProgressBar::new(fraction)
-                .desired_height(3.0)
-                .fill(theme::palette().daw_accent),
-        );
+        draw_download_bar(ui, fraction);
     }
 }
 
-fn apply(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, action: RowAction) {
+pub(super) fn apply(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, action: RowAction) {
     let url_of = |app: &SlimphonicApp, homepage: bool| {
         let entry = app.web_catalog.catalog.entry(id)?;
         if homepage {
@@ -437,7 +460,7 @@ fn apply(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, action: RowActi
 }
 
 /// "Download 1.1 GB?" for an install past `CONFIRM_BYTES`.
-fn draw_download_confirm(ctx: &egui::Context, app: &mut SlimphonicApp) {
+pub(super) fn draw_download_confirm(ctx: &egui::Context, app: &mut SlimphonicApp) {
     let Some((id, bytes)) = app.web_tab.pending_download.clone() else {
         return;
     };

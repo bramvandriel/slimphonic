@@ -34,6 +34,7 @@ mod timeline;
 mod top_bar;
 pub(crate) mod tracks;
 mod triadic_synth_ui;
+mod web_inspector;
 mod web_tab;
 mod widgets;
 pub(crate) mod window_placement;
