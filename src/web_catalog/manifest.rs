@@ -23,7 +23,14 @@ const MAX_PATH: usize = 256;
 const MAX_TEXT: usize = 300;
 const MAX_ARCHIVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// The only hosts an installable asset may come from; anything else is `manual-link`.
-pub(crate) const ASSET_HOSTS: [&str; 2] = ["github.com", "objects.githubusercontent.com"];
+/// Where a GitHub release asset may come from: the release page's own host and the two
+/// storage hosts its download redirects to (`release-assets` since 2025; `objects` for older
+/// assets). The live Dragonfly install test is what catches a new one.
+pub(crate) const ASSET_HOSTS: [&str; 3] = [
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
 
 const EMBEDDED: &str = include_str!("../../catalog/linux.json");
 

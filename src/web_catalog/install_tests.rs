@@ -298,12 +298,12 @@ fn a_symlink_member_the_glob_matches_is_rejected_before_extraction() {
 }
 
 #[test]
-fn an_archive_that_expands_past_four_times_its_size_is_rejected() {
+fn an_archive_that_expands_past_the_ratio_cap_is_rejected() {
     let rig = Rig::new(|pre| {
         std::fs::copy(bundled_clap(), pre.join("Fake.clap")).unwrap();
     });
-    // Declare the archive far smaller than it is, so the listing's total exceeds 4 x.
-    let catalog = rig.catalog(|e| set_install(e, "size_bytes", json!(rig.size / 20)));
+    // Declare the archive far smaller than it is, so the listing's total exceeds the cap.
+    let catalog = rig.catalog(|e| set_install(e, "size_bytes", json!(rig.size / 100)));
     let mut plan = rig.plan(&catalog, &[]);
     // The kill-switch would stop the (larger than declared) download first; serve the cache.
     std::fs::create_dir_all(&plan.work_dir).unwrap();
