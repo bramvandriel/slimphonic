@@ -376,6 +376,7 @@ fn a_record_round_trips_through_its_bytes() {
         midi: [1, 2, 3],
         velocity: 0.5,
         value: -2.5,
+        loop_range: [-4, 1 << 40],
     };
     assert_eq!(Record::from_bytes(&record.to_bytes()), record);
 }

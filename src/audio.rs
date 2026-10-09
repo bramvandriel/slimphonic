@@ -162,6 +162,9 @@ pub(crate) struct EngineShared {
     /// `transport_stamps`' play-start count when the GUI last started the
     /// transport: the start a take armed with it waits for.
     play_request_base: AtomicU64,
+    /// A take is running (written by the GUI's `update_recording`, read
+    /// once per block into the plugins' transport as `IS_RECORDING`).
+    recording: AtomicBool,
     dropouts: DropoutCounters,
     /// Bumped by `stop` (and `reset_all_and_wait`) to ask for every
     /// instrument to be reset; the callback resets each track whose
@@ -222,6 +225,7 @@ impl EngineShared {
             output_timing: FrameTiming::default(),
             transport_stamps: TransportStampCell::default(),
             play_request_base: AtomicU64::new(0),
+            recording: AtomicBool::new(false),
             dropouts: DropoutCounters::default(),
             reset_generation: AtomicU64::new(0),
             preview: PreviewPlayer::new(),
@@ -313,6 +317,16 @@ impl AudioEngine {
     /// The output's measured line on the wall clock (`clock_drift`).
     pub(crate) fn output_drift_fit(&self) -> Option<crate::clock_drift::DriftFit> {
         self.shared.output_timing.fit()
+    }
+
+    /// Tells plugins whether a take is running (`CLAP_TRANSPORT_IS_RECORDING`).
+    pub(crate) fn set_recording(&self, recording: bool) {
+        self.shared.recording.store(recording, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_recording(&self) -> bool {
+        self.shared.recording.load(Ordering::Relaxed)
     }
 
     /// The play-start count before the GUI's latest transport start: a
@@ -1457,6 +1471,7 @@ fn begin_block(
         master_volume,
         pending_seek,
         reset_generation,
+        recording,
         ..
     } = shared;
     // Live events land one block after they arrived (see `LiveTiming`).
@@ -1531,6 +1546,9 @@ fn begin_block(
         time_sig_den: time_sig_den.load(Ordering::Relaxed),
         playing: is_playing,
         song_pos_beats,
+        // The engine always loops over the song's length.
+        loop_length_beats: loop_length_beats.get().max(1.0) as f64,
+        recording: recording.load(Ordering::Relaxed),
     };
     BlockClock {
         frame_count,

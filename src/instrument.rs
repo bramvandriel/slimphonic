@@ -1,5 +1,5 @@
 /// The transport state for one block, rebuilt fresh on every `render()`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct TransportInfo {
     pub tempo_bpm: f32,
     pub time_sig_num: u32,
@@ -7,6 +7,11 @@ pub struct TransportInfo {
     pub playing: bool,
     /// Song position, in beats, at the start of this block.
     pub song_pos_beats: f64,
+    /// Where playback wraps, in beats, from 0; 0 when the engine does
+    /// not loop.
+    pub loop_length_beats: f64,
+    /// A take is being recorded.
+    pub recording: bool,
 }
 
 /// Anything that can be plugged into a track's instrument slot. Every

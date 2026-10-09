@@ -988,6 +988,7 @@ mod save_flush_tests {
                     time_sig_den: 4,
                     playing: false,
                     song_pos_beats: 0.0,
+                    ..Default::default()
                 };
                 while !stop.load(Ordering::Relaxed) {
                     chain.process(
@@ -1030,6 +1031,7 @@ mod save_flush_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
         let mut buffer = vec![0.25f32; 256 * 2];
         let mut scratch = Vec::new();
@@ -1209,6 +1211,7 @@ mod first_block_alloc_tests {
             time_sig_den: 4,
             playing: true,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
         let mut buffer = vec![0.0f32; 256 * 2];
         let counts = || {

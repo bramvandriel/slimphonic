@@ -739,6 +739,7 @@ mod drumkit_hosting_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
 
         instrument.note_on(36, 100); // pad 1
@@ -779,6 +780,7 @@ mod drumkit_hosting_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
 
         // Default (off): note-off is a no-op, the pad is a one-shot.
@@ -828,6 +830,7 @@ mod drumkit_hosting_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
 
         // A fresh instance per velocity: pads are one-shot, so two triggers
@@ -873,6 +876,7 @@ mod drumkit_hosting_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
         let (mut instrument, _controls) =
             instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
@@ -935,6 +939,7 @@ mod drumkit_hosting_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
         instrument.note_on(36, 127);
         for _ in 0..10 {
@@ -1033,6 +1038,7 @@ mod wummsgeber_hosting_tests {
             time_sig_den: 4,
             playing: true,
             song_pos_beats: start_beats,
+            ..Default::default()
         };
         effect.set_transport(&transport, 0);
         let mut block = vec![1.0f32; 512 * 2];
@@ -1202,6 +1208,7 @@ mod wummsgeber_hosting_tests {
                 time_sig_den: 4,
                 playing: true,
                 song_pos_beats: block as f64 * 0.5,
+                ..Default::default()
             };
             chain.process(
                 &mut buffer,
@@ -1255,6 +1262,7 @@ mod wummsgeber_hosting_tests {
             time_sig_den: 4,
             playing: true,
             song_pos_beats: 37.5,
+            ..Default::default()
         };
         effect.set_transport(&transport, 0);
 

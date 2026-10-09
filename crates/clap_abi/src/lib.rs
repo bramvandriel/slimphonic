@@ -210,8 +210,12 @@ pub struct ClapEventParamValue {
 pub const CLAP_BEATTIME_FACTOR: f64 = (1i64 << 31) as f64;
 pub const CLAP_TRANSPORT_HAS_TEMPO: u32 = 1 << 0;
 pub const CLAP_TRANSPORT_HAS_BEATS_TIMELINE: u32 = 1 << 1;
+pub const CLAP_TRANSPORT_HAS_SECONDS_TIMELINE: u32 = 1 << 2;
 pub const CLAP_TRANSPORT_HAS_TIME_SIGNATURE: u32 = 1 << 3;
 pub const CLAP_TRANSPORT_IS_PLAYING: u32 = 1 << 4;
+pub const CLAP_TRANSPORT_IS_RECORDING: u32 = 1 << 5;
+pub const CLAP_TRANSPORT_IS_LOOP_ACTIVE: u32 = 1 << 6;
+pub const CLAP_TRANSPORT_IS_WITHIN_PRE_ROLL: u32 = 1 << 7;
 
 #[repr(C)]
 pub struct ClapEventTransport {

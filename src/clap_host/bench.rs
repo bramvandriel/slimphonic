@@ -56,6 +56,7 @@ fn transport() -> TransportInfo {
         time_sig_den: 4,
         playing: true,
         song_pos_beats: 0.0,
+        ..Default::default()
     }
 }
 

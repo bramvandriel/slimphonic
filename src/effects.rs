@@ -1330,6 +1330,7 @@ mod sidechain_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
         let mut buffer = vec![0.0f32; 8];
         let mut scratch = Vec::new();
@@ -1393,6 +1394,7 @@ mod sidechain_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
         let mut buffer = vec![0.0f32; 8];
         let mut scratch = Vec::new();
@@ -1456,6 +1458,7 @@ mod sidechain_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
         let mut buffer = vec![0.0f32; 8];
         let mut scratch = Vec::new();
@@ -1488,6 +1491,7 @@ mod sidechain_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
         let source_signal = vec![0.25f32; 1024];
         let mut lookup = |id: u64, scratch: &mut Vec<f32>| -> bool {
@@ -1560,6 +1564,7 @@ mod sidechain_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
         const FRAMES: usize = 64;
         // Stereo sidechain: left `i`, right `i + 2`, so the downmix is

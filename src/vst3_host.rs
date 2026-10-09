@@ -244,6 +244,7 @@ mod surge_xt_hosting_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
 
         // No note yet: silence, not garbage.
@@ -466,6 +467,7 @@ mod surge_xt_hosting_tests {
             time_sig_den: 4,
             playing: true,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
         instrument.note_on(60, 100);
         let mut peak = 0.0f32;
@@ -505,6 +507,7 @@ mod surge_xt_hosting_tests {
                 time_sig_den: 4,
                 playing: true,
                 song_pos_beats: 0.0,
+                ..Default::default()
             };
             let instrument = std::thread::scope(|scope| {
                 let render = scope.spawn(|| {

@@ -298,35 +298,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             try_push: out_events_try_push,
         };
 
-        let transport_event = ClapEventTransport {
-            header: ClapEventHeader {
-                size: std::mem::size_of::<ClapEventTransport>() as u32,
-                time: 0,
-                space_id: CLAP_CORE_EVENT_SPACE_ID,
-                event_type: CLAP_EVENT_TRANSPORT,
-                flags: 0,
-            },
-            flags: CLAP_TRANSPORT_HAS_TEMPO
-                | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
-                | CLAP_TRANSPORT_HAS_TIME_SIGNATURE
-                | if transport.playing {
-                    CLAP_TRANSPORT_IS_PLAYING
-                } else {
-                    0
-                },
-            song_pos_beats: (transport.song_pos_beats * CLAP_BEATTIME_FACTOR) as i64,
-            song_pos_seconds: 0,
-            tempo: transport.tempo_bpm as f64,
-            tempo_inc: 0.0,
-            loop_start_beats: 0,
-            loop_end_beats: 0,
-            loop_start_seconds: 0,
-            loop_end_seconds: 0,
-            bar_start: 0,
-            bar_number: 0,
-            tsig_num: transport.time_sig_num.min(u16::MAX as u32) as u16,
-            tsig_denom: transport.time_sig_den.min(u16::MAX as u32) as u16,
-        };
+        let transport_event = transport_event(transport);
 
         let process = ClapProcess {
             steady_time: self.steady_time,

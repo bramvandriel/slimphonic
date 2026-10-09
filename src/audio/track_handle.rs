@@ -690,6 +690,7 @@ impl TrackHandle {
                 time_sig_den: 4,
                 playing: false,
                 song_pos_beats: 0.0,
+                ..Default::default()
             };
             instrument.render(&mut scratch, 2, sample_rate, 0.0, 0.0, &transport);
         });
@@ -813,6 +814,7 @@ impl TrackHandle {
                 time_sig_den: 4,
                 playing: false,
                 song_pos_beats: 0.0,
+                ..Default::default()
             };
             instrument.render(
                 output,

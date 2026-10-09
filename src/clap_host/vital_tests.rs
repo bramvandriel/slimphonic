@@ -421,6 +421,7 @@ fn vital_audio_thread_allocations() {
         time_sig_den: 4,
         playing: true,
         song_pos_beats: 0.0,
+        ..Default::default()
     };
     let mut results = Vec::new();
     for (info, moving, reactivate) in [
@@ -521,6 +522,7 @@ mod thread_pool_hosting_tests {
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
+            ..Default::default()
         };
 
         instrument.note_on(60, 100);

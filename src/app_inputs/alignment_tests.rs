@@ -624,3 +624,18 @@ fn takes_on_two_devices_with_wandering_latency_start_together() {
         "the devices start {apart} frames apart"
     );
 }
+
+/// The engine tells plugins a take is running (`IS_RECORDING`) from its
+/// start until the take is stopped and placed.
+#[test]
+fn the_engine_s_record_flag_is_set_during_a_take_and_clear_after() {
+    let mut rig = Rig::new("record flag", vec![m4()]);
+    rig.add_track("m4", 0);
+    rig.advance(4);
+    assert!(!rig.engine().is_recording(), "nothing recording yet");
+    rig.record_from_stopped();
+    rig.advance(10);
+    assert!(rig.engine().is_recording(), "a take is running");
+    rig.stop();
+    assert!(!rig.engine().is_recording(), "the take ended");
+}

@@ -9,7 +9,8 @@ use super::*;
 
 const PROBE_ID: &str = "com.slimphonic.test-probe";
 const RECORD_BLOCK: u16 = 0xF001;
-const RECORD_BYTES: usize = 44;
+const RECORD_BYTES: usize = 60;
+const RECORD_TRANSPORT: u16 = 0xF003;
 /// The f64-per-parameter state header: magic, version, 8 parameters.
 const STATE_HEADER_BYTES: usize = 8 + 8 * 8;
 
@@ -35,6 +36,7 @@ pub(super) struct Logged {
     pub param_id: u32,
     pub velocity: f64,
     pub value: f64,
+    pub loop_range: [i64; 2],
 }
 
 /// The records of a probe `clap.state` blob (block and flush marks
@@ -50,6 +52,7 @@ pub(super) fn decode_probe_log(state: &[u8]) -> (u32, Vec<Logged>) {
             let u16_at = |i: usize| u16::from_le_bytes(b[i..i + 2].try_into().unwrap());
             let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
             let f64_at = |i: usize| f64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+            let i64_at = |i: usize| i64::from_le_bytes(b[i..i + 8].try_into().unwrap());
             Logged {
                 event_type: u16_at(0),
                 port_index: u16_at(2) as i16,
@@ -61,6 +64,7 @@ pub(super) fn decode_probe_log(state: &[u8]) -> (u32, Vec<Logged>) {
                 param_id: u32_at(20),
                 velocity: f64_at(28),
                 value: f64_at(36),
+                loop_range: [i64_at(44), i64_at(52)],
             }
         })
         .collect();
@@ -127,6 +131,7 @@ fn a_note_on_and_off_reach_the_probe_and_a_state_save_reads_them_back_in_order()
         time_sig_den: 4,
         playing: true,
         song_pos_beats: 0.0,
+        ..Default::default()
     };
     instrument.note_on_at(60, 100, 17);
     instrument.note_off_at(60, 90);
@@ -174,6 +179,7 @@ fn transport() -> crate::instrument::TransportInfo {
         time_sig_den: 4,
         playing: true,
         song_pos_beats: 0.0,
+        ..Default::default()
     }
 }
 
@@ -304,4 +310,108 @@ fn the_main_port_is_the_flagged_one_and_the_first_other_input_is_the_sidechain()
     let mut none = PortBuffers::from_specs(&[], &[], 16);
     assert!(none.main_in().is_empty() && none.sidechain_in().is_none());
     assert!(none.inputs_ptr().is_null() && none.outputs_ptr().is_null());
+}
+
+/// The transport record the probe logged for one instrument block at
+/// `transport` (a note makes the probe log the block).
+fn transport_record(transport: crate::instrument::TransportInfo) -> Logged {
+    let (mut instrument, _) = instantiate_instrument(&probe_info(), 48_000, 512).expect("loads");
+    instrument.note_on_at(60, 100, 0);
+    let mut buffer = vec![0.0f32; 128 * 2];
+    instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
+    let state = instrument
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .and_then(|i| i.main_thread_mut())
+        .expect("main-thread half")
+        .save_state()
+        .expect("clap.state");
+    *decode_probe_log(&state)
+        .1
+        .iter()
+        .find(|r| r.event_type == RECORD_TRANSPORT)
+        .expect("a transport record")
+}
+
+fn beats(raw: i64) -> f64 {
+    raw as f64 / CLAP_BEATTIME_FACTOR
+}
+
+#[test]
+fn bar_fields_count_time_sig_num_beats_whatever_the_denominator() {
+    let at = |num: u32, den: u32, pos: f64| {
+        transport_record(crate::instrument::TransportInfo {
+            time_sig_num: num,
+            time_sig_den: den,
+            song_pos_beats: pos,
+            ..transport()
+        })
+    };
+    // 3/4 at beat 7.5: bar 2 starts at beat 6.
+    let r = at(3, 4, 7.5);
+    assert_eq!((r.note_id, beats(r.value as i64)), (2, 6.0));
+    assert_eq!(beats((r.velocity) as i64), 7.5, "song position unchanged");
+    // 6/8 counts six beats a bar, not three quarter notes.
+    let r = at(6, 8, 13.0);
+    assert_eq!((r.note_id, beats(r.value as i64)), (2, 12.0));
+    let r = at(6, 8, 5.99);
+    assert_eq!((r.note_id, beats(r.value as i64)), (0, 0.0));
+}
+
+#[test]
+fn the_loop_flag_and_range_follow_the_engine_and_the_record_flag_follows_a_take() {
+    let r = transport_record(crate::instrument::TransportInfo {
+        loop_length_beats: 32.0,
+        ..transport()
+    });
+    assert_ne!(r.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0);
+    assert_eq!((r.loop_range[0], beats(r.loop_range[1])), (0, 32.0));
+    assert_eq!(r.flags & CLAP_TRANSPORT_IS_RECORDING, 0);
+
+    let r = transport_record(transport());
+    assert_eq!(r.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0, "no loop");
+    assert_eq!(r.loop_range, [0, 0]);
+
+    let r = transport_record(crate::instrument::TransportInfo {
+        recording: true,
+        ..transport()
+    });
+    assert_ne!(r.flags & CLAP_TRANSPORT_IS_RECORDING, 0);
+    assert_ne!(r.flags & CLAP_TRANSPORT_IS_PLAYING, 0);
+}
+
+#[test]
+fn an_effect_gets_the_same_transport_fields_as_an_instrument() {
+    let (mut effect, controls) = instantiate(&probe_info(), 48_000, 512).expect("loads");
+    let control = &controls[0];
+    control
+        .value
+        .set(control.min() + (control.max() - control.min()) * 0.37);
+    let mut buffer = vec![0.5f32; 128 * 2];
+    let t = crate::instrument::TransportInfo {
+        time_sig_num: 3,
+        song_pos_beats: 7.5,
+        loop_length_beats: 24.0,
+        recording: true,
+        ..transport()
+    };
+    effect.set_transport(&t, 0);
+    effect.process_with_sidechain(&mut buffer, None, 2, 48_000);
+    let state = effect
+        .as_any_mut()
+        .downcast_mut::<ClapEffect>()
+        .unwrap()
+        .main_thread_mut()
+        .expect("main-thread half")
+        .save_state()
+        .expect("clap.state");
+    let r = *decode_probe_log(&state)
+        .1
+        .iter()
+        .find(|r| r.event_type == RECORD_TRANSPORT)
+        .expect("a transport record");
+    assert_eq!((r.note_id, beats(r.value as i64)), (2, 6.0));
+    let all = CLAP_TRANSPORT_IS_LOOP_ACTIVE | CLAP_TRANSPORT_IS_RECORDING;
+    assert_eq!(r.flags & all, all);
+    assert_eq!(beats(r.loop_range[1]), 24.0);
 }

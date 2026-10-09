@@ -29,6 +29,10 @@
 //! - a [`RECORD_BLOCK`] record first in every `process` block that has
 //!   events: `time` is the frame count, `note_id` the audio input count,
 //!   `key` the output count, `value` the sidechain input's peak;
+//! - a [`RECORD_TRANSPORT`] record after it, when the host gave a
+//!   transport event: `flags` the transport flags, `velocity` the song
+//!   position and `value` the bar start (both raw `clap_beattime`),
+//!   `note_id` the bar number, `loop_range` the loop start and end (raw);
 //! - a [`RECORD_FLUSH`] record first in every `params.flush`.
 //!
 //! `clap.state`: the f64-per-parameter format, then `dropped: u32`,
@@ -98,13 +102,15 @@ pub const TAIL_SAMPLES: u32 = 24_000;
 /// Marks a block's audio port counts and sidechain peak (see the top of
 /// the file); outside the CLAP event type range.
 pub const RECORD_BLOCK: u16 = 0xF001;
+/// Marks a block's transport event (see the top of the file).
+pub const RECORD_TRANSPORT: u16 = 0xF003;
 /// Marks a `params.flush` call.
 pub const RECORD_FLUSH: u16 = 0xF002;
 
 /// The most records the log holds; later ones are dropped and counted.
 pub const LOG_CAPACITY: usize = 256;
 /// A [`Record`] serialised.
-pub const RECORD_BYTES: usize = 44;
+pub const RECORD_BYTES: usize = 60;
 
 /// One input event, with the fields the host is expected to fill; a field
 /// the event type has no use for is 0.
@@ -127,6 +133,8 @@ pub struct Record {
     pub velocity: f64,
     /// A parameter value.
     pub value: f64,
+    /// A transport record's loop start and end.
+    pub loop_range: [i64; 2],
 }
 
 impl Record {
@@ -148,6 +156,8 @@ impl Record {
         put(&[self.midi[0], self.midi[1], self.midi[2], 0]);
         put(&self.velocity.to_le_bytes());
         put(&self.value.to_le_bytes());
+        put(&self.loop_range[0].to_le_bytes());
+        put(&self.loop_range[1].to_le_bytes());
         out
     }
 
@@ -156,6 +166,7 @@ impl Record {
         let u16_at = |i: usize| u16::from_le_bytes(b[i..i + 2].try_into().unwrap());
         let u32_at = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
         let f64_at = |i: usize| f64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+        let i64_at = |i: usize| i64::from_le_bytes(b[i..i + 8].try_into().unwrap());
         Self {
             event_type: u16_at(0),
             port_index: u16_at(2) as i16,
@@ -168,6 +179,7 @@ impl Record {
             midi: [b[24], b[25], b[26]],
             velocity: f64_at(28),
             value: f64_at(36),
+            loop_range: [i64_at(44), i64_at(52)],
         }
     }
 
@@ -456,6 +468,18 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 ..Record::default()
             });
         }
+        if has_events && !proc.transport.is_null() {
+            let t = &*(proc.transport as *const ClapEventTransport);
+            shared.record(Record {
+                event_type: RECORD_TRANSPORT,
+                flags: t.flags,
+                note_id: t.bar_number,
+                velocity: t.song_pos_beats as f64,
+                value: t.bar_start as f64,
+                loop_range: [t.loop_start_beats, t.loop_end_beats],
+                ..Record::default()
+            });
+        }
         handle_events(shared, proc.in_events);
         shared.request_rename_callback(Plugin::host_of(plugin));
         CLAP_PROCESS_CONTINUE
@@ -613,6 +637,9 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 
 // clap.note-ports: one input
 
+/// The note port's id (its index is 0).
+pub const NOTE_PORT_ID: u32 = 0;
+
 unsafe extern "C" fn note_ports_count(_: *const ClapPlugin, is_input: bool) -> u32 {
     clap_abi::ffi_guard(0, || is_input as u32)
 }
@@ -628,7 +655,8 @@ unsafe extern "C" fn note_ports_get(
             return false;
         }
         let info = &mut *info;
-        info.id = 0;
+        // Not 0, so a host that sends the id where the index belongs shows.
+        info.id = NOTE_PORT_ID;
         info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
         info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
         write_c_string(&mut info.name, "Notes");

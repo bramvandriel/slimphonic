@@ -3505,3 +3505,20 @@ fn an_absurd_reported_latency_is_clamped_with_a_warning() {
         vec![MAX_COMPENSATION_SAMPLES]
     );
 }
+
+/// The transport every plugin sees carries the engine's loop (always on,
+/// over the song's length) and the recording flag the GUI sets.
+#[test]
+fn a_block_s_transport_carries_the_loop_length_and_the_recording_flag() {
+    let shared = EngineShared::new(1);
+    let mut routing = RoutingScratch::new();
+    let first = begin_block(&shared, &mut routing, 48_000, 256).transport;
+    assert_eq!(first.loop_length_beats, total_beats(4) as f64);
+    assert!(!first.recording);
+
+    shared.loop_length_beats.set(64.0);
+    shared.recording.store(true, Ordering::Relaxed);
+    let second = begin_block(&shared, &mut routing, 48_000, 256).transport;
+    assert_eq!(second.loop_length_beats, 64.0);
+    assert!(second.recording);
+}

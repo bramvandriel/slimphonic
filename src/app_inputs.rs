@@ -595,6 +595,12 @@ impl SlimphonicApp {
                 binding.arm = settle_record_now(binding.arm, transport_running, take_running);
             }
         }
+
+        // Every way a take ends (Stop, disarm, a failed writer, a lost
+        // device) leaves it stopping or gone, so one pass here covers them.
+        if let Some(audio) = &self.audio {
+            audio.set_recording(self.active_takes.values().any(|take| take.stop.is_none()));
+        }
     }
 
     /// Folds what every connected input lost since the last frame into
