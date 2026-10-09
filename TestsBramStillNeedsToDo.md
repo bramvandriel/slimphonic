@@ -877,3 +877,17 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   reason on hover.
 - [ ] Not testable until a big entry exists (Cardinal, C12): the
   "Download 1.1 GB?" dialog.
+
+## Web catalogue C8: the inspector window (2026-10-09)
+
+- [ ] Right-click a Web row → "Details…": a 420×560 window opens between the
+  click and the Tracks lane with placeholder image, name, vendor, state,
+  versions, licence link, formats, description, editor's note, GitHub
+  snapshot "as of <date>", size, and any warnings. Double-click an
+  installed row opens it too.
+- [ ] Open Details on A, then on B: only B's window remains. Escape closes
+  it; a running download keeps going (its "⬇ n %" and bar advance live
+  inside the window while open).
+- [ ] Homepage, Source and the licence link open your browser; Vital's
+  inspector shows the link paragraph with one button.
+- [ ] Shrink the window: the text wraps, the button row stays reachable.
