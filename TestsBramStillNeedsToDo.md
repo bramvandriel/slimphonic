@@ -1024,3 +1024,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   the running app (this is what "could not run the tool: No such file"
   meant). It now re-executes /proc/self/exe. Pull, restart, double-click
   Dexed: "⬇ … %", then "✔ 1.0.1", Dexed in the Instruments tab.
+
+## Visual tweaks V8: DejaVu Sans as the fallback font (2026-10-09)
+
+- [ ] Piano roll / automation editor / wrapper bars: undo and redo show
+  ↶ ↷ (no boxes). Web tab: ↓ ↑ ✓ ⚠ and the inspector's ★ render.
+- [ ] Text everywhere else looks unchanged (Ubuntu-Light stays the face;
+  DejaVu only fills missing glyphs). Binary +1.1 MB.
+- [ ] Decide: keep this, or also replace the face itself (DejaVu Sans /
+  Noto Sans) — step 2, re-measures every width-based layout.
