@@ -793,3 +793,20 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Click the ⚠: the target dialog opens; pick any target: the ⚠ is gone.
 - [ ] Ctrl+Z after the removal: the target returns and the ⚠ is gone; Ctrl+Y:
   the ⚠ comes back. Collapse the track: no glyph.
+
+## Adversarial review fixes (2026-10-09)
+
+- [ ] Wummsgeber cycle view: in Sync mode at a fast Rate (1/16, 140 bpm) with a
+  drum loop: the drawn waveform now covers the whole beat — nothing missing at
+  the start or the end — and the previous beat stays visible until the new one
+  overwrites it left to right (scope style, no wipe at the beat). Audio
+  trigger mode: same.
+- [ ] Fold a Group with several members and click each member's thin line: the
+  clicked member is selected, never the one below.
+- [ ] Settings: put a deliberate typo in ~/.config/slimphonic/settings.json,
+  launch: a status-bar warning names the parse error and the file is left as
+  it was; fix the typo and relaunch: everything back.
+- [ ] Delete a Bus that an Automation track targets: the ⚠ appears on that
+  Automation track like it does for a removed plugin.
+- [ ] Load a third-party plugin that reports a huge latency (or trust the
+  test): a status-bar warning says it was clamped.
