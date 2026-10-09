@@ -1129,3 +1129,13 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   both release together.
 - [ ] Pick one Instrument in the dropdown: only that one sounds. A Group
   with more than 16 instruments previews the first 16 and says so.
+
+## Visual tweaks W5: collapsed rows at 3 px (2026-10-10)
+
+- [ ] Collapse an Instrument track with a MIDI clip: a 3 px dark lane with
+  grid lines and a 3 px clip box in the track colour; no knobs, pill or
+  text; the row tint and indentation bars as on any row.
+- [ ] Collapse a Bus or Group (selected and not): only the row tint, no
+  coloured line.
+- [ ] Select a track routed to a collapsed track: no cable to it; a cable
+  pull cannot start from a collapsed row.
