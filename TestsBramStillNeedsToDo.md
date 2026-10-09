@@ -1088,3 +1088,9 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   Drum Kit pad header ▣. No boxes anywhere.
 - [ ] Top bar: ⟲ ⟳ undo/redo (hover text kept), ▶ ⏹ ⏺, ⏱ metronome; the
   piano roll's ⌨ and 👻; the effect Bypass button reads ◌ bypassed / ◉ active.
+
+## Filters & Effects: middle-drag pan fixed (2026-10-10)
+
+- [ ] With 8+ effects on a track, middle-drag the Filters & Effects row: it
+  follows the pointer and stays put after release (it used to spring back
+  to one frame's worth of movement). Same on the Master chain.
