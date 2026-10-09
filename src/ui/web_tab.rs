@@ -79,6 +79,13 @@ pub(crate) fn state_label(status: &EntryStatus) -> (String, Option<String>) {
             Some(path.display().to_string()),
         ),
         EntryStatus::LinkOnly(_) => plain("link"),
+        EntryStatus::InstalledByUser { path, version } => (
+            match version {
+                Some(v) => format!("✔ {v}"),
+                None => "✔ installed".to_string(),
+            },
+            Some(format!("installed by you: {}", path.display())),
+        ),
         EntryStatus::NeedsTool(tool) => (format!("needs {tool}"), None),
         EntryStatus::RestartToLoad(_) => plain("restart to load"),
         EntryStatus::Quarantined => (
@@ -116,7 +123,9 @@ pub(crate) fn row_actions(status: &EntryStatus) -> Vec<RowAction> {
         EntryStatus::Quarantined => vec![Forget, Uninstall],
         EntryStatus::UpdateAvailable { .. } => vec![Update, Uninstall],
         EntryStatus::LinkOnly(_) => vec![OpenLink],
-        EntryStatus::InstalledBySystem(_) | EntryStatus::NeedsTool(_) => vec![],
+        EntryStatus::InstalledBySystem(_)
+        | EntryStatus::InstalledByUser { .. }
+        | EntryStatus::NeedsTool(_) => vec![],
         EntryStatus::Busy(job) => match job {
             JobState::Failed(_) | JobState::Cancelled => vec![Install, Dismiss],
             JobState::Uninstalling | JobState::Installed(_) => vec![],
@@ -526,6 +535,22 @@ mod tests {
                 Some("/usr/lib/clap/x.clap"),
             ),
             (EntryStatus::LinkOnly("https://x"), "link", None),
+            (
+                EntryStatus::InstalledByUser {
+                    path: PathBuf::from("/home/me/.clap/Vital.clap"),
+                    version: Some("1.5.5".into()),
+                },
+                "✔ 1.5.5",
+                Some("installed by you: /home/me/.clap/Vital.clap"),
+            ),
+            (
+                EntryStatus::InstalledByUser {
+                    path: PathBuf::new(),
+                    version: None,
+                },
+                "✔ installed",
+                Some("installed by you: "),
+            ),
             (EntryStatus::NeedsTool(Tool::SevenZ), "needs 7z", None),
             (EntryStatus::RestartToLoad(&r), "restart to load", None),
             (
@@ -614,6 +639,13 @@ mod tests {
         );
         assert_eq!(
             row_actions(&EntryStatus::InstalledBySystem(PathBuf::new())),
+            [OpenHomepage]
+        );
+        assert_eq!(
+            row_actions(&EntryStatus::InstalledByUser {
+                path: PathBuf::new(),
+                version: None
+            }),
             [OpenHomepage]
         );
         assert_eq!(

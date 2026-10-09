@@ -138,15 +138,16 @@ fn a_refusal_is_a_failed_job_and_sends_nothing() {
         assert!(app.status_message.as_deref().unwrap().contains("tar"));
         assert!(!app.web_catalog.worker.is_running());
 
-        // A link-only entry of the real catalogue.
+        // A link-only entry of the real catalogue: Vitalium, never installed here (Vital
+        // may be, and then reads as installed by the user instead).
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         assert!(matches!(
-            app.web_catalog.status_of("vital"),
+            app.web_catalog.status_of("vitalium"),
             EntryStatus::LinkOnly(url) if url.starts_with("https://")
         ));
-        app.web_catalog.install("vital");
+        app.web_catalog.install("vitalium");
         assert!(matches!(
-            state_of(&app, "vital"),
+            state_of(&app, "vitalium"),
             Some(JobState::Failed(text)) if text.contains("downloaded from")
         ));
         assert!(!app.web_catalog.worker.is_running());
@@ -226,9 +227,38 @@ fn inputs<'a>(
         record,
         job: None,
         scanned,
+        scanned_versions: &EMPTY_VERSIONS,
         quarantined: &[],
         missing_tools: &[],
         is_loaded,
+    }
+}
+
+static EMPTY_VERSIONS: std::sync::LazyLock<HashMap<String, String>> =
+    std::sync::LazyLock::new(HashMap::new);
+
+#[test]
+fn a_link_only_entry_whose_id_is_scanned_reads_as_installed_by_the_user() {
+    let catalog = crate::web_catalog::manifest::Catalog::embedded(&mut Default::default());
+    let vital = catalog.entry("vital").unwrap();
+    let id = vital.formats.clap.as_ref().unwrap().plugin_ids[0].clone();
+    let not_loaded = |_: Format, _: &Path| false;
+    let none = HashMap::new();
+    assert!(matches!(
+        derive_status(&inputs(vital, None, &none, &not_loaded)),
+        EntryStatus::LinkOnly("https://vital.audio")
+    ));
+    let scanned: HashMap<String, PathBuf> =
+        [(id.clone(), PathBuf::from("/home/me/.clap/Vital.clap"))].into();
+    let versions: HashMap<String, String> = [(id, "1.5.5".to_string())].into();
+    let mut input = inputs(vital, None, &scanned, &not_loaded);
+    input.scanned_versions = &versions;
+    match derive_status(&input) {
+        EntryStatus::InstalledByUser { path, version } => {
+            assert_eq!(path, PathBuf::from("/home/me/.clap/Vital.clap"));
+            assert_eq!(version.as_deref(), Some("1.5.5"));
+        }
+        other => panic!("{other:?}"),
     }
 }
 

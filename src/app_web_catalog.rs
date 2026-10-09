@@ -72,6 +72,11 @@ pub(crate) enum EntryStatus<'a> {
     InstalledBySystem(PathBuf),
     /// No download; the button opens this page.
     LinkOnly(&'a str),
+    /// A link-only entry the user installed themselves: its id is scanned.
+    InstalledByUser {
+        path: PathBuf,
+        version: Option<String>,
+    },
     NeedsTool(Tool),
     Busy(&'a JobState),
     /// Installed, but this session loaded the old library; the new one loads at restart.
@@ -134,6 +139,8 @@ pub(crate) struct WebCatalog {
     records: Vec<Record>,
     /// Plugin id (CLAP id, VST3 class id as hex) to the file the last scan found it in.
     scanned: HashMap<String, PathBuf>,
+    /// The scanned plugins' own versions by id (CLAP descriptors carry one).
+    scanned_versions: HashMap<String, String>,
     missing_tools: Vec<Tool>,
     quarantined: Vec<PathBuf>,
     /// Events from refusals, handed out by the next `poll`.
@@ -187,6 +194,7 @@ impl WebCatalog {
             jobs: Vec::new(),
             records,
             scanned: HashMap::new(),
+            scanned_versions: HashMap::new(),
             missing_tools,
             quarantined,
             pending_events: Vec::new(),
@@ -273,6 +281,7 @@ impl WebCatalog {
 
     pub(crate) fn set_scanned(&mut self, plugins: &[AnyPluginInfo]) {
         self.scanned = scanned_paths_by_id(plugins);
+        self.scanned_versions = scanned_versions_by_id(plugins);
     }
 
     pub(crate) fn job_of(&self, catalog_id: &str) -> Option<&InstallJob> {
@@ -288,6 +297,7 @@ impl WebCatalog {
             record: self.records.iter().find(|r| r.catalog_id == catalog_id),
             job: self.job_of(catalog_id).map(|j| &j.state),
             scanned: &self.scanned,
+            scanned_versions: &self.scanned_versions,
             quarantined: &self.quarantined,
             missing_tools: &self.missing_tools,
             is_loaded: &|format, path| format.is_loaded(path),
@@ -619,6 +629,21 @@ fn vst3_class_id_hex(class_id: &[u8; 16]) -> String {
     class_id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Each scanned CLAP plugin's declared version by id (VST3 descriptors carry none).
+pub(crate) fn scanned_versions_by_id(plugins: &[AnyPluginInfo]) -> HashMap<String, String> {
+    let mut found = HashMap::new();
+    for plugin in plugins {
+        if let AnyPluginInfo::Clap(info) = plugin {
+            if !info.version.is_empty() {
+                found
+                    .entry(info.plugin_id.clone())
+                    .or_insert_with(|| info.version.clone());
+            }
+        }
+    }
+    found
+}
+
 pub(crate) fn scanned_paths_by_id(plugins: &[AnyPluginInfo]) -> HashMap<String, PathBuf> {
     let mut found = HashMap::new();
     for plugin in plugins {
@@ -644,6 +669,7 @@ pub(crate) struct StatusInputs<'a> {
     pub record: Option<&'a Record>,
     pub job: Option<&'a JobState>,
     pub scanned: &'a HashMap<String, PathBuf>,
+    pub scanned_versions: &'a HashMap<String, String>,
     pub quarantined: &'a [PathBuf],
     pub missing_tools: &'a [Tool],
     pub is_loaded: &'a dyn Fn(Format, &Path) -> bool,
@@ -656,7 +682,22 @@ pub(crate) fn derive_status<'a>(input: &StatusInputs<'a>) -> EntryStatus<'a> {
     }
     let install = entry.linux_install();
     if let Some(install) = install.filter(|i| i.kind == InstallKind::ManualLink) {
-        return EntryStatus::LinkOnly(install.link_url.as_deref().unwrap_or(""));
+        // Installed by hand (Vital from its own page): the scan knows its id, so the
+        // row reads as installed and the page button has nothing left to do.
+        let installed = [Format::Clap, Format::Vst3]
+            .iter()
+            .flat_map(|format| format.ids(entry))
+            .find_map(|id| {
+                input
+                    .scanned
+                    .get(id)
+                    .map(|path| EntryStatus::InstalledByUser {
+                        path: path.clone(),
+                        version: input.scanned_versions.get(id).cloned(),
+                    })
+            });
+        return installed
+            .unwrap_or_else(|| EntryStatus::LinkOnly(install.link_url.as_deref().unwrap_or("")));
     }
     if let Some(record) = input.record {
         if record

@@ -534,6 +534,13 @@ mod tests {
         check(&EntryStatus::Quarantined, &[Forget, Uninstall, Homepage]);
         check(&EntryStatus::LinkOnly("u"), &[OpenLink, Homepage]);
         check(&EntryStatus::InstalledBySystem("/x".into()), &[Homepage]);
+        check(
+            &EntryStatus::InstalledByUser {
+                path: "/x".into(),
+                version: None,
+            },
+            &[Homepage],
+        );
         check(&EntryStatus::NeedsTool(Tool::SevenZ), &[Homepage]);
         for running in [
             JobState::Queued,
