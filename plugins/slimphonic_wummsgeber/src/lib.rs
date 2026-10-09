@@ -634,7 +634,9 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     vendor: c"Slimphonic",
     version: c"0.1.0",
     description: c"A sync-locked ducking/pumping envelope shaper",
-    features: &[c"audio-effect", c"utility"],
+    // A sidechain ducker is a dynamics processor: the Browser groups it with the
+    // compressors (see `clap_host::category_group_label`).
+    features: &[c"audio-effect", c"compressor"],
 };
 
 fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapPlugin {
