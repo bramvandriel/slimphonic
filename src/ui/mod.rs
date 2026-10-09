@@ -26,6 +26,7 @@ mod mixer;
 pub(crate) use mixer::MasterMeterState;
 mod panel_probe;
 mod parametric_eq_ui;
+pub(crate) mod plugin_facts;
 mod preset_ui;
 mod recorder_ui;
 mod reverb_ui;

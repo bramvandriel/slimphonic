@@ -12,6 +12,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::list_click::list_click;
+use super::plugin_facts::{draw_facts_line, plugin_facts, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     adsr_cluster_format, adsr_indices, commit_control_edit, knob_control_ui, picker_popup,
@@ -19,6 +20,7 @@ use super::widgets::{
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
+use crate::effects::EffectSource;
 use crate::param_undo::{GestureInput, ParamUndo};
 use crate::{
     blend_color, effects, name_color, parameters, theme, truncate_label, AnyPluginInfo,
@@ -1179,6 +1181,7 @@ fn draw_instrument_panel(
     drumkit_drag: Option<AppDrag<'_>>,
     drumkit_drag_resolved: &mut bool,
     force_generic: bool,
+    facts: &PluginFacts,
 ) {
     let kind = (!force_generic)
         .then(|| BundledInstrumentKind::from_plugin_id(&handle.plugin_id))
@@ -1243,7 +1246,7 @@ fn draw_instrument_panel(
                 ui,
                 &handle.controls,
                 None,
-                Some((track, test_note_held)),
+                Some((track, test_note_held, facts)),
                 Some(&call_main),
                 menu_supported,
             );
@@ -1260,13 +1263,15 @@ fn draw_generic_panel(
     ui: &mut egui::Ui,
     controls: &[effects::EffectControl],
     header_knob: Option<usize>,
-    test_note: Option<(&crate::audio::TrackHandle, &mut bool)>,
+    test_note: Option<(&crate::audio::TrackHandle, &mut bool, &PluginFacts)>,
     call_main: Option<MainThreadCall>,
     context_menu: bool,
 ) -> DrawnRows {
-    if let Some((track, held)) = test_note {
-        ui.horizontal(|ui| {
+    if let Some((track, held, facts)) = test_note {
+        // Centred so the line sits level with the button's label, not its top edge.
+        ui.horizontal_centered(|ui| {
             test_note_button(ui, track, held);
+            draw_facts_line(ui, facts);
         });
         ui.separator();
     }
@@ -1454,6 +1459,7 @@ fn draw_effect_editor_window(
     owner_track_id: Option<u64>,
     track_picker: &[SidechainPick],
     window_placements: &mut WindowPlacements,
+    facts: &PluginFacts,
 ) -> (bool, Option<crate::RecorderPanelAction>) {
     if !slot.show_editor.load(Ordering::Relaxed) {
         return (false, None);
@@ -1581,6 +1587,8 @@ fn draw_effect_editor_window(
                 // Flush right, level with the tabs; the strip above sets the row's height.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     draw_header_controls(ui, slot, Some(effect_accent(&slot.display_name)));
+                    // Left of Bypass; truncates when the preset field has taken the room.
+                    draw_facts_line(ui, facts);
                 });
             });
         });
@@ -2684,6 +2692,11 @@ impl SlimphonicApp {
                     Some(track.id),
                     &track_picker,
                     &mut self.window_placements,
+                    &plugin_facts(
+                        &slot.source,
+                        &self.available_plugins,
+                        &self.web_catalog.catalog,
+                    ),
                 );
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
@@ -2707,6 +2720,11 @@ impl SlimphonicApp {
                     None,
                     &track_picker,
                     &mut self.window_placements,
+                    &plugin_facts(
+                        &slot.source,
+                        &self.available_plugins,
+                        &self.web_catalog.catalog,
+                    ),
                 );
                 space_toggled |= toggled;
                 recorder_actions.extend(action);
@@ -2811,6 +2829,8 @@ impl SlimphonicApp {
             root_drag_released,
             root_global_cursor_pos,
             heartbeat: self.audio.as_ref().map(|a| a.heartbeat_counter()),
+            plugins: &self.available_plugins,
+            catalog: &self.web_catalog.catalog,
         };
         let window_placements = &mut self.window_placements;
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
@@ -2867,6 +2887,9 @@ struct InstrumentWindowFrame<'a> {
     root_global_cursor_pos: Option<egui::Pos2>,
     /// The audio callback's heartbeat (`InstrumentPresetHost`).
     heartbeat: Option<&'a std::sync::atomic::AtomicU64>,
+    /// What the wrapper's facts line is resolved from.
+    plugins: &'a [AnyPluginInfo],
+    catalog: &'a crate::web_catalog::manifest::Catalog,
 }
 
 /// What one instrument editor window decided this frame, applied after
@@ -2904,6 +2927,8 @@ fn draw_instrument_window(
         root_drag_released,
         root_global_cursor_pos,
         heartbeat,
+        plugins,
+        catalog,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -3034,6 +3059,19 @@ fn draw_instrument_window(
         !(effective_tab == crate::WrapperTab::Native && gui_supported) && !controls.is_empty();
     let mut undo_step = None;
     let slot = &track.slot;
+    let facts = match slot {
+        InstrumentSlot::Clap(h) => Some(EffectSource::Clap {
+            path: h.plugin_path.clone(),
+            plugin_id: h.plugin_id.clone(),
+        }),
+        InstrumentSlot::Vst3(h) => Some(EffectSource::Vst3 {
+            so_path: h.so_path.clone(),
+            class_id: h.class_id,
+        }),
+        InstrumentSlot::Empty => None,
+    }
+    .map(|source| plugin_facts(&source, plugins, catalog))
+    .unwrap_or_default();
     let test_note_held = &mut track.test_note_held;
     let sampler_waveform_cache = &mut track.sampler_waveform_cache;
     let wrapper_tab = &mut track.wrapper_tab;
@@ -3323,6 +3361,7 @@ fn draw_instrument_window(
                                     drumkit_drag,
                                     &mut drumkit_drag_resolved,
                                     effective_tab == crate::WrapperTab::Generic,
+                                    &facts,
                                 )
                             },
                         );
@@ -3345,7 +3384,7 @@ fn draw_instrument_window(
                                     ui,
                                     &handle.controls,
                                     None,
-                                    Some((track_handle, test_note_held)),
+                                    Some((track_handle, test_note_held, &facts)),
                                     None,
                                     false,
                                 );
@@ -3733,6 +3772,7 @@ mod sidechain_picker_tests {
                 owner,
                 &picks,
                 &mut placements,
+                &PluginFacts::default(),
             );
         };
         let combo_rect = |ctx: &egui::Context| {
@@ -4639,6 +4679,7 @@ mod generic_panel_tests {
         let ctx = crate::fonts::context();
         let mut drawn = DrawnRows::default();
         let mut held = false;
+        let facts = PluginFacts::default();
         let mut texts = Vec::new();
         for frame in 0..2 {
             let input = egui::RawInput {
@@ -4651,7 +4692,7 @@ mod generic_panel_tests {
                         ui,
                         controls,
                         header_knob,
-                        track.map(|t| (t, &mut held)),
+                        track.map(|t| (t, &mut held, &facts)),
                         None,
                         false,
                     );
@@ -4740,6 +4781,71 @@ mod generic_panel_tests {
         assert_eq!(drawn.headers, ["Stage"]);
         let indices: Vec<usize> = drawn.rows.iter().map(|(i, _)| *i).collect();
         assert_eq!(indices, [1, 2]);
+    }
+
+    #[test]
+    fn the_facts_line_sits_right_of_the_test_note_button_inside_the_bar() {
+        let controls = named(&["A".to_string()]);
+        let track = crate::audio::TrackHandle::new(1);
+        let facts = PluginFacts {
+            format: "CLAP",
+            version: Some("1.3.4".into()),
+            licence: Some("GPL-3.0".into()),
+            ..PluginFacts::default()
+        };
+        let ctx = crate::fonts::context();
+        let mut held = false;
+        let mut found = None;
+        for frame in 0..2 {
+            let input = egui::RawInput {
+                time: Some(frame as f64 * 0.05),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let bar = ui.max_rect();
+                    draw_generic_panel(
+                        ui,
+                        &controls,
+                        None,
+                        Some((&track, &mut held, &facts)),
+                        None,
+                        false,
+                    );
+                    found = Some(bar);
+                });
+            });
+            let rects: Vec<(String, egui::Rect)> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.text().to_string(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            if frame == 1 {
+                let button = rects
+                    .iter()
+                    .find(|(t, _)| t.contains("Test Note"))
+                    .unwrap()
+                    .1;
+                let line = rects
+                    .iter()
+                    .find(|(t, _)| t == "CLAP · 1.3.4 · GPL-3.0")
+                    .unwrap()
+                    .1;
+                let bar = found.unwrap();
+                assert!(line.left() > button.right(), "{line:?} {button:?}");
+                assert!(line.right() <= bar.right(), "{line:?} {bar:?}");
+                assert!(
+                    (line.center().y - button.center().y).abs() <= 2.0,
+                    "{line:?} {button:?}"
+                );
+            }
+        }
     }
 
     #[test]
