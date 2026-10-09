@@ -832,3 +832,18 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   names too.
 - [ ] Load a Surge XT patch from its own GUI, then look at the Generic tab:
   values follow the patch without the knobs' automation-override ring lighting.
+
+## CLAP completeness U2: Browser metadata and category grouping (2026-10-09)
+
+- [ ] Browser → Effects: Native and Discovered each group by category (Reverb,
+  Delay, EQ and filters, Dynamics, Distortion, Modulation, Pitch and time,
+  Utility and mixing, Other), collapsible, remembered; Slim Reverb under
+  Reverb, Slim Compressor/Gate/Limiter under Dynamics, Slim Parametric EQ
+  under EQ, Slim Saturation under Distortion, Slim Recorder/Wummsgeber under
+  Utility. Typing a filter flattens the list; clearing it regroups. The
+  Instruments tab stays flat.
+- [ ] Hover a CLAP plugin row (Surge XT, Vital, a Slim one): the tooltip shows
+  name, vendor, version, its category words and the description, then the
+  drag hint. VST3 rows look as before.
+- [ ] Right-click a CLAP row: "Manual…" / "Website…" / "Support…" appear only
+  when the plugin provides a URL (Surge XT does) and open in your browser.
