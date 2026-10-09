@@ -75,7 +75,7 @@ pub(crate) fn state_label(status: &EntryStatus) -> (String, Option<String>) {
         EntryStatus::Installed(record) => (format!("✔ {}", record.version), None),
         EntryStatus::UpdateAvailable { latest, .. } => (format!("⬆ {latest} available"), None),
         EntryStatus::InstalledBySystem(path) => (
-            "installed by your system".to_string(),
+            "system-installed".to_string(),
             Some(path.display().to_string()),
         ),
         EntryStatus::LinkOnly(_) => plain("link"),
@@ -531,7 +531,7 @@ mod tests {
             ),
             (
                 EntryStatus::InstalledBySystem(PathBuf::from("/usr/lib/clap/x.clap")),
-                "installed by your system",
+                "system-installed",
                 Some("/usr/lib/clap/x.clap"),
             ),
             (EntryStatus::LinkOnly("https://x"), "link", None),
