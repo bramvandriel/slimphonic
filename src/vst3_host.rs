@@ -353,7 +353,7 @@ mod surge_xt_hosting_tests {
             return;
         }
 
-        let size = gui.create();
+        let size = gui.create(1.0);
         assert!(
             size.is_some(),
             "a supported view should report a real size once created"
@@ -365,7 +365,7 @@ mod surge_xt_hosting_tests {
         );
 
         gui.destroy();
-        let size2 = gui.create();
+        let size2 = gui.create(1.0);
         assert!(
             size2.is_some(),
             "recreating the view right after destroying it should succeed the same way"
@@ -437,11 +437,11 @@ mod surge_xt_hosting_tests {
             eprintln!("note: Surge XT's editor doesn't report X11 XEmbed support in this environment -- nothing further to exercise");
             return;
         }
-        let size = gui.create();
+        let size = gui.create(1.0);
         assert!(size.is_some(), "a supported view should report a real size");
         gui.destroy();
         assert!(
-            gui.create().is_some(),
+            gui.create(1.0).is_some(),
             "recreating the view right after destroying it should succeed the same way"
         );
         gui.destroy();

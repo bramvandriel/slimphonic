@@ -480,7 +480,7 @@ fn wrapper_window_size(content: egui::Vec2) -> egui::Vec2 {
 /// its own short-lived lock.
 trait PluginGuiAccess {
     fn gui_supported(&self) -> bool;
-    fn gui_create(&self) -> Option<(u32, u32)>;
+    fn gui_create(&self, pixels_per_point: f32) -> Option<(u32, u32)>;
     fn gui_embed(&self, x11_window: u64) -> bool;
     fn gui_show(&self);
     fn gui_hide(&self);
@@ -539,8 +539,10 @@ impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
                 .unwrap_or(false)
         })
     }
-    fn gui_create(&self) -> Option<(u32, u32)> {
-        self.0.with_native_gui(|gui| gui.create()).flatten()
+    fn gui_create(&self, pixels_per_point: f32) -> Option<(u32, u32)> {
+        self.0
+            .with_native_gui(|gui| gui.create(pixels_per_point))
+            .flatten()
     }
     fn gui_embed(&self, x11_window: u64) -> bool {
         self.0
@@ -677,7 +679,7 @@ fn draw_native_gui_or_fallback(
         .is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS);
 
     if embedded_gui.is_none() && cooldown_elapsed {
-        let created = gui.gui_create();
+        let created = gui.gui_create(ctx.pixels_per_point());
         if let Some(native_size) = created {
             if let Ok(win) = crate::embedded_gui::EmbeddedPluginGui::new() {
                 let ok = gui.gui_embed(win.window_id());
@@ -732,7 +734,7 @@ fn draw_native_gui_or_fallback(
         // mismatch left it fighting the plugin's layout every frame.
         // Clamped to the content rect either way. Both calls are no-ops
         // while the size is unchanged, so a wrapper drag sends nothing.
-        let native_size = gui.gui_create();
+        let native_size = gui.gui_create(ctx.pixels_per_point());
         let content_w = (content_rect.width() * ppp).round() as u32;
         let content_h = (content_rect.height() * ppp).round() as u32;
         let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
@@ -1351,7 +1353,7 @@ fn draw_effect_editor_window(
     // Dedicated panels have a measured default size; a native GUI sizes
     // off its reported size. `WRAPPER_BAR_HEIGHT` is added either way.
     let native_size_hint = if gui_supported {
-        access.gui_create()
+        access.gui_create(ctx.pixels_per_point())
     } else {
         None
     };
@@ -2828,7 +2830,7 @@ fn draw_instrument_window(
     let native_size_hint = if gui_supported {
         track
             .track
-            .with_native_gui_mut(|gui| gui.create())
+            .with_native_gui_mut(|gui| gui.create(ctx.pixels_per_point()))
             .flatten()
     } else {
         None
@@ -3337,6 +3339,16 @@ mod native_gui_service_tests {
                 .saturating_sub(Duration::try_from_secs_f32(predicted_dt).unwrap()),
             Duration::ZERO
         );
+    }
+
+    /// X11 sizes are physical pixels and the wrapper divides by the scale
+    /// exactly once, whatever `set_scale` told the plugin.
+    #[test]
+    fn wrapper_size_divides_a_physical_native_size_by_the_scale_once() {
+        let at_two = wrapper_size_for_native((1000, 600), 2.0);
+        assert_eq!(at_two, wrapper_window_size(egui::vec2(500.0, 300.0)));
+        let at_one = wrapper_size_for_native((1000, 600), 1.0);
+        assert_eq!(at_one, wrapper_window_size(egui::vec2(1000.0, 600.0)));
     }
 
     /// A viewport command asks for a repaint of its viewport, so sending

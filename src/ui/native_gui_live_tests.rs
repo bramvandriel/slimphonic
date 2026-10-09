@@ -922,3 +922,35 @@ fn hidden_editor_live_reopens_the_same_gui() {
     let failures = failures.lock_ignore_poison();
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// `set_scale` reaches Vital without breaking `create`, and its size stays
+/// physical pixels at 2x (run with `WINIT_X11_SCALE_FACTOR=2` to also see
+/// the wrapper at HiDPI): needs `DISPLAY` and `~/.clap/Vital.clap`.
+#[test]
+#[ignore]
+fn native_gui_live_create_at_scale_two_keeps_physical_size() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("skipping: no DISPLAY");
+        return;
+    }
+    let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".clap/Vital.clap");
+    let Some(info) = plugins_in_file(&path).into_iter().next() else {
+        eprintln!("skipping: Vital not installed in ~/.clap");
+        return;
+    };
+    let (instrument, _) = instantiate_instrument(&info, 48_000, 512).expect("Vital loads");
+    let owner = TestOwner {
+        instrument: Mutex::new(instrument),
+        supported: Default::default(),
+    };
+    let size = owner
+        .with_native_gui(|gui| gui.create(2.0))
+        .flatten()
+        .expect("Vital creates its GUI");
+    eprintln!("Vital reports {size:?} physical pixels at scale 2");
+    let wrapper = wrapper_size_for_native(size, 2.0);
+    assert_eq!(
+        wrapper,
+        wrapper_window_size(egui::vec2(size.0 as f32 / 2.0, size.1 as f32 / 2.0))
+    );
+}

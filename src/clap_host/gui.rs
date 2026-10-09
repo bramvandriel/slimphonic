@@ -82,7 +82,11 @@ impl ClapGui {
 
     /// Creates the GUI and returns its size in physical pixels; must
     /// precede `embed`. `[main-thread]`.
-    pub(super) fn create(&mut self, plugin_ptr: *const ClapPlugin) -> Option<(u32, u32)> {
+    pub(super) fn create(
+        &mut self,
+        plugin_ptr: *const ClapPlugin,
+        pixels_per_point: f32,
+    ) -> Option<(u32, u32)> {
         if self.created {
             return self.native_size;
         }
@@ -97,6 +101,9 @@ impl ClapGui {
                 return None;
             }
             self.created = true;
+            // Advisory on X11 (sizes stay physical pixels): a plugin that
+            // declines still draws, at 1x.
+            let _ = (gui.set_scale)(plugin_ptr, f64::from(pixels_per_point));
             self.resize_confirmed_unsupported = false;
             self.last_size = None;
             self.last_applied_size = None;

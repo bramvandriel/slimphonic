@@ -178,8 +178,8 @@ impl ClapMainThread {
     pub fn gui_supported(&self) -> bool {
         self.gui.supported(self.core.plugin_ptr)
     }
-    pub fn gui_create(&mut self) -> Option<(u32, u32)> {
-        self.gui.create(self.core.plugin_ptr)
+    pub fn gui_create(&mut self, pixels_per_point: f32) -> Option<(u32, u32)> {
+        self.gui.create(self.core.plugin_ptr, pixels_per_point)
     }
     pub fn gui_embed(&mut self, x11_window: u64) -> bool {
         self.gui.embed(self.core.plugin_ptr, x11_window)
@@ -669,8 +669,8 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
     fn supported(&mut self) -> bool {
         self.gui_supported()
     }
-    fn create(&mut self) -> Option<(u32, u32)> {
-        self.gui_create()
+    fn create(&mut self, pixels_per_point: f32) -> Option<(u32, u32)> {
+        self.gui_create(pixels_per_point)
     }
     fn embed(&mut self, x11_window: u64) -> bool {
         self.gui_embed(x11_window)

@@ -20,9 +20,10 @@ pub(crate) trait NativeGui: Send {
     /// `Vst3Gui`'s own impl has to create the view as a lazy, cached
     /// side effect the first time this is asked.
     fn supported(&mut self) -> bool;
-    /// Creates the GUI (idempotent) and returns its size in physical
+    /// Creates the GUI (idempotent; `pixels_per_point` only informs the plugin
+    /// of the display scale, the size stays physical) and returns its size in physical
     /// pixels; must precede `embed`.
-    fn create(&mut self) -> Option<(u32, u32)>;
+    fn create(&mut self, pixels_per_point: f32) -> Option<(u32, u32)>;
     /// Reparents into the given X11 window and shows.
     fn embed(&mut self, x11_window: u64) -> bool;
     /// Re-shows a hidden GUI; idempotent, no-op if never created.

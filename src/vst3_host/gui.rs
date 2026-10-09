@@ -320,7 +320,7 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         unsafe { self.ensure_view() }
     }
 
-    fn create(&mut self) -> Option<(u32, u32)> {
+    fn create(&mut self, _pixels_per_point: f32) -> Option<(u32, u32)> {
         if unsafe { self.ensure_view() } {
             self.native_size
         } else {
