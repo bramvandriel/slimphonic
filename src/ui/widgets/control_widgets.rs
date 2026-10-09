@@ -118,18 +118,12 @@ pub(crate) fn control_toggle_button(
     off_label: &str,
 ) -> egui::Response {
     let on = ctrl.value.get() >= 0.5;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let text_width = [on_label, off_label]
+    let label_width = [on_label, off_label]
         .iter()
-        .map(|label| {
-            ui.painter()
-                .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x
-        })
+        .map(|label| super::text_width(ui, label, egui::TextStyle::Button))
         .fold(0.0, f32::max);
     let size = egui::vec2(
-        text_width + 2.0 * ui.spacing().button_padding.x,
+        label_width + 2.0 * ui.spacing().button_padding.x,
         ui.spacing().interact_size.y,
     );
     let fill = ui.visuals().selection.bg_fill;

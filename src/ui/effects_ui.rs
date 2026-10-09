@@ -266,6 +266,31 @@ const EFFECT_SLOT_HEADER_HEIGHT: f32 = 34.0;
 /// Height of the instrument-editor wrapper's top bar — see
 /// `draw_instrument_windows`.
 const WRAPPER_BAR_HEIGHT: f32 = 28.0;
+
+/// The wrapper bar's tab strip every editor window draws: `first_label`
+/// (Native, or our own panel's name) beside Generic, or Generic alone
+/// (permanently active) when there is no first view. Returns the tab
+/// clicked.
+fn wrapper_tab_strip(
+    ui: &mut egui::Ui,
+    first_label: Option<&str>,
+    effective: crate::WrapperTab,
+) -> Option<crate::WrapperTab> {
+    let height = ui.available_height();
+    match first_label {
+        Some(label) => {
+            let selected = usize::from(effective == crate::WrapperTab::Generic);
+            match tab_strip(ui, &[label, "Generic"], selected, height).clicked {
+                Some(0) => Some(crate::WrapperTab::Native),
+                Some(_) => Some(crate::WrapperTab::Generic),
+                None => None,
+            }
+        }
+        None => tab_strip(ui, &["Generic"], 0, height)
+            .clicked
+            .map(|_| crate::WrapperTab::Generic),
+    }
+}
 /// `egui::Frame::central_panel`'s default `inner_margin`; the wrapper's
 /// target size adds it back so the reserved content rect isn't too small.
 const CENTRAL_PANEL_MARGIN: f32 = 8.0;
@@ -1210,19 +1235,10 @@ fn draw_effect_editor_window(
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
+                    if let Some(tab) =
+                        wrapper_tab_strip(ui, gui_supported.then_some("Native"), effective_tab)
                     {
-                        let mut wrapper_tab = slot.wrapper_tab.lock_ignore_poison();
-                        let height = ui.available_height();
-                        if gui_supported {
-                            let selected = usize::from(effective_tab == crate::WrapperTab::Generic);
-                            match tab_strip(ui, &["Native", "Generic"], selected, height).clicked {
-                                Some(0) => *wrapper_tab = Some(crate::WrapperTab::Native),
-                                Some(_) => *wrapper_tab = Some(crate::WrapperTab::Generic),
-                                None => {}
-                            }
-                        } else if tab_strip(ui, &["Generic"], 0, height).clicked.is_some() {
-                            *wrapper_tab = Some(crate::WrapperTab::Generic);
-                        }
+                        *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
                     }
                     if let (true, Some(owner)) = (slot.has_sidechain_port, owner_track_id) {
                         ui.separator();
@@ -2879,13 +2895,10 @@ fn draw_instrument_window(
                         } else {
                             "Slimphonic"
                         };
-                        let selected = usize::from(effective_tab == crate::WrapperTab::Generic);
-                        let height = ui.available_height();
-                        match tab_strip(ui, &[first_tab_label, "Generic"], selected, height).clicked
+                        if let Some(tab) =
+                            wrapper_tab_strip(ui, Some(first_tab_label), effective_tab)
                         {
-                            Some(0) => *wrapper_tab = Some(crate::WrapperTab::Native),
-                            Some(_) => *wrapper_tab = Some(crate::WrapperTab::Generic),
-                            None => {}
+                            *wrapper_tab = Some(tab);
                         }
                         // Computer keyboard alphanumeric passthrough
                         // (`plans/` computer-keyboard work): while the
@@ -2925,8 +2938,7 @@ fn draw_instrument_window(
                         // here (this viewport has no X11-grabbing
                         // companion window to steal it), so the
                         // passthrough toggle has nothing to do.
-                        let height = ui.available_height();
-                        let _ = tab_strip(ui, &["Generic"], 0, height);
+                        let _ = wrapper_tab_strip(ui, None, effective_tab);
                     }
                     if host_panel_shown {
                         ui.separator();

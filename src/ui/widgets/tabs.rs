@@ -42,7 +42,9 @@ pub(crate) fn tab_strip(
     selected: usize,
     height: f32,
 ) -> TabStrip {
-    let row = ui.max_rect();
+    // What is left of the row: a heading drawn before the strip in the same
+    // row has taken its share.
+    let row = ui.available_rect_before_wrap();
     let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
     let galleys: Vec<_> = labels
         .iter()

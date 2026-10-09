@@ -17,7 +17,7 @@ use physmod_core::params as lp;
 
 use super::canvas::{self, Inspected, Layout, Model, Target, View, CANVAS_SIZE};
 use crate::effects::{find_control, EffectControl};
-use crate::ui::widgets::{pill_button_sized, PILL_SPACING};
+use crate::ui::widgets::{pill_button_sized, pill_row, pill_width_padded, PILL_SPACING};
 
 /// A mic snaps to the other mic's mirror image and to the centre line
 /// within this many points (Shift drags free).
@@ -423,17 +423,6 @@ const MICS_LABELS: [&str; 2] = ["1 mic", "2 mics"];
 pub(super) const RATTLE_CHIP: &str = "+ Rattle 4/4";
 pub(super) const MIC_CHIP: &str = "+ Mic 2";
 
-fn text_width(ui: &egui::Ui, text: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(
-            text.to_string(),
-            egui::TextStyle::Body.resolve(ui.style()),
-            egui::Color32::WHITE,
-        )
-        .size()
-        .x
-}
-
 /// The palette row: + Rattle (n/4), + Mic 2, and the 1 mic / 2 mics
 /// pills. A chip clicked adds at its default spot; dragged onto the
 /// canvas, at the drop point (resolved by the canvas: `State::chip`).
@@ -446,13 +435,19 @@ fn palette_row(
 ) {
     let rattles = model.rattle_on.iter().filter(|on| **on).count();
     let pad = 10.0;
+    let body = egui::TextStyle::Body.resolve(ui.style());
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PILL_SPACING;
         let rattle_label = format!("+ Rattle {rattles}/{}", lp::MAX_RATTLES);
         let room = rattles < lp::MAX_RATTLES;
         let resp = ui
             .add_enabled_ui(room, |ui| {
-                pill_button_sized(ui, &rattle_label, false, text_width(ui, RATTLE_CHIP) + pad)
+                pill_button_sized(
+                    ui,
+                    &rattle_label,
+                    false,
+                    pill_width_padded(ui, &[RATTLE_CHIP], &body, pad, 0.0),
+                )
             })
             .inner
             .on_hover_text(if room {
@@ -473,7 +468,12 @@ fn palette_row(
         let can_add_mic = !model.two_mics;
         let resp = ui
             .add_enabled_ui(can_add_mic, |ui| {
-                pill_button_sized(ui, MIC_CHIP, false, text_width(ui, MIC_CHIP) + pad)
+                pill_button_sized(
+                    ui,
+                    MIC_CHIP,
+                    false,
+                    pill_width_padded(ui, &[MIC_CHIP], &body, pad, 0.0),
+                )
             })
             .inner
             .on_hover_text(if can_add_mic {
@@ -492,15 +492,11 @@ fn palette_row(
             can_add_mic,
         );
         ui.add_space(8.0);
-        let width = MICS_LABELS
-            .iter()
-            .map(|l| text_width(ui, l))
-            .fold(0.0f32, f32::max)
-            + pad;
-        for (i, label) in MICS_LABELS.iter().enumerate() {
-            let lit = usize::from(model.two_mics) == i;
-            let resp = pill_button_sized(ui, label, lit, width).on_hover_text(MICS_TIP);
-            if resp.clicked() && !lit {
+        let width = pill_width_padded(ui, &MICS_LABELS, &body, pad, 0.0);
+        let lit = usize::from(model.two_mics);
+        let tips = [MICS_TIP; 2];
+        if let Some(i) = pill_row(ui, &MICS_LABELS, Some(lit), width, &tips) {
+            if i != lit {
                 write(controls, &[(lp::MICS, i as f64)]);
                 if i == 0 && *inspected == Inspected::Mic(1) {
                     *inspected = Inspected::Mic(0);

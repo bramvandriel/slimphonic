@@ -69,7 +69,7 @@ use super::widgets::{
     step_fine_width, titled_pane, KnobFormat, KnobSize, FINE_FORMAT, PILL_HEIGHT, PILL_SPACING,
     STEP_FORMAT,
 };
-use super::widgets::{pane_heading, styled_pane};
+use super::widgets::{pane_heading, pill_row, pill_width_padded, styled_pane, text_width};
 use crate::effects;
 use crate::plugin_readouts::LuthierReadout;
 use physmod_core::params::{self as lp, kv};
@@ -280,7 +280,11 @@ const FINE: Knob = Knob {
 /// Strings 2 and 3 ("String {n} ..."): their Damping, Brightness and
 /// Stiffness are signed offsets from string 1's row, 0 at the centre.
 fn is_offset_row(control: &effects::EffectControl) -> bool {
-    control.name.starts_with("String ")
+    let rows = lp::slot_param(lp::STRING_0, 1)..lp::slot_param(lp::STRING_0, MAX_EXCITED + 1);
+    lp::PARAMS
+        .iter()
+        .find(|p| p.name == control.name)
+        .is_some_and(|p| rows.contains(&p.id))
 }
 
 fn signed_seconds_show(v: f32) -> String {
@@ -1254,30 +1258,13 @@ fn apply_warm_visuals(ui: &mut egui::Ui) {
     v.override_text_color = Some(CREAM);
 }
 
-/// A text's measured width in `style` (StyleGuide 2: measure, don't
-/// guess).
-fn text_width_in(ui: &egui::Ui, text: &str, style: egui::TextStyle) -> f32 {
-    ui.painter()
-        .layout_no_wrap(
-            text.to_string(),
-            style.resolve(ui.style()),
-            egui::Color32::WHITE,
-        )
-        .size()
-        .x
-}
-
-fn text_width(ui: &egui::Ui, text: &str) -> f32 {
-    text_width_in(ui, text, egui::TextStyle::Body)
-}
-
 /// A pill as wide as the widest of `labels` plus padding.
 fn pill_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
-    labels
-        .iter()
-        .map(|l| text_width(ui, l))
-        .fold(0.0f32, f32::max)
-        + PILL_PADDING
+    pill_width_padded(ui, labels, &body_font(ui), PILL_PADDING, 0.0)
+}
+
+fn body_font(ui: &egui::Ui) -> egui::FontId {
+    egui::TextStyle::Body.resolve(ui.style())
 }
 
 /// How wide a knob's column needs to be: its label, the knob, and with
@@ -1288,7 +1275,7 @@ fn column_width(ui: &egui::Ui, knob: &Knob, workshop: bool) -> f32 {
     } else {
         knob.size.px()
     };
-    let mut w = text_width(ui, knob.label).max(face);
+    let mut w = text_width(ui, knob.label, egui::TextStyle::Body).max(face);
     if workshop && knob.kv.is_some() {
         w = w.max(KV_LETTER_WIDTH + KV_MIN_BAR_WIDTH + KV_DOT_WIDTH);
     }
@@ -1571,15 +1558,15 @@ fn pills_width(ui: &egui::Ui, pills: &[Pills]) -> f32 {
             n * pill_width(ui, labels) + (n - 1.0) * PILL_SPACING
         }
         Pills::Toggle(_, label) => pill_width(ui, &[label]),
-        Pills::EcoHint(text) => text_width_in(ui, text, egui::TextStyle::Small),
-        Pills::Impacts => text_width_in(ui, WIDEST_IMPACTS, egui::TextStyle::Small),
-        Pills::SymReadout => text_width_in(ui, WIDEST_SYM_READOUT, egui::TextStyle::Small),
+        Pills::EcoHint(text) => text_width(ui, text, egui::TextStyle::Small),
+        Pills::Impacts => text_width(ui, WIDEST_IMPACTS, egui::TextStyle::Small),
+        Pills::SymReadout => text_width(ui, WIDEST_SYM_READOUT, egui::TextStyle::Small),
         Pills::MicSetups => {
             let labels = lp::MIC_SETUPS.map(|m| m.name);
             let n = labels.len() as f32;
             n * pill_width(ui, &labels) + (n - 1.0) * PILL_SPACING
         }
-        Pills::Hint(text) => text_width_in(ui, text, egui::TextStyle::Small),
+        Pills::Hint(text) => text_width(ui, text, egui::TextStyle::Small),
         Pills::Selector(s) => {
             let n = s.most() as f32;
             let numbers = n * pill_width(ui, &SELECTOR_LABELS[..s.most()]);
@@ -1599,7 +1586,7 @@ fn pills_width(ui: &egui::Ui, pills: &[Pills]) -> f32 {
 
 /// One pill row, as wide and tall as its widest alternative across the
 /// exciters, whatever this exciter shows in it.
-fn pill_row(ui: &mut egui::Ui, row: &PillRow, cx: Ctx<'_>, selection: &mut Selection) {
+fn draw_pill_row(ui: &mut egui::Ui, row: &PillRow, cx: Ctx<'_>, selection: &mut Selection) {
     let width = row
         .per_exciter
         .iter()
@@ -1652,18 +1639,18 @@ fn pill_row(ui: &mut egui::Ui, row: &PillRow, cx: Ctx<'_>, selection: &mut Selec
                     }
                     Pills::Impacts => {
                         let text = egui::RichText::new(impacts_line(cx.readout)).small();
-                        let width = text_width_in(ui, WIDEST_IMPACTS, egui::TextStyle::Small);
+                        let width = text_width(ui, WIDEST_IMPACTS, egui::TextStyle::Small);
                         fixed_label(ui, width, text).on_hover_text(IMPACTS_TIP);
                     }
                     Pills::SymReadout => {
                         let line = sym_readout(cx.controls, cx.sel.sym);
                         let text = egui::RichText::new(line).small();
-                        let width = text_width_in(ui, WIDEST_SYM_READOUT, egui::TextStyle::Small);
+                        let width = text_width(ui, WIDEST_SYM_READOUT, egui::TextStyle::Small);
                         fixed_label(ui, width, text);
                     }
                     Pills::Hint(hint) => {
                         let text = egui::RichText::new(hint).small().color(BRASS);
-                        let width = text_width_in(ui, hint, egui::TextStyle::Small);
+                        let width = text_width(ui, hint, egui::TextStyle::Small);
                         fixed_label(ui, width, text);
                     }
                     Pills::MicSetups => mic_setup_pills(ui, cx.controls),
@@ -1717,7 +1704,7 @@ fn pane_contents(ui: &mut egui::Ui, pane: &Pane, cx: Ctx<'_>, selection: &mut Se
             .filter(|r| !r.workshop && !(r.basic_only && cx.workshop));
         for row in basic {
             ui.add_enabled_ui(live || !pills_per_string(row), |ui| {
-                pill_row(ui, row, cx, selection)
+                draw_pill_row(ui, row, cx, selection)
             });
         }
         for row in pane.rows.iter().filter(|r| !r.workshop) {
@@ -1732,7 +1719,7 @@ fn pane_contents(ui: &mut egui::Ui, pane: &Pane, cx: Ctx<'_>, selection: &mut Se
         }
         for row in pane.pills.iter().filter(|r| r.workshop) {
             ui.add_enabled_ui(live || !pills_per_string(row), |ui| {
-                pill_row(ui, row, cx, selection)
+                draw_pill_row(ui, row, cx, selection)
             });
         }
         for row in pane.rows.iter().filter(|r| r.workshop) {
@@ -1882,12 +1869,8 @@ fn mic_setup_pills(ui: &mut egui::Ui, controls: &[effects::EffectControl]) {
     let shown = mic_setup_shown(controls);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PILL_SPACING;
-        for (i, setup) in lp::MIC_SETUPS.iter().enumerate() {
-            let resp = pill_button_sized(ui, setup.name, shown == Some(i), width)
-                .on_hover_text(MIC_SETUP_TIPS[i]);
-            if resp.clicked() {
-                top_view::write(controls, &lp::mic_setup_values(setup));
-            }
+        if let Some(i) = pill_row(ui, &labels, shown, width, &MIC_SETUP_TIPS) {
+            top_view::write(controls, &lp::mic_setup_values(&lp::MIC_SETUPS[i]));
         }
     });
 }
@@ -1951,7 +1934,7 @@ fn sym_readout(controls: &[effects::EffectControl], slot: usize) -> String {
 }
 
 /// The Rattles pane's readout: strikes a second, averaged over ~1 s.
-pub(crate) fn impacts_line(readout: Option<LuthierReadout>) -> String {
+fn impacts_line(readout: Option<LuthierReadout>) -> String {
     match readout {
         Some(r) => format!("{:.1} strikes/s", r.rattle_impacts_per_s.clamp(0.0, 999.9)),
         None => "- strikes/s".to_string(),
@@ -2030,7 +2013,7 @@ fn material_pad(
 }
 
 /// What the top strip's readout says.
-pub(crate) fn readout_lines(readout: Option<LuthierReadout>) -> (String, String, f32) {
+fn readout_lines(readout: Option<LuthierReadout>) -> (String, String, f32) {
     match readout {
         Some(r) => {
             let fraction = if r.budget_ns > 0.0 {
@@ -2054,7 +2037,7 @@ pub(crate) fn readout_lines(readout: Option<LuthierReadout>) -> (String, String,
 /// sustained overload, sympathetic strings re-placed at a new pitch. All
 /// zero in normal playing but the last (a Root or Played jump past a
 /// string's glide).
-pub(crate) fn counters_line(readout: Option<LuthierReadout>) -> String {
+fn counters_line(readout: Option<LuthierReadout>) -> String {
     let r = readout.unwrap_or_default();
     let n = |v: u32| {
         if v > 9_999 {
@@ -2127,7 +2110,12 @@ fn top_strip(
         }
         ui.add_space(2.0 * COLUMN_PADDING);
         let (voices, budget, fraction) = readout_lines(readout);
-        fixed_label(ui, text_width(ui, WIDEST_VOICES), voices).on_hover_text(VOICE_CAP_TIP);
+        fixed_label(
+            ui,
+            text_width(ui, WIDEST_VOICES, egui::TextStyle::Body),
+            voices,
+        )
+        .on_hover_text(VOICE_CAP_TIP);
         let (rect, _) = ui.allocate_exact_size(
             egui::vec2(BUDGET_BAR_WIDTH, BUDGET_BAR_HEIGHT),
             egui::Sense::hover(),
@@ -2138,7 +2126,11 @@ fn top_strip(
         filled.set_width(rect.width() * fraction.min(1.0));
         let fill = if fraction > 1.0 { OVER_BUDGET } else { BRASS };
         painter.rect_filled(filled, 2.0, fill);
-        fixed_label(ui, text_width(ui, WIDEST_BUDGET), budget);
+        fixed_label(
+            ui,
+            text_width(ui, WIDEST_BUDGET, egui::TextStyle::Body),
+            budget,
+        );
     });
 }
 
@@ -2211,7 +2203,7 @@ fn draw_panel(
                 });
             });
             let counters = egui::RichText::new(counters_line(readout)).small();
-            let width = text_width_in(ui, WIDEST_COUNTERS, egui::TextStyle::Small);
+            let width = text_width(ui, WIDEST_COUNTERS, egui::TextStyle::Small);
             fixed_label(ui, width, counters);
         })
         .response

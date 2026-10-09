@@ -375,15 +375,9 @@ pub(crate) struct LabelKnobRow {
 /// beside a `size` knob, with a clear gap between them.
 pub(crate) fn label_knob_row_width(ui: &egui::Ui, labels: &[&str], size: KnobSize) -> f32 {
     const LABEL_KNOB_GAP: f32 = 12.0;
-    let font = egui::TextStyle::Body.resolve(ui.style());
     let widest = labels
         .iter()
-        .map(|label| {
-            ui.painter()
-                .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE)
-                .size()
-                .x
-        })
+        .map(|label| text_width(ui, label, egui::TextStyle::Body))
         .fold(0.0, f32::max);
     (widest + LABEL_KNOB_GAP + size.px()).ceil()
 }
@@ -621,20 +615,64 @@ pub(crate) fn pill_button_look(
     response
 }
 
+/// A text's measured width in `font` on one line (StyleGuide 2: measure,
+/// don't guess).
+pub(crate) fn text_width_in_font(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_string(), font.clone(), egui::Color32::WHITE)
+        .size()
+        .x
+}
+
+/// A text's measured width in text `style` on one line.
+pub(crate) fn text_width(ui: &egui::Ui, text: &str, style: egui::TextStyle) -> f32 {
+    text_width_in_font(ui, text, &style.resolve(ui.style()))
+}
+
+/// The widest of `labels` measured in `font`, plus `padding` in all,
+/// never narrower than `min`.
+pub(crate) fn pill_width_padded(
+    ui: &egui::Ui,
+    labels: &[&str],
+    font: &egui::FontId,
+    padding: f32,
+    min: f32,
+) -> f32 {
+    labels
+        .iter()
+        .map(|label| text_width_in_font(ui, label, font) + padding)
+        .fold(min, f32::max)
+}
+
 /// The width that fits the widest of `labels` in a pill (measured at the
 /// pill's own font), never narrower than `PILL_WIDTH`.
 pub(crate) fn pill_width_for(ui: &egui::Ui, labels: &[&str]) -> f32 {
     const PILL_TEXT_PADDING: f32 = 8.0;
     let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-    labels
-        .iter()
-        .map(|label| {
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(label.to_string(), font.clone(), egui::Color32::WHITE);
-            galley.size().x + 2.0 * PILL_TEXT_PADDING
-        })
-        .fold(PILL_WIDTH, f32::max)
+    pill_width_padded(ui, labels, &font, 2.0 * PILL_TEXT_PADDING, PILL_WIDTH)
+}
+
+/// A row of `width`-wide pills in the current layout, `lit` the one
+/// shown selected, `tips` the hover text of each (a shorter slice leaves
+/// the rest without). Returns the pill clicked this frame.
+pub(crate) fn pill_row(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    lit: Option<usize>,
+    width: f32,
+    tips: &[&str],
+) -> Option<usize> {
+    let mut clicked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let mut response = pill_button_sized(ui, label, lit == Some(i), width);
+        if let Some(tip) = tips.get(i) {
+            response = response.on_hover_text(*tip);
+        }
+        if response.clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
 }
 
 /// A checkbox whose trailing label text stays the plain neutral text

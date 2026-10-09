@@ -72,9 +72,9 @@ pub(crate) fn add_automation_hover(kind: TrackKind) -> Option<&'static str> {
 pub(crate) struct GroupMenus {
     /// For a menu on the selection.
     selection: GroupMenu,
-    /// Each track's kind and parent's kind, for a menu on one unselected
-    /// track.
-    tracks: std::collections::HashMap<u64, (TrackKind, Option<TrackKind>)>,
+    /// Each track's own menu (`group_menu` on it alone), for a menu on one
+    /// unselected track.
+    tracks: std::collections::HashMap<u64, GroupMenu>,
 }
 
 impl GroupMenus {
@@ -84,14 +84,7 @@ impl GroupMenus {
         if selected {
             return self.selection;
         }
-        let Some(&(kind, parent)) = self.tracks.get(&id) else {
-            return GroupMenu::default();
-        };
-        GroupMenu {
-            can_group: parent.is_none() && kind != TrackKind::Group,
-            has_members: parent == Some(TrackKind::Group),
-            has_groups: kind == TrackKind::Group,
-        }
+        self.tracks.get(&id).copied().unwrap_or_default()
     }
 }
 
@@ -101,10 +94,7 @@ impl SlimphonicApp {
         let tracks = self
             .tracks
             .iter()
-            .map(|t| {
-                let parent = t.parent_id.and_then(|p| self.kind_of(p));
-                (t.id, (t.kind, parent))
-            })
+            .map(|t| (t.id, self.group_menu(&[t.id])))
             .collect();
         GroupMenus {
             selection: self.group_menu(self.selection.track_ids()),

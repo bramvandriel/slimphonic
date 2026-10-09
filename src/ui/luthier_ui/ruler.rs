@@ -15,7 +15,6 @@ use physmod_core::params as lp;
 use super::canvas::{self, COPPER};
 use super::top_view::{control, write};
 use super::{kv, Ctx, COLUMN_PADDING};
-use crate::effects::EffectControl;
 
 /// The strip's height (pt), and its ends' margins.
 pub(super) const RULER_HEIGHT: f32 = 30.0;
@@ -93,10 +92,6 @@ pub(super) fn drop_cm(rect: egui::Rect, x: f32, id: u32) -> f64 {
     lp::spec(id).map_or(cm, |s| cm.clamp(s.min, s.max))
 }
 
-fn value(controls: &[EffectControl], id: u32) -> f64 {
-    canvas::value_of(controls, id)
-}
-
 /// The ruler and (Workshop) its Key/Vel pairs, `width` wide.
 pub(super) fn ruler(ui: &mut egui::Ui, cx: Ctx<'_>, width: f32) {
     let controls = cx.controls;
@@ -104,10 +99,10 @@ pub(super) fn ruler(ui: &mut egui::Ui, cx: Ctx<'_>, width: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, RULER_HEIGHT), egui::Sense::hover());
     let id = egui::Id::new(("luthier_ruler", cx.salt));
     let resp = ui.interact(rect, id, egui::Sense::click_and_drag());
-    let exciter_cm = value(controls, Glyph::Exciter.param(exciter));
+    let exciter_cm = canvas::value_of(controls, Glyph::Exciter.param(exciter));
     let damper_cm = cx
         .workshop
-        .then(|| value(controls, Glyph::Damper.param(exciter)));
+        .then(|| canvas::value_of(controls, Glyph::Damper.param(exciter)));
     let primary = egui::PointerButton::Primary;
     let pin_at = |cm: f64| egui::pos2(x_of(rect, cm), rect.top() + PIN_RADIUS + 1.0);
     // A click on a pin toggles it; elsewhere a press places the glyph.
@@ -121,7 +116,7 @@ pub(super) fn ruler(ui: &mut egui::Ui, cx: Ctx<'_>, width: f32) {
             for (glyph, cm) in glyphs {
                 if pin_at(cm).distance(p) <= PIN_RADIUS + 3.0 {
                     let pin = glyph.pin(exciter);
-                    let on = value(controls, pin) >= 0.5;
+                    let on = canvas::value_of(controls, pin) >= 0.5;
                     write(controls, &[(pin, if on { 0.0 } else { 1.0 })]);
                     pin_clicked = true;
                 }
@@ -241,7 +236,7 @@ fn draw(ui: &egui::Ui, rect: egui::Rect, cx: Ctx<'_>, resp: &egui::Response) {
         .into_iter()
         .chain(cx.workshop.then_some(Glyph::Damper));
     for glyph in glyphs {
-        let cm = value(controls, glyph.param(exciter));
+        let cm = canvas::value_of(controls, glyph.param(exciter));
         let at = egui::pos2(x_of(rect, cm), y);
         let hot = hover.is_some_and(|h| (h.x - at.x).abs() <= GLYPH_HIT);
         let fill = if hot { canvas::BRASS } else { COPPER };
@@ -259,7 +254,7 @@ fn draw(ui: &egui::Ui, rect: egui::Rect, cx: Ctx<'_>, resp: &egui::Response) {
             }
         }
         if cx.workshop {
-            let pinned = value(controls, glyph.pin(exciter)) >= 0.5;
+            let pinned = canvas::value_of(controls, glyph.pin(exciter)) >= 0.5;
             let pin = egui::pos2(at.x, rect.top() + PIN_RADIUS + 1.0);
             painter.circle(
                 pin,
