@@ -41,6 +41,13 @@ pub struct ClapMainThread {
     /// The plugin's state as instantiated, kept for a preset bar's Init
     /// (`remember_init_state`); `None` unless asked for.
     init_state: Option<Vec<u8>>,
+    /// `params.value_to_text` per param index: the value it was asked for
+    /// and the text (empty when the plugin refused). A generic panel asks
+    /// every frame; the plugin is asked again only when the value moved.
+    param_text: Vec<Option<(f32, String)>>,
+    /// How many `value_to_text` calls reached the plugin.
+    #[cfg(test)]
+    pub(crate) text_queries: usize,
 }
 
 // `ClapGui` holds extension pointers, fixed at construction; see
@@ -86,7 +93,50 @@ impl ClapMainThread {
             voice_info,
             sent_indications: std::collections::HashMap::new(),
             init_state: None,
+            param_text: Vec::new(),
+            #[cfg(test)]
+            text_queries: 0,
         }
+    }
+
+    /// The plugin's own text for `value` of the param at `index` ("Saw",
+    /// "440 Hz"); `None` if it has no `value_to_text` or refused. Cached
+    /// per param, so an unchanged value costs one compare, not an FFI call.
+    pub fn param_text(&mut self, index: usize, value: f32) -> Option<String> {
+        let id = *self.core.param_ids.get(index)?;
+        if self.core.params_ext.is_null() {
+            return None;
+        }
+        if self.param_text.len() != self.core.param_ids.len() {
+            self.param_text.resize(self.core.param_ids.len(), None);
+        }
+        if let Some((seen, text)) = &self.param_text[index] {
+            if *seen == value {
+                return (!text.is_empty()).then(|| text.clone());
+            }
+        }
+        #[cfg(test)]
+        {
+            self.text_queries += 1;
+        }
+        let mut buf = [0 as std::ffi::c_char; 256];
+        // SAFETY: main thread, `params_ext` is non-null and fixed at load.
+        let ok = unsafe {
+            ((*self.core.params_ext).value_to_text)(
+                self.core.plugin_ptr,
+                id,
+                value as f64,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            )
+        };
+        let text = if ok {
+            super::c_char_array_to_string(&buf)
+        } else {
+            String::new()
+        };
+        self.param_text[index] = Some((value, text.clone()));
+        (!text.is_empty()).then_some(text)
     }
 
     /// Brings the plugin's `clap.param-indication` automation marks to

@@ -226,31 +226,171 @@ fn test_note_button(ui: &mut egui::Ui, track: &crate::audio::TrackHandle, held: 
 /// Runs a closure on a plugin's CLAP main-thread half, if it has one.
 type MainThreadCall<'a> = &'a dyn Fn(&mut dyn FnMut(&mut crate::clap_host::ClapMainThread));
 
-/// A generic panel's row for `control`: its name and a slider, committed
-/// as a user edit (drag edges latch it user-controlled). With `menu`, a
-/// right-click on the row, its name or its slider shows the plugin's
-/// `clap.context-menu` for the param at that control index (mapped to
-/// its real id through `param_id_at_index`).
+/// A generic panel row's reach into its plugin's CLAP main-thread half:
+/// the control's index (its identity, mapped to the real id through
+/// `param_id_at_index`), the call, and whether the plugin offers a
+/// `clap.context-menu`.
+#[derive(Clone, Copy)]
+struct ClapRow<'a> {
+    index: usize,
+    call_main: MainThreadCall<'a>,
+    context_menu: bool,
+}
+
+/// Which widget a control's declared flags give its generic row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RowKind {
+    Slider,
+    /// Whole steps, shown as the plugin's own text ("Saw").
+    Stepped,
+    /// A readout.
+    ReadOnly,
+    /// The bypass toggle every effect slot has.
+    Bypass,
+}
+
+pub(crate) fn row_kind(flags: effects::ControlFlags) -> RowKind {
+    if flags.read_only() {
+        RowKind::ReadOnly
+    } else if flags.bypass() {
+        RowKind::Bypass
+    } else if flags.stepped() || flags.is_enum() {
+        RowKind::Stepped
+    } else {
+        RowKind::Slider
+    }
+}
+
+/// A generic panel's row for `control`: its name and the widget its flags
+/// call for (`row_kind`), committed as a user edit (drag edges latch it
+/// user-controlled). With `clap`, a stepped or read-only value shows the
+/// plugin's `value_to_text`, and a right-click on the row, its name or
+/// its widget shows the plugin's `clap.context-menu` for the param.
 fn generic_control_row(
     ui: &mut egui::Ui,
     control: &effects::EffectControl,
-    menu: Option<(usize, MainThreadCall)>,
+    clap: Option<ClapRow>,
 ) -> egui::Response {
+    let text_of = |value: f32| -> Option<String> {
+        let clap = clap?;
+        let mut text = None;
+        (clap.call_main)(&mut |m| text = m.param_text(clap.index, value));
+        text
+    };
     let row = ui.horizontal(|ui| {
         let label = ui.add(egui::Label::new(&control.name).truncate());
         let before = control.value.get();
         let mut value = before;
-        let slider = ui.add(egui::Slider::new(&mut value, control.min()..=control.max()));
-        commit_control_edit(control, &slider, before, value);
-        [label, slider]
+        let (min, max) = (control.min(), control.max());
+        let widget = match row_kind(control.meta.flags) {
+            RowKind::Slider => {
+                let slider = ui.add(egui::Slider::new(&mut value, min..=max));
+                commit_control_edit(control, &slider, before, value);
+                slider
+            }
+            RowKind::Stepped => {
+                let slider = ui.add(
+                    egui::Slider::new(&mut value, min..=max)
+                        .step_by(1.0)
+                        .custom_formatter(|v, _| {
+                            text_of(v as f32).unwrap_or_else(|| format!("{}", v.round()))
+                        }),
+                );
+                commit_control_edit(control, &slider, before, value);
+                slider
+            }
+            RowKind::ReadOnly => {
+                ui.label(text_of(before).unwrap_or_else(|| format!("{before:.3}")))
+            }
+            RowKind::Bypass => {
+                let bypassed = before > min;
+                let button = ui
+                    .small_button(if bypassed { "🔇" } else { "🔊" })
+                    .on_hover_text("Bypass");
+                if button.clicked() {
+                    parameters::apply_user_edit(control, if bypassed { min } else { max });
+                }
+                button
+            }
+        };
+        [label, widget]
     });
-    if let Some((index, call_main)) = menu {
-        // The name and the slider take the pointer over the row itself.
+    if let Some(clap) = clap.filter(|c| c.context_menu) {
+        // The name and the widget take the pointer over the row itself.
         for response in row.inner.iter().chain([&row.response]) {
-            response.context_menu(|ui| clap_param_menu(ui, index, call_main));
+            response.context_menu(|ui| clap_param_menu(ui, clap.index, clap.call_main));
         }
     }
     row.response
+}
+
+/// What `generic_control_list` put on screen.
+#[derive(Default)]
+pub(crate) struct DrawnRows {
+    /// Control index and widget, in drawing order.
+    pub rows: Vec<(usize, RowKind)>,
+    /// Module headers, in drawing order.
+    pub headers: Vec<String>,
+}
+
+/// More visible controls than this start with their module headers closed.
+const MODULES_OPEN_UP_TO: usize = 40;
+
+/// Every control of a generic panel as a `generic_control_row`, hidden
+/// ones and those `skip` names left out. A control's index is its
+/// identity, so nothing is renumbered. Controls with a `module` sit under
+/// a collapsing header per module (after those without one); a plugin
+/// that gives none gets a flat list.
+fn generic_control_list(
+    ui: &mut egui::Ui,
+    controls: &[effects::EffectControl],
+    skip: &dyn Fn(usize) -> bool,
+    call_main: Option<MainThreadCall>,
+    context_menu: bool,
+) -> DrawnRows {
+    let mut drawn = DrawnRows::default();
+    let visible: Vec<usize> = (0..controls.len())
+        .filter(|&i| !controls[i].meta.flags.hidden() && !skip(i))
+        .collect();
+    let row = |ui: &mut egui::Ui, drawn: &mut DrawnRows, i: usize| {
+        let clap = call_main.map(|call_main| ClapRow {
+            index: i,
+            call_main,
+            context_menu,
+        });
+        generic_control_row(ui, &controls[i], clap);
+        drawn.rows.push((i, row_kind(controls[i].meta.flags)));
+    };
+    for &i in visible
+        .iter()
+        .filter(|&&i| controls[i].meta.module.is_empty())
+    {
+        row(ui, &mut drawn, i);
+    }
+    let mut modules: Vec<&str> = Vec::new();
+    for &i in &visible {
+        let module = &*controls[i].meta.module;
+        if !module.is_empty() && !modules.contains(&module) {
+            modules.push(module);
+        }
+    }
+    // Two panels in one window may share a module name.
+    ui.push_id(controls.as_ptr(), |ui| {
+        for module in modules {
+            drawn.headers.push(module.to_string());
+            egui::CollapsingHeader::new(module)
+                .default_open(visible.len() <= MODULES_OPEN_UP_TO)
+                .show(ui, |ui| {
+                    for &i in visible
+                        .iter()
+                        .filter(|&&i| &*controls[i].meta.module == module)
+                    {
+                        row(ui, &mut drawn, i);
+                    }
+                });
+        }
+    });
+    drawn
 }
 
 /// The plugin's `clap.context-menu` for the param at control `index`.
@@ -901,9 +1041,7 @@ fn draw_vst3_instrument_panel(
     });
     ui.separator();
     egui::ScrollArea::vertical().show(ui, |ui| {
-        for control in &handle.controls {
-            generic_control_row(ui, control, None);
-        }
+        generic_control_list(ui, &handle.controls, &|_| false, None, false);
     });
 }
 
@@ -973,15 +1111,17 @@ fn draw_generic_instrument_panel(
         let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
             track.with_clap_main_thread(|m| f(m));
         };
-        for (i, control) in handle.controls.iter().enumerate() {
-            if adsr_indices.as_ref().is_some_and(|idx| idx.contains(&i))
+        let drawn_above = |i: usize| {
+            adsr_indices.as_ref().is_some_and(|idx| idx.contains(&i))
                 || osc_flat_indices.contains(&i)
-            {
-                continue; // already drawn above
-            }
-            let menu = menu_supported.then_some((i, &call_main as MainThreadCall));
-            generic_control_row(ui, control, menu);
-        }
+        };
+        generic_control_list(
+            ui,
+            &handle.controls,
+            &drawn_above,
+            Some(&call_main),
+            menu_supported,
+        );
     });
 }
 
@@ -1380,12 +1520,13 @@ fn draw_effect_editor_window(
                                     |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
                                         slot.with_clap_main_thread(|m| f(m));
                                     };
-                                for (index, control) in slot.controls.iter().enumerate() {
-                                    let menu = slot
-                                        .context_menu_supported
-                                        .then_some((index, &call_main as MainThreadCall));
-                                    generic_control_row(ui, control, menu);
-                                }
+                                generic_control_list(
+                                    ui,
+                                    &slot.controls,
+                                    &|_| false,
+                                    Some(&call_main),
+                                    slot.context_menu_supported,
+                                );
                             });
                         }
                     },
@@ -3768,8 +3909,12 @@ mod generic_control_row_tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let menu = with_menu.then_some((3, &call_main as MainThreadCall));
-                    generic_control_row(ui, &control, menu);
+                    let clap = ClapRow {
+                        index: 3,
+                        call_main: &call_main,
+                        context_menu: with_menu,
+                    };
+                    generic_control_row(ui, &control, Some(clap));
                 });
             });
         }
@@ -3819,5 +3964,161 @@ mod undo_event_tests {
     fn a_cancelled_pair_leaves_no_entry() {
         assert_eq!(undo_depth_after(vec![BeginChange, CancelChange]), 0);
         assert_eq!(undo_depth_after(vec![CancelChange]), 0, "nothing to pop");
+    }
+}
+
+/// The generic panel's rows against the test probe, which declares one
+/// parameter per flag and an enum in `Probe/…` modules.
+#[cfg(test)]
+mod generic_control_list_tests {
+    use super::*;
+    use crate::clap_host::{instantiate, plugins_in_file, ClapEffect};
+    use std::cell::RefCell;
+
+    fn plugin(dir: &str, file: &str) -> crate::clap_host::ClapPluginInfo {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins")
+            .join(dir)
+            .join(file);
+        plugins_in_file(&path)
+            .into_iter()
+            .next()
+            .expect("committed")
+    }
+
+    fn probe() -> (Box<dyn effects::Effect>, Vec<effects::EffectControl>) {
+        instantiate(
+            &plugin("slimphonic_test_probe", "test_probe.clap"),
+            48_000,
+            512,
+        )
+        .expect("loads")
+    }
+
+    fn draw(
+        controls: &[effects::EffectControl],
+        main: Option<&RefCell<&mut crate::clap_host::ClapMainThread>>,
+        frames: usize,
+    ) -> DrawnRows {
+        let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+            f(&mut main.unwrap().borrow_mut());
+        };
+        let ctx = egui::Context::default();
+        let mut drawn = DrawnRows::default();
+        for frame in 0..frames {
+            let input = egui::RawInput {
+                time: Some(frame as f64 * 0.05),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    drawn = generic_control_list(
+                        ui,
+                        controls,
+                        &|_| false,
+                        main.map(|_| &call_main as MainThreadCall),
+                        false,
+                    );
+                });
+            });
+        }
+        drawn
+    }
+
+    #[test]
+    fn each_flag_gets_its_widget_and_hidden_is_skipped_without_renumbering() {
+        let (_effect, controls) = probe();
+        let drawn = draw(&controls, None, 2);
+        use RowKind::*;
+        assert_eq!(
+            drawn.rows,
+            [
+                (0, Slider),
+                (2, ReadOnly),
+                (3, Bypass),
+                (4, Slider),
+                (5, Stepped),
+                (6, Stepped),
+                (7, Stepped)
+            ],
+            "index 1 (Hidden) is absent, every other row keeps its index"
+        );
+        assert_eq!(controls.len(), 8);
+        assert_eq!(controls[1].name, "Hidden");
+        assert_eq!(controls[6].name, "Shape");
+    }
+
+    #[test]
+    fn modules_become_headers_and_a_moduleless_plugin_stays_flat() {
+        let (_effect, controls) = probe();
+        let drawn = draw(&controls, None, 1);
+        assert_eq!(
+            drawn.headers,
+            ["Probe/Flags", "Probe/Enum", "Probe/Control"]
+        );
+        let plain: Vec<_> = ["A", "B"]
+            .iter()
+            .map(|n| {
+                effects::EffectControl::new(
+                    n.to_string(),
+                    Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+                    0.0,
+                    1.0,
+                    0.0,
+                )
+            })
+            .collect();
+        let drawn = draw(&plain, None, 1);
+        assert!(drawn.headers.is_empty());
+        assert_eq!(drawn.rows.len(), 2);
+    }
+
+    #[test]
+    fn an_enum_shows_the_plugin_text_and_asks_once_per_value() {
+        let (mut effect, controls) = probe();
+        let main = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .unwrap()
+            .main_thread_mut()
+            .unwrap();
+        controls[6].value.set(1.0);
+        assert_eq!(main.param_text(6, 1.0).as_deref(), Some("Saw"));
+        assert_eq!(main.param_text(6, 1.0).as_deref(), Some("Saw"));
+        assert_eq!(main.text_queries, 1, "the second ask is a compare");
+        assert_eq!(main.param_text(6, 2.0).as_deref(), Some("Square"));
+        assert_eq!(main.text_queries, 2, "a new value is asked once");
+        let cell = RefCell::new(main);
+        draw(&controls, Some(&cell), 1);
+        let after_one_frame = cell.borrow().text_queries;
+        draw(&controls, Some(&cell), 4);
+        assert_eq!(
+            cell.borrow().text_queries,
+            after_one_frame,
+            "more frames over unchanged values ask the plugin nothing"
+        );
+    }
+
+    #[test]
+    fn the_parametric_eq_type_param_shows_its_names() {
+        let (mut effect, controls) = instantiate(
+            &plugin("slimphonic_parametric_eq", "parametric_eq.clap"),
+            48_000,
+            512,
+        )
+        .expect("loads");
+        let index = controls
+            .iter()
+            .position(|c| c.name == "Band 1 Type")
+            .expect("Band 1 Type");
+        assert!(row_kind(controls[index].meta.flags) == RowKind::Stepped);
+        let main = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .unwrap()
+            .main_thread_mut()
+            .unwrap();
+        assert_eq!(main.param_text(index, 0.0).as_deref(), Some("Off"));
+        assert_eq!(main.param_text(index, 5.0).as_deref(), Some("Peaking"));
     }
 }

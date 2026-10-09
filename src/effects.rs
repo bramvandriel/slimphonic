@@ -256,10 +256,8 @@ pub(crate) fn find_control<'a>(
 /// bitfield: the generic panel picks its widget from it and the
 /// automation target list leaves out what automation can't drive.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code)] // the generic panel and target list read these next
 pub struct ControlFlags(u8);
 
-#[allow(dead_code)]
 impl ControlFlags {
     const HIDDEN: u8 = 1;
     const READ_ONLY: u8 = 1 << 1;
@@ -321,6 +319,8 @@ impl ControlFlags {
     pub fn bypass(self) -> bool {
         self.0 & Self::BYPASS != 0
     }
+    /// Declared but nothing draws it differently yet.
+    #[allow(dead_code)]
     pub fn periodic(self) -> bool {
         self.0 & Self::PERIODIC != 0
     }
@@ -339,7 +339,6 @@ impl ControlFlags {
 /// `EffectControl`; a control's position in its list is its identity
 /// whatever these say (hiding or grouping never renumbers).
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub struct ControlMeta {
     /// The plugin's `module` path ("Osc/Filter"); empty when it has none.
     pub module: Arc<str>,
