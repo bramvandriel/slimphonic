@@ -14,9 +14,8 @@ use eframe::egui;
 use super::list_click::list_click;
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
-    adsr_cluster_format, adsr_indices, commit_control_edit, draw_adsr_knob_cluster,
-    knob_control_ui, percent_of_control, picker_popup, right_aligned_knob, tab_strip, AdsrLabels,
-    KnobFormat, KnobSize, PILL_HEIGHT, TAB_STRIP_HEIGHT,
+    adsr_cluster_format, adsr_indices, commit_control_edit, knob_control_ui, picker_popup,
+    right_aligned_knob, tab_strip, KnobFormat, KnobSize, PILL_HEIGHT, TAB_STRIP_HEIGHT,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
@@ -24,7 +23,6 @@ use crate::param_undo::{GestureInput, ParamUndo};
 use crate::{
     blend_color, effects, name_color, parameters, theme, truncate_label, AnyPluginInfo,
     ClapInstrumentHandle, DragPayload, InstrumentSlot, RouteTarget, SlimphonicApp,
-    Vst3InstrumentHandle,
 };
 
 fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
@@ -271,6 +269,7 @@ fn generic_control_row(
     ui: &mut egui::Ui,
     control: &effects::EffectControl,
     clap: Option<ClapRow>,
+    name_width: Option<f32>,
 ) -> egui::Response {
     let text_of = |value: f32| -> Option<String> {
         let clap = clap?;
@@ -279,7 +278,19 @@ fn generic_control_row(
         text
     };
     let row = ui.horizontal(|ui| {
-        let label = ui.add(egui::Label::new(&*control.name()).truncate());
+        let name = egui::RichText::new(&*control.name()).weak();
+        let label = match name_width {
+            // One column for every row of the list, so the widgets line up.
+            Some(width) => {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, ui.spacing().interact_size.y),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| ui.add(egui::Label::new(name).truncate()),
+                )
+                .inner
+            }
+            None => ui.add(egui::Label::new(name).truncate()),
+        };
         let before = control.value.get();
         let mut value = before;
         let (min, max) = (control.min(), control.max());
@@ -329,6 +340,29 @@ fn generic_control_row(
     row.response
 }
 
+/// Widest a generic panel's name column grows; longer names truncate.
+const NAME_COLUMN_MAX: f32 = 200.0;
+
+/// The width of the widest visible control name, measured in the body font.
+fn name_column_width(ui: &egui::Ui, controls: &[effects::EffectControl], visible: &[usize]) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let widest = visible
+        .iter()
+        .map(|&i| {
+            ui.fonts(|f| {
+                f.layout_no_wrap(
+                    controls[i].name().to_string(),
+                    font.clone(),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x
+            })
+        })
+        .fold(0.0_f32, f32::max);
+    widest.min(NAME_COLUMN_MAX).ceil()
+}
+
 /// What `generic_control_list` put on screen.
 #[derive(Default)]
 pub(crate) struct DrawnRows {
@@ -357,13 +391,14 @@ fn generic_control_list(
     let visible: Vec<usize> = (0..controls.len())
         .filter(|&i| !controls[i].flags().hidden() && !skip(i))
         .collect();
+    let name_width = Some(name_column_width(ui, controls, &visible));
     let row = |ui: &mut egui::Ui, drawn: &mut DrawnRows, i: usize| {
         let clap = call_main.map(|call_main| ClapRow {
             index: i,
             call_main,
             context_menu,
         });
-        generic_control_row(ui, &controls[i], clap);
+        generic_control_row(ui, &controls[i], clap, name_width);
         drawn.rows.push((i, row_kind(controls[i].flags())));
     };
     for &i in visible
@@ -1053,11 +1088,12 @@ pub(crate) fn panel_knob_formats(
     let effect = plugin_id
         .filter(|_| !is_instrument)
         .and_then(effects::BundledEffectKind::from_plugin_id);
-    let draws_adsr_cluster = is_instrument
-        && !matches!(
-            instrument,
-            Some(BundledInstrumentKind::DrumKit | BundledInstrumentKind::Luthier)
-        );
+    // Only the two bundled panels with an envelope cluster draw one; the
+    // generic panel matches nothing by name.
+    let draws_adsr_cluster = matches!(
+        instrument,
+        Some(BundledInstrumentKind::TriadicSynth | BundledInstrumentKind::Sampler)
+    );
     if draws_adsr_cluster {
         let slots = adsr_indices(controls);
         for (slot, index) in slots.into_iter().flatten().enumerate() {
@@ -1197,109 +1233,54 @@ fn draw_instrument_panel(
             }
         }
         None => {
-            draw_generic_instrument_panel(ui, handle, track, test_note_held);
+            let menu_supported = track
+                .with_clap_main_thread(|m| m.context_menu_supported())
+                .unwrap_or(false);
+            let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+                track.with_clap_main_thread(|m| f(m));
+            };
+            draw_generic_panel(
+                ui,
+                &handle.controls,
+                None,
+                Some((track, test_note_held)),
+                Some(&call_main),
+                menu_supported,
+            );
         }
     }
 }
 
-/// The VST3 instrument's Generic-tab fallback (`draw_instrument_
-/// windows`' own `InstrumentSlot::Vst3` arm, behind `draw_native_gui_
-/// or_fallback` same as CLAP): a Test Note button plus one slider per
-/// control, no per-plugin layout. A plugin that reports a native
-/// `IPlugView` gets the Native tab instead.
-fn draw_vst3_instrument_panel(
+/// The Generic tab of every wrapper (CLAP or VST3 instrument, CLAP, VST3 or
+/// LADSPA effect): an instrument's Test Note button, then every parameter as one
+/// plain row in parameter order. Nothing is matched by name, so the look
+/// is the same whatever it wraps; `header_knob` is the control an effect's
+/// header already shows.
+fn draw_generic_panel(
     ui: &mut egui::Ui,
-    handle: &Arc<Vst3InstrumentHandle>,
-    track: &Arc<crate::audio::TrackHandle>,
-    test_note_held: &mut bool,
-) {
-    ui.horizontal(|ui| {
-        test_note_button(ui, track, test_note_held);
-    });
-    ui.separator();
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        generic_control_list(ui, &handle.controls, &|_| false, None, false);
-    });
-}
-
-/// The generic instrument panel: a press-and-hold Test Note button, the
-/// loaded sample's name if any, the ADSR cluster if the params match
-/// `ADSR_PARAM_NAMES`, and a slider for everything else.
-fn draw_generic_instrument_panel(
-    ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
-    track: &Arc<crate::audio::TrackHandle>,
-    test_note_held: &mut bool,
-) {
-    ui.horizontal(|ui| {
-        if let Some(name) = handle
-            .sample_path
-            .lock_ignore_poison()
-            .as_ref()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-        {
-            ui.label(format!("Sample: {name}"));
-        }
-        test_note_button(ui, track, test_note_held);
-    });
-    ui.separator();
-
-    let adsr_indices = adsr_indices(&handle.controls);
-    // Opt-in by name match, like the ADSR cluster: "Osc N Waveform"/
-    // "Osc N Level" pairs get the icon-picker-plus-level layout.
-    let osc_indices: Vec<(usize, usize)> = (1..=3u32)
-        .filter_map(|n| {
-            let wf = handle
-                .controls
-                .iter()
-                .position(|c| c.has_name(&format!("Osc {n} Waveform")))?;
-            let lvl = handle
-                .controls
-                .iter()
-                .position(|c| c.has_name(&format!("Osc {n} Level")))?;
-            Some((wf, lvl))
+    controls: &[effects::EffectControl],
+    header_knob: Option<usize>,
+    test_note: Option<(&crate::audio::TrackHandle, &mut bool)>,
+    call_main: Option<MainThreadCall>,
+    context_menu: bool,
+) -> DrawnRows {
+    if let Some((track, held)) = test_note {
+        ui.horizontal(|ui| {
+            test_note_button(ui, track, held);
+        });
+        ui.separator();
+    }
+    egui::ScrollArea::vertical()
+        .show(ui, |ui| {
+            generic_control_list(
+                ui,
+                controls,
+                &|i| header_knob == Some(i),
+                call_main,
+                context_menu,
+            )
         })
-        .collect();
-    let osc_flat_indices: Vec<usize> = osc_indices.iter().flat_map(|&(a, b)| [a, b]).collect();
-    let salt = Arc::as_ptr(handle) as usize;
-
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        if !osc_indices.is_empty() {
-            ui.horizontal(|ui| {
-                for (osc_num, &(wf_idx, lvl_idx)) in osc_indices.iter().enumerate() {
-                    draw_osc_control(
-                        ui,
-                        osc_num + 1,
-                        salt,
-                        &handle.controls[wf_idx],
-                        &handle.controls[lvl_idx],
-                    );
-                }
-            });
-            ui.separator();
-        }
-        if let Some(indices) = &adsr_indices {
-            draw_adsr_knob_cluster(ui, handle, indices, salt, AdsrLabels::Full, 1.0);
-            ui.separator();
-        }
-        let menu_supported = track
-            .with_clap_main_thread(|m| m.context_menu_supported())
-            .unwrap_or(false);
-        let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
-            track.with_clap_main_thread(|m| f(m));
-        };
-        let drawn_above = |i: usize| {
-            adsr_indices.as_ref().is_some_and(|idx| idx.contains(&i))
-                || osc_flat_indices.contains(&i)
-        };
-        generic_control_list(
-            ui,
-            &handle.controls,
-            &drawn_above,
-            Some(&call_main),
-            menu_supported,
-        );
-    });
+        .inner
 }
 
 /// The bundled TriadicSynth's oscillator waveforms, in its own
@@ -1425,38 +1406,6 @@ pub(crate) fn waveform_icon_button(
         ));
     }
     response
-}
-
-/// One oscillator's waveform-icon picker plus its Level knob.
-fn draw_osc_control(
-    ui: &mut egui::Ui,
-    osc_num: usize,
-    salt: usize,
-    waveform_control: &effects::EffectControl,
-    level_control: &effects::EffectControl,
-) {
-    ui.vertical(|ui| {
-        ui.label(format!("Osc {osc_num}"));
-        let current_wf = waveform_control.value.get().round() as u8;
-        ui.horizontal(|ui| {
-            for (name, val) in WAVEFORM_ICONS {
-                if waveform_icon_button(ui, val, current_wf == val)
-                    .on_hover_text(name)
-                    .clicked()
-                {
-                    parameters::apply_user_edit(waveform_control, val as f32);
-                }
-            }
-        });
-        knob_control_ui(
-            ui,
-            egui::Id::new((salt, "osclvl", osc_num)),
-            level_control,
-            KnobSize::L,
-            percent_of_control(level_control),
-        )
-        .on_hover_text("Level");
-    });
 }
 
 /// A bundled effect's default editor-window size, wrapper bar included.
@@ -1706,20 +1655,18 @@ fn draw_effect_editor_window(
                         } else if slot.controls.is_empty() {
                             ui.weak("No adjustable parameters.");
                         } else {
-                            let promoted = header_knob_index(&slot.controls);
-                            egui::ScrollArea::vertical().show(ui, |ui| {
-                                let call_main =
-                                    |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
-                                        slot.with_clap_main_thread(|m| f(m));
-                                    };
-                                generic_control_list(
-                                    ui,
-                                    &slot.controls,
-                                    &|i| promoted == Some(i),
-                                    Some(&call_main),
-                                    slot.context_menu_supported,
-                                );
-                            });
+                            let call_main =
+                                |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+                                    slot.with_clap_main_thread(|m| f(m));
+                                };
+                            draw_generic_panel(
+                                ui,
+                                &slot.controls,
+                                header_knob_index(&slot.controls),
+                                None,
+                                Some(&call_main),
+                                slot.context_menu_supported,
+                            );
                         }
                     },
                 );
@@ -3394,7 +3341,14 @@ fn draw_instrument_window(
                             viewport_id,
                             &slot_label,
                             |ui| {
-                                draw_vst3_instrument_panel(ui, handle, track_handle, test_note_held)
+                                draw_generic_panel(
+                                    ui,
+                                    &handle.controls,
+                                    None,
+                                    Some((track_handle, test_note_held)),
+                                    None,
+                                    false,
+                                );
                             },
                         );
                     }
@@ -3973,7 +3927,8 @@ mod knob_taper_tests {
         ];
         assert_eq!(
             seeded(None, true, &super::super::widgets::ADSR_PARAM_NAMES),
-            want
+            [Taper::Linear; 8],
+            "the generic panel draws no cluster, so a non-bundled synth gets no cluster tapers"
         );
         assert_eq!(
             seeded(
@@ -4261,7 +4216,7 @@ mod generic_control_row_tests {
                         call_main: &call_main,
                         context_menu: with_menu,
                     };
-                    generic_control_row(ui, &control, Some(clap));
+                    generic_control_row(ui, &control, Some(clap), None);
                 });
             });
         }
@@ -4666,5 +4621,137 @@ mod header_knob_tests {
         let slot = probe_effect_slot("Compressor", controls(&["Mix"]));
         assert_eq!(header_knob_index(&slot.controls), Some(0));
         assert!(effects::find_control(&slot.controls, "Mix").is_some());
+    }
+}
+
+/// The one generic panel: parameter order, no name-matched widgets.
+#[cfg(test)]
+mod generic_panel_tests {
+    use super::*;
+    use crate::ui::panel_probe::probe_controls_from;
+
+    /// The texts of one frame of the panel and what it drew.
+    fn draw(
+        controls: &[effects::EffectControl],
+        header_knob: Option<usize>,
+        track: Option<&crate::audio::TrackHandle>,
+    ) -> (DrawnRows, Vec<String>) {
+        let ctx = crate::fonts::context();
+        let mut drawn = DrawnRows::default();
+        let mut held = false;
+        let mut texts = Vec::new();
+        for frame in 0..2 {
+            let input = egui::RawInput {
+                time: Some(frame as f64 * 0.05),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    drawn = draw_generic_panel(
+                        ui,
+                        controls,
+                        header_knob,
+                        track.map(|t| (t, &mut held)),
+                        None,
+                        false,
+                    );
+                });
+            });
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+        }
+        (drawn, texts)
+    }
+
+    fn triadic_names() -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for n in 1..=3 {
+            names.push(format!("Osc {n} Waveform"));
+            names.push(format!("Osc {n} Level"));
+        }
+        names.extend(
+            super::super::widgets::ADSR_PARAM_NAMES
+                .iter()
+                .map(|n| n.to_string()),
+        );
+        names.push("Filter Cutoff".to_string());
+        names
+    }
+
+    fn named(names: &[String]) -> Vec<effects::EffectControl> {
+        probe_controls_from(names.iter().map(|n| (n.clone(), 0.0, 1.0, 0.5)))
+    }
+
+    #[test]
+    fn the_triadic_synth_lists_exactly_its_parameters_in_order() {
+        let names = triadic_names();
+        let controls = named(&names);
+        let (drawn, texts) = draw(&controls, None, None);
+        let indices: Vec<usize> = drawn.rows.iter().map(|(i, _)| *i).collect();
+        assert_eq!(indices, (0..names.len()).collect::<Vec<_>>());
+        let labels: Vec<&String> = texts.iter().filter(|t| names.contains(t)).collect();
+        assert_eq!(
+            labels,
+            names.iter().collect::<Vec<_>>(),
+            "row labels, in order"
+        );
+        for cluster_word in ["Osc 1", "Osc 2", "Osc 3", "Sample:"] {
+            assert!(
+                !texts.iter().any(|t| t == cluster_word),
+                "cluster widget {cluster_word:?} drawn: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_vst3_shaped_control_set_gets_plain_rows() {
+        let controls = named(&["Gain".to_string(), "Program".to_string()]);
+        controls[0].set_meta(effects::ControlMeta {
+            module: Arc::from(""),
+            flags: effects::ControlFlags::from_vst3(1),
+        });
+        controls[1].set_meta(effects::ControlMeta {
+            module: Arc::from(""),
+            flags: effects::ControlFlags::from_vst3(1 | 16),
+        });
+        let (drawn, _) = draw(&controls, None, None);
+        assert_eq!(drawn.rows, [(0, RowKind::Slider)], "hidden skipped");
+        assert!(drawn.headers.is_empty());
+    }
+
+    #[test]
+    fn an_effect_with_modules_groups_them_and_skips_the_header_knob() {
+        let controls = named(&["Mix".to_string(), "Drive".to_string(), "Tone".to_string()]);
+        let module = |m: &str| effects::ControlMeta {
+            module: Arc::from(m),
+            flags: effects::ControlFlags::DEFAULT,
+        };
+        controls[1].set_meta(module("Stage"));
+        controls[2].set_meta(module("Stage"));
+        let promoted = header_knob_index(&controls);
+        assert_eq!(promoted, Some(0));
+        let (drawn, _) = draw(&controls, promoted, None);
+        assert_eq!(drawn.headers, ["Stage"]);
+        let indices: Vec<usize> = drawn.rows.iter().map(|(i, _)| *i).collect();
+        assert_eq!(indices, [1, 2]);
+    }
+
+    #[test]
+    fn the_test_note_button_is_for_instruments_only() {
+        let controls = named(&["A".to_string()]);
+        let track = crate::audio::TrackHandle::new(1);
+        let (_, with) = draw(&controls, None, Some(&track));
+        assert!(with.iter().any(|t| t.contains("Test Note")), "{with:?}");
+        let (_, without) = draw(&controls, None, None);
+        assert!(
+            !without.iter().any(|t| t.contains("Test Note")),
+            "{without:?}"
+        );
     }
 }
