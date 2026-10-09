@@ -244,7 +244,33 @@ impl TestPlugin {
                     note(CLAP_EVENT_NOTE_ON, time, key, velocity)
                 }
                 Some(&TimedEvent::Off(time, key)) => note(CLAP_EVENT_NOTE_OFF, time, key, 0.0),
+                Some(&TimedEvent::Choke(time, key)) => note(CLAP_EVENT_NOTE_CHOKE, time, key, 0.0),
                 _ => note(CLAP_EVENT_NOTE_ON, 0, 0, 0.0),
+            });
+        let midis: [ClapEventMidi; MAX_TIMED_EVENTS] =
+            std::array::from_fn(|i| match events.get(i) {
+                Some(&TimedEvent::Midi(time, status, data1, data2)) => ClapEventMidi {
+                    header: ClapEventHeader {
+                        size: std::mem::size_of::<ClapEventMidi>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        event_type: CLAP_EVENT_MIDI,
+                        flags: 0,
+                    },
+                    port_index: 0,
+                    data: [status, data1, data2],
+                },
+                _ => ClapEventMidi {
+                    header: ClapEventHeader {
+                        size: std::mem::size_of::<ClapEventMidi>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        event_type: CLAP_EVENT_MIDI,
+                        flags: 0,
+                    },
+                    port_index: 0,
+                    data: [0; 3],
+                },
             });
         let params: [ClapEventParamValue; MAX_TIMED_EVENTS] =
             std::array::from_fn(|i| match events.get(i) {
@@ -254,6 +280,7 @@ impl TestPlugin {
         let headers: [*const ClapEventHeader; MAX_TIMED_EVENTS] =
             std::array::from_fn(|i| match events.get(i) {
                 Some(TimedEvent::Param(..)) => &params[i].header as *const ClapEventHeader,
+                Some(TimedEvent::Midi(..)) => &midis[i].header as *const ClapEventHeader,
                 _ => &notes[i].header as *const ClapEventHeader,
             });
         let list = HeaderList(&headers[..events.len()]);
@@ -420,6 +447,11 @@ pub enum TimedEvent {
     On(u32, i16, f64),
     /// `(frame, key)`.
     Off(u32, i16),
+    /// `(frame, key)`: a `CLAP_EVENT_NOTE_CHOKE`.
+    Choke(u32, i16),
+    /// `(frame, status, data1, data2)`: a raw 3-byte MIDI message (a CC,
+    /// a pitch bend).
+    Midi(u32, u8, u8, u8),
     /// `(frame, param id, value)`.
     Param(u32, u32, f64),
 }
@@ -525,11 +557,17 @@ pub fn whole_and_split(
 ) -> (StereoBlock, StereoBlock) {
     const BLOCK: usize = 256;
     let frame = |event: &TimedEvent| match *event {
-        TimedEvent::On(t, ..) | TimedEvent::Off(t, _) | TimedEvent::Param(t, ..) => t as usize,
+        TimedEvent::On(t, ..)
+        | TimedEvent::Off(t, _)
+        | TimedEvent::Choke(t, _)
+        | TimedEvent::Midi(t, ..)
+        | TimedEvent::Param(t, ..) => t as usize,
     };
     let at_zero = |event: &TimedEvent| match *event {
         TimedEvent::On(_, key, velocity) => TimedEvent::On(0, key, velocity),
         TimedEvent::Off(_, key) => TimedEvent::Off(0, key),
+        TimedEvent::Choke(_, key) => TimedEvent::Choke(0, key),
+        TimedEvent::Midi(_, status, data1, data2) => TimedEvent::Midi(0, status, data1, data2),
         TimedEvent::Param(_, id, value) => TimedEvent::Param(0, id, value),
     };
     let render = |split: bool| {
@@ -555,7 +593,8 @@ pub fn whole_and_split(
 /// allocates nor frees on the processing thread, over blocks of noise
 /// input (an effect) or note-ons (an instrument) in which every parameter
 /// moves mid-block, alternating between its default and 70 % of its
-/// range, and a `reset` now and then.
+/// range, and a `reset` now and then. An instrument also gets blocks of
+/// note-offs, a choke, a mod-wheel CC and a pitch bend.
 ///
 /// The calling test binary must install `alloc_counter::CountingAllocator`
 /// as its global allocator; this checks that it counts.
@@ -606,6 +645,16 @@ pub fn assert_process_never_allocates(
     let mut block = |n: usize| {
         if is_instrument && n.is_multiple_of(4) {
             plugin.process(input, &mut l, &mut r, &[48, 55, 60, 64]);
+        } else if is_instrument && n % 4 == 1 {
+            let events = [
+                TimedEvent::Midi(10, 0xB0, 1, 90),
+                TimedEvent::Midi(20, 0xE0, 0, 100),
+                TimedEvent::Off(30, 48),
+                TimedEvent::Choke(40, 55),
+                TimedEvent::Off(50, 60),
+                TimedEvent::Midi(60, 0xE0, 0, 64),
+            ];
+            plugin.process_timed(input, &mut l, &mut r, &events);
         } else {
             let events = if n.is_multiple_of(2) {
                 &to_defaults

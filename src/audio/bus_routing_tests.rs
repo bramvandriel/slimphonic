@@ -1613,6 +1613,14 @@ fn counter(harness: &MixHarness, name: &str) -> u64 {
         .unwrap()
 }
 
+/// `dropout_total` without `overrun_blocks`, which times a block against
+/// the wall clock and so trips on a loaded full test run; every other
+/// counter must still be zero.
+fn dropout_total_except_overruns(harness: &MixHarness) -> u64 {
+    let snapshot = harness.dropouts.snapshot();
+    dropout_total(&snapshot) - counter(harness, "overrun_blocks")
+}
+
 #[test]
 fn a_busy_instrument_counts_one_lost_instrument_block() {
     let track = TrackHandle::new(0);
@@ -1620,13 +1628,16 @@ fn a_busy_instrument_counts_one_lost_instrument_block() {
     track.set_routes_to_master(true);
     let harness = MixHarness::new(vec![track.clone()]);
     harness.render_block();
-    // Not `dropout_total`: `overrun_blocks` times the block against the
-    // wall clock, which a loaded full test run can exceed.
-    assert_eq!(counter(&harness, "lost_instrument_lock"), 0);
+    assert_eq!(dropout_total_except_overruns(&harness), 0);
 
     let _busy = track.instrument.lock_for_test();
     harness.render_block();
     assert_eq!(counter(&harness, "lost_instrument_lock"), 1);
+    assert_eq!(
+        dropout_total_except_overruns(&harness),
+        1,
+        "nothing else was lost"
+    );
 }
 
 #[test]

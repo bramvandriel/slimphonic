@@ -4050,13 +4050,13 @@ mod central_panel_smoke_tests {
             .sum()
     }
 
-    /// Every placed clip's body centre on screen, from the real layout,
-    /// in track order.
-    fn placement_centres(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Pos2> {
+    /// Every placed clip's `(left x, right x, lane centre y)` on screen,
+    /// from the real layout, in track order.
+    fn placement_spans(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<(f32, f32, f32)> {
         let probe = layout_at(app, ctx, 1200.0);
         let view = view_of(app);
         let beats_per_bar = app.time_sig_num as f32;
-        let mut centres = Vec::new();
+        let mut spans = Vec::new();
         for (track, (_, lane)) in app.tracks.iter().zip(&probe.rows) {
             let midi = track.midi_instances.iter().map(|c| {
                 let length = c.effective_length(&app.midi_library, beats_per_bar);
@@ -4071,11 +4071,30 @@ mod central_panel_smoke_tests {
                 .iter()
                 .map(|c| (c.start_beat, c.effective_length(&app.automation_library)));
             for (start, length) in midi.chain(samples).chain(automation) {
-                let x = view.beat_to_x(*lane, start + length / 2.0);
-                centres.push(egui::pos2(x, lane.center().y));
+                spans.push((
+                    view.beat_to_x(*lane, start),
+                    view.beat_to_x(*lane, start + length),
+                    lane.center().y,
+                ));
             }
         }
-        centres
+        spans
+    }
+
+    /// Every placed clip's body centre on screen, in track order.
+    fn placement_centres(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Pos2> {
+        placement_spans(app, ctx)
+            .into_iter()
+            .map(|(left, right, y)| egui::pos2((left + right) / 2.0, y))
+            .collect()
+    }
+
+    /// A point inside each end of every placed clip, in its edge-grab zone.
+    fn placement_edge_points(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<egui::Pos2> {
+        placement_spans(app, ctx)
+            .into_iter()
+            .flat_map(|(left, right, y)| [egui::pos2(left + 1.5, y), egui::pos2(right - 1.5, y)])
+            .collect()
     }
 
     fn lost_glyph_rect(ctx: &egui::Context, id: u64) -> Option<egui::Rect> {
@@ -4370,6 +4389,43 @@ mod central_panel_smoke_tests {
         let before_libraries = libraries(&app);
         let centres = placement_centres(&mut app, &ctx);
         assert_eq!(centres.len(), 4, "one placement of every kind");
+
+        // Presses that hit no placement body remove nothing: empty lane
+        // far from any clip, and just outside each end of
+        // the first (MIDI) placement, past its edge-grab zone.
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let view = view_of(&app);
+        let lane = probe.rows[0].1;
+        let clip = &app.tracks[0].midi_instances[0];
+        let length = clip.effective_length(&app.midi_library, app.time_sig_num as f32);
+        let (left, right) = (
+            view.beat_to_x(lane, clip.start_beat),
+            view.beat_to_x(lane, clip.start_beat + length),
+        );
+        let y = lane.center().y;
+        let misses = [
+            egui::pos2(lane.right() - 10.0, y),
+            egui::pos2(left - 6.0, y),
+            egui::pos2(right + 6.0, y),
+        ];
+        for pos in misses {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let (count, depth) = (placement_count(&app), app.app_undo_stack.len());
+            frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(pos), press(true)],
+            );
+            frame(&mut app, &ctx, vec![press(false)]);
+            frame(&mut app, &ctx, Vec::new());
+            assert_eq!(placement_count(&app), count, "nothing removed at {pos:?}");
+            assert_eq!(app.app_undo_stack.len(), depth, "no undo step at {pos:?}");
+        }
         for pos in centres {
             let press = |pressed| egui::Event::PointerButton {
                 pos,
@@ -4545,7 +4601,7 @@ mod central_panel_smoke_tests {
         let ctx = egui::Context::default();
         // Every row's centre line (the ruler, each track, the add row):
         // every header control, the lane every 80 px, and every placed
-        // clip's body.
+        // clip's body, plus each clip's two edge-grab zones.
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let mut points = Vec::new();
         let rows = std::iter::once(probe.ruler)
@@ -4558,6 +4614,7 @@ mod central_panel_smoke_tests {
             points.extend(header.chain(lane).map(|x| egui::pos2(x as f32, y)));
         }
         points.extend(placement_centres(&mut app, &ctx));
+        points.extend(placement_edge_points(&mut app, &ctx));
         for &pos in &points {
             frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
         }

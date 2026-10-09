@@ -17,6 +17,11 @@
 
 mod gui;
 
+/// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
+#[cfg(test)]
+#[global_allocator]
+static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
+
 use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
@@ -377,6 +382,16 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
 }
 
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);
+
+#[cfg(test)]
+mod alloc_tests {
+    /// Once warmed up, `process` neither allocates nor frees, with every
+    /// param moving mid-block.
+    #[test]
+    fn process_neither_allocates_nor_frees() {
+        clap_test_host::assert_process_never_allocates(&super::clap_entry, super::PLUGIN_ID, false);
+    }
+}
 
 #[cfg(test)]
 mod tests {

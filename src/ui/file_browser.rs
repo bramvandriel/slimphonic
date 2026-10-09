@@ -2986,6 +2986,19 @@ mod truncating_label_tests {
              text actually elides"
         );
     }
+
+    /// The control for the test above: a widget of our own that hangs two
+    /// tooltips on one response does count 2, so a count of 1 above means
+    /// something.
+    #[test]
+    fn the_tooltip_counter_sees_two_stacked_tooltips() {
+        let stacked = open_tooltip_layer_count(|ui| {
+            ui.label("short")
+                .on_hover_text("first")
+                .on_hover_text("second")
+        });
+        assert_eq!(stacked, 2, "two on_hover_text calls stack two tooltips");
+    }
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ raw-window-handle = "0.6"
 [dev-dependencies]
 # tests/clap_loading.rs dlopens the built .so through the raw entry point.
 libloading = "0.8"
+alloc_counter = { path = "../../crates/alloc_counter" }
 clap_test_host = { path = "../../crates/clap_test_host" }
 
 [profile.release]
