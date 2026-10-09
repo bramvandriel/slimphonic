@@ -154,7 +154,11 @@ pub(crate) fn grid_option_label(division: u32) -> String {
 /// wall-clock timer, independent of the transport.
 struct ClipPreview {
     clip_id: u64,
+    /// The track the clip previews on: an Instrument, or a Group whose
+    /// instruments all sound.
     track_id: u64,
+    /// Each instrument that target plays through.
+    handles: Vec<Arc<audio::TrackHandle>>,
     /// `SlimphonicApp::ui_time` when the current loop iteration's beat 0
     /// last occurred.
     loop_start_time: f64,
@@ -1115,7 +1119,7 @@ struct SlimphonicApp {
     /// Per open piano roll (by clip id), the key-column key the mouse
     /// holds and the track that got its note-on, so the note-off reaches
     /// the same instrument (see `app_clip_preview::step_held_piano_key`).
-    piano_keys_held: std::collections::HashMap<u64, (Arc<audio::TrackHandle>, u8)>,
+    piano_keys_held: std::collections::HashMap<u64, (Vec<Arc<audio::TrackHandle>>, u8)>,
     /// When any instrument GUI was last destroyed, for the recreate
     /// cooldown in `ui/effects_ui.rs`. Global, not per track: plugins
     /// share driver state (Vital's crash was inside the GPU driver).

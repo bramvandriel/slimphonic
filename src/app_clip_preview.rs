@@ -2,18 +2,70 @@
 //! the library/piano roll independent of the song transport (see
 //! `ClipPreview`).
 
+use std::sync::Arc;
+
 use eframe::egui;
 
+use crate::audio::TrackHandle;
 #[cfg(test)]
 use crate::InstrumentKind;
-use crate::{ClipPreview, SlimphonicApp};
+use crate::{ClipPreview, SlimphonicApp, Track};
+
+/// Most instruments one preview or piano-roll note reaches: a Group
+/// holding more previews its first ones (with a status-bar note), so a
+/// held key never fans out without bound.
+pub(crate) const MAX_PREVIEW_INSTRUMENTS: usize = 16;
+
+/// The Instrument tracks `target` sounds through (the track itself, or
+/// every Instrument below a Group), capped at `MAX_PREVIEW_INSTRUMENTS`,
+/// and how many there were before the cap.
+pub(crate) fn preview_instrument_ids(tracks: &[Track], target: u64) -> (Vec<u64>, usize) {
+    let is_group = tracks
+        .iter()
+        .any(|t| t.id == target && t.kind == crate::TrackKind::Group);
+    let mut ids = if is_group {
+        crate::track_hierarchy::instruments_below(tracks, target)
+    } else {
+        vec![target]
+    };
+    let total = ids.len();
+    ids.truncate(MAX_PREVIEW_INSTRUMENTS);
+    (ids, total)
+}
+
+/// A piano roll's track-dropdown entry for a placing track: a Group says
+/// how many instruments it plays.
+pub(crate) fn preview_target_label(tracks: &[Track], id: u64, name: &str) -> String {
+    let is_group = tracks
+        .iter()
+        .any(|t| t.id == id && t.kind == crate::TrackKind::Group);
+    if !is_group {
+        return name.to_string();
+    }
+    let n = crate::track_hierarchy::instruments_below(tracks, id).len();
+    format!("{name} ({n} instrument{})", if n == 1 { "" } else { "s" })
+}
+
+impl ClipPreview {
+    fn note_on(&self, pitch: u8, velocity: u8) {
+        for handle in &self.handles {
+            handle.note_on(pitch, velocity);
+        }
+    }
+
+    fn note_off(&self, pitch: u8) {
+        for handle in &self.handles {
+            handle.note_off(pitch);
+        }
+    }
+}
 
 impl SlimphonicApp {
-    /// Which track's instrument a piano roll's preview and note-entry ring
-    /// use: the clip's dropdown override if still valid, else the first
-    /// track placing it. A Group placing it plays through the first
-    /// Instrument below it (`audible_track_for`); `None` if unplaced or
-    /// that Group holds no instrument.
+    /// The track a piano roll's preview and note entry play through: the
+    /// clip's dropdown override if still valid, else the first track
+    /// placing it. An Instrument track, or a Group with instruments below
+    /// it (`preview_handles` expands that to every one of them); `None` if
+    /// unplaced or the Group holds no instrument.
     pub(crate) fn resolved_preview_track_id(&self, clip_id: u64) -> Option<u64> {
         let explicit = self
             .midi_library
@@ -21,31 +73,29 @@ impl SlimphonicApp {
             .find(|c| c.id == clip_id)
             .and_then(|c| c.preview_track_id);
         let places = |c: &&crate::Track| c.midi_instances.iter().any(|i| i.midi_id == clip_id);
+        let audible = |id: u64| crate::track_hierarchy::accepts_midi_clips(&self.tracks, id);
         explicit
-            .filter(|&id| self.tracks.iter().any(|c| c.id == id && places(&c)))
-            .and_then(|id| self.audible_track_for(id))
+            .filter(|&id| self.tracks.iter().any(|c| c.id == id && places(&c)) && audible(id))
             .or_else(|| {
                 self.tracks
                     .iter()
                     .filter(places)
-                    .find_map(|c| self.audible_track_for(c.id))
+                    .map(|c| c.id)
+                    .find(|&id| audible(id))
             })
     }
 
-    /// The track whose instrument sounds for track `id`'s clips: itself, or
-    /// for a Group the first Instrument track below it.
-    fn audible_track_for(&self, id: u64) -> Option<u64> {
-        if self
-            .tracks
-            .iter()
-            .any(|t| t.id == id && t.kind == crate::TrackKind::Group)
-        {
-            crate::track_hierarchy::instruments_below(&self.tracks, id)
-                .first()
-                .copied()
-        } else {
-            Some(id)
-        }
+    /// The live-event handle of every instrument `target` sounds through
+    /// (itself, or each Instrument below a Group; at most
+    /// `MAX_PREVIEW_INSTRUMENTS`). Each handle has its own event ring, so
+    /// a note goes to all of them with no shared audio-thread state.
+    pub(crate) fn preview_handles(&self, target: u64) -> Vec<Arc<TrackHandle>> {
+        preview_instrument_ids(&self.tracks, target)
+            .0
+            .into_iter()
+            .filter_map(|id| self.tracks.iter().find(|t| t.id == id))
+            .map(|t| t.track.clone())
+            .collect()
     }
 
     /// Starts (or restarts) `ClipPreview` for `clip_id`; a no-op if
@@ -64,9 +114,16 @@ impl SlimphonicApp {
         let Some(track_id) = self.resolved_preview_track_id(clip_id) else {
             return;
         };
+        let (_, total) = preview_instrument_ids(&self.tracks, track_id);
+        if total > MAX_PREVIEW_INSTRUMENTS {
+            self.status_message = Some(format!(
+                "Previewing the first {MAX_PREVIEW_INSTRUMENTS} of {total} instruments in this Group."
+            ));
+        }
         self.clip_preview = Some(ClipPreview {
             clip_id,
             track_id,
+            handles: self.preview_handles(track_id),
             loop_start_time: self.ui_time,
             cursor_beat: -0.001,
             sounding: Vec::new(),
@@ -77,10 +134,8 @@ impl SlimphonicApp {
     /// `clip_preview`, if any is active. Safe to call unconditionally.
     pub(crate) fn stop_clip_preview(&mut self) {
         if let Some(preview) = self.clip_preview.take() {
-            if let Some(track) = self.tracks.iter().find(|c| c.id == preview.track_id) {
-                for &(pitch, _) in &preview.sounding {
-                    track.track.note_off(pitch);
-                }
+            for &(pitch, _) in &preview.sounding {
+                preview.note_off(pitch);
             }
         }
     }
@@ -174,9 +229,9 @@ impl SlimphonicApp {
         let Some(mut preview) = self.clip_preview.take() else {
             return;
         };
-        let (Some(clip), Some(track)) = (
+        let (Some(clip), true) = (
             self.midi_library.iter().find(|c| c.id == preview.clip_id),
-            self.tracks.iter().find(|c| c.id == preview.track_id),
+            self.tracks.iter().any(|c| c.id == preview.track_id),
         ) else {
             self.clip_preview = None;
             return;
@@ -203,7 +258,7 @@ impl SlimphonicApp {
             // Reached the end with no loop point to repeat — stop
             // cleanly rather than wrapping back to the start.
             for &(pitch, _) in &preview.sounding {
-                track.track.note_off(pitch);
+                preview.note_off(pitch);
             }
             self.clip_preview = None;
             return;
@@ -212,21 +267,23 @@ impl SlimphonicApp {
         if wrapped {
             for n in &clip.notes {
                 if n.start_beat > preview.cursor_beat && n.start_beat < loop_end {
-                    track.track.note_on(n.note, n.velocity);
+                    preview.note_on(n.note, n.velocity);
                     preview
                         .sounding
                         .push((n.note, n.start_beat + n.length_beats));
                 }
             }
             for &(pitch, _) in &preview.sounding {
-                track.track.note_off(pitch);
+                preview.note_off(pitch);
             }
             preview.sounding.clear();
         } else {
             preview.sounding.retain(|&(pitch, off_beat)| {
                 let done = off_beat <= cur_beat;
                 if done {
-                    track.track.note_off(pitch);
+                    for handle in &preview.handles {
+                        handle.note_off(pitch);
+                    }
                 }
                 !done
             });
@@ -238,7 +295,7 @@ impl SlimphonicApp {
                 n.start_beat > preview.cursor_beat && n.start_beat <= cur_beat
             };
             if onset {
-                track.track.note_on(n.note, n.velocity);
+                preview.note_on(n.note, n.velocity);
                 preview
                     .sounding
                     .push((n.note, n.start_beat + n.length_beats));

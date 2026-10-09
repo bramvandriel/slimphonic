@@ -1489,9 +1489,117 @@ mod group_midi_tests {
     }
 
     #[test]
-    fn a_groups_clip_previews_on_the_first_instrument_below() {
-        let (mut app, group, a, _b, clip) = grouped_pair();
+    fn a_groups_clip_previews_on_the_group_itself() {
+        let (mut app, group, _a, _b, clip) = grouped_pair();
         app.create_midi_instance(group, clip, 0.0);
-        assert_eq!(app.resolved_preview_track_id(clip), Some(app.tracks[a].id));
+        assert_eq!(
+            app.resolved_preview_track_id(clip),
+            Some(app.tracks[group].id)
+        );
+    }
+
+    fn drain(app: &SlimphonicApp, idx: usize) -> Vec<crate::live_events::LiveEvent> {
+        std::iter::from_fn(|| app.tracks[idx].track.pop_live_event()).collect()
+    }
+
+    #[test]
+    fn previewing_a_groups_clip_sounds_every_instrument_below_and_not_the_group() {
+        use crate::live_events::LiveEvent::NoteOn;
+        let (mut app, group, a, b, clip) = grouped_pair();
+        app.create_midi_instance(group, clip, 0.0);
+        app.start_clip_preview(clip);
+        app.ui_time += 1.0; // 2 beats at 120 bpm: past the note at beat 1
+        app.step_clip_preview(&egui::Context::default());
+        let on = vec![NoteOn {
+            note: 60,
+            velocity: 100,
+        }];
+        assert_eq!(drain(&app, a), on);
+        assert_eq!(drain(&app, b), on);
+        assert!(drain(&app, group).is_empty());
+    }
+
+    #[test]
+    fn an_instrument_target_previews_on_exactly_one_track() {
+        let (mut app, _group, a, b, clip) = grouped_pair();
+        app.create_midi_instance(a, clip, 0.0);
+        let target = app.resolved_preview_track_id(clip).unwrap();
+        assert_eq!(target, app.tracks[a].id);
+        let handles = app.preview_handles(target);
+        assert_eq!(handles.len(), 1);
+        assert!(std::sync::Arc::ptr_eq(&handles[0], &app.tracks[a].track));
+        assert!(!std::sync::Arc::ptr_eq(&handles[0], &app.tracks[b].track));
+    }
+
+    #[test]
+    fn the_dropdown_names_a_group_with_its_instrument_count() {
+        let (app, group, a, _b, _clip) = grouped_pair();
+        let name = app.tracks[group].name.clone();
+        assert_eq!(
+            crate::app_clip_preview::preview_target_label(&app.tracks, app.tracks[group].id, &name),
+            format!("{name} (2 instruments)")
+        );
+        assert_eq!(
+            crate::app_clip_preview::preview_target_label(&app.tracks, app.tracks[a].id, "Piano"),
+            "Piano"
+        );
+    }
+
+    #[test]
+    fn a_group_of_many_instruments_previews_the_first_sixteen_and_says_so() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let ids: Vec<u64> = (0..18)
+            .map(|_| {
+                let i = app.add_empty_instrument_track();
+                app.tracks[i].id
+            })
+            .collect();
+        let group = app.group_tracks(&ids).expect("grouped");
+        let (capped, total) = crate::app_clip_preview::preview_instrument_ids(&app.tracks, group);
+        assert_eq!((capped.len(), total), (16, 18));
+        assert_eq!(capped, ids[..16].to_vec());
+        app.midi_library
+            .push(midi_clip::MidiClip::new(7, "Clip".to_string()));
+        let group_idx = app.tracks.iter().position(|t| t.id == group).unwrap();
+        app.create_midi_instance(group_idx, 7, 0.0);
+        app.start_clip_preview(7);
+        assert!(app
+            .status_message
+            .as_deref()
+            .is_some_and(|m| m.contains("16 of 18")));
+    }
+
+    #[test]
+    fn a_piano_roll_key_reaches_every_instrument_of_a_group() {
+        use crate::live_events::LiveEvent::{NoteOff, NoteOn};
+        let (app, group, a, b, _clip) = grouped_pair();
+        let handles = app.preview_handles(app.tracks[group].id);
+        let mut held = None;
+        crate::app_clip_preview::step_held_piano_key(
+            &mut held,
+            Some((handles.clone(), 64)),
+            |x, y| x.len() == y.len(),
+            |ts, p| ts.iter().for_each(|t| t.note_on(p, 90)),
+            |ts, p| ts.iter().for_each(|t| t.note_off(p)),
+        );
+        for idx in [a, b] {
+            assert_eq!(
+                drain(&app, idx),
+                vec![NoteOn {
+                    note: 64,
+                    velocity: 90
+                }]
+            );
+        }
+        crate::app_clip_preview::step_held_piano_key(
+            &mut held,
+            None,
+            |x, y| x.len() == y.len(),
+            |ts, p| ts.iter().for_each(|t| t.note_on(p, 90)),
+            |ts, p| ts.iter().for_each(|t| t.note_off(p)),
+        );
+        for idx in [a, b] {
+            assert_eq!(drain(&app, idx), vec![NoteOff { note: 64 }]);
+        }
     }
 }

@@ -2028,6 +2028,19 @@ impl SlimphonicApp {
             .iter()
             .filter(|c| c.show_piano_roll)
             .map(|c| (c.id, tracks_placing(tracks, c.id)))
+            // Only lanes that sound: a Group with no instrument can't audition.
+            .map(|(id, placing)| {
+                let audible = placing
+                    .into_iter()
+                    .filter(|(tid, _)| crate::track_hierarchy::accepts_midi_clips(tracks, *tid))
+                    .map(|(tid, name)| {
+                        let label =
+                            crate::app_clip_preview::preview_target_label(tracks, tid, &name);
+                        (tid, label)
+                    })
+                    .collect();
+                (id, audible)
+            })
             .collect();
 
         // Which clip the standalone preview is playing, for its playhead.
@@ -2093,9 +2106,16 @@ impl SlimphonicApp {
             let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();
             let placements = placements_map.get(&midi_id).cloned().unwrap_or_default();
             let resolved_id = resolved_map.get(&midi_id).copied().flatten();
-            let preview_track = resolved_id
-                .and_then(|id| tracks.iter().find(|c| c.id == id))
-                .map(|c| c.track.clone());
+            let preview_tracks: Vec<std::sync::Arc<crate::audio::TrackHandle>> = resolved_id
+                .map(|id| {
+                    crate::app_clip_preview::preview_instrument_ids(tracks, id)
+                        .0
+                        .into_iter()
+                        .filter_map(|tid| tracks.iter().find(|c| c.id == tid))
+                        .map(|c| c.track.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
             let playhead_beat = preview_beat_for
                 .filter(|(id, _)| *id == midi_id)
                 .map(|(_, beat)| beat);
@@ -2145,13 +2165,13 @@ impl SlimphonicApp {
                         });
                         ui.separator();
                     }
-                    let preview_track_on = preview_track.clone();
-                    let preview_track_off = preview_track.clone();
+                    let preview_tracks_on = preview_tracks.clone();
+                    let preview_tracks_off = preview_tracks.clone();
                     // `clap.note-name` labels (a drum kit's "Kick"/"Snare"),
                     // from whichever track this clip previews through; empty
                     // means the default pitch labels.
-                    let note_name_overrides = preview_track
-                        .as_ref()
+                    let note_name_overrides = preview_tracks
+                        .first()
                         .map(|t| t.note_names_cached())
                         .unwrap_or_default();
                     let panel_result = piano_roll::draw_panel(
@@ -2170,12 +2190,12 @@ impl SlimphonicApp {
                             })
                         },
                         move |pitch, vel| {
-                            if let Some(t) = &preview_track_on {
+                            for t in &preview_tracks_on {
                                 t.note_on(pitch, vel);
                             }
                         },
                         move |pitch| {
-                            if let Some(t) = &preview_track_off {
+                            for t in &preview_tracks_off {
                                 t.note_off(pitch);
                             }
                         },
@@ -2188,10 +2208,14 @@ impl SlimphonicApp {
                         &mut held,
                         panel_result
                             .held_piano_key
-                            .and_then(|pitch| preview_track.clone().map(|t| (t, pitch))),
-                        std::sync::Arc::ptr_eq,
-                        |t, pitch| t.note_on(pitch, velocity),
-                        |t, pitch| t.note_off(pitch),
+                            .filter(|_| !preview_tracks.is_empty())
+                            .map(|pitch| (preview_tracks.clone(), pitch)),
+                        |a, b| {
+                            a.len() == b.len()
+                                && a.iter().zip(b).all(|(x, y)| std::sync::Arc::ptr_eq(x, y))
+                        },
+                        |ts, pitch| ts.iter().for_each(|t| t.note_on(pitch, velocity)),
+                        |ts, pitch| ts.iter().for_each(|t| t.note_off(pitch)),
                     );
                     if let Some(held) = held {
                         piano_keys_held.insert(midi_id, held);
@@ -2243,10 +2267,10 @@ impl SlimphonicApp {
         }
         // A key held in a window that closed, or whose clip is gone, would
         // otherwise ring forever.
-        self.piano_keys_held.retain(|id, (track, pitch)| {
+        self.piano_keys_held.retain(|id, (tracks, pitch)| {
             let keep = drawn_ids.contains(id) && !closed_ids.contains(id);
             if !keep {
-                track.note_off(*pitch);
+                tracks.iter().for_each(|t| t.note_off(*pitch));
             }
             keep
         });

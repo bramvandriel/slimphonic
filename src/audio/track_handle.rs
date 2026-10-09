@@ -563,6 +563,12 @@ impl TrackHandle {
             .push(crate::live_events::LiveEvent::NoteOn { note, velocity });
     }
 
+    /// Test hook: the oldest live event not yet drained by the callback.
+    #[cfg(test)]
+    pub(crate) fn pop_live_event(&self) -> Option<crate::live_events::LiveEvent> {
+        self.live_events.pop()
+    }
+
     pub fn note_off(&self, note: u8) {
         self.mark_note_off(note);
         self.live_events
