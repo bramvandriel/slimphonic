@@ -1149,3 +1149,13 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Select Surge XT: chips "Surge XT" / "Surge XT Effects" appear under
   the row (not in the inspector: a drag from another OS window can't reach
   the main window); drag each.
+
+## Visual tweaks W7: one plain Generic tab (2026-10-10)
+
+- [ ] Triadic Synth → Generic: Test Note button on top, then plain rows
+  (name in an aligned column, slider, value) in parameter order under the
+  module headers; no oscillator icons, no ADSR knobs, no sample line.
+- [ ] Surge XT, a VST3 instrument and a bundled effect's Generic tab look
+  the same; module headers fold; right-click on a CLAP row opens the
+  plugin's menu. (Enums are stepped sliders with the plugin's value text,
+  not pills.)
