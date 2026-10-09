@@ -856,3 +856,24 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   entries."; right-clicking the tabs or the preset field does nothing new.
 - [ ] If you have a HiDPI setup (or run once with WINIT_X11_SCALE_FACTOR=2):
   Vital's native editor opens sharp and the wrapper window fits it exactly.
+
+## Web catalogue C7: the Browser's fifth tab "Web" (2026-10-09)
+
+- [ ] The Browser pane is wider now: its minimum went from 120 to 245 pt so
+  five tabs fit (the old four already overflowed below ~192 pt). Check all
+  five tab titles read without overlap at the narrowest width, and that the
+  wider default doesn't crowd the Tracks pane on your screen.
+- [ ] Web tab: "Show all" toggle with an "N of M: editor's picks" line; rows
+  under Instruments / Effects / Both. Toggle it and type a filter: the
+  grouping goes flat and matches name, vendor and description. (All 12
+  entries are picks today, so Show all changes nothing yet.)
+- [ ] Double-click a small entry (Dragonfly Reverb, 2 MB): the row shows
+  "⬇ N %" with a thin accent bar, then "✔ 3.2.10"; the four Dragonfly plugins
+  then appear in the Effects tab without a restart, and load on a track.
+  Right-click offers Uninstall; after it, the files under ~/.clap are gone.
+- [ ] Vital's row shows an "Open vital.audio" button that opens your browser.
+- [ ] Cancel mid-download (double-click again, or the menu) → "cancelled",
+  nothing placed; Dismiss clears it. A failed row shows "⚠ failed" with the
+  reason on hover.
+- [ ] Not testable until a big entry exists (Cardinal, C12): the
+  "Download 1.1 GB?" dialog.
