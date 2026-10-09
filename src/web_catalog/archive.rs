@@ -13,8 +13,11 @@ use super::tools::{self, Member, MemberKind, Tool, ToolCtx};
 /// More listed members than this is not a plugin archive. The parsers stop at the same count,
 /// so a listing that reaches it may have been cut short and is refused too.
 pub(crate) const MAX_MEMBERS: usize = tools::MAX_LIST_ENTRIES;
-/// The declared uncompressed total may be at most this many times the archive's size.
-pub(crate) const MAX_EXPANSION_RATIO: u64 = 4;
+/// The declared uncompressed total may be at most this many times the archive's size. Real
+/// plugin releases go far past the usual 4: xz over unstripped binaries reaches 25
+/// (Dragonfly Reverb 3.2.10), so only a bomb-like ratio is refused here; `MAX_TOTAL_BYTES`
+/// bounds the rest.
+pub(crate) const MAX_EXPANSION_RATIO: u64 = 64;
 /// Whatever the archive's own size, never expand past this.
 pub(crate) const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 

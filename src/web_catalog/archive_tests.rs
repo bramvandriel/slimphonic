@@ -158,12 +158,12 @@ fn a_hit_not_named_like_a_plugin_is_refused() {
 }
 
 #[test]
-fn the_declared_total_is_capped_at_four_times_the_archive() {
-    assert_eq!(MAX_EXPANSION_RATIO, 4);
+fn the_declared_total_is_capped_at_sixty_four_times_the_archive() {
+    assert_eq!(MAX_EXPANSION_RATIO, 64);
     let plugins = globs(&["F.clap"]);
-    let ok = [file("F.clap", 2000), file("pad", 2000)];
+    let ok = [file("F.clap", 2000), file("pad", 62_000)];
     safe_members(&ok, &wanted(&plugins, &[])).unwrap();
-    let too_big = [file("F.clap", 2000), file("pad", 2001)];
+    let too_big = [file("F.clap", 2000), file("pad", 62_001)];
     let why = safe_members(&too_big, &wanted(&plugins, &[])).unwrap_err();
     assert!(why.contains("expand"), "{why}");
 }
