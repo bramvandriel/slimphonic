@@ -315,6 +315,25 @@ enum AnyPluginInfo {
     Vst3(Arc<vst3_host::Vst3PluginInfo>),
 }
 
+/// Every plugin of the three formats, as the Browser lists them: the one
+/// scan chain (start-up and `SlimphonicApp::rescan_plugins` both use it).
+fn scan_all_plugins() -> Vec<AnyPluginInfo> {
+    ladspa::scan_plugins()
+        .into_iter()
+        .map(|p| AnyPluginInfo::Ladspa(Arc::new(p)))
+        .chain(
+            clap_host::scan_plugins()
+                .into_iter()
+                .map(|p| AnyPluginInfo::Clap(Arc::new(p))),
+        )
+        .chain(
+            vst3_host::scan_plugins()
+                .into_iter()
+                .map(|p| AnyPluginInfo::Vst3(Arc::new(p))),
+        )
+        .collect()
+}
+
 /// Identity by path plus in-file id, so the Browser's selection
 /// highlight survives fresh scans.
 impl PartialEq for AnyPluginInfo {
@@ -459,7 +478,7 @@ const BUNDLED_TRIADIC_SYNTH_PATH: &str = concat!(
 const BUNDLED_TRIADIC_SYNTH_ID: &str = "com.slimphonic.triwave_synth";
 /// Slim Luthier, the physical-modelling string instrument. Found by the
 /// generic plugin scan like TriadicSynth (its directory is in
-/// `clap_host::default_search_paths`); the path is for loading it
+/// `clap_host::scan_roots`); the path is for loading it
 /// directly (the tests).
 #[cfg(test)]
 const BUNDLED_LUTHIER_PATH: &str = concat!(
@@ -1473,20 +1492,7 @@ impl SlimphonicApp {
             audio,
             audio_error,
             midi,
-            available_plugins: ladspa::scan_plugins()
-                .into_iter()
-                .map(|p| AnyPluginInfo::Ladspa(Arc::new(p)))
-                .chain(
-                    clap_host::scan_plugins()
-                        .into_iter()
-                        .map(|p| AnyPluginInfo::Clap(Arc::new(p))),
-                )
-                .chain(
-                    vst3_host::scan_plugins()
-                        .into_iter()
-                        .map(|p| AnyPluginInfo::Vst3(Arc::new(p))),
-                )
-                .collect(),
+            available_plugins: scan_all_plugins(),
             plugin_browser: ui::FileBrowser::new(),
             plugin_browser_cache: (PathBuf::new(), Vec::new()),
             sample_dir_cache: ui::SampleDirCache::default(),

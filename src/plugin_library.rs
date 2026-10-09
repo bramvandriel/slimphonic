@@ -41,3 +41,23 @@ impl std::ops::Deref for LeakedLibrary {
         &self.0
     }
 }
+
+/// Paths of VST3 libraries this process has kept open (they are never
+/// closed), so an install can tell a mapped file from an idle one.
+static KEPT_OPEN: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Records that `path` is open for the rest of the process.
+pub(crate) fn note_kept_open(path: &std::path::Path) {
+    use crate::lock::LockIgnorePoison;
+    let mut open = KEPT_OPEN.lock_ignore_poison();
+    if !open.iter().any(|p| p == path) {
+        open.push(path.to_path_buf());
+    }
+}
+
+/// Whether `note_kept_open` saw `path`.
+#[allow(dead_code)] // reached through `vst3_host::is_loaded`
+pub(crate) fn is_kept_open(path: &std::path::Path) -> bool {
+    use crate::lock::LockIgnorePoison;
+    KEPT_OPEN.lock_ignore_poison().iter().any(|p| p == path)
+}

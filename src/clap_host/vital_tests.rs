@@ -412,6 +412,7 @@ fn vital_audio_thread_allocations() {
         &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_triadic_synth/triadic_synth.clap"),
     )
+    .unwrap_or_default()
     .into_iter()
     .next()
     .expect("TriadicSynth");

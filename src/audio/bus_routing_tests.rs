@@ -2304,6 +2304,7 @@ fn a_reactivated_plugin_runs_at_the_new_sample_rate() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("plugins/slimphonic_sampler/sampler.clap");
     let info = crate::clap_host::plugins_in_file(&path)
+        .unwrap_or_default()
         .into_iter()
         .next()
         .expect("the bundled Sampler");
@@ -2344,6 +2345,7 @@ fn the_samplers_defaults_match_the_host_side_trigger_notes() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("plugins/slimphonic_sampler/sampler.clap");
     let info = crate::clap_host::plugins_in_file(&path)
+        .unwrap_or_default()
         .into_iter()
         .next()
         .expect("the bundled Sampler");
@@ -2680,6 +2682,7 @@ fn bench_song_tracks(new_track: impl Fn(u64) -> Arc<TrackHandle>) -> Vec<Arc<Tra
             .join(dir)
             .join(file);
         clap_host::plugins_in_file(&path)
+            .unwrap_or_default()
             .into_iter()
             .next()
             .unwrap_or_else(|| panic!("{file} loads"))

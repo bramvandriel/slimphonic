@@ -396,7 +396,11 @@ fn native_gui_live_docks_and_stays_visible() {
         return;
     }
     let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".clap/Vital.clap");
-    let Some(info) = plugins_in_file(&path).into_iter().next() else {
+    let Some(info) = plugins_in_file(&path)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+    else {
         eprintln!("skipping: Vital not installed in ~/.clap");
         return;
     };
@@ -496,6 +500,7 @@ fn instrument_swap_live_gives_each_plugin_its_own_view() {
         fn swap_to(&mut self, path: &std::path::Path) {
             let app = self.app.as_mut().unwrap();
             let info = plugins_in_file(path)
+                .unwrap_or_default()
                 .into_iter()
                 .find(|i| i.is_instrument())
                 .expect("an instrument");
@@ -721,6 +726,7 @@ fn hidden_editor_live_reopens_the_same_gui() {
         }
         fn info(path: &std::path::Path) -> crate::clap_host::ClapPluginInfo {
             plugins_in_file(path)
+                .unwrap_or_default()
                 .into_iter()
                 .find(|i| i.is_instrument())
                 .expect("an instrument")
@@ -934,7 +940,11 @@ fn native_gui_live_create_at_scale_two_keeps_physical_size() {
         return;
     }
     let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".clap/Vital.clap");
-    let Some(info) = plugins_in_file(&path).into_iter().next() else {
+    let Some(info) = plugins_in_file(&path)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+    else {
         eprintln!("skipping: Vital not installed in ~/.clap");
         return;
     };

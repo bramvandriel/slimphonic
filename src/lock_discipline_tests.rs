@@ -25,6 +25,7 @@ fn bundled(dir: &str, file: &str) -> Arc<clap_host::ClapPluginInfo> {
         .join(file);
     Arc::new(
         clap_host::plugins_in_file(&path)
+            .unwrap_or_default()
             .into_iter()
             .next()
             .unwrap_or_else(|| panic!("{file} loads")),

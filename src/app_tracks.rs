@@ -72,6 +72,17 @@ fn hidden_sampler_params() -> [(String, f32); 1] {
 }
 
 impl SlimphonicApp {
+    /// Walks the plugin directories again (CLAP and VST3; LADSPA stays as
+    /// scanned) and refreshes what the Browser lists, so a plugin copied
+    /// in while the app runs shows up without a restart. Tracks already
+    /// holding a plugin keep their loaded instance.
+    #[allow(dead_code)] // the Web tab calls it after an install
+    pub(crate) fn rescan_plugins(&mut self) {
+        clap_host::invalidate_scan_cache();
+        vst3_host::invalidate_scan_cache();
+        self.available_plugins = crate::scan_all_plugins();
+    }
+
     /// Selects just this track, deselecting Master and every other track.
     pub(crate) fn select_track(&mut self, idx: usize) {
         if let Some(track) = self.tracks.get(idx) {
@@ -1595,6 +1606,7 @@ mod app_instrument_flow_tests {
         let gate_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_gate/gate.clap");
         let info = clap_host::plugins_in_file(&gate_path)
+            .unwrap_or_default()
             .into_iter()
             .next()
             .expect("the bundled Gate");
@@ -3226,6 +3238,7 @@ mod instrument_swap_editor_tests {
 
     fn swap_to_clap(app: &mut SlimphonicApp, idx: usize, path: &Path) {
         let info = crate::clap_host::plugins_in_file(path)
+            .unwrap_or_default()
             .into_iter()
             .find(|i| i.is_instrument())
             .expect("an instrument in the file");

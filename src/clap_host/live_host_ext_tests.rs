@@ -19,7 +19,10 @@ fn installed_surge(file: &str) -> Option<ClapPluginInfo> {
         eprintln!("skipping: {} not installed", path.display());
         return None;
     }
-    plugins_in_file(&path).into_iter().next()
+    plugins_in_file(&path)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
 }
 
 fn installed_vital() -> Option<ClapPluginInfo> {

@@ -3,7 +3,7 @@
 use super::*;
 
 /// `~/.vst3` then the system dirs; no `VST3_PATH` yet.
-fn default_search_paths() -> Vec<PathBuf> {
+pub fn scan_roots() -> Vec<PathBuf> {
     let mut paths = vec![
         PathBuf::from("/usr/lib/vst3"),
         PathBuf::from("/usr/lib/x86_64-linux-gnu/vst3"),
@@ -29,41 +29,64 @@ pub struct Vst3PluginInfo {
     pub is_instrument: bool,
 }
 
-/// Every audio-module class under `default_search_paths`, cached for
-/// the process: the `is_instrument` probe instantiates every class, by
-/// far the most expensive scan of the three formats, and the test suite
-/// builds dozens of short-lived `SlimphonicApp`s.
-static SCAN_CACHE: std::sync::OnceLock<Vec<Vst3PluginInfo>> = std::sync::OnceLock::new();
+/// Every audio-module class under `scan_roots()`, cached for the process
+/// until `invalidate_scan_cache`: the `is_instrument` probe instantiates
+/// every class, by far the most expensive scan of the three formats, and
+/// the test suite builds dozens of short-lived `SlimphonicApp`s.
+static SCAN_CACHE: std::sync::Mutex<Option<Vec<Vst3PluginInfo>>> = std::sync::Mutex::new(None);
 
 pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
     SCAN_CACHE
-        .get_or_init(|| {
-            let mut found = Vec::new();
-            for root in default_search_paths() {
-                let Ok(entries) = std::fs::read_dir(&root) else {
+        .lock_ignore_poison()
+        .get_or_insert_with(|| scan_dirs(&scan_roots()))
+        .clone()
+}
+
+/// Forgets the cached scan; the next `scan_plugins` walks the disk again.
+#[allow(dead_code)] // called by `rescan_plugins`, unused until the Web tab
+pub fn invalidate_scan_cache() {
+    *SCAN_CACHE.lock_ignore_poison() = None;
+}
+
+/// Walks exactly `roots` (no cache, no environment). An unloadable
+/// bundle is skipped with one logged line.
+pub fn scan_dirs(roots: &[PathBuf]) -> Vec<Vst3PluginInfo> {
+    let mut found = Vec::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("vst3") {
+                continue;
+            }
+            let so_dir = path.join(BUNDLE_SO_SUBDIR);
+            let Ok(so_entries) = std::fs::read_dir(&so_dir) else {
+                continue;
+            };
+            for so_entry in so_entries.flatten() {
+                let so_path = so_entry.path();
+                if so_path.extension().and_then(|e| e.to_str()) != Some("so") {
                     continue;
-                };
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|e| e.to_str()) != Some("vst3") {
-                        continue;
-                    }
-                    let so_dir = path.join(BUNDLE_SO_SUBDIR);
-                    let Ok(so_entries) = std::fs::read_dir(&so_dir) else {
-                        continue;
-                    };
-                    for so_entry in so_entries.flatten() {
-                        let so_path = so_entry.path();
-                        if so_path.extension().and_then(|e| e.to_str()) == Some("so") {
-                            found.extend(plugins_in_file(&so_path));
-                        }
+                }
+                match plugins_in_file(&so_path) {
+                    Ok(plugins) => found.extend(plugins),
+                    Err(reason) => {
+                        eprintln!("VST3 scan: skipping {}: {reason}", so_path.display())
                     }
                 }
             }
-            found.sort_by_key(|p| p.name.to_lowercase());
-            found
-        })
-        .clone()
+        }
+    }
+    found.sort_by_key(|p| p.name.to_lowercase());
+    found
+}
+
+/// Whether this process already has `so_path` open (never replace it).
+#[allow(dead_code)] // the Web tab's install path uses it
+pub fn is_loaded(so_path: &std::path::Path) -> bool {
+    crate::plugin_library::is_kept_open(so_path)
 }
 
 /// Every VST3 class exported by one bundle `.so`. Deliberately never
@@ -71,30 +94,29 @@ pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
 /// un-leaked load-then-close here produced intermittent test-suite
 /// segfaults inside third-party plugin code, exactly as
 /// `clap_host::plugins_in_file` did before its fix.
-pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
+pub fn plugins_in_file(so_path: &std::path::Path) -> Result<Vec<Vst3PluginInfo>, String> {
     let mut found = Vec::new();
     // Held for the whole scan; see `VST3_ENTRY_LOCK`.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
-        let Ok(lib) = open_library_eager(so_path) else {
-            return found;
-        };
-        let Ok(module_entry) = lib.get::<ModuleEntryFn>(b"ModuleEntry\0") else {
-            return found;
-        };
+        let lib = open_library_eager(so_path).map_err(|e| e.to_string())?;
+        let module_entry = lib
+            .get::<ModuleEntryFn>(b"ModuleEntry\0")
+            .map_err(|e| e.to_string())?;
         // Must exist in a well-formed module, even though never called.
         if lib.get::<ModuleExitFn>(b"ModuleExit\0").is_err() {
-            return found;
+            return Err("no ModuleExit symbol".into());
         }
-        let Ok(get_factory) = lib.get::<GetPluginFactoryFn>(b"GetPluginFactory\0") else {
-            return found;
-        };
+        let get_factory = lib
+            .get::<GetPluginFactoryFn>(b"GetPluginFactory\0")
+            .map_err(|e| e.to_string())?;
         let raw = lib.into_raw();
         if !(module_entry)(raw) {
             // Init failed: nothing was activated, so closing is safe.
             let _ = libloading::os::unix::Library::from_raw(raw);
-            return found;
+            return Err("ModuleEntry failed".into());
         }
+        crate::plugin_library::note_kept_open(so_path);
         let factory_ptr = (get_factory)();
         if !factory_ptr.is_null() {
             let factory_obj = factory_ptr as *mut c_void;
@@ -120,7 +142,7 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Vec<Vst3PluginInfo> {
         }
         std::mem::forget(libloading::os::unix::Library::from_raw(raw));
     }
-    found
+    Ok(found)
 }
 
 /// Briefly instantiates `class_id`'s component to check for an event
@@ -147,4 +169,21 @@ unsafe fn class_has_event_input(
     (component_vtbl.terminate)(component_obj);
     release(component_obj);
     has_event_in
+}
+
+#[cfg(test)]
+mod scan_dirs_tests {
+    use super::*;
+
+    #[test]
+    fn plugins_in_file_explains_why_a_non_library_failed_and_is_not_loaded() {
+        let dir = std::env::temp_dir().join(format!("slimphonic_vst3_scan_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.so");
+        std::fs::write(&bad, b"not a library").unwrap();
+        assert!(!plugins_in_file(&bad).err().expect("must fail").is_empty());
+        assert!(!is_loaded(&bad));
+        assert!(scan_dirs(std::slice::from_ref(&dir)).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

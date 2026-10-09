@@ -95,7 +95,7 @@ fn every_bundled_plugin_processes_safely_while_the_main_thread_calls_in() {
 
     let plugins: Vec<ClapPluginInfo> = bundled_plugin_files()
         .iter()
-        .flat_map(|file| plugins_in_file(file))
+        .flat_map(|file| plugins_in_file(file).unwrap_or_default())
         .collect();
     assert!(plugins.len() >= 13, "expected every bundled plugin");
     for id in [SAMPLER_ID, DRUMKIT_ID, TRIADIC_SYNTH_ID] {

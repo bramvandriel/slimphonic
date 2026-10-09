@@ -103,6 +103,7 @@ impl SlimphonicApp {
             ));
         }
         let reverb = clap_host::plugins_in_file(Path::new(BUNDLED_REVERB_PATH))
+            .map_err(|e| format!("{BUNDLED_REVERB_PATH}: {e}"))?
             .into_iter()
             .next()
             .ok_or_else(|| format!("no plugin in {BUNDLED_REVERB_PATH}"))?;

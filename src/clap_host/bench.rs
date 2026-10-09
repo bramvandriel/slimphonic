@@ -44,6 +44,7 @@ fn plugin_path(dir: &str, file: &str, baseline: Option<&Path>) -> Option<PathBuf
 
 fn plugin_info(path: &Path) -> ClapPluginInfo {
     plugins_in_file(path)
+        .unwrap_or_default()
         .into_iter()
         .next()
         .unwrap_or_else(|| panic!("{} loads", path.display()))

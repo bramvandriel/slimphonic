@@ -18,6 +18,7 @@ pub(crate) fn probe_info() -> ClapPluginInfo {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("plugins/slimphonic_test_probe/test_probe.clap");
     plugins_in_file(&path)
+        .unwrap_or_default()
         .into_iter()
         .next()
         .unwrap_or_else(|| panic!("{} must load (it is committed)", path.display()))

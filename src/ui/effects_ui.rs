@@ -3540,6 +3540,7 @@ mod sidechain_picker_tests {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
         let info = crate::clap_host::plugins_in_file(&path)
+            .unwrap_or_default()
             .into_iter()
             .next()
             .expect("the bundled Wummsgeber");
@@ -4043,6 +4044,7 @@ mod generic_control_list_tests {
             .join(dir)
             .join(file);
         plugins_in_file(&path)
+            .unwrap_or_default()
             .into_iter()
             .next()
             .expect("committed")

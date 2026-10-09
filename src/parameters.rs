@@ -399,7 +399,11 @@ mod target_filter_tests {
     fn hidden_read_only_and_non_automatable_params_are_not_targets() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_test_probe/test_probe.clap");
-        let info = plugins_in_file(&path).into_iter().next().unwrap();
+        let info = plugins_in_file(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .unwrap();
         let (_effect, controls) = instantiate(&info, 48_000, 512).expect("loads");
         // A control with none of the flags at all.
         controls[5].set_meta(effects::ControlMeta {

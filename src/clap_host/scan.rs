@@ -30,22 +30,30 @@ fn bundled_plugin_dirs() -> Vec<PathBuf> {
     .collect()
 }
 
-/// Where installed CLAP plugins usually live — `$CLAP_PATH` if set
-/// (colon-separated, same convention as LADSPA_PATH), else `~/.clap` and
-/// `/usr/lib/clap`, the standard Linux locations from the CLAP spec.
-fn default_search_paths() -> Vec<PathBuf> {
-    if let Ok(p) = std::env::var("CLAP_PATH") {
-        if !p.is_empty() {
-            return std::env::split_paths(&p).collect();
-        }
+/// Where installed CLAP plugins usually live, in scan order: `$CLAP_PATH`
+/// if set (colon-separated, same convention as LADSPA_PATH; it also
+/// disables `~/.clap`), else the system dirs, the bundled dirs, then
+/// `~/.clap`. Order matters: `scan_dirs` keeps the first copy of an id.
+pub fn scan_roots() -> Vec<PathBuf> {
+    roots_for(
+        std::env::var("CLAP_PATH").ok().as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+    )
+}
+
+/// `scan_roots` with its environment passed in, so the rule is testable
+/// without touching the process environment.
+fn roots_for(clap_path: Option<&str>, home: Option<&std::path::Path>) -> Vec<PathBuf> {
+    if let Some(p) = clap_path.filter(|p| !p.is_empty()) {
+        return std::env::split_paths(p).collect();
     }
     let mut paths = vec![
         PathBuf::from("/usr/lib/clap"),
         PathBuf::from("/usr/local/lib/clap"),
     ];
     paths.extend(bundled_plugin_dirs());
-    if let Some(home) = std::env::var_os("HOME") {
-        paths.push(PathBuf::from(home).join(".clap"));
+    if let Some(home) = home {
+        paths.push(home.join(".clap"));
     }
     paths
 }
@@ -235,64 +243,82 @@ unsafe fn descriptor_features(features: *const *const c_char) -> Vec<String> {
 }
 
 /// Cached process-wide: many tests construct a `SlimphonicApp`, each of
-/// which would otherwise rescan.
-static SCAN_CACHE: std::sync::OnceLock<Vec<ClapPluginInfo>> = std::sync::OnceLock::new();
+/// which would otherwise rescan. Clearable, so a rescan sees new files.
+static SCAN_CACHE: std::sync::Mutex<Option<Vec<ClapPluginInfo>>> = std::sync::Mutex::new(None);
 
+/// Every plugin under `scan_roots()`, cached until `invalidate_scan_cache`.
 pub fn scan_plugins() -> Vec<ClapPluginInfo> {
     SCAN_CACHE
-        .get_or_init(|| {
-            let mut found = Vec::new();
-            for dir in default_search_paths() {
-                let Ok(entries) = std::fs::read_dir(&dir) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    found.extend(plugins_in_file(&entry.path()));
-                }
-            }
-            // A bundled plugin's directory and `~/.clap` (symlinked by
-            // `tools/install_clap_plugins.sh`) can both list the same plugin;
-            // dedupe on the spec-unique plugin id, keeping the first (the
-            // bundled path).
-            let mut seen_ids = std::collections::HashSet::new();
-            found.retain(|p| seen_ids.insert(p.plugin_id.clone()));
-            found.sort_by_key(|a| a.name.to_lowercase());
-            found
-        })
+        .lock_ignore_poison()
+        .get_or_insert_with(|| scan_dirs(&scan_roots()))
         .clone()
 }
 
-/// Every plugin exported by one `.clap` file. Goes through
-/// `load_library_cached` and never calls `entry.deinit()`: a scan-scoped
-/// load that `dlclose`d on return crashed intermittently inside Vital
-/// (see `LeakedLibrary`), and a later re-`init()` is a spec'd no-op.
-pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
+/// Forgets the cached scan; the next `scan_plugins` walks the disk again.
+#[allow(dead_code)] // called by `rescan_plugins`, unused until the Web tab
+pub fn invalidate_scan_cache() {
+    *SCAN_CACHE.lock_ignore_poison() = None;
+}
+
+/// Walks exactly `roots` (no cache, no environment), one directory level.
+/// An unloadable file is skipped with one logged line. Deduped on the
+/// spec-unique plugin id, first root wins (a bundled directory and
+/// `~/.clap`, symlinked by `tools/install_clap_plugins.sh`, can list the
+/// same plugin; a system copy hides a user copy).
+pub fn scan_dirs(roots: &[PathBuf]) -> Vec<ClapPluginInfo> {
+    let mut found = Vec::new();
+    for dir in roots {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("clap") {
+                continue;
+            }
+            match plugins_in_file(&path) {
+                Ok(plugins) => found.extend(plugins),
+                Err(reason) => eprintln!("CLAP scan: skipping {}: {reason}", path.display()),
+            }
+        }
+    }
+    let mut seen_ids = std::collections::HashSet::new();
+    found.retain(|p| seen_ids.insert(p.plugin_id.clone()));
+    found.sort_by_key(|a| a.name.to_lowercase());
+    found
+}
+
+/// Every plugin exported by one `.clap` file, or why it could not be
+/// loaded (the dlopen/dlerror text, or what was wrong with the entry).
+/// Goes through `load_library_cached` and never calls `entry.deinit()`: a
+/// scan-scoped load that `dlclose`d on return crashed intermittently
+/// inside Vital (see `LeakedLibrary`), and a later re-`init()` is a
+/// spec'd no-op.
+pub fn plugins_in_file(path: &std::path::Path) -> Result<Vec<ClapPluginInfo>, String> {
     if path.extension().and_then(|e| e.to_str()) != Some("clap") {
-        return Vec::new();
+        return Err("not a .clap file".into());
     }
     let mut found = Vec::new();
     // See `CLAP_ENTRY_LOCK`.
     let _clap_entry_guard = CLAP_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
-        let Ok(lib) = load_library_cached(path) else {
-            return found;
-        };
-        let Ok(entry_sym) = lib.get::<*const ClapPluginEntry>(b"clap_entry\0") else {
-            return found;
-        };
+        let lib = load_library_cached(path)?;
+        let entry_sym = lib
+            .get::<*const ClapPluginEntry>(b"clap_entry\0")
+            .map_err(|e| e.to_string())?;
         let entry_ptr: *const ClapPluginEntry = *entry_sym;
         if entry_ptr.is_null() {
-            return found;
+            return Err("clap_entry is null".into());
         }
         let entry = &*entry_ptr;
         if entry.clap_version.major < 1 {
-            return found; // pre-1.0 ABI, not compatible with this host
+            // Pre-1.0 ABI, not compatible with this host.
+            return Err("built for a pre-1.0 CLAP version".into());
         }
-        let Ok(path_c) = CString::new(path.to_string_lossy().as_bytes()) else {
-            return found;
-        };
+        let path_c = CString::new(path.to_string_lossy().as_bytes())
+            .map_err(|_| "path contains a NUL byte".to_string())?;
         if !(entry.init)(path_c.as_ptr()) {
-            return found;
+            return Err("the plugin's init() failed".into());
         }
 
         let factory_ptr = (entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char)
@@ -322,7 +348,7 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
         }
         // No `entry.deinit()` — see above.
     }
-    found
+    Ok(found)
 }
 
 /// The test probe (`plugins/slimphonic_test_probe`) is a fixture, not a
@@ -334,7 +360,7 @@ mod test_probe_hidden_tests {
 
     #[test]
     fn no_search_path_leads_to_the_test_probe_and_the_scan_never_lists_it() {
-        for dir in default_search_paths() {
+        for dir in scan_roots() {
             assert!(
                 !dir.to_string_lossy().contains("test_probe"),
                 "{} would list the test probe",
@@ -493,5 +519,113 @@ mod tests {
                 .any(|e| e.path().extension().is_some_and(|x| x == "clap"));
             assert!(has_clap, "{} holds no .clap file", dir.display());
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_dirs_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn bundled_clap(dir: &str, file: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins")
+            .join(dir)
+            .join(file)
+    }
+
+    /// A fresh empty directory under the system temp dir.
+    fn temp_root(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("slimphonic_scan_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn copy_to(src: &Path, dest: &Path) {
+        std::fs::copy(src, dest).unwrap();
+    }
+
+    fn ids(found: &[ClapPluginInfo]) -> Vec<&str> {
+        let mut ids: Vec<&str> = found.iter().map(|p| p.plugin_id.as_str()).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    #[test]
+    fn scan_dirs_sees_a_file_copied_in_after_an_earlier_scan() {
+        let root = temp_root("late");
+        copy_to(
+            &bundled_clap("slimphonic_gate", "gate.clap"),
+            &root.join("a.clap"),
+        );
+        let first = scan_dirs(std::slice::from_ref(&root));
+        assert_eq!(first.len(), 1, "{:?}", ids(&first));
+        copy_to(
+            &bundled_clap("slimphonic_delay", "delay.clap"),
+            &root.join("b.clap"),
+        );
+        let second = scan_dirs(std::slice::from_ref(&root));
+        assert_eq!(second.len(), 2, "{:?}", ids(&second));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_dirs_keeps_the_first_root_for_a_repeated_plugin_id() {
+        let (first_root, second_root) = (temp_root("first"), temp_root("second"));
+        let gate = bundled_clap("slimphonic_gate", "gate.clap");
+        copy_to(&gate, &first_root.join("gate.clap"));
+        copy_to(&gate, &second_root.join("gate.clap"));
+        let found = scan_dirs(&[first_root.clone(), second_root.clone()]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, first_root.join("gate.clap"));
+        let _ = std::fs::remove_dir_all(&first_root);
+        let _ = std::fs::remove_dir_all(&second_root);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_library_is_skipped_by_the_scan_and_explained_by_plugins_in_file() {
+        let root = temp_root("garbage");
+        let bad = root.join("bad.clap");
+        std::fs::write(&bad, b"this is not an ELF file").unwrap();
+        assert!(scan_dirs(std::slice::from_ref(&root)).is_empty());
+        let reason = plugins_in_file(&bad).err().expect("must fail");
+        assert!(!reason.is_empty());
+        assert!(plugins_in_file(&root.join("missing.txt")).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_loaded_turns_true_once_the_library_was_opened() {
+        let root = temp_root("loaded");
+        let path = root.join("limiter.clap");
+        copy_to(&bundled_clap("slimphonic_limiter", "limiter.clap"), &path);
+        assert!(!is_loaded(&path));
+        assert_eq!(plugins_in_file(&path).unwrap().len(), 1);
+        assert!(is_loaded(&path));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clap_path_wins_and_disables_the_home_directory() {
+        let home = Path::new("/home/someone");
+        assert_eq!(
+            roots_for(Some("/a:/b"), Some(home)),
+            vec![PathBuf::from("/a"), PathBuf::from("/b")]
+        );
+        for unset in [None, Some("")] {
+            let roots = roots_for(unset, Some(home));
+            assert_eq!(roots.first(), Some(&PathBuf::from("/usr/lib/clap")));
+            assert_eq!(roots.last(), Some(&home.join(".clap")));
+        }
+        assert!(roots_for(None, None).iter().all(|r| !r.ends_with(".clap")));
+    }
+
+    #[test]
+    fn invalidating_the_cache_makes_the_next_scan_walk_the_disk_again() {
+        let before = scan_plugins().len();
+        invalidate_scan_cache();
+        assert_eq!(scan_plugins().len(), before);
     }
 }

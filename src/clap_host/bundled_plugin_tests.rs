@@ -10,6 +10,7 @@ fn bundled(dir: &str, file: &str) -> ClapPluginInfo {
         .join(dir)
         .join(file);
     plugins_in_file(&path)
+        .unwrap_or_default()
         .into_iter()
         .next()
         .unwrap_or_else(|| panic!("{} must load (it is committed)", path.display()))

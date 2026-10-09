@@ -43,6 +43,8 @@ use events::*;
 use gui::*;
 pub(crate) use host_ext::*;
 pub use instrument::*;
+#[allow(unused_imports)]
+pub use library::is_loaded;
 use library::*;
 pub use main_thread::*;
 use params::*;
@@ -928,6 +930,7 @@ mod save_flush_tests {
         let file =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_gate/gate.clap");
         plugins_in_file(&file)
+            .unwrap_or_default()
             .into_iter()
             .next()
             .expect("the bundled Gate")
@@ -1129,6 +1132,7 @@ mod latency_refresh_tests {
         let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_saturation/saturation.clap");
         let info = plugins_in_file(&file)
+            .unwrap_or_default()
             .into_iter()
             .next()
             .expect("the bundled Saturation");
@@ -1198,7 +1202,11 @@ mod first_block_alloc_tests {
     fn a_clap_instrument_s_first_busy_block_does_not_allocate_or_free() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_triadic_synth/triadic_synth.clap");
-        let info = plugins_in_file(&path).into_iter().next().expect("synth");
+        let info = plugins_in_file(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .expect("synth");
         let (mut synth, controls) =
             instantiate_instrument(&info, 48_000, 256).expect("synth loads");
         for c in &controls {
@@ -1239,6 +1247,7 @@ mod warm_up_tests {
         let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
         plugins_in_file(&file)
+            .unwrap_or_default()
             .into_iter()
             .next()
             .expect("the bundled Wummsgeber")

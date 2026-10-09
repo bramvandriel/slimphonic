@@ -26,7 +26,10 @@ pub(super) fn installed_vital() -> Option<ClapPluginInfo> {
     if !path.exists() {
         return None;
     }
-    plugins_in_file(&path).into_iter().next()
+    plugins_in_file(&path)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
 }
 
 /// `state` with the contents of every `"samples":"..."` field removed.
@@ -397,7 +400,7 @@ fn clap_contract_matches_golden_for_every_bundled_plugin() {
     );
     let mut mismatches = Vec::new();
     for file in files {
-        for info in plugins_in_file(&file) {
+        for info in plugins_in_file(&file).unwrap_or_default() {
             let actual = contract(&info);
             let golden = golden_path(&file);
             if update {

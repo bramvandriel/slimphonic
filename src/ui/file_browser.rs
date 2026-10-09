@@ -1167,6 +1167,7 @@ fn any_plugins_in_file(path: &Path) -> Vec<AnyPluginInfo> {
             .map(|p| AnyPluginInfo::Ladspa(std::sync::Arc::new(p)))
             .collect(),
         Some(ext) if ext.eq_ignore_ascii_case("clap") => clap_host::plugins_in_file(path)
+            .unwrap_or_default()
             .into_iter()
             .map(|p| AnyPluginInfo::Clap(std::sync::Arc::new(p)))
             .collect(),

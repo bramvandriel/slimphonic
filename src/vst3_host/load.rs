@@ -74,6 +74,7 @@ pub(super) unsafe fn load_vst3(
     let lib = Arc::new(LeakedLibrary::new(
         open_library_eager(&info.so_path).map_err(|e| e.to_string())?,
     ));
+    crate::plugin_library::note_kept_open(&info.so_path);
     let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> =
         lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
     let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> =
