@@ -766,10 +766,19 @@ mod tests {
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
         assert_eq!(catalog.plugins.len(), 32);
-        assert!(catalog
+        let picks = catalog
             .plugins
             .iter()
-            .all(|e| e.score.editors_pick && !e.experimental));
+            .filter(|e| e.score.editors_pick)
+            .count();
+        assert_eq!(picks, 13, "the 12 of decision 1 plus Vital");
+        let experimental: Vec<_> = catalog
+            .plugins
+            .iter()
+            .filter(|e| e.experimental)
+            .map(|e| &e.catalog_id)
+            .collect();
+        assert_eq!(experimental, ["shortcircuit-xt"]);
         let vital = catalog.entry("vital").unwrap();
         let link = vital.linux_install().unwrap();
         assert_eq!(link.kind, InstallKind::ManualLink);
@@ -781,7 +790,15 @@ mod tests {
             .filter(|e| e.rolling_tag)
             .map(|e| &e.catalog_id)
             .collect();
-        assert_eq!(rolling, ["odin2", "airwindows-consolidated"]);
+        assert_eq!(
+            rolling,
+            [
+                "odin2",
+                "airwindows-consolidated",
+                "shortcircuit-xt",
+                "monique"
+            ]
+        );
     }
 
     #[test]
