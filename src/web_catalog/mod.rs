@@ -3,7 +3,6 @@
 //! has the design; this tree grows one file per unit of its work order.
 
 // Nothing consumes the manifest until the install and UI units land.
-#![allow(dead_code)]
 
 pub(crate) mod archive;
 pub(crate) mod download;
