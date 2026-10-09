@@ -303,16 +303,44 @@ fn settings_path() -> Option<PathBuf> {
     settings_dir().map(|dir| dir.join("settings.json"))
 }
 
-/// The settings file as on disk; a missing or unparsable file reads as
-/// defaults.
-fn read_settings_file() -> SettingsFile {
+/// The settings file as on disk. A missing file is the defaults; an
+/// unparsable one is an error, so no caller mistakes it for "empty" and
+/// writes defaults over the user's real settings.
+fn read_settings_file() -> Result<SettingsFile, String> {
     let Some(path) = settings_path() else {
-        return SettingsFile::default();
+        return Ok(SettingsFile::default());
     };
     let Ok(text) = std::fs::read_to_string(&path) else {
-        return SettingsFile::default();
+        return Ok(SettingsFile::default());
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    serde_json::from_str(&text).map_err(|e| format!("settings.json couldn't be parsed: {e}"))
+}
+
+/// For loads: an unparsable file reads as defaults, and nothing is written.
+fn read_settings_or_default() -> SettingsFile {
+    read_settings_file().unwrap_or_default()
+}
+
+/// For a read-modify-write save the user asked for: an unparsable file is
+/// copied aside first (`settings.json.bad-<unix seconds>`), so the write
+/// that replaces it loses nothing.
+fn read_settings_for_update() -> SettingsFile {
+    match read_settings_file() {
+        Ok(file) => file,
+        Err(_) => {
+            if let Some(path) = settings_path() {
+                let secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let backup = path.with_file_name(format!("settings.json.bad-{secs}"));
+                if !backup.exists() {
+                    let _ = std::fs::copy(&path, backup);
+                }
+            }
+            SettingsFile::default()
+        }
+    }
 }
 
 /// Writes the file atomically: a uniquely named temp file renamed over
@@ -341,7 +369,13 @@ fn write_settings_file(file: &SettingsFile) -> Result<(), String> {
 pub(crate) fn load_track_layout(
     warnings: &mut crate::load_safety::LoadWarnings,
 ) -> TrackLayoutConfig {
-    let file = read_settings_file();
+    let file = match read_settings_file() {
+        Ok(file) => file,
+        Err(e) => {
+            warnings.push(format!("{e}; settings left untouched"));
+            return TrackLayoutConfig::DEFAULT;
+        }
+    };
     match file.track_layout {
         Some(config) => config.sanitized(warnings),
         None => {
@@ -355,13 +389,13 @@ pub(crate) fn load_track_layout(
 
 /// Saves the track layout's sizes, leaving other settings untouched.
 pub(crate) fn save_track_layout(config: &TrackLayoutConfig) -> Result<(), String> {
-    let mut file = read_settings_file();
+    let mut file = read_settings_for_update();
     file.track_layout = Some(*config);
     write_settings_file(&file)
 }
 
 pub(crate) fn load_sample_libraries() -> Vec<SampleLibraryEntry> {
-    read_settings_file()
+    read_settings_or_default()
         .sample_libraries
         .into_iter()
         .map(|d| SampleLibraryEntry {
@@ -374,7 +408,7 @@ pub(crate) fn load_sample_libraries() -> Vec<SampleLibraryEntry> {
 /// Saves the sample libraries, leaving other settings untouched.
 /// Best-effort.
 pub(crate) fn save_sample_libraries(libraries: &[SampleLibraryEntry]) -> Result<(), String> {
-    let mut file = read_settings_file();
+    let mut file = read_settings_for_update();
     file.sample_libraries = libraries
         .iter()
         .map(|e| SampleLibraryData {
@@ -389,7 +423,7 @@ pub(crate) fn save_sample_libraries(libraries: &[SampleLibraryEntry]) -> Result<
 /// plugin's, and never the bundled factory library (that's a
 /// compile-time path, not a setting; see `presets::factory_preset_dir`).
 pub(crate) fn load_preset_libraries(plugin_id: &str) -> Vec<PresetLibraryEntry> {
-    read_settings_file()
+    read_settings_or_default()
         .preset_libraries
         .into_iter()
         .filter(|d| d.plugin_id == plugin_id)
@@ -406,7 +440,7 @@ pub(crate) fn save_preset_libraries(
     plugin_id: &str,
     libraries: &[PresetLibraryEntry],
 ) -> Result<(), String> {
-    let mut file = read_settings_file();
+    let mut file = read_settings_for_update();
     file.preset_libraries.retain(|d| d.plugin_id != plugin_id);
     file.preset_libraries
         .extend(libraries.iter().map(|e| PresetLibraryData {
@@ -420,14 +454,14 @@ pub(crate) fn save_preset_libraries(
 /// The Author name to pre-fill a new preset's Save dialog with, if one
 /// has been saved before.
 pub(crate) fn load_default_preset_author() -> Option<String> {
-    read_settings_file().default_preset_author
+    read_settings_or_default().default_preset_author
 }
 
 /// Remembers `author` as the default for next time; an empty/
 /// whitespace-only string clears it back to `None` instead of storing
 /// an empty string.
 pub(crate) fn save_default_preset_author(author: &str) -> Result<(), String> {
-    let mut file = read_settings_file();
+    let mut file = read_settings_for_update();
     let trimmed = author.trim();
     file.default_preset_author = (!trimmed.is_empty()).then(|| trimmed.to_string());
     write_settings_file(&file)
@@ -436,7 +470,7 @@ pub(crate) fn save_default_preset_author(author: &str) -> Result<(), String> {
 /// Every capture device's record offset (see `SettingsFile::
 /// input_record_offsets_us`), by source id.
 pub(crate) fn load_input_record_offsets() -> std::collections::HashMap<String, i64> {
-    read_settings_file()
+    read_settings_or_default()
         .input_record_offsets_us
         .into_iter()
         .collect()
@@ -444,19 +478,19 @@ pub(crate) fn load_input_record_offsets() -> std::collections::HashMap<String, i
 
 /// The last-selected MIDI port, if any.
 pub(crate) fn load_last_midi_port() -> Option<String> {
-    read_settings_file().last_midi_port
+    read_settings_or_default().last_midi_port
 }
 
 /// Saves the last-selected MIDI port, leaving other settings untouched.
 pub(crate) fn save_last_midi_port(port_name: &str) -> Result<(), String> {
-    let mut file = read_settings_file();
+    let mut file = read_settings_for_update();
     file.last_midi_port = Some(port_name.to_string());
     write_settings_file(&file)
 }
 
 /// The external-sync choice; Internal with no ports if never saved.
 pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
-    let file = read_settings_file();
+    let file = read_settings_or_default();
     crate::midi_sync::MidiSyncSettings {
         mode: file
             .midi_sync_mode
@@ -470,7 +504,7 @@ pub(crate) fn load_midi_sync() -> crate::midi_sync::MidiSyncSettings {
 
 /// Saves the external-sync choice, leaving other settings untouched.
 pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Result<(), String> {
-    let mut file = read_settings_file();
+    let mut file = read_settings_for_update();
     file.midi_sync_mode = Some(sync.mode.id().to_string());
     file.midi_clock_follow_port = sync.follow_port.clone();
     file.midi_clock_send_port = sync.send_port.clone();
@@ -483,7 +517,7 @@ pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Resul
 /// erroring.
 pub(crate) fn load_computer_keyboard_root_scale(
 ) -> Option<(u8, crate::computer_keyboard::KeyboardScale)> {
-    let file = read_settings_file();
+    let file = read_settings_or_default();
     let root = file.keyboard_root?;
     let scale = file
         .keyboard_scale
@@ -498,7 +532,7 @@ pub(crate) fn save_computer_keyboard_root_scale(
     root: u8,
     scale: crate::computer_keyboard::KeyboardScale,
 ) -> Result<(), String> {
-    let mut file = read_settings_file();
+    let mut file = read_settings_for_update();
     file.keyboard_root = Some(root);
     file.keyboard_scale = Some(keyboard_scale_id(scale).to_string());
     write_settings_file(&file)
@@ -551,7 +585,7 @@ fn keyboard_scale_from_id(id: &str) -> Option<crate::computer_keyboard::Keyboard
 /// The "Recent" list, newest first; renamed or deleted projects still
 /// appear.
 pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
-    let mapped = read_settings_file()
+    let mapped = read_settings_or_default()
         .recent_projects
         .into_iter()
         .map(|p| {
@@ -577,7 +611,7 @@ pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
 /// deduped, capped).
 pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
     let canonical = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let mut file = read_settings_file();
+    let mut file = read_settings_for_update();
     file.recent_projects.retain(|p| {
         std::fs::canonicalize(PathBuf::from(p)).unwrap_or_else(|_| PathBuf::from(p)) != canonical
     });
@@ -688,13 +722,56 @@ mod tests {
     }
 
     #[test]
+    fn an_unparsable_file_is_left_untouched_with_a_warning() {
+        with_temp_config_home(|| {
+            let dir = settings_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("settings.json");
+            std::fs::write(&path, r#"{"track_layout": {"#).unwrap();
+            let mut warnings = crate::load_safety::LoadWarnings::default();
+            assert_eq!(load_track_layout(&mut warnings), TrackLayoutConfig::DEFAULT);
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                r#"{"track_layout": {"#
+            );
+            let message = warnings.into_status_message("Settings").unwrap();
+            assert!(message.contains("couldn't be parsed"), "{message}");
+            assert!(message.contains("untouched"), "{message}");
+        });
+    }
+
+    #[test]
+    fn a_later_save_backs_up_an_unparsable_file_first() {
+        with_temp_config_home(|| {
+            let dir = settings_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("settings.json"), "{ broken").unwrap();
+            save_last_midi_port("Port").unwrap();
+            let backups: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("settings.json.bad-")
+                })
+                .collect();
+            assert_eq!(backups.len(), 1);
+            assert_eq!(
+                std::fs::read_to_string(backups[0].path()).unwrap(),
+                "{ broken"
+            );
+            assert_eq!(load_last_midi_port().as_deref(), Some("Port"));
+        });
+    }
+    #[test]
     fn the_track_layout_round_trips_and_defaults_are_written_when_missing() {
         with_temp_config_home(|| {
             let mut warnings = crate::load_safety::LoadWarnings::default();
             assert_eq!(load_track_layout(&mut warnings), TrackLayoutConfig::DEFAULT);
             assert!(warnings.into_status_message("x").is_none());
             assert_eq!(
-                read_settings_file().track_layout,
+                read_settings_or_default().track_layout,
                 Some(TrackLayoutConfig::DEFAULT),
                 "the defaults went into the file"
             );
@@ -870,7 +947,7 @@ mod tests {
             remember_recent_project(&a).expect("remember should succeed");
             remember_recent_project(&b).expect("remember should succeed");
             remember_recent_project(&a).expect("remember should succeed");
-            let stored = read_settings_file().recent_projects;
+            let stored = read_settings_or_default().recent_projects;
             assert_eq!(
                 stored.len(),
                 2,
