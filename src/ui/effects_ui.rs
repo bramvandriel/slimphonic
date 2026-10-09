@@ -3742,7 +3742,7 @@ mod knob_taper_tests {
     fn the_effect_chain_pane_draws_every_bundled_effect_in_its_panels_tapers() {
         let effects: Vec<_> = crate::clap_host::scan_plugins()
             .into_iter()
-            .filter(|p| !p.is_instrument && p.plugin_id.starts_with("com.slimphonic."))
+            .filter(|p| !p.is_instrument() && p.plugin_id.starts_with("com.slimphonic."))
             .collect();
         let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Bus);

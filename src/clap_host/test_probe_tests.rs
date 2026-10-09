@@ -84,7 +84,7 @@ pub(super) fn host_events(records: &[Logged]) -> Vec<Logged> {
 fn the_host_loads_the_probe_by_path_as_an_effect_and_as_an_instrument() {
     let info = probe_info();
     assert_eq!(info.plugin_id, PROBE_ID);
-    assert!(!info.is_instrument, "declared as an effect");
+    assert!(!info.is_instrument(), "declared as an effect");
     let (effect, controls) = instantiate(&info, 48_000, 512).expect("loads as an effect");
     assert_eq!(controls.len(), 8);
     drop(effect);

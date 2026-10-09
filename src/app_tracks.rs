@@ -295,7 +295,8 @@ impl SlimphonicApp {
             plugin_id: plugin_id.to_string(),
             name: display_name.to_string(),
             vendor: "Slimphonic".to_string(),
-            is_instrument: true,
+            features: vec!["instrument".into()],
+            ..Default::default()
         };
         match clap_host::instantiate_instrument(&info, sample_rate, effects::MAX_BLOCK_FRAMES) {
             Ok((mut instrument, controls)) => {
@@ -600,7 +601,8 @@ impl SlimphonicApp {
                 plugin_id: plugin_id.clone(),
                 name: display_name.clone(),
                 vendor: "Slimphonic".to_string(),
-                is_instrument: false,
+                features: vec!["audio-effect".into()],
+                ..Default::default()
             })),
             project::EffectSlotData::Vst3 {
                 so_path,
@@ -1556,7 +1558,7 @@ mod app_instrument_flow_tests {
             .into_iter()
             .find(|p| p.plugin_id == crate::BUNDLED_LUTHIER_ID)
             .expect("the scan lists the bundled Luthier");
-        assert!(listed.is_instrument);
+        assert!(listed.is_instrument());
         assert_eq!(listed.name, "Slim Luthier");
 
         let ctx = egui::Context::default();
@@ -2658,7 +2660,7 @@ mod track_kind_tests {
     ) {
         let Some(info) = clap_host::scan_plugins()
             .into_iter()
-            .find(|p| p.is_instrument && p.name == "Slim Drum Kit")
+            .find(|p| p.is_instrument() && p.name == "Slim Drum Kit")
         else {
             eprintln!("skipping: Slim Drum Kit not found by scan_plugins (build plugins/slimphonic_drumkit first)");
             return;
@@ -3225,7 +3227,7 @@ mod instrument_swap_editor_tests {
     fn swap_to_clap(app: &mut SlimphonicApp, idx: usize, path: &Path) {
         let info = crate::clap_host::plugins_in_file(path)
             .into_iter()
-            .find(|i| i.is_instrument)
+            .find(|i| i.is_instrument())
             .expect("an instrument in the file");
         app.change_instrument_to_clap_plugin(idx, &info.path, &info.plugin_id, &info.name);
     }

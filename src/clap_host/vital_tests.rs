@@ -505,7 +505,7 @@ mod thread_pool_hosting_tests {
     fn find_vital() -> Option<ClapPluginInfo> {
         scan_plugins()
             .into_iter()
-            .find(|p| p.is_instrument && p.name.to_lowercase().contains("vital"))
+            .find(|p| p.is_instrument() && p.name.to_lowercase().contains("vital"))
     }
 
     #[test]

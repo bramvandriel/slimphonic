@@ -547,7 +547,7 @@ impl SlimphonicApp {
             // An instrument plugin becomes the track's instrument; an
             // effect selects the track and appends to its chain.
             DragPayload::Plugin(plugin) => match &plugin {
-                AnyPluginInfo::Clap(info) if info.is_instrument => {
+                AnyPluginInfo::Clap(info) if info.is_instrument() => {
                     self.change_instrument_to_clap_plugin(
                         idx,
                         &info.path,
@@ -803,7 +803,8 @@ mod drop_below_tracks_tests {
             plugin_id: BUNDLED_TRIADIC_SYNTH_ID.into(),
             name: "Slim Triadic Synth".into(),
             vendor: String::new(),
-            is_instrument: true,
+            features: vec!["instrument".into()],
+            ..Default::default()
         };
         let idx = drop_as_one_step(
             &mut app,

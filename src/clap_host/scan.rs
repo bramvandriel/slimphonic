@@ -52,31 +52,120 @@ fn default_search_paths() -> Vec<PathBuf> {
 
 /// Enough about one plugin (one `.clap` file can bundle several) to list
 /// it in the Plugins tab and, on drop, load it for real.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct ClapPluginInfo {
     pub path: PathBuf,
     pub plugin_id: String,
     pub name: String,
     pub vendor: String,
-    /// `features` contains "instrument": droppable on a track, never on
-    /// an effect chain.
-    pub is_instrument: bool,
+    /// The descriptor's text fields; empty when it left one null.
+    pub description: String,
+    pub version: String,
+    pub url: String,
+    pub manual_url: String,
+    pub support_url: String,
+    /// The descriptor's whole null-terminated `features` list, in order.
+    pub features: Vec<String>,
 }
 
-/// Walks the null-terminated `features` array for `"instrument"`.
-unsafe fn descriptor_is_instrument(features: *const *const c_char) -> bool {
+impl ClapPluginInfo {
+    /// `features` contains "instrument": droppable on a track, never on
+    /// an effect chain.
+    pub fn is_instrument(&self) -> bool {
+        self.features.iter().any(|f| f == "instrument")
+    }
+
+    /// The first feature that is a CLAP category (`CATEGORY_FEATURES`), if
+    /// the plugin names one.
+    pub fn category(&self) -> Option<&str> {
+        self.features
+            .iter()
+            .map(String::as_str)
+            .find(|f| CATEGORY_FEATURES.contains(f))
+    }
+}
+
+/// The category features of `plugin-features.h` (`CLAP_PLUGIN_FEATURE_*`
+/// from "synthesizer" to "mastering", plus "analyzer"). The type features
+/// (instrument, audio-effect, note-*) and the channel layouts (mono,
+/// stereo, ...) say nothing about what a plugin does.
+pub const CATEGORY_FEATURES: &[&str] = &[
+    "analyzer",
+    "synthesizer",
+    "sampler",
+    "drum",
+    "drum-machine",
+    "filter",
+    "phaser",
+    "equalizer",
+    "de-esser",
+    "phase-vocoder",
+    "granular",
+    "frequency-shifter",
+    "pitch-shifter",
+    "distortion",
+    "transient-shaper",
+    "compressor",
+    "expander",
+    "gate",
+    "limiter",
+    "flanger",
+    "chorus",
+    "delay",
+    "reverb",
+    "tremolo",
+    "glitch",
+    "utility",
+    "pitch-correction",
+    "restoration",
+    "multi-effects",
+    "mixing",
+    "mastering",
+];
+
+/// The Browser's Effects-tab section a category belongs to, so a dozen
+/// features do not become a dozen one-plugin sections. Plugins without a
+/// category are "Other".
+pub fn category_group_label(category: Option<&str>) -> &'static str {
+    match category {
+        Some("reverb") => "Reverb",
+        Some("delay") => "Delay",
+        Some("equalizer") | Some("filter") | Some("de-esser") => "EQ and filters",
+        Some("compressor")
+        | Some("expander")
+        | Some("gate")
+        | Some("limiter")
+        | Some("transient-shaper") => "Dynamics",
+        Some("distortion") | Some("glitch") => "Distortion",
+        Some("chorus") | Some("flanger") | Some("phaser") | Some("tremolo") => "Modulation",
+        Some("pitch-shifter")
+        | Some("pitch-correction")
+        | Some("frequency-shifter")
+        | Some("phase-vocoder")
+        | Some("granular") => "Pitch and time",
+        Some("utility")
+        | Some("analyzer")
+        | Some("restoration")
+        | Some("mixing")
+        | Some("mastering")
+        | Some("multi-effects") => "Utility and mixing",
+        _ => "Other",
+    }
+}
+
+/// Walks a null-terminated string array.
+unsafe fn descriptor_features(features: *const *const c_char) -> Vec<String> {
+    let mut out = Vec::new();
     if features.is_null() {
-        return false;
+        return out;
     }
     let mut i = 0isize;
     loop {
         let entry = *features.offset(i);
         if entry.is_null() {
-            return false;
+            return out;
         }
-        if CStr::from_ptr(entry).to_str() == Ok("instrument") {
-            return true;
-        }
+        out.push(c_str_to_string(entry));
         i += 1;
     }
 }
@@ -158,7 +247,12 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
                     plugin_id: c_str_to_string(desc.id),
                     name: c_str_to_string(desc.name),
                     vendor: c_str_to_string(desc.vendor),
-                    is_instrument: descriptor_is_instrument(desc.features),
+                    description: c_str_to_string(desc.description),
+                    version: c_str_to_string(desc.version),
+                    url: c_str_to_string(desc.url),
+                    manual_url: c_str_to_string(desc.manual_url),
+                    support_url: c_str_to_string(desc.support_url),
+                    features: descriptor_features(desc.features),
                 });
             }
         }
@@ -199,6 +293,74 @@ mod test_probe_hidden_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bundled(name: &str) -> ClapPluginInfo {
+        scan_plugins()
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("{name} is not in the scan"))
+    }
+
+    #[test]
+    fn every_bundled_plugin_carries_its_features_and_category() {
+        for (name, category) in [
+            ("Slim Reverb", Some("reverb")),
+            ("Slim Delay", Some("delay")),
+            ("Slim Compressor", Some("compressor")),
+            ("Slim Gate", Some("gate")),
+            ("Slim Limiter", Some("limiter")),
+            ("Slim Parametric EQ", Some("equalizer")),
+            ("Slim Saturation", Some("distortion")),
+            ("Slim Recorder", Some("utility")),
+            ("Slim Wummsgeber", Some("utility")),
+            ("Slim Drum Kit", Some("drum-machine")),
+            ("Slim Sampler", Some("sampler")),
+            ("Slim Luthier", Some("synthesizer")),
+            ("Slim Triadic Synth", None),
+        ] {
+            let info = bundled(name);
+            assert!(!info.features.is_empty(), "{name} lists no features");
+            assert_eq!(info.category(), category, "{name}");
+            assert_eq!(
+                info.is_instrument(),
+                info.features.contains(&"instrument".into())
+            );
+        }
+        assert!(bundled("Slim Luthier").is_instrument());
+        assert!(!bundled("Slim Reverb").is_instrument());
+    }
+
+    #[test]
+    fn category_features_match_the_vendored_header() {
+        let header = include_str!("../../third_party/clap/include/clap/plugin-features.h");
+        let all: Vec<&str> = header
+            .lines()
+            .filter(|l| l.starts_with("#define CLAP_PLUGIN_FEATURE_"))
+            .filter_map(|l| l.split('"').nth(1))
+            .collect();
+        // Everything between the type features and the channel layouts is a category.
+        let first = all.iter().position(|f| *f == "analyzer").unwrap();
+        let last = all.iter().position(|f| *f == "mastering").unwrap();
+        let mut expected: Vec<&str> = all[first..=last].to_vec();
+        let mut ours: Vec<&str> = CATEGORY_FEATURES.to_vec();
+        expected.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(ours, expected);
+    }
+
+    #[test]
+    fn category_is_the_first_category_feature_and_none_without_one() {
+        let info = |features: &[&str]| ClapPluginInfo {
+            features: features.iter().map(|f| f.to_string()).collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            info(&["audio-effect", "stereo", "chorus", "delay"]).category(),
+            Some("chorus")
+        );
+        assert_eq!(info(&["instrument", "stereo"]).category(), None);
+        assert_eq!(info(&[]).category(), None);
+    }
 
     #[test]
     fn every_bundled_plugin_search_path_exists_and_holds_a_clap_file() {

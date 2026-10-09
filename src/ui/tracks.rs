@@ -2943,7 +2943,8 @@ mod row_drop_target_tests {
                 plugin_id: "x".into(),
                 name: "X".into(),
                 vendor: String::new(),
-                is_instrument: false,
+                features: vec!["audio-effect".into()],
+                ..Default::default()
             },
         )))
     }
@@ -4851,7 +4852,8 @@ mod central_panel_smoke_tests {
                 plugin_id: "x".into(),
                 name: "X".into(),
                 vendor: String::new(),
-                is_instrument: false,
+                features: vec!["audio-effect".into()],
+                ..Default::default()
             },
         )));
         release_drag_at(&mut app, &ctx, effect.clone(), below);
@@ -6702,7 +6704,12 @@ mod tracks_drop_zone_tests {
                 plugin_id: "x".into(),
                 name: "X".into(),
                 vendor: String::new(),
-                is_instrument,
+                features: if is_instrument {
+                    vec!["instrument".into()]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
             },
         )))
     }

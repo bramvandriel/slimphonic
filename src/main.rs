@@ -358,7 +358,7 @@ impl AnyPluginInfo {
     fn is_instrument(&self) -> bool {
         match self {
             AnyPluginInfo::Ladspa(_) => false,
-            AnyPluginInfo::Clap(p) => p.is_instrument,
+            AnyPluginInfo::Clap(p) => p.is_instrument(),
             AnyPluginInfo::Vst3(p) => p.is_instrument,
         }
     }
@@ -372,7 +372,7 @@ impl AnyPluginInfo {
                 p.control_count,
                 if p.control_count == 1 { "" } else { "s" }
             ),
-            AnyPluginInfo::Clap(p) if p.is_instrument => {
+            AnyPluginInfo::Clap(p) if p.is_instrument() => {
                 format!("{} (CLAP instrument)\nClick: add as a new track. Drag onto a track: change its instrument. Drag onto the + slot: add a new track.", p.vendor)
             }
             AnyPluginInfo::Clap(p) => {

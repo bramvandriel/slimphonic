@@ -58,7 +58,7 @@ fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path, normalize: fn(&[u8]) ->
     clap_test_host::process_while_main_thread_runs_normalized(
         entry,
         &id,
-        info.is_instrument,
+        info.is_instrument(),
         duration,
         normalize,
         |plugin, round| match info.plugin_id.as_str() {
