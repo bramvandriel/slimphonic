@@ -317,7 +317,7 @@ mod search_skips_collapsing_header_tests {
     use crate::app_samples::sample_clip_instance_tests::write_test_wav;
 
     /// Every text the Browser draws this frame, with where.
-    fn frame(
+    pub(super) fn frame(
         app: &mut SlimphonicApp,
         ctx: &egui::Context,
         events: Vec<egui::Event>,
@@ -347,7 +347,7 @@ mod search_skips_collapsing_header_tests {
         texts
     }
 
-    fn lists(texts: &[(String, egui::Rect)], needle: &str) -> bool {
+    pub(super) fn lists(texts: &[(String, egui::Rect)], needle: &str) -> bool {
         texts.iter().any(|(text, _)| text.contains(needle))
     }
 
@@ -1363,15 +1363,92 @@ fn draw_plugin_list_section(
         // shrink vertically, same as any ordinary scrollable list.
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            for plugin in filtered {
-                order.push(NavItem::Item(plugin.clone()));
-                let is_selected = selected == Some(&plugin);
-                let response = plugin_row_ui(ui, &plugin, is_selected, active, dragging, status);
-                match list_click(ui, egui::Id::new(("plugin_row", &plugin)), &response) {
-                    ListClick::Double => *activate = Some(plugin),
-                    ListClick::Single => *select = Some(plugin),
-                    ListClick::None => {}
-                }
+            draw_plugin_rows(
+                ui, filtered, selected, active, dragging, order, select, activate, status,
+            );
+        });
+}
+
+/// The rows of one plugin list, each appended to `order` in visual sequence.
+#[allow(clippy::too_many_arguments)]
+fn draw_plugin_rows(
+    ui: &mut egui::Ui,
+    plugins: Vec<AnyPluginInfo>,
+    selected: Option<&AnyPluginInfo>,
+    active: bool,
+    dragging: &mut Option<DragPayload>,
+    order: &mut Vec<NavItem<AnyPluginInfo>>,
+    select: &mut Option<AnyPluginInfo>,
+    activate: &mut Option<AnyPluginInfo>,
+    status: &mut Option<String>,
+) {
+    for plugin in plugins {
+        order.push(NavItem::Item(plugin.clone()));
+        let is_selected = selected == Some(&plugin);
+        let response = plugin_row_ui(ui, &plugin, is_selected, active, dragging, status);
+        match list_click(ui, egui::Id::new(("plugin_row", &plugin)), &response) {
+            ListClick::Double => *activate = Some(plugin),
+            ListClick::Single => *select = Some(plugin),
+            ListClick::None => {}
+        }
+    }
+}
+
+/// The Effects tab's "Discovered" plugins split into category groups
+/// (`CATEGORY_GROUPS` order, "Other" last, empty groups left out); a
+/// plugin keeps its place in `plugins` within its group. Only CLAP
+/// descriptors name a category.
+fn plugins_by_group(plugins: &[AnyPluginInfo]) -> Vec<(&'static str, Vec<AnyPluginInfo>)> {
+    crate::clap_host::CATEGORY_GROUPS
+        .iter()
+        .filter_map(|&group| {
+            let members: Vec<AnyPluginInfo> = plugins
+                .iter()
+                .filter(|p| match p {
+                    AnyPluginInfo::Clap(c) => {
+                        crate::clap_host::category_group_label(c.category()) == group
+                    }
+                    _ => group == "Other",
+                })
+                .cloned()
+                .collect();
+            (!members.is_empty()).then_some((group, members))
+        })
+        .collect()
+}
+
+/// "Discovered" with one collapsible section per category group, in one
+/// scroll area. A header's open/closed state is egui's persistent
+/// `CollapsingState` under its own id, like a sample library's; a
+/// collapsed group draws no rows, so keyboard navigation skips them.
+#[allow(clippy::too_many_arguments)]
+fn draw_grouped_plugin_section(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    plugins: &[AnyPluginInfo],
+    selected: Option<&AnyPluginInfo>,
+    active: bool,
+    dragging: &mut Option<DragPayload>,
+    order: &mut Vec<NavItem<AnyPluginInfo>>,
+    select: &mut Option<AnyPluginInfo>,
+    activate: &mut Option<AnyPluginInfo>,
+    status: &mut Option<String>,
+) {
+    ui.label(egui::RichText::new("Discovered").weak());
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for (group, members) in plugins_by_group(plugins) {
+                egui::CollapsingHeader::new(group)
+                    .id_salt(("effects_category", group))
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        draw_plugin_rows(
+                            ui, members, selected, active, dragging, order, select, activate,
+                            status,
+                        );
+                    });
             }
         });
 }
@@ -1806,31 +1883,48 @@ impl SlimphonicApp {
             &mut activate,
             &mut self.status_message,
         );
-        draw_plugin_list_section(
-            ui,
-            &format!("{salt}_discovered_scroll"),
-            "Discovered",
-            &discovered,
-            &filter,
-            |ui| {
-                ui.label(egui::RichText::new("Discovered").weak());
-                if !filter.is_empty() {
-                    ui.weak("No matches.");
-                } else if instruments {
-                    ui.weak("No instrument plugins found.");
-                } else {
-                    ui.weak("No effect plugins found.");
-                    ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
-                }
-            },
-            selected_item.as_ref(),
-            self.browser_active,
-            &mut self.dragging,
-            &mut order,
-            &mut select,
-            &mut activate,
-            &mut self.status_message,
-        );
+        // Effects group by category; a query flattens them (a collapsed
+        // group would hide matches), as the Samples tab does.
+        if !instruments && !discovered.is_empty() && !search_active(&filter) {
+            draw_grouped_plugin_section(
+                ui,
+                &format!("{salt}_discovered_scroll"),
+                &discovered,
+                selected_item.as_ref(),
+                self.browser_active,
+                &mut self.dragging,
+                &mut order,
+                &mut select,
+                &mut activate,
+                &mut self.status_message,
+            );
+        } else {
+            draw_plugin_list_section(
+                ui,
+                &format!("{salt}_discovered_scroll"),
+                "Discovered",
+                &discovered,
+                &filter,
+                |ui| {
+                    ui.label(egui::RichText::new("Discovered").weak());
+                    if !filter.is_empty() {
+                        ui.weak("No matches.");
+                    } else if instruments {
+                        ui.weak("No instrument plugins found.");
+                    } else {
+                        ui.weak("No effect plugins found.");
+                        ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
+                    }
+                },
+                selected_item.as_ref(),
+                self.browser_active,
+                &mut self.dragging,
+                &mut order,
+                &mut select,
+                &mut activate,
+                &mut self.status_message,
+            );
+        }
 
         ui.separator();
         ui.label(egui::RichText::new("Browse for more").weak());
@@ -3238,6 +3332,101 @@ mod clip_context_menu_tests {
 
 /// The Insts and Effects tabs share `draw_plugin_tab`; these drive it
 /// through the real Browser.
+/// The Effects tab lists "Discovered" plugins under category groups, and
+/// flat while a query is typed; the Instruments tab is always flat.
+#[cfg(test)]
+mod effects_grouping_tests {
+    use super::search_skips_collapsing_header_tests::{frame, lists};
+    use super::*;
+
+    fn y_of(texts: &[(String, egui::Rect)], needle: &str) -> f32 {
+        texts
+            .iter()
+            .find(|(t, _)| t.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} is not drawn: {texts:?}"))
+            .1
+            .min
+            .y
+    }
+
+    #[test]
+    fn bundled_effects_sit_under_their_group_and_a_query_flattens_them() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Effects;
+        // The bundled effects are the Native list; groups hold the rest.
+        // Put a copy of the Reverb and the Compressor among the discovered ones.
+        let copy = |name: &str| {
+            let clap = crate::clap_host::scan_plugins()
+                .into_iter()
+                .find(|p| p.name == name)
+                .expect("bundled plugin");
+            let mut renamed = clap;
+            renamed.name = format!("Found {}", name.trim_start_matches("Slim "));
+            AnyPluginInfo::Clap(std::sync::Arc::new(renamed))
+        };
+        app.available_plugins = vec![
+            copy("Slim Reverb"),
+            copy("Slim Compressor"),
+            copy("Slim Gate"),
+        ];
+        let texts = frame(&mut app, &ctx, Vec::new());
+        let reverb_group = y_of(&texts, "Reverb");
+        let dynamics_group = y_of(&texts, "Dynamics");
+        assert!(reverb_group < y_of(&texts, "Found Reverb"));
+        assert!(y_of(&texts, "Found Reverb") < dynamics_group, "{texts:?}");
+        assert!(dynamics_group < y_of(&texts, "Found Compressor"));
+        assert!(dynamics_group < y_of(&texts, "Found Gate"));
+
+        app.browser_filters
+            .get_mut(LeftTab::Effects)
+            .push_str("found");
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(lists(&texts, "Found Reverb") && lists(&texts, "Found Gate"));
+        assert!(!lists(&texts, "Dynamics"), "flat under a query: {texts:?}");
+    }
+
+    #[test]
+    fn groups_follow_the_listed_order_and_unnamed_categories_are_other() {
+        let clap = |name: &str, features: &[&str]| {
+            AnyPluginInfo::Clap(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
+                name: name.into(),
+                features: features.iter().map(|f| f.to_string()).collect(),
+                ..Default::default()
+            }))
+        };
+        let groups = plugins_by_group(&[
+            clap("plain", &["audio-effect"]),
+            clap("verb", &["audio-effect", "reverb"]),
+            clap("squash", &["audio-effect", "limiter"]),
+            clap("another", &["audio-effect", "compressor"]),
+        ]);
+        let shape: Vec<(&str, Vec<&str>)> = groups
+            .iter()
+            .map(|(g, ps)| (*g, ps.iter().map(|p| p.name()).collect()))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                ("Reverb", vec!["verb"]),
+                ("Dynamics", vec!["squash", "another"]),
+                ("Other", vec!["plain"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_instruments_tab_stays_flat() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Instruments;
+        let texts = frame(&mut app, &ctx, Vec::new());
+        for group in crate::clap_host::CATEGORY_GROUPS {
+            assert!(!texts.iter().any(|(t, _)| t == group), "{group}: {texts:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod plugin_tab_tests {
     use super::*;

@@ -173,6 +173,20 @@ pub const CATEGORY_FEATURES: &[&str] = &[
     "mastering",
 ];
 
+/// The group labels `category_group_label` can return, in the order the
+/// Effects tab lists them.
+pub const CATEGORY_GROUPS: &[&str] = &[
+    "Reverb",
+    "Delay",
+    "EQ and filters",
+    "Dynamics",
+    "Distortion",
+    "Modulation",
+    "Pitch and time",
+    "Utility and mixing",
+    "Other",
+];
+
 /// The Browser's Effects-tab section a category belongs to, so a dozen
 /// features do not become a dozen one-plugin sections. Plugins without a
 /// category are "Other".
@@ -458,6 +472,16 @@ mod tests {
         );
         info.url = "https://example.org".into();
         assert_eq!(info.links().len(), 3);
+    }
+
+    #[test]
+    fn every_category_maps_to_a_listed_group() {
+        for category in CATEGORY_FEATURES {
+            let group = category_group_label(Some(category));
+            assert!(CATEGORY_GROUPS.contains(&group), "{category} -> {group}");
+        }
+        assert_eq!(category_group_label(None), "Other");
+        assert_eq!(CATEGORY_GROUPS.last(), Some(&"Other"));
     }
 
     #[test]
