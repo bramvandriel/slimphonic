@@ -40,8 +40,9 @@ pub(crate) fn context() -> egui::Context {
     ctx
 }
 
-/// Two space characters wide in `font`: the room tabs and pills keep either side of a label,
-/// so the tight Condensed face doesn't crowd its borders.
+/// Two space characters wide in `font`: the *extra* room tabs, pills and buttons add either
+/// side of a label on top of their own padding, so the tight Condensed face doesn't crowd
+/// its borders.
 pub(crate) fn text_breathing_room(ctx: &egui::Context, font: &egui::FontId) -> f32 {
     // Laid out, not `glyph_width`: layout snaps advances to whole pixels, so this is the width
     // two typed spaces really take.
@@ -62,11 +63,14 @@ pub(crate) fn ui_breathing_room(ctx: &egui::Context) -> f32 {
 /// pads by `button_padding` follows the font. Cheap; run each frame because the fonts apply
 /// one pass after they are set.
 pub(crate) fn sync_button_padding(ctx: &egui::Context) {
-    let room = ui_breathing_room(ctx);
-    if (ctx.style().spacing.button_padding.x - room).abs() > 1e-3 {
-        ctx.style_mut(|s| s.spacing.button_padding.x = room);
+    let padding = BUTTON_BASE_PAD + ui_breathing_room(ctx);
+    if (ctx.style().spacing.button_padding.x - padding).abs() > 1e-3 {
+        ctx.style_mut(|s| s.spacing.button_padding.x = padding);
     }
 }
+
+/// egui's own default horizontal button padding, kept under the breathing room.
+pub(crate) const BUTTON_BASE_PAD: f32 = 4.0;
 
 /// The characters among `chars` the default text font cannot draw, under `fonts`.
 #[cfg(test)]
@@ -111,7 +115,7 @@ mod tests {
         });
         assert!((room - two_spaces).abs() < 0.01, "{room} vs {two_spaces}");
         assert!(room > 4.0 && room < 14.0, "implausible room {room}");
-        assert_eq!(ctx.style().spacing.button_padding.x, room);
+        assert_eq!(ctx.style().spacing.button_padding.x, BUTTON_BASE_PAD + room);
     }
 
     #[test]

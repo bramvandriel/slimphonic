@@ -11,13 +11,24 @@
 use super::*;
 
 const TAB_CORNER_RADIUS: f32 = 6.0;
-/// A narrow row may squeeze the padding (two spaces) down to this share, i.e. one space.
-const MIN_SQUEEZE: f32 = 0.5;
+/// The padding a tab had before the breathing room was added on top (Bram: "two spaces
+/// ... just a bit extra"), so the room is extra, not a replacement.
+const TAB_BASE_PAD: f32 = 14.0;
 const STROKE_WIDTH: f32 = 1.5;
 /// Room kept for rounding the borders to whole pixels (half a pixel at most, at 1x).
 const SNAP_SLACK: f32 = 1.0;
 /// Points on each rounded corner's quarter arc.
 const ARC_STEPS: usize = 6;
+
+/// A tab's padding each side of its label at full width: the old padding plus two spaces.
+pub(crate) fn tab_pad(ctx: &egui::Context, font: &egui::FontId) -> f32 {
+    TAB_BASE_PAD + crate::fonts::text_breathing_room(ctx, font)
+}
+
+/// The least a narrow row may squeeze that padding to: one space.
+pub(crate) fn tab_pad_floor(ctx: &egui::Context, font: &egui::FontId) -> f32 {
+    crate::fonts::text_breathing_room(ctx, font) / 2.0
+}
 /// A strip's own height where the row has none of its own (the Browser).
 pub(crate) const TAB_STRIP_HEIGHT: f32 = 26.0;
 
@@ -49,7 +60,8 @@ pub(crate) fn tab_strip(
     // row has taken its share.
     let row = ui.available_rect_before_wrap();
     let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-    let pad = crate::fonts::text_breathing_room(ui.ctx(), &font);
+    let pad = tab_pad(ui.ctx(), &font);
+    let pad_floor = tab_pad_floor(ui.ctx(), &font);
     let galleys: Vec<_> = labels
         .iter()
         .enumerate()
@@ -75,8 +87,9 @@ pub(crate) fn tab_strip(
     // the borders to whole pixels may push the last one out by half a pixel.
     let text_width: f32 = galleys.iter().map(|(g, _)| g.size().x).sum();
     let chrome = labels.len() as f32 * 2.0 * pad;
-    let squeeze =
-        ((row.width() - STROKE_WIDTH - SNAP_SLACK - text_width) / chrome).clamp(MIN_SQUEEZE, 1.0);
+    // A narrow row squeezes the padding down to one space each side, never less.
+    let squeeze = ((row.width() - STROKE_WIDTH - SNAP_SLACK - text_width) / chrome)
+        .clamp(pad_floor / pad, 1.0);
     let pitches: Vec<f32> = galleys
         .iter()
         .map(|(g, _)| g.size().x + 2.0 * pad * squeeze)
@@ -334,19 +347,19 @@ mod tests {
 
     /// The narrowest panel width at which every tab still has half its natural padding
     /// (a tab is its text plus two spaces times the squeeze) and nothing overflows.
-    fn width_with_padding(labels: &[&str], keep: f32) -> f32 {
+    /// The narrowest row at which every tab still keeps `pad_kept` of padding each side.
+    fn width_with_padding(labels: &[&str], pad_kept: f32) -> f32 {
+        let ctx = crate::fonts::context();
+        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        let lost_each_side = tab_pad(&ctx, &font) - pad_kept;
         let (natural, _) = browser_strip(2000.0, labels);
         let mut width = 100.0;
         loop {
             let (rects, row) = browser_strip(width, labels);
-            let half_padded = rects.iter().zip(&natural).all(|(r, full)| {
-                r.width()
-                    >= full.width()
-                        - 2.0
-                            * crate::fonts::ui_breathing_room(&crate::fonts::context())
-                            * (1.0 - keep)
-                        - 0.5
-            });
+            let half_padded = rects
+                .iter()
+                .zip(&natural)
+                .all(|(r, full)| r.width() >= full.width() - 2.0 * lost_each_side - 0.5);
             if half_padded && rects.last().unwrap().right() <= row.right() + 0.01 {
                 return width;
             }
@@ -360,7 +373,9 @@ mod tests {
     fn the_fifth_tab_fits_the_browsers_minimum_width() {
         use crate::ui::file_browser::{BROWSER_MIN_WIDTH, BROWSER_TAB_LABELS};
         assert_eq!(BROWSER_TAB_LABELS.len(), 5);
-        let tightest = width_with_padding(&BROWSER_TAB_LABELS, MIN_SQUEEZE);
+        let ctx = crate::fonts::context();
+        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        let tightest = width_with_padding(&BROWSER_TAB_LABELS, tab_pad_floor(&ctx, &font));
         assert!(
             tightest <= BROWSER_MIN_WIDTH,
             "the tab strip does not fit at the Browser's minimum width (needs {tightest})"
@@ -379,7 +394,7 @@ mod tests {
     fn a_tab_has_two_spaces_of_room_each_side_of_its_label() {
         let ctx = crate::fonts::context();
         let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-        let two_spaces = crate::fonts::text_breathing_room(&ctx, &font);
+        let two_spaces = tab_pad(&ctx, &font);
         let text = ctx.fonts(|f| {
             f.layout_no_wrap("Tab A".into(), font.clone(), egui::Color32::WHITE)
                 .size()

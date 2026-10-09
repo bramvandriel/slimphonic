@@ -646,9 +646,13 @@ pub(crate) fn pill_width_padded(
 
 /// The width that fits the widest of `labels` in a pill (measured at the
 /// pill's own font), never narrower than `PILL_WIDTH`.
+/// A sized pill's padding before the breathing room was added on top.
+const PILL_BASE_PAD: f32 = 8.0;
+
 pub(crate) fn pill_width_for(ui: &egui::Ui, labels: &[&str]) -> f32 {
     let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-    let room = crate::fonts::text_breathing_room(ui.ctx(), &font);
+    // The old 8 px plus two spaces of breathing room each side.
+    let room = PILL_BASE_PAD + crate::fonts::text_breathing_room(ui.ctx(), &font);
     pill_width_padded(ui, labels, &font, 2.0 * room, PILL_WIDTH)
 }
 
@@ -717,11 +721,15 @@ mod pill_room_tests {
     fn a_sized_pill_has_two_spaces_of_room_each_side_of_its_widest_label() {
         crate::ui::panel_probe::probe_frame(|ui| {
             let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-            let room = crate::fonts::text_breathing_room(ui.ctx(), &font);
+            let room = PILL_BASE_PAD + crate::fonts::text_breathing_room(ui.ctx(), &font);
             let label = "Ping-Pong Long Label";
             let text = text_width_in_font(ui, label, &font);
             assert_eq!(pill_width_for(ui, &[label, "x"]), text + 2.0 * room);
-            assert_eq!(ui.spacing().button_padding.x, room);
+            let breathing = crate::fonts::text_breathing_room(ui.ctx(), &font);
+            assert_eq!(
+                ui.spacing().button_padding.x,
+                crate::fonts::BUTTON_BASE_PAD + breathing
+            );
         });
     }
 }
