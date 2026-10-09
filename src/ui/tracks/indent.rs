@@ -223,9 +223,9 @@ mod tests {
             roles(&bars(103, &[])),
             vec![(100, Plain), (101, Plain), (102, Plain)]
         );
-        // Side by side from the row's left edge, the full row height, in
+        // Two levels (the deepest a track nests) side by side from the row's left edge, the full row height, in
         // the gutter, a gap apart.
-        let deep = bars(103, &[]);
+        let deep = bars(12, &[]);
         for (k, bar) in deep.iter().enumerate() {
             assert_eq!(bar.level, k + 1);
             let left = ROW.left() + k as f32 * (INDENT_BAR_WIDTH + INDENT_BAR_GAP);

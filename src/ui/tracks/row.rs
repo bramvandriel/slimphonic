@@ -543,7 +543,7 @@ pub(super) fn draw_height_buttons(
     }
 }
 
-/// Input gain over Input pan, two small knobs stacked in `column`. A
+/// Input pan beside Input gain (Mixer order), two small knobs in `column`. A
 /// bound Recording track's gain knob carries a VU disc, so incoming
 /// signal and clipping show at all times, armed or not.
 fn draw_input_knobs(
@@ -553,12 +553,12 @@ fn draw_input_knobs(
     column: egui::Rect,
     row: &mut RowCtx<'_>,
 ) {
-    let (gain_rect, pan_rect) = input_knob_rects(column);
+    let (pan_rect, gain_rect) = input_knob_rects(column);
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
         d.insert_temp(
             egui::Id::new(("input_knob_rects", track.id)),
-            (gain_rect, pan_rect),
+            (pan_rect, gain_rect),
         )
     });
     let gain_vu = track.track.input_capture().map(|capture| {
@@ -571,18 +571,18 @@ fn draw_input_knobs(
     });
     let knobs = [
         (
-            gain_rect,
-            "track_input_gain",
-            parameters::track_input_gain(track),
-            &track.track.input_gain_control,
-            gain_vu,
-        ),
-        (
             pan_rect,
             "track_input_pan",
             parameters::track_input_pan(track),
             &track.track.input_pan_control,
             None,
+        ),
+        (
+            gain_rect,
+            "track_input_gain",
+            parameters::track_input_gain(track),
+            &track.track.input_gain_control,
+            gain_vu,
         ),
     ];
     for (rect, salt, param, control, vu) in knobs {
@@ -614,16 +614,16 @@ fn draw_input_knobs(
     }
 }
 
-/// The Input gain (top) and Input pan (bottom) knob rects: stacked
+/// The Input pan (left) and Input gain (right) knob rects: side by side
 /// `INPUT_KNOB_GAP` apart, centered on `column`'s middle, right-aligned to
 /// its right edge.
 pub(super) fn input_knob_rects(column: egui::Rect) -> (egui::Rect, egui::Rect) {
     let size = INPUT_KNOB_SIZE.px();
-    let top = column.center().y - size - INPUT_KNOB_GAP / 2.0;
-    let left = column.right() - size;
-    let gain = egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(size, size));
-    let pan = gain.translate(egui::vec2(0.0, size + INPUT_KNOB_GAP));
-    (gain, pan)
+    let top = column.center().y - size / 2.0;
+    let gain_left = column.right() - size;
+    let gain = egui::Rect::from_min_size(egui::pos2(gain_left, top), egui::vec2(size, size));
+    let pan = gain.translate(egui::vec2(-(size + INPUT_KNOB_GAP), 0.0));
+    (pan, gain)
 }
 
 /// The warning glyph at the right end of an Automation track's name

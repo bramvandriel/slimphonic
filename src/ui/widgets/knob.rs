@@ -72,12 +72,57 @@ pub(crate) enum KnobFormat {
         number: fn(f32) -> String,
         from_number: fn(f32) -> f32,
     },
+    /// A pan position, shown as -100 % (full left) .. +100 % (full right)
+    /// with 0 % at `centre`, whatever range the value is stored in: the one
+    /// display every pan knob shares. `half_range` is the distance from
+    /// `centre` to a full side.
+    Pan {
+        centre: f32,
+        half_range: f32,
+    },
 }
 
 /// Every host-native volume/pan-style knob, stored in percent-like units.
 pub(crate) const HOST_PERCENT_FORMAT: KnobFormat = KnobFormat::Percent {
     hundred_percent_at: 100.0,
 };
+
+/// The host's own Pan knobs (Mixer, Master, Input pan), stored 0..100.
+pub(crate) const HOST_PAN_FORMAT: KnobFormat = KnobFormat::Pan {
+    centre: 50.0,
+    half_range: 50.0,
+};
+
+/// A plugin pan param stored -1..1 around 0.
+pub(crate) const BIPOLAR_PAN_FORMAT: KnobFormat = KnobFormat::Pan {
+    centre: 0.0,
+    half_range: 1.0,
+};
+
+/// A pan position as whole signed percent, `-100..=100`.
+fn pan_percent(value: f32, centre: f32, half_range: f32) -> i32 {
+    if half_range == 0.0 {
+        return 0;
+    }
+    ((value - centre) / half_range * 100.0).round() as i32
+}
+
+/// Typed pan text back to signed percent: `-50`, `50%`, `+50 %`, `L50`,
+/// `R50` (case-insensitive; `C` is the centre).
+fn parse_pan_percent(text: &str) -> Option<f32> {
+    let t = text.trim().trim_end_matches('%').trim();
+    let upper = t.to_ascii_uppercase();
+    if upper == "C" {
+        return Some(0.0);
+    }
+    if let Some(rest) = upper.strip_prefix('L') {
+        return rest.trim().parse::<f32>().ok().map(|v| -v.abs());
+    }
+    if let Some(rest) = upper.strip_prefix('R') {
+        return rest.trim().parse::<f32>().ok().map(f32::abs);
+    }
+    t.parse().ok()
+}
 
 impl KnobFormat {
     /// The live/drag popup's text, unit suffix included.
@@ -94,6 +139,12 @@ impl KnobFormat {
             KnobFormat::Steps { suffix } => format!("{:.0}{suffix}", value.floor()),
             KnobFormat::Frequency => format_frequency(value),
             KnobFormat::Mapped { show, .. } => show(value),
+            KnobFormat::Pan { centre, half_range } => {
+                match pan_percent(value, centre, half_range) {
+                    0 => "0 %".to_string(),
+                    p => format!("{p:+} %"),
+                }
+            }
         }
     }
 
@@ -129,6 +180,12 @@ impl KnobFormat {
             KnobFormat::StepLabels(_) | KnobFormat::Steps { .. } => format!("{:.0}", value.floor()),
             KnobFormat::Frequency => format!("{value:.0}"),
             KnobFormat::Mapped { number, .. } => number(value),
+            KnobFormat::Pan { centre, half_range } => {
+                match pan_percent(value, centre, half_range) {
+                    0 => "0".to_string(),
+                    p => format!("{p:+}"),
+                }
+            }
         }
     }
 
@@ -137,6 +194,10 @@ impl KnobFormat {
     fn parse(self, text: &str, min: f32, max: f32) -> Option<f32> {
         if let KnobFormat::Frequency = self {
             return parse_frequency(text).map(|hz| hz.clamp(min, max));
+        }
+        if let KnobFormat::Pan { centre, half_range } = self {
+            let percent = parse_pan_percent(text)?;
+            return Some((centre + percent / 100.0 * half_range).clamp(min, max));
         }
         let typed: f32 = text.trim().parse().ok()?;
         if let KnobFormat::Mapped { from_number, .. } = self {
@@ -148,6 +209,7 @@ impl KnobFormat {
             KnobFormat::Raw { .. }
             | KnobFormat::LogRaw { .. }
             | KnobFormat::Mapped { .. }
+            | KnobFormat::Pan { .. }
             | KnobFormat::StepLabels(_)
             | KnobFormat::Steps { .. }
             | KnobFormat::Frequency => typed,
@@ -743,6 +805,45 @@ mod knob_format_tests {
             Some(24.0),
             "still clamps like every other format"
         );
+    }
+
+    #[test]
+    fn pan_reads_minus_100_to_plus_100_with_zero_at_the_centre() {
+        for format in [HOST_PAN_FORMAT, BIPOLAR_PAN_FORMAT] {
+            let (min, centre, max) = match format {
+                KnobFormat::Pan { centre, half_range } => {
+                    (centre - half_range, centre, centre + half_range)
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(format.display(min), "-100 %");
+            assert_eq!(format.display(centre), "0 %");
+            assert_eq!(format.display(max), "+100 %");
+            assert_eq!(format.editable(centre), "0");
+            assert_eq!(format.editable(max), "+100");
+            // Display and parse round-trip through the entry field.
+            let v = format.parse("+37", min, max).unwrap();
+            assert_eq!(format.display(v), "+37 %");
+            assert_eq!(format.parse(&format.editable(v), min, max), Some(v));
+            for typed in ["-50", "-50%", "-50 %", "L50", "l 50"] {
+                let v = format.parse(typed, min, max).unwrap();
+                assert_eq!(format.display(v), "-50 %", "{typed}");
+            }
+            for typed in ["50", "+50%", "+50 %", "R50", "r50"] {
+                let v = format.parse(typed, min, max).unwrap();
+                assert_eq!(format.display(v), "+50 %", "{typed}");
+            }
+            assert_eq!(format.parse("c", min, max), Some(centre));
+            assert_eq!(format.parse("999", min, max), Some(max));
+            assert_eq!(format.parse("-999", min, max), Some(min));
+            assert_eq!(format.parse("left", min, max), None);
+        }
+    }
+
+    #[test]
+    fn a_stored_pan_near_centre_rounds_to_an_unsigned_zero() {
+        assert_eq!(HOST_PAN_FORMAT.display(50.2), "0 %");
+        assert_eq!(BIPOLAR_PAN_FORMAT.display(-0.004), "0 %");
     }
 
     #[test]

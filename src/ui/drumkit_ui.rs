@@ -581,10 +581,7 @@ fn pad_settings_contents(
         ("drumkit_pad_pan", pad),
         &handle.controls[pad * SLOTS_PER_PAD + 1],
         KnobSize::M,
-        KnobFormat::Raw {
-            decimals: 2,
-            suffix: "",
-        },
+        crate::ui::BIPOLAR_PAN_FORMAT,
     );
     // `pan_right_aligned_knob`, not the plain one: -24..24 semitones,
     // symmetric around a 0 = "no tuning" default, the same reasoning

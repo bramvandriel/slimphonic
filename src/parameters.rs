@@ -120,7 +120,11 @@ fn strip_param(track: &Track, index: usize, ctl: &effects::EffectControl) -> Par
         min: ctl.min(),
         max: ctl.max(),
         default: ctl.default(),
-        format: ui::HOST_PERCENT_FORMAT,
+        format: if matches!(index, strip::PAN | strip::INPUT_PAN) {
+            ui::HOST_PAN_FORMAT
+        } else {
+            ui::HOST_PERCENT_FORMAT
+        },
         taper: ctl.range.taper(),
         accessor: ParameterAccessor::PluginParam(ctl.value.clone()),
     }

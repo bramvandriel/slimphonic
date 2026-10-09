@@ -95,17 +95,18 @@ pub(crate) const KNOB_SIZE: f32 = 28.0;
 const NAME_COL_WIDTH: f32 = 92.0;
 const NAME_MAX_CHARS: usize = 11;
 const MUTE_COL_WIDTH: f32 = 24.0;
-/// The Tracks pane's Input gain and Input pan knobs, stacked in one
-/// column: their size and the gap between them (room for both automation
-/// rings, `width / 2 + 2` each, without touching).
+/// The Tracks pane's Input pan and Input gain knobs, side by side in one
+/// column (Mixer order: Pan first): their size and the gap between them
+/// (room for both automation rings, `width / 2 + 2` each, without
+/// touching).
 const INPUT_KNOB_SIZE: ui::KnobSize = ui::KnobSize::S;
 const INPUT_KNOB_GAP: f32 = 4.0;
-const INPUT_KNOB_COL_WIDTH: f32 = INPUT_KNOB_SIZE.px();
+const INPUT_KNOB_COL_WIDTH: f32 = 2.0 * INPUT_KNOB_SIZE.px() + INPUT_KNOB_GAP;
 /// The empty strip at every row's left edge, where the track hierarchy's
 /// indentation is drawn; a press there is the row background's. With the
 /// input knobs' column it spans 44 px, so the knobs' right edge, the
 /// names and the lanes keep their x.
-const HEADER_GUTTER_WIDTH: f32 = 44.0 - INPUT_KNOB_COL_WIDTH;
+const HEADER_GUTTER_WIDTH: f32 = 14.0;
 /// The gap between two indentation bars: a track at depth `d` draws `d`
 /// bars side by side in `HEADER_GUTTER_WIDTH` (plan 1.9,
 /// `ui/tracks/indent.rs`), each `TrackLayoutConfig::indent_bar_width`

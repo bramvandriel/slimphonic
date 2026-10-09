@@ -5028,11 +5028,11 @@ mod central_panel_smoke_tests {
         egui::pos2(row.left() + left + NAME_COL_WIDTH / 2.0, row.center().y)
     }
 
-    /// The two input knobs sit stacked inside the row, right-aligned where
-    /// the single big knob's right edge was (after a 16 px handle column
-    /// and a `KNOB_SIZE` knob); rows without them keep the same columns.
+    /// The two input knobs sit side by side inside the row, Pan first then
+    /// Gain (the Mixer's order), right-aligned in their column; rows
+    /// without them keep the same columns.
     #[test]
-    fn the_input_knobs_stack_inside_the_row_at_the_old_knobs_right_edge() {
+    fn the_input_knobs_sit_side_by_side_pan_first_inside_the_row() {
         let (mut app, path) = populated_app();
         let ctx = egui::Context::default();
         let probe = layout_at(&mut app, &ctx, 1200.0);
@@ -5042,7 +5042,7 @@ mod central_panel_smoke_tests {
             let rects: Option<(egui::Rect, egui::Rect)> =
                 ctx.data(|d| d.get_temp(egui::Id::new(("input_knob_rects", track.id))));
             assert_eq!(rects.is_some(), track.shows_input_knobs(), "{}", track.name);
-            let Some((gain, pan)) = rects else {
+            let Some((pan, gain)) = rects else {
                 continue;
             };
             with_knobs += 1;
@@ -5050,16 +5050,18 @@ mod central_panel_smoke_tests {
             let size = INPUT_KNOB_SIZE.px();
             assert_eq!((gain.width(), gain.height()), (size, size));
             assert_eq!((pan.width(), pan.height()), (size, size));
-            assert_eq!(pan.top() - gain.bottom(), INPUT_KNOB_GAP, "stacked, tight");
+            assert_eq!(gain.left() - pan.right(), INPUT_KNOB_GAP, "side by side");
+            assert_eq!(pan.top(), gain.top());
             assert!(
-                gain.top() >= row.top() && pan.bottom() <= row.bottom(),
+                gain.top() >= row.top() && gain.bottom() <= row.bottom(),
                 "inside the row"
             );
-            let old_knob_right = row.left() + 16.0 + ITEM_SPACING + KNOB_SIZE;
-            assert_eq!(gain.right(), old_knob_right);
-            assert_eq!(pan.right(), old_knob_right);
+            let column_right =
+                row.left() + HEADER_GUTTER_WIDTH + ITEM_SPACING + INPUT_KNOB_COL_WIDTH;
+            assert_eq!(gain.right(), column_right);
+            assert_eq!(pan.left(), column_right - INPUT_KNOB_COL_WIDTH);
             assert!(
-                (gain.top() - row.top() - (row.bottom() - pan.bottom())).abs() < 0.5,
+                (gain.top() - row.top() - (row.bottom() - gain.bottom())).abs() < 0.5,
                 "centered in the row"
             );
         }

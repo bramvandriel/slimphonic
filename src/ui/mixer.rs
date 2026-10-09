@@ -708,7 +708,7 @@ impl SlimphonicApp {
                 100.0,
                 KnobSize::L,
                 crate::DEFAULT_PAN,
-                crate::ui::HOST_PERCENT_FORMAT,
+                crate::ui::HOST_PAN_FORMAT,
                 Some(master_pan_vu_fill),
                 master_pan_vu_clipping,
                 None,

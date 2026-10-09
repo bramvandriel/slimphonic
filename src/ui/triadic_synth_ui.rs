@@ -376,7 +376,7 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
                         "pan",
                         (salt, "pan", osc_num),
                         ctrl,
-                        percent_of_control(ctrl),
+                        crate::ui::BIPOLAR_PAN_FORMAT,
                         true,
                     );
                 }
