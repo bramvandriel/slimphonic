@@ -171,16 +171,27 @@ impl SlimphonicApp {
                     // the DAW's global `selection.bg_fill`) rather than
                     // Record's red, so two lit buttons side by side still
                     // read as two different things.
-                    if daw_toggle_button(
-                        ui,
-                        transport_button_size,
-                        self.metronome_enabled,
-                        icons::METRONOME,
-                        None,
-                        theme::palette().daw_accent,
-                    )
-                    .on_hover_text("Metronome click while the transport plays")
-                    .clicked()
+                    // Painted, not a glyph: the click-on state tints the pendulum, so the
+                    // button keeps its idle fill (an accent fill would swallow the accent rod).
+                    let metronome = ui.add_sized(transport_button_size, egui::Button::new(""));
+                    let icon_rect = egui::Rect::from_center_size(
+                        metronome.rect.center(),
+                        egui::Vec2::splat(metronome.rect.height() - 8.0),
+                    );
+                    let text_color = ui.visuals().text_color();
+                    icons::paint_metronome(
+                        ui.painter(),
+                        icon_rect,
+                        icons::metronome_stroke(icon_rect, text_color),
+                        if self.metronome_enabled {
+                            theme::palette().daw_accent
+                        } else {
+                            text_color
+                        },
+                    );
+                    if metronome
+                        .on_hover_text("Metronome click while the transport plays")
+                        .clicked()
                     {
                         self.metronome_enabled = !self.metronome_enabled;
                     }
@@ -1017,7 +1028,6 @@ mod transport_button_glyph_tests {
             crate::ui::icons::STOP,
             crate::ui::icons::PLAY,
             crate::ui::icons::RECORD,
-            crate::ui::icons::METRONOME,
             crate::ui::icons::WARNING,
         ]
         .iter()
