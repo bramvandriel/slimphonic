@@ -1114,3 +1114,9 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   knob move together. Saturation promotes Mix (Output stays in the panel).
 - [ ] An effect with neither (Gate, Limiter, EQ): the editor header now
   shows a Bypass button only (new there), the pane slot as before.
+
+## Visual tweaks W13: painted metronome (2026-10-10)
+
+- [ ] Top bar: the click toggle shows the line-art metronome (16 px, 1 px
+  strokes, beat marks readable); the pendulum turns accent when the click
+  is on and matches the text colour when off. Hover text unchanged.
