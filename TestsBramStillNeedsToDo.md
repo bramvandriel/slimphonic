@@ -823,3 +823,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   read-only parameters are offered; the offered ones are unchanged.
 - [ ] A plugin's bypass parameter (if it has one) draws as a toggle, a
   read-only one as plain text.
+
+## CLAP completeness U4: clap_host_params (2026-10-09)
+
+- [ ] Surge XT Effects on a track, Generic tab: change the FX Type parameter —
+  the other rows' names change to the new effect's parameters within a
+  frame (9 names changed in the test). Our automation dialog shows the new
+  names too.
+- [ ] Load a Surge XT patch from its own GUI, then look at the Generic tab:
+  values follow the patch without the knobs' automation-override ring lighting.
