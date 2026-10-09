@@ -28,11 +28,40 @@ pub(crate) fn font_definitions() -> FontDefinitions {
     fonts
 }
 
-/// A `Context` with the app's fonts already applied, so a headless pass measures text the way the
-/// window does. Panel probes and the width tests use it instead of `Context::default()`, which
-/// would measure egui's own face.
+/// Every text style at the app's one font size (`UI_FONT_SIZE`), as the window sets it at start-up:
+/// egui's defaults (12.5 body, 18 heading, ...) lay a panel out narrower than it really is.
+pub(crate) fn apply_text_style_sizes(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+    for font_id in style.text_styles.values_mut() {
+        font_id.size = crate::UI_FONT_SIZE;
+    }
+    ctx.set_style(style);
+}
+
+/// The scale the window runs at, for the headless contexts below: a glyph's advance snaps to a
+/// whole physical pixel, so text measures a few points differently at 1.0 than at 1.5.
+static PROBE_PIXELS_PER_POINT: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0x3f80_0000); // 1.0
+
+/// Called every frame by the app, before any panel measures itself.
+pub(crate) fn set_probe_pixels_per_point(ppp: f32) {
+    PROBE_PIXELS_PER_POINT.store(ppp.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A `Context` with the app's fonts and text sizes already applied, at the window's scale, so a
+/// headless pass measures text the way the window does. Panel probes and the width tests use it
+/// instead of `Context::default()`, which would measure egui's own face at its own sizes.
 pub(crate) fn context() -> egui::Context {
+    context_at(f32::from_bits(
+        PROBE_PIXELS_PER_POINT.load(std::sync::atomic::Ordering::Relaxed),
+    ))
+}
+
+/// `context` at an explicit scale.
+pub(crate) fn context_at(pixels_per_point: f32) -> egui::Context {
     let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(pixels_per_point);
+    apply_text_style_sizes(&ctx);
     ctx.set_fonts(font_definitions());
     // Fonts take effect at the start of the next pass.
     let _ = ctx.run(Default::default(), |_| {});

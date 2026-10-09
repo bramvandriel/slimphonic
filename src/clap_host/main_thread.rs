@@ -193,6 +193,13 @@ impl ClapMainThread {
     pub fn gui_set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         self.gui.set_size(self.core.plugin_ptr, width, height)
     }
+    pub fn gui_can_resize(&mut self) -> bool {
+        self.gui.can_resize(self.core.plugin_ptr)
+    }
+    #[cfg(test)]
+    pub fn gui_adjust_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        self.gui.adjust_size(self.core.plugin_ptr, width, height)
+    }
     /// Fires due timers; returns how long until the next one is due.
     pub fn gui_pump(&mut self) -> Option<std::time::Duration> {
         let timer_ext = self.gui.timer_ext?;
@@ -683,6 +690,9 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
     }
     fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         self.gui_set_size(width, height)
+    }
+    fn can_resize(&mut self) -> bool {
+        self.gui_can_resize()
     }
     fn pump(&mut self) -> Option<std::time::Duration> {
         self.gui_pump()

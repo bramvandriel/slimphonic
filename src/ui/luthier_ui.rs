@@ -3319,6 +3319,51 @@ mod tests {
         }
     }
 
+    /// The panel's size as a running app at `ppp` lays it out, set up the
+    /// way `main` does: app fonts, every text style at `UI_FONT_SIZE`,
+    /// laid out one pass after the fonts are set.
+    fn panel_size_in_app(ppp: f32) -> egui::Vec2 {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(ppp);
+        ctx.style_mut(|s| {
+            s.text_styles
+                .values_mut()
+                .for_each(|f| f.size = crate::UI_FONT_SIZE)
+        });
+        ctx.set_fonts(crate::fonts::font_definitions());
+        let _ = ctx.run(Default::default(), |_| {});
+        crate::fonts::sync_button_padding(&ctx);
+        let controls = controls();
+        let mut size = egui::Vec2::ZERO;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut workshop = false;
+                let mut selection = Selection::default();
+                size = draw_panel(ui, &controls, None, 0, None, &mut workshop, &mut selection)
+                    + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+            });
+        });
+        size
+    }
+
+    /// What the window needs, never less: the measurement runs in
+    /// `fonts::context` (the app's fonts and text sizes, on the first open
+    /// too), and at the window's scale it is the app's own layout.
+    #[test]
+    fn the_measuring_context_lays_the_panel_out_like_the_app() {
+        for ppp in [1.0, 1.5, 2.0] {
+            let measured =
+                super::super::panel_probe::probe_frame_in(crate::fonts::context_at(ppp), |ui| {
+                    let controls = controls();
+                    let mut workshop = false;
+                    let mut selection = Selection::default();
+                    draw_panel(ui, &controls, None, 0, None, &mut workshop, &mut selection)
+                        + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+                });
+            assert_eq!(measured, panel_size_in_app(ppp), "at ppp {ppp}");
+        }
+    }
+
     /// Writes what the panel paints (Workshop off and on, the real
     /// plugin's controls) as plain shape lines to `target/live/
     /// luthier_panel_{off,on}.txt`, for an eye check rendered outside the

@@ -512,6 +512,26 @@ fn wrapper_tab_strip(
 /// target size adds it back so the reserved content rect isn't too small.
 const CENTRAL_PANEL_MARGIN: f32 = 8.0;
 
+/// The largest share of the monitor a wrapper window may take.
+const MAX_WRAPPER_SCREEN_SHARE: f32 = 0.9;
+
+/// The most physical pixels a native GUI may have so that its wrapper
+/// (GUI + bar + margins) stays within `MAX_WRAPPER_SCREEN_SHARE` of a
+/// monitor of `monitor` points.
+fn max_native_size_on(monitor: egui::Vec2, ppp: f32) -> (u32, u32) {
+    let content = monitor * MAX_WRAPPER_SCREEN_SHARE - wrapper_window_size(egui::Vec2::ZERO);
+    (
+        (content.x * ppp).floor().max(1.0) as u32,
+        (content.y * ppp).floor().max(1.0) as u32,
+    )
+}
+
+/// `max_native_size_on` for `ctx`'s monitor; `None` until egui knows it.
+fn max_native_size(ctx: &egui::Context) -> Option<(u32, u32)> {
+    let monitor = ctx.input(|i| i.viewport().monitor_size)?;
+    Some(max_native_size_on(monitor, ctx.pixels_per_point()))
+}
+
 /// The wrapper window's logical size for a native GUI of `native_size`
 /// physical pixels: the GUI plus the wrapper bar and panel margin at
 /// `ppp`. Shared by the snap-to-native-size on embed and the min-size
@@ -521,6 +541,14 @@ fn wrapper_size_for_native(native_size: (u32, u32), ppp: f32) -> egui::Vec2 {
         native_size.0 as f32 / ppp,
         native_size.1 as f32 / ppp,
     ))
+}
+
+/// `wrapper_size_for_native` for a size a plugin asked for after the first open, within `max`.
+fn capped_wrapper_size(native_size: (u32, u32), max: Option<(u32, u32)>, ppp: f32) -> egui::Vec2 {
+    let size = max.map_or(native_size, |max| {
+        crate::plugin_gui::cap_native_size(native_size, max)
+    });
+    wrapper_size_for_native(size, ppp)
 }
 
 /// The wrapper window's size for `content` drawn inside it: the content
@@ -544,7 +572,7 @@ fn wrapper_window_size(content: egui::Vec2) -> egui::Vec2 {
 /// its own short-lived lock.
 trait PluginGuiAccess {
     fn gui_supported(&self) -> bool;
-    fn gui_create(&self, pixels_per_point: f32) -> Option<(u32, u32)>;
+    fn gui_create(&self, pixels_per_point: f32, max: Option<(u32, u32)>) -> Option<(u32, u32)>;
     fn gui_embed(&self, x11_window: u64) -> bool;
     fn gui_show(&self);
     fn gui_hide(&self);
@@ -603,9 +631,9 @@ impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
                 .unwrap_or(false)
         })
     }
-    fn gui_create(&self, pixels_per_point: f32) -> Option<(u32, u32)> {
+    fn gui_create(&self, pixels_per_point: f32, max: Option<(u32, u32)>) -> Option<(u32, u32)> {
         self.0
-            .with_native_gui(|gui| gui.create(pixels_per_point))
+            .with_native_gui(|gui| gui.create_fitted(pixels_per_point, max))
             .flatten()
     }
     fn gui_embed(&self, x11_window: u64) -> bool {
@@ -743,7 +771,7 @@ fn draw_native_gui_or_fallback(
         .is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS);
 
     if embedded_gui.is_none() && cooldown_elapsed {
-        let created = gui.gui_create(ctx.pixels_per_point());
+        let created = gui.gui_create(ctx.pixels_per_point(), max_native_size(ctx));
         if let Some(native_size) = created {
             if let Ok(win) = crate::embedded_gui::EmbeddedPluginGui::new() {
                 let ok = gui.gui_embed(win.window_id());
@@ -785,9 +813,12 @@ fn draw_native_gui_or_fallback(
         // target size, so `content_rect` reflects it next frame instead
         // of fighting it.
         if let Some((w, h)) = gui.gui_take_pending_resize() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                w as f32 / ppp,
-                h as f32 / ppp + WRAPPER_BAR_HEIGHT,
+            // The same rule as the first open: the GUI plus bar and margins,
+            // within the screen.
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(capped_wrapper_size(
+                (w, h),
+                max_native_size(ctx),
+                ppp,
             )));
         }
 
@@ -798,7 +829,7 @@ fn draw_native_gui_or_fallback(
         // mismatch left it fighting the plugin's layout every frame.
         // Clamped to the content rect either way. Both calls are no-ops
         // while the size is unchanged, so a wrapper drag sends nothing.
-        let native_size = gui.gui_create(ctx.pixels_per_point());
+        let native_size = gui.gui_create(ppp, max_native_size(ctx));
         let content_w = (content_rect.width() * ppp).round() as u32;
         let content_h = (content_rect.height() * ppp).round() as u32;
         let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
@@ -1417,7 +1448,7 @@ fn draw_effect_editor_window(
     // Dedicated panels have a measured default size; a native GUI sizes
     // off its reported size. `WRAPPER_BAR_HEIGHT` is added either way.
     let native_size_hint = if gui_supported {
-        access.gui_create(ctx.pixels_per_point())
+        access.gui_create(ctx.pixels_per_point(), max_native_size(ctx))
     } else {
         None
     };
@@ -2908,7 +2939,9 @@ fn draw_instrument_window(
     let native_size_hint = if gui_supported {
         track
             .track
-            .with_native_gui_mut(|gui| gui.create(ctx.pixels_per_point()))
+            .with_native_gui_mut(|gui| {
+                gui.create_fitted(ctx.pixels_per_point(), max_native_size(ctx))
+            })
             .flatten()
     } else {
         None
@@ -3434,6 +3467,56 @@ mod native_gui_service_tests {
         assert_eq!(at_two, wrapper_window_size(egui::vec2(500.0, 300.0)));
         let at_one = wrapper_size_for_native((1000, 600), 1.0);
         assert_eq!(at_one, wrapper_window_size(egui::vec2(1000.0, 600.0)));
+    }
+
+    /// A plugin that resizes itself after `create` (Vital and Surge do, right
+    /// after embedding) gets the same window as the first open: GUI plus
+    /// bar plus both margins, not the bar alone.
+    #[test]
+    fn a_plugin_initiated_resize_gets_the_same_window_as_the_first_open() {
+        for ppp in [1.0, 1.5, 2.0] {
+            for native in [(1572, 921), (260, 180), (1000, 600)] {
+                let first = wrapper_size_for_native(native, ppp);
+                assert_eq!(capped_wrapper_size(native, None, ppp), first);
+                assert_eq!(capped_wrapper_size(native, Some((9999, 9999)), ppp), first);
+                let content = egui::vec2(native.0 as f32 / ppp, native.1 as f32 / ppp);
+                assert_eq!(
+                    first - content,
+                    egui::vec2(
+                        2.0 * CENTRAL_PANEL_MARGIN,
+                        WRAPPER_BAR_HEIGHT + 2.0 * CENTRAL_PANEL_MARGIN
+                    )
+                );
+            }
+        }
+    }
+
+    /// Surge XT's own report (2396x1493 px at 1.5x) on a 1706x960 point
+    /// monitor: the window used to be taller than the screen.
+    #[test]
+    fn an_oversized_gui_is_capped_to_the_monitors_share() {
+        let monitor = egui::vec2(1706.0, 960.0);
+        let ppp = 1.5;
+        let max = max_native_size_on(monitor, ppp);
+        let window = capped_wrapper_size((2396, 1493), Some(max), ppp);
+        assert!(
+            window.x <= monitor.x * MAX_WRAPPER_SCREEN_SHARE + 0.01,
+            "{window:?}"
+        );
+        assert!(
+            window.y <= monitor.y * MAX_WRAPPER_SCREEN_SHARE + 0.01,
+            "{window:?}"
+        );
+        // The cap binds on the tighter axis and is used fully.
+        assert!(
+            window.y >= monitor.y * MAX_WRAPPER_SCREEN_SHARE - 1.0,
+            "{window:?}"
+        );
+        // A GUI that fits is left alone.
+        assert_eq!(
+            capped_wrapper_size((1572, 921), Some(max), ppp),
+            wrapper_size_for_native((1572, 921), ppp)
+        );
     }
 
     /// A viewport command asks for a repaint of its viewport, so sending

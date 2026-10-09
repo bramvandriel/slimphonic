@@ -8,10 +8,22 @@ use raw_window_handle::{
 };
 use std::sync::Arc;
 
-/// Fixed window size, logical pixels — see this module's own
+/// Fixed window size in logical pixels — see this module's own
 /// top-of-file doc comment on why resizing is out of scope for now.
+/// `clap.gui` sizes on X11 are physical pixels and baseview opens its window
+/// (and draws) at this size times the display scale, so the size reported to the
+/// host is `physical_size`: reporting the logical one cropped the GUI by the
+/// scale (the "Drive"/"Output" labels fell off the edge at 1.5x).
 const GUI_WIDTH: u32 = 260;
 const GUI_HEIGHT: u32 = 180;
+
+/// The fixed size in physical pixels at the host's `scale`.
+fn physical_size(scale: f64) -> (u32, u32) {
+    (
+        (GUI_WIDTH as f64 * scale).round() as u32,
+        (GUI_HEIGHT as f64 * scale).round() as u32,
+    )
+}
 
 /// Wraps the raw X11 window id a host hands `set_parent`, so `baseview`
 /// (which needs `HasWindowHandle`) can parent our window into it.
@@ -35,6 +47,8 @@ impl HasWindowHandle for ClapParentWindow {
 /// the embedded window.
 pub(crate) struct GuiState {
     window: Option<baseview::Window>,
+    /// The display scale the host last announced (`set_scale`), 1.0 until then.
+    scale: f64,
 }
 
 /// The egui app, reading/writing the plugin's live parameter atomics
@@ -124,7 +138,10 @@ unsafe extern "C" fn create(
         }
         let gui = gui_of(plugin);
         if gui.is_none() {
-            *gui = Some(GuiState { window: None });
+            *gui = Some(GuiState {
+                window: None,
+                scale: 1.0,
+            });
         }
         true
     })
@@ -137,15 +154,22 @@ unsafe extern "C" fn destroy(plugin: *const ClapPlugin) {
     })
 }
 
-unsafe extern "C" fn set_scale(_plugin: *const ClapPlugin, _scale: f64) -> bool {
+unsafe extern "C" fn set_scale(plugin: *const ClapPlugin, scale: f64) -> bool {
     clap_abi::ffi_guard(false, || {
-        // baseview handles OS scaling itself; `false` is a valid response.
-        false
+        // baseview picks its own scale from the display; this one only decides
+        // the size reported to the host, which uses the same display scale.
+        match gui_of(plugin).as_mut() {
+            Some(gui) if scale.is_finite() && scale > 0.0 => {
+                gui.scale = scale;
+                true
+            }
+            _ => false,
+        }
     })
 }
 
 unsafe extern "C" fn get_size(
-    _plugin: *const ClapPlugin,
+    plugin: *const ClapPlugin,
     width_out: *mut u32,
     height_out: *mut u32,
 ) -> bool {
@@ -153,8 +177,8 @@ unsafe extern "C" fn get_size(
         if width_out.is_null() || height_out.is_null() {
             return false;
         }
-        *width_out = GUI_WIDTH;
-        *height_out = GUI_HEIGHT;
+        let scale = gui_of(plugin).as_ref().map_or(1.0, |g| g.scale);
+        (*width_out, *height_out) = physical_size(scale);
         true
     })
 }
@@ -171,7 +195,7 @@ unsafe extern "C" fn get_resize_hints(
 }
 
 unsafe extern "C" fn adjust_size(
-    _plugin: *const ClapPlugin,
+    plugin: *const ClapPlugin,
     width: *mut u32,
     height: *mut u32,
 ) -> bool {
@@ -179,8 +203,8 @@ unsafe extern "C" fn adjust_size(
         if width.is_null() || height.is_null() {
             return false;
         }
-        *width = GUI_WIDTH;
-        *height = GUI_HEIGHT;
+        let scale = gui_of(plugin).as_ref().map_or(1.0, |g| g.scale);
+        (*width, *height) = physical_size(scale);
         true
     })
 }

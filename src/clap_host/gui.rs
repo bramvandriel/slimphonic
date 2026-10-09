@@ -187,11 +187,9 @@ impl ClapGui {
         // exactly that result; skipping it made size-constrained plugins
         // (Surge XT) silently apply a different size while our window kept
         // the requested one — a resize fight every frame.
-        let (mut adjusted_w, mut adjusted_h) = (width, height);
-        unsafe {
-            let gui = &*gui_ext;
-            (gui.adjust_size)(plugin_ptr, &mut adjusted_w, &mut adjusted_h);
-        }
+        let (adjusted_w, adjusted_h) = self
+            .adjust_size(plugin_ptr, width, height)
+            .unwrap_or((width, height));
         let ok = unsafe {
             let gui = &*gui_ext;
             (gui.set_size)(plugin_ptr, adjusted_w, adjusted_h)
@@ -204,6 +202,27 @@ impl ClapGui {
             self.resize_confirmed_unsupported = true;
             None
         }
+    }
+
+    /// Whether the plugin lets the host resize its GUI (`can_resize`).
+    pub(super) fn can_resize(&self, plugin_ptr: *const ClapPlugin) -> bool {
+        let Some(gui_ext) = self.gui_ext else {
+            return false;
+        };
+        self.created && unsafe { ((*gui_ext).can_resize)(plugin_ptr) }
+    }
+
+    /// What the plugin would make of a `width` x `height` container
+    /// (`adjust_size`); `None` if it has no GUI or refuses to answer.
+    pub(super) fn adjust_size(
+        &self,
+        plugin_ptr: *const ClapPlugin,
+        width: u32,
+        height: u32,
+    ) -> Option<(u32, u32)> {
+        let gui_ext = self.gui_ext?;
+        let (mut w, mut h) = (width, height);
+        unsafe { ((*gui_ext).adjust_size)(plugin_ptr, &mut w, &mut h) }.then_some((w, h))
     }
 
     /// Marks up to 16 due `clap.timer-support` timers as fired and returns

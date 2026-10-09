@@ -964,3 +964,227 @@ fn native_gui_live_create_at_scale_two_keeps_physical_size() {
         wrapper_window_size(egui::vec2(size.0 as f32 / 2.0, size.1 as f32 / 2.0))
     );
 }
+
+/// Measures how each hosted GUI is sized: what `create` reports, what
+/// `adjust_size` makes of it, the wrapper window the app opens, and the
+/// docked companion's size a second later. Prints everything (run with
+/// `--nocapture`). Run alone (one event loop per process):
+/// `cargo test wrapper_sizes_live -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn wrapper_sizes_live() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("skipping: no DISPLAY");
+        return;
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let mut plugins: Vec<(String, crate::clap_host::ClapPluginInfo)> = Vec::new();
+    for (label, path) in [
+        (
+            "Surge XT",
+            std::path::PathBuf::from("/usr/lib/clap/Surge XT.clap"),
+        ),
+        ("Vital", home.join(".clap/Vital.clap")),
+        (
+            "Portable Gain",
+            std::path::PathBuf::from(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/plugins/slimphonic_portable_gain/portable_gain.clap"
+            )),
+        ),
+    ] {
+        match plugins_in_file(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+        {
+            Some(info) => plugins.push((label.into(), info)),
+            None => eprintln!("[sizes] {label} not installed: skipped"),
+        }
+    }
+    if plugins.is_empty() {
+        return;
+    }
+    let (conn, screen) = x11rb::connect(None).expect("X server");
+    let setup_screen = &conn.setup().roots[screen];
+    eprintln!(
+        "[sizes] X screen {}x{} px",
+        setup_screen.width_in_pixels, setup_screen.height_in_pixels
+    );
+
+    struct SizesApp {
+        conn: x11rb::rust_connection::RustConnection,
+        plugins: Vec<(String, crate::clap_host::ClapPluginInfo)>,
+        current: usize,
+        owner: Option<TestOwner>,
+        embedded: Option<crate::embedded_gui::EmbeddedPluginGui>,
+        frame: u32,
+        step_start: u32,
+        last_inner: Option<egui::Vec2>,
+        done: bool,
+    }
+    const SETTLE_FRAMES: u32 = 90;
+    impl eframe::App for SizesApp {
+        fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+            self.frame += 1;
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label("Slimphonic wrapper sizes live test");
+            });
+            if self.done {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            let ppp = ctx.pixels_per_point();
+            if self.owner.is_none() {
+                let (label, info) = &self.plugins[self.current];
+                let (instrument, _) = instantiate_instrument(info, 48_000, 512).expect("loads");
+                let owner = TestOwner {
+                    instrument: Mutex::new(instrument),
+                    supported: Default::default(),
+                };
+                let monitor = ctx.input(|i| i.viewport().monitor_size);
+                eprintln!("[sizes] == {label}: ppp {ppp}, monitor {monitor:?} points");
+                let reported = owner.with_native_gui(|gui| gui.create(ppp)).flatten();
+                let (can, adjusted) = owner
+                    .with_native_gui(|gui| {
+                        let can = gui.can_resize();
+                        let adj = reported
+                            .and_then(|(w, h)| gui.as_clap_main_mut()?.gui_adjust_size(w, h));
+                        (can, adj)
+                    })
+                    .unwrap();
+                eprintln!(
+                    "[sizes] {label}: create reports {reported:?} px, can_resize {can}, \
+                     adjust_size(reported) {adjusted:?}"
+                );
+                if let Some(r) = reported {
+                    eprintln!(
+                        "[sizes] {label}: wrapper_size_for_native {:?} points",
+                        wrapper_size_for_native(r, ppp)
+                    );
+                }
+                let max = max_native_size(ctx);
+                let fitted = owner
+                    .with_native_gui(|gui| gui.create_fitted(ppp, max))
+                    .flatten();
+                eprintln!("[sizes] {label}: cap {max:?} px, fitted size {fitted:?} px");
+                self.owner = Some(owner);
+                self.step_start = self.frame;
+                self.last_inner = None;
+            }
+            let label = self.plugins[self.current].0.clone();
+            let owner = self.owner.as_ref().unwrap();
+            let access = NativeGuiAccess(owner);
+            let default = owner
+                .with_native_gui(|gui| gui.create_fitted(ppp, max_native_size(ctx)))
+                .flatten()
+                .map(|n| wrapper_size_for_native(n, ppp))
+                .unwrap_or(egui::vec2(900.0, 700.0));
+            let viewport_id = egui::ViewportId::from_hash_of(("sizes_wrapper", self.current));
+            let builder = plugin_wrapper_builder(viewport_id, "sizes")
+                .with_inner_size(default)
+                .with_position([100.0, 100.0]);
+            let embedded = &mut self.embedded;
+            let mut inner = None;
+            ctx.show_viewport_immediate(viewport_id, builder, |ctx, _| {
+                inner = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size());
+                // The bar every editor window has: the content rect depends on it.
+                wrapper_bar_panel(ctx, "sizes_bar").show(ctx, |_ui| {});
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_native_gui_or_fallback(
+                        ctx,
+                        ui,
+                        true,
+                        &access,
+                        embedded,
+                        None,
+                        "sizes",
+                        &label,
+                        |ui| {
+                            ui.label("fallback");
+                        },
+                    );
+                });
+            });
+            if inner != self.last_inner {
+                eprintln!(
+                    "[sizes] {label}: frame +{} wrapper inner {inner:?} points (opened at {default:?})",
+                    self.frame - self.step_start
+                );
+                self.last_inner = inner;
+            }
+            if self.frame - self.step_start >= SETTLE_FRAMES {
+                if let Some(win) = &self.embedded {
+                    let id = win.window_id() as u32;
+                    let geom = self.conn.get_geometry(id).ok().and_then(|c| c.reply().ok());
+                    let parent = self
+                        .conn
+                        .query_tree(id)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .map(|t| t.parent);
+                    let parent_geom = parent
+                        .and_then(|p| self.conn.get_geometry(p).ok())
+                        .and_then(|c| c.reply().ok());
+                    let kids = self
+                        .conn
+                        .query_tree(id)
+                        .ok()
+                        .and_then(|c| c.reply().ok())
+                        .map(|t| t.children)
+                        .unwrap_or_default();
+                    for k in kids {
+                        let g = self.conn.get_geometry(k).ok().and_then(|c| c.reply().ok());
+                        eprintln!(
+                            "[sizes] {label}: plugin child window {:?}",
+                            g.map(|g| (g.x, g.y, g.width, g.height))
+                        );
+                    }
+                    eprintln!(
+                        "[sizes] {label}: docked companion {:?} px, its parent {:?} px",
+                        geom.map(|g| (g.width, g.height)),
+                        parent_geom.map(|g| (g.width, g.height))
+                    );
+                }
+                access.gui_destroy();
+                self.embedded = None;
+                self.owner = None;
+                self.current += 1;
+                if self.current >= self.plugins.len() {
+                    self.done = true;
+                }
+                // Plugins share driver state: let a destroy settle.
+                std::thread::sleep(std::time::Duration::from_millis(600));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+    }
+    let app = SizesApp {
+        conn,
+        plugins,
+        current: 0,
+        owner: None,
+        embedded: None,
+        frame: 0,
+        step_start: 0,
+        last_inner: None,
+        done: false,
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Slimphonic sizes live test")
+            .with_inner_size([400.0, 200.0])
+            .with_position([20.0, 20.0]),
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11 as _;
+            builder.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "slimphonic-sizes-live-test",
+        options,
+        Box::new(|_| Ok(Box::new(app))),
+    )
+    .expect("eframe runs");
+}

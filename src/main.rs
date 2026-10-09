@@ -1667,6 +1667,7 @@ fn row_frame(
 impl eframe::App for SlimphonicApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         fonts::sync_button_padding(ctx);
+        fonts::set_probe_pixels_per_point(ctx.pixels_per_point());
         self.drive_smoke_run(ctx);
         // Finish a track removal deferred last frame (its editor viewport
         // needed a frame to close).
@@ -2501,11 +2502,7 @@ fn main() -> eframe::Result<()> {
         "Slimphonic",
         native_options,
         Box::new(|cc| {
-            let mut style = (*cc.egui_ctx.style()).clone();
-            for font_id in style.text_styles.values_mut() {
-                font_id.size = UI_FONT_SIZE;
-            }
-            cc.egui_ctx.set_style(style);
+            fonts::apply_text_style_sizes(&cc.egui_ctx);
             cc.egui_ctx.set_visuals(theme::daw_visuals());
             // Context-wide: secondary viewports share it, so once is enough.
             cc.egui_ctx.set_fonts(fonts::font_definitions());

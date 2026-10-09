@@ -24,6 +24,26 @@ pub(crate) trait NativeGui: Send {
     /// of the display scale, the size stays physical) and returns its size in physical
     /// pixels; must precede `embed`.
     fn create(&mut self, pixels_per_point: f32) -> Option<(u32, u32)>;
+    /// `create`, then, when the reported size exceeds `max` (physical
+    /// pixels) and the plugin lets the host resize it, asks for the
+    /// scaled-down size and returns what the plugin applied. A fixed-size
+    /// GUI keeps what it reported: cropping it would be worse than a big
+    /// window.
+    fn create_fitted(
+        &mut self,
+        pixels_per_point: f32,
+        max: Option<(u32, u32)>,
+    ) -> Option<(u32, u32)> {
+        let size = self.create(pixels_per_point)?;
+        let Some(max) = max else {
+            return Some(size);
+        };
+        let capped = cap_native_size(size, max);
+        if capped == size || !self.can_resize() {
+            return Some(size);
+        }
+        Some(self.set_size(capped.0, capped.1).unwrap_or(size))
+    }
     /// Reparents into the given X11 window and shows.
     fn embed(&mut self, x11_window: u64) -> bool;
     /// Re-shows a hidden GUI; idempotent, no-op if never created.
@@ -33,6 +53,11 @@ pub(crate) trait NativeGui: Send {
     /// Tells the plugin its container size changed; returns the size
     /// actually applied (which may differ from the request).
     fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)>;
+    /// Whether the host may resize the GUI at all (CLAP `can_resize`);
+    /// a fixed-size one is left at what it reported.
+    fn can_resize(&mut self) -> bool {
+        false
+    }
     /// Services whatever this GUI needs now (CLAP timers; a VST3 view's
     /// run-loop fds/timers) and returns how soon it next needs servicing,
     /// `None` if nothing is scheduled. The wrapper schedules its next
@@ -155,5 +180,48 @@ impl From<&PluginTrackInfo<'_>> for OwnedTrackInfo {
             color: info.color,
             role: info.role,
         }
+    }
+}
+
+/// `size` scaled down, keeping its aspect ratio, until it fits in `max`;
+/// unchanged when it already does.
+pub(crate) fn cap_native_size(size: (u32, u32), max: (u32, u32)) -> (u32, u32) {
+    if size.0 <= max.0 && size.1 <= max.1 {
+        return size;
+    }
+    let factor = (max.0 as f64 / size.0 as f64).min(max.1 as f64 / size.1 as f64);
+    (
+        ((size.0 as f64 * factor).floor() as u32).clamp(1, max.0.max(1)),
+        ((size.1 as f64 * factor).floor() as u32).clamp(1, max.1.max(1)),
+    )
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::cap_native_size;
+
+    #[test]
+    fn a_size_that_fits_is_unchanged() {
+        assert_eq!(cap_native_size((800, 600), (1000, 700)), (800, 600));
+        assert_eq!(cap_native_size((1000, 700), (1000, 700)), (1000, 700));
+    }
+
+    #[test]
+    fn an_oversized_gui_shrinks_keeping_its_aspect_ratio() {
+        // Surge's real report at 1.5x on a 2560x1440 monitor, 90 % budget.
+        let capped = cap_native_size((2396, 1493), (2200, 1200));
+        assert!(capped.0 <= 2200 && capped.1 <= 1200, "{capped:?}");
+        let ratio = |s: (u32, u32)| s.0 as f64 / s.1 as f64;
+        assert!(
+            (ratio(capped) - ratio((2396, 1493))).abs() < 0.01,
+            "{capped:?}"
+        );
+        // The binding axis is used fully.
+        assert_eq!(capped.1, 1200);
+    }
+
+    #[test]
+    fn a_degenerate_budget_never_yields_zero() {
+        assert_eq!(cap_native_size((100, 100), (0, 0)), (1, 1));
     }
 }

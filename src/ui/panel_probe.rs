@@ -87,7 +87,7 @@ pub(crate) fn probe_frame_styled<R>(
     probe_frame_in(ctx, draw)
 }
 
-fn probe_frame_in<R>(ctx: egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn probe_frame_in<R>(ctx: egui::Context, draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let mut draw = Some(draw);
     let mut out = None;
     let _ = ctx.run(Default::default(), |ctx| {
