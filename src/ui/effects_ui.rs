@@ -123,15 +123,28 @@ impl super::preset_ui::PresetHost for InstrumentPresetHost<'_> {
 
 /// Turns drained `clap.undo` host callbacks into `SlimphonicApp` undo
 /// actions; collected while `self.tracks`/`self.audio` are borrowed and
-/// applied here afterwards. `ChangeMade` without a `BeginChange` pushes
-/// a snapshot now, after the edit already landed (a named limitation).
+/// applied here afterwards. A `BeginChange` takes the checkpoint before the
+/// edit, so the `ChangeMade` that closes the pair adds none; a `ChangeMade`
+/// without a `BeginChange` pushes one now, after the edit already landed (a
+/// named limitation).
 fn apply_undo_events(app: &mut SlimphonicApp, events: Vec<crate::clap_host::PendingUndoEvent>) {
     use crate::clap_host::PendingUndoEvent;
     for event in events {
         match event {
-            PendingUndoEvent::BeginChange => app.push_app_undo(),
-            PendingUndoEvent::CancelChange => app.cancel_pending_undo(),
-            PendingUndoEvent::ChangeMade => app.push_app_undo(),
+            PendingUndoEvent::BeginChange => {
+                app.push_app_undo();
+                app.plugin_change_open = true;
+            }
+            PendingUndoEvent::CancelChange => {
+                if std::mem::take(&mut app.plugin_change_open) {
+                    app.cancel_pending_undo();
+                }
+            }
+            PendingUndoEvent::ChangeMade => {
+                if !std::mem::take(&mut app.plugin_change_open) {
+                    app.push_app_undo();
+                }
+            }
             PendingUndoEvent::RequestUndo => app.undo(),
             PendingUndoEvent::RequestRedo => app.redo(),
         }
@@ -3769,5 +3782,42 @@ mod generic_control_row_tests {
     fn a_right_click_asks_the_plugin_for_the_param_menu() {
         assert!(right_click_row(true) > 0);
         assert_eq!(right_click_row(false), 0);
+    }
+}
+
+#[cfg(test)]
+mod undo_event_tests {
+    use super::*;
+    use crate::clap_host::PendingUndoEvent::*;
+
+    fn undo_depth_after(events: Vec<crate::clap_host::PendingUndoEvent>) -> usize {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        apply_undo_events(&mut app, events);
+        app.app_undo_stack.len()
+    }
+
+    #[test]
+    fn a_begin_and_its_change_made_make_one_undo_entry() {
+        assert_eq!(undo_depth_after(vec![BeginChange, ChangeMade]), 1);
+        assert_eq!(
+            undo_depth_after(vec![BeginChange, ChangeMade, BeginChange, ChangeMade]),
+            2,
+            "one per pair"
+        );
+    }
+
+    #[test]
+    fn a_change_made_without_a_begin_still_makes_one() {
+        assert_eq!(undo_depth_after(vec![ChangeMade]), 1);
+        assert_eq!(
+            undo_depth_after(vec![BeginChange, ChangeMade, ChangeMade]),
+            2
+        );
+    }
+
+    #[test]
+    fn a_cancelled_pair_leaves_no_entry() {
+        assert_eq!(undo_depth_after(vec![BeginChange, CancelChange]), 0);
+        assert_eq!(undo_depth_after(vec![CancelChange]), 0, "nothing to pop");
     }
 }

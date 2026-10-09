@@ -1208,6 +1208,9 @@ struct SlimphonicApp {
     /// Nesting depth of `as_one_undo_step`; above 0, checkpoints are folded
     /// into the group's own.
     app_undo_group_depth: u32,
+    /// A hosted plugin's `clap.undo` `begin_change` pushed the checkpoint
+    /// and its `change_made` hasn't arrived yet (`effects_ui::apply_undo_events`).
+    plugin_change_open: bool,
     /// The copy a Ctrl+drag made at this gesture's press, whose checkpoint
     /// already covers its drop (`drop_on_track`, `drop_below_tracks`), so
     /// a duplicate-and-move is one undo step. Cleared on every release.
@@ -1432,6 +1435,7 @@ impl SlimphonicApp {
             app_undo_stack: Vec::new(),
             app_redo_stack: Vec::new(),
             app_undo_group_depth: 0,
+            plugin_change_open: false,
             duplicating_instance: None,
             project_dir: None,
             folder_picker: None,
