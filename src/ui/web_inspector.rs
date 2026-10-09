@@ -683,13 +683,7 @@ mod tests {
 
     #[test]
     fn the_inspector_glyphs_exist_in_the_ui_font() {
-        let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            let missing: Vec<char> = ['★', '⚠']
-                .into_iter()
-                .filter(|c| !ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), *c)))
-                .collect();
-            assert!(missing.is_empty(), "{missing:?} would draw as boxes");
-        });
+        let missing = crate::fonts::missing_glyphs(crate::fonts::font_definitions(), &['★', '⚠']);
+        assert!(missing.is_empty(), "{missing:?} would draw as boxes");
     }
 }

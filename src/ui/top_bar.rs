@@ -88,8 +88,8 @@ impl SlimphonicApp {
                     ui.separator();
 
                     // App-level undo/redo (Ctrl+Z / Ctrl+Y); each piano roll has its
-                    // own history. Plain text, not "↶"/"↷": those glyphs aren't in
-                    // egui's font and rendered as tofu. Fixed size so the pair
+                    // own history. Words, not "↶"/"↷": clearer in a menu bar (the glyphs now
+                    // draw, via the font fallback). Fixed size so the pair
                     // matches.
                     let undo_redo_button_size = egui::vec2(44.0, ui.spacing().interact_size.y);
                     ui.add_enabled_ui(!self.app_undo_stack.is_empty(), |ui| {

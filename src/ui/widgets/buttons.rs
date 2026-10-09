@@ -39,9 +39,9 @@ pub(crate) fn draw_drag_ghost(
         });
 }
 
-/// The UI font has no `↶ ↷ ← →` (they drew as boxes); these two it does (tested).
-const UNDO_GLYPH: char = '↩';
-const REDO_GLYPH: char = '↪';
+/// Not in egui's own font; the DejaVu fallback in `fonts.rs` draws them (tested).
+const UNDO_GLYPH: char = '↶';
+const REDO_GLYPH: char = '↷';
 /// Wide enough that the glyph is never clipped, whatever the button padding.
 const UNDO_REDO_MIN_SIZE: egui::Vec2 = egui::vec2(24.0, 18.0);
 
@@ -141,18 +141,14 @@ pub(crate) fn daw_toggle_button(
 
 #[cfg(test)]
 mod tests {
-    /// `↶ ↷ ← →` are not in the UI font (they drew as boxes); the glyphs used must be.
+    /// The glyphs used must draw under the app's real font setup.
     #[test]
     fn the_undo_redo_glyphs_exist_in_the_ui_font() {
-        let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |ctx| {
-            for c in [super::UNDO_GLYPH, super::REDO_GLYPH] {
-                assert!(
-                    ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), c)),
-                    "{c} would draw as a box"
-                );
-            }
-        });
+        let missing = crate::fonts::missing_glyphs(
+            crate::fonts::font_definitions(),
+            &[super::UNDO_GLYPH, super::REDO_GLYPH],
+        );
+        assert!(missing.is_empty(), "{missing:?} would draw as boxes");
     }
 
     #[test]

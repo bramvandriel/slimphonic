@@ -4,6 +4,7 @@ mod audio_input;
 mod audio_role;
 mod automation;
 mod automation_override;
+mod fonts;
 // `biquad`/`fft` are separate crates (shared with the plugins), not
 // modules here.
 mod app_automation;
@@ -2502,6 +2503,8 @@ fn main() -> eframe::Result<()> {
             }
             cc.egui_ctx.set_style(style);
             cc.egui_ctx.set_visuals(theme::daw_visuals());
+            // Context-wide: secondary viewports share it, so once is enough.
+            cc.egui_ctx.set_fonts(fonts::font_definitions());
 
             let (audio, audio_error) = match audio::AudioEngine::new() {
                 Ok(engine) => (Some(engine), None),
