@@ -486,9 +486,7 @@ impl SlimphonicApp {
                 egui::CentralPanel::default()
                     .frame(inner_frame)
                     .show_inside(ui, |ui| {
-                        ui.add_space(4.0);
-                        ui.strong("Mixer");
-                        ui.separator();
+                        super::widgets::main_pane_header(ui, "Mixer");
 
                         egui::ScrollArea::vertical()
                             .id_salt("mixer_scroll")

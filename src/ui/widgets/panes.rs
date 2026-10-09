@@ -687,3 +687,22 @@ pub(crate) fn checkbox_ui(ui: &mut egui::Ui, checked: &mut bool, label: &str) ->
     let neutral = ui.visuals().widgets.noninteractive.fg_stroke.color;
     ui.checkbox(checked, egui::RichText::new(label).color(neutral))
 }
+
+/// Space above a main pane's heading (Browser, Tracks, Mixer).
+pub(crate) const MAIN_PANE_HEADER_TOP_PAD: f32 = 4.0;
+/// What `ui.separator()` allocates (egui's default), its line drawn in the middle.
+const SEPARATOR_SPACING: f32 = 6.0;
+
+/// The heading every main pane starts with (Tracks, Mixer): the top pad, the title and the
+/// separator line under it. Returns the line's y. The Browser has no line but starts its
+/// tab strip at that same y (`main_pane_header_line_offset`), so they can't drift apart.
+pub(crate) fn main_pane_header(ui: &mut egui::Ui, title: &str) -> f32 {
+    ui.add_space(MAIN_PANE_HEADER_TOP_PAD);
+    ui.strong(title);
+    ui.separator().rect.center().y
+}
+
+/// How far below a heading `main_pane_header` puts its separator line.
+pub(crate) fn main_pane_header_line_offset(ui: &egui::Ui) -> f32 {
+    ui.spacing().item_spacing.y + SEPARATOR_SPACING / 2.0
+}

@@ -2308,9 +2308,7 @@ impl SlimphonicApp {
         let mut focus_viewport: Option<egui::ViewportId> = None;
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.strong("Tracks");
-            ui.separator();
+            super::widgets::main_pane_header(ui, "Tracks");
 
             // Alt disables grid snapping, read every frame so it toggles
             // live mid-drag. The window manager's own Alt+drag gesture can't

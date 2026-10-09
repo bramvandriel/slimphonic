@@ -1175,15 +1175,19 @@ fn any_plugins_in_file(path: &Path) -> Vec<AnyPluginInfo> {
     }
 }
 
-/// The "Browser" heading with the tab strip directly under it: no separator, no row gap.
-/// Returns the heading's rect (tests) and the strip.
+/// The "Browser" heading, then the tab strip with its top level with the separator line the
+/// Tracks pane draws under its own heading. Returns the heading's rect (tests) and the strip.
 fn browser_heading_and_tabs(
     ui: &mut egui::Ui,
     selected: usize,
 ) -> (egui::Rect, super::widgets::TabStrip) {
+    // The strip's top is the Tracks pane's separator line, not directly under the heading.
+    ui.add_space(super::widgets::MAIN_PANE_HEADER_TOP_PAD);
+    let line_offset = super::widgets::main_pane_header_line_offset(ui);
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let heading = ui.strong("Browser").rect;
+        ui.add_space(line_offset);
         let strip = ui
             .horizontal(|ui| {
                 tab_strip(
@@ -1198,6 +1202,24 @@ fn browser_heading_and_tabs(
         (heading, strip)
     })
     .inner
+}
+
+/// Gap from the strip to the Filter box and from the box to the separator line under it
+/// (item spacing plus the half separator), the box itself drawing 2 pt inside its allocation:
+/// measured 8 pt visible on both sides.
+const FILTER_BOX_PADDING: f32 = 6.0;
+
+/// The Filter box with `FILTER_BOX_PADDING` above it (under the tab strip) and the same below,
+/// up to the separator line that closes it. Returns the box and the separator.
+fn browser_filter_box(ui: &mut egui::Ui, text: &mut String) -> (egui::Response, egui::Response) {
+    ui.add_space(FILTER_BOX_PADDING - ui.spacing().item_spacing.y);
+    let filter = ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text("Filter…")
+            .desired_width(f32::INFINITY),
+    );
+    let separator = ui.separator();
+    (filter, separator)
 }
 
 /// The Browser's tab labels, left to right (the order of the tabs array in `draw_file_browser`).
@@ -2201,7 +2223,6 @@ impl SlimphonicApp {
             .width_range(BROWSER_MIN_WIDTH..=400.0)
             .frame(side_panel_frame)
             .show(ctx, |ui| {
-                ui.add_space(4.0);
                 let tabs = [
                     LeftTab::Samples,
                     LeftTab::Instruments,
@@ -2226,11 +2247,7 @@ impl SlimphonicApp {
                 self.left_tab_prev = self.left_tab;
                 let active_filter = self.browser_filters.get_mut(self.left_tab);
                 let filter_was_empty = active_filter.is_empty();
-                let filter_response = ui.add(
-                    egui::TextEdit::singleline(active_filter)
-                        .hint_text("Filter…")
-                        .desired_width(f32::INFINITY),
-                );
+                let (filter_response, _) = browser_filter_box(ui, active_filter);
                 if tab_just_switched {
                     filter_response.request_focus();
                 }
@@ -2240,7 +2257,6 @@ impl SlimphonicApp {
                     self.browser_filters.get_mut(self.left_tab).clear();
                     self.toggle_playback();
                 }
-                ui.separator();
 
                 match self.left_tab {
                     LeftTab::Samples => self.draw_samples_tab(ui),
@@ -3988,7 +4004,7 @@ mod heading_tests {
     use super::*;
 
     #[test]
-    fn the_heading_sits_directly_above_the_tab_strip_with_no_gap() {
+    fn the_tab_strip_starts_one_separator_below_the_heading() {
         let ctx = crate::fonts::context();
         let mut out = None;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -4002,14 +4018,55 @@ mod heading_tests {
             heading.height() > 0.0 && heading.width() > 0.0,
             "no heading drawn"
         );
+        // The strip starts at the Tracks pane's separator line: item spacing plus half the
+        // separator below the heading.
         assert_eq!(
-            heading.bottom(),
-            tab.top(),
-            "tabs start right under the heading"
+            tab.top() - heading.bottom(),
+            3.0 + 3.0,
+            "tabs start at the separator line"
         );
         assert_eq!(tab.height(), TAB_STRIP_HEIGHT);
-        // Nothing sits between the pane's top and the heading: the content below shifts down
-        // by the heading's height alone.
-        assert_eq!(heading.top(), used.top());
+        // Only the shared top pad sits between the pane's top and the heading.
+        assert_eq!(
+            heading.top() - used.top(),
+            crate::ui::widgets::MAIN_PANE_HEADER_TOP_PAD
+        );
+    }
+
+    #[test]
+    fn the_strip_top_is_level_with_the_tracks_separator_line() {
+        let ctx = crate::fonts::context();
+        let (mut line_y, mut strip_top) = (0.0, 0.0);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let margin = egui::Margin::same(8.0);
+            egui::SidePanel::left("file_browser")
+                .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(margin))
+                .show(ctx, |ui| {
+                    strip_top = browser_heading_and_tabs(ui, 0).1.responses[0].rect.top();
+                });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                line_y = super::super::widgets::main_pane_header(ui, "Tracks");
+            });
+        });
+        assert!(
+            (line_y - strip_top).abs() <= 0.5,
+            "line {line_y}, strip {strip_top}"
+        );
+    }
+
+    #[test]
+    fn the_filter_box_has_equal_padding_above_and_below() {
+        let ctx = crate::fonts::context();
+        let (mut above, mut below) = (0.0, 0.0);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (_, strip) = browser_heading_and_tabs(ui, 0);
+                let mut text = String::new();
+                let (filter, sep) = browser_filter_box(ui, &mut text);
+                above = filter.rect.top() - strip.responses[0].rect.bottom();
+                below = sep.rect.center().y - filter.rect.bottom();
+            });
+        });
+        assert!((above - below).abs() <= 0.5, "above {above}, below {below}");
     }
 }
