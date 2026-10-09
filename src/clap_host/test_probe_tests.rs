@@ -159,3 +159,149 @@ fn a_note_on_and_off_reach_the_probe_and_a_state_save_reads_them_back_in_order()
     );
     assert!((events[0].velocity - 100.0 / 127.0).abs() < 0.01);
 }
+
+fn block_mark(records: &[Logged]) -> Logged {
+    *records
+        .iter()
+        .find(|r| r.event_type == RECORD_BLOCK)
+        .expect("a block mark")
+}
+
+fn transport() -> crate::instrument::TransportInfo {
+    crate::instrument::TransportInfo {
+        tempo_bpm: 120.0,
+        time_sig_num: 4,
+        time_sig_den: 4,
+        playing: true,
+        song_pos_beats: 0.0,
+    }
+}
+
+/// Processes one block through the probe as an effect with `sidechain`
+/// (a param change makes the probe log the block), returning the effect.
+fn probe_effect_after_one_block(sidechain: Option<&[f32]>) -> Box<dyn Effect> {
+    const FRAMES: usize = 128;
+    let (mut effect, controls) = instantiate(&probe_info(), 48_000, 512).expect("loads");
+    let control = &controls[0];
+    control
+        .value
+        .set(control.min() + (control.max() - control.min()) * 0.37);
+    let mut buffer = vec![0.5f32; FRAMES * 2];
+    effect.set_transport(&transport(), 0);
+    effect.process_with_sidechain(&mut buffer, sidechain, 2, 48_000);
+    effect
+}
+
+#[test]
+fn an_effect_is_handed_every_declared_port_and_the_sidechain_stays_on_port_one() {
+    const FRAMES: usize = 128;
+    let sidechain = vec![0.25f32; FRAMES * 2];
+    let mut effect = probe_effect_after_one_block(Some(&sidechain));
+    let concrete = effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap();
+
+    let ports = concrete.ports();
+    assert_eq!((ports.input_count(), ports.output_count()), (2, 2));
+    // The aux ramp landed in the host's scratch, on both channels.
+    for channel in 0..2 {
+        let aux = ports.output_channel(1, channel);
+        assert_eq!(aux.len(), 512, "sized by max_block, never written past");
+        for (i, s) in aux.iter().take(FRAMES).enumerate() {
+            assert_eq!(*s, i as f32 / FRAMES as f32, "aux ramp");
+        }
+    }
+
+    let state = concrete
+        .main_thread_mut()
+        .expect("main-thread half")
+        .save_state()
+        .expect("clap.state");
+    let (_, records) = decode_probe_log(&state);
+    let block = block_mark(&records);
+    assert_eq!(
+        (block.note_id, block.key),
+        (2, 2),
+        "the probe saw 2 in / 2 out"
+    );
+    assert_eq!(block.value, 0.25, "sidechain peak, on input port 1");
+}
+
+#[test]
+fn an_instrument_is_handed_its_input_and_output_ports_as_scratch() {
+    let (mut instrument, _) = instantiate_instrument(&probe_info(), 48_000, 512).expect("loads");
+    instrument.note_on_at(60, 100, 0);
+    let mut buffer = vec![0.0f32; 128 * 2];
+    instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport());
+    let concrete = instrument
+        .as_any_mut()
+        .downcast_mut::<ClapInstrument>()
+        .unwrap();
+    assert_eq!(
+        concrete.ports().output_channel(1, 0)[127],
+        127.0 / 128.0,
+        "aux ramp"
+    );
+    let state = concrete
+        .main_thread_mut()
+        .unwrap()
+        .save_state()
+        .expect("clap.state");
+    let block = block_mark(&decode_probe_log(&state).1);
+    assert_eq!((block.note_id, block.key), (2, 2), "2 in / 2 out declared");
+    assert_eq!(block.value, 0.0, "scratch inputs stay silent");
+}
+
+#[test]
+fn the_probe_processed_through_the_host_never_allocates_after_the_first_block() {
+    const FRAMES: usize = 128;
+    let sidechain = vec![0.25f32; FRAMES * 2];
+    let mut effect = probe_effect_after_one_block(Some(&sidechain));
+    let mut buffer = vec![0.5f32; FRAMES * 2];
+    let counts = || {
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        )
+    };
+    let before = counts();
+    effect.process_with_sidechain(&mut buffer, Some(&sidechain), 2, 48_000);
+    effect.process_with_sidechain(&mut buffer, None, 2, 48_000);
+    assert_eq!(counts(), before, "(allocations, frees) per block");
+
+    let (mut instrument, _) = instantiate_instrument(&probe_info(), 48_000, 512).expect("loads");
+    instrument.note_on_at(60, 100, 3);
+    let before = counts();
+    instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport());
+    assert_eq!(
+        counts(),
+        before,
+        "(allocations, frees) in an instrument block"
+    );
+}
+
+#[test]
+fn the_main_port_is_the_flagged_one_and_the_first_other_input_is_the_sidechain() {
+    let aux = PortSpec {
+        channels: 1,
+        flags: 0,
+    };
+    let main = PortSpec {
+        channels: 2,
+        flags: CLAP_AUDIO_PORT_IS_MAIN,
+    };
+    let mut ports = PortBuffers::from_specs(&[aux, main, aux], &[aux, main], 16);
+    assert_eq!(ports.main_in().len(), 2, "flagged port 1, not port 0");
+    assert_eq!(
+        ports.sidechain_in().map(|s| s.len()),
+        Some(1),
+        "first non-main: port 0"
+    );
+    assert_eq!(ports.main_out().len(), 2);
+    assert_eq!((ports.input_count(), ports.output_count()), (3, 2));
+
+    let mut unflagged = PortBuffers::from_specs(&[aux, aux], &[aux], 16);
+    assert_eq!(unflagged.main_in().len(), 1, "no flag: index 0 is main");
+    assert!(unflagged.sidechain_in().is_some());
+    let mut none = PortBuffers::from_specs(&[], &[], 16);
+    assert!(none.main_in().is_empty() && none.sidechain_in().is_none());
+    assert!(none.inputs_ptr().is_null() && none.outputs_ptr().is_null());
+}

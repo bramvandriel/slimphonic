@@ -11,16 +11,9 @@ pub struct ClapEffect {
     /// The main-thread half until `take_main_thread` moves it out
     /// (`EffectSlot::new`); a test that never takes it keeps it here.
     main_thread: Option<Box<ClapMainThread>>,
-    in_bufs: Vec<Vec<f32>>,
-    out_bufs: Vec<Vec<f32>>,
-    /// The plugin's second (sidechain) input port, empty if it declares
-    /// none; filled from `process_with_sidechain`'s `sidechain` argument.
-    sidechain_in_bufs: Vec<Vec<f32>>,
-    sidechain_in_ptrs: Vec<*mut f32>,
-    /// Raw pointers into the buffers, sized once and overwritten per
-    /// block (no per-block allocation).
-    in_ptrs: Vec<*mut f32>,
-    out_ptrs: Vec<*mut f32>,
+    /// Every audio port's buffers, built once; the first non-main input
+    /// is the sidechain, filled from `process_with_sidechain`'s argument.
+    ports: PortBuffers,
     /// Reused per block, see `EventList::clear`.
     pending_events: EventList,
     /// Shared with `ClapMainThread`; see `ParamMirror`.
@@ -77,7 +70,8 @@ impl Effect for ClapEffect {
     }
 
     fn reactivate(&mut self, sample_rate: u32) -> bool {
-        self.core.reactivate(sample_rate, self.max_block)
+        self.core
+            .reactivate(sample_rate, self.max_block, &mut self.ports)
     }
 
     fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
@@ -99,8 +93,8 @@ impl Effect for ClapEffect {
             return;
         }
 
-        let n_in = self.in_bufs.len();
-        for (slot, buf) in self.in_bufs.iter_mut().enumerate() {
+        let n_in = self.ports.main_in().len();
+        for (slot, buf) in self.ports.main_in().iter_mut().enumerate() {
             for (frame, buf_sample) in buf.iter_mut().enumerate().take(frame_count) {
                 let base = frame * channels;
                 *buf_sample = if n_in >= 2 {
@@ -117,8 +111,7 @@ impl Effect for ClapEffect {
 
         // Sidechain port: same per-channel fill from `sidechain`; silence
         // when unconnected, mono-downmixed on a channel-count mismatch.
-        let n_sc = self.sidechain_in_bufs.len();
-        if n_sc > 0 {
+        if let Some(sc_bufs) = self.ports.sidechain_in() {
             let sc_channels = sidechain
                 .map(|s| {
                     if frame_count > 0 {
@@ -128,7 +121,7 @@ impl Effect for ClapEffect {
                     }
                 })
                 .unwrap_or(0);
-            for (slot, buf) in self.sidechain_in_bufs.iter_mut().enumerate() {
+            for (slot, buf) in sc_bufs.iter_mut().enumerate() {
                 for (frame, buf_sample) in buf.iter_mut().enumerate().take(frame_count) {
                     *buf_sample = match sidechain {
                         Some(sc) if sc_channels >= 2 => {
@@ -145,51 +138,6 @@ impl Effect for ClapEffect {
                 }
             }
         }
-
-        for (dst, buf) in self.in_ptrs.iter_mut().zip(self.in_bufs.iter_mut()) {
-            *dst = buf.as_mut_ptr();
-        }
-        for (dst, buf) in self
-            .sidechain_in_ptrs
-            .iter_mut()
-            .zip(self.sidechain_in_bufs.iter_mut())
-        {
-            *dst = buf.as_mut_ptr();
-        }
-        for (dst, buf) in self.out_ptrs.iter_mut().zip(self.out_bufs.iter_mut()) {
-            *dst = buf.as_mut_ptr();
-        }
-
-        let audio_ins = [
-            ClapAudioBuffer {
-                data32: self.in_ptrs.as_mut_ptr(),
-                data64: std::ptr::null_mut(),
-                channel_count: self.in_bufs.len() as u32,
-                latency: 0,
-                constant_mask: 0,
-            },
-            ClapAudioBuffer {
-                data32: self.sidechain_in_ptrs.as_mut_ptr(),
-                data64: std::ptr::null_mut(),
-                channel_count: self.sidechain_in_bufs.len() as u32,
-                latency: 0,
-                constant_mask: 0,
-            },
-        ];
-        let audio_inputs_count: u32 = if n_sc > 0 {
-            2
-        } else if n_in > 0 {
-            1
-        } else {
-            0
-        };
-        let mut audio_out = ClapAudioBuffer {
-            data32: self.out_ptrs.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: self.out_bufs.len() as u32,
-            latency: 0,
-            constant_mask: 0,
-        };
 
         self.pending_events.clear();
         // Read before the atomics, so a save's request covers every host
@@ -253,14 +201,10 @@ impl Effect for ClapEffect {
             steady_time: self.steady_time,
             frames_count: frame_count as u32,
             transport: transport_ptr,
-            audio_inputs: if audio_inputs_count > 0 {
-                audio_ins.as_ptr()
-            } else {
-                std::ptr::null()
-            },
-            audio_outputs: &mut audio_out,
-            audio_inputs_count,
-            audio_outputs_count: 1,
+            audio_inputs: self.ports.inputs_ptr(),
+            audio_outputs: self.ports.outputs_ptr(),
+            audio_inputs_count: self.ports.input_count(),
+            audio_outputs_count: self.ports.output_count(),
             in_events: &in_events,
             out_events: &out_events,
         };
@@ -283,24 +227,26 @@ impl Effect for ClapEffect {
         self.core.acknowledge_flush(flush_request);
         self.publish_readouts();
 
-        let n_out = self.out_bufs.len();
+        let out_bufs = self.ports.main_out();
+        let n_out = out_bufs.len();
         if n_out == 0 {
             return; // no audio output port — leaves the buffer untouched
         }
+        #[allow(clippy::needless_range_loop)] // `frame` also places the interleaved sample
         for frame in 0..frame_count {
             let base = frame * channels;
             if n_out >= 2 {
                 if channels >= 1 {
-                    buffer[base] = self.out_bufs[0][frame];
+                    buffer[base] = out_bufs[0][frame];
                 }
                 if channels >= 2 {
-                    buffer[base + 1] = self.out_bufs[1][frame];
+                    buffer[base + 1] = out_bufs[1][frame];
                 }
                 for c in 2..channels {
-                    buffer[base + c] = (self.out_bufs[0][frame] + self.out_bufs[1][frame]) * 0.5;
+                    buffer[base + c] = (out_bufs[0][frame] + out_bufs[1][frame]) * 0.5;
                 }
             } else {
-                let v = self.out_bufs[0][frame];
+                let v = out_bufs[0][frame];
                 for c in 0..channels {
                     buffer[base + c] = v;
                 }
@@ -310,6 +256,11 @@ impl Effect for ClapEffect {
 }
 
 impl ClapEffect {
+    #[cfg(test)]
+    pub(super) fn ports(&self) -> &PortBuffers {
+        &self.ports
+    }
+
     /// Not read yet — see the field.
     #[allow(dead_code)]
     pub fn last_process_status(&self) -> i32 {
@@ -318,7 +269,7 @@ impl ClapEffect {
 
     /// Whether the plugin declared a second (sidechain) input port.
     pub fn has_sidechain_port(&self) -> bool {
-        !self.sidechain_in_bufs.is_empty()
+        self.ports.has_sidechain()
     }
 
     pub fn context_menu_supported(&self) -> bool {
@@ -431,45 +382,14 @@ pub fn instantiate(
             sample_rate,
             max_block,
         )?;
-        let plugin_ptr = core.plugin_ptr;
-        let plugin = &*plugin_ptr;
-
-        // One main output port; input port 0 plus an optional second
-        // (sidechain) input port.
-        let mut in_channels = 0usize;
-        let mut sidechain_channels = 0usize;
-        let mut out_channels = 0usize;
-        if let Some(ports) =
-            query_ext::<ClapPluginAudioPorts>(plugin, plugin_ptr, CLAP_EXT_AUDIO_PORTS)
-        {
-            let ports = &*ports;
-            let mut port_info: ClapAudioPortInfo = std::mem::zeroed();
-            let in_port_count = (ports.count)(plugin_ptr, true);
-            if in_port_count > 0 && (ports.get)(plugin_ptr, 0, true, &mut port_info) {
-                in_channels = port_info.channel_count as usize;
-            }
-            if in_port_count >= 2 && (ports.get)(plugin_ptr, 1, true, &mut port_info) {
-                sidechain_channels = port_info.channel_count as usize;
-            }
-            if (ports.count)(plugin_ptr, false) > 0
-                && (ports.get)(plugin_ptr, 0, false, &mut port_info)
-            {
-                out_channels = port_info.channel_count as usize;
-            }
-        }
-
         let (params, controls) = enumerate_params(&mut core);
         let readouts = core.host_data.readouts.clone();
+        let ports = core.take_ports();
         let core = Arc::new(core);
         let effect = ClapEffect {
             main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
             core,
-            in_bufs: vec![vec![0.0f32; max_block]; in_channels],
-            out_bufs: vec![vec![0.0f32; max_block]; out_channels],
-            sidechain_in_bufs: vec![vec![0.0f32; max_block]; sidechain_channels],
-            sidechain_in_ptrs: vec![std::ptr::null_mut(); sidechain_channels],
-            in_ptrs: vec![std::ptr::null_mut(); in_channels],
-            out_ptrs: vec![std::ptr::null_mut(); out_channels],
+            ports,
             pending_events: EventList::with_capacity(params.len() + EVENT_HEADROOM),
             in_flight: params.in_flight(),
             params,

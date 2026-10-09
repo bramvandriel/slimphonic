@@ -201,9 +201,9 @@ fn hex_lines(out: &mut String, bytes: &[u8]) {
 /// Runs one silent block through `process`, on an audio-role thread; see
 /// `process_silent_block`.
 fn process_silence(core: &ClapPluginCore) -> i32 {
-    let ports = unsafe { AudioPortChannels::query(core.plugin_ptr) };
+    let mut ports = unsafe { PortBuffers::query(core.plugin_ptr, BLOCK) };
     crate::audio_role::run_as_audio_role(move || unsafe {
-        process_silent_block(core.plugin_ptr, &ports, BLOCK)
+        process_silent_block(core.plugin_ptr, &mut ports, BLOCK)
     })
 }
 

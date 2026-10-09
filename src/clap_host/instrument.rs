@@ -20,9 +20,8 @@ pub struct ClapInstrument {
     note_dialect: u32,
     /// See `ClapEffect`.
     last_process_status: AtomicI32,
-    out_bufs: Vec<Vec<f32>>,
-    /// Sized once, overwritten per block.
-    out_ptrs: Vec<*mut f32>,
+    /// Every audio port's buffers, built once; see `PortBuffers`.
+    ports: PortBuffers,
     /// Reused per block.
     pending_events: EventList,
     /// Shared with `ClapMainThread`; see `ParamMirror`.
@@ -67,6 +66,11 @@ enum QueuedKind {
 }
 
 impl ClapInstrument {
+    #[cfg(test)]
+    pub(super) fn ports(&self) -> &PortBuffers {
+        &self.ports
+    }
+
     fn queue(&mut self, offset: u32, kind: QueuedKind) {
         let seq = self.pending.len() as u32;
         self.pending.push(QueuedEvent { offset, seq, kind });
@@ -163,7 +167,8 @@ impl crate::instrument::Instrument for ClapInstrument {
     }
 
     fn reactivate(&mut self, sample_rate: u32) -> bool {
-        self.core.reactivate(sample_rate, self.max_block)
+        self.core
+            .reactivate(sample_rate, self.max_block, &mut self.ports)
     }
 
     fn param_cells(&self) -> &[crate::effects::ParamCell] {
@@ -186,17 +191,6 @@ impl crate::instrument::Instrument for ClapInstrument {
         if frame_count == 0 {
             return;
         }
-
-        for (dst, buf) in self.out_ptrs.iter_mut().zip(self.out_bufs.iter_mut()) {
-            *dst = buf.as_mut_ptr();
-        }
-        let mut audio_out = ClapAudioBuffer {
-            data32: self.out_ptrs.as_mut_ptr(),
-            data64: std::ptr::null_mut(),
-            channel_count: self.out_bufs.len() as u32,
-            latency: 0,
-            constant_mask: 0,
-        };
 
         self.pending_events.clear();
         // Params (and the choke) go out at `time: 0`, ahead of every
@@ -338,10 +332,10 @@ impl crate::instrument::Instrument for ClapInstrument {
             steady_time: self.steady_time,
             frames_count: frame_count as u32,
             transport: &transport_event as *const ClapEventTransport as *const c_void,
-            audio_inputs: std::ptr::null(),
-            audio_outputs: &mut audio_out,
-            audio_inputs_count: 0,
-            audio_outputs_count: 1,
+            audio_inputs: self.ports.inputs_ptr(),
+            audio_outputs: self.ports.outputs_ptr(),
+            audio_inputs_count: self.ports.input_count(),
+            audio_outputs_count: self.ports.output_count(),
             in_events: &in_events,
             out_events: &out_events,
         };
@@ -388,15 +382,17 @@ impl crate::instrument::Instrument for ClapInstrument {
                 }));
         }
 
-        let n_out = self.out_bufs.len();
+        let out_bufs = self.ports.main_out();
+        let n_out = out_bufs.len();
         if n_out == 0 {
             return;
         }
+        #[allow(clippy::needless_range_loop)] // `frame` also places the interleaved sample
         for frame in 0..frame_count {
             let base = frame * out_channels;
             if n_out >= 2 {
-                let l = self.out_bufs[0][frame];
-                let r = self.out_bufs[1][frame];
+                let l = out_bufs[0][frame];
+                let r = out_bufs[1][frame];
                 if out_channels >= 1 {
                     output[base] += l * gain_l;
                 }
@@ -412,7 +408,7 @@ impl crate::instrument::Instrument for ClapInstrument {
                     *c += mono;
                 }
             } else {
-                let m = self.out_bufs[0][frame] * (gain_l + gain_r) * 0.5;
+                let m = out_bufs[0][frame] * (gain_l + gain_r) * 0.5;
                 for c in output.iter_mut().skip(base).take(out_channels) {
                     *c += m;
                 }
@@ -529,21 +525,6 @@ pub fn instantiate_instrument(
         let plugin_ptr = core.plugin_ptr;
         let plugin = &*plugin_ptr;
 
-        // One main stereo output port; default to stereo if the extension
-        // is missing.
-        let mut out_channels = 2usize;
-        if let Some(ports) =
-            query_ext::<ClapPluginAudioPorts>(plugin, plugin_ptr, CLAP_EXT_AUDIO_PORTS)
-        {
-            let ports = &*ports;
-            let mut port_info: ClapAudioPortInfo = std::mem::zeroed();
-            if (ports.count)(plugin_ptr, false) > 0
-                && (ports.get)(plugin_ptr, 0, false, &mut port_info)
-            {
-                out_channels = port_info.channel_count as usize;
-            }
-        }
-
         let (params, controls) = enumerate_params(&mut core);
         let param_names: Vec<String> = controls.iter().map(|c| c.name.clone()).collect();
         let param_cells: Vec<crate::effects::ParamCell> =
@@ -572,6 +553,16 @@ pub fn instantiate_instrument(
             (port_id, dialect)
         };
         let readouts = core.host_data.readouts.clone();
+        let mut ports = core.take_ports();
+        // Without `clap.audio-ports` the plugin is assumed to have one
+        // stereo output.
+        if query_ext::<ClapPluginAudioPorts>(plugin, plugin_ptr, CLAP_EXT_AUDIO_PORTS).is_none() {
+            let main_stereo = PortSpec {
+                channels: 2,
+                flags: CLAP_AUDIO_PORT_IS_MAIN,
+            };
+            ports = PortBuffers::from_specs(&[], &[main_stereo], max_block);
+        }
         let core = Arc::new(core);
 
         let instrument = ClapInstrument {
@@ -580,8 +571,7 @@ pub fn instantiate_instrument(
             note_port_id,
             note_dialect,
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
-            out_bufs: vec![vec![0.0f32; max_block]; out_channels],
-            out_ptrs: vec![std::ptr::null_mut(); out_channels],
+            ports,
             pending_events: EventList::with_capacity(params.len() + EVENT_HEADROOM),
             pending: Vec::with_capacity(EVENT_HEADROOM),
             in_flight: params.in_flight(),
