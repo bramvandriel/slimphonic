@@ -1081,3 +1081,10 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   right edge, + above −, glyph 10 px centred; hover/press like the pills.
 - [ ] Expand the row: only − remains, in the same lower spot; Collapsed
   rows show none. Stepping still moves the whole selection.
+
+## Visual tweaks W12: the icon set (2026-10-10)
+
+- [ ] Browser rows: ∿ samples, 🎹 instruments, ⚙ effects; folders ▾/▸; the
+  Drum Kit pad header ▣. No boxes anywhere.
+- [ ] Top bar: ⟲ ⟳ undo/redo (hover text kept), ▶ ⏹ ⏺, ⏱ metronome; the
+  piano roll's ⌨ and 👻; the effect Bypass button reads ◌ bypassed / ◉ active.
