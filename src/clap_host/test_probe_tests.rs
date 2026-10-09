@@ -451,3 +451,76 @@ fn notes_carry_the_note_port_s_index_not_its_id() {
     assert_eq!(events.len(), 2);
     assert!(events.iter().all(|e| e.port_index == 0), "{events:?}");
 }
+
+/// The `(event type, value)` of every host event the probe logged, in
+/// arrival order.
+fn param_events_logged(effect: &mut Box<dyn Effect>) -> Vec<(u16, f64)> {
+    let state = effect
+        .as_any_mut()
+        .downcast_mut::<ClapEffect>()
+        .unwrap()
+        .main_thread_mut()
+        .expect("main-thread half")
+        .save_state()
+        .expect("clap.state");
+    let (dropped, records) = decode_probe_log(&state);
+    assert_eq!(dropped, 0);
+    host_events(&records)
+        .iter()
+        .map(|e| (e.event_type, e.value))
+        .collect()
+}
+
+fn run_block(effect: &mut Box<dyn Effect>) {
+    let mut buffer = vec![0.5f32; 128 * 2];
+    effect.set_transport(&transport(), 0);
+    effect.process_with_sidechain(&mut buffer, None, 2, 48_000);
+}
+
+fn event_types(effect: &mut Box<dyn Effect>) -> Vec<u16> {
+    param_events_logged(effect).iter().map(|e| e.0).collect()
+}
+
+#[test]
+fn a_gesture_held_across_blocks_logs_begin_values_and_end_in_order() {
+    let (mut effect, controls) = instantiate(&probe_info(), 48_000, 512).expect("loads");
+    let c = &controls[0];
+    let at = |f: f32| c.min() + (c.max() - c.min()) * f;
+    c.set_user_controlled(true);
+    c.value.set(at(0.25));
+    run_block(&mut effect);
+    c.value.set(at(0.5));
+    run_block(&mut effect);
+    c.set_user_controlled(false);
+    run_block(&mut effect);
+    assert_eq!(
+        event_types(&mut effect),
+        [
+            CLAP_EVENT_PARAM_GESTURE_BEGIN,
+            CLAP_EVENT_PARAM_VALUE,
+            CLAP_EVENT_PARAM_VALUE,
+            CLAP_EVENT_PARAM_GESTURE_END
+        ],
+        "begin, the two values inside, end"
+    );
+}
+
+#[test]
+fn a_gesture_opened_and_closed_between_two_blocks_still_brackets_its_value() {
+    let (mut effect, controls) = instantiate(&probe_info(), 48_000, 512).expect("loads");
+    let c = &controls[0];
+    c.set_user_controlled(true);
+    c.value.set(c.min() + (c.max() - c.min()) * 0.4);
+    c.set_user_controlled(false);
+    run_block(&mut effect);
+    run_block(&mut effect);
+    assert_eq!(
+        event_types(&mut effect),
+        [
+            CLAP_EVENT_PARAM_GESTURE_BEGIN,
+            CLAP_EVENT_PARAM_VALUE,
+            CLAP_EVENT_PARAM_GESTURE_END
+        ],
+        "all in the one block, nothing repeated in the next"
+    );
+}

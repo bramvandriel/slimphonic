@@ -337,11 +337,14 @@ pub(super) fn push_param_changes(
     in_flight: &mut InFlight,
 ) {
     changes.queues.clear();
-    params.queue_pending(in_flight, |i, value| {
-        changes.queues.push(ParamValueQueueObj {
-            vtbl: &PARAM_VALUE_QUEUE_VTBL,
-            param_id: param_ids[i],
-            value: value as f64,
-        });
+    // VST3 has no gesture events; the edges are ignored.
+    params.queue_pending(in_flight, |event| {
+        if let ParamEvent::Value(i, value) = event {
+            changes.queues.push(ParamValueQueueObj {
+                vtbl: &PARAM_VALUE_QUEUE_VTBL,
+                param_id: param_ids[i],
+                value: value as f64,
+            });
+        }
     });
 }

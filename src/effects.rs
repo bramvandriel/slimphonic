@@ -265,6 +265,11 @@ pub struct EffectControl {
     /// VST3 editor holds a begin/endEdit gesture); automation skips the
     /// parameter while set.
     pub user_controlled: Arc<AtomicBool>,
+    /// Counts `user_controlled` edges: odd while a gesture is open, +1 at
+    /// every open and close. The audio half reads this one atomic to see
+    /// the edges, including a gesture opened and closed between two
+    /// blocks, which the flag alone would miss (`ParamMirror::queue_pending`).
+    pub gesture_seq: Arc<AtomicU32>,
     /// The `automation_override` epoch the user last touched this control
     /// in (`NOT_OVERRIDDEN` if never): automation also skips it for the
     /// rest of that pass, so a value the user left stays put until the
@@ -279,6 +284,7 @@ impl EffectControl {
             value,
             range: Arc::new(ControlRange::new(min, max, default)),
             user_controlled: Arc::new(AtomicBool::new(false)),
+            gesture_seq: Arc::new(AtomicU32::new(0)),
             override_epoch: Arc::new(AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)),
         }
     }
@@ -304,6 +310,12 @@ impl EffectControl {
     /// still owns the parameter for the new pass after release.
     pub fn set_user_controlled(&self, controlled: bool) {
         self.latch_automation_override();
+        // Main thread only (one writer), so load-then-store can't race.
+        let seq = self.gesture_seq.load(Ordering::Relaxed);
+        if (seq % 2 == 1) != controlled {
+            self.gesture_seq
+                .store(seq.wrapping_add(1), Ordering::Release);
+        }
         // Release, after the latch: an automation pass that sees the drag
         // over also sees the release's latch, so it can't write one value
         // over the user's in between.

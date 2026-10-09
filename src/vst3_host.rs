@@ -47,7 +47,7 @@ use std::sync::Arc;
 use crate::atomic_value::AtomicF32;
 use crate::effects::{Effect, EffectControl};
 use crate::instrument::{Instrument, TransportInfo};
-use crate::param_mirror::{InFlight, ParamMirror};
+use crate::param_mirror::{InFlight, ParamEvent, ParamMirror};
 use crate::plugin_library::{open_library_eager, LeakedLibrary};
 use vst3_abi::*;
 

@@ -31,8 +31,8 @@ const MAX_QUEUED_EVENT_SIZE: usize = {
     max
 };
 
-/// Events per block a plugin's lists are sized for beyond one per param:
-/// notes, MIDI and the transport. More only grows the list once.
+/// Events per block a plugin's lists are sized for beyond three per param
+/// (gesture begin, value, end): notes, MIDI and the transport. More only grows the list once.
 pub(super) const EVENT_HEADROOM: usize = 512;
 
 impl EventList {

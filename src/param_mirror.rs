@@ -10,6 +10,7 @@
 //! compares against its own controller mirror instead.
 
 use crate::atomic_value::AtomicF32;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// Each param's host value (the atomics the `EffectControl`s hold, written
@@ -33,18 +34,54 @@ use std::sync::Arc;
 pub(crate) struct ParamMirror {
     values: Vec<Arc<AtomicF32>>,
     delivered: Arc<[AtomicF32]>,
+    /// Per param, `EffectControl::gesture_seq`: odd while a gesture is
+    /// open, +1 on every open and close.
+    gestures: Vec<Arc<AtomicU32>>,
 }
 
-/// The values one block queued, by param index, until `commit` records
-/// them. Sized for every param, so a block never grows it.
-pub(crate) struct InFlight(Vec<(usize, f32)>);
+/// One thing a block sends the plugin for a param, in the order it must
+/// arrive: a gesture's begin, then the value, then the gesture's end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ParamEvent {
+    GestureBegin(usize),
+    Value(usize, f32),
+    GestureEnd(usize),
+}
+
+/// What one block queued, by param index, until `commit` records it, and
+/// the gesture state the plugin has been told so far. Sized for every
+/// param, so a block never grows it.
+pub(crate) struct InFlight {
+    values: Vec<(usize, f32)>,
+    /// `(param, gesture_seq read)` for each param whose gesture state this
+    /// block sent.
+    gestures: Vec<(usize, u32)>,
+    /// Per param, the `gesture_seq` the plugin has been told up to
+    /// (committed blocks only).
+    told: Vec<u32>,
+}
 
 impl ParamMirror {
     /// Mirrors `values`, each counted as delivered at its current value
     /// (what the plugin holds right after it was enumerated).
     pub(crate) fn new(values: Vec<Arc<AtomicF32>>) -> Self {
+        let gestures = values.iter().map(|_| Arc::new(AtomicU32::new(0))).collect();
+        Self::with_gestures(values, gestures)
+    }
+
+    /// As `new`, with each param's gesture counter (`EffectControl::
+    /// gesture_seq`) so `queue_pending` can report gestures.
+    pub(crate) fn with_gestures(
+        values: Vec<Arc<AtomicF32>>,
+        gestures: Vec<Arc<AtomicU32>>,
+    ) -> Self {
+        debug_assert_eq!(values.len(), gestures.len());
         let delivered = values.iter().map(|v| AtomicF32::new(v.get())).collect();
-        Self { values, delivered }
+        Self {
+            values,
+            delivered,
+            gestures,
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -53,7 +90,17 @@ impl ParamMirror {
 
     /// An empty `InFlight` with room for every param.
     pub(crate) fn in_flight(&self) -> InFlight {
-        InFlight(Vec::with_capacity(self.len()))
+        InFlight {
+            values: Vec::with_capacity(self.len()),
+            gestures: Vec::with_capacity(self.len()),
+            // Starts at each counter's current value: a gesture already
+            // open when the plugin loads is not announced retroactively.
+            told: self
+                .gestures
+                .iter()
+                .map(|g| g.load(Ordering::Acquire))
+                .collect(),
+        }
     }
 
     /// Param `index`'s host value.
@@ -71,42 +118,74 @@ impl ParamMirror {
         (0..self.len()).any(|i| self.is_pending(i))
     }
 
-    /// Calls `send(index, value)` for every pending param and lists it in
-    /// `in_flight` (cleared first), without recording it as delivered: the
-    /// caller `commit`s once the plugin has applied the values. Returns
-    /// whether anything was sent. Never allocates.
+    /// Calls `send` for every pending value and every gesture edge since
+    /// the last committed block, and lists them in `in_flight` (cleared
+    /// first), without recording any as delivered: the caller `commit`s
+    /// once the plugin has applied them. Per param the order is begin,
+    /// value, end. A gesture opened and closed between two blocks (its
+    /// counter moved by two or more) yields both edges; one still open
+    /// across blocks yields only the first block's begin, and one that was
+    /// closed and reopened in between none. Returns whether anything was
+    /// sent. Never allocates.
     pub(crate) fn queue_pending(
         &self,
         in_flight: &mut InFlight,
-        mut send: impl FnMut(usize, f32),
+        mut send: impl FnMut(ParamEvent),
     ) -> bool {
-        in_flight.0.clear();
+        in_flight.values.clear();
+        in_flight.gestures.clear();
+        let mut any = false;
         for (i, value) in self.values.iter().enumerate() {
-            let current = value.get();
-            if (current - self.delivered[i].get()).abs() <= f32::EPSILON {
-                continue;
+            let seq = self.gestures[i].load(Ordering::Acquire);
+            let told = in_flight.told[i];
+            let was_open = told % 2 == 1;
+            let now_open = seq % 2 == 1;
+            let moved_twice = seq.wrapping_sub(told) >= 2;
+            let begin = !was_open && (now_open || moved_twice);
+            let end = !now_open && (was_open || moved_twice);
+            if begin {
+                send(ParamEvent::GestureBegin(i));
             }
-            send(i, current);
-            in_flight.0.push((i, current));
+            let current = value.get();
+            if (current - self.delivered[i].get()).abs() > f32::EPSILON {
+                send(ParamEvent::Value(i, current));
+                in_flight.values.push((i, current));
+                any = true;
+            }
+            if end {
+                send(ParamEvent::GestureEnd(i));
+            }
+            if seq != told {
+                in_flight.gestures.push((i, seq));
+                any |= begin || end;
+            }
         }
-        !in_flight.0.is_empty()
+        any
     }
 
     /// Records the values `queue_pending` sent as delivered, once the
     /// plugin has applied them, and empties `in_flight`. Audio half only.
     pub(crate) fn commit(&self, in_flight: &mut InFlight) {
-        for &(i, value) in in_flight.0.iter() {
+        for &(i, value) in in_flight.values.iter() {
             self.delivered[i].set(value);
         }
-        in_flight.0.clear();
+        for &(i, seq) in in_flight.gestures.iter() {
+            in_flight.told[i] = seq;
+        }
+        in_flight.values.clear();
+        in_flight.gestures.clear();
     }
 
     /// Forgets the values `queue_pending` sent without recording them as
     /// delivered, for a block the plugin failed (`CLAP_PROCESS_ERROR`):
     /// nothing says it applied them, so they stay pending and the next
-    /// block sends them again. Audio half only.
+    /// block sends them again. Gestures follow the same rule: `told` stays
+    /// put, so a begin the failed block carried goes out again (with its
+    /// end, if the gesture has closed since) rather than the plugin seeing
+    /// an end for a gesture it never saw begin. Audio half only.
     pub(crate) fn discard(&self, in_flight: &mut InFlight) {
-        in_flight.0.clear();
+        in_flight.values.clear();
+        in_flight.gestures.clear();
     }
 
     /// What the plugin last applied for param `index`.
@@ -145,7 +224,11 @@ mod tests {
 
     fn sent(m: &ParamMirror, in_flight: &mut InFlight) -> Vec<(usize, f32)> {
         let mut out = Vec::new();
-        m.queue_pending(in_flight, |i, v| out.push((i, v)));
+        m.queue_pending(in_flight, |e| {
+            if let ParamEvent::Value(i, v) = e {
+                out.push((i, v));
+            }
+        });
         out
     }
 
@@ -204,7 +287,7 @@ mod tests {
         let m = mirror(&[0.3]);
         let mut in_flight = m.in_flight();
         m.value(0).set(0.6);
-        assert!(m.queue_pending(&mut in_flight, |_, _| {}));
+        assert!(m.queue_pending(&mut in_flight, |_| {}));
         m.value(0).set(0.8);
         m.commit(&mut in_flight);
         assert_eq!(m.delivered(0), Some(0.6));
@@ -224,12 +307,18 @@ mod tests {
                 alloc_counter::thread_free_count(),
             )
         };
+        // A gesture in the pass too, so the edge bookkeeping is counted.
+        let gesture = m.gestures[3].clone();
         let before = counts();
         let mut n = 0;
-        assert!(m.queue_pending(&mut in_flight, |_, _| n += 1));
+        gesture.store(1, Ordering::Release);
+        assert!(m.queue_pending(&mut in_flight, |_| n += 1));
         m.commit(&mut in_flight);
+        gesture.store(2, Ordering::Release);
+        assert!(m.queue_pending(&mut in_flight, |_| n += 1));
+        m.discard(&mut in_flight);
         assert_eq!(counts(), before);
-        assert_eq!(n, 8);
+        assert_eq!(n, 8 + 1 + 1);
     }
 
     #[test]
@@ -243,5 +332,101 @@ mod tests {
         main.resync(0, 0.25);
         assert_eq!(audio.value(0).get(), 0.25);
         assert_eq!(audio.delivered(0), Some(0.25));
+    }
+
+    fn events(m: &ParamMirror, in_flight: &mut InFlight) -> Vec<ParamEvent> {
+        let mut out = Vec::new();
+        m.queue_pending(in_flight, |e| out.push(e));
+        out
+    }
+
+    use ParamEvent::{GestureBegin as Begin, GestureEnd as End, Value};
+
+    /// What `EffectControl::set_user_controlled` does to the counter.
+    fn open(m: &ParamMirror, i: usize) {
+        m.gestures[i].fetch_add(1, Ordering::Release);
+    }
+
+    #[test]
+    fn a_gesture_begins_before_its_first_value_and_ends_after_its_last() {
+        let m = mirror(&[0.0, 0.0]);
+        let mut f = m.in_flight();
+        open(&m, 1);
+        m.value(1).set(0.5);
+        assert_eq!(events(&m, &mut f), vec![Begin(1), Value(1, 0.5)]);
+        m.commit(&mut f);
+        m.value(1).set(0.6);
+        assert_eq!(events(&m, &mut f), vec![Value(1, 0.6)], "begins once");
+        m.commit(&mut f);
+        open(&m, 1);
+        assert_eq!(events(&m, &mut f), vec![End(1)], "end without a value");
+        m.commit(&mut f);
+        assert_eq!(events(&m, &mut f), vec![]);
+    }
+
+    #[test]
+    fn a_gesture_opened_and_closed_within_one_block_brackets_its_value() {
+        let m = mirror(&[0.0]);
+        let mut f = m.in_flight();
+        open(&m, 0);
+        m.value(0).set(0.5);
+        open(&m, 0);
+        assert_eq!(events(&m, &mut f), vec![Begin(0), Value(0, 0.5), End(0)]);
+        m.commit(&mut f);
+        assert_eq!(events(&m, &mut f), vec![]);
+    }
+
+    #[test]
+    fn a_gesture_reopened_between_blocks_stays_one_gesture() {
+        let m = mirror(&[0.0]);
+        let mut f = m.in_flight();
+        open(&m, 0);
+        assert_eq!(events(&m, &mut f), vec![Begin(0)]);
+        m.commit(&mut f);
+        open(&m, 0); // closed
+        open(&m, 0); // and open again
+        assert_eq!(events(&m, &mut f), vec![], "still open, nothing to say");
+        m.commit(&mut f);
+        open(&m, 0);
+        assert_eq!(events(&m, &mut f), vec![End(0)]);
+    }
+
+    /// A failed block's begin goes out again, and so does its end if the
+    /// gesture has closed meanwhile: the plugin never sees an end for a
+    /// gesture it didn't see begin, nor loses a begin whose end is yet to
+    /// come.
+    #[test]
+    fn a_discarded_block_sends_its_gesture_edges_again() {
+        let m = mirror(&[0.0]);
+        let mut f = m.in_flight();
+        open(&m, 0);
+        m.value(0).set(0.5);
+        assert_eq!(events(&m, &mut f), vec![Begin(0), Value(0, 0.5)]);
+        m.discard(&mut f);
+        assert_eq!(
+            events(&m, &mut f),
+            vec![Begin(0), Value(0, 0.5)],
+            "begin resent while the gesture is open"
+        );
+        m.discard(&mut f);
+        open(&m, 0);
+        assert_eq!(
+            events(&m, &mut f),
+            vec![Begin(0), Value(0, 0.5), End(0)],
+            "closed meanwhile: the whole bracket"
+        );
+        m.commit(&mut f);
+        assert_eq!(events(&m, &mut f), vec![]);
+    }
+
+    #[test]
+    fn a_gesture_already_open_at_construction_is_not_announced() {
+        let values = vec![Arc::new(AtomicF32::new(0.0))];
+        let seq = Arc::new(AtomicU32::new(1));
+        let m = ParamMirror::with_gestures(values, vec![seq.clone()]);
+        let mut f = m.in_flight();
+        assert_eq!(events(&m, &mut f), vec![]);
+        seq.store(2, Ordering::Release);
+        assert_eq!(events(&m, &mut f), vec![End(0)]);
     }
 }

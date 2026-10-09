@@ -3,25 +3,30 @@
 
 use super::*;
 
-/// Queues a `CLAP_EVENT_PARAM_VALUE` at time 0 for every pending param
-/// (`ParamMirror::queue_pending`, which lists it in `in_flight`). The
-/// caller commits after `process`/`flush` (`ParamMirror::commit`). Returns
-/// whether it queued anything.
+/// Queues, all at time 0, a `CLAP_EVENT_PARAM_VALUE` for every pending
+/// param and a `PARAM_GESTURE_BEGIN`/`_END` for every gesture edge, each
+/// gesture around its param's value (`ParamMirror::queue_pending`, which
+/// lists them in `in_flight`). The caller commits after `process`/`flush`
+/// (`ParamMirror::commit`). Returns whether it queued anything.
 pub(super) fn push_param_changes(
     events: &mut EventList,
     param_ids: &[u32],
     params: &ParamMirror,
     in_flight: &mut InFlight,
 ) -> bool {
-    params.queue_pending(in_flight, |i, value| {
-        events.push(ClapEventParamValue {
-            header: ClapEventHeader {
-                size: std::mem::size_of::<ClapEventParamValue>() as u32,
-                time: 0,
-                space_id: CLAP_CORE_EVENT_SPACE_ID,
-                event_type: CLAP_EVENT_PARAM_VALUE,
-                flags: 0,
-            },
+    let header = |size: usize, event_type: u16| ClapEventHeader {
+        size: size as u32,
+        time: 0,
+        space_id: CLAP_CORE_EVENT_SPACE_ID,
+        event_type,
+        flags: 0,
+    };
+    params.queue_pending(in_flight, |event| match event {
+        ParamEvent::Value(i, value) => events.push(ClapEventParamValue {
+            header: header(
+                std::mem::size_of::<ClapEventParamValue>(),
+                CLAP_EVENT_PARAM_VALUE,
+            ),
             param_id: param_ids[i],
             cookie: std::ptr::null_mut(),
             note_id: -1,
@@ -29,7 +34,21 @@ pub(super) fn push_param_changes(
             channel: -1,
             key: -1,
             value: value as f64,
-        });
+        }),
+        ParamEvent::GestureBegin(i) | ParamEvent::GestureEnd(i) => {
+            let begin = matches!(event, ParamEvent::GestureBegin(_));
+            events.push(ClapEventParamGesture {
+                header: header(
+                    std::mem::size_of::<ClapEventParamGesture>(),
+                    if begin {
+                        CLAP_EVENT_PARAM_GESTURE_BEGIN
+                    } else {
+                        CLAP_EVENT_PARAM_GESTURE_END
+                    },
+                ),
+                param_id: param_ids[i],
+            })
+        }
     })
 }
 
@@ -124,6 +143,7 @@ pub(super) unsafe fn enumerate_params(
     let mut controls = Vec::new();
     let mut param_ids = Vec::new();
     let mut param_atomics: Vec<Arc<AtomicF32>> = Vec::new();
+    let mut param_gestures = Vec::new();
     if !params_ext.is_null() {
         let params = &*params_ext;
         let count = (params.count)(plugin_ptr);
@@ -147,15 +167,20 @@ pub(super) unsafe fn enumerate_params(
             let atomic = Arc::new(AtomicF32::new(current));
             param_ids.push(param_info.id);
             param_atomics.push(atomic.clone());
-            controls.push(EffectControl::new(
+            let control = EffectControl::new(
                 name,
                 atomic,
                 param_info.min_value as f32,
                 param_info.max_value as f32,
                 default,
-            ));
+            );
+            param_gestures.push(control.gesture_seq.clone());
+            controls.push(control);
         }
     }
     core.param_ids = param_ids;
-    (ParamMirror::new(param_atomics), controls)
+    (
+        ParamMirror::with_gestures(param_atomics, param_gestures),
+        controls,
+    )
 }

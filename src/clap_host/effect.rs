@@ -362,7 +362,7 @@ pub fn instantiate(
             main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
             core,
             ports,
-            pending_events: EventList::with_capacity(params.len() + EVENT_HEADROOM),
+            pending_events: EventList::with_capacity(params.len() * 3 + EVENT_HEADROOM),
             in_flight: params.in_flight(),
             params,
             steady_time: 0,

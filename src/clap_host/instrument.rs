@@ -545,7 +545,7 @@ pub fn instantiate_instrument(
             note_dialect,
             last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
             ports,
-            pending_events: EventList::with_capacity(params.len() + EVENT_HEADROOM),
+            pending_events: EventList::with_capacity(params.len() * 3 + EVENT_HEADROOM),
             pending: Vec::with_capacity(EVENT_HEADROOM),
             in_flight: params.in_flight(),
             params,
