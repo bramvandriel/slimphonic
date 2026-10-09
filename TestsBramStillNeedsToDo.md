@@ -1042,3 +1042,9 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Tight panels (Luthier, Parametric EQ, Drum Kit) and the Mixer: no
   clipped/wrapped labels, no new blank space. Browser min width is 228 pt.
 - [ ] Arrows, check marks and stars in the Web tab and the editor buttons.
+
+## Visual tweaks V10: Browser alignment (2026-10-09)
+
+- [ ] The top of the Browser's tabs is level with the separator line under
+  "Tracks"; "Browser" and "Tracks" headings sit at the same height.
+- [ ] The Filter box has the same visible space above it as below it (8 px).
