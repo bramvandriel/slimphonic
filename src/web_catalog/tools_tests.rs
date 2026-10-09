@@ -900,19 +900,6 @@ fn real_sevenz_lists_and_extracts() {
     assert_eq!(std::fs::read(dest.join("s/a.txt")).unwrap(), b"hi\n");
 }
 
-#[test]
-fn version_is_a_bounded_first_line() {
-    // Needs only a stand-in `tar`, not the real one.
-    let fake = FakeTools::new().script(Tool::Tar, "echo 'faketar 1.0'; echo second");
-    let mut inv = Invocation::new(Tool::Tar, ["--version"]);
-    inv.path = Some(fake.file("").into_os_string());
-    let out = run(inv).unwrap();
-    assert_eq!(out.stdout.lines().next(), Some("faketar 1.0"));
-    if let Some(v) = version(Tool::Tar) {
-        assert!(!v.is_empty() && v.len() <= 200 && !v.contains('\n'));
-    }
-}
-
 // ---- the one-spawner rule -------------------------------------------------------------
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

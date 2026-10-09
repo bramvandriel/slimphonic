@@ -547,7 +547,6 @@ fn a_redirect_to_another_host_is_refused() {
 #[test]
 fn the_download_constants() {
     assert_eq!(download::POLL, Duration::from_millis(250));
-    assert_eq!(download::STALL_SECS, 60);
     assert_eq!(download::max_download_bytes(100_000_000), 106_048_576);
     let req = tools::curl_download(&tools::CurlDownload {
         url: URL,
@@ -558,7 +557,7 @@ fn the_download_constants() {
     .unwrap();
     let args = req.argv();
     let at = args.iter().position(|a| a == "--speed-time").unwrap();
-    assert_eq!(args[at + 1], download::STALL_SECS.to_string());
+    assert_eq!(args[at + 1], "60");
 }
 
 #[test]

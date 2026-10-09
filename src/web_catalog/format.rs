@@ -18,13 +18,6 @@ pub(crate) enum Format {
 const VST3_SO_SUBDIR: &str = "Contents/x86_64-linux";
 
 impl Format {
-    pub(crate) fn extension(self) -> &'static str {
-        match self {
-            Format::Clap => "clap",
-            Format::Vst3 => "vst3",
-        }
-    }
-
     /// Which format an entry installs: CLAP whenever the entry has it (decision 5: never both
     /// formats of one plugin), VST3 only for a VST3-only entry.
     pub(crate) fn chosen_for(entry: &Entry) -> Option<Format> {
@@ -82,14 +75,6 @@ impl Format {
                 &bundled_plugins_root(),
             ),
             Format::Vst3 => Ok(home.join(".vst3")),
-        }
-    }
-
-    /// A `.vst3` is always a directory bundle; a `.clap` may be one too (Cardinal).
-    pub(crate) fn is_bundle_dir(self, path: &Path) -> bool {
-        match self {
-            Format::Vst3 => true,
-            Format::Clap => path.is_dir(),
         }
     }
 
@@ -173,28 +158,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_clap_directory_is_a_bundle_dir_and_a_vst3_always_is() {
-        let dir = std::env::temp_dir().join(format!("slim-format-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("B.clap")).unwrap();
-        std::fs::write(dir.join("F.clap"), b"x").unwrap();
-        assert!(Format::Clap.is_bundle_dir(&dir.join("B.clap")));
-        assert!(!Format::Clap.is_bundle_dir(&dir.join("F.clap")));
-        assert!(Format::Vst3.is_bundle_dir(&dir.join("F.clap")));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn a_library_inside_a_used_bundle_counts_as_in_use() {
         let used = paths(&["/t/B.vst3/Contents/x86_64-linux/b.so", "/t/F.clap"]);
         assert!(Format::Vst3.in_use(Path::new("/t/B.vst3"), &used));
         assert!(Format::Clap.in_use(Path::new("/t/F.clap"), &used));
         assert!(!Format::Clap.in_use(Path::new("/t/F.cla"), &used));
         assert!(!Format::Clap.in_use(Path::new("/t/Other.clap"), &used));
-    }
-
-    #[test]
-    fn extensions() {
-        assert_eq!(Format::Clap.extension(), "clap");
-        assert_eq!(Format::Vst3.extension(), "vst3");
     }
 }

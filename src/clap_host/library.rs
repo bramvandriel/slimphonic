@@ -38,7 +38,6 @@ pub(super) unsafe fn load_library_cached(
 
 /// Whether this process already has `path` open. Such a file must never
 /// be replaced in place: the mapped library would SIGBUS.
-#[allow(dead_code)] // the Web tab's install path uses it
 pub fn is_loaded(path: &std::path::Path) -> bool {
     library_cache().lock_ignore_poison().contains_key(path)
 }

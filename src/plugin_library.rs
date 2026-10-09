@@ -56,7 +56,6 @@ pub(crate) fn note_kept_open(path: &std::path::Path) {
 }
 
 /// Whether `note_kept_open` saw `path`.
-#[allow(dead_code)] // reached through `vst3_host::is_loaded`
 pub(crate) fn is_kept_open(path: &std::path::Path) -> bool {
     use crate::lock::LockIgnorePoison;
     KEPT_OPEN.lock_ignore_poison().iter().any(|p| p == path)

@@ -23,8 +23,6 @@ use super::tools::{self, CurlDownload, ToolCtx, ToolError};
 pub(crate) const POLL: Duration = Duration::from_millis(250);
 /// How often the loop looks at the cancel flag, so a cancel does not wait for a poll.
 const TICK: Duration = Duration::from_millis(25);
-/// curl gives up on a transfer slower than 1 KB/s for this long (see `tools::curl_download`).
-pub(crate) const STALL_SECS: u64 = 60;
 /// The download may be this much over the declared size (percent), plus the slack below.
 const SIZE_MARGIN_PERCENT: u64 = 105;
 const SIZE_SLACK_BYTES: u64 = 1024 * 1024;

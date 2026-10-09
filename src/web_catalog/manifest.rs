@@ -37,6 +37,7 @@ const EMBEDDED: &str = include_str!("../../catalog/linux.json");
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Catalog {
+    #[allow(dead_code)] // parsed for `deny_unknown_fields`; the version gate reads it separately
     pub schema_version: u32,
     pub generated_at: String,
     pub min_app_version: String,
@@ -158,6 +159,7 @@ pub(crate) struct Content {
     pub url: String,
     pub sha256: String,
     pub size_bytes: u64,
+    #[allow(dead_code)] // the extra-content install (SurgeData), not built yet
     pub install_to: InstallTo,
 }
 
@@ -694,10 +696,6 @@ impl FormatAliases {
         self.0
             .get(&class_id.to_ascii_lowercase())
             .map(String::as_str)
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 }
 

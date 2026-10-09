@@ -43,7 +43,6 @@ pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
 }
 
 /// Forgets the cached scan; the next `scan_plugins` walks the disk again.
-#[allow(dead_code)] // called by `rescan_plugins`, unused until the Web tab
 pub fn invalidate_scan_cache() {
     *SCAN_CACHE.lock_ignore_poison() = None;
 }
@@ -84,7 +83,6 @@ pub fn scan_dirs(roots: &[PathBuf]) -> Vec<Vst3PluginInfo> {
 }
 
 /// Whether this process already has `so_path` open (never replace it).
-#[allow(dead_code)] // the Web tab's install path uses it
 pub fn is_loaded(so_path: &std::path::Path) -> bool {
     crate::plugin_library::is_kept_open(so_path)
 }

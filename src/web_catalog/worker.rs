@@ -180,6 +180,7 @@ impl WebCatalogWorker {
         }
     }
 
+    #[cfg(test)]
     /// Whether a thread exists (it starts with the first request).
     pub(crate) fn is_running(&self) -> bool {
         self.live.is_some()

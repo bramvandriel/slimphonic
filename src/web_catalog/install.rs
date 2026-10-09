@@ -3,7 +3,7 @@
 //! returned `Record`).
 //!
 //! The pipeline, in order (`plans/20261009.WebPluginCatalog.md` section 2.3): refuse early
-//! (`plan_install`) -> lock -> download -> verify -> list -> `safe_members` -> extract only
+//! (`plan_install_in`) -> lock -> download -> verify -> list -> `safe_members` -> extract only
 //! those -> probe every plugin in a child process -> place -> clean up. Nothing reaches the
 //! user's plugin folder before a plugin has loaded in a child, and an existing path is only
 //! replaced when this entry's own `Record` lists it.
@@ -122,7 +122,7 @@ impl fmt::Display for Refusal {
     }
 }
 
-/// Everything `plan_install` asks the machine, so tests can answer for it.
+/// Everything `plan_install_in` asks the machine, so tests can answer for it.
 #[derive(Clone)]
 pub(crate) struct PlanEnv {
     pub clap_dir: Result<PathBuf, String>,
@@ -195,22 +195,6 @@ pub(crate) struct PlannedInstall {
     /// What an earlier install of this entry placed; the only files an install may replace.
     pub previous: Option<Record>,
     pub tool_path: Option<OsString>,
-}
-
-/// The pre-download refusals of section 2.3, against the real machine.
-pub(crate) fn plan_install(
-    catalog: &Validated<Catalog>,
-    catalog_id: &str,
-    installed: &[Record],
-    scanned_paths_by_id: &HashMap<String, PathBuf>,
-) -> Result<PlannedInstall, Refusal> {
-    plan_install_in(
-        &PlanEnv::real()?,
-        catalog,
-        catalog_id,
-        installed,
-        scanned_paths_by_id,
-    )
 }
 
 pub(crate) fn plan_install_in(

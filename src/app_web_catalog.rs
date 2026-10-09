@@ -8,7 +8,6 @@
 //! `plans/20261009.WebPluginCatalog.md` sections 2.3 and 3.
 
 // The Web tab (C7) is the caller of most of this.
-#![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

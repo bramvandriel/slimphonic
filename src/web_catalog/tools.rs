@@ -35,7 +35,6 @@ const LIST_CAPTURE_CAP: usize = 32 * 1024 * 1024;
 const MAX_MEMBER_NAME: usize = 4096;
 const POLL: Duration = Duration::from_millis(10);
 const STDERR_TAIL_CHARS: usize = 400;
-const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const LIST_TIMEOUT: Duration = Duration::from_secs(120);
 const EXTRACT_TIMEOUT: Duration = Duration::from_secs(600);
 /// curl has no `--max-time` (a slow link must not be cut off); its own stall detection and the
@@ -82,16 +81,6 @@ impl Tool {
             Tool::SelfExe => "slimphonic",
         }
     }
-
-    /// The flag whose first output line names the tool's version (`7z` and `unzip` print their
-    /// banner for `-h` and have no `--version`).
-    fn version_arg(self) -> &'static str {
-        match self {
-            Tool::Curl | Tool::Tar | Tool::Ar => "--version",
-            Tool::Unzip | Tool::SevenZ => "-h",
-            Tool::SelfExe => "--version",
-        }
-    }
 }
 
 impl fmt::Display for Tool {
@@ -114,20 +103,6 @@ fn which_in(tool: Tool, path: &OsStr) -> Option<PathBuf> {
                 .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
                 .unwrap_or(false)
         })
-}
-
-/// First line of the tool's version banner, at most 200 characters.
-pub(crate) fn version(tool: Tool) -> Option<String> {
-    which(tool)?;
-    let inv = Invocation::new(tool, [tool.version_arg()]).with_timeout(VERSION_TIMEOUT);
-    let out = run_raw(inv).ok()?;
-    let text = if out.stdout.trim().is_empty() {
-        &out.stderr
-    } else {
-        &out.stdout
-    };
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    Some(line.chars().take(200).collect())
 }
 
 /// Which of the tools are installed, so the UI can say "needs the 7z tool".
@@ -215,17 +190,20 @@ impl Invocation {
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn with_cancel(mut self, cancel: Arc<AtomicBool>) -> Self {
         self.cancel = Some(cancel);
         self
     }
 
+    #[cfg(test)]
     pub(crate) fn with_path(mut self, path: impl Into<OsString>) -> Self {
         self.path = Some(path.into());
         self
     }
 
     /// The arguments as lossy strings, for assertions and logs.
+    #[cfg(test)]
     pub(crate) fn argv(&self) -> Vec<String> {
         self.args
             .iter()

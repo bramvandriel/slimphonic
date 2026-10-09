@@ -255,7 +255,6 @@ pub fn scan_plugins() -> Vec<ClapPluginInfo> {
 }
 
 /// Forgets the cached scan; the next `scan_plugins` walks the disk again.
-#[allow(dead_code)] // called by `rescan_plugins`, unused until the Web tab
 pub fn invalidate_scan_cache() {
     *SCAN_CACHE.lock_ignore_poison() = None;
 }
