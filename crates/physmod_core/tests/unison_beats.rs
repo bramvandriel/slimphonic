@@ -40,7 +40,7 @@ pub fn null_depth(preset_name: &str, key: u8, changes: &[(&str, f64)]) -> f64 {
 /// `cargo test --release --test unison_beats diag_unison_beats --
 /// --ignored --nocapture`
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test unison_beats diag_unison_beats -- --ignored --nocapture"]
 fn diag_unison_beats() {
     for preset_name in ["Concert Grand", "Old Upright"] {
         for mobility in [0.35, 1.0] {
@@ -70,7 +70,7 @@ fn diag_unison_beats() {
 
 /// The presets as they ship: their keys' nulls at their own Unison detune.
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test unison_beats diag_unison_beats_presets -- --ignored --nocapture"]
 fn diag_unison_beats_presets() {
     for preset_name in ["Concert Grand", "Old Upright", "Tango 12-string"] {
         let depths: Vec<String> = [43u8, 48, 52, 57, 60, 64, 69, 76]
@@ -83,9 +83,8 @@ fn diag_unison_beats_presets() {
 
 /// The Concert Grand's three strings lock at its Unison detune (0.6 ct)
 /// and at the Init's 1.2 ct, in the keys where its unisons carry the note:
-/// the fundamental's deepest notch under its trend stays under 10 dB (it
-/// nulled 14-17 dB at 1.2 ct before the strings differed a little, and
-/// 17 dB at the old 1.5 ct default).
+/// the fundamental's deepest notch under its trend stays under 10 dB (a
+/// lock between identical strings nulls 14-17 dB).
 #[test]
 fn the_grand_unison_does_not_null() {
     for key in [43u8, 48, 52, 57, 60, 64] {

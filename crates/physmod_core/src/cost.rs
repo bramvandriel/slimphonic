@@ -87,7 +87,7 @@ pub const TERMINATION_NS: f64 = 26.0;
 /// Re-measured 2026-10-05 after the f32 banks (`bench_instrument_costs`,
 /// balanced profile, three runs, cpu ~1.1-3.3 GHz; plucks read 59 ns a
 /// voice, as the table): 190-191 ns awake, 108 of it without the
-/// residual (was 85).
+/// residual.
 pub const NETWORK_NS: f64 = 110.0;
 /// A placed sympathetic string: its waveguide plus its node's solve and
 /// segment (plan 6.1), always running while placed.
@@ -112,7 +112,7 @@ pub const BACKGROUND_RETUNE_NS: f64 = 40.0;
 /// reference response and work the level gain out once per knob move: the
 /// retune 8603 ns before, 4290 after (the old 1503 had gone stale as
 /// `level_norm`, `hold_wolves` and the open boards' radiation joined it).
-/// Unit 6 re-measures the table in one process.
+/// `tests/cpu_ab.rs` compares builds in one process.
 pub const BODY_RETUNE_NS: f64 = 4_300.0;
 pub const BODY_BANK_NS: f64 = 42.0;
 /// One rattle in play, per sample: its displacement readout, the board

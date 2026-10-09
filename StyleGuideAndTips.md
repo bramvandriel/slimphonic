@@ -427,7 +427,8 @@ extract, don't reimplement":
 - Before writing a new panel (a new plugin's GUI, a new effect), grep
   the panel it's visually modeled after (usually `triadic_synth_ui.rs`, the
   most mature one) and `ui/widgets/` for anything already built —
-  `styled_pane`, `pill_button`/`pill_row`, `knob_ui`/`labeled_knob_
+  `styled_pane`, `pill_button`/`control_pill_row` (`pill_row` for a plain
+  lit-index row), `knob_ui`/`labeled_knob_
   control_sized`, `push_to_floor`, `KnobSize`/`KnobFormat`. Don't
   hand-roll a second gradient box, a second pill toggle, a second knob
   painter.
@@ -435,7 +436,7 @@ extract, don't reimplement":
   currently lives private inside the first panel's own file, that's the
   trigger to **extract it into `widgets/`** (as `pub(crate)`), not
   copy-paste it. This happened concretely: `styled_pane`/`pill_button`/
-  `pill_row`/`right_aligned_knob`/`push_to_floor` and their spacing
+  `control_pill_row`/`right_aligned_knob`/`push_to_floor` and their spacing
   constants were pulled out of `triadic_synth_ui.rs` into `widgets/`
   specifically so `delay_ui.rs` could reuse them instead of duplicating.
 - Same principle one level up: a genuinely reusable *DSP* building
@@ -459,6 +460,10 @@ extract, don't reimplement":
   chain's "+" and an Automation track's connect list all read the same.
 - **A tab row is `widgets::tab_strip`**, one call per row (never a tab
   button per tab: the baseline is the strip's).
+  The Parametric EQ's "Display: Curve / Histogram / Heatmap" row stays
+  `selectable_label`s on purpose: it is a view switch inside the
+  analyzer's toolbar, beside its toggles, with no content pane opening
+  under it for a tab to join.
 - **Every audio-frequency knob uses `KnobFormat::Frequency`**, never
   `Raw { suffix: " Hz" }`: equal rotation per octave (20 Hz..20 kHz is
   ten octaves at a tenth of a turn each), Hz/kHz display, "2.5k" typed
@@ -562,7 +567,7 @@ extract, don't reimplement":
 ## 10. Quick checklist for a new plugin's dedicated GUI panel
 
 1. Grep the most similar existing panel (usually `triadic_synth_ui.rs`) and
-   `ui/widgets/` first — reuse `styled_pane`, `pill_row`, `knob_ui`/
+   `ui/widgets/` first — reuse `styled_pane`, `control_pill_row`, `knob_ui`/
    `labeled_knob_control_sized`, `KnobSize`/`KnobFormat` rather than
    reinventing them.
 2. For every knob/label width, measure the real text first (headless

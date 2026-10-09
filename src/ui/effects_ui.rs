@@ -1132,7 +1132,7 @@ fn draw_osc_control(
 /// A bundled effect's default editor-window size, wrapper bar included.
 /// Measured panels lay out inside a probe `CentralPanel`, so its margin
 /// is added back once here; otherwise the real window insets the content
-/// a second time (~12px too small, `StyleGuideAndTips.md` section 5B).
+/// a second time (~12px too small, `StyleGuideAndTips.md` section 5, step 5).
 fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
     use effects::BundledEffectKind as K;
     let content = match kind {

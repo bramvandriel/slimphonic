@@ -308,7 +308,7 @@ fn diag_shape_levels() {
     }
 }
 
-/// The piano presets as shipped (round 3): every single v127 note over
+/// The piano presets as shipped: every single v127 note over
 /// the 88 keys stays under the -6 dBFS knee. Before, the treble's first
 /// 3 ms were the board knocked by the hammer's push through the short end
 /// of the string (`engine::strike_relief`) and the key's knock

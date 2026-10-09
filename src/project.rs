@@ -63,7 +63,8 @@ pub struct TrackData {
     pub muted: bool,
     /// User-set Solo; the resulting `daw_muted` is recomputed after load.
     pub solo: bool,
-    /// `"instrument"`, `"bus"`, `"sample"` or `"automation"`.
+    /// `"instrument"`, `"bus"`, `"sample"`, `"recording"`, `"automation"`
+    /// or `"group"`.
     pub kind: String,
     /// Placements of library MIDI clips on this track's lane — see
     /// `MidiInstanceData`.

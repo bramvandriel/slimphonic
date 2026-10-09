@@ -67,7 +67,7 @@ const PRESETS: &[Preset] = &[
             ("Output", 1.5),
             ("Key follow", 0.6),
             // Every v127 note under the -6 dBFS knee: at 0.6, once the
-            // treble's head was held light (round 4), G5 peaked about -5 dBFS
+            // treble's head was held light, G5 peaked about -5 dBFS
             // (the bentside mic, the lid's lift, its strings, board and
             // directs in phase); at 0.7 the bass's G#2-B2 -5.0.
             ("Dynamics", 0.7),
@@ -103,7 +103,7 @@ const PRESETS: &[Preset] = &[
             ("Hammer mass", 7.0),
             ("Felt", 0.55),
             // Harder up the keys: the treble's loudness was its board
-            // knock (gone since round 3), its tone sat 4-11 LU under; 0.35
+            // knock (now removed), its tone sat 4-11 LU under; 0.35
             // took C8 at v127 over the -6 dBFS knee.
             ("Hardness key", 0.25),
             ("Strings", 2.0),

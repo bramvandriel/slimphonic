@@ -310,7 +310,7 @@ fn the_piano_brightens_with_its_hammer_and_board() {
     assert!(c6 < 4800.0, "C6 v127: {c6:.0} Hz");
 }
 
-/// Round 4, the Grand's treble: every key E1-C7 at v100, the first
+/// The Grand's treble: every key E1-C7 at v100, the first
 /// second's loudness, within an sd of 4 LU and C5-C7 on average within
 /// 4.5 LU of the mean (measured 3.9 LU, -3.9; before the treble's head was
 /// held light, `instrument::hammer_mass_cap`, 6.0 and -7.2: from E4 up
@@ -385,11 +385,11 @@ fn the_harp_is_bright() {
 /// or less and every one within 500 ms (the table bow: a median ~350 ms,
 /// up to 770, starting in octave / multiple-slip motion). The slowest are
 /// the body's resonant notes (C#2, E2, G#2), with or without vibrato and
-/// sympathetic strings. Since round 3 the preset bows a soft note slower
+/// sympathetic strings. The preset bows a soft note slower
 /// and over the fingerboard and a hard one faster: at v45 and v127 every
 /// note speaks within 0.6 s, the median within 300 ms (D2 at v127 never
 /// holds within 3 dB of its later level: its vibrato over the body;
-/// periodic, 0.99). Round 4: a soft stroke presses no harder than the knob
+/// periodic, 0.99). A soft stroke presses no harder than the knob
 /// (C#2 at v45 730 -> 480 ms, D#2 680 -> 210; it had sat at the window's
 /// top in a weak motion before it spoke).
 #[test]
@@ -428,15 +428,15 @@ fn the_eco_cello_bass_speaks_quickly() {
     );
 }
 
-/// Round 3: the bowed presets play soft and loud. Their state bows a
+/// The bowed presets play soft and loud. Their state bows a
 /// harder note faster and nearer the bridge (the Key/Vel sliders,
-/// `Bow speed`'s 1.5 decades), and since round 4 a bowed note is heard
+/// `Bow speed`'s 1.5 decades), and a bowed note is heard
 /// with its velocity too (`instrument::BOW_HEARD_SPAN_DB`): from v45 to
 /// v127 a held note's loudness (0.3-1.0 s) rises at least 17 dB on every
 /// key measured, by a median of at least 21 (a real cello's pp to ff
-/// spans ~20-25 dB; round 3 8 and 12, before it 0-5), and stays a tone at
+/// spans ~20-25 dB), and stays a tone at
 /// both ends (periodicity >= 0.9). The lowest fourth of either is left
-/// out (round 4: the Cello's C2-F#2 19-23 dB, the Violin's G3-A#3 16-20):
+/// out (the Cello's C2-F#2 reach 19-23 dB, the Violin's G3-A#3 16-20):
 /// its stroke can't slow further without leaving the elasto-plastic
 /// bow's Helmholtz motion.
 #[test]
@@ -465,7 +465,7 @@ fn the_bowed_presets_play_soft_and_loud() {
     }
 }
 
-/// Round 3: the bowed presets play evenly over their range, as a real
+/// The bowed presets play evenly over their range, as a real
 /// instrument does (its A0 and B1 notes the strong ones, a few dB): every
 /// key at v100, the first second's loudness, within an sd of 4 LU and no
 /// key more than 10 dB over the mean (measured: Violin sd 3.3, C5 +9;
@@ -516,7 +516,7 @@ fn the_elasto_plastic_cello_bass_plays_in_tune() {
 /// Resonant Cello E4-C6 and the Three-String Violin C5-C7, v45-v127. The
 /// elasto-plastic bow fell to 0.38 on the Cello's E4 at v100, and from
 /// G4 at v127 / A#4 at v100 to -63 dB of noise (the level floor is under
-/// the soft notes' -55 dB since the presets bow them softer, round 3).
+/// the soft notes' -55 dB, as the presets bow them softer).
 #[test]
 fn the_high_bowed_treble_stays_periodic() {
     for (preset, keys) in [
@@ -533,15 +533,14 @@ fn the_high_bowed_treble_stays_periodic() {
     }
 }
 
-/// Step 4, the split's seam: around the split (A#3-A4, both tiers since
-/// round 3) the two bows played over the same keys are within 2 dB in
-/// level (power mean over v45/v100) on both bowed presets, and the
-/// Resonant Cello's centroids within a factor 1.54 to 0.6 (its mics hear less of
-/// the bow hair at a distance: 0.64 today; measured: levels
-/// 0.2-0.8 dB apart; the Cello 1680 vs 2354 Hz in round 3, 0.71, and 1650
-/// vs 2363 since round 4's soft strokes press no harder than the knob,
-/// `Instrument::note_spec`; the Violin's elasto-plastic bow is darker,
-/// 1285 vs 2225 Hz).
+/// Step 4, the split's seam: around the split (A#3-A4, both tiers) the two
+/// bows played over the same keys are within 2 dB in level (power mean
+/// over v45/v100) on both bowed presets, and the Resonant Cello's
+/// centroids within a factor 1.54 to 0.6 (its mics hear less of the bow
+/// hair at a distance: 0.64 today; measured: levels 0.2-0.8 dB apart; the
+/// Cello 1650 vs 2363 Hz, as a soft stroke presses no harder than the
+/// knob, `Instrument::note_spec`; the Violin's elasto-plastic bow is
+/// darker, 1285 vs 2225 Hz).
 #[test]
 fn the_split_bow_matches_across_its_split() {
     // The four (tier, preset) cases are independent: run them side by side.
@@ -1326,7 +1325,7 @@ fn diag_survey() {
     );
 }
 
-/// Round 4, the Grand's treble: per key at v100 (`SLIMPHONIC_PRESET`,
+/// The Grand's treble: per key at v100 (`SLIMPHONIC_PRESET`,
 /// default the Concert Grand; `SLIMPHONIC_SET` on top; `SLIMPHONIC_VEL`),
 /// the first second's loudness re the keys' mean of the whole note, of its
 /// body alone (directs muted) and of its directs alone (the difference),
@@ -1421,7 +1420,7 @@ fn diag_grand_treble() {
     }
 }
 
-/// Round 4, bowed dynamics (`SLIMPHONIC_SET` on top, `SLIMPHONIC_TIER`
+/// Bowed dynamics (`SLIMPHONIC_SET` on top, `SLIMPHONIC_TIER`
 /// 0 or 1): per bowed preset and key, the held loudness (0.3-1.0 s) at
 /// v45 / v64 / v100 / v127, the v45-to-v127 span, and at v45 and v127 the
 /// speaking time, periodicity and harmonic share; the spans' median and
@@ -1468,7 +1467,7 @@ fn diag_bowed_round4() {
     }
 }
 
-/// Round 4, soft bass speech: the Resonant Cello's C2-B2 on Eco at
+/// Soft bass speech: the Resonant Cello's C2-B2 on Eco at
 /// `SLIMPHONIC_VELS` (default 45, 64, 100, 127; `SLIMPHONIC_SET` on top):
 /// each key's speaking time and periodicity, the median and the worst.
 #[test]
@@ -1532,7 +1531,7 @@ fn sustain_spectrum(x: &[f32], bands: &[f64]) -> (Vec<f64>, f64) {
     (levels, num / den)
 }
 
-/// Round 4: the Three-String Violin's bridge hill. Sustained at v100
+/// The Three-String Violin's bridge hill. Sustained at v100
 /// (0.3-1.0 s), its 1.4-5.7 kHz is within 11 dB of its 177 Hz-1.4 kHz on
 /// G4, A4, D5 and A5 (a real violin's 2-3 kHz hill radiates within ~10 dB
 /// of its A0 and B1 peaks; measured -9.8, -7.4, -9.2, -1.4 dB; -12.0,
@@ -1557,7 +1556,7 @@ fn the_violin_has_its_bridge_hill() {
     }
 }
 
-/// Round 4, violin brightness (`SLIMPHONIC_PRESET`, default the
+/// Violin brightness (`SLIMPHONIC_PRESET`, default the
 /// Three-String Violin; `SLIMPHONIC_SET`, `SLIMPHONIC_TIER`;
 /// `SLIMPHONIC_DIRECT_DB` mutes the directs): per key at v100 the
 /// sustained (0.3-1.0 s) centroid, octave-band levels 250 Hz-8 kHz re the
@@ -1616,7 +1615,7 @@ fn diag_violin_brightness() {
     );
 }
 
-/// Round 4's bowed listening WAVs (`SLIMPHONIC_WAV_DIR`): per bowed preset
+/// The bowed listening WAVs (`SLIMPHONIC_WAV_DIR`): per bowed preset
 /// a crescendo on a few keys (one 1.4 s note each at v30, 50, 70, 90,
 /// 110, 127) and soft low notes (the Cello's C2-G2 at v45, 1.6 s each).
 #[test]
@@ -1656,7 +1655,7 @@ fn diag_round4_bowed_wavs() {
     wav("Resonant Cello", "resonant_cello_soft_bass_v45", &ev, 15.0);
 }
 
-/// Round 4's listening WAVs (`SLIMPHONIC_WAV_DIR`): the Concert Grand
+/// The listening WAVs (`SLIMPHONIC_WAV_DIR`): the Concert Grand
 /// chromatic from C4 to C8 at v100 and from C5 to C7 at v127, and a treble
 /// phrase (a C major arpeggio over C5-C7 and back, v90, pedalled).
 #[test]
@@ -1777,7 +1776,7 @@ fn diag_one_peak() {
     }
 }
 
-/// Round 4: a piano preset's register at a glance (`SLIMPHONIC_PRESET`,
+/// A piano preset's register at a glance (`SLIMPHONIC_PRESET`,
 /// default the Concert Grand; `SLIMPHONIC_SET` on top): every key's first
 /// second at v100 as `diag_survey` reads it (sd, range, C5-C7 re the
 /// mean), C6 at v127's centroid over 0.2-0.8 s, the loudest single v127

@@ -144,7 +144,7 @@ fn the_hammer_knock_follows_the_strike_and_the_mics() {
         // S`): at the Old Upright's Dynamics 0.5 the strike speeds from
         // v20 to v127 span 12.3 dB, so it can't grow much more. Where it
         // sits more than 45 dB under the note at every velocity (the
-        // Concert Grand's C5 since round 4, 47-53 dB: the treble's head
+        // Concert Grand's C5, 47-53 dB: the treble's head
         // held light, `instrument::hammer_mass_cap`) the band under 150 Hz
         // is the board's own faint answer to the strike, which the knock
         // layer partly cancels at v127; there is nothing to hear grow.

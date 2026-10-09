@@ -113,7 +113,7 @@ pub fn measure(exciter: usize, release: f64, travel: f64) -> Release {
 
 /// `cargo test --release --test damper_release -- --ignored --nocapture`
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test damper_release diag_damper_release -- --ignored --nocapture"]
 fn diag_damper_release() {
     for (name, exciter) in [("Hammer", 2usize), ("Finger", 1)] {
         for release in [0.0, 0.5, 1.0] {
@@ -209,7 +209,7 @@ pub fn string_stop(release: f64) -> (f64, f64) {
 }
 
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test damper_release diag_damper_bite -- --ignored --nocapture"]
 fn diag_damper_bite() {
     for release in [0.0, 0.5, 1.0] {
         let (bite, t20) = string_stop(release);

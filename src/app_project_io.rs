@@ -552,9 +552,8 @@ impl SlimphonicApp {
 
             // Each library (midi_library/sample_library/automation_library)
             // finished loading above, before this track loop starts, so a
-            // by-id reference can be checked inline here rather than
-            // deferred like the by-position ones below (those need every
-            // track to exist first; these don't).
+            // by-id reference to one can be checked inline here; references
+            // to tracks wait below until every track exists.
             for mid in td.midi_instances {
                 if !self.midi_library.iter().any(|c| c.id == mid.midi_id) {
                     warnings.push(format!(

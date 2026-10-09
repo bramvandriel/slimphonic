@@ -199,11 +199,11 @@ const EP_S2_MIN: f64 = 0.02;
 const EP_CORNER_LIFT: f64 = 1.0;
 /// The split bow (`Instrument::bow_model`): both tiers bow elasto-plastic
 /// below this and with the table from it up (between D#4 and E4). Eco's
-/// split sat between B3 and C4 until round 3: its table bow there spoke
-/// in 290-500 ms on the Resonant Cello's C4-D#4 at v100 and stopped
-/// sounding (-50 LU, aperiodic) at the faster strokes the bowed presets'
-/// velocity shaping asks of a v127 note; the elasto-plastic bow speaks in
-/// 20-30 ms there and plays them (+237 ns per such voice, as priced).
+/// table bow lower down speaks in 290-500 ms on the Resonant Cello's
+/// C4-D#4 at v100 and stops sounding (-50 LU, aperiodic) at the faster
+/// strokes the bowed presets' velocity shaping asks of a v127 note; the
+/// elasto-plastic bow speaks in 20-30 ms there and plays them (+237 ns
+/// per such voice, as priced).
 const ECO_EP_BOW_BELOW_HZ: f64 = 320.2;
 const HIGH_TABLE_BOW_FROM_HZ: f64 = 320.2;
 /// Above this the Eco table bow slows as 1/sqrt(f0) (C5; see

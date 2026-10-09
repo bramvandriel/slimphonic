@@ -51,7 +51,7 @@ fn rattle_note(velocity: f64, extra: &[(u32, f64)]) -> Instrument {
 }
 
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test rattle survey -- --ignored --nocapture"]
 fn survey() {
     for (x, y) in [(0.5, 0.5), (0.31, 0.62), (0.69, 0.35), (0.25, 0.25)] {
         for key in [33u8, 45, 57, 69] {
@@ -362,7 +362,7 @@ fn reset_with_the_cabinet_busy_is_a_fresh_instance() {
 /// The creak's peak strain on a hammered A2 per template and velocity
 /// (the threshold calibration, `creak::THRESHOLD_AT_ONE_M`).
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test rattle strain_survey -- --ignored --nocapture"]
 fn strain_survey() {
     for (name, shape) in [("Upright", 0.0), ("Rounded", 1.0), ("Violin", 2.0)] {
         for key in [33u8, 45, 57, 69] {

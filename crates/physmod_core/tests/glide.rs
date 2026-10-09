@@ -60,7 +60,7 @@ pub fn glide_cents(key: u8, vel: u8, times: &[f64]) -> Vec<f64> {
 
 /// `cargo test --release --test glide diag_glide -- --ignored --nocapture`
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test glide diag_glide -- --ignored --nocapture"]
 fn diag_glide() {
     let times = [0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 2.5];
     for vel in [40u8, 100, 127] {
@@ -91,7 +91,7 @@ fn a_hard_struck_string_glides_down_from_sharp() {
 
 /// ns per host sample of 16 held Grand notes, with the glide and without.
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test glide diag_glide_cost -- --ignored --nocapture"]
 fn diag_glide_cost() {
     let run = |scale: f64| {
         let mut inst = preset::preset_instrument("Concert Grand", &[("Mechanics", 0.0)], 256);

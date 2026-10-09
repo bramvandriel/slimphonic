@@ -90,8 +90,8 @@ impl Template {
     /// radiating mode set; it is what makes a piano's two-stage decay
     /// exist away from the node's own modes.
     ///
-    /// Rounded (phase 4 unit 2): the air mode sits on the body's 110 Hz
-    /// (was 100), and the broadband ratio is 2000:1 (was 3000:1), set by
+    /// The air mode sits on the body's 110 Hz, and the broadband ratio is
+    /// 2000:1, set by
     /// the two tests it trades between, measured on a sweep: test 29's
     /// 3-string hammered A3 needs >= 2x late / early (3000:1 gave 1.93x,
     /// 2000:1 gives 2.24x) and test 30's Init A4 needs T60 >= 2.5 s (FDTD

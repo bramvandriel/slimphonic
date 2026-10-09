@@ -460,7 +460,7 @@ fn a_symmetric_pair_hears_a_dipole_in_opposite_phase() {
 /// added to each side). `cargo test --test mics diag_residual --
 /// --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test mics diag_residual_width -- --ignored --nocapture"]
 fn diag_residual_width() {
     let top = |x: &[f32]| -> Vec<f64> {
         let d: Vec<f64> = x.windows(2).map(|w| (w[1] - w[0]) as f64).collect();
@@ -531,7 +531,7 @@ fn correlation(l: &[f32], r: &[f32]) -> f64 {
 /// L/R correlation and top re the Close pair. `cargo test --test mics
 /// diag_mic_setups -- --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test mics diag_mic_setups -- --ignored --nocapture"]
 fn diag_mic_setups() {
     for shape in 0..params::SHAPE_LABELS.len() {
         let (l0, _) = through_setup(0, shape);
@@ -740,7 +740,7 @@ fn mic_travel_changes_the_sound_more_than_the_level() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test mics diag_mic_travel -- --ignored --nocapture"]
 fn diag_mic_travel() {
     for shape in 0..params::SHAPE_LABELS.len() {
         let base = travel_loudness(shape, 0.4);

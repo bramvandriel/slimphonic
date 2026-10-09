@@ -709,7 +709,7 @@ pub const KEY_VEL: u32 = STRING_0 + 40;
 /// wider than the plan's 0.5 / 1.5 / 0.3 so the Dynamics bundle reaches
 /// its velocity-to-brightness push with shares <= 1 (the phase-2a review:
 /// shares above 1 clipped the slider at Dynamics 0.63-0.83). Bow speed's
-/// is 1.5 (was 0.6), so a preset can bow a soft note at a third of v100's
+/// is 1.5, so a preset can bow a soft note at a third of v100's
 /// speed and a hard one at nearly twice it, which is where a bowed note's
 /// level comes from; its Dynamics share came down to match
 /// (`instrument::DYNAMICS_BUNDLE`), so the macro is unchanged.

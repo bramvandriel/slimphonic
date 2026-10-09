@@ -79,7 +79,7 @@ instead of SDK crates) exist specifically to keep that true.
     always empty). Docked, the wrapper's visibility alone shows and
     hides the GUI, whatever has focus; a failed dock is logged and
     floats. `SLIMPHONIC_GUI_DEBUG=1` logs every dock/map/unmap; the
-    `#[ignore]`d `native_gui_live` test checks it all with Vital on the
+    `#[ignore]`d `native_gui_live_docks_and_stays_visible` test checks it all with Vital on the
     real display — see that module's doc comment; an open GUI gets a
     frame only when its timers are due, `NativeGui::pump` returning the
     wait, or a grabbed key arrives, a waker thread polling the
@@ -393,8 +393,8 @@ inventing a third way to shape new state.
   the clip until an edge is dragged) embedded in every instance kind,
   reached through `Deref` and the `PlacedClip` trait, so moving,
   trimming, extending, hit-testing and persisting are written once
-  (`app_clips.rs`, `ui/tracks.rs`'s generic `hit_test_body`/
-  `hit_test_edges`/`classify_press`/`apply_resize`) — Rust has no
+  (`app_clips.rs`, `clip_placement.rs`'s `apply_resize`, `ui/tracks.rs`'s
+  generic `hit_test_body`/`hit_test_edges`/`classify_press`) — Rust has no
   inheritance; this composition is the "base clip". The same library clip can be
   placed many times, or zero times (kept for later reuse). Automation
   additionally has a *placed* shape (`automation::PlacedAutomationTrack`/
@@ -427,7 +427,8 @@ mechanism (see `plans/D.Automation.md` for the full design):
   then hard-clip — never last-write-wins. A **Linked Automation Track**
   (`Track::linked_to`, a child of an Instrument, Samples or Bus track)
   automates only its parent's own parameters: `track_hierarchy::
-  link_allows` is the one rule, used by the targets dialog (which then
+  link_allows` is the one rule (reached through `target_allowed` for a
+  track that may be free), used by the targets dialog (which then
   lists only the parent and has no "Add last tweaked"),
   `Track::add_automation_target` (every target edit), a drop that links
   and `check_invariants`. When a plugin goes (a replaced instrument, a
@@ -555,8 +556,9 @@ conversation, not ad hoc descriptions like "the left panel":
   menu — that's a separate, unrelated concept (context menus on tracks/
   clips).
 - **Browser** (`SidePanel::left`, id `"file_browser"`, `ui/
-  file_browser.rs`) — fixed width, always visible. Tabs for Samples,
-  Instruments/Effects (plugins), and the MIDI clip library.
+  file_browser.rs`) — fixed width, always visible. Four tabs on
+  `widgets::tab_strip`: Samples, Instruments, Effects, and Clips (every
+  droppable library clip, grouped by kind).
 - **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the track list, top to
   bottom, one row per `Track` regardless of `TrackKind` (see "Core
   data-model patterns" above). Per row, left to right: a gutter holding
@@ -749,6 +751,28 @@ renamable thing uses), and `panel_probe.rs` (what a plugin panel
 measures itself with: its `probe_controls`, a probe `EffectSlot`,
 `measure_once`; each effect panel's `probe_controls` is tested against
 the real bundled plugin).
+
+**The engine's own files** (`audio.rs` is the mixer; the rest sit in
+`audio/`): `track_handle.rs` (`TrackHandle`, the per-track state both
+threads share), `track_graph.rs` (the track list and every connection,
+published to the audio thread as one value), `schedule.rs` (placed notes
+as the audio thread sees them, and the per-block note scheduling),
+`dropouts.rs` (the dropout counters), `metronome.rs` (the master bus's
+click) and `preview.rs` (the Browser's sample-audition voice and its
+streamed preview). **The Tracks pane's** `ui/tracks.rs` is split into
+`ui/tracks/row.rs` (one row: background, header, lane, whole-row drop
+checks, over a `RowCtx`), `actions.rs` (the deferred actions the row
+loop records and applies after it) and `reorder.rs` (the reorder drag's
+drop slot and the drop itself). **Shared widgets** beyond the knob:
+`widgets/tabs.rs` (the notebook `tab_strip`), `control_widgets.rs`
+(widgets bound to one plugin param: choice pills, on/off pills and
+buttons, a combo, a checkbox) and `param_curve.rs` (a free-drawn curve
+stored as plugin params, the Saturation's Custom curve and the
+Wummsgeber's shape). `span_edit.rs` is the time-span editing clips and
+piano-roll notes share (snap a beat to the grid, the shortest span,
+moving one edge with the other fixed); `computer_keyboard.rs` the
+scale-locked computer-keyboard-as-MIDI mapping (pure lookup, driven
+from `main.rs::update()`).
 
 **The rest of `src/`** not named above: `effects.rs` (the `Effect`
 trait/`EffectChain` every LADSPA/CLAP/VST3 effect slot is hosted
@@ -1525,10 +1549,13 @@ Letters are chronological. **Done** (`plans/done/`):
   `master` — no branch of their own — and tests the app by running
   `cargo run` in the project root, so `master` should always be left in
   a runnable, ritual-clean state. Claude does its own development in an
-  isolated worktree (as it defaults to anyway) and, once a change is
-  ready for the user to try, merges it into `master` right away —
-  fast-forward when possible — without needing to ask first each time;
-  this file *is* that standing permission. Before merging, check
+  isolated worktree (as it defaults to anyway). The merge rule (the
+  user's decision, 2026-10-09): merge once ritual-clean — review and the
+  before-commit ritual happen in the worktree, then merge into `master`
+  (fast-forward when possible) and push, and report afterwards. Ask first
+  only for anything risky (a schema change, a plugin-swap lock window, a
+  deleted feature). Subagents never merge or push; the managing session
+  does. Before merging, check
   `git status` on the main checkout for uncommitted work of the user's
   own that might overlap the files just changed, and use the safe
   stash-aside procedure if it does, rather than merging straight over
@@ -1555,7 +1582,7 @@ Letters are chronological. **Done** (`plans/done/`):
   back mid-project once already (see "Core data-model patterns").
 - A widget/behavior shared by more than one track kind or panel belongs
   in a shared function (`ui/tracks.rs`'s `draw_lane`, `draw_track_name_
-  button`, `hit_test_edges_generic`, ...), not copy-pasted per call
+  button`, `hit_test_edges`, ...), not copy-pasted per call
   site — several of the file's own doc comments exist specifically to
   explain which piece is the one reusable primitive.
 - **Loading foreign/untrusted content** (a file format this app didn't

@@ -81,7 +81,7 @@ fn init_patch_sits_at_the_init_level() {
 /// per Shape on High: peak and RMS over 1 s (dB re 1 N), the horizontal
 /// one's share (`engine::HORIZONTAL_RADIATION` calibration).
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test instrument diag_polarisation_forces -- --ignored --nocapture"]
 fn diag_polarisation_forces() {
     for shape in 0..params::SHAPE_LABELS.len() {
         for exciter in [0.0, 2.0] {
@@ -130,7 +130,7 @@ fn voicing_levels(inst: &Instrument) -> Vec<(u8, f64)> {
     levels
 }
 
-/// Round 4: `NoteSpec::heard` is a gain on what the board hears, outside
+/// `NoteSpec::heard` is a gain on what the board hears, outside
 /// the bridge solve: a bowed A3 heard at 0.5 moves its bridge exactly as
 /// at 1 (the strings never see it), and the board's force (with
 /// `StepOut::heard_lean`) carries its ringing at half the level (AC RMS
@@ -1503,7 +1503,7 @@ fn reset_after_playing_is_a_fresh_instance() {
 /// unit 6's `instrument.rs` split). `cargo test --release --test
 /// instrument diag_render_fingerprint -- --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "diag: cargo test --release -p physmod_core --test instrument diag_render_fingerprint -- --ignored --nocapture"]
 fn diag_render_fingerprint() {
     let mut inst = Instrument::new();
     for (id, v) in [
