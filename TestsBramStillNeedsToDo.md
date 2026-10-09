@@ -972,3 +972,13 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Select a Group: its members' indentation bars are the same colour as
   the Group's row background.
 - [ ] An empty Group has no triangle; add a track and it appears.
+
+## Visual tweaks V4: Default / Highlighted / Selected rows (2026-10-09)
+
+- [ ] Click an Instrument inside a Group: the Group row gets the dim
+  background with an unlit name pill; the Instrument's pill is bright; its
+  siblings keep the default row with the Group-coloured bar.
+- [ ] Select the Group itself: only then is its pill bright. Select two
+  members: both bright, the Group dim-unlit. The Mixer rows follow.
+- [ ] A highlighted Group never acts as selected: Delete, +/- height,
+  Ctrl+G and drags act on the real selection only.
