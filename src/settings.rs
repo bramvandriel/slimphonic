@@ -490,6 +490,18 @@ pub(crate) fn load_input_record_offsets() -> std::collections::HashMap<String, i
         .collect()
 }
 
+/// What the Web tab installed. Only `app_web_catalog.rs` calls the save.
+pub(crate) fn load_web_installed() -> Vec<Record> {
+    read_settings_or_default().web_installed
+}
+
+/// Replaces the install records, leaving other settings untouched.
+pub(crate) fn save_web_installed(records: &[Record]) -> Result<(), String> {
+    let mut file = read_settings_for_update();
+    file.web_installed = records.to_vec();
+    write_settings_file(&file)
+}
+
 /// The last-selected MIDI port, if any.
 pub(crate) fn load_last_midi_port() -> Option<String> {
     read_settings_or_default().last_midi_port

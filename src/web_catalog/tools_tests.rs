@@ -14,17 +14,17 @@ use super::tools::*;
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
 /// A private scratch directory, removed on drop.
-pub(super) struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("slim-tools-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -37,18 +37,18 @@ impl Drop for TempDir {
 
 /// A directory of executable shell scripts named like the real tools. `run()` is pointed at it
 /// through `Invocation::with_path`, so the real tools are never reached.
-pub(super) struct FakeTools {
+pub(crate) struct FakeTools {
     dir: TempDir,
 }
 
 impl FakeTools {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         FakeTools {
             dir: TempDir::new(),
         }
     }
 
-    pub(super) fn script(self, tool: Tool, body: &str) -> Self {
+    pub(crate) fn script(self, tool: Tool, body: &str) -> Self {
         let path = self.dir.path().join(tool.program());
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -66,7 +66,7 @@ impl FakeTools {
     }
 
     /// A `$PATH` with the fakes in front of the real one.
-    pub(super) fn path_env(&self) -> std::ffi::OsString {
+    pub(crate) fn path_env(&self) -> std::ffi::OsString {
         let mut dirs = vec![self.dir.path().to_path_buf()];
         dirs.extend(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),

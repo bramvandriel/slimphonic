@@ -79,11 +79,11 @@ fn set_install(e: &mut Value, key: &str, value: Value) {
 }
 
 /// A scratch machine: a fixture tarball, a fake curl serving it, a target and a cache dir.
-struct Rig {
-    _tmp: TempDir,
-    fakes: FakeTools,
-    target: PathBuf,
-    cache: PathBuf,
+pub(crate) struct Rig {
+    pub(crate) _tmp: TempDir,
+    pub(crate) fakes: FakeTools,
+    pub(crate) target: PathBuf,
+    pub(crate) cache: PathBuf,
     archive: PathBuf,
     sha: String,
     size: u64,
@@ -98,7 +98,10 @@ impl Rig {
     }
 
     /// `curl_body` is the script after the `-o` argument has been read into `$out`.
-    fn with_curl(layout: impl FnOnce(&Path), curl_body: impl FnOnce(&Path) -> String) -> Self {
+    pub(crate) fn with_curl(
+        layout: impl FnOnce(&Path),
+        curl_body: impl FnOnce(&Path) -> String,
+    ) -> Self {
         let tmp = TempDir::new();
         let staging = tmp.path().join("staging");
         std::fs::create_dir_all(staging.join("pre")).unwrap();
@@ -124,13 +127,13 @@ impl Rig {
         }
     }
 
-    fn with_plugin() -> Self {
+    pub(crate) fn with_plugin() -> Self {
         Self::new(|pre| {
             std::fs::copy(bundled_clap(), pre.join("Fake.clap")).unwrap();
         })
     }
 
-    fn env(&self) -> PlanEnv {
+    pub(crate) fn env(&self) -> PlanEnv {
         PlanEnv {
             clap_dir: Ok(self.target.clone()),
             vst3_dir: Ok(self.target.clone()),
@@ -142,7 +145,7 @@ impl Rig {
         }
     }
 
-    fn catalog(&self, edit: impl FnOnce(&mut Value)) -> Validated<Catalog> {
+    pub(crate) fn catalog(&self, edit: impl FnOnce(&mut Value)) -> Validated<Catalog> {
         catalog_with(|e| {
             set_install(e, "sha256", json!(self.sha));
             set_install(e, "size_bytes", json!(self.size));
@@ -150,7 +153,11 @@ impl Rig {
         })
     }
 
-    fn plan(&self, catalog: &Validated<Catalog>, installed: &[Record]) -> PlannedInstall {
+    pub(crate) fn plan(
+        &self,
+        catalog: &Validated<Catalog>,
+        installed: &[Record],
+    ) -> PlannedInstall {
         plan_install_in(&self.env(), catalog, "fake", installed, &HashMap::new()).unwrap()
     }
 
@@ -159,7 +166,7 @@ impl Rig {
     }
 }
 
-fn names_in(dir: &Path) -> Vec<String> {
+pub(crate) fn names_in(dir: &Path) -> Vec<String> {
     let mut found: Vec<String> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()

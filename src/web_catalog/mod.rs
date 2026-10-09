@@ -12,12 +12,13 @@ pub(crate) mod install;
 pub(crate) mod manifest;
 pub(crate) mod probe;
 pub(crate) mod tools;
+pub(crate) mod worker;
 
 #[cfg(test)]
 mod archive_tests;
 #[cfg(test)]
-mod install_tests;
+pub(crate) mod install_tests;
 #[cfg(test)]
 mod probe_tests;
 #[cfg(test)]
-mod tools_tests;
+pub(crate) mod tools_tests;

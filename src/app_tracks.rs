@@ -76,7 +76,6 @@ impl SlimphonicApp {
     /// scanned) and refreshes what the Browser lists, so a plugin copied
     /// in while the app runs shows up without a restart. Tracks already
     /// holding a plugin keep their loaded instance.
-    #[allow(dead_code)] // the Web tab calls it after an install
     pub(crate) fn rescan_plugins(&mut self) {
         clap_host::invalidate_scan_cache();
         vst3_host::invalidate_scan_cache();
@@ -85,7 +84,6 @@ impl SlimphonicApp {
 
     /// The library path of every plugin a track or an effect chain (Master's too) has loaded,
     /// so the Web tab can refuse to remove a file that is in use.
-    #[allow(dead_code)] // the Web tab calls it before an uninstall
     pub(crate) fn plugin_paths_in_use(&self) -> Vec<PathBuf> {
         let chain_paths = |chain: &effects::EffectChain| -> Vec<PathBuf> {
             chain

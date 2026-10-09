@@ -1,0 +1,289 @@
+//! `WebCatalog` and its worker against a fake `curl` (`install_tests::Rig`): no network, a
+//! temporary settings folder, a temporary plugin folder.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::web_catalog::install::{InstallError, Record};
+use crate::web_catalog::install_tests::{names_in, Rig};
+use crate::web_catalog::probe::Quarantine;
+use crate::web_catalog::tools::Tool;
+use crate::web_catalog::tools_tests::TempDir;
+use crate::web_catalog::worker::{Reply, Request, WebCatalogWorker, STOPPED_UNEXPECTEDLY};
+
+const WAIT: Duration = Duration::from_secs(60);
+
+fn app_for(catalog: Validated<Catalog>, env: PlanEnv) -> SlimphonicApp {
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    app.web_catalog = WebCatalog::with_parts(
+        catalog,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Box::new(move || Ok(env.clone())),
+    );
+    app
+}
+
+fn poll_until(app: &mut SlimphonicApp, what: &str, done: impl Fn(&WebCatalog) -> bool) {
+    let start = Instant::now();
+    while !done(&app.web_catalog) {
+        assert!(start.elapsed() < WAIT, "timed out waiting for {what}");
+        app.poll_web_catalog();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_for_file(path: &Path) -> String {
+    let start = Instant::now();
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if !text.trim().is_empty() {
+                return text.trim().to_string();
+            }
+        }
+        assert!(start.elapsed() < WAIT, "{} never appeared", path.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn state_of(app: &SlimphonicApp, id: &str) -> Option<JobState> {
+    app.web_catalog.job_of(id).map(|j| j.state.clone())
+}
+
+/// A rig whose curl records its pid and then hangs, like a download that never ends.
+fn hanging_rig(pid_file: PathBuf) -> Rig {
+    Rig::with_curl(
+        |pre| {
+            std::fs::copy(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap"),
+                pre.join("Fake.clap"),
+            )
+            .unwrap();
+        },
+        move |_| format!("echo $$ > '{}'\nexec sleep 30", pid_file.display()),
+    )
+}
+
+fn record(catalog_id: &str, version: &str, file: &str) -> Record {
+    Record {
+        catalog_id: catalog_id.into(),
+        version: version.into(),
+        files: vec![(Format::Clap, PathBuf::from(file))],
+        installed_at: 0,
+    }
+}
+
+#[test]
+fn an_install_ends_installed_with_the_record_saved() {
+    settings::with_temp_config_home(|| {
+        let rig = Rig::with_plugin();
+        let mut app = app_for(rig.catalog(|_| {}), rig.env());
+        assert_eq!(app.web_catalog.install("fake"), None);
+        poll_until(&mut app, "the install", |wc| {
+            wc.job_of("fake").is_some_and(|j| !j.state.is_active())
+        });
+        let Some(JobState::Installed(rec)) = state_of(&app, "fake") else {
+            panic!("not installed: {:?}", state_of(&app, "fake"));
+        };
+        assert_eq!(settings::load_web_installed(), vec![rec.clone()]);
+        assert!(matches!(
+            app.web_catalog.status_of("fake"),
+            EntryStatus::Installed(r) if *r == rec
+        ));
+        // The app's scan reads fixed roots, so look at the plugin folder itself.
+        let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target));
+        assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
+        assert_eq!(app.status_message.as_deref(), Some("Installed Fake."));
+    });
+}
+
+#[test]
+fn cancelling_a_download_places_nothing() {
+    settings::with_temp_config_home(|| {
+        let pid_dir = TempDir::new();
+        let pid_file = pid_dir.path().join("curl.pid");
+        let rig = hanging_rig(pid_file.clone());
+        let mut app = app_for(rig.catalog(|_| {}), rig.env());
+        app.web_catalog.install("fake");
+        let pid = wait_for_file(&pid_file);
+        app.web_catalog.cancel("fake");
+        poll_until(&mut app, "the cancel", |wc| {
+            wc.job_of("fake")
+                .is_some_and(|j| j.state == JobState::Cancelled)
+        });
+        assert!(!rig.target.exists() || names_in(&rig.target).is_empty());
+        assert!(settings::load_web_installed().is_empty());
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
+    });
+}
+
+#[test]
+fn a_refusal_is_a_failed_job_and_sends_nothing() {
+    settings::with_temp_config_home(|| {
+        let rig = Rig::with_plugin();
+        let mut env = rig.env();
+        env.missing_tools = vec![Tool::Tar];
+        let mut app = app_for(rig.catalog(|_| {}), env);
+        app.web_catalog.install("fake");
+        let Some(JobState::Failed(text)) = state_of(&app, "fake") else {
+            panic!("expected a refusal, got {:?}", state_of(&app, "fake"));
+        };
+        assert!(text.contains("tar"), "{text}");
+        app.poll_web_catalog();
+        assert!(app.status_message.as_deref().unwrap().contains("tar"));
+        assert!(!app.web_catalog.worker.is_running());
+
+        // A link-only entry of the real catalogue.
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        assert!(matches!(
+            app.web_catalog.status_of("vital"),
+            EntryStatus::LinkOnly(url) if url.starts_with("https://")
+        ));
+        app.web_catalog.install("vital");
+        assert!(matches!(
+            state_of(&app, "vital"),
+            Some(JobState::Failed(text)) if text.contains("downloaded from")
+        ));
+        assert!(!app.web_catalog.worker.is_running());
+    });
+}
+
+#[test]
+fn a_dead_worker_fails_its_job_and_the_next_one_runs() {
+    let rig = Rig::with_plugin();
+    let catalog = rig.catalog(|_| {});
+    let mut worker = WebCatalogWorker::new();
+    worker.send(Request::PanicOutsideGuard);
+    let start = Instant::now();
+    let mut replies = Vec::new();
+    while !replies.contains(&Reply::Died) {
+        assert!(start.elapsed() < WAIT, "the death was never reported");
+        replies.extend(worker.try_recv_all());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(replies.iter().any(|r| matches!(
+        r,
+        Reply::InstallFailed { error: InstallError::Failed(why), .. }
+            if why == STOPPED_UNEXPECTEDLY
+    )));
+    assert!(!worker.is_running());
+
+    worker.send(Request::Install(Box::new(rig.plan(&catalog, &[]))));
+    assert!(worker.is_running());
+    let start = Instant::now();
+    loop {
+        assert!(
+            start.elapsed() < WAIT,
+            "the respawned worker never answered"
+        );
+        if worker
+            .try_recv_all()
+            .iter()
+            .any(|r| matches!(r, Reply::Installed(_)))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn dropping_the_worker_mid_download_kills_curl_quickly() {
+    let pid_dir = TempDir::new();
+    let pid_file = pid_dir.path().join("curl.pid");
+    let rig = hanging_rig(pid_file.clone());
+    let catalog = rig.catalog(|_| {});
+    let mut worker = WebCatalogWorker::new();
+    worker.send(Request::Install(Box::new(rig.plan(&catalog, &[]))));
+    let pid = wait_for_file(&pid_file);
+    assert!(Path::new(&format!("/proc/{pid}")).exists());
+    let start = Instant::now();
+    drop(worker);
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        !Path::new(&format!("/proc/{pid}")).exists(),
+        "curl is still running"
+    );
+}
+
+fn inputs<'a>(
+    entry: &'a Entry,
+    record: Option<&'a Record>,
+    scanned: &'a HashMap<String, PathBuf>,
+    is_loaded: &'a dyn Fn(Format, &Path) -> bool,
+) -> StatusInputs<'a> {
+    StatusInputs {
+        entry,
+        record,
+        job: None,
+        scanned,
+        quarantined: &[],
+        missing_tools: &[],
+        is_loaded,
+    }
+}
+
+#[test]
+fn a_recorded_version_that_differs_from_the_catalogue_is_an_update() {
+    let catalog = Rig::with_plugin().catalog(|_| {});
+    let entry = catalog.entry("fake").unwrap();
+    let old = record("fake", "0.9", "/p/Fake.clap");
+    let current = record("fake", "1.0", "/p/Fake.clap");
+    let scanned = HashMap::new();
+    let never = |_: Format, _: &Path| false;
+    assert_eq!(
+        derive_status(&inputs(entry, Some(&old), &scanned, &never)),
+        EntryStatus::UpdateAvailable {
+            installed: &old,
+            latest: "1.0"
+        }
+    );
+    assert_eq!(
+        derive_status(&inputs(entry, Some(&current), &scanned, &never)),
+        EntryStatus::Installed(&current)
+    );
+}
+
+#[test]
+fn a_loaded_file_whose_ids_the_rescan_lacks_waits_for_a_restart() {
+    let catalog = Rig::with_plugin().catalog(|_| {});
+    let entry = catalog.entry("fake").unwrap();
+    let rec = record("fake", "1.0", "/p/Fake.clap");
+    let loaded = |_: Format, _: &Path| true;
+    let mut scanned = HashMap::new();
+    assert_eq!(
+        derive_status(&inputs(entry, Some(&rec), &scanned, &loaded)),
+        EntryStatus::RestartToLoad(&rec)
+    );
+    scanned.insert(
+        "com.slimphonic.delay".to_string(),
+        PathBuf::from("/p/Fake.clap"),
+    );
+    assert_eq!(
+        derive_status(&inputs(entry, Some(&rec), &scanned, &loaded)),
+        EntryStatus::Installed(&rec)
+    );
+}
+
+#[test]
+fn a_quarantine_marker_shows_at_start_up() {
+    settings::with_temp_config_home(|| {
+        let bad = Path::new("/home/someone/.clap/Bad.clap");
+        let guard = Quarantine::in_settings().unwrap().arm(bad).unwrap();
+        // The marker of a load that never returned: the guard's drop never ran.
+        std::mem::forget(guard);
+        settings::save_web_installed(&[record("dexed", "1", "/home/someone/.clap/Bad.clap")])
+            .unwrap();
+        let app = SlimphonicApp::new(egui::Context::default(), None, None);
+        assert_eq!(app.web_catalog.status_of("dexed"), EntryStatus::Quarantined);
+        let message = app.status_message.as_deref().unwrap();
+        assert_eq!(message.matches("Bad.clap").count(), 1, "{message}");
+    });
+}

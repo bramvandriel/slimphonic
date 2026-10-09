@@ -123,6 +123,7 @@ impl fmt::Display for Refusal {
 }
 
 /// Everything `plan_install` asks the machine, so tests can answer for it.
+#[derive(Clone)]
 pub(crate) struct PlanEnv {
     pub clap_dir: Result<PathBuf, String>,
     pub vst3_dir: Result<PathBuf, String>,

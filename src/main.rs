@@ -21,6 +21,7 @@ mod app_smoke;
 mod app_tracks;
 mod app_transport;
 mod app_undo;
+mod app_web_catalog;
 mod atomic_value;
 mod clap_host;
 mod clip_placement;
@@ -1153,6 +1154,8 @@ struct SlimphonicApp {
     /// (`app_inputs::poll_pending_input_connects`) so the actual Pulse
     /// connect never happens on the GUI thread.
     pending_input_connects: Vec<app_inputs::PendingInputConnect>,
+    /// The Web tab's catalogue, installs and records (`app_web_catalog.rs`).
+    pub(crate) web_catalog: app_web_catalog::WebCatalog,
     /// Where inputs are listed and opened: the audio backend's per-device
     /// capture (libpulse), or a fake in tests.
     input_backend: Arc<dyn audio_input::AudioInputBackend>,
@@ -1363,7 +1366,20 @@ impl SlimphonicApp {
         } else {
             settings::load_track_layout(&mut settings_warnings)
         };
+        let available_plugins = scan_all_plugins();
+        let mut web_warnings = load_safety::LoadWarnings::default();
+        let mut web_catalog = app_web_catalog::WebCatalog::new(&mut web_warnings);
+        web_catalog.set_scanned(&available_plugins);
+        let start_up_message = [
+            settings_warnings.into_status_message("Settings file"),
+            web_warnings.into_status_message("Web catalogue"),
+            web_catalog.quarantine_notice(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
         Self {
+            web_catalog,
             automation_target_names: Vec::new(),
             last_touched_parameter: None,
             param_poll_cursor: 0,
@@ -1439,7 +1455,7 @@ impl SlimphonicApp {
             syncing_takes: Vec::new(),
             takes_held_off: std::collections::HashSet::new(),
             input_losses_seen: std::collections::HashMap::new(),
-            status_message: settings_warnings.into_status_message("Settings file"),
+            status_message: (!start_up_message.is_empty()).then(|| start_up_message.join("  ")),
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
             rt_warnings: Default::default(),
@@ -1492,7 +1508,7 @@ impl SlimphonicApp {
             audio,
             audio_error,
             midi,
-            available_plugins: scan_all_plugins(),
+            available_plugins,
             plugin_browser: ui::FileBrowser::new(),
             plugin_browser_cache: (PathBuf::new(), Vec::new()),
             sample_dir_cache: ui::SampleDirCache::default(),
@@ -1665,6 +1681,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_midi_sync(ctx);
         self.poll_input_sources();
         self.poll_pending_input_connects();
+        self.poll_web_catalog();
         self.update_recording();
         // Resolve a pending last-touched-parameter signal (see
         // `parameters.rs`).
