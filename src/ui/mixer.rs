@@ -9,7 +9,7 @@ use crate::{
     RouteTarget, SlimphonicApp, KNOB_SIZE, RULER_HEIGHT,
 };
 
-use super::tracks::{selected_row_tint, track_color};
+use super::tracks::track_color;
 use crate::track_layout::HeightState;
 use crate::track_selection::ClickMods;
 
@@ -519,10 +519,6 @@ impl SlimphonicApp {
                                     u64,
                                     egui::Rect,
                                 )> = Vec::new();
-                                let row_visuals = crate::track_selection::row_visuals(
-                                    &self.tracks,
-                                    &self.selection,
-                                );
                                 for (i, track) in self.tracks.iter_mut().enumerate() {
                                     let Some(layout) = self.track_layout.row(i).copied() else {
                                         continue;
@@ -533,8 +529,6 @@ impl SlimphonicApp {
                                     let rect = layout.rect(rows_origin, rows_width);
                                     let already_selected =
                                         frame.selected_source_id == Some(track.id);
-                                    let in_selection =
-                                        row_visuals.get(&track.id).is_some_and(|v| v.tinted());
                                     let builder = egui::UiBuilder::new()
                                         .id_salt(("mixer_row", track.id))
                                         .max_rect(rect);
@@ -545,7 +539,7 @@ impl SlimphonicApp {
                                                 i,
                                                 track,
                                                 (rect, layout.state, config.standard_height),
-                                                (already_selected, in_selection),
+                                                already_selected,
                                                 &mut self.dragging,
                                                 &mut frame,
                                             )
@@ -949,19 +943,13 @@ fn draw_mixer_row(
     i: usize,
     track: &mut crate::Track,
     (rect, state, standard_height): (egui::Rect, HeightState, f32),
-    (already_selected, in_selection): (bool, bool),
+    already_selected: bool,
     dragging: &mut Option<DragPayload>,
     frame: &mut MixerFrame,
 ) -> egui::Rect {
     if state == HeightState::Collapsed {
         frame.collapsed_rows.push((track.id, rect));
         return rect;
-    }
-    // Every selected or highlighted track's strip carries the Tracks pane's
-    // tint, across the whole row, so the two panes read as one row.
-    if in_selection {
-        ui.painter()
-            .rect_filled(rect, 0.0, selected_row_tint(ui, track));
     }
     // An Automation track has no strip, but still an
     // empty row so later rows stay aligned.
