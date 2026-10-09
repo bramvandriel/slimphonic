@@ -920,7 +920,7 @@ fn compute_latency_compensation_into(
     compensation: &mut [u32],
 ) {
     for &i in order {
-        effective_latency[i] = own_latency[i] + incoming_max_latency[i];
+        effective_latency[i] = own_latency[i].saturating_add(incoming_max_latency[i]);
         for &j in &out_edges[i] {
             incoming_max_latency[j] = incoming_max_latency[j].max(effective_latency[i]);
         }
@@ -933,7 +933,8 @@ fn compute_latency_compensation_into(
             .max()
             .unwrap_or(0);
         if to_master[i] {
-            master_arrival = master_arrival.max(effective_latency[i] + compensation[i]);
+            master_arrival =
+                master_arrival.max(effective_latency[i].saturating_add(compensation[i]));
         }
     }
     for (i, edges) in out_edges.iter().enumerate().take(compensation.len()) {
@@ -947,6 +948,22 @@ fn compute_latency_compensation_into(
 mod latency_compensation_tests {
     use super::*;
 
+    #[test]
+    fn latencies_that_overflow_saturate_instead_of_panicking() {
+        // A chain of two tracks near u32::MAX, and one at the edge.
+        let own_latency = vec![u32::MAX, 1];
+        let order = vec![0, 1];
+        let out_edges: Vec<Vec<usize>> = vec![vec![1], vec![]];
+        let compensation =
+            compute_latency_compensation(&own_latency, &order, &out_edges, &[false, true]);
+        assert_eq!(compensation, vec![0, 0]);
+
+        let own_latency = vec![u32::MAX, u32::MAX - 1, 5];
+        let out_edges: Vec<Vec<usize>> = vec![vec![], vec![], vec![]];
+        let compensation =
+            compute_latency_compensation(&own_latency, &[0, 1, 2], &out_edges, &[true; 3]);
+        assert_eq!(compensation, vec![0, 1, u32::MAX - 5]);
+    }
     #[test]
     fn every_track_matches_the_slowest_one_when_all_go_direct_to_master() {
         // Three tracks straight to master with latencies 0, 200, 500.
@@ -1903,7 +1920,9 @@ fn plan_routing(
     // effective latency propagates along `out_edges` in topological
     // order, and each track is delayed to its destinations' latest input.
     for (i, track) in tracks.iter().enumerate() {
-        own_latency[i] = track.instrument_latency() + track.effects.total_latency_samples();
+        own_latency[i] = track
+            .instrument_latency()
+            .saturating_add(track.effects.total_latency_samples());
     }
     compute_latency_compensation_into(
         own_latency,
@@ -2197,20 +2216,20 @@ fn render_tracks(
 
         // Plugin-delay compensation: delay this track's final output by
         // `compensation[i]` so it lines up with the slowest path.
-        // `DelayLine::read(1.0)` is the sample just written, so `n + 1`
-        // delays by exactly `n`.
+        // `read_int(1)` is the sample just written, so `n + 1` delays by
+        // exactly `n`; a longer delay clamps to the line's capacity.
         if out_channels >= 2 {
             if let (Ok(mut delay_l), Ok(mut delay_r)) = (
                 track.compensation_delay_l.try_lock_ignore_poison(),
                 track.compensation_delay_r.try_lock_ignore_poison(),
             ) {
-                let comp = compensation[i] as f32 + 1.0;
+                let comp = (compensation[i] as usize).saturating_add(1);
                 for frame in 0..(track_scratch.len() / out_channels) {
                     let base = frame * out_channels;
                     delay_l.write(track_scratch[base]);
                     delay_r.write(track_scratch[base + 1]);
-                    track_scratch[base] = delay_l.read(comp);
-                    track_scratch[base + 1] = delay_r.read(comp);
+                    track_scratch[base] = delay_l.read_int(comp);
+                    track_scratch[base + 1] = delay_r.read_int(comp);
                 }
             }
         }

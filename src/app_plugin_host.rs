@@ -148,6 +148,9 @@ impl SlimphonicApp {
         if dropped > 0 {
             eprintln!("[plugin log] {dropped} message(s) dropped: the queue was full");
         }
+        if let Some(warning) = crate::audio::take_latency_clamp_warning() {
+            self.status_message = Some(warning);
+        }
         let now = std::time::Instant::now();
         while let Some(message) = plugin_log::GLOBAL_LOG.pop() {
             if let Some(line) = self.plugin_log.stderr_line(&message) {

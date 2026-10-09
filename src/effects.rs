@@ -496,6 +496,7 @@ impl EffectSlot {
         };
         let mut native_gui = native_gui;
         let latency = native_gui.as_mut().map_or(0, |gui| gui.query_latency());
+        let latency = crate::audio::clamp_plugin_latency(latency, &display_name);
         Arc::new(Self {
             id: NEXT_EFFECT_ID.fetch_add(1, Ordering::Relaxed),
             display_name,
@@ -571,7 +572,10 @@ impl EffectSlot {
             .with_native_gui_mut(|gui| gui.latency_if_due())
             .flatten()
         {
-            self.latency.store(latency, Ordering::Relaxed);
+            self.latency.store(
+                crate::audio::clamp_plugin_latency(latency, &self.display_name),
+                Ordering::Relaxed,
+            );
         }
     }
 
@@ -952,7 +956,10 @@ impl EffectChain {
             });
             refused += usize::from(!ok);
             if let Some(latency) = slot.with_native_gui_mut(|gui| gui.query_latency()) {
-                slot.latency.store(latency, Ordering::Relaxed);
+                slot.latency.store(
+                    crate::audio::clamp_plugin_latency(latency, &slot.display_name),
+                    Ordering::Relaxed,
+                );
             }
         }
         refused
@@ -1001,7 +1008,7 @@ impl EffectChain {
             .iter()
             .filter(|slot| !slot.bypassed.load(Ordering::Relaxed))
             .map(|slot| slot.latency.load(Ordering::Relaxed))
-            .sum();
+            .fold(0, u32::saturating_add);
         self.last_total_latency.store(total, Ordering::Relaxed);
         total
     }

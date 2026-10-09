@@ -166,6 +166,31 @@ impl Drop for TrackHandle {
 /// thousand samples); beyond it compensation reads clamp, not crash.
 pub(super) const MAX_COMPENSATION_SAMPLES: usize = 65_536;
 
+/// The latest plugin whose reported latency was cut to
+/// `MAX_COMPENSATION_SAMPLES`, as a status-bar line for
+/// `take_latency_clamp_warning`.
+static LATENCY_CLAMP_WARNING: Mutex<Option<String>> = Mutex::new(None);
+
+/// A plugin-reported latency, cut to what compensation can delay by: a
+/// buggy plugin reporting billions of samples must not overflow the sums
+/// or stall every other track. Main thread; a cut leaves one warning for
+/// the status bar.
+pub(crate) fn clamp_plugin_latency(latency: u32, plugin: &str) -> u32 {
+    let max = MAX_COMPENSATION_SAMPLES as u32;
+    if latency <= max {
+        return latency;
+    }
+    *LATENCY_CLAMP_WARNING.lock_ignore_poison() = Some(format!(
+        "{plugin} reports {latency} samples of latency; compensating only {max}"
+    ));
+    max
+}
+
+/// The pending clamp warning, once (the app shows it each frame).
+pub(crate) fn take_latency_clamp_warning() -> Option<String> {
+    LATENCY_CLAMP_WARNING.lock_ignore_poison().take()
+}
+
 impl TrackHandle {
     pub fn new(id: u64) -> Arc<Self> {
         Arc::new(Self {
@@ -437,7 +462,10 @@ impl TrackHandle {
         }
         // Before the instrument is published, so compensation never sees it
         // with the old instrument's latency for longer than one block.
-        self.instrument_latency.store(latency, Ordering::Relaxed);
+        self.instrument_latency.store(
+            clamp_plugin_latency(latency, "Instrument"),
+            Ordering::Relaxed,
+        );
         let old_gui = {
             let mut guard = self.native_gui.lock_ignore_poison();
             // Under the same lock as the swap: the old plugin's answer
@@ -507,7 +535,10 @@ impl TrackHandle {
                 .is_none_or(|instrument| instrument.reactivate(rate))
         });
         if let Some(latency) = self.with_native_gui_mut(|gui| gui.query_latency()) {
-            self.instrument_latency.store(latency, Ordering::Relaxed);
+            self.instrument_latency.store(
+                clamp_plugin_latency(latency, "Instrument"),
+                Ordering::Relaxed,
+            );
         }
         ok
     }
@@ -517,7 +548,10 @@ impl TrackHandle {
             .with_native_gui_mut(|gui| gui.latency_if_due())
             .flatten()
         {
-            self.instrument_latency.store(latency, Ordering::Relaxed);
+            self.instrument_latency.store(
+                clamp_plugin_latency(latency, "Instrument"),
+                Ordering::Relaxed,
+            );
         }
     }
 

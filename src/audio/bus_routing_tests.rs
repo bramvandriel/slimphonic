@@ -3464,3 +3464,33 @@ fn a_groups_children_of_different_latency_reach_master_aligned() {
     assert_eq!(arrival(2), vec![100], "the child with 64 frames");
     assert_eq!(arrival(4), vec![100], "the direct track, the latest path");
 }
+
+/// A plugin reporting 100 000 frames of latency is compensated for only
+/// `MAX_COMPENSATION_SAMPLES`, with one warning; the direct track waits
+/// exactly that long and nothing overflows.
+#[test]
+fn an_absurd_reported_latency_is_clamped_with_a_warning() {
+    let reported = clamp_plugin_latency(100_000, "Test plugin");
+    assert_eq!(reported, MAX_COMPENSATION_SAMPLES as u32);
+    let warning = take_latency_clamp_warning().expect("the clamp warns");
+    assert!(
+        warning.contains("Test plugin") && warning.contains("100000"),
+        "{warning}"
+    );
+    assert!(take_latency_clamp_warning().is_none(), "once");
+    assert_eq!(clamp_plugin_latency(500, "x"), 500, "in range is untouched");
+    assert!(take_latency_clamp_warning().is_none());
+
+    let slow = impulse_track(1, 100_000);
+    for slot in slow.effects.snapshot() {
+        slot.latency.store(reported, Ordering::Relaxed);
+    }
+    let direct = impulse_track(2, 0);
+    slow.set_muted(true);
+    let harness = MixHarness::new(vec![slow, direct]);
+    let frames = MAX_COMPENSATION_SAMPLES + 256;
+    assert_eq!(
+        impulse_frames(&harness.render_frames(frames)),
+        vec![MAX_COMPENSATION_SAMPLES]
+    );
+}
