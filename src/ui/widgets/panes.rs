@@ -438,7 +438,7 @@ mod titled_pane_tests {
     fn shapes_of(
         draw: impl FnOnce(&mut egui::Ui),
     ) -> (Vec<egui::epaint::ClippedShape>, egui::Color32) {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut draw = Some(draw);
         let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -499,7 +499,7 @@ mod titled_pane_tests {
             2.0,
             1.0,
         );
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut rows = Vec::new();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {

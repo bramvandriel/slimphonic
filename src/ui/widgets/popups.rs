@@ -501,7 +501,7 @@ mod dialog_popup_tests {
     /// the same frame, before the dialog checks: the dialog stays open.
     #[test]
     fn picking_a_nested_combo_option_outside_the_dialog_keeps_it_open() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let outside = egui::pos2(150.0, 380.0);
         let nested = egui::Id::new("nested_combo");
         let mut open = true;

@@ -836,7 +836,7 @@ mod pane_layout_tests {
 
     /// Runs `draw` once in a fresh headless context.
     fn headless<R>(draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut out = None;
         let mut draw = Some(draw);
         let _ = ctx.run(Default::default(), |ctx| {
@@ -988,7 +988,7 @@ mod shape_editor_tests {
     impl Harness {
         fn new() -> Self {
             Self {
-                ctx: egui::Context::default(),
+                ctx: crate::fonts::context(),
                 controls: probe_controls(),
                 time: 0.0,
                 view: |ui, shape| draw_shape_editor(ui, RECT, shape, 0),
@@ -1218,7 +1218,7 @@ mod shape_editor_tests {
     /// (`StyleGuideAndTips.md` section 2).
     #[test]
     fn the_hint_separator_has_a_glyph() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |_| {});
         assert!(ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), '·')));
     }

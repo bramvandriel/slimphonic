@@ -150,7 +150,7 @@ mod tests {
     /// in quick succession, where egui itself reports a double-click.
     #[test]
     fn list_click_ignores_egui_double_clicks_across_rows() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let rect_a = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 20.0));
         let rect_b = egui::Rect::from_min_size(egui::pos2(0.0, 20.0), egui::vec2(100.0, 20.0));
         let mut time = 0.0;
@@ -201,7 +201,7 @@ mod tests {
     /// Holds `button` on a row for a second, frame by frame; returns how
     /// many frames reported a long press.
     fn hold(button: egui::PointerButton) -> usize {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 20.0));
         let pos = rect.center();
         let mut fired = 0;

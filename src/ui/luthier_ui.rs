@@ -2636,7 +2636,7 @@ mod tests {
         workshop: bool,
         selection: Selection,
     ) -> egui::Vec2 {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut size = egui::Vec2::ZERO;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -2678,7 +2678,7 @@ mod tests {
                         set("Exciter", exciter as f32);
                         set("Sympathetic strings", sym as f32);
                         set("Strings", strings as f32);
-                        let ctx = egui::Context::default();
+                        let ctx = crate::fonts::context();
                         ctx.options_mut(|o| o.warn_on_id_clash = true);
                         ctx.memory_mut(|m| m.data.insert_temp(workshop_id(3), workshop));
                         let input = egui::RawInput {
@@ -2737,7 +2737,7 @@ mod tests {
                         set("Mics", mics);
                         set("Rattle 2 on", rattles);
                         set("Rattle 3 on", rattles);
-                        let ctx = egui::Context::default();
+                        let ctx = crate::fonts::context();
                         ctx.options_mut(|o| o.warn_on_id_clash = true);
                         ctx.memory_mut(|m| {
                             m.data.insert_temp(workshop_id(3), workshop);
@@ -3110,7 +3110,7 @@ mod tests {
     #[test]
     fn the_workshop_pill_toggles_and_reports_it() {
         let controls = controls();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         assert!(!workshop_on(&ctx, 7));
         let mut toggled = None;
         let _ = ctx.run(Default::default(), |ctx| {
@@ -3131,7 +3131,7 @@ mod tests {
     fn a_mic_setup_click_sets_both_mics_as_one_gesture() {
         let controls = top_view::tests::all_controls();
         assert_eq!(mic_setup_shown(&controls), Some(0));
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         ctx.memory_mut(|m| {
             m.data.insert_temp(
                 selection_id(4),
@@ -3240,7 +3240,7 @@ mod tests {
     /// selection, must exist.
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = crate::SlimphonicApp::new(ctx, None, None);
         let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
         let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
@@ -3297,7 +3297,7 @@ mod tests {
 
     #[test]
     fn measured_size_with_the_real_plugin_is_finite_and_sane() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = crate::SlimphonicApp::new(ctx, None, None);
         let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
         let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
@@ -3427,7 +3427,7 @@ mod tests {
                 _ => {}
             }
         }
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = crate::SlimphonicApp::new(ctx, None, None);
         let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
         let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
@@ -3435,7 +3435,7 @@ mod tests {
             panic!("expected a Clap slot");
         };
         for (workshop, name) in [(false, "off"), (true, "on")] {
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             ctx.memory_mut(|m| m.data.insert_temp(workshop_id(1), workshop));
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(

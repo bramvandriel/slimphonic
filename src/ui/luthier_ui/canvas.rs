@@ -1141,7 +1141,7 @@ mod tests {
                 values.set(lp::mic_param(1, lp::mic::ANGLE), 135.0);
                 values.set(lp::mic_param(1, lp::mic::AIM), 90.0);
                 let model = Model::from_values(&|id| values.get(id));
-                let ctx = egui::Context::default();
+                let ctx = crate::fonts::context();
                 let mut rect = egui::Rect::NOTHING;
                 let out = ctx.run(Default::default(), |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {

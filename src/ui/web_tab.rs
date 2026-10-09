@@ -777,7 +777,7 @@ mod tests {
 
     #[test]
     fn the_tab_lists_the_picks_then_everything_under_kind_headings() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.left_tab = LeftTab::Web;
         let plugins = app.web_catalog.catalog.plugins.clone();
@@ -798,7 +798,7 @@ mod tests {
 
     #[test]
     fn a_filter_flattens_the_groups() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.left_tab = LeftTab::Web;
         app.web_tab.show_all = true;

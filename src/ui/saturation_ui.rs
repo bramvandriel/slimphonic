@@ -539,7 +539,7 @@ mod tests {
     }
 
     fn label_width(text: &str) -> f32 {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut width = 0.0;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn toggle_and_oversampling_pills_fit_their_labels() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let toggle = pill_width_for(ui, &TOGGLE_LABELS);
@@ -631,7 +631,7 @@ mod tests {
     impl Painted {
         fn of_the_panel() -> Self {
             let slot = probe_effect_slot("Saturation", probe_controls());
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             let out = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     draw_panel(ui, &slot);
@@ -799,7 +799,7 @@ mod tests {
             .value
             .set(0.7);
         let slot = probe_effect_slot("Saturation", controls);
-        let size = run_panel(&egui::Context::default(), &slot);
+        let size = run_panel(&crate::fonts::context(), &slot);
         assert!(size.x > 0.0 && size.y > 0.0);
     }
 
@@ -831,7 +831,7 @@ mod tests {
                 .value
                 .set(CUSTOM_CHARACTER as f32);
             let h = Self {
-                ctx: egui::Context::default(),
+                ctx: crate::fonts::context(),
                 slot: probe_effect_slot("Saturation", controls),
             };
             h.frame(vec![]);

@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn dragging_on_the_ruler_moves_the_positions() {
         let controls = super::super::top_view::tests::all_controls();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let origin = egui::pos2(10.0, 10.0);
         let rect = egui::Rect::from_min_size(origin, egui::vec2(368.0, RULER_HEIGHT));
         let mut time = 0.0;

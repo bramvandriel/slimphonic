@@ -194,7 +194,7 @@ mod tests {
     use super::*;
 
     fn draw(selected: usize) -> (TabStrip, egui::Rect) {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut out = None;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn the_outline_starts_and_ends_on_the_baseline_and_stays_inside_its_tab() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let painter = egui::Painter::new(ctx, egui::LayerId::background(), egui::Rect::EVERYTHING);
         let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(60.0, 26.0));
         let baseline_y = rect.bottom() - STROKE_WIDTH / 2.0;
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn the_browser_row_has_four_tabs_that_do_not_overlap_in_a_narrow_pane() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut out = None;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::SidePanel::left("probe")
@@ -315,7 +315,7 @@ mod tests {
     /// The strip in a Browser-shaped panel (8 pt frame margin) of `width`: each tab's rect and
     /// the row it sits in.
     fn browser_strip(width: f32, labels: &[&str]) -> (Vec<egui::Rect>, egui::Rect) {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut out = None;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::SidePanel::left("probe")
@@ -351,7 +351,7 @@ mod tests {
     }
 
     /// The Browser's minimum width keeps all five tabs inside the row with at least 30 % of
-    /// their padding (measured: 233 pt, tabs touching; with the old 10 pt gaps it was 241).
+    /// their padding (measured: 224 pt, tabs touching; with the old 10 pt gaps it was 241).
     #[test]
     fn the_fifth_tab_fits_the_browsers_minimum_width() {
         use crate::ui::file_browser::{BROWSER_MIN_WIDTH, BROWSER_TAB_LABELS};
@@ -374,7 +374,7 @@ mod tests {
         selected: usize,
         accent: Option<egui::Color32>,
     ) -> (Vec<egui::Rect>, Vec<Vec<egui::Pos2>>, Vec<egui::Color32>) {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut rects = Vec::new();
         let out = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {

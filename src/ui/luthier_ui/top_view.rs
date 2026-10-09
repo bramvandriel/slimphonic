@@ -928,7 +928,7 @@ pub(super) mod tests {
     impl Rig {
         fn new() -> Self {
             let mut rig = Self {
-                ctx: egui::Context::default(),
+                ctx: crate::fonts::context(),
                 controls: all_controls(),
                 string: 0,
                 inspected: Inspected::Cabinet,

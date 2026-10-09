@@ -680,7 +680,7 @@ mod drop_below_tracks_tests {
     use crate::{TrackKind, BUNDLED_TRIADIC_SYNTH_ID, BUNDLED_TRIADIC_SYNTH_PATH};
 
     fn app() -> SlimphonicApp {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         app.grid_division = 4;
         app
     }

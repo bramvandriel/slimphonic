@@ -812,7 +812,7 @@ mod osc_row_width_regression_probe {
     #[test]
     fn osc_row_does_not_balloon_in_an_ultra_wide_row() {
         let controls = osc1_controls();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut width = 0.0_f32;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -835,7 +835,7 @@ mod osc_row_width_regression_probe {
     #[test]
     fn step_label_does_not_wrap_onto_two_lines() {
         let controls = osc1_controls();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut height = 0.0_f32;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -896,7 +896,7 @@ mod pane_height_regression_probe {
     #[test]
     fn mod_contents_height_never_exceeds_its_target_min_height() {
         let controls = mod_controls();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut height = 0.0_f32;
         let target_min_height = 97.0_f32;
         let _ = ctx.run(Default::default(), |ctx| {
@@ -931,7 +931,7 @@ mod pane_height_regression_probe {
     /// breathing room, at whatever width gets picked.
     #[test]
     fn mod_pill_width_fits_every_label() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut widest = 0.0_f32;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -962,7 +962,7 @@ mod pane_height_regression_probe {
     /// review pointed out the inconsistency.
     #[test]
     fn mod_wheel_toggle_width_fits_its_own_label() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut width = 0.0_f32;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -1050,7 +1050,7 @@ mod output_pane_regression_probe {
     #[test]
     fn output_box_fits_the_three_row_height_it_is_given() {
         let handle = synthetic_handle(output_controls());
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut height = 0.0_f32;
         let pane_height = 97.0_f32;
         let target_min_height = pane_height * 3.0 + ROW_GAP * 2.0;
@@ -1121,7 +1121,7 @@ mod measure_panel_size_regression {
     /// fixture, so this exercises the Mod/Unison controls for real.
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {
-        let ctx = eframe::egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
@@ -1138,7 +1138,7 @@ mod measure_panel_size_regression {
     /// The shared preset bar (Init / Load / Save) sits at the panel's top.
     #[test]
     fn panel_shows_the_preset_bar() {
-        let ctx = eframe::egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
@@ -1153,7 +1153,7 @@ mod measure_panel_size_regression {
 
     #[test]
     fn measured_size_is_finite_and_sane() {
-        let ctx = eframe::egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
@@ -1182,7 +1182,7 @@ mod measure_panel_size_regression {
     /// bottom (the Load/Add-library buttons) falls outside the window.
     #[test]
     fn load_dialog_fits_within_the_synth_panel() {
-        let ctx = eframe::egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
@@ -1191,7 +1191,7 @@ mod measure_panel_size_regression {
         let handle = handle.clone();
         let panel = super::measure_panel_size(&handle, &app.tracks[idx].track);
 
-        let ctx = eframe::egui::Context::default();
+        let ctx = crate::fonts::context();
         let open_id = eframe::egui::Id::new("load_probe");
         ctx.memory_mut(|m| m.data.insert_temp(open_id, true));
         for _ in 0..2 {
@@ -1230,7 +1230,7 @@ mod measure_panel_size_regression {
     /// leaves the dialog open, so Down, Down auditions two presets.
     #[test]
     fn selecting_a_preset_with_the_arrow_keys_loads_it_and_keeps_browsing() {
-        let ctx = eframe::egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
@@ -1259,7 +1259,7 @@ mod measure_panel_size_regression {
         }
         let expect = |t: f32| control.min() + t * (control.max() - control.min());
 
-        let ctx = eframe::egui::Context::default();
+        let ctx = crate::fonts::context();
         let open_id = eframe::egui::Id::new("load_probe");
         ctx.memory_mut(|m| {
             m.data.insert_temp(open_id, true);

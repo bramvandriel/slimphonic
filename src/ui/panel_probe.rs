@@ -73,7 +73,7 @@ pub(crate) fn invisible_probe(ui: &mut egui::Ui, id_salt: impl std::hash::Hash) 
 /// Runs `draw` in one fresh headless frame (a default `Context`, a
 /// `CentralPanel`) and returns what it returns.
 pub(crate) fn probe_frame<R>(draw: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    probe_frame_in(egui::Context::default(), draw)
+    probe_frame_in(crate::fonts::context(), draw)
 }
 
 /// `probe_frame` with `style`, for a panel measuring with the style it's
@@ -82,7 +82,7 @@ pub(crate) fn probe_frame_styled<R>(
     style: impl Into<std::sync::Arc<egui::Style>>,
     draw: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let ctx = egui::Context::default();
+    let ctx = crate::fonts::context();
     ctx.set_style(style);
     probe_frame_in(ctx, draw)
 }
@@ -118,7 +118,7 @@ pub(crate) fn heading_rules_in(
     accent: Option<egui::Color32>,
     mut draw: impl FnMut(&mut egui::Ui),
 ) -> usize {
-    let ctx = egui::Context::default();
+    let ctx = crate::fonts::context();
     // Every pass draws: a panel may ask egui for a second (sizing) pass,
     // and the shapes are the last pass's.
     let out = ctx.run(Default::default(), |ctx| {

@@ -1202,7 +1202,7 @@ mod take_toolbar_tests {
                 assert_eq!(take.as_ref().unwrap().undo_stack.len(), 1);
             }
             let slot = super::super::panel_probe::probe_effect_slot("Recorder", Vec::new());
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             let shapes = frame(&ctx, &slot, Vec::new()).shapes;
             let undo = text_rect(&shapes, "Undo")
                 .expect("the Undo button is drawn")

@@ -349,7 +349,7 @@ mod tests {
     fn no_pane_balloons_in_an_ultra_wide_row() {
         let controls = probe_controls();
         for (name, draw) in PANES {
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             let mut width = 0.0;
             let _ = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -367,7 +367,7 @@ mod tests {
 
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let out = run_panel(&ctx, &probe_controls());
         let accent = ctx.style().visuals.selection.bg_fill;
         assert_eq!(assert_heading_rules_fit_their_panes(&out.shapes, accent), 3);
@@ -379,7 +379,7 @@ mod tests {
     #[test]
     fn panes_line_up_with_labels_left_and_knobs_right() {
         let controls = probe_controls();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut rects: Vec<egui::Rect> = Vec::new();
         let mut rows: Vec<(&str, LabelKnobRow)> = Vec::new();
         let mut layout = None;
@@ -456,7 +456,7 @@ mod tests {
     /// The decay chart is gone: no long polyline is drawn any more.
     #[test]
     fn no_curve_is_drawn() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let out = run_panel(&ctx, &probe_controls());
         let curves = out
             .shapes
@@ -485,7 +485,7 @@ mod tests {
                 "Mix"
             ]
         );
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let controls = probe_controls();
         let out = run_panel(&ctx, &controls);
         // Two separators (Shimmer | ducking | Mix), none elsewhere.
@@ -509,7 +509,7 @@ mod tests {
     #[test]
     fn every_pane_is_as_tall_as_the_output_pane_needs() {
         let controls = probe_controls();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut natural = 0.0;
         let mut shared = 0.0;
         let _ = ctx.run(Default::default(), |ctx| {

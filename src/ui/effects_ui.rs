@@ -3431,7 +3431,7 @@ mod native_gui_service_tests {
     /// send theirs only on a change.
     #[test]
     fn a_viewport_command_requests_a_repaint() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title("x".into()));
         });
@@ -3473,7 +3473,7 @@ mod sidechain_picker_tests {
     /// goes to Master. Bass's dropdown offers Kick and Pad, never Hats.
     #[test]
     fn only_tracks_routed_in_are_offered_at_any_gain() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let kick = app.add_track_with_name("Kick".into());
         let bass = app.add_track_with_name("Bass".into());
         let hats = app.add_track_with_name("Hats".into());
@@ -3570,7 +3570,7 @@ mod sidechain_picker_tests {
             .into_iter()
             .next()
             .expect("the bundled Wummsgeber");
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let kick = app.add_track_with_name("Kick".into());
         let bass = app.add_track_with_name("Bass".into());
         let hats = app.add_track_with_name("Hats".into());
@@ -3590,7 +3590,7 @@ mod sidechain_picker_tests {
         let hats_id = app.tracks[hats].id;
         let mut placements = WindowPlacements::default();
 
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut draw = |ctx: &egui::Context, owner: Option<u64>| {
             ctx.data_mut(|d| {
                 d.remove::<egui::Rect>(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID));
@@ -3665,7 +3665,7 @@ pub(crate) fn assert_drawn_tapers_match_panel_formats(
     controls: &[effects::EffectControl],
     mut draw: impl FnMut(&mut egui::Ui),
 ) {
-    let ctx = egui::Context::default();
+    let ctx = crate::fonts::context();
     let _ = ctx.run(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| draw(ui));
     });
@@ -3832,7 +3832,7 @@ mod knob_taper_tests {
             .into_iter()
             .filter(|p| !p.is_instrument() && p.plugin_id.starts_with("com.slimphonic."))
             .collect();
-        let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
         for info in effects {
@@ -3861,7 +3861,7 @@ mod knob_taper_tests {
             eprintln!("skipping: no bundled effect with a tapered knob loaded");
             return;
         }
-        let _ = egui::Context::default().run(Default::default(), |ctx| {
+        let _ = crate::fonts::context().run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 draw_effect_chain_ui(
                     ui,
@@ -3893,7 +3893,7 @@ mod knob_taper_tests {
             eprintln!("skipping: parametric_eq.clap not found");
             return;
         };
-        let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)), None);
@@ -3910,8 +3910,8 @@ mod knob_taper_tests {
             freq.apply_automated_percent(20.0);
             freq.value.get()
         };
-        let editor = egui::Context::default();
-        let pane = egui::Context::default();
+        let editor = crate::fonts::context();
+        let pane = crate::fonts::context();
         for frame in 0..3 {
             let _ = editor.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -3976,7 +3976,7 @@ mod generic_control_row_tests {
         let call_main = |_: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
             calls.set(calls.get() + 1);
         };
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let pos = egui::pos2(20.0, 10.0);
         for (frame, pressed) in [None, Some(true), Some(false), None, None]
             .into_iter()
@@ -4025,7 +4025,7 @@ mod undo_event_tests {
     use crate::clap_host::PendingUndoEvent::*;
 
     fn undo_depth_after(events: Vec<crate::clap_host::PendingUndoEvent>) -> usize {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         apply_undo_events(&mut app, events);
         app.app_undo_stack.len()
     }
@@ -4093,7 +4093,7 @@ mod generic_control_list_tests {
         let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
             f(&mut main.unwrap().borrow_mut());
         };
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut drawn = DrawnRows::default();
         for frame in 0..frames {
             let input = egui::RawInput {
@@ -4223,7 +4223,7 @@ mod wrapper_bar_tests {
         panel: impl Fn(&egui::Context) -> egui::TopBottomPanel,
         extra: impl Fn(&mut egui::Ui),
     ) -> Vec<(egui::Pos2, egui::Pos2)> {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let out = ctx.run(egui::RawInput::default(), |ctx| {
             panel(ctx).show(ctx, |ui| {
                 ui.horizontal(|ui| {

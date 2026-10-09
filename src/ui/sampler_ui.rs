@@ -669,7 +669,7 @@ mod panel_edit_tests {
             1.0,
             0.0,
         );
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let rect = std::cell::Cell::new(egui::Rect::NOTHING);
         let frame = |events: Vec<egui::Event>| {
             let input = egui::RawInput {

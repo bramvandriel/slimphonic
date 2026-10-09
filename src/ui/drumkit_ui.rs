@@ -1125,7 +1125,7 @@ mod pad_rename_tests {
         let track = crate::audio::TrackHandle::new(1);
         let names = kick();
         let drag = no_drag();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut pad_origin = egui::Pos2::ZERO;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -1195,7 +1195,7 @@ mod pad_rename_tests {
         ] {
             let handle = probe_handle();
             let track = crate::audio::TrackHandle::new(1);
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             let raw = egui::RawInput {
                 modifiers,
                 events: vec![egui::Event::Key {
@@ -1282,7 +1282,7 @@ mod pad_settings_height_check {
             sample_path: Mutex::new(None),
         });
         let track = crate::audio::TrackHandle::new(1);
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut rect = egui::Rect::NOTHING;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -1454,7 +1454,7 @@ mod drag_state_tests {
     /// from here (see `AppDrag`'s doc comment).
     #[test]
     fn app_drag_stays_unresolved_while_root_has_not_released() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/kick.wav");
         let mut captured: Option<DragState> = None;
         let _ = ctx.run(Default::default(), |ctx| {
@@ -1491,7 +1491,7 @@ mod drag_state_tests {
     /// handed down.
     #[test]
     fn app_drag_resolves_only_from_the_root_supplied_released_flag() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/snare.wav");
         let mut captured: Option<DragState> = None;
         let _ = ctx.run(Default::default(), |ctx| {
@@ -1520,7 +1520,7 @@ mod drag_state_tests {
     /// down.
     #[test]
     fn a_blind_context_that_never_saw_the_press_does_not_fabricate_a_resolved_drop() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/hat.wav");
         let mut captured: Option<DragState> = None;
         let _ = ctx.run(Default::default(), |ctx| {
@@ -1544,7 +1544,7 @@ mod drag_state_tests {
     /// No app-level drag in flight at all: must never fabricate a drop.
     #[test]
     fn no_app_drag_never_resolves_or_drops_anything() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut captured: Option<DragState> = None;
         let _ = ctx.run(Default::default(), |ctx| {
             captured = Some(DragState::capture(ctx, None));
@@ -1560,7 +1560,7 @@ mod drag_state_tests {
     /// one specific pad out of sixteen.
     #[test]
     fn app_drag_is_precise() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let path = PathBuf::from("/tmp/crash.wav");
         let mut captured: Option<DragState> = None;
         let _ = ctx.run(Default::default(), |ctx| {
@@ -1582,7 +1582,7 @@ mod drag_state_tests {
     /// would be meaningless.
     #[test]
     fn os_drag_is_not_precise() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut captured: Option<DragState> = None;
         let _ = ctx.run(
             egui::RawInput {

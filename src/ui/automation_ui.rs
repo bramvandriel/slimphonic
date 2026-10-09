@@ -1516,7 +1516,7 @@ mod tests {
             egui::Event::PointerMoved(start + egui::vec2(40.0, 50.0)),
             pressed(false, start + egui::vec2(40.0, 50.0)),
         ];
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         for event in frames {
             let input = egui::RawInput {
                 events: vec![event],
@@ -1570,7 +1570,7 @@ mod tests {
         let mut clip = AutomationLibraryClip::new(1, "test", 16.0);
         clip.points = vec![point(1, 0.0, 50.0), point(2, 16.0, 50.0)];
         clip.next_point_id = 3;
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut time = 0.0;
         for &beat in beats {
             let pos = egui::pos2(view.beat_to_x(rect, beat), value_to_y(50.0));
@@ -1625,7 +1625,7 @@ mod tests {
     /// step.
     #[test]
     fn the_editor_name_field_renames_through_the_app() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let first = app.create_automation_clip(4.0);
         let second = app.create_automation_clip(4.0);

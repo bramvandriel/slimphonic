@@ -198,7 +198,7 @@ mod tests {
 
     #[test]
     fn enter_confirms_with_the_buffer_and_leaves_closing_to_the_caller() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut rename = InlineRename::default();
         rename.start(7, "Old");
         assert_eq!(
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn escape_cancels_and_closes() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut rename = InlineRename::default();
         rename.start(1, "Name");
         frame(&ctx, &mut rename, Default::default());
@@ -229,7 +229,7 @@ mod tests {
     }
 
     fn shortcut(k: egui::Key, modifiers: egui::Modifiers) -> bool {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut raw = key(k);
         raw.modifiers = modifiers;
         if let egui::Event::Key { modifiers: m, .. } = &mut raw.events[0] {
@@ -258,7 +258,7 @@ mod tests {
     /// While a text field has focus, F2 and Ctrl+R are the field's.
     #[test]
     fn no_rename_shortcut_while_a_text_field_has_focus() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut text = String::new();
         let mut pressed = None;
         for raw in [Default::default(), key(egui::Key::F2)] {

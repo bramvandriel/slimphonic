@@ -597,7 +597,7 @@ mod tests {
     }
 
     fn app() -> (egui::Context, SlimphonicApp) {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let app = SlimphonicApp::new(ctx.clone(), None, None);
         (ctx, app)
     }

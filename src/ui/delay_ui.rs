@@ -427,7 +427,7 @@ mod width_ballooning_regression_probe {
     type PaneFn = fn(&mut egui::Ui, &[effects::EffectControl], usize) -> egui::Rect;
 
     fn width_in_ultra_wide_row(draw: impl FnOnce(&mut egui::Ui)) -> f32 {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut width = 0.0_f32;
         let mut draw = Some(draw);
         let _ = ctx.run(Default::default(), |ctx| {
@@ -480,7 +480,7 @@ mod width_ballooning_regression_probe {
     #[test]
     fn feedback_and_filter_panes_are_forced_to_times_own_height() {
         let controls = delay_controls();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let (mut time_h, mut feedback_h, mut filter_h) = (0.0_f32, 0.0_f32, 0.0_f32);
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -534,7 +534,7 @@ mod width_ballooning_regression_probe {
         let controls = probe_controls();
         let div_l = find(&controls, "Div L").unwrap();
         div_l.value.set(3.0);
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let id = egui::Id::new(1);
         let raw_id = id.with("stepped_raw");
         ctx.memory_mut(|m| m.data.insert_temp(raw_id, 3.5_f32));
@@ -568,7 +568,7 @@ mod width_ballooning_regression_probe {
         let div_l = find(&controls, "Div L").unwrap();
         for raw in [0.0f32, 3.2, 3.6, 7.9, 12.0] {
             div_l.value.set(raw);
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             let _ = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     time_knob(

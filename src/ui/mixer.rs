@@ -1380,7 +1380,7 @@ mod endpoint_click_tests {
     /// receiving one (a gain knob) both select their track on a click.
     #[test]
     fn clicking_a_connector_selects_its_track() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let a = app.add_track(InstrumentKind::Bus);
         let b = app.add_track(InstrumentKind::Bus);
@@ -1413,7 +1413,7 @@ mod endpoint_click_tests {
     /// and the ropes follow the last-clicked track.
     #[test]
     fn ctrl_and_shift_clicks_on_strips_extend_the_selection() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let a = app.add_track(InstrumentKind::Bus);
         app.add_track(InstrumentKind::Bus);

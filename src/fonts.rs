@@ -1,6 +1,6 @@
-//! The app's fonts: egui's defaults (Ubuntu-Light first, so every width is unchanged) with
-//! DejaVu as a fallback, so glyphs Ubuntu-Light lacks (arrows, check marks, stars) draw
-//! instead of boxes. Bitstream Vera licence: `assets/fonts/DejaVu-LICENSE`.
+//! The app's fonts: DejaVu Sans Condensed throughout (narrow, with a far wider charset than
+//! egui's Ubuntu-Light, so arrows, check marks and stars draw), egui's emoji faces behind it,
+//! and DejaVu Sans Mono first for code. Bitstream Vera licence: `assets/fonts/DejaVu-LICENSE`.
 
 use egui::{FontData, FontDefinitions, FontFamily};
 
@@ -8,23 +8,35 @@ use egui::{FontData, FontDefinitions, FontFamily};
 pub(crate) fn font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
-        "DejaVuSans".to_owned(),
-        FontData::from_static(include_bytes!("../assets/fonts/DejaVuSans.ttf")),
+        "DejaVuSansCondensed".to_owned(),
+        FontData::from_static(include_bytes!("../assets/fonts/DejaVuSansCondensed.ttf")),
     );
     fonts.font_data.insert(
         "DejaVuSansMono".to_owned(),
         FontData::from_static(include_bytes!("../assets/fonts/DejaVuSansMono.ttf")),
     );
-    // Pushed last: only glyphs every earlier face lacks fall through to these.
     for (family, name) in [
-        (FontFamily::Proportional, "DejaVuSans"),
+        (FontFamily::Proportional, "DejaVuSansCondensed"),
         (FontFamily::Monospace, "DejaVuSansMono"),
     ] {
         if let Some(list) = fonts.families.get_mut(&family) {
-            list.push(name.to_owned());
+            // Ubuntu-Light would otherwise sit behind us unused; every glyph we have wins.
+            list.retain(|n| n != "Ubuntu-Light");
+            list.insert(0, name.to_owned());
         }
     }
     fonts
+}
+
+/// A `Context` with the app's fonts already applied, so a headless pass measures text the way the
+/// window does. Panel probes and the width tests use it instead of `Context::default()`, which
+/// would measure egui's own face.
+pub(crate) fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(font_definitions());
+    // Fonts take effect at the start of the next pass.
+    let _ = ctx.run(Default::default(), |_| {});
+    ctx
 }
 
 /// The characters among `chars` the default text font cannot draw, under `fonts`.
@@ -54,19 +66,21 @@ mod tests {
         let all = ['↶', '↷', '↓', '↑', '✓', '⬇', '⬆', '✔', '★', '⚠'];
         let missing = missing_glyphs(font_definitions(), &all);
         assert!(missing.is_empty(), "{missing:?} would draw as boxes");
-        // Control: without the fallback, the undo arrow is a box.
+        // Control: without our face, the undo arrow is a box.
         assert!(missing_glyphs(FontDefinitions::default(), &['↶']).contains(&'↶'));
     }
 
     #[test]
-    fn the_primary_face_is_still_first() {
+    fn the_primary_face_is_dejavu_condensed() {
         let fonts = font_definitions();
-        let defaults = FontDefinitions::default();
-        let (new, old) = (
-            &fonts.families[&FontFamily::Proportional],
-            &defaults.families[&FontFamily::Proportional],
+        let first = |f: &FontFamily| fonts.families[f].first().cloned();
+        assert_eq!(
+            first(&FontFamily::Proportional).as_deref(),
+            Some("DejaVuSansCondensed")
         );
-        assert_eq!(&new[..old.len()], &old[..]);
-        assert_eq!(new.last().map(String::as_str), Some("DejaVuSans"));
+        assert_eq!(
+            first(&FontFamily::Monospace).as_deref(),
+            Some("DejaVuSansMono")
+        );
     }
 }

@@ -361,7 +361,7 @@ mod search_skips_collapsing_header_tests {
             std::env::temp_dir().join(format!("slimphonic_browser_search_{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         write_test_wav(&root.join("kick_drum.wav"), 44100, 441);
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.left_tab = LeftTab::Samples;
         app.sample_libraries = vec![SampleLibrary::new("Drums".into(), root.clone())];
@@ -422,7 +422,7 @@ mod handle_list_navigation_tests {
     /// confirming a rename) never activates a stale selection.
     #[test]
     fn inactive_ignores_enter_and_arrows_and_leaves_selection_untouched() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let order = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
         let mut selected = Some(PathBuf::from("a"));
         let mut raw = egui::RawInput::default();
@@ -455,7 +455,7 @@ mod handle_list_navigation_tests {
     /// The same key event with `active: true` behaves normally.
     #[test]
     fn active_still_reports_enter_and_moves_the_selection() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let order = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
         let mut selected = Some(PathBuf::from("a"));
         let mut raw = egui::RawInput::default();
@@ -1203,9 +1203,9 @@ fn browser_heading_and_tabs(
 /// The Browser's tab labels, left to right (the order of the tabs array in `draw_file_browser`).
 pub(crate) const BROWSER_TAB_LABELS: [&str; 5] = ["Samples", "Insts", "Effects", "Clips", "Web"];
 
-/// The Browser's narrowest width: the tab strip's padding squeezed to 30 % at worst (233 pt
+/// The Browser's narrowest width: the tab strip's padding squeezed to 30 % at worst (224 pt
 /// measured by `widgets/tabs.rs`, plus 4 pt of margin).
-pub(crate) const BROWSER_MIN_WIDTH: f32 = 237.0;
+pub(crate) const BROWSER_MIN_WIDTH: f32 = 228.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum LeftTab {
@@ -3084,7 +3084,7 @@ mod truncating_label_tests {
     }
 
     fn open_tooltip_layer_count(add_widget: impl Fn(&mut egui::Ui) -> egui::Response) -> usize {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut rect = egui::Rect::NOTHING;
         let _ = ctx.run(
             egui::RawInput {
@@ -3182,7 +3182,7 @@ mod folder_browser_pick_tests {
         std::fs::create_dir_all(&plain).unwrap();
         std::fs::write(project.join("project.json"), "{}").unwrap();
 
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut time = 0.0;
         let mut frame = |events: Vec<egui::Event>| -> FolderPick {
             time += 0.05;
@@ -3295,7 +3295,7 @@ mod clip_context_menu_tests {
     /// Right-clicks the Clips-tab row labelled `name`; returns every
     /// text the next frame draws (the open menu's entries among them).
     fn right_click_row(app: &mut SlimphonicApp, name: &str) -> Vec<String> {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let drawn = frame(app, &ctx, Vec::new());
         let (_, rect) = drawn
             .iter()
@@ -3323,7 +3323,7 @@ mod clip_context_menu_tests {
     /// colour) keeps Clone/Rename/Delete.
     #[test]
     fn library_clips_offer_change_color_in_the_browser() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         app.left_tab = LeftTab::Clips;
         let synth = app.add_track(InstrumentKind::TriadicSynth);
         let midi_id = app.create_midi_clip(Some(synth));
@@ -3355,7 +3355,7 @@ mod clip_context_menu_tests {
 
     #[test]
     fn a_clips_color_menu_reflects_its_pick() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let automation = app.add_automation_track();
         let clip_id = app.create_automation_clip(4.0);
         app.create_automation_instance(automation, clip_id, 0.0);
@@ -3402,7 +3402,7 @@ mod effects_grouping_tests {
 
     #[test]
     fn a_plugin_installed_in_both_formats_is_listed_once_but_kept_in_the_scan() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.left_tab = LeftTab::Instruments;
         app.available_plugins = surge_pair().to_vec();
@@ -3437,7 +3437,7 @@ mod effects_grouping_tests {
 
     #[test]
     fn bundled_effects_sit_under_their_group_and_a_query_flattens_them() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.left_tab = LeftTab::Effects;
         // Only the bundled plugins, so the Native section is the whole list.
@@ -3516,7 +3516,7 @@ mod effects_grouping_tests {
 
     #[test]
     fn the_instruments_tab_stays_flat() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.left_tab = LeftTab::Instruments;
         let texts = frame(&mut app, &ctx, Vec::new());
@@ -3561,7 +3561,7 @@ mod plugin_tab_tests {
 
     #[test]
     fn a_plugin_link_opens_only_as_http_or_https() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "xdg-open", ""] {
             assert!(open_url(&ctx, bad).is_err(), "{bad}");
         }
@@ -3570,7 +3570,7 @@ mod plugin_tab_tests {
 
     #[test]
     fn enter_on_a_selected_instrument_adds_a_track_and_clears_the_selection() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         let Some(synth) = native(&app, "Slim Triadic Synth") else {
             eprintln!("skipping: Slim Triadic Synth not scanned");
@@ -3588,7 +3588,7 @@ mod plugin_tab_tests {
 
     #[test]
     fn the_effects_tab_keeps_its_own_selection_and_moves_it_with_the_arrows() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.left_tab = LeftTab::Effects;
         frame(&mut app, &ctx, Vec::new());
@@ -3769,7 +3769,7 @@ mod rename_tests {
     #[test]
     fn renaming_a_sample_folder_moves_every_reference_under_it() {
         crate::settings::with_temp_config_home(|| {
-            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
             let f = fixture(&mut app, "folder_refs");
             let sub = f.drums.join("Sub");
             app.sample_libraries[0].expanded.insert(f.drums.clone());
@@ -3807,7 +3807,7 @@ mod rename_tests {
     fn the_rename_shortcut_renames_the_browsers_selected_row() {
         crate::settings::with_temp_config_home(|| {
             for (n, (key, mods)) in RENAME_KEYS.into_iter().enumerate() {
-                let ctx = egui::Context::default();
+                let ctx = crate::fonts::context();
                 let mut app = SlimphonicApp::new(ctx.clone(), None, None);
                 let f = fixture(&mut app, &format!("shortcut_{n}"));
                 app.left_tab = LeftTab::Samples;
@@ -3867,7 +3867,7 @@ mod rename_tests {
     #[test]
     fn a_shift_click_on_a_browser_row_selects_without_renaming() {
         crate::settings::with_temp_config_home(|| {
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             let mut app = SlimphonicApp::new(ctx.clone(), None, None);
             let f = fixture(&mut app, "shift");
             app.left_tab = LeftTab::Samples;
@@ -3911,7 +3911,7 @@ mod rename_tests {
     #[test]
     fn a_long_press_renames_every_kind_of_browser_row() {
         crate::settings::with_temp_config_home(|| {
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             let mut app = SlimphonicApp::new(ctx.clone(), None, None);
             let f = fixture(&mut app, "long_press");
             app.left_tab = LeftTab::Samples;
@@ -3984,7 +3984,7 @@ mod heading_tests {
 
     #[test]
     fn the_heading_sits_directly_above_the_tab_strip_with_no_gap() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut out = None;
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::SidePanel::left("file_browser").show(ctx, |ui| {

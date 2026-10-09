@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn the_buttons_are_wide_enough_for_their_glyph() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let r = ui.add(

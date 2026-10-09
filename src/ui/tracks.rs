@@ -3348,7 +3348,7 @@ mod mute_solo_vertical_centering_tests {
         const MUTE_BTN_HEIGHT: f32 = 15.0;
         const SOLO_BTN_HEIGHT: f32 = KNOB_SIZE - MUTE_BTN_HEIGHT - 1.0;
 
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut row_top = 0.0_f32;
         let mut block_top = 0.0_f32;
         let mut block_bottom = 0.0_f32;
@@ -3402,7 +3402,7 @@ mod track_color_coding_tests {
     /// name-derived hue; everything else is neutral grey.
     #[test]
     fn only_a_loaded_instrument_track_gets_its_own_color() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
 
         let loaded_idx = app.add_track(InstrumentKind::TriadicSynth);
@@ -3432,7 +3432,7 @@ mod track_color_coding_tests {
     /// Two loaded Instrument tracks sharing a name share a color.
     #[test]
     fn two_loaded_instrument_tracks_with_the_same_name_share_a_color() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let a = app.add_track(InstrumentKind::TriadicSynth);
         let b = app.add_track(InstrumentKind::TriadicSynth);
@@ -3524,7 +3524,7 @@ mod row_background_tests {
     /// true regardless of selection.
     #[test]
     fn an_armed_track_still_counts_as_pulsing_even_when_selected() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Recording);
         app.tracks[idx].audio_input = Some(AudioInputBinding {
@@ -4018,7 +4018,7 @@ mod central_panel_smoke_tests {
 
     /// One track of every kind, each lane holding a clip of its own kind.
     fn populated_app() -> (SlimphonicApp, std::path::PathBuf) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let synth = app.add_track(InstrumentKind::TriadicSynth);
         let midi_id = app.create_midi_clip(Some(synth));
         app.create_midi_instance(synth, midi_id, 0.0);
@@ -4135,7 +4135,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn the_lost_targets_glyph_shows_only_on_a_standard_row_with_lost_targets() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let auto = app
             .tracks
             .iter()
@@ -4153,7 +4153,7 @@ mod central_panel_smoke_tests {
         frame(&mut app, &ctx, vec![]);
         assert!(lost_glyph_rect(&ctx, id).is_some(), "lost targets show it");
 
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         app.tracks[auto].height.state = crate::track_layout::HeightState::Collapsed;
         app.refresh_track_layout();
         frame(&mut app, &ctx, vec![]);
@@ -4227,7 +4227,7 @@ mod central_panel_smoke_tests {
     fn a_click_on_a_collapsed_line_selects_it_not_the_collapsed_line_below() {
         use crate::track_layout::HeightState;
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         app.tracks[3].height.state = HeightState::Collapsed;
         app.tracks[4].height.state = HeightState::Collapsed;
         app.refresh_track_layout();
@@ -4240,7 +4240,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn a_click_on_a_folded_groups_member_lines_selects_that_member() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let ids = [app.tracks[1].id, app.tracks[2].id];
         let group = app.group_tracks(&ids).expect("two top-level tracks group");
         let group_at = app.tracks.iter().position(|t| t.id == group).unwrap();
@@ -4257,7 +4257,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn tracks_and_mixer_rows_line_up_at_the_standard_pitch() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let (probe, mixer) = both_panes(&mut app, &ctx);
         assert_eq!(probe.rows.len(), app.tracks.len());
         assert_eq!(mixer.len(), app.tracks.len());
@@ -4291,7 +4291,7 @@ mod central_panel_smoke_tests {
     fn mixed_heights_keep_both_panes_on_the_layouts_rows() {
         use crate::track_layout::HeightState;
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         app.tracks[0].height.state = HeightState::Expanded;
         app.tracks[2].height.state = HeightState::Hidden;
         app.tracks[3].height.state = HeightState::Collapsed;
@@ -4329,11 +4329,11 @@ mod central_panel_smoke_tests {
     /// row drawn.
     #[test]
     fn only_rows_on_screen_are_drawn() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         for _ in 0..40 {
             app.add_empty_instrument_track();
         }
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         assert!(
             probe.rows.len() < 20,
@@ -4355,7 +4355,7 @@ mod central_panel_smoke_tests {
     fn delete_and_backspace_remove_the_selected_placement() {
         for k in [egui::Key::Delete, egui::Key::Backspace] {
             let (mut app, path) = populated_app();
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             select_some_placement(&mut app, &ctx);
             let (_, sel) = app.selected_clip_instance().unwrap();
             let before = placement_count(&app);
@@ -4408,7 +4408,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn right_clicking_a_placement_removes_just_it() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         frame(&mut app, &ctx, Vec::new());
         let libraries = |app: &SlimphonicApp| {
             (
@@ -4517,7 +4517,7 @@ mod central_panel_smoke_tests {
     /// right-clicks the name, then returns the texts from the menu's
     /// first line up to and including "Change color".
     fn name_menu_head(app: &mut SlimphonicApp, name: &str) -> Vec<String> {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let texts = painted_texts(app, &ctx, Vec::new());
         let pos = texts
             .iter()
@@ -4555,7 +4555,7 @@ mod central_panel_smoke_tests {
     /// with the voices line; one without it (the Triadic Synth) doesn't.
     #[test]
     fn instrument_menu_opens_with_the_voices_line_only_with_voice_info() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let sampler = app.add_track(InstrumentKind::Sampler);
         let synth = app.add_track(InstrumentKind::TriadicSynth);
         if app.tracks[sampler]
@@ -4605,7 +4605,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn delete_while_renaming_a_track_leaves_the_placement_alone() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         select_some_placement(&mut app, &ctx);
         let before = placement_count(&app);
         let renamed = app.tracks[0].id;
@@ -4629,7 +4629,7 @@ mod central_panel_smoke_tests {
     fn every_track_kind_survives_a_hover_and_click_sweep() {
         let (mut app, path) = populated_app();
         let track_count = app.tracks.len();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         // Every row's centre line (the ruler, each track, the add row):
         // every header control, the lane every 80 px, and every placed
         // clip's body, plus each clip's two edge-grab zones.
@@ -4721,7 +4721,7 @@ mod central_panel_smoke_tests {
             for visible_bars in [2.0, 8.0, 32.0] {
                 app.tracks_visible_bars = visible_bars;
                 app.tracks_scroll_beats = 0.0;
-                let ctx = egui::Context::default();
+                let ctx = crate::fonts::context();
                 let probe = layout_at(&mut app, &ctx, width);
                 let view = view_of(&app);
                 assert_eq!(probe.rows.len(), app.tracks.len());
@@ -4756,7 +4756,7 @@ mod central_panel_smoke_tests {
         let (mut app, path) = populated_app();
         app.tracks_visible_bars = 2.0;
         app.tracks_scroll_beats = 4.0;
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         assert_eq!(
             app.tracks_scroll_beats, 4.0,
@@ -4779,7 +4779,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn the_zones_match_the_row_and_lane_rects() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let view = view_of(&app);
         let mut sides = (0, 0);
@@ -4865,12 +4865,12 @@ mod central_panel_smoke_tests {
     /// clip on the "+ Add track" side, creates nothing.
     #[test]
     fn a_clip_released_in_the_empty_lanes_lands_on_a_new_track() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         app.add_empty_instrument_track();
         app.grid_division = 1;
         app.snap_enabled = true;
         let clip_id = app.create_automation_clip(4.0);
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let view = view_of(&app);
         let x = view.beat_to_x(probe.ruler, 4.3);
@@ -4914,9 +4914,9 @@ mod central_panel_smoke_tests {
     /// row.
     #[test]
     fn the_headers_hint_shows_under_the_add_button_on_the_real_layout() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         app.add_empty_instrument_track();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let zone = below_tracks_headers_rect(probe.add_slot, probe.split_x, probe.footer.top());
         let font = egui::TextStyle::Body.resolve(&ctx.style());
@@ -4934,9 +4934,9 @@ mod central_panel_smoke_tests {
     /// whose Sampler holds it.
     #[test]
     fn a_sample_released_below_the_add_button_makes_a_sampler_track() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         app.add_empty_instrument_track();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let pos = egui::pos2(
             (probe.add_slot.left() + probe.split_x) / 2.0,
@@ -4959,7 +4959,7 @@ mod central_panel_smoke_tests {
     /// undo step.
     #[test]
     fn a_placed_clip_released_in_the_empty_lanes_moves_to_a_new_track() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let source = app.add_empty_instrument_track();
         app.grid_division = 1;
         app.snap_enabled = true;
@@ -4972,7 +4972,7 @@ mod central_panel_smoke_tests {
             instance_id,
             grab_offset_beats: 0.0,
         };
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let view = view_of(&app);
         let undo_depth = app.app_undo_stack.len();
@@ -5002,12 +5002,12 @@ mod central_panel_smoke_tests {
 
     /// `n` Bus tracks, laid out, nothing selected.
     fn buses(n: usize) -> (SlimphonicApp, egui::Context, TracksLayoutProbe) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         for _ in 0..n {
             app.add_track(InstrumentKind::Bus);
         }
         app.selection = crate::Selection::None;
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         (app, ctx, probe)
     }
@@ -5063,7 +5063,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn the_input_knobs_sit_side_by_side_pan_first_inside_the_row() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         assert_eq!(ctx.style().spacing.item_spacing.x, ITEM_SPACING);
         let mut with_knobs = 0;
@@ -5224,12 +5224,12 @@ mod central_panel_smoke_tests {
     /// `n` empty Instrument tracks (an empty lane each), laid out, nothing
     /// selected.
     fn empty_instruments(n: usize) -> (SlimphonicApp, egui::Context, TracksLayoutProbe) {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         for _ in 0..n {
             app.add_empty_instrument_track();
         }
         app.selection = crate::Selection::None;
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         (app, ctx, probe)
     }
@@ -5364,7 +5364,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn a_drag_starting_on_a_clip_moves_the_clip_not_the_track() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let view = view_of(&app);
         let ids = app.track_order();
@@ -5404,7 +5404,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn a_click_on_the_name_still_selects_then_opens() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         app.selection = crate::Selection::None;
         let ids = app.track_order();
@@ -5429,7 +5429,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn a_slow_name_drag_never_opens_or_renames() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         // Selected, so a click would open the editor.
         app.click_track(0, crate::track_selection::ClickMods::Plain);
@@ -5458,7 +5458,7 @@ mod central_panel_smoke_tests {
             }
         }
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let _ = layout_at(&mut app, &ctx, 1200.0);
         let output = ctx.run(
             egui::RawInput {
@@ -5501,7 +5501,7 @@ mod central_panel_smoke_tests {
     /// lights; the Group's bar on the Instrument is lit.
     #[test]
     fn a_highlighted_group_row_paints_the_dim_background_and_an_unlit_pill() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let first = app.add_empty_instrument_track();
         let inst = app.tracks[first].id;
         let group = app.group_tracks(&[inst]).expect("grouped");
@@ -5509,7 +5509,7 @@ mod central_panel_smoke_tests {
         app.click_track(1, crate::track_selection::ClickMods::Plain);
         assert!(app.selection.contains(inst) && !app.selection.contains(group));
 
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let output = ctx.run(
             egui::RawInput {
@@ -5559,7 +5559,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn a_depth_two_row_paints_two_bars_and_nothing_moves() {
         use super::indent::{bar_fill, BarRole};
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let first = app.add_empty_instrument_track();
         let inst = app.tracks[first].id;
         app.add_empty_instrument_track();
@@ -5580,7 +5580,7 @@ mod central_panel_smoke_tests {
         app.click_track(0, crate::track_selection::ClickMods::Plain);
         assert!(app.selection.contains(group) && !app.selection.contains(inst));
 
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let output = ctx.run(
             egui::RawInput {
@@ -5762,7 +5762,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn a_shift_click_on_a_placement_selects_it_without_renaming() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let pos = a_placement_pos(&mut app, &ctx);
         app.selected_clip_instance = None;
         click_with(
@@ -5782,7 +5782,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn a_long_press_on_a_placement_opens_the_clip_rename_just_above_it() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let pos = a_placement_pos(&mut app, &ctx);
         let clip = selected_clip(&app);
         app.selected_clip_instance = None;
@@ -5812,7 +5812,7 @@ mod central_panel_smoke_tests {
     fn the_rename_shortcut_renames_the_selected_placements_clip() {
         for (k, modifiers) in RENAME_KEYS {
             let (mut app, path) = populated_app();
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             let pos = a_placement_pos(&mut app, &ctx);
             let clip = selected_clip(&app);
             key_frame(&mut app, &ctx, k, modifiers);
@@ -5863,7 +5863,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn after_a_track_click_the_shortcut_renames_the_track_not_the_placement() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         a_placement_pos(&mut app, &ctx);
         assert!(app.selected_clip_instance().is_some());
         app.click_track(1, crate::track_selection::ClickMods::Plain);
@@ -5900,7 +5900,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn a_long_press_on_every_track_kinds_name_renames_it() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         for i in 0..app.tracks.len() {
             let id = app.tracks[i].id;
@@ -6108,7 +6108,7 @@ mod central_panel_smoke_tests {
             app.tracks[i].height.state = HeightState::Collapsed;
         }
         app.refresh_track_layout();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let shapes = shapes_of(&mut app, &ctx);
         let view = view_of(&app);
@@ -6187,7 +6187,7 @@ mod central_panel_smoke_tests {
         app.tracks[0].height.state = HeightState::Collapsed;
         app.click_track(1, crate::track_selection::ClickMods::Plain);
         app.refresh_track_layout();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let (row, lane) = probe.rows[0];
         let clip = &app.tracks[0].midi_instances[0];
@@ -6220,7 +6220,7 @@ mod central_panel_smoke_tests {
     #[test]
     fn an_expanded_row_scales_its_lane_and_keeps_header_and_strip_in_place() {
         let (mut app, path) = populated_app();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let id = app.tracks[0].id;
         let measure = |app: &mut SlimphonicApp| {
             let (probe, _) = both_panes(app, &ctx);
@@ -6305,7 +6305,7 @@ mod central_panel_smoke_tests {
         app.click_track(2, crate::track_selection::ClickMods::Toggle);
         app.tracks[2].height.state = HeightState::Expanded;
         app.refresh_track_layout();
-        let fresh = egui::Context::default();
+        let fresh = crate::fonts::context();
         let probe = layout_at(&mut app, &fresh, 1200.0);
         assert!(height_button(&fresh, ids[0], Smaller).is_some());
         assert!(height_button(&fresh, ids[0], Larger).is_some());
@@ -6401,7 +6401,7 @@ mod central_panel_smoke_tests {
         let view = TimelineView::new(1.0, 0.0, 4.0);
         let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 200.0));
         let span = |height: f32| {
-            let ctx = egui::Context::default();
+            let ctx = crate::fonts::context();
             let clip = egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(200.0, height));
             let output = ctx.run(egui::RawInput::default(), |ctx| {
                 let painter = ctx.layer_painter(egui::LayerId::background());
@@ -6483,7 +6483,7 @@ mod central_panel_smoke_tests {
         let empty_id = app.tracks[empty].id;
         app.selection = crate::Selection::None;
         app.refresh_track_layout();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         layout_at(&mut app, &ctx, 1200.0);
         let (area, members, _) = fold_control(&ctx, empty_id).expect("a Group header");
         assert_eq!(members, 0);
@@ -6525,10 +6525,10 @@ mod central_panel_smoke_tests {
     /// background shows through.
     #[test]
     fn a_bus_rows_lane_area_paints_no_placeholder() {
-        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Bus);
         app.click_track(idx, crate::track_selection::ClickMods::Plain);
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let output = ctx.run(
             egui::RawInput {
@@ -6572,7 +6572,7 @@ mod central_panel_smoke_tests {
         app.selection = crate::Selection::None;
         app.app_undo_stack.clear();
         app.refresh_track_layout();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let open = layout_at(&mut app, &ctx, 1200.0);
         for &id in &ids {
             assert!(fold_control(&ctx, id).is_none(), "track {id}: no triangle");
@@ -6860,7 +6860,7 @@ mod tracks_drop_zone_tests {
     /// than it), and its lines are centred.
     #[test]
     fn the_headers_hint_wraps_to_the_header_column() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |_| {});
         let font = egui::TextStyle::Body.resolve(&ctx.style());
         let wrap = SPLIT - 10.0 - 2.0 * DROP_HINT_MARGIN;
@@ -6967,7 +6967,7 @@ mod lane_click_tests {
     /// Clicks at `x` positions on a 100-px, 4-beat lane holding one clip
     /// over beats 0..1; returns each click's classification.
     fn clicks(xs: &[f32]) -> Vec<ListClick> {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 20.0));
         let view = TimelineView::new(1.0, 0.0, 4.0);
         let hit = |beat: f32| (beat < 1.0).then_some(7);

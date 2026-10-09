@@ -535,7 +535,7 @@ mod stepped_knob_tests {
         };
         let smooth = control(2.25);
         let stepped = control(3.2);
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 knob_control_ui(
@@ -577,7 +577,7 @@ mod stepped_knob_tests {
             18.0,
             1.0,
         );
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 knob_control_ui_in_range(
@@ -610,7 +610,7 @@ mod stepped_knob_tests {
             5.0,
             1.0,
         );
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let id = egui::Id::new("stepped_probe");
         let raw_after = |ctx: &egui::Context| -> f32 {
             let mut raw = f32::NAN;
@@ -667,7 +667,7 @@ mod stepped_knob_tests {
             24.0,
             0.0,
         );
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let id = egui::Id::new("coarse_probe");
         let format = KnobFormat::Steps { suffix: " st" };
 
@@ -2131,7 +2131,7 @@ mod width_ballooning_regression_probe {
     #[test]
     fn adsr_cluster_does_not_balloon_in_an_ultra_wide_container() {
         let handle = synthetic_adsr_handle();
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let indices: Vec<usize> = (0..8).collect();
         let mut width = 0.0_f32;
         let _ = ctx.run(Default::default(), |ctx| {
@@ -2319,7 +2319,7 @@ mod knob_wheel_tests {
     /// Wheels once at the point `pick` chooses from the first row's
     /// (label, knob) rects; returns (first knob's value, scroll offset).
     fn wheel_at(pick: impl Fn(egui::Rect, egui::Rect) -> egui::Pos2) -> (f32, f32) {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut values = [0.5_f32; 10];
         let mut rows: Rows = None;
         frame(&ctx, vec![], &mut values, &mut rows);

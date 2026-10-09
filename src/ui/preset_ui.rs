@@ -920,7 +920,7 @@ pub(crate) fn painted_texts(draw: impl FnMut(&mut egui::Ui)) -> Vec<String> {
         }
     }
     let mut draw = draw;
-    let ctx = egui::Context::default();
+    let ctx = crate::fonts::context();
     let out = ctx.run(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| draw(ui));
     });
@@ -957,7 +957,7 @@ mod tests {
     /// An app with one track playing `plugin_id`, its handle and engine
     /// track.
     fn track_with(plugin_path: &str, plugin_id: &str) -> Loaded {
-        let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+        let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
         let idx = app.add_track_with_clap_plugin(Path::new(plugin_path), plugin_id, "Probe");
         let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
@@ -1149,7 +1149,7 @@ mod tests {
 
     #[test]
     fn step_glyphs_are_in_the_font() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |_| {});
         });
@@ -1191,7 +1191,7 @@ mod tests {
             );
             presets::save_preset(&dir.join(format!("{name}.{ext}")), &preset).unwrap();
         }
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let open_id = egui::Id::new("arrows_probe");
         let last_id = open_id.with("last");
         ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), dir.clone()));
@@ -1224,7 +1224,7 @@ mod tests {
         assert_eq!(control.value.get(), at(0.25), "each step is one undo entry");
 
         let empty = temp_dir("arrows_empty");
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         ctx.memory_mut(|m| m.data.insert_temp(open_id.with("dir"), empty.clone()));
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {

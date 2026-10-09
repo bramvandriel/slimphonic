@@ -1003,7 +1003,7 @@ mod transport_button_glyph_tests {
     /// of by looking at a screenshot.
     #[test]
     fn every_transport_glyph_has_real_font_coverage() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         // ⚠ marks a missing audio device.
         let glyphs = ['⏹', '▶', '⏺', '♩', '⚠'];
         let _ = ctx.run(Default::default(), |ctx| {
@@ -1030,7 +1030,7 @@ mod audio_settings_popup_tests {
     /// section 1), and its separator glyphs must render.
     #[test]
     fn realtime_row_keeps_the_audio_popup_a_sane_width() {
-        let ctx = egui::Context::default();
+        let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.audio_settings_popup_open = true;
         for _ in 0..3 {
