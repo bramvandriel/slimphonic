@@ -290,6 +290,12 @@ impl SlimphonicApp {
     pub(crate) fn resolve_midi_automation(&self) -> Vec<automation::PlacedMidiAutomation> {
         let mut result: Vec<automation::PlacedMidiAutomation> = Vec::new();
         for track in &self.tracks {
+            // A Group's clips send their lanes to every instrument below it.
+            let recipients = if track.kind == TrackKind::Group {
+                crate::track_hierarchy::instruments_below(&self.tracks, track.id)
+            } else {
+                vec![track.id]
+            };
             for instance in &track.midi_instances {
                 let Some(clip) = self.midi_library.iter().find(|c| c.id == instance.midi_id) else {
                     continue;
@@ -324,19 +330,21 @@ impl SlimphonicApp {
                     if placed_clips.is_empty() {
                         continue;
                     }
-                    match result
-                        .iter_mut()
-                        .find(|p| p.track_id == track.id && p.target == lane.target)
-                    {
-                        Some(existing) => existing.track.clips.extend(placed_clips),
-                        None => result.push(automation::PlacedMidiAutomation {
-                            track_id: track.id,
-                            target: lane.target,
-                            track: automation::PlacedAutomationTrack {
-                                target: None,
-                                clips: placed_clips,
-                            },
-                        }),
+                    for &recipient in &recipients {
+                        match result
+                            .iter_mut()
+                            .find(|p| p.track_id == recipient && p.target == lane.target)
+                        {
+                            Some(existing) => existing.track.clips.extend(placed_clips.clone()),
+                            None => result.push(automation::PlacedMidiAutomation {
+                                track_id: recipient,
+                                target: lane.target,
+                                track: automation::PlacedAutomationTrack {
+                                    target: None,
+                                    clips: placed_clips.clone(),
+                                },
+                            }),
+                        }
                     }
                 }
             }

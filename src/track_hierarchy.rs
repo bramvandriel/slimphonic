@@ -116,6 +116,37 @@ pub(crate) fn subtree<T: HierarchyNode>(nodes: &[T], id: u64) -> Vec<u64> {
     close_over_subtrees(nodes, &[id])
 }
 
+/// Every Instrument track below `id` (not `id` itself), top to bottom:
+/// what a Group's MIDI clips play.
+pub(crate) fn instruments_below<T: HierarchyNode>(nodes: &[T], id: u64) -> Vec<u64> {
+    subtree(nodes, id)
+        .into_iter()
+        .filter(|&t| {
+            t != id && find(nodes, t).is_some_and(|n| n.node_kind() == TrackKind::Instrument)
+        })
+        .collect()
+}
+
+/// Whether `id` takes MIDI clips on its lane: an Instrument track, or a
+/// Group with at least one Instrument track below it. Every MIDI-clip site
+/// asks this, never the kind alone (the `supports_sample_clips` precedent).
+pub(crate) fn accepts_midi_clips<T: HierarchyNode>(nodes: &[T], id: u64) -> bool {
+    match find(nodes, id).map(|n| n.node_kind()) {
+        Some(TrackKind::Instrument) => true,
+        Some(TrackKind::Group) => !instruments_below(nodes, id).is_empty(),
+        _ => false,
+    }
+}
+
+/// Every track id for which [`accepts_midi_clips`] holds.
+pub(crate) fn midi_lane_ids<T: HierarchyNode>(nodes: &[T]) -> std::collections::HashSet<u64> {
+    nodes
+        .iter()
+        .map(|n| n.node_id())
+        .filter(|&id| accepts_midi_clips(nodes, id))
+        .collect()
+}
+
 /// Every track in `ids` or below one of them, top to bottom, each once:
 /// what selecting a parent implies for a delete.
 pub(crate) fn close_over_subtrees<T: HierarchyNode>(nodes: &[T], ids: &[u64]) -> Vec<u64> {

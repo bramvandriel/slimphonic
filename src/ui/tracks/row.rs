@@ -120,6 +120,9 @@ impl RowCtx<'_> {
 
 /// Everything one row reads or writes outside its own `Track`.
 pub(super) struct RowCtx<'a> {
+    /// The tracks whose lane takes MIDI clips (`track_hierarchy::
+    /// midi_lane_ids`): Instrument tracks and Groups holding one.
+    pub midi_lanes: &'a std::collections::HashSet<u64>,
     pub view: TimelineView,
     pub visuals: &'a egui::Visuals,
     pub libs: &'a ClipLibraries<'a>,
@@ -386,16 +389,25 @@ pub(super) fn draw_row_content(
 /// Every placement on `track` as `(start beat, length, colour)`: the
 /// marks on its Collapsed line. A MIDI clip in its track's colour, as on
 /// the lane; a sample or automation clip in its own.
-fn collapsed_clip_marks(track: &Track, libs: &ClipLibraries<'_>) -> Vec<(f32, f32, egui::Color32)> {
+fn collapsed_clip_marks(
+    track: &Track,
+    libs: &ClipLibraries<'_>,
+    has_midi_lane: bool,
+) -> Vec<(f32, f32, egui::Color32)> {
     let track_colour = track_color(track);
     let own = |clip: ClipRef| libs.own_color(clip).map_or(track_colour, |(c, _)| c);
-    let midi = track.midi_instances.iter().map(|c| {
-        (
-            c.start_beat,
-            c.effective_length(libs.midi, libs.beats_per_bar),
-            track_colour,
-        )
-    });
+    // A Group's clips are kept while no instrument is below it, but not shown.
+    let midi = track
+        .midi_instances
+        .iter()
+        .filter(|_| has_midi_lane)
+        .map(|c| {
+            (
+                c.start_beat,
+                c.effective_length(libs.midi, libs.beats_per_bar),
+                track_colour,
+            )
+        });
     let samples = track.sample_instances.iter().map(|c| {
         (
             c.start_beat,
@@ -437,7 +449,9 @@ pub(super) fn draw_collapsed_row(
         0.0,
         blend_color(colour, egui::Color32::BLACK, COLLAPSED_LINE_DARKEN),
     );
-    for (start, length, mark) in collapsed_clip_marks(track, row.libs) {
+    for (start, length, mark) in
+        collapsed_clip_marks(track, row.libs, row.midi_lanes.contains(&track.id))
+    {
         let x0 = row.view.beat_to_x(lane_rect, start).max(lane_rect.left());
         let x1 = row
             .view
@@ -1112,8 +1126,9 @@ pub(super) fn draw_track_lane(
     track: &mut Track,
     row: &mut RowCtx<'_>,
 ) -> egui::Rect {
-    if track.kind.is_bus_like() {
-        // A Bus or Group has no lane: a plain clickable placeholder.
+    if track.kind.is_bus_like() && !row.midi_lanes.contains(&track.id) {
+        // A Bus, or a Group with no instrument below, has no lane: a plain
+        // clickable placeholder.
         let lane_size = egui::vec2(ui.available_width(), row.row_height);
         let (lane_rect, lane_response) =
             ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
@@ -1997,6 +2012,7 @@ pub(super) fn draw_row_drop_targets(
     ui: &mut egui::Ui,
     i: usize,
     track_kind: crate::TrackKind,
+    track_id: u64,
     row_rect: egui::Rect,
     lane_rect: egui::Rect,
     row: &mut RowCtx<'_>,
@@ -2023,10 +2039,14 @@ pub(super) fn draw_row_drop_targets(
         TracksDropZone::Lane { beat, .. } => (true, beat),
         _ => (false, 0.0),
     };
-    let target = row
-        .dragging
-        .as_ref()
-        .and_then(|payload| row_drop_target(track_kind, payload, on_lane));
+    let target = row.dragging.as_ref().and_then(|payload| {
+        row_drop_target(
+            track_kind,
+            row.midi_lanes.contains(&track_id),
+            payload,
+            on_lane,
+        )
+    });
     match target {
         Some(RowDropTarget::Lane) => {
             ui.painter().rect_stroke(

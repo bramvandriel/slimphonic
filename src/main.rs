@@ -2000,18 +2000,12 @@ impl eframe::App for SlimphonicApp {
         // Read ahead of the `iter_mut` loop.
         let sample_library = &self.sample_library;
         let playhead_beats = self.playhead_beats;
+        self.publish_midi_notes(beats_per_bar);
         // Reloads are collected and applied after the loop
         // (`reload_sample_track_instrument` needs `&mut self`).
         let mut sample_reloads_needed: Vec<(usize, u64)> = Vec::new();
         for (track_idx, track) in self.tracks.iter_mut().enumerate() {
             track.track.set_muted(track.effective_muted());
-            track.track.set_midi_notes(
-                track
-                    .midi_instances
-                    .iter()
-                    .flat_map(|inst| instance_notes(inst, &self.midi_library, beats_per_bar))
-                    .collect(),
-            );
 
             if track.kind.supports_sample_clips() {
                 // Keep the hidden Sampler loaded with what the playhead needs

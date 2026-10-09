@@ -138,6 +138,36 @@ pub(crate) fn first_instance_of(tracks: &[Track], clip_id: u64) -> Option<&MidiC
     None
 }
 
+/// The notes every Instrument track plays on behalf of the Groups above
+/// it, by instrument track id: each Group's placements expanded as
+/// playback expands any placement (`instance_notes`) and handed to every
+/// Instrument below that Group. Empty while no Group holds a clip.
+pub(crate) fn group_clip_notes(
+    tracks: &[Track],
+    midi_library: &[midi_clip::MidiClip],
+    beats_per_bar: f32,
+) -> std::collections::HashMap<u64, Vec<crate::audio::PlacedMidiNote>> {
+    let mut result: std::collections::HashMap<u64, Vec<crate::audio::PlacedMidiNote>> =
+        std::collections::HashMap::new();
+    for group in tracks
+        .iter()
+        .filter(|t| t.kind == crate::TrackKind::Group && !t.midi_instances.is_empty())
+    {
+        let notes: Vec<_> = group
+            .midi_instances
+            .iter()
+            .flat_map(|inst| crate::instance_notes(inst, midi_library, beats_per_bar))
+            .collect();
+        for instrument in crate::track_hierarchy::instruments_below(tracks, group.id) {
+            result
+                .entry(instrument)
+                .or_default()
+                .extend(notes.iter().cloned());
+        }
+    }
+    result
+}
+
 /// The ghost notes the piano roll of `clip_id` shows: every placement of
 /// another clip whose window overlaps the edited clip's first placement
 /// (`first_instance_of`, the reference), expanded exactly as playback
@@ -191,6 +221,28 @@ pub(crate) fn tracks_placing(tracks: &[Track], clip_id: u64) -> Vec<(u64, String
 }
 
 impl SlimphonicApp {
+    /// Hands every instrument track its placed notes: its own placements'
+    /// plus those of each Group above it (`group_clip_notes`). Built in one
+    /// fixed order (own, then Groups' in track order), so a frame with
+    /// nothing changed compares equal and publishes nothing. A Group's own
+    /// handle has no instrument and gets no notes.
+    pub(crate) fn publish_midi_notes(&self, beats_per_bar: f32) {
+        let group_notes = group_clip_notes(&self.tracks, &self.midi_library, beats_per_bar);
+        for track in &self.tracks {
+            let own = track
+                .midi_instances
+                .iter()
+                .flat_map(|inst| crate::instance_notes(inst, &self.midi_library, beats_per_bar));
+            let inherited = group_notes.get(&track.id).into_iter().flatten().cloned();
+            let notes = if track.kind == crate::TrackKind::Group {
+                Vec::new()
+            } else {
+                own.chain(inherited).collect()
+            };
+            track.track.set_midi_notes(notes);
+        }
+    }
+
     /// Creates an empty library clip, opens its piano roll and returns its
     /// id. `source_track` names it after that track (see
     /// `default_midi_clip_name`). The clip discards itself if its piano
@@ -1275,5 +1327,171 @@ mod delete_tests {
         app.delete_midi_clip(id);
         assert_eq!(app.browser_selection.midi_clip, None);
         assert_eq!(app.loaded_clip, None);
+    }
+}
+
+/// A Group holding an Instrument track takes MIDI clips, and they play on
+/// every instrument below it (plan `20261009.VisualTweaks` V6).
+#[cfg(test)]
+mod group_midi_tests {
+    use super::*;
+    use crate::track_hierarchy::tests::{top, Node};
+    use crate::track_hierarchy::{accepts_midi_clips, instruments_below};
+    use crate::TrackKind;
+    use eframe::egui;
+
+    fn under(id: u64, kind: TrackKind, group: u64) -> Node {
+        Node {
+            parent: Some(group),
+            ..top(id, kind)
+        }
+    }
+
+    #[test]
+    fn only_an_instrument_or_a_group_holding_one_accepts_midi_clips() {
+        let nodes = vec![
+            top(1, TrackKind::Instrument),
+            top(2, TrackKind::Group), // empty
+            top(3, TrackKind::Bus),
+            top(4, TrackKind::Group),
+            under(41, TrackKind::Instrument, 4),
+            under(411, TrackKind::Automation, 41),
+            top(5, TrackKind::Group), // holds only a Bus
+            under(51, TrackKind::Bus, 5),
+            top(6, TrackKind::Sample),
+        ];
+        let accepts = |id| accepts_midi_clips(&nodes, id);
+        assert!(accepts(1) && accepts(4) && accepts(41));
+        assert!(!accepts(2) && !accepts(3) && !accepts(5) && !accepts(51) && !accepts(6));
+        assert!(!accepts(411) && !accepts(99));
+        assert_eq!(instruments_below(&nodes, 4), vec![41]);
+        assert_eq!(
+            crate::track_hierarchy::midi_lane_ids(&nodes),
+            [1, 4, 41].into_iter().collect()
+        );
+    }
+
+    /// Two empty Instrument tracks grouped, one clip with a note at beat 1
+    /// in the library. Returns the app, the group's and the children's
+    /// indices and the clip id.
+    fn grouped_pair() -> (SlimphonicApp, usize, usize, usize, u64) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let a = app.add_empty_instrument_track();
+        let b = app.add_empty_instrument_track();
+        let ids = [app.tracks[a].id, app.tracks[b].id];
+        let group_id = app.group_tracks(&ids).expect("grouped");
+        let group = app.tracks.iter().position(|t| t.id == group_id).unwrap();
+        let a = app.tracks.iter().position(|t| t.id == ids[0]).unwrap();
+        let b = app.tracks.iter().position(|t| t.id == ids[1]).unwrap();
+        let mut clip = midi_clip::MidiClip::new(7, "Clip".to_string());
+        clip.notes.push(midi_clip::MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 1.0,
+            length_beats: 0.5,
+            velocity: 100,
+        });
+        app.midi_library.push(clip);
+        (app, group, a, b, 7)
+    }
+
+    fn published(app: &SlimphonicApp, idx: usize) -> Vec<(u8, f32)> {
+        app.tracks[idx]
+            .track
+            .midi_notes
+            .with_published(|s| s.notes().iter().map(|n| (n.note, n.start_beat)).collect())
+    }
+
+    #[test]
+    fn a_group_clip_plays_on_every_instrument_below_and_follows_a_move() {
+        let (mut app, group, a, b, clip) = grouped_pair();
+        app.create_midi_instance(group, clip, 4.0);
+        app.publish_midi_notes(4.0);
+        assert_eq!(published(&app, a), vec![(60, 5.0)]);
+        assert_eq!(published(&app, b), vec![(60, 5.0)]);
+        assert!(
+            published(&app, group).is_empty(),
+            "the Group has no instrument"
+        );
+
+        let inst = app.tracks[group].midi_instances[0].id;
+        app.move_midi_instance(group, inst, a, 8.0, false);
+        app.publish_midi_notes(4.0);
+        assert_eq!(published(&app, a), vec![(60, 9.0)]);
+        assert!(published(&app, b).is_empty());
+    }
+
+    #[test]
+    fn group_and_own_clips_add_up_and_an_unchanged_frame_republishes_nothing() {
+        let (mut app, group, a, _b, clip) = grouped_pair();
+        app.create_midi_instance(group, clip, 0.0);
+        app.create_midi_instance(a, clip, 8.0);
+        app.publish_midi_notes(4.0);
+        assert_eq!(published(&app, a), vec![(60, 1.0), (60, 9.0)]);
+        let offers = app.tracks[a].track.midi_notes.offer_count();
+        app.publish_midi_notes(4.0);
+        assert_eq!(app.tracks[a].track.midi_notes.offer_count(), offers);
+    }
+
+    #[test]
+    fn a_groups_clips_are_kept_when_its_last_instrument_leaves() {
+        let (mut app, group, a, b, clip) = grouped_pair();
+        app.create_midi_instance(group, clip, 0.0);
+        let group_id = app.tracks[group].id;
+        for idx in [a, b] {
+            app.tracks[idx].kind = TrackKind::Bus;
+        }
+        assert!(!accepts_midi_clips(&app.tracks, group_id));
+        assert_eq!(app.tracks[group].midi_instances.len(), 1);
+        app.tracks[a].kind = TrackKind::Instrument;
+        assert!(accepts_midi_clips(&app.tracks, group_id));
+        app.publish_midi_notes(4.0);
+        assert_eq!(published(&app, a), vec![(60, 1.0)]);
+    }
+
+    #[test]
+    fn placing_a_clip_on_a_group_undoes() {
+        let (mut app, group, _a, _b, clip) = grouped_pair();
+        app.create_midi_instance(group, clip, 0.0);
+        assert_eq!(app.tracks[group].midi_instances.len(), 1);
+        app.undo();
+        let group = app
+            .tracks
+            .iter()
+            .position(|t| t.kind == TrackKind::Group)
+            .unwrap();
+        assert!(app.tracks[group].midi_instances.is_empty());
+    }
+
+    #[test]
+    fn a_groups_midi_instances_survive_save_and_load() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, group, _a, _b, clip) = grouped_pair();
+            app.create_midi_instance(group, clip, 4.0);
+            let dir =
+                std::env::temp_dir().join(format!("slimphonic_group_midi_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save");
+
+            let mut loaded = SlimphonicApp::new(egui::Context::default(), None, None);
+            loaded.open_project(dir.clone()).expect("open");
+            let g = loaded
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Group)
+                .expect("the Group came back");
+            assert_eq!(g.midi_instances.len(), 1);
+            assert_eq!(g.midi_instances[0].start_beat, 4.0);
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn a_groups_clip_previews_on_the_first_instrument_below() {
+        let (mut app, group, a, _b, clip) = grouped_pair();
+        app.create_midi_instance(group, clip, 0.0);
+        assert_eq!(app.resolved_preview_track_id(clip), Some(app.tracks[a].id));
     }
 }

@@ -11,26 +11,41 @@ use crate::{ClipPreview, SlimphonicApp};
 impl SlimphonicApp {
     /// Which track's instrument a piano roll's preview and note-entry ring
     /// use: the clip's dropdown override if still valid, else the first
-    /// track placing it. `None` if unplaced.
+    /// track placing it. A Group placing it plays through the first
+    /// Instrument below it (`audible_track_for`); `None` if unplaced or
+    /// that Group holds no instrument.
     pub(crate) fn resolved_preview_track_id(&self, clip_id: u64) -> Option<u64> {
         let explicit = self
             .midi_library
             .iter()
             .find(|c| c.id == clip_id)
             .and_then(|c| c.preview_track_id);
-        if let Some(id) = explicit {
-            if self
-                .tracks
-                .iter()
-                .any(|c| c.id == id && c.midi_instances.iter().any(|i| i.midi_id == clip_id))
-            {
-                return Some(id);
-            }
-        }
-        self.tracks
+        let places = |c: &&crate::Track| c.midi_instances.iter().any(|i| i.midi_id == clip_id);
+        explicit
+            .filter(|&id| self.tracks.iter().any(|c| c.id == id && places(&c)))
+            .and_then(|id| self.audible_track_for(id))
+            .or_else(|| {
+                self.tracks
+                    .iter()
+                    .filter(places)
+                    .find_map(|c| self.audible_track_for(c.id))
+            })
+    }
+
+    /// The track whose instrument sounds for track `id`'s clips: itself, or
+    /// for a Group the first Instrument track below it.
+    fn audible_track_for(&self, id: u64) -> Option<u64> {
+        if self
+            .tracks
             .iter()
-            .find(|c| c.midi_instances.iter().any(|i| i.midi_id == clip_id))
-            .map(|c| c.id)
+            .any(|t| t.id == id && t.kind == crate::TrackKind::Group)
+        {
+            crate::track_hierarchy::instruments_below(&self.tracks, id)
+                .first()
+                .copied()
+        } else {
+            Some(id)
+        }
     }
 
     /// Starts (or restarts) `ClipPreview` for `clip_id`; a no-op if
@@ -104,6 +119,11 @@ impl SlimphonicApp {
                             .min_by(|a, b| a.start_beat.total_cmp(&b.start_beat))
                     })
                     .map(|inst| inst.start_beat)
+            })
+            // A Group's clip previews on an instrument below it, which
+            // doesn't place the clip itself.
+            .or_else(|| {
+                crate::app_midi::first_instance_of(&self.tracks, clip_id).map(|i| i.start_beat)
             });
         match target {
             Some(start_beat) => self.play_song_from(start_beat),
