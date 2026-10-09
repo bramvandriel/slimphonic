@@ -213,8 +213,6 @@ const FOLD_TRIANGLE_HALF: f32 = 4.0;
 const FOLD_COUNT_GAP: f32 = 7.0;
 const FOLD_GLYPH: egui::Color32 = HEIGHT_BUTTON_GLYPH;
 const FOLD_GLYPH_HOVER: egui::Color32 = HEIGHT_BUTTON_GLYPH_HOVER;
-/// A Group with nothing in it draws its triangle this faint, unclickable.
-const FOLD_GLYPH_EMPTY: egui::Color32 = egui::Color32::from_gray(80);
 
 /// The fold triangle's points around `centre`: pointing right when
 /// `folded`, down when open.
@@ -814,7 +812,11 @@ const NEUTRAL_TRACK_COLOR: egui::Color32 = egui::Color32::from_gray(60);
 /// A selected track's row tint, in the Tracks pane and the Mixer alike: a
 /// muted, panel-mixed version of the track's own colour.
 pub(crate) fn selected_row_tint(ui: &egui::Ui, track: &Track) -> egui::Color32 {
-    blend_color(ui.visuals().panel_fill, track_color(track), 0.15)
+    selected_row_color(ui.visuals(), track)
+}
+
+fn selected_row_color(visuals: &egui::Visuals, track: &Track) -> egui::Color32 {
+    blend_color(visuals.panel_fill, track_color(track), 0.15)
 }
 
 pub(crate) fn track_color(track: &Track) -> egui::Color32 {
@@ -5512,10 +5514,10 @@ mod central_panel_smoke_tests {
         );
         let shapes = flat_shapes(&output.shapes);
         let visuals = theme::daw_visuals();
-        let group_color = track_color(&app.tracks[0]);
-        let tint = app.track_layout_config.group_tint_strength;
-        let lit = bar_fill(&visuals, BarRole::ParentSelected, group_color, tint);
-        let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::TRANSPARENT, tint);
+        // The bar and the selected Group's row background are one colour.
+        let group_bg = selected_row_color(&visuals, &app.tracks[0]);
+        let lit = bar_fill(&visuals, BarRole::ParentSelected, group_bg);
+        let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::TRANSPARENT);
         // Filled rects inside row `i`'s gutter, left to right.
         let gutter_rects = |i: usize| {
             let row = probe.rows[i].0;
@@ -6386,6 +6388,93 @@ mod central_panel_smoke_tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// An empty Group has no triangle and no click; one that holds tracks
+    /// does.
+    #[test]
+    fn only_a_group_holding_tracks_shows_the_triangle() {
+        assert!(!row::fold_control_shown(0));
+        assert!(row::fold_control_shown(1));
+        let (mut app, _, _) = empty_instruments(2);
+        let empty = app.add_group_track();
+        let empty_id = app.tracks[empty].id;
+        app.selection = crate::Selection::None;
+        app.refresh_track_layout();
+        let ctx = egui::Context::default();
+        layout_at(&mut app, &ctx, 1200.0);
+        let (area, members, _) = fold_control(&ctx, empty_id).expect("a Group header");
+        assert_eq!(members, 0);
+        click_with(
+            &mut app,
+            &ctx,
+            area.center(),
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.tracks[empty].folded, "the click folds nothing");
+    }
+
+    /// A Group follows the colour convention: name-derived (never grey),
+    /// following a rename, and the user's pick wins. Colours are derived,
+    /// so a project opened with a Group (which saves no colour of its own)
+    /// gets it the same way.
+    #[test]
+    fn a_group_is_coloured_by_its_name_and_the_pick_wins() {
+        let (mut app, _, _) = empty_instruments(2);
+        let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+        let g = app.group_tracks(&ids).unwrap();
+        let idx = app.tracks.iter().position(|t| t.id == g).unwrap();
+        assert_eq!(
+            track_color(&app.tracks[idx]),
+            name_color::color_for_name(&app.tracks[idx].name)
+        );
+        app.tracks[idx].name = "Drums".into();
+        assert_eq!(
+            track_color(&app.tracks[idx]),
+            name_color::color_for_name("Drums")
+        );
+        let pick = egui::Color32::from_rgb(1, 2, 3);
+        app.tracks[idx].color_override = Some(pick);
+        assert_eq!(track_color(&app.tracks[idx]), pick);
+    }
+
+    /// A selected Bus row's lane area paints nothing of its own: the row's
+    /// background shows through.
+    #[test]
+    fn a_bus_rows_lane_area_paints_no_placeholder() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Bus);
+        app.click_track(idx, crate::track_selection::ClickMods::Plain);
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                app.draw_central_panel(ctx);
+            },
+        );
+        let row = probe.rows[0].0;
+        let lane = egui::Rect::from_min_max(egui::pos2(row.right() - 300.0, row.top()), row.max);
+        let extreme = theme::daw_visuals().extreme_bg_color;
+        let filled: Vec<_> = flat_shapes(&output.shapes)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if lane.contains_rect(r.rect) && r.fill != egui::Color32::TRANSPARENT =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!filled.contains(&extreme), "no dark block: {filled:?}");
     }
 
     /// Plan 2.1, default 7, on a real frame: only a Group header has the

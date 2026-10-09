@@ -281,37 +281,42 @@ pub(super) fn draw_row_header(
 /// name (plan 2.1, default 7): pointing down while open, right while
 /// folded with the count of tracks folded away beside it. A click folds
 /// or unfolds (`SlimphonicApp::toggle_group_fold`); a drag from it is
-/// still the row's. A Group holding nothing draws it faint and takes no
-/// click.
+/// still the row's. A Group holding nothing shows nothing (the strip
+/// stays, so the name doesn't move) and takes no click.
 fn draw_fold_control(ui: &mut egui::Ui, track: &Track, area: egui::Rect, row: &mut RowCtx<'_>) {
     let members = row.fold_members.get(&track.id).copied().unwrap_or(0);
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(("fold_control_probe", track.id)),
+            (area, members, track.folded),
+        )
+    });
+    if !fold_control_shown(members) {
+        return;
+    }
     let centre = egui::pos2(area.left() + FOLD_TRIANGLE_X, area.center().y);
-    let hovered = if members == 0 {
-        false
+    let response = ui
+        .interact(
+            area,
+            egui::Id::new(("fold_control", track.id)),
+            egui::Sense::click(),
+        )
+        .on_hover_text(if track.folded {
+            "Unfold: show the group's tracks"
+        } else {
+            "Fold: collapse the group's tracks to lines"
+        });
+    if response.clicked() {
+        row.actions.toggle_fold = Some(track.id);
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let colour = if response.hovered() {
+        FOLD_GLYPH_HOVER
     } else {
-        let response = ui
-            .interact(
-                area,
-                egui::Id::new(("fold_control", track.id)),
-                egui::Sense::click(),
-            )
-            .on_hover_text(if track.folded {
-                "Unfold: show the group's tracks"
-            } else {
-                "Fold: collapse the group's tracks to lines"
-            });
-        if response.clicked() {
-            row.actions.toggle_fold = Some(track.id);
-        }
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        response.hovered()
-    };
-    let colour = match (members, hovered) {
-        (0, _) => FOLD_GLYPH_EMPTY,
-        (_, true) => FOLD_GLYPH_HOVER,
-        (_, false) => FOLD_GLYPH,
+        FOLD_GLYPH
     };
     let painter = ui.painter();
     painter.add(egui::Shape::convex_polygon(
@@ -319,7 +324,7 @@ fn draw_fold_control(ui: &mut egui::Ui, track: &Track, area: egui::Rect, row: &m
         colour,
         egui::Stroke::NONE,
     ));
-    if track.folded && members > 0 {
+    if track.folded {
         painter.text(
             centre + egui::vec2(FOLD_COUNT_GAP, 0.0),
             egui::Align2::LEFT_CENTER,
@@ -328,13 +333,11 @@ fn draw_fold_control(ui: &mut egui::Ui, track: &Track, area: egui::Rect, row: &m
             colour,
         );
     }
-    #[cfg(test)]
-    ui.ctx().data_mut(|d| {
-        d.insert_temp(
-            egui::Id::new(("fold_control_probe", track.id)),
-            (area, members, track.folded),
-        )
-    });
+}
+
+/// Only a Group that holds tracks has a disclosure triangle.
+pub(crate) fn fold_control_shown(members: usize) -> bool {
+    members > 0
 }
 
 /// A Standard or Expanded row's header and lane. The header keeps its
@@ -1105,8 +1108,7 @@ pub(super) fn draw_track_lane(
         let lane_size = egui::vec2(ui.available_width(), row.row_height);
         let (lane_rect, lane_response) =
             ui.allocate_exact_size(lane_size, egui::Sense::click_and_drag());
-        ui.painter()
-            .rect_filled(lane_rect, 2.0, row.visuals.extreme_bg_color);
+        // Nothing is painted: the row's own background shows across it.
         if lane_response.clicked() {
             selection_click(ui, i, row);
         }

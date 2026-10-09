@@ -19,7 +19,7 @@ use crate::INDENT_BAR_GAP;
 pub(crate) enum BarRole {
     /// The plain dark bar.
     Plain,
-    /// Its level's parent is selected: that parent's dimmed colour.
+    /// Its level's parent is selected: that parent's selected-row colour.
     ParentSelected,
 }
 
@@ -108,18 +108,17 @@ pub(crate) fn plain_bar_fill(visuals: &egui::Visuals) -> egui::Color32 {
     blend_color(visuals.panel_fill, egui::Color32::BLACK, 0.6)
 }
 
-/// A bar's fill: plain, or the parent's own track colour dimmed over the
-/// plain fill by `tint` (the config's `group_tint_strength`).
+/// A bar's fill: plain, or `parent_row_tint`, the parent's row background
+/// as drawn when selected (`selected_row_tint`), so a lit bar and the
+/// Group's own background are one colour.
 pub(crate) fn bar_fill(
     visuals: &egui::Visuals,
     role: BarRole,
-    parent_color: egui::Color32,
-    tint: f32,
+    parent_row_tint: egui::Color32,
 ) -> egui::Color32 {
-    let plain = plain_bar_fill(visuals);
     match role {
-        BarRole::Plain => plain,
-        BarRole::ParentSelected => blend_color(plain, parent_color, tint),
+        BarRole::Plain => plain_bar_fill(visuals),
+        BarRole::ParentSelected => parent_row_tint,
     }
 }
 
@@ -141,20 +140,12 @@ pub(super) fn draw_indent_bars(
         config.indent_bar_width,
     );
     for bar in bars {
-        let parent_color = tracks
+        let parent_tint = tracks
             .iter()
             .find(|t| t.id == bar.parent)
-            .map_or(egui::Color32::TRANSPARENT, track_color);
-        ui.painter().rect_filled(
-            bar.rect,
-            0.0,
-            bar_fill(
-                ui.visuals(),
-                bar.role,
-                parent_color,
-                config.group_tint_strength,
-            ),
-        );
+            .map_or(egui::Color32::TRANSPARENT, |t| selected_row_tint(ui, t));
+        ui.painter()
+            .rect_filled(bar.rect, 0.0, bar_fill(ui.visuals(), bar.role, parent_tint));
     }
 }
 
@@ -169,7 +160,6 @@ mod tests {
         max: egui::pos2(900.0, 100.0 + TrackLayoutConfig::DEFAULT.standard_height),
     };
     const INDENT_BAR_WIDTH: f32 = TrackLayoutConfig::DEFAULT.indent_bar_width;
-    const TINT: f32 = TrackLayoutConfig::DEFAULT.group_tint_strength;
 
     fn under(id: u64, parent: u64, kind: TrackKind) -> Node {
         Node {
@@ -302,16 +292,12 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_parents_bar_is_its_colour_dimmed_and_the_plain_bar_darker_than_the_row() {
+    fn a_lit_bar_is_the_parents_selected_row_tint_and_the_plain_bar_darker_than_the_row() {
         let visuals = theme::daw_visuals();
-        let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::RED, TINT);
+        let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::RED);
         let panel = visuals.panel_fill;
         assert!(plain.r() < panel.r() && plain.g() < panel.g() && plain.b() < panel.b());
-        let lit = bar_fill(&visuals, BarRole::ParentSelected, egui::Color32::RED, TINT);
-        assert!(lit.r() > plain.r() && lit.r() < 255, "red, dimmed");
-        assert!(
-            lit.g() <= plain.g() && lit.b() <= plain.b(),
-            "towards the parent's hue"
-        );
+        let tint = egui::Color32::from_rgb(70, 40, 40);
+        assert_eq!(bar_fill(&visuals, BarRole::ParentSelected, tint), tint);
     }
 }

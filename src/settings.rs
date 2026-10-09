@@ -101,9 +101,6 @@ pub(crate) struct TrackLayoutConfig {
     /// The least height a Collapsed track's click target has, centred on
     /// its line.
     pub(crate) collapsed_click_height: f32,
-    /// How much of a selected parent's colour its descendants'
-    /// indentation bars take over their dark fill: its dimmed accent.
-    pub(crate) group_tint_strength: f32,
     /// Below this row height a clip draws as a plain coloured bar, without
     /// its waveform, notes or automation curve.
     pub(crate) clip_content_min_height: f32,
@@ -120,7 +117,6 @@ impl TrackLayoutConfig {
         track_spacing: 1.5,
         indent_bar_width: 6.0,
         collapsed_click_height: 8.0,
-        group_tint_strength: 0.6,
         clip_content_min_height: 38.0,
     };
 
@@ -210,13 +206,6 @@ impl TrackLayoutConfig {
                 collapsed_height,
                 standard_height,
                 d.collapsed_click_height,
-            ),
-            group_tint_strength: clamp(
-                "group_tint_strength",
-                self.group_tint_strength,
-                0.0,
-                1.0,
-                d.group_tint_strength,
             ),
             clip_content_min_height: clamp(
                 "clip_content_min_height",
