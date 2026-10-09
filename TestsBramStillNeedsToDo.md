@@ -940,3 +940,14 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   "⚠ crashed last time".
 - [ ] Right-click that row → "Try again": the marker goes, the plugin is
   back in the Browser without a restart.
+
+## Visual tweaks V1: tabs and the Browser heading (2026-10-09)
+
+- [ ] Browser: a "Browser" heading, tabs flush underneath, no separator;
+  tabs touch with one shared border line (no doubled lines); drag the
+  pane to its minimum (237 pt): five readable tabs.
+- [ ] A wrapper window (Native/Generic): tabs at the Browser's height (26 pt,
+  the bar is 30 pt now); the preset field and Sidechain dropdown still sit
+  aligned beside them.
+- [ ] Recorder (Waveform/Spectrogram) and Luthier tab strips look the same
+  as before apart from the touching tabs.
