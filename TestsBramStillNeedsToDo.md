@@ -1033,3 +1033,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   DejaVu only fills missing glyphs). Binary +1.1 MB.
 - [ ] Decide: keep this, or also replace the face itself (DejaVu Sans /
   Noto Sans) — step 2, re-measures every width-based layout.
+
+## Visual tweaks V9: DejaVu Sans Condensed everywhere (2026-10-09)
+
+- [ ] Headings, status bar, Browser tabs, menus: the face is DejaVu Sans
+  Condensed at the same point sizes (narrower, maybe lighter-looking). Say
+  where a size should go up.
+- [ ] Tight panels (Luthier, Parametric EQ, Drum Kit) and the Mixer: no
+  clipped/wrapped labels, no new blank space. Browser min width is 228 pt.
+- [ ] Arrows, check marks and stars in the Web tab and the editor buttons.
