@@ -647,9 +647,9 @@ pub(crate) fn pill_width_padded(
 /// The width that fits the widest of `labels` in a pill (measured at the
 /// pill's own font), never narrower than `PILL_WIDTH`.
 pub(crate) fn pill_width_for(ui: &egui::Ui, labels: &[&str]) -> f32 {
-    const PILL_TEXT_PADDING: f32 = 8.0;
     let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-    pill_width_padded(ui, labels, &font, 2.0 * PILL_TEXT_PADDING, PILL_WIDTH)
+    let room = crate::fonts::text_breathing_room(ui.ctx(), &font);
+    pill_width_padded(ui, labels, &font, 2.0 * room, PILL_WIDTH)
 }
 
 /// A row of `width`-wide pills in the current layout, `lit` the one
@@ -705,4 +705,23 @@ pub(crate) fn main_pane_header(ui: &mut egui::Ui, title: &str) -> f32 {
 /// How far below a heading `main_pane_header` puts its separator line.
 pub(crate) fn main_pane_header_line_offset(ui: &egui::Ui) -> f32 {
     ui.spacing().item_spacing.y + SEPARATOR_SPACING / 2.0
+}
+
+#[cfg(test)]
+mod pill_room_tests {
+    use super::*;
+
+    /// A pill sized to its label has two spaces of the pill font each side, and egui's own
+    /// buttons pad by the same amount.
+    #[test]
+    fn a_sized_pill_has_two_spaces_of_room_each_side_of_its_widest_label() {
+        crate::ui::panel_probe::probe_frame(|ui| {
+            let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+            let room = crate::fonts::text_breathing_room(ui.ctx(), &font);
+            let label = "Ping-Pong Long Label";
+            let text = text_width_in_font(ui, label, &font);
+            assert_eq!(pill_width_for(ui, &[label, "x"]), text + 2.0 * room);
+            assert_eq!(ui.spacing().button_padding.x, room);
+        });
+    }
 }

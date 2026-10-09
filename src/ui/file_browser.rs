@@ -1225,9 +1225,9 @@ fn browser_filter_box(ui: &mut egui::Ui, text: &mut String) -> (egui::Response, 
 /// The Browser's tab labels, left to right (the order of the tabs array in `draw_file_browser`).
 pub(crate) const BROWSER_TAB_LABELS: [&str; 5] = ["Samples", "Insts", "Effects", "Clips", "Web"];
 
-/// The Browser's narrowest width: the tab strip's padding squeezed to 30 % at worst (224 pt
-/// measured by `widgets/tabs.rs`, plus 4 pt of margin).
-pub(crate) const BROWSER_MIN_WIDTH: f32 = 228.0;
+/// The Browser's narrowest width: the tab strip squeezed to one space of padding each side
+/// (223 pt measured by `widgets/tabs.rs`, plus 4 pt of margin).
+pub(crate) const BROWSER_MIN_WIDTH: f32 = 227.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum LeftTab {

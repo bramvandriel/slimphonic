@@ -36,7 +36,36 @@ pub(crate) fn context() -> egui::Context {
     ctx.set_fonts(font_definitions());
     // Fonts take effect at the start of the next pass.
     let _ = ctx.run(Default::default(), |_| {});
+    sync_button_padding(&ctx);
     ctx
+}
+
+/// Two space characters wide in `font`: the room tabs and pills keep either side of a label,
+/// so the tight Condensed face doesn't crowd its borders.
+pub(crate) fn text_breathing_room(ctx: &egui::Context, font: &egui::FontId) -> f32 {
+    // Laid out, not `glyph_width`: layout snaps advances to whole pixels, so this is the width
+    // two typed spaces really take.
+    ctx.fonts(|f| {
+        f.layout_no_wrap("  ".into(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    })
+}
+
+/// The room around a pill label in the UI font, the one value behind tabs, `pill_width_for`
+/// and every egui button (through `spacing.button_padding`).
+pub(crate) fn ui_breathing_room(ctx: &egui::Context) -> f32 {
+    text_breathing_room(ctx, &egui::FontId::proportional(crate::UI_FONT_SIZE))
+}
+
+/// Points egui's shared button padding at `ui_breathing_room`, so every button and pill that
+/// pads by `button_padding` follows the font. Cheap; run each frame because the fonts apply
+/// one pass after they are set.
+pub(crate) fn sync_button_padding(ctx: &egui::Context) {
+    let room = ui_breathing_room(ctx);
+    if (ctx.style().spacing.button_padding.x - room).abs() > 1e-3 {
+        ctx.style_mut(|s| s.spacing.button_padding.x = room);
+    }
 }
 
 /// The characters among `chars` the default text font cannot draw, under `fonts`.
@@ -68,6 +97,21 @@ mod tests {
         assert!(missing.is_empty(), "{missing:?} would draw as boxes");
         // Control: without our face, the undo arrow is a box.
         assert!(missing_glyphs(FontDefinitions::default(), &['↶']).contains(&'↶'));
+    }
+
+    #[test]
+    fn breathing_room_is_two_measured_spaces_and_drives_the_button_padding() {
+        let ctx = context();
+        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        let room = text_breathing_room(&ctx, &font);
+        let two_spaces = ctx.fonts(|f| {
+            f.layout_no_wrap("  ".into(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        });
+        assert!((room - two_spaces).abs() < 0.01, "{room} vs {two_spaces}");
+        assert!(room > 4.0 && room < 14.0, "implausible room {room}");
+        assert_eq!(ctx.style().spacing.button_padding.x, room);
     }
 
     #[test]

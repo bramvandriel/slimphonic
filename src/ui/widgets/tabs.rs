@@ -11,9 +11,8 @@
 use super::*;
 
 const TAB_CORNER_RADIUS: f32 = 6.0;
-const TAB_H_PAD: f32 = 14.0;
-/// How far a narrow row may squeeze the padding (1.0 = natural).
-const MIN_SQUEEZE: f32 = 0.2;
+/// A narrow row may squeeze the padding (two spaces) down to this share, i.e. one space.
+const MIN_SQUEEZE: f32 = 0.5;
 const STROKE_WIDTH: f32 = 1.5;
 /// Room kept for rounding the borders to whole pixels (half a pixel at most, at 1x).
 const SNAP_SLACK: f32 = 1.0;
@@ -50,6 +49,7 @@ pub(crate) fn tab_strip(
     // row has taken its share.
     let row = ui.available_rect_before_wrap();
     let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    let pad = crate::fonts::text_breathing_room(ui.ctx(), &font);
     let galleys: Vec<_> = labels
         .iter()
         .enumerate()
@@ -74,12 +74,12 @@ pub(crate) fn tab_strip(
     // vertical borders, so the strip is one stroke wider than its tabs' pitches; snapping
     // the borders to whole pixels may push the last one out by half a pixel.
     let text_width: f32 = galleys.iter().map(|(g, _)| g.size().x).sum();
-    let chrome = labels.len() as f32 * 2.0 * TAB_H_PAD;
+    let chrome = labels.len() as f32 * 2.0 * pad;
     let squeeze =
         ((row.width() - STROKE_WIDTH - SNAP_SLACK - text_width) / chrome).clamp(MIN_SQUEEZE, 1.0);
     let pitches: Vec<f32> = galleys
         .iter()
-        .map(|(g, _)| g.size().x + 2.0 * TAB_H_PAD * squeeze)
+        .map(|(g, _)| g.size().x + 2.0 * pad * squeeze)
         .collect();
     let total = pitches.iter().sum::<f32>() + STROKE_WIDTH;
     let (strip_rect, _) = ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::hover());
@@ -333,16 +333,20 @@ mod tests {
     }
 
     /// The narrowest panel width at which every tab still has half its natural padding
-    /// (a tab is its text plus `2 * TAB_H_PAD` times the squeeze) and nothing overflows.
+    /// (a tab is its text plus two spaces times the squeeze) and nothing overflows.
     fn width_with_padding(labels: &[&str], keep: f32) -> f32 {
         let (natural, _) = browser_strip(2000.0, labels);
         let mut width = 100.0;
         loop {
             let (rects, row) = browser_strip(width, labels);
-            let half_padded = rects
-                .iter()
-                .zip(&natural)
-                .all(|(r, full)| r.width() >= full.width() - 2.0 * TAB_H_PAD * (1.0 - keep) - 0.5);
+            let half_padded = rects.iter().zip(&natural).all(|(r, full)| {
+                r.width()
+                    >= full.width()
+                        - 2.0
+                            * crate::fonts::ui_breathing_room(&crate::fonts::context())
+                            * (1.0 - keep)
+                        - 0.5
+            });
             if half_padded && rects.last().unwrap().right() <= row.right() + 0.01 {
                 return width;
             }
@@ -350,15 +354,16 @@ mod tests {
         }
     }
 
-    /// The Browser's minimum width keeps all five tabs inside the row with at least 30 % of
-    /// their padding (measured: 224 pt, tabs touching; with the old 10 pt gaps it was 241).
+    /// The Browser's minimum width keeps all five tabs inside the row with at least the
+    /// floor of their padding (one space each side), and is not wasteful.
     #[test]
     fn the_fifth_tab_fits_the_browsers_minimum_width() {
         use crate::ui::file_browser::{BROWSER_MIN_WIDTH, BROWSER_TAB_LABELS};
         assert_eq!(BROWSER_TAB_LABELS.len(), 5);
+        let tightest = width_with_padding(&BROWSER_TAB_LABELS, MIN_SQUEEZE);
         assert!(
-            width_with_padding(&BROWSER_TAB_LABELS, 0.3) <= BROWSER_MIN_WIDTH,
-            "the tab strip is cramped at the Browser's minimum width"
+            tightest <= BROWSER_MIN_WIDTH,
+            "the tab strip does not fit at the Browser's minimum width (needs {tightest})"
         );
         let (rects, row) = browser_strip(BROWSER_MIN_WIDTH, &BROWSER_TAB_LABELS);
         assert!(
@@ -366,7 +371,48 @@ mod tests {
             "Web tab overflows: {rects:?} {row:?}"
         );
         // Not wasteful either: a little narrower is cramped.
-        assert!(width_with_padding(&BROWSER_TAB_LABELS, 0.3) > BROWSER_MIN_WIDTH - 10.0);
+        assert!(tightest > BROWSER_MIN_WIDTH - 10.0, "needs only {tightest}");
+    }
+
+    /// A tab is its label plus two spaces of the tab font each side, measured.
+    #[test]
+    fn a_tab_has_two_spaces_of_room_each_side_of_its_label() {
+        let ctx = crate::fonts::context();
+        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        let two_spaces = crate::fonts::text_breathing_room(&ctx, &font);
+        let text = ctx.fonts(|f| {
+            f.layout_no_wrap("Tab A".into(), font.clone(), egui::Color32::WHITE)
+                .size()
+                .x
+        });
+        let (strip, _) = draw(0);
+        let width = strip.responses[0].rect.width();
+        assert!(
+            (width - (text + 2.0 * two_spaces + STROKE_WIDTH)).abs() <= 1.0,
+            "tab {width}, label {text}, room {two_spaces}"
+        );
+    }
+
+    /// However narrow the row, a tab keeps one space each side of its label.
+    #[test]
+    fn a_squeezed_tab_never_has_less_than_one_space_each_side() {
+        let ctx = crate::fonts::context();
+        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        let one_space = crate::fonts::text_breathing_room(&ctx, &font) / 2.0;
+        let labels = ["Samples", "Insts", "Effects", "Clips"];
+        let (rects, _) = browser_strip(60.0, &labels);
+        for (rect, label) in rects.iter().zip(labels) {
+            let text = ctx.fonts(|f| {
+                f.layout_no_wrap(label.into(), font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            });
+            assert!(
+                rect.width() - STROKE_WIDTH + 1.0 >= text + 2.0 * one_space,
+                "{label}: tab {} for text {text}",
+                rect.width()
+            );
+        }
     }
 
     /// The tab outlines (stroked paths) in paint order, and the label colours.

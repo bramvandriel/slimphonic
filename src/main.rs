@@ -1665,6 +1665,7 @@ fn row_frame(
 
 impl eframe::App for SlimphonicApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        fonts::sync_button_padding(ctx);
         self.drive_smoke_run(ctx);
         // Finish a track removal deferred last frame (its editor viewport
         // needed a frame to close).
