@@ -557,8 +557,9 @@ conversation, not ad hoc descriptions like "the left panel":
   clips).
 - **Browser** (`SidePanel::left`, id `"file_browser"`, `ui/
   file_browser.rs`) — fixed width, always visible. Four tabs on
-  `widgets::tab_strip`: Samples, Instruments, Effects, and Clips (every
-  droppable library clip, grouped by kind).
+  `widgets::tab_strip`: Samples, Instruments, Effects (grouped by CLAP
+  category; a filter flattens it), and Clips (every droppable library
+  clip, grouped by kind).
 - **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the track list, top to
   bottom, one row per `Track` regardless of `TrackKind` (see "Core
   data-model patterns" above). Per row, left to right: a gutter holding
@@ -602,7 +603,7 @@ The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
 plugin plumbing, 25 of them) and `plugins/` (the bundled CLAP plugins
-themselves, 14 of them). Both follow the same convention — small, focused, one concern
+themselves, 15 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
 compressor's own CLAP plumbing" are two different, smaller places to
@@ -721,7 +722,9 @@ Drum Kit, Luthier, Sampler and Triadic Synth), and
 `_portable_gain` (an experimental effect that carries its own native
 `clap.gui` rather than using a Slimphonic-side panel — see "beyond the
 five regions" below for why it has no `_ui.rs` file unlike the
-others). Every one builds on `crates/clap_plugin_support` for its
+others). `slimphonic_test_probe` is a test fixture, not a product: it
+records what a host sends it, sits outside every scan root and out of
+the install script. Every one builds on `crates/clap_plugin_support` for its
 CLAP plumbing, so its own `lib.rs` holds only its DSP, its parameter
 table and whatever extensions are its own.
 
@@ -1296,9 +1299,10 @@ Letters are chronological. **Done** (`plans/done/`):
   Parametric EQ reworks, undo that keeps unchanged instruments, and
   MIDI clip loopStart/loopEnd (`midi_clip::content_segments`, shared by
   playback and drawing).
-- **L. CLAP extensions review** — built from it: latency/PDC, tail,
-  note-ports, preset-load, undo, context-menu, thread-pool, state-
-  context, thread-check, log (errors/warnings to the status bar,
+- **L. CLAP extensions review** — built from it: latency/PDC, tail
+  (queried, but nothing consumes it and no bundled plugin implements it),
+  note-ports, preset-load, undo, context-menu, thread-pool,
+  thread-check, log (errors/warnings to the status bar,
   `plugin_log.rs`, lock-free from the audio thread), track-info (plus
   VST3's `IInfoListener`: name and colour), voice-info (a "voices" line
   heading an Instrument track's name-button right-click menu) and param-indication (automation state
@@ -1309,6 +1313,17 @@ Letters are chronological. **Done** (`plans/done/`):
   param-indication `set_mapping` (no hardware controller support),
   surround/ambisonic (stereo by design), and the drafts (mini-curve-
   display, transport-control, triggers: nothing needs them).
+  Since 2026-10-09 (`plans/20261009.ClapCompleteness.md`): per-port
+  audio buffers, a test probe plugin (`plugins/slimphonic_test_probe`),
+  the full transport fields and the record flag, the note port index,
+  gesture begin/end by edge detection, `IS_LIVE`, parameter metadata
+  (flags, module, value text) in the generic panel and the target list,
+  `clap_host_params`, descriptor metadata and category grouping in the
+  Browser, `set_scale` (X11 sizes stay physical pixels; the wrapper
+  divides by the scale once) and the plugin's global context menu on the
+  wrapper bar's right-click. Deferred: MPE, note expressions and
+  `PARAM_MOD` (a data-model project), aux outputs, a `clap.tail`
+  consumer and preset discovery.
 - **C. Audio quality** — shipped: float output (no master dither),
   automatic master oversampling, the start-up sample-rate choice, the
   CPU-load light and the elastic Mixer cables. Decided 2026-09-27: no
