@@ -872,3 +872,83 @@ fn live_dragonfly_reverb_installs_from_the_embedded_catalogue() {
     let found = crate::clap_host::scan_dirs(&[tmp.path().join("clap")], &[]);
     assert!(found.len() >= 4, "{} plugins", found.len());
 }
+
+// ---- bundle directories -----------------------------------------------------------------
+
+/// A rig whose `tar` logs each call's arguments and then runs the real one.
+fn rig_with_logging_tar(layout: impl FnOnce(&Path), log: &Path) -> Rig {
+    let mut rig = Rig::new(layout);
+    let fakes = std::mem::replace(&mut rig.fakes, FakeTools::new());
+    rig.fakes = fakes.script(
+        Tool::Tar,
+        &format!(
+            "echo \"$*\" >> '{}'\nexec /usr/bin/tar \"$@\"",
+            log.display()
+        ),
+    );
+    rig
+}
+
+fn bundle_layout(pre: &Path) {
+    let bundle = pre.join("Fake.clap");
+    std::fs::create_dir_all(bundle.join("res/presets")).unwrap();
+    std::fs::copy(bundled_clap(), bundle.join("Fake.clap")).unwrap();
+    std::fs::write(bundle.join("res/presets/a [b] ?.milk"), b"preset").unwrap();
+}
+
+#[test]
+fn a_bundle_directory_hit_is_extracted_by_its_directory_name_alone() {
+    let log_dir = TempDir::new();
+    let log = log_dir.path().join("log");
+    let rig = rig_with_logging_tar(bundle_layout, &log);
+    let catalog = rig.catalog(|_| {});
+    rig.run(&rig.plan(&catalog, &[])).unwrap();
+    let milk = rig.target.join("Fake.clap/res/presets/a [b] ?.milk");
+    assert_eq!(std::fs::read(milk).unwrap(), b"preset");
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let extraction = logged.lines().find(|l| l.starts_with("-xf")).unwrap();
+    assert!(extraction.ends_with(" -- pre/Fake.clap"), "{extraction}");
+    assert!(!extraction.contains("milk"), "{extraction}");
+}
+
+#[test]
+fn a_symlink_inside_a_bundle_directory_still_refuses_the_install() {
+    let rig = Rig::new(|pre| {
+        bundle_layout(pre);
+        std::os::unix::fs::symlink("/etc/hostname", pre.join("Fake.clap/res/evil")).unwrap();
+    });
+    let catalog = rig.catalog(|_| {});
+    let why = rig.run(&rig.plan(&catalog, &[])).unwrap_err().to_string();
+    assert!(why.contains("link or device"), "{why}");
+    assert!(names_in(&rig.target).is_empty());
+}
+
+/// Installs the real DPF-Plugins release from a copy of the cached download (no network):
+/// `ProM.clap` is a bundle holding thousands of presets, some with `[ ]` in their names.
+/// `cargo test live_dpf -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn live_dpf_plugins_installs_from_the_embedded_catalogue() {
+    let cached = Path::new(&std::env::var_os("HOME").unwrap())
+        .join(".local/share/slimphonic/web/dpf-plugins/DPF-Plugins-v1.7-linux-x86_64.tar.xz");
+    assert!(cached.is_file(), "{} is missing", cached.display());
+    let mut warnings = crate::load_safety::LoadWarnings::default();
+    let catalog = Catalog::embedded(&mut warnings);
+    let tmp = TempDir::new();
+    let mut env = PlanEnv::real().unwrap();
+    env.clap_dir = Ok(tmp.path().join("clap"));
+    env.cache_dir = tmp.path().join("cache");
+    let plan = plan_install_in(&env, &catalog, "dpf-plugins", &[], &HashMap::new()).unwrap();
+    std::fs::create_dir_all(&plan.work_dir).unwrap();
+    std::fs::copy(&cached, plan.work_dir.join(cached.file_name().unwrap())).unwrap();
+    let record = install(&plan, &Arc::new(AtomicBool::new(false)), &|step| {
+        if !matches!(step, Step::Downloading { .. }) {
+            eprintln!("{step:?}");
+        }
+    })
+    .unwrap();
+    eprintln!("{} files", record.files.len());
+    assert!(tmp.path().join("clap/ProM.clap").is_dir());
+    let found = crate::clap_host::scan_dirs(&[tmp.path().join("clap")], &[]);
+    assert!(found.len() >= 10, "{} plugins", found.len());
+}

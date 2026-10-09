@@ -220,8 +220,21 @@ pub(crate) fn safe_members(members: &[Member], wanted: &Wanted) -> Result<Vec<Sa
 
     let mut seen = HashSet::new();
     kept.retain(|m| seen.insert(m.path.clone()));
+    // Only names that reach a tool's command line are checked: a file hit's own, a bundle
+    // directory's (`extract_members`); the files inside a bundle come along with their
+    // directory and may hold any characters the archive's format allows.
     for m in &kept {
-        tools::check_member_name(&m.path).map_err(|e| e.to_string())?;
+        let inside_bundle = m.role == Role::Plugin && m.path != m.root;
+        let (name, what) = if inside_bundle {
+            (&m.root, "a folder")
+        } else {
+            (&m.path, "a file")
+        };
+        if let Err(tools::ToolError::BadArgument(why)) = tools::check_member_name(name) {
+            return Err(format!(
+                "{what} in the archive has a name this installer refuses: {why}"
+            ));
+        }
     }
     Ok(kept)
 }
@@ -234,19 +247,42 @@ pub(crate) fn extract_members(
     members: &[SafeMember],
     dest: &Path,
 ) -> Result<(), String> {
-    let names: Vec<String> = members.iter().map(|m| m.path.clone()).collect();
+    let (files, dirs) = extraction_names(members);
     let inv = match archive.kind {
         Archive::TarGz | Archive::TarXz | Archive::Tgz => {
-            tools::tar_extract(archive.path, &names, dest)
+            tools::tar_extract(archive.path, &files, &dirs, dest)
         }
-        Archive::Zip => tools::unzip_extract(archive.path, &names, dest),
-        Archive::SevenZ => tools::sevenz_extract(archive.path, &names, dest),
-        Archive::Deb => tools::tar_extract(&deb_data_archive(ctx, archive)?, &names, dest),
+        Archive::Zip => tools::unzip_extract(archive.path, &files, &dirs, dest),
+        Archive::SevenZ => tools::sevenz_extract(archive.path, &files, &dirs, dest),
+        Archive::Deb => tools::tar_extract(&deb_data_archive(ctx, archive)?, &files, &dirs, dest),
         Archive::None => return Err("this entry has no archive to read".into()),
     }
     .map_err(|e| e.to_string())?;
     ctx.run(inv).map_err(|e| e.to_string())?;
     verify_extracted(dest, members)
+}
+
+/// What goes on the tool's command line: the files to name one by one, and the bundle
+/// directories to name once each. A bundle can hold thousands of files whose names may carry
+/// characters the tools would expand (`[ ]`), so the inner files are never named; `members`
+/// keeps them for `verify_extracted`.
+fn extraction_names(members: &[SafeMember]) -> (Vec<String>, Vec<String>) {
+    let mut dirs: Vec<String> = Vec::new();
+    for hit in hits(members).into_iter().filter(|h| h.is_dir) {
+        dirs.push(hit.root);
+    }
+    let mut files: Vec<String> = Vec::new();
+    for m in members {
+        let in_dir = dirs.iter().any(|d| {
+            m.path
+                .strip_prefix(d.as_str())
+                .is_some_and(|r| r.starts_with('/'))
+        });
+        if !in_dir && !files.contains(&m.path) {
+            files.push(m.path.clone());
+        }
+    }
+    (files, dirs)
 }
 
 /// `./a/b` and `a/b` are the same file.

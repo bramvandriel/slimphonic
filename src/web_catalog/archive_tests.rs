@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::archive::*;
 use super::manifest::Archive;
 use super::tools::{Member, MemberKind, Tool, ToolCtx};
-use super::tools_tests::{FakeTools, TempDir};
+use super::tools_tests::{zip_bytes, FakeTools, TempDir};
 
 fn file(path: &str, size: u64) -> Member {
     Member {
@@ -299,4 +299,116 @@ fn tools_needed_per_archive_kind() {
     assert_eq!(tools_needed(Archive::SevenZ), [Tool::SevenZ]);
     assert_eq!(tools_needed(Archive::Deb), [Tool::Ar, Tool::Tar]);
     assert!(tools_needed(Archive::None).is_empty());
+}
+
+// ---- bundle directories are extracted by their directory name ---------------------------
+
+const ODD_NAME: &str = "B.clap/res/a [b] ?.milk";
+
+fn bundle_listing() -> Vec<Member> {
+    vec![
+        file("B.clap/B.clap", 4),
+        file(ODD_NAME, 2),
+        file("B.clap/res/plain.milk", 2),
+    ]
+}
+
+#[test]
+fn wildcard_names_inside_a_matched_bundle_are_not_refused() {
+    let plugins = globs(&["B.clap"]);
+    let kept = safe_members(&bundle_listing(), &wanted(&plugins, &[])).unwrap();
+    assert_eq!(kept.len(), 3);
+    assert_eq!(
+        hits(&kept),
+        [Hit {
+            root: "B.clap".into(),
+            is_dir: true
+        }]
+    );
+}
+
+#[test]
+fn a_file_hit_with_a_wildcard_name_is_refused_naming_the_entry() {
+    let plugins = globs(&["pre/*.clap"]);
+    let members = [file("pre/Fa[ke.clap", 4)];
+    let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
+    assert!(
+        why.contains("a file in the archive has a name this installer refuses")
+            && why.contains("pre/Fa[ke.clap"),
+        "{why}"
+    );
+    assert!(!why.contains("unsafe argument"), "{why}");
+}
+
+/// A fake `unzip` that logs its arguments and then runs the real one.
+fn logging_unzip(log: &Path) -> FakeTools {
+    FakeTools::new().script(
+        Tool::Unzip,
+        &format!(
+            "echo \"$*\" >> '{}'\nexec /usr/bin/unzip \"$@\"",
+            log.display()
+        ),
+    )
+}
+
+#[test]
+fn a_zip_bundle_is_extracted_with_the_real_unzip_as_dir_slash_star() {
+    let work = TempDir::new();
+    let zip = work.path().join("a.zip");
+    std::fs::write(
+        &zip,
+        zip_bytes(&[
+            ("B.clap/B.clap", b"CLAP", 0o100755),
+            (ODD_NAME, b"hi", 0o100644),
+            ("other.txt", b"no", 0o100644),
+        ]),
+    )
+    .unwrap();
+    let log = work.path().join("log");
+    let fakes = logging_unzip(&log);
+    let ctx = ToolCtx {
+        path: Some(fakes.path_env()),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let archive = ArchiveRef {
+        path: &zip,
+        kind: Archive::Zip,
+        scratch: work.path(),
+    };
+    let members = list_members(&ctx, &archive).unwrap();
+    let plugins = globs(&["B.clap"]);
+    let kept = safe_members(&members, &wanted(&plugins, &[])).unwrap();
+    let dest = work.path().join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    extract_members(&ctx, &archive, &kept, &dest).unwrap();
+    assert_eq!(std::fs::read(dest.join(ODD_NAME)).unwrap(), b"hi");
+    assert!(!dest.join("other.txt").exists());
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let extraction = logged.lines().find(|l| l.starts_with("-o")).unwrap();
+    assert!(extraction.contains(" B.clap/* "), "{extraction}");
+    assert!(!extraction.contains("milk"), "{extraction}");
+}
+
+#[test]
+fn a_symlink_inside_a_zip_bundle_still_refuses_the_archive() {
+    let work = TempDir::new();
+    let zip = work.path().join("a.zip");
+    std::fs::write(
+        &zip,
+        zip_bytes(&[
+            ("B.clap/B.clap", b"CLAP", 0o100755),
+            ("B.clap/res/evil", b"/etc/hostname", 0o120777),
+        ]),
+    )
+    .unwrap();
+    let ctx = ToolCtx::new(Arc::new(AtomicBool::new(false)));
+    let archive = ArchiveRef {
+        path: &zip,
+        kind: Archive::Zip,
+        scratch: work.path(),
+    };
+    let members = list_members(&ctx, &archive).unwrap();
+    let plugins = globs(&["B.clap"]);
+    let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
+    assert!(why.contains("link or device"), "{why}");
 }

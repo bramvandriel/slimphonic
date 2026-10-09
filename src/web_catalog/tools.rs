@@ -512,11 +512,14 @@ pub(crate) fn check_member_name(name: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
-fn check_members(members: &[String]) -> Result<(), ToolError> {
-    if members.is_empty() {
+fn check_members(files: &[String], dirs: &[String]) -> Result<(), ToolError> {
+    if files.is_empty() && dirs.is_empty() {
         return Err(ToolError::BadArgument("no members to extract".into()));
     }
-    members.iter().try_for_each(|m| check_member_name(m))
+    files
+        .iter()
+        .chain(dirs)
+        .try_for_each(|m| check_member_name(m))
 }
 
 /// A path as one argument that cannot be read as an option.
@@ -637,15 +640,19 @@ pub(crate) fn tar_list(archive: &Path) -> Invocation {
     listing(Tool::Tar, vec!["-tvf".into(), path_arg(archive)])
 }
 
+/// `files` are regular-file members; `dirs` are bundle directories, extracted whole by naming the
+/// directory alone (tar and 7z recurse into a named directory), so the names inside never reach
+/// the command line.
 pub(crate) fn tar_extract(
     archive: &Path,
-    members: &[String],
+    files: &[String],
+    dirs: &[String],
     dest: &Path,
 ) -> Result<Invocation, ToolError> {
-    check_members(members)?;
+    check_members(files, dirs)?;
     let mut args: Vec<OsString> = vec!["-xf".into(), path_arg(archive), "-C".into(), dest.into()];
     args.extend(["--no-same-owner", "--no-same-permissions", "--"].map(OsString::from));
-    args.extend(members.iter().map(OsString::from));
+    args.extend(files.iter().chain(dirs).map(OsString::from));
     Ok(Invocation::new(Tool::Tar, args))
 }
 
@@ -655,14 +662,18 @@ pub(crate) fn unzip_list(archive: &Path) -> Invocation {
     listing(Tool::Unzip, vec!["-Z".into(), path_arg(archive)])
 }
 
+/// A directory is extracted as `dir/*`: the wildcard is this builder's own, the name itself
+/// has passed `check_member_name`.
 pub(crate) fn unzip_extract(
     archive: &Path,
-    members: &[String],
+    files: &[String],
+    dirs: &[String],
     dest: &Path,
 ) -> Result<Invocation, ToolError> {
-    check_members(members)?;
+    check_members(files, dirs)?;
     let mut args: Vec<OsString> = vec!["-o".into(), "-qq".into(), path_arg(archive)];
-    args.extend(members.iter().map(OsString::from));
+    args.extend(files.iter().map(OsString::from));
+    args.extend(dirs.iter().map(|d| OsString::from(format!("{d}/*"))));
     args.extend(["-d".into(), dest.into()]);
     Ok(Invocation::new(Tool::Unzip, args))
 }
@@ -693,14 +704,15 @@ pub(crate) fn sevenz_list(archive: &Path) -> Invocation {
 
 pub(crate) fn sevenz_extract(
     archive: &Path,
-    members: &[String],
+    files: &[String],
+    dirs: &[String],
     dest: &Path,
 ) -> Result<Invocation, ToolError> {
-    check_members(members)?;
+    check_members(files, dirs)?;
     let mut out_dir = OsString::from("-o");
     out_dir.push(dest);
     let mut args: Vec<OsString> = vec!["x".into(), "-y".into(), out_dir, path_arg(archive)];
-    args.extend(members.iter().map(OsString::from));
+    args.extend(files.iter().chain(dirs).map(OsString::from));
     Ok(Invocation::new(Tool::SevenZ, args))
 }
 

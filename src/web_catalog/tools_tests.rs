@@ -174,7 +174,7 @@ fn archive_builders_argv_is_exact() {
     let m = members(&["x/y.clap", "x/z.so"]);
     assert_eq!(argv(&tar_list(a)), ["-tvf", "/p/a.tar.xz"]);
     assert_eq!(
-        argv(&tar_extract(a, &m, d).unwrap()),
+        argv(&tar_extract(a, &m, &[], d).unwrap()),
         [
             "-xf",
             "/p/a.tar.xz",
@@ -190,7 +190,7 @@ fn archive_builders_argv_is_exact() {
     let z = Path::new("/p/a.zip");
     assert_eq!(argv(&unzip_list(z)), ["-Z", "/p/a.zip"]);
     assert_eq!(
-        argv(&unzip_extract(z, &m, d).unwrap()),
+        argv(&unzip_extract(z, &m, &[], d).unwrap()),
         ["-o", "-qq", "/p/a.zip", "x/y.clap", "x/z.so", "-d", "/out"]
     );
     let deb = Path::new("/p/a.deb");
@@ -201,7 +201,7 @@ fn archive_builders_argv_is_exact() {
     let s = Path::new("/p/a.7z");
     assert_eq!(argv(&sevenz_list(s)), ["l", "-slt", "/p/a.7z"]);
     assert_eq!(
-        argv(&sevenz_extract(s, &m, d).unwrap()),
+        argv(&sevenz_extract(s, &m, &[], d).unwrap()),
         ["x", "-y", "-o/out", "/p/a.7z", "x/y.clap", "x/z.so"]
     );
 }
@@ -245,14 +245,14 @@ fn member_names_are_validated_by_every_extract_builder() {
         assert!(check_member_name(name).is_err(), "{name:?}");
         let m = members(&[name]);
         let (a, d) = (Path::new("a"), Path::new("d"));
-        assert!(tar_extract(a, &m, d).is_err());
-        assert!(unzip_extract(a, &m, d).is_err());
-        assert!(sevenz_extract(a, &m, d).is_err());
+        assert!(tar_extract(a, &m, &[], d).is_err());
+        assert!(unzip_extract(a, &m, &[], d).is_err());
+        assert!(sevenz_extract(a, &m, &[], d).is_err());
         assert!(ar_extract(a, name, d).is_err());
     }
     assert!(check_member_name(&"a".repeat(5000)).is_err());
     assert!(
-        tar_extract(Path::new("a"), &[], Path::new("d")).is_err(),
+        tar_extract(Path::new("a"), &[], &[], Path::new("d")).is_err(),
         "no members"
     );
 }
@@ -497,10 +497,10 @@ fn unzip_warning_exit_is_tolerated_only_for_the_stripped_path_warning() {
         Tool::Unzip,
         "echo 'warning:  stripped absolute path spec from /x' >&2; exit 1",
     );
-    let inv = unzip_extract(Path::new("a.zip"), &members(&["x"]), Path::new("d")).unwrap();
+    let inv = unzip_extract(Path::new("a.zip"), &members(&["x"]), &[], Path::new("d")).unwrap();
     assert!(run(fake.inv(inv)).is_ok());
     let fake = FakeTools::new().script(Tool::Unzip, "echo 'error: oops' >&2; exit 1");
-    let inv = unzip_extract(Path::new("a.zip"), &members(&["x"]), Path::new("d")).unwrap();
+    let inv = unzip_extract(Path::new("a.zip"), &members(&["x"]), &[], Path::new("d")).unwrap();
     assert!(matches!(
         run(fake.inv(inv)),
         Err(ToolError::Failed { code: Some(1), .. })
@@ -727,7 +727,7 @@ fn real_tar_lists_and_extracts_only_the_named_member() {
     );
     let dest = work.path().join("out");
     std::fs::create_dir(&dest).unwrap();
-    run(tar_extract(&archive, &members(&["pkg/x.clap"]), &dest).unwrap()).unwrap();
+    run(tar_extract(&archive, &members(&["pkg/x.clap"]), &[], &dest).unwrap()).unwrap();
     assert_eq!(std::fs::read(dest.join("pkg/x.clap")).unwrap(), b"CLAP");
     assert!(!dest.join("pkg/other.txt").exists());
 }
@@ -805,7 +805,7 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 /// A zip of stored (name, content, unix mode) entries.
-fn zip_bytes(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
+pub(crate) fn zip_bytes(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, data, mode) in files {
@@ -869,7 +869,7 @@ fn real_unzip_lists_and_extracts_only_the_named_member() {
     );
     let dest = work.path().join("out");
     std::fs::create_dir(&dest).unwrap();
-    run(unzip_extract(&archive, &members(&["pkg/x.clap"]), &dest).unwrap()).unwrap();
+    run(unzip_extract(&archive, &members(&["pkg/x.clap"]), &[], &dest).unwrap()).unwrap();
     assert_eq!(std::fs::read(dest.join("pkg/x.clap")).unwrap(), b"CLAP");
     assert!(!dest.join("pkg/o.txt").exists());
 }
@@ -896,7 +896,7 @@ fn real_sevenz_lists_and_extracts() {
     );
     let dest = work.path().join("out");
     std::fs::create_dir(&dest).unwrap();
-    run(sevenz_extract(&archive, &members(&["s/a.txt"]), &dest).unwrap()).unwrap();
+    run(sevenz_extract(&archive, &members(&["s/a.txt"]), &[], &dest).unwrap()).unwrap();
     assert_eq!(std::fs::read(dest.join("s/a.txt")).unwrap(), b"hi\n");
 }
 
@@ -935,4 +935,27 @@ fn only_tools_rs_spawns_processes() {
             panic!("{rel} spawns a process; route it through web_catalog::tools");
         }
     }
+}
+
+#[test]
+fn a_directory_is_named_alone_to_each_extractor() {
+    let (a, d) = (Path::new("/p/a"), Path::new("/out"));
+    let files = members(&["x/y.clap"]);
+    let dirs = members(&["x/B.clap"]);
+    let inv = tar_extract(a, &files, &dirs, d).unwrap();
+    let tar = argv(&inv);
+    assert_eq!(&tar[tar.len() - 2..], ["x/y.clap", "x/B.clap"]);
+    let inv = unzip_extract(a, &files, &dirs, d).unwrap();
+    let zip = argv(&inv);
+    assert_eq!(
+        zip,
+        ["-o", "-qq", "/p/a", "x/y.clap", "x/B.clap/*", "-d", "/out"]
+    );
+    let inv = sevenz_extract(a, &files, &dirs, d).unwrap();
+    let sevenz = argv(&inv);
+    assert_eq!(
+        sevenz,
+        ["x", "-y", "-o/out", "/p/a", "x/y.clap", "x/B.clap"]
+    );
+    assert!(unzip_extract(a, &[], &members(&["x/B[1].clap"]), d).is_err());
 }
