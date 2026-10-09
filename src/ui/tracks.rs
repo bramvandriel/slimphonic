@@ -169,35 +169,28 @@ fn tracks_separator_rect(
     egui::Rect::from_x_y_ranges(right - width..=right, y)
 }
 
-/// The +/- height buttons on a selected row (plan 2.5): small dark,
-/// see-through pills with a grey glyph at the lane's right edge, centred
-/// on the row's Standard-height band so they stay put when it expands.
-const HEIGHT_BUTTON_SIZE: egui::Vec2 = egui::vec2(18.0, 12.0);
-/// Between the two buttons, and from the last one to the lane's edge.
-const HEIGHT_BUTTON_GAP: f32 = 3.0;
+/// The +/- height buttons on a selected row: two small circles stacked at
+/// the lane's right edge (plus above minus), centred on the row's Standard
+/// band so they stay put when it expands.
+const HEIGHT_BUTTON_DIAMETER: f32 = crate::ui::widgets::KnobSize::S.px();
+/// Between the two circles, and from them to the lane's edge.
+const HEIGHT_BUTTON_GAP: f32 = 2.0;
 const HEIGHT_BUTTON_MARGIN: f32 = 4.0;
-/// Black at this alpha (of 255): dark on any lane, the clips still
-/// showing through.
-const HEIGHT_BUTTON_FILL_ALPHA: u8 = 150;
-const HEIGHT_BUTTON_FILL_HOVER_ALPHA: u8 = 210;
-const HEIGHT_BUTTON_GLYPH: egui::Color32 = egui::Color32::from_gray(165);
-const HEIGHT_BUTTON_GLYPH_HOVER: egui::Color32 = egui::Color32::from_gray(225);
-/// The glyph's half-length and stroke width.
-const HEIGHT_BUTTON_GLYPH_HALF: f32 = 3.5;
-const HEIGHT_BUTTON_GLYPH_WIDTH: f32 = 1.5;
 
-/// The height buttons' rects for a row whose lane ends at `right` and
-/// whose Standard band is centred on `centre_y`, left to right in `steps`
-/// order (minus before plus).
-fn height_button_rects(right: f32, centre_y: f32, count: usize) -> Vec<egui::Rect> {
-    let w = HEIGHT_BUTTON_SIZE.x;
-    (0..count)
-        .map(|k| {
-            let from_right = (count - 1 - k) as f32 * (w + HEIGHT_BUTTON_GAP);
-            let max_x = right - HEIGHT_BUTTON_MARGIN - from_right;
-            egui::Rect::from_center_size(egui::pos2(max_x - w / 2.0, centre_y), HEIGHT_BUTTON_SIZE)
-        })
-        .collect()
+/// The rect of `step`'s button for a row whose lane ends at `right` and
+/// whose Standard band is centred on `centre_y`. Each step has its own
+/// slot, so minus stays put when plus is gone (Expanded).
+fn height_button_rect(right: f32, centre_y: f32, step: HeightStep) -> egui::Rect {
+    let d = HEIGHT_BUTTON_DIAMETER;
+    let offset = (d + HEIGHT_BUTTON_GAP) / 2.0;
+    let dy = match step {
+        HeightStep::Larger => -offset,
+        HeightStep::Smaller => offset,
+    };
+    egui::Rect::from_center_size(
+        egui::pos2(right - HEIGHT_BUTTON_MARGIN - d / 2.0, centre_y + dy),
+        egui::vec2(d, d),
+    )
 }
 
 /// A height button's hover text.
@@ -216,8 +209,8 @@ const FOLD_TRIANGLE_X: f32 = 10.0;
 const FOLD_TRIANGLE_HALF: f32 = 4.0;
 /// The folded count's left edge, from the triangle's centre.
 const FOLD_COUNT_GAP: f32 = 7.0;
-const FOLD_GLYPH: egui::Color32 = HEIGHT_BUTTON_GLYPH;
-const FOLD_GLYPH_HOVER: egui::Color32 = HEIGHT_BUTTON_GLYPH_HOVER;
+const FOLD_GLYPH: egui::Color32 = egui::Color32::from_gray(165);
+const FOLD_GLYPH_HOVER: egui::Color32 = egui::Color32::from_gray(225);
 
 /// The fold triangle's points around `centre`: pointing right when
 /// `folded`, down when open.
@@ -6327,12 +6320,29 @@ mod central_panel_smoke_tests {
         let minus = |i: usize| height_button(&fresh, ids[i], Smaller).unwrap();
         let (row0, lane0) = probe.rows[0];
         assert!(lane0.contains_rect(minus(0)) && minus(0).right() < lane0.right());
-        assert!(minus(0).left() > height_button(&fresh, ids[0], Larger).unwrap().left() - 30.0);
-        assert_eq!(minus(0).center().y, row0.center().y);
+        assert!(row0.contains_rect(minus(0)));
         assert_eq!(
             minus(2).center().y - probe.rows[2].0.top(),
             minus(0).center().y - row0.top()
         );
+        // Round, stacked, plus above minus with the gap between.
+        let plus0 = height_button(&fresh, ids[0], Larger).unwrap();
+        let d = HEIGHT_BUTTON_DIAMETER;
+        for r in [plus0, minus(0)] {
+            assert_eq!((r.width(), r.height()), (d, d));
+        }
+        assert!(d >= 14.0);
+        assert_eq!(plus0.center().x, minus(0).center().x);
+        assert_eq!(minus(0).top() - plus0.bottom(), HEIGHT_BUTTON_GAP);
+        // The stack fits the Standard band.
+        assert!(minus(0).bottom() - plus0.top() <= app.track_layout_config.standard_height);
+        // Each glyph is centred on its circle.
+        for (step, r) in [(Larger, plus0), (Smaller, minus(0))] {
+            let galley: Option<egui::Rect> =
+                fresh.data(|dt| dt.get_temp(egui::Id::new(("height_glyph_probe", ids[0], step))));
+            let galley = galley.expect("glyph probe");
+            assert!((galley.center() - r.center()).length() < 0.5);
+        }
 
         // Minus on the Standard row: both selected tracks collapse.
         let depth = app.app_undo_stack.len();

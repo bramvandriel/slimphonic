@@ -139,6 +139,58 @@ pub(crate) fn daw_toggle_button(
     ui.add_sized(button_size, egui::Button::new(text).fill(fill))
 }
 
+/// A small hand-painted round button (a `+`/`-` step) in `rect`, whose
+/// bounding square is also the hit area. Pill colours: the extreme-bg
+/// fill, the hovered fill under the pointer; `enabled == false` dims it
+/// and ignores presses. The glyph is centred from its measured galley.
+pub(crate) fn round_step_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    glyph: &str,
+    enabled: bool,
+) -> egui::Response {
+    let sense = if enabled {
+        egui::Sense::click_and_drag()
+    } else {
+        egui::Sense::hover()
+    };
+    let response = ui.interact(rect, id, sense);
+    let visuals = ui.visuals().clone();
+    let hovered = enabled && response.hovered();
+    let fill = if hovered {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.extreme_bg_color
+    };
+    let stroke = if hovered {
+        visuals.widgets.hovered.bg_stroke
+    } else {
+        visuals.widgets.noninteractive.bg_stroke
+    };
+    let text_color = if enabled {
+        visuals.text_color()
+    } else {
+        visuals.text_color().gamma_multiply(0.4)
+    };
+    let galley = ui.painter().layout_no_wrap(
+        glyph.to_owned(),
+        egui::FontId::proportional(crate::UI_FONT_SIZE - 3.0),
+        text_color,
+    );
+    let galley_rect = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+    let painter = ui.painter();
+    painter.circle(rect.center(), rect.width() / 2.0, fill, stroke);
+    painter.galley(galley_rect.min, galley, text_color);
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(response.id.with("round_step_glyph"), galley_rect));
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
+}
+
 #[cfg(test)]
 mod tests {
     /// The glyphs used must draw under the app's real font setup.

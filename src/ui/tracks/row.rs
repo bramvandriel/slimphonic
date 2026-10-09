@@ -10,6 +10,7 @@ use super::*;
 use crate::app_inputs::ActiveTake;
 use crate::audio_input::{InputChannels, InputSource};
 use crate::track_selection::{ClickMods, RowVisual};
+use crate::ui::widgets::round_step_button;
 use std::collections::HashMap;
 
 /// A selecting click on row `i`: Shift adds the range, Ctrl/Cmd toggles.
@@ -511,56 +512,35 @@ pub(super) fn draw_height_buttons(
     state: HeightState,
     row: &mut RowCtx<'_>,
 ) {
-    let steps = state.height_buttons();
     let band_height = row.layout_config.standard_height.min(rect.height());
-    let rects = height_button_rects(rect.right(), rect.top() + band_height / 2.0, steps.len());
-    for (&step, button) in steps.iter().zip(rects) {
-        let response = ui.interact(
+    let centre_y = rect.top() + band_height / 2.0;
+    for &step in state.height_buttons() {
+        let button = height_button_rect(rect.right(), centre_y, step);
+        let glyph = if step == HeightStep::Larger {
+            "+"
+        } else {
+            "\u{2212}"
+        };
+        let response = round_step_button(
+            ui,
             button,
             ui.id().with(("height_button", track.id, step)),
-            egui::Sense::click_and_drag(),
-        );
-        let hovered = response.hovered();
-        let painter = ui.painter();
-        let alpha = if hovered {
-            HEIGHT_BUTTON_FILL_HOVER_ALPHA
-        } else {
-            HEIGHT_BUTTON_FILL_ALPHA
-        };
-        painter.rect_filled(
-            button,
-            button.height() / 2.0,
-            egui::Color32::from_black_alpha(alpha),
-        );
-        let glyph = egui::Stroke::new(
-            HEIGHT_BUTTON_GLYPH_WIDTH,
-            if hovered {
-                HEIGHT_BUTTON_GLYPH_HOVER
-            } else {
-                HEIGHT_BUTTON_GLYPH
-            },
-        );
-        let c = button.center();
-        let half = HEIGHT_BUTTON_GLYPH_HALF;
-        painter.line_segment(
-            [c - egui::vec2(half, 0.0), c + egui::vec2(half, 0.0)],
             glyph,
+            true,
         );
-        if step == HeightStep::Larger {
-            painter.line_segment(
-                [c - egui::vec2(0.0, half), c + egui::vec2(0.0, half)],
-                glyph,
-            );
-        }
-        if hovered {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
         #[cfg(test)]
         ui.ctx().data_mut(|d| {
+            let galley = d.get_temp::<egui::Rect>(response.id.with("round_step_glyph"));
             d.insert_temp(
                 egui::Id::new(("height_button_probe", track.id, step)),
                 button,
-            )
+            );
+            if let Some(galley) = galley {
+                d.insert_temp(
+                    egui::Id::new(("height_glyph_probe", track.id, step)),
+                    galley,
+                );
+            }
         });
         let response = response.on_hover_text(height_button_tooltip(step, state));
         if response.clicked() {
