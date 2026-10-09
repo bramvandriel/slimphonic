@@ -891,3 +891,12 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Homepage, Source and the licence link open your browser; Vital's
   inspector shows the link paragraph with one button.
 - [ ] Shrink the window: the text wraps, the button row stays reachable.
+
+## Web catalogue C9: one row per plugin across formats (2026-10-09)
+
+- [ ] Instruments tab: Surge XT appears once (the CLAP), no second
+  "Discovered" VST3 row; Effects tab and the effect picker list Surge XT
+  Effects once; Change Instrument lists Surge XT once. Vital unchanged.
+- [ ] Note: the smoke run after this unit showed 1-7 xruns that tracked the
+  machine's load average (0 at idle); the unit touches no audio code. If
+  you hear dropouts on an idle machine, say so.
