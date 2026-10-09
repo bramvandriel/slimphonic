@@ -3460,10 +3460,15 @@ mod effects_grouping_tests {
             ("EQ and filters", &["Slim Parametric EQ"]),
             (
                 "Dynamics",
-                &["Slim Compressor", "Slim Gate", "Slim Limiter"],
+                &[
+                    "Slim Compressor",
+                    "Slim Gate",
+                    "Slim Limiter",
+                    "Slim Wummsgeber",
+                ],
             ),
             ("Distortion", &["Slim Saturation"]),
-            ("Utility and mixing", &["Slim Recorder", "Slim Wummsgeber"]),
+            ("Utility and mixing", &["Slim Recorder"]),
         ];
         for (i, (group, names)) in expected.iter().enumerate() {
             let top = header_y(group);

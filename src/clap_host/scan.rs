@@ -440,7 +440,7 @@ mod tests {
             ("Slim Parametric EQ", Some("equalizer")),
             ("Slim Saturation", Some("distortion")),
             ("Slim Recorder", Some("utility")),
-            ("Slim Wummsgeber", Some("utility")),
+            ("Slim Wummsgeber", Some("compressor")),
             ("Slim Drum Kit", Some("drum-machine")),
             ("Slim Sampler", Some("sampler")),
             ("Slim Luthier", Some("synthesizer")),
