@@ -61,6 +61,8 @@ pub(crate) enum Tool {
     Unzip,
     Ar,
     SevenZ,
+    /// This executable, re-run as the plugin probe child. Not in `ALL`: it is always present.
+    SelfExe,
 }
 
 impl Tool {
@@ -73,6 +75,7 @@ impl Tool {
             Tool::Unzip => "unzip",
             Tool::Ar => "ar",
             Tool::SevenZ => "7z",
+            Tool::SelfExe => "slimphonic",
         }
     }
 
@@ -82,6 +85,7 @@ impl Tool {
         match self {
             Tool::Curl | Tool::Tar | Tool::Ar => "--version",
             Tool::Unzip | Tool::SevenZ => "-h",
+            Tool::SelfExe => "--version",
         }
     }
 }
@@ -160,6 +164,10 @@ pub(crate) struct Invocation {
     pub path: Option<OsString>,
     pub stdout_cap: usize,
     pub stderr_cap: usize,
+    /// An explicit program instead of a `$PATH` lookup of `tool`.
+    pub program: Option<PathBuf>,
+    /// Extra variables on top of the clean environment (the probe's one variable).
+    pub env: Vec<(OsString, OsString)>,
 }
 
 impl Invocation {
@@ -177,7 +185,25 @@ impl Invocation {
             path: None,
             stdout_cap: CAPTURE_CAP,
             stderr_cap: CAPTURE_CAP,
+            program: None,
+            env: Vec::new(),
         }
+    }
+
+    /// Runs `program` itself (this executable, for the plugin probe).
+    pub(crate) fn for_program<I, S>(program: PathBuf, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        let mut inv = Invocation::new(Tool::SelfExe, args);
+        inv.program = Some(program);
+        inv
+    }
+
+    pub(crate) fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.env.push((key.into(), value.into()));
+        self
     }
 
     pub(crate) fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -363,13 +389,16 @@ fn spawn_drain<R: Read + Send + 'static>(mut reader: R, cap: usize) -> JoinHandl
 }
 
 /// `run` without the exit-code check: the caller reads the status itself.
-fn run_raw(inv: Invocation) -> Result<Output, ToolError> {
+pub(crate) fn run_raw(inv: Invocation) -> Result<Output, ToolError> {
     let tool = inv.tool;
     let path = match &inv.path {
         Some(p) => p.clone(),
         None => std::env::var_os("PATH").unwrap_or_default(),
     };
-    let program = which_in(tool, &path).ok_or(ToolError::NotFound(tool))?;
+    let program = match &inv.program {
+        Some(p) => p.clone(),
+        None => which_in(tool, &path).ok_or(ToolError::NotFound(tool))?,
+    };
 
     let mut cmd = Command::new(program);
     cmd.args(&inv.args)
@@ -387,6 +416,9 @@ fn run_raw(inv: Invocation) -> Result<Output, ToolError> {
         if let Some(value) = std::env::var_os(name) {
             cmd.env(name, value);
         }
+    }
+    for (key, value) in &inv.env {
+        cmd.env(key, value);
     }
     if let Some(cwd) = &inv.cwd {
         cmd.current_dir(cwd);

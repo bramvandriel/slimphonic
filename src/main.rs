@@ -2467,6 +2467,10 @@ mod last_touched_parameter_tests {
 }
 
 fn main() -> eframe::Result<()> {
+    // The plugin probe child: no window, no audio, no settings (`web_catalog/probe.rs`).
+    if let Some(code) = web_catalog::probe::child_mode_entry() {
+        std::process::exit(code);
+    }
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 750.0]),
         ..Default::default()

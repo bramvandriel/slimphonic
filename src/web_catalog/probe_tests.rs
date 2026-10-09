@@ -1,0 +1,176 @@
+use std::path::{Path, PathBuf};
+
+use super::probe::*;
+use super::tools::Invocation;
+
+/// The child half of the end-to-end tests. `probe()` re-executes the running executable, which
+/// here is the test binary, with `SLIMPHONIC_PROBE` set and this test as its only filter (see
+/// `child_args`); `main()` is not involved. With the variable unset (every normal run) this
+/// does nothing; with it set it does the child's work, prints the JSON line and exits before
+/// the harness prints anything else.
+#[test]
+fn probe_child_entry() {
+    if let Some(code) = child_mode_entry() {
+        std::process::exit(code);
+    }
+}
+
+fn bundled_claps() -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins");
+    let mut found = Vec::new();
+    for dir in std::fs::read_dir(&root).unwrap().flatten() {
+        let Ok(files) = std::fs::read_dir(dir.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let p = file.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("clap") && p.is_file() {
+                found.push(p);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("slimphonic_probe_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn every_bundled_clap_probes_ok_in_process() {
+    let claps = bundled_claps();
+    assert!(claps.len() >= 10, "found the committed plugins");
+    for path in claps {
+        let doc: serde_json::Value = serde_json::from_str(&run_child(&path)).unwrap();
+        assert_eq!(doc["ok"], true, "{}: {doc}", path.display());
+        let plugins = doc["plugins"].as_array().unwrap();
+        assert!(!plugins.is_empty(), "{}", path.display());
+        let id = plugins[0]["id"].as_str().unwrap();
+        assert!(id.starts_with("com.slimphonic."), "{id}");
+    }
+}
+
+#[test]
+fn a_non_library_is_rejected_with_a_reason() {
+    let dir = temp_dir("notlib");
+    for name in ["junk.clap", "junk.so", "junk.txt"] {
+        let file = dir.join(name);
+        std::fs::write(&file, b"this is not an ELF file").unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&run_child(&file)).unwrap();
+        assert_eq!(doc["ok"], false, "{name}");
+        assert!(!doc["error"].as_str().unwrap().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn the_parent_probes_a_bundled_plugin_through_a_child_process() {
+    let path = bundled_claps().remove(0);
+    match probe(&path) {
+        ProbeResult::Ok(plugins) => {
+            assert!(!plugins.is_empty());
+            assert!(plugins[0].id.starts_with("com.slimphonic."), "{plugins:?}");
+            assert!(!plugins[0].name.is_empty());
+        }
+        other => panic!("expected Ok, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_parent_reports_a_non_library_as_rejected() {
+    let dir = temp_dir("rejected");
+    let file = dir.join("junk.clap");
+    std::fs::write(&file, b"not a library").unwrap();
+    assert!(matches!(probe(&file), ProbeResult::Rejected(why) if !why.is_empty()));
+}
+
+const CRASHING_ENTRY: &str = r#"
+#include <stdint.h>
+#include <stdlib.h>
+typedef struct { uint32_t major, minor, revision; } version_t;
+typedef struct {
+    version_t clap_version;
+    int (*init)(const char *plugin_path);
+    void (*deinit)(void);
+    const void *(*get_factory)(const char *factory_id);
+} entry_t;
+static int init(const char *p) { (void)p; abort(); }
+static void deinit(void) {}
+static const void *get_factory(const char *id) { (void)id; return 0; }
+const entry_t clap_entry = { {1, 2, 0}, init, deinit, get_factory };
+"#;
+
+#[test]
+fn a_plugin_that_aborts_in_init_is_reported_crashed_and_we_survive() {
+    let dir = temp_dir("crash");
+    let source = dir.join("crash.c");
+    let library = dir.join("crash.clap");
+    std::fs::write(&source, CRASHING_ENTRY).unwrap();
+    let cc = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("cc"))
+        .find(|c| c.is_file())
+        .expect("a C compiler (`cc`) is required for the crash-fixture test");
+    let build = Invocation::for_program(
+        cc,
+        [
+            "-shared".as_ref(),
+            "-fPIC".as_ref(),
+            "-o".as_ref(),
+            library.as_os_str(),
+            source.as_os_str(),
+        ] as [&std::ffi::OsStr; 5],
+    )
+    .with_timeout(std::time::Duration::from_secs(60));
+    super::tools::run(build).expect("compiling the crash fixture");
+
+    match probe(&library) {
+        ProbeResult::Crashed { signal_or_code } => {
+            assert!(signal_or_code.is_some());
+            assert!(ProbeResult::Crashed { signal_or_code }
+                .to_string()
+                .contains("crashed while loading"));
+        }
+        other => panic!("expected Crashed, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_quarantine_marker_round_trips() {
+    let dir = temp_dir("quarantine");
+    let q = Quarantine::new(dir.join("quarantine"));
+    let a = Path::new("/home/x/.clap/Some Plugin.clap");
+    let b = Path::new("/home/x/.clap/Other.clap");
+
+    assert!(q.pending().is_empty());
+    let guard = q.arm(a).unwrap();
+    assert_eq!(q.pending(), vec![a.to_path_buf()]);
+    drop(guard);
+    assert!(
+        q.pending().is_empty(),
+        "the finished load removes its marker"
+    );
+
+    // A crash leaves the marker behind: simulate it by leaking the guard.
+    std::mem::forget(q.arm(a).unwrap());
+    std::mem::forget(q.arm(b).unwrap());
+    assert_eq!(q.pending().len(), 2);
+    q.clear(a);
+    assert_eq!(q.pending(), vec![b.to_path_buf()]);
+    q.clear(b);
+    assert!(q.pending().is_empty());
+}
+
+#[test]
+fn display_texts_are_status_bar_ready() {
+    assert_eq!(
+        ProbeResult::Crashed {
+            signal_or_code: None
+        }
+        .to_string(),
+        "crashed while loading"
+    );
+    assert!(ProbeResult::TimedOut.to_string().contains("20 seconds"));
+}

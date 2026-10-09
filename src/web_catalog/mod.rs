@@ -6,7 +6,10 @@
 #![allow(dead_code)]
 
 pub(crate) mod manifest;
+pub(crate) mod probe;
 pub(crate) mod tools;
 
+#[cfg(test)]
+mod probe_tests;
 #[cfg(test)]
 mod tools_tests;
