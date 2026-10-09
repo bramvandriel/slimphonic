@@ -1057,3 +1057,11 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   an Instrument lane and back.
 - [ ] The Group's name button: no instrument picker; right-click shows the
   Group menu. A Group with no instrument has none of the lane gestures.
+
+## Web catalogue: DPF-Plugins install fixed (2026-10-09)
+
+- [ ] Install DPF-Plugins: it completes (ProM.clap is a folder with thousands
+  of preset files, some named with [ ]; the installer now extracts a bundle
+  folder by its name alone). 15 plugins appear under Effects / Instruments;
+  only one of 3BandEQ / 3BandSplitter / PingPongPan / MVerb shows (they
+  share one id upstream).
