@@ -1935,7 +1935,10 @@ fn draw_effect_chain_ui(
         // Only once the row overflows; a few effects that fit show no bar.
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded);
     if pan_delta_x != 0.0 {
-        let scroll_id = ui.make_persistent_id(scroll_id_salt);
+        // `ScrollArea::id_salt` hashes its salt into an `Id` before
+        // `make_persistent_id`, so the same two steps find its state; the raw
+        // tuple finds nothing and the pan restarted from 0 every frame.
+        let scroll_id = ui.make_persistent_id(egui::Id::new(scroll_id_salt));
         let current_offset = egui::scroll_area::State::load(ui.ctx(), scroll_id)
             .map(|s| s.offset.x)
             .unwrap_or(0.0);
@@ -3953,6 +3956,94 @@ mod knob_taper_tests {
             drawn, seeded,
             "no knob changed the taper the panel declared"
         );
+    }
+
+    /// A middle-drag over an overflowing effect row pans it and the offset
+    /// stays put after release and across idle frames.
+    #[test]
+    fn a_middle_drag_pans_the_effect_row_and_it_stays() {
+        let effects: Vec<_> = crate::clap_host::scan_plugins()
+            .into_iter()
+            .filter(|p| !p.is_instrument() && p.plugin_id.starts_with("com.slimphonic."))
+            .take(8)
+            .collect();
+        assert!(effects.len() >= 6, "needs 6 bundled effects");
+        let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Bus);
+        let handle = app.tracks[idx].track.clone();
+        for info in effects {
+            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)), None);
+        }
+        let ctx = crate::fonts::context();
+        let chain = &handle.effects;
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| -> f32 {
+            time += 0.016;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 400.0),
+                )),
+                events,
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut read = 0.0;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_effect_chain_ui(
+                        ui,
+                        chain,
+                        &mut None,
+                        egui::Color32::WHITE,
+                        None,
+                        None,
+                        false,
+                        &[],
+                    );
+                    let id = ui.make_persistent_id(egui::Id::new((
+                        "effect_chain_scroll",
+                        chain as *const effects::EffectChain as usize,
+                    )));
+                    read = egui::scroll_area::State::load(ctx, id)
+                        .map(|s| s.offset.x)
+                        .unwrap_or(0.0);
+                });
+            });
+            read
+        };
+        let at = egui::pos2(300.0, 60.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Middle,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![]);
+        frame(vec![button(at, true)]);
+        let mut last = 0.0;
+        for step in 1..=6 {
+            let pos = egui::pos2(at.x - 40.0 * step as f32, at.y);
+            last = frame(vec![egui::Event::PointerMoved(pos)]);
+            eprintln!("drag {step}: offset {last}");
+        }
+        assert!(last > 100.0, "the drag panned the row: {last}");
+        let end = egui::pos2(at.x - 240.0, at.y);
+        let released = frame(vec![button(end, false)]);
+        eprintln!("released: {released}");
+        assert!(
+            released >= last - 1.0,
+            "release kept the offset: {released} vs {last}"
+        );
+        for _ in 0..2 {
+            let idle = frame(vec![]);
+            eprintln!("idle: {idle}");
+            assert!(
+                idle >= last - 1.0,
+                "idle frame kept the offset: {idle} vs {last}"
+            );
+        }
     }
 
     #[test]
