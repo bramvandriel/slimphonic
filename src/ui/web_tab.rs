@@ -5,9 +5,9 @@
 //!
 //! `plans/20261009.WebPluginCatalog.md` section 2.6.
 
-use super::file_browser::{open_url, selectable_row, LeftTab};
+use super::file_browser::{begin_plugin_drag, open_url, selectable_row, LeftTab};
 use super::list_click::list_click;
-use crate::app_web_catalog::{EntryStatus, JobState};
+use crate::app_web_catalog::{draggable_plugins, EntryStatus, JobState};
 use crate::theme;
 use crate::ui::icons;
 use crate::web_catalog::install::CONFIRM_BYTES;
@@ -222,6 +222,9 @@ struct Row {
     progress: Option<f32>,
     actions: Vec<RowAction>,
     on_double_click: Option<RowAction>,
+    /// The scanned plugins an installed entry can be dragged onto a track as; the row drags
+    /// the first.
+    plugins: Vec<crate::AnyPluginInfo>,
 }
 
 fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
@@ -249,6 +252,7 @@ fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
         progress,
         actions: row_actions(&status),
         on_double_click: double_click_action(&status),
+        plugins: draggable_plugins(entry, &status, &app.available_plugins),
     }
 }
 
@@ -287,7 +291,11 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool, active: bool) -> (egui
         let height = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), height),
-            egui::Sense::click(),
+            if row.plugins.is_empty() {
+                egui::Sense::click()
+            } else {
+                egui::Sense::click_and_drag()
+            },
         );
         let right_width = if let Some(text) = &row.link_button {
             let pad = 2.0 * ui.spacing().button_padding.x;
@@ -375,6 +383,7 @@ pub(super) fn draw_web_tab(ui: &mut egui::Ui, app: &mut SlimphonicApp) {
 
     let active = app.browser_active;
     let mut intents: Vec<Intent> = Vec::new();
+    let mut drag = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, true])
         .id_salt("web_scroll")
@@ -397,16 +406,19 @@ pub(super) fn draw_web_tab(ui: &mut egui::Ui, app: &mut SlimphonicApp) {
                     }
                     ui.strong(heading);
                     for row in group {
-                        draw_one(ui, row, selected, active, &mut intents);
+                        draw_one(ui, row, selected, active, &mut intents, &mut drag);
                     }
                 }
             } else {
                 for row in &rows {
-                    draw_one(ui, row, selected, active, &mut intents);
+                    draw_one(ui, row, selected, active, &mut intents, &mut drag);
                 }
             }
         });
 
+    if drag.is_some() {
+        app.dragging = drag;
+    }
     for intent in intents {
         match intent {
             Intent::Select(id) => app.web_tab.selected_entry = Some(id),
@@ -423,10 +435,14 @@ fn draw_one(
     selected: &Option<String>,
     active: bool,
     intents: &mut Vec<Intent>,
+    drag: &mut Option<crate::DragPayload>,
 ) {
     let is_selected = selected.as_deref() == Some(row.id.as_str());
     let (response, button_clicked) = draw_row(ui, row, is_selected, active);
     let response = response.on_hover_text(&row.hover);
+    if let Some(first) = row.plugins.first() {
+        begin_plugin_drag(&response, first, drag);
+    }
     if button_clicked {
         intents.push(Intent::Do(row.id.clone(), RowAction::OpenLink));
     } else {
@@ -457,6 +473,23 @@ fn draw_one(
     if let Some(fraction) = row.progress {
         draw_download_bar(ui, fraction);
     }
+    if is_selected && has_plugin_chips(&row.plugins) {
+        // Here and not in the inspector: that is its own OS window, and a drag started in
+        // one never reaches the main window's drop handling.
+        ui.horizontal_wrapped(|ui| {
+            for plugin in &row.plugins {
+                let chip = egui::Button::new(egui::RichText::new(plugin.name()).small())
+                    .sense(egui::Sense::click_and_drag());
+                let response = ui.add(chip).on_hover_text("Drag onto a track");
+                begin_plugin_drag(&response, plugin, drag);
+            }
+        });
+    }
+}
+
+/// Only an entry with several plugins gets a chip per plugin; one plugin drags from its row.
+fn has_plugin_chips(plugins: &[crate::AnyPluginInfo]) -> bool {
+    plugins.len() > 1
 }
 
 pub(super) fn apply(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, action: RowAction) {
@@ -819,5 +852,116 @@ mod tests {
         let t = texts(&mut app, &ctx);
         assert!(t.iter().any(|s| s.starts_with(&name)), "{t:?}");
         assert!(!t.iter().any(|s| s == "Instruments" || s == "Both"));
+    }
+}
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn clap(id: &str, name: &str) -> crate::AnyPluginInfo {
+        crate::AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+            plugin_id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        }))
+    }
+
+    /// One frame of the Web tab with `events`; returns the position of the first text that
+    /// starts with `find`.
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut SlimphonicApp,
+        events: Vec<egui::Event>,
+        find: &str,
+    ) -> Option<egui::Pos2> {
+        fn walk(shape: &egui::Shape, find: &str, out: &mut Option<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with(find) && out.is_none() => {
+                    *out = Some(t.pos + egui::vec2(8.0, 6.0));
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, find, out)),
+                _ => {}
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 1400.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+        let mut found = None;
+        output
+            .shapes
+            .iter()
+            .for_each(|c| walk(&c.shape, find, &mut found));
+        found
+    }
+
+    fn drag_from(app: &mut SlimphonicApp, ctx: &egui::Context, find: &str) {
+        let at = frame(ctx, app, vec![], find).expect("the row is drawn");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(ctx, app, vec![egui::Event::PointerMoved(at)], find);
+        frame(ctx, app, vec![button(true)], find);
+        for step in 1..=3 {
+            let to = at + egui::vec2(10.0 * step as f32, 0.0);
+            frame(ctx, app, vec![egui::Event::PointerMoved(to)], find);
+        }
+    }
+
+    fn setup(scanned: Vec<crate::AnyPluginInfo>) -> (egui::Context, SlimphonicApp) {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Web;
+        app.web_tab.show_all = true;
+        app.available_plugins = scanned;
+        app.web_catalog.set_scanned(&app.available_plugins);
+        (ctx, app)
+    }
+
+    #[test]
+    fn dragging_an_installed_row_starts_the_browsers_plugin_drag() {
+        let dexed = clap("com.digital-suburban.dexed", "Dexed");
+        let (ctx, mut app) = setup(vec![dexed.clone()]);
+        drag_from(&mut app, &ctx, "Dexed");
+        assert!(
+            matches!(&app.dragging, Some(crate::DragPayload::Plugin(p)) if *p == dexed),
+            "dragging was not the scanned plugin"
+        );
+    }
+
+    #[test]
+    fn dragging_a_not_installed_row_starts_nothing() {
+        let (ctx, mut app) = setup(vec![]);
+        drag_from(&mut app, &ctx, "Dexed");
+        assert!(app.dragging.is_none());
+    }
+
+    #[test]
+    fn chips_exist_only_for_multi_plugin_entries() {
+        let one = clap("a", "a");
+        assert!(!has_plugin_chips(&[]));
+        assert!(!has_plugin_chips(std::slice::from_ref(&one)));
+        assert!(has_plugin_chips(&[one.clone(), one]));
+
+        let ids = [
+            "org.surge-synth-team.surge-xt",
+            "org.surge-synth-team.surge-xt-fx",
+        ];
+        let (ctx, mut app) = setup(vec![clap(ids[0], "Chip Synth"), clap(ids[1], "Chip FX")]);
+        app.web_tab.selected_entry = Some("surge-xt".into());
+        frame(&ctx, &mut app, vec![], "Surge");
+        assert!(frame(&ctx, &mut app, vec![], "Chip FX").is_some());
+        app.web_tab.selected_entry = Some("dexed".into());
+        assert!(frame(&ctx, &mut app, vec![], "Chip FX").is_none());
     }
 }

@@ -625,6 +625,54 @@ pub(crate) fn dedupe_formats(
         .collect()
 }
 
+/// The scanned plugins of an installed entry that may be dragged onto a track, in the
+/// entry's id order. A plugin present in both formats yields its CLAP (the manifest's two
+/// id lists are index-aligned); a restart-pending, busy or not-installed entry yields none.
+pub(crate) fn draggable_plugins(
+    entry: &Entry,
+    status: &EntryStatus,
+    available: &[AnyPluginInfo],
+) -> Vec<AnyPluginInfo> {
+    if !matches!(
+        status,
+        EntryStatus::Installed(_)
+            | EntryStatus::UpdateAvailable { .. }
+            | EntryStatus::InstalledBySystem(_)
+            | EntryStatus::InstalledByUser { .. }
+    ) {
+        return Vec::new();
+    }
+    let clap_ids = entry
+        .formats
+        .clap
+        .as_ref()
+        .map_or(&[][..], |c| &c.plugin_ids[..]);
+    let vst3_ids = entry
+        .formats
+        .vst3
+        .as_ref()
+        .map_or(&[][..], |v| &v.class_ids[..]);
+    let find_clap = |id: &str| {
+        available
+            .iter()
+            .find(|p| matches!(p, AnyPluginInfo::Clap(c) if c.plugin_id == id))
+    };
+    let find_vst3 = |id: &str| {
+        available
+            .iter()
+            .find(|p| matches!(p, AnyPluginInfo::Vst3(v) if vst3_class_id_hex(&v.class_id) == id))
+    };
+    (0..clap_ids.len().max(vst3_ids.len()))
+        .filter_map(|i| {
+            clap_ids
+                .get(i)
+                .and_then(|id| find_clap(id))
+                .or_else(|| vst3_ids.get(i).and_then(|id| find_vst3(id)))
+                .cloned()
+        })
+        .collect()
+}
+
 fn vst3_class_id_hex(class_id: &[u8; 16]) -> String {
     class_id.iter().map(|b| format!("{b:02x}")).collect()
 }

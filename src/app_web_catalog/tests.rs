@@ -489,3 +489,140 @@ mod dedupe_tests {
         assert!(dedupe_formats(&[], &aliases()).is_empty());
     }
 }
+
+mod draggable_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::web_catalog::install::Record;
+
+    const CLAP_IDS: [&str; 2] = [
+        "org.surge-synth-team.surge-xt",
+        "org.surge-synth-team.surge-xt-fx",
+    ];
+    const CLASS_IDS: [[u8; 16]; 2] = [
+        [
+            0xab, 0xcd, 0xef, 1, 0x91, 0x82, 0xfa, 0xeb, 0x56, 0x6d, 0x62, 0x41, 0x53, 0x67, 0x58,
+            0x54,
+        ],
+        [
+            0xab, 0xcd, 0xef, 1, 0x91, 0x82, 0xfa, 0xeb, 0x56, 0x6d, 0x62, 0x41, 0x53, 0x46, 0x58,
+            0x54,
+        ],
+    ];
+
+    fn surge() -> Entry {
+        let entry = Catalog::embedded(&mut LoadWarnings::default())
+            .plugins
+            .iter()
+            .find(|e| e.catalog_id == "surge-xt")
+            .cloned()
+            .unwrap();
+        assert_eq!(entry.formats.clap.as_ref().unwrap().plugin_ids, CLAP_IDS);
+        assert_eq!(
+            entry.formats.vst3.as_ref().unwrap().class_ids,
+            [
+                "abcdef019182faeb566d624153675854",
+                "abcdef019182faeb566d624153465854"
+            ]
+        );
+        entry
+    }
+
+    fn clap(id: &str) -> AnyPluginInfo {
+        AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+            plugin_id: id.into(),
+            name: id.into(),
+            ..Default::default()
+        }))
+    }
+
+    fn vst3(class_id: [u8; 16], name: &str) -> AnyPluginInfo {
+        AnyPluginInfo::Vst3(Arc::new(crate::vst3_host::Vst3PluginInfo {
+            so_path: PathBuf::from("/x.vst3"),
+            class_id,
+            name: name.into(),
+            is_instrument: true,
+        }))
+    }
+
+    fn names(list: &[AnyPluginInfo]) -> Vec<String> {
+        list.iter().map(|p| p.name().to_string()).collect()
+    }
+
+    #[test]
+    fn only_a_loadable_installed_state_yields_plugins() {
+        let entry = surge();
+        let scanned = [clap(CLAP_IDS[0])];
+        let record = Record {
+            catalog_id: "surge-xt".into(),
+            version: "1".into(),
+            files: Vec::new(),
+            installed_at: 0,
+        };
+        let job = JobState::Probing;
+        let yields = |s: &EntryStatus| draggable_plugins(&entry, s, &scanned).len();
+        assert_eq!(yields(&EntryStatus::Installed(&record)), 1);
+        assert_eq!(
+            yields(&EntryStatus::InstalledBySystem(PathBuf::from("/x"))),
+            1
+        );
+        assert_eq!(
+            yields(&EntryStatus::InstalledByUser {
+                path: PathBuf::from("/x"),
+                version: None
+            }),
+            1
+        );
+        assert_eq!(
+            yields(&EntryStatus::UpdateAvailable {
+                installed: &record,
+                latest: "2"
+            }),
+            1
+        );
+        for status in [
+            EntryStatus::NotInstalled,
+            EntryStatus::RestartToLoad(&record),
+            EntryStatus::Busy(&job),
+            EntryStatus::LinkOnly("u"),
+            EntryStatus::Quarantined,
+            EntryStatus::NeedsTool(Tool::SevenZ),
+        ] {
+            assert_eq!(yields(&status), 0);
+        }
+    }
+
+    #[test]
+    fn clap_is_preferred_and_the_entrys_id_order_wins() {
+        let entry = surge();
+        let status = EntryStatus::InstalledBySystem(PathBuf::new());
+        let scanned = [
+            clap(CLAP_IDS[1]),
+            vst3(CLASS_IDS[0], "v0"),
+            vst3(CLASS_IDS[1], "v1"),
+            clap(CLAP_IDS[0]),
+            clap("unrelated"),
+        ];
+        assert_eq!(
+            names(&draggable_plugins(&entry, &status, &scanned)),
+            [CLAP_IDS[0], CLAP_IDS[1]]
+        );
+    }
+
+    #[test]
+    fn a_vst3_only_install_yields_its_vst3_in_id_order() {
+        let entry = surge();
+        let status = EntryStatus::InstalledBySystem(PathBuf::new());
+        let scanned = [
+            vst3(CLASS_IDS[1], "v1"),
+            vst3(CLASS_IDS[0], "v0"),
+            clap("other"),
+        ];
+        assert_eq!(
+            names(&draggable_plugins(&entry, &status, &scanned)),
+            ["v0", "v1"]
+        );
+        assert!(draggable_plugins(&entry, &status, &[]).is_empty());
+    }
+}

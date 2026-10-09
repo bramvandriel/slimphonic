@@ -1346,6 +1346,18 @@ pub(super) fn open_url(ctx: &egui::Context, url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Starts the plugin drag (onto a track, the Filters & Effects pane or the track area) when
+/// `response` begins one; shared by the Instruments/Effects rows and the Web tab's.
+pub(super) fn begin_plugin_drag(
+    response: &egui::Response,
+    plugin: &AnyPluginInfo,
+    dragging: &mut Option<DragPayload>,
+) {
+    if response.drag_started() {
+        *dragging = Some(DragPayload::Plugin(plugin.clone()));
+    }
+}
+
 /// One draggable, selectable plugin row, shared by "Discovered" and
 /// "Browse for more". A click selects (the caller updates its state);
 /// the caller classifies the click with `list_click` for the tab's own
@@ -1371,9 +1383,7 @@ fn plugin_row_ui(
         )
         .on_hover_text(plugin.hover_text())
     });
-    if response.drag_started() {
-        *dragging = Some(DragPayload::Plugin(plugin.clone()));
-    }
+    begin_plugin_drag(&response, plugin, dragging);
     let links = plugin.links();
     if !links.is_empty() {
         response.context_menu(|ui| {
