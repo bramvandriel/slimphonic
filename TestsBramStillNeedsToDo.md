@@ -994,3 +994,16 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   sound as before. Say so if one changed audibly.
 - [ ] A project saved with the old knob reads its ±1.0 as ±1 semitone
   (pre-1.0, no migration): re-set the knob where it matters.
+
+## Visual tweaks V6: a Group with an instrument has a MIDI lane (2026-10-09)
+
+- [ ] Group two instruments (Ctrl+G): the Group row gets a real lane. Drop
+  a MIDI clip on it and play: both instruments sound it. Move the clip
+  onto one child: only that child plays it.
+- [ ] Remove the last instrument from the Group: the lane turns back into
+  the transparent placeholder; add one again and the Group's clips return.
+- [ ] Open the Group clip's piano roll and preview: it sounds on the first
+  instrument below the Group. Undo of a placement on the Group works.
+- [ ] Not built: live MIDI / computer keyboard aimed at a selected Group
+  (still only Instrument tracks); the song length still counts a Group's
+  hidden clips.
