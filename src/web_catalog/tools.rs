@@ -25,11 +25,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Entries past this are ignored by every listing parser; callers refuse such archives.
-pub(crate) const MAX_LIST_ENTRIES: usize = 10_000;
+/// Real releases are big: Cardinal 26.02 lists 57 220 members, DPF-Plugins 1.7 lists 17 193,
+/// so the cap sits well above them while still refusing a bomb.
+pub(crate) const MAX_LIST_ENTRIES: usize = 100_000;
 /// Default capture cap for stdout and stderr: enough to explain a failure, no more.
 const CAPTURE_CAP: usize = 8 * 1024;
 /// A 10 000-entry listing at the longest plausible line length fits here.
-const LIST_CAPTURE_CAP: usize = 8 * 1024 * 1024;
+const LIST_CAPTURE_CAP: usize = 32 * 1024 * 1024;
 const MAX_MEMBER_NAME: usize = 4096;
 const POLL: Duration = Duration::from_millis(10);
 const STDERR_TAIL_CHARS: usize = 400;

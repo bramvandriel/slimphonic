@@ -182,8 +182,8 @@ fn the_absolute_total_cap_is_four_gib() {
 }
 
 #[test]
-fn ten_thousand_members_are_too_many() {
-    assert_eq!(MAX_MEMBERS, 10_000);
+fn a_hundred_thousand_members_are_too_many() {
+    assert_eq!(MAX_MEMBERS, 100_000);
     let plugins = globs(&["F.clap"]);
     let mut members = vec![file("F.clap", 1)];
     members.extend((0..MAX_MEMBERS - 2).map(|i| file(&format!("f{i}"), 0)));

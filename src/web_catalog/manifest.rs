@@ -765,7 +765,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 12);
+        assert_eq!(catalog.plugins.len(), 32);
         assert!(catalog
             .plugins
             .iter()
