@@ -558,3 +558,17 @@ fn a_live_note_reaches_the_probe_flagged_is_live_and_a_scheduled_one_does_not() 
         ]
     );
 }
+
+#[test]
+fn the_probe_s_flags_and_modules_reach_the_controls() {
+    let (_effect, controls) = instantiate(&probe_info(), 48_000, 512).expect("loads");
+    let flags = |i: usize| controls[i].meta.flags;
+    assert!(flags(0).automatable() && !flags(0).hidden());
+    assert!(flags(1).hidden());
+    assert!(flags(2).read_only() && !flags(2).automatable());
+    assert!(flags(3).bypass() && flags(3).stepped());
+    assert!(flags(4).periodic());
+    assert!(flags(6).is_enum() && flags(6).stepped());
+    assert_eq!(&*controls[0].meta.module, "Probe/Flags");
+    assert_eq!(&*controls[6].meta.module, "Probe/Enum");
+}

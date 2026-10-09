@@ -252,11 +252,115 @@ pub(crate) fn find_control<'a>(
     controls.iter().find(|c| c.name == name)
 }
 
+/// What a plugin declares about a parameter beyond its range, as a small
+/// bitfield: the generic panel picks its widget from it and the
+/// automation target list leaves out what automation can't drive.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)] // the generic panel and target list read these next
+pub struct ControlFlags(u8);
+
+#[allow(dead_code)]
+impl ControlFlags {
+    const HIDDEN: u8 = 1;
+    const READ_ONLY: u8 = 1 << 1;
+    const BYPASS: u8 = 1 << 2;
+    const PERIODIC: u8 = 1 << 3;
+    const STEPPED: u8 = 1 << 4;
+    const ENUM: u8 = 1 << 5;
+    const AUTOMATABLE: u8 = 1 << 6;
+
+    /// A plain automatable control: what the DAW's own and LADSPA controls are.
+    pub const DEFAULT: Self = Self(Self::AUTOMATABLE);
+
+    /// From a `clap_param_info.flags` word.
+    pub fn from_clap(flags: u32) -> Self {
+        use clap_abi::*;
+        let table = [
+            (CLAP_PARAM_IS_HIDDEN, Self::HIDDEN),
+            (CLAP_PARAM_IS_READONLY, Self::READ_ONLY),
+            (CLAP_PARAM_IS_BYPASS, Self::BYPASS),
+            (CLAP_PARAM_IS_PERIODIC, Self::PERIODIC),
+            (CLAP_PARAM_IS_STEPPED, Self::STEPPED),
+            (CLAP_PARAM_IS_ENUM, Self::ENUM),
+            (CLAP_PARAM_IS_AUTOMATABLE, Self::AUTOMATABLE),
+        ];
+        Self(
+            table
+                .iter()
+                .filter(|(clap, _)| flags & clap != 0)
+                .fold(0, |acc, (_, own)| acc | own),
+        )
+    }
+
+    /// From a VST3 `ParameterInfo.flags` word (kCanAutomate 1, kIsReadOnly 2,
+    /// kIsWrapAround 4, kIsHidden 16, kIsBypass 1 << 16). Step counts are
+    /// left alone: VST3 values are normalized, so a stepped slider would
+    /// need the step count mapped onto 0..1.
+    pub fn from_vst3(flags: i32) -> Self {
+        let table = [
+            (16, Self::HIDDEN),
+            (2, Self::READ_ONLY),
+            (1 << 16, Self::BYPASS),
+            (4, Self::PERIODIC),
+            (1, Self::AUTOMATABLE),
+        ];
+        Self(
+            table
+                .iter()
+                .filter(|(vst, _)| flags & vst != 0)
+                .fold(0, |acc, (_, own)| acc | own),
+        )
+    }
+
+    pub fn hidden(self) -> bool {
+        self.0 & Self::HIDDEN != 0
+    }
+    pub fn read_only(self) -> bool {
+        self.0 & Self::READ_ONLY != 0
+    }
+    pub fn bypass(self) -> bool {
+        self.0 & Self::BYPASS != 0
+    }
+    pub fn periodic(self) -> bool {
+        self.0 & Self::PERIODIC != 0
+    }
+    pub fn stepped(self) -> bool {
+        self.0 & Self::STEPPED != 0
+    }
+    pub fn is_enum(self) -> bool {
+        self.0 & Self::ENUM != 0
+    }
+    pub fn automatable(self) -> bool {
+        self.0 & Self::AUTOMATABLE != 0
+    }
+}
+
+/// A control's declared metadata. The name stays a field on
+/// `EffectControl`; a control's position in its list is its identity
+/// whatever these say (hiding or grouping never renumbers).
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct ControlMeta {
+    /// The plugin's `module` path ("Osc/Filter"); empty when it has none.
+    pub module: Arc<str>,
+    pub flags: ControlFlags,
+}
+
+impl Default for ControlMeta {
+    fn default() -> Self {
+        Self {
+            module: Arc::from(""),
+            flags: ControlFlags::DEFAULT,
+        }
+    }
+}
+
 /// One editable parameter, shared lock-free between the GUI and the
 /// plugin's processor. `Clone` shares the same live cells.
 #[derive(Clone)]
 pub struct EffectControl {
     pub name: String,
+    pub meta: ControlMeta,
     pub value: Arc<AtomicF32>,
     /// Range and declared default (double-click reset); see `min`,
     /// `max`, `default`.
@@ -281,12 +385,18 @@ impl EffectControl {
     pub fn new(name: String, value: Arc<AtomicF32>, min: f32, max: f32, default: f32) -> Self {
         Self {
             name,
+            meta: ControlMeta::default(),
             value,
             range: Arc::new(ControlRange::new(min, max, default)),
             user_controlled: Arc::new(AtomicBool::new(false)),
             gesture_seq: Arc::new(AtomicU32::new(0)),
             override_epoch: Arc::new(AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)),
         }
+    }
+
+    pub fn with_meta(mut self, meta: ControlMeta) -> Self {
+        self.meta = meta;
+        self
     }
 
     pub fn min(&self) -> f32 {
@@ -1917,5 +2027,41 @@ mod chain_mirror_tests {
             s.remove(0);
         });
         assert!(!locked_at_drop.load(Ordering::Relaxed));
+    }
+}
+
+#[cfg(test)]
+mod control_flags_tests {
+    use super::*;
+    use clap_abi::*;
+
+    #[test]
+    fn clap_flags_map_one_to_one() {
+        let f = ControlFlags::from_clap(
+            CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM,
+        );
+        assert!(f.hidden() && f.stepped() && f.is_enum());
+        assert!(!f.read_only() && !f.bypass() && !f.periodic() && !f.automatable());
+        let f = ControlFlags::from_clap(
+            CLAP_PARAM_IS_READONLY | CLAP_PARAM_IS_BYPASS | CLAP_PARAM_IS_PERIODIC,
+        );
+        assert!(f.read_only() && f.bypass() && f.periodic() && !f.hidden());
+        assert!(ControlFlags::from_clap(CLAP_PARAM_IS_AUTOMATABLE).automatable());
+        assert_eq!(ControlFlags::from_clap(0), ControlFlags(0));
+    }
+
+    #[test]
+    fn vst3_flags_map_what_exists_and_a_new_control_is_automatable() {
+        let f = ControlFlags::from_vst3(1 | 2 | 16 | (1 << 16));
+        assert!(f.automatable() && f.read_only() && f.hidden() && f.bypass());
+        assert!(!f.stepped());
+        let control = EffectControl::new(
+            "x".into(),
+            Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+            0.0,
+            1.0,
+            0.0,
+        );
+        assert!(control.meta.flags.automatable());
     }
 }

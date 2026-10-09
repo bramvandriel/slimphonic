@@ -292,13 +292,19 @@ pub(super) unsafe fn load_vst3(
             param_atomics.push(Arc::new(AtomicF32::new(default)));
             // VST3 parameters are always normalized 0..=1, exactly what
             // the generic slider panel expects.
-            controls.push(EffectControl::new(
-                name,
-                param_atomics.last().unwrap().clone(),
-                0.0,
-                1.0,
-                default,
-            ));
+            controls.push(
+                EffectControl::new(
+                    name,
+                    param_atomics.last().unwrap().clone(),
+                    0.0,
+                    1.0,
+                    default,
+                )
+                .with_meta(crate::effects::ControlMeta {
+                    flags: crate::effects::ControlFlags::from_vst3(info.flags),
+                    ..Default::default()
+                }),
+            );
         }
     }
 

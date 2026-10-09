@@ -173,7 +173,11 @@ pub(super) unsafe fn enumerate_params(
                 param_info.min_value as f32,
                 param_info.max_value as f32,
                 default,
-            );
+            )
+            .with_meta(crate::effects::ControlMeta {
+                module: c_char_array_to_string(&param_info.module).into(),
+                flags: crate::effects::ControlFlags::from_clap(param_info.flags),
+            });
             param_gestures.push(control.gesture_seq.clone());
             controls.push(control);
         }
