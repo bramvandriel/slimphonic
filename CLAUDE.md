@@ -126,6 +126,13 @@ instead of SDK crates) exist specifically to keep that true.
   (`project.rs`) — a hand-written, versioned-by-hand schema, not a
   direct `#[derive]` on the runtime session structs (see Architecture
   below for why that split matters).
+- **Web catalogue (no HTTP crate):** `sha2` (the one hash: an archive's
+  sha256) and `image` with `png` + `jpeg` (catalogue pictures) are the
+  only crates it added. Downloads and archives go through the system
+  `curl`, `tar`, `unzip`, `ar` and `7z`, all run by `web_catalog/
+  tools.rs`, the only file that names `Command` (a test greps `src/` for
+  it): argument arrays, never a shell; capped output; a killed child is
+  always reaped.
 
 ## Architecture
 
@@ -317,6 +324,13 @@ Three layers, cleanly separated:
    - `app_smoke.rs` — `SLIMPHONIC_SMOKE` mode: builds a tiny song in
      memory, plays it, reports the dropout counters and closes (the
      ritual's smoke run, see "Established conventions").
+   - `app_web_catalog.rs` — the Web tab's session model: `WebCatalog`
+     (the catalogue, one `InstallJob` state machine per entry being
+     installed or removed, `status_of` for what a row shows, the GitHub
+     Refresh and picture state). The worker thread never touches the
+     app; `poll`, once per frame from `update()`, turns its replies into
+     state, and is the only place `settings.web_installed` is written
+     and the only caller of `rescan_plugins` for an install.
    - `app_undo.rs` — undo/redo: the snapshot types and the
      snapshot/push/restore/undo/redo machinery itself. A restore matches
      tracks by id and keeps every surviving track's live instrument,
@@ -556,10 +570,17 @@ conversation, not ad hoc descriptions like "the left panel":
   menu — that's a separate, unrelated concept (context menus on tracks/
   clips).
 - **Browser** (`SidePanel::left`, id `"file_browser"`, `ui/
-  file_browser.rs`) — fixed width, always visible. Four tabs on
+  file_browser.rs`) — fixed width, always visible. Five tabs on
   `widgets::tab_strip`: Samples, Instruments, Effects (grouped by CLAP
-  category; a filter flattens it), and Clips (every droppable library
-  clip, grouped by kind).
+  category; a filter flattens it), Clips (every droppable library
+  clip, grouped by kind) and Web (`ui/web_tab.rs`: the plugin
+  catalogue, editor's picks first, "Show all" for the rest, a state
+  label per row). `BROWSER_MIN_WIDTH` is 245 because five tab labels
+  overflowed the old 120 px floor (`tabs.rs` tests that the last tab's
+  right edge fits). A row's "Details…", or a double-click on an installed
+  entry, opens the inspector (`ui/web_inspector.rs`) as its own OS
+  viewport, placed through `WindowPlacements` under a per-entry key
+  (`web_inspector::placement_key`).
 - **Tracks** (`CentralPanel`, `ui/tracks.rs`) — the track list, top to
   bottom, one row per `Track` regardless of `TrackKind` (see "Core
   data-model patterns" above). Per row, left to right: a gutter holding
@@ -776,6 +797,48 @@ piano-roll notes share (snap a beat to the grid, the shortest span,
 moving one edge with the other fixed); `computer_keyboard.rs` the
 scale-locked computer-keyboard-as-MIDI mapping (pure lookup, driven
 from `main.rs::update()`).
+
+**`src/web_catalog/`** — the Web tab's catalogue and everything that
+checks it; no egui anywhere in it, each file one concern:
+- `manifest` — the serde types, `validate` (the one place every manifest
+  byte is checked: https, asset hosts, no `..`, globs, bounded strings,
+  schema version), `glob_match` and `FormatAliases` (VST3 class id to
+  CLAP plugin id, for `dedupe_formats` in the Browser and both pickers);
+  embeds `catalog/linux.json` through `include_str!`.
+- `tools` — the only spawner of external programs, plus the pure
+  listing parsers; `MAX_LIST_ENTRIES` is 100 000 (Cardinal lists 57 220).
+- `probe` — the `SLIMPHONIC_PROBE=<path>` child mode (run first in
+  `main`, like `SLIMPHONIC_SMOKE`: no window, no audio, no settings;
+  loads the file with the format's own `plugins_in_file`, prints one
+  JSON line) and `Quarantine`, a marker file around an in-process load
+  so a crash there is found at the next start-up.
+- `format` — `Format { Clap, Vst3 }`, the only place the catalogue
+  branches on format: target dir, file shape, loaded this session,
+  in use by a track. CLAP is installed whenever the entry has it.
+- `archive` — list, then `safe_members` (pure: regular files only, no
+  `..`, no absolute paths), extract only those, then `verify_extracted`
+  (no symlinks landed). The declared expansion is capped at 64 times the
+  archive (xz over unstripped binaries: Dragonfly 25, DPF 12.6) and 4 GB.
+- `download` — curl with a size kill-switch (the part file is measured,
+  Content-Length may be absent), resume and cancel; `verify_sha256`.
+- `install` — `plan_install` (refuse early), the pipeline (download,
+  verify, extract, probe each hit in a child, place), uninstall, and the
+  `Record` stored in settings. Never replaces a path the entry's record
+  does not list; files are renamed into place, a bundle directory is
+  swapped with `renameat2(RENAME_EXCHANGE)`; a plugin whose ids the
+  system already provides refuses with "installed by your system".
+- `worker` — the thread installs run on: requests in, replies out, a
+  panic is that job's failure, a dead thread respawns on the next send.
+- `images` — fetch, cache (32 MB) and decode a picture to RGBA on the
+  worker, limits set before decoding; absent means the placeholder.
+- `github` — the inspector's Refresh: two unauthenticated API calls,
+  once per 24 h, session memory only.
+
+`catalog/linux.json` is the vendored manifest (32 entries, 13 editor's
+picks), synced from the catalogue repo (see "Established conventions").
+`ui/web_tab.rs` draws the rows and applies their actions through
+`WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
+is the second child mode beside `SLIMPHONIC_SMOKE`.
 
 **The rest of `src/`** not named above: `effects.rs` (the `Effect`
 trait/`EffectChain` every LADSPA/CLAP/VST3 effect slot is hosted
@@ -1526,6 +1589,43 @@ Letters are chronological. **Done** (`plans/done/`):
   save) and `getLatencySamples` run on the main thread with no audio
   lock; `restartComponent(kLatencyChanged)` triggers an immediate
   latency re-query (no activation cycle yet, `TODO(restart)`).
+- **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
+  catalogue of open-source plugins, installed into the user's own
+  `~/.clap`/`~/.vst3` on their behalf (no root). **We link, never
+  redistribute**: every entry names its licence and source and points at
+  the upstream release asset; an entry we may not fetch (Vital: download
+  needs an account and the licence forbids redistribution; Vitalium: no
+  binary release, distro packages only) is the generic `manual-link`
+  kind, one "open the page" button plus a distro hint. Decisions (Bram,
+  2026-10-09): editor's picks first with a "Show all" toggle; CLAP only
+  when an archive holds both formats, VST3 only for VST3-only plugins
+  (Geonkick, RipplerX, FILT-R, the ZL plugins); Cardinal (1.1 GB, a
+  confirm step above 200 MB) and Shortcircuit XT (experimental) listed
+  with warnings; LSP listed, installs through `7z`; the CLAP scan reads
+  `*.clap/` bundle directories (Cardinal, Ildaeil); no runtime refresh
+  in v1; the data lives in a separate public repo,
+  `github.com/bramvandriel/slimphonic-catalog` (`linux.json`, the
+  per-plugin `overlay/`, a dated Open Audio Stack snapshot in `oas/`,
+  `tools/catalog_refresh.py`), seeded from the CC0 Open Audio Stack
+  registry. Safety, in one paragraph: the download is killed past its
+  declared size, the sha256 is checked before anything is read, the
+  archive is listed first and only matched members are extracted (a
+  64x expansion cap, a 100 000-member cap), no symlinks survive, every
+  hit is loaded in a child process (`SLIMPHONIC_PROBE`) before it
+  reaches the plugin folder, a crash while loading in-process leaves a
+  quarantine marker, a path the entry did not record is never replaced,
+  and files move by rename (a mapped library is never overwritten).
+  GitHub now redirects release assets to `release-assets.
+  githubusercontent.com`, allowed beside `objects.`. Deferred: C13, a
+  minisign-signed runtime refresh from the catalogue repo (needs
+  Bram's key); sending the corrections in the repo's `upstream/` to
+  Open Audio Stack (no PRs yet, the token cannot fork); Windows/macOS
+  manifests; root installs through PackageKit. Known quirks: DPF-Plugins'
+  three plugins share MVerb's id; Six Sines' and Shortcircuit XT's VST3
+  crash in the probe, so only their CLAP is listed; the "installed by
+  your system" refusal depends on the ids the probe recorded (present
+  for all 32 entries now).
+
 ## Established conventions
 
 - **Pre-1.0, backward compatibility is not a goal.** No released version
@@ -1620,3 +1720,9 @@ Letters are chronological. **Done** (`plans/done/`):
   go-to-definition/references, inline type/error info and rename-
   refactor instead of grepping or re-deriving a type by hand, especially
   in the larger files (`audio.rs`, `ui/tracks.rs`, `ui/widgets/`).
+- **`catalog/linux.json` is generated in the catalogue repo**
+  (`~/Projects/slimphonic-catalog`): edit its `overlay/<catalog_id>.json`,
+  run `python3 -I tools/catalog_refresh.py --oas oas/index.json --overlay
+  overlay/ --out linux.json`, copy the result to `catalog/linux.json`
+  here, run `cargo test manifest`, and commit both repos. Never hand-edit
+  the vendored file.

@@ -17,6 +17,14 @@ works). The real-time audio engine and the UI are strictly separated.
 - Ships its own CLAP plugins: Sampler, Drum Kit, Triadic Synth,
   Parametric EQ, Delay, Reverb, Gate, Compressor, Limiter, Saturation,
   Wummsgeber (a sidechain ducker) and a Recorder.
+- A **Web** tab in the Browser lists a curated catalogue of free,
+  open-source plugins (Surge XT, Dexed, Odin 2, Dragonfly Reverb, ...).
+  Install downloads the upstream release, checks its checksum, test-loads
+  the plugin in a separate process and puts it in your own `~/.clap` or
+  `~/.vst3`; no root is needed. Nothing is redistributed: every entry names
+  its licence and source and points at the project's own download. The
+  list is maintained in
+  [slimphonic-catalog](https://github.com/bramvandriel/slimphonic-catalog).
 - Track-bound and clip-bound automation, sample-accurate note delivery,
   plugin delay compensation, an oversampled master clipper.
 - Projects are plain folders: `project.json`, `samples/*.wav`,

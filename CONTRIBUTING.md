@@ -50,6 +50,14 @@ Each plugin under `plugins/` is its own Cargo project and its built
 in `src/clap_host/bundled_plugin_tests.rs` load the committed binaries,
 so commit the rebuilt binary together with its source.
 
+## The plugin catalogue
+
+The Web tab's list of installable plugins is not edited here: additions
+and corrections go to
+[slimphonic-catalog](https://github.com/bramvandriel/slimphonic-catalog),
+and `catalog/linux.json` is synced from it (see `CLAUDE.md`, "Established
+conventions").
+
 ## Conventions
 
 - Never `git add -A`; stage files by name.
