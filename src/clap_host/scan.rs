@@ -190,3 +190,32 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<ClapPluginInfo> {
     }
     found
 }
+
+/// The test probe (`plugins/slimphonic_test_probe`) is a fixture, not a
+/// product: it must never reach the Browser. The scan walks fixed
+/// directories, so it stays out as long as none of them is the probe's.
+#[cfg(test)]
+mod test_probe_hidden_tests {
+    use super::*;
+
+    #[test]
+    fn no_search_path_leads_to_the_test_probe_and_the_scan_never_lists_it() {
+        for dir in default_search_paths() {
+            assert!(
+                !dir.to_string_lossy().contains("test_probe"),
+                "{} would list the test probe",
+                dir.display()
+            );
+        }
+        assert!(
+            scan_plugins()
+                .iter()
+                .all(|p| p.plugin_id != "com.slimphonic.test-probe"),
+            "the test probe is in the scan"
+        );
+        assert!(
+            !include_str!("../../tools/install_clap_plugins.sh").contains("test_probe"),
+            "the install script would link the test probe into ~/.clap"
+        );
+    }
+}

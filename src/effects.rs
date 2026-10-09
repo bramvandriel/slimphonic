@@ -398,6 +398,9 @@ pub struct EffectSlot {
     /// re-requesting focus until then (a single request can lose the race
     /// against the window manager).
     pub focus_until: Mutex<Option<f64>>,
+    /// A control's index is its identity everywhere (`ParameterId::PluginParam`,
+    /// `ParamMirror`, the plugin's own param ids): hiding, grouping or renaming
+    /// controls must never renumber them.
     pub controls: Vec<EffectControl>,
     pub processor: AudioMutex<Box<dyn Effect>>,
     /// Pre/post spectrum taps for a panel that draws an analyzer (the

@@ -1,0 +1,53 @@
+id com.slimphonic.test-probe
+name Slim Test Probe
+features audio-effect, utility
+extensions clap.audio-ports, clap.note-ports, clap.params, clap.state, clap.tail
+audio_ports in 2
+  id=0 name="Main" flags=1 channels=2 type="stereo" in_place=4294967295
+  id=1 name="Sidechain" flags=0 channels=2 type="stereo" in_place=4294967295
+audio_ports out 2
+  id=2 name="Main" flags=1 channels=2 type="stereo" in_place=4294967295
+  id=3 name="Aux" flags=0 channels=2 type="stereo" in_place=4294967295
+note_ports in 1
+  id=0 dialects=3 preferred=1 name="Notes"
+note_ports out 0
+tail 24000
+params 8
+  #0 id=0 name="Plain" module="Probe/Flags" min=0.0 max=1.0 default=0.5 flags=0x20 value=0.5
+     text min/default/max: "0.00" / "0.50" / "1.00"
+     text_to_value(text(default)) = 0.5
+  #1 id=1 name="Hidden" module="Probe/Flags" min=0.0 max=1.0 default=0.0 flags=0x24 value=0.0
+     text min/default/max: "0.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #2 id=2 name="Read Only" module="Probe/Flags" min=0.0 max=1.0 default=0.25 flags=0x8 value=0.25
+     text min/default/max: "0.00" / "0.25" / "1.00"
+     text_to_value(text(default)) = 0.25
+  #3 id=3 name="Bypass" module="Probe/Flags" min=0.0 max=1.0 default=0.0 flags=0x31 value=0.0
+     text min/default/max: "0" / "0" / "1"
+     text_to_value(text(default)) = 0.0
+  #4 id=4 name="Periodic" module="Probe/Flags" min=0.0 max=1.0 default=0.0 flags=0x22 value=0.0
+     text min/default/max: "0.00" / "0.00" / "1.00"
+     text_to_value(text(default)) = 0.0
+  #5 id=5 name="Steps" module="Probe/Flags" min=0.0 max=8.0 default=4.0 flags=0x21 value=4.0
+     text min/default/max: "0" / "4" / "8"
+     text_to_value(text(default)) = 4.0
+  #6 id=6 name="Shape" module="Probe/Enum" min=0.0 max=2.0 default=0.0 flags=0x10021 value=0.0
+     text min/default/max: "Sine" / "Sine" / "Square"
+     text_to_value(text(default)) = 0.0
+  #7 id=7 name="Rename Trigger" module="Probe/Control" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "0" / "0" / "1"
+     text_to_value(text(default)) = 0.0
+state_default 80 bytes
+    50524f4201000000000000000000e03f0000000000000000000000000000d03f
+    0000000000000000000000000000000000000000000010400000000000000000
+    00000000000000000000000000000000
+state_after_first_min_last_max 212 bytes
+    50524f420100000000000000000000000000000000000000000000000000d03f
+    0000000000000000000000000000000000000000000010400000000000000000
+    000000000000f03f000000000300000002f00000000000000000000000000000
+    000000000000000000000000000000000000000000000000000000000500ffff
+    ffffffff0000000000000000ffffffff00000000000000000000000000000000
+    00000000000000000500ffffffffffff0000000000000000ffffffff07000000
+    000000000000000000000000000000000000f03f
+process(silence) 1
+process(silence) after reset 1

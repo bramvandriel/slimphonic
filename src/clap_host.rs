@@ -54,6 +54,8 @@ mod contract_tests;
 #[cfg(test)]
 mod live_host_ext_tests;
 #[cfg(test)]
+mod test_probe_tests;
+#[cfg(test)]
 mod vital_tests;
 
 unsafe fn c_str_to_string(ptr: *const c_char) -> String {
