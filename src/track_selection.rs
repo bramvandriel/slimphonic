@@ -3,6 +3,8 @@
 //! right-click, and the block a reorder drag moves. Tracks are held by
 //! id, so a selection survives reorders and removals of other tracks.
 
+use crate::track_hierarchy::{self, HierarchyNode};
+
 /// Several tracks, or Master, never both.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub(crate) enum Selection {
@@ -23,6 +25,57 @@ pub(crate) struct TrackSelection {
     /// The last-clicked track: the one the Filters & Effects pane, the
     /// MIDI input and the computer keyboard follow.
     focus: u64,
+}
+
+/// How a track's row is drawn: the selection and the hierarchy decide it
+/// (`row_visual`), and every drawing site reads this, never the selection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum RowVisual {
+    #[default]
+    Default,
+    /// An ancestor of a selected track: the selected row background, the
+    /// name pill unlit. Behaves as unselected.
+    Highlighted,
+    /// In the selection: the selected row background and the lit pill.
+    Selected,
+}
+
+impl RowVisual {
+    /// Whether the row background (and the lit indentation bars below it)
+    /// show the selected tint: Highlighted and Selected alike.
+    pub(crate) fn tinted(self) -> bool {
+        self != RowVisual::Default
+    }
+}
+
+/// `id`'s visual: Selected when in the selection, Highlighted when not but
+/// any track below it is, Default otherwise.
+pub(crate) fn row_visual<T: HierarchyNode>(
+    nodes: &[T],
+    id: u64,
+    selection: &Selection,
+) -> RowVisual {
+    if selection.contains(id) {
+        RowVisual::Selected
+    } else if track_hierarchy::subtree(nodes, id)
+        .iter()
+        .any(|&below| below != id && selection.contains(below))
+    {
+        RowVisual::Highlighted
+    } else {
+        RowVisual::Default
+    }
+}
+
+/// Every track's visual, worked out once per frame for the drawing code.
+pub(crate) fn row_visuals<T: HierarchyNode>(
+    nodes: &[T],
+    selection: &Selection,
+) -> std::collections::HashMap<u64, RowVisual> {
+    nodes
+        .iter()
+        .map(|n| (n.node_id(), row_visual(nodes, n.node_id(), selection)))
+        .collect()
 }
 
 /// How a selecting click was modified.
@@ -240,6 +293,33 @@ pub(crate) fn multi_rename_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_selected_member_highlights_its_group_and_nothing_else() {
+        use crate::track_hierarchy::tests::{top, Node};
+        use crate::TrackKind;
+        use RowVisual::{Default as D, Highlighted as H, Selected as S};
+        let (c, a, b) = (1, 2, 3);
+        let nodes: Vec<Node> = vec![
+            top(c, TrackKind::Group),
+            Node {
+                parent: Some(c),
+                ..top(a, TrackKind::Instrument)
+            },
+            Node {
+                parent: Some(c),
+                ..top(b, TrackKind::Instrument)
+            },
+        ];
+        let visuals = |sel: &Selection| [c, a, b].map(|id| row_visual(&nodes, id, sel));
+        assert_eq!(visuals(&Selection::single(b)), [H, D, S]);
+        assert_eq!(visuals(&Selection::single(c)), [S, D, D]);
+        let both = Selection::single(a).click(b, ClickMods::Toggle, &[c, a, b]);
+        assert_eq!(visuals(&both), [H, S, S]);
+        assert_eq!(visuals(&Selection::None), [D, D, D]);
+        assert_eq!(visuals(&Selection::Master), [D, D, D]);
+        assert_eq!(row_visuals(&nodes, &Selection::single(b))[&c], H);
+    }
 
     fn ids(sel: &Selection) -> Vec<u64> {
         sel.track_ids().to_vec()

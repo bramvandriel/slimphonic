@@ -2,9 +2,11 @@
 //! 1.9): a track at depth `d` draws `d` narrow dark bars side by side in
 //! its header's free gutter, one per level, outermost first. Nothing in
 //! the row moves. The bar for a level takes that level's parent's dimmed
-//! colour while the parent is selected, so a selected Group lights a
+//! colour while the parent is lit, so a selected Group lights a
 //! column down all its members and a selected Instrument lights its
-//! Linked Automation Tracks' inner bar. The number of bars comes from
+//! Linked Automation Tracks' inner bar. A parent counts as lit when its
+//! `RowVisual` is Highlighted too: an Instrument selected inside a Group
+//! lights the Group's bar on itself and its siblings. The number of bars comes from
 //! `track_hierarchy::depth` alone; the drop indicator's insertion line
 //! starts where the landing depth's bars end (`indent_extent`), so it
 //! lines up with them.
@@ -19,8 +21,9 @@ use crate::INDENT_BAR_GAP;
 pub(crate) enum BarRole {
     /// The plain dark bar.
     Plain,
-    /// Its level's parent is selected: that parent's selected-row colour.
-    ParentSelected,
+    /// Its level's parent is lit (selected, or holding a selected track):
+    /// that parent's selected-row colour.
+    ParentLit,
 }
 
 /// One bar of a row.
@@ -69,12 +72,12 @@ pub(crate) fn indent_extent(depth: usize, gutter: f32, bar_width: f32) -> f32 {
         .map_or(0.0, |span| span.max)
 }
 
-/// `id`'s bars in `row`, outermost first, each lit when `selected` says
-/// its level's parent is selected.
+/// `id`'s bars in `row`, outermost first, each lit when `lit` says
+/// its level's parent is lit.
 pub(crate) fn indent_bars<T: HierarchyNode>(
     nodes: &[T],
     id: u64,
-    selected: impl Fn(u64) -> bool,
+    lit: impl Fn(u64) -> bool,
     row: egui::Rect,
     gutter: f32,
     bar_width: f32,
@@ -93,8 +96,8 @@ pub(crate) fn indent_bars<T: HierarchyNode>(
             ),
             level: k + 1,
             parent,
-            role: if selected(parent) {
-                BarRole::ParentSelected
+            role: if lit(parent) {
+                BarRole::ParentLit
             } else {
                 BarRole::Plain
             },
@@ -118,7 +121,7 @@ pub(crate) fn bar_fill(
 ) -> egui::Color32 {
     match role {
         BarRole::Plain => plain_bar_fill(visuals),
-        BarRole::ParentSelected => parent_row_tint,
+        BarRole::ParentLit => parent_row_tint,
     }
 }
 
@@ -127,14 +130,14 @@ pub(super) fn draw_indent_bars(
     ui: &egui::Ui,
     tracks: &[Track],
     track_id: u64,
-    selection: &crate::Selection,
+    visuals_by_id: &std::collections::HashMap<u64, crate::track_selection::RowVisual>,
     row: egui::Rect,
     config: &TrackLayoutConfig,
 ) {
     let bars = indent_bars(
         tracks,
         track_id,
-        |id| selection.contains(id),
+        |id| visuals_by_id.get(&id).is_some_and(|v| v.tinted()),
         row,
         HEADER_GUTTER_WIDTH,
         config.indent_bar_width,
@@ -187,11 +190,11 @@ mod tests {
         ]
     }
 
-    fn bars(id: u64, selected: &[u64]) -> Vec<IndentBar> {
+    fn bars(id: u64, lit: &[u64]) -> Vec<IndentBar> {
         indent_bars(
             &tree(),
             id,
-            |t| selected.contains(&t),
+            |t| lit.contains(&t),
             ROW,
             HEADER_GUTTER_WIDTH,
             INDENT_BAR_WIDTH,
@@ -230,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_selected_group_lights_its_level_on_every_descendant() {
-        use BarRole::{ParentSelected as Lit, Plain};
+        use BarRole::{ParentLit as Lit, Plain};
         assert_eq!(roles(&bars(11, &[10])), vec![(10, Lit)]);
         assert_eq!(roles(&bars(12, &[10])), vec![(10, Lit), (11, Plain)]);
         // Another group's members stay plain.
@@ -239,7 +242,7 @@ mod tests {
 
     #[test]
     fn a_selected_instrument_lights_its_linked_tracks_inner_bar() {
-        use BarRole::{ParentSelected as Lit, Plain};
+        use BarRole::{ParentLit as Lit, Plain};
         assert_eq!(roles(&bars(12, &[11])), vec![(10, Plain), (11, Lit)]);
         // The instrument's own bar is its Group's level: unlit.
         assert_eq!(roles(&bars(11, &[11])), vec![(10, Plain)]);
@@ -250,6 +253,14 @@ mod tests {
             roles(&bars(103, &[101])),
             vec![(100, Plain), (101, Lit), (102, Plain)]
         );
+    }
+
+    #[test]
+    fn a_lit_parent_lights_the_bar_for_every_child_of_it() {
+        use BarRole::{ParentLit as Lit, Plain};
+        // Highlighted and Selected parents alike are "lit" here.
+        assert_eq!(roles(&bars(12, &[10])), vec![(10, Lit), (11, Plain)]);
+        assert_eq!(roles(&bars(11, &[10])), vec![(10, Lit)]);
     }
 
     #[test]
@@ -298,6 +309,6 @@ mod tests {
         let panel = visuals.panel_fill;
         assert!(plain.r() < panel.r() && plain.g() < panel.g() && plain.b() < panel.b());
         let tint = egui::Color32::from_rgb(70, 40, 40);
-        assert_eq!(bar_fill(&visuals, BarRole::ParentSelected, tint), tint);
+        assert_eq!(bar_fill(&visuals, BarRole::ParentLit, tint), tint);
     }
 }

@@ -2560,11 +2560,16 @@ impl SlimphonicApp {
 
                         let bound_input_picks = audio_input_ui::bound_picks(&self.tracks);
                         let automated_strip_knobs = parameters::automated_strip_knobs(&self.tracks);
+                        // What each row draws as, from the selection and the
+                        // hierarchy; drawing never reads the selection itself.
+                        let row_visuals =
+                            crate::track_selection::row_visuals(&self.tracks, &self.selection);
                         let mut row = RowCtx {
                             view,
                             visuals: &visuals,
                             libs: &libs,
                             selection: &self.selection,
+                            row_visuals: &row_visuals,
                             effective_snap,
                             grid_division: self.grid_division,
                             time_sig_num: self.time_sig_num,
@@ -2680,7 +2685,7 @@ impl SlimphonicApp {
                                     ui,
                                     &self.tracks,
                                     *id,
-                                    &self.selection,
+                                    &row_visuals,
                                     *row_rect,
                                     &config,
                                 );
@@ -5469,6 +5474,61 @@ mod central_panel_smoke_tests {
         out
     }
 
+    /// Select an Instrument inside a Group: the Group's row paints the dimmed
+    /// background but its name pill stays unlit; the Instrument's pill
+    /// lights; the Group's bar on the Instrument is lit.
+    #[test]
+    fn a_highlighted_group_row_paints_the_dim_background_and_an_unlit_pill() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let first = app.add_empty_instrument_track();
+        let inst = app.tracks[first].id;
+        let group = app.group_tracks(&[inst]).expect("grouped");
+        assert_eq!(app.track_order()[..2], [group, inst]);
+        app.click_track(1, crate::track_selection::ClickMods::Plain);
+        assert!(app.selection.contains(inst) && !app.selection.contains(group));
+
+        let ctx = egui::Context::default();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                app.draw_central_panel(ctx);
+            },
+        );
+        let shapes = flat_shapes(&output.shapes);
+        let visuals = theme::daw_visuals();
+        let fills_in = |area: egui::Rect, fill: egui::Color32| {
+            shapes.iter().any(|s| match s {
+                egui::Shape::Rect(r) => r.fill == fill && area.contains_rect(r.rect),
+                _ => false,
+            })
+        };
+        let group_bg = selected_row_color(&visuals, &app.tracks[0]);
+        let inst_bg = selected_row_color(&visuals, &app.tracks[1]);
+        let pill = |i: usize| {
+            egui::Rect::from_center_size(name_pos(&probe, i), egui::vec2(NAME_COL_WIDTH, KNOB_SIZE))
+                .expand(2.0)
+        };
+        // Dim background on both rows.
+        assert!(fills_in(probe.rows[0].0.expand(1.0), group_bg));
+        assert!(fills_in(probe.rows[1].0.expand(1.0), inst_bg));
+        // The pill: lit only on the selected Instrument.
+        assert!(!fills_in(pill(0), track_color(&app.tracks[0])));
+        assert!(fills_in(pill(1), track_color(&app.tracks[1])));
+        // The Instrument's bar is the Group's dimmed colour.
+        let gutter = egui::Rect::from_min_size(
+            probe.rows[1].0.min,
+            egui::vec2(HEADER_GUTTER_WIDTH, probe.rows[1].0.height()),
+        );
+        assert!(fills_in(gutter, group_bg));
+    }
+
     /// Plan 1.9 on a real frame: a Group > Instrument > Linked Automation
     /// chain, the Group selected. The linked track's gutter holds two
     /// bars (the Group's lit, the Instrument's plain), the Instrument's one
@@ -5516,7 +5576,7 @@ mod central_panel_smoke_tests {
         let visuals = theme::daw_visuals();
         // The bar and the selected Group's row background are one colour.
         let group_bg = selected_row_color(&visuals, &app.tracks[0]);
-        let lit = bar_fill(&visuals, BarRole::ParentSelected, group_bg);
+        let lit = bar_fill(&visuals, BarRole::ParentLit, group_bg);
         let plain = bar_fill(&visuals, BarRole::Plain, egui::Color32::TRANSPARENT);
         // Filled rects inside row `i`'s gutter, left to right.
         let gutter_rects = |i: usize| {

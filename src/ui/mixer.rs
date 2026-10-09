@@ -519,6 +519,10 @@ impl SlimphonicApp {
                                     u64,
                                     egui::Rect,
                                 )> = Vec::new();
+                                let row_visuals = crate::track_selection::row_visuals(
+                                    &self.tracks,
+                                    &self.selection,
+                                );
                                 for (i, track) in self.tracks.iter_mut().enumerate() {
                                     let Some(layout) = self.track_layout.row(i).copied() else {
                                         continue;
@@ -529,7 +533,8 @@ impl SlimphonicApp {
                                     let rect = layout.rect(rows_origin, rows_width);
                                     let already_selected =
                                         frame.selected_source_id == Some(track.id);
-                                    let in_selection = self.selection.contains(track.id);
+                                    let in_selection =
+                                        row_visuals.get(&track.id).is_some_and(|v| v.tinted());
                                     let builder = egui::UiBuilder::new()
                                         .id_salt(("mixer_row", track.id))
                                         .max_rect(rect);
@@ -952,7 +957,7 @@ fn draw_mixer_row(
         frame.collapsed_rows.push((track.id, rect));
         return rect;
     }
-    // Every selected track's strip carries the Tracks pane's selection
+    // Every selected or highlighted track's strip carries the Tracks pane's
     // tint, across the whole row, so the two panes read as one row.
     if in_selection {
         ui.painter()

@@ -9,7 +9,7 @@
 use super::*;
 use crate::app_inputs::ActiveTake;
 use crate::audio_input::{InputChannels, InputSource};
-use crate::track_selection::ClickMods;
+use crate::track_selection::{ClickMods, RowVisual};
 use std::collections::HashMap;
 
 /// A selecting click on row `i`: Shift adds the range, Ctrl/Cmd toggles.
@@ -112,12 +112,21 @@ fn group_menu_for(track: &Track, row: &RowCtx<'_>) -> crate::app_grouping::Group
         .for_track(track.id, row.selection.contains(track.id))
 }
 
+impl RowCtx<'_> {
+    pub(super) fn visual(&self, id: u64) -> RowVisual {
+        self.row_visuals.get(&id).copied().unwrap_or_default()
+    }
+}
+
 /// Everything one row reads or writes outside its own `Track`.
 pub(super) struct RowCtx<'a> {
     pub view: TimelineView,
     pub visuals: &'a egui::Visuals,
     pub libs: &'a ClipLibraries<'a>,
     pub selection: &'a crate::Selection,
+    /// How each row is drawn (`track_selection::row_visuals`); read this
+    /// for looks, `selection` for behaviour.
+    pub row_visuals: &'a std::collections::HashMap<u64, RowVisual>,
     pub effective_snap: bool,
     pub grid_division: u32,
     pub time_sig_num: u32,
@@ -237,7 +246,7 @@ pub(super) fn draw_row_background(
         );
         ui.painter().rect_filled(bg_rect, 0.0, tint);
         ui.ctx().request_repaint();
-    } else if row.selection.contains(track.id) {
+    } else if row.visual(track.id).tinted() {
         ui.painter().rect_filled(bg_rect, 0.0, regular_tint);
     }
 }
@@ -419,7 +428,7 @@ pub(super) fn draw_collapsed_row(
     let lane_rect = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
     let colour = track_color(track);
     let painter = ui.painter();
-    if row.selection.contains(track.id) {
+    if row.visual(track.id).tinted() {
         let band = rect.expand2(egui::vec2(0.0, row.layout_config.track_spacing));
         painter.rect_filled(band, 0.0, colour.gamma_multiply(COLLAPSED_SELECTED_ALPHA));
     }
@@ -712,7 +721,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let highlight = track_color(track);
         let name_response = draw_track_name_button(
             ui,
-            row.selection.contains(track.id),
+            row.visual(track.id) == RowVisual::Selected,
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
         );
@@ -810,7 +819,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let highlight = track_color(track);
         let name_response = draw_track_name_button(
             ui,
-            row.selection.contains(track.id),
+            row.visual(track.id) == RowVisual::Selected,
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
         );
@@ -913,7 +922,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let highlight = track_color(track);
         let name_response = draw_track_name_button(
             ui,
-            row.selection.contains(track.id),
+            row.visual(track.id) == RowVisual::Selected,
             highlight,
             &truncate_label(&track.name, NAME_MAX_CHARS),
         );
@@ -1907,7 +1916,7 @@ fn draw_lane_contents(
         &lane_automation_instances,
         row.libs.automation,
         track_color(track),
-        row.selection.contains(track.id),
+        row.visual(track.id).tinted(),
         row.visuals,
         row.pointer_pos,
         row.selected_instance
