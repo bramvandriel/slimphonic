@@ -1074,3 +1074,10 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Pills, choice buttons, track name pills and every egui button: a bit
   roomier (8 px more each side), nothing clipped. The Luthier panel grew
   ~25 pt wider from its pills (budget raised to 1040).
+
+## Visual tweaks W11: round stacked height buttons (2026-10-09)
+
+- [ ] Select a row: two small round 14 px buttons stacked at the lane's
+  right edge, + above −, glyph 10 px centred; hover/press like the pills.
+- [ ] Expand the row: only − remains, in the same lower spot; Collapsed
+  rows show none. Stepping still moves the whole selection.
