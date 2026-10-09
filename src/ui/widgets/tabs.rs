@@ -4,18 +4,19 @@
 //! under the active one, so the active tab opens straight into the
 //! content below and the others read as closed boxes behind it. One
 //! call draws the whole strip, so the baseline is a single line with one
-//! gap, whatever the spacing between tabs; the row's remaining width is
+//! gap; neighbouring tabs touch and share one vertical border; the row's remaining width is
 //! underlined too, so controls to the right of the tabs sit on the same
 //! line.
 
 use super::*;
 
 const TAB_CORNER_RADIUS: f32 = 6.0;
-const TAB_GAP: f32 = 10.0;
 const TAB_H_PAD: f32 = 14.0;
-/// How far a narrow row may squeeze the padding and gaps (1.0 = natural).
+/// How far a narrow row may squeeze the padding (1.0 = natural).
 const MIN_SQUEEZE: f32 = 0.2;
 const STROKE_WIDTH: f32 = 1.5;
+/// Room kept for rounding the borders to whole pixels (half a pixel at most, at 1x).
+const SNAP_SLACK: f32 = 1.0;
 /// Points on each rounded corner's quarter arc.
 const ARC_STEPS: usize = 6;
 /// A strip's own height where the row has none of its own (the Browser).
@@ -62,24 +63,40 @@ pub(crate) fn tab_strip(
             )
         })
         .collect();
-    // A narrow pane squeezes padding and gaps rather than overflowing.
+    // A narrow pane squeezes the padding rather than overflowing. Tabs share their
+    // vertical borders, so the strip is one stroke wider than its tabs' pitches; snapping
+    // the borders to whole pixels may push the last one out by half a pixel.
     let text_width: f32 = galleys.iter().map(|(g, _)| g.size().x).sum();
-    let chrome =
-        labels.len() as f32 * 2.0 * TAB_H_PAD + labels.len().saturating_sub(1) as f32 * TAB_GAP;
-    let squeeze = ((row.width() - text_width) / chrome).clamp(MIN_SQUEEZE, 1.0);
-    // The gap is ours alone, not ours plus the row's item spacing.
-    let item_spacing = std::mem::take(&mut ui.spacing_mut().item_spacing.x);
+    let chrome = labels.len() as f32 * 2.0 * TAB_H_PAD;
+    let squeeze =
+        ((row.width() - STROKE_WIDTH - SNAP_SLACK - text_width) / chrome).clamp(MIN_SQUEEZE, 1.0);
+    let pitches: Vec<f32> = galleys
+        .iter()
+        .map(|(g, _)| g.size().x + 2.0 * TAB_H_PAD * squeeze)
+        .collect();
+    let total = pitches.iter().sum::<f32>() + STROKE_WIDTH;
+    let (strip_rect, _) = ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::hover());
+    // Border x positions (line centres), snapped once: tab i runs from border i to
+    // border i + 1, so neighbours draw the one same line.
+    let mut exact = strip_rect.left() + STROKE_WIDTH / 2.0;
+    let mut border = ui.painter().round_to_pixel(exact);
     let mut tabs = Vec::with_capacity(labels.len());
-    for (i, (galley, color)) in galleys.into_iter().enumerate() {
-        if i > 0 {
-            ui.add_space(TAB_GAP * squeeze);
-        }
-        let width = galley.size().x + 2.0 * TAB_H_PAD * squeeze;
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    for (i, ((galley, color), pitch)) in galleys.into_iter().zip(pitches).enumerate() {
+        // Rounded from the exact running sum, so the error never accumulates.
+        exact += pitch;
+        let next = ui.painter().round_to_pixel(exact);
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(border - STROKE_WIDTH / 2.0, strip_rect.top()),
+            egui::pos2(next + STROKE_WIDTH / 2.0, strip_rect.bottom()),
+        );
+        let response = ui.interact(
+            rect,
+            ui.id().with(("tab_strip_tab", i)),
+            egui::Sense::click(),
+        );
         tabs.push((rect, response, galley, color));
+        border = next;
     }
-    ui.spacing_mut().item_spacing.x = item_spacing;
     // The bottom edge of every tab: the baseline runs along it, half a
     // stroke inside the allocated height so nothing is clipped.
     let bottom = tabs
@@ -133,8 +150,9 @@ pub(crate) fn tab_strip(
 /// rounded top corners and down its right side to the baseline again.
 fn tab_outline(painter: &egui::Painter, rect: egui::Rect, baseline_y: f32) -> Vec<egui::Pos2> {
     let r = TAB_CORNER_RADIUS.min(rect.width() / 2.0);
-    let left = painter.round_to_pixel(rect.left()) + STROKE_WIDTH / 2.0;
-    let right = painter.round_to_pixel(rect.right()) - STROKE_WIDTH / 2.0;
+    // The rect's sides are the borders' outer edges, already snapped by `tab_strip`.
+    let left = rect.left() + STROKE_WIDTH / 2.0;
+    let right = rect.right() - STROKE_WIDTH / 2.0;
     let top = painter.round_to_pixel(rect.top()) + STROKE_WIDTH / 2.0;
     let mut points = Vec::with_capacity(2 * ARC_STEPS + 4);
     points.push(egui::pos2(left, baseline_y));
@@ -179,6 +197,27 @@ mod tests {
         out.unwrap()
     }
 
+    /// Neighbouring tabs have no gap: the one stroke between them is both tabs' border,
+    /// on a whole pixel, so it reads as one line in the same colour as before.
+    fn assert_shared_borders(rects: &[egui::Rect]) {
+        for pair in rects.windows(2) {
+            let a = pair[0].right() - STROKE_WIDTH / 2.0;
+            let b = pair[1].left() + STROKE_WIDTH / 2.0;
+            assert_eq!(a, b, "borders differ: {pair:?}");
+            assert_eq!(a, a.round(), "border not on a pixel: {a}");
+        }
+    }
+
+    #[test]
+    fn tabs_touch_with_no_gap_between_them() {
+        let (strip, _) = draw(0);
+        let rects: Vec<egui::Rect> = strip.responses.iter().map(|r| r.rect).collect();
+        for pair in rects.windows(2) {
+            // They overlap by exactly one stroke: that overlap is the shared border.
+            assert_eq!(pair[0].right() - pair[1].left(), STROKE_WIDTH);
+        }
+    }
+
     #[test]
     fn every_tab_sits_on_the_one_baseline_and_only_the_open_one_breaks_it() {
         for selected in 0..3 {
@@ -194,9 +233,7 @@ mod tests {
                 );
                 assert_eq!(rect.height(), 26.0);
             }
-            for pair in rects.windows(2) {
-                assert!(pair[0].right() < pair[1].left(), "tabs overlap: {pair:?}");
-            }
+            assert_shared_borders(&rects);
             assert_eq!(
                 strip.gap,
                 egui::Rangef::new(rects[selected].left(), rects[selected].right())
@@ -249,9 +286,7 @@ mod tests {
         let (strip, row) = out.unwrap();
         assert_eq!(strip.responses.len(), 4);
         let rects: Vec<egui::Rect> = strip.responses.iter().map(|r| r.rect).collect();
-        for pair in rects.windows(2) {
-            assert!(pair[0].right() <= pair[1].left(), "tabs overlap: {pair:?}");
-        }
+        assert_shared_borders(&rects);
         assert!(rects.iter().all(|r| r.height() == TAB_STRIP_HEIGHT));
         assert_eq!(
             strip.gap,
@@ -302,7 +337,7 @@ mod tests {
     }
 
     /// The Browser's minimum width keeps all five tabs inside the row with at least 30 % of
-    /// their padding (measured: 241 pt; the old four tabs needed 204 pt for the same).
+    /// their padding (measured: 233 pt, tabs touching; with the old 10 pt gaps it was 241).
     #[test]
     fn the_fifth_tab_fits_the_browsers_minimum_width() {
         use crate::ui::file_browser::{BROWSER_MIN_WIDTH, BROWSER_TAB_LABELS};

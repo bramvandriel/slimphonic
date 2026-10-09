@@ -15,7 +15,7 @@ use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     adsr_cluster_format, adsr_indices, commit_control_edit, draw_adsr_knob_cluster,
     knob_control_ui, percent_of_control, picker_popup, right_aligned_knob, tab_strip, AdsrLabels,
-    KnobFormat, KnobSize, PILL_HEIGHT,
+    KnobFormat, KnobSize, PILL_HEIGHT, TAB_STRIP_HEIGHT,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
@@ -448,9 +448,10 @@ const EFFECT_SLOT_HEIGHT: f32 = 130.0;
 /// Vertical budget of the name+Bypass row and separator, so the
 /// parameter `ScrollArea`'s `max_height` agrees with them.
 const EFFECT_SLOT_HEADER_HEIGHT: f32 = 34.0;
-/// Height of the instrument-editor wrapper's top bar — see
+/// Height of the instrument-editor wrapper's top bar: a tab strip plus the bar frame's
+/// 2 pt vertical margins (so the tabs get the Browser's height) — see
 /// `draw_instrument_windows`.
-const WRAPPER_BAR_HEIGHT: f32 = 28.0;
+const WRAPPER_BAR_HEIGHT: f32 = TAB_STRIP_HEIGHT + 4.0;
 
 /// The wrapper bar's tab strip every editor window draws: `first_label`
 /// (Native, or our own panel's name) beside Generic, or Generic alone
@@ -461,17 +462,16 @@ fn wrapper_tab_strip(
     first_label: Option<&str>,
     effective: crate::WrapperTab,
 ) -> Option<crate::WrapperTab> {
-    let height = ui.available_height();
     match first_label {
         Some(label) => {
             let selected = usize::from(effective == crate::WrapperTab::Generic);
-            match tab_strip(ui, &[label, "Generic"], selected, height).clicked {
+            match tab_strip(ui, &[label, "Generic"], selected, TAB_STRIP_HEIGHT).clicked {
                 Some(0) => Some(crate::WrapperTab::Native),
                 Some(_) => Some(crate::WrapperTab::Generic),
                 None => None,
             }
         }
-        None => tab_strip(ui, &["Generic"], 0, height)
+        None => tab_strip(ui, &["Generic"], 0, TAB_STRIP_HEIGHT)
             .clicked
             .map(|_| crate::WrapperTab::Generic),
     }

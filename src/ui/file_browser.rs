@@ -1175,12 +1175,29 @@ fn any_plugins_in_file(path: &Path) -> Vec<AnyPluginInfo> {
     }
 }
 
+/// The "Browser" heading with the tab strip directly under it: no separator, no row gap.
+/// Returns the heading's rect (tests) and the strip.
+fn browser_heading_and_tabs(
+    ui: &mut egui::Ui,
+    selected: usize,
+) -> (egui::Rect, super::widgets::TabStrip) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let heading = ui.strong("Browser").rect;
+        let strip = ui
+            .horizontal(|ui| tab_strip(ui, &BROWSER_TAB_LABELS, selected, TAB_STRIP_HEIGHT))
+            .inner;
+        (heading, strip)
+    })
+    .inner
+}
+
 /// The Browser's tab labels, left to right (the order of the tabs array in `draw_file_browser`).
 pub(crate) const BROWSER_TAB_LABELS: [&str; 5] = ["Samples", "Insts", "Effects", "Clips", "Web"];
 
-/// The Browser's narrowest width: the tab strip's padding squeezed to 30 % at worst (241 pt
-/// measured by `widgets/tabs.rs`; the old four tabs took 204 pt, but the minimum was 120).
-pub(crate) const BROWSER_MIN_WIDTH: f32 = 245.0;
+/// The Browser's narrowest width: the tab strip's padding squeezed to 30 % at worst (233 pt
+/// measured by `widgets/tabs.rs`, plus 4 pt of margin).
+pub(crate) const BROWSER_MIN_WIDTH: f32 = 237.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum LeftTab {
@@ -2185,9 +2202,7 @@ impl SlimphonicApp {
                     LeftTab::Web,
                 ];
                 let selected = tabs.iter().position(|t| *t == self.left_tab).unwrap_or(0);
-                let strip = ui
-                    .horizontal(|ui| tab_strip(ui, &BROWSER_TAB_LABELS, selected, TAB_STRIP_HEIGHT))
-                    .inner;
+                let (_, strip) = browser_heading_and_tabs(ui, selected);
                 strip.responses[0].clone().context_menu(|ui| {
                     if ui.button("Manage sample libraries…").clicked() {
                         self.sample_library_manager = Some(SampleLibraryManager::new());
@@ -3952,5 +3967,36 @@ mod rename_tests {
             assert!(app.clip_rename_anchor.is_some(), "above its row");
             let _ = std::fs::remove_dir_all(&f.root);
         });
+    }
+}
+
+#[cfg(test)]
+mod heading_tests {
+    use super::*;
+
+    #[test]
+    fn the_heading_sits_directly_above_the_tab_strip_with_no_gap() {
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::SidePanel::left("file_browser").show(ctx, |ui| {
+                let (heading, strip) = browser_heading_and_tabs(ui, 0);
+                out = Some((heading, strip.responses[0].rect, ui.min_rect()));
+            });
+        });
+        let (heading, tab, used) = out.unwrap();
+        assert!(
+            heading.height() > 0.0 && heading.width() > 0.0,
+            "no heading drawn"
+        );
+        assert_eq!(
+            heading.bottom(),
+            tab.top(),
+            "tabs start right under the heading"
+        );
+        assert_eq!(tab.height(), TAB_STRIP_HEIGHT);
+        // Nothing sits between the pane's top and the heading: the content below shifts down
+        // by the heading's height alone.
+        assert_eq!(heading.top(), used.top());
     }
 }
