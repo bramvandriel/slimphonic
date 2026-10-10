@@ -51,6 +51,7 @@ mod param_undo;
 mod parameters;
 mod piano_roll;
 mod plugin_gui;
+mod plugin_key;
 mod plugin_library;
 mod plugin_log;
 mod plugin_readouts;
@@ -375,6 +376,14 @@ impl std::hash::Hash for AnyPluginInfo {
 }
 
 impl AnyPluginInfo {
+    /// The library file the plugin loads from.
+    fn path(&self) -> &std::path::Path {
+        match self {
+            AnyPluginInfo::Ladspa(p) => &p.path,
+            AnyPluginInfo::Clap(p) => &p.path,
+            AnyPluginInfo::Vst3(p) => &p.so_path,
+        }
+    }
     fn name(&self) -> &str {
         match self {
             AnyPluginInfo::Ladspa(p) => &p.name,
@@ -391,19 +400,12 @@ impl AnyPluginInfo {
             AnyPluginInfo::Vst3(p) => p.is_instrument,
         }
     }
-    /// The links its descriptor gives (CLAP only), as (menu label, url),
-    /// empty ones left out.
-    fn links(&self) -> Vec<(&'static str, &str)> {
-        match self {
-            AnyPluginInfo::Clap(p) => p.links(),
-            AnyPluginInfo::Ladspa(_) | AnyPluginInfo::Vst3(_) => Vec::new(),
-        }
-    }
     fn hover_text(&self) -> String {
         match self {
             AnyPluginInfo::Ladspa(p) => format!(
-                "{} (LADSPA)\n{} in / {} out, {} control{}\nDrag onto a track or Master's chain.",
+                "{} (LADSPA {})\n{} in / {} out, {} control{}\nDrag onto a track or Master's chain.",
                 p.maker,
+                p.label,
                 p.audio_in_count,
                 p.audio_out_count,
                 p.control_count,

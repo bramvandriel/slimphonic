@@ -2536,7 +2536,7 @@ impl SlimphonicApp {
             // Every automatable parameter for an automation track's "connect"
             // picker, computed before the row loop borrows `self.tracks`.
             // `master_effects` is `None` only without an audio engine.
-            let listed_plugins = self.web_catalog.displayed_plugins(&self.available_plugins);
+            let listed_plugins = self.web_catalog.visible_plugins(&self.available_plugins);
             let automation_target_params: Vec<parameters::Parameter> = parameters::list_parameters(
                 &self.tracks,
                 self.audio.as_ref().map(|a| a.master_effects.as_ref()),

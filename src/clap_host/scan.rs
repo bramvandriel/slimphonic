@@ -69,9 +69,6 @@ pub struct ClapPluginInfo {
     /// The descriptor's text fields; empty when it left one null.
     pub description: String,
     pub version: String,
-    pub url: String,
-    pub manual_url: String,
-    pub support_url: String,
     /// The descriptor's whole null-terminated `features` list, in order.
     pub features: Vec<String>,
 }
@@ -119,18 +116,6 @@ impl ClapPluginInfo {
             "\nDrag onto a track or Master's chain."
         });
         text
-    }
-
-    /// The links the descriptor gives, as (menu label, url); empty URLs are left out.
-    pub fn links(&self) -> Vec<(&'static str, &str)> {
-        [
-            ("Manual…", self.manual_url.as_str()),
-            ("Website…", self.url.as_str()),
-            ("Support…", self.support_url.as_str()),
-        ]
-        .into_iter()
-        .filter(|(_, url)| !url.is_empty())
-        .collect()
     }
 
     /// The first feature that is a CLAP category (`CATEGORY_FEATURES`), if
@@ -377,9 +362,6 @@ pub fn plugins_in_file(path: &std::path::Path) -> Result<Vec<ClapPluginInfo>, St
                     vendor: c_str_to_string(desc.vendor),
                     description: c_str_to_string(desc.description),
                     version: c_str_to_string(desc.version),
-                    url: c_str_to_string(desc.url),
-                    manual_url: c_str_to_string(desc.manual_url),
-                    support_url: c_str_to_string(desc.support_url),
                     features: descriptor_features(desc.features),
                 });
             }
@@ -519,23 +501,6 @@ mod tests {
             info.hover_text(),
             "X\nCLAP\nDrag onto a track or Master's chain."
         );
-    }
-
-    #[test]
-    fn links_offer_only_the_non_empty_urls() {
-        let mut info = ClapPluginInfo::default();
-        assert!(info.links().is_empty());
-        info.manual_url = "https://example.org/manual".into();
-        info.support_url = "https://example.org/help".into();
-        assert_eq!(
-            info.links(),
-            vec![
-                ("Manual…", "https://example.org/manual"),
-                ("Support…", "https://example.org/help")
-            ]
-        );
-        info.url = "https://example.org".into();
-        assert_eq!(info.links().len(), 3);
     }
 
     #[test]

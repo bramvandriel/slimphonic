@@ -641,6 +641,9 @@ impl SlimphonicApp {
             } => AnyPluginInfo::Ladspa(Arc::new(ladspa::LadspaPluginInfo {
                 path: PathBuf::from(plugin_path),
                 index: *index,
+                // Only used to load by path and index; never listed, so never keyed.
+                unique_id: 0,
+                label: String::new(),
                 name: display_name.clone(),
                 maker: String::new(),
                 audio_in_count: 0,

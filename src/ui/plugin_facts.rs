@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use crate::effects::EffectSource;
+use crate::plugin_key::vst3_class_id_hex;
 use crate::web_catalog::manifest::{Catalog, Entry};
 use crate::AnyPluginInfo;
 
@@ -27,10 +28,6 @@ pub(crate) struct PluginFacts {
 
 fn non_empty(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
-}
-
-fn class_id_hex(class_id: &[u8; 16]) -> String {
-    class_id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn entry_for_clap<'a>(catalog: &'a Catalog, plugin_id: &str) -> Option<&'a Entry> {
@@ -83,7 +80,7 @@ pub(crate) fn plugin_facts(
             }
         }
         EffectSource::Vst3 { so_path, class_id } => {
-            let entry = entry_for_vst3(catalog, &class_id_hex(class_id));
+            let entry = entry_for_vst3(catalog, &vst3_class_id_hex(class_id));
             PluginFacts {
                 name: entry.and_then(|e| non_empty(&e.name)),
                 format: "VST3",
@@ -147,9 +144,6 @@ mod tests {
             vendor: vendor.to_string(),
             description: String::new(),
             version: version.to_string(),
-            url: String::new(),
-            manual_url: String::new(),
-            support_url: String::new(),
             features: Vec::new(),
         }))
     }

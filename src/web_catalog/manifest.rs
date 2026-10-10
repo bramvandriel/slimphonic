@@ -10,6 +10,7 @@ use std::ops::Deref;
 use serde::Deserialize;
 
 use crate::load_safety::{load_guarded, LoadWarnings};
+use crate::plugin_key::PluginKey;
 
 /// The newest manifest schema this binary understands.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
@@ -42,6 +43,19 @@ pub(crate) struct Catalog {
     pub generated_at: String,
     pub min_app_version: String,
     pub plugins: Vec<Entry>,
+    /// Plugins the Editor hides from the Browser's lists for everyone (a user can unhide).
+    #[serde(default)]
+    pub hidden: Vec<HiddenPlugin>,
+}
+
+/// One plugin on the Editor-hidden list.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HiddenPlugin {
+    /// `PluginKey` syntax (`ladspa:2601`).
+    pub key: String,
+    /// For a person reading the file; the app matches on `key` alone.
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -220,6 +234,7 @@ impl Catalog {
             generated_at: String::new(),
             min_app_version: "0.0.0".to_string(),
             plugins: Vec::new(),
+            hidden: Vec::new(),
         }
     }
 
@@ -401,6 +416,7 @@ impl Checker {
             self.fail("plugins", format!("more than {MAX_ENTRIES} entries"));
             return;
         }
+        self.hidden(&c.hidden);
         let mut seen = BTreeSet::new();
         for entry in &c.plugins {
             if !seen.insert(entry.catalog_id.as_str()) {
@@ -412,6 +428,25 @@ impl Checker {
             }
             self.context = entry.catalog_id.clone();
             self.entry(entry);
+        }
+        self.context.clear();
+    }
+
+    fn hidden(&mut self, hidden: &[HiddenPlugin]) {
+        self.context = "hidden".to_string();
+        if hidden.len() > MAX_ENTRIES {
+            self.fail("hidden", format!("more than {MAX_ENTRIES} entries"));
+            self.context.clear();
+            return;
+        }
+        let mut seen = BTreeSet::new();
+        for h in hidden {
+            if PluginKey::parse(&h.key).is_none() {
+                self.fail("key", format!("{:?} is not a plugin key", h.key));
+            } else if !seen.insert(h.key.as_str()) {
+                self.fail("key", format!("{:?} appears twice", h.key));
+            }
+            self.text("name", &h.name, MAX_NAME);
         }
         self.context.clear();
     }
@@ -753,6 +788,29 @@ mod tests {
     }
 
     #[test]
+    fn the_hidden_list_is_checked() {
+        let with = |hidden: Value| {
+            let mut d = doc(vec![entry("test")]);
+            d["hidden"] = hidden;
+            validate(&d.to_string())
+        };
+        let ok = with(json!([{"key": "ladspa:2601", "name": "C* CabinetIII"}])).unwrap();
+        assert_eq!(ok.hidden.len(), 1);
+        for bad in [
+            json!([{"key": "ladspa:abc", "name": "x"}]),
+            json!([{"key": "ladspa:1", "name": ""}]),
+            json!([{"key": "ladspa:1", "name": "a"}, {"key": "ladspa:1", "name": "b"}]),
+            json!([{"key": "ladspa:1", "name": "a", "extra": 1}]),
+        ] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
+        let many: Vec<Value> = (0..=MAX_ENTRIES)
+            .map(|i| json!({"key": format!("ladspa:{i}"), "name": "n"}))
+            .collect();
+        assert!(with(Value::Array(many)).is_err());
+    }
+
+    #[test]
     fn the_base_entry_is_valid() {
         check(|_| {}).unwrap();
     }
@@ -764,6 +822,7 @@ mod tests {
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
         assert_eq!(catalog.plugins.len(), 43);
+        assert_eq!(catalog.hidden.len(), 30);
         let picks = catalog
             .plugins
             .iter()

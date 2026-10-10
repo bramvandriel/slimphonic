@@ -10,7 +10,9 @@ use super::list_click::{list_click, long_pressed, ListClick};
 use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 use super::widgets::{tab_strip, RenameEvent, TAB_STRIP_HEIGHT};
 use crate::app_clips::{ClipColor, ClipLibraries};
+use crate::app_web_catalog::{HiddenBy, WebCatalog};
 use crate::midi_generator::GeneratorKind;
+use crate::plugin_key::PluginKey;
 use crate::{
     clap_host, ladspa, name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp,
 };
@@ -1488,18 +1490,45 @@ pub(super) fn begin_plugin_drag(
     }
 }
 
+/// What a plugin row's right-click menu asked for, applied by `draw_plugin_tab` after the
+/// rows are drawn (StyleGuideAndTips section 16: no `&mut self` inside the row closure).
+#[derive(Default)]
+struct PluginRowActions {
+    /// Hide (`true`) or Unhide (`false`) the plugin with this key.
+    hide: Option<(PluginKey, bool)>,
+    /// The Web catalogue entry whose files a row's Uninstall removes.
+    uninstall: Option<String>,
+}
+
+/// What a plugin row reads (the visibility lists, the install records) and where its menu
+/// clicks go.
+struct PluginRowEnv<'a> {
+    catalog: &'a WebCatalog,
+    actions: &'a mut PluginRowActions,
+}
+
+/// A row's hover text: the plugin's own, and who hid it if someone did.
+fn plugin_row_hover(plugin: &AnyPluginInfo, hidden_by: Option<HiddenBy>) -> String {
+    match hidden_by {
+        Some(by) => format!("{}\n{}", plugin.hover_text(), by.hover_note()),
+        None => plugin.hover_text(),
+    }
+}
+
 /// One draggable, selectable plugin row, shared by "Discovered" and
 /// "Browse for more". A click selects (the caller updates its state);
 /// the caller classifies the click with `list_click` for the tab's own
-/// double-click action.
+/// double-click action. The right-click menu is Hide/Unhide, plus Uninstall for a plugin the
+/// Web tab installed; the Manual/Website/Support links live in the Web tab's inspector.
 fn plugin_row_ui(
     ui: &mut egui::Ui,
     plugin: &AnyPluginInfo,
     selected: bool,
     active: bool,
     dragging: &mut Option<DragPayload>,
-    status: &mut Option<String>,
+    env: &mut PluginRowEnv<'_>,
 ) -> egui::Response {
+    let hidden_by = env.catalog.hidden_by(plugin);
     let icon = if plugin.is_instrument() {
         icons::INSTRUMENT
     } else {
@@ -1511,22 +1540,22 @@ fn plugin_row_ui(
             format!("{icon} {}", plugin.name()),
             egui::Sense::click_and_drag(),
         )
-        .on_hover_text(plugin.hover_text())
+        .on_hover_text(plugin_row_hover(plugin, hidden_by))
     });
     begin_plugin_drag(&response, plugin, dragging);
-    let links = plugin.links();
-    if !links.is_empty() {
-        response.context_menu(|ui| {
-            for (label, url) in links {
-                if ui.button(label).on_hover_text(url).clicked() {
-                    if let Err(e) = open_url(ui.ctx(), url) {
-                        *status = Some(e);
-                    }
-                    ui.close_menu();
-                }
+    response.context_menu(|ui| {
+        let hide = hidden_by.is_none();
+        if ui.button(if hide { "Hide" } else { "Unhide" }).clicked() {
+            env.actions.hide = Some((plugin.key(), hide));
+            ui.close_menu();
+        }
+        if let Some(record) = env.catalog.record_for_path(plugin.path()) {
+            if ui.button("Uninstall").clicked() {
+                env.actions.uninstall = Some(record.catalog_id.clone());
+                ui.close_menu();
             }
-        });
-    }
+        }
+    });
     response
 }
 
@@ -1547,7 +1576,7 @@ fn draw_plugin_list_section(
     order: &mut Vec<NavItem<AnyPluginInfo>>,
     select: &mut Option<AnyPluginInfo>,
     activate: &mut Option<AnyPluginInfo>,
-    status: &mut Option<String>,
+    env: &mut PluginRowEnv<'_>,
 ) {
     let filtered: Vec<AnyPluginInfo> = filter_and_rank(plugins, filter, |p| p.name())
         .into_iter()
@@ -1573,9 +1602,52 @@ fn draw_plugin_list_section(
         .auto_shrink([false, true])
         .show(ui, |ui| {
             draw_plugin_rows(
-                ui, filtered, selected, active, dragging, order, select, activate, status,
+                ui, filtered, selected, active, dragging, order, select, activate, env,
             );
         });
+}
+
+/// The "Hidden" section after "Native" and "Discovered": one flat list under a header that
+/// is collapsed by default. While a query is typed the header is a plain label instead (a
+/// collapsed one would hide matches) and its saved open/closed state is left alone, as the
+/// Samples tab does. Draws nothing when no hidden plugin matches. The caller supplies the
+/// scroll area.
+#[allow(clippy::too_many_arguments)]
+fn draw_hidden_section(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    hidden: &[AnyPluginInfo],
+    filter: &str,
+    selected: Option<&AnyPluginInfo>,
+    active: bool,
+    dragging: &mut Option<DragPayload>,
+    order: &mut Vec<NavItem<AnyPluginInfo>>,
+    select: &mut Option<AnyPluginInfo>,
+    activate: &mut Option<AnyPluginInfo>,
+    env: &mut PluginRowEnv<'_>,
+) {
+    let shown: Vec<AnyPluginInfo> = filter_and_rank(hidden, filter, |p| p.name())
+        .into_iter()
+        .cloned()
+        .collect();
+    if shown.is_empty() {
+        return;
+    }
+    if search_active(filter) {
+        ui.label(egui::RichText::new("Hidden").weak());
+        draw_plugin_rows(
+            ui, shown, selected, active, dragging, order, select, activate, env,
+        );
+    } else {
+        egui::CollapsingHeader::new("Hidden")
+            .id_salt((id_salt, "hidden"))
+            .default_open(false)
+            .show(ui, |ui| {
+                draw_plugin_rows(
+                    ui, shown, selected, active, dragging, order, select, activate, env,
+                );
+            });
+    }
 }
 
 /// The rows of one plugin list, each appended to `order` in visual sequence.
@@ -1589,12 +1661,12 @@ fn draw_plugin_rows(
     order: &mut Vec<NavItem<AnyPluginInfo>>,
     select: &mut Option<AnyPluginInfo>,
     activate: &mut Option<AnyPluginInfo>,
-    status: &mut Option<String>,
+    env: &mut PluginRowEnv<'_>,
 ) {
     for plugin in plugins {
         order.push(NavItem::Item(plugin.clone()));
         let is_selected = selected == Some(&plugin);
-        let response = plugin_row_ui(ui, &plugin, is_selected, active, dragging, status);
+        let response = plugin_row_ui(ui, &plugin, is_selected, active, dragging, env);
         match list_click(ui, egui::Id::new(("plugin_row", &plugin)), &response) {
             ListClick::Double => *activate = Some(plugin),
             ListClick::Single => *select = Some(plugin),
@@ -1630,19 +1702,21 @@ fn plugins_by_group(plugins: &[AnyPluginInfo]) -> Vec<(&'static str, Vec<AnyPlug
 /// collapsible category groups, in one scroll area. A header's open/closed
 /// state is egui's persistent `CollapsingState` under its own id (salted
 /// per section), like a sample library's; a collapsed group draws no
-/// rows, so keyboard navigation skips them.
+/// rows, so keyboard navigation skips them. The flat "Hidden" section closes the same
+/// scroll area.
 #[allow(clippy::too_many_arguments)]
 fn draw_grouped_plugin_sections(
     ui: &mut egui::Ui,
     id_salt: &str,
     sections: &[(&str, &[AnyPluginInfo])],
+    hidden: &[AnyPluginInfo],
     selected: Option<&AnyPluginInfo>,
     active: bool,
     dragging: &mut Option<DragPayload>,
     order: &mut Vec<NavItem<AnyPluginInfo>>,
     select: &mut Option<AnyPluginInfo>,
     activate: &mut Option<AnyPluginInfo>,
-    status: &mut Option<String>,
+    env: &mut PluginRowEnv<'_>,
 ) {
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
@@ -1660,11 +1734,14 @@ fn draw_grouped_plugin_sections(
                         .show(ui, |ui| {
                             draw_plugin_rows(
                                 ui, members, selected, active, dragging, order, select, activate,
-                                status,
+                                env,
                             );
                         });
                 }
             }
+            draw_hidden_section(
+                ui, id_salt, hidden, "", selected, active, dragging, order, select, activate, env,
+            );
         });
 }
 
@@ -2075,12 +2152,22 @@ impl SlimphonicApp {
         // "Native": every bundled "Slim <Name>" plugin ahead of the
         // alphabetical "Discovered" list; the raw descriptor name is
         // exactly the filter needed.
-        let listed = self.web_catalog.displayed_plugins(&self.available_plugins);
+        let (listed, hidden) = self.web_catalog.partition_hidden(&self.available_plugins);
         let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) = listed
             .iter()
             .filter(|p| p.is_instrument() == instruments)
             .cloned()
             .partition(|p| p.name().starts_with("Slim "));
+        let hidden: Vec<AnyPluginInfo> = hidden
+            .into_iter()
+            .map(|(p, _)| p)
+            .filter(|p| p.is_instrument() == instruments)
+            .collect();
+        let mut row_actions = PluginRowActions::default();
+        let mut env = PluginRowEnv {
+            catalog: &self.web_catalog,
+            actions: &mut row_actions,
+        };
         let filter = self.browser_filters.get(self.left_tab).to_string();
         let salt = if instruments { "insts" } else { "effects" };
         // Effects group by category; a query flattens them (a collapsed
@@ -2093,13 +2180,14 @@ impl SlimphonicApp {
                 ui,
                 &format!("{salt}_scroll"),
                 &[("Native", &native), ("Discovered", &discovered)],
+                &hidden,
                 selected_item.as_ref(),
                 self.browser_active,
                 &mut self.dragging,
                 &mut order,
                 &mut select,
                 &mut activate,
-                &mut self.status_message,
+                &mut env,
             );
         } else {
             draw_plugin_list_section(
@@ -2115,7 +2203,7 @@ impl SlimphonicApp {
                 &mut order,
                 &mut select,
                 &mut activate,
-                &mut self.status_message,
+                &mut env,
             );
             draw_plugin_list_section(
                 ui,
@@ -2140,22 +2228,55 @@ impl SlimphonicApp {
                 &mut order,
                 &mut select,
                 &mut activate,
-                &mut self.status_message,
+                &mut env,
             );
+            if !hidden.is_empty() {
+                egui::ScrollArea::vertical()
+                    .id_salt(format!("{salt}_hidden_scroll"))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        draw_hidden_section(
+                            ui,
+                            salt,
+                            &hidden,
+                            &filter,
+                            selected_item.as_ref(),
+                            self.browser_active,
+                            &mut self.dragging,
+                            &mut order,
+                            &mut select,
+                            &mut activate,
+                            &mut env,
+                        );
+                    });
+            }
         }
 
-        ui.separator();
-        ui.label(egui::RichText::new("Browse for more").weak());
-        self.draw_plugin_browser(
-            ui,
-            instruments,
-            selected_item.as_ref(),
-            selected_dir.as_deref(),
-            &mut order,
-            &mut select,
-            &mut select_dir,
-            &mut activate,
-        );
+        // Browse for more is the Effects tab's: the Instruments tab lists what is installed.
+        let browse = !instruments;
+        if browse {
+            ui.separator();
+            ui.label(egui::RichText::new("Browse for more").weak());
+            self.draw_plugin_browser(
+                ui,
+                instruments,
+                selected_item.as_ref(),
+                selected_dir.as_deref(),
+                &mut order,
+                &mut select,
+                &mut select_dir,
+                &mut activate,
+                &mut row_actions,
+            );
+        }
+        if let Some((key, hide)) = row_actions.hide.take() {
+            if let Err(e) = self.web_catalog.set_hidden(&key, hide) {
+                self.status_message = Some(format!("Could not save the plugin visibility: {e}"));
+            }
+        }
+        if let Some(catalog_id) = row_actions.uninstall.take() {
+            self.web_uninstall(&catalog_id);
+        }
         if let Some(plugin) = select {
             selection = Some(NavItem::Item(plugin));
         }
@@ -2165,7 +2286,7 @@ impl SlimphonicApp {
 
         let (enter_pressed, _moved) =
             handle_list_navigation(ui.ctx(), &order, &mut selection, self.browser_active);
-        let (left_pressed, right_pressed) = if self.browser_active {
+        let (left_pressed, right_pressed) = if self.browser_active && browse {
             ui.ctx().input(|i| {
                 (
                     i.key_pressed(egui::Key::ArrowLeft),
@@ -2176,7 +2297,7 @@ impl SlimphonicApp {
             (false, false)
         };
         match selection.clone() {
-            Some(NavItem::Dir(dir)) if enter_pressed || right_pressed => {
+            Some(NavItem::Dir(dir)) if browse && (enter_pressed || right_pressed) => {
                 self.plugin_browser.current_dir = dir;
                 // Land on the entered folder's first row.
                 selection = self.first_item_in_current_plugin_dir(instruments);
@@ -2217,6 +2338,7 @@ impl SlimphonicApp {
         select: &mut Option<AnyPluginInfo>,
         select_dir: &mut Option<PathBuf>,
         activate: &mut Option<AnyPluginInfo>,
+        row_actions: &mut PluginRowActions,
     ) {
         dir_up_header(ui, &mut self.plugin_browser.current_dir);
 
@@ -2272,6 +2394,10 @@ impl SlimphonicApp {
                 if matching.is_empty() && dirs.is_empty() {
                     ui.weak("Nothing here.");
                 }
+                let mut env = PluginRowEnv {
+                    catalog: &self.web_catalog,
+                    actions: row_actions,
+                };
                 for plugin in matching {
                     order.push(NavItem::Item(plugin.clone()));
                     let is_selected = selected == Some(&plugin);
@@ -2281,7 +2407,7 @@ impl SlimphonicApp {
                         is_selected,
                         self.browser_active,
                         &mut self.dragging,
-                        &mut self.status_message,
+                        &mut env,
                     );
                     match list_click(ui, egui::Id::new(("plugin_folder_row", &plugin)), &response) {
                         ListClick::Double => *activate = Some(plugin),
@@ -4485,5 +4611,406 @@ mod heading_tests {
             });
         });
         assert!((above - below).abs() <= 0.5, "above {above}, below {below}");
+    }
+}
+
+/// Plugin visibility tiers in the real Browser: the Hidden header, the row menu, and
+/// "Browse for more" on the Effects tab only.
+#[cfg(test)]
+mod plugin_visibility_tests {
+    use super::*;
+    use crate::settings::with_temp_config_home;
+    use crate::web_catalog::format::Format;
+    use crate::web_catalog::install::Record;
+    use std::sync::Arc;
+
+    type Texts = Vec<(String, egui::Rect)>;
+
+    fn clap(name: &str, id: &str, features: &[&str], path: &str) -> AnyPluginInfo {
+        AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+            path: path.into(),
+            plugin_id: id.into(),
+            name: name.into(),
+            features: features.iter().map(|f| f.to_string()).collect(),
+            ..Default::default()
+        }))
+    }
+
+    fn cabinet() -> AnyPluginInfo {
+        AnyPluginInfo::Ladspa(Arc::new(crate::ladspa::LadspaPluginInfo {
+            path: "/usr/lib/ladspa/caps.so".into(),
+            index: 0,
+            unique_id: 2601,
+            label: "CabinetIII".into(),
+            name: "C* CabinetIII".into(),
+            maker: "Tim Goetze".into(),
+            audio_in_count: 1,
+            audio_out_count: 1,
+            control_count: 0,
+        }))
+    }
+
+    /// Four instruments (Native, Discovered, one hidden by the user, one by the Editor) and
+    /// four effects likewise; "Plain Synth" carries a Web install record.
+    fn app() -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let synth = |n: &str, id: &str, path: &str| clap(n, id, &["instrument"], path);
+        let fx = |n: &str, id: &str, f: &str| clap(n, id, &["audio-effect", f], "/fx.clap");
+        app.available_plugins = vec![
+            synth("Slim Test Synth", "com.slimphonic.t", "/bundled/t.clap"),
+            synth("Plain Synth", "org.a.plain", "/home/u/.clap/plain.clap"),
+            synth("User Hid Synth", "org.a.user", "/u.clap"),
+            synth("Editor Hid Synth", "org.a.editor", "/e.clap"),
+            fx("Slim Test Delay", "com.slimphonic.d", "delay"),
+            fx("Plain Fx", "org.b.plain", "reverb"),
+            fx("User Hid Fx", "org.b.user", "reverb"),
+            cabinet(),
+        ];
+        let record = Record {
+            catalog_id: "plain".into(),
+            version: "1".into(),
+            files: vec![(Format::Clap, "/home/u/.clap/plain.clap".into())],
+            installed_at: 0,
+        };
+        app.web_catalog = crate::app_web_catalog::WebCatalog::for_tests(
+            &["clap:org.a.editor", "ladspa:2601"],
+            vec![record],
+        );
+        for id in ["org.a.user", "org.b.user"] {
+            let key = crate::plugin_key::PluginKey::Clap(id.into());
+            app.web_catalog.set_hidden(&key, true).unwrap();
+        }
+        app
+    }
+
+    /// One Browser frame a second after the last, with the pointer parked in the Browser so
+    /// its keys are live; every text drawn, with where.
+    fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Texts {
+        fn walk(shape: &egui::Shape, out: &mut Texts) {
+            match shape {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            time: Some(ctx.input(|i| i.time) + 0.1),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+        let mut out = Vec::new();
+        output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    fn is_text(drawn: &str, needle: &str) -> bool {
+        drawn == needle || drawn.ends_with(&format!(" {needle}"))
+    }
+
+    fn lists(texts: &Texts, needle: &str) -> bool {
+        texts.iter().any(|(t, _)| is_text(t, needle))
+    }
+
+    fn rect_of(texts: &Texts, needle: &str) -> egui::Rect {
+        texts
+            .iter()
+            .find(|(t, _)| is_text(t, needle))
+            .unwrap_or_else(|| panic!("{needle} is not drawn: {texts:?}"))
+            .1
+    }
+
+    fn y_of(texts: &Texts, needle: &str) -> f32 {
+        rect_of(texts, needle).min.y
+    }
+
+    fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Clicks the text `needle` with the left button.
+    fn click_text(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) {
+        let pos = rect_of(&frame(app, ctx, Vec::new()), needle).center();
+        let p = egui::PointerButton::Primary;
+        frame(
+            app,
+            ctx,
+            vec![egui::Event::PointerMoved(pos), button(pos, p, true)],
+        );
+        frame(app, ctx, vec![button(pos, p, false)]);
+        frame(app, ctx, Vec::new());
+    }
+
+    /// Opens the right-click menu of the row `name`; the frame that draws it.
+    fn open_menu(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str) -> Texts {
+        let pos = rect_of(&frame(app, ctx, Vec::new()), name).center();
+        let s = egui::PointerButton::Secondary;
+        frame(
+            app,
+            ctx,
+            vec![egui::Event::PointerMoved(pos), button(pos, s, true)],
+        );
+        frame(app, ctx, vec![button(pos, s, false)]);
+        frame(app, ctx, Vec::new());
+        frame(app, ctx, Vec::new())
+    }
+
+    /// The row menu's entries (everything it can offer, by exact text).
+    fn menu_of(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str) -> Vec<String> {
+        let open = open_menu(app, ctx, name);
+        let entries = [
+            "Hide",
+            "Unhide",
+            "Uninstall",
+            "Manual…",
+            "Website…",
+            "Support…",
+        ];
+        let shown = entries
+            .iter()
+            .filter(|e| open.iter().any(|(t, _)| t == *e))
+            .map(|e| e.to_string())
+            .collect();
+        // Close it so the next row's menu starts clean.
+        frame(
+            app,
+            ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        shown
+    }
+
+    #[test]
+    fn the_instruments_tab_draws_native_discovered_then_a_collapsed_hidden() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            app.left_tab = LeftTab::Instruments;
+            let texts = frame(&mut app, &ctx, Vec::new());
+            let (native, discovered, hidden) = (
+                y_of(&texts, "Native"),
+                y_of(&texts, "Discovered"),
+                y_of(&texts, "Hidden"),
+            );
+            assert!(native < y_of(&texts, "Slim Test Synth"));
+            assert!(native < discovered && discovered < y_of(&texts, "Plain Synth"));
+            assert!(
+                y_of(&texts, "Plain Synth") < hidden,
+                "Hidden follows Discovered"
+            );
+            assert!(
+                !lists(&texts, "User Hid Synth") && !lists(&texts, "Editor Hid Synth"),
+                "collapsed by default: {texts:?}"
+            );
+
+            click_text(&mut app, &ctx, "Hidden");
+            let open = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                lists(&open, "User Hid Synth") && lists(&open, "Editor Hid Synth"),
+                "{open:?}"
+            );
+            // A hidden row's hover (egui shows no tooltip to a test's pointer) says who hid it.
+            let plugin = app.available_plugins[2].clone();
+            let by = app.web_catalog.hidden_by(&plugin);
+            assert!(plugin_row_hover(&plugin, by).ends_with("\nHidden by you."));
+            let editor = app.available_plugins[3].clone();
+            let by = app.web_catalog.hidden_by(&editor);
+            assert!(plugin_row_hover(&editor, by).ends_with("\nHidden by the Editor."));
+            assert!(!plugin_row_hover(&editor, None).contains("Hidden by"));
+        });
+    }
+
+    #[test]
+    fn the_effects_tab_puts_hidden_below_its_groups() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            app.left_tab = LeftTab::Effects;
+            let texts = frame(&mut app, &ctx, Vec::new());
+            let hidden = y_of(&texts, "Hidden");
+            for shown in [
+                "Slim Test Delay",
+                "Plain Fx",
+                "Native",
+                "Discovered",
+                "Reverb",
+                "Delay",
+            ] {
+                assert!(
+                    y_of(&texts, shown) < hidden,
+                    "{shown} sits above Hidden: {texts:?}"
+                );
+            }
+            assert!(!lists(&texts, "User Hid Fx") && !lists(&texts, "C* CabinetIII"));
+            click_text(&mut app, &ctx, "Hidden");
+            let open = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                lists(&open, "User Hid Fx") && lists(&open, "C* CabinetIII"),
+                "{open:?}"
+            );
+            assert!(y_of(&open, "User Hid Fx") > hidden && y_of(&open, "C* CabinetIII") > hidden);
+        });
+    }
+
+    #[test]
+    fn a_query_lists_hidden_matches_and_leaves_the_header_collapsed_afterwards() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            app.left_tab = LeftTab::Instruments;
+            app.browser_filters
+                .get_mut(LeftTab::Instruments)
+                .push_str("hid");
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                lists(&texts, "User Hid Synth") && lists(&texts, "Editor Hid Synth"),
+                "{texts:?}"
+            );
+            assert!(!lists(&texts, "Plain Synth"));
+            app.browser_filters.get_mut(LeftTab::Instruments).clear();
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                !lists(&texts, "User Hid Synth"),
+                "collapsed again: {texts:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn the_row_menu_offers_hide_unhide_and_uninstall_and_no_links() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            app.left_tab = LeftTab::Instruments;
+            assert_eq!(menu_of(&mut app, &ctx, "Slim Test Synth"), ["Hide"]);
+            assert_eq!(
+                menu_of(&mut app, &ctx, "Plain Synth"),
+                ["Hide", "Uninstall"]
+            );
+            click_text(&mut app, &ctx, "Hidden");
+            assert_eq!(menu_of(&mut app, &ctx, "User Hid Synth"), ["Unhide"]);
+            assert_eq!(menu_of(&mut app, &ctx, "Editor Hid Synth"), ["Unhide"]);
+            // The Effects tab's rows too (a CLAP descriptor's links are no longer offered).
+            app.left_tab = LeftTab::Effects;
+            assert_eq!(menu_of(&mut app, &ctx, "Plain Fx"), ["Hide"]);
+        });
+    }
+
+    #[test]
+    fn clicking_hide_and_unhide_moves_the_row_and_saves() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            app.left_tab = LeftTab::Instruments;
+            let plain = app.available_plugins[1].clone();
+            let open = open_menu(&mut app, &ctx, "Plain Synth");
+            let pos = rect_of(&open, "Hide").center();
+            let p = egui::PointerButton::Primary;
+            frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(pos), button(pos, p, true)],
+            );
+            frame(&mut app, &ctx, vec![button(pos, p, false)]);
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                !lists(&texts, "Plain Synth"),
+                "moved under the collapsed Hidden: {texts:?}"
+            );
+            assert_eq!(
+                app.web_catalog.hidden_by(&plain),
+                Some(crate::app_web_catalog::HiddenBy::User)
+            );
+            assert!(crate::settings::load_hidden_plugins()
+                .hidden
+                .contains(&"clap:org.a.plain".to_string()));
+
+            // Unhide an Editor-hidden one: it joins Discovered and an override is saved.
+            click_text(&mut app, &ctx, "Hidden");
+            let open = open_menu(&mut app, &ctx, "Editor Hid Synth");
+            let pos = rect_of(&open, "Unhide").center();
+            frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(pos), button(pos, p, true)],
+            );
+            frame(&mut app, &ctx, vec![button(pos, p, false)]);
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(
+                y_of(&texts, "Editor Hid Synth") < y_of(&texts, "Hidden"),
+                "{texts:?}"
+            );
+            assert_eq!(
+                crate::settings::load_hidden_plugins().unhidden,
+                ["clap:org.a.editor".to_string()]
+            );
+        });
+    }
+
+    #[test]
+    fn browse_for_more_is_the_effects_tabs_alone() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            app.left_tab = LeftTab::Effects;
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(lists(&texts, "Browse for more"), "{texts:?}");
+            // Control: Left on the Effects tab steps the folder browser up.
+            let start = app.plugin_browser.current_dir.clone();
+            assert!(start.parent().is_some());
+            frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(egui::pos2(40.0, 300.0))],
+            );
+            frame(&mut app, &ctx, vec![key(egui::Key::ArrowLeft)]);
+            assert_ne!(app.plugin_browser.current_dir, start);
+
+            app.plugin_browser.current_dir = start.clone();
+            app.left_tab = LeftTab::Instruments;
+            let texts = frame(&mut app, &ctx, Vec::new());
+            assert!(!lists(&texts, "Browse for more"), "{texts:?}");
+            frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(egui::pos2(40.0, 300.0))],
+            );
+            for k in [
+                egui::Key::ArrowLeft,
+                egui::Key::ArrowRight,
+                egui::Key::Enter,
+            ] {
+                frame(&mut app, &ctx, vec![key(k)]);
+            }
+            assert_eq!(app.plugin_browser.current_dir, start);
+        });
     }
 }

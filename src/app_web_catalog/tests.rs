@@ -626,3 +626,147 @@ mod draggable_tests {
         assert!(draggable_plugins(&entry, &status, &[]).is_empty());
     }
 }
+
+mod visibility_tests {
+    use super::*;
+    use crate::plugin_key::PluginKey;
+    use std::sync::Arc;
+
+    fn clap(id: &str, path: &str) -> AnyPluginInfo {
+        AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+            path: path.into(),
+            plugin_id: id.into(),
+            name: id.into(),
+            ..Default::default()
+        }))
+    }
+
+    fn ladspa(unique_id: u64) -> AnyPluginInfo {
+        AnyPluginInfo::Ladspa(Arc::new(crate::ladspa::LadspaPluginInfo {
+            path: "/usr/lib/ladspa/caps.so".into(),
+            index: 0,
+            unique_id,
+            label: "L".into(),
+            name: format!("L{unique_id}"),
+            maker: String::new(),
+            audio_in_count: 1,
+            audio_out_count: 1,
+            control_count: 0,
+        }))
+    }
+
+    #[test]
+    fn the_user_list_wins_then_the_editors_minus_the_users_overrides() {
+        crate::settings::with_temp_config_home(|| {
+            let mut web = WebCatalog::for_tests(&["ladspa:2601"], Vec::new());
+            let (editor, plain) = (ladspa(2601), clap("org.a.plain", "/a.clap"));
+            assert_eq!(web.hidden_by(&editor), Some(HiddenBy::Editor));
+            assert_eq!(web.hidden_by(&plain), None);
+
+            // Unhide an Editor-hidden plugin: the override shows it.
+            web.set_hidden(&editor.key(), false).unwrap();
+            assert_eq!(web.hidden_by(&editor), None);
+            // Hide it again by hand: now it is the user's, and Unhide brings the override back.
+            web.set_hidden(&editor.key(), true).unwrap();
+            assert_eq!(web.hidden_by(&editor), Some(HiddenBy::User));
+            web.set_hidden(&editor.key(), false).unwrap();
+            assert_eq!(web.hidden_by(&editor), None);
+
+            web.set_hidden(&plain.key(), true).unwrap();
+            assert_eq!(web.hidden_by(&plain), Some(HiddenBy::User));
+            web.set_hidden(&plain.key(), false).unwrap();
+            assert_eq!(web.hidden_by(&plain), None);
+            assert!(
+                !crate::settings::load_hidden_plugins()
+                    .hidden
+                    .contains(&plain.key().to_string()),
+                "unhiding a plugin the Editor never hid leaves no override behind"
+            );
+        });
+    }
+
+    #[test]
+    fn hides_survive_a_restart_and_a_path_change() {
+        crate::settings::with_temp_config_home(|| {
+            let mut web = WebCatalog::for_tests(&["ladspa:2601"], Vec::new());
+            let here = clap("org.a.plain", "/usr/lib/clap/a.clap");
+            web.set_hidden(&here.key(), true).unwrap();
+            web.set_hidden(&ladspa(2601).key(), false).unwrap();
+
+            // A new session: the saved lists, a catalogue with the same Editor list.
+            let saved = crate::settings::load_hidden_plugins();
+            let mut again = WebCatalog::for_tests(&["ladspa:2601"], Vec::new());
+            again.user_hidden = parse_keys(&saved.hidden);
+            again.unhidden = parse_keys(&saved.unhidden);
+            assert_eq!(
+                again.hidden_by(&clap("org.a.plain", "/home/u/.clap/a.clap")),
+                Some(HiddenBy::User)
+            );
+            assert_eq!(again.hidden_by(&ladspa(2601)), None);
+        });
+    }
+
+    #[test]
+    fn the_pickers_list_leaves_out_hidden_plugins_and_the_browser_list_keeps_them() {
+        crate::settings::with_temp_config_home(|| {
+            let mut web = WebCatalog::for_tests(&["ladspa:2601"], Vec::new());
+            let all = vec![
+                clap("org.a.one", "/one.clap"),
+                clap("org.a.two", "/two.clap"),
+                ladspa(2601),
+            ];
+            web.set_hidden(&all[1].key(), true).unwrap();
+            let names =
+                |v: &[AnyPluginInfo]| v.iter().map(|p| p.key().to_string()).collect::<Vec<_>>();
+            assert_eq!(names(&web.visible_plugins(&all)), ["clap:org.a.one"]);
+            let (visible, hidden) = web.partition_hidden(&all);
+            assert_eq!(names(&visible), ["clap:org.a.one"]);
+            let hidden: Vec<_> = hidden
+                .iter()
+                .map(|(p, by)| (p.key().to_string(), *by))
+                .collect();
+            assert_eq!(
+                hidden,
+                [
+                    ("clap:org.a.two".to_string(), HiddenBy::User),
+                    ("ladspa:2601".to_string(), HiddenBy::Editor)
+                ]
+            );
+        });
+    }
+
+    #[test]
+    fn an_install_record_is_found_by_the_file_or_the_bundle_holding_it() {
+        let record = |id: &str, format, file: &str| Record {
+            catalog_id: id.into(),
+            version: "1".into(),
+            files: vec![(format, PathBuf::from(file))],
+            installed_at: 0,
+        };
+        let web = WebCatalog::for_tests(
+            &[],
+            vec![
+                record("flat", Format::Clap, "/home/u/.clap/Flat.clap"),
+                record("bundle", Format::Vst3, "/home/u/.vst3/B.vst3"),
+            ],
+        );
+        let id = |p: &str| {
+            web.record_for_path(Path::new(p))
+                .map(|r| r.catalog_id.as_str())
+        };
+        assert_eq!(id("/home/u/.clap/Flat.clap"), Some("flat"));
+        assert_eq!(
+            id("/home/u/.vst3/B.vst3/Contents/x86_64-linux/B.so"),
+            Some("bundle")
+        );
+        assert_eq!(id("/usr/lib/clap/Flat.clap"), None);
+        assert_eq!(id("/home/u/.clap/Flat.clap.other"), None);
+    }
+
+    #[test]
+    fn junk_keys_in_the_saved_lists_are_dropped() {
+        let parsed = parse_keys(["ladspa:5", "nonsense", "clap:", "clap:a.b"]);
+        assert_eq!(parsed.len(), 2);
+        assert!(parsed.contains(&PluginKey::Ladspa(5)));
+    }
+}

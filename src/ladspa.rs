@@ -94,6 +94,9 @@ fn default_search_paths() -> Vec<PathBuf> {
 pub struct LadspaPluginInfo {
     pub path: PathBuf,
     pub index: u64,
+    /// The spec's registered `UniqueID`: what a `PluginKey` names a LADSPA plugin by.
+    pub unique_id: u64,
+    pub label: String,
     pub name: String,
     pub maker: String,
     pub audio_in_count: usize,
@@ -165,6 +168,8 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<LadspaPluginInfo> {
             found.push(LadspaPluginInfo {
                 path: path.to_path_buf(),
                 index: index as u64,
+                unique_id: desc.unique_id as u64,
+                label: c_str_to_string(desc.label),
                 name: c_str_to_string(desc.name),
                 maker: c_str_to_string(desc.maker),
                 audio_in_count,

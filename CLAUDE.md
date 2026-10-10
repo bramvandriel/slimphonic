@@ -606,7 +606,14 @@ conversation, not ad hoc descriptions like "the left panel":
   box, then the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
   Web rows whose plugin is installed drag onto a track like Instruments/
-  Effects rows do (`web_tab.rs`). A row's "Details…", or a double-click on an installed
+  Effects rows do (`web_tab.rs`). The Instruments and Effects tabs list "Native", "Discovered"
+  and then a third header, **"Hidden"**, collapsed by default (a plain label while a query is
+  typed, so matches show): plugins the user hid or the Editor's list hides, still draggable.
+  Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), plus Uninstall
+  when the Web tab installed it (`WebCatalog::record_for_path`); the Manual/Website/Support
+  links left these tabs. "Browse for more" belongs to the Effects tab alone (its Left/Right
+  folder keys too). The pickers list `visible_plugins`; `plugin_facts` and a track already
+  using a hidden plugin read the raw scan. A row's "Details…", or a double-click on an installed
   entry, opens the inspector (`ui/web_inspector.rs`) as its own OS
   viewport, placed through `WindowPlacements` under a per-entry key
   (`web_inspector::placement_key`).
@@ -913,7 +920,8 @@ checks it; no egui anywhere in it, each file one concern:
 - `manifest` — the serde types, `validate` (the one place every manifest
   byte is checked: https, asset hosts, no `..`, globs, bounded strings,
   schema version), `glob_match` and `FormatAliases` (VST3 class id to
-  CLAP plugin id, for `dedupe_formats` in the Browser and both pickers);
+  CLAP plugin id, for `dedupe_formats` in the Browser and both pickers) and
+  `HiddenPlugin` (the catalogue's Editor-hidden `PluginKey` list, validated);
   embeds `catalog/linux.json` through `include_str!`.
 - `tools` — the only spawner of external programs, plus the pure
   listing parsers; `MAX_LIST_ENTRIES` is 100 000 (Cardinal lists 57 220).
@@ -964,6 +972,9 @@ declared by the panel that draws the knob and seeded at plugin load, so
 automation moves the *knob* (0-100 % of its travel, several tracks
 summing in travel), never the raw value.
 Smaller, single-purpose modules:
+`plugin_key.rs` (`PluginKey`: `clap:<id>`, `vst3:<hex>` or `ladspa:<UniqueID>`, the one
+parser/printer and `AnyPluginInfo::key()`, what the visibility settings and the catalogue's
+hidden list name a plugin by; also the one VST3 class-id hex function),
 `param_mirror.rs` (`ParamMirror`, the per-block param delivery both
 plugin hosts share; see "Automation" above), `plugin_library.rs` (every
 plugin library is opened through it, bound eagerly; CLAP and VST3 never
@@ -1773,7 +1784,12 @@ Letters are chronological. **Done** (`plans/done/`):
   your system" refusal depends on the ids the probe recorded (present
   for all 32 entries now; 43 entries since 2026-10-10: K1 added eleven
   from awesome-linux-clap-list, SpectMorph is experimental, and the OAS
-  registry is stale on Actuate and Floe, which are on the upstream list). Added the same evening: a `manual-link` entry
+  registry is stale on Actuate and Floe, which are on the upstream list). Four visibility tiers since 2026-10-10 (`plans/20261010.PluginTiers.md`): Editor's pick,
+Default, Hidden by user (`settings.json` `hidden_plugins`) and Hidden by the Editor (the
+catalogue's top-level `hidden` list, generated from `hidden.json` in the catalogue repo:
+30 LADSPA plugins from caps and TAP at first); the user's `unhidden_plugins` overrides an
+Editor hide. Listing only, via `WebCatalog::hidden_by`/`visible_plugins`/`partition_hidden`.
+Added the same evening: a `manual-link` entry
   whose ids are scanned is `EntryStatus::InstalledByUser` (shows the
   version, no Open button; Vital), and the label for a plugin from the
   system's folders reads "system-installed". Any installed entry drags

@@ -64,6 +64,20 @@ struct SettingsFile {
     /// What the Web tab installed, so an uninstall removes exactly those files.
     #[serde(default)]
     web_installed: Vec<Record>,
+    /// Plugins the user hid from the Browser's lists (`PluginKey` strings).
+    #[serde(default)]
+    hidden_plugins: Vec<String>,
+    /// Plugins the Editor's catalogue list hides that the user brought back.
+    #[serde(default)]
+    unhidden_plugins: Vec<String>,
+}
+
+/// The user's two plugin-visibility lists, as `PluginKey` strings (parsed by the one owner,
+/// `app_web_catalog::WebCatalog`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HiddenState {
+    pub hidden: Vec<String>,
+    pub unhidden: Vec<String>,
 }
 
 /// One plugin the Web tab installed: the files it placed (a `.clap`/`.vst3` file or bundle
@@ -491,6 +505,22 @@ pub(crate) fn save_web_installed(records: &[Record]) -> Result<(), String> {
     write_settings_file(&file)
 }
 
+pub(crate) fn load_hidden_plugins() -> HiddenState {
+    let file = read_settings_or_default();
+    HiddenState {
+        hidden: file.hidden_plugins,
+        unhidden: file.unhidden_plugins,
+    }
+}
+
+/// Replaces both visibility lists, leaving other settings untouched.
+pub(crate) fn save_hidden_plugins(state: &HiddenState) -> Result<(), String> {
+    let mut file = read_settings_for_update();
+    file.hidden_plugins = state.hidden.clone();
+    file.unhidden_plugins = state.unhidden.clone();
+    write_settings_file(&file)
+}
+
 /// The last-selected MIDI port, if any.
 pub(crate) fn load_last_midi_port() -> Option<String> {
     read_settings_or_default().last_midi_port
@@ -689,6 +719,29 @@ mod tests {
             assert_eq!(loaded[0].name, "Drums");
             assert_eq!(loaded[0].path, PathBuf::from("/home/user/Samples/Drums"));
             assert_eq!(loaded[1].name, "Vocals");
+        });
+    }
+
+    #[test]
+    fn plugin_visibility_lists_round_trip_without_clobbering_other_settings() {
+        with_temp_config_home(|| {
+            assert_eq!(load_hidden_plugins(), HiddenState::default());
+            save_last_midi_port("Port A").unwrap();
+            let state = HiddenState {
+                hidden: vec!["clap:com.example.a".into(), "ladspa:1773".into()],
+                unhidden: vec!["ladspa:2601".into()],
+            };
+            save_hidden_plugins(&state).unwrap();
+            assert_eq!(load_hidden_plugins(), state);
+            assert_eq!(load_last_midi_port().as_deref(), Some("Port A"));
+            save_last_midi_port("Port B").unwrap();
+            assert_eq!(
+                load_hidden_plugins(),
+                state,
+                "another save must not touch the lists"
+            );
+            save_hidden_plugins(&HiddenState::default()).unwrap();
+            assert_eq!(load_hidden_plugins(), HiddenState::default());
         });
     }
 
