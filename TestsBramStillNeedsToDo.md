@@ -551,6 +551,10 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   "Sidechain:" and its dropdown (Wummsgeber with a route in), the preset path
   field with Load (Surge XT). Tab hover is faint on the grey: OK?
 
+### Sample drops only on Samples tracks (master, 2026-10-10)
+- [ ] Drag a Browser sample over an Instrument, Automation, Bus or Group row (name or lane): no highlight; releasing does nothing and the app stays responsive.
+- [ ] Over a Samples or Recording lane: highlighted, and it lands as a clip as before.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
