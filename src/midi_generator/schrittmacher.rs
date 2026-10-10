@@ -21,6 +21,15 @@ impl Step {
     pub(crate) fn is_on(self) -> bool {
         self != Step::Off
     }
+
+    /// The next state a click gives a cell: Off, Normal, Accent, Off...
+    pub(crate) fn cycled(self) -> Step {
+        match self {
+            Step::Off => Step::Normal,
+            Step::Normal => Step::Accent,
+            Step::Accent => Step::Off,
+        }
+    }
 }
 
 /// One step's duration.
