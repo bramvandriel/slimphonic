@@ -763,7 +763,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 32);
+        assert_eq!(catalog.plugins.len(), 43);
         let picks = catalog
             .plugins
             .iter()
@@ -776,7 +776,7 @@ mod tests {
             .filter(|e| e.experimental)
             .map(|e| &e.catalog_id)
             .collect();
-        assert_eq!(experimental, ["shortcircuit-xt"]);
+        assert_eq!(experimental, ["shortcircuit-xt", "spectmorph"]);
         let vital = catalog.entry("vital").unwrap();
         let link = vital.linux_install().unwrap();
         assert_eq!(link.kind, InstallKind::ManualLink);
