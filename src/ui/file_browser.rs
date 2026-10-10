@@ -37,6 +37,9 @@ pub(crate) enum NavItem<T> {
 /// row of its "Browse for more" section, never both.
 pub(crate) type PluginTabSelection = Option<NavItem<AnyPluginInfo>>;
 
+/// Tallest the Samples tab's Project list grows before it scrolls.
+const PROJECT_SAMPLES_MAX_HEIGHT: f32 = 140.0;
+
 /// What each Browser tab has selected; a click or Up/Down moves it,
 /// double-click or Enter acts.
 #[derive(Default)]
@@ -2264,6 +2267,12 @@ impl SlimphonicApp {
                 // instant a tab is switched.
                 let tab_just_switched = self.left_tab != self.left_tab_prev;
                 self.left_tab_prev = self.left_tab;
+                // The Samples tab's Project rows sit above its filter box:
+                // the filter is for the libraries browser below, not this
+                // short list.
+                if self.left_tab == LeftTab::Samples {
+                    self.draw_project_samples(ui);
+                }
                 let active_filter = self.browser_filters.get_mut(self.left_tab);
                 let filter_was_empty = active_filter.is_empty();
                 let (filter_response, _) = browser_filter_box(ui, active_filter);
@@ -2306,7 +2315,8 @@ impl SlimphonicApp {
         }
     }
 
-    /// The Samples tab: every configured library as a collapsible tree (a plain
+    /// The Samples tab below its Project section and filter box (both drawn by
+    /// `draw_file_browser`): every configured library as a collapsible tree (a plain
     /// heading while searching), keyboard navigation with previews, and the
     /// "Add sample libraries" button.
     fn draw_samples_tab(&mut self, ui: &mut egui::Ui) {
@@ -2533,11 +2543,11 @@ impl SlimphonicApp {
         }
     }
 
-    /// The Clips tab: the MIDI, Automation and project-sample libraries, then
-    /// MIDI's "Browse for more", with one keyboard pass over all of them.
+    /// The Clips tab: the MIDI and Automation libraries, then MIDI's "Browse
+    /// for more", with one keyboard pass over all of them. The project's
+    /// sample clips live on the Samples tab, next to the files they came from.
     fn draw_clips_tab(&mut self, ui: &mut egui::Ui) {
-        // Grouped: MIDI, Automation, the project's samples, then
-        // "Browse for more" (MIDI only).
+        // Grouped: MIDI, Automation, then "Browse for more" (MIDI only).
         ui.strong("MIDI");
 
         // No "+ New MIDI" here: MIDI is created in the context of
@@ -2760,14 +2770,6 @@ impl SlimphonicApp {
 
         ui.add_space(8.0);
         ui.separator();
-        ui.strong("Samples");
-        self.draw_sample_clip_rows(ui, &mut color_pick);
-        if let Some((clip, pick)) = color_pick {
-            self.set_clip_color(clip, pick.as_override());
-        }
-
-        ui.add_space(8.0);
-        ui.separator();
         ui.label(egui::RichText::new("Browse for more").weak());
         let mut browse_select: Option<PathBuf> = None;
         let browse_selected = self.browser_selection.midi_browse.clone();
@@ -2884,11 +2886,33 @@ impl SlimphonicApp {
         }
     }
 
-    /// The Clips tab's "Samples" group: every sample clip in the project's
-    /// library, in its own colour. The one place a sample clip's own menu
-    /// lives (a right-click on a placement removes that placement), so
-    /// "Change color" and "Rename" act on the library clip and every
-    /// placement follows. Dragging a row places it like a Samples-tab file.
+    /// The Samples tab's "Project" section, above the filter box: every
+    /// sample clip in the project's library, in its own colour, unfiltered
+    /// (the filter is for the libraries below). The one place a sample
+    /// clip's own menu lives (a right-click on a placement removes that
+    /// placement), so "Change color" and "Rename" act on the library clip
+    /// and every placement follows. Dragging a row places it like a
+    /// library file. Scrolls past a fixed height so a big project can't
+    /// push the libraries off the pane.
+    fn draw_project_samples(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Project");
+        let mut color_pick: Option<(ClipRef, ColorPick)> = None;
+        if self.sample_library.is_empty() {
+            ui.weak("no project samples yet");
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("project_samples")
+                .max_height(PROJECT_SAMPLES_MAX_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| self.draw_sample_clip_rows(ui, &mut color_pick));
+        }
+        if let Some((clip, pick)) = color_pick {
+            self.set_clip_color(clip, pick.as_override());
+        }
+        ui.add_space(4.0);
+    }
+
+    /// The rows of `draw_project_samples`.
     fn draw_sample_clip_rows(
         &mut self,
         ui: &mut egui::Ui,
@@ -2900,20 +2924,7 @@ impl SlimphonicApp {
             .map(|c| (c.id, c.name.clone()))
             .collect();
         entries.sort_by_key(|(_, name)| name.to_lowercase());
-        let sorted: Vec<u64> = filter_and_rank(
-            &entries,
-            self.browser_filters.get(self.left_tab),
-            |(_, name)| name.as_str(),
-        )
-        .into_iter()
-        .map(|(id, _)| *id)
-        .collect();
-        if entries.is_empty() {
-            ui.weak("No samples placed yet.");
-        } else if sorted.is_empty() {
-            ui.weak("No matches.");
-        }
-        for sample_id in sorted {
+        for (sample_id, _) in entries {
             let Some(clip) = self.sample_library.iter().find(|c| c.id == sample_id) else {
                 continue;
             };
@@ -3352,8 +3363,8 @@ mod clip_context_menu_tests {
             .collect()
     }
 
-    /// The Clips tab lists the project's sample clips too; right-clicking
-    /// a sample or automation clip offers "Change color" then "Rename" (an
+    /// The Samples tab's Project section lists the sample clips; right-clicking
+    /// a sample clip (Samples tab) or automation clip (Clips tab) offers "Change color" then "Rename" (an
     /// automation clip also "Delete"), a MIDI clip (drawn in its track's
     /// colour) keeps Clone/Rename/Delete.
     #[test]
@@ -3372,13 +3383,15 @@ mod clip_context_menu_tests {
         app.create_automation_instance(automation, clip_id, 0.0);
         app.automation_library[0].name = "Sweep".into();
 
-        for name in ["Kick", "Sweep"] {
+        for (tab, name) in [(LeftTab::Samples, "Kick"), (LeftTab::Clips, "Sweep")] {
+            app.left_tab = tab;
             let shown = right_click_row(&mut app, name);
             let at = |entry: &str| shown.iter().position(|t| t == entry);
             let (color, rename) = (at("Change color"), at("Rename"));
             assert!(color.is_some(), "{name}: {shown:?}");
             assert!(color < rename, "{name}: Change color comes first");
         }
+        app.left_tab = LeftTab::Clips;
         let shown = right_click_row(&mut app, "Sweep");
         assert!(shown.iter().any(|t| t == "Delete"), "{shown:?}");
         let shown = right_click_row(&mut app, "Keys");
@@ -4005,6 +4018,7 @@ mod rename_tests {
             assert!(app.automation_rename.is(&automation), "automation clip");
             app.automation_rename.finish();
             frame(&mut app, &ctx, 0.1, none(), Vec::new()); // focus leaves the field
+            app.left_tab = LeftTab::Samples;
             let sample_clip = app.sample_library[0].name.clone();
             press_row(&mut app, &ctx, &sample_clip, 0.7, none());
             assert_eq!(
@@ -4014,6 +4028,160 @@ mod rename_tests {
             );
             assert!(app.clip_rename_anchor.is_some(), "above its row");
             let _ = std::fs::remove_dir_all(&f.root);
+        });
+    }
+}
+
+/// The Samples tab's Project section and its place above the filter box.
+#[cfg(test)]
+mod project_section_tests {
+    use super::*;
+    use crate::app_samples::sample_clip_instance_tests::temp_wav;
+    use crate::InstrumentKind;
+
+    fn drawn_texts(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<(String, egui::Rect)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_string(),
+                    t.galley.rect.translate(t.pos.to_vec2()),
+                )),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+        let mut out = Vec::new();
+        output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    fn find<'a>(texts: &'a [(String, egui::Rect)], label: &str) -> &'a egui::Rect {
+        &texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label} is drawn: {texts:?}"))
+            .1
+    }
+
+    fn app_with_two_samples() -> (SlimphonicApp, Vec<PathBuf>) {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        app.left_tab = LeftTab::Samples;
+        let track = app.add_track(InstrumentKind::Sample);
+        let paths: Vec<PathBuf> = ["kick", "snare"]
+            .iter()
+            .map(|n| temp_wav(&format!("project_section_{n}"), 44100, 441))
+            .collect();
+        for (i, path) in paths.iter().enumerate() {
+            app.create_sample_instance(track, path, i as f32).unwrap();
+        }
+        app.sample_library[0].name = "Kick".into();
+        app.sample_library[1].name = "Snare".into();
+        (app, paths)
+    }
+
+    #[test]
+    fn an_empty_project_shows_its_heading_and_line_above_the_filter_within_the_min_width() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            app.left_tab = LeftTab::Samples;
+            let drawn = drawn_texts(&mut app, &ctx);
+            let heading = find(&drawn, "Project");
+            let empty = find(&drawn, "no project samples yet");
+            let filter = find(&drawn, "Filter…");
+            assert!(heading.bottom() <= empty.top() + 0.5, "heading above line");
+            assert!(empty.bottom() <= filter.top(), "line above the filter box");
+            let right = drawn.iter().map(|(_, r)| r.right()).fold(0.0, f32::max);
+            assert!(right <= BROWSER_MIN_WIDTH, "overflow: {right}: {drawn:?}");
+        });
+    }
+
+    #[test]
+    fn project_rows_are_drawn_above_the_filter_box() {
+        let ctx = crate::fonts::context();
+        let (mut app, paths) = app_with_two_samples();
+        let drawn = drawn_texts(&mut app, &ctx);
+        let filter = find(&drawn, "Filter…");
+        let heading = find(&drawn, "Project");
+        for name in ["Kick", "Snare"] {
+            let row = find(&drawn, name);
+            assert!(row.top() >= heading.bottom(), "{name} under the heading");
+            assert!(row.bottom() <= filter.top(), "{name} above the filter");
+        }
+        assert!(!drawn.iter().any(|(t, _)| t == "no project samples yet"));
+        paths.iter().for_each(|p| {
+            let _ = std::fs::remove_file(p);
+        });
+    }
+
+    #[test]
+    fn the_filter_reaches_the_libraries_and_not_the_project_rows() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let (mut app, paths) = app_with_two_samples();
+            let root = std::env::temp_dir()
+                .join(format!("slimphonic_project_section_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::copy(&paths[0], root.join("tom.wav")).unwrap();
+            std::fs::copy(&paths[0], root.join("hat.wav")).unwrap();
+            app.sample_libraries = vec![SampleLibrary::new("Lib".into(), root.clone())];
+            app.sample_dir_cache = Default::default();
+            app.browser_filters
+                .get_mut(LeftTab::Samples)
+                .push_str("tom");
+            // A few frames: the directory cache fills in the background.
+            let mut drawn = Vec::new();
+            for _ in 0..50 {
+                drawn = drawn_texts(&mut app, &ctx);
+                if drawn.iter().any(|(t, _)| t.ends_with("tom.wav")) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(drawn.iter().any(|(t, _)| t == "Kick"), "{drawn:?}");
+            assert!(drawn.iter().any(|(t, _)| t == "Snare"), "{drawn:?}");
+            assert!(
+                drawn.iter().any(|(t, _)| t.ends_with("tom.wav")),
+                "{drawn:?}"
+            );
+            assert!(
+                !drawn.iter().any(|(t, _)| t.ends_with("hat.wav")),
+                "{drawn:?}"
+            );
+            let _ = std::fs::remove_dir_all(&root);
+            paths.iter().for_each(|p| {
+                let _ = std::fs::remove_file(p);
+            });
+        });
+    }
+
+    #[test]
+    fn the_clips_tab_no_longer_has_a_samples_group() {
+        let ctx = crate::fonts::context();
+        let (mut app, paths) = app_with_two_samples();
+        app.left_tab = LeftTab::Clips;
+        let drawn = drawn_texts(&mut app, &ctx);
+        // Below the tab strip: the tab itself is also labelled "Samples".
+        let strip_bottom = find(&drawn, "Clips").bottom();
+        for gone in ["Samples", "Kick", "Snare", "No samples placed yet."] {
+            let in_body = drawn
+                .iter()
+                .any(|(t, r)| t == gone && r.top() > strip_bottom);
+            assert!(!in_body, "{gone}: {drawn:?}");
+        }
+        find(&drawn, "MIDI");
+        find(&drawn, "Automation");
+        paths.iter().for_each(|p| {
+            let _ = std::fs::remove_file(p);
         });
     }
 }
