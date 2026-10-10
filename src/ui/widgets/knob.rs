@@ -1907,6 +1907,42 @@ pub(crate) fn percent_of_control(control: &effects::EffectControl) -> KnobFormat
     }
 }
 
+/// The full name behind a short control label the DAW uses ("cut",
+/// "res", "FM", ...), shown on hover; `None` for a label that is already
+/// a full word. Case-insensitive.
+pub(crate) fn full_name(label: &str) -> Option<&'static str> {
+    Some(match label.to_ascii_lowercase().as_str() {
+        "atk" => "Attack",
+        "dec" => "Decay",
+        "sus" => "Sustain",
+        "rel" => "Release",
+        "cut" => "Cutoff frequency",
+        "res" => "Resonance",
+        "key" => "Key tracking",
+        "step" => "Coarse tune (semitones)",
+        "fine" => "Fine tune (cents)",
+        "lvl" => "Level",
+        "freq" => "Frequency",
+        "fm" => "Frequency modulation",
+        "am" => "Amplitude modulation",
+        "rm" => "Ring modulation",
+        "lp" => "Low-pass",
+        "hp" => "High-pass",
+        "bp" => "Band-pass",
+        "lfo" => "Low-frequency oscillator",
+        _ => return None,
+    })
+}
+
+/// `response` with `label`'s full name as hover text when `label` is an
+/// abbreviation ([`full_name`]).
+pub(crate) fn with_full_name(response: egui::Response, label: &str) -> egui::Response {
+    match full_name(label) {
+        Some(full) => response.on_hover_text(full),
+        None => response,
+    }
+}
+
 /// `salt` is anything `egui::Id::new` accepts. `width_factor` widens the
 /// label+knob column past the knob's diameter for a label wider than the
 /// knob; pass `1.0` for a short label. It must not default wide: doing
@@ -1920,9 +1956,10 @@ pub(crate) fn labeled_knob_control_sized(
     format: KnobFormat,
     width_factor: f32,
 ) -> egui::Response {
-    knob_column(ui, label, size.px() * width_factor, |ui| {
+    let response = knob_column(ui, label, size.px() * width_factor, |ui| {
         knob_control_ui(ui, egui::Id::new(salt), control, size, format)
-    })
+    });
+    with_full_name(response, label)
 }
 
 /// A column `width` wide with `label` centred on top and `add` (a knob,
@@ -2090,7 +2127,7 @@ fn nested_knob_control(
             mirror(inner_v)
         };
         commit_control_edit(inner_control, &inner_resp, inner_before, inner_after);
-        outer_resp.on_hover_text(outer_label);
+        outer_resp.on_hover_text(full_name(outer_label).unwrap_or(outer_label));
         inner_resp.on_hover_text(inner_label);
     });
 }
@@ -2190,11 +2227,12 @@ pub(crate) fn labeled_knob_sized(
         desired,
         egui::Layout::bottom_up(egui::Align::Center),
         |ui| {
-            if centered {
-                pan_knob_control_ui(ui, egui::Id::new(salt), control, size, format);
+            let response = if centered {
+                pan_knob_control_ui(ui, egui::Id::new(salt), control, size, format)
             } else {
-                knob_control_ui(ui, egui::Id::new(salt), control, size, format);
-            }
+                knob_control_ui(ui, egui::Id::new(salt), control, size, format)
+            };
+            with_full_name(response, label);
             ui.label(label);
         },
     );
@@ -2354,5 +2392,23 @@ mod knob_wheel_tests {
         let (value, offset) = wheel_at(|label, _| label.center());
         assert_eq!(value, 0.5, "no knob touched");
         assert!(offset > 0.0, "the list scrolled with its bar hidden");
+    }
+}
+
+#[cfg(test)]
+mod full_name_tests {
+    /// Every short label the Triadic Synth shows names itself in full;
+    /// full words don't.
+    #[test]
+    fn abbreviations_have_full_names_and_words_do_not() {
+        for short in [
+            "atk", "dec", "sus", "rel", "cut", "res", "key", "step", "fine", "FM", "AM", "RM",
+            "LP", "HP", "BP", "LFO",
+        ] {
+            assert!(super::full_name(short).is_some(), "{short}");
+        }
+        for word in ["level", "pan", "hold", "voices", "detune", "width", "Off"] {
+            assert_eq!(super::full_name(word), None, "{word}");
+        }
     }
 }

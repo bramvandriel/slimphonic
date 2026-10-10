@@ -70,7 +70,9 @@ pub(crate) fn control_pills(
 ) {
     for pill in pills {
         let response = control_choice_pill(ui, ctrl, pill.value, pill.label, width, look);
-        if let Some(hover) = pill.hover {
+        // An abbreviated label ("LP") names itself in full unless the
+        // pill has its own hover.
+        if let Some(hover) = pill.hover.or_else(|| super::full_name(pill.label)) {
             response.on_hover_text(hover);
         }
     }
