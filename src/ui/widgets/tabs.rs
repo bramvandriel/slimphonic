@@ -60,6 +60,10 @@ pub(crate) struct TabStyle {
     pub line: egui::Color32,
     /// The baseline's horizontal extent.
     pub baseline: egui::Rangef,
+    /// Each tab's own background, when the strip sits on a fill of its own
+    /// (the plugin wrappers' grey bar): the colour of what the tabs open
+    /// onto. `None` leaves the row's background.
+    pub fill: Option<egui::Color32>,
 }
 
 /// Draws `labels` as a row of tabs `height` tall with `selected` open,
@@ -84,6 +88,7 @@ pub(crate) fn tab_strip(
         other: ui.visuals().weak_text_color(),
         line: ui.visuals().weak_text_color(),
         baseline: row.x_range(),
+        fill: None,
     };
     tab_strip_styled(ui, labels, selected, height, style)
 }
@@ -173,6 +178,10 @@ pub(crate) fn tab_strip_styled(
             sw: 0.0,
             se: 0.0,
         };
+        if let Some(fill) = style.fill {
+            let body = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, baseline_y));
+            painter.rect_filled(body, rounding, fill);
+        }
         if response.hovered() && !open {
             painter.rect_filled(*rect, rounding, ui.visuals().faint_bg_color);
         }

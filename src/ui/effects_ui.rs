@@ -687,19 +687,22 @@ fn wrapper_tab_strip(
     ui: &mut egui::Ui,
     first_label: Option<&str>,
     effective: crate::WrapperTab,
+    accent: egui::Color32,
 ) -> WrapperStrip {
     // Painted once the baseline is known, but behind the tabs.
     let fill_slot = ui.painter().add(egui::Shape::Noop);
     let bar = ui.clip_rect();
-    // Dark on the light fill: the open tab and the line in the DAW's darkest grey, the
-    // other tabs in egui's button grey.
-    let dark = theme::palette().daw_panel_fill;
+    // The tabs belong to the panel below them, not to the grey bar: each is
+    // filled with the window's own background, with the plain strip's
+    // colours (the open tab's label in the plugin's accent).
+    let text = ui.visuals().text_color();
     let style = TabStyle {
-        selected_label: dark,
-        selected_border: dark,
-        other: egui::Visuals::dark().widgets.inactive.weak_bg_fill,
-        line: dark,
+        selected_label: accent,
+        selected_border: text,
+        other: ui.visuals().weak_text_color(),
+        line: ui.visuals().weak_text_color(),
         baseline: bar.x_range(),
+        fill: Some(ui.visuals().panel_fill),
     };
     let (labels, selected): (Vec<&str>, usize) = match first_label {
         Some(label) => (
@@ -1662,7 +1665,8 @@ fn draw_effect_editor_window(
             );
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab).clicked {
+                let accent = effect_accent(&slot.display_name);
+                if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
                     *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
                 }
                 if let (true, Some(owner)) = (slot.has_sidechain_port, owner_track_id) {
@@ -3344,7 +3348,7 @@ fn draw_instrument_window(
             wrapper_bar_global_menu(ui, "instrument_global_menu", menu_supported, &call_main);
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab).clicked {
+                if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
                     *wrapper_tab = Some(tab);
                 }
                 // Alphanumeric keys reach the DAW's computer-keyboard-as-MIDI even while
@@ -4574,7 +4578,12 @@ mod wrapper_bar_tests {
             panel(ctx).show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
-                    wrapper_tab_strip(ui, Some("Slimphonic"), crate::WrapperTab::Native);
+                    wrapper_tab_strip(
+                        ui,
+                        Some("Slimphonic"),
+                        crate::WrapperTab::Native,
+                        egui::Color32::from_rgb(200, 60, 60),
+                    );
                     ui.add_space(WRAPPER_BAR_GAP);
                     super::super::widgets::undo_redo_request(ui, true, true, false);
                     extra(ui);
@@ -4651,6 +4660,7 @@ mod wrapper_bar_tests {
                             ui,
                             Some("Slimphonic"),
                             crate::WrapperTab::Native,
+                            egui::Color32::from_rgb(200, 60, 60),
                         ));
                         ui.add_space(WRAPPER_BAR_GAP);
                         super::super::widgets::undo_redo_request(ui, true, true, false);

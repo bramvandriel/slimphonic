@@ -269,7 +269,10 @@ fn reserve_osc_name(ui: &mut egui::Ui, osc_num: usize) -> egui::Rect {
                 .x
         })
         .fold(0.0_f32, f32::max);
-    ui.allocate_exact_size(egui::vec2(width, 0.0), egui::Sense::hover())
+    // As tall as the waveform grid beside it: a zero-height item placed
+    // first made the centred row 16 pt taller.
+    let grid_height = 3.0 * PILL_HEIGHT + 2.0 * OSC_GRID_SPACING.y;
+    ui.allocate_exact_size(egui::vec2(width, grid_height), egui::Sense::hover())
         .0
 }
 
