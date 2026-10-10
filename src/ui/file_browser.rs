@@ -4071,13 +4071,15 @@ mod project_section_tests {
             .1
     }
 
-    fn app_with_two_samples() -> (SlimphonicApp, Vec<PathBuf>) {
+    /// `tag` keeps each test's wav files its own: the tests run in parallel
+    /// and each removes its files at the end.
+    fn app_with_two_samples(tag: &str) -> (SlimphonicApp, Vec<PathBuf>) {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         app.left_tab = LeftTab::Samples;
         let track = app.add_track(InstrumentKind::Sample);
         let paths: Vec<PathBuf> = ["kick", "snare"]
             .iter()
-            .map(|n| temp_wav(&format!("project_section_{n}"), 44100, 441))
+            .map(|n| temp_wav(&format!("project_section_{tag}_{n}"), 44100, 441))
             .collect();
         for (i, path) in paths.iter().enumerate() {
             app.create_sample_instance(track, path, i as f32).unwrap();
@@ -4107,7 +4109,7 @@ mod project_section_tests {
     #[test]
     fn project_rows_are_drawn_above_the_filter_box() {
         let ctx = crate::fonts::context();
-        let (mut app, paths) = app_with_two_samples();
+        let (mut app, paths) = app_with_two_samples("project_rows_are_drawn_above_the_filter_box");
         let drawn = drawn_texts(&mut app, &ctx);
         let filter = find(&drawn, "Filter…");
         let heading = find(&drawn, "Project");
@@ -4126,7 +4128,8 @@ mod project_section_tests {
     fn the_filter_reaches_the_libraries_and_not_the_project_rows() {
         crate::settings::with_temp_config_home(|| {
             let ctx = crate::fonts::context();
-            let (mut app, paths) = app_with_two_samples();
+            let (mut app, paths) =
+                app_with_two_samples("the_filter_reaches_the_libraries_and_not_the_project_rows");
             let root = std::env::temp_dir()
                 .join(format!("slimphonic_project_section_{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
@@ -4167,7 +4170,7 @@ mod project_section_tests {
     #[test]
     fn the_clips_tab_no_longer_has_a_samples_group() {
         let ctx = crate::fonts::context();
-        let (mut app, paths) = app_with_two_samples();
+        let (mut app, paths) = app_with_two_samples("the_clips_tab_no_longer_has_a_samples_group");
         app.left_tab = LeftTab::Clips;
         let drawn = drawn_texts(&mut app, &ctx);
         // Below the tab strip: the tab itself is also labelled "Samples".
