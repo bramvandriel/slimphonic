@@ -136,13 +136,14 @@ impl SlimphonicApp {
         ui.horizontal(|ui| {
             let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
             let dot_color = placed_clip_color(ui, &self.tracks, |t| t.midi_instances.iter().any(|i| i.midi_id == midi_id));
-            ui.painter().rect_filled(dot_rect, 2.0, dot_color);
-
-            let label = if generated {
-                format!("{} {name}", icons::GENERATED)
+            // A generator clip's dot is the ▦ glyph in the same colour, in the dot's own
+            // slot, so every row's name starts at the same x.
+            if generated {
+                generated_glyph_in_slot(ui, dot_rect, dot_color);
             } else {
-                name.clone()
-            };
+                ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+            }
+            let label = name.clone();
             let is_selected = self.browser_selection.midi_clip == Some(midi_id);
             let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
                 truncating_label(ui, label, egui::Sense::click_and_drag())
@@ -187,18 +188,16 @@ impl SlimphonicApp {
     /// Instrument lane makes a new generator clip there.
     fn draw_generator_template_row(&mut self, ui: &mut egui::Ui, kind: GeneratorKind) {
         ui.horizontal(|ui| {
-            ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            let (slot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            generated_glyph_in_slot(ui, slot, ui.visuals().weak_text_color());
             let is_selected = self.browser_selection.generator_template == Some(kind);
             let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                truncating_label(
-                    ui,
-                    format!("{} {}", icons::GENERATED, kind.label()),
-                    egui::Sense::click_and_drag(),
+                truncating_label(ui, kind.label(), egui::Sense::click_and_drag()).on_hover_text(
+                    format!(
+                        "{TEMPLATE_HINT}: a new {} clip is made where you drop it.",
+                        kind.label()
+                    ),
                 )
-                .on_hover_text(format!(
-                    "{TEMPLATE_HINT}: a new {} clip is made where you drop it.",
-                    kind.label()
-                ))
             });
             if response.drag_started() {
                 self.dragging = Some(DragPayload::NewGenerator(kind));
@@ -1445,6 +1444,18 @@ impl BrowserFilters {
 /// selection (`selectable_labels` defaults to `true`, and a few
 /// directory-breadcrumb rows elsewhere in this file rely on that
 /// default) — this is only for rows that already opted out of it.
+/// The ▦ glyph drawn into a row's 10 px colour-dot slot: a generator row's mark sits
+/// where a MIDI row's dot sits, so names line up across the Clips tab.
+fn generated_glyph_in_slot(ui: &egui::Ui, slot: egui::Rect, color: egui::Color32) {
+    ui.painter().text(
+        slot.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::GENERATED,
+        egui::FontId::proportional(slot.height() + 2.0),
+        color,
+    );
+}
+
 fn truncating_label(
     ui: &mut egui::Ui,
     text: impl Into<egui::WidgetText>,
@@ -1505,6 +1516,16 @@ struct PluginRowActions {
 struct PluginRowEnv<'a> {
     catalog: &'a WebCatalog,
     actions: &'a mut PluginRowActions,
+    /// Every plugin library a track or chain holds this frame: no Uninstall for those.
+    in_use: &'a [PathBuf],
+}
+
+/// Whether a Web-installed plugin's files are held by the project: a track's instrument
+/// or an effect slot inside the record's files (a VST3 `.so` sits inside its bundle).
+fn record_in_use(record: &crate::settings::Record, in_use: &[PathBuf]) -> bool {
+    in_use
+        .iter()
+        .any(|used| record.files.iter().any(|(_, file)| used.starts_with(file)))
 }
 
 /// A row's hover text: the plugin's own, and who hid it if someone did.
@@ -1549,8 +1570,9 @@ fn plugin_row_ui(
             env.actions.hide = Some((plugin.key(), hide));
             ui.close_menu();
         }
+        // A plugin the project uses is not offered for removal (Bram, 2026-10-10).
         if let Some(record) = env.catalog.record_for_path(plugin.path()) {
-            if ui.button("Uninstall").clicked() {
+            if !record_in_use(record, env.in_use) && ui.button("Uninstall").clicked() {
                 env.actions.uninstall = Some(record.catalog_id.clone());
                 ui.close_menu();
             }
@@ -2164,9 +2186,11 @@ impl SlimphonicApp {
             .filter(|p| p.is_instrument() == instruments)
             .collect();
         let mut row_actions = PluginRowActions::default();
+        let in_use = self.plugin_paths_in_use();
         let mut env = PluginRowEnv {
             catalog: &self.web_catalog,
             actions: &mut row_actions,
+            in_use: &in_use,
         };
         let filter = self.browser_filters.get(self.left_tab).to_string();
         let salt = if instruments { "insts" } else { "effects" };
@@ -2340,6 +2364,7 @@ impl SlimphonicApp {
         activate: &mut Option<AnyPluginInfo>,
         row_actions: &mut PluginRowActions,
     ) {
+        let in_use = self.plugin_paths_in_use();
         dir_up_header(ui, &mut self.plugin_browser.current_dir);
 
         if self.plugin_browser_cache.0 != self.plugin_browser.current_dir {
@@ -2397,6 +2422,7 @@ impl SlimphonicApp {
                 let mut env = PluginRowEnv {
                     catalog: &self.web_catalog,
                     actions: row_actions,
+                    in_use: &in_use,
                 };
                 for plugin in matching {
                     order.push(NavItem::Item(plugin.clone()));
@@ -3673,11 +3699,15 @@ mod clip_context_menu_tests {
         let (midi, generators, automation) =
             (y_of("MIDI"), y_of("MIDI generators"), y_of("Automation"));
         assert!(midi < generators && generators < automation);
-        let template = y_of("\u{25A6} Schrittmacher");
-        let clip = y_of("\u{25A6} Schrittmacher 1");
+        let template = y_of("Schrittmacher");
+        let clip = y_of("Schrittmacher 1");
         assert!(generators < template && template < clip && clip < automation);
-        // The generator clip is not also listed among the plain MIDI clips.
-        assert!(drawn.iter().all(|(t, _)| t != "Schrittmacher 1"));
+        // The generator clip is listed once: under the generators, not among the
+        // plain MIDI clips too.
+        assert_eq!(
+            drawn.iter().filter(|(t, _)| t == "Schrittmacher 1").count(),
+            1
+        );
     }
 
     #[test]
@@ -3712,11 +3742,11 @@ mod clip_context_menu_tests {
     #[test]
     fn a_template_row_has_no_rename_or_delete_and_a_generator_clip_has_both() {
         let mut app = app_with_a_generator_clip();
-        let shown = right_click_row(&mut app, "\u{25A6} Schrittmacher");
+        let shown = right_click_row(&mut app, "Schrittmacher");
         for entry in ["Rename", "Delete", "Clone"] {
             assert!(!shown.iter().any(|t| t == entry), "{entry}: {shown:?}");
         }
-        let shown = right_click_row(&mut app, "\u{25A6} Schrittmacher 1");
+        let shown = right_click_row(&mut app, "Schrittmacher 1");
         for entry in ["Rename", "Delete", "Clone"] {
             assert!(shown.iter().any(|t| t == entry), "{entry}: {shown:?}");
         }
@@ -3727,11 +3757,7 @@ mod clip_context_menu_tests {
         let mut app = app_with_a_generator_clip();
         let ctx = crate::fonts::context();
         let drawn = frame(&mut app, &ctx, Vec::new());
-        let rect = drawn
-            .iter()
-            .find(|(t, _)| t == "\u{25A6} Schrittmacher")
-            .unwrap()
-            .1;
+        let rect = drawn.iter().find(|(t, _)| t == "Schrittmacher").unwrap().1;
         let start = rect.center();
         let press = |pressed| egui::Event::PointerButton {
             pos: start,
@@ -4902,6 +4928,26 @@ mod plugin_visibility_tests {
                 "collapsed again: {texts:?}"
             );
         });
+    }
+
+    #[test]
+    fn a_record_whose_file_the_project_holds_counts_as_in_use() {
+        let record = crate::settings::Record {
+            catalog_id: "x".into(),
+            version: "1".into(),
+            files: vec![(
+                crate::web_catalog::format::Format::Vst3,
+                PathBuf::from("/home/u/.vst3/X.vst3"),
+            )],
+            installed_at: 0,
+        };
+        let inside = PathBuf::from("/home/u/.vst3/X.vst3/Contents/x86_64-linux/X.so");
+        assert!(record_in_use(&record, &[inside]));
+        assert!(!record_in_use(
+            &record,
+            &[PathBuf::from("/home/u/.clap/Y.clap")]
+        ));
+        assert!(!record_in_use(&record, &[]));
     }
 
     #[test]
