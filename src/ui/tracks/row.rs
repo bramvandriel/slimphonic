@@ -372,16 +372,16 @@ pub(super) fn draw_row_content(
             row.layout_config.standard_height.min(rect.height()),
         ),
     );
-    // Where the lane starts: right after the header, as if laid out on
-    // the same line.
-    let mut lane_left = rect.left();
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(band), |ui| {
         row_frame(ui, band.height(), |ui| {
             draw_row_header(ui, i, track, row);
-            lane_left = ui.cursor().min.x;
         });
     });
-    let lane_area = egui::Rect::from_x_y_ranges(lane_left..=rect.right(), rect.y_range());
+    // Every lane starts at the ruler's left edge, never where this row's
+    // header happened to end: at a fractional scale (1.5) the header's
+    // widgets round to the pixel grid differently per kind, which put an
+    // Instrument or Automation lane a pixel right of a Samples lane.
+    let lane_area = egui::Rect::from_x_y_ranges(row.header_split_x..=rect.right(), rect.y_range());
     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(lane_area), |ui| {
         draw_track_lane(ui, i, track, row)
     })

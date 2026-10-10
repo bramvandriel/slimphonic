@@ -5578,6 +5578,50 @@ mod central_panel_smoke_tests {
     /// (lit), the Group's none; names and lanes keep the x of top-level
     /// tracks of the same kind and name.
     #[test]
+    /// Every kind's lane starts at the ruler's left edge at every scale:
+    /// at 1.5 an Instrument's and an Automation track's header used to end
+    /// a pixel later than a Samples track's, and their lanes followed it.
+    fn every_kinds_lane_starts_at_the_ruler() {
+        use crate::InstrumentKind;
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        for kind in [
+            InstrumentKind::TriadicSynth,
+            InstrumentKind::Sample,
+            InstrumentKind::Recording,
+            InstrumentKind::Bus,
+            InstrumentKind::Sampler,
+        ] {
+            let i = app.add_track(kind);
+            if kind == InstrumentKind::Sample {
+                let path = crate::app_samples::sample_clip_instance_tests::temp_wav(
+                    "lane_align",
+                    44100,
+                    4410,
+                );
+                app.create_sample_instance(i, &path, 0.0);
+                std::fs::remove_file(&path).ok();
+            }
+        }
+        app.add_automation_track();
+        app.add_group_track();
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = crate::fonts::context_at(ppp);
+            let probe = layout_at(&mut app, &ctx, 1200.0);
+            let lefts: Vec<(crate::TrackKind, f32)> = app
+                .tracks
+                .iter()
+                .zip(&probe.rows)
+                .map(|(t, (_, lane))| (t.kind, lane.left()))
+                .collect();
+            assert!(
+                lefts.iter().all(|(_, x)| *x == probe.ruler.left()),
+                "at {ppp}x the ruler starts at {} but the lanes at {lefts:?}",
+                probe.ruler.left()
+            );
+        }
+    }
+
+    #[test]
     fn a_depth_two_row_paints_two_bars_and_nothing_moves() {
         use super::indent::{bar_fill, BarRole};
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
