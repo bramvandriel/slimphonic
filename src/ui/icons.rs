@@ -4,10 +4,11 @@
 
 /// A sample: Browser sample rows, drag ghosts, the Drum Kit's sample line.
 pub(crate) const SAMPLE: &str = "∿";
-/// An instrument: Browser rows, drag ghosts, the top bar's keyboard-as-MIDI toggle. An em
-/// space holding the room: the flat keyboard is painted over it ([`paint_instrument_glyphs`],
-/// [`paint_keyboard`]), since the fonts' only 🎹 is a shaded, perspective drawing.
-pub(crate) const INSTRUMENT: &str = "\u{2003}";
+/// An instrument: Browser rows, the preset picker, drag ghosts (Bram's pick, 2026-10-10).
+pub(crate) const INSTRUMENT: &str = "⊞";
+/// Room for the top bar's keyboard-as-MIDI toggle, an em space: the flat keyboard is painted
+/// over it ([`paint_keyboard`]), since the fonts' only 🎹 is a shaded, perspective drawing.
+pub(crate) const KEYBOARD_SLOT: &str = "\u{2003}";
 /// An effect: Browser rows and drag ghosts.
 pub(crate) const EFFECT: &str = "⚙";
 /// Undo: the top bar and the editors' toolbars.
@@ -129,26 +130,6 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
     painter.rect_stroke(body, 1.0, stroke);
 }
 
-/// Paints the flat keyboard over every [`INSTRUMENT`] placeholder in `galley`, laid out at
-/// `pos`.
-pub(crate) fn paint_instrument_glyphs(
-    painter: &egui::Painter,
-    pos: egui::Pos2,
-    galley: &egui::Galley,
-    color: egui::Color32,
-) {
-    let slot = INSTRUMENT.chars().next().unwrap_or(' ');
-    for row in &galley.rows {
-        for glyph in row.glyphs.iter().filter(|g| g.chr == slot) {
-            paint_keyboard(
-                painter,
-                glyph.logical_rect().translate(pos.to_vec2()),
-                color,
-            );
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,40 +157,23 @@ mod tests {
         ELLIPSIS,
     ];
 
-    /// The instrument placeholder is a plain em space with a flat keyboard painted over it,
-    /// inside the placeholder's own cell.
+    /// The flat keyboard stays inside the rect it is given.
     #[test]
-    fn the_instrument_placeholder_gets_a_flat_keyboard_in_its_cell() {
+    fn the_flat_keyboard_stays_in_its_rect() {
         let ctx = crate::fonts::context();
+        let cell = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(14.0, 16.0));
         let output = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let galley = ui.painter().layout_no_wrap(
-                    format!("{INSTRUMENT} Synth"),
-                    egui::FontId::proportional(crate::UI_FONT_SIZE),
-                    egui::Color32::WHITE,
-                );
-                let cell = galley.rows[0].glyphs[0].logical_rect();
-                paint_instrument_glyphs(
-                    ui.painter(),
-                    egui::Pos2::ZERO,
-                    &galley,
-                    egui::Color32::WHITE,
-                );
-                ui.data_mut(|d| d.insert_temp(egui::Id::new("cell"), cell));
+                paint_keyboard(ui.painter(), cell, egui::Color32::WHITE);
             });
         });
-        let cell: egui::Rect = ctx.data(|d| d.get_temp(egui::Id::new("cell"))).unwrap();
         let mut rects = 0;
         for clipped in &output.shapes {
             if let egui::Shape::Rect(r) = &clipped.shape {
                 if r.rect.width() > 100.0 {
                     continue; // the panel's own background
                 }
-                assert!(
-                    cell.expand(1.0).contains_rect(r.rect),
-                    "{:?} outside {cell:?}",
-                    r.rect
-                );
+                assert!(cell.contains_rect(r.rect), "{:?} outside {cell:?}", r.rect);
                 rects += 1;
             }
         }
@@ -227,7 +191,7 @@ mod tests {
     /// lines and everything from a top-level `#[cfg(test)] mod` on are skipped.
     #[test]
     fn no_glyph_literal_outside_icons_rs() {
-        let glyphs: Vec<char> = "🎵🎹🎛🥁🔊🔇↶↷⌨👻♩▶⏹⏺▼▲◀⚠✔⬆⬇⟲⟳★⏱◌◉▣⚙▾▸∿".chars().collect();
+        let glyphs: Vec<char> = "🎵🎹🎛🥁🔊🔇↶↷⌨👻♩▶⏹⏺▼▲◀⚠✔⬆⬇⟲⟳★⏱◌◉▣⚙▾▸∿⊞".chars().collect();
         let mut offenders = Vec::new();
         let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
         while let Some(dir) = stack.pop() {

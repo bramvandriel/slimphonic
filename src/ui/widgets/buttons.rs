@@ -35,19 +35,7 @@ pub(crate) fn draw_drag_ghost(
         .interactable(false)
         .show(ctx, |ui| {
             egui::Frame::popup(&ctx.style()).show(ui, |ui| {
-                // Laid out by hand so an instrument's flat keyboard can be
-                // painted over its placeholder.
-                let text: egui::WidgetText = text.into();
-                let galley = text.into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Extend),
-                    f32::INFINITY,
-                    egui::TextStyle::Body,
-                );
-                let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-                let color = ui.visuals().text_color();
-                crate::ui::icons::paint_instrument_glyphs(ui.painter(), rect.min, &galley, color);
-                ui.painter().galley(rect.min, galley, color);
+                ui.label(text);
             });
         });
 }

@@ -1712,40 +1712,34 @@ fn knob_at_rect(
     let sweep = std::f32::consts::PI * 1.5;
 
     if let Some(accent) = face.ring_accent {
-        // A full-circle "track" ring in the labels' own grey, then an accent-colored partial
-        // arc on top covering the value's own fraction of the sweep --
-        // drawn as a polyline (`Shape::line`, no native arc primitive in
-        // this egui version), with a small filled dot at the tip standing
-        // in for a round line cap.
+        // Back to front, so each layer stays clean (Bram 2026-10-10): the
+        // dark face (above), a thick accent arc for the value just inside
+        // the rim, the grey rim drawn over the arc's outer edge, then the
+        // white pointer. The arc is a polyline (no native arc primitive in
+        // this egui version).
         let track_color = ui.visuals().text_color();
-        // The Mixer knobs' outline width.
-        painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, track_color));
+        const RIM_WIDTH: f32 = 1.5; // the Mixer knobs' outline width
+        const ARC_WIDTH: f32 = 2.5;
+        let arc_radius = radius - ARC_WIDTH / 2.0;
 
         let (arc_start_angle, end_angle) = arc_angles(start_angle, sweep, t, face.centered);
         // Centered mode collapses to a zero-length arc exactly at the
-        // range's own midpoint (t == 0.5) -- skip painting anything then
-        // (an empty/"clear" ring) rather than a degenerate zero-length
-        // polyline plus its own tip dot. The non-centered path is always
-        // drawn, unchanged from before.
+        // range's own midpoint (t == 0.5): nothing is painted then.
         if !face.centered || (t - 0.5).abs() > f32::EPSILON {
             const ARC_SEGMENTS: usize = 24;
             let arc_points: Vec<egui::Pos2> = (0..=ARC_SEGMENTS)
                 .map(|i| {
                     let a = arc_start_angle
                         + (end_angle - arc_start_angle) * (i as f32 / ARC_SEGMENTS as f32);
-                    center + egui::vec2(a.cos(), a.sin()) * radius
+                    center + egui::vec2(a.cos(), a.sin()) * arc_radius
                 })
                 .collect();
-            if arc_points.len() >= 2 {
-                painter.add(egui::Shape::line(
-                    arc_points.clone(),
-                    egui::Stroke::new(2.0_f32, accent),
-                ));
-                if let Some(&tip) = arc_points.last() {
-                    painter.circle_filled(tip, 1.2, accent);
-                }
-            }
+            painter.add(egui::Shape::line(
+                arc_points,
+                egui::Stroke::new(ARC_WIDTH, accent),
+            ));
         }
+        painter.circle_stroke(center, radius, egui::Stroke::new(RIM_WIDTH, track_color));
 
         // A thin white pointer line at the value's own current angle --
         // always drawn, even when the accent arc itself is empty
@@ -2410,5 +2404,57 @@ mod full_name_tests {
         for word in ["level", "pan", "hold", "voices", "detune", "width", "Off"] {
             assert_eq!(super::full_name(word), None, "{word}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ring_layer_tests {
+    use super::*;
+
+    /// A plugin knob paints back to front: the dark face, the accent arc
+    /// inside the rim, the grey rim over it, the white pointer last.
+    #[test]
+    fn the_rim_is_painted_over_the_arc_and_the_pointer_last() {
+        let control = effects::EffectControl::new(
+            "Amount".into(),
+            std::sync::Arc::new(crate::atomic_value::AtomicF32::new(0.7)),
+            0.0,
+            1.0,
+            0.7,
+        );
+        let ctx = crate::fonts::context();
+        let accent = egui::Color32::from_rgb(0, 180, 160);
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.visuals_mut().selection.bg_fill = accent;
+                knob_control_ui(
+                    ui,
+                    egui::Id::new("k"),
+                    &control,
+                    KnobSize::L,
+                    KnobFormat::Raw {
+                        decimals: 2,
+                        suffix: "",
+                    },
+                );
+            });
+        });
+        let shapes: Vec<egui::Shape> = output.shapes.into_iter().map(|c| c.shape).collect();
+        let arc = shapes
+            .iter()
+            .position(|s| matches!(s, egui::Shape::Path(p) if p.stroke.color == egui::epaint::ColorMode::Solid(accent)))
+            .expect("the accent arc");
+        let rim = shapes
+            .iter()
+            .position(|s| matches!(s, egui::Shape::Circle(c) if c.stroke.width > 0.0))
+            .expect("the rim");
+        let pointer = shapes
+            .iter()
+            .position(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == egui::epaint::ColorMode::Solid(egui::Color32::WHITE)))
+            .expect("the pointer");
+        assert!(
+            arc < rim && rim < pointer,
+            "arc {arc}, rim {rim}, pointer {pointer}"
+        );
     }
 }

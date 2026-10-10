@@ -278,7 +278,7 @@ impl SlimphonicApp {
                     // undo/redo block -- this is only the toggle and
                     // the root/scale picker.
                     let keys =
-                        ui.toggle_value(&mut self.keyboard_as_midi_enabled, icons::INSTRUMENT);
+                        ui.toggle_value(&mut self.keyboard_as_midi_enabled, icons::KEYBOARD_SLOT);
                     let keys_color = ui
                         .style()
                         .interact_selectable(&keys, self.keyboard_as_midi_enabled)
