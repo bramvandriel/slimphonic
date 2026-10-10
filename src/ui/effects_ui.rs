@@ -483,16 +483,30 @@ fn wrapper_bar_global_menu(
     bar.context_menu(|ui| clap_global_menu(ui, call_main));
 }
 
-/// The control an effect's header promotes to a knob: "Mix", else "Output" (so Mix wins when
-/// both exist; the other stays in the body), compared case-insensitively. Read-only and
-/// hidden controls never qualify.
+/// The control an effect's header promotes to a knob, in this order of preference: "Mix",
+/// then any name ending in "Mix" ("Output Mix", Surge XT Effects' wet control), then
+/// "Dry/Wet", then "Output" — so a mix wins when both exist and the other stays in the
+/// body; compared case-insensitively. Read-only and hidden controls never qualify.
 pub(crate) fn header_knob_index(controls: &[effects::EffectControl]) -> Option<usize> {
-    ["mix", "output"].iter().find_map(|wanted| {
+    let usable = |c: &effects::EffectControl| {
+        let flags = c.flags();
+        !flags.read_only() && !flags.hidden()
+    };
+    let exact = |wanted: &str| {
+        controls
+            .iter()
+            .position(|c| usable(c) && c.name().eq_ignore_ascii_case(wanted))
+    };
+    let ends_with_mix = || {
         controls.iter().position(|c| {
-            let flags = c.flags();
-            !flags.read_only() && !flags.hidden() && c.name().eq_ignore_ascii_case(wanted)
+            let name = c.name().to_ascii_lowercase();
+            usable(c) && name != "mix" && name.ends_with(" mix")
         })
-    })
+    };
+    exact("mix")
+        .or_else(ends_with_mix)
+        .or_else(|| exact("dry/wet"))
+        .or_else(|| exact("output"))
 }
 
 /// Where `draw_header_controls` put its widgets (only the tests read them).
@@ -4561,10 +4575,34 @@ mod header_knob_tests {
     }
 
     #[test]
-    fn only_an_exact_name_counts() {
+    fn a_name_ending_in_mix_and_dry_wet_qualify_but_output_gain_does_not() {
+        // Surge XT Effects: "Output Mix" is its wet control.
+        assert_eq!(
+            header_knob_index(&controls(&["Drive", "Output Gain", "Output Mix"])),
+            Some(2)
+        );
+        assert_eq!(
+            header_knob_index(&controls(&["Output Mix", "Mix"])),
+            Some(1),
+            "a plain Mix beats Output Mix"
+        );
         assert_eq!(
             header_knob_index(&controls(&["Drive", "Output Gain", "Dry/Wet"])),
+            Some(2)
+        );
+        assert_eq!(
+            header_knob_index(&controls(&["Dry/Wet", "Output"])),
+            Some(0),
+            "Dry/Wet beats Output"
+        );
+        assert_eq!(
+            header_knob_index(&controls(&["Drive", "Output Gain"])),
             None
+        );
+        assert_eq!(
+            header_knob_index(&controls(&["Remix"])),
+            None,
+            "no space before Mix"
         );
         assert_eq!(header_knob_index(&[]), None);
     }
