@@ -16,6 +16,8 @@ const BUNDLED_LICENCE: &str = "MIT";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct PluginFacts {
+    /// The plugin's own name (descriptor or catalogue), first on the line.
+    pub name: Option<String>,
     pub format: &'static str,
     pub version: Option<String>,
     pub licence: Option<String>,
@@ -72,6 +74,7 @@ pub(crate) fn plugin_facts(
                 entry_for_clap(catalog, plugin_id).and_then(|e| non_empty(&e.license.spdx))
             };
             PluginFacts {
+                name: scanned.and_then(|i| non_empty(&i.name)),
                 format: "CLAP",
                 version: scanned.and_then(|i| non_empty(&i.version)),
                 licence,
@@ -82,6 +85,7 @@ pub(crate) fn plugin_facts(
         EffectSource::Vst3 { so_path, class_id } => {
             let entry = entry_for_vst3(catalog, &class_id_hex(class_id));
             PluginFacts {
+                name: entry.and_then(|e| non_empty(&e.name)),
                 format: "VST3",
                 version: None,
                 licence: entry.and_then(|e| non_empty(&e.license.spdx)),
@@ -98,9 +102,12 @@ pub(crate) fn plugin_facts(
 }
 
 impl PluginFacts {
-    /// "CLAP · 1.3.4 · GPL-3.0"; a missing piece is left out, never replaced by a dash.
+    /// "Surge XT · CLAP · 1.3.4 · GPL-3.0"; a missing piece is left out, never replaced by
+    /// a dash.
     pub(crate) fn line(&self) -> String {
-        let mut parts = vec![self.format];
+        let mut parts: Vec<&str> = Vec::new();
+        parts.extend(self.name.as_deref());
+        parts.push(self.format);
         parts.extend(self.version.as_deref());
         parts.extend(self.licence.as_deref());
         parts.join(" · ")
@@ -175,7 +182,7 @@ mod tests {
         assert_eq!(f.version.as_deref(), Some("0.9.2"));
         assert_eq!(f.licence.as_deref(), Some("MIT"));
         assert_eq!(f.vendor.as_deref(), Some("Slimphonic"));
-        assert_eq!(f.line(), "CLAP · 0.9.2 · MIT");
+        assert_eq!(f.line(), "com.slimphonic.delay · CLAP · 0.9.2 · MIT");
     }
 
     #[test]
@@ -188,7 +195,10 @@ mod tests {
         )];
         let source = clap_source("com.digital-suburban.dexed", "/p/Dexed.clap");
         let f = plugin_facts(&source, &plugins, &catalog());
-        assert_eq!(f.line(), "CLAP · 1.3.4 · GPL-3.0");
+        assert_eq!(
+            f.line(),
+            "com.digital-suburban.dexed · CLAP · 1.3.4 · GPL-3.0"
+        );
         assert!(f.hover().contains("/p/Dexed.clap") && f.hover().contains("DSP"));
     }
 
@@ -214,7 +224,7 @@ mod tests {
             class_id,
         };
         let f = plugin_facts(&source, &[], &catalog());
-        assert_eq!(f.line(), "VST3 · GPL-3.0");
+        assert_eq!(f.line(), "Dexed · VST3 · GPL-3.0");
         assert!(f.hover().contains("no version"));
     }
 

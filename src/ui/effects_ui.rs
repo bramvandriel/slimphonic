@@ -1260,7 +1260,8 @@ fn draw_instrument_panel(
                 ui,
                 &handle.controls,
                 None,
-                Some((track, test_note_held, facts)),
+                facts,
+                Some((track, test_note_held)),
                 Some(&call_main),
                 menu_supported,
             );
@@ -1277,21 +1278,24 @@ fn draw_generic_panel(
     ui: &mut egui::Ui,
     controls: &[effects::EffectControl],
     header_knob: Option<usize>,
-    test_note: Option<(&crate::audio::TrackHandle, &mut bool, &PluginFacts)>,
+    facts: &PluginFacts,
+    test_note: Option<(&crate::audio::TrackHandle, &mut bool)>,
     call_main: Option<MainThreadCall>,
     context_menu: bool,
 ) -> DrawnRows {
-    if let Some((track, held, facts)) = test_note {
-        // `horizontal`, not `horizontal_centered`: the latter claims the whole remaining
-        // height for this one row and left nothing for the list (seen live: an empty
-        // Generic tab with Test Note floating mid-panel). A horizontal row already centres
-        // its items vertically within the button's height.
-        ui.horizontal(|ui| {
-            test_note_button(ui, track, held);
-            draw_facts_line(ui, facts);
-        });
-        ui.separator();
-    }
+    // The first line names the plugin (name, format, version, licence), with Test Note at
+    // its right for an instrument; a separator, then the parameters. `horizontal`, not
+    // `horizontal_centered`: the latter claims the whole remaining height for this one row
+    // and left nothing for the list (seen live: an empty Generic tab).
+    ui.horizontal(|ui| {
+        draw_facts_line(ui, facts);
+        if let Some((track, held)) = test_note {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                test_note_button(ui, track, held);
+            });
+        }
+    });
+    ui.separator();
     egui::ScrollArea::vertical()
         .show(ui, |ui| {
             generic_control_list(
@@ -1604,8 +1608,6 @@ fn draw_effect_editor_window(
                 // Flush right, level with the tabs; the strip above sets the row's height.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     draw_header_controls(ui, slot, Some(effect_accent(&slot.display_name)));
-                    // Left of Bypass; truncates when the preset field has taken the room.
-                    draw_facts_line(ui, facts);
                 });
             });
         });
@@ -1688,6 +1690,7 @@ fn draw_effect_editor_window(
                                 ui,
                                 &slot.controls,
                                 header_knob_index(&slot.controls),
+                                facts,
                                 None,
                                 Some(&call_main),
                                 slot.context_menu_supported,
@@ -3401,7 +3404,8 @@ fn draw_instrument_window(
                                     ui,
                                     &handle.controls,
                                     None,
-                                    Some((track_handle, test_note_held, &facts)),
+                                    &facts,
+                                    Some((track_handle, test_note_held)),
                                     None,
                                     false,
                                 );
@@ -4733,7 +4737,8 @@ mod generic_panel_tests {
                         ui,
                         controls,
                         header_knob,
-                        track.map(|t| (t, &mut held, &facts)),
+                        &facts,
+                        track.map(|t| (t, &mut held)),
                         None,
                         false,
                     );
@@ -4849,7 +4854,8 @@ mod generic_panel_tests {
                         ui,
                         &controls,
                         None,
-                        Some((&track, &mut held, &facts)),
+                        &facts,
+                        Some((&track, &mut held)),
                         None,
                         false,
                     );
@@ -4886,7 +4892,7 @@ mod generic_panel_tests {
     }
 
     #[test]
-    fn the_facts_line_sits_right_of_the_test_note_button_inside_the_bar() {
+    fn the_facts_line_heads_the_generic_tab_with_test_note_at_its_right() {
         let controls = named(&["A".to_string()]);
         let track = crate::audio::TrackHandle::new(1);
         let facts = PluginFacts {
@@ -4910,7 +4916,8 @@ mod generic_panel_tests {
                         ui,
                         &controls,
                         None,
-                        Some((&track, &mut held, &facts)),
+                        &facts,
+                        Some((&track, &mut held)),
                         None,
                         false,
                     );
@@ -4940,8 +4947,10 @@ mod generic_panel_tests {
                     .unwrap()
                     .1;
                 let bar = found.unwrap();
-                assert!(line.left() > button.right(), "{line:?} {button:?}");
-                assert!(line.right() <= bar.right(), "{line:?} {bar:?}");
+                // The facts line heads the tab at the left; Test Note sits at its right.
+                assert!(button.left() > line.right(), "{line:?} {button:?}");
+                assert!(line.left() >= bar.left(), "{line:?} {bar:?}");
+                assert!(button.right() <= bar.right(), "{button:?} {bar:?}");
                 assert!(
                     (line.center().y - button.center().y).abs() <= 2.0,
                     "{line:?} {button:?}"
