@@ -1350,3 +1350,23 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   undo step; a long preset name does not widen the window.
 - [ ] Mute dims a row's bank and its marker; Solo silences the others. →
   Ear: a muted row inside a soloed set stays silent.
+
+## Plugin visibility tiers T1 (2026-10-10)
+
+- [ ] Instruments tab: Native, Discovered, then a collapsed "Hidden"; no
+  "Browse for more" there (the Effects tab keeps it); Left/Right do
+  nothing on Instruments.
+- [ ] Effects tab: the 16 C* and 14 TAP plugins you listed sit under
+  "Hidden"; hover one: "Hidden by the Editor." The other C*/TAP ones (e.g.
+  C* Noisegate, TAP DeEsser) stay under Discovered. → Name any more to
+  hide.
+- [ ] Right-click a bundled or system plugin: Hide; it moves to Hidden;
+  right-click there: Unhide. Restart: both states persist. Unhide a C*
+  plugin: it stays visible after a restart.
+- [ ] Right-click a Web-installed plugin: Hide and Uninstall; Uninstall
+  refuses while a track uses it, like the Web tab. No Manual/Website/
+  Support items anywhere in Instruments/Effects.
+- [ ] Hide a plugin already on a track: it keeps playing, its editor opens;
+  the track's instrument picker and "+ add effect" no longer list it.
+- [ ] Type a query that matches a hidden plugin: it appears under a plain
+  "Hidden" label; clear the query: the header is collapsed again.
