@@ -524,6 +524,10 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 ### OSC name position (master, 2026-10-10)
 - [ ] Triadic Synth: the O of "OSC 1/2/3" starts level with the top of the waveform grid in every Osc row.
 
+### Flat keyboard icon and Wolf Shaper install (master, 2026-10-10)
+- [ ] Browser Instruments rows, the preset picker, a drag ghost and the top bar keyboard toggle show a flat keyboard (5 white, 3 black keys) in the text colour, not the shaded 3D one.
+- [ ] Web tab: install Wolf Shaper: it installs and loads.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
