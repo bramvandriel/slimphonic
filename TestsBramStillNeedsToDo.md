@@ -521,6 +521,9 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Other panels' accent-bordered pills (Drum Kit, effects) hover in the
   muted accent too: fine?
 
+### OSC name position (master, 2026-10-10)
+- [ ] Triadic Synth: the O of "OSC 1/2/3" starts level with the top of the waveform grid in every Osc row.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
