@@ -220,7 +220,7 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
 
             let mut names = Vec::new();
             s("note names", &mut || {
-                app.midi.set_active_track(Some(drums.clone()));
+                app.midi.set_active_tracks(vec![drums.clone()]);
                 let _ = app.midi.last_event_text();
                 names = drums.note_names_cached();
             });

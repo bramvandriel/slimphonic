@@ -1587,11 +1587,10 @@ Letters are chronological. **Done** (`plans/done/`):
   special case; a Group with an instrument gets a lane and plays on
   every instrument below, and behaves as an Instrument lane there;
   a collapsed track is its ordinary row at 3 px, not a coloured line;
-  the Triadic Synth's filter fades are in semitones (-48..+48). Still
-  open, both about a Group with a lane: live MIDI and the computer
-  keyboard aimed at a Group reach no instrument (only the piano roll's
-  keys and the audition expand), and the song length ignores clips
-  hidden by a Group whose last instrument left.
+  the Triadic Synth's filter fades are in semitones (-48..+48). Live
+  MIDI and the computer keyboard aimed at a Group play every instrument
+  below it (`SlimphonicApp::live_input_targets`), and clips a Group keeps
+  after its last instrument left still count for the song length.
 - **20260922. Preset management** — built for the Triadic Synth, Luthier
   and Drum Kit (`presets.rs`, one JSON file per preset, the Load dialog
   that loads on selection, the Init / Load / arrows / Save bar in

@@ -257,6 +257,23 @@ impl SlimphonicApp {
         self.tracks.iter().position(|t| t.id == id)
     }
 
+    /// Where live notes go (a MIDI keyboard, the computer keyboard): the
+    /// focus track, or for a Group every Instrument track below it, as its
+    /// clips play (`track_hierarchy::instruments_below`).
+    pub(crate) fn live_input_targets(&self) -> Vec<Arc<crate::audio::TrackHandle>> {
+        let Some(track) = self.focus_track_idx().and_then(|i| self.tracks.get(i)) else {
+            return Vec::new();
+        };
+        if track.kind != crate::TrackKind::Group {
+            return vec![track.track.clone()];
+        }
+        crate::track_hierarchy::instruments_below(&self.tracks, track.id)
+            .into_iter()
+            .filter_map(|id| self.tracks.iter().find(|t| t.id == id))
+            .map(|t| t.track.clone())
+            .collect()
+    }
+
     /// What a track-menu action on track `idx` applies to: the whole
     /// selection when `idx` is part of it, otherwise just `idx`. Indices,
     /// top to bottom.

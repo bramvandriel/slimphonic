@@ -1450,6 +1450,41 @@ mod group_midi_tests {
     }
 
     #[test]
+    fn hidden_group_clips_still_count_for_the_song_length() {
+        let (mut app, group, a, b, clip) = grouped_pair();
+        app.create_midi_instance(group, clip, 64.0);
+        for idx in [a, b] {
+            app.tracks[idx].kind = TrackKind::Bus;
+        }
+        assert!(!accepts_midi_clips(&app.tracks, app.tracks[group].id));
+        assert!(app.song_length_beats() >= 64.0 + 4.0);
+    }
+
+    #[test]
+    fn live_input_aimed_at_a_group_reaches_every_instrument_below() {
+        let (mut app, group, a, b, _clip) = grouped_pair();
+        let handles =
+            |app: &SlimphonicApp, idx: &[usize]| -> Vec<*const crate::audio::TrackHandle> {
+                idx.iter()
+                    .map(|&i| std::sync::Arc::as_ptr(&app.tracks[i].track))
+                    .collect()
+            };
+        let targets = |app: &SlimphonicApp| -> Vec<*const crate::audio::TrackHandle> {
+            app.live_input_targets()
+                .iter()
+                .map(std::sync::Arc::as_ptr)
+                .collect()
+        };
+        app.selection = crate::Selection::single(app.tracks[group].id);
+        assert_eq!(targets(&app), handles(&app, &[a, b]));
+        app.selection = crate::Selection::single(app.tracks[b].id);
+        assert_eq!(targets(&app), handles(&app, &[b]));
+        app.selection = crate::Selection::single(app.tracks[group].id);
+        app.tracks[a].kind = TrackKind::Bus;
+        assert_eq!(targets(&app), handles(&app, &[b]));
+    }
+
+    #[test]
     fn placing_a_clip_on_a_group_undoes() {
         let (mut app, group, _a, _b, clip) = grouped_pair();
         app.create_midi_instance(group, clip, 0.0);

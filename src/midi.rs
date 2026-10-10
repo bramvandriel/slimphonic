@@ -6,9 +6,9 @@ use eframe::egui;
 use crate::audio::TrackHandle;
 
 /// Owns the live MIDI input connection and routes events to the active
-/// (selected) track.
+/// tracks: the focus track, or every instrument in a focused Group.
 pub struct MidiManager {
-    active_track: Arc<Mutex<Option<Arc<TrackHandle>>>>,
+    active_tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
     connection: Option<midir::MidiInputConnection<()>>,
     connected_port_name: Option<String>,
     /// The latest note event, for the top bar's activity readout.
@@ -27,7 +27,7 @@ pub struct MidiManager {
 impl MidiManager {
     pub fn new(ctx: egui::Context) -> Self {
         Self {
-            active_track: Arc::new(Mutex::new(None)),
+            active_tracks: Arc::new(Mutex::new(Vec::new())),
             connection: None,
             connected_port_name: None,
             last_event: Arc::new(Mutex::new(None)),
@@ -38,8 +38,15 @@ impl MidiManager {
         }
     }
 
-    pub fn set_active_track(&self, track: Option<Arc<TrackHandle>>) {
-        *self.active_track.lock_ignore_poison() = track;
+    /// Replaces the tracks live input goes to; a no-op when they are the
+    /// same, so the per-frame call costs the MIDI thread no lock churn.
+    pub fn set_active_tracks(&self, tracks: Vec<Arc<TrackHandle>>) {
+        let mut guard = self.active_tracks.lock_ignore_poison();
+        let same = guard.len() == tracks.len()
+            && guard.iter().zip(&tracks).all(|(a, b)| Arc::ptr_eq(a, b));
+        if !same {
+            *guard = tracks;
+        }
     }
 
     pub fn connected_port_name(&self) -> Option<&str> {
@@ -125,9 +132,9 @@ impl MidiManager {
     pub fn last_event_text(&self) -> Option<String> {
         self.last_event.lock_ignore_poison().map(|(note, is_on)| {
             let overrides = self
-                .active_track
+                .active_tracks
                 .lock_ignore_poison()
-                .as_ref()
+                .first()
                 .map(|t| t.note_names_cached())
                 .unwrap_or_default();
             let label = crate::midi_clip::note_name_override(note, &overrides)
@@ -152,7 +159,7 @@ impl MidiManager {
             .ok_or_else(|| format!("MIDI port '{port_name}' not found"))?
             .clone();
 
-        let active_track = self.active_track.clone();
+        let active_tracks = self.active_tracks.clone();
         let last_event = self.last_event.clone();
         let ctx = self.ctx.clone();
         let connection = input
@@ -160,7 +167,7 @@ impl MidiManager {
                 &port,
                 "slimphonic-input",
                 move |_stamp, message, _| {
-                    handle_midi_message(message, &active_track, &last_event, &ctx)
+                    handle_midi_message(message, &active_tracks, &last_event, &ctx)
                 },
                 (),
             )
@@ -229,10 +236,10 @@ fn pop_to_available(stack: &mut Vec<String>, current_ports: &[String]) -> Option
 }
 
 /// Parses a raw message and forwards note on/off, pitch bend and CC to
-/// the active track. Note-on with velocity 0 is a note-off.
+/// every active track. Note-on with velocity 0 is a note-off.
 fn handle_midi_message(
     message: &[u8],
-    active_track: &Mutex<Option<Arc<TrackHandle>>>,
+    active_tracks: &Mutex<Vec<Arc<TrackHandle>>>,
     last_event: &Mutex<Option<(u8, bool)>>,
     ctx: &egui::Context,
 ) {
@@ -249,16 +256,16 @@ fn handle_midi_message(
         ctx.request_repaint();
     }
 
-    let guard = active_track.lock_ignore_poison();
-    let Some(track) = guard.as_ref() else { return };
-    match status {
-        0x90 if velocity > 0 => track.note_on(note, velocity),
-        0x80 | 0x90 => track.note_off(note),
-        // Pitch bend: LSB then MSB into the 14-bit range.
-        0xE0 => track.pitch_bend(((velocity as u16) << 7) | note as u16),
-        // Hardware CC, forwarded raw.
-        0xB0 => track.control_change(note, velocity),
-        _ => {}
+    for track in active_tracks.lock_ignore_poison().iter() {
+        match status {
+            0x90 if velocity > 0 => track.note_on(note, velocity),
+            0x80 | 0x90 => track.note_off(note),
+            // Pitch bend: LSB then MSB into the 14-bit range.
+            0xE0 => track.pitch_bend(((velocity as u16) << 7) | note as u16),
+            // Hardware CC, forwarded raw.
+            0xB0 => track.control_change(note, velocity),
+            _ => {}
+        }
     }
 }
 
@@ -305,21 +312,48 @@ mod tests {
         track.set_instrument(Some(Box::new(PitchBendRecordingInstrument {
             bends: bends.clone(),
         })));
-        let active_track = Mutex::new(Some(track));
+        let active_tracks = Mutex::new(vec![track]);
         let last_event = Mutex::new(None);
         let ctx = egui::Context::default();
 
         // Status 0xE0 (channel 0), LSB 0x00, MSB 0x40 -> (0x40 << 7) | 0x00 = 8192, dead center.
-        handle_midi_message(&[0xE0, 0x00, 0x40], &active_track, &last_event, &ctx);
+        handle_midi_message(&[0xE0, 0x00, 0x40], &active_tracks, &last_event, &ctx);
         // A different channel (0xE3) should still be recognized — this
         // host doesn't filter by MIDI channel for any message kind.
-        handle_midi_message(&[0xE3, 0x7F, 0x7F], &active_track, &last_event, &ctx);
+        handle_midi_message(&[0xE3, 0x7F, 0x7F], &active_tracks, &last_event, &ctx);
 
         // Live events are queued for the audio thread, not applied
         // synchronously — a render drains them.
-        let track = active_track.lock_ignore_poison().clone().unwrap();
+        let track = active_tracks.lock_ignore_poison()[0].clone();
         track.render_for_test(&mut [0.0; 64], 2, 48_000, 1.0, 1.0);
         assert_eq!(*bends.lock_ignore_poison(), vec![8192, 16383]);
+    }
+
+    /// A message reaches every active track (a focused Group's
+    /// instruments), each on its own instrument.
+    #[test]
+    fn a_message_reaches_every_active_track() {
+        let make = || {
+            let bends = Arc::new(Mutex::new(Vec::new()));
+            let track = TrackHandle::new(1);
+            track.set_instrument(Some(Box::new(PitchBendRecordingInstrument {
+                bends: bends.clone(),
+            })));
+            (track, bends)
+        };
+        let ((a, bends_a), (b, bends_b)) = (make(), make());
+        let active_tracks = Mutex::new(vec![a.clone(), b.clone()]);
+        let last_event = Mutex::new(None);
+        handle_midi_message(
+            &[0xE0, 0x00, 0x40],
+            &active_tracks,
+            &last_event,
+            &egui::Context::default(),
+        );
+        for (track, bends) in [(a, bends_a), (b, bends_b)] {
+            track.render_for_test(&mut [0.0; 64], 2, 48_000, 1.0, 1.0);
+            assert_eq!(*bends.lock_ignore_poison(), vec![8192]);
+        }
     }
 
     /// Our own clock-out port must never be listed (hotplug would pick it

@@ -1078,10 +1078,10 @@ struct SlimphonicApp {
     /// The keys sounding a note (`computer_keyboard::HeldKeys`). Never
     /// persisted.
     keyboard_held_notes: computer_keyboard::HeldKeys,
-    /// The track `keyboard_held_notes` was actually sent to, tracked
+    /// The tracks `keyboard_held_notes` were actually sent to, tracked
     /// separately from `selection` so switching tracks mid-hold
-    /// can release notes on the *old* track rather than stranding them.
-    keyboard_target_track: Option<Arc<audio::TrackHandle>>,
+    /// can release notes on the *old* tracks rather than stranding them.
+    keyboard_target_tracks: Vec<Arc<audio::TrackHandle>>,
     master_volume: f32,
     master_pan: f32,
     /// The Master strip's VU meters and loudness chart.
@@ -1409,7 +1409,7 @@ impl SlimphonicApp {
                 .map(|(_, scale)| scale)
                 .unwrap_or(computer_keyboard::KeyboardScale::Major),
             keyboard_held_notes: Default::default(),
-            keyboard_target_track: None,
+            keyboard_target_tracks: Vec::new(),
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,
             master_meters: ui::MasterMeterState::new(),
@@ -1557,9 +1557,9 @@ impl SlimphonicApp {
     /// cut off a real MIDI keyboard's or a playing clip's own notes on
     /// that track. Called when the toggle switches off, the selected
     /// track changes mid-hold, or the main window loses keyboard focus.
-    fn release_all_held_keyboard_notes(&mut self, track: &Arc<audio::TrackHandle>) {
+    fn release_all_held_keyboard_notes(&mut self, tracks: &[Arc<audio::TrackHandle>]) {
         for note in self.keyboard_held_notes.release_all() {
-            track.note_off(note);
+            tracks.iter().for_each(|t| t.note_off(note));
         }
     }
 }
@@ -1769,12 +1769,9 @@ impl eframe::App for SlimphonicApp {
             ctx.request_repaint();
         }
 
-        // The focus track receives live MIDI input.
-        self.midi.set_active_track(
-            self.focus_track_idx()
-                .and_then(|i| self.tracks.get(i))
-                .map(|c| c.track.clone()),
-        );
+        // The focus track (or a focused Group's instruments) receives
+        // live MIDI input.
+        self.midi.set_active_tracks(self.live_input_targets());
 
         // Unsaved-changes indicator + window title, re-fingerprinted a few
         // times a second (it serializes the session model).
@@ -1843,24 +1840,20 @@ impl eframe::App for SlimphonicApp {
         // the same per-track live-event queue (`TrackHandle::note_on`/
         // `note_off`), so a real MIDI keyboard and this one coexist
         // with nothing to coordinate.
-        let keyboard_target = self
-            .focus_track_idx()
-            .and_then(|i| self.tracks.get(i))
-            .map(|c| c.track.clone());
-        let keyboard_target_changed = match (&self.keyboard_target_track, &keyboard_target) {
-            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-            (None, None) => false,
-            _ => true,
-        };
+        let keyboard_target = self.live_input_targets();
+        let keyboard_target_changed = keyboard_target.len() != self.keyboard_target_tracks.len()
+            || keyboard_target
+                .iter()
+                .zip(&self.keyboard_target_tracks)
+                .any(|(a, b)| !Arc::ptr_eq(a, b));
         if keyboard_target_changed {
-            // The track that's about to stop being the target -- not
-            // the new one -- owns whatever notes are still held, so
-            // switching tracks mid-hold never strands a note.
-            if let Some(old_track) = self.keyboard_target_track.take() {
-                self.release_all_held_keyboard_notes(&old_track);
-            }
+            // The tracks about to stop being the target -- not the new
+            // ones -- own whatever notes are still held, so switching
+            // tracks mid-hold never strands a note.
+            let old = std::mem::take(&mut self.keyboard_target_tracks);
+            self.release_all_held_keyboard_notes(&old);
         }
-        self.keyboard_target_track = keyboard_target.clone();
+        self.keyboard_target_tracks = keyboard_target.clone();
         let keyboard_eligible =
             self.keyboard_as_midi_enabled && main_focused_now && !ctx.wants_keyboard_input();
         if !keyboard_eligible {
@@ -1870,10 +1863,10 @@ impl eframe::App for SlimphonicApp {
             // roll, taking it instead) -- any of which could otherwise
             // strand a note whose key-release event this handler will
             // never see.
-            if let Some(track) = self.keyboard_target_track.clone() {
-                self.release_all_held_keyboard_notes(&track);
-            }
-        } else if let Some(track) = keyboard_target {
+            let tracks = self.keyboard_target_tracks.clone();
+            self.release_all_held_keyboard_notes(&tracks);
+        } else if !keyboard_target.is_empty() {
+            let tracks = keyboard_target;
             let now = ctx.input(|i| i.time);
             ctx.input(|i| {
                 for event in &i.events {
@@ -1897,7 +1890,7 @@ impl eframe::App for SlimphonicApp {
                             self.keyboard_scale,
                         );
                         if let Some(note) = self.keyboard_held_notes.press(*key, note) {
-                            track.note_on(note, 100);
+                            tracks.iter().for_each(|t| t.note_on(note, 100));
                         }
                     } else if !*pressed {
                         self.keyboard_held_notes.release(*key, now);
@@ -1905,7 +1898,7 @@ impl eframe::App for SlimphonicApp {
                 }
             });
             for note in self.keyboard_held_notes.due_offs(now) {
-                track.note_off(note);
+                tracks.iter().for_each(|t| t.note_off(note));
             }
             if self.keyboard_held_notes.has_pending_release() {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(
