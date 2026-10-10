@@ -1315,3 +1315,15 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Filter "schritt": the template stays, "Schrittmacher 1" is found.
 - [ ] Double-click a placed generator clip: a placeholder window (the real
   editor is G4), never the piano roll.
+
+## Web catalogue K1: eleven more plugins (2026-10-10)
+
+- [ ] Browser → Web → Show all: Aeolus, PeakEater, RoomReverb, Terrain,
+  Actuate, SpectMorph (experimental), vitalium-verb, sfzq, Floe, plugdata,
+  AIDA-X are listed, none as a pick. → Install each; say which to demote
+  to a secondary set or drop.
+- [ ] plugdata asks for confirmation (291 MB). SpectMorph's note says to run
+  its install.sh for the instrument data; Floe's, sfzq's and AIDA-X's say
+  where their libraries / soundfonts / models come from.
+- [ ] After each install the plugin appears under Instruments or Effects
+  and loads on a track (every one probed OK during the build).
