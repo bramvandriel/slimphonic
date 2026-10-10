@@ -1010,10 +1010,11 @@ impl Track {
     }
 }
 
-/// The instrument editor wrapper window's two tabs — see `Track::wrapper_tab`.
+/// A plugin wrapper window's two tabs, instrument or effect — see `Track::wrapper_tab`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WrapperTab {
-    /// The plugin's own native GUI, embedded via `clap.gui`.
+    /// The plugin's own native GUI (tab "Native"), or a bundled plugin's
+    /// host-drawn panel (tab "Slimphonic"): `ui::effects_ui::wrapper_first_tab`.
     Native,
     /// The generic knob/slider panel; always available.
     Generic,

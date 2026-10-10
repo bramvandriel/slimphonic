@@ -18,10 +18,6 @@ pub(crate) const REDO: &str = "⟳";
 pub(crate) const KEYBOARD: &str = "⌨";
 /// The piano roll's ghost-notes toggle.
 pub(crate) const GHOST_NOTES: &str = "👻";
-/// An effect slot's Bypass button while the effect is bypassed.
-pub(crate) const BYPASSED: &str = "◌";
-/// An effect slot's Bypass button while the effect is active.
-pub(crate) const ACTIVE: &str = "◉";
 /// The top bar's Play button.
 pub(crate) const PLAY: &str = "▶";
 /// The top bar's Stop button.
@@ -157,7 +153,7 @@ pub(crate) fn paint_instrument_glyphs(
 mod tests {
     use super::*;
 
-    const ALL: [&str; 22] = [
+    const ALL: [&str; 20] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -165,8 +161,6 @@ mod tests {
         REDO,
         KEYBOARD,
         GHOST_NOTES,
-        BYPASSED,
-        ACTIVE,
         PLAY,
         STOP,
         RECORD,

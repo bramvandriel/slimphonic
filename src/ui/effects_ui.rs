@@ -262,17 +262,36 @@ pub(crate) fn row_kind(flags: effects::ControlFlags) -> RowKind {
     }
 }
 
-/// A generic panel's row for `control`: its name and the widget its flags
-/// call for (`row_kind`), committed as a user edit (drag edges latch it
-/// user-controlled). With `clap`, a stepped or read-only value shows the
-/// plugin's `value_to_text`, and a right-click on the row, its name or
-/// its widget shows the plugin's `clap.context-menu` for the param.
+/// The generic list's slider rail, the same for every row so the rails line up.
+const GENERIC_SLIDER_WIDTH: f32 = 120.0;
+/// The least room a slider's value box takes, so the values line up too.
+const GENERIC_VALUE_WIDTH: f32 = 64.0;
+
+/// The generic list's widget column: the rail, egui's gap and the value box.
+fn generic_widget_column_width(ui: &egui::Ui) -> f32 {
+    GENERIC_SLIDER_WIDTH + ui.spacing().item_spacing.x + GENERIC_VALUE_WIDTH
+}
+
+/// Where one generic row put its pieces (only the tests read them).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowRects {
+    pub name: egui::Rect,
+    /// The column the widget sits in, flush with the panel's right edge.
+    pub column: egui::Rect,
+    pub widget: egui::Rect,
+}
+
+/// A generic panel's row for `control`: its name left-aligned (truncated to the room
+/// left), the widget its flags call for (`row_kind`) in a fixed column flush right,
+/// committed as a user edit (drag edges latch it user-controlled). With `clap`, a stepped
+/// or read-only value shows the plugin's `value_to_text`, and a right-click on the row,
+/// its name or its widget shows the plugin's `clap.context-menu` for the param.
 fn generic_control_row(
     ui: &mut egui::Ui,
     control: &effects::EffectControl,
     clap: Option<ClapRow>,
-    name_width: Option<f32>,
-) -> egui::Response {
+) -> RowRects {
     let text_of = |value: f32| -> Option<String> {
         let clap = clap?;
         let mut text = None;
@@ -280,89 +299,80 @@ fn generic_control_row(
         text
     };
     let row = ui.horizontal(|ui| {
-        let name = egui::RichText::new(&*control.name()).weak();
-        let label = match name_width {
-            // One column for every row of the list, so the widgets line up.
-            Some(width) => {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, ui.spacing().interact_size.y),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| ui.add(egui::Label::new(name).truncate()),
-                )
-                .inner
-            }
-            None => ui.add(egui::Label::new(name).truncate()),
-        };
+        let height = ui.spacing().interact_size.y;
+        let column_width = generic_widget_column_width(ui);
+        let name_width =
+            (ui.available_width() - column_width - ui.spacing().item_spacing.x).max(0.0);
+        let label = ui
+            .allocate_ui_with_layout(
+                egui::vec2(name_width, height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    // Claims the whole name column, so the widget column lands flush right.
+                    ui.set_min_width(name_width);
+                    ui.add(egui::Label::new(&*control.name()).truncate())
+                },
+            )
+            .inner;
         let before = control.value.get();
         let mut value = before;
         let (min, max) = (control.min(), control.max());
-        let widget = match row_kind(control.flags()) {
-            RowKind::Slider => {
-                let slider = ui.add(egui::Slider::new(&mut value, min..=max));
-                commit_control_edit(control, &slider, before, value);
-                slider
-            }
-            RowKind::Stepped => {
-                let slider = ui.add(
-                    egui::Slider::new(&mut value, min..=max)
-                        .step_by(1.0)
-                        .custom_formatter(|v, _| {
-                            text_of(v as f32).unwrap_or_else(|| format!("{}", v.round()))
-                        }),
-                );
-                commit_control_edit(control, &slider, before, value);
-                slider
-            }
-            RowKind::ReadOnly => {
-                ui.label(text_of(before).unwrap_or_else(|| format!("{before:.3}")))
-            }
-            RowKind::Bypass => {
-                let bypassed = before > min;
-                let button = ui
-                    .small_button(if bypassed {
-                        icons::BYPASSED
-                    } else {
-                        icons::ACTIVE
-                    })
-                    .on_hover_text("Bypass");
-                if button.clicked() {
-                    parameters::apply_user_edit(control, if bypassed { min } else { max });
-                }
-                button
-            }
+        let kind = row_kind(control.flags());
+        // Sliders start at the column's left edge, so every rail starts at the same x;
+        // a readout or a toggle sits at its right edge, under the values.
+        let layout = match kind {
+            RowKind::Slider | RowKind::Stepped => egui::Layout::left_to_right(egui::Align::Center),
+            RowKind::ReadOnly | RowKind::Bypass => egui::Layout::right_to_left(egui::Align::Center),
         };
-        [label, widget]
+        let column = ui.allocate_ui_with_layout(egui::vec2(column_width, height), layout, |ui| {
+            ui.set_min_width(column_width);
+            ui.spacing_mut().slider_width = GENERIC_SLIDER_WIDTH;
+            ui.spacing_mut().interact_size.x = GENERIC_VALUE_WIDTH;
+            match kind {
+                RowKind::Slider => {
+                    let slider = ui.add(egui::Slider::new(&mut value, min..=max));
+                    commit_control_edit(control, &slider, before, value);
+                    slider
+                }
+                RowKind::Stepped => {
+                    let slider = ui.add(
+                        egui::Slider::new(&mut value, min..=max)
+                            .step_by(1.0)
+                            .custom_formatter(|v, _| {
+                                text_of(v as f32).unwrap_or_else(|| format!("{}", v.round()))
+                            }),
+                    );
+                    commit_control_edit(control, &slider, before, value);
+                    slider
+                }
+                RowKind::ReadOnly => {
+                    ui.label(text_of(before).unwrap_or_else(|| format!("{before:.3}")))
+                }
+                RowKind::Bypass => {
+                    let bypassed = before > min;
+                    let radio = bypass_radio(ui, bypassed);
+                    if radio.clicked() {
+                        parameters::apply_user_edit(control, if bypassed { min } else { max });
+                    }
+                    radio
+                }
+            }
+        });
+        let rects = RowRects {
+            name: label.rect,
+            column: column.response.rect,
+            widget: column.inner.rect,
+        };
+        ([label, column.inner], rects)
     });
+    let ([label, widget], rects) = row.inner;
     if let Some(clap) = clap.filter(|c| c.context_menu) {
         // The name and the widget take the pointer over the row itself.
-        for response in row.inner.iter().chain([&row.response]) {
+        for response in [&label, &widget, &row.response] {
             response.context_menu(|ui| clap_param_menu(ui, clap.index, clap.call_main));
         }
     }
-    row.response
-}
-
-/// Widest a generic panel's name column grows; longer names truncate.
-const NAME_COLUMN_MAX: f32 = 200.0;
-
-/// The width of the widest visible control name, measured in the body font.
-fn name_column_width(ui: &egui::Ui, controls: &[effects::EffectControl], visible: &[usize]) -> f32 {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let widest = visible
-        .iter()
-        .map(|&i| {
-            ui.fonts(|f| {
-                f.layout_no_wrap(
-                    controls[i].name().to_string(),
-                    font.clone(),
-                    egui::Color32::WHITE,
-                )
-                .size()
-                .x
-            })
-        })
-        .fold(0.0_f32, f32::max);
-    widest.min(NAME_COLUMN_MAX).ceil()
+    rects
 }
 
 /// What `generic_control_list` put on screen.
@@ -370,6 +380,8 @@ fn name_column_width(ui: &egui::Ui, controls: &[effects::EffectControl], visible
 pub(crate) struct DrawnRows {
     /// Control index and widget, in drawing order.
     pub rows: Vec<(usize, RowKind)>,
+    /// Where each of `rows` was drawn.
+    pub rects: Vec<RowRects>,
     /// Module headers, in drawing order.
     pub headers: Vec<String>,
 }
@@ -393,15 +405,15 @@ fn generic_control_list(
     let visible: Vec<usize> = (0..controls.len())
         .filter(|&i| !controls[i].flags().hidden() && !skip(i))
         .collect();
-    let name_width = Some(name_column_width(ui, controls, &visible));
     let row = |ui: &mut egui::Ui, drawn: &mut DrawnRows, i: usize| {
         let clap = call_main.map(|call_main| ClapRow {
             index: i,
             call_main,
             context_menu,
         });
-        generic_control_row(ui, &controls[i], clap, name_width);
+        let rects = generic_control_row(ui, &controls[i], clap);
         drawn.rows.push((i, row_kind(controls[i].flags())));
+        drawn.rects.push(rects);
     };
     for &i in visible
         .iter()
@@ -422,6 +434,7 @@ fn generic_control_list(
             drawn.headers.push(module.to_string());
             egui::CollapsingHeader::new(&*module)
                 .default_open(visible.len() <= MODULES_OPEN_UP_TO)
+                .icon(plain_fold_icon)
                 .show(ui, |ui| {
                     for &i in visible
                         .iter()
@@ -516,16 +529,50 @@ pub(crate) struct HeaderRects {
     pub bypass: egui::Rect,
 }
 
-/// The right end of an effect's header, for a right-to-left layout: the promoted knob
-/// (`header_knob_index`, no label, name and value on hover) flush right and the Bypass button
-/// directly left of it. `accent` themes the knob when the caller is outside a plugin-visuals
-/// scope (the editor window's bar).
+/// The right end of an effect slot's header in the Filters & Effects pane, for a
+/// right-to-left layout: the promoted knob (`draw_header_knob`) flush right and the Bypass
+/// radio directly left of it.
 fn draw_header_controls(
     ui: &mut egui::Ui,
     slot: &effects::EffectSlot,
     accent: Option<egui::Color32>,
 ) -> HeaderRects {
-    let knob = header_knob_index(&slot.controls).map(|index| {
+    let knob = draw_header_knob(ui, slot, accent);
+    let bypass = bypass_radio(ui, slot.bypassed.load(Ordering::Relaxed));
+    if bypass.clicked() {
+        slot.bypassed.fetch_xor(true, Ordering::Relaxed);
+    }
+    HeaderRects {
+        knob,
+        bypass: bypass.rect,
+    }
+}
+
+/// egui's radio button as an on/off indicator: filled while the effect is active, empty
+/// while bypassed; a click toggles. The effect slot's Bypass and a plugin's own bypass
+/// parameter in the Generic list.
+fn bypass_radio(ui: &mut egui::Ui, bypassed: bool) -> egui::Response {
+    #[cfg(test)]
+    BYPASS_RADIOS_DRAWN.with(|n| n.set(n.get() + 1));
+    ui.add(egui::RadioButton::new(!bypassed, ""))
+        .on_hover_text("Bypass")
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many `bypass_radio`s this thread drew: where a test looks for a Bypass.
+    static BYPASS_RADIOS_DRAWN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// An effect's promoted control (`header_knob_index`) as a small knob, no label, name and
+/// value on hover; `None` when it has none. `accent` themes the knob when the caller is
+/// outside a plugin-visuals scope (the editor window's bar).
+fn draw_header_knob(
+    ui: &mut egui::Ui,
+    slot: &effects::EffectSlot,
+    accent: Option<egui::Color32>,
+) -> Option<egui::Rect> {
+    header_knob_index(&slot.controls).map(|index| {
         let control = &slot.controls[index];
         let format = panel_knob_formats(slot.source.plugin_id(), false, &slot.controls)[index]
             .unwrap_or(KnobFormat::Raw {
@@ -558,22 +605,7 @@ fn draw_header_controls(
             }
             None => draw(ui),
         }
-    });
-    let bypassed = slot.bypassed.load(Ordering::Relaxed);
-    let bypass = ui
-        .small_button(if bypassed {
-            icons::BYPASSED
-        } else {
-            icons::ACTIVE
-        })
-        .on_hover_text("Bypass");
-    if bypass.clicked() {
-        slot.bypassed.store(!bypassed, Ordering::Relaxed);
-    }
-    HeaderRects {
-        knob,
-        bypass: bypass.rect,
-    }
+    })
 }
 
 /// Every effect-chain slot box is this size regardless of content: a
@@ -606,10 +638,31 @@ fn wrapper_bar_panel(ctx: &egui::Context, id: &'static str) -> egui::TopBottomPa
         .show_separator_line(false)
 }
 
+/// The first tab of every wrapper, instrument or effect alike: "Native" for a
+/// plugin's own GUI, "Slimphonic" for a bundled plugin's host-drawn panel, none
+/// (Generic alone) for a plugin with neither.
+pub(crate) fn wrapper_first_tab(gui_supported: bool, has_own_panel: bool) -> Option<&'static str> {
+    if gui_supported {
+        Some("Native")
+    } else if has_own_panel {
+        Some("Slimphonic")
+    } else {
+        None
+    }
+}
+
+/// The tab a wrapper shows until the user picks one: its first tab, if it has one.
+fn default_wrapper_tab(first_tab: Option<&str>) -> crate::WrapperTab {
+    if first_tab.is_some() {
+        crate::WrapperTab::Native
+    } else {
+        crate::WrapperTab::Generic
+    }
+}
+
 /// The wrapper bar's tab strip every editor window draws: `first_label`
-/// (Native, or our own panel's name) beside Generic, or Generic alone
-/// (permanently active) when there is no first view. Returns the tab
-/// clicked.
+/// (`wrapper_first_tab`) beside Generic, or Generic alone (permanently
+/// active) when there is no first view. Returns the tab clicked.
 fn wrapper_tab_strip(
     ui: &mut egui::Ui,
     first_label: Option<&str>,
@@ -1270,10 +1323,12 @@ fn draw_instrument_panel(
 }
 
 /// The Generic tab of every wrapper (CLAP or VST3 instrument, CLAP, VST3 or
-/// LADSPA effect): an instrument's Test Note button, then every parameter as one
-/// plain row in parameter order. Nothing is matched by name, so the look
-/// is the same whatever it wraps; `header_knob` is the control an effect's
-/// header already shows.
+/// LADSPA effect): the facts line (and an instrument's Test Note button), a
+/// separator, then every parameter as one plain row in parameter order. Nothing
+/// is matched by name, so the look is the same whatever it wraps; `header_knob`
+/// is the control an effect's header already shows. Plain on purpose: every text
+/// is the default light grey (`theme::plain_text_color`), only the sliders'
+/// handles keep the plugin's accent.
 fn draw_generic_panel(
     ui: &mut egui::Ui,
     controls: &[effects::EffectControl],
@@ -1283,30 +1338,50 @@ fn draw_generic_panel(
     call_main: Option<MainThreadCall>,
     context_menu: bool,
 ) -> DrawnRows {
-    // The first line names the plugin (name, format, version, licence), with Test Note at
-    // its right for an instrument; a separator, then the parameters. `horizontal`, not
-    // `horizontal_centered`: the latter claims the whole remaining height for this one row
-    // and left nothing for the list (seen live: an empty Generic tab).
-    ui.horizontal(|ui| {
-        draw_facts_line(ui, facts);
-        if let Some((track, held)) = test_note {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                test_note_button(ui, track, held);
-            });
-        }
-    });
-    ui.separator();
-    egui::ScrollArea::vertical()
-        .show(ui, |ui| {
-            generic_control_list(
-                ui,
-                controls,
-                &|i| header_knob == Some(i),
-                call_main,
-                context_menu,
-            )
-        })
-        .inner
+    ui.scope(|ui| {
+        ui.visuals_mut().override_text_color = Some(theme::plain_text_color());
+        // `horizontal`, not `horizontal_centered`: the latter claims the whole remaining
+        // height for this one row and left nothing for the list (seen live: an empty
+        // Generic tab).
+        ui.horizontal(|ui| {
+            draw_facts_line(ui, facts);
+            if let Some((track, held)) = test_note {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    test_note_button(ui, track, held);
+                });
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .show(ui, |ui| {
+                generic_control_list(
+                    ui,
+                    controls,
+                    &|i| header_knob == Some(i),
+                    call_main,
+                    context_menu,
+                )
+            })
+            .inner
+    })
+    .inner
+}
+
+/// A module header's fold triangle in the plain text grey rather than the widget
+/// accent `paint_default_icon` reads.
+fn plain_fold_icon(ui: &mut egui::Ui, openness: f32, response: &egui::Response) {
+    let saved = ui.visuals().widgets.clone();
+    let grey = theme::plain_text_color();
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.fg_stroke.color = grey;
+    }
+    egui::collapsing_header::paint_default_icon(ui, openness, response);
+    ui.visuals_mut().widgets = saved;
 }
 
 /// The bundled TriadicSynth's oscillator waveforms, in its own
@@ -1491,14 +1566,13 @@ fn draw_effect_editor_window(
     // decided before the viewport opens.
     let access = NativeGuiAccess(&**slot);
     let gui_supported = access.gui_supported();
+    let first_tab = wrapper_first_tab(gui_supported, bundled.is_some());
     let effective_tab = slot
         .wrapper_tab
         .lock_ignore_poison()
-        .unwrap_or(if gui_supported {
-            crate::WrapperTab::Native
-        } else {
-            crate::WrapperTab::Generic
-        });
+        .unwrap_or(default_wrapper_tab(first_tab));
+    // A bundled effect's own panel is its first tab; Generic shows the plain list.
+    let bundled_panel = bundled.filter(|_| effective_tab == crate::WrapperTab::Native);
 
     // Dedicated panels have a measured default size; a native GUI sizes
     // off its reported size. `WRAPPER_BAR_HEIGHT` is added either way.
@@ -1515,7 +1589,8 @@ fn draw_effect_editor_window(
     } else if let Some(kind) = bundled {
         dedicated_effect_window_size(kind)
     } else {
-        [300.0, 400.0 + WRAPPER_BAR_HEIGHT]
+        // Room for a name column beside the generic list's slider column.
+        [420.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
     let builder =
         plugin_wrapper_builder(viewport_id, slot.display_name.clone()).with_inner_size(size);
@@ -1534,8 +1609,7 @@ fn draw_effect_editor_window(
             placement_key,
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
         );
-        // The same wrapper bar every editor gets, Generic permanently
-        // active when there's no Native option.
+        // The same wrapper bar every editor gets (`wrapper_first_tab`).
         wrapper_bar_panel(ctx, "effect_wrapper_bar").show(ctx, |ui| {
             let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
                 slot.with_clap_main_thread(|m| f(m));
@@ -1550,7 +1624,7 @@ fn draw_effect_editor_window(
                 ui.add_space(4.0);
                 if let Some(tab) = wrapper_tab_strip(
                     ui,
-                    gui_supported.then_some("Native"),
+                    first_tab,
                     effective_tab,
                     effect_accent(&slot.display_name),
                 ) {
@@ -1606,8 +1680,9 @@ fn draw_effect_editor_window(
                     );
                 }
                 // Flush right, level with the tabs; the strip above sets the row's height.
+                // No Bypass here: that stays on the slot in the Filters & Effects pane.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    draw_header_controls(ui, slot, Some(effect_accent(&slot.display_name)));
+                    draw_header_knob(ui, slot, Some(effect_accent(&slot.display_name)));
                 });
             });
         });
@@ -1635,7 +1710,7 @@ fn draw_effect_editor_window(
                     &slot.display_name,
                     |ui| {
                         use effects::BundledEffectKind as K;
-                        if let Some(kind) = bundled {
+                        if let Some(kind) = bundled_panel {
                             match kind {
                                 K::ParametricEq => {
                                     super::parametric_eq_ui::draw_panel(
@@ -2409,12 +2484,8 @@ pub(crate) fn instrument_editor_view(track: &crate::Track) -> InstrumentEditorVi
         InstrumentSlot::Clap(handle) => BundledInstrumentKind::from_plugin_id(&handle.plugin_id),
         InstrumentSlot::Vst3(_) | InstrumentSlot::Empty => None,
     };
-    let has_preferred_view = gui_supported || bundled_kind.is_some();
-    let effective_tab = track.wrapper_tab.unwrap_or(if has_preferred_view {
-        crate::WrapperTab::Native
-    } else {
-        crate::WrapperTab::Generic
-    });
+    let first_tab = wrapper_first_tab(gui_supported, bundled_kind.is_some());
+    let effective_tab = track.wrapper_tab.unwrap_or(default_wrapper_tab(first_tab));
     InstrumentEditorView {
         gui_supported,
         bundled_kind,
@@ -2996,7 +3067,7 @@ fn draw_instrument_window(
         bundled_kind,
         effective_tab,
     } = instrument_editor_view(track);
-    let has_preferred_view = gui_supported || bundled_kind.is_some();
+    let first_tab = wrapper_first_tab(gui_supported, bundled_kind.is_some());
 
     let is_drumkit = bundled_kind == Some(BundledInstrumentKind::DrumKit);
     // `gui_create` takes no window handle, so it can run before
@@ -3225,16 +3296,8 @@ fn draw_instrument_window(
                 }
             }
         }
-        // The wrapper bar: the Native/Generic tab strip every
-        // instrument gets, real `clap.gui` or one of our own
-        // bundled instruments' dedicated panel alike (labeled
-        // "Slimphonic" instead of "Native" for the latter --
-        // it's a genuinely different first tab, drawn in-process
-        // rather than a real embedded window, but the same
-        // two-tab *shape*). Only when neither applies (a
-        // third-party plugin with no `clap.gui` at all) does the
-        // bar collapse to a single, permanently-active Generic
-        // tab.
+        // The wrapper bar: `wrapper_first_tab` beside Generic, as in the effect
+        // wrapper, or Generic alone for a plugin with neither a GUI nor a panel of ours.
         wrapper_bar_panel(ctx, "instrument_wrapper_bar").show(ctx, |ui| {
             let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
                 track.track.with_clap_main_thread(|m| f(m));
@@ -3246,57 +3309,23 @@ fn draw_instrument_window(
             wrapper_bar_global_menu(ui, "instrument_global_menu", menu_supported, &call_main);
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                if has_preferred_view {
-                    let first_tab_label = if gui_supported {
-                        "Native"
-                    } else {
-                        "Slimphonic"
-                    };
-                    if let Some(tab) =
-                        wrapper_tab_strip(ui, Some(first_tab_label), effective_tab, accent)
-                    {
-                        *wrapper_tab = Some(tab);
-                    }
-                    // Computer keyboard alphanumeric passthrough
-                    // (`plans/` computer-keyboard work): while the
-                    // plugin's own native GUI has X11 focus, plain
-                    // alphanumeric keys normally never reach egui
-                    // at all (they go straight to the plugin's own
-                    // toolkit). This toggle grabs them at the X11
-                    // level instead, the same technique already
-                    // used for Space (`EmbeddedPluginGui`), so they
-                    // reach the DAW's own computer-keyboard-as-MIDI
-                    // feature on this track instead. Space itself
-                    // is unaffected either way -- it's always
-                    // grabbed for the transport, independent of
-                    // this toggle. Gated on real `gui_supported`
-                    // specifically, not `has_preferred_view`: a
-                    // dedicated panel (TriadicSynth/Sampler/Drum
-                    // Kit) is drawn in-process, so it never steals
-                    // X11 keyboard focus the way a real embedded
-                    // native window can -- showing this toggle
-                    // there would be a control with nothing to do.
-                    if gui_supported {
-                        ui.add_space(6.0);
-                        ui.toggle_value(wrapper_keys_to_daw, format!("{} DAW", icons::KEYBOARD))
-                            .on_hover_text(
-                                "On: alphanumeric keys play this track from the \
-                                 computer keyboard, even while this window's own \
-                                 native GUI has focus.\n\
-                                 Off: alphanumeric keys go to the plugin's own GUI \
-                                 (e.g. to type into it).\n\
-                                 Space always goes to the DAW either way.",
-                            );
-                    }
-                } else {
-                    // No preferred view at all (a third-party
-                    // plugin with no `clap.gui`): just the
-                    // Generic tab, permanently active. Ordinary
-                    // egui keyboard input already reaches the DAW
-                    // here (this viewport has no X11-grabbing
-                    // companion window to steal it), so the
-                    // passthrough toggle has nothing to do.
-                    let _ = wrapper_tab_strip(ui, None, effective_tab, accent);
+                if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent) {
+                    *wrapper_tab = Some(tab);
+                }
+                // Alphanumeric keys reach the DAW's computer-keyboard-as-MIDI even while
+                // the plugin's own GUI has X11 focus (grabbed like Space). Only a real
+                // native GUI can steal that focus; our own panels are drawn in-process.
+                if gui_supported {
+                    ui.add_space(6.0);
+                    ui.toggle_value(wrapper_keys_to_daw, format!("{} DAW", icons::KEYBOARD))
+                        .on_hover_text(
+                            "On: alphanumeric keys play this track from the \
+                             computer keyboard, even while this window's own \
+                             native GUI has focus.\n\
+                             Off: alphanumeric keys go to the plugin's own GUI \
+                             (e.g. to type into it).\n\
+                             Space always goes to the DAW either way.",
+                        );
                 }
                 if host_panel_shown {
                     ui.add_space(WRAPPER_BAR_GAP);
@@ -4277,7 +4306,7 @@ mod generic_control_row_tests {
                         call_main: &call_main,
                         context_menu: with_menu,
                     };
-                    generic_control_row(ui, &control, Some(clap), None);
+                    generic_control_row(ui, &control, Some(clap));
                 });
             });
         }
@@ -4970,5 +4999,373 @@ mod generic_panel_tests {
             !without.iter().any(|t| t.contains("Test Note")),
             "{without:?}"
         );
+    }
+}
+
+/// Bram's 2026-10-10 wrapper requests: one tab rule for both wrappers, no Bypass in the effect
+/// wrapper, a radio for the slot's Bypass, and a plain, right-aligned Generic list.
+#[cfg(test)]
+mod wrapper_consistency_tests {
+    use super::*;
+    use crate::ui::panel_probe::{probe_controls_from, probe_effect_slot};
+
+    fn texts(out: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn radios_drawn() -> usize {
+        BYPASS_RADIOS_DRAWN.with(|n| n.get())
+    }
+
+    #[test]
+    fn the_first_tab_is_native_for_a_gui_and_slimphonic_for_our_own_panel() {
+        assert_eq!(wrapper_first_tab(true, false), Some("Native"));
+        assert_eq!(wrapper_first_tab(false, true), Some("Slimphonic"));
+        assert_eq!(wrapper_first_tab(true, true), Some("Native"));
+        assert_eq!(wrapper_first_tab(false, false), None, "Generic alone");
+        assert_eq!(
+            default_wrapper_tab(Some("Slimphonic")),
+            crate::WrapperTab::Native
+        );
+        assert_eq!(default_wrapper_tab(None), crate::WrapperTab::Generic);
+    }
+
+    /// A bundled effect on a track with its editor open, drawn like the app does.
+    fn bundled_effect_slot() -> Arc<effects::EffectSlot> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .expect("the bundled Wummsgeber");
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let track = app.add_track_with_name("Bass".into());
+        let handle = app.tracks[track].track.clone();
+        app.add_effect_to_chain(
+            &handle.effects,
+            &crate::AnyPluginInfo::Clap(Arc::new(info)),
+            None,
+        );
+        let slot = handle.effects.snapshot()[0].clone();
+        assert!(slot.source.bundled_kind().is_some());
+        slot.show_editor.store(true, Ordering::Relaxed);
+        slot
+    }
+
+    fn editor_frame(slot: &Arc<effects::EffectSlot>, facts: &PluginFacts) -> Vec<String> {
+        let ctx = crate::fonts::context();
+        let mut placements = WindowPlacements::default();
+        let mut out = None;
+        for _ in 0..2 {
+            out = Some(ctx.run(Default::default(), |ctx| {
+                let _ = draw_effect_editor_window(
+                    ctx,
+                    slot,
+                    48_000,
+                    None,
+                    120.0,
+                    4,
+                    0.0,
+                    false,
+                    None,
+                    None,
+                    &[],
+                    &mut placements,
+                    facts,
+                );
+            }));
+        }
+        texts(&out.unwrap()).into_iter().map(|(t, _)| t).collect()
+    }
+
+    #[test]
+    fn a_bundled_effect_gets_slimphonic_and_generic_tabs_and_no_bypass() {
+        let slot = bundled_effect_slot();
+        let facts = PluginFacts {
+            format: "CLAP",
+            version: Some("9.9".into()),
+            ..PluginFacts::default()
+        };
+        let before = radios_drawn();
+        let shown = editor_frame(&slot, &facts);
+        assert!(shown.iter().any(|t| t == "Slimphonic"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "Generic"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t == "Native"), "{shown:?}");
+        assert!(
+            !shown.iter().any(|t| t.starts_with("CLAP · 9.9")),
+            "our own panel first: {shown:?}"
+        );
+        assert_eq!(radios_drawn(), before, "no Bypass in the effect wrapper");
+
+        // The Generic tab is the plain list, facts line first; still no Bypass of the slot's.
+        *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
+        let bypass_params = slot
+            .controls
+            .iter()
+            .filter(|c| row_kind(c.flags()) == RowKind::Bypass && !c.flags().hidden())
+            .count();
+        let before = radios_drawn();
+        let shown = editor_frame(&slot, &facts);
+        assert!(
+            shown.iter().any(|t| t.starts_with("CLAP · 9.9")),
+            "{shown:?}"
+        );
+        assert_eq!(radios_drawn() - before, 2 * bypass_params, "two frames");
+    }
+
+    /// One header row of the Filters & Effects pane over a few frames, clicking at `click`
+    /// (press and release on frames of their own); returns the bypass radio's rect.
+    fn header_frames(slot: &effects::EffectSlot, click: Option<egui::Pos2>) -> egui::Rect {
+        let ctx = crate::fonts::context();
+        let mut bypass = egui::Rect::NOTHING;
+        let presses: Vec<Option<bool>> = match click {
+            Some(_) => vec![None, Some(true), Some(false), None],
+            None => vec![None, None],
+        };
+        for (frame, pressed) in presses.into_iter().enumerate() {
+            let mut events = Vec::new();
+            if let (Some(pos), Some(pressed)) = (click, pressed) {
+                events.push(egui::Event::PointerMoved(pos));
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            let input = egui::RawInput {
+                time: Some(frame as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_width(150.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Name");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            bypass = draw_header_controls(ui, slot, None).bypass;
+                        });
+                    });
+                });
+            });
+        }
+        bypass
+    }
+
+    #[test]
+    fn the_slot_headers_radio_toggles_bypass() {
+        let slot = probe_effect_slot("Fx", probe_controls_from([("Drive", 0.0, 1.0, 0.5)]));
+        let before = radios_drawn();
+        let rect = header_frames(&slot, None);
+        assert!(radios_drawn() > before, "the pane's header draws the radio");
+        assert!(!slot.bypassed.load(Ordering::Relaxed));
+        header_frames(&slot, Some(rect.center()));
+        assert!(slot.bypassed.load(Ordering::Relaxed), "a click bypasses");
+        header_frames(&slot, Some(rect.center()));
+        assert!(
+            !slot.bypassed.load(Ordering::Relaxed),
+            "a second click enables"
+        );
+    }
+
+    struct GenericFrame {
+        drawn: DrawnRows,
+        panel: egui::Rect,
+        texts: Vec<(String, egui::Rect)>,
+        shapes: Vec<egui::epaint::ClippedShape>,
+    }
+
+    const ACCENT: egui::Color32 = egui::Color32::from_rgb(200, 60, 60);
+
+    /// The Generic tab of an instrument in a 460 pt window, inside the plugin visuals.
+    fn generic_frame(controls: &[effects::EffectControl]) -> GenericFrame {
+        let track = crate::audio::TrackHandle::new(1);
+        let facts = PluginFacts {
+            format: "CLAP",
+            version: Some("1.0".into()),
+            ..PluginFacts::default()
+        };
+        let ctx = crate::fonts::context();
+        let mut held = false;
+        let mut drawn = DrawnRows::default();
+        let mut panel = egui::Rect::NOTHING;
+        let mut out = None;
+        for frame in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(460.0, 400.0),
+                )),
+                time: Some(frame as f64 * 0.05),
+                ..Default::default()
+            };
+            out = Some(ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.scope(|ui| {
+                        *ui.visuals_mut() = theme::plugin_visuals(ACCENT);
+                        panel = ui.max_rect();
+                        drawn = draw_generic_panel(
+                            ui,
+                            controls,
+                            None,
+                            &facts,
+                            Some((&track, &mut held)),
+                            None,
+                            false,
+                        );
+                    });
+                });
+            }));
+        }
+        let out = out.unwrap();
+        GenericFrame {
+            drawn,
+            panel,
+            texts: texts(&out),
+            shapes: out.shapes,
+        }
+    }
+
+    fn named(names: &[&str]) -> Vec<effects::EffectControl> {
+        probe_controls_from(names.iter().map(|n| (*n, 0.0, 1.0, 0.5)))
+    }
+
+    #[test]
+    fn a_separator_sits_between_the_facts_line_and_the_parameters() {
+        let frame = generic_frame(&named(&["Alpha", "Beta"]));
+        let facts = frame
+            .texts
+            .iter()
+            .find(|(t, _)| t.starts_with("CLAP · 1.0"))
+            .expect("facts line")
+            .1;
+        let first_row = frame.drawn.rects[0].name;
+        let between = |y: f32| y > facts.bottom() && y < first_row.top();
+        let separators: Vec<_> = frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.width > 0.0 && points[0].y == points[1].y && between(points[0].y) =>
+                {
+                    Some((points[0].x, points[1].x))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(separators.len(), 1, "{separators:?}");
+        let (a, b) = separators[0];
+        assert!(
+            (b - a).abs() >= frame.panel.width() - 1.0,
+            "spans the panel: {separators:?} {:?}",
+            frame.panel
+        );
+    }
+
+    #[test]
+    fn names_sit_left_and_the_sliders_line_up_at_the_right_edge() {
+        let controls = named(&["A", "A much longer parameter name", "Mid name"]);
+        let frame = generic_frame(&controls);
+        let rects = &frame.drawn.rects;
+        assert_eq!(rects.len(), 3);
+        let right = frame.panel.right();
+        for r in rects {
+            assert!(
+                (r.name.left() - frame.panel.left()).abs() <= 0.5,
+                "name left-aligned: {r:?}"
+            );
+            assert!(
+                (r.column.right() - right).abs() <= 0.5,
+                "column flush right: {r:?} vs {right}"
+            );
+            assert!(r.name.right() <= r.column.left(), "{r:?}");
+        }
+        let lefts: Vec<f32> = rects.iter().map(|r| r.widget.left()).collect();
+        let rights: Vec<f32> = rects.iter().map(|r| r.widget.right()).collect();
+        assert!(
+            lefts.iter().all(|&x| (x - lefts[0]).abs() <= 0.5),
+            "{lefts:?}"
+        );
+        assert!(
+            rights.iter().all(|&x| (x - rights[0]).abs() <= 0.5),
+            "{rights:?}"
+        );
+        assert!((rights[0] - right).abs() <= 1.0, "{rights:?} vs {right}");
+    }
+
+    #[test]
+    fn a_module_rows_slider_lines_up_with_the_flat_rows() {
+        let controls = named(&["Flat", "In module"]);
+        controls[1].set_meta(effects::ControlMeta {
+            module: Arc::from("Stage"),
+            flags: effects::ControlFlags::DEFAULT,
+        });
+        let frame = generic_frame(&controls);
+        let [flat, module] = [frame.drawn.rects[0], frame.drawn.rects[1]];
+        assert!(
+            module.name.left() > flat.name.left(),
+            "indented under its header"
+        );
+        assert!((module.widget.left() - flat.widget.left()).abs() <= 0.5);
+        assert!((module.widget.right() - flat.widget.right()).abs() <= 0.5);
+    }
+
+    /// Every text drawn (facts line, Test Note, module header, names, values) in the plain
+    /// light grey; the slider handles keep the accent.
+    #[test]
+    fn every_text_is_plain_grey_and_only_the_handles_keep_the_accent() {
+        let controls = named(&["Flat", "In module"]);
+        controls[1].set_meta(effects::ControlMeta {
+            module: Arc::from("Stage"),
+            flags: effects::ControlFlags::DEFAULT,
+        });
+        let frame = generic_frame(&controls);
+        let grey = theme::plain_text_color();
+        let mut seen = Vec::new();
+        for shape in &frame.shapes {
+            if let egui::Shape::Text(t) = &shape.shape {
+                for section in &t.galley.job.sections {
+                    let color = t.override_text_color.unwrap_or(
+                        if section.format.color == egui::Color32::PLACEHOLDER {
+                            t.fallback_color
+                        } else {
+                            section.format.color
+                        },
+                    );
+                    assert_eq!(color, grey, "{:?} is {color:?}", t.galley.text());
+                }
+                seen.push(t.galley.text().to_string());
+            }
+        }
+        for wanted in [
+            "CLAP · 1.0",
+            "Test Note (hold)",
+            "Stage",
+            "Flat",
+            "In module",
+            "0.5",
+        ] {
+            assert!(
+                seen.iter().any(|t| t.starts_with(wanted)),
+                "{wanted:?} not drawn: {seen:?}"
+            );
+        }
+        let accent_handles = frame
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.stroke.color == ACCENT))
+            .count();
+        assert_eq!(accent_handles, 2, "one accent handle per slider");
     }
 }

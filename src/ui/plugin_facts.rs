@@ -1,5 +1,5 @@
 //! What a wrapper window tells about the plugin it hosts: format, version and licence on one
-//! weak line, vendor and file path on hover. Resolved from the scan and the embedded catalogue,
+//! line, vendor and file path on hover. Resolved from the scan and the embedded catalogue,
 //! never from the plugin itself, so it is cheap to compute per frame.
 
 use std::path::PathBuf;
@@ -126,14 +126,11 @@ impl PluginFacts {
     }
 }
 
-/// The weak facts line with its hover; `truncate` keeps it inside a row with little room.
+/// The facts line, in the surrounding text colour, with its hover; `truncate` keeps it inside
+/// a row with little room.
 pub(crate) fn draw_facts_line(ui: &mut egui::Ui, facts: &PluginFacts) -> egui::Response {
-    ui.add(
-        egui::Label::new(egui::RichText::new(facts.line()).weak())
-            .truncate()
-            .selectable(false),
-    )
-    .on_hover_text(facts.hover())
+    ui.add(egui::Label::new(facts.line()).truncate().selectable(false))
+        .on_hover_text(facts.hover())
 }
 
 #[cfg(test)]

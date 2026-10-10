@@ -645,7 +645,8 @@ conversation, not ad hoc descriptions like "the left panel":
   current routing. Routing *management* (pulling/dropping cables) lives
   entirely in the Mixer pane; this pane only displays the result. A
   slot's header promotes a control named "Mix" (else "Output") to a
-  small unlabelled knob at its top right with Bypass left of it
+  small unlabelled knob at its top right with Bypass (egui's radio
+  button, filled while active) left of it
   (`header_knob_index`, `draw_header_controls`; the same `EffectControl`
   as the body's copy, so both move together; the generic list drops
   its copy). A middle-drag pans the row; it reads the scroll area's
@@ -654,13 +655,20 @@ conversation, not ad hoc descriptions like "the left panel":
   editors alike): a bar of tabs at `TAB_STRIP_HEIGHT` (accent-coloured
   label on the selected tab, drawn in front of its neighbours, no line
   below and no separator before the buttons, glyphs from `icons`), then
-  the panel. Every Generic tab is one `draw_generic_panel` (test note for
-  instruments, then each parameter as a row grouped under its module
-  header, driven by the parameter's flags, nothing matched by name), so
-  the wrapper looks the same whatever it wraps. A weak facts line beside
-  Test Note / Bypass (`ui/plugin_facts.rs`: format, version, licence;
-  vendor and path on hover; bundled ids are MIT, the rest from the
-  catalogue entry whose ids include the plugin). Sizing:
+  the panel. Both wrappers take their tabs from `wrapper_first_tab`:
+  "Native" (the plugin's own GUI) or "Slimphonic" (a bundled plugin's
+  panel), then "Generic"; Generic alone for a plugin with neither. The
+  effect wrapper's bar has the promoted Mix knob but no Bypass (that is
+  the slot's, in the Filters & Effects pane). Every Generic tab is one
+  `draw_generic_panel`: the facts line (`ui/plugin_facts.rs`: format,
+  version, licence; vendor and path on hover; bundled ids are MIT, the
+  rest from the catalogue entry whose ids include the plugin) with Test
+  Note at its right for instruments, a separator, then each parameter as
+  a row (name left, a fixed slider+value column flush right, so the
+  rails line up) grouped under its module header, driven by the
+  parameter's flags, nothing matched by name, so the wrapper looks the
+  same whatever it wraps. Plain on purpose: all its text in
+  `theme::plain_text_color`, only the slider handles in the accent. Sizing:
   `wrapper_window_size(content)` (content + bar + 2x `CENTRAL_PANEL_MARGIN`)
   for both the first open and a plugin's own later resize
   (`wrapper_size_for_native`), capped at `MAX_WRAPPER_SCREEN_SHARE` (90 %)
@@ -1581,7 +1589,7 @@ Letters are chronological. **Done** (`plans/done/`):
   Condensed (he first asked for more glyphs, which made DejaVu a
   fallback; then he liked the tight look and asked for room around it
   instead, the two-space rule); icon picks are `ui/icons.rs` (∿ sample,
-  ⚙ effect, ⟲/⟳ undo/redo also in the top bar, ◌/◉ bypass, ▣ drum kit,
+  ⚙ effect, ⟲/⟳ undo/redo also in the top bar, ▣ drum kit,
   ▾/▸ folds; 🥁 and 🎛 were missing from the fonts); the metronome is
   painted, not a glyph; Vital is a generic `manual-link` entry, not a
   special case; a Group with an instrument gets a lane and plays on

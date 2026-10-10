@@ -140,13 +140,18 @@ fn build_visuals(
     if let Some(fg) = fg_stroke_accent {
         // Plugin panels: labels as bright as a plain button's text (the
         // preset bar's Init/Load), readable on the grey panes.
-        visuals.widgets.noninteractive.fg_stroke.color =
-            egui::Visuals::dark().widgets.inactive.fg_stroke.color;
+        visuals.widgets.noninteractive.fg_stroke.color = plain_text_color();
         visuals.widgets.inactive.fg_stroke.color = fg;
         visuals.widgets.hovered.fg_stroke.color = fg;
         visuals.widgets.active.fg_stroke.color = fg;
     }
     visuals
+}
+
+/// egui's default light grey for a plain button's or label's text: the plugin panels'
+/// labels, the preset bar and every text of the Generic tab.
+pub fn plain_text_color() -> Color32 {
+    egui::Visuals::dark().widgets.inactive.fg_stroke.color
 }
 
 static DAW_VISUALS: OnceLock<egui::Visuals> = OnceLock::new();
