@@ -482,7 +482,7 @@ pub(crate) struct UndoSnapshot {
     pub(crate) loop_markers: Option<(f32, f32)>,
 }
 
-const NOTE_NAMES: [&str; 12] = [
+pub(crate) const NOTE_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 

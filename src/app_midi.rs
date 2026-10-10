@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, GestureEdge};
+use crate::midi_generator::{Generator, GeneratorEdit, GeneratorInit, GeneratorKind, GestureEdge};
 #[cfg(test)]
 use crate::{audio, InstrumentKind};
 use crate::{
@@ -474,11 +474,31 @@ impl SlimphonicApp {
         self.midi_library.push(clip);
     }
 
-    /// A new library generator clip of `kind` with its Init parameters, rendered
-    /// at the current time signature; returns its id. The editor stays closed (a
+    /// What a new generator is tuned to: the root and scale the top bar's keyboard
+    /// selector shows now.
+    pub(crate) fn generator_init(&self) -> GeneratorInit {
+        GeneratorInit::from_keyboard(self.keyboard_root, self.keyboard_scale)
+    }
+
+    /// A new library generator clip of `kind` with its Init parameters for `init`,
+    /// rendered at the current time signature; returns its id. The editor stays closed (a
     /// drop just places). Does not checkpoint: the caller wraps it with the
     /// placement in one undo step.
-    pub(crate) fn create_generator_clip(&mut self, kind: GeneratorKind) -> u64 {
+    pub(crate) fn create_generator_clip(
+        &mut self,
+        kind: GeneratorKind,
+        init: GeneratorInit,
+    ) -> u64 {
+        self.create_generator_clip_from(kind, kind.init_for(init))
+    }
+
+    /// [`Self::create_generator_clip`] with the generator given (the smoke run's
+    /// context-free Init).
+    pub(crate) fn create_generator_clip_from(
+        &mut self,
+        kind: GeneratorKind,
+        generator: Generator,
+    ) -> u64 {
         // Numbered from 1 ("Schrittmacher 1"), unlike a rename's bare-name-first rule.
         let name = (1u32..)
             .map(|n| format!("{} {n}", kind.default_name()))
@@ -488,7 +508,7 @@ impl SlimphonicApp {
         self.next_midi_clip_id += 1;
         let mut clip = midi_clip::MidiClip::new(id, name);
         clip.show_piano_roll = false;
-        clip.generator = Some(kind.init());
+        clip.generator = Some(generator);
         clip.rerender_generator(self.time_sig_num);
         self.midi_library.push(clip);
         id

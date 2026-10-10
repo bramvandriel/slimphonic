@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::clip_placement::{Placement, PlacementLength};
-use crate::midi_generator::schrittmacher::{self, Mode, Schrittmacher, Step};
+use crate::midi_generator::schrittmacher::{self, Mode, Schrittmacher};
 use crate::midi_generator::Phase;
 use crate::project::{self, GeneratorData};
 
@@ -48,9 +48,9 @@ fn note_tuples(clip: &midi_clip::MidiClip) -> Vec<(u8, f32, f32, u8)> {
 fn two_step_pattern(app: &mut SlimphonicApp, id: u64, phase: Phase) {
     let g = edited(app, id, |s| {
         s.phase = phase;
-        s.rows[0].steps = [Step::Off; 16];
-        s.rows[0].steps[0] = Step::Normal;
-        s.rows[0].steps[6] = Step::Normal;
+        s.clear_all();
+        s.rows[0].steps[0] = 100;
+        s.rows[0].steps[6] = 100;
     });
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
 }
@@ -81,8 +81,8 @@ fn pinned(start: f32, trim: f32, length: f32) -> Placement {
 #[test]
 fn a_new_generator_clip_is_rendered_named_and_closed() {
     let mut app = app();
-    let a = app.create_generator_clip(GeneratorKind::Schrittmacher);
-    let b = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let a = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
+    let b = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     assert_eq!(clip_of(&app, a).name, "Schrittmacher 1");
     assert_eq!(clip_of(&app, b).name, "Schrittmacher 2");
     let clip = clip_of(&app, a);
@@ -100,7 +100,7 @@ fn rerendering_a_plain_clip_changes_nothing_and_a_generator_keeps_its_view_state
     assert_eq!(plain.loop_markers(), (0.0, 8.0));
 
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     clip.scroll_beats = 12.0;
     clip.selected_notes.insert(99);
@@ -112,11 +112,11 @@ fn rerendering_a_plain_clip_changes_nothing_and_a_generator_keeps_its_view_state
 #[test]
 fn an_instant_edit_is_one_app_undo_step_and_one_history_entry() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let before = clip_of(&app, id).generator.clone().unwrap();
     let depth = app.app_undo_stack.len();
 
-    let g = edited(&app, id, |s| s.accent_boost = 5);
+    let g = edited(&app, id, |s| s.rows[1].velocity = 5);
     app.apply_generator_edits(vec![edit(id, g.clone(), GestureEdge::Instant)]);
 
     assert_eq!(app.app_undo_stack.len(), depth + 1);
@@ -130,12 +130,12 @@ fn an_instant_edit_is_one_app_undo_step_and_one_history_entry() {
 #[test]
 fn a_five_frame_drag_is_one_app_undo_step_and_one_history_entry() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let before = clip_of(&app, id).generator.clone().unwrap();
     let depth = app.app_undo_stack.len();
 
     for (frame, boost) in [10u8, 20, 30, 40, 50].into_iter().enumerate() {
-        let g = edited(&app, id, |s| s.accent_boost = boost);
+        let g = edited(&app, id, |s| s.rows[1].velocity = boost);
         let gesture = if frame == 0 {
             GestureEdge::Begin
         } else {
@@ -145,7 +145,7 @@ fn a_five_frame_drag_is_one_app_undo_step_and_one_history_entry() {
     }
 
     assert_eq!(app.app_undo_stack.len(), depth + 1);
-    assert_eq!(generator_of(&app, id).accent_boost, 50);
+    assert_eq!(generator_of(&app, id).rows[1].velocity, 50);
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     let current = clip.generator.clone().unwrap();
     assert_eq!(clip.generator_history.undo(current), Some(before.clone()));
@@ -157,9 +157,9 @@ fn a_five_frame_drag_is_one_app_undo_step_and_one_history_entry() {
 #[test]
 fn editor_undo_restores_parameters_and_notes_without_a_new_history_entry() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let original_notes = note_tuples(clip_of(&app, id));
-    let g = edited(&app, id, |s| s.rows[1].steps[3] = Step::Accent);
+    let g = edited(&app, id, |s| s.rows[1].steps[3] = 127);
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     assert_ne!(note_tuples(clip_of(&app, id)), original_notes);
 
@@ -180,7 +180,7 @@ fn editor_undo_restores_parameters_and_notes_without_a_new_history_entry() {
 #[test]
 fn a_parameter_edit_that_changes_no_note_is_still_an_unsaved_change() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| s.rows[7].mute = true);
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     let notes = note_tuples(clip_of(&app, id));
@@ -196,7 +196,7 @@ fn a_parameter_edit_that_changes_no_note_is_still_an_unsaved_change() {
 #[test]
 fn a_clip_start_generator_plays_its_rendered_notes_offset_and_looped() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let starts = played_starts(&app, pinned(8.0, 0.0, 8.0), id);
     assert_eq!(starts, vec![8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0]);
 }
@@ -204,7 +204,7 @@ fn a_clip_start_generator_plays_its_rendered_notes_offset_and_looped() {
 #[test]
 fn a_right_edge_extension_past_one_cycle_plays_the_second_loop() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     two_step_pattern(&mut app, id, Phase::ClipStart);
     assert_eq!(
         played_starts(&app, pinned(0.0, 0.0, 4.0), id),
@@ -219,7 +219,7 @@ fn a_right_edge_extension_past_one_cycle_plays_the_second_loop() {
 #[test]
 fn a_song_bars_generator_placed_at_beat_5_of_a_4_beat_cycle_starts_at_content_beat_1() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     // The Init's kicks are on every beat; content beat 1 is the second one.
     let g = edited(&app, id, |s| s.phase = Phase::SongBars);
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
@@ -237,7 +237,7 @@ fn a_song_bars_generator_placed_at_beat_5_of_a_4_beat_cycle_starts_at_content_be
 #[test]
 fn a_left_trim_of_one_beat_shifts_the_pattern_under_clip_start() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     two_step_pattern(&mut app, id, Phase::ClipStart);
     // The first step (content beat 0) is cut off; the second moves to 0.5.
     assert_eq!(
@@ -256,7 +256,7 @@ fn a_left_trim_of_one_beat_shifts_the_pattern_under_clip_start() {
 #[test]
 fn a_left_trim_of_one_beat_keeps_every_step_on_its_beat_under_song_bars() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     two_step_pattern(&mut app, id, Phase::SongBars);
     // The trim only shortens the window; both steps stay where the song puts them.
     assert_eq!(
@@ -275,7 +275,7 @@ fn a_left_trim_of_one_beat_keeps_every_step_on_its_beat_under_song_bars() {
 #[test]
 fn a_time_signature_change_moves_a_bar_row() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
         for row in &mut s.rows[1..] {
             row.mute = true;
@@ -283,8 +283,8 @@ fn a_time_signature_change_moves_a_bar_row() {
         let row = &mut s.rows[0];
         row.rate = schrittmacher::Rate::Bar;
         row.length = 2;
-        row.steps = [Step::Off; 16];
-        row.steps[1] = Step::Normal;
+        row.steps = [0; 16];
+        row.steps[1] = 100;
     });
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     assert_eq!(clip_of(&app, id).notes[0].start_beat, 4.0);
@@ -300,7 +300,7 @@ fn a_time_signature_change_moves_a_bar_row() {
 #[test]
 fn a_7_and_a_half_beat_cycle_gets_a_natural_length_of_15_beats_in_4_4() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
         for row in &mut s.rows[1..] {
             row.mute = true;
@@ -317,7 +317,7 @@ fn a_7_and_a_half_beat_cycle_gets_a_natural_length_of_15_beats_in_4_4() {
 #[test]
 fn a_generator_clips_natural_length_is_whole_cycles_of_at_least_a_bar() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     assert_eq!(clip_of(&app, id).length_beats(4.0), 4.0, "one 4-beat cycle");
     let g = edited(&app, id, |s| {
         for row in &mut s.rows[1..] {
@@ -334,7 +334,7 @@ fn a_generator_clips_natural_length_is_whole_cycles_of_at_least_a_bar() {
 #[test]
 fn cloning_a_generator_clip_keeps_the_generator_loop_markers_and_lanes() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     app.midi_library[0]
         .automation_lanes
         .push(midi_clip::MidiAutomationLane {
@@ -356,7 +356,7 @@ fn cloning_a_generator_clip_keeps_the_generator_loop_markers_and_lanes() {
 #[should_panic(expected = "a generator clip's notes are rendered")]
 fn writing_a_generator_clips_notes_by_hand_is_refused() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     clip.notes_mut().clear();
 }
@@ -366,7 +366,7 @@ fn writing_a_generator_clips_notes_by_hand_is_refused() {
 #[should_panic(expected = "a generator clip's loop is its cycle")]
 fn setting_a_generator_clips_loop_by_hand_is_refused() {
     let mut app = app();
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     clip.set_loop_markers(0.0, 2.0);
 }
@@ -391,11 +391,11 @@ fn an_edit_for_a_plain_or_missing_clip_is_ignored() {
 fn publishing_four_placements_of_a_16_bar_generator_stays_cheap() {
     let mut app = app();
     let track = app.add_track(InstrumentKind::TriadicSynth);
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let g = edited(&app, id, |s| {
         for (i, row) in s.rows.iter_mut().enumerate() {
             row.length = 9 + i as u8;
-            row.steps = [Step::Normal; 16];
+            row.steps = [100; 16];
         }
     });
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
@@ -435,15 +435,14 @@ mod save_and_load {
 
     fn saved_with_a_generator(name: &str, phase: Phase) -> (std::path::PathBuf, SlimphonicApp) {
         let mut app = app();
-        let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+        let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
         let g = edited(&app, id, |s| {
             s.phase = phase;
             s.mode = Mode::Gate;
-            s.accent_boost = 9;
             s.rows[2].rate = schrittmacher::Rate::N8T;
             s.rows[2].length = 5;
             s.rows[2].offset_pct = -30;
-            s.rows[2].steps[1] = Step::Accent;
+            s.rows[2].steps[1] = 127;
             s.rows[3].mute = true;
             s.rows[4].solo = true;
         });
@@ -505,12 +504,12 @@ mod save_and_load {
     fn opening_a_project_renders_generators_at_its_time_signature() {
         crate::settings::with_temp_config_home(|| {
             let mut app = app();
-            let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+            let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
             let g = edited(&app, id, |s| {
                 s.rows[0].rate = schrittmacher::Rate::Bar;
                 s.rows[0].length = 1;
-                s.rows[0].steps = [Step::Off; 16];
-                s.rows[0].steps[0] = Step::Normal;
+                s.clear_all();
+                s.rows[0].steps[0] = 100;
                 for row in &mut s.rows[1..] {
                     row.mute = true;
                 }
@@ -537,7 +536,11 @@ mod save_and_load {
             offset_pct: 0,
             mute: false,
             solo: false,
-            steps: steps.into(),
+            // 'x' is a step at velocity 100, anything else is off.
+            steps: steps
+                .chars()
+                .map(|c| if c == 'x' { 100 } else { 0 })
+                .collect(),
         }
     }
 
@@ -545,8 +548,6 @@ mod save_and_load {
         SchrittmacherData {
             phase: "clip-start".into(),
             mode: "pulse".into(),
-            accent_boost: 27,
-            use_midi_channels: false,
             rows,
         }
     }
@@ -567,24 +568,30 @@ mod save_and_load {
         bad.offset_pct = 500;
         let mut rows = vec![bad];
         rows.extend((1..8).map(|_| row("................")));
-        let mut d = data(rows);
-        d.accent_boost = 250;
+        let d = data(rows);
         let (s, message) = load(d);
         let r = &s.rows[0];
         assert_eq!(
             (r.note, r.length, r.velocity, r.offset_pct),
-            (127, 1, 127, 100)
+            (119, 1, 127, 100)
         );
-        assert_eq!(s.accent_boost, 127);
-        for expected in [
-            "note 200",
-            "length 0",
-            "velocity 255",
-            "offset 500",
-            "accent boost 250",
-        ] {
+        for expected in ["note 200", "length 0", "velocity 255", "offset 500"] {
             assert!(message.contains(expected), "{expected} not in {message}");
         }
+    }
+
+    #[test]
+    fn a_row_note_is_clamped_into_c0_to_b8_at_both_ends() {
+        let mut low = row("................");
+        low.note = 3;
+        let mut high = row("................");
+        high.note = 125;
+        let (s, message) = load(data(vec![low, high]));
+        assert_eq!((s.rows[0].note, s.rows[1].note), (12, 119));
+        assert!(
+            message.contains("note 3") && message.contains("note 125"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -604,18 +611,27 @@ mod save_and_load {
     }
 
     #[test]
-    fn a_wrong_row_count_or_step_string_is_repaired_to_eight_rows_of_sixteen() {
+    fn a_wrong_row_count_or_step_list_is_repaired_to_eight_rows_of_sixteen() {
         let (s, message) = load(data(vec![row("xq.")]));
         assert_eq!(s.rows.len(), 8);
-        assert_eq!(s.rows[0].steps[0], Step::Normal);
-        assert_eq!(s.rows[0].steps[1], Step::Off);
-        assert!(s.rows[1..]
-            .iter()
-            .all(|r| r.steps.iter().all(|st| *st == Step::Off)));
+        assert!(s.rows.iter().all(|r| r.steps.iter().all(|st| *st == 0)));
         assert!(
-            message.contains("1 rows") && message.contains("3 steps"),
+            message.contains("1 rows") && message.contains("row 1 steps"),
             "{message}"
         );
+
+        let mut loud = row("................");
+        loud.steps[3] = 200;
+        loud.steps[4] = 90;
+        let (s, message) = load(data(vec![loud]));
+        assert_eq!(s.rows[0].steps, [0; 16], "one bad velocity clears the row");
+        assert!(message.contains("row 1 steps"), "{message}");
+
+        let mut fine = row("................");
+        fine.steps[3] = 127;
+        fine.steps[4] = 1;
+        let (s, _) = load(data(vec![fine]));
+        assert_eq!((s.rows[0].steps[3], s.rows[0].steps[4]), (127, 1));
 
         let (s, message) = load(data((0..11).map(|_| row("................")).collect()));
         assert_eq!(s.rows.len(), 8);

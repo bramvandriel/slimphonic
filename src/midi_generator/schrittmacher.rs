@@ -5,32 +5,17 @@
 use super::{
     into_midi_notes, ticks_to_beats, Phase, Rendered, TickNote, CYCLE_CAP_BARS, TICKS_PER_BEAT,
 };
+use crate::computer_keyboard::KeyboardScale;
 use xorshift::XorShift64Star;
 
 pub(crate) const STEPS: usize = 16;
 pub(crate) const ROWS: usize = 8;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Step {
-    Off,
-    Normal,
-    Accent,
-}
-
-impl Step {
-    pub(crate) fn is_on(self) -> bool {
-        self != Step::Off
-    }
-
-    /// The next state a click gives a cell: Off, Normal, Accent, Off...
-    pub(crate) fn cycled(self) -> Step {
-        match self {
-            Step::Off => Step::Normal,
-            Step::Normal => Step::Accent,
-            Step::Accent => Step::Off,
-        }
-    }
-}
+/// The notes a row can play: C0..=B8.
+pub(crate) const NOTE_RANGE: std::ops::RangeInclusive<u8> = 12..=119;
+/// An accented step's velocity: the loudest there is.
+pub(crate) const ACCENT_VELOCITY: u8 = 127;
+/// A row's default velocity in a fresh Init.
+const DEFAULT_VELOCITY: u8 = 100;
 
 /// One step's duration.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,12 +88,15 @@ pub(crate) struct Row {
     pub rate: Rate,
     /// 1..=16; steps past it are kept but silent.
     pub length: u8,
+    /// The default velocity: what a left click on a step sets. An accent is
+    /// always [`ACCENT_VELOCITY`].
     pub velocity: u8,
     /// -100..=100 percent of one step.
     pub offset_pct: i8,
     pub mute: bool,
     pub solo: bool,
-    pub steps: [Step; STEPS],
+    /// Each step's velocity, 0 = off.
+    pub steps: [u8; STEPS],
 }
 
 impl Row {
@@ -121,20 +109,16 @@ impl Row {
     }
 
     /// The row's notes for one tile of `row_cycle` ticks, unsorted.
-    fn render_tile(&self, mode: Mode, accent_boost: u8, beats_per_bar: u32) -> Vec<TickNote> {
+    fn render_tile(&self, mode: Mode, beats_per_bar: u32) -> Vec<TickNote> {
         let rt = self.rate.ticks(beats_per_bar);
         let cycle = self.row_cycle(beats_per_bar);
         let offset = self.offset_pct.clamp(-100, 100) as i64 * rt as i64 / 100;
-        let velocity_of = |step: Step| match step {
-            Step::Accent => self.velocity.saturating_add(accent_boost).min(127),
-            _ => self.velocity.min(127),
-        };
         // (landing tick, velocity) of each on-step; an offset can reorder them.
         let mut landings: Vec<(u32, u8)> = (0..self.steps_in_use())
-            .filter(|&i| self.steps[i].is_on())
+            .filter(|&i| self.steps[i] > 0)
             .map(|i| {
                 let at = (i as i64 * rt as i64 + offset).rem_euclid(cycle as i64) as u32;
-                (at, velocity_of(self.steps[i]))
+                (at, self.steps[i].min(127))
             })
             .collect();
         landings.sort_unstable();
@@ -177,10 +161,6 @@ pub(crate) struct Schrittmacher {
     pub phase: Phase,
     pub rows: Vec<Row>,
     pub mode: Mode,
-    /// Added to an accented step's velocity.
-    pub accent_boost: u8,
-    /// Stored and shown, inert: a note has no channel yet.
-    pub use_midi_channels: bool,
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -192,22 +172,40 @@ fn gcd(a: u64, b: u64) -> u64 {
 }
 
 impl Schrittmacher {
-    /// Eight rows on the Drum Kit's pads 1-8 (notes 36..=43), a kick on the
-    /// beat in row 1 so a fresh drop makes a sound.
+    /// Eight rows on the Drum Kit's pads 1-8 (notes 36..=43), pad 1 on the bottom
+    /// row with a kick on the beat, so a fresh drop makes a sound. A drop in the DAW
+    /// uses [`Schrittmacher::init_for`] instead.
     pub(crate) fn init() -> Self {
+        Self::with_notes(|k| 36 + k as u8)
+    }
+
+    /// Eight rows on a scale, the bottom row the root and each row above the next
+    /// degree (wrapping into the next octave, clamped into `NOTE_RANGE`), four hits on the root.
+    pub(crate) fn init_for(root: u8, scale: KeyboardScale) -> Self {
+        let intervals = scale.intervals();
+        Self::with_notes(|k| {
+            let semitones = intervals[k % intervals.len()] + 12 * (k / intervals.len()) as i32;
+            (i32::from(root) + semitones).clamp(12, 119) as u8
+        })
+    }
+
+    /// The row `k` places above the bottom row plays `note_of(k)`; only the bottom row
+    /// has steps.
+    fn with_notes(note_of: impl Fn(usize) -> u8) -> Self {
         let rows = (0..ROWS)
             .map(|i| {
-                let mut steps = [Step::Off; STEPS];
-                if i == 0 {
+                let k = ROWS - 1 - i;
+                let mut steps = [0; STEPS];
+                if k == 0 {
                     for s in [0, 4, 8, 12] {
-                        steps[s] = Step::Normal;
+                        steps[s] = DEFAULT_VELOCITY;
                     }
                 }
                 Row {
-                    note: 36 + i as u8,
+                    note: note_of(k),
                     rate: Rate::N16,
                     length: 16,
-                    velocity: 100,
+                    velocity: DEFAULT_VELOCITY,
                     offset_pct: 0,
                     mute: false,
                     solo: false,
@@ -219,8 +217,6 @@ impl Schrittmacher {
             phase: Phase::ClipStart,
             rows,
             mode: Mode::Pulse,
-            accent_boost: 27,
-            use_midi_channels: false,
         }
     }
 
@@ -264,7 +260,7 @@ impl Schrittmacher {
         let cycle = self.cycle_ticks(beats_per_bar);
         let mut all = Vec::new();
         for row in self.audible_rows() {
-            let tile = row.render_tile(self.mode, self.accent_boost, beats_per_bar);
+            let tile = row.render_tile(self.mode, beats_per_bar);
             let row_cycle = row.row_cycle(beats_per_bar);
             let mut base = 0;
             while base < cycle {
@@ -295,13 +291,13 @@ impl Schrittmacher {
 
     pub(crate) fn invert_all(&mut self) {
         for row in &mut self.rows {
-            invert(&mut row.steps, row.length);
+            invert(&mut row.steps, row.length, row.velocity);
         }
     }
 
     pub(crate) fn randomize_all(&mut self, rng: &mut XorShift64Star) {
         for row in &mut self.rows {
-            randomize(&mut row.steps, row.length, rng);
+            randomize(&mut row.steps, row.length, row.velocity, rng);
         }
     }
 
@@ -323,7 +319,7 @@ fn used(length: u8) -> usize {
 }
 
 /// Rotate the first `length` steps one place, wrapping.
-pub(crate) fn nudge(steps: &mut [Step; STEPS], length: u8, dir: Nudge) {
+pub(crate) fn nudge(steps: &mut [u8; STEPS], length: u8, dir: Nudge) {
     let part = &mut steps[..used(length)];
     match dir {
         Nudge::Left => part.rotate_left(1),
@@ -331,27 +327,32 @@ pub(crate) fn nudge(steps: &mut [Step; STEPS], length: u8, dir: Nudge) {
     }
 }
 
-/// Off becomes Normal, any note becomes Off; steps past `length` are left.
-pub(crate) fn invert(steps: &mut [Step; STEPS], length: u8) {
+/// An off step becomes `default`, any note becomes off; steps past `length` are left.
+pub(crate) fn invert(steps: &mut [u8; STEPS], length: u8, default: u8) {
     for s in &mut steps[..used(length)] {
-        *s = if s.is_on() { Step::Off } else { Step::Normal };
+        *s = if *s > 0 { 0 } else { default };
     }
 }
 
-pub(crate) fn clear(steps: &mut [Step; STEPS]) {
-    *steps = [Step::Off; STEPS];
+pub(crate) fn clear(steps: &mut [u8; STEPS]) {
+    *steps = [0; STEPS];
 }
 
-/// Bitwig's mix: 1/2 off, 3/8 normal, 1/8 accent; steps past `length` are left.
-pub(crate) fn randomize(steps: &mut [Step; STEPS], length: u8, rng: &mut XorShift64Star) {
+/// Bitwig's mix: 1/2 off, 3/8 `default`, 1/8 accent (127); steps past `length` are left.
+pub(crate) fn randomize(
+    steps: &mut [u8; STEPS],
+    length: u8,
+    default: u8,
+    rng: &mut XorShift64Star,
+) {
     for s in &mut steps[..used(length)] {
         let x = rng.next_f32();
         *s = if x < 0.5 {
-            Step::Off
+            0
         } else if x < 0.875 {
-            Step::Normal
+            default
         } else {
-            Step::Accent
+            ACCENT_VELOCITY
         };
     }
 }
@@ -359,14 +360,16 @@ pub(crate) fn randomize(steps: &mut [Step; STEPS], length: u8, rng: &mut XorShif
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Step::{Accent, Normal, Off};
+    const OFF: u8 = 0;
+    const NORMAL: u8 = 100;
+    const ACCENT: u8 = ACCENT_VELOCITY;
 
     type T = (u8, u32, u32, u8); // note, start tick, length ticks, velocity
 
     fn row(note: u8, rate: Rate, length: u8, on: &[usize]) -> Row {
-        let mut steps = [Off; STEPS];
+        let mut steps = [OFF; STEPS];
         for &i in on {
-            steps[i] = Normal;
+            steps[i] = NORMAL;
         }
         Row {
             note,
@@ -385,8 +388,6 @@ mod tests {
             phase: Phase::ClipStart,
             rows,
             mode,
-            accent_boost: 27,
-            use_midi_channels: false,
         }
     }
 
@@ -443,7 +444,7 @@ mod tests {
     #[test]
     fn gate_merge_takes_the_first_steps_velocity() {
         let mut r = row(40, Rate::N8, 4, &[0, 1]);
-        r.steps[1] = Accent;
+        r.steps[1] = ACCENT;
         let (n, _) = tuples(&sw(vec![r], Mode::Gate), 4);
         assert_eq!(n, vec![(40, 0, 24, 100)]);
     }
@@ -602,17 +603,22 @@ mod tests {
     }
 
     #[test]
-    fn accent_adds_the_boost_and_clamps_at_127() {
+    fn a_step_sounds_at_its_own_velocity() {
         let mut r = row(36, Rate::N16, 4, &[0]);
-        r.steps[1] = Accent;
-        r.steps[2] = Accent;
-        let mut s = sw(vec![r.clone()], Mode::Pulse);
-        let (n, _) = tuples(&s, 4);
-        assert_eq!(n.iter().map(|x| x.3).collect::<Vec<_>>(), [100, 127, 127]);
-        r.velocity = 50;
-        s.rows = vec![r];
-        let (n, _) = tuples(&s, 4);
-        assert_eq!(n.iter().map(|x| x.3).collect::<Vec<_>>(), [50, 77, 77]);
+        r.steps[1] = 1;
+        r.steps[2] = 64;
+        r.steps[3] = 127;
+        let (n, _) = tuples(&sw(vec![r], Mode::Pulse), 4);
+        assert_eq!(n.iter().map(|x| x.3).collect::<Vec<_>>(), [100, 1, 64, 127]);
+    }
+
+    #[test]
+    fn changing_the_default_velocity_leaves_the_steps_alone() {
+        let mut r = row(36, Rate::N16, 4, &[0]);
+        r.steps[1] = 30;
+        r.velocity = 60;
+        let (n, _) = tuples(&sw(vec![r], Mode::Pulse), 4);
+        assert_eq!(n.iter().map(|x| x.3).collect::<Vec<_>>(), [100, 30]);
     }
 
     #[test]
@@ -656,39 +662,74 @@ mod tests {
     }
 
     #[test]
+    fn the_init_keeps_the_drum_kit_pads_bottom_up_with_the_kicks_on_the_bottom_row() {
+        let s = Schrittmacher::init();
+        let notes: Vec<u8> = s.rows.iter().map(|r| r.note).collect();
+        assert_eq!(notes, [43, 42, 41, 40, 39, 38, 37, 36]);
+        assert!(s.rows[ROWS - 1].steps.iter().filter(|&&v| v > 0).count() == 4);
+        assert!(s.rows[..ROWS - 1]
+            .iter()
+            .all(|r| r.steps.iter().all(|&v| v == 0)));
+    }
+
+    #[test]
+    fn init_for_stacks_the_scale_upward_from_the_root_on_the_bottom_row() {
+        let s = Schrittmacher::init_for(50, KeyboardScale::NaturalMinor);
+        let bottom_up: Vec<u8> = s.rows.iter().rev().map(|r| r.note).collect();
+        assert_eq!(bottom_up, [50, 52, 53, 55, 57, 58, 60, 62]);
+        assert_eq!(s.rows[ROWS - 1].steps[0], 100);
+        assert_eq!(s.rows[ROWS - 1].steps[4], 100);
+        assert!(s.rows[..ROWS - 1]
+            .iter()
+            .all(|r| r.steps.iter().all(|&v| v == 0)));
+    }
+
+    #[test]
+    fn init_for_wraps_a_short_scale_into_the_next_octave_and_clamps_into_the_note_range() {
+        let s = Schrittmacher::init_for(60, KeyboardScale::MajorPentatonic);
+        let bottom_up: Vec<u8> = s.rows.iter().rev().map(|r| r.note).collect();
+        assert_eq!(bottom_up, [60, 62, 64, 67, 69, 72, 74, 76]);
+        let high = Schrittmacher::init_for(115, KeyboardScale::Major);
+        assert!(high.rows.iter().all(|r| NOTE_RANGE.contains(&r.note)));
+        assert_eq!(high.rows[0].note, 119);
+        let low = Schrittmacher::init_for(3, KeyboardScale::Major);
+        assert_eq!(low.rows[ROWS - 1].note, 12);
+    }
+
+    #[test]
     fn nudge_rotates_within_length_and_wraps() {
-        let mut s = [Off; STEPS];
-        s[0] = Normal;
-        s[1] = Accent;
-        s[5] = Normal;
+        let mut s = [OFF; STEPS];
+        s[0] = NORMAL;
+        s[1] = ACCENT;
+        s[5] = NORMAL;
         nudge(&mut s, 4, Nudge::Left);
-        assert_eq!(&s[..4], [Accent, Off, Off, Normal]);
-        assert_eq!(s[5], Normal);
+        assert_eq!(&s[..4], [ACCENT, OFF, OFF, NORMAL]);
+        assert_eq!(s[5], NORMAL);
         nudge(&mut s, 4, Nudge::Right);
-        assert_eq!(&s[..4], [Normal, Accent, Off, Off]);
+        assert_eq!(&s[..4], [NORMAL, ACCENT, OFF, OFF]);
     }
 
     #[test]
     fn invert_flips_within_length_only() {
-        let mut s = [Off; STEPS];
-        s[0] = Normal;
-        s[1] = Accent;
-        invert(&mut s, 3);
-        assert_eq!(&s[..4], [Off, Off, Normal, Off]);
+        let mut s = [OFF; STEPS];
+        s[0] = NORMAL;
+        s[1] = ACCENT;
+        invert(&mut s, 3, 90);
+        assert_eq!(&s[..4], [OFF, OFF, 90, OFF]);
     }
 
     #[test]
     fn clear_empties_every_step() {
-        let mut s = [Accent; STEPS];
+        let mut s = [ACCENT; STEPS];
         clear(&mut s);
-        assert_eq!(s, [Off; STEPS]);
+        assert_eq!(s, [OFF; STEPS]);
     }
 
     #[test]
     fn randomize_is_pinned_by_its_seed() {
         let draw = |seed| {
-            let mut s = [Off; STEPS];
-            randomize(&mut s, 16, &mut XorShift64Star::new(seed));
+            let mut s = [OFF; STEPS];
+            randomize(&mut s, 16, NORMAL, &mut XorShift64Star::new(seed));
             s
         };
         assert_eq!(draw(5), draw(5));
@@ -700,10 +741,16 @@ mod tests {
         let mut rng = XorShift64Star::new(99);
         let mut count = [0u32; 3];
         for _ in 0..625 {
-            let mut s = [Off; STEPS];
-            randomize(&mut s, 16, &mut rng);
+            let mut s = [OFF; STEPS];
+            randomize(&mut s, 16, NORMAL, &mut rng);
             for st in s {
-                count[st as usize] += 1;
+                let bucket = match st {
+                    OFF => 0,
+                    NORMAL => 1,
+                    ACCENT => 2,
+                    other => panic!("a velocity outside the three: {other}"),
+                };
+                count[bucket] += 1;
             }
         }
         let total = 10_000.0;
@@ -715,21 +762,21 @@ mod tests {
 
     #[test]
     fn randomize_leaves_steps_past_length() {
-        let mut s = [Accent; STEPS];
-        randomize(&mut s, 4, &mut XorShift64Star::new(1));
-        assert!(s[4..].iter().all(|&x| x == Accent));
+        let mut s = [ACCENT; STEPS];
+        randomize(&mut s, 4, NORMAL, &mut XorShift64Star::new(1));
+        assert!(s[4..].iter().all(|&x| x == ACCENT));
     }
 
     #[test]
     fn the_all_lanes_actions_map_over_every_row() {
         let mut s = Schrittmacher::init();
         s.invert_all();
-        assert!(s.rows[0].steps[0] == Off && s.rows[0].steps[1] == Normal);
-        assert!(s.rows[7].steps.iter().all(|&x| x == Normal));
+        assert!(s.rows[7].steps[0] == OFF && s.rows[7].steps[1] == NORMAL);
+        assert!(s.rows[0].steps.iter().all(|&x| x == NORMAL));
         s.clear_all();
-        assert!(s.rows.iter().all(|r| r.steps == [Off; STEPS]));
+        assert!(s.rows.iter().all(|r| r.steps == [OFF; STEPS]));
         s.randomize_all(&mut XorShift64Star::new(3));
-        assert!(s.rows.iter().all(|r| r.steps.iter().any(|x| x.is_on())));
+        assert!(s.rows.iter().all(|r| r.steps.iter().any(|&x| x > 0)));
         let before = s.rows.clone();
         s.nudge_all(Nudge::Left);
         s.nudge_all(Nudge::Right);

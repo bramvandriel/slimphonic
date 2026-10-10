@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::load_safety::LoadWarnings;
-use crate::midi_generator::schrittmacher::{Mode, Rate, Row, Schrittmacher, Step, ROWS, STEPS};
+use crate::midi_generator::schrittmacher::{
+    Mode, Rate, Row, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
+};
 use crate::midi_generator::{Generator, Phase};
 
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -292,8 +294,6 @@ pub struct SchrittmacherData {
     pub phase: String,
     /// "pulse" | "gate"
     pub mode: String,
-    pub accent_boost: u8,
-    pub use_midi_channels: bool,
     /// Eight in a valid file; a `Vec` so a wrong count is repaired with a
     /// warning instead of failing the whole load.
     pub rows: Vec<SchrittmacherRowData>,
@@ -311,8 +311,8 @@ pub struct SchrittmacherRowData {
     pub offset_pct: i32,
     pub mute: bool,
     pub solo: bool,
-    /// 16 characters: '.' off, 'x' normal, 'X' accent.
-    pub steps: String,
+    /// 16 velocities, 0 = off; a `Vec` so a wrong count is repaired with a warning.
+    pub steps: Vec<u8>,
 }
 
 /// A clip-bound automation lane's target: a MIDI concept only, never a
@@ -597,8 +597,6 @@ pub(crate) fn generator_to_data(generator: &Generator) -> GeneratorData {
                 Mode::Gate => MODE_GATE,
             }
             .to_string(),
-            accent_boost: s.accent_boost,
-            use_midi_channels: s.use_midi_channels,
             rows: s
                 .rows
                 .iter()
@@ -610,15 +608,7 @@ pub(crate) fn generator_to_data(generator: &Generator) -> GeneratorData {
                     offset_pct: r.offset_pct as i32,
                     mute: r.mute,
                     solo: r.solo,
-                    steps: r
-                        .steps
-                        .iter()
-                        .map(|st| match st {
-                            Step::Off => '.',
-                            Step::Normal => 'x',
-                            Step::Accent => 'X',
-                        })
-                        .collect(),
+                    steps: r.steps.to_vec(),
                 })
                 .collect(),
         }),
@@ -655,8 +645,6 @@ fn schrittmacher_from_data(d: SchrittmacherData, warnings: &mut LoadWarnings) ->
             s.mode
         }
     };
-    s.accent_boost = clamp_warn(d.accent_boost as i32, 0, 127, "accent boost", warnings) as u8;
-    s.use_midi_channels = d.use_midi_channels;
     if d.rows.len() != ROWS {
         warnings.push(format!(
             "generator: {} rows, expected {ROWS}; padded or cut",
@@ -672,7 +660,7 @@ fn schrittmacher_from_data(d: SchrittmacherData, warnings: &mut LoadWarnings) ->
             Some(row) => row_from_data(row, i + 1, warnings),
             // A padding row is silent: the Init's own steps would add notes.
             None => Row {
-                steps: [Step::Off; STEPS],
+                steps: [0; STEPS],
                 ..init
             },
         })
@@ -692,28 +680,23 @@ fn row_from_data(d: SchrittmacherRowData, number: usize, warnings: &mut LoadWarn
             ));
             Rate::N16
         });
-    let mut steps = [Step::Off; STEPS];
-    if d.steps.chars().count() != STEPS {
+    // One bad value makes the row's whole pattern untrustworthy: all-off, one line.
+    let mut steps = [0; STEPS];
+    if d.steps.len() == STEPS && d.steps.iter().all(|&v| v <= 127) {
+        steps.copy_from_slice(&d.steps);
+    } else {
         warnings.push(format!(
-            "generator: row {number} has {} steps, expected {STEPS}; padded or cut",
-            d.steps.chars().count()
+            "generator: row {number} steps must be {STEPS} velocities of 0-127; cleared"
         ));
     }
-    for (slot, c) in steps.iter_mut().zip(d.steps.chars()) {
-        *slot = match c {
-            '.' => Step::Off,
-            'x' => Step::Normal,
-            'X' => Step::Accent,
-            other => {
-                warnings.push(format!(
-                    "generator: row {number} has step character '{other}'"
-                ));
-                Step::Off
-            }
-        };
-    }
     Row {
-        note: clamp_warn(d.note as i32, 0, 127, &what("note"), warnings) as u8,
+        note: clamp_warn(
+            d.note as i32,
+            i32::from(*NOTE_RANGE.start()),
+            i32::from(*NOTE_RANGE.end()),
+            &what("note"),
+            warnings,
+        ) as u8,
         rate,
         length: clamp_warn(d.length as i32, 1, STEPS as i32, &what("length"), warnings) as u8,
         velocity: clamp_warn(d.velocity as i32, 1, 127, &what("velocity"), warnings) as u8,

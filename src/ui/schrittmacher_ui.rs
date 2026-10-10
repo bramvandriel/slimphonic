@@ -1,5 +1,5 @@
 //! The Schrittmacher's editor: a preset bar, the global controls, and eight rows (mute/solo,
-//! the note, the rate, three knobs, the step bank and a function menu). The panel reads the
+//! the note, the rate, three knobs, the step row and a function menu). The panel reads the
 //! clip and returns `GeneratorEdit`s (`generator_ui`); every control's change becomes one
 //! edit that carries the whole generator, so two changes in one frame compose.
 
@@ -11,14 +11,14 @@ use super::generator_ui::{GeneratorPanelCtx, PanelOutput};
 use super::icons;
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
-    checkbox_ui, claim_wheel, daw_toggle_button, knob_ui, pill_button_look, pill_width_for,
-    step_bank, step_bank_size, text_width, titled_pane, undo_redo_request, KnobFormat, KnobSize,
-    PillLook,
+    daw_toggle_button, knob_ui, note_selector_edit, pill_button_look, pill_width_for, step_row,
+    step_row_size, text_width, titled_pane, undo_redo_request, KnobFormat, KnobSize, PillLook,
+    StepRowStyle,
 };
 use crate::load_safety::LoadWarnings;
-use crate::midi_clip::{note_name, parse_note_name, MidiClip};
+use crate::midi_clip::MidiClip;
 use crate::midi_generator::schrittmacher::{
-    self, Mode, Nudge, Rate, Schrittmacher, Step, ROWS, STEPS,
+    self, Mode, Nudge, Rate, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
 };
 use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, GestureEdge, Phase};
 use crate::param_undo::StateAccess;
@@ -27,8 +27,8 @@ use crate::theme;
 
 const GAP: f32 = 6.0;
 const TOGGLE_SIZE: egui::Vec2 = egui::vec2(22.0, 20.0);
-/// The accent knob's range (an accented step adds this much velocity).
-const ACCENT_MAX: i32 = 64;
+const VELOCITY_HELP: &str = "The row's default velocity: what a click sets a step to. \
+Drag a step to give it its own.";
 const OFFSET_HELP: &str = "Timing offset: shifts every step of the row by a share of one step. \
 A negative offset on step 1 lands at the end of the row's cycle.";
 
@@ -130,7 +130,11 @@ impl Metrics {
         let padding = ui.spacing().button_padding.x;
         let rates: Vec<&str> = Rate::ALL.iter().map(|r| r.label()).collect();
         Metrics {
-            note: widest(&["C#-1", "G#9", "D#-1", "A#-1"]).ceil() + 2.0 * padding.min(8.0) + 6.0,
+            // The two boxes of the note selector: a pitch class and an octave digit.
+            note: widest(&["C#", "D#", "G#", "A#"]).ceil()
+                + width("8").ceil()
+                + 2.0 * padding.min(8.0)
+                + 10.0,
             // The closed combo: its label, the arrow and both paddings.
             rate: (widest(&rates)
                 + ui.spacing().icon_width
@@ -155,8 +159,8 @@ impl Metrics {
 
 // ----------------------------------------------------------------- the top bars
 
-/// Three bars: undo and the presets; Mode, Accent, the cycle and the phase; the
-/// all-rows actions and the channels switch. The preset bar is alone on its line because
+/// Three bars: undo and the presets; Mode, the cycle and the phase; the
+/// all-rows actions. The preset bar is alone on its line because
 /// it grows by a loaded preset's name, and nothing after it may be pushed out of the window.
 fn top_bars(
     ui: &mut egui::Ui,
@@ -223,22 +227,6 @@ fn top_bars(
         }
         ui.separator();
 
-        ui.label("Accent");
-        let boost = i32::from(ed.working.accent_boost).min(ACCENT_MAX);
-        let knob = IntKnob {
-            id: egui::Id::new(("schrittmacher_accent", clip.id)),
-            min: 0,
-            max: ACCENT_MAX,
-            default: 27,
-            suffix: "",
-            signed: false,
-            hover: "How much louder an accented step is (added to the row's velocity)",
-            accent: ctx.accent,
-        };
-        if let Some((value, edge)) = knob.show(ui, boost) {
-            ed.change(edge, |w| w.accent_boost = value as u8);
-        }
-        ui.separator();
         ui.label(cycle_label(clip.loop_end, ctx.beats_per_bar));
         ui.separator();
 
@@ -290,16 +278,6 @@ fn top_bars(
         if button(ui, "Randomize all", "A new random pattern in every row") {
             let mut rng = next_rng(ui.ctx(), ed.clip_id);
             ed.change(GestureEdge::Instant, |w| w.randomize_all(&mut rng));
-        }
-        ui.separator();
-        let mut channels = ed.working.use_midi_channels;
-        if checkbox_ui(ui, &mut channels, "MIDI channels")
-            .on_hover_text(
-                "Row n on channel n. Stored with the clip, but not used yet: notes carry no channel.",
-            )
-            .changed()
-        {
-            ed.change(GestureEdge::Instant, |w| w.use_midi_channels = channels);
         }
     });
     #[cfg(test)]
@@ -377,11 +355,22 @@ fn draw_row(
             }
         });
 
-        match note_field(ui, clip_id, i, row.note, metrics.note) {
-            Some(NoteChange::Set(note)) => {
-                ed.change_row(i, GestureEdge::Instant, |r| r.note = note)
-            }
-            None => {}
+        let note_size = egui::vec2(metrics.note, TOGGLE_SIZE.y);
+        #[cfg(test)]
+        test_geometry::note(
+            ui.ctx(),
+            format!("note{i}"),
+            egui::Rect::from_min_size(ui.cursor().min, note_size),
+        );
+        let picked = note_selector_edit(
+            ui,
+            egui::Id::new(("schrittmacher_note", clip_id, i)),
+            row.note,
+            NOTE_RANGE,
+            note_size,
+        );
+        if let Some((note, edge)) = picked {
+            ed.change_row(i, edge, |r| r.note = note);
         }
 
         let mut rate = row.rate;
@@ -421,9 +410,12 @@ fn draw_row(
         {
             ed.change_row(i, edge, |r| r.length = value as u8);
         }
-        if let Some((value, edge)) = knob("vel", 1, 127, 100, "", "Velocity of a normal step")
-            .labelled(ui, "Vel", &metrics.vel, i32::from(row.velocity))
-        {
+        if let Some((value, edge)) = knob("vel", 1, 127, 100, "", VELOCITY_HELP).labelled(
+            ui,
+            "Vel",
+            &metrics.vel,
+            i32::from(row.velocity),
+        ) {
             ed.change_row(i, edge, |r| r.velocity = value as u8);
         }
         if let Some((value, edge)) = knob("off", -100, 100, 0, "%", OFFSET_HELP).labelled(
@@ -435,26 +427,32 @@ fn draw_row(
             ed.change_row(i, edge, |r| r.offset_pct = value as i8);
         }
 
-        let (rect, _) = ui.allocate_exact_size(step_bank_size(), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(step_row_size(STEPS), egui::Sense::hover());
         #[cfg(test)]
         test_geometry::note(ui.ctx(), format!("bank{i}"), rect);
         let mut steps = row.steps;
-        let bank_accent = if audible {
-            ctx.accent
-        } else {
-            ctx.accent.gamma_multiply(0.4)
-        };
-        let bank = step_bank(ui, rect, &mut steps, row.length, gate, marker, bank_accent);
+        let style = StepRowStyle::new(
+            ui,
+            if audible {
+                ctx.accent
+            } else {
+                ctx.accent.gamma_multiply(0.4)
+            },
+        );
+        let bank = step_row(
+            ui,
+            rect,
+            &mut steps,
+            usize::from(row.length),
+            row.velocity,
+            gate,
+            marker.map(usize::from),
+            &style,
+        );
         if bank.changed {
             ed.change_row(i, bank.gesture, |r| r.steps = steps);
         }
-        let menu_id = egui::Id::new(("schrittmacher_bank_menu", salt));
-        if bank.right_clicked {
-            if let Some(pos) = ui.input(|input| input.pointer.interact_pos()) {
-                ui.memory_mut(|m| m.data.insert_temp(menu_id, pos));
-            }
-        }
-        let mut action = bank_context_menu(ui, menu_id, bank.right_clicked);
+        let mut action = None;
 
         let wrench = ui.menu_button(icons::ROW_MENU, row_menu);
         wrench.response.on_hover_text("Row functions");
@@ -497,48 +495,20 @@ fn row_menu(ui: &mut egui::Ui) -> Option<RowAction> {
     picked
 }
 
-/// The bank's right-click menu: Copy, Paste and Clear steps, at the pointer.
-fn bank_context_menu(ui: &mut egui::Ui, id: egui::Id, opened_now: bool) -> Option<RowAction> {
-    let pos: egui::Pos2 = ui.memory(|m| m.data.get_temp(id))?;
-    let mut picked = None;
-    let can_paste = steps_clipboard(ui.ctx()).is_some();
-    let area = egui::Area::new(id.with("area"))
-        .fixed_pos(pos)
-        .order(egui::Order::Foreground)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                for (text, action, enabled) in [
-                    ("Copy steps", RowAction::Copy, true),
-                    ("Paste steps", RowAction::Paste, can_paste),
-                    ("Clear steps", RowAction::Clear, true),
-                ] {
-                    if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
-                        picked = Some(action);
-                    }
-                }
-            });
-        });
-    let dismissed = !opened_now
-        && (area.response.clicked_elsewhere() || ui.input(|i| i.key_pressed(egui::Key::Escape)));
-    if picked.is_some() || dismissed {
-        ui.memory_mut(|m| m.data.remove::<egui::Pos2>(id));
-    }
-    picked
-}
-
 fn apply_row_action(ctx: &egui::Context, ed: &mut Editor, i: usize, action: RowAction) {
     let length = ed.working.rows[i].length;
+    let default = ed.working.rows[i].velocity;
     match action {
         RowAction::Nudge(dir) => ed.change_row(i, GestureEdge::Instant, |r| {
             schrittmacher::nudge(&mut r.steps, length, dir)
         }),
         RowAction::Invert => ed.change_row(i, GestureEdge::Instant, |r| {
-            schrittmacher::invert(&mut r.steps, length)
+            schrittmacher::invert(&mut r.steps, length, default)
         }),
         RowAction::Randomize => {
             let mut rng = next_rng(ctx, ed.clip_id);
             ed.change_row(i, GestureEdge::Instant, |r| {
-                schrittmacher::randomize(&mut r.steps, length, &mut rng)
+                schrittmacher::randomize(&mut r.steps, length, default, &mut rng)
             });
         }
         RowAction::Clear => ed.change_row(i, GestureEdge::Instant, |r| {
@@ -561,7 +531,7 @@ fn clipboard_id() -> egui::Id {
 }
 
 /// The copied steps, shared by every Schrittmacher window of the app.
-fn steps_clipboard(ctx: &egui::Context) -> Option<[Step; STEPS]> {
+fn steps_clipboard(ctx: &egui::Context) -> Option<[u8; STEPS]> {
     ctx.data(|d| d.get_temp(clipboard_id()))
 }
 
@@ -585,67 +555,6 @@ pub(super) fn rng_for(clip_id: u64, count: u64) -> xorshift::XorShift64Star {
         rng.next_u64();
     }
     rng
-}
-
-// ------------------------------------------------------------ the note field
-
-enum NoteChange {
-    Set(u8),
-}
-
-/// The note-name text edit: commits on Enter or focus loss, scrolls by semitone.
-fn note_field(
-    ui: &mut egui::Ui,
-    clip_id: u64,
-    row: usize,
-    note: u8,
-    width: f32,
-) -> Option<NoteChange> {
-    let id = note_field_id(clip_id, row);
-    let buffer_id = id.with("text");
-    let focused = ui.memory(|m| m.has_focus(id));
-    let mut text: String = if focused {
-        ui.memory(|m| m.data.get_temp(buffer_id))
-            .unwrap_or_else(|| note_name(note))
-    } else {
-        note_name(note)
-    };
-    let response = ui
-        .add_sized(
-            [width, TOGGLE_SIZE.y],
-            egui::TextEdit::singleline(&mut text)
-                .id(id)
-                .char_limit(5)
-                .horizontal_align(egui::Align::Center),
-        )
-        .on_hover_text("The note this row plays: type a name such as D#3, or scroll");
-    #[cfg(test)]
-    test_geometry::note(ui.ctx(), format!("note{row}"), response.rect);
-    ui.memory_mut(|m| m.data.insert_temp(buffer_id, text.clone()));
-    if response.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        return commit_note_text(&text, note).map(NoteChange::Set);
-    }
-    if response.hovered() && !response.has_focus() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
-        if scroll != 0.0 {
-            claim_wheel(ui);
-            let stepped = (i32::from(note) + scroll.signum() as i32).clamp(0, 127) as u8;
-            if stepped != note {
-                return Some(NoteChange::Set(stepped));
-            }
-        }
-    }
-    None
-}
-
-fn note_field_id(clip_id: u64, row: usize) -> egui::Id {
-    egui::Id::new(("schrittmacher_note", clip_id, row))
-}
-
-/// The note typed in the field, if it names a different one; junk and an unchanged name
-/// make no edit.
-pub(super) fn commit_note_text(text: &str, current: u8) -> Option<u8> {
-    parse_note_name(text).filter(|&n| n != current)
 }
 
 // -------------------------------------------------------------------- the knobs

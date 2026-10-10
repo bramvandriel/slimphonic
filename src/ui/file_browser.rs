@@ -3652,7 +3652,7 @@ mod clip_context_menu_tests {
     fn app_with_a_generator_clip() -> SlimphonicApp {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         app.left_tab = LeftTab::Clips;
-        let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+        let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
         assert_eq!(app.midi_library[0].id, id);
         app
     }

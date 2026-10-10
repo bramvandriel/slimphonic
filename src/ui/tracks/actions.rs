@@ -529,7 +529,7 @@ impl SlimphonicApp {
                 let snapped =
                     crate::span_edit::snap(beat.max(0.0), self.grid_division, effective_snap);
                 let midi_id = self.as_one_undo_step(|app| {
-                    let id = app.create_generator_clip(kind);
+                    let id = app.create_generator_clip(kind, app.generator_init());
                     app.create_midi_instance(idx, id, snapped);
                     id
                 });
@@ -750,13 +750,24 @@ mod drop_below_tracks_tests {
     fn a_dropped_template_places_a_new_generator_clip_as_one_closed_undo_step() {
         let kind = crate::midi_generator::GeneratorKind::Schrittmacher;
         let mut app = app();
+        // D with the Minor (Aeolian) scale: the Z key plays D4, the bottom row's note.
+        app.keyboard_root = 2;
+        app.keyboard_scale = crate::computer_keyboard::KeyboardScale::NaturalMinor;
         let idx = app.add_empty_instrument_track();
         let undo_depth = app.app_undo_stack.len();
         app.drop_on_track(idx, DragPayload::NewGenerator(kind), 6.1, true);
         assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
         assert_eq!(app.midi_library.len(), 1);
         let clip = &app.midi_library[0];
-        assert!(clip.generator.is_some());
+        let Some(crate::midi_generator::Generator::Schrittmacher(sm)) = &clip.generator else {
+            panic!("a generator clip");
+        };
+        let notes: Vec<u8> = sm.rows.iter().rev().map(|r| r.note).collect();
+        assert_eq!(
+            notes,
+            [62, 64, 65, 67, 69, 70, 72, 74],
+            "the DAW's root and scale"
+        );
         assert_eq!(clip.name, "Schrittmacher 1");
         assert!(!clip.show_piano_roll, "a drop places, it does not open");
         let track = &app.tracks[idx];

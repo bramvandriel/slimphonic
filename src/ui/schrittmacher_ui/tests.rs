@@ -1,7 +1,9 @@
 use super::test_geometry::find;
 use super::*;
 use crate::edit_history::UndoStep;
-use crate::midi_generator::schrittmacher::Step::{Accent, Normal, Off};
+const OFF: u8 = 0;
+const NORMAL: u8 = 100;
+const ACCENT: u8 = 127;
 use crate::ui::generator_ui::{self, WindowOutput};
 use crate::{presets, InstrumentKind, SlimphonicApp};
 
@@ -23,7 +25,10 @@ struct Window {
 impl Window {
     fn new() -> Self {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        let clip_id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+        let clip_id = app.create_generator_clip_from(
+            GeneratorKind::Schrittmacher,
+            GeneratorKind::Schrittmacher.init(),
+        );
         let mut window = Window {
             ctx: egui::Context::default(),
             time: 0.0,
@@ -177,15 +182,15 @@ fn a_knob_drag_is_one_undo_step_and_ctrl_z_undoes_the_whole_gesture() {
     let mut w = Window::new();
     let before = w.generator();
     let depth = w.app.app_undo_stack.len();
-    let knob = w.rect(&knob_key(&w, "schrittmacher_accent", None)).center();
+    let knob = w.rect(&knob_key(&w, "off", Some(0))).center();
 
     w.drag(knob, knob + egui::vec2(0.0, -50.0), 5);
 
     let after = w.generator();
     assert!(
-        after.accent_boost > before.accent_boost,
+        after.rows[0].offset_pct > before.rows[0].offset_pct,
         "{}",
-        after.accent_boost
+        after.rows[0].offset_pct
     );
     assert_eq!(w.app.app_undo_stack.len(), depth + 1, "one app undo step");
     assert_eq!(w.history_depth(), 1, "one entry in the editor's history");
@@ -249,21 +254,20 @@ fn a_five_frame_drag_sends_one_begin_and_continues() {
 }
 
 #[test]
-fn a_drag_across_four_cells_of_a_bank_is_one_undo_step() {
+fn a_vertical_drag_on_a_step_sets_its_velocity_as_one_undo_step() {
     let mut w = Window::new();
     let depth = w.app.app_undo_stack.len();
     let bank = w.rect("bank1");
-    let y = bank.center().y;
-    let cell = |i: usize| {
-        let step = crate::ui::widgets::step_bank_size().x / 16.0;
-        egui::pos2(bank.left() + step * (i as f32 + 0.5), y)
-    };
-    w.drag(cell(1), cell(4), 3);
-    assert_eq!(&w.generator().rows[1].steps[1..5], &[Normal; 4]);
+    let step = crate::ui::widgets::step_row_size(16).x / 16.0;
+    let at = egui::pos2(bank.left() + step * 2.5, bank.center().y);
+    w.drag(at, at + egui::vec2(0.0, -60.0), 5);
+    let steps = w.generator().rows[1].steps;
+    assert!(steps[2] > 20, "{steps:?}");
+    assert!(steps.iter().enumerate().all(|(i, &v)| i == 2 || v == 0));
     assert_eq!(w.app.app_undo_stack.len(), depth + 1);
     assert_eq!(w.history_depth(), 1);
     w.ctrl_z();
-    assert_eq!(w.generator().rows[1].steps, [Off; 16]);
+    assert_eq!(w.generator().rows[1].steps, [OFF; 16]);
 }
 
 #[test]
@@ -285,27 +289,23 @@ fn clicking_a_step_in_gate_mode_still_edits_the_row() {
     w.plain(vec![egui::Event::PointerMoved(at)]);
     w.plain(vec![button(true, at)]);
     w.plain(vec![button(false, at)]);
-    assert_eq!(w.generator().rows[2].steps[0], Normal);
+    assert_eq!(w.generator().rows[2].steps[0], NORMAL);
 }
 
 #[test]
-fn the_note_field_commits_a_typed_name_and_ignores_junk() {
-    assert_eq!(commit_note_text("D#3", 36), Some(51));
-    assert_eq!(commit_note_text(" db3 ", 36), Some(49));
-    assert_eq!(commit_note_text("C2", 36), None, "the same note is no edit");
-    for junk in ["", "H3", "C#", "C-9", "60", "x"] {
-        assert_eq!(commit_note_text(junk, 36), None, "{junk:?}");
-    }
-
+fn the_note_selector_commits_a_typed_pitch_class_and_ignores_junk() {
     let mut w = Window::new();
-    let id = note_field_id(w.clip_id, 0);
-    let text = id.with("text");
+    let before = w.generator().rows[0].note;
+    assert_eq!(before, 43, "G2");
+    let rect = w.rect("note0");
+    let pitch = egui::pos2(rect.left() + 8.0, rect.center().y);
     let depth = w.app.app_undo_stack.len();
-    for (typed, expected) in [("H9", 36), ("D#3", 51)] {
-        w.ctx.memory_mut(|m| m.request_focus(id));
+    for (typed, expected) in [("H", 43), ("A", 45)] {
+        w.plain(vec![egui::Event::PointerMoved(pitch)]);
+        w.plain(vec![button(true, pitch)]);
+        w.plain(vec![button(false, pitch)]);
         w.plain(Vec::new());
-        w.plain(Vec::new());
-        w.ctx.data_mut(|d| d.insert_temp(text, typed.to_string()));
+        w.plain(vec![egui::Event::Text(typed.to_string())]);
         w.plain(vec![key_press(egui::Key::Enter)]);
         w.plain(Vec::new());
         assert_eq!(w.generator().rows[0].note, expected, "after {typed:?}");
@@ -315,6 +315,24 @@ fn the_note_field_commits_a_typed_name_and_ignores_junk() {
         depth + 1,
         "only the good name is an edit"
     );
+}
+
+#[test]
+fn dragging_the_octave_box_is_one_undo_step_and_stays_in_the_range() {
+    let mut w = Window::new();
+    let rect = w.rect("note0");
+    let octave = egui::pos2(rect.right() - 6.0, rect.center().y);
+    let depth = w.app.app_undo_stack.len();
+    w.drag(octave, octave + egui::vec2(0.0, -400.0), 8);
+    let note = w.generator().rows[0].note;
+    assert!(NOTE_RANGE.contains(&note), "{note}");
+    assert!(
+        note == 119 || (note - 43).is_multiple_of(12),
+        "octaves or the B8 clamp: {note}"
+    );
+    assert!(note > 43);
+    assert_eq!(w.app.app_undo_stack.len(), depth + 1);
+    assert_eq!(w.history_depth(), 1);
 }
 
 #[test]
@@ -371,7 +389,7 @@ fn the_preset_host_rejects_garbage_and_knows_the_init() {
 #[test]
 fn the_piano_roll_window_loop_draws_a_generator_editor_and_applies_its_edits() {
     let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-    let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
     let track = app.add_track(InstrumentKind::TriadicSynth);
     app.create_midi_instance(track, id, 0.0);
     app.midi_library
@@ -617,24 +635,24 @@ fn the_cycle_label_reads_in_bars_or_beats() {
 fn the_row_menu_functions_edit_one_row() {
     let ctx = egui::Context::default();
     let mut ed = Editor::new(1, &Schrittmacher::init());
-    apply_row_action(&ctx, &mut ed, 0, RowAction::Nudge(Nudge::Right));
-    assert_eq!(ed.working.rows[0].steps[1], Normal);
-    assert_eq!(ed.working.rows[0].steps[0], Off);
-    apply_row_action(&ctx, &mut ed, 0, RowAction::Nudge(Nudge::Left));
-    assert_eq!(ed.working.rows[0].steps[0], Normal);
+    apply_row_action(&ctx, &mut ed, 7, RowAction::Nudge(Nudge::Right));
+    assert_eq!(ed.working.rows[7].steps[1], NORMAL);
+    assert_eq!(ed.working.rows[7].steps[0], OFF);
+    apply_row_action(&ctx, &mut ed, 7, RowAction::Nudge(Nudge::Left));
+    assert_eq!(ed.working.rows[7].steps[0], NORMAL);
 
-    apply_row_action(&ctx, &mut ed, 0, RowAction::Copy);
-    assert_eq!(steps_clipboard(&ctx), Some(ed.working.rows[0].steps));
+    apply_row_action(&ctx, &mut ed, 7, RowAction::Copy);
+    assert_eq!(steps_clipboard(&ctx), Some(ed.working.rows[7].steps));
     apply_row_action(&ctx, &mut ed, 3, RowAction::Paste);
-    assert_eq!(ed.working.rows[3].steps, ed.working.rows[0].steps);
+    assert_eq!(ed.working.rows[3].steps, ed.working.rows[7].steps);
 
     apply_row_action(&ctx, &mut ed, 3, RowAction::Invert);
-    assert_eq!(ed.working.rows[3].steps[0], Off);
-    assert_eq!(ed.working.rows[3].steps[1], Normal);
+    assert_eq!(ed.working.rows[3].steps[0], OFF);
+    assert_eq!(ed.working.rows[3].steps[1], NORMAL);
     apply_row_action(&ctx, &mut ed, 3, RowAction::Clear);
-    assert_eq!(ed.working.rows[3].steps, [Off; 16]);
+    assert_eq!(ed.working.rows[3].steps, [OFF; 16]);
     assert_eq!(
-        ed.working.rows[0].steps[0], Normal,
+        ed.working.rows[7].steps[0], NORMAL,
         "the other rows keep theirs"
     );
     assert!(ed.edits.iter().all(|e| e.gesture == GestureEdge::Instant));
@@ -690,26 +708,27 @@ fn factory_presets() -> Vec<(&'static str, Schrittmacher)> {
     let mut waterfall = init.clone();
     for (i, row) in waterfall.rows.iter_mut().enumerate() {
         row.length = (STEPS - i) as u8;
-        row.steps = [Off; STEPS];
+        row.steps = [OFF; STEPS];
         for step in (0..STEPS).step_by(4) {
-            row.steps[step] = if step == 0 { Accent } else { Normal };
+            row.steps[step] = if step == 0 { ACCENT } else { NORMAL };
         }
     }
 
+    // Kick, snare and hat on the bottom three rows (pads 1-3 of the Init).
     let mut four = init.clone();
-    four.rows[0].velocity = 110;
-    four.rows[0].steps = [Off; STEPS];
+    four.rows[7].velocity = 110;
+    four.rows[7].steps = [OFF; STEPS];
     for step in [0, 4, 8, 12] {
-        four.rows[0].steps[step] = Normal;
+        four.rows[7].steps[step] = NORMAL;
     }
-    four.rows[1].steps = [Off; STEPS];
+    four.rows[6].steps = [OFF; STEPS];
     for step in [4, 12] {
-        four.rows[1].steps[step] = Normal;
+        four.rows[6].steps[step] = NORMAL;
     }
-    four.rows[2].velocity = 80;
-    four.rows[2].steps = [Off; STEPS];
+    four.rows[5].velocity = 80;
+    four.rows[5].steps = [OFF; STEPS];
     for step in [2, 6, 10, 14] {
-        four.rows[2].steps[step] = Normal;
+        four.rows[5].steps[step] = NORMAL;
     }
 
     vec![
@@ -791,7 +810,7 @@ fn the_history_step_helper_walks_undo_and_redo() {
     let init = GeneratorKind::Schrittmacher.init();
     clip.generator = Some(init.clone());
     let mut changed = Schrittmacher::init();
-    changed.accent_boost = 3;
+    changed.rows[0].velocity = 3;
     clip.generator_history.push(init.clone());
     clip.generator = Some(Generator::Schrittmacher(changed.clone()));
     assert_eq!(

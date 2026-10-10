@@ -64,12 +64,47 @@ impl GeneratorKind {
         }
     }
 
+    /// The kind's Init with no DAW context (the factory Init preset, tests, the smoke run).
     pub(crate) fn init(self) -> Generator {
         match self {
             GeneratorKind::Schrittmacher => {
                 Generator::Schrittmacher(schrittmacher::Schrittmacher::init())
             }
         }
+    }
+
+    /// The kind's Init for a drop: tuned to the DAW's root and scale.
+    pub(crate) fn init_for(self, init: GeneratorInit) -> Generator {
+        match self {
+            GeneratorKind::Schrittmacher => Generator::Schrittmacher(
+                schrittmacher::Schrittmacher::init_for(init.root, init.scale),
+            ),
+        }
+    }
+}
+
+/// What a new generator clip is tuned to: the root note (a MIDI note) and scale of the
+/// DAW's computer-keyboard selector, so a drop lands in the key the user is playing in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct GeneratorInit {
+    pub root: u8,
+    pub scale: crate::computer_keyboard::KeyboardScale,
+}
+
+impl GeneratorInit {
+    /// From the selector's values: its root is a pitch class, and the note the `Z` key
+    /// plays (the scale's root) is the MIDI root.
+    pub(crate) fn from_keyboard(
+        pitch_class: u8,
+        scale: crate::computer_keyboard::KeyboardScale,
+    ) -> Self {
+        let root = crate::computer_keyboard::note_for_physical_key(
+            eframe::egui::Key::Z,
+            pitch_class,
+            scale,
+        )
+        .unwrap_or(60);
+        Self { root, scale }
     }
 }
 
@@ -174,6 +209,17 @@ mod tests {
         assert_eq!(k.label(), "Schrittmacher");
         assert_eq!(k.default_name(), "Schrittmacher");
         assert_eq!(k.init().kind(), k);
+    }
+
+    #[test]
+    fn the_keyboard_selector_gives_the_note_the_z_key_plays() {
+        use crate::computer_keyboard::KeyboardScale;
+        let init = GeneratorInit::from_keyboard(2, KeyboardScale::NaturalMinor);
+        assert_eq!(init.root, 62);
+        assert_eq!(init.scale, KeyboardScale::NaturalMinor);
+        let g = GeneratorKind::Schrittmacher.init_for(init);
+        let Generator::Schrittmacher(s) = g;
+        assert_eq!(s.rows.last().unwrap().note, 62);
     }
 
     #[test]

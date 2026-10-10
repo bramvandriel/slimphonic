@@ -121,8 +121,8 @@ impl SlimphonicApp {
         self.midi_library.push(smoke_clip(clip_id));
         self.create_midi_instance(idx, clip_id, 0.0);
         // An Init Schrittmacher beside it, so the run exercises the generator path.
-        let generator_id =
-            self.create_generator_clip(crate::midi_generator::GeneratorKind::Schrittmacher);
+        let kind = crate::midi_generator::GeneratorKind::Schrittmacher;
+        let generator_id = self.create_generator_clip_from(kind, kind.init());
         self.create_midi_instance(idx, generator_id, 0.0);
         self.metronome_enabled = false;
         // `add_track` opens the new instrument's editor; the smoke run

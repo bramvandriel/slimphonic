@@ -856,7 +856,9 @@ window's measured size, the history-driven undo) over
 `ui/schrittmacher_ui.rs` (the panel: three bars and eight rows; the
 preset shim files presets under the pseudo plugin id `com.slimphonic.
 generator.schrittmacher`, `.schrittmacher` files in `assets/presets/
-schrittmacher/`) and `ui/widgets/step_bank.rs`, the one new widget.
+schrittmacher/`) and `ui/widgets/step_row.rs`, the reusable step-sequencer row (velocity per
+cell, any length) with `ui/widgets/note_selector.rs`'s two-box note picker
+(`widgets::note_selector`, over a note range).
 `project.rs`'s `GeneratorData` is the hand-mapped schema (rates, modes
 and phase as strings, steps as 16-character strings), validated into
 `LoadWarnings`.
@@ -1547,12 +1549,17 @@ Letters are chronological. **Done** (`plans/done/`):
   clip's, and the name picked from ten candidates. Natural length: the
   smallest multiple of the cycle that is at least one bar and a whole
   number of beats, so a clip never ends mid-loop. Left out on purpose:
-  parameter automation, MIDI channels (stored, inert: notes carry no
-  channel), groove, other generator kinds, per-step velocity and
+  parameter automation, MIDI channels, groove, other generator kinds and
   probability. Review: a reviewer's 22 findings went into the plan, a
   Sonnet dry run said "no" on the undo path and the plan was fixed, and
   a one-shot G1 test build then said "yes". The Samples tab's Project
-  section (G0) shipped with it.
+  section (G0) shipped with it. Round 2 (2026-10-10, play-test): a step
+  holds its own velocity (0 = off; a click cycles off, the row's default,
+  127 = the accent; right-click clears, a vertical drag sets one cell,
+  colour is a pure law of velocity and default), a dropped Schrittmacher
+  follows the DAW's root and scale (`Schrittmacher::init_for`, bottom row =
+  root; `init()` stays the Drum Kit pads), the note is a two-box selector
+  limited to C0..B8, and the Accent knob and MIDI-channels switch are gone.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
