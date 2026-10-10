@@ -1297,3 +1297,21 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Typing in the Samples filter narrows the libraries only; the Project
   rows stay. Switching to the Samples tab still focuses the filter box.
 - [ ] Clips tab: only MIDI and Automation (then "Browse for more").
+
+## Schrittmacher G3: Browser group, template drop, lane glyph (2026-10-10)
+
+- [ ] Clips tab: MIDI, then "MIDI generators" with a "▦ Schrittmacher"
+  template row, then Automation. → Say if ▦ reads wrong at the Browser's
+  size; it is `icons::GENERATED`.
+- [ ] Drag the template onto an Instrument lane: ghost and status bar say
+  "Schrittmacher", the landing preview is one cycle (one bar for the
+  Init), the drop places "▦ Schrittmacher 1" and opens nothing. Ctrl+Z
+  removes clip and instance in one step.
+- [ ] Drop the template below the last track: a new Instrument track with
+  the clip. Play: four kicks per bar on the Drum Kit's pad 1 note (36),
+  once an instrument is on the track.
+- [ ] Right-click the template: no menu; select it and press Enter: a hint
+  in the status bar. Right-click a generator clip: Clone, Rename, Delete.
+- [ ] Filter "schritt": the template stays, "Schrittmacher 1" is found.
+- [ ] Double-click a placed generator clip: a placeholder window (the real
+  editor is G4), never the piano roll.
