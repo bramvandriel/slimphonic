@@ -25,11 +25,11 @@ use super::widgets::{
     PillLook,
 };
 use super::widgets::{
-    daw_toggle_button, draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui,
-    pane_heading, pane_heading_width, percent_of_control, pill_width_padded, push_to_floor,
-    right_aligned_knob, step_fine_knobs, styled_pane, text_width, with_full_name, AdsrLabels,
-    KnobFormat, KnobSize, PaneHeading, KNOB_SPACING, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH,
-    STEP_FORMAT,
+    draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
+    pane_heading_width, percent_of_control, pill_button_look_font, pill_width_padded,
+    push_to_floor, right_aligned_knob, step_fine_knobs, styled_pane, text_width, with_full_name,
+    AdsrLabels, KnobFormat, KnobSize, PaneHeading, KNOB_SPACING, PILL_HEIGHT, PILL_SPACING,
+    PILL_WIDTH, STEP_FORMAT,
 };
 use crate::{effects, parameters, ClapInstrumentHandle};
 
@@ -470,17 +470,15 @@ fn mod_contents(
                     ui.set_width(amount_col);
                     if let Some(mod_wheel) = mod_wheel {
                         let on = mod_wheel.value.get() >= 0.5;
-                        // No button padding and no wrapping: the cell's
-                        // size is fixed, the word never grows it.
-                        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                        if daw_toggle_button(
+                        // The type pills' own look and behaviour, at the
+                        // wheel's smaller font.
+                        if pill_button_look_font(
                             ui,
-                            egui::vec2(amount_col, PILL_HEIGHT),
-                            on,
                             "wheel",
-                            Some(MOD_WHEEL_TOGGLE_FONT_SIZE),
-                            ui.visuals().selection.bg_fill,
+                            on,
+                            amount_col,
+                            PillLook::Neutral,
+                            MOD_WHEEL_TOGGLE_FONT_SIZE,
                         )
                         .on_hover_text("Connect to mod wheel of midi keyboard")
                         .clicked()

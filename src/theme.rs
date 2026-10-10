@@ -138,6 +138,10 @@ fn build_visuals(
     visuals.selection.bg_fill = accent;
     visuals.hyperlink_color = accent;
     if let Some(fg) = fg_stroke_accent {
+        // Plugin panels: labels as bright as a plain button's text (the
+        // preset bar's Init/Load), readable on the grey panes.
+        visuals.widgets.noninteractive.fg_stroke.color =
+            egui::Visuals::dark().widgets.inactive.fg_stroke.color;
         visuals.widgets.inactive.fg_stroke.color = fg;
         visuals.widgets.hovered.fg_stroke.color = fg;
         visuals.widgets.active.fg_stroke.color = fg;
@@ -189,4 +193,11 @@ pub fn plugin_visuals(accent: Color32) -> egui::Visuals {
         accent,
         Some(accent),
     )
+}
+
+/// `accent` muted the way a track's row tints with its colour: 15 % of it
+/// over the DAW's dark panel. A selected track row's background, and a
+/// plugin pill's hover.
+pub fn muted_accent(accent: Color32) -> Color32 {
+    crate::blend_color(palette().daw_panel_fill, accent, 0.15)
 }

@@ -1718,7 +1718,8 @@ fn knob_at_rect(
         // this egui version), with a small filled dot at the tip standing
         // in for a round line cap.
         let track_color = ui.visuals().text_color();
-        painter.circle_stroke(center, radius, egui::Stroke::new(2.0_f32, track_color));
+        // The Mixer knobs' outline width.
+        painter.circle_stroke(center, radius, egui::Stroke::new(1.5_f32, track_color));
 
         let (arc_start_angle, end_angle) = arc_angles(start_angle, sweep, t, face.centered);
         // Centered mode collapses to a zero-length arc exactly at the

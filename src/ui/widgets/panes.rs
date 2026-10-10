@@ -576,20 +576,35 @@ pub(crate) fn pill_button_look(
     width: f32,
     look: PillLook,
 ) -> egui::Response {
+    pill_button_look_font(ui, text, selected, width, look, crate::UI_FONT_SIZE)
+}
+
+/// [`pill_button_look`] with its label at `font_size` (the Triadic
+/// Synth's small "wheel" toggle). Selected: the accent fill with white
+/// text, as a selected waveform icon; hovered: the accent muted the way a
+/// track row is ([`crate::theme::muted_accent`]).
+pub(crate) fn pill_button_look_font(
+    ui: &mut egui::Ui,
+    text: &str,
+    selected: bool,
+    width: f32,
+    look: PillLook,
+    font_size: f32,
+) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::click());
     let visuals = ui.visuals().clone();
     let bg = if selected {
         visuals.selection.bg_fill
     } else if response.hovered() {
-        visuals.widgets.hovered.bg_fill
+        crate::theme::muted_accent(visuals.selection.bg_fill)
     } else {
         visuals.extreme_bg_color
     };
     let text_color = match (selected, look) {
         (false, _) => visuals.text_color(),
         (true, PillLook::Accent) => visuals.selection.stroke.color,
-        (true, PillLook::Neutral) => egui::Color32::BLACK,
+        (true, PillLook::Neutral) => egui::Color32::WHITE,
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, bg);
@@ -609,7 +624,7 @@ pub(crate) fn pill_button_look(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         text,
-        egui::FontId::proportional(crate::UI_FONT_SIZE),
+        egui::FontId::proportional(font_size),
         text_color,
     );
     response
