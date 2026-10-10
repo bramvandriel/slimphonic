@@ -449,6 +449,13 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   and a selected row? Hairline breaks between members acceptable? Should the
   Mixer rows get bars too (left out: no free space there)?
 
+### Group: live MIDI and computer keyboard (master, 2026-10-10)
+- [ ] Group two instrument tracks, select the Group, play the computer
+  keyboard (and a MIDI keyboard): both instruments sound. Select one member:
+  only it sounds. Switch selection while holding a key: no stuck note.
+- [ ] A Group whose instruments were all removed, with a clip at bar 20: the
+  loop/timeline still reaches bar 20.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
