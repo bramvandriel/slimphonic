@@ -456,6 +456,16 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] A Group whose instruments were all removed, with a clip at bar 20: the
   loop/timeline still reaches bar 20.
 
+### Triadic Mod pane and lane alignment (master, 2026-10-10)
+- [ ] Triadic Synth, "Mod -> Osc 2/3": Off/FM/AM/RM are four equal cells,
+  2 px apart, a little room either side of each word; the "wheel" toggle is
+  the same cell size (one line, no wrapping), the Amount knob centred under
+  it. The Osc rows are narrower than before (no 10 % extra): is any of it
+  cramped now? Compare with the Unison section of Osc 3.
+- [ ] At your normal display scale: the timelines (grid lines, clip edges) of
+  Instrument, Samples, Recording, Automation and Group tracks start at
+  exactly the same x as the ruler.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
