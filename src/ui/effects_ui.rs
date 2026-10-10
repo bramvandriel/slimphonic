@@ -1268,8 +1268,11 @@ fn draw_generic_panel(
     context_menu: bool,
 ) -> DrawnRows {
     if let Some((track, held, facts)) = test_note {
-        // Centred so the line sits level with the button's label, not its top edge.
-        ui.horizontal_centered(|ui| {
+        // `horizontal`, not `horizontal_centered`: the latter claims the whole remaining
+        // height for this one row and left nothing for the list (seen live: an empty
+        // Generic tab with Test Note floating mid-panel). A horizontal row already centres
+        // its items vertically within the button's height.
+        ui.horizontal(|ui| {
             test_note_button(ui, track, held);
             draw_facts_line(ui, facts);
         });
@@ -4781,6 +4784,67 @@ mod generic_panel_tests {
         assert_eq!(drawn.headers, ["Stage"]);
         let indices: Vec<usize> = drawn.rows.iter().map(|(i, _)| *i).collect();
         assert_eq!(indices, [1, 2]);
+    }
+
+    /// Live regression: `horizontal_centered` took the whole panel for the Test Note row,
+    /// so the parameter rows were never drawn.
+    #[test]
+    fn the_parameter_rows_are_drawn_below_the_test_note_row() {
+        let controls = named(&["Alpha".to_string(), "Beta".to_string()]);
+        let track = crate::audio::TrackHandle::new(1);
+        let facts = PluginFacts::default();
+        let ctx = crate::fonts::context();
+        let mut held = false;
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        for frame in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(460.0, 400.0),
+                )),
+                time: Some(frame as f64 * 0.05),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_generic_panel(
+                        ui,
+                        &controls,
+                        None,
+                        Some((&track, &mut held, &facts)),
+                        None,
+                        false,
+                    );
+                });
+            });
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.text().to_string(),
+                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+        }
+        let find = |name: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t.starts_with(name))
+                .map(|(_, r)| *r)
+                .unwrap_or_else(|| panic!("{name} not drawn: {texts:?}"))
+        };
+        let button = find("Test Note");
+        let alpha = find("Alpha");
+        let beta = find("Beta");
+        assert!(
+            button.top() < 40.0,
+            "the Test Note row sits at the top: {button:?}"
+        );
+        assert!(alpha.top() > button.bottom(), "{alpha:?} under {button:?}");
+        assert!(beta.top() > alpha.bottom(), "{beta:?} under {alpha:?}");
     }
 
     #[test]
