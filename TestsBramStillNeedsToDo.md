@@ -1370,3 +1370,21 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   the track's instrument picker and "+ add effect" no longer list it.
 - [ ] Type a query that matches a hidden plugin: it appears under a plain
   "Hidden" label; clear the query: the header is collapsed again.
+
+## Schrittmacher round 2 (2026-10-10)
+
+- [ ] Set root D, scale Minor in the top bar, drop a Schrittmacher: the
+  bottom row is D4, each row above the next scale note, highest on top;
+  the four hits sit on the bottom row.
+- [ ] Click a step: default colour (accent), then white (127), then off
+  (dark). Right-click clears it; no menu appears.
+- [ ] Drag a step up and down: its colour dims toward dark below the row's
+  Vel and lightens toward white above it; one Ctrl+Z undoes the drag.
+- [ ] Turn a row's Vel knob: every default-velocity cell recolours at once.
+- [ ] Note boxes: type a# in the left box; drag the right box up (stops
+  at 8) and down (stops at 0); scroll one notch per step. → Say if the
+  two boxes feel cramped at your scale.
+- [ ] Gate mode: a run of lit cells is one bar in the first cell's colour,
+  and sounds as one note.
+- [ ] No Accent knob and no MIDI-channels switch; the window is a bit
+  narrower. Randomize gives a mix of dim, default and white cells.
