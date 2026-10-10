@@ -555,6 +555,17 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Drag a Browser sample over an Instrument, Automation, Bus or Group row (name or lane): no highlight; releasing does nothing and the app stays responsive.
 - [ ] Over a Samples or Recording lane: highlighted, and it lands as a clip as before.
 
+### Triadic height, wrapper tabs, knob layers, ⊞ glyph (master, 2026-10-10)
+- [ ] Triadic Synth: Osc rows back to their earlier height (no scroll in a
+  fresh window); OSC names still start at the waveform grid's top.
+- [ ] Every wrapper: the tabs filled with the window's dark background on the
+  grey bar; open tab label in the plugin's accent, the other in the weak
+  grey; grey bar and edge-to-edge line unchanged.
+- [ ] Knobs (atk with its tension knob, any plugin knob): accent arc inside
+  the grey rim, never over it; white pointer on top; no dot at the arc's tip.
+- [ ] Browser Instruments rows, preset picker, drag ghost: the ⊞ glyph; the
+  top bar's keyboard toggle keeps the painted flat keyboard.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
