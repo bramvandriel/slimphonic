@@ -528,6 +528,29 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Browser Instruments rows, the preset picker, a drag ghost and the top bar keyboard toggle show a flat keyboard (5 white, 3 black keys) in the text colour, not the shaded 3D one.
 - [ ] Web tab: install Wolf Shaper: it installs and loads.
 
+### Plugin wrappers: tabs, Bypass, Generic list, grey tab bar (master, 2026-10-10)
+- [ ] Slim Compressor/Delay editor: tabs "Slimphonic | Generic", opens on
+  Slimphonic; no Bypass at the bar's top right, the Mix knob still there;
+  Generic shows the plain list.
+- [ ] Third-party effect with a GUI (Surge XT Effects): "Native | Generic".
+  A LADSPA effect: Generic only.
+- [ ] Filters & Effects pane: each slot's Bypass is a small radio left of the
+  Mix knob, filled while active; click: empties and the slot dims; hover
+  "Bypass".
+- [ ] Generic tab (Triadic Synth and a third-party plugin): a thin dark line
+  under the facts/Test Note row; names left, sliders in one column flush
+  right; widening the window keeps the sliders right; module rows line up.
+  Narrowed to minimum: names truncate with "…", no overlap.
+- [ ] Generic tab text all the same light grey; only slider handles in the
+  plugin colour; fold triangles grey.
+- [ ] Every wrapper: a light grey band from the window's top to the line under
+  the tabs; the line runs edge to edge; the open tab's label dark and
+  readable, the other mid-grey, the open tab still opens into the panel.
+  (The selected tab no longer shows the plugin's accent colour.)
+- [ ] On that band readable: undo/redo (enabled/disabled), "⌨ DAW" (off/on),
+  "Sidechain:" and its dropdown (Wummsgeber with a route in), the preset path
+  field with Load (Surge XT). Tab hover is faint on the grey: OK?
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
