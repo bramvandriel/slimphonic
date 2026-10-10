@@ -1712,13 +1712,12 @@ fn knob_at_rect(
     let sweep = std::f32::consts::PI * 1.5;
 
     if let Some(accent) = face.ring_accent {
-        // A dim full-circle "track" ring (the same neutral tone pane
-        // borders/separators already use), then an accent-colored partial
+        // A full-circle "track" ring in the labels' own grey, then an accent-colored partial
         // arc on top covering the value's own fraction of the sweep --
         // drawn as a polyline (`Shape::line`, no native arc primitive in
         // this egui version), with a small filled dot at the tip standing
         // in for a round line cap.
-        let track_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
+        let track_color = ui.visuals().text_color();
         painter.circle_stroke(center, radius, egui::Stroke::new(2.0_f32, track_color));
 
         let (arc_start_angle, end_angle) = arc_angles(start_angle, sweep, t, face.centered);

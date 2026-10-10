@@ -154,6 +154,14 @@ pub(crate) fn preset_bar(ui: &mut egui::Ui, target: &PresetTarget<'_>, salt: usi
     let last_id = egui::Id::new((salt, "preset_last"));
 
     ui.horizontal(|ui| {
+        // Plain light-grey labels, not the plugin's accent (which
+        // `theme::plugin_visuals` puts on every widget's text): the bar
+        // is the host's, the same on every synth.
+        let neutral = egui::Visuals::dark().widgets;
+        let widgets = &mut ui.visuals_mut().widgets;
+        widgets.inactive.fg_stroke.color = neutral.inactive.fg_stroke.color;
+        widgets.hovered.fg_stroke.color = neutral.hovered.fg_stroke.color;
+        widgets.active.fg_stroke.color = neutral.active.fg_stroke.color;
         if ui
             .button("Init")
             .on_hover_text("Reset every parameter to its default")
