@@ -301,10 +301,12 @@ fn paint_row(
         i = last + 1;
     }
 
+    // The marker is the cell's own outline in white: same size and rounding as the
+    // cell, so it reads as the lit cell, not as a frame around it.
     if let Some(step) = playing.filter(|&s| s < length) {
         painter.rect_stroke(
-            cell_rect(rect, step).expand(1.0),
-            3.0,
+            cell_body(cell_rect(rect, step)),
+            2.0,
             egui::Stroke::new(1.5_f32, egui::Color32::WHITE),
         );
     }
