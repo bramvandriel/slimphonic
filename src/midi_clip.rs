@@ -253,6 +253,16 @@ fn generator_length(cycle_beats: f32, beats_per_bar: f32) -> f32 {
     multiple as f32 / TICKS
 }
 
+/// The length a freshly dropped `kind` template's clip will have, for the
+/// lane's landing preview before the clip exists.
+pub(crate) fn template_length_beats(
+    kind: crate::midi_generator::GeneratorKind,
+    beats_per_bar: u32,
+) -> f32 {
+    let rendered = kind.init().render(beats_per_bar.clamp(1, 16), &mut 0);
+    generator_length(rendered.cycle_beats, beats_per_bar.max(1) as f32)
+}
+
 /// The shortest loop the markers allow, in beats: short enough that a
 /// handle drag doesn't jump in whole bars.
 pub(crate) const MIN_LOOP_BEATS: f32 = 1.0;

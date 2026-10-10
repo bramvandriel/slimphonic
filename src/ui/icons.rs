@@ -43,6 +43,8 @@ pub(crate) const UP_DIR: &str = "⬆";
 pub(crate) const DRUM_KIT: &str = "▣";
 /// The Web tab's editor's pick.
 pub(crate) const STAR: &str = "★";
+/// A generated MIDI clip (a step-grid): Browser generator rows and the lane's clip name.
+pub(crate) const GENERATED: &str = "▦";
 /// A truncated or pending text.
 pub(crate) const ELLIPSIS: &str = "…";
 
@@ -134,7 +136,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 20] = [
+    const ALL: [&str; 21] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -155,6 +157,7 @@ mod tests {
         DRUM_KIT,
         STAR,
         ELLIPSIS,
+        GENERATED,
     ];
 
     /// The flat keyboard stays inside the rect it is given.
@@ -191,7 +194,7 @@ mod tests {
     /// lines and everything from a top-level `#[cfg(test)] mod` on are skipped.
     #[test]
     fn no_glyph_literal_outside_icons_rs() {
-        let glyphs: Vec<char> = "🎵🎹🎛🥁🔊🔇↶↷⌨👻♩▶⏹⏺▼▲◀⚠✔⬆⬇⟲⟳★⏱◌◉▣⚙▾▸∿⊞".chars().collect();
+        let glyphs: Vec<char> = "🎵🎹🎛🥁🔊🔇↶↷⌨👻♩▶⏹⏺▼▲◀⚠✔⬆⬇⟲⟳★⏱◌◉▣⚙▾▸∿⊞▦".chars().collect();
         let mut offenders = Vec::new();
         let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
         while let Some(dir) = stack.pop() {

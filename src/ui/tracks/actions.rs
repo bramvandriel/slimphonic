@@ -524,6 +524,17 @@ impl SlimphonicApp {
                 // sample drop above — see `loaded_clip`.
                 self.loaded_clip = Some(ClipRef::Midi(midi_id));
             }
+            // The editor stays closed: a drop only places, a double-click opens.
+            DragPayload::NewGenerator(kind) => {
+                let snapped =
+                    crate::span_edit::snap(beat.max(0.0), self.grid_division, effective_snap);
+                let midi_id = self.as_one_undo_step(|app| {
+                    let id = app.create_generator_clip(kind);
+                    app.create_midi_instance(idx, id, snapped);
+                    id
+                });
+                self.loaded_clip = Some(ClipRef::Midi(midi_id));
+            }
             DragPayload::AutomationFromLibrary(clip_id) => {
                 let snapped =
                     crate::span_edit::snap(beat.max(0.0), self.grid_division, effective_snap);
@@ -620,6 +631,7 @@ impl SlimphonicApp {
                 (
                     NewTrackDrop::EmptyInstrumentWithClip,
                     DragPayload::MidiFromLibrary(_)
+                    | DragPayload::NewGenerator(_)
                     | DragPayload::Instance {
                         kind: ClipKind::Midi,
                         ..
@@ -732,6 +744,49 @@ mod drop_below_tracks_tests {
         assert!(track.sample_instances.is_empty(), "nothing on the lane");
         undo_removes_it(&mut app, idx);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_dropped_template_places_a_new_generator_clip_as_one_closed_undo_step() {
+        let kind = crate::midi_generator::GeneratorKind::Schrittmacher;
+        let mut app = app();
+        let idx = app.add_empty_instrument_track();
+        let undo_depth = app.app_undo_stack.len();
+        app.drop_on_track(idx, DragPayload::NewGenerator(kind), 6.1, true);
+        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        assert_eq!(app.midi_library.len(), 1);
+        let clip = &app.midi_library[0];
+        assert!(clip.generator.is_some());
+        assert_eq!(clip.name, "Schrittmacher 1");
+        assert!(!clip.show_piano_roll, "a drop places, it does not open");
+        let track = &app.tracks[idx];
+        assert_eq!(track.midi_instances.len(), 1);
+        assert_eq!(track.midi_instances[0].midi_id, clip.id);
+        assert_eq!(track.midi_instances[0].start_beat, 6.0);
+        assert_eq!(app.loaded_clip, Some(ClipRef::Midi(clip.id)));
+        assert_eq!(
+            app.dragged_midi_name(&DragPayload::NewGenerator(kind)),
+            "Schrittmacher"
+        );
+        app.undo();
+        assert!(app.midi_library.is_empty(), "the clip goes with the undo");
+        assert!(app.tracks[idx].midi_instances.is_empty());
+    }
+
+    #[test]
+    fn a_template_on_the_empty_lanes_makes_an_instrument_track_with_a_generator_clip() {
+        let mut app = app();
+        let idx = drop_as_one_step(
+            &mut app,
+            NewTrackDrop::EmptyInstrumentWithClip,
+            DragPayload::NewGenerator(crate::midi_generator::GeneratorKind::Schrittmacher),
+            2.0,
+            true,
+        );
+        assert_eq!(app.tracks[idx].midi_instances.len(), 1);
+        assert!(app.midi_library[0].generator.is_some());
+        undo_removes_it(&mut app, idx);
+        assert!(app.midi_library.is_empty());
     }
 
     #[test]

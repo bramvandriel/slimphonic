@@ -103,7 +103,8 @@ fn track_accepts_clip(
             kind: ClipKind::Midi,
             ..
         }
-        | DragPayload::MidiFromLibrary(_) => accepts_midi,
+        | DragPayload::MidiFromLibrary(_)
+        | DragPayload::NewGenerator(_) => accepts_midi,
         DragPayload::Instance {
             kind: ClipKind::Sample,
             ..
@@ -450,7 +451,9 @@ pub(crate) fn below_tracks_drop(
         DragPayload::Plugin(plugin) if plugin.is_instrument() => Some(NewTrackDrop::Instrument),
         DragPayload::Wav(_) if lanes => Some(NewTrackDrop::SamplesTrackWithClip),
         DragPayload::Wav(_) => Some(NewTrackDrop::SamplerWithSample),
-        DragPayload::MidiFromLibrary(_) if lanes => Some(NewTrackDrop::EmptyInstrumentWithClip),
+        DragPayload::MidiFromLibrary(_) | DragPayload::NewGenerator(_) if lanes => {
+            Some(NewTrackDrop::EmptyInstrumentWithClip)
+        }
         DragPayload::AutomationFromLibrary(_) if lanes => Some(NewTrackDrop::AutomationWithClip),
         DragPayload::Instance { kind, .. } if lanes => Some(match kind {
             ClipKind::Midi => NewTrackDrop::EmptyInstrumentWithClip,
@@ -1703,6 +1706,11 @@ fn draw_lane(
         }
         let source_clip = midi_library.iter().find(|c| c.id == inst.midi_id);
         let name = source_clip.map(|c| c.name.as_str()).unwrap_or("?");
+        let label = if source_clip.is_some_and(|c| c.generator.is_some()) {
+            format!("{} {name}", crate::ui::icons::GENERATED)
+        } else {
+            name.to_string()
+        };
         let fill = track_bg_color;
         let clip_rect = clip_box(rect, x0, x1);
         painter.rect_filled(clip_rect, 2.0, fill);
@@ -1773,7 +1781,7 @@ fn draw_lane(
             painter.text(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
                 egui::Align2::LEFT_TOP,
-                name,
+                label,
                 egui::FontId::proportional(9.0),
                 theme::palette().clip_text,
             );
@@ -2471,6 +2479,9 @@ impl SlimphonicApp {
                     .iter()
                     .find(|c| c.id == *midi_id)
                     .map(|c| c.length_beats(beats_per_bar_val)),
+                Some(DragPayload::NewGenerator(kind)) => Some(
+                    crate::midi_clip::template_length_beats(*kind, self.time_sig_num),
+                ),
                 Some(DragPayload::Instance {
                     kind: ClipKind::Sample,
                     source_track_idx,
@@ -3043,6 +3054,34 @@ mod row_drop_target_tests {
                     "{kind:?}, lane side {on_lane}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_new_generator_is_accepted_exactly_where_a_library_midi_clip_is() {
+        let template =
+            DragPayload::NewGenerator(crate::midi_generator::GeneratorKind::Schrittmacher);
+        let midi = DragPayload::MidiFromLibrary(1);
+        let kinds = EVERY_KIND.into_iter().chain([TrackKind::Group]);
+        for kind in kinds {
+            for accepts_midi in [false, true] {
+                for on_lane in [false, true] {
+                    assert_eq!(
+                        row_drop_target(kind, accepts_midi, &template, on_lane),
+                        row_drop_target(kind, accepts_midi, &midi, on_lane),
+                        "{kind:?}, midi {accepts_midi}, lane side {on_lane}"
+                    );
+                }
+            }
+        }
+        for zone in [
+            TracksDropZone::EmptyHeaders,
+            TracksDropZone::EmptyLanes { beat: 0.0 },
+        ] {
+            assert_eq!(
+                below_tracks_drop(zone, &template),
+                below_tracks_drop(zone, &midi)
+            );
         }
     }
 

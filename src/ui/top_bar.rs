@@ -357,7 +357,8 @@ impl SlimphonicApp {
                                 kind: crate::ClipKind::Midi,
                                 ..
                             }
-                            | DragPayload::MidiFromLibrary(_) => self.dragged_midi_name(payload),
+                            | DragPayload::MidiFromLibrary(_)
+                            | DragPayload::NewGenerator(_) => self.dragged_midi_name(payload),
                             DragPayload::Instance {
                                 kind: crate::ClipKind::Sample,
                                 ..

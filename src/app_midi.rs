@@ -578,6 +578,7 @@ impl SlimphonicApp {
     /// any other payload variant (callers are guarded).
     pub(crate) fn dragged_midi_name(&self, payload: &DragPayload) -> String {
         let midi_id = match payload {
+            DragPayload::NewGenerator(kind) => return kind.label().to_string(),
             DragPayload::Instance {
                 kind: crate::ClipKind::Midi,
                 source_track_idx,

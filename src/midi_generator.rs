@@ -29,6 +29,9 @@ pub(crate) enum GeneratorKind {
 }
 
 impl GeneratorKind {
+    /// Every kind, in the order the Browser lists its templates.
+    pub(crate) const ALL: [GeneratorKind; 1] = [GeneratorKind::Schrittmacher];
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             GeneratorKind::Schrittmacher => "Schrittmacher",

@@ -444,6 +444,9 @@ enum DragPayload {
         grab_offset_beats: f32,
     },
     MidiFromLibrary(u64),
+    /// A Browser template dragged out: dropping makes a fresh generator
+    /// clip and places it.
+    NewGenerator(crate::midi_generator::GeneratorKind),
     /// A fresh automation clip from the Clips browser.
     AutomationFromLibrary(u64),
     Plugin(AnyPluginInfo),
@@ -1932,7 +1935,8 @@ impl eframe::App for SlimphonicApp {
                     kind: ClipKind::Midi,
                     ..
                 }
-                | DragPayload::MidiFromLibrary(_) => {
+                | DragPayload::MidiFromLibrary(_)
+                | DragPayload::NewGenerator(_) => {
                     format!("{} {}", icons::INSTRUMENT, self.dragged_midi_name(payload))
                 }
                 DragPayload::Instance {

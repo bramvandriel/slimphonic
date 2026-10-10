@@ -10,6 +10,7 @@ use super::list_click::{list_click, long_pressed, ListClick};
 use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 use super::widgets::{tab_strip, RenameEvent, TAB_STRIP_HEIGHT};
 use crate::app_clips::{ClipColor, ClipLibraries};
+use crate::midi_generator::GeneratorKind;
 use crate::{
     clap_host, ladspa, name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp,
 };
@@ -52,6 +53,8 @@ pub(crate) struct BrowserSelection {
     pub(crate) midi_clip: Option<u64>,
     pub(crate) automation_clip: Option<u64>,
     pub(crate) midi_browse: Option<PathBuf>,
+    /// A `MIDI generators` template row (nothing to open: Enter shows a hint).
+    pub(crate) generator_template: Option<GeneratorKind>,
     /// One-frame flag after Up/Down moved the sample selection: scroll it
     /// into view. Not set on clicks.
     pub(crate) scroll_to_selection: bool,
@@ -79,9 +82,133 @@ fn placed_clip_color(
 #[derive(Clone, PartialEq)]
 enum ClipsNavItem {
     Midi(u64),
+    GeneratorTemplate(GeneratorKind),
     Dir(PathBuf),
     File(PathBuf),
     Automation(u64),
+}
+
+/// What the Clips tab's template rows tell the user instead of opening anything.
+const TEMPLATE_HINT: &str = "Drag onto an Instrument lane";
+
+/// What the Clips tab's MIDI rows asked for this frame, applied once every
+/// row is drawn (a row can't borrow the app for the action it triggers).
+#[derive(Default)]
+struct MidiRowActions {
+    open: Option<u64>,
+    clone: Option<u64>,
+    delete: Option<u64>,
+}
+
+impl SlimphonicApp {
+    /// One library MIDI clip's row on the Clips tab, plain or generated: the
+    /// placing track's colour dot, the name (drag to place, double-click to
+    /// open, long-press to rename, right-click for rename/clone/delete), and
+    /// for a generator clip the generated glyph before the name. While the
+    /// clip is being renamed, the rename field instead.
+    fn draw_midi_clip_row(&mut self, ui: &mut egui::Ui, midi_id: u64, rows: &mut MidiRowActions) {
+        let Some((name, generated)) = self
+            .midi_library
+            .iter()
+            .find(|c| c.id == midi_id)
+            .map(|c| (c.name.clone(), c.generator.is_some()))
+        else {
+            return;
+        };
+
+        if self.midi_rename.is(&midi_id) {
+            let event = self.midi_rename.show(ui, |ui, edit| {
+                ui.add_sized([ui.available_width(), 20.0], edit)
+            });
+            if let RenameEvent::Confirmed(desired) = event {
+                match self.rename_midi_clip(midi_id, &desired) {
+                    Ok(()) => self.midi_rename.finish(),
+                    Err(()) => {
+                        self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
+                    }
+                }
+            }
+            return;
+        }
+
+        ui.horizontal(|ui| {
+            let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            let dot_color = placed_clip_color(ui, &self.tracks, |t| t.midi_instances.iter().any(|i| i.midi_id == midi_id));
+            ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+
+            let label = if generated {
+                format!("{} {name}", icons::GENERATED)
+            } else {
+                name.clone()
+            };
+            let is_selected = self.browser_selection.midi_clip == Some(midi_id);
+            let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                truncating_label(ui, label, egui::Sense::click_and_drag())
+                    .on_hover_text("Click: select. Double-click or Enter: open its editor. Drag onto a track: place an instance. Long-press, F2 or Ctrl+R: rename. Right-click: rename/clone/delete.")
+            });
+
+            if response.drag_started() {
+                self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
+            }
+            let click = list_click(ui, egui::Id::new(("midi_clip_row", midi_id)), &response);
+            if click.is_double() {
+                rows.open = Some(midi_id);
+            } else if click.is_single() {
+                self.browser_selection.midi_clip = Some(midi_id);
+                self.browser_selection.midi_browse = None;
+                self.browser_selection.automation_clip = None;
+                self.browser_selection.generator_template = None;
+            }
+            response.context_menu(|ui| {
+                if ui.button("Clone").clicked() {
+                    rows.clone = Some(midi_id);
+                    ui.close_menu();
+                }
+                if ui.button("Rename").clicked() {
+                    self.midi_rename.start(midi_id, name.clone());
+                    ui.close_menu();
+                }
+                if ui.button("Delete").clicked() {
+                    rows.delete = Some(midi_id);
+                    ui.close_menu();
+                }
+            });
+
+            if long_pressed(ui, &response) {
+                self.midi_rename.start(midi_id, name.clone());
+            }
+        });
+    }
+
+    /// A `MIDI generators` template: no colour dot (its slot is kept so the
+    /// names line up), no rename, clone or delete; dragging it onto an
+    /// Instrument lane makes a new generator clip there.
+    fn draw_generator_template_row(&mut self, ui: &mut egui::Ui, kind: GeneratorKind) {
+        ui.horizontal(|ui| {
+            ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+            let is_selected = self.browser_selection.generator_template == Some(kind);
+            let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
+                truncating_label(
+                    ui,
+                    format!("{} {}", icons::GENERATED, kind.label()),
+                    egui::Sense::click_and_drag(),
+                )
+                .on_hover_text(format!(
+                    "{TEMPLATE_HINT}: a new {} clip is made where you drop it.",
+                    kind.label()
+                ))
+            });
+            if response.drag_started() {
+                self.dragging = Some(DragPayload::NewGenerator(kind));
+            }
+            if response.clicked() {
+                self.browser_selection.generator_template = Some(kind);
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.midi_browse = None;
+                self.browser_selection.automation_clip = None;
+            }
+        });
+    }
 }
 
 /// Up/Down moves `*selected` through `order` (rebuilt every frame),
@@ -2547,26 +2674,26 @@ impl SlimphonicApp {
     /// for more", with one keyboard pass over all of them. The project's
     /// sample clips live on the Samples tab, next to the files they came from.
     fn draw_clips_tab(&mut self, ui: &mut egui::Ui) {
-        // Grouped: MIDI, Automation, then "Browse for more" (MIDI only).
+        // Grouped: MIDI, MIDI generators, Automation, then "Browse for more"
+        // (MIDI only).
         ui.strong("MIDI");
 
         // No "+ New MIDI" here: MIDI is created in the context of
         // a track.
+        let filter = self.browser_filters.get(self.left_tab).to_string();
         let mut library_entries: Vec<(u64, String)> = self
             .midi_library
             .iter()
+            .filter(|c| c.generator.is_none())
             .map(|c| (c.id, c.name.clone()))
             .collect();
         library_entries.sort_by_key(|(_, name)| name.to_lowercase());
         let library_empty = library_entries.is_empty();
-        let sorted_ids: Vec<u64> = filter_and_rank(
-            &library_entries,
-            self.browser_filters.get(self.left_tab),
-            |(_, name)| name.as_str(),
-        )
-        .into_iter()
-        .map(|(id, _)| *id)
-        .collect();
+        let sorted_ids: Vec<u64> =
+            filter_and_rank(&library_entries, &filter, |(_, name)| name.as_str())
+                .into_iter()
+                .map(|(id, _)| *id)
+                .collect();
 
         if library_empty {
             ui.weak("No MIDI clips yet.");
@@ -2574,84 +2701,58 @@ impl SlimphonicApp {
             ui.weak("No matches.");
         }
 
-        let mut open_id: Option<u64> = None;
-        let mut clone_id: Option<u64> = None;
-        let mut delete_id: Option<u64> = None;
+        let mut rows = MidiRowActions::default();
         // The flattened keyboard-nav order for the whole tab.
         let mut order: Vec<ClipsNavItem> = Vec::new();
 
         // `auto_shrink([false, true])`: see the sibling
         // comment on the Insts/Effects list's own
         // `ScrollArea` for why this matters.
-        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-            for midi_id in sorted_ids {
-                order.push(ClipsNavItem::Midi(midi_id));
-                let Some(name) = self.midi_library.iter().find(|c| c.id == midi_id).map(|c| c.name.clone()) else { continue };
-
-                if self.midi_rename.is(&midi_id) {
-                    let event = self.midi_rename.show(ui, |ui, edit| ui.add_sized([ui.available_width(), 20.0], edit));
-                    if let RenameEvent::Confirmed(desired) = event {
-                        match self.rename_midi_clip(midi_id, &desired) {
-                            Ok(()) => self.midi_rename.finish(),
-                            Err(()) => {
-                                self.status_message = Some("That name (and every auto-numbered variant of it) is already taken — pick something else.".to_string())
-                            }
-                        }
-                    }
-                    continue;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for midi_id in sorted_ids {
+                    order.push(ClipsNavItem::Midi(midi_id));
+                    self.draw_midi_clip_row(ui, midi_id, &mut rows);
                 }
+            });
 
-                ui.horizontal(|ui| {
-                    let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    let dot_color = placed_clip_color(ui, &self.tracks, |t| t.midi_instances.iter().any(|i| i.midi_id == midi_id));
-                    ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+        ui.add_space(8.0);
+        ui.separator();
+        ui.strong("MIDI generators");
+        // A template is never filtered out: it is the only way to make a first clip.
+        for kind in GeneratorKind::ALL {
+            order.push(ClipsNavItem::GeneratorTemplate(kind));
+            self.draw_generator_template_row(ui, kind);
+        }
+        let mut generator_entries: Vec<(u64, String)> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.generator.is_some())
+            .map(|c| (c.id, c.name.clone()))
+            .collect();
+        generator_entries.sort_by_key(|(_, name)| name.to_lowercase());
+        let generators_exist = !generator_entries.is_empty();
+        let generator_ids: Vec<u64> =
+            filter_and_rank(&generator_entries, &filter, |(_, name)| name.as_str())
+                .into_iter()
+                .map(|(id, _)| *id)
+                .collect();
+        if generators_exist && generator_ids.is_empty() {
+            ui.weak("No matches.");
+        }
+        for midi_id in generator_ids {
+            order.push(ClipsNavItem::Midi(midi_id));
+            self.draw_midi_clip_row(ui, midi_id, &mut rows);
+        }
 
-                    let is_selected = self.browser_selection.midi_clip == Some(midi_id);
-                    let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                        truncating_label(ui, &name, egui::Sense::click_and_drag())
-                            .on_hover_text("Click: select. Double-click or Enter: open its piano roll. Drag onto a track: place an instance. Long-press, F2 or Ctrl+R: rename. Right-click: rename/clone/delete.")
-                    });
-
-                    if response.drag_started() {
-                        self.dragging = Some(DragPayload::MidiFromLibrary(midi_id));
-                    }
-                    let click = list_click(ui, egui::Id::new(("midi_clip_row", midi_id)), &response);
-                    if click.is_double() {
-                        open_id = Some(midi_id);
-                    } else if click.is_single() {
-                        self.browser_selection.midi_clip = Some(midi_id);
-                        self.browser_selection.midi_browse = None;
-                        self.browser_selection.automation_clip = None;
-                    }
-                    response.context_menu(|ui| {
-                        if ui.button("Clone").clicked() {
-                            clone_id = Some(midi_id);
-                            ui.close_menu();
-                        }
-                        if ui.button("Rename").clicked() {
-                            self.midi_rename.start(midi_id, name.clone());
-                            ui.close_menu();
-                        }
-                        if ui.button("Delete").clicked() {
-                            delete_id = Some(midi_id);
-                            ui.close_menu();
-                        }
-                    });
-
-                    if long_pressed(ui, &response) {
-                        self.midi_rename.start(midi_id, name.clone());
-                    }
-                });
-            }
-        });
-
-        if let Some(id) = open_id {
+        if let Some(id) = rows.open {
             self.open_midi_clip_piano_roll(id);
         }
-        if let Some(id) = clone_id {
+        if let Some(id) = rows.clone {
             self.clone_midi_clip(id);
         }
-        if let Some(id) = delete_id {
+        if let Some(id) = rows.delete {
             self.delete_midi_clip(id);
         }
 
@@ -2743,6 +2844,7 @@ impl SlimphonicApp {
                     self.browser_selection.automation_clip = Some(clip_id);
                     self.browser_selection.midi_clip = None;
                     self.browser_selection.midi_browse = None;
+                    self.browser_selection.generator_template = None;
                 }
                 let color_menu = clip_color_menu(&self.clip_libraries(), ClipRef::Automation(clip_id));
                 response.context_menu(|ui| {
@@ -2783,6 +2885,7 @@ impl SlimphonicApp {
             self.browser_selection.midi_browse = browse_select;
             self.browser_selection.midi_clip = None;
             self.browser_selection.automation_clip = None;
+            self.browser_selection.generator_template = None;
         }
 
         // One combined key pass over the whole flattened order.
@@ -2790,6 +2893,10 @@ impl SlimphonicApp {
             .browser_selection
             .midi_clip
             .map(ClipsNavItem::Midi)
+            .or(self
+                .browser_selection
+                .generator_template
+                .map(ClipsNavItem::GeneratorTemplate))
             .or_else(|| {
                 self.browser_selection.midi_browse.clone().map(|p| {
                     if p.is_dir() {
@@ -2821,6 +2928,7 @@ impl SlimphonicApp {
                 self.browser_selection.midi_clip = Some(id);
                 self.browser_selection.midi_browse = None;
                 self.browser_selection.automation_clip = None;
+                self.browser_selection.generator_template = None;
                 if enter_pressed {
                     self.open_midi_clip_piano_roll(id);
                     // Otherwise the Enter stays pending.
@@ -2831,6 +2939,7 @@ impl SlimphonicApp {
                 self.browser_selection.midi_browse = Some(dir.clone());
                 self.browser_selection.midi_clip = None;
                 self.browser_selection.automation_clip = None;
+                self.browser_selection.generator_template = None;
                 if enter_pressed || right_pressed {
                     self.midi_browser.current_dir = dir;
                     // Land on the entered folder's first row.
@@ -2843,6 +2952,7 @@ impl SlimphonicApp {
                 self.browser_selection.midi_browse = Some(file.clone());
                 self.browser_selection.midi_clip = None;
                 self.browser_selection.automation_clip = None;
+                self.browser_selection.generator_template = None;
                 if enter_pressed {
                     if let Err(e) = self.import_midi_file(&file) {
                         self.status_message = Some(e);
@@ -2855,10 +2965,21 @@ impl SlimphonicApp {
                 self.browser_selection.automation_clip = Some(id);
                 self.browser_selection.midi_clip = None;
                 self.browser_selection.midi_browse = None;
+                self.browser_selection.generator_template = None;
                 if enter_pressed {
                     open_automation_id = Some(id);
                     // Otherwise the Enter stays pending.
                     self.browser_selection.automation_clip = None;
+                    self.browser_selection.generator_template = None;
+                }
+            }
+            Some(ClipsNavItem::GeneratorTemplate(kind)) => {
+                self.browser_selection.generator_template = Some(kind);
+                self.browser_selection.midi_clip = None;
+                self.browser_selection.midi_browse = None;
+                self.browser_selection.automation_clip = None;
+                if enter_pressed {
+                    self.status_message = Some(TEMPLATE_HINT.to_string());
                 }
             }
             None => {}
@@ -2872,6 +2993,7 @@ impl SlimphonicApp {
                 self.browser_selection.midi_browse = Some(previous_dir);
                 self.browser_selection.midi_clip = None;
                 self.browser_selection.automation_clip = None;
+                self.browser_selection.generator_template = None;
             }
         }
 
@@ -3399,6 +3521,111 @@ mod clip_context_menu_tests {
         assert!(shown.iter().any(|t| t == "Clone"), "{shown:?}");
         assert!(app.midi_library.iter().any(|c| c.id == midi_id));
         let _ = std::fs::remove_file(path);
+    }
+
+    fn app_with_a_generator_clip() -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        app.left_tab = LeftTab::Clips;
+        let id = app.create_generator_clip(GeneratorKind::Schrittmacher);
+        assert_eq!(app.midi_library[0].id, id);
+        app
+    }
+
+    #[test]
+    fn the_clips_tab_draws_midi_then_midi_generators_then_automation() {
+        let mut app = app_with_a_generator_clip();
+        let ctx = crate::fonts::context();
+        let drawn = frame(&mut app, &ctx, Vec::new());
+        let y_of = |label: &str| {
+            drawn
+                .iter()
+                .find(|(t, _)| t == label)
+                .unwrap_or_else(|| panic!("{label} is drawn: {drawn:?}"))
+                .1
+                .top()
+        };
+        let (midi, generators, automation) =
+            (y_of("MIDI"), y_of("MIDI generators"), y_of("Automation"));
+        assert!(midi < generators && generators < automation);
+        let template = y_of("\u{25A6} Schrittmacher");
+        let clip = y_of("\u{25A6} Schrittmacher 1");
+        assert!(generators < template && template < clip && clip < automation);
+        // The generator clip is not also listed among the plain MIDI clips.
+        assert!(drawn.iter().all(|(t, _)| t != "Schrittmacher 1"));
+    }
+
+    #[test]
+    fn the_filter_finds_a_generator_clip_and_keeps_the_template() {
+        let mut app = app_with_a_generator_clip();
+        let ctx = crate::fonts::context();
+        app.browser_filters.get_mut(LeftTab::Clips).push_str("zzz");
+        let drawn = frame(&mut app, &ctx, Vec::new());
+        assert!(
+            drawn.iter().any(|(t, _)| t.ends_with("Schrittmacher")),
+            "{drawn:?}"
+        );
+        assert!(
+            !drawn.iter().any(|(t, _)| t.ends_with("Schrittmacher 1")),
+            "{drawn:?}"
+        );
+        app.browser_filters.get_mut(LeftTab::Clips).clear();
+        app.browser_filters
+            .get_mut(LeftTab::Clips)
+            .push_str("schritt");
+        let drawn = frame(&mut app, &ctx, Vec::new());
+        assert!(
+            drawn.iter().any(|(t, _)| t.ends_with("Schrittmacher 1")),
+            "{drawn:?}"
+        );
+        assert!(
+            drawn.iter().any(|(t, _)| t.ends_with("Schrittmacher")),
+            "{drawn:?}"
+        );
+    }
+
+    #[test]
+    fn a_template_row_has_no_rename_or_delete_and_a_generator_clip_has_both() {
+        let mut app = app_with_a_generator_clip();
+        let shown = right_click_row(&mut app, "\u{25A6} Schrittmacher");
+        for entry in ["Rename", "Delete", "Clone"] {
+            assert!(!shown.iter().any(|t| t == entry), "{entry}: {shown:?}");
+        }
+        let shown = right_click_row(&mut app, "\u{25A6} Schrittmacher 1");
+        for entry in ["Rename", "Delete", "Clone"] {
+            assert!(shown.iter().any(|t| t == entry), "{entry}: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn dragging_a_template_starts_a_new_generator_drag() {
+        let mut app = app_with_a_generator_clip();
+        let ctx = crate::fonts::context();
+        let drawn = frame(&mut app, &ctx, Vec::new());
+        let rect = drawn
+            .iter()
+            .find(|(t, _)| t == "\u{25A6} Schrittmacher")
+            .unwrap()
+            .1;
+        let start = rect.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(start), press(true)],
+        );
+        for step in 1..=4 {
+            let pos = start + egui::vec2(20.0 * step as f32, 0.0);
+            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        }
+        assert!(matches!(
+            app.dragging,
+            Some(DragPayload::NewGenerator(GeneratorKind::Schrittmacher))
+        ));
     }
 
     #[test]
