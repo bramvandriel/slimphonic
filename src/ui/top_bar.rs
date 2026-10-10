@@ -277,11 +277,21 @@ impl SlimphonicApp {
                     // `SlimphonicApp::update()`, next to the app-level
                     // undo/redo block -- this is only the toggle and
                     // the root/scale picker.
-                    ui.toggle_value(&mut self.keyboard_as_midi_enabled, icons::INSTRUMENT)
-                        .on_hover_text(
-                            "Play the selected track from the computer keyboard \
+                    let keys =
+                        ui.toggle_value(&mut self.keyboard_as_midi_enabled, icons::INSTRUMENT);
+                    let keys_color = ui
+                        .style()
+                        .interact_selectable(&keys, self.keyboard_as_midi_enabled)
+                        .text_color();
+                    icons::paint_keyboard(
+                        ui.painter(),
+                        keys.rect.shrink2(egui::vec2(4.0, 2.0)),
+                        keys_color,
+                    );
+                    keys.on_hover_text(
+                        "Play the selected track from the computer keyboard \
                              (QWERTYUIOP / ASDFGHJKL / ZXCVBNM, one octave per row)",
-                        );
+                    );
                     let (root_before, scale_before) = (self.keyboard_root, self.keyboard_scale);
                     scale_keyboard_picker_button(
                         ui,

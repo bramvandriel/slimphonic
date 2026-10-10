@@ -1329,6 +1329,7 @@ fn truncating_label(
         } else {
             ui.style().visuals.text_color()
         };
+        icons::paint_instrument_glyphs(ui.painter(), pos, &galley, color);
         ui.painter().galley(pos, galley, color);
     }
     response
