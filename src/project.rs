@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::load_safety::LoadWarnings;
+use crate::midi_generator::schrittmacher::{Mode, Rate, Row, Schrittmacher, Step, ROWS, STEPS};
+use crate::midi_generator::{Generator, Phase};
+
 pub const DAW_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Serialize, Deserialize)]
@@ -268,6 +272,47 @@ pub struct MidiLibraryData {
     /// Clip-bound automation lanes
     /// — see `MidiAutomationLaneData`.
     pub automation_lanes: Vec<MidiAutomationLaneData>,
+    /// A generator clip's parameters; its `.mid` is then only an export of the
+    /// rendered notes and the clip is rebuilt from these on load.
+    pub generator: Option<GeneratorData>,
+}
+
+/// A generator's parameters, hand-mapped from `midi_generator::Generator`
+/// (see `generator_to_data`/`generator_from_data`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind")]
+pub enum GeneratorData {
+    Schrittmacher(SchrittmacherData),
+}
+
+/// See `midi_generator::schrittmacher::Schrittmacher`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SchrittmacherData {
+    /// "clip-start" | "song-bars"
+    pub phase: String,
+    /// "pulse" | "gate"
+    pub mode: String,
+    pub accent_boost: u8,
+    pub use_midi_channels: bool,
+    /// Eight in a valid file; a `Vec` so a wrong count is repaired with a
+    /// warning instead of failing the whole load.
+    pub rows: Vec<SchrittmacherRowData>,
+}
+
+/// See `midi_generator::schrittmacher::Row`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SchrittmacherRowData {
+    pub note: u8,
+    /// `Rate::label()`: "1/16T", "Bar", ...
+    pub rate: String,
+    pub length: u8,
+    pub velocity: u8,
+    /// `i32` so an out-of-range file clamps with a warning.
+    pub offset_pct: i32,
+    pub mute: bool,
+    pub solo: bool,
+    /// 16 characters: '.' off, 'x' normal, 'X' accent.
+    pub steps: String,
 }
 
 /// A clip-bound automation lane's target: a MIDI concept only, never a
@@ -534,6 +579,159 @@ pub fn cleanup_unused_plugin_state(
     removed
 }
 
+const PHASE_CLIP_START: &str = "clip-start";
+const PHASE_SONG_BARS: &str = "song-bars";
+const MODE_PULSE: &str = "pulse";
+const MODE_GATE: &str = "gate";
+
+pub(crate) fn generator_to_data(generator: &Generator) -> GeneratorData {
+    match generator {
+        Generator::Schrittmacher(s) => GeneratorData::Schrittmacher(SchrittmacherData {
+            phase: match s.phase {
+                Phase::ClipStart => PHASE_CLIP_START,
+                Phase::SongBars => PHASE_SONG_BARS,
+            }
+            .to_string(),
+            mode: match s.mode {
+                Mode::Pulse => MODE_PULSE,
+                Mode::Gate => MODE_GATE,
+            }
+            .to_string(),
+            accent_boost: s.accent_boost,
+            use_midi_channels: s.use_midi_channels,
+            rows: s
+                .rows
+                .iter()
+                .map(|r| SchrittmacherRowData {
+                    note: r.note,
+                    rate: r.rate.label().to_string(),
+                    length: r.length,
+                    velocity: r.velocity,
+                    offset_pct: r.offset_pct as i32,
+                    mute: r.mute,
+                    solo: r.solo,
+                    steps: r
+                        .steps
+                        .iter()
+                        .map(|st| match st {
+                            Step::Off => '.',
+                            Step::Normal => 'x',
+                            Step::Accent => 'X',
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }),
+    }
+}
+
+/// Validates a file's generator into the runtime one: every out-of-range value
+/// is clamped and every unknown name takes the Init value, each with a warning.
+pub(crate) fn generator_from_data(data: GeneratorData, warnings: &mut LoadWarnings) -> Generator {
+    match data {
+        GeneratorData::Schrittmacher(d) => {
+            Generator::Schrittmacher(schrittmacher_from_data(d, warnings))
+        }
+    }
+}
+
+fn schrittmacher_from_data(d: SchrittmacherData, warnings: &mut LoadWarnings) -> Schrittmacher {
+    let mut s = Schrittmacher::init();
+    s.phase = match d.phase.as_str() {
+        PHASE_CLIP_START => Phase::ClipStart,
+        PHASE_SONG_BARS => Phase::SongBars,
+        other => {
+            warnings.push(format!(
+                "generator: unknown phase \"{other}\", using clip-start"
+            ));
+            s.phase
+        }
+    };
+    s.mode = match d.mode.as_str() {
+        MODE_PULSE => Mode::Pulse,
+        MODE_GATE => Mode::Gate,
+        other => {
+            warnings.push(format!("generator: unknown mode \"{other}\", using pulse"));
+            s.mode
+        }
+    };
+    s.accent_boost = clamp_warn(d.accent_boost as i32, 0, 127, "accent boost", warnings) as u8;
+    s.use_midi_channels = d.use_midi_channels;
+    if d.rows.len() != ROWS {
+        warnings.push(format!(
+            "generator: {} rows, expected {ROWS}; padded or cut",
+            d.rows.len()
+        ));
+    }
+    let init_rows = std::mem::take(&mut s.rows);
+    let mut given = d.rows.into_iter();
+    s.rows = init_rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, init)| match given.next() {
+            Some(row) => row_from_data(row, i + 1, warnings),
+            // A padding row is silent: the Init's own steps would add notes.
+            None => Row {
+                steps: [Step::Off; STEPS],
+                ..init
+            },
+        })
+        .collect();
+    s
+}
+
+fn row_from_data(d: SchrittmacherRowData, number: usize, warnings: &mut LoadWarnings) -> Row {
+    let what = |field: &str| format!("row {number} {field}");
+    let rate = Rate::ALL
+        .into_iter()
+        .find(|r| r.label() == d.rate)
+        .unwrap_or_else(|| {
+            warnings.push(format!(
+                "generator: row {number} has unknown rate \"{}\", using 1/16",
+                d.rate
+            ));
+            Rate::N16
+        });
+    let mut steps = [Step::Off; STEPS];
+    if d.steps.chars().count() != STEPS {
+        warnings.push(format!(
+            "generator: row {number} has {} steps, expected {STEPS}; padded or cut",
+            d.steps.chars().count()
+        ));
+    }
+    for (slot, c) in steps.iter_mut().zip(d.steps.chars()) {
+        *slot = match c {
+            '.' => Step::Off,
+            'x' => Step::Normal,
+            'X' => Step::Accent,
+            other => {
+                warnings.push(format!(
+                    "generator: row {number} has step character '{other}'"
+                ));
+                Step::Off
+            }
+        };
+    }
+    Row {
+        note: clamp_warn(d.note as i32, 0, 127, &what("note"), warnings) as u8,
+        rate,
+        length: clamp_warn(d.length as i32, 1, STEPS as i32, &what("length"), warnings) as u8,
+        velocity: clamp_warn(d.velocity as i32, 1, 127, &what("velocity"), warnings) as u8,
+        offset_pct: clamp_warn(d.offset_pct, -100, 100, &what("offset"), warnings) as i8,
+        mute: d.mute,
+        solo: d.solo,
+        steps,
+    }
+}
+
+fn clamp_warn(value: i32, min: i32, max: i32, what: &str, warnings: &mut LoadWarnings) -> i32 {
+    let clamped = value.clamp(min, max);
+    if clamped != value {
+        warnings.push(format!("generator: {what} {value} clamped to {clamped}"));
+    }
+    clamped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -572,6 +770,7 @@ mod tests {
                 id: 1,
                 name: "Bass Loop".to_string(),
                 midi_file: "midi/Bass Loop.mid".to_string(),
+                generator: None,
                 automation_lanes: vec![MidiAutomationLaneData {
                     target: MidiAutomationTargetData::Cc { number: 74 },
                     instances: vec![AutomationInstanceData {

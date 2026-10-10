@@ -34,6 +34,8 @@ struct MidiClipSnapshot {
     name: String,
     notes: Vec<(u8, f32, f32)>,
     loop_markers: (f32, f32),
+    /// A parameter edit that changes no note (a muted row's Note) is still an edit.
+    generator: Option<crate::project::GeneratorData>,
 }
 
 #[derive(Serialize)]
@@ -640,6 +642,7 @@ impl SlimphonicApp {
                         .map(|n| (n.note, n.start_beat, n.length_beats))
                         .collect(),
                     loop_markers: c.loop_markers(),
+                    generator: c.generator.as_ref().map(crate::project::generator_to_data),
                 })
                 .collect(),
             tracks: self

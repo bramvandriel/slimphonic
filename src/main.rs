@@ -2047,7 +2047,16 @@ fn instance_notes(
         return Vec::new();
     };
     let length = instance.effective_length(midi_library, beats_per_bar);
-    crate::midi_clip::expand_notes(&clip.notes, instance.trim_start, length, clip.loop_region())
+    // A generator pinned to the song's bars: step 1 sits on bar 1, so the content
+    // under the placement's start is wherever the cycle then is, whatever the
+    // trim says (a left-edge trim moves start and trim together).
+    let trim = match &clip.generator {
+        Some(g) if g.phase() == midi_generator::Phase::SongBars && clip.loop_end > 0.0 => {
+            instance.start_beat.rem_euclid(clip.loop_end)
+        }
+        _ => instance.trim_start,
+    };
+    crate::midi_clip::expand_notes(&clip.notes, trim, length, clip.loop_region())
         .into_iter()
         .map(|n| audio::PlacedMidiNote {
             note: n.note,

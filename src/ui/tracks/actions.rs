@@ -348,26 +348,7 @@ impl SlimphonicApp {
             self.add_automation_clip_at(idx, bar_start);
         }
         if let Some(midi_id) = open_piano_roll_for {
-            // Opening a piano roll leaves the Tracks pane.
-            self.loaded_clip = None;
-            self.hide_all_instrument_editors();
-            // Only one piano roll at a time; a never-touched empty clip is
-            // discarded on close.
-            let to_close: Vec<u64> = self
-                .midi_library
-                .iter()
-                .filter(|c| c.show_piano_roll && c.id != midi_id)
-                .map(|c| c.id)
-                .collect();
-            for close_id in to_close {
-                self.close_piano_roll(close_id);
-            }
-            if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
-                c.show_piano_roll = true;
-                c.needs_scroll_reset = true;
-                c.name_edit = c.name.clone();
-                c.focus_until = Some(self.ui_time + crate::VIEWPORT_FOCUS_RETRY_SECS);
-            }
+            self.open_midi_clip_piano_roll(midi_id);
         }
         if let Some((track_idx, kind, instance_id)) = remove_instance {
             self.remove_clip_instance(track_idx, kind, instance_id);

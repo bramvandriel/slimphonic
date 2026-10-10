@@ -92,6 +92,13 @@ pub struct MidiClip {
     /// Which lane the bottom pane shows instead of Velocity (`None`).
     /// Selecting an absent target creates an empty lane on demand.
     pub active_automation_target: Option<MidiAutomationTarget>,
+    /// `Some` when the clip's content is computed: `notes`, `loop_start` (0) and
+    /// `loop_end` (the cycle) are then a cache `rerender_generator` rewrites, and
+    /// nothing else may edit them.
+    pub(crate) generator: Option<crate::midi_generator::Generator>,
+    /// The generator editor's own undo, apart from the piano roll's `history`.
+    pub(crate) generator_history:
+        crate::edit_history::EditHistory<crate::midi_generator::Generator>,
 }
 
 /// Which MIDI concept a clip-bound lane drives; deliberately not a
@@ -162,13 +169,56 @@ impl MidiClip {
             focus_until: None,
             automation_lanes: Vec::new(),
             active_automation_target: None,
+            generator: None,
+            generator_history: crate::edit_history::EditHistory::new(),
         }
+    }
+
+    /// Renders the generator into `notes` (ids from the clip's own counter),
+    /// `loop_start = 0`, `loop_end = cycle`. A no-op on a plain clip; view state
+    /// stays as it is.
+    pub(crate) fn rerender_generator(&mut self, beats_per_bar: u32) {
+        let Some(generator) = &self.generator else {
+            return;
+        };
+        let beats_per_bar = beats_per_bar.clamp(1, 16);
+        let rendered = generator.render(beats_per_bar, &mut self.next_note_id);
+        self.notes = rendered.notes;
+        self.loop_start = 0.0;
+        self.loop_end = rendered.cycle_beats;
+    }
+
+    /// The notes for a writer that is not the piano roll; a generator clip's notes
+    /// are its renderer's alone.
+    pub(crate) fn notes_mut(&mut self) -> &mut Vec<MidiNote> {
+        debug_assert!(
+            self.generator.is_none(),
+            "a generator clip's notes are rendered"
+        );
+        &mut self.notes
+    }
+
+    /// Sets both loop markers for a writer that is not the piano roll.
+    pub(crate) fn set_loop_markers(&mut self, start: f32, end: f32) {
+        debug_assert!(
+            self.generator.is_none(),
+            "a generator clip's loop is its cycle"
+        );
+        self.loop_start = start;
+        self.loop_end = end;
     }
 
     /// The clip's length: the last note's end rounded up to a whole bar
     /// (the same rule its `.mid` file follows), at least one bar.
+    ///
+    /// A generator clip's is the smallest multiple of its cycle that is at least
+    /// one bar and a whole number of beats, so the loops it fills stay whole and
+    /// its end lands on a beat.
     pub fn length_beats(&self, beats_per_bar: f32) -> f32 {
         let beats_per_bar = beats_per_bar.max(1.0);
+        if self.generator.is_some() && self.loop_end > 0.0 {
+            return generator_length(self.loop_end, beats_per_bar);
+        }
         let last_end = self
             .notes
             .iter()
@@ -186,6 +236,21 @@ impl MidiClip {
     pub(crate) fn loop_markers(&self) -> (f32, f32) {
         (self.loop_start, self.loop_end)
     }
+}
+
+/// See [`MidiClip::length_beats`]: worked in 24ths of a beat (the generators'
+/// tick), where a rendered cycle is an integer.
+fn generator_length(cycle_beats: f32, beats_per_bar: f32) -> f32 {
+    const TICKS: f32 = crate::midi_generator::TICKS_PER_BEAT as f32;
+    let cycle = (cycle_beats * TICKS).round().max(1.0) as u64;
+    let bar = (beats_per_bar * TICKS).round().max(1.0) as u64;
+    let beat = TICKS as u64;
+    // At most a bar's worth of cycles, times the beat's: far inside this bound.
+    let multiple = (1..=bar * beat)
+        .map(|m| m * cycle)
+        .find(|len| *len >= bar && len % beat == 0)
+        .unwrap_or(cycle);
+    multiple as f32 / TICKS
 }
 
 /// The shortest loop the markers allow, in beats: short enough that a

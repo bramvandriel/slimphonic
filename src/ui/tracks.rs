@@ -246,6 +246,37 @@ fn tracks_timeline_bars(loop_bars: f32, song_bars: f32) -> f32 {
 }
 
 /// Last frame's measured Tracks-pane layout, for tests only.
+/// Until the generator editor measures its own size.
+const GENERATOR_WINDOW_SIZE: egui::Vec2 = egui::vec2(700.0, 300.0);
+
+/// A generator clip's editor body; returns the edits it made, applied after the
+/// viewport loop because the clip is borrowed here. Placeholder until the
+/// Schrittmacher panel replaces it.
+fn draw_generator_panel(
+    ui: &mut egui::Ui,
+    clip: &crate::midi_clip::MidiClip,
+) -> Vec<crate::midi_generator::GeneratorEdit> {
+    ui.centered_and_justified(|ui| {
+        ui.label(generator_placeholder_text(clip));
+    });
+    Vec::new()
+}
+
+fn generator_placeholder_text(clip: &crate::midi_clip::MidiClip) -> String {
+    let Some(generator) = &clip.generator else {
+        return String::new();
+    };
+    let rows = match generator {
+        crate::midi_generator::Generator::Schrittmacher(s) => s.rows.len(),
+    };
+    format!(
+        "{} — {}: {rows} rows, cycle {} beats",
+        generator.kind().label(),
+        clip.name,
+        clip.loop_end
+    )
+}
+
 #[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct TracksLayoutProbe {
@@ -2068,6 +2099,8 @@ impl SlimphonicApp {
             crate::midi_clip::MidiAutomationTarget,
             f32,
         )> = Vec::new();
+        // A generator editor's edits, for the same reason: applied after the loop.
+        let mut generator_edits: Vec<crate::midi_generator::GeneratorEdit> = Vec::new();
         let mut open_midi_automation_editor_for: Vec<u64> = Vec::new();
         let mut remove_midi_automation_instance: Vec<(u64, u64)> = Vec::new();
         let mut ensure_default_midi_clip_automation: Vec<(
@@ -2099,9 +2132,16 @@ impl SlimphonicApp {
             // `with_active(true)`: without it a fresh piano roll window
             // didn't reliably get keyboard focus on Linux, so a Ctrl+scroll
             // right after opening read as a plain scroll.
-            let size = egui::vec2(700.0, 560.0);
+            // A generator clip gets its generator's editor, never the piano roll.
+            let (title, size) = match &clip.generator {
+                Some(g) => (
+                    format!("{} — {}", g.kind().label(), clip.name),
+                    GENERATOR_WINDOW_SIZE,
+                ),
+                None => (format!("MIDI — {}", clip.name), egui::vec2(700.0, 560.0)),
+            };
             let builder = egui::ViewportBuilder::default()
-                .with_title(format!("MIDI — {}", clip.name))
+                .with_title(title)
                 .with_inner_size(size)
                 .with_active(true);
             let placement_key = EditorWindow::PianoRoll(midi_id);
@@ -2134,6 +2174,10 @@ impl SlimphonicApp {
                 // live playback/MIDI input show up promptly.
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
+                    if clip.generator.is_some() {
+                        generator_edits.extend(draw_generator_panel(ui, clip));
+                        return;
+                    }
                     // Which track's instrument this editor plays through; only
                     // once the clip is placed somewhere.
                     if !placements.is_empty() {
@@ -2286,6 +2330,7 @@ impl SlimphonicApp {
         for (id, name) in finalized_renames {
             self.finalize_midi_clip_rename(id, &name);
         }
+        self.apply_generator_edits(generator_edits);
         for (midi_id, target, beat) in place_new_midi_clip_automation {
             self.add_midi_clip_automation_at(
                 midi_id,

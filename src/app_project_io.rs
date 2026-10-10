@@ -284,14 +284,33 @@ impl SlimphonicApp {
             max_clip_id = max_clip_id.max(mld.id + 1);
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
-            match midi_file::read_smf(&abs) {
-                Ok((contents, smf_warnings)) => {
+            let beats_per_bar = self.time_sig_num;
+            let smf = midi_file::read_smf(&abs);
+            let mut clip = match (mld.generator, smf) {
+                // Built from its parameters first: the `.mid` is only an
+                // export of the notes and never gates the clip.
+                (Some(data), smf) => {
+                    match smf {
+                        Ok((_, smf_warnings)) => {
+                            warnings.extend_from(smf_warnings, &abs.display().to_string())
+                        }
+                        Err(e) => warnings.push(format!("{}: failed to load ({e})", abs.display())),
+                    }
+                    let mut clip = midi_clip::MidiClip::new(mld.id, mld.name);
+                    clip.show_piano_roll = false;
+                    clip.generator = Some(project::generator_from_data(data, &mut warnings));
+                    clip.rerender_generator(beats_per_bar);
+                    clip
+                }
+                (None, Ok((contents, smf_warnings))) => {
                     warnings.extend_from(smf_warnings, &abs.display().to_string());
                     let mut clip = midi_clip::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
-                    clip.loop_end = contents.loop_end_beat.unwrap_or(0.0);
-                    clip.loop_start = contents.loop_start_beat.unwrap_or(0.0);
-                    clip.notes = contents
+                    clip.set_loop_markers(
+                        contents.loop_start_beat.unwrap_or(0.0),
+                        contents.loop_end_beat.unwrap_or(0.0),
+                    );
+                    *clip.notes_mut() = contents
                         .notes
                         .into_iter()
                         .enumerate()
@@ -304,42 +323,44 @@ impl SlimphonicApp {
                         })
                         .collect();
                     clip.next_note_id = clip.notes.len() as u64 + 1;
-                    clip.automation_lanes = automation_lanes_data
+                    clip
+                }
+                (None, Err(e)) => {
+                    warnings.push(format!("{}: failed to load ({e})", abs.display()));
+                    continue;
+                }
+            };
+            clip.automation_lanes = automation_lanes_data
+                .into_iter()
+                .map(|lane_data| {
+                    let target = match lane_data.target {
+                        project::MidiAutomationTargetData::Cc { number } => {
+                            midi_clip::MidiAutomationTarget::Cc(number)
+                        }
+                        project::MidiAutomationTargetData::PitchBend => {
+                            midi_clip::MidiAutomationTarget::PitchBend
+                        }
+                        project::MidiAutomationTargetData::ModWheel => {
+                            midi_clip::MidiAutomationTarget::ModWheel
+                        }
+                    };
+                    let instances = lane_data
+                        .instances
                         .into_iter()
-                        .map(|lane_data| {
-                            let target = match lane_data.target {
-                                project::MidiAutomationTargetData::Cc { number } => {
-                                    midi_clip::MidiAutomationTarget::Cc(number)
-                                }
-                                project::MidiAutomationTargetData::PitchBend => {
-                                    midi_clip::MidiAutomationTarget::PitchBend
-                                }
-                                project::MidiAutomationTargetData::ModWheel => {
-                                    midi_clip::MidiAutomationTarget::ModWheel
-                                }
-                            };
-                            let instances = lane_data
-                                .instances
-                                .into_iter()
-                                .map(|ad| {
-                                    let id = self.next_automation_instance_id;
-                                    self.next_automation_instance_id += 1;
-                                    AutomationClipInstance {
-                                        id,
-                                        clip_id: ad.clip_id,
-                                        placement: placement_from_data(ad.placement),
-                                    }
-                                })
-                                .collect();
-                            midi_clip::MidiAutomationLane { target, instances }
+                        .map(|ad| {
+                            let id = self.next_automation_instance_id;
+                            self.next_automation_instance_id += 1;
+                            AutomationClipInstance {
+                                id,
+                                clip_id: ad.clip_id,
+                                placement: placement_from_data(ad.placement),
+                            }
                         })
                         .collect();
-                    self.midi_library.push(clip);
-                }
-                Err(e) => {
-                    warnings.push(format!("{}: failed to load ({e})", abs.display()));
-                }
-            }
+                    midi_clip::MidiAutomationLane { target, instances }
+                })
+                .collect();
+            self.midi_library.push(clip);
         }
         self.next_midi_clip_id = max_clip_id;
 
@@ -895,6 +916,7 @@ impl SlimphonicApp {
                 name: clip.name.clone(),
                 midi_file: project::relative_to(&dir, &path),
                 automation_lanes,
+                generator: clip.generator.as_ref().map(project::generator_to_data),
             });
         }
         // Removes whatever a rename or `delete_midi_clip` left behind —

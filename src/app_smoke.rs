@@ -79,7 +79,7 @@ pub(crate) fn smoke_clip(id: u64) -> midi_clip::MidiClip {
     for (note, start_beat, length_beats, velocity) in notes {
         let id = clip.next_note_id;
         clip.next_note_id += 1;
-        clip.notes.push(midi_clip::MidiNote {
+        clip.notes_mut().push(midi_clip::MidiNote {
             id,
             note,
             start_beat,
@@ -120,6 +120,10 @@ impl SlimphonicApp {
         self.next_midi_clip_id += 1;
         self.midi_library.push(smoke_clip(clip_id));
         self.create_midi_instance(idx, clip_id, 0.0);
+        // An Init Schrittmacher beside it, so the run exercises the generator path.
+        let generator_id =
+            self.create_generator_clip(crate::midi_generator::GeneratorKind::Schrittmacher);
+        self.create_midi_instance(idx, generator_id, 0.0);
         self.metronome_enabled = false;
         // `add_track` opens the new instrument's editor; the smoke run
         // only plays.
@@ -251,9 +255,14 @@ mod tests {
         let effects = track.track.effects.snapshot();
         assert_eq!(effects.len(), 1);
         assert_eq!(effects[0].display_name, "Reverb");
-        assert_eq!(track.midi_instances.len(), 1);
+        assert_eq!(track.midi_instances.len(), 2, "the song and a generator");
         let clip_id = track.midi_instances[0].midi_id;
         assert!(app.midi_library.iter().any(|c| c.id == clip_id));
+        let generator_id = track.midi_instances[1].midi_id;
+        assert!(app
+            .midi_library
+            .iter()
+            .any(|c| c.id == generator_id && c.generator.is_some()));
         assert_eq!(app.loop_length_bars(), 2.0);
         assert!(!app.metronome_enabled);
     }

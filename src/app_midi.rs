@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, GestureEdge};
 #[cfg(test)]
 use crate::{audio, InstrumentKind};
 use crate::{
@@ -299,9 +300,11 @@ impl SlimphonicApp {
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
         let mut clip = midi_clip::MidiClip::new(id, name);
-        clip.loop_end = contents.loop_end_beat.unwrap_or(0.0);
-        clip.loop_start = contents.loop_start_beat.unwrap_or(0.0);
-        clip.notes = contents
+        clip.set_loop_markers(
+            contents.loop_start_beat.unwrap_or(0.0),
+            contents.loop_end_beat.unwrap_or(0.0),
+        );
+        *clip.notes_mut() = contents
             .notes
             .into_iter()
             .enumerate()
@@ -327,6 +330,8 @@ impl SlimphonicApp {
     /// Opens `id`'s piano roll (the Clips browser's "activate"), closing
     /// every other one via `close_piano_roll`.
     pub(crate) fn open_midi_clip_piano_roll(&mut self, id: u64) {
+        // Opening an editor leaves the Tracks pane.
+        self.loaded_clip = None;
         self.hide_all_instrument_editors();
         let to_close: Vec<u64> = self
             .midi_library
@@ -444,6 +449,9 @@ impl SlimphonicApp {
         let grid_division = source.grid_division;
         // Copied notes keep their ids, so the counter must start past them.
         let next_note_id = source.next_note_id;
+        let (loop_start, loop_end) = source.loop_markers();
+        let automation_lanes = source.automation_lanes.clone();
+        let generator = source.generator.clone();
 
         let new_name = clone_midi_name(&base_name, |n| {
             self.midi_library.iter().any(|c| c.name == n)
@@ -453,12 +461,95 @@ impl SlimphonicApp {
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
         let mut clip = midi_clip::MidiClip::new(id, new_name);
-        clip.notes = notes;
+        // Before `generator` is set: the guard on a generator clip's notes
+        // would refuse the copy, which is right for every later writer.
+        *clip.notes_mut() = notes;
+        clip.set_loop_markers(loop_start, loop_end);
+        clip.generator = generator;
+        clip.automation_lanes = automation_lanes;
         clip.default_length = default_length;
         clip.default_velocity = default_velocity;
         clip.grid_division = grid_division;
         clip.next_note_id = next_note_id;
         self.midi_library.push(clip);
+    }
+
+    /// A new library generator clip of `kind` with its Init parameters, rendered
+    /// at the current time signature; returns its id. The editor stays closed (a
+    /// drop just places). Does not checkpoint: the caller wraps it with the
+    /// placement in one undo step.
+    pub(crate) fn create_generator_clip(&mut self, kind: GeneratorKind) -> u64 {
+        // Numbered from 1 ("Schrittmacher 1"), unlike a rename's bare-name-first rule.
+        let name = (1u32..)
+            .map(|n| format!("{} {n}", kind.default_name()))
+            .find(|candidate| self.midi_library.iter().all(|c| &c.name != candidate))
+            .expect("an unbounded counter always finds a free name");
+        let id = self.next_midi_clip_id;
+        self.next_midi_clip_id += 1;
+        let mut clip = midi_clip::MidiClip::new(id, name);
+        clip.show_piano_roll = false;
+        clip.generator = Some(kind.init());
+        clip.rerender_generator(self.time_sig_num);
+        self.midi_library.push(clip);
+        id
+    }
+
+    /// Applies the edits a generator editor collected while its clip was
+    /// borrowed. `Instant` and `Begin` checkpoint the app undo and the clip's
+    /// generator history; `Continue` folds into the checkpoint a `Begin` made.
+    pub(crate) fn apply_generator_edits(&mut self, edits: Vec<GeneratorEdit>) {
+        let beats_per_bar = self.time_sig_num;
+        for edit in edits {
+            let Some(index) = self
+                .midi_library
+                .iter()
+                .position(|c| c.id == edit.clip_id && c.generator.is_some())
+            else {
+                continue;
+            };
+            if edit.gesture == GestureEdge::Continue {
+                self.within_last_undo_step(|app| {
+                    app.midi_library[index].generator = Some(edit.generator);
+                    app.midi_library[index].rerender_generator(beats_per_bar);
+                });
+                continue;
+            }
+            self.push_app_undo();
+            let clip = &mut self.midi_library[index];
+            if let Some(before) = clip.generator.clone() {
+                clip.generator_history.push(before);
+            }
+            clip.generator = Some(edit.generator);
+            clip.rerender_generator(beats_per_bar);
+        }
+    }
+
+    /// Applies a generator the editor's own undo or redo yielded: sets and
+    /// re-renders with an app checkpoint, but leaves the clip's history alone
+    /// (`EditHistory::undo`/`redo` already did its bookkeeping).
+    #[cfg_attr(not(test), allow(dead_code))] // the generator editor's undo calls it
+    pub(crate) fn set_generator(&mut self, clip_id: u64, generator: Generator) {
+        let beats_per_bar = self.time_sig_num;
+        let Some(index) = self
+            .midi_library
+            .iter()
+            .position(|c| c.id == clip_id && c.generator.is_some())
+        else {
+            return;
+        };
+        self.push_app_undo();
+        let clip = &mut self.midi_library[index];
+        clip.generator = Some(generator);
+        clip.rerender_generator(beats_per_bar);
+    }
+
+    /// Re-renders every generator clip at the current time signature: a bar is
+    /// baked into `Rate::Bar` rows, the cycle and the natural length.
+    pub(crate) fn rerender_generators(&mut self) {
+        let beats_per_bar = self.time_sig_num;
+        for clip in &mut self.midi_library {
+            clip.rerender_generator(beats_per_bar);
+        }
     }
 
     /// Deletes a library clip and every instance of it.
@@ -570,6 +661,9 @@ impl SlimphonicApp {
         );
     }
 }
+
+#[cfg(test)]
+mod generator_tests;
 
 #[cfg(test)]
 mod midi_clip_naming_tests {

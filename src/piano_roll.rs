@@ -2184,6 +2184,11 @@ pub fn draw_panel(
     mut preview_note_on: impl FnMut(u8, u8),
     mut preview_note_off: impl FnMut(u8),
 ) -> PanelResult {
+    // A generator clip's notes are its renderer's; its editor is not this one.
+    debug_assert!(
+        clip.generator.is_none(),
+        "the piano roll got a generator clip"
+    );
     let mut result = PanelResult::default();
     let preview_id = ui.id().with("piano_roll_note_preview");
     let now = ui.input(|i| i.time);
@@ -3256,6 +3261,17 @@ mod pointer_and_key_tests {
         h.frame(&mut clip, vec![key(egui::Key::Backspace)]);
         h.frame(&mut clip, vec![key(egui::Key::Delete)]);
         assert_eq!(clip.notes.len(), 1, "the keys edit the name, not the notes");
+    }
+
+    /// A generator clip's notes are its renderer's: handing one to the piano
+    /// roll is a bug the debug build refuses.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the piano roll got a generator clip")]
+    fn the_piano_roll_refuses_a_generator_clip() {
+        let mut clip = MidiClip::new(1, "Gen".to_string());
+        clip.generator = Some(crate::midi_generator::GeneratorKind::Schrittmacher.init());
+        Harness::new().frame(&mut clip, Vec::new());
     }
 }
 
