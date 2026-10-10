@@ -1285,3 +1285,15 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   has none).
 - [ ] An effect editor (incl. one with a preset field): the line sits left
   of Bypass and the Mix knob, truncating rather than overlapping.
+
+## Schrittmacher G0: Browser restructure (2026-10-10)
+
+- [ ] Samples tab: a "Project" heading at the top, then the project's
+  sample clips (or "no project samples yet" with none placed), then the
+  filter box, then the sample libraries. → If the Project list grows past
+  ~140 pt it scrolls on its own; say if that height feels wrong.
+- [ ] Drag, double-click and right-click (Change colour / Rename) on a
+  Project row behave as they did in the Clips tab.
+- [ ] Typing in the Samples filter narrows the libraries only; the Project
+  rows stay. Switching to the Samples tab still focuses the filter box.
+- [ ] Clips tab: only MIDI and Automation (then "Browse for more").
