@@ -1099,3 +1099,37 @@ drag threshold needs motion across frames, so a draggable placed in a
 second viewport (the Web inspector) never starts. Put draggables in the
 main window (the Web tab's per-plugin chips sit under the row for this
 reason).
+
+## 21. Editor windows for model objects: lessons from the Schrittmacher (G2/G4)
+
+**`ui.min_rect()` under a `CentralPanel` is the whole panel.** A probe
+that draws a panel and reads `ui.min_rect()` gets the window's panel
+rect, not the content's, and sizes the window to itself forever. Draw
+the content in a scoped child and measure that: `PanelOutput.size`
+carries the scope's rect, and the window sizes from it (section 5).
+
+**A panel drawn in a viewport loop that holds `iter_mut()` on the
+library cannot touch `self`.** The generator editor is drawn while
+`midi_library.iter_mut()` is borrowed, and `push_app_undo` snapshots
+that same library. Section 16's rule applies to editor windows too: the
+panel returns deferred edits (`GeneratorEdit`, each carrying the whole
+new value so two changes in one frame compose) and
+`apply_generator_edits` applies them after the loop.
+
+**An integer knob keeps its raw float in egui memory or it never
+moves.** Length, Velocity and Offset knobs take whole numbers; feeding
+the rounded value back each frame re-seeds the drag from the snapped
+value and the knob sits still. Section 4 again: the raw position lives
+in `ui.memory`, the model gets the rounded one.
+
+**`EditHistory` stores the state before an edit.** Push it on the
+gesture's press edge (`GestureEdge::Begin`), not on every frame, and
+fold the drag's later frames (`Continue`) into the open app-undo step
+with `within_last_undo_step`; a click, menu action or preset load is
+one `Instant` edit. Undo and redo apply their result through a setter
+that does not push the history again.
+
+**A temp file name shared between parallel tests is a flaky test.** G0's
+Browser tests each wrote the same wav name in the temp dir; a parallel
+run deleted another test's file mid-read. Every test that writes a file
+owns a unique name (or a directory of its own).

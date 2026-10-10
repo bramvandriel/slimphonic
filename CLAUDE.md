@@ -286,7 +286,13 @@ Three layers, cleanly separated:
      rename, clone, delete, place, move, remove) for `midi_clip::
      MidiClip`/`MidiClipInstance`. Also `first_instance_of`/
      `tracks_placing` (re-exported from `main.rs` so `ui/tracks.rs`'s
-     existing imports keep working) and `make_unique_name`.
+     existing imports keep working) and `make_unique_name`. Also the
+     generator lifecycle: `create_generator_clip` (a Browser template
+     dropped on a lane), `apply_generator_edits` (the editor's deferred
+     `GeneratorEdit`s, each `Instant`, `Begin` or `Continue`: the
+     first two open an undo step, `Continue` folds into it), `set_
+     generator` (an undo/redo result, no new history entry) and
+     `rerender_generators` (after a time-signature change or a load).
    - `app_samples.rs` — the same library/instance lifecycle for Sample-
      track clips (`SampleLibraryClip`/`SampleClipInstance`), plus the
      Sampler/Recorder loading paths that create or reload one.
@@ -401,7 +407,16 @@ inventing a third way to shape new state.
   hanging off it, which read to users as one track that unpredictably
   grew recording controls, and was split into its own kind — a
   structural superset of `Sample` via `TrackKind::supports_sample_clips`,
-  not a parallel reimplementation.
+  not a parallel reimplementation. A third time, the MIDI generator
+  (`20261010` in the Design notes): a `MidiClip` whose `generator:
+  Option<Generator>` turns `notes` and `loop_end` into a cache
+  `rerender_generator` rewrites from its parameters, so every lane,
+  Group, audition, undo and save path is the MIDI clip's own, with no
+  fourth clip kind to teach them. `notes_mut` and `set_loop_markers`
+  assert there is no generator and the editor dispatch (generator
+  clips open `generator_ui`, never the piano roll) keeps hand edits off
+  the cache; the phase (`Phase::ClipStart | SongBars`) is resolved in
+  `instance_notes` alone.
 - **Library clip / instance split**, the same shape for MIDI clips,
   sample clips, and automation clips: a *library* entry (the actual
   content — `midi_clip::MidiClip`, `SampleLibraryClip`,
@@ -582,9 +597,13 @@ conversation, not ad hoc descriptions like "the left panel":
   shared border between neighbours; the top of the strip level with the
   Tracks pane's separator line): Samples, Instruments, Effects (grouped by CLAP
   category; a filter flattens it), Clips (every droppable library
-  clip, grouped by kind) and Web (`ui/web_tab.rs`: the plugin
+  clip, grouped `MIDI`, `MIDI generators` (the Schrittmacher template,
+  then the user's generator clips, each with the ▦ glyph) and
+  `Automation`) and Web (`ui/web_tab.rs`: the plugin
   catalogue, editor's picks first, "Show all" for the rest, a state
-  label per row). `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
+  label per row). The Samples tab opens with a `Project` section (the
+  project's sample clips, or "no project samples yet") above the filter
+  box, then the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
   Web rows whose plugin is installed drag onto a track like Instruments/
   Effects rows do (`web_tab.rs`). A row's "Details…", or a double-click on an installed
@@ -627,6 +646,8 @@ conversation, not ad hoc descriptions like "the left panel":
   clip audition (`app_clip_preview.rs`) and the piano roll's keys play
   all of them (the track dropdown lists "Group X (n instruments)").
   Removing the last instrument hides the lane but keeps the clips.
+  A generator clip's lane box shows ▦ before its name; a double-click
+  opens the generator's editor, never the piano roll.
 - **Mixer** (`SidePanel::right`, id `"mixer"`, `ui/mixer.rs`) — fixed
   width, always visible. One row per track, vertically aligned with the
   Tracks region's rows: both panes place every row from the one layout
@@ -687,7 +708,7 @@ enters an exact value.
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 25 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 26 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 15 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -783,6 +804,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `process_stereo`/`process_mono(.., amount 0..1)` once per block (it
   smooths the amount itself); draw the param with `ui/widgets/`'s
   `warmth_knob` (label, 0-100 % of the control's range, hover help).
+- `xorshift` — the one public seeded RNG (`XorShift64Star`, a zero seed
+  replaced), for anything a test must pin or a randomize button needs;
+  `physmod_core` and `dither` still carry private ones.
 - `wav_writer` — float WAV output: `write_wav_f32` (one shot) and
   `WavFile`, the crash-safe streaming writer (header re-flushed
   periodically) the take writer and the Recorder plugin record through.
@@ -812,6 +836,23 @@ records what a host sends it, sits outside every scan root and out of
 the install script. Every one builds on `crates/clap_plugin_support` for its
 CLAP plumbing, so its own `lib.rs` holds only its DSP, its parameter
 table and whatever extensions are its own.
+
+**`src/midi_generator.rs`** and **`midi_generator/schrittmacher.rs`** —
+the generator primitive (`Generator`, `GeneratorKind`, `Phase`,
+`GeneratorEdit`/`GestureEdge`; `render` is a pure function of the
+parameters and the bar length) and its first kind: 8 rows of 16 steps,
+time in ticks at 24 per beat, the cycle the lcm of the rows' lengths
+capped at 16 bars, Pulse and Gate modes, per-row offset, the solo/mute
+law and the row operations (nudge, invert, randomize). The editor is
+`ui/generator_ui.rs` (dispatch by kind, `GeneratorPanelCtx`, the
+window's measured size, the history-driven undo) over
+`ui/schrittmacher_ui.rs` (the panel: three bars and eight rows; the
+preset shim files presets under the pseudo plugin id `com.slimphonic.
+generator.schrittmacher`, `.schrittmacher` files in `assets/presets/
+schrittmacher/`) and `ui/widgets/step_bank.rs`, the one new widget.
+`project.rs`'s `GeneratorData` is the hand-mapped schema (rates, modes
+and phase as strings, steps as 16-character strings), validated into
+`LoadWarnings`.
 
 **`src/ui/` beyond the five regions**: one file per bundled plugin's
 own GUI panel — `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,
@@ -903,7 +944,7 @@ checks it; no egui anywhere in it, each file one concern:
 - `github` — the inspector's Refresh: two unauthenticated API calls,
   once per 24 h, session memory only.
 
-`catalog/linux.json` is the vendored manifest (32 entries, 13 editor's
+`catalog/linux.json` is the vendored manifest (43 entries, 13 editor's
 picks), synced from the catalogue repo (see "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
@@ -1480,6 +1521,27 @@ Letters are chronological. **Done** (`plans/done/`):
   the panel-section consolidation (`ParamCurve`, the shared dynamics
   sections, `InlineRename`, `BrowseDialog`). Left as is by choice:
   `decode_mono_or_stereo` taking its channel count from the last packet.
+- **20261010. MIDI generators / Schrittmacher** — Bram's ask: things that
+  drag, place, trim, audition, save and undo like a MIDI clip but whose
+  notes come from an algorithm, and a first one copied from Bitwig's
+  Stepwise, named Schrittmacher. Decision: a generator is a `MidiClip`
+  with a brain (`generator: Option<Generator>`, the rendered notes a
+  cache), not a fourth clip kind: that would have meant about 60 match
+  sites in ten files and a parallel instance list every lane function
+  must learn, for something a MIDI instance already does. Bram's calls:
+  a per-clip phase toggle (clip start or song bars), no "Convert to
+  MIDI clip", a fixed 8 rows, a rate list from 1/32 to Bar with
+  triplets, a preset bar (Init, Four-on-the-floor, Waterfall), a drop
+  that places without opening the editor, edges that drag like any
+  clip's, and the name picked from ten candidates. Natural length: the
+  smallest multiple of the cycle that is at least one bar and a whole
+  number of beats, so a clip never ends mid-loop. Left out on purpose:
+  parameter automation, MIDI channels (stored, inert: notes carry no
+  channel), groove, other generator kinds, per-step velocity and
+  probability. Review: a reviewer's 22 findings went into the plan, a
+  Sonnet dry run said "no" on the undo path and the plan was fixed, and
+  a one-shot G1 test build then said "yes". The Samples tab's Project
+  section (G0) shipped with it.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
@@ -1709,7 +1771,9 @@ Letters are chronological. **Done** (`plans/done/`):
   three plugins share MVerb's id; Six Sines' and Shortcircuit XT's VST3
   crash in the probe, so only their CLAP is listed; the "installed by
   your system" refusal depends on the ids the probe recorded (present
-  for all 32 entries now). Added the same evening: a `manual-link` entry
+  for all 32 entries now; 43 entries since 2026-10-10: K1 added eleven
+  from awesome-linux-clap-list, SpectMorph is experimental, and the OAS
+  registry is stale on Actuate and Floe, which are on the upstream list). Added the same evening: a `manual-link` entry
   whose ids are scanned is `EntryStatus::InstalledByUser` (shows the
   version, no Open button; Vital), and the label for a plugin from the
   system's folders reads "system-installed". Any installed entry drags
