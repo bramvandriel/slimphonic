@@ -17,6 +17,8 @@ mod dropouts;
 mod metronome;
 mod preview;
 mod schedule;
+#[cfg(test)]
+pub(crate) mod test_signal;
 mod track_graph;
 mod track_handle;
 
@@ -2010,6 +2012,7 @@ fn render_tracks(
         wrap_at,
         effective_base,
         transport,
+        seeked,
         ..
     } = *clock;
     // Resolves a sidechain source id to that track's latest
@@ -2073,6 +2076,7 @@ fn render_tracks(
                 // the instrument with its own frame offset
                 // (`Instrument::note_on_at`/`note_off_at`).
                 if is_playing {
+                    let rechase = seeked || track.sample_reloaded.swap(false, Ordering::Acquire);
                     schedule_block(
                         track,
                         instrument.as_mut(),
@@ -2081,6 +2085,7 @@ fn render_tracks(
                         effective_base as i64,
                         frame_count,
                         wrap_at,
+                        rechase,
                         tempo64,
                         sr64,
                     );

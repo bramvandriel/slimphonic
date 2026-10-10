@@ -26,6 +26,14 @@ pub struct TrackHandle {
     /// Placed sample clips (Sample and Recording tracks only; empty
     /// elsewhere).
     pub sample_notes: Published<SortedNotes<PlacedSampleNote>>,
+    /// Frames of the sample `instrument_load_sample` last loaded, at the
+    /// engine's rate: a sample clip entered partway sounds that many
+    /// frames' worth of fraction into it (`schedule_segment`). 0 = none.
+    pub(super) sample_frames: AtomicU64,
+    /// Set by `instrument_load_sample`: the Sampler drops its voices with
+    /// its old sample, so the next block ends every scheduled note and
+    /// lets the catch-up onset restart it on the new sample.
+    pub(super) sample_reloaded: AtomicBool,
     /// The instrument in this track's slot. Only the audio thread (and
     /// rare main-thread operations) lock this; live events go through
     /// `live_events`.
@@ -226,6 +234,8 @@ impl TrackHandle {
             muted: AtomicBool::new(false),
             midi_notes: Published::new(SortedNotes::new(Vec::new())),
             sample_notes: Published::new(SortedNotes::new(Vec::new())),
+            sample_frames: AtomicU64::new(0),
+            sample_reloaded: AtomicBool::new(false),
             instrument: AudioMutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
@@ -706,8 +716,17 @@ impl TrackHandle {
     /// Sampler), through its main-thread half; `false` if the plugin has no
     /// state extension.
     pub fn instrument_load_sample(&self, buffer: Arc<AudioBuffer>) -> bool {
-        self.with_clap_main_thread(|main| main.load_sample(&buffer))
-            .unwrap_or(false)
+        let loaded = self
+            .with_clap_main_thread(|main| main.load_sample(&buffer))
+            .unwrap_or(false);
+        if loaded {
+            self.sample_frames
+                .store(buffer.frames as u64, Ordering::Relaxed);
+            // After the load: the block that sees this flag also installs
+            // the new sample (`Release`/`Acquire`).
+            self.sample_reloaded.store(true, Ordering::Release);
+        }
+        loaded
     }
 
     /// The CLAP instrument's `clap.state` for a project save, with every

@@ -165,6 +165,11 @@ pub(super) fn queue_onset(
 /// 3. the segment from the loop start, `[0, frames - w)`, delivered at
 ///    offsets `w..`, with no catch-up onsets (nothing before sample 0 can
 ///    be owed).
+///
+/// With `rechase` (a seek, or a new sample under the track's Sampler),
+/// every clip note still sounding ends at frame 0 first, so the catch-up
+/// onset restarts whatever the playhead is now inside: from the new
+/// position, on the new sample.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn schedule_block(
     track: &TrackHandle,
@@ -174,9 +179,13 @@ pub(super) fn schedule_block(
     base: i64,
     frames: usize,
     wrap_at: Option<u32>,
+    rechase: bool,
     tempo64: f64,
     sr64: f64,
 ) {
+    if rechase {
+        end_scheduled_notes(track, instrument, 0);
+    }
     let Some(w) = wrap_at else {
         schedule_segment(
             track, instrument, note_offs, note_ons, base, frames, 0, true, tempo64, sr64,
@@ -191,19 +200,26 @@ pub(super) fn schedule_block(
         );
         sweep_note_offs(track, instrument, base, w_frames, 0);
     }
-    for pitch in 0u8..128 {
-        if track.scheduled_note_off_sample(pitch) < i64::MAX {
-            instrument.note_off_at(pitch, 0, 0, w, false);
-            track.mark_note_off(pitch);
-            track.clear_scheduled_note_off(pitch);
-        }
-    }
+    end_scheduled_notes(track, instrument, w);
     let rest = frames - w_frames;
     if rest > 0 {
         schedule_segment(
             track, instrument, note_offs, note_ons, 0, rest, w, false, tempo64, sr64,
         );
         sweep_note_offs(track, instrument, 0, rest, w);
+    }
+}
+
+/// Ends, at block offset `offset`, every note sounding from clip playback
+/// (a scheduled deadline). Live keys have none, so a held key keeps
+/// sounding.
+fn end_scheduled_notes(track: &TrackHandle, instrument: &mut dyn Instrument, offset: u32) {
+    for pitch in 0u8..128 {
+        if track.scheduled_note_off_sample(pitch) < i64::MAX {
+            instrument.note_off_at(pitch, 0, 0, offset, false);
+            track.mark_note_off(pitch);
+            track.clear_scheduled_note_off(pitch);
+        }
     }
 }
 
@@ -292,20 +308,18 @@ pub(super) fn schedule_segment(
                 && end_sample > seg_start
                 && !track.is_note_active(SAMPLE_CLIP_TRIGGER_NOTE);
             if ordinary_onset || catch_up_onset {
-                // How far into the sample this trigger begins: the clip's
-                // trim, plus — on a catch-up — how far past the clip's
-                // nominal start this segment already is.
-                let extra_beats = if catch_up_onset {
-                    ((seg_start as f64 / sr64 / 60.0 * tempo64) - note.start_beat as f64).max(0.0)
+                let elapsed_frames = if catch_up_onset {
+                    seg_start - start_sample
                 } else {
-                    0.0
+                    0
                 };
-                let offset_beats = note.trim_start_beats as f64 + extra_beats;
-                let offset_fraction = if note.natural_length_beats > 0.0 {
-                    (offset_beats / note.natural_length_beats as f64).clamp(0.0, 1.0) as f32
-                } else {
-                    0.0
-                };
+                let offset_fraction = sample_start_fraction(
+                    note,
+                    elapsed_frames,
+                    track.sample_frames.load(Ordering::Relaxed),
+                    tempo64,
+                    sr64,
+                );
                 if let Some(clap_instrument) = instrument
                     .as_any_mut()
                     .downcast_mut::<crate::clap_host::ClapInstrument>()
@@ -336,6 +350,35 @@ pub(super) fn schedule_segment(
     for &(pitch, velocity, offset) in note_ons.iter() {
         instrument.note_on_at(pitch, velocity, 0, offset, false);
     }
+}
+
+/// Where in the sample (a fraction of it, the Sampler's "Start Offset") a
+/// clip triggered `elapsed_frames` past its start begins: the clip's trim
+/// (a fraction of the sample's length, as the lane draws it), plus the
+/// time already played, in frames at the engine rate, which is the rate
+/// the loaded sample (`sample_frames` long) was resampled to. So entering
+/// a clip partway sounds exactly what playing it from its start would by
+/// then, at any tempo. With `sample_frames` unknown (0), the elapsed time
+/// is a fraction of the clip's natural length instead.
+fn sample_start_fraction(
+    note: &PlacedSampleNote,
+    elapsed_frames: i64,
+    sample_frames: u64,
+    tempo64: f64,
+    sr64: f64,
+) -> f32 {
+    if note.natural_length_beats <= 0.0 {
+        return 0.0;
+    }
+    let natural = note.natural_length_beats as f64;
+    let trim = note.trim_start_beats as f64 / natural;
+    let elapsed = elapsed_frames.max(0) as f64;
+    let played = if sample_frames > 0 {
+        elapsed / sample_frames as f64
+    } else {
+        elapsed / sr64 / 60.0 * tempo64 / natural
+    };
+    (trim + played).clamp(0.0, 1.0) as f32
 }
 
 /// Note-off sweep over one segment (see `schedule_segment`): every pitch

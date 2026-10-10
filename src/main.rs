@@ -2007,52 +2007,11 @@ impl eframe::App for SlimphonicApp {
         self.sync_routes_to_engine();
         // A Group's Mute or Solo reaches its members the same frame.
         self.recompute_daw_mutes();
-        // Read ahead of the `iter_mut` loop.
-        let sample_library = &self.sample_library;
-        let playhead_beats = self.playhead_beats;
         self.publish_midi_notes(beats_per_bar);
-        // Reloads are collected and applied after the loop
-        // (`reload_sample_track_instrument` needs `&mut self`).
-        let mut sample_reloads_needed: Vec<(usize, u64)> = Vec::new();
-        for (track_idx, track) in self.tracks.iter_mut().enumerate() {
+        for track in &mut self.tracks {
             track.track.set_muted(track.effective_muted());
-
-            if track.kind.supports_sample_clips() {
-                // Keep the hidden Sampler loaded with what the playhead needs
-                // next; skipped while its editor is open so auto-swapping
-                // doesn't fight the user.
-                if !track.show_editor {
-                    if let Some(desired_id) = desired_sample_for_track(
-                        &track.sample_instances,
-                        sample_library,
-                        playhead_beats,
-                    ) {
-                        if track.loaded_sample_id != Some(desired_id) {
-                            sample_reloads_needed.push((track_idx, desired_id));
-                        }
-                    }
-                }
-                track.track.set_sample_notes(
-                    track
-                        .sample_instances
-                        .iter()
-                        .map(|inst| audio::PlacedSampleNote {
-                            start_beat: inst.start_beat,
-                            length_beats: inst.length_beats(sample_library),
-                            trim_start_beats: inst.trim_start,
-                            natural_length_beats: sample_library
-                                .iter()
-                                .find(|c| c.id == inst.sample_id)
-                                .map(|c| c.natural_length_beats)
-                                .unwrap_or(0.0),
-                        })
-                        .collect(),
-                );
-            }
         }
-        for (track_idx, sample_id) in sample_reloads_needed {
-            self.reload_sample_track_instrument(track_idx, sample_id);
-        }
+        self.publish_sample_notes();
 
         // A deferred removal needs the next frame promptly.
         if !self.pending_track_removal.is_empty() || !self.retired_tracks.is_empty() {

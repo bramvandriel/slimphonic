@@ -141,6 +141,54 @@ impl SlimphonicApp {
         Some(sample_id)
     }
 
+    /// Once per frame: loads every Sample/Recording track's hidden Sampler
+    /// with the sample the playhead needs next (left alone while its
+    /// editor is open, so auto-swapping doesn't fight the user), then
+    /// publishes the track's placed clips. Loads first, so a new clip
+    /// reaches the audio thread with its sample already on the way.
+    pub(crate) fn publish_sample_notes(&mut self) {
+        let reloads: Vec<(usize, u64)> = self
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| track.kind.supports_sample_clips() && !track.show_editor)
+            .filter_map(|(track_idx, track)| {
+                crate::desired_sample_for_track(
+                    &track.sample_instances,
+                    &self.sample_library,
+                    self.playhead_beats,
+                )
+                .filter(|&desired| track.loaded_sample_id != Some(desired))
+                .map(|desired| (track_idx, desired))
+            })
+            .collect();
+        for (track_idx, sample_id) in reloads {
+            self.reload_sample_track_instrument(track_idx, sample_id);
+        }
+        let sample_library = &self.sample_library;
+        for track in &self.tracks {
+            if !track.kind.supports_sample_clips() {
+                continue;
+            }
+            track.track.set_sample_notes(
+                track
+                    .sample_instances
+                    .iter()
+                    .map(|inst| audio::PlacedSampleNote {
+                        start_beat: inst.start_beat,
+                        length_beats: inst.length_beats(sample_library),
+                        trim_start_beats: inst.trim_start,
+                        natural_length_beats: sample_library
+                            .iter()
+                            .find(|c| c.id == inst.sample_id)
+                            .map(|c| c.natural_length_beats)
+                            .unwrap_or(0.0),
+                    })
+                    .collect(),
+            );
+        }
+    }
+
     /// Decodes `sample_id`'s file into `track_idx`'s hidden Sampler and
     /// records it in `loaded_sample_id`; shared by the playhead-driven
     /// auto-preload and `set_sample_editor_target`. No-op if already loaded.
@@ -1039,3 +1087,6 @@ pub(crate) mod sample_clip_instance_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod playback_tests;

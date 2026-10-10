@@ -2935,6 +2935,7 @@ fn bench_note_scan() {
                     *base,
                     FRAMES,
                     None,
+                    false,
                     120.0,
                     48_000.0,
                 );
@@ -3172,6 +3173,7 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
 }
 
 mod engine_backend_tests;
+mod sample_clip_tests;
 
 /// A stereo signal that changes every frame (`left`/`right` of the frame
 /// index), added scaled by the render's gains as the CLAP/VST3 hosts do.
