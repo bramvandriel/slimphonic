@@ -378,6 +378,36 @@ lrwxrwxrwx  3.0 unx        5 bx stor 26-Oct-09 15:51 d/lnk
     );
 }
 
+/// An archiver that stores no Unix file type (Wolf Shaper's release zip): zipinfo shows `?`;
+/// a name ending in `/` is a directory, anything else a plain file.
+#[test]
+fn parse_unzip_list_reads_entries_without_a_file_type() {
+    let text = "\
+Archive:  w.zip
+Zip file size: 5089663 bytes, number of entries: 3
+?rwxr-xr-x  2.0 unx        0 b- stor 23-May-14 16:36 wolf-shaper.vst3/
+?rw-r--r--  2.0 unx  1844328 bl defN 23-May-14 16:36 wolf-shaper.clap
+?rw-r--r--  2.0 unx  1889352 bl defN 23-May-14 16:36 wolf-shaper.vst3/Contents/x86_64-linux/wolf-shaper.so
+3 files, 3733680 bytes uncompressed, 1 bytes compressed:  0.0%
+";
+    let got: Vec<_> = parse_unzip_list(text)
+        .iter()
+        .map(|m| (m.path.clone(), m.size, m.kind))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("wolf-shaper.vst3".to_string(), 0, MemberKind::Dir),
+            ("wolf-shaper.clap".to_string(), 1844328, MemberKind::File),
+            (
+                "wolf-shaper.vst3/Contents/x86_64-linux/wolf-shaper.so".to_string(),
+                1889352,
+                MemberKind::File
+            ),
+        ]
+    );
+}
+
 #[test]
 fn parse_ar_list_is_one_name_per_line() {
     let got = parse_ar_list("debian-binary\r\ncontrol.tar.xz\n\ndata.tar.xz\n");

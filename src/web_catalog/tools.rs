@@ -818,7 +818,14 @@ pub(crate) fn parse_unzip_list(text: &str) -> Vec<Member> {
         if members.len() >= MAX_LIST_ENTRIES {
             break;
         }
-        let Some(first) = line.split_whitespace().next().filter(|t| is_mode(t)) else {
+        // zipinfo prints `?` for the type of an entry whose archiver stored no Unix file type
+        // (Wolf Shaper's release zip): such an entry can't be a link or device, unzip writes
+        // it as a plain file, or a directory when its name ends in `/`.
+        let Some(first) = line
+            .split_whitespace()
+            .next()
+            .filter(|t| is_mode(t) || is_mode(&t.replacen('?', "-", 1)))
+        else {
             continue;
         };
         let Some((fields, rest)) = split_fields(line, 8) else {
@@ -827,7 +834,11 @@ pub(crate) fn parse_unzip_list(text: &str) -> Vec<Member> {
         let Ok(size) = fields[3].parse::<u64>() else {
             continue;
         };
-        let kind = kind_of_mode(first);
+        let kind = match first.as_bytes()[0] {
+            b'?' if rest.ends_with('/') => MemberKind::Dir,
+            b'?' => MemberKind::File,
+            _ => kind_of_mode(first),
+        };
         members.push(Member {
             path: trimmed_dir(rest, kind),
             size,
