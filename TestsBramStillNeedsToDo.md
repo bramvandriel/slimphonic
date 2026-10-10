@@ -1388,3 +1388,11 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   and sounds as one note.
 - [ ] No Accent knob and no MIDI-channels switch; the window is a bit
   narrower. Randomize gives a mix of dim, default and white cells.
+
+## Browser follow-ups (2026-10-10, evening)
+
+- [ ] Clips tab: "Schrittmacher" (template) and "Schrittmacher 1" start at
+  the same x as a MIDI clip's name; the ▦ sits where the colour dot sits
+  (weak grey for the template, the placing track's colour for a clip).
+- [ ] Instruments/Effects: right-click a Web-installed plugin that a track
+  uses: only Hide; remove it from the track: Hide and Uninstall.
