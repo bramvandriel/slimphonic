@@ -1079,3 +1079,138 @@ mod audio_settings_popup_tests {
         );
     }
 }
+
+impl SlimphonicApp {
+    /// Whether closing now would lose work: a saved project with changes
+    /// since its last save, or a never-saved session holding anything.
+    pub(crate) fn has_unsaved_work(&self) -> bool {
+        match &self.project_dir {
+            Some(_) => Some(self.dirty_fingerprint()) != self.last_saved_snapshot,
+            None => !self.tracks.is_empty() || !self.midi_library.is_empty(),
+        }
+    }
+
+    /// Closing the main window with unsaved work asks first: Save (then
+    /// quit), Quit without saving, or Cancel back to the app. A
+    /// never-saved project's Save opens Save As, after which the user
+    /// quits again. Once per frame from `update()`.
+    pub(crate) fn handle_quit_request(&mut self, ctx: &egui::Context) {
+        if self.smoke.is_some() {
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quit_allowed
+            && self.has_unsaved_work()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_dialog_open = true;
+        }
+        if !self.quit_dialog_open {
+            return;
+        }
+        let message = match &self.project_dir {
+            Some(_) => format!(
+                "\"{}\" has unsaved changes. Quit anyway?",
+                self.project_name
+            ),
+            None => "This project has never been saved. Quit anyway?".to_string(),
+        };
+        let Some(answer) = crate::ui::confirm_modal(
+            ctx,
+            "Quit Slimphonic",
+            &message,
+            &["Save", "Quit without saving", "Cancel"],
+            2,
+        ) else {
+            return;
+        };
+        self.quit_dialog_open = false;
+        match answer {
+            0 if self.project_dir.is_some() => match self.save_project() {
+                Ok(()) => self.quit_now(ctx),
+                Err(e) => self.status_message = Some(format!("Save failed: {e}")),
+            },
+            0 => {
+                self.folder_picker = Some(FolderPicker::new(PickerMode::SaveAs, None));
+                self.status_message =
+                    Some("Choose where to save the project, then quit again.".to_string());
+            }
+            1 => self.quit_now(ctx),
+            _ => {}
+        }
+    }
+
+    /// Closes the main window, past the unsaved-work question.
+    fn quit_now(&mut self, ctx: &egui::Context) {
+        self.quit_allowed = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+#[cfg(test)]
+mod quit_tests {
+    use crate::SlimphonicApp;
+    use eframe::egui;
+
+    fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, close: bool) -> egui::FullOutput {
+        let mut input = egui::RawInput::default();
+        if close {
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .events
+                .push(egui::ViewportEvent::Close);
+        }
+        ctx.run(input, |ctx| app.handle_quit_request(ctx))
+    }
+
+    fn cancels_close(output: &egui::FullOutput) -> bool {
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|v| v.commands.contains(&egui::ViewportCommand::CancelClose))
+    }
+
+    #[test]
+    fn an_empty_untitled_session_quits_unasked() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let ctx = egui::Context::default();
+        assert!(!app.has_unsaved_work());
+        assert!(!cancels_close(&frame(&mut app, &ctx, true)));
+        assert!(!app.quit_dialog_open);
+    }
+
+    #[test]
+    fn unsaved_work_asks_and_cancel_returns_to_the_app() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_empty_instrument_track();
+        assert!(app.has_unsaved_work());
+        let ctx = egui::Context::default();
+        assert!(cancels_close(&frame(&mut app, &ctx, true)));
+        assert!(app.quit_dialog_open);
+        // Escape is the dialog's Cancel: back to the app, still unsaved.
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        });
+        let _ = ctx.run(input, |ctx| app.handle_quit_request(ctx));
+        assert!(!app.quit_dialog_open && !app.quit_allowed);
+        assert!(cancels_close(&frame(&mut app, &ctx, true)), "asks again");
+    }
+
+    #[test]
+    fn a_saved_project_without_changes_quits_unasked() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_empty_instrument_track();
+        app.project_dir = Some(std::env::temp_dir());
+        app.mark_saved();
+        assert!(!app.has_unsaved_work());
+        app.add_empty_instrument_track();
+        assert!(app.has_unsaved_work());
+    }
+}

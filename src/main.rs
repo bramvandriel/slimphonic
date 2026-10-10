@@ -1255,6 +1255,10 @@ struct SlimphonicApp {
     /// The open project folder; `None` = scratch.
     project_dir: Option<PathBuf>,
     folder_picker: Option<ui::FolderPicker>,
+    /// The "unsaved changes, quit anyway?" dialog is showing.
+    quit_dialog_open: bool,
+    /// The user chose to quit: the next close goes through unasked.
+    quit_allowed: bool,
     /// Fingerprint of the state at the last save/new/open (see
     /// `dirty_fingerprint`).
     last_saved_snapshot: Option<u64>,
@@ -1489,6 +1493,8 @@ impl SlimphonicApp {
             duplicating_instance: None,
             project_dir: None,
             folder_picker: None,
+            quit_dialog_open: false,
+            quit_allowed: false,
             last_saved_snapshot: None,
             last_dirty_check: f64::NEG_INFINITY,
             sent_window_title: String::new(),
@@ -1673,6 +1679,7 @@ impl eframe::App for SlimphonicApp {
         fonts::sync_button_padding(ctx);
         fonts::set_probe_pixels_per_point(ctx.pixels_per_point());
         self.drive_smoke_run(ctx);
+        self.handle_quit_request(ctx);
         // Finish a track removal deferred last frame (its editor viewport
         // needed a frame to close).
         for id in std::mem::take(&mut self.pending_track_removal) {
