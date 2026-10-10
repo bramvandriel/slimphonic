@@ -490,6 +490,18 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] A never-saved session with a track: closing asks; "Save" opens Save As;
   save, then close again: quits unasked.
 
+### Samples start mid-clip (master, 2026-10-10)
+- [ ] Drop a long sample (minutes) on a Samples track, click the ruler well
+  inside the clip, press Play: it sounds at once from that point.
+- [ ] Drop it while playing with the playhead inside the new clip: it starts
+  sounding from the playhead within a moment, not at the next loop.
+- [ ] While a long clip plays, click the ruler forward and back inside it:
+  the audio jumps to the clicked spot each time (short release, no old part
+  playing on). MIDI clips also restart from the clicked spot on a seek.
+- [ ] Change the tempo after dropping the sample, then play mid-clip: it
+  sounds what playing through from the clip's start would by then (the drawn
+  waveform still uses the drop tempo; unchanged).
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
