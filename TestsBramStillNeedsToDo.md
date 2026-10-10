@@ -512,6 +512,15 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Unselected pills, waveform icons, black knob faces: enough contrast on
   the brighter pane? The Filters & Effects pane's slots use the same panes.
 
+### Plugin panel contrast (master, 2026-10-10)
+- [ ] Triadic Synth labels (level, pan, atk, cut, ...) as bright as Init/Load.
+- [ ] Knob rings thinner (1.5 px, as in the Mixer), as bright as the labels.
+- [ ] Off/FM/AM/RM and Off/LP/HP/BP: selected = accent fill with white text;
+  hover = a dark muted accent (like a selected track row), not bright grey.
+- [ ] The "wheel" toggle looks and behaves the same as those pills.
+- [ ] Other panels' accent-bordered pills (Drum Kit, effects) hover in the
+  muted accent too: fine?
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
