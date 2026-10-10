@@ -33,15 +33,33 @@ pub(crate) fn tab_pad_floor(ctx: &egui::Context, font: &egui::FontId) -> f32 {
 pub(crate) const TAB_STRIP_HEIGHT: f32 = 26.0;
 
 /// What `tab_strip` drew: one response per tab (for a context menu on a
-/// tab), which tab was clicked, and the baseline's place (tests).
+/// tab), which tab was clicked, and the baseline's place.
 pub(crate) struct TabStrip {
     pub responses: Vec<egui::Response>,
     pub clicked: Option<usize>,
-    #[cfg(test)]
+    /// The baseline's centre line.
     pub baseline_y: f32,
     /// The baseline's gap: the active tab's span.
     #[cfg(test)]
     pub gap: egui::Rangef,
+}
+
+/// The baseline's stroke width, for a caller painting up to its top edge.
+pub(crate) const TAB_STROKE_WIDTH: f32 = STROKE_WIDTH;
+
+/// How `tab_strip_styled` colours a strip and how far its baseline runs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TabStyle {
+    /// The open tab's label.
+    pub selected_label: egui::Color32,
+    /// The open tab's border.
+    pub selected_border: egui::Color32,
+    /// Every other tab's label and border.
+    pub other: egui::Color32,
+    /// The baseline.
+    pub line: egui::Color32,
+    /// The baseline's horizontal extent.
+    pub baseline: egui::Rangef,
 }
 
 /// Draws `labels` as a row of tabs `height` tall with `selected` open,
@@ -59,6 +77,26 @@ pub(crate) fn tab_strip(
     // What is left of the row: a heading drawn before the strip in the same
     // row has taken its share.
     let row = ui.available_rect_before_wrap();
+    let text = ui.visuals().text_color();
+    let style = TabStyle {
+        selected_label: accent.unwrap_or(text),
+        selected_border: text,
+        other: ui.visuals().weak_text_color(),
+        line: ui.visuals().weak_text_color(),
+        baseline: row.x_range(),
+    };
+    tab_strip_styled(ui, labels, selected, height, style)
+}
+
+/// `tab_strip` with its colours and baseline extent given: a strip on a fill of its own.
+pub(crate) fn tab_strip_styled(
+    ui: &mut egui::Ui,
+    labels: &[&str],
+    selected: usize,
+    height: f32,
+    style: TabStyle,
+) -> TabStrip {
+    let row = ui.available_rect_before_wrap();
     let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
     let pad = tab_pad(ui.ctx(), &font);
     let pad_floor = tab_pad_floor(ui.ctx(), &font);
@@ -66,14 +104,10 @@ pub(crate) fn tab_strip(
         .iter()
         .enumerate()
         .map(|(i, label)| {
-            let color = if i == selected {
-                ui.visuals().text_color()
+            let (text_color, color) = if i == selected {
+                (style.selected_label, style.selected_border)
             } else {
-                ui.visuals().weak_text_color()
-            };
-            let text_color = match accent {
-                Some(a) if i == selected => a,
-                _ => color,
+                (style.other, style.other)
             };
             (
                 ui.painter()
@@ -125,7 +159,7 @@ pub(crate) fn tab_strip(
         - STROKE_WIDTH / 2.0;
     let painter = ui.painter();
     let baseline_y = painter.round_to_pixel(bottom);
-    let line = egui::Stroke::new(STROKE_WIDTH, ui.visuals().weak_text_color());
+    let line = egui::Stroke::new(STROKE_WIDTH, style.line);
     let mut gap = egui::Rangef::NOTHING;
     let order = (0..tabs.len())
         .filter(|&i| i != selected)
@@ -152,7 +186,7 @@ pub(crate) fn tab_strip(
             gap = egui::Rangef::new(rect.left(), rect.right());
         }
     }
-    let (left, right) = (row.left(), row.right());
+    let (left, right) = (style.baseline.min, style.baseline.max);
     if gap == egui::Rangef::NOTHING {
         painter.hline(left..=right, baseline_y, line);
     } else {
@@ -163,7 +197,6 @@ pub(crate) fn tab_strip(
     TabStrip {
         responses: tabs.into_iter().map(|(_, r, ..)| r).collect(),
         clicked,
-        #[cfg(test)]
         baseline_y,
         #[cfg(test)]
         gap,

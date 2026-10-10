@@ -652,10 +652,13 @@ conversation, not ad hoc descriptions like "the left panel":
   its copy). A middle-drag pans the row; it reads the scroll area's
   real persisted id (StyleGuideAndTips section 20).
 - **Plugin wrapper window** (`ui/effects_ui.rs`, instrument and effect
-  editors alike): a bar of tabs at `TAB_STRIP_HEIGHT` (accent-coloured
-  label on the selected tab, drawn in front of its neighbours, no line
-  below and no separator before the buttons, glyphs from `icons`), then
-  the panel. Both wrappers take their tabs from `wrapper_first_tab`:
+  editors alike): a bar of tabs at `TAB_STRIP_HEIGHT` (the selected tab
+  drawn in front of its neighbours, no separator before the buttons,
+  glyphs from `icons`) on a light grey fill (`theme::wrapper_bar_fill`,
+  egui's label grey 140) from the window's top edge down to the tabs'
+  baseline, which runs edge to edge (`wrapper_tab_strip` on
+  `tab_strip_styled`); tab labels and bar labels are dark on it
+  (`bar_text`), buttons keep their own frames. Then the panel. Both wrappers take their tabs from `wrapper_first_tab`:
   "Native" (the plugin's own GUI) or "Slimphonic" (a bundled plugin's
   panel), then "Generic"; Generic alone for a plugin with neither. The
   effect wrapper's bar has the promoted Mix knob but no Bypass (that is

@@ -154,6 +154,12 @@ pub fn plain_text_color() -> Color32 {
     egui::Visuals::dark().widgets.inactive.fg_stroke.color
 }
 
+/// A plugin wrapper's bar behind its tabs and buttons: egui's grey for plain labels
+/// (140), so the bar stands out from the window below it.
+pub fn wrapper_bar_fill() -> Color32 {
+    egui::Visuals::dark().widgets.noninteractive.fg_stroke.color
+}
+
 static DAW_VISUALS: OnceLock<egui::Visuals> = OnceLock::new();
 
 /// The DAW's own chrome, set once globally.

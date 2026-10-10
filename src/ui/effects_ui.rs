@@ -16,7 +16,8 @@ use super::plugin_facts::{draw_facts_line, plugin_facts, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     adsr_cluster_format, adsr_indices, commit_control_edit, knob_control_ui, picker_popup,
-    right_aligned_knob, tab_strip, KnobFormat, KnobSize, PILL_HEIGHT, TAB_STRIP_HEIGHT,
+    right_aligned_knob, tab_strip_styled, KnobFormat, KnobSize, TabStyle, PILL_HEIGHT,
+    TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
@@ -638,6 +639,12 @@ fn wrapper_bar_panel(ctx: &egui::Context, id: &'static str) -> egui::TopBottomPa
         .show_separator_line(false)
 }
 
+/// A plain label on the wrapper bar's light fill (`theme::wrapper_bar_fill`), in the
+/// strip's dark: egui's label grey is the fill's own grey.
+fn bar_text(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).color(theme::palette().daw_panel_fill)
+}
+
 /// The first tab of every wrapper, instrument or effect alike: "Native" for a
 /// plugin's own GUI, "Slimphonic" for a bundled plugin's host-drawn panel, none
 /// (Generic alone) for a plugin with neither.
@@ -660,37 +667,70 @@ fn default_wrapper_tab(first_tab: Option<&str>) -> crate::WrapperTab {
     }
 }
 
+/// What `wrapper_tab_strip` drew: the tab clicked, and the bar's fill and baseline
+/// (only the tests read those).
+struct WrapperStrip {
+    clicked: Option<crate::WrapperTab>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    fill: egui::Rect,
+    #[cfg_attr(not(test), allow(dead_code))]
+    baseline: (egui::Rangef, f32),
+}
+
 /// The wrapper bar's tab strip every editor window draws: `first_label`
 /// (`wrapper_first_tab`) beside Generic, or Generic alone (permanently
-/// active) when there is no first view. Returns the tab clicked.
+/// active) when there is no first view. The bar stands out from the window:
+/// `theme::wrapper_bar_fill` from the window's top edge down to the baseline,
+/// and the baseline edge to edge, both over the bar panel's whole width
+/// (its clip rect), behind everything the bar draws after the strip.
 fn wrapper_tab_strip(
     ui: &mut egui::Ui,
     first_label: Option<&str>,
     effective: crate::WrapperTab,
-    accent: egui::Color32,
-) -> Option<crate::WrapperTab> {
-    match first_label {
-        Some(label) => {
-            let selected = usize::from(effective == crate::WrapperTab::Generic);
-            match tab_strip(
-                ui,
-                &[label, "Generic"],
-                selected,
-                TAB_STRIP_HEIGHT,
-                Some(accent),
-            )
-            .clicked
-            {
-                Some(0) => Some(crate::WrapperTab::Native),
-                Some(_) => Some(crate::WrapperTab::Generic),
-                None => None,
-            }
+) -> WrapperStrip {
+    // Painted once the baseline is known, but behind the tabs.
+    let fill_slot = ui.painter().add(egui::Shape::Noop);
+    let bar = ui.clip_rect();
+    // Dark on the light fill: the open tab and the line in the DAW's darkest grey, the
+    // other tabs in egui's button grey.
+    let dark = theme::palette().daw_panel_fill;
+    let style = TabStyle {
+        selected_label: dark,
+        selected_border: dark,
+        other: egui::Visuals::dark().widgets.inactive.weak_bg_fill,
+        line: dark,
+        baseline: bar.x_range(),
+    };
+    let (labels, selected): (Vec<&str>, usize) = match first_label {
+        Some(label) => (
+            vec![label, "Generic"],
+            usize::from(effective == crate::WrapperTab::Generic),
+        ),
+        None => (vec!["Generic"], 0),
+    };
+    let strip = tab_strip_styled(ui, &labels, selected, TAB_STRIP_HEIGHT, style);
+    let fill = egui::Rect::from_x_y_ranges(
+        bar.x_range(),
+        bar.top()..=strip.baseline_y - TAB_STROKE_WIDTH / 2.0,
+    );
+    ui.painter().set(
+        fill_slot,
+        egui::Shape::rect_filled(fill, 0.0, theme::wrapper_bar_fill()),
+    );
+    let clicked = strip.clicked.map(|i| {
+        if first_label.is_some() && i == 0 {
+            crate::WrapperTab::Native
+        } else {
+            crate::WrapperTab::Generic
         }
-        None => tab_strip(ui, &["Generic"], 0, TAB_STRIP_HEIGHT, Some(accent))
-            .clicked
-            .map(|_| crate::WrapperTab::Generic),
+    });
+    WrapperStrip {
+        clicked,
+        fill,
+        baseline: (bar.x_range(), strip.baseline_y),
     }
 }
+
 /// `egui::Frame::central_panel`'s default `inner_margin`; the wrapper's
 /// target size adds it back so the reserved content rect isn't too small.
 const CENTRAL_PANEL_MARGIN: f32 = 8.0;
@@ -1622,12 +1662,7 @@ fn draw_effect_editor_window(
             );
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                if let Some(tab) = wrapper_tab_strip(
-                    ui,
-                    first_tab,
-                    effective_tab,
-                    effect_accent(&slot.display_name),
-                ) {
+                if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab).clicked {
                     *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
                 }
                 if let (true, Some(owner)) = (slot.has_sidechain_port, owner_track_id) {
@@ -1667,7 +1702,7 @@ fn draw_effect_editor_window(
                         ui.memory_mut(|m| m.data.insert_temp(status_id, text));
                     }
                     if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
-                        ui.weak(status);
+                        ui.label(bar_text(status));
                     }
                 }
                 if host_panel_shown {
@@ -1841,7 +1876,7 @@ fn draw_sidechain_picker(
         SidechainSelection::Routed(t) => pick_text(t),
         SidechainSelection::NotRouted(t) => not_routed_text(t),
     };
-    ui.label("Sidechain:");
+    ui.label(bar_text("Sidechain:"));
     let combo = egui::ComboBox::from_id_salt(("sidechain_source", slot.id))
         .width(SIDECHAIN_COMBO_WIDTH)
         .truncate()
@@ -3309,7 +3344,7 @@ fn draw_instrument_window(
             wrapper_bar_global_menu(ui, "instrument_global_menu", menu_supported, &call_main);
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent) {
+                if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab).clicked {
                     *wrapper_tab = Some(tab);
                 }
                 // Alphanumeric keys reach the DAW's computer-keyboard-as-MIDI even while
@@ -3317,7 +3352,11 @@ fn draw_instrument_window(
                 // native GUI can steal that focus; our own panels are drawn in-process.
                 if gui_supported {
                     ui.add_space(6.0);
-                    ui.toggle_value(wrapper_keys_to_daw, format!("{} DAW", icons::KEYBOARD))
+                    // Framed even while off, so it reads on the bar's light fill.
+                    let keys = egui::Button::new(format!("{} DAW", icons::KEYBOARD))
+                        .selected(*wrapper_keys_to_daw);
+                    if ui
+                        .add(keys)
                         .on_hover_text(
                             "On: alphanumeric keys play this track from the \
                              computer keyboard, even while this window's own \
@@ -3325,7 +3364,11 @@ fn draw_instrument_window(
                              Off: alphanumeric keys go to the plugin's own GUI \
                              (e.g. to type into it).\n\
                              Space always goes to the DAW either way.",
-                        );
+                        )
+                        .clicked()
+                    {
+                        *wrapper_keys_to_daw = !*wrapper_keys_to_daw;
+                    }
                 }
                 if host_panel_shown {
                     ui.add_space(WRAPPER_BAR_GAP);
@@ -3370,7 +3413,7 @@ fn draw_instrument_window(
                         ui.memory_mut(|m| m.data.insert_temp(status_id, text));
                     }
                     if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
-                        ui.weak(status);
+                        ui.label(bar_text(status));
                     }
                 }
             });
@@ -4531,8 +4574,7 @@ mod wrapper_bar_tests {
             panel(ctx).show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(4.0);
-                    let accent = egui::Color32::from_rgb(200, 60, 60);
-                    wrapper_tab_strip(ui, Some("Slimphonic"), crate::WrapperTab::Native, accent);
+                    wrapper_tab_strip(ui, Some("Slimphonic"), crate::WrapperTab::Native);
                     ui.add_space(WRAPPER_BAR_GAP);
                     super::super::widgets::undo_redo_request(ui, true, true, false);
                     extra(ui);
@@ -4585,6 +4627,95 @@ mod wrapper_bar_tests {
     #[test]
     fn the_bar_is_two_points_taller_than_before() {
         assert_eq!(WRAPPER_BAR_HEIGHT, TAB_STRIP_HEIGHT + 6.0);
+    }
+
+    /// Filled rects with their fill, and horizontal lines as (left, right, y).
+    type BarShapes = (Vec<(egui::Rect, egui::Color32)>, Vec<(f32, f32, f32)>);
+
+    /// One frame of the bar in a 500 pt wide window: what the strip reports, the window,
+    /// and every filled rect and horizontal line it emitted.
+    fn bar_frame() -> (WrapperStrip, egui::Rect, BarShapes) {
+        let ctx = crate::fonts::context();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        let mut strip = None;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                wrapper_bar_panel(ctx, "bar").show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        strip = Some(wrapper_tab_strip(
+                            ui,
+                            Some("Slimphonic"),
+                            crate::WrapperTab::Native,
+                        ));
+                        ui.add_space(WRAPPER_BAR_GAP);
+                        super::super::widgets::undo_redo_request(ui, true, true, false);
+                    });
+                });
+            },
+        );
+        let mut fills = Vec::new();
+        let mut lines = Vec::new();
+        for shape in &out.shapes {
+            match &shape.shape {
+                egui::Shape::Rect(r) => fills.push((r.rect, r.fill)),
+                egui::Shape::LineSegment { points, stroke }
+                    if stroke.width > 0.0 && points[0].y == points[1].y =>
+                {
+                    lines.push((
+                        points[0].x.min(points[1].x),
+                        points[0].x.max(points[1].x),
+                        points[0].y,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        (strip.unwrap(), screen, (fills, lines))
+    }
+
+    #[test]
+    fn the_line_under_the_tabs_spans_the_whole_window() {
+        let (strip, screen, (_, lines)) = bar_frame();
+        let (span, y) = strip.baseline;
+        assert_eq!(span, screen.x_range(), "edge to edge");
+        let on_baseline: Vec<_> = lines.iter().filter(|l| l.2 == y).collect();
+        let left = on_baseline.iter().map(|l| l.0).fold(f32::MAX, f32::min);
+        let right = on_baseline.iter().map(|l| l.1).fold(f32::MIN, f32::max);
+        assert_eq!(
+            (left, right),
+            (screen.left(), screen.right()),
+            "{on_baseline:?}"
+        );
+    }
+
+    #[test]
+    fn the_grey_fill_runs_from_the_top_of_the_window_to_the_line() {
+        let (strip, screen, (fills, _)) = bar_frame();
+        let grey = theme::wrapper_bar_fill();
+        let fill = fills
+            .iter()
+            .find(|(_, c)| *c == grey)
+            .expect("the bar's fill")
+            .0;
+        assert_eq!(fill, strip.fill);
+        assert_eq!(fill.top(), screen.top(), "from the window's top edge");
+        assert_eq!(fill.x_range(), screen.x_range(), "edge to edge");
+        let (_, y) = strip.baseline;
+        assert_eq!(
+            fill.bottom(),
+            y - TAB_STROKE_WIDTH / 2.0,
+            "down to the line's top"
+        );
+        assert_eq!(grey, egui::Color32::from_gray(140));
+        // Painted behind the tabs and buttons: the first shape the bar emits after its
+        // panel frame.
+        let first_fill = fills.iter().position(|(_, c)| *c == grey).unwrap();
+        assert!(first_fill <= 1, "{fills:?}");
     }
 }
 
