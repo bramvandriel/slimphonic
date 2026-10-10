@@ -502,6 +502,16 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   sounds what playing through from the clip's start would by then (the drawn
   waveform still uses the drop tempo; unchanged).
 
+### Plugin panel colours (master, 2026-10-10)
+- [ ] Triadic Synth (and Luthier, Drum Kit, effects): panes a neutral grey
+  (#464646) on the dark window; separators inside them dark (#1B1B1B).
+- [ ] Knob rings: the full ring in the same grey as the labels, the accent arc
+  on top; still readable on the brighter pane?
+- [ ] Init / Load / arrows / Save in light grey text, not the accent, on every
+  synth.
+- [ ] Unselected pills, waveform icons, black knob faces: enough contrast on
+  the brighter pane? The Filters & Effects pane's slots use the same panes.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
