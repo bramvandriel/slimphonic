@@ -140,15 +140,17 @@ pub(crate) fn row_drop_target(
     on_lane: bool,
 ) -> Option<RowDropTarget> {
     let automation = track_kind == crate::TrackKind::Automation;
-    let bus = track_kind.is_bus_like();
     if let Some(accepted) = track_accepts_clip(track_kind, accepts_midi, payload) {
         return (on_lane && accepted).then_some(RowDropTarget::Lane);
     }
     match payload {
         DragPayload::Plugin(_) => (!automation).then_some(RowDropTarget::WholeRow),
-        DragPayload::Wav(_) if automation => None,
-        DragPayload::Wav(_) if !on_lane => Some(RowDropTarget::WholeRow),
-        DragPayload::Wav(_) => (!bus).then_some(RowDropTarget::Lane),
+        // A Browser sample lands only on a Samples or Recording track's
+        // lane (Bram 2026-10-10): never on an Instrument, Automation, Bus or
+        // Group row, where it used to load into the track's Sampler.
+        DragPayload::Wav(_) => {
+            (on_lane && track_kind.supports_sample_clips()).then_some(RowDropTarget::Lane)
+        }
         _ => None,
     }
 }
@@ -3060,21 +3062,25 @@ mod row_drop_target_tests {
     }
 
     #[test]
-    fn a_browser_sample_keeps_its_lane_and_header_behaviour() {
+    fn a_browser_sample_lands_only_on_a_samples_or_recording_lane() {
         let wav = DragPayload::Wav("a.wav".into());
-        assert_eq!(
-            row_drop_target(TrackKind::Sample, false, &wav, true),
-            Some(RowDropTarget::Lane)
-        );
-        assert_eq!(
-            row_drop_target(TrackKind::Instrument, true, &wav, false),
-            Some(RowDropTarget::WholeRow)
-        );
-        assert_eq!(row_drop_target(TrackKind::Bus, false, &wav, true), None);
-        assert_eq!(
-            row_drop_target(TrackKind::Bus, false, &wav, false),
-            Some(RowDropTarget::WholeRow)
-        );
+        for kind in [TrackKind::Sample, TrackKind::Recording] {
+            assert_eq!(
+                row_drop_target(kind, false, &wav, true),
+                Some(RowDropTarget::Lane)
+            );
+            assert_eq!(row_drop_target(kind, false, &wav, false), None);
+        }
+        for kind in [
+            TrackKind::Instrument,
+            TrackKind::Automation,
+            TrackKind::Bus,
+            TrackKind::Group,
+        ] {
+            for on_lane in [false, true] {
+                assert_eq!(row_drop_target(kind, true, &wav, on_lane), None, "{kind:?}");
+            }
+        }
     }
 }
 

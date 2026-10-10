@@ -489,8 +489,13 @@ impl SlimphonicApp {
                             self.loaded_clip = Some(ClipRef::Sample(sample_id));
                         }
                     }
-                } else {
-                    self.load_wav_as_sampler(idx, &path);
+                } else if let Some(track) = self.tracks.get(idx) {
+                    // `row_drop_target` never offers this; a sample belongs
+                    // on a Samples or Recording track.
+                    self.status_message = Some(format!(
+                        "{} isn't a Samples track: drop samples on a Samples track's lane.",
+                        track.name
+                    ));
                 }
             }
             DragPayload::Instance {
