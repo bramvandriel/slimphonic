@@ -524,10 +524,25 @@ impl SlimphonicApp {
         }
     }
 
+    /// Applies one frame of a generator editor window: its edits, then the generator its
+    /// own undo or redo yielded, and a message for the status bar.
+    pub(crate) fn apply_generator_window_output(
+        &mut self,
+        clip_id: u64,
+        output: crate::ui::generator_ui::WindowOutput,
+    ) {
+        self.apply_generator_edits(output.edits);
+        if let Some(generator) = output.from_history {
+            self.set_generator(clip_id, generator);
+        }
+        if output.status.is_some() {
+            self.status_message = output.status;
+        }
+    }
+
     /// Applies a generator the editor's own undo or redo yielded: sets and
     /// re-renders with an app checkpoint, but leaves the clip's history alone
     /// (`EditHistory::undo`/`redo` already did its bookkeeping).
-    #[cfg_attr(not(test), allow(dead_code))] // the generator editor's undo calls it
     pub(crate) fn set_generator(&mut self, clip_id: u64, generator: Generator) {
         let beats_per_bar = self.time_sig_num;
         let Some(index) = self

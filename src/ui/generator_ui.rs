@@ -1,0 +1,249 @@
+//! The editor window of a generator clip: dispatches on the generator's kind to that kind's
+//! panel (`schrittmacher_ui`), and holds what every kind's panel shares, the context the
+//! window hands it, the edits it returns, the measured window size and the editor's own
+//! undo. The panel never mutates the clip: it returns edits, applied after the viewport
+//! loop (`SlimphonicApp::apply_generator_edits`), because the clip is borrowed there.
+
+use std::sync::Mutex;
+
+use eframe::egui;
+
+use super::schrittmacher_ui;
+use crate::edit_history::UndoStep;
+use crate::midi_clip::MidiClip;
+use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, Phase};
+
+/// What the window knows that the panel cannot work out itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GeneratorPanelCtx {
+    /// The clip's own beat the song is at, through a placement that holds the playhead
+    /// (`song_content_beat`); `None` while stopped or outside every placement.
+    pub song_beat: Option<f32>,
+    /// The clip audition's cursor, in the clip's own beats. Wins over `song_beat`.
+    pub preview_beat: Option<f32>,
+    pub beats_per_bar: u32,
+    /// The colour the steps are drawn in: the placing track's.
+    pub accent: egui::Color32,
+}
+
+impl GeneratorPanelCtx {
+    /// The beat the step marker follows, if either transport is running.
+    pub(crate) fn marker_beat(&self) -> Option<f32> {
+        self.preview_beat.or(self.song_beat)
+    }
+}
+
+/// What one frame of a panel asks for.
+#[derive(Default)]
+pub(crate) struct PanelOutput {
+    pub edits: Vec<GeneratorEdit>,
+    /// Ctrl+Z / Ctrl+Y or the toolbar's buttons: the window steps the clip's history.
+    pub history_step: Option<UndoStep>,
+    /// A message for the status bar (a preset that loaded with warnings).
+    pub status: Option<String>,
+    /// What the panel drew, the union of its widgets: the window is sized from it.
+    pub size: egui::Vec2,
+}
+
+/// What the window does with a frame of its panel.
+#[derive(Default)]
+pub(crate) struct WindowOutput {
+    pub edits: Vec<GeneratorEdit>,
+    /// The generator the editor's own undo or redo yielded, to set without a new history
+    /// entry (`SlimphonicApp::set_generator`).
+    pub from_history: Option<Generator>,
+    pub status: Option<String>,
+}
+
+/// The panel of `clip`'s generator. Only ever called for a generator clip: the window
+/// dispatches on `clip.generator` before it gets here.
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    clip: &MidiClip,
+    ctx: &GeneratorPanelCtx,
+) -> PanelOutput {
+    debug_assert!(
+        clip.generator.is_some(),
+        "the generator editor was opened on a plain MIDI clip"
+    );
+    match &clip.generator {
+        Some(Generator::Schrittmacher(s)) => schrittmacher_ui::draw_panel(ui, clip, s, ctx),
+        None => PanelOutput::default(),
+    }
+}
+
+/// One frame of the editor window's body: the panel, then the history step it asked for.
+pub(crate) fn window_body(
+    ui: &mut egui::Ui,
+    clip: &mut MidiClip,
+    ctx: &GeneratorPanelCtx,
+) -> WindowOutput {
+    // Scrolls only if the user makes the window smaller than its measured size.
+    let panel = egui::ScrollArea::both()
+        .id_salt(("generator_editor_scroll", clip.id))
+        .auto_shrink([false, false])
+        .drag_to_scroll(false)
+        .show(ui, |ui| draw_panel(ui, clip, ctx))
+        .inner;
+    let from_history = panel.history_step.and_then(|step| step_history(clip, step));
+    WindowOutput {
+        edits: panel.edits,
+        from_history,
+        status: panel.status,
+    }
+}
+
+/// Steps the clip's generator history; the generator to set, if there was a step to take.
+pub(crate) fn step_history(clip: &mut MidiClip, step: UndoStep) -> Option<Generator> {
+    let current = clip.generator.clone()?;
+    match step {
+        UndoStep::Undo => clip.generator_history.undo(current),
+        UndoStep::Redo => clip.generator_history.redo(current),
+    }
+}
+
+/// The clip's own beat that `song_beat` falls on through one placement, `None` outside it.
+/// A clip-start generator plays its content from the placement's trim; a song-bars one
+/// plays the content at the song's own beat (`instance_notes` does the same), so the
+/// cycle is entered through the song beat alone.
+pub(crate) fn content_beat_at(
+    song_beat: f32,
+    start: f32,
+    trim: f32,
+    length: f32,
+    phase: Phase,
+) -> Option<f32> {
+    if song_beat < start || song_beat >= start + length {
+        return None;
+    }
+    Some(match phase {
+        Phase::ClipStart => song_beat - start + trim,
+        Phase::SongBars => song_beat,
+    })
+}
+
+/// `content_beat_at` through the first placement of `clip_id` that holds `song_beat`.
+pub(crate) fn song_content_beat(
+    tracks: &[crate::Track],
+    midi_library: &[MidiClip],
+    clip_id: u64,
+    song_beat: f32,
+    beats_per_bar: f32,
+) -> Option<f32> {
+    let phase = midi_library
+        .iter()
+        .find(|c| c.id == clip_id)?
+        .generator
+        .as_ref()?
+        .phase();
+    tracks
+        .iter()
+        .flat_map(|t| t.midi_instances.iter())
+        .filter(|i| i.midi_id == clip_id)
+        .find_map(|i| {
+            let length = i.effective_length(midi_library, beats_per_bar);
+            content_beat_at(song_beat, i.start_beat, i.trim_start, length, phase)
+        })
+}
+
+/// The window's inner size for a generator clip, at the window's scale. The panel is laid
+/// out once in a headless context with the app's fonts (StyleGuide sections 2 and 5) and
+/// the result kept per scale: the layout does not depend on a generator's values, every
+/// field has a fixed width.
+pub(crate) fn measured_window_size(kind: GeneratorKind) -> egui::Vec2 {
+    static CACHE: Mutex<Vec<(u32, GeneratorKind, egui::Vec2)>> = Mutex::new(Vec::new());
+    let scale = crate::fonts::probe_pixels_per_point();
+    let key = scale.to_bits();
+    if let Ok(cache) = CACHE.lock() {
+        if let Some(found) = cache.iter().find(|e| e.0 == key && e.1 == kind) {
+            return found.2;
+        }
+    }
+    let size = measured_window_size_in(crate::fonts::context_at(scale), kind);
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.push((key, kind, size));
+    }
+    size
+}
+
+/// [`measured_window_size`] in `ctx`: the panel's content plus the window's own central
+/// panel margin, and `MEASURED_SIZE_SAFETY_MARGIN` against float slack.
+pub(crate) fn measured_window_size_in(ctx: egui::Context, kind: GeneratorKind) -> egui::Vec2 {
+    let content = super::panel_probe::probe_frame_in(ctx, |ui| {
+        let mut clip = MidiClip::new(0, "probe".to_string());
+        clip.generator = Some(kind.init());
+        clip.rerender_generator(4);
+        let panel_ctx = GeneratorPanelCtx {
+            song_beat: None,
+            preview_beat: None,
+            beats_per_bar: 4,
+            accent: ui.visuals().selection.bg_fill,
+        };
+        draw_panel(ui, &clip, &panel_ctx).size
+    });
+    content
+        + egui::Vec2::splat(
+            2.0 * super::effects_ui::CENTRAL_PANEL_MARGIN
+                + super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN,
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clip_start_generator_enters_its_content_at_the_trim() {
+        assert_eq!(
+            content_beat_at(10.5, 8.0, 1.0, 4.0, Phase::ClipStart),
+            Some(3.5)
+        );
+        assert_eq!(content_beat_at(12.0, 8.0, 1.0, 4.0, Phase::ClipStart), None);
+        assert_eq!(content_beat_at(7.9, 8.0, 0.0, 4.0, Phase::ClipStart), None);
+    }
+
+    #[test]
+    fn a_song_bars_generator_plays_the_content_at_the_songs_own_beat() {
+        // The trim says nothing under song anchoring: only the song beat does.
+        assert_eq!(
+            content_beat_at(10.5, 8.0, 1.0, 4.0, Phase::SongBars),
+            Some(10.5)
+        );
+        assert_eq!(content_beat_at(12.0, 8.0, 1.0, 4.0, Phase::SongBars), None);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "plain MIDI clip")]
+    fn the_generator_panel_refuses_a_plain_clip() {
+        let clip = MidiClip::new(1, "Plain".to_string());
+        let ctx = GeneratorPanelCtx {
+            song_beat: None,
+            preview_beat: None,
+            beats_per_bar: 4,
+            accent: egui::Color32::WHITE,
+        };
+        let egui_ctx = egui::Context::default();
+        let _ = egui_ctx.run(Default::default(), |c| {
+            egui::CentralPanel::default().show(c, |ui| {
+                draw_panel(ui, &clip, &ctx);
+            });
+        });
+    }
+
+    #[test]
+    fn the_preview_beat_wins_over_the_songs() {
+        let ctx = GeneratorPanelCtx {
+            song_beat: Some(3.0),
+            preview_beat: Some(1.0),
+            beats_per_bar: 4,
+            accent: egui::Color32::WHITE,
+        };
+        assert_eq!(ctx.marker_beat(), Some(1.0));
+        let song_only = GeneratorPanelCtx {
+            preview_beat: None,
+            ..ctx
+        };
+        assert_eq!(song_only.marker_beat(), Some(3.0));
+    }
+}

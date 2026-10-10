@@ -11,6 +11,7 @@ mod reorder;
 mod row;
 
 use super::audio_input_ui::{self, InputDialogAction};
+use super::generator_ui;
 use super::list_click::{list_click, long_pressed, ListClick};
 use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
@@ -247,37 +248,6 @@ fn tracks_timeline_bars(loop_bars: f32, song_bars: f32) -> f32 {
 }
 
 /// Last frame's measured Tracks-pane layout, for tests only.
-/// Until the generator editor measures its own size.
-const GENERATOR_WINDOW_SIZE: egui::Vec2 = egui::vec2(700.0, 300.0);
-
-/// A generator clip's editor body; returns the edits it made, applied after the
-/// viewport loop because the clip is borrowed here. Placeholder until the
-/// Schrittmacher panel replaces it.
-fn draw_generator_panel(
-    ui: &mut egui::Ui,
-    clip: &crate::midi_clip::MidiClip,
-) -> Vec<crate::midi_generator::GeneratorEdit> {
-    ui.centered_and_justified(|ui| {
-        ui.label(generator_placeholder_text(clip));
-    });
-    Vec::new()
-}
-
-fn generator_placeholder_text(clip: &crate::midi_clip::MidiClip) -> String {
-    let Some(generator) = &clip.generator else {
-        return String::new();
-    };
-    let rows = match generator {
-        crate::midi_generator::Generator::Schrittmacher(s) => s.rows.len(),
-    };
-    format!(
-        "{} — {}: {rows} rows, cycle {} beats",
-        generator.kind().label(),
-        clip.name,
-        clip.loop_end
-    )
-}
-
 #[cfg(test)]
 #[derive(Clone)]
 pub(crate) struct TracksLayoutProbe {
@@ -2092,6 +2062,41 @@ impl SlimphonicApp {
             .clip_preview
             .as_ref()
             .map(|p| (p.clip_id, p.cursor_beat));
+        // A generator editor's context, worked out here because the loop below holds the
+        // library: the colour of the track placing it and where the song is in its content.
+        let generator_ctxs: std::collections::HashMap<u64, generator_ui::GeneratorPanelCtx> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll && c.generator.is_some())
+            .map(|c| {
+                let accent = tracks
+                    .iter()
+                    .find(|t| t.midi_instances.iter().any(|i| i.midi_id == c.id))
+                    .map(track_color)
+                    .unwrap_or_else(|| ctx.style().visuals.selection.bg_fill);
+                let song_beat = self.playing.then(|| {
+                    generator_ui::song_content_beat(
+                        tracks,
+                        &self.midi_library,
+                        c.id,
+                        self.playhead_beats,
+                        time_sig_num.max(1) as f32,
+                    )
+                });
+                let preview_beat = preview_beat_for
+                    .filter(|(id, _)| *id == c.id)
+                    .map(|(_, beat)| beat);
+                (
+                    c.id,
+                    generator_ui::GeneratorPanelCtx {
+                        song_beat: song_beat.flatten(),
+                        preview_beat,
+                        beats_per_bar: time_sig_num.clamp(1, 16),
+                        accent,
+                    },
+                )
+            })
+            .collect();
 
         let now = ctx.input(|i| i.time);
         let mut closed_ids: Vec<u64> = Vec::new();
@@ -2107,8 +2112,8 @@ impl SlimphonicApp {
             crate::midi_clip::MidiAutomationTarget,
             f32,
         )> = Vec::new();
-        // A generator editor's edits, for the same reason: applied after the loop.
-        let mut generator_edits: Vec<crate::midi_generator::GeneratorEdit> = Vec::new();
+        // A generator editor's output, for the same reason: applied after the loop.
+        let mut generator_outputs: Vec<(u64, generator_ui::WindowOutput)> = Vec::new();
         let mut open_midi_automation_editor_for: Vec<u64> = Vec::new();
         let mut remove_midi_automation_instance: Vec<(u64, u64)> = Vec::new();
         let mut ensure_default_midi_clip_automation: Vec<(
@@ -2144,7 +2149,7 @@ impl SlimphonicApp {
             let (title, size) = match &clip.generator {
                 Some(g) => (
                     format!("{} — {}", g.kind().label(), clip.name),
-                    GENERATOR_WINDOW_SIZE,
+                    generator_ui::measured_window_size(g.kind()),
                 ),
                 None => (format!("MIDI — {}", clip.name), egui::vec2(700.0, 560.0)),
             };
@@ -2182,8 +2187,9 @@ impl SlimphonicApp {
                 // live playback/MIDI input show up promptly.
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    if clip.generator.is_some() {
-                        generator_edits.extend(draw_generator_panel(ui, clip));
+                    if let Some(panel_ctx) = generator_ctxs.get(&midi_id) {
+                        generator_outputs
+                            .push((midi_id, generator_ui::window_body(ui, clip, panel_ctx)));
                         return;
                     }
                     // Which track's instrument this editor plays through; only
@@ -2338,7 +2344,9 @@ impl SlimphonicApp {
         for (id, name) in finalized_renames {
             self.finalize_midi_clip_rename(id, &name);
         }
-        self.apply_generator_edits(generator_edits);
+        for (clip_id, output) in generator_outputs {
+            self.apply_generator_window_output(clip_id, output);
+        }
         for (midi_id, target, beat) in place_new_midi_clip_automation {
             self.add_midi_clip_automation_at(
                 midi_id,

@@ -48,13 +48,16 @@ pub(crate) fn set_probe_pixels_per_point(ppp: f32) {
     PROBE_PIXELS_PER_POINT.store(ppp.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The scale `context()` measures at.
+pub(crate) fn probe_pixels_per_point() -> f32 {
+    f32::from_bits(PROBE_PIXELS_PER_POINT.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// A `Context` with the app's fonts and text sizes already applied, at the window's scale, so a
 /// headless pass measures text the way the window does. Panel probes and the width tests use it
 /// instead of `Context::default()`, which would measure egui's own face at its own sizes.
 pub(crate) fn context() -> egui::Context {
-    context_at(f32::from_bits(
-        PROBE_PIXELS_PER_POINT.load(std::sync::atomic::Ordering::Relaxed),
-    ))
+    context_at(probe_pixels_per_point())
 }
 
 /// `context` at an explicit scale.

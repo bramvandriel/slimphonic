@@ -736,7 +736,7 @@ fn wrapper_tab_strip(
 
 /// `egui::Frame::central_panel`'s default `inner_margin`; the wrapper's
 /// target size adds it back so the reserved content rect isn't too small.
-const CENTRAL_PANEL_MARGIN: f32 = 8.0;
+pub(super) const CENTRAL_PANEL_MARGIN: f32 = 8.0;
 
 /// The largest share of the monitor a wrapper window may take.
 const MAX_WRAPPER_SCREEN_SHARE: f32 = 0.9;

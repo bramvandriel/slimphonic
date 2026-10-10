@@ -15,6 +15,16 @@ pub(crate) const TICKS_PER_BEAT: u32 = 24;
 /// each track's note vector, so a polymeter's lcm must not grow unbounded.
 pub(crate) const CYCLE_CAP_BARS: u32 = 16;
 
+/// See [`GeneratorKind::preset_id`].
+pub(crate) const SCHRITTMACHER_PRESET_ID: &str = "com.slimphonic.generator.schrittmacher";
+
+/// Whether `plugin_id` names a generator rather than a plugin.
+pub(crate) fn is_generator_preset_id(plugin_id: &str) -> bool {
+    GeneratorKind::ALL
+        .iter()
+        .any(|k| k.preset_id() == plugin_id)
+}
+
 /// A MIDI clip's content when it is computed rather than drawn. One variant per
 /// generator kind; `render` is the whole contract.
 #[derive(Clone, PartialEq, Debug)]
@@ -42,6 +52,15 @@ impl GeneratorKind {
     pub(crate) fn default_name(self) -> &'static str {
         match self {
             GeneratorKind::Schrittmacher => "Schrittmacher",
+        }
+    }
+
+    /// The pseudo plugin id the generator's presets are filed under
+    /// (`presets.rs` keys everything on an id string): its factory folder is
+    /// `assets/presets/schrittmacher/`.
+    pub(crate) fn preset_id(self) -> &'static str {
+        match self {
+            GeneratorKind::Schrittmacher => SCHRITTMACHER_PRESET_ID,
         }
     }
 

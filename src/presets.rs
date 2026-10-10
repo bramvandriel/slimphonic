@@ -42,6 +42,8 @@ pub(crate) fn preset_extension(plugin_id: &str) -> &'static str {
         "luthier"
     } else if plugin_id == crate::BUNDLED_DRUMKIT_ID {
         "drumkit"
+    } else if plugin_id == crate::midi_generator::SCHRITTMACHER_PRESET_ID {
+        "schrittmacher"
     } else {
         "slimpreset"
     }
@@ -120,9 +122,12 @@ impl PresetFile {
 /// keeps which Key/Vel sliders are detached from their macro there, which
 /// replaying the param values alone can't reproduce; the Drum Kit its
 /// pads' samples (by absolute path, so a kit preset refers to the samples
-/// where they are, it doesn't copy them) and names.
+/// where they are, it doesn't copy them) and names. A generator has no
+/// params at all: its whole parameter set is the state (JSON).
 pub(crate) fn preset_carries_state(plugin_id: &str) -> bool {
-    plugin_id == crate::BUNDLED_LUTHIER_ID || plugin_id == crate::BUNDLED_DRUMKIT_ID
+    plugin_id == crate::BUNDLED_LUTHIER_ID
+        || plugin_id == crate::BUNDLED_DRUMKIT_ID
+        || crate::midi_generator::is_generator_preset_id(plugin_id)
 }
 
 /// The largest state blob a preset may carry, decoded. Far above any

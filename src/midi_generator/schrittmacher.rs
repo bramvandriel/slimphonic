@@ -224,13 +224,19 @@ impl Schrittmacher {
         }
     }
 
-    /// The soloed rows that are not muted if any row is soloed (mute wins inside
-    /// a solo set), else the unmuted ones.
-    fn audible_rows(&self) -> Vec<&Row> {
+    /// Whether row `i` sounds: the soloed rows that are not muted if any row is
+    /// soloed (mute wins inside a solo set), else the unmuted ones.
+    pub(crate) fn row_is_audible(&self, i: usize) -> bool {
         let any_solo = self.rows.iter().any(|r| r.solo);
         self.rows
-            .iter()
-            .filter(|r| !r.mute && (r.solo || !any_solo))
+            .get(i)
+            .is_some_and(|r| !r.mute && (r.solo || !any_solo))
+    }
+
+    fn audible_rows(&self) -> Vec<&Row> {
+        (0..self.rows.len())
+            .filter(|&i| self.row_is_audible(i))
+            .map(|i| &self.rows[i])
             .collect()
     }
 

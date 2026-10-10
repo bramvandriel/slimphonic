@@ -3,7 +3,6 @@
 //! state the first cell took. The bank senses the drag itself (`StyleGuideAndTips.md`
 //! section 19), so a drag started on a cell never falls through to a pane behind it.
 
-#![allow(dead_code)] // until the Schrittmacher panel draws it
 use super::*;
 use crate::midi_generator::schrittmacher::{Step, STEPS};
 use crate::midi_generator::GestureEdge;
