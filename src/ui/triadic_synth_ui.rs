@@ -242,70 +242,57 @@ pub(crate) fn measure_panel_size(
 /// content -- replaces the old horizontal "Osc N" heading that used to
 /// sit above the whole row (moved on request, so the row reads as one
 /// wide strip rather than a heading-topped card).
-fn osc_name_strip(ui: &mut egui::Ui, osc_num: usize) {
-    let accent = ui.visuals().selection.bg_fill;
-    let chars = [
+fn osc_name_chars(osc_num: usize) -> [char; 4] {
+    [
         'O',
         'S',
         'C',
         char::from_digit(osc_num as u32, 10).unwrap_or('?'),
-    ];
-    // An explicit, bounded column width (the widest glyph's own measured
-    // width), not `ui.vertical_centered` -- centering needs a known
-    // width to center *within*, and during the invisible width-
-    // measuring probe this row's own width is unbounded (`fixed_width:
-    // None`), so centering inflated this strip to egui's ~10,000pt
-    // fallback and ballooned the whole row -- the exact crash class
-    // `measured_size_is_finite_and_sane` exists to catch.
-    let width = chars
+    ]
+}
+
+fn osc_name_font() -> egui::FontId {
+    egui::FontId::proportional(crate::UI_FONT_SIZE)
+}
+
+/// Reserves the strip's width (its widest glyph) in the row; nothing is
+/// painted yet: [`paint_osc_name`] does, once the waveform grid's top is
+/// known. A horizontal row centres each item on the height it has so far,
+/// so the strip, placed first, can't find the grid's top by layout.
+fn reserve_osc_name(ui: &mut egui::Ui, osc_num: usize) -> egui::Rect {
+    let width = osc_name_chars(osc_num)
         .iter()
         .map(|ch| {
             ui.painter()
-                .layout_no_wrap(
-                    ch.to_string(),
-                    egui::FontId::proportional(crate::UI_FONT_SIZE),
-                    accent,
-                )
+                .layout_no_wrap(ch.to_string(), osc_name_font(), egui::Color32::WHITE)
                 .size()
                 .x
         })
         .fold(0.0_f32, f32::max);
-    // Centred in the row's height: the four glyphs' measured line height,
-    // half the rest above. The probe's unbounded height leaves it at the top.
-    let line_height = ui
-        .painter()
-        .layout_no_wrap(
-            "O".into(),
-            egui::FontId::proportional(crate::UI_FONT_SIZE),
-            accent,
-        )
-        .size()
-        .y;
-    let available = ui.available_height();
-    let top = if available.is_finite() && available < 4096.0 {
-        ((available - chars.len() as f32 * line_height) / 2.0).max(0.0)
-    } else {
-        0.0
-    };
-    // "OSC" in the plain text colour, the number in the accent.
+    ui.allocate_exact_size(egui::vec2(width, 0.0), egui::Sense::hover())
+        .0
+}
+
+/// "O S C n" one letter per line, centred on `strip`'s x, from `top`
+/// down: "OSC" in the weak text colour, the number in the accent.
+fn paint_osc_name(ui: &egui::Ui, strip: egui::Rect, top: f32, osc_num: usize) {
+    let accent = ui.visuals().selection.bg_fill;
     let grey = ui.visuals().weak_text_color();
-    ui.allocate_ui_with_layout(
-        egui::vec2(width, available),
-        egui::Layout::top_down(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add_space(top);
-            for (i, ch) in chars.into_iter().enumerate() {
-                let color = if i + 1 == chars.len() { accent } else { grey };
-                ui.label(
-                    egui::RichText::new(ch)
-                        .strong()
-                        .size(crate::UI_FONT_SIZE)
-                        .color(color),
-                );
-            }
-        },
-    );
+    let chars = osc_name_chars(osc_num);
+    let mut y = top;
+    for (i, ch) in chars.into_iter().enumerate() {
+        let color = if i + 1 == chars.len() { accent } else { grey };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(ch.to_string(), osc_name_font(), color);
+        let size = galley.size();
+        ui.painter().galley(
+            egui::pos2(strip.center().x - size.x / 2.0, y),
+            galley,
+            color,
+        );
+        y += size.y;
+    }
 }
 
 /// One oscillator's row: the 2x3 waveform-icon grid, a 2x2 grid of
@@ -338,7 +325,8 @@ fn draw_osc_row(
 /// now).
 fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     ui.horizontal(|ui| {
-        osc_name_strip(ui, osc_num);
+        let strip = reserve_osc_name(ui, osc_num);
+        let mut name_top = strip.top();
         ui.add_space((OSC_COLUMN_GAP - KNOB_SPACING).max(0.0));
         if let Some(wf) = find(c, &format!("Osc {osc_num} Waveform")) {
             let current = wf.value.get().round() as u8;
@@ -351,7 +339,7 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
             // the current waveform.
             // `Grid` defaults `min_col_width` to `interact_size.x`
             // (~40px), which padded the 24px icon columns apart.
-            egui::Grid::new((salt, "wfgrid", osc_num))
+            name_top = egui::Grid::new((salt, "wfgrid", osc_num))
                 .min_col_width(24.0)
                 .spacing(OSC_GRID_SPACING)
                 .show(ui, |ui| {
@@ -366,8 +354,13 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
                         }
                         ui.end_row();
                     }
-                });
+                })
+                .response
+                .rect
+                .top();
         }
+        // The name starts level with the waveform grid's top.
+        paint_osc_name(ui, strip, name_top, osc_num);
         // Top the ambient 4px spacing up to `OSC_KNOB_GAP` -- wider than
         // the name-strip/waveform gap, so the knob column (spelled-out
         // labels now) reads as clearly its own column.
@@ -851,6 +844,44 @@ mod osc_row_width_regression_probe {
         assert!(
             width < 300.0,
             "Osc row ballooned to the row's width instead of its own content: {width}px"
+        );
+    }
+
+    /// The OSC name strip starts at the waveform grid's top, in a row as
+    /// tall as a real one (the Unison row's height).
+    #[test]
+    fn the_osc_name_starts_at_the_waveform_grids_top() {
+        let controls = osc1_controls();
+        let ctx = crate::fonts::context();
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_osc_row(ui, &controls, 1, 1, 130.0, None);
+            });
+        });
+        let mut name_top = None;
+        let mut grid_top = f32::INFINITY;
+        let mut walk = vec![];
+        for clipped in &output.shapes {
+            walk.push(clipped.shape.clone());
+        }
+        while let Some(shape) = walk.pop() {
+            match shape {
+                egui::Shape::Vec(v) => walk.extend(v),
+                egui::Shape::Text(t) if t.galley.text() == "O" => name_top = Some(t.pos.y),
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - 24.0).abs() < 0.01
+                        && (r.rect.height() - PILL_HEIGHT).abs() < 0.01 =>
+                {
+                    grid_top = grid_top.min(r.rect.top());
+                }
+                _ => {}
+            }
+        }
+        let name_top = name_top.expect("the strip's O");
+        assert!(grid_top.is_finite(), "the waveform icons");
+        assert!(
+            (name_top - grid_top).abs() <= 1.0,
+            "OSC starts at {name_top}, the grid at {grid_top}"
         );
     }
 
