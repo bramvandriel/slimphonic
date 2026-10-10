@@ -1327,3 +1327,26 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   where their libraries / soundfonts / models come from.
 - [ ] After each install the plugin appears under Instruments or Effects
   and loads on a track (every one probed OK during the build).
+
+## Schrittmacher G4: the editor (2026-10-10)
+
+- [ ] Double-click a Schrittmacher clip: a window "Schrittmacher — name",
+  about 763×365 px, no scrollbars, three bars over eight rows. → Say if
+  anything is clipped or too wide at your scale.
+- [ ] Click cells (off → normal → accent → off) and drag-paint across
+  cells; while the song plays the step marker runs in time per row and
+  follows the audition cursor on Ctrl+Space.
+- [ ] Pulse → Gate: a run of lit steps draws as one bar and sounds as one
+  long note.
+- [ ] Pattern follows → "song bars", place the clip mid-bar, play: steps
+  stay on the song's bars; back on "clip start" they move with the clip.
+- [ ] Drag Len, Vel, Off, Accent; Ctrl+Z undoes a whole drag as one step,
+  Ctrl+Y redoes. Ctrl+Z in the main window is still the app's.
+- [ ] Right-click a bank: Copy / Paste / Clear; 🔧 menu: Nudge left/right,
+  Invert, Randomize (each click a new pattern), Copy, Paste, Clear.
+- [ ] Note field: type D#3 + Enter changes the row; H9 + Enter changes
+  nothing; scrolling over it steps by semitone.
+- [ ] Preset bar: Init, Load (Waterfall, Four-on-the-floor), Save; each one
+  undo step; a long preset name does not widen the window.
+- [ ] Mute dims a row's bank and its marker; Solo silences the others. →
+  Ear: a muted row inside a soloed set stays silent.
