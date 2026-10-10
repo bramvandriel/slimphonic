@@ -466,6 +466,20 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   Instrument, Samples, Recording, Automation and Group tracks start at
   exactly the same x as the ruler.
 
+### Triadic Synth tweaks round 2 (master, 2026-10-10)
+- [ ] OSC 1/2/3 strips centred vertically in their rows; "OSC" grey, the
+  number in the accent.
+- [ ] Mod: the wheel toggle and Amount knob clearly set apart (8 px) from
+  the Off/FM/AM/RM matrix (2 px gaps).
+- [ ] The Mod/Unison column and the right column are narrower; the Unison
+  labels sit closer to their knobs. Anything cramped or clipped now?
+- [ ] The LFO row is at the bottom of the right pane, below fade in/out and a
+  separator.
+- [ ] Hover atk/dec/sus/rel, cut/res/key, step/fine and FM/AM/RM, LP/HP/BP:
+  each shows its full name (Attack, Cutoff frequency, Key tracking, Ring
+  modulation, Low-pass, ...). The same holds in other panels using these
+  short labels.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
