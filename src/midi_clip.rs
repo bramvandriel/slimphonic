@@ -416,6 +416,38 @@ pub(crate) fn note_name(note: u8) -> String {
     format!("{}{octave}", NOTE_NAMES[note as usize % 12])
 }
 
+/// The inverse of `note_name`: "D#3", "C-1", "G9". Case-insensitive, flats
+/// ("Bb2") accepted as an input convenience; `None` for anything else or a
+/// result outside 0..=127.
+#[allow(dead_code)] // first caller is the generator editor (G4)
+pub(crate) fn parse_note_name(text: &str) -> Option<u8> {
+    let text = text.trim();
+    let mut chars = text.chars();
+    let base = match chars.next()?.to_ascii_uppercase() {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let rest = chars.as_str();
+    let (accidental, octave) = match rest.chars().next()? {
+        '#' => (1, &rest[1..]),
+        'b' => (-1, &rest[1..]),
+        _ => (0, rest),
+    };
+    let digits = octave.strip_prefix('-').unwrap_or(octave);
+    if digits.is_empty() || digits.len() > 2 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let octave: i32 = octave.parse().ok()?;
+    let note = (octave + 1) * 12 + base + accidental;
+    u8::try_from(note).ok().filter(|&n| n <= 127)
+}
+
 /// The `clap.note-name` entry covering `note`, if any; `key == -1`
 /// means every key, and the first match wins (so a specific key should
 /// be listed before a wildcard). Shared by the key-column labels and the
@@ -433,6 +465,28 @@ pub(crate) fn note_name_override(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_note_name_round_trips_note_name_for_every_note() {
+        for n in 0..=127u8 {
+            assert_eq!(parse_note_name(&note_name(n)), Some(n), "{}", note_name(n));
+        }
+    }
+
+    #[test]
+    fn parse_note_name_accepts_case_flats_and_spaces_and_rejects_junk() {
+        assert_eq!(parse_note_name("d#3"), Some(51));
+        assert_eq!(parse_note_name(" C4 "), Some(60));
+        assert_eq!(parse_note_name("Bb2"), Some(46));
+        assert_eq!(parse_note_name("C-1"), Some(0));
+        assert_eq!(parse_note_name("G9"), Some(127));
+        for junk in [
+            "", "C", "H3", "C#", "G#9", "C-2", "C 4", "C+4", "C##4", "4", "C4x", "60", "Cb-1",
+            "C100", "é4",
+        ] {
+            assert_eq!(parse_note_name(junk), None, "{junk:?}");
+        }
+    }
 
     #[test]
     fn note_name_matches_established_app_conventions() {

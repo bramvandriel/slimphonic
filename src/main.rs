@@ -42,6 +42,7 @@ mod metering;
 mod midi;
 mod midi_clip;
 mod midi_file;
+mod midi_generator;
 mod midi_sync;
 mod name_color;
 mod oversampling;

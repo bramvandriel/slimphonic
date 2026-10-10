@@ -1,0 +1,100 @@
+//! xorshift64* — a small deterministic RNG, so a caller can pin a seed in a
+//! test and no `rand` dependency is needed.
+
+#[derive(Clone, Copy, Debug)]
+pub struct XorShift64Star {
+    state: u64,
+}
+
+impl XorShift64Star {
+    /// A zero state would stay zero forever, so it is replaced by a fixed
+    /// odd constant.
+    pub fn new(seed: u64) -> Self {
+        Self {
+            state: if seed == 0 {
+                0x9E37_79B9_7F4A_7C15
+            } else {
+                seed
+            },
+        }
+    }
+
+    #[inline]
+    pub fn next_u64(&mut self) -> u64 {
+        let mut x = self.state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Uniform in `0..n` by multiply-shift (bias under 2^-32, harmless for a
+    /// step pattern); 0 when `n` is 0.
+    #[inline]
+    pub fn next_below(&mut self, n: u32) -> u32 {
+        (((self.next_u64() >> 32) * n as u64) >> 32) as u32
+    }
+
+    /// Uniform in `[0, 1)`, from the top 24 bits (an `f32` mantissa), so 1.0
+    /// can never come out.
+    #[inline]
+    pub fn next_f32(&mut self) -> f32 {
+        (self.next_u64() >> 40) as f32 * (1.0 / (1u32 << 24) as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_seed_gives_the_same_sequence() {
+        let mut a = XorShift64Star::new(42);
+        let mut b = XorShift64Star::new(42);
+        for _ in 0..1000 {
+            assert_eq!(a.next_u64(), b.next_u64());
+        }
+    }
+
+    #[test]
+    fn different_seeds_diverge() {
+        let mut a = XorShift64Star::new(1);
+        let mut b = XorShift64Star::new(2);
+        assert!((0..8).any(|_| a.next_u64() != b.next_u64()));
+    }
+
+    #[test]
+    fn a_zero_seed_does_not_get_stuck() {
+        let mut r = XorShift64Star::new(0);
+        assert!((0..8).any(|_| r.next_u64() != 0));
+    }
+
+    #[test]
+    fn next_below_stays_below_and_covers_the_range() {
+        let mut r = XorShift64Star::new(9);
+        let mut seen = [false; 7];
+        for _ in 0..1000 {
+            let x = r.next_below(7);
+            assert!(x < 7);
+            seen[x as usize] = true;
+        }
+        assert!(seen.iter().all(|&s| s));
+        assert_eq!(r.next_below(0), 0);
+        assert_eq!(r.next_below(1), 0);
+    }
+
+    #[test]
+    fn next_f32_stays_in_zero_to_one_and_is_roughly_uniform() {
+        let mut r = XorShift64Star::new(7);
+        let mut below_half = 0;
+        for _ in 0..10_000 {
+            let x = r.next_f32();
+            assert!((0.0..1.0).contains(&x));
+            if x < 0.5 {
+                below_half += 1;
+            }
+        }
+        assert!((4_800..5_200).contains(&below_half), "{below_half}");
+    }
+}
