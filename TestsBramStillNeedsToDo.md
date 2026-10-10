@@ -480,6 +480,16 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
   modulation, Low-pass, ...). The same holds in other panels using these
   short labels.
 
+### Quit with unsaved work (master, 2026-10-10)
+- [ ] Open a saved project, change something (title shows *), close the
+  window: "Quit Slimphonic" asks. Cancel (or Escape): back in the app.
+  Close again, "Save": saved and the app quits; reopen: the change is there.
+- [ ] Change again, close, "Quit without saving": quits; reopen: change gone.
+- [ ] A saved project without changes, or an empty new session: closes
+  without asking.
+- [ ] A never-saved session with a track: closing asks; "Save" opens Save As;
+  save, then close again: quits unasked.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
