@@ -212,9 +212,20 @@ pub fn bend(gain_db: f32, cap_db: f32, curve: f32) -> f32 {
     if curve == 0.0 {
         return gain_db;
     }
-    let p = (1.5 * curve).exp2();
+    bend_with(gain_db, cap_db, bend_exponent(curve))
+}
+
+/// The power `bend` raises the normalized gain to, for a nonzero `curve`; a caller that
+/// bends every hop computes it once per knob move instead.
+pub fn bend_exponent(curve: f32) -> f32 {
+    (1.5 * curve).exp2()
+}
+
+/// `bend` with its exponent already worked out.
+#[inline]
+pub fn bend_with(gain_db: f32, cap_db: f32, exponent: f32) -> f32 {
     let x = (gain_db.abs() / cap_db).min(1.0);
-    gain_db.signum() * cap_db * x.powf(p)
+    gain_db.signum() * cap_db * x.powf(exponent)
 }
 
 /// A band's linear gain: one target per hop, reached by a linear ramp over the next `HOP`

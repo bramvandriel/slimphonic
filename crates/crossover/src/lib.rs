@@ -28,6 +28,25 @@ fn band_coeffs(kind: FilterKind, freq_hz: f32, sample_rate: f32) -> BiquadCoeffs
     )
 }
 
+/// Both bands' coefficients at one (already clamped) frequency, computed once so a stereo
+/// pair does not repeat the trigonometry per channel.
+#[derive(Clone, Copy)]
+struct Tuning {
+    hz: f32,
+    lp: BiquadCoeffs,
+    hp: BiquadCoeffs,
+}
+
+impl Tuning {
+    fn for_freq(hz: f32, sample_rate: f32) -> Self {
+        Self {
+            hz,
+            lp: band_coeffs(FilterKind::LowPass, hz, sample_rate),
+            hp: band_coeffs(FilterKind::HighPass, hz, sample_rate),
+        }
+    }
+}
+
 /// One channel's LR4 split.
 #[derive(Clone, Copy)]
 pub struct Lr4Crossover {
@@ -55,11 +74,14 @@ impl Lr4Crossover {
         if hz == self.freq_hz {
             return;
         }
-        self.freq_hz = hz;
-        self.lp
-            .set_coeffs(band_coeffs(FilterKind::LowPass, hz, self.sample_rate));
-        self.hp
-            .set_coeffs(band_coeffs(FilterKind::HighPass, hz, self.sample_rate));
+        let tuning = Tuning::for_freq(hz, self.sample_rate);
+        self.apply(tuning);
+    }
+
+    fn apply(&mut self, t: Tuning) {
+        self.freq_hz = t.hz;
+        self.lp.set_coeffs(t.lp);
+        self.hp.set_coeffs(t.hp);
     }
 
     pub fn frequency(&self) -> f32 {
@@ -93,8 +115,13 @@ impl StereoLr4 {
     }
 
     pub fn set_frequency(&mut self, hz: f32) {
-        self.l.set_frequency(hz);
-        self.r.set_frequency(hz);
+        let hz = clamp_freq(hz, self.l.sample_rate);
+        if hz == self.l.freq_hz {
+            return;
+        }
+        let tuning = Tuning::for_freq(hz, self.l.sample_rate);
+        self.l.apply(tuning);
+        self.r.apply(tuning);
     }
 
     pub fn reset(&mut self) {

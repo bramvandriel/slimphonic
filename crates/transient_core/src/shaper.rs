@@ -3,7 +3,9 @@
 //! path per sample; all state lives in the struct, so blocks and event segments of any
 //! length, even under `HOP`, give the same output as one long block.
 
-use crate::blocks::{bend, detail_curve, BandGain, LevelHop, Signals, Speed, TransientDetector};
+use crate::blocks::{
+    bend_exponent, bend_with, detail_curve, BandGain, LevelHop, Signals, Speed, TransientDetector,
+};
 use crate::{ATTACK_CAP_DB, HOP, LOOKAHEAD_MS, SUSTAIN_CAP_DB};
 use crossover::StereoLr4;
 use dynamics_core::db_to_linear;
@@ -87,6 +89,9 @@ struct Derived {
     detail: f32,
     attack_curve: f32,
     release_curve: f32,
+    /// `bend`'s exponents for the two curves (unused while a curve is 0).
+    attack_exp: f32,
+    release_exp: f32,
     low: f32,
     drive: f32,
     dry_gain: f32,
@@ -96,20 +101,72 @@ struct Derived {
 
 impl Derived {
     fn from(p: &ShaperParams) -> Self {
+        let mut d = Self {
+            attack: 0.0,
+            sustain: 0.0,
+            detail: 0.0,
+            attack_curve: 0.0,
+            release_curve: 0.0,
+            attack_exp: 1.0,
+            release_exp: 1.0,
+            low: 0.0,
+            drive: 0.0,
+            dry_gain: 0.0,
+            wet_gain: 0.0,
+            out_gain: 0.0,
+        };
+        d.update(&ShaperParams::default(), p, true);
+        d
+    }
+
+    /// Recomputes only the values whose knob differs from `old` (all of them when `all`), so
+    /// a move of one knob costs one division, not the `exp`/`powf` of the others.
+    fn update(&mut self, old: &ShaperParams, p: &ShaperParams, all: bool) {
         let d = ShaperParams::default();
-        let (dry_gain, wet_gain) =
-            mix_law::dry_wet_gains(sane(p.mix_pct, 0.0, 100.0, d.mix_pct) / 100.0);
-        Self {
-            attack: sane(p.attack_pct, -100.0, 100.0, 0.0) / 100.0,
-            sustain: sane(p.sustain_pct, -100.0, 100.0, 0.0) / 100.0,
-            detail: sane(p.detail_pct, 0.0, 100.0, 0.0) / 100.0,
-            attack_curve: sane(p.attack_curve, -100.0, 100.0, 0.0) / 100.0,
-            release_curve: sane(p.release_curve, -100.0, 100.0, 0.0) / 100.0,
-            low: sane(p.low_pct, 0.0, 100.0, d.low_pct) / 100.0,
-            drive: sane(p.drive_pct, 0.0, 100.0, 0.0) / 100.0,
-            dry_gain,
-            wet_gain,
-            out_gain: db_to_linear(sane(p.output_db, -12.0, 12.0, 0.0)),
+        let changed = |a: f32, b: f32| all || a.to_bits() != b.to_bits();
+        if changed(old.attack_pct, p.attack_pct) {
+            self.attack = sane(p.attack_pct, -100.0, 100.0, 0.0) / 100.0;
+        }
+        if changed(old.sustain_pct, p.sustain_pct) {
+            self.sustain = sane(p.sustain_pct, -100.0, 100.0, 0.0) / 100.0;
+        }
+        if changed(old.detail_pct, p.detail_pct) {
+            self.detail = sane(p.detail_pct, 0.0, 100.0, 0.0) / 100.0;
+        }
+        if changed(old.attack_curve, p.attack_curve) {
+            self.attack_curve = sane(p.attack_curve, -100.0, 100.0, 0.0) / 100.0;
+            if self.attack_curve != 0.0 {
+                self.attack_exp = bend_exponent(self.attack_curve);
+            }
+        }
+        if changed(old.release_curve, p.release_curve) {
+            self.release_curve = sane(p.release_curve, -100.0, 100.0, 0.0) / 100.0;
+            if self.release_curve != 0.0 {
+                self.release_exp = bend_exponent(self.release_curve);
+            }
+        }
+        if changed(old.low_pct, p.low_pct) {
+            self.low = sane(p.low_pct, 0.0, 100.0, d.low_pct) / 100.0;
+        }
+        if changed(old.drive_pct, p.drive_pct) {
+            self.drive = sane(p.drive_pct, 0.0, 100.0, 0.0) / 100.0;
+        }
+        if changed(old.mix_pct, p.mix_pct) {
+            (self.dry_gain, self.wet_gain) =
+                mix_law::dry_wet_gains(sane(p.mix_pct, 0.0, 100.0, d.mix_pct) / 100.0);
+        }
+        if changed(old.output_db, p.output_db) {
+            self.out_gain = db_to_linear(sane(p.output_db, -12.0, 12.0, 0.0));
+        }
+    }
+
+    /// `blocks::bend` with the exponent cached: identity at curve 0.
+    #[inline]
+    fn bent(&self, gain: f32, cap: f32, curve: f32, exponent: f32) -> f32 {
+        if curve == 0.0 {
+            gain
+        } else {
+            bend_with(gain, cap, exponent)
         }
     }
 
@@ -120,11 +177,11 @@ impl Derived {
         if self.attack != 0.0 {
             let a = detail_curve(s.attack_db, self.detail);
             let ga = (self.attack * a).clamp(-ATTACK_CAP_DB, ATTACK_CAP_DB);
-            g += bend(ga, ATTACK_CAP_DB, self.attack_curve);
+            g += self.bent(ga, ATTACK_CAP_DB, self.attack_curve, self.attack_exp);
         }
         if self.sustain != 0.0 {
             let gs = (self.sustain * s.sustain_db).clamp(-SUSTAIN_CAP_DB, SUSTAIN_CAP_DB);
-            g += bend(gs, SUSTAIN_CAP_DB, self.release_curve);
+            g += self.bent(gs, SUSTAIN_CAP_DB, self.release_curve, self.release_exp);
         }
         g
     }
@@ -213,13 +270,19 @@ impl TransientShaper {
 
     /// Cheap when nothing changed; otherwise only what a value feeds is recomputed.
     pub fn set_params(&mut self, p: &ShaperParams) {
-        if *p == self.params {
+        self.apply_params(p, false);
+    }
+
+    /// `all` forces every derived value to be recomputed (the reference the partial path
+    /// must match bit for bit).
+    fn apply_params(&mut self, p: &ShaperParams, all: bool) {
+        if !all && *p == self.params {
             return;
         }
         let old = self.params;
         self.params = *p;
-        self.derived = Derived::from(p);
-        if p.speed != old.speed || p.release_ms != old.release_ms {
+        self.derived.update(&old, p, all);
+        if all || p.speed != old.speed || p.release_ms.to_bits() != old.release_ms.to_bits() {
             let hop_rate = self.sample_rate / HOP as f32;
             let release = sane(p.release_ms, 50.0, 1500.0, 300.0);
             self.detector_low
@@ -227,10 +290,15 @@ impl TransientShaper {
             self.detector_high
                 .set_times(FAST_ATTACK_MS.0, p.speed, release, hop_rate);
         }
-        if p.split_hz != old.split_hz {
+        if all || p.split_hz.to_bits() != old.split_hz.to_bits() {
             self.crossover
                 .set_frequency(sane(p.split_hz, 60.0, 1000.0, 250.0));
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_params_full(&mut self, p: &ShaperParams) {
+        self.apply_params(p, true);
     }
 
     /// Back to the start-up state: silence in the delay, filters, followers, gains.

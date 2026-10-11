@@ -808,3 +808,45 @@ fn write_drum_punch_listening_files() {
         wav_writer::write_wav_f32(&path, 2, SR as u32, &inter).unwrap();
     }
 }
+
+/// Partial recomputation (only the fields that moved) must equal recomputing everything.
+#[test]
+fn per_field_param_changes_match_full_recomputation() {
+    let x = standard_scene(0.0);
+    let mut rng = XorShift64Star::new(0xface);
+    let mut next = |lo: f32, hi: f32| lo + (hi - lo) * rng.next_f32();
+    let mut steps = Vec::new();
+    let mut cur = ShaperParams::default();
+    // Move one to three fields at a time, sometimes onto a curve of exactly 0.
+    for k in 0..40 {
+        for _ in 0..1 + k % 3 {
+            match next(0.0, 12.0) as u32 {
+                0 => cur.attack_pct = next(-100.0, 100.0),
+                1 => cur.sustain_pct = next(-100.0, 100.0),
+                2 => cur.detail_pct = next(0.0, 100.0),
+                3 => cur.release_ms = next(50.0, 1500.0),
+                4 => cur.attack_curve = if k % 4 == 0 { 0.0 } else { next(-100.0, 100.0) },
+                5 => cur.release_curve = if k % 5 == 0 { 0.0 } else { next(-100.0, 100.0) },
+                6 => cur.split_hz = next(60.0, 1000.0),
+                7 => cur.low_pct = next(0.0, 100.0),
+                8 => cur.drive_pct = next(0.0, 100.0),
+                9 => cur.mix_pct = next(0.0, 100.0),
+                10 => cur.output_db = next(-12.0, 12.0),
+                _ => cur.speed = [Speed::Sharp, Speed::Medium, Speed::Soft][k % 3],
+            }
+        }
+        steps.push(cur);
+    }
+    let seg = x.len() / steps.len();
+    let (mut partial, mut full) = (TransientShaper::new(SR), TransientShaper::new(SR));
+    for (i, params) in steps.iter().enumerate() {
+        partial.set_params(params);
+        full.set_params_full(params);
+        let range = i * seg..(i + 1) * seg;
+        let (mut pl, mut pr) = (x[range.clone()].to_vec(), x[range.clone()].to_vec());
+        let (mut fl, mut fr) = (pl.clone(), pr.clone());
+        partial.process_stereo(&mut pl, &mut pr);
+        full.process_stereo(&mut fl, &mut fr);
+        assert_eq!((pl, pr), (fl, fr), "step {i}");
+    }
+}
