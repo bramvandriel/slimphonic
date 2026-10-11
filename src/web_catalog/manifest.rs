@@ -829,8 +829,9 @@ mod tests {
             .filter(|e| e.score.editors_pick)
             .count();
         assert_eq!(
-            picks, 16,
-            "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick and Terrain"
+            picks, 19,
+            "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick, Terrain, \
+             BYOD, Chow Multi Tool and Chow Tape Model"
         );
         let experimental: Vec<_> = catalog
             .plugins
