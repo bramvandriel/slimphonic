@@ -8,31 +8,31 @@ audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=0
 latency 72
 params 14
-  #0 id=0 name="Attack" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
+  #0 id=0 name="Transient gain" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100%" / "+0%" / "+100%"
      text_to_value(text(default)) = 0.0
-  #1 id=1 name="Sustain" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
+  #1 id=1 name="Tail gain" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100%" / "+0%" / "+100%"
      text_to_value(text(default)) = 0.0
-  #2 id=2 name="Detail" module="" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
+  #2 id=2 name="Sensitivity" module="" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0%" / "0%" / "100%"
      text_to_value(text(default)) = 0.0
-  #3 id=3 name="Speed" module="" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Sharp" / "Sharp" / "Soft"
-     text_to_value(text(default)) = <refused>
-  #4 id=4 name="Release" module="" min=50.0 max=1500.0 default=150.0 flags=0x20 value=150.0
+  #3 id=3 name="Transient length" module="" min=2.0 max=30.0 default=3.0 flags=0x20 value=3.0
+     text min/default/max: "2.0 ms" / "3.0 ms" / "30.0 ms"
+     text_to_value(text(default)) = 3.0
+  #4 id=4 name="Tail length" module="" min=50.0 max=1500.0 default=150.0 flags=0x20 value=150.0
      text min/default/max: "50 ms" / "150 ms" / "1500 ms"
      text_to_value(text(default)) = 150.0
-  #5 id=5 name="Attack Curve" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
+  #5 id=5 name="Bite ↔ Round" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100%" / "+0%" / "+100%"
      text_to_value(text(default)) = 0.0
-  #6 id=6 name="Release Curve" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
+  #6 id=6 name="Drop ↔ Fade" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100%" / "+0%" / "+100%"
      text_to_value(text(default)) = 0.0
-  #7 id=7 name="Split" module="" min=60.0 max=1000.0 default=150.0 flags=0x20 value=150.0
+  #7 id=7 name="Low band freq" module="" min=60.0 max=1000.0 default=150.0 flags=0x20 value=150.0
      text min/default/max: "60 Hz" / "150 Hz" / "1000 Hz"
      text_to_value(text(default)) = 150.0
-  #8 id=8 name="Low" module="" min=0.0 max=100.0 default=60.0 flags=0x20 value=60.0
+  #8 id=8 name="Low band share" module="" min=0.0 max=100.0 default=60.0 flags=0x20 value=60.0
      text min/default/max: "0%" / "60%" / "100%"
      text_to_value(text(default)) = 60.0
   #9 id=9 name="Drive" module="" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
@@ -44,20 +44,20 @@ params 14
   #11 id=11 name="Output" module="" min=-12.0 max=12.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-12.0 dB" / "+0.0 dB" / "+12.0 dB"
      text_to_value(text(default)) = 0.0
-  #12 id=12 name="Link" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
+  #12 id=12 name="Auto level" module="" min=0.0 max=1.0 default=1.0 flags=0x21 value=1.0
      text min/default/max: "Off" / "On" / "On"
      text_to_value(text(default)) = <refused>
-  #13 id=13 name="Clip" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #13 id=13 name="Ceiling" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = <refused>
 state_default 120 bytes
     534e525401000000000000000000000000000000000000000000000000000000
-    00000000000000000000000000c0624000000000000000000000000000000000
+    00000000000008400000000000c0624000000000000000000000000000000000
     0000000000c062400000000000004e4000000000000000000000000000005940
     0000000000000000000000000000f03f0000000000000000
 state_after_first_min_last_max 120 bytes
     534e52540100000000000000000059c000000000000000000000000000000000
-    00000000000000000000000000c0624000000000000000000000000000000000
+    00000000000008400000000000c0624000000000000000000000000000000000
     0000000000c062400000000000004e4000000000000000000000000000005940
     0000000000000000000000000000f03f000000000000f03f
 process(silence) 1

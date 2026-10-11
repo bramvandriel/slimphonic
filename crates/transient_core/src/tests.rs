@@ -65,7 +65,7 @@ fn run_with(params: ShaperParams, input: &[f32]) -> Run {
 /// shipped defaults can change without moving these measurements.
 fn reference_params() -> ShaperParams {
     ShaperParams {
-        speed: Speed::Medium,
+        transient_ms: 8.0,
         release_ms: 300.0,
         split_hz: 250.0,
         low_pct: 50.0,
@@ -460,7 +460,7 @@ fn process_never_allocates() {
             q.attack_pct = (i as f32 * 7.0) % 100.0;
             q.drive_pct = 30.0;
             q.split_hz = 200.0 + i as f32 * 10.0;
-            q.speed = Speed::Soft;
+            q.transient_ms = 20.0;
             q.clip = i % 2 == 0;
         }));
         s.process_stereo(&mut l[at..end], &mut r[at..end]);
@@ -601,16 +601,12 @@ fn write_listening_file() {
         }),
         &song,
     );
-    for (name, speed) in [
-        ("sharp", Speed::Sharp),
-        ("medium", Speed::Medium),
-        ("soft", Speed::Soft),
-    ] {
+    for (name, ms) in [("sharp", 3.0), ("medium", 8.0), ("soft", 20.0)] {
         write(
             &format!("transient_speed_{name}_attack_plus100.wav"),
             p(|q| {
                 q.attack_pct = 100.0;
-                q.speed = speed;
+                q.transient_ms = ms;
             }),
             &song,
         );
@@ -661,7 +657,7 @@ fn drum_run(amount: f32, input: &[f32]) -> Vec<f32> {
 fn neutral_is_the_fixed_base_with_every_stage_at_zero() {
     let q = drum_punch_params(0.5);
     let base = ShaperParams {
-        speed: Speed::Sharp,
+        transient_ms: 3.0,
         release_ms: 150.0,
         split_hz: 150.0,
         low_pct: 60.0,
@@ -687,13 +683,13 @@ fn the_endpoints_match_the_table() {
     assert_eq!(hi.sustain_pct, -40.0);
     assert_eq!(hi.detail_pct, 60.0);
     assert_eq!(hi.attack_curve, -30.0);
-    assert_eq!((hi.release_ms, hi.speed), (150.0, Speed::Sharp));
+    assert_eq!((hi.release_ms, hi.transient_ms), (150.0, 3.0));
     let lo = drum_punch_params(0.0);
     assert_eq!(lo.attack_pct, -100.0);
     assert_eq!(lo.sustain_pct, 25.0);
     assert_eq!(lo.detail_pct, 0.0);
     assert_eq!(lo.attack_curve, 40.0);
-    assert_eq!((lo.release_ms, lo.speed), (250.0, Speed::Medium));
+    assert_eq!((lo.release_ms, lo.transient_ms), (250.0, 8.0));
     assert_eq!(drum_punch_params(7.0), hi);
     assert_eq!(drum_punch_params(-3.0), lo);
     for q in [hi, lo] {
@@ -844,7 +840,7 @@ fn per_field_param_changes_match_full_recomputation() {
                 8 => cur.drive_pct = next(0.0, 100.0),
                 9 => cur.mix_pct = next(0.0, 100.0),
                 10 => cur.output_db = next(-12.0, 12.0),
-                _ => cur.speed = [Speed::Sharp, Speed::Medium, Speed::Soft][k % 3],
+                _ => cur.transient_ms = [3.0, 8.0, 20.0][k % 3],
             }
         }
         steps.push(cur);

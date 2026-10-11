@@ -16,7 +16,7 @@ use clap_plugin_support::{
 };
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
-use transient_core::{ShaperParams, Speed, TransientShaper};
+use transient_core::{ShaperParams, TransientShaper};
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -28,7 +28,7 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 const PARAM_ATTACK: u32 = 0;
 const PARAM_SUSTAIN: u32 = 1;
 const PARAM_DETAIL: u32 = 2;
-const PARAM_SPEED: u32 = 3;
+const PARAM_TRANSIENT_LENGTH: u32 = 3;
 const PARAM_RELEASE: u32 = 4;
 const PARAM_ATTACK_CURVE: u32 = 5;
 const PARAM_RELEASE_CURVE: u32 = 6;
@@ -42,20 +42,20 @@ const PARAM_CLIP: u32 = 13;
 const PARAM_COUNT: u32 = 14;
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
-    ParamSpec::new("Attack", -100.0, 100.0, 0.0),
-    ParamSpec::new("Sustain", -100.0, 100.0, 0.0),
-    ParamSpec::new("Detail", 0.0, 100.0, 0.0),
-    ParamSpec::new("Speed", 0.0, 2.0, 0.0).stepped(),
-    ParamSpec::new("Release", 50.0, 1500.0, 150.0),
-    ParamSpec::new("Attack Curve", -100.0, 100.0, 0.0),
-    ParamSpec::new("Release Curve", -100.0, 100.0, 0.0),
-    ParamSpec::new("Split", 60.0, 1000.0, 150.0),
-    ParamSpec::new("Low", 0.0, 100.0, 60.0),
+    ParamSpec::new("Transient gain", -100.0, 100.0, 0.0),
+    ParamSpec::new("Tail gain", -100.0, 100.0, 0.0),
+    ParamSpec::new("Sensitivity", 0.0, 100.0, 0.0),
+    ParamSpec::new("Transient length", 2.0, 30.0, 3.0),
+    ParamSpec::new("Tail length", 50.0, 1500.0, 150.0),
+    ParamSpec::new("Bite \u{2194} Round", -100.0, 100.0, 0.0),
+    ParamSpec::new("Drop \u{2194} Fade", -100.0, 100.0, 0.0),
+    ParamSpec::new("Low band freq", 60.0, 1000.0, 150.0),
+    ParamSpec::new("Low band share", 0.0, 100.0, 60.0),
     ParamSpec::new("Drive", 0.0, 100.0, 0.0),
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
     ParamSpec::new("Output", -12.0, 12.0, 0.0),
-    ParamSpec::new("Link", 0.0, 1.0, 1.0).stepped(),
-    ParamSpec::new("Clip", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Auto level", 0.0, 1.0, 1.0).stepped(),
+    ParamSpec::new("Ceiling", 0.0, 1.0, 0.0).stepped(),
 ];
 
 const MAX_BLOCK_FRAMES: usize = 8192;
@@ -92,12 +92,7 @@ impl PluginParams for Shared {
                 format!("{value:+.0}%")
             }
             PARAM_DETAIL | PARAM_LOW | PARAM_DRIVE | PARAM_MIX => format!("{value:.0}%"),
-            PARAM_SPEED => match value.round() as i32 {
-                0 => "Sharp",
-                1 => "Medium",
-                _ => "Soft",
-            }
-            .to_string(),
+            PARAM_TRANSIENT_LENGTH => format!("{value:.1} ms"),
             PARAM_RELEASE => format!("{value:.0} ms"),
             PARAM_SPLIT => format!("{value:.0} Hz"),
             PARAM_OUTPUT => format!("{value:+.1} dB"),
@@ -121,16 +116,11 @@ impl AudioState {
     /// recomputes only what changed).
     fn apply_derived_state(&mut self, shared: &Shared) {
         let p = |id: u32| shared.params[id as usize].get();
-        let speed = match p(PARAM_SPEED).round() as i32 {
-            0 => Speed::Sharp,
-            1 => Speed::Medium,
-            _ => Speed::Soft,
-        };
         self.shaper.set_params(&ShaperParams {
             attack_pct: p(PARAM_ATTACK),
             sustain_pct: p(PARAM_SUSTAIN),
             detail_pct: p(PARAM_DETAIL),
-            speed,
+            transient_ms: p(PARAM_TRANSIENT_LENGTH),
             release_ms: p(PARAM_RELEASE),
             attack_curve: p(PARAM_ATTACK_CURVE),
             release_curve: p(PARAM_RELEASE_CURVE),

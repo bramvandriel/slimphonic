@@ -12,7 +12,12 @@
 //! `clap.latency` (`latency_samples()`, 72 at 48 kHz), or the kit lands late against the
 //! other tracks.
 
-use crate::{ShaperParams, Speed, TransientShaper};
+use crate::{ShaperParams, TransientShaper};
+
+/// The transient lengths the old Sharp and Medium speeds had: the far-up end of the knob and
+/// the far-down end.
+const SHARP_MS: f32 = 3.0;
+const MEDIUM_MS: f32 = 8.0;
 
 /// The fixed settings every amount shares; Attack, Sustain, Detail and Attack curve are the
 /// ones the knob moves. Split 150 Hz keeps a kick's fundamental out of the shaping and Low 60
@@ -21,7 +26,7 @@ const BASE: ShaperParams = ShaperParams {
     attack_pct: 0.0,
     sustain_pct: 0.0,
     detail_pct: 0.0,
-    speed: Speed::Sharp,
+    transient_ms: SHARP_MS,
     release_ms: 150.0,
     attack_curve: 0.0,
     release_curve: 0.0,
@@ -62,7 +67,7 @@ pub fn drum_punch_params(amount: f32) -> ShaperParams {
             attack_curve: 40.0 * s,
             // 150 ms at neutral, 250 ms at the far end.
             release_ms: 150.0 + 100.0 * s,
-            speed: Speed::Medium,
+            transient_ms: SHARP_MS + (MEDIUM_MS - SHARP_MS) * s,
             ..BASE
         }
     }

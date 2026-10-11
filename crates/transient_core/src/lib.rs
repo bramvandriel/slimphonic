@@ -14,8 +14,8 @@ pub mod drum_punch;
 mod shaper;
 
 pub use blocks::{
-    bend, bend_exponent, bend_with, detail_curve, AsymOnePole, BandGain, LevelHop, Signals, Speed,
-    TransientDetector,
+    bend, bend_exponent, bend_with, detail_curve, AsymOnePole, BandGain, LevelHop, Signals,
+    TransientDetector, TRANSIENT_MS_RANGE,
 };
 pub use drum_punch::{drum_punch_params, DrumPunch};
 pub use shaper::{ShaperParams, TransientShaper};

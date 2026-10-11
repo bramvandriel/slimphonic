@@ -125,20 +125,20 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
             bundled("slimphonic_transient_shaper", "transient_shaper.clap"),
             14,
             names(&[
-                "Attack",
-                "Sustain",
-                "Detail",
-                "Speed",
-                "Release",
-                "Attack Curve",
-                "Release Curve",
-                "Split",
-                "Low",
+                "Transient gain",
+                "Tail gain",
+                "Sensitivity",
+                "Transient length",
+                "Tail length",
+                "Bite ↔ Round",
+                "Drop ↔ Fade",
+                "Low band freq",
+                "Low band share",
                 "Drive",
                 "Mix",
                 "Output",
-                "Link",
-                "Clip",
+                "Auto level",
+                "Ceiling",
             ]),
         ),
     ];
@@ -1534,20 +1534,20 @@ mod transient_shaper_hosting_tests {
         let (mut effect, controls) = instantiate(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         let order = [
-            "Attack",
-            "Sustain",
-            "Detail",
-            "Speed",
-            "Release",
-            "Attack Curve",
-            "Release Curve",
-            "Split",
-            "Low",
+            "Transient gain",
+            "Tail gain",
+            "Sensitivity",
+            "Transient length",
+            "Tail length",
+            "Bite ↔ Round",
+            "Drop ↔ Fade",
+            "Low band freq",
+            "Low band share",
             "Drive",
             "Mix",
             "Output",
-            "Link",
-            "Clip",
+            "Auto level",
+            "Ceiling",
         ];
         assert_eq!(controls.len(), order.len());
         for (control, name) in controls.iter().zip(order) {
@@ -1564,9 +1564,8 @@ mod transient_shaper_hosting_tests {
         assert_eq!(text(0, 50.0).as_deref(), Some("+50%"));
         assert_eq!(text(1, -25.0).as_deref(), Some("-25%"));
         assert_eq!(text(2, 40.0).as_deref(), Some("40%"));
-        assert_eq!(text(3, 0.0).as_deref(), Some("Sharp"));
-        assert_eq!(text(3, 1.0).as_deref(), Some("Medium"));
-        assert_eq!(text(3, 2.0).as_deref(), Some("Soft"));
+        assert_eq!(text(3, 3.0).as_deref(), Some("3.0 ms"));
+        assert_eq!(text(3, 12.5).as_deref(), Some("12.5 ms"));
         assert_eq!(text(4, 300.0).as_deref(), Some("300 ms"));
         assert_eq!(text(5, -100.0).as_deref(), Some("-100%"));
         assert_eq!(text(7, 250.0).as_deref(), Some("250 Hz"));

@@ -4,7 +4,7 @@
 //! length, even under `HOP`, give the same output as one long block.
 
 use crate::blocks::{
-    bend_exponent, bend_with, detail_curve, BandGain, LevelHop, Signals, Speed, TransientDetector,
+    bend_exponent, bend_with, detail_curve, BandGain, LevelHop, Signals, TransientDetector,
 };
 use crate::{ATTACK_CAP_DB, HOP, LOOKAHEAD_MS, SUSTAIN_CAP_DB};
 use crossover::StereoLr4;
@@ -30,7 +30,8 @@ pub struct ShaperParams {
     pub sustain_pct: f32,
     /// 0..100 %
     pub detail_pct: f32,
-    pub speed: Speed,
+    /// 2..30 ms: the slow follower's attack, how long a rise still counts as a hit.
+    pub transient_ms: f32,
     /// 50..1500 ms
     pub release_ms: f32,
     /// -100..100
@@ -59,7 +60,7 @@ impl Default for ShaperParams {
             attack_pct: 0.0,
             sustain_pct: 0.0,
             detail_pct: 0.0,
-            speed: Speed::Sharp,
+            transient_ms: 3.0,
             release_ms: 150.0,
             attack_curve: 0.0,
             release_curve: 0.0,
@@ -239,13 +240,13 @@ impl TransientShaper {
             level_high: LevelHop::new(RMS_MS.0, sr),
             detector_low: TransientDetector::new(
                 FAST_ATTACK_MS.1,
-                params.speed,
+                params.transient_ms,
                 params.release_ms,
                 hop_rate,
             ),
             detector_high: TransientDetector::new(
                 FAST_ATTACK_MS.0,
-                params.speed,
+                params.transient_ms,
                 params.release_ms,
                 hop_rate,
             ),
@@ -290,13 +291,16 @@ impl TransientShaper {
         let old = self.params;
         self.params = *p;
         self.derived.update(&old, p, all);
-        if all || p.speed != old.speed || p.release_ms.to_bits() != old.release_ms.to_bits() {
+        if all
+            || p.transient_ms.to_bits() != old.transient_ms.to_bits()
+            || p.release_ms.to_bits() != old.release_ms.to_bits()
+        {
             let hop_rate = self.sample_rate / HOP as f32;
             let release = sane(p.release_ms, 50.0, 1500.0, 300.0);
             self.detector_low
-                .set_times(FAST_ATTACK_MS.1, p.speed, release, hop_rate);
+                .set_times(FAST_ATTACK_MS.1, p.transient_ms, release, hop_rate);
             self.detector_high
-                .set_times(FAST_ATTACK_MS.0, p.speed, release, hop_rate);
+                .set_times(FAST_ATTACK_MS.0, p.transient_ms, release, hop_rate);
         }
         if all || p.split_hz.to_bits() != old.split_hz.to_bits() {
             self.crossover

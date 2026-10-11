@@ -120,7 +120,7 @@ impl SlimphonicApp {
         if handle.effects.snapshot().is_empty() {
             return Err(format!("Reverb didn't load: {:?}", self.status_message));
         }
-        // Behind the Reverb, with its lookahead delay and Attack up, so the run covers a
+        // Behind the Reverb, with its lookahead delay and Transient gain up, so the run covers a
         // latency-reporting effect on the chain.
         let shaper = clap_host::plugins_in_file(Path::new(BUNDLED_TRANSIENT_SHAPER_PATH))
             .map_err(|e| format!("{BUNDLED_TRANSIENT_SHAPER_PATH}: {e}"))?
@@ -136,7 +136,7 @@ impl SlimphonicApp {
         let attack = slots
             .iter()
             .flat_map(|slot| slot.controls.iter())
-            .find(|c| c.has_name("Attack") && c.max() > 50.0 && c.min() < -50.0)
+            .find(|c| c.has_name("Transient gain") && c.max() > 50.0 && c.min() < -50.0)
             .ok_or_else(|| format!("Transient Shaper didn't load: {:?}", self.status_message))?;
         attack.value.set(50.0);
         let clip_id = self.next_midi_clip_id;
@@ -279,7 +279,10 @@ mod tests {
         assert_eq!(effects.len(), 2);
         assert_eq!(effects[0].display_name, "Reverb");
         assert_eq!(effects[1].display_name, "Transient Shaper");
-        let attack = effects[1].controls.iter().find(|c| c.has_name("Attack"));
+        let attack = effects[1]
+            .controls
+            .iter()
+            .find(|c| c.has_name("Transient gain"));
         assert_eq!(attack.map(|c| c.value.get()), Some(50.0));
         assert_eq!(track.midi_instances.len(), 2, "the song and a generator");
         let clip_id = track.midi_instances[0].midi_id;

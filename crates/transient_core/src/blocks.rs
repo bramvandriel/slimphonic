@@ -2,22 +2,15 @@
 
 use crate::{DEADBAND_DB, DETAIL_EPS_DB, FLOOR_DB, HOP, REF_DB};
 
-/// The attack window: how slowly the slow follower rises.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Speed {
-    Sharp,
-    #[default]
-    Medium,
-    Soft,
-}
+/// The range of the Transient length (the slow follower's attack time), in ms.
+pub const TRANSIENT_MS_RANGE: (f32, f32) = (2.0, 30.0);
 
-impl Speed {
-    pub fn slow_attack_ms(self) -> f32 {
-        match self {
-            Speed::Sharp => 3.0,
-            Speed::Medium => 8.0,
-            Speed::Soft => 20.0,
-        }
+/// A transient length forced into its range; NaN counts as 3 ms.
+fn sane_transient_ms(ms: f32) -> f32 {
+    if ms.is_nan() {
+        3.0
+    } else {
+        ms.clamp(TRANSIENT_MS_RANGE.0, TRANSIENT_MS_RANGE.1)
     }
 }
 
@@ -132,7 +125,7 @@ pub struct TransientDetector {
 }
 
 impl TransientDetector {
-    pub fn new(fast_attack_ms: f32, speed: Speed, release_ms: f32, hop_rate_hz: f32) -> Self {
+    pub fn new(fast_attack_ms: f32, transient_ms: f32, release_ms: f32, hop_rate_hz: f32) -> Self {
         let mut d = Self {
             f: AsymOnePole::new(1.0, 10.0, hop_rate_hz),
             s: AsymOnePole::new(1.0, 10.0, hop_rate_hz),
@@ -140,7 +133,7 @@ impl TransientDetector {
             h: AsymOnePole::new(1.0, 300.0, hop_rate_hz),
             primed: false,
         };
-        d.set_times(fast_attack_ms, speed, release_ms, hop_rate_hz);
+        d.set_times(fast_attack_ms, transient_ms, release_ms, hop_rate_hz);
         d
     }
 
@@ -149,14 +142,14 @@ impl TransientDetector {
     pub fn set_times(
         &mut self,
         fast_attack_ms: f32,
-        speed: Speed,
+        transient_ms: f32,
         release_ms: f32,
         hop_rate_hz: f32,
     ) {
         let fs_release = (release_ms / 10.0).clamp(10.0, 100.0);
         self.f.set_times(fast_attack_ms, fs_release, hop_rate_hz);
         self.s
-            .set_times(speed.slow_attack_ms(), fs_release, hop_rate_hz);
+            .set_times(sane_transient_ms(transient_ms), fs_release, hop_rate_hz);
         self.t.set_times(1.0, 50.0, hop_rate_hz);
         self.h.set_times(1.0, release_ms, hop_rate_hz);
     }
@@ -370,7 +363,7 @@ mod block_tests {
 
     #[test]
     fn detector_snaps_on_the_first_hop_and_reports_a_rise() {
-        let mut d = TransientDetector::new(1.0, Speed::Medium, 300.0, SR / HOP as f32);
+        let mut d = TransientDetector::new(1.0, 8.0, 300.0, SR / HOP as f32);
         assert_eq!(d.process_hop(-30.0), Signals::default());
         assert_eq!(d.process_hop(-30.0), Signals::default());
         let mut peak = 0.0f32;
@@ -379,7 +372,7 @@ mod block_tests {
         }
         assert!(peak > 5.0, "{peak}");
         // Below the floor nothing is reported.
-        let mut q = TransientDetector::new(1.0, Speed::Medium, 300.0, SR / HOP as f32);
+        let mut q = TransientDetector::new(1.0, 8.0, 300.0, SR / HOP as f32);
         q.process_hop(-110.0);
         for _ in 0..30 {
             assert_eq!(q.process_hop(-95.0), Signals::default());
