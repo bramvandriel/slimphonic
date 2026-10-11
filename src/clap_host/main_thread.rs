@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// The drum-pad extension's path getters' shape (`get_pad_path`,
+/// `get_unloaded_path`).
+type DrumPadStringGetter = unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32;
+
 /// The main-thread half of a hosted CLAP instance (an effect or an
 /// instrument): every `[main-thread]` call the host makes (`clap.gui`,
 /// param reads and adoption, state save and load, latency, note names,
@@ -586,28 +590,48 @@ impl ClapMainThread {
     /// missing or undecodable file), with the path the state named, via
     /// the drum-pad extension; empty for other plugins.
     pub fn unloaded_drum_pads(&self) -> Vec<(u32, String)> {
-        let Some(ext) = self.core.drumkit_pad_ext else {
-            return Vec::new();
-        };
-        let mut buf = vec![0u8; 1024];
         (0..CLAP_DRUMKIT_PAD_COUNT)
-            .filter_map(|pad| {
-                let get = |buf: &mut Vec<u8>| unsafe {
-                    ((*ext).get_unloaded_path)(
-                        self.core.plugin_ptr,
-                        pad,
-                        buf.as_mut_ptr(),
-                        buf.len() as u32,
-                    ) as usize
-                };
-                let mut len = get(&mut buf);
-                if len > buf.len() {
-                    buf.resize(len, 0);
-                    len = get(&mut buf).min(buf.len());
-                }
-                (len > 0).then(|| (pad, String::from_utf8_lossy(&buf[..len]).into_owned()))
-            })
+            .filter_map(|pad| Some((pad, self.unloaded_drum_pad_path(pad)?)))
             .collect()
+    }
+
+    /// The sample file pad `pad_index` plays, via the drum-pad extension;
+    /// `None` for an empty pad or another plugin.
+    pub fn drum_pad_path(&self, pad_index: u32) -> Option<String> {
+        self.drum_pad_string(pad_index, |ext| ext.get_pad_path)
+    }
+
+    /// The path the last `load_state` named for pad `pad_index` but
+    /// couldn't load; see `unloaded_drum_pads`.
+    pub fn unloaded_drum_pad_path(&self, pad_index: u32) -> Option<String> {
+        self.drum_pad_string(pad_index, |ext| ext.get_unloaded_path)
+    }
+
+    /// One of the drum-pad extension's path getters for `pad_index`, read
+    /// in full however long; `None` when it returns nothing.
+    fn drum_pad_string(
+        &self,
+        pad_index: u32,
+        getter: fn(&ClapPluginDrumkitPad) -> DrumPadStringGetter,
+    ) -> Option<String> {
+        let ext = self.core.drumkit_pad_ext?;
+        // SAFETY: the extension pointer lives as long as the plugin.
+        let get = getter(unsafe { &*ext });
+        let mut buf = vec![0u8; 1024];
+        let read = |buf: &mut Vec<u8>| unsafe {
+            get(
+                self.core.plugin_ptr,
+                pad_index,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            ) as usize
+        };
+        let mut len = read(&mut buf);
+        if len > buf.len() {
+            buf.resize(len, 0);
+            len = read(&mut buf).min(buf.len());
+        }
+        (len > 0).then(|| String::from_utf8_lossy(&buf[..len]).into_owned())
     }
 
     /// Overrides a pad's display name (the SFZ importer uses `.idf` names).

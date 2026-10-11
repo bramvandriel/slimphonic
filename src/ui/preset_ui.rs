@@ -329,20 +329,6 @@ fn step_and_load(
     loaded
 }
 
-/// The bar's height with nothing loaded, measured once: for a panel sized
-/// from constants rather than a layout pass (the Drum Kit's).
-pub(crate) fn preset_bar_height() -> f32 {
-    static HEIGHT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    super::panel_probe::measure_once(&HEIGHT, |ui| {
-        let target = PresetTarget {
-            plugin_id: "",
-            controls: &[],
-            host: None,
-        };
-        preset_bar(ui, &target, 0).height()
-    })
-}
-
 /// The arrow buttons' glyphs (checked present in egui's bundled fonts by
 /// `step_glyphs_are_in_the_font`).
 const PREVIOUS_GLYPH: &str = "\u{23F4}";

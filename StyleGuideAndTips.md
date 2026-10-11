@@ -272,6 +272,15 @@ the panel's own knobs were tuned narrower). Instead:
    shape also copied this part. `wrapper_size_for_native` (the sibling
    path for a plugin's own native `clap.gui` size) needs the identical
    add-back, for the identical reason — check both when adding a third.
+6. **A panel with an `egui::Grid` needs every pass of the probe frame.**
+   `ctx.run` runs the frame again when a widget asks for a second pass,
+   and a `Grid` sizes its columns on that second pass; the first comes
+   out narrower. `panel_probe::probe_frame`/`measure_once` draw only the
+   first pass (their closure is `FnOnce`), so the Drum Kit's pad grid
+   measured 65 px short there. Measure such a panel in a `ctx.run` whose
+   closure draws on every pass and keeps the last size
+   (`drumkit_ui::measure_panel_size`), and test the measured size against
+   a real frame's rect.
 
 ## 6. Specific egui gotchas worth remembering
 

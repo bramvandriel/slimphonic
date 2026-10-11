@@ -1134,7 +1134,21 @@ Letters are chronological. **Done** (`plans/done/`):
 - **N. Drum Kit** — 16 pads, choke groups, Glue/Warmth bus, SFZ/IDF
   import. One sample per pad, no velocity layers. Since 2026-10-01 the
   Warmth is `crates/warmth` (level-matched; the old `saturation::warm`
-  got up to +13 dB louder on pink noise).
+  got up to +13 dB louder on pink noise). Since 2026-10-11 every pad has
+  its own AHDSR (`crates/envelope`, eight params per pad appended after
+  the rest, state version 4; versions 2 and 3 load with the defaults),
+  whose defaults play exactly as before (proved bit for bit against the
+  old voice and the old binary): Attack/Hold/Decay/Sustain shape a
+  one-shot, Release only acts with "Note-off stops sample" on (0 cuts at
+  once, as before); choke groups still cut. Param events land on their
+  own frame. The panel: pads 10 % larger (61.6 px), the panes as tall as
+  the grid; Pad Settings has volume/pan/tune as one row of labelled
+  knobs, the sample's file name (from the pad extension's
+  `get_pad_path`; "(missing)" for an unloaded one) where the per-pad
+  Load Sample button was, then the envelope through the shared
+  `draw_adsr_knob_cluster`; the top button reads "Browse for sample N";
+  pad numbers in the panes' label grey; the window is measured from a
+  layout pass (`drumkit_ui::measure_panel_size`).
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
   hysteresis/hold state machine), Compressor (auto release) and Limiter
   (true peak, lookahead, dither); shared transfer-curve graph and
@@ -1708,9 +1722,10 @@ Letters are chronological. **Done** (`plans/done/`):
   redundant tests gone) and the physmod_core suite halved (Luthier D8).
   Still open: the 72 s recording-alignment test (`app_inputs/
   alignment_tests.rs`: shorter simulated time at a larger ppm, the long
-  one `#[ignore]`d), the Luthier panel id test, and the Sampler's and
-  Drum Kit's param changes landing on their own frame (the test is
-  committed `#[ignore]`d: both apply `PARAM_VALUE` at block start).
+  one `#[ignore]`d), the Luthier panel id test, and the Sampler's param
+  changes landing on their own frame (the test is committed `#[ignore]`d:
+  it applies `PARAM_VALUE` at block start; the Drum Kit's land on their
+  frame since 2026-10-11).
 - **20261007. Grouping and flexible track height** — Step 1 shipped
   (2026-10-08, master `3583b64`): multi-select with Shift/Ctrl and a block
   drag, persisted track ids and a hierarchy (`track_hierarchy.rs`, `app_

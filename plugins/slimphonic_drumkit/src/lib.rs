@@ -1,12 +1,16 @@
 //! The bundled Drum Kit, a CLAP instrument in Rust: 16 one-shot sample
 //! pads (MIDI notes 36..=51, pad 1 = note 36), each with volume/pan/
-//! tune/choke group, summed through Warmth (`warmth::Warmth`, level-matched) then
-//! Glue (`compressor`). No native GUI; `ui/drumkit_ui.rs` draws the
-//! panel. One sample per pad, no velocity layers (deferred). Note-off
-//! is per pad: a one-shot by default, or "Note-off stops sample" chokes
-//! it; a choke group or `CLAP_EVENT_NOTE_CHOKE` always stops it. Note
-//! events are bucketed by sample offset and rendered in segments;
-//! param events stay block-granular.
+//! tune/choke group and an AHDSR envelope (`crates/envelope`, through
+//! `resampling`'s voices), summed through Warmth (`warmth::Warmth`,
+//! level-matched) then Glue (`compressor`). No native GUI;
+//! `ui/drumkit_ui.rs` draws the panel. One sample per pad, no velocity
+//! layers (deferred). Note-off is per pad: a one-shot by default (the
+//! envelope's Attack, Hold, Decay and Sustain shape the hit, which plays
+//! until the sample ends), or "Note-off stops sample" releases it over
+//! the pad's Release (a Release of 0 cuts it at once); a choke group or
+//! `CLAP_EVENT_NOTE_CHOKE` always cuts it. Note and param events are
+//! bucketed by sample offset and the block rendered in segments between
+//! them, so each lands on its own frame.
 //!
 //! Real-time safety: every parameter is an atomic. A pad's sample is
 //! decoded on the main thread (`load_pad`) and handed to `process`
@@ -20,8 +24,8 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, stream_read_exact, stream_write_all, write_c_string, Instance,
-    ParamSpec, PluginInfo, PluginParams,
+    does_nothing, parse_leading_number, returns_true, stream_read_exact, stream_write_all,
+    write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
 use resampling::{playback_ratio, AdsrParams, InterpolationQuality, VoicePool};
 use rt_handoff::Mailbox;
@@ -48,7 +52,10 @@ const PAD_VOICE_CAPACITY: usize = 4;
 const PAD_VOICE_NOTE: u8 = 0;
 
 // Params: pad params are interleaved (`pad_index * 4 + slot`); Glue and
-// Warmth follow.
+// Warmth follow, then each pad's Note-Off Stops Sample, then each pad's
+// envelope (`ENVELOPE_BASE_ID + pad_index * 8 + slot`). Appended rather
+// than interleaved so the ids before them stay where older states put
+// them (`state_load`).
 
 const SLOT_VOLUME_DB: u32 = 0;
 const SLOT_PAN: u32 = 1;
@@ -60,7 +67,42 @@ const WARMTH_PARAM_ID: u32 = GLUE_PARAM_ID + 1;
 /// One bool param per pad, appended after `WARMTH_PARAM_ID`; see the
 /// module doc on note-off behavior.
 const CHOKE_ON_RELEASE_BASE_ID: u32 = WARMTH_PARAM_ID + 1;
-const TOTAL_PARAM_COUNT: u32 = CHOKE_ON_RELEASE_BASE_ID + PAD_COUNT as u32;
+/// Each pad's eight envelope params, in `ENVELOPE_SLOTS` order (the
+/// host's `ADSR_PARAM_NAMES` order, so its shared knob cluster finds
+/// them by name).
+const ENVELOPE_BASE_ID: u32 = CHOKE_ON_RELEASE_BASE_ID + PAD_COUNT as u32;
+const ENVELOPE_SLOTS_PER_PAD: u32 = 8;
+const TOTAL_PARAM_COUNT: u32 = ENVELOPE_BASE_ID + PAD_COUNT as u32 * ENVELOPE_SLOTS_PER_PAD;
+/// How many params a version 2 or 3 state holds: everything before the
+/// envelopes.
+const PARAM_COUNT_WITHOUT_ENVELOPES: u32 = ENVELOPE_BASE_ID;
+
+const ENV_ATTACK: u32 = 0;
+const ENV_ATTACK_TENSION: u32 = 1;
+const ENV_HOLD: u32 = 2;
+const ENV_DECAY: u32 = 3;
+const ENV_DECAY_TENSION: u32 = 4;
+const ENV_SUSTAIN: u32 = 5;
+const ENV_RELEASE: u32 = 6;
+const ENV_RELEASE_TENSION: u32 = 7;
+
+/// `(name, min, max, default)` per envelope slot. Times in milliseconds
+/// on the Sampler's ranges (what the shared knob cluster assumes). The
+/// defaults play a pad exactly as the Drum Kit did before it had an
+/// envelope: a 1 ms attack (`crates/envelope`'s shortest stage, which an
+/// Attack of 0 runs at), full level until the sample ends (Sustain 100 %,
+/// so the Decay is inaudible until Sustain comes down), and a Release of
+/// 0, which cuts a "Note-off stops sample" pad at once.
+const ENVELOPE_SLOTS: [(&str, f64, f64, f64); ENVELOPE_SLOTS_PER_PAD as usize] = [
+    ("Attack", 0.0, 32_000.0, 0.0),
+    ("Attack Tension", -1.0, 1.0, 0.0),
+    ("Hold", 0.0, 4_000.0, 0.0),
+    ("Decay", 0.0, 32_000.0, 50.0),
+    ("Decay Tension", -1.0, 1.0, 0.0),
+    ("Sustain", 0.0, 1.0, 1.0),
+    ("Release", 0.0, 32_000.0, 0.0),
+    ("Release Tension", -1.0, 1.0, 0.0),
+];
 
 const VOLUME_MIN_DB: f64 = -60.0;
 const VOLUME_MAX_DB: f64 = 12.0;
@@ -99,16 +141,38 @@ fn sample_display_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// `id`'s `(pad index, envelope slot)` when it is an envelope param.
+fn envelope_param(id: u32) -> Option<(usize, u32)> {
+    (ENVELOPE_BASE_ID..TOTAL_PARAM_COUNT)
+        .contains(&id)
+        .then(|| {
+            let offset = id - ENVELOPE_BASE_ID;
+            (
+                (offset / ENVELOPE_SLOTS_PER_PAD) as usize,
+                offset % ENVELOPE_SLOTS_PER_PAD,
+            )
+        })
+}
+
 /// Every parameter's description, by id: four per pad, Glue and Warmth,
-/// then each pad's Note-Off Stops Sample.
+/// each pad's Note-Off Stops Sample, then each pad's envelope.
 fn param_spec(id: u32) -> Option<ParamSpec> {
+    if let Some((pad, slot)) = envelope_param(id) {
+        let (name, min, max, default) = ENVELOPE_SLOTS[slot as usize];
+        let pad = pad + 1;
+        return Some(
+            ParamSpec::new("", min, max, default)
+                .with_name(format!("Pad {pad} {name}"))
+                .with_module(format!("Pad {pad}")),
+        );
+    }
     if id == GLUE_PARAM_ID {
         return Some(ParamSpec::new("Glue", 0.0, 100.0, 0.0));
     }
     if id == WARMTH_PARAM_ID {
         return Some(ParamSpec::new("Warmth", 0.0, 100.0, 0.0));
     }
-    if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
+    if (CHOKE_ON_RELEASE_BASE_ID..ENVELOPE_BASE_ID).contains(&id) {
         let pad = id - CHOKE_ON_RELEASE_BASE_ID + 1;
         // Not automatable — same reasoning as `SLOT_CHOKE_GROUP` below:
         // a structural playback-mode choice, not a performance knob.
@@ -156,9 +220,11 @@ struct PadParams {
     pan: AtomicF32,
     tune_semitones: AtomicF32,
     choke_group: AtomicF32,
-    /// `0.0` = one-shot (note-off is a no-op); `>= 0.5` = note-off chokes
-    /// this pad.
+    /// `0.0` = one-shot (note-off is a no-op); `>= 0.5` = note-off
+    /// releases this pad (`PadVoice::release`).
     choke_on_release: AtomicF32,
+    /// The envelope, in `ENVELOPE_SLOTS` order and units.
+    envelope: [AtomicF32; ENVELOPE_SLOTS_PER_PAD as usize],
 }
 
 impl PadParams {
@@ -169,6 +235,27 @@ impl PadParams {
             tune_semitones: AtomicF32::new(0.0),
             choke_group: AtomicF32::new(0.0),
             choke_on_release: AtomicF32::new(0.0),
+            envelope: std::array::from_fn(|slot| AtomicF32::new(ENVELOPE_SLOTS[slot].3 as f32)),
+        }
+    }
+
+    fn envelope_value(&self, slot: u32) -> f32 {
+        self.envelope[slot as usize].get()
+    }
+
+    /// The envelope a hit starts with, in seconds (the params are in
+    /// milliseconds).
+    fn envelope_params(&self) -> AdsrParams {
+        let secs = |slot| self.envelope_value(slot).max(0.0) / 1000.0;
+        AdsrParams {
+            attack_secs: secs(ENV_ATTACK),
+            attack_tension: self.envelope_value(ENV_ATTACK_TENSION),
+            hold_secs: secs(ENV_HOLD),
+            decay_secs: secs(ENV_DECAY),
+            decay_tension: self.envelope_value(ENV_DECAY_TENSION),
+            sustain_level: self.envelope_value(ENV_SUSTAIN).clamp(0.0, 1.0),
+            release_secs: secs(ENV_RELEASE),
+            release_tension: self.envelope_value(ENV_RELEASE_TENSION),
         }
     }
 }
@@ -220,24 +307,23 @@ impl PadVoice {
         let tuning_ratio = playback_ratio(0, 0, false, params.tune_semitones.get().round(), 0.0);
         let sample_rate_ratio = sample.sample_rate as f32 / sample_rate.max(1.0) as f32;
         let ratio = tuning_ratio * sample_rate_ratio;
-        // Near-instant attack (no click) then full sustain: a one-shot plays
-        // until the sample runs out.
-        let envelope = AdsrParams {
-            attack_secs: 0.001,
-            attack_tension: 0.0,
-            hold_secs: 0.0,
-            decay_secs: 0.0,
-            decay_tension: 0.0,
-            sustain_level: 1.0,
-            release_secs: 0.0,
-            release_tension: 0.0,
-        };
         self.voice_pool
-            .note_on(PAD_VOICE_NOTE, 0, ratio, envelope, velocity);
+            .note_on(PAD_VOICE_NOTE, 0, ratio, params.envelope_params(), velocity);
     }
 
     fn choke(&mut self) {
         self.voice_pool.choke(PAD_VOICE_NOTE);
+    }
+
+    /// A note-off on a "Note-off stops sample" pad: its hits fade over the
+    /// pad's Release, or stop at once for a Release of 0 (what every pad
+    /// did before it had an envelope).
+    fn release(&mut self, params: &PadParams) {
+        if params.envelope_value(ENV_RELEASE) > 0.0 {
+            self.voice_pool.note_off(PAD_VOICE_NOTE, true);
+        } else {
+            self.choke();
+        }
     }
 }
 
@@ -261,9 +347,11 @@ impl Drop for PadSwap {
     }
 }
 
-/// `AudioState::segments`' starting capacity, so a first busy block
-/// doesn't grow it on the audio thread.
-const SEGMENTS_CAPACITY: usize = 512;
+/// `AudioState::segments`' capacity: room for every param twice plus a
+/// busy block's notes, so a first busy block doesn't grow it on the audio
+/// thread. A param event past it lands at the block's start instead
+/// (`plugin_process`), so params never grow it.
+const SEGMENTS_CAPACITY: usize = 2 * TOTAL_PARAM_COUNT as usize + 512;
 
 /// One bucketed note event within a block, kept alongside its own
 /// sample offset (`AudioState::segments`) so the block renders in
@@ -274,6 +362,7 @@ enum PadEvent {
     NoteOn { pad_index: usize, velocity: f32 },
     NoteOff { pad_index: usize },
     ChokeAll,
+    Param { id: u32, value: f64 },
 }
 
 /// What both threads touch: atomics, per-pad mailboxes, and a `Mutex`
@@ -442,13 +531,16 @@ impl PluginParams for Shared {
 
     fn value(&self, id: u32) -> Option<f64> {
         let shared = self;
+        if let Some((pad, slot)) = envelope_param(id) {
+            return Some(shared.pads[pad].envelope_value(slot) as f64);
+        }
         if id == GLUE_PARAM_ID {
             return Some(shared.glue_amount.get() as f64);
         }
         if id == WARMTH_PARAM_ID {
             return Some(shared.warmth_amount.get() as f64);
         }
-        if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
+        if (CHOKE_ON_RELEASE_BASE_ID..ENVELOPE_BASE_ID).contains(&id) {
             let pad = shared.pads.get((id - CHOKE_ON_RELEASE_BASE_ID) as usize)?;
             return Some(pad.choke_on_release.get() as f64);
         }
@@ -465,6 +557,11 @@ impl PluginParams for Shared {
     fn set_value(&self, id: u32, value: f64) {
         let shared = self;
         let v = value as f32;
+        if let Some((pad, slot)) = envelope_param(id) {
+            let (_, min, max, _) = ENVELOPE_SLOTS[slot as usize];
+            shared.pads[pad].envelope[slot as usize].set(v.clamp(min as f32, max as f32));
+            return;
+        }
         if id == GLUE_PARAM_ID {
             shared.glue_amount.set(v.clamp(0.0, 100.0));
             return;
@@ -473,7 +570,7 @@ impl PluginParams for Shared {
             shared.warmth_amount.set(v.clamp(0.0, 100.0));
             return;
         }
-        if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
+        if (CHOKE_ON_RELEASE_BASE_ID..ENVELOPE_BASE_ID).contains(&id) {
             if let Some(pad) = shared.pads.get((id - CHOKE_ON_RELEASE_BASE_ID) as usize) {
                 pad.choke_on_release.set(if v >= 0.5 { 1.0 } else { 0.0 });
             }
@@ -494,9 +591,16 @@ impl PluginParams for Shared {
     }
 
     fn value_to_text(id: u32, value: f64) -> Option<String> {
+        if let Some((_, slot)) = envelope_param(id) {
+            return Some(match slot {
+                ENV_ATTACK | ENV_HOLD | ENV_DECAY | ENV_RELEASE => format!("{value:.1} ms"),
+                ENV_SUSTAIN => format!("{:.0}%", value * 100.0),
+                _ => format!("{value:+.2}"),
+            });
+        }
         Some(if id == GLUE_PARAM_ID || id == WARMTH_PARAM_ID {
             format!("{value:.0}%")
-        } else if (CHOKE_ON_RELEASE_BASE_ID..TOTAL_PARAM_COUNT).contains(&id) {
+        } else if (CHOKE_ON_RELEASE_BASE_ID..ENVELOPE_BASE_ID).contains(&id) {
             if value >= 0.5 {
                 "On".to_string()
             } else {
@@ -516,6 +620,16 @@ impl PluginParams for Shared {
                 }
                 _ => return None,
             }
+        })
+    }
+
+    /// The leading number, except Sustain, shown as a percent of its
+    /// `0..1` range, reads one back the same way.
+    fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        let value = parse_leading_number(text)?;
+        Some(match envelope_param(id) {
+            Some((_, ENV_SUSTAIN)) => value / 100.0,
+            _ => value,
         })
     }
 }
@@ -583,10 +697,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         out_l.fill(0.0);
         out_r.fill(0.0);
 
-        // Note events bucketed by sample offset, applied between render
-        // segments; `PARAM_VALUE` stays block-granular. `inst.segments` is
-        // always fully drained below, so it's already empty here on every
-        // call -- no separate clear needed.
+        // Note and param events bucketed by sample offset, applied between
+        // render segments. `inst.segments` is always fully drained below,
+        // so it's already empty here on every call -- no separate clear
+        // needed.
         if !proc.in_events.is_null() {
             let events = &*proc.in_events;
             let n = (events.size)(proc.in_events);
@@ -598,7 +712,20 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 match (*header).event_type {
                     CLAP_EVENT_PARAM_VALUE => {
                         let ev = &*(header as *const ClapEventParamValue);
-                        shared.set_value(ev.param_id, ev.value);
+                        if inst.segments.len() < inst.segments.capacity() {
+                            inst.segments.push((
+                                (*header).time,
+                                i,
+                                PadEvent::Param {
+                                    id: ev.param_id,
+                                    value: ev.value,
+                                },
+                            ));
+                        } else {
+                            // Never grown for a param: one past the
+                            // capacity lands at the block's start.
+                            shared.set_value(ev.param_id, ev.value);
+                        }
                     }
                     CLAP_EVENT_NOTE_ON => {
                         let ev = &*(header as *const ClapEventNote);
@@ -673,10 +800,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 // A no-op unless this pad's own "Note-off stops sample" is
                 // on — see this file's own top-of-file doc comment.
                 PadEvent::NoteOff { pad_index } => {
-                    if shared.pads[pad_index].choke_on_release.get() >= 0.5 {
-                        inst.pads[pad_index].choke();
+                    let params = &shared.pads[pad_index];
+                    if params.choke_on_release.get() >= 0.5 {
+                        inst.pads[pad_index].release(params);
                     }
                 }
+                PadEvent::Param { id, value } => shared.set_value(id, value),
                 PadEvent::ChokeAll => {
                     for pad in &mut inst.pads {
                         pad.choke();
@@ -934,6 +1063,30 @@ unsafe extern "C" fn drumkit_pad_set_name(
     })
 }
 
+/// Copies the path `pick` names for pad `pad_index` into `out`, as both
+/// path getters return theirs: up to `capacity` bytes, the full length
+/// returned, 0 for none.
+///
+/// # Safety
+/// `plugin` must be live; `out`, when not null, must hold `capacity` bytes.
+unsafe fn copy_pad_path(
+    plugin: *const ClapPlugin,
+    pad_index: u32,
+    out: *mut u8,
+    capacity: u32,
+    pick: fn(&PadInfo) -> Option<&str>,
+) -> u32 {
+    let info = Plugin::shared_of(plugin).pad_info();
+    let Some(path) = info.get(pad_index as usize).and_then(pick) else {
+        return 0;
+    };
+    if !out.is_null() {
+        let n = path.len().min(capacity as usize);
+        std::ptr::copy_nonoverlapping(path.as_ptr(), out, n);
+    }
+    path.len() as u32
+}
+
 unsafe extern "C" fn drumkit_pad_get_unloaded_path(
     plugin: *const ClapPlugin,
     pad_index: u32,
@@ -941,18 +1094,22 @@ unsafe extern "C" fn drumkit_pad_get_unloaded_path(
     capacity: u32,
 ) -> u32 {
     clap_abi::ffi_guard(0, || {
-        let info = Plugin::shared_of(plugin).pad_info();
-        let Some(path) = info
-            .get(pad_index as usize)
-            .and_then(|pad| pad.unloaded_path.as_deref())
-        else {
-            return 0;
-        };
-        if !out.is_null() {
-            let n = path.len().min(capacity as usize);
-            std::ptr::copy_nonoverlapping(path.as_ptr(), out, n);
-        }
-        path.len() as u32
+        copy_pad_path(plugin, pad_index, out, capacity, |pad| {
+            pad.unloaded_path.as_deref()
+        })
+    })
+}
+
+unsafe extern "C" fn drumkit_pad_get_pad_path(
+    plugin: *const ClapPlugin,
+    pad_index: u32,
+    out: *mut u8,
+    capacity: u32,
+) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        copy_pad_path(plugin, pad_index, out, capacity, |pad| {
+            pad.sample_path.as_deref()
+        })
     })
 }
 
@@ -960,6 +1117,7 @@ static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
     load_pad: drumkit_pad_load,
     set_pad_name: drumkit_pad_set_name,
     get_unloaded_path: drumkit_pad_get_unloaded_path,
+    get_pad_path: drumkit_pad_get_pad_path,
 };
 
 // clap.params
@@ -968,12 +1126,14 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
 // clap.state: magic + version + every param's f64 in id order + each
 // pad's sample path then its own name (each a u32 length + UTF-8, empty =
-// none). Version 2 had no names; it still loads, so older projects keep
-// their kits.
+// none). Version 3 had no envelopes and version 2 no names either; both
+// still load (their pads' envelopes at the defaults, which play as those
+// versions did), so older projects and presets keep their kits.
 
 const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
                                       // recognizable, unlikely-to-collide tag
-const STATE_VERSION: u32 = 3;
+const STATE_VERSION: u32 = 4;
+const STATE_VERSION_WITHOUT_ENVELOPES: u32 = 3;
 const STATE_VERSION_WITHOUT_NAMES: u32 = 2;
 
 /// Writes `text` as a u32 length plus its UTF-8 bytes.
@@ -1047,23 +1207,35 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         }
         let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
         let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
-        if magic != STATE_MAGIC
-            || (version != STATE_VERSION && version != STATE_VERSION_WITHOUT_NAMES)
-        {
-            return false; // an unrecognized/future format — decline rather than misread it
+        let saved_params = match version {
+            STATE_VERSION => TOTAL_PARAM_COUNT,
+            STATE_VERSION_WITHOUT_ENVELOPES | STATE_VERSION_WITHOUT_NAMES => {
+                PARAM_COUNT_WITHOUT_ENVELOPES
+            }
+            // An unrecognized/future format — decline rather than misread it.
+            _ => return false,
+        };
+        if magic != STATE_MAGIC {
+            return false;
         }
         for id in 0..TOTAL_PARAM_COUNT {
-            let mut buf = [0u8; 8];
-            if !stream_read_exact(stream, &mut buf) {
-                return false;
-            }
-            inst.set_value(id, f64::from_le_bytes(buf));
+            let value = if id < saved_params {
+                let mut buf = [0u8; 8];
+                if !stream_read_exact(stream, &mut buf) {
+                    return false;
+                }
+                f64::from_le_bytes(buf)
+            } else {
+                // Not in an older state: the default, which plays as it did.
+                param_spec(id).map_or(0.0, |spec| spec.default)
+            };
+            inst.set_value(id, value);
         }
         for pad_index in 0..PAD_COUNT {
             let Some(path_buf) = read_state_bytes(stream) else {
                 return false;
             };
-            let name = if version == STATE_VERSION {
+            let name = if version != STATE_VERSION_WITHOUT_NAMES {
                 let Some(name) = read_state_bytes(stream) else {
                     return false;
                 };
@@ -1880,9 +2052,8 @@ mod handoff_tests {
         assert_eq!(whole, split);
     }
 
-    /// The same with a param change: it should land on its own frame too.
+    /// The same with a param change: it lands on its own frame too.
     #[test]
-    #[ignore = "the Drum Kit applies every param event at the block's start, not on its frame"]
     fn mid_block_events_match_a_block_split_at_their_frames() {
         use clap_test_host::TimedEvent::{On, Param};
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1893,5 +2064,256 @@ mod handoff_tests {
             &[On(70, pad, 0.5), Param(190, SLOT_VOLUME_DB, -6.0)],
         );
         assert_eq!(whole, split);
+    }
+
+    /// An envelope change lands on its own frame: a hit after it in the
+    /// same block plays with the new envelope, one before it with the old.
+    #[test]
+    fn an_envelope_change_lands_on_its_own_frame() {
+        use clap_test_host::TimedEvent::{On, Param};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pad = FIRST_PAD_NOTE as i16;
+        let attack = envelope_id(0, ENV_ATTACK);
+        let (whole, split) = clap_test_host::whole_and_split(
+            kit_with_noise,
+            &[],
+            &[
+                On(30, pad, 0.8),
+                Param(60, attack, 40.0),
+                On(110, pad, 0.6),
+                Param(200, attack, 0.0),
+            ],
+        );
+        assert_eq!(whole, split);
+    }
+
+    fn envelope_id(pad: usize, slot: u32) -> u32 {
+        ENVELOPE_BASE_ID + pad as u32 * ENVELOPE_SLOTS_PER_PAD + slot
+    }
+
+    fn set_param(plugin: &clap_test_host::TestPlugin, id: u32, value: f64) {
+        // SAFETY: nothing processes this instance while it's written here.
+        unsafe { super::Plugin::shared_of(plugin.ptr()).set_value(id, value) };
+    }
+
+    /// What every hit played with before pads had an envelope.
+    const PRE_ENVELOPE_ADSR: AdsrParams = AdsrParams {
+        attack_secs: 0.001,
+        attack_tension: 0.0,
+        hold_secs: 0.0,
+        decay_secs: 0.0,
+        decay_tension: 0.0,
+        sustain_level: 1.0,
+        release_secs: 0.0,
+        release_tension: 0.0,
+    };
+
+    /// Pad 1 of `kit_with_noise` hit at velocity 0.8 in block 0 and, when
+    /// `off_at` is `Some((block, frame))`, released there, over `blocks`
+    /// 256-frame blocks: the kit's left channel, and the same hit rendered
+    /// straight through a `VoicePool` with `PRE_ENVELOPE_ADSR`, a note-off
+    /// choking it as the kit's did before it had an envelope.
+    fn kit_and_pre_envelope_render(
+        blocks: usize,
+        choke_on_release: bool,
+        off_at: Option<(usize, u32)>,
+    ) -> (Vec<f32>, Vec<f32>) {
+        use clap_test_host::TimedEvent::{Off, On};
+        let plugin = kit_with_noise();
+        set_param(
+            &plugin,
+            CHOKE_ON_RELEASE_BASE_ID,
+            if choke_on_release { 1.0 } else { 0.0 },
+        );
+        // SAFETY: nothing processes this instance while it's read here.
+        let sample = unsafe { super::Plugin::audio_of(plugin.ptr()) }.pads[0]
+            .sample
+            .clone()
+            .unwrap();
+        let channel = |channel| sample_asset::SampleAssetChannel {
+            asset: &sample,
+            channel,
+        };
+        let mut reference = VoicePool::new(PAD_VOICE_CAPACITY, 48_000.0);
+        let ratio = playback_ratio(0, 0, false, 0.0, 0.0);
+        reference.note_on(PAD_VOICE_NOTE, 0, ratio, PRE_ENVELOPE_ADSR, 0.8);
+
+        let pad = FIRST_PAD_NOTE as i16;
+        let (mut kit, mut old) = (Vec::new(), Vec::new());
+        for block in 0..blocks {
+            let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+            let off = off_at.filter(|(b, _)| *b == block).map(|(_, f)| f);
+            let events: Vec<_> = (block == 0)
+                .then_some(On(0, pad, 0.8))
+                .into_iter()
+                .chain(off.map(|frame| Off(frame, pad)))
+                .collect();
+            plugin.process_timed(None, &mut l, &mut r, &events);
+            kit.extend_from_slice(&l);
+
+            let (mut ref_l, mut ref_r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+            let split = off.map_or(256, |frame| frame as usize);
+            let (left, right) = (channel(0), channel(0));
+            let quality = InterpolationQuality::Cubic;
+            let (head_l, tail_l) = ref_l.split_at_mut(split);
+            let (head_r, tail_r) = ref_r.split_at_mut(split);
+            reference.render_stereo(&left, &right, quality, head_l, head_r);
+            if off.is_some() && choke_on_release {
+                reference.choke(PAD_VOICE_NOTE);
+            }
+            reference.render_stereo(&left, &right, quality, tail_l, tail_r);
+            old.extend_from_slice(&ref_l);
+        }
+        (kit, old)
+    }
+
+    /// At its default envelope a pad plays a hit exactly as the Drum Kit
+    /// did before it had one, bit for bit: through the whole one-second
+    /// sample and past its end, ignoring a note-off as a one-shot, and cut
+    /// at the note-off's frame with "Note-off stops sample" on (a Release
+    /// of 0).
+    #[test]
+    fn the_default_envelope_plays_exactly_as_before() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (kit, old) = kit_and_pre_envelope_render(200, false, Some((40, 77)));
+        assert!(kit.iter().any(|s| s.abs() > 0.01), "the hit sounds");
+        assert!(kit[190 * 256..].iter().all(|&s| s == 0.0), "and ends");
+        assert_eq!(kit, old, "one-shot");
+
+        let (kit, old) = kit_and_pre_envelope_render(60, true, Some((40, 77)));
+        let cut = 40 * 256 + 77;
+        assert!(kit[cut - 256..cut].iter().any(|s| s.abs() > 0.01));
+        assert!(kit[cut..].iter().all(|&s| s == 0.0), "cut at the note-off");
+        assert_eq!(kit, old, "note-off stops sample");
+    }
+
+    /// Peak level of `out` over `frames`.
+    fn peak(out: &[f32], frames: std::ops::Range<usize>) -> f32 {
+        out[frames].iter().fold(0.0, |m, s| m.max(s.abs()))
+    }
+
+    /// Pad 1 of `kit_with_noise` with `params` set, hit in block 0 and
+    /// released at frame 2560 (block 10): its left channel over 40 blocks.
+    fn render_pad(params: &[(u32, f64)]) -> Vec<f32> {
+        use clap_test_host::TimedEvent::{Off, On};
+        let plugin = kit_with_noise();
+        for &(id, value) in params {
+            set_param(&plugin, id, value);
+        }
+        let pad = FIRST_PAD_NOTE as i16;
+        let mut out = Vec::new();
+        for block in 0..40 {
+            let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+            let events: &[_] = match block {
+                0 => &[On(0, pad, 1.0)],
+                10 => &[Off(0, pad)],
+                _ => &[],
+            };
+            plugin.process_timed(None, &mut l, &mut r, events);
+            out.extend_from_slice(&l);
+        }
+        out
+    }
+
+    /// Attack, Decay and Sustain shape a one-shot hit: a 20 ms attack
+    /// starts quiet, and a 10 ms decay to Sustain 0 leaves silence.
+    #[test]
+    fn attack_decay_and_sustain_shape_a_hit() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plain = render_pad(&[]);
+        let attack = render_pad(&[(envelope_id(0, ENV_ATTACK), 20.0)]);
+        // 48 frames is 1 ms: the 20 ms attack is at ~5 % of its level there.
+        assert!(peak(&attack, 0..48) < 0.1 * peak(&plain, 0..48));
+        assert_eq!(attack[2_000..2_400], plain[2_000..2_400], "attack done");
+
+        let short = render_pad(&[
+            (envelope_id(0, ENV_DECAY), 10.0),
+            (envelope_id(0, ENV_SUSTAIN), 0.0),
+        ]);
+        assert!(peak(&short, 0..240) > 0.1, "the hit sounds");
+        // 1 ms attack + 10 ms decay = 528 frames.
+        assert!(short[560..].iter().all(|&s| s == 0.0), "then nothing");
+    }
+
+    /// With "Note-off stops sample" on, a Release fades the hit out over its
+    /// time instead of cutting it; as a one-shot the Release does nothing.
+    #[test]
+    fn release_fades_a_released_pad_and_leaves_a_one_shot_alone() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let release = (envelope_id(0, ENV_RELEASE), 20.0);
+        let stops = (CHOKE_ON_RELEASE_BASE_ID, 1.0);
+        let plain = render_pad(&[]);
+        let faded = render_pad(&[stops, release]);
+        let off = 2_560;
+        assert_eq!(faded[..off], plain[..off], "untouched before the note-off");
+        // Halfway through the 20 ms (960 frame) release: quieter, not silent.
+        let mid = peak(&faded, off + 400..off + 560) / peak(&plain, off + 400..off + 560);
+        assert!(mid > 0.3 && mid < 0.7, "half way down: {mid}");
+        assert!(faded[off + 961..].iter().all(|&s| s == 0.0), "silent after");
+
+        let one_shot = render_pad(&[release]);
+        assert_eq!(one_shot, plain, "a one-shot ignores the note-off");
+    }
+
+    /// The envelope round-trips through a saved state, and a version 3
+    /// state (before envelopes) loads its params where they were and every
+    /// pad's envelope at the defaults.
+    #[test]
+    fn envelopes_round_trip_and_an_older_state_gets_the_defaults() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = Plugin::new();
+        let shared = unsafe { super::Plugin::shared_of(plugin.ptr) };
+        shared.set_value(envelope_id(3, ENV_DECAY), 250.0);
+        shared.set_value(envelope_id(15, ENV_RELEASE_TENSION), -0.5);
+        shared.set_value(SLOTS_PER_PAD + SLOT_VOLUME_DB, -9.0);
+        let saved = plugin.save_state();
+
+        let reloaded = Plugin::new();
+        assert!(reloaded.state_load(&saved));
+        let loaded = unsafe { super::Plugin::shared_of(reloaded.ptr) };
+        for id in 0..TOTAL_PARAM_COUNT {
+            assert_eq!(loaded.value(id), shared.value(id), "param {id}");
+        }
+
+        // The same kit as a version 3 state: no envelope params.
+        let mut v3 = STATE_MAGIC.to_le_bytes().to_vec();
+        v3.extend_from_slice(&STATE_VERSION_WITHOUT_ENVELOPES.to_le_bytes());
+        for id in 0..PARAM_COUNT_WITHOUT_ENVELOPES {
+            v3.extend_from_slice(&shared.value(id).unwrap().to_le_bytes());
+        }
+        v3.extend_from_slice(&saved[8 + 8 * TOTAL_PARAM_COUNT as usize..]);
+        assert!(reloaded.state_load(&v3));
+        let defaults = new_instance(std::ptr::null());
+        for id in 0..TOTAL_PARAM_COUNT {
+            let expected = if id < PARAM_COUNT_WITHOUT_ENVELOPES {
+                shared.value(id)
+            } else {
+                defaults.shared().value(id)
+            };
+            assert_eq!(loaded.value(id), expected, "param {id}");
+        }
+    }
+
+    /// `get_pad_path` reads back the file a pad plays; empty pads have none.
+    #[test]
+    fn get_pad_path_reads_back_the_loaded_file() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("pad_path");
+        let kick = dir.join("kick.wav");
+        write_wav(&kick, 2_000, 12_000);
+        let kick = kick.to_str().unwrap().to_string();
+        let plugin = Plugin::new();
+        let path = |pad| {
+            let mut buf = vec![0u8; 4096];
+            let n = unsafe {
+                drumkit_pad_get_pad_path(plugin.ptr, pad, buf.as_mut_ptr(), buf.len() as u32)
+            };
+            String::from_utf8(buf[..n as usize].to_vec()).unwrap()
+        };
+        assert_eq!(path(2), "");
+        assert!(plugin.load_pad(2, &kick));
+        assert_eq!(path(2), kick);
+        assert_eq!(path(3), "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

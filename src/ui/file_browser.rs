@@ -874,7 +874,7 @@ impl SampleLibraryManager {
 
 /// Whether `path`'s extension is one `symphonia` can decode; this list
 /// and the features in `Cargo.toml` must stay in sync. Also the Drum
-/// Kit's "Load Sample…" filter.
+/// Kit's "Browse for sample" filter.
 pub(crate) fn is_supported_audio_file(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
@@ -908,13 +908,12 @@ pub(crate) fn default_sample_browse_dir() -> PathBuf {
 /// rather than `&mut SlimphonicApp`, which the real Samples tab's own
 /// tree/search/rename/drag machinery is inseparably tied to and which
 /// isn't available from inside a plugin editor's own separate viewport.
-/// Shared by the Drum Kit's top-level "Browse for sample" button and its
-/// per-pad "Load Sample…" dialog, so both stay automatically in sync
-/// with whatever `is_supported_audio_file` supports and whichever
-/// sample libraries are actually configured, instead of each hand-
-/// rolling its own directory walk from a guessed starting folder (the
-/// bug this replaced: the old per-pad browser started at the *first*
-/// library root with no way to reach any other one). A thin wrapper
+/// The Drum Kit's "Browse for sample N" button opens it, so it follows
+/// whatever `is_supported_audio_file` supports and whichever sample
+/// libraries are actually configured, instead of hand-rolling its own
+/// directory walk from a guessed starting folder (the bug this replaced:
+/// the old per-pad browser started at the *first* library root with no
+/// way to reach any other one). A thin wrapper
 /// over `draw_file_picker` — its own two call sites are untouched by
 /// that genericization (`plans/20260922.PresetManagement.md` section
 /// 4/8 phase 1: the preset browser needs this exact shape too, and this
@@ -1419,6 +1418,18 @@ impl BrowserFilters {
     }
 }
 
+/// The ▦ glyph drawn into a row's 10 px colour-dot slot: a generator row's mark sits
+/// where a MIDI row's dot sits, so names line up across the Clips tab.
+fn generated_glyph_in_slot(ui: &egui::Ui, slot: egui::Rect, color: egui::Color32) {
+    ui.painter().text(
+        slot.center(),
+        egui::Align2::CENTER_CENTER,
+        icons::GENERATED,
+        egui::FontId::proportional(slot.height() + 2.0),
+        color,
+    );
+}
+
 /// A width-truncating, non-text-selectable row label whose *only*
 /// tooltip is the caller's own `.on_hover_text(...)` — unlike a plain
 /// `ui.add(egui::Label::new(text).truncate())`, which shows *two*
@@ -1444,19 +1455,7 @@ impl BrowserFilters {
 /// selection (`selectable_labels` defaults to `true`, and a few
 /// directory-breadcrumb rows elsewhere in this file rely on that
 /// default) — this is only for rows that already opted out of it.
-/// The ▦ glyph drawn into a row's 10 px colour-dot slot: a generator row's mark sits
-/// where a MIDI row's dot sits, so names line up across the Clips tab.
-fn generated_glyph_in_slot(ui: &egui::Ui, slot: egui::Rect, color: egui::Color32) {
-    ui.painter().text(
-        slot.center(),
-        egui::Align2::CENTER_CENTER,
-        icons::GENERATED,
-        egui::FontId::proportional(slot.height() + 2.0),
-        color,
-    );
-}
-
-fn truncating_label(
+pub(crate) fn truncating_label(
     ui: &mut egui::Ui,
     text: impl Into<egui::WidgetText>,
     sense: egui::Sense,

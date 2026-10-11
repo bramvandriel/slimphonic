@@ -1,11 +1,13 @@
 //! The bundled Drum Kit's dedicated editor panel. A 4x4 pad grid (MIDI
 //! notes 36..=51), each pad colored by its choke group via
 //! `name_color::choke_group_color`; click-and-hold previews, click
-//! selects and shows the pad's settings in the middle pane; the third
-//! pane holds the kit's output-bus Glue and Warmth. A sample file can be
-//! dragged from the OS file manager straight onto a pad
-//! (`RawInput::hovered_files`/`dropped_files`, which reaches a plugin
-//! editor's separate viewport unlike the app's own `DragPayload`).
+//! selects and shows the pad's settings (its sample's file name and its
+//! envelope among them) in the middle pane; the third pane holds the
+//! kit's output-bus Glue and Warmth. A sample loads onto the selected pad
+//! through "Browse for sample N", or is dragged from the Browser or the
+//! OS file manager straight onto a pad (`RawInput::hovered_files`/
+//! `dropped_files`, which reaches a plugin editor's separate viewport
+//! unlike the app's own `DragPayload`).
 
 use crate::ui::icons;
 use std::path::{Path, PathBuf};
@@ -16,10 +18,11 @@ use eframe::egui;
 use super::effects_ui::AppDrag;
 use super::list_click::long_pressed;
 use super::widgets::db_format;
+use super::widgets::{adsr_cluster_format, draw_adsr_knob_cluster, AdsrLabels, ADSR_PARAM_NAMES};
 use super::widgets::{control_checkbox, BrowseDialog};
 use super::widgets::{
-    pan_right_aligned_knob, right_aligned_knob, titled_pane, warmth_knob, InlineRename, KnobFormat,
-    KnobSize, RenameEvent, PILL_HEIGHT,
+    knob_column, knob_control_ui, pan_knob_control_ui, right_aligned_knob, titled_pane,
+    warmth_knob, InlineRename, KnobFormat, KnobSize, RenameEvent, ADSR_KNOB_SPACING, PILL_HEIGHT,
 };
 use crate::load_safety::LoadWarnings;
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
@@ -28,15 +31,80 @@ const PAD_COUNT: usize = 16;
 /// Must match `plugins/slimphonic_drumkit/src/lib.rs`'s own
 /// `FIRST_PAD_NOTE` exactly.
 const FIRST_PAD_NOTE: u8 = 36;
-const PAD_SIZE: f32 = 56.0;
+/// A pad tile's side: 10 % over the 56 px it was, which grows the grid and
+/// the two panes beside it (`SIDE_PANE_HEIGHT`) to make room for each
+/// pad's envelope in Pad Settings.
+const PAD_SIZE: f32 = 56.0 * 1.1;
 const PAD_SPACING: f32 = 6.0;
 /// Mirrors the plugin's param-id layout; `handle.controls` is indexed
 /// by param id directly.
 const SLOTS_PER_PAD: usize = 4;
-const CHOKE_ON_RELEASE_BASE_ID: usize = PAD_COUNT * SLOTS_PER_PAD + 2;
+const SLOT_VOLUME_DB: usize = 0;
+const SLOT_PAN: usize = 1;
+const SLOT_TUNE: usize = 2;
+const SLOT_CHOKE_GROUP: usize = 3;
+const GLUE_PARAM_ID: usize = PAD_COUNT * SLOTS_PER_PAD;
+const WARMTH_PARAM_ID: usize = GLUE_PARAM_ID + 1;
+const CHOKE_ON_RELEASE_BASE_ID: usize = WARMTH_PARAM_ID + 1;
+/// Each pad's eight envelope params, in `widgets::ADSR_PARAM_NAMES`
+/// order, from here on.
+const ENVELOPE_BASE_ID: usize = CHOKE_ON_RELEASE_BASE_ID + PAD_COUNT;
+const ENVELOPE_SLOTS_PER_PAD: usize = 8;
+const PARAM_COUNT: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
+
+/// The ids of `pad`'s envelope params, in `ADSR_PARAM_NAMES` order: what
+/// `draw_adsr_knob_cluster` takes.
+fn envelope_indices(pad: usize) -> [usize; ENVELOPE_SLOTS_PER_PAD] {
+    std::array::from_fn(|slot| ENVELOPE_BASE_ID + pad * ENVELOPE_SLOTS_PER_PAD + slot)
+}
+
+/// The knob format the panel draws control `index` with where it isn't
+/// linear (the envelopes' time knobs), for
+/// `effects_ui::panel_knob_formats`.
+pub(crate) fn tapered_knob_format(index: usize) -> Option<KnobFormat> {
+    if !(ENVELOPE_BASE_ID..PARAM_COUNT).contains(&index) {
+        return None;
+    }
+    adsr_cluster_format((index - ENVELOPE_BASE_ID) % ENVELOPE_SLOTS_PER_PAD)
+}
+
+/// The plugin's params as the panel sees them, each at its default (the
+/// names, ranges and defaults `plugins/slimphonic_drumkit` declares;
+/// `probe_controls_match_the_plugin` checks): what the panel's size is
+/// measured with.
+pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
+    let mut specs: Vec<(String, f32, f32, f32)> = Vec::with_capacity(PARAM_COUNT);
+    for pad in 1..=PAD_COUNT {
+        specs.push((format!("Pad {pad} Volume"), -60.0, 12.0, 0.0));
+        specs.push((format!("Pad {pad} Pan"), -1.0, 1.0, 0.0));
+        specs.push((format!("Pad {pad} Tune"), -24.0, 24.0, 0.0));
+        specs.push((format!("Pad {pad} Choke Group"), 0.0, 16.0, 0.0));
+    }
+    specs.push(("Glue".to_string(), 0.0, 100.0, 0.0));
+    specs.push(("Warmth".to_string(), 0.0, 100.0, 0.0));
+    for pad in 1..=PAD_COUNT {
+        specs.push((format!("Pad {pad} Note-Off Stops Sample"), 0.0, 1.0, 0.0));
+    }
+    let envelope = [
+        (0.0, 32_000.0, 0.0),
+        (-1.0, 1.0, 0.0),
+        (0.0, 4_000.0, 0.0),
+        (0.0, 32_000.0, 50.0),
+        (-1.0, 1.0, 0.0),
+        (0.0, 1.0, 1.0),
+        (0.0, 32_000.0, 0.0),
+        (-1.0, 1.0, 0.0),
+    ];
+    for pad in 1..=PAD_COUNT {
+        for (name, (min, max, default)) in ADSR_PARAM_NAMES.iter().zip(envelope) {
+            specs.push((format!("Pad {pad} {name}"), min, max, default));
+        }
+    }
+    super::panel_probe::probe_controls_from(specs)
+}
 
 fn choke_group_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> u8 {
-    handle.controls[pad * SLOTS_PER_PAD + 3]
+    handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP]
         .value
         .get()
         .round()
@@ -399,7 +467,7 @@ pub(crate) fn draw_panel(
     // Which pad the middle pane shows, in `ui.memory()`; defaults to pad
     // 1 so the pane is never empty. Read up front (rather than where it
     // used to be, just above the grid) since `draw_sample_browser_button`
-    // needs to know which pad "Browse for sample…" loads onto.
+    // names and loads onto it ("Browse for sample N").
     let selected_id = ui.id().with("drumkit_selected_pad");
     let mut selected_pad = ui
         .memory(|m| m.data.get_temp::<usize>(selected_id))
@@ -468,7 +536,7 @@ pub(crate) fn draw_panel(
                     ui.end_row();
                 }
             });
-        draw_pad_settings_pane(ui, handle, track, selected_pad, &names);
+        draw_pad_settings_pane(ui, handle, track, selected_pad);
         draw_output_pane(ui, handle);
     });
     ui.memory_mut(|m| m.data.insert_temp(selected_id, selected_pad));
@@ -539,21 +607,20 @@ fn next_choke_group_selectable(
     }
 }
 
-/// The middle pane: the selected pad's sample path, Volume/Pan/Tune,
-/// Choke Group and note-off behavior, one row per knob.
+/// The middle pane: the selected pad's Volume/Pan/Tune (one row per
+/// knob), Choke Group, note-off behaviour, sample file and envelope.
 fn draw_pad_settings_pane(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
     pad: usize,
-    names: &[crate::clap_host::ClapNoteNameEntry],
 ) {
     titled_pane(
         ui,
         &pad_settings_title(pad),
         SIDE_PANE_HEIGHT,
         Some(OPTIONS_PANE_WIDTH),
-        |ui| pad_settings_contents(ui, handle, track, pad, names),
+        |ui| pad_settings_contents(ui, handle, pad, &pad_sample(track, pad)),
     );
 }
 
@@ -565,41 +632,10 @@ fn pad_settings_title(pad: usize) -> String {
 fn pad_settings_contents(
     ui: &mut egui::Ui,
     handle: &Arc<ClapInstrumentHandle>,
-    track: &Arc<crate::audio::TrackHandle>,
     pad: usize,
-    names: &[crate::clap_host::ClapNoteNameEntry],
+    sample: &PadSample,
 ) {
-    right_aligned_knob(
-        ui,
-        "volume",
-        ("drumkit_pad_vol", pad),
-        &handle.controls[pad * SLOTS_PER_PAD],
-        KnobSize::M,
-        db_format(1),
-    );
-    pan_right_aligned_knob(
-        ui,
-        "pan",
-        ("drumkit_pad_pan", pad),
-        &handle.controls[pad * SLOTS_PER_PAD + 1],
-        KnobSize::M,
-        crate::ui::BIPOLAR_PAN_FORMAT,
-    );
-    // `pan_right_aligned_knob`, not the plain one: -24..24 semitones,
-    // symmetric around a 0 = "no tuning" default, the same reasoning
-    // as Pan itself -- an untouched pad should show an empty ring,
-    // not a misleading half-swept arc.
-    pan_right_aligned_knob(
-        ui,
-        "tune",
-        ("drumkit_pad_tune", pad),
-        &handle.controls[pad * SLOTS_PER_PAD + 2],
-        KnobSize::M,
-        KnobFormat::Raw {
-            decimals: 0,
-            suffix: " st",
-        },
-    );
+    draw_pad_mix_knobs(ui, handle, pad);
     ui.separator();
 
     let choke_group = choke_group_of(handle, pad);
@@ -618,7 +654,10 @@ fn pad_settings_contents(
             .on_hover_text("None")
             .clicked()
         {
-            crate::parameters::apply_user_edit(&handle.controls[pad * SLOTS_PER_PAD + 3], 0.0);
+            crate::parameters::apply_user_edit(
+                &handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP],
+                0.0,
+            );
         }
         for g in &used {
             if choke_group_button(
@@ -631,7 +670,7 @@ fn pad_settings_contents(
             .clicked()
             {
                 crate::parameters::apply_user_edit(
-                    &handle.controls[pad * SLOTS_PER_PAD + 3],
+                    &handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP],
                     *g as f32,
                 );
             }
@@ -658,7 +697,7 @@ fn pad_settings_contents(
                 .clicked()
                 {
                     crate::parameters::apply_user_edit(
-                        &handle.controls[pad * SLOTS_PER_PAD + 3],
+                        &handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP],
                         next as f32,
                     );
                 }
@@ -670,62 +709,113 @@ fn pad_settings_contents(
     if let Some(choke) = handle.controls.get(CHOKE_ON_RELEASE_BASE_ID + pad) {
         control_checkbox(ui, choke, "Note-off stops sample").on_hover_text(
             "Off (default): the pad always plays the full sample, like a real drum machine \
-             one-shot.\nOn: releasing the key stops it immediately — useful for a \
-             hi-hat/cymbal you want to choke by hand.",
+             one-shot.\nOn: releasing the key stops it, fading over the envelope's Release \
+             (rel), or at once when Release is 0 — useful for a hi-hat/cymbal you want to \
+             choke by hand.",
         );
     }
     ui.separator();
 
-    let sample_name = pad_name(pad, names).unwrap_or("(empty)");
-    draw_pad_sample_loader(ui, track, pad, sample_name);
+    draw_pad_sample_name(ui, sample, pad);
+    // A build of the kit from before pads had envelopes has none to show.
+    if handle.controls.len() >= PARAM_COUNT {
+        let salt = egui::Id::new(("drumkit_pad_envelope", Arc::as_ptr(handle) as usize, pad));
+        draw_adsr_knob_cluster(
+            ui,
+            handle,
+            &envelope_indices(pad),
+            salt.value() as usize,
+            AdsrLabels::Short,
+            1.0,
+        );
+    }
 }
 
-/// "Load Sample…" and its file-browser dialog (`BrowseDialog`) — the
-/// picker itself (`file_browser::draw_sample_
-/// picker`) is the exact same one the top-level "Browse for sample…"
-/// button (below) opens, so both stay automatically in sync with
-/// whatever `is_supported_audio_file` supports and whichever sample
-/// libraries are configured.
-fn draw_pad_sample_loader(
-    ui: &mut egui::Ui,
-    track: &Arc<crate::audio::TrackHandle>,
-    pad: usize,
-    current_name: &str,
-) {
-    let dialog = BrowseDialog::new(ui, ("drumkit_pad_load", pad));
+/// Volume, pan and tune side by side, each label over its knob, as the
+/// envelope's knobs below them: three stacked rows no longer left room
+/// for the envelope beside the grid.
+fn draw_pad_mix_knobs(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, pad: usize) {
+    // "volume", the widest label, measures 42 px; the knob is 28.
+    const WIDTH: f32 = KnobSize::L.px() * 1.6;
+    let control = |slot: usize| &handle.controls[pad * SLOTS_PER_PAD + slot];
     ui.horizontal(|ui| {
-        if ui.button("Load Sample…").clicked() {
-            dialog.toggle(ui);
-        }
-        ui.weak(truncate_label(current_name, 16))
-            .on_hover_text(current_name);
+        ui.spacing_mut().item_spacing.x = ADSR_KNOB_SPACING;
+        knob_column(ui, "volume", WIDTH, |ui| {
+            let id = egui::Id::new(("drumkit_pad_vol", pad));
+            knob_control_ui(ui, id, control(SLOT_VOLUME_DB), KnobSize::L, db_format(1));
+        });
+        knob_column(ui, "pan", WIDTH, |ui| {
+            let id = egui::Id::new(("drumkit_pad_pan", pad));
+            let format = crate::ui::BIPOLAR_PAN_FORMAT;
+            pan_knob_control_ui(ui, id, control(SLOT_PAN), KnobSize::L, format);
+        });
+        // The bipolar knob, as for Pan: -24..24 semitones around a 0 = "no
+        // tuning" default, so an untouched pad shows an empty ring, not a
+        // misleading half-swept arc.
+        knob_column(ui, "tune", WIDTH, |ui| {
+            let id = egui::Id::new(("drumkit_pad_tune", pad));
+            let format = KnobFormat::Raw {
+                decimals: 0,
+                suffix: " st",
+            };
+            pan_knob_control_ui(ui, id, control(SLOT_TUNE), KnobSize::L, format);
+        });
     });
-    if let Some(status) = dialog.status(ui) {
-        ui.weak(status);
+}
+
+/// What a pad's sample is, as the plugin reports it.
+#[derive(Clone, Debug, PartialEq)]
+enum PadSample {
+    /// The file the pad plays.
+    Loaded(String),
+    /// The file the project named but that couldn't be loaded (missing or
+    /// undecodable): the pad is silent.
+    Missing(String),
+    Empty,
+}
+
+fn pad_sample(track: &Arc<crate::audio::TrackHandle>, pad: usize) -> PadSample {
+    track
+        .with_clap_main_thread(|main| {
+            let pad = pad as u32;
+            main.drum_pad_path(pad)
+                .map(PadSample::Loaded)
+                .or_else(|| main.unloaded_drum_pad_path(pad).map(PadSample::Missing))
+        })
+        .flatten()
+        .unwrap_or(PadSample::Empty)
+}
+
+/// The Pad Settings line for `sample` on pad `pad`: what it shows (the
+/// file's whole name) and its hover text (the full path). Pure, for a
+/// direct test.
+fn pad_sample_text(sample: &PadSample, pad: usize) -> (String, String) {
+    let file_name = |path: &str| {
+        Path::new(path)
+            .file_name()
+            .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
+    };
+    match sample {
+        PadSample::Loaded(path) => (file_name(path), path.clone()),
+        PadSample::Missing(path) => (
+            format!("{} (missing)", file_name(path)),
+            format!("Not found or couldn't be loaded, so the pad is silent:\n{path}"),
+        ),
+        PadSample::Empty => (
+            "No sample".to_string(),
+            format!(
+                "Drag a sample onto the pad, or use \"{}\" above",
+                browse_sample_label(pad)
+            ),
+        ),
     }
-    // Salted with `track`'s pointer and `pad`, so every open dialog has
-    // its own viewport.
-    let viewport_id = egui::ViewportId::from_hash_of((
-        "drumkit_pad_sample_browser",
-        Arc::as_ptr(track) as usize,
-        pad,
-    ));
-    let title = format!("Load Sample — Pad {}", pad + 1);
-    let dir_id = ui.id().with(("drumkit_pad_load_dir", pad));
-    let picked = dialog.show(ui, viewport_id, &title, |ui| {
-        pick_sample(ui, dir_id, ("drumkit_sample_browse_scroll", pad))
-    });
-    if let Some(path) = picked {
-        // Surfaced regardless of outcome; a failure used to look like
-        // nothing happened.
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let status = if load_pad(track, pad, &path.display().to_string()) {
-            format!("Loaded {name}.")
-        } else {
-            format!("Failed to load {name}.")
-        };
-        dialog.set_status(ui, status);
-    }
+}
+
+/// The selected pad's sample file name, cut with "…" to the pane's width,
+/// the full path on hover.
+fn draw_pad_sample_name(ui: &mut egui::Ui, sample: &PadSample, pad: usize) {
+    let (text, hover) = pad_sample_text(sample, pad);
+    super::file_browser::truncating_label(ui, text, egui::Sense::hover()).on_hover_text(hover);
 }
 
 /// `file_browser::draw_sample_picker` with its folder kept in egui memory
@@ -743,13 +833,39 @@ fn pick_sample(
     picked
 }
 
-/// The wrapper window's default size, from this panel's layout constants
-/// plus a generous margin.
+/// A handle around `probe_controls`, for measuring and testing the panel.
+fn probe_handle() -> Arc<ClapInstrumentHandle> {
+    Arc::new(ClapInstrumentHandle {
+        plugin_path: PathBuf::new(),
+        plugin_id: crate::BUNDLED_DRUMKIT_ID.to_string(),
+        display_name: "Drum Kit".to_string(),
+        controls: probe_controls(),
+        sample_path: std::sync::Mutex::new(None),
+    })
+}
+
+/// The panel's whole size, laid out once headless on `probe_controls`
+/// (`StyleGuideAndTips.md` section 5), plus the safety margin. Every pass
+/// of the frame draws (not `panel_probe::probe_frame`, which draws only
+/// the first): the pad `Grid` sizes its columns on a second pass, and the
+/// first one comes out narrower.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
-    let grid_size = PAD_SIZE * 4.0 + PAD_SPACING * 3.0;
-    let width = grid_size + OPTIONS_PANE_WIDTH + OUTPUT_PANE_WIDTH + 40.0;
-    let height = grid_size + 50.0 + super::preset_ui::preset_bar_height() + 4.0;
-    egui::vec2(width, height)
+    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
+    *MEASURED.get_or_init(|| {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let mut size = egui::Vec2::ZERO;
+        let _ = crate::fonts::context().run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                size = ui
+                    .scope(|ui| draw_panel(ui, &handle, &track, None, None))
+                    .response
+                    .rect
+                    .size();
+            });
+        });
+        size + egui::Vec2::splat(super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN)
+    })
 }
 
 /// A borderless "Browse for..." button at the standard pill height
@@ -809,20 +925,35 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
     }
 }
 
-/// The "Browse for sample…" button, next to "Browse for a Drum Kit…":
-/// the same standalone picker (`file_browser::draw_sample_picker`) the
-/// per-pad "Load Sample…" dialog opens, loading onto whichever pad is
-/// currently selected in the grid rather than a specific one — so this
-/// is the fast path for loading several samples in a row without
-/// re-opening a per-pad dialog each time, just reselect the next pad
-/// first.
+/// The sample browser button's label: it names the pad it loads onto by
+/// number, as the Pad Settings title does (a pad's name can be long and
+/// changes with its sample; the number never does).
+fn browse_sample_label(pad: usize) -> String {
+    format!("Browse for sample {}", pad + 1)
+}
+
+/// The "Browse for sample N" button, next to "Browse for a Drum Kit…":
+/// a file picker (`file_browser::draw_sample_picker`) that loads onto the
+/// selected pad, N; with drag and drop onto a pad, the way to load one.
 fn draw_sample_browser_button(
     ui: &mut egui::Ui,
     track: &Arc<crate::audio::TrackHandle>,
     selected_pad: usize,
 ) {
     let dialog = BrowseDialog::new(ui, "drumkit_sample_browser");
-    if plain_pill_button(ui, "Browse for sample", 120.0).clicked() {
+    // As wide as the widest label (two digits; the face's digits share one
+    // width), so selecting another pad never moves what follows.
+    let widest = ui
+        .painter()
+        .layout_no_wrap(
+            browse_sample_label(PAD_COUNT - 1),
+            egui::TextStyle::Button.resolve(ui.style()),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x;
+    let min_width = widest + 2.0 * ui.spacing().button_padding.x;
+    if plain_pill_button(ui, &browse_sample_label(selected_pad), min_width).clicked() {
         dialog.toggle(ui);
     }
     if let Some(status) = dialog.status(ui) {
@@ -977,7 +1108,7 @@ fn draw_pad(
     // precise`'s own doc comment): X11 never reports where over the
     // window it actually is, at any point during the gesture, so the
     // best honest target is whichever pad is already selected -- the
-    // same one "Browse for sample…" already loads onto.
+    // same one "Browse for sample N" loads onto.
     let is_drag_target = if drag.precise {
         drag.pos.is_some_and(|p| rect.contains(p))
     } else {
@@ -999,6 +1130,8 @@ fn draw_pad(
         11.0
     };
 
+    // The panes' label colour ("volume", "pan"), not white.
+    let label_color = ui.visuals().text_color();
     let painter = ui.painter();
     painter.rect_filled(rect, 4.0, fill);
     painter.rect_stroke(rect, 4.0, border);
@@ -1007,7 +1140,7 @@ fn draw_pad(
         egui::Align2::CENTER_CENTER,
         pad_label,
         egui::FontId::proportional(label_font_size),
-        egui::Color32::WHITE,
+        label_color,
     );
 
     if is_drag_target {
@@ -1061,13 +1194,18 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
                 ui,
                 "glue",
                 "drumkit_glue",
-                &handle.controls[64],
+                &handle.controls[GLUE_PARAM_ID],
                 KnobSize::M,
                 KnobFormat::Percent {
                     hundred_percent_at: 100.0,
                 },
             );
-            warmth_knob(ui, "drumkit_warmth", &handle.controls[65], KnobSize::M);
+            warmth_knob(
+                ui,
+                "drumkit_warmth",
+                &handle.controls[WARMTH_PARAM_ID],
+                KnobSize::M,
+            );
         },
     );
 }
@@ -1075,30 +1213,6 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
 #[cfg(test)]
 mod pad_rename_tests {
     use super::*;
-    use crate::{effects, ClapInstrumentHandle};
-    use std::path::PathBuf;
-    use std::sync::Mutex;
-
-    fn probe_handle() -> Arc<ClapInstrumentHandle> {
-        let controls: Vec<effects::EffectControl> = (0..82)
-            .map(|i| {
-                effects::EffectControl::new(
-                    format!("c{i}"),
-                    Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
-                    0.0,
-                    1.0,
-                    0.0,
-                )
-            })
-            .collect();
-        Arc::new(ClapInstrumentHandle {
-            plugin_path: PathBuf::new(),
-            plugin_id: "probe".to_string(),
-            display_name: "probe".to_string(),
-            controls,
-            sample_path: Mutex::new(None),
-        })
-    }
 
     fn no_drag() -> DragState {
         DragState {
@@ -1251,89 +1365,175 @@ mod pad_rename_tests {
 }
 
 #[cfg(test)]
-mod pad_settings_height_check {
+mod layout_tests {
     use super::*;
-    use crate::{effects, ClapInstrumentHandle};
-    use std::path::PathBuf;
-    use std::sync::Mutex;
 
-    /// Pad Settings must fit `SIDE_PANE_HEIGHT` with realistic content (a
-    /// couple of choke groups in use), or it grows past Output and the
-    /// grid.
+    /// `probe_handle` with four choke groups in use, so the picker shows
+    /// its most squares on one row (None, A-D, and the next new group).
+    fn handle_with_groups() -> Arc<ClapInstrumentHandle> {
+        let handle = probe_handle();
+        let group = |pad: usize, g: f32| {
+            handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP]
+                .value
+                .set(g)
+        };
+        for (pad, g) in [(0, 1.0), (1, 1.0), (2, 2.0), (3, 3.0), (4, 4.0), (5, 4.0)] {
+            group(pad, g);
+        }
+        handle
+    }
+
+    /// Pad Settings, with everything now in it (the sample's name and the
+    /// pad's envelope), fits beside the grid: no taller than the pads, no
+    /// wider than the pane, with a name far too long for one line, which
+    /// is cut with "…".
     #[test]
-    fn pad_settings_content_fits_within_side_pane_height() {
-        let controls: Vec<effects::EffectControl> = (0..82)
-            .map(|i| {
-                effects::EffectControl::new(
-                    format!("c{i}"),
-                    Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
-                    0.0,
-                    1.0,
-                    0.0,
-                )
-            })
-            .collect();
-        controls[3].value.set(1.0); // pad 0 -> choke group 1 ("A")
-        controls[SLOTS_PER_PAD + 3].value.set(1.0); // pad 1 -> choke group 1 ("A")
-        controls[2 * SLOTS_PER_PAD + 3].value.set(2.0); // pad 2 -> choke group 2 ("B")
-        let handle = Arc::new(ClapInstrumentHandle {
-            plugin_path: PathBuf::new(),
-            plugin_id: "probe".to_string(),
-            display_name: "probe".to_string(),
-            controls,
-            sample_path: Mutex::new(None),
-        });
-        let track = crate::audio::TrackHandle::new(1);
+    fn pad_settings_content_fits_its_pane() {
+        let handle = handle_with_groups();
+        let name = format!("{}.wav", "Very Long Sample Name ".repeat(8));
+        let long = PadSample::Loaded(format!("/samples/{name}"));
+        let (mut pane, mut content) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
         let ctx = crate::fonts::context();
-        let mut rect = egui::Rect::NOTHING;
-        let _ = ctx.run(Default::default(), |ctx| {
+        let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let mut probe = super::super::panel_probe::invisible_probe(ui, "pad_settings");
-                let (r, ()) = titled_pane(
-                    &mut probe,
+                (pane, content) = titled_pane(
+                    ui,
                     &pad_settings_title(0),
                     0.0,
                     Some(OPTIONS_PANE_WIDTH),
-                    |ui| pad_settings_contents(ui, &handle, &track, 0, &[]),
+                    |ui| {
+                        pad_settings_contents(ui, &handle, 0, &long);
+                        ui.min_rect()
+                    },
                 );
-                rect = r;
             });
         });
-        assert!(rect.height() <= SIDE_PANE_HEIGHT, "Pad settings content ({}) no longer fits within SIDE_PANE_HEIGHT ({SIDE_PANE_HEIGHT}) — it'll render taller than the Output pane/pad grid next to it", rect.height());
+        // Every text painted: what it says, where, and whether it was cut.
+        let mut texts: Vec<(String, egui::Rect, bool)> = Vec::new();
+        fn walk(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect, bool)>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, texts)),
+                egui::Shape::Text(t) => texts.push((
+                    t.galley.text().to_string(),
+                    t.visual_bounding_rect(),
+                    t.galley.elided,
+                )),
+                _ => {}
+            }
+        }
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
+        for square in ["X", "A", "D", "E"] {
+            assert!(
+                texts.iter().any(|(t, ..)| t == square),
+                "{square}: {texts:?}"
+            );
+        }
+        assert!(
+            pane.height() <= SIDE_PANE_HEIGHT,
+            "Pad Settings is {} tall, past the grid's {SIDE_PANE_HEIGHT}",
+            pane.height()
+        );
+        assert!(
+            content.max.x <= pane.max.x - super::super::widgets::PANE_MARGIN + 0.5,
+            "Pad Settings content runs to x={}, past its pane ({pane:?})",
+            content.max.x
+        );
+        let inner_right = pane.max.x - super::super::widgets::PANE_MARGIN + 0.5;
+        let (_, rect, elided) = texts
+            .iter()
+            .find(|(t, ..)| t.starts_with("Very Long"))
+            .expect("the sample's name is drawn");
+        assert!(*elided, "the long name is cut with …");
+        assert!(
+            rect.max.x <= inner_right,
+            "the name runs to {rect:?}, past {inner_right}"
+        );
+    }
+
+    /// The pad tiles are 10 % larger than the 56 px they were, both panes
+    /// beside the grid are exactly as tall as it, and the panel's measured
+    /// size holds everything it paints.
+    #[test]
+    fn pads_are_ten_percent_larger_and_the_panes_match_the_grid() {
+        assert!((PAD_SIZE - 61.6).abs() < 1e-4);
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let ctx = crate::fonts::context();
+        let mut panel = egui::Rect::NOTHING;
+        let mut screen = egui::Rect::NOTHING;
+        let out = ctx.run(Default::default(), |ctx| {
+            screen = ctx.screen_rect();
+            egui::CentralPanel::default().show(ctx, |ui| {
+                panel = ui
+                    .scope(|ui| draw_panel(ui, &handle, &track, None, None))
+                    .response
+                    .rect;
+            });
+        });
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let mut pads: Vec<egui::Rect> = Vec::new();
+        let mut panes: Vec<egui::Rect> = Vec::new();
+        for clipped in &out.shapes {
+            walk_rects(&clipped.shape, &mut |rect, fill| {
+                let square = (rect.width() - PAD_SIZE).abs() < 0.01
+                    && (rect.height() - PAD_SIZE).abs() < 0.01;
+                if square && fill != egui::Color32::TRANSPARENT && !pads.contains(&rect) {
+                    pads.push(rect);
+                }
+                if fill == accent {
+                    panes.push(rect);
+                }
+            });
+            let bounds = clipped.shape.visual_bounding_rect();
+            if bounds.is_positive() && bounds != screen {
+                assert!(
+                    panel.expand(1.0).contains_rect(bounds),
+                    "painted {bounds:?} outside the panel's {panel:?}"
+                );
+            }
+        }
+        assert_eq!(pads.len(), PAD_COUNT, "one {PAD_SIZE} px tile per pad");
+        let grid = pads.iter().fold(egui::Rect::NOTHING, |a, b| a.union(*b));
+        assert!((grid.height() - SIDE_PANE_HEIGHT).abs() < 0.01);
+        let beside: Vec<_> = panes.iter().filter(|p| p.min.x >= grid.max.x).collect();
+        assert_eq!(beside.len(), 2, "Pad Settings and Output: {panes:?}");
+        for pane in beside {
+            assert!(
+                (pane.height() - grid.height()).abs() < 0.01
+                    && (pane.min.y - grid.min.y).abs() < 0.01,
+                "pane {pane:?} against the grid {grid:?}"
+            );
+        }
+        let margin = super::super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN;
+        assert_eq!(
+            measure_panel_size(),
+            panel.size() + egui::Vec2::splat(margin)
+        );
+    }
+
+    fn walk_rects(shape: &egui::Shape, found: &mut impl FnMut(egui::Rect, egui::Color32)) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk_rects(s, found)),
+            egui::Shape::Rect(r) => found(r.rect, r.fill),
+            _ => {}
+        }
     }
 }
 
 #[cfg(test)]
 mod next_choke_group_selectable_tests {
     use super::*;
-    use crate::{effects, ClapInstrumentHandle};
-    use std::path::PathBuf;
-    use std::sync::Mutex;
 
     /// `assignments`: `(pad, choke_group)` pairs; every other pad stays
     /// unassigned (group 0, "None").
     fn handle_with_choke_groups(assignments: &[(usize, u8)]) -> Arc<ClapInstrumentHandle> {
-        let controls: Vec<effects::EffectControl> = (0..82)
-            .map(|i| {
-                effects::EffectControl::new(
-                    format!("c{i}"),
-                    Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
-                    0.0,
-                    1.0,
-                    0.0,
-                )
-            })
-            .collect();
+        let handle = probe_handle();
         for &(pad, group) in assignments {
-            controls[pad * SLOTS_PER_PAD + 3].value.set(group as f32);
+            handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP]
+                .value
+                .set(group as f32);
         }
-        Arc::new(ClapInstrumentHandle {
-            plugin_path: PathBuf::new(),
-            plugin_id: "probe".to_string(),
-            display_name: "probe".to_string(),
-            controls,
-            sample_path: Mutex::new(None),
-        })
+        handle
     }
 
     /// Regression test for a real, reported bug: with pad 0 the *sole*
@@ -1607,5 +1807,124 @@ mod drag_state_tests {
             !drag.precise,
             "an OS drag's position can't be trusted to pick one pad"
         );
+    }
+}
+
+#[cfg(test)]
+mod pad_settings_tests {
+    use super::*;
+
+    /// The probe the panel is measured with mirrors the real plugin.
+    #[test]
+    fn probe_controls_match_the_plugin() {
+        let probe = probe_controls();
+        assert_eq!(probe.len(), PARAM_COUNT);
+        super::super::panel_probe::assert_probe_matches_bundled_plugin("Slim Drum Kit", &probe);
+    }
+
+    /// The panel drawn with pad `pad` selected; what it paints as text.
+    fn texts_with_pad_selected(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> Vec<String> {
+        let track = crate::audio::TrackHandle::new(1);
+        crate::ui::preset_ui::painted_texts(|ui| {
+            let selected_id = ui.id().with("drumkit_selected_pad");
+            ui.memory_mut(|m| m.data.insert_temp(selected_id, pad));
+            draw_panel(ui, handle, &track, None, None);
+        })
+    }
+
+    /// The sample button names the selected pad; Pad Settings shows its
+    /// sample's name (here none) where the Load Sample button was, and the
+    /// envelope's knobs below it.
+    #[test]
+    fn the_panel_names_the_selected_pad_and_its_sample() {
+        let handle = probe_handle();
+        let texts = texts_with_pad_selected(&handle, 9);
+        // Pane headings paint in capitals.
+        for want in [
+            "Browse for sample 10",
+            "PAD 10 SETTINGS",
+            "No sample",
+            "volume",
+            "atk",
+            "rel",
+        ] {
+            assert!(texts.iter().any(|t| t == want), "{want:?} in {texts:?}");
+        }
+        assert!(
+            !texts.iter().any(|t| t.contains("Load Sample")),
+            "{texts:?}"
+        );
+        assert_eq!(browse_sample_label(0), "Browse for sample 1");
+    }
+
+    /// The envelope knobs are the selected pad's own, and their time knobs
+    /// keep the taper `panel_knob_formats` seeds at load.
+    #[test]
+    fn the_envelope_knobs_are_the_selected_pads() {
+        let handle = probe_handle();
+        let _ = texts_with_pad_selected(&handle, 3);
+        let attack = |pad: usize| {
+            handle.controls[envelope_indices(pad)[0]]
+                .range
+                .declared_taper()
+        };
+        assert_eq!(attack(3), Some(crate::taper::Taper::AdsrTime));
+        assert_eq!(attack(0), None, "pad 1's envelope isn't drawn");
+        let track = crate::audio::TrackHandle::new(1);
+        crate::ui::effects_ui::assert_drawn_tapers_match_panel_formats(
+            crate::BUNDLED_DRUMKIT_ID,
+            true,
+            &handle.controls,
+            |ui| {
+                draw_panel(ui, &handle, &track, None, None);
+            },
+        );
+    }
+
+    /// The pad numbers are drawn in the panes' label colour, the plugin
+    /// panels' plain grey, not white.
+    #[test]
+    fn pad_labels_use_the_label_colour() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let ctx = crate::fonts::context();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                *ui.visuals_mut() = crate::theme::plugin_visuals(egui::Color32::GOLD);
+                draw_panel(ui, &handle, &track, None, None);
+            });
+        });
+        fn find(shape: &egui::Shape, text: &str) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, text)),
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.override_text_color.unwrap_or(t.fallback_color))
+                }
+                _ => None,
+            }
+        }
+        for pad in ["1", "16"] {
+            let color = out.shapes.iter().find_map(|c| find(&c.shape, pad));
+            assert_eq!(color, Some(crate::theme::plain_text_color()), "pad {pad}");
+        }
+    }
+
+    #[test]
+    fn the_sample_line_reads_the_file_name_with_the_path_on_hover() {
+        let loaded = PadSample::Loaded("/kits/808/Kick 01.wav".to_string());
+        assert_eq!(
+            pad_sample_text(&loaded, 0),
+            (
+                "Kick 01.wav".to_string(),
+                "/kits/808/Kick 01.wav".to_string()
+            )
+        );
+        let missing = PadSample::Missing("/gone/Snare.wav".to_string());
+        let (text, hover) = pad_sample_text(&missing, 0);
+        assert_eq!(text, "Snare.wav (missing)");
+        assert!(hover.ends_with("/gone/Snare.wav"), "{hover}");
+        let (text, hover) = pad_sample_text(&PadSample::Empty, 4);
+        assert_eq!(text, "No sample");
+        assert!(hover.contains("Browse for sample 5"), "{hover}");
     }
 }

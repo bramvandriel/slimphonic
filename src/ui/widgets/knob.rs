@@ -1818,6 +1818,10 @@ impl AdsrLabels {
     }
 }
 
+/// The gap between `draw_adsr_knob_cluster`'s knob columns, for a row of
+/// labelled knobs meant to line up with it.
+pub(crate) const ADSR_KNOB_SPACING: f32 = 3.0;
+
 /// Attack, Hold, Decay, Sustain, Release as labeled knobs, packed tight
 /// (not `ui.columns`, which stretched across the whole panel). Attack,
 /// Decay and Release carry a nested tension knob; Hold and Sustain are
@@ -1831,7 +1835,6 @@ pub(crate) fn draw_adsr_knob_cluster(
     labels: AdsrLabels,
     width_factor: f32,
 ) {
-    const ADSR_KNOB_SPACING: f32 = 3.0;
     let tension_size = KnobSize::S;
     let words = labels.words();
     ui.horizontal(|ui| {
@@ -2036,25 +2039,6 @@ pub(crate) fn warmth_knob(
     label_and_right_knobs(ui, "warmth", Some(WARMTH_HELP), |ui| {
         let format = percent_of_control(control);
         knob_control_ui(ui, egui::Id::new(salt), control, size, format).on_hover_text(WARMTH_HELP);
-    });
-}
-
-/// `right_aligned_knob`, but for a bipolar (pan-like) control —
-/// `pan_knob_control_ui`'s centered-arc geometry instead of the ordinary
-/// sweep. Same layout, same empty-label-means-no-space convention.
-pub(crate) fn pan_right_aligned_knob(
-    ui: &mut egui::Ui,
-    label: &str,
-    salt: impl std::hash::Hash,
-    control: &effects::EffectControl,
-    size: KnobSize,
-    format: KnobFormat,
-) {
-    label_and_right_knobs(ui, label, None, |ui| {
-        let resp = pan_knob_control_ui(ui, egui::Id::new(salt), control, size, format);
-        if label.is_empty() {
-            resp.on_hover_text("Amount");
-        }
     });
 }
 

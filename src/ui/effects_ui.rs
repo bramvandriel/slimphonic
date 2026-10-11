@@ -1239,6 +1239,9 @@ pub(crate) fn panel_knob_formats(
             (Some(BundledInstrumentKind::Luthier), _) => {
                 super::luthier_ui::knob_format_of(name).map(|f| f(control))
             }
+            (Some(BundledInstrumentKind::DrumKit), _) => {
+                super::drumkit_ui::tapered_knob_format(index)
+            }
             (_, Some(effects::BundledEffectKind::Compressor)) => {
                 super::compressor_ui::tapered_knob_format(name)
             }
