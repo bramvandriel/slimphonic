@@ -643,6 +643,12 @@ WAVs: `target/live/triadic-unison/{before,after}/`.
 - [ ] Open an older project with a Drum Kit: pads and settings intact,
   Transients at 0 %.
 
+### Odin 2 editor (master, 2026-10-11)
+- [ ] Load Odin 2 on a track and open its editor: it docks in the wrapper and
+  stays open; close and reopen it, move it, switch to another window and
+  back; no crash. Vital and Surge XT editors still open, resize and dock as
+  before.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
