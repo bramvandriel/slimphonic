@@ -1507,3 +1507,23 @@ WAVs: `target/live/triadic-unison/{before,after}/`.
   kit keeps its body. → Say where the two ends overshoot; the mapping is
   plan §9's table and is meant to be tuned by ear before the Drum Kit's
   knob is built.
+
+## Transient Shaper: scope fix, regroup and rename (2026-10-11, evening)
+
+- [ ] Scope: the light grey gain line is clearly visible over the accent
+  fill, bumps on each hit, sits on the hairline between hits even after a
+  long run with Auto level on, runs unbroken across the whole strip after
+  2 s, and goes flat soon after Stop.
+- [ ] Three panes, Detect / Shape / Out, every row label left, knob right,
+  all knobs the same size; window about 498×223 plus the bar, no
+  scrollbars. → Say which knobs deserve to be larger now that you see it.
+- [ ] Detect: Transient length (3.0 ms default, 2–30), Tail length (150 ms),
+  Sensitivity, Low band freq (150 Hz). Shape: Transient gain, Tail gain,
+  Bite ↔ Round, Drop ↔ Fade (the arrow renders), Low band share (60 %).
+  Out: Drive, Mix, Output, Auto level (on), Ceiling.
+- [ ] The five bipolar knobs (Transient gain, Tail gain, Bite ↔ Round,
+  Drop ↔ Fade, Output) draw the Pan-style arc from the centre and no arc
+  at their default.
+- [ ] Ear: Transient length at 3 ms on a snare = the old Sharp; 8 ms = the
+  old Medium; 20 ms = Soft. Automation lanes and the generic panel show
+  the new names.
