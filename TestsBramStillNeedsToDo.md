@@ -577,6 +577,10 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 ### Editor's picks: Aeolus, RipplerX (master, 2026-10-11)
 - [ ] Web tab: Aeolus and RipplerX listed among the editor's picks (shown without Show all).
 
+### Plugins with many parameters (master, 2026-10-11)
+- [ ] Fire on a track, track selected: the app stays smooth (it crawled before); the slot's knob list scrolls normally.
+- [ ] Fire's editor, Generic tab: scrolls smoothly through all its parameters, rows don't jump while scrolling.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
