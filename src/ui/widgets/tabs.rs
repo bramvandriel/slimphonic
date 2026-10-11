@@ -54,8 +54,10 @@ pub(crate) struct TabStyle {
     pub selected_label: egui::Color32,
     /// The open tab's border.
     pub selected_border: egui::Color32,
-    /// Every other tab's label and border.
+    /// Every other tab's label.
     pub other: egui::Color32,
+    /// Every other tab's border.
+    pub other_border: egui::Color32,
     /// The baseline.
     pub line: egui::Color32,
     /// The baseline's horizontal extent.
@@ -82,11 +84,15 @@ pub(crate) fn tab_strip(
     // row has taken its share.
     let row = ui.available_rect_before_wrap();
     let text = ui.visuals().text_color();
+    // Outlines and the baseline in the window's own line colour, so the strip
+    // blends in with egui's separators and frames.
+    let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let style = TabStyle {
         selected_label: accent.unwrap_or(text),
-        selected_border: text,
+        selected_border: line,
         other: ui.visuals().weak_text_color(),
-        line: ui.visuals().weak_text_color(),
+        other_border: line,
+        line,
         baseline: row.x_range(),
         fill: None,
     };
@@ -112,7 +118,7 @@ pub(crate) fn tab_strip_styled(
             let (text_color, color) = if i == selected {
                 (style.selected_label, style.selected_border)
             } else {
-                (style.other, style.other)
+                (style.other, style.other_border)
             };
             (
                 ui.painter()
@@ -172,24 +178,25 @@ pub(crate) fn tab_strip_styled(
     for i in order {
         let (rect, response, galley, color) = &tabs[i];
         let open = i == selected;
-        let rounding = egui::Rounding {
-            nw: TAB_CORNER_RADIUS,
-            ne: TAB_CORNER_RADIUS,
-            sw: 0.0,
-            se: 0.0,
-        };
+        let outline = tab_outline(painter, *rect, baseline_y);
+        // Filled up to the outline's own centre line, so the stroke covers the
+        // fill's edge and nothing peeks out past the rounded corners.
         if let Some(fill) = style.fill {
-            let body = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, baseline_y));
-            painter.rect_filled(body, rounding, fill);
+            painter.add(egui::Shape::convex_polygon(
+                outline.clone(),
+                fill,
+                egui::Stroke::NONE,
+            ));
         }
         if response.hovered() && !open {
-            painter.rect_filled(*rect, rounding, ui.visuals().faint_bg_color);
+            painter.add(egui::Shape::convex_polygon(
+                outline.clone(),
+                ui.visuals().faint_bg_color,
+                egui::Stroke::NONE,
+            ));
         }
         let stroke = egui::Stroke::new(STROKE_WIDTH, *color);
-        painter.add(egui::Shape::line(
-            tab_outline(painter, *rect, baseline_y),
-            stroke,
-        ));
+        painter.add(egui::Shape::line(outline, stroke));
         painter.galley(rect.center() - galley.size() / 2.0, galley.clone(), *color);
         if open {
             gap = egui::Rangef::new(rect.left(), rect.right());
@@ -528,5 +535,47 @@ mod tests {
         assert_eq!(*colors.last().unwrap(), accent);
         let (_, _, plain) = paint(1, None);
         assert!(!plain.contains(&accent));
+    }
+
+    /// A filled tab (the plugin wrappers') is filled up to its outline's own points, so
+    /// the outline covers the fill's edge, corners included; the outline takes the
+    /// window's line colour.
+    #[test]
+    fn a_tabs_fill_matches_its_outline_and_the_outline_is_the_line_colour() {
+        let ctx = crate::fonts::context();
+        let fill = egui::Color32::from_rgb(1, 2, 3);
+        let mut line = egui::Color32::TRANSPARENT;
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                line = ui.visuals().widgets.noninteractive.bg_stroke.color;
+                let row = ui.max_rect();
+                ui.horizontal(|ui| {
+                    let style = TabStyle {
+                        selected_label: egui::Color32::WHITE,
+                        selected_border: line,
+                        other: egui::Color32::GRAY,
+                        other_border: line,
+                        line,
+                        baseline: row.x_range(),
+                        fill: Some(fill),
+                    };
+                    tab_strip_styled(ui, &["Tab A", "Tab B"], 0, 26.0, style)
+                });
+            });
+        });
+        let mut fills = Vec::new();
+        let mut outlines = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::Shape::Path(p) = &clipped.shape {
+                if p.fill == fill {
+                    fills.push(p.points.clone());
+                } else if p.stroke.width > 0.0 {
+                    assert_eq!(p.stroke.color, egui::epaint::ColorMode::Solid(line));
+                    outlines.push(p.points.clone());
+                }
+            }
+        }
+        assert_eq!(fills.len(), 2);
+        assert_eq!(fills, outlines);
     }
 }

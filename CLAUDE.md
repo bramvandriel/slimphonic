@@ -682,11 +682,12 @@ conversation, not ad hoc descriptions like "the left panel":
 - **Plugin wrapper window** (`ui/effects_ui.rs`, instrument and effect
   editors alike): a bar of tabs at `TAB_STRIP_HEIGHT` (the selected tab
   drawn in front of its neighbours, no separator before the buttons,
-  glyphs from `icons`) on a light grey fill (`theme::wrapper_bar_fill`,
-  egui's label grey 140) from the window's top edge down to the tabs'
-  baseline, which runs edge to edge (`wrapper_tab_strip` on
-  `tab_strip_styled`); tab labels and bar labels are dark on it
-  (`bar_text`), buttons keep their own frames. Then the panel. Both wrappers take their tabs from `wrapper_first_tab`:
+  glyphs from `icons`) on the panes' grey (`theme::wrapper_bar_fill`,
+  `pane_fill` in `config/palette.json`, the one colour for both) from
+  the window's top edge down to the tabs' baseline, which runs edge to
+  edge (`wrapper_tab_strip` on `tab_strip_styled`); the tabs are filled
+  with the window's background (the open one's label in the accent), bar
+  labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel. Both wrappers take their tabs from `wrapper_first_tab`:
   "Native" (the plugin's own GUI) or "Slimphonic" (a bundled plugin's
   panel), then "Generic"; Generic alone for a plugin with neither. The
   effect wrapper's bar has the promoted Mix knob but no Bypass (that is

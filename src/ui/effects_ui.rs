@@ -639,10 +639,10 @@ fn wrapper_bar_panel(ctx: &egui::Context, id: &'static str) -> egui::TopBottomPa
         .show_separator_line(false)
 }
 
-/// A plain label on the wrapper bar's light fill (`theme::wrapper_bar_fill`), in the
-/// strip's dark: egui's label grey is the fill's own grey.
+/// A plain label on the wrapper bar's fill (`theme::wrapper_bar_fill`), in the
+/// panels' plain light grey.
 fn bar_text(text: impl Into<String>) -> egui::RichText {
-    egui::RichText::new(text).color(theme::palette().daw_panel_fill)
+    egui::RichText::new(text).color(theme::plain_text_color())
 }
 
 /// The first tab of every wrapper, instrument or effect alike: "Native" for a
@@ -695,12 +695,13 @@ fn wrapper_tab_strip(
     // The tabs belong to the panel below them, not to the grey bar: each is
     // filled with the window's own background, with the plain strip's
     // colours (the open tab's label in the plugin's accent).
-    let text = ui.visuals().text_color();
+    let line = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let style = TabStyle {
         selected_label: accent,
-        selected_border: text,
+        selected_border: line,
         other: ui.visuals().weak_text_color(),
-        line: ui.visuals().weak_text_color(),
+        other_border: line,
+        line,
         baseline: bar.x_range(),
         fill: Some(ui.visuals().panel_fill),
     };
@@ -3356,7 +3357,7 @@ fn draw_instrument_window(
                 // native GUI can steal that focus; our own panels are drawn in-process.
                 if gui_supported {
                     ui.add_space(6.0);
-                    // Framed even while off, so it reads on the bar's light fill.
+                    // Framed even while off, so it reads on the bar's grey fill.
                     let keys = egui::Button::new(format!("{} DAW", icons::KEYBOARD))
                         .selected(*wrapper_keys_to_daw);
                     if ui
@@ -4721,7 +4722,7 @@ mod wrapper_bar_tests {
             y - TAB_STROKE_WIDTH / 2.0,
             "down to the line's top"
         );
-        assert_eq!(grey, egui::Color32::from_gray(140));
+        assert_eq!(grey, theme::palette().pane_fill, "the panes' grey");
         // Painted behind the tabs and buttons: the first shape the bar emits after its
         // panel frame.
         let first_fill = fills.iter().position(|(_, c)| *c == grey).unwrap();

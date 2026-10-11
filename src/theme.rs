@@ -35,7 +35,7 @@ struct RawPalette {
 
     plugin_panel_fill: String,
     plugin_window_fill: String,
-    plugin_pane_fill: String,
+    pane_fill: String,
     plugin_pane_stroke: String,
 }
 
@@ -62,7 +62,7 @@ pub struct Palette {
 
     pub plugin_panel_fill: Color32,
     pub plugin_window_fill: Color32,
-    pub plugin_pane_fill: Color32,
+    pub pane_fill: Color32,
     pub plugin_pane_stroke: Color32,
 }
 
@@ -99,7 +99,7 @@ fn load() -> Palette {
 
         plugin_panel_fill: hex_to_color32(&raw.plugin_panel_fill),
         plugin_window_fill: hex_to_color32(&raw.plugin_window_fill),
-        plugin_pane_fill: hex_to_color32(&raw.plugin_pane_fill),
+        pane_fill: hex_to_color32(&raw.pane_fill),
         plugin_pane_stroke: hex_to_color32(&raw.plugin_pane_stroke),
     }
 }
@@ -154,10 +154,10 @@ pub fn plain_text_color() -> Color32 {
     egui::Visuals::dark().widgets.inactive.fg_stroke.color
 }
 
-/// A plugin wrapper's bar behind its tabs and buttons: egui's grey for plain labels
-/// (140), so the bar stands out from the window below it.
+/// A plugin wrapper's bar behind its tabs and buttons: the panes' own grey
+/// (`pane_fill` in `config/palette.json`, the one setting for both).
 pub fn wrapper_bar_fill() -> Color32 {
-    egui::Visuals::dark().widgets.noninteractive.fg_stroke.color
+    palette().pane_fill
 }
 
 static DAW_VISUALS: OnceLock<egui::Visuals> = OnceLock::new();
@@ -199,7 +199,7 @@ pub fn plugin_visuals(accent: Color32) -> egui::Visuals {
     build_visuals(
         p.plugin_panel_fill,
         p.plugin_window_fill,
-        p.plugin_pane_fill,
+        p.pane_fill,
         p.plugin_pane_stroke,
         accent,
         Some(accent),
