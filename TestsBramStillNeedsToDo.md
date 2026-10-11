@@ -581,6 +581,20 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Fire on a track, track selected: the app stays smooth (it crawled before); the slot's knob list scrolls normally.
 - [ ] Fire's editor, Generic tab: scrolls smoothly through all its parameters, rows don't jump while scrolling.
 
+### Triadic Synth unison and cross-mod (master, 2026-10-11)
+WAVs: `target/live/triadic-unison/{before,after}/`.
+- [ ] 5-voice saw at C3 vs before and vs Vital at its defaults: wider and
+  fuller, no in-phase "zap" at the start.
+- [ ] The same note hit several times: each start differs a little; the level
+  doesn't jump between 1, 3, 5 and 7 voices (now up to 7; Detune 0-100 ct,
+  defaults Detune 40, Width 100).
+- [ ] FM 0.05 / AM 0.8 from Osc 2 into Osc 3 at 5 voices vs 1: the same FM/AM
+  character, only chorused (it smeared before).
+- [ ] Growl Bass, Reese Bass, Saw string, Dark strings still sound right.
+- [ ] Width 100 summed to mono: no hollow or vanishing tone.
+- [ ] CPU light with stacked, modulated oscillators (a modulated stack costs
+  ~50 % more now).
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
