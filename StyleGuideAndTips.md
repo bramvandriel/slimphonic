@@ -1142,3 +1142,21 @@ that does not push the history again.
 Browser tests each wrote the same wav name in the temp dir; a parallel
 run deleted another test's file mid-read. Every test that writes a file
 owns a unique name (or a directory of its own).
+
+## 22. Dynamics-style panels: lessons from the Transient Shaper
+
+**The dynamics panels' measure helper assumes a 150 px top row.**
+`measure_dynamics_panel` sizes a panel around `DYNAMICS_TOP_ROW_HEIGHT`
+(150 px). A panel whose top is a scrolling scope over several panes does
+not fit that shape; it measures itself with its own probe
+(`invisible_probe` plus `measure_once`) instead of bending the shared
+constant, and a test checks the probe's controls against the real
+plugin.
+
+**A GUI scope gets exact audio-thread values from a per-block ring on
+`PluginReadouts`, with one packed atomic per slot and no lock.** The
+audio thread writes the block's applied gain into slot `head % N` and
+then advances `head`; the GUI reads `head`, copies the slots, and
+re-reads `head` to drop any slot the audio thread lapped meanwhile
+(`gain_trace`). The value is the plugin's own number, not a second
+detector run on the GUI side that would lag the audio.

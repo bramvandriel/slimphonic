@@ -716,8 +716,8 @@ enters an exact value.
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 26 of them) and `plugins/` (the bundled CLAP plugins
-themselves, 15 of them). Both follow the same convention — small, focused, one concern
+plugin plumbing, 28 of them) and `plugins/` (the bundled CLAP plugins
+themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
 compressor's own CLAP plumbing" are two different, smaller places to
@@ -760,6 +760,11 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   bus-compressor core; `dynamics_core` is the newer shared core behind
   the three real Dynamics plugins (Gate, Compressor, Limiter) — check
   which one a given plugin actually depends on before assuming.
+- `crossover` — the Linkwitz-Riley 4th-order two-band split
+  (`Lr4Crossover`, `StereoLr4` for a pair sharing one frequency; 0.006 dB
+  flat when the bands are summed, retunable mid-stream with its state
+  kept). Only the Transient Shaper uses it so far; anything that wants to
+  process two bands separately and sum them without a seam should.
 - `curve` — the free-draw point+tension curve model automation and the
   Wummsgeber envelope shape are both built from.
 - `delay_line` — the circular-buffer/fractional-delay primitive behind
@@ -800,6 +805,25 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `sample_asset` — `SampleAsset` plus its non-destructive edit list
   (trim/gain/fade/loop-points) — what the Sampler/Recorder/wave editor
   UI all actually edit.
+- `transient_core` — the Transient Shaper's DSP (`TransientShaper`,
+  `ShaperParams`, the pieces in `blocks`). The input is split by
+  `crossover`; each band's mono level is a one-pole RMS read every `HOP`
+  (8) samples in dB, and two follower pairs on that log level give an
+  attack (fast over slow) and a sustain (a held peak over a tracking
+  level), both dB differences, so the result does not depend on how loud
+  the input is. A 1 dB deadband absorbs bass ripple and a floor fades
+  the shaping out below about -85 dB; Detail bends the attack rise (small
+  hits count for more, bounded slope at zero); two Curve knobs bend the
+  attack and sustain gains inside their caps (`bend`). The gain goes to
+  the bands as a per-hop linear ramp, applied to bands delayed by a fixed
+  1.5 ms lookahead (`clap.latency`), so a boost lands on the peak and a cut
+  catches the leading edge; Link subtracts a 300 ms average of the applied
+  gain so loudness stays near unity. `set_params` recomputes per field
+  (`per_field_param_changes_match_full_recomputation`). `drum_punch` is
+  the one-knob mapping over the same engine (`DrumPunch`, 0.5 neutral,
+  fixed drum settings): it is for the Drum Kit's bus ("Transients"),
+  after Glue and before Warmth, with its 72-sample latency reported; not
+  yet wired in (`plans/20261011.TransientShaper.md` section 9).
 - `warmth` — the one-knob, level-matched Warmth stage (the Drum Kit's
   bus; meant for any synth that wants one): biased-tanh saturation
   normalized to unity small-signal gain, a blended treble shelf, ADAA
@@ -834,7 +858,7 @@ into `X.clap.tmp` and `mv` it over `X.clap`, never `cp` onto it: a
 running app has the old one mmap'd and dies with SIGBUS):
 `slimphonic_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
 `_luthier`, `_parametric_eq`, `_recorder`, `_reverb`, `_sampler`,
-`_saturation`, `_triadic_synth`, `_wummsgeber` (all effects except
+`_saturation`, `_transient_shaper`, `_triadic_synth`, `_wummsgeber` (all effects except
 Drum Kit, Luthier, Sampler and Triadic Synth), and
 `_portable_gain` (an experimental effect that carries its own native
 `clap.gui` rather than using a Slimphonic-side panel — see "beyond the
@@ -870,7 +894,11 @@ own GUI panel — `compressor_ui.rs`, `delay_ui.rs`, `drumkit_ui.rs`,
 top-view `canvas.rs`, its gestures in `top_view.rs`, the string
 `ruler.rs`), `parametric_eq_ui.rs`,
 `recorder_ui.rs`, `reverb_ui.rs`, `sampler_ui.rs`, `saturation_ui.rs`,
-`triadic_synth_ui.rs`, `wummsgeber_ui.rs` — each dispatched by plugin
+`transient_shaper_ui.rs` (a scrolling scope over four panes: Shape, Release,
+Bands, Out; the scope is `widgets::dynamics::dynamics_scroll_scope`, which
+draws the audio tap's pre/post peaks over two seconds and the plugin's own
+applied gain from the gain-trace ring on `PluginReadouts`, 256 blocks of one
+packed atomic each), `triadic_synth_ui.rs`, `wummsgeber_ui.rs` — each dispatched by plugin
 id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
 and `effects_ui::BundledInstrumentKind` (a hosted third-party plugin,
 or `slimphonic_portable_gain`, falls back to a generic slider panel
@@ -1584,6 +1612,37 @@ Letters are chronological. **Done** (`plans/done/`):
   follows the DAW's root and scale (`Schrittmacher::init_for`, bottom row =
   root; `init()` stays the Drum Kit pads), the note is a two-box selector
   limited to C0..B8, and the Accent knob and MIDI-channels switch are gone.
+- **20261011. Slim Transient Shaper** — Bram's ask: FL's simplicity with
+  two bands, Couture's level independence, a threshold-free detector,
+  enhance and dampen, a Transpire-style non-linearity, a simple way to
+  shape the release curve, large knobs for the key functions; CPU first
+  class ("90 % of the function at 50 % of the load"). Research verdicts:
+  SPL's differential envelope (two envelopes, the gap is the control; no
+  thresholds), Couture's level independence (a two-band program-dependent
+  RMS detector, about 14 ms of latency so the action is aligned with the
+  event) and FL's shapes (Sharp/Medium/Soft attack and release) all
+  settle on the same detector; done on the log level it is a ratio, level
+  independent by construction. Trades: detection at hop 8 rather than per
+  sample, no oversampling (the per-hop ramp keeps the control signal
+  band-limited), a fixed 1.5 ms lookahead rather than a knob, two bands
+  rather than three. Two reviews reshaped v1: a hop-8 boxcar RMS rippled
+  on bass (a one-pole RMS per band, a deadband), no lookahead put the
+  boost after the peak, sustain boosted silence (the floor), Detail had
+  an infinite slope at zero (bounded form), the gain stepped per hop (a
+  ramp), and there was no release time or shape (Release plus two
+  bipolar Curve knobs). Measured: the crossover sums flat to 0.006 dB,
+  the shaper costs 22 ns per stereo frame, the plugin 6.7 µs per 256-frame
+  block still against the Compressor's 12.3 in the same bench run. The
+  moving figure (27-30 µs) is the DSP of non-default settings (Drive's
+  Warmth, Clip, Detail and the curves' `powf`), not the parameter path:
+  a per-field `set_params` costs 0.06 µs and moved it from 29.5 to 27.0.
+  Left out on purpose: a third band, M/S, a sidechain input, Pump, and a
+  dry/wet on the high band (FL's Split Balance). Factory presets are not
+  built because effects have no preset bar yet (only the instruments and
+  the Schrittmacher draw one); `Init`, `Snare snap`, `Kick tighten`,
+  `Room tamer`, `Detail lift` and `Soft rounder` are specified in the
+  plan. Open follow-up: wire `transient_core::drum_punch` into the Drum
+  Kit as its "Transients" knob.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
