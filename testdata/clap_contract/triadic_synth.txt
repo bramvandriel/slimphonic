@@ -78,33 +78,33 @@ params 50
   #22 id=22 name="Osc 3 Pan" module="" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
-  #23 id=23 name="Osc 1 Unison Voices" module="" min=1.0 max=5.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "1.00" / "1.00" / "5.00"
+  #23 id=23 name="Osc 1 Unison Voices" module="" min=1.0 max=7.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "1.00" / "1.00" / "7.00"
      text_to_value(text(default)) = 1.0
-  #24 id=24 name="Osc 1 Unison Detune" module="" min=0.0 max=50.0 default=7.0 flags=0x20 value=7.0
-     text min/default/max: "0.00" / "7.00" / "50.00"
-     text_to_value(text(default)) = 7.0
-  #25 id=25 name="Osc 1 Unison Width" module="" min=0.0 max=100.0 default=70.0 flags=0x20 value=70.0
-     text min/default/max: "0.00" / "70.00" / "100.00"
-     text_to_value(text(default)) = 70.0
-  #26 id=26 name="Osc 2 Unison Voices" module="" min=1.0 max=5.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "1.00" / "1.00" / "5.00"
+  #24 id=24 name="Osc 1 Unison Detune" module="" min=0.0 max=100.0 default=40.0 flags=0x20 value=40.0
+     text min/default/max: "0.00" / "40.00" / "100.00"
+     text_to_value(text(default)) = 40.0
+  #25 id=25 name="Osc 1 Unison Width" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0.00" / "100.00" / "100.00"
+     text_to_value(text(default)) = 100.0
+  #26 id=26 name="Osc 2 Unison Voices" module="" min=1.0 max=7.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "1.00" / "1.00" / "7.00"
      text_to_value(text(default)) = 1.0
-  #27 id=27 name="Osc 2 Unison Detune" module="" min=0.0 max=50.0 default=7.0 flags=0x20 value=7.0
-     text min/default/max: "0.00" / "7.00" / "50.00"
-     text_to_value(text(default)) = 7.0
-  #28 id=28 name="Osc 2 Unison Width" module="" min=0.0 max=100.0 default=70.0 flags=0x20 value=70.0
-     text min/default/max: "0.00" / "70.00" / "100.00"
-     text_to_value(text(default)) = 70.0
-  #29 id=29 name="Osc 3 Unison Voices" module="" min=1.0 max=5.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "1.00" / "1.00" / "5.00"
+  #27 id=27 name="Osc 2 Unison Detune" module="" min=0.0 max=100.0 default=40.0 flags=0x20 value=40.0
+     text min/default/max: "0.00" / "40.00" / "100.00"
+     text_to_value(text(default)) = 40.0
+  #28 id=28 name="Osc 2 Unison Width" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0.00" / "100.00" / "100.00"
+     text_to_value(text(default)) = 100.0
+  #29 id=29 name="Osc 3 Unison Voices" module="" min=1.0 max=7.0 default=1.0 flags=0x21 value=1.0
+     text min/default/max: "1.00" / "1.00" / "7.00"
      text_to_value(text(default)) = 1.0
-  #30 id=30 name="Osc 3 Unison Detune" module="" min=0.0 max=50.0 default=7.0 flags=0x20 value=7.0
-     text min/default/max: "0.00" / "7.00" / "50.00"
-     text_to_value(text(default)) = 7.0
-  #31 id=31 name="Osc 3 Unison Width" module="" min=0.0 max=100.0 default=70.0 flags=0x20 value=70.0
-     text min/default/max: "0.00" / "70.00" / "100.00"
-     text_to_value(text(default)) = 70.0
+  #30 id=30 name="Osc 3 Unison Detune" module="" min=0.0 max=100.0 default=40.0 flags=0x20 value=40.0
+     text min/default/max: "0.00" / "40.00" / "100.00"
+     text_to_value(text(default)) = 40.0
+  #31 id=31 name="Osc 3 Unison Width" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0.00" / "100.00" / "100.00"
+     text_to_value(text(default)) = 100.0
   #32 id=32 name="Mod Osc 1 -> Osc 2 Type" module="" min=0.0 max=3.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "0.00" / "0.00" / "3.00"
      text_to_value(text(default)) = 0.0

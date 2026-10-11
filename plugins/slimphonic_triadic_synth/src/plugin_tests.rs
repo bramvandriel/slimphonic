@@ -285,3 +285,148 @@ fn zero_fade_semitones_render_like_no_fade_at_all() {
     assert!(a.iter().any(|v| v.abs() > 0.01));
     assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
 }
+
+/// Unison: Osc 3 alone, a saw at C3, `voices` deep, plus `extra`.
+fn unison_patch(voices: f64, extra: &[Ev]) -> Vec<Ev> {
+    let mut patch = vec![
+        Ev::Param(osc_level(0), 0.0),
+        Ev::Param(osc_level(2), 1.0),
+        Ev::Param(unison_voices(2), voices),
+        Ev::Param(PARAM_SUSTAIN, 1.0),
+    ];
+    patch.extend_from_slice(extra);
+    patch
+}
+
+/// `blocks` of a C3 held from the first, on `synth`, as (left, right).
+fn hold_c3(synth: &TestSynth, patch: &[Ev], blocks: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut first = patch.to_vec();
+    first.push(Ev::On(48, 1.0));
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
+    for b in 0..blocks {
+        let events = EventList::new(if b == 0 { &first } else { &[] });
+        synth.process(&mut l, &mut r, &events);
+        out_l.extend_from_slice(&l);
+        out_r.extend_from_slice(&r);
+    }
+    (out_l, out_r)
+}
+
+fn power_db(x: &[f32]) -> f64 {
+    let e: f64 = x.iter().map(|&v| v as f64 * v as f64).sum();
+    10.0 * (e / x.len() as f64).log10()
+}
+
+/// A stack's voices start at random phases, new ones on every note, so
+/// it neither starts as one loud in-phase saw (+11 dB for 5 voices, as it
+/// did) nor sweeps the same way each time; a fresh instance replays the
+/// same draws.
+#[test]
+fn unison_voices_start_at_new_random_phases_on_every_note() {
+    let patch = unison_patch(5.0, &[]);
+    let synth = TestSynth::new();
+    let (first, _) = hold_c3(&synth, &patch, 20);
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    synth.process(&mut l, &mut r, &EventList::new(&[Ev::Off(48)]));
+    for _ in 0..100 {
+        synth.process(&mut l, &mut r, &EventList::new(&[]));
+    }
+    let (second, _) = hold_c3(&synth, &patch, 20);
+    assert_ne!(first, second, "each note draws its own phases");
+    assert_eq!(
+        hold_c3(&TestSynth::new(), &patch, 20).0,
+        first,
+        "deterministic"
+    );
+
+    // No in-phase onset: the first 30 ms are no louder than the rest.
+    let (l, r) = hold_c3(&TestSynth::new(), &patch, 400);
+    let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| (a + b) * 0.5).collect();
+    let onset = power_db(&mid[480..1440]);
+    let steady = power_db(&mid[24_000..]);
+    assert!(
+        onset - steady < 4.0,
+        "onset {onset:.1} dB vs steady {steady:.1} dB"
+    );
+}
+
+/// With random phases the voices add in power, so 1/sqrt(n) holds the
+/// stereo power steady whatever the voice count.
+#[test]
+fn unison_power_is_steady_across_voice_counts() {
+    let power = |voices: f64| {
+        let (l, r) = hold_c3(&TestSynth::new(), &unison_patch(voices, &[]), 400);
+        let both: Vec<f32> = l[24_000..].iter().chain(&r[24_000..]).copied().collect();
+        power_db(&both)
+    };
+    let one = power(1.0);
+    for voices in [2.0, 3.0, 5.0, 7.0] {
+        let p = power(voices);
+        assert!(
+            (p - one).abs() < 1.0,
+            "{voices} voices: {p:.2} dB vs {one:.2} dB"
+        );
+    }
+}
+
+/// Every unison voice of a modulated stack carries its own modulator,
+/// detuned with it, so FM leaves each voice harmonic: hardly any energy
+/// lands between the harmonics (`diag_cross_mod_unison` measures more).
+#[test]
+fn a_modulated_stack_stays_harmonic() {
+    let between_db = |amount: f64| {
+        let extra = [
+            Ev::Param(unison_detune(2), 7.0),
+            Ev::Param(osc_wave(1), dsp::WAVE_SINE as f64),
+            Ev::Param(mod_type(1), MOD_FM as f64),
+            Ev::Param(mod_amount(1), amount),
+        ];
+        let (l, r) = hold_c3(&TestSynth::new(), &unison_patch(5.0, &extra), 450);
+        let n = 1 << 16;
+        let mid: Vec<f32> = l[24_000..24_000 + n]
+            .iter()
+            .zip(&r[24_000..])
+            .map(|(a, b)| (a + b) * 0.5)
+            .collect();
+        let window = fft::hann_window(n);
+        let p = fft::power_spectrum_with_twiddles(&mid, &window, &fft::precompute_twiddles(n));
+        let bin_hz = 48_000.0 / n as f64;
+        let fund = 440.0 * 2f64.powf((48.0 - 69.0) / 12.0);
+        let band = |lo: f64, hi: f64| -> f64 {
+            p[(lo / bin_hz) as usize..=(hi / bin_hz) as usize]
+                .iter()
+                .map(|&v| v as f64)
+                .sum()
+        };
+        let between: f64 = (0..30)
+            .map(|h| band(fund * (h as f64 + 0.3), fund * (h as f64 + 0.7)))
+            .sum();
+        10.0 * (between / band(20.0, 20_000.0)).log10()
+    };
+    // About -88 dB unmodulated and -82 dB modulated; the undetuned
+    // modulator made it about -30 dB.
+    let (plain, modulated) = (between_db(0.0), between_db(0.05));
+    assert!(
+        modulated < -70.0,
+        "FM put {modulated:.1} dB between the harmonics (unmodulated {plain:.1} dB)"
+    );
+}
+
+/// A stacked source modulates as its one-voice self: its unison sum
+/// beat between sqrt(n) times the depth and nothing.
+#[test]
+fn a_unison_source_modulates_like_one_voice() {
+    let render = |source_voices: f64| {
+        let patch = [
+            Ev::Param(osc_level(0), 0.0),
+            Ev::Param(osc_level(2), 1.0),
+            Ev::Param(osc_wave(1), dsp::WAVE_SINE as f64),
+            Ev::Param(unison_voices(1), source_voices),
+            Ev::Param(mod_type(1), MOD_FM as f64),
+            Ev::Param(mod_amount(1), 0.2),
+        ];
+        hold_c3(&TestSynth::new(), &patch, 40)
+    };
+    assert_eq!(render(5.0), render(1.0));
+}

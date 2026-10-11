@@ -30,6 +30,10 @@ name = "envelope"
 version = "0.1.0"
 
 [[package]]
+name = "fft"
+version = "0.1.0"
+
+[[package]]
 name = "slimphonic_triadic_synth"
 version = "0.1.0"
 dependencies = [
@@ -38,4 +42,15 @@ dependencies = [
  "clap_plugin_support",
  "clap_test_host",
  "envelope",
+ "fft",
+ "wav_writer",
+ "xorshift",
 ]
+
+[[package]]
+name = "wav_writer"
+version = "0.1.0"
+
+[[package]]
+name = "xorshift"
+version = "0.1.0"

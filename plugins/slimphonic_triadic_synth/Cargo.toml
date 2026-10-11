@@ -14,10 +14,13 @@ crate-type = ["cdylib"]
 envelope = { path = "../../crates/envelope" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
+xorshift = { path = "../../crates/xorshift" }
 
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }
 clap_test_host = { path = "../../crates/clap_test_host" }
+fft = { path = "../../crates/fft" }
+wav_writer = { path = "../../crates/wav_writer" }
 
 [profile.release]
 opt-level = 2

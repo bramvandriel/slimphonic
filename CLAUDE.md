@@ -1089,7 +1089,15 @@ Letters are chronological. **Done** (`plans/done/`):
   (`clap_host/bench.rs`'s `ab_triadic_synth`, which compares any old
   build against the current one). Since then its events land on their
   own frame (the block renders up to each one) and `reset` restores the
-  start-up state, like every other bundled instrument.
+  start-up state, like every other bundled instrument. Unison reworked
+  2026-10-11 after an A/B with Vital: up to 7 voices, random start
+  phases per note (seeded, reset by `reset`), a detune that bunches
+  toward the centre (`dsp::unison_voice`, Vital's curve, close to the
+  JP-8000's), detuned voices at +/- Width on alternating sides, defaults
+  40 cents and Width 100 (Vital's); a modulated stack gives every voice
+  its own detuned modulator(s), so FM/AM stay harmonic, and a stacked
+  source modulates as its one-voice self. One voice is bit-identical to
+  before; `unison_diag.rs` holds the by-hand measurements.
 - **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
   copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
 - **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient

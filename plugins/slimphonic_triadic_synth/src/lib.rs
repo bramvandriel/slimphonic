@@ -1,6 +1,6 @@
 //! The bundled Triadic Synth, a CLAP instrument: three oscillators (Saw,
 //! Sine, Pyramid, Block, Saw-Block, Noise; PolyBLEP/BLAMP band-limited),
-//! each with coarse/fine tune, pan and up to 5 unison voices; a serial
+//! each with coarse/fine tune, pan and up to 7 unison voices; a serial
 //! cross-mod chain (Osc 1 -> Osc 2 -> Osc 3, FM/AM/RM); one 2-pole SVF
 //! per voice (LP/HP/BP) with keytracking and a per-voice cutoff fade
 //! in/out; one free-running LFO (vibrato, filter, tremolo); an AHDSR
@@ -10,8 +10,19 @@
 //! host saves the params. No native GUI; `ui/triadic_synth_ui.rs` draws
 //! the panel.
 //!
-//! Events apply at the start of the block they arrive in, not at their
-//! sample offset.
+//! Events land on their own frame: `process` renders up to each one.
+//!
+//! Unison (Szabo, "How to Emulate the Super Saw", KTH 2010; Vital's
+//! `synth_oscillator.cpp`): every voice of a stack starts at a random
+//! phase on each note, so a stack neither starts as one loud in-phase saw
+//! nor sweeps the same way on every note; the detune bunches toward the
+//! centre (`dsp::unison_voice`); the detuned voices sit at +/- Width,
+//! alternating sides, each side holding sharp and flat voices; 1/sqrt(n)
+//! keeps the level steady, since random phases add in power. A modulated
+//! stack carries its modulators along: unison voice k of the target is
+//! modulated by its source(s) detuned by the same ratio, so each voice is
+//! a detuned copy of the one-voice timbre, not a detuned carrier against
+//! an undetuned modulator (which smears FM/AM into inharmonic beating).
 //!
 //! Rebuild after editing:
 //!   cargo build --release
@@ -31,6 +42,7 @@ use dsp::{pan_gains, pow2, waveform_sample, CutoffFade, FadeSettings};
 use envelope::{AdsrParams, Envelope};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
+use xorshift::XorShift64Star;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -40,7 +52,7 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 const MAX_VOICES: usize = 16;
 const NUM_OSC: usize = 3;
 /// Matches Unison Voices' max, so no param value can index past it.
-const MAX_UNISON: usize = 5;
+const MAX_UNISON: usize = 7;
 /// The host's `effects::MAX_BLOCK_FRAMES`: the LFO buffer's size. Frames
 /// past it (never requested) render with the LFO at 0.
 const MAX_BLOCK_FRAMES: usize = 8192;
@@ -129,6 +141,16 @@ const fn mod_wheel_enabled(slot: usize) -> usize {
 /// Attack/Decay/Release (and the fades) top out at 32 s and Hold at 4 s:
 /// the host's AHDSR knob drag curve is tuned against these maxima.
 const MAX_STAGE_MS: f64 = 32_000.0;
+/// Unison Detune is the outer voices' offset in cents. The default is
+/// Vital's (2 semitones x 20 % = 40 cents), its Width (100) Vital's Stereo
+/// Spread, so the two compare like for like at their defaults. A semitone
+/// at most: the JP-8000 reaches about +/-190 cents at full Detune, but the
+/// knob's useful range is well under 50.
+const MAX_DETUNE_CENTS: f64 = 100.0;
+const DEFAULT_DETUNE_CENTS: f64 = 40.0;
+/// The unison start-phase generator's seed, restored by `reset`, so each
+/// Play from Stop sounds the same.
+const UNISON_PHASE_SEED: u64 = 0x7121_AD1C_5EED_0001;
 
 /// One entry per parameter in id order, the single table every
 /// `params_*` function and the initial values read.
@@ -159,14 +181,29 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     // Unison defaults to one voice (off), with a detune and width ready
     // so turning voices up sounds right at once.
     ParamSpec::new("Osc 1 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),
-    ParamSpec::new("Osc 1 Unison Detune", 0.0, 50.0, 7.0),
-    ParamSpec::new("Osc 1 Unison Width", 0.0, 100.0, 70.0),
+    ParamSpec::new(
+        "Osc 1 Unison Detune",
+        0.0,
+        MAX_DETUNE_CENTS,
+        DEFAULT_DETUNE_CENTS,
+    ),
+    ParamSpec::new("Osc 1 Unison Width", 0.0, 100.0, 100.0),
     ParamSpec::new("Osc 2 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),
-    ParamSpec::new("Osc 2 Unison Detune", 0.0, 50.0, 7.0),
-    ParamSpec::new("Osc 2 Unison Width", 0.0, 100.0, 70.0),
+    ParamSpec::new(
+        "Osc 2 Unison Detune",
+        0.0,
+        MAX_DETUNE_CENTS,
+        DEFAULT_DETUNE_CENTS,
+    ),
+    ParamSpec::new("Osc 2 Unison Width", 0.0, 100.0, 100.0),
     ParamSpec::new("Osc 3 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),
-    ParamSpec::new("Osc 3 Unison Detune", 0.0, 50.0, 7.0),
-    ParamSpec::new("Osc 3 Unison Width", 0.0, 100.0, 70.0),
+    ParamSpec::new(
+        "Osc 3 Unison Detune",
+        0.0,
+        MAX_DETUNE_CENTS,
+        DEFAULT_DETUNE_CENTS,
+    ),
+    ParamSpec::new("Osc 3 Unison Width", 0.0, 100.0, 100.0),
     ParamSpec::new("Mod Osc 1 -> Osc 2 Type", 0.0, 3.0, 0.0).stepped(),
     ParamSpec::new("Mod Osc 1 -> Osc 2 Amount", 0.0, 1.0, 0.0),
     ParamSpec::new("Mod Osc 1 -> Osc 2 Mod Wheel", 0.0, 1.0, 0.0).stepped(),
@@ -221,6 +258,10 @@ struct Voice {
     velocity: f32,
     /// Per oscillator, per unison voice, in cycles (not wrapped).
     phases: [[f64; MAX_UNISON]; NUM_OSC],
+    /// Per target oscillator and unison voice, the phases of its own
+    /// detuned copies of Osc 1 and Osc 2 (index 0, 1), for cross-mod into
+    /// a stack (see the top of this file).
+    mod_phases: [[[f64; 2]; MAX_UNISON]; NUM_OSC],
     env: Envelope,
     fade: CutoffFade,
     /// Left, right.
@@ -242,6 +283,8 @@ struct AudioState {
     pitch_bend: f64,
     /// 0..1, from MIDI CC 1; channel-wide, not a param.
     mod_wheel: f64,
+    /// Draws each note's unison start phases.
+    rng: XorShift64Star,
 }
 
 impl AudioState {
@@ -254,7 +297,17 @@ impl AudioState {
             lfo_buf: vec![0.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             pitch_bend: 0.0,
             mod_wheel: 0.0,
+            rng: XorShift64Star::new(UNISON_PHASE_SEED),
         }
+    }
+
+    /// Each oscillator's pitch ratio from Coarse and Fine.
+    fn osc_ratio(&self, o: usize) -> f64 {
+        pow2((self.p[osc_coarse(o)] + self.p[osc_fine(o)] / 100.0) / 12.0)
+    }
+
+    fn unison_count(&self, o: usize) -> usize {
+        (self.p[unison_voices(o)] as i32).clamp(1, MAX_UNISON as i32) as usize
     }
 
     fn fade_settings(&self) -> FadeSettings {
@@ -276,10 +329,25 @@ impl AudioState {
             .iter()
             .position(|v| v.env.is_idle())
             .unwrap_or(0);
+        let ratio: [f64; NUM_OSC] = std::array::from_fn(|o| self.osc_ratio(o));
+        let stacked: [bool; NUM_OSC] = std::array::from_fn(|o| self.unison_count(o) > 1);
         let voice = &mut self.voices[idx];
         voice.note = key as u8;
         voice.velocity = velocity as f32;
-        voice.phases = [[0.0; MAX_UNISON]; NUM_OSC];
+        // A lone voice starts at phase 0 (silent, click-free); every voice
+        // of a stack starts at random. Voices past the count get a random
+        // phase too, in case Voices is raised during the note.
+        for o in 0..NUM_OSC {
+            let stacked = stacked[o];
+            for k in 0..MAX_UNISON {
+                let random = self.rng.next_f32() as f64;
+                let start = if stacked || k > 0 { random } else { 0.0 };
+                voice.phases[o][k] = start;
+                // The modulators start where the one-voice patch has them
+                // at the moment this voice's carrier reaches `start`.
+                voice.mod_phases[o][k] = [start * ratio[0] / ratio[o], start * ratio[1] / ratio[o]];
+            }
+        }
         voice.filter = Default::default();
         voice.env.trigger();
         voice.fade.start(fade_from);
@@ -317,6 +385,7 @@ impl AudioState {
         self.lfo_phase = 0.0;
         self.pitch_bend = 0.0;
         self.mod_wheel = 0.0;
+        self.rng = XorShift64Star::new(UNISON_PHASE_SEED);
     }
 
     /// Renders every sounding voice into `out_l`/`out_r` (overwritten).
@@ -362,9 +431,9 @@ impl AudioState {
         let lfo_buf = &self.lfo_buf[..lfo_frames];
 
         // Everything that only a param changes, once per block. Unison
-        // voice k of n spreads detune and pan symmetrically: spread =
-        // 2k/(n-1) - 1. One voice is exactly the oscillator's own tune and
-        // pan, with no loudness penalty.
+        // voice k of n takes its detune and side from `dsp::unison_voice`.
+        // One voice is exactly the oscillator's own tune and pan, with no
+        // loudness penalty.
         let mut waveform = [0i32; NUM_OSC];
         let mut osc_ratio = [0.0f64; NUM_OSC];
         let mut unison_n = [0usize; NUM_OSC];
@@ -375,25 +444,20 @@ impl AudioState {
         for o in 0..NUM_OSC {
             waveform[o] = p[osc_wave(o)] as i32;
             osc_ratio[o] = pow2((p[osc_coarse(o)] + p[osc_fine(o)] / 100.0) / 12.0);
-            let n = (p[unison_voices(o)] as i32).clamp(1, MAX_UNISON as i32);
-            unison_n[o] = n as usize;
+            let n = (p[unison_voices(o)] as i32).clamp(1, MAX_UNISON as i32) as usize;
+            unison_n[o] = n;
             unison_gain_scale[o] = 1.0 / (n as f64).sqrt();
             let detune = p[unison_detune(o)];
             let width = p[unison_width(o)];
             for k in 0..n {
-                let spread = if n > 1 {
-                    2.0 * k as f64 / (n - 1) as f64 - 1.0
-                } else {
-                    0.0
-                };
-                let voice_cents = detune * spread;
+                let (position, side) = dsp::unison_voice(n, k);
                 let voice_pan = if n > 1 {
-                    width / 100.0 * spread
+                    width / 100.0 * side
                 } else {
                     p[osc_pan(o)]
                 };
-                unison_ratio[o][k as usize] = pow2(voice_cents / 1200.0);
-                (unison_gain_l[o][k as usize], unison_gain_r[o][k as usize]) = pan_gains(voice_pan);
+                unison_ratio[o][k] = pow2(detune * position / 1200.0);
+                (unison_gain_l[o][k], unison_gain_r[o][k]) = pan_gains(voice_pan);
             }
         }
 
@@ -410,6 +474,16 @@ impl AudioState {
         };
         let mod_amount_into = [0.0, amount(0), amount(1)];
         let osc_levels = [p[osc_level(0)], p[osc_level(1)], p[osc_level(2)]];
+        // A target reads its source's one-voice signal (`osc_raw`) while it
+        // and everything feeding it are single voices; once any of them is
+        // a stack, each target voice gets its own detuned modulators.
+        let mut single_chain = [false; NUM_OSC];
+        let mut stacked_mod = [false; NUM_OSC];
+        for o in 0..NUM_OSC {
+            let fed_by_single = o > 0 && single_chain[o - 1];
+            single_chain[o] = unison_n[o] == 1 && (mod_type_into[o] == 0 || fed_by_single);
+            stacked_mod[o] = mod_type_into[o] != 0 && !(unison_n[o] == 1 && fed_by_single);
+        }
 
         let filter_type = p[PARAM_FILTER_TYPE] as i32;
         let filter_q = 0.5 + (p[PARAM_FILTER_RESONANCE] / 100.0) * (8.0 - 0.5);
@@ -426,6 +500,12 @@ impl AudioState {
             }
             let freq = 440.0 * pow2((voice.note as i32 - 69) as f64 / 12.0);
             let osc_dt: [f64; NUM_OSC] = std::array::from_fn(|o| freq * osc_ratio[o] / sr);
+            let chain = ModChain {
+                waveform,
+                osc_dt,
+                kind: mod_type_into,
+                amount: mod_amount_into,
+            };
             let keytrack_ratio = pow2((voice.note as f64 - 60.0) / 12.0 * filter_keytrack_amt);
 
             for f in 0..frame_count {
@@ -442,26 +522,25 @@ impl AudioState {
 
                 let mut sample_l = 0.0f32;
                 let mut sample_r = 0.0f32;
-                // Each oscillator's mono, pre-Level, pre-pan unison sum:
-                // what the next oscillator's cross-mod reads, apart from
-                // the panned mix so unison width is untouched by it.
+                // Each oscillator's mono, pre-Level, pre-pan signal: what
+                // the next oscillator's cross-mod reads while the chain is
+                // all single voices (`stacked_mod` otherwise).
                 let mut osc_raw = [0.0f32; NUM_OSC];
                 for o in 0..NUM_OSC {
                     let lvl = osc_levels[o];
-                    let mut phase_mod = 0.0;
-                    let mut am_rm_scale = 1.0;
-                    match mod_type_into[o] {
-                        MOD_FM => {
-                            phase_mod = FM_MOD_INDEX * mod_amount_into[o] * osc_raw[o - 1] as f64
-                        }
-                        MOD_AM => am_rm_scale = 1.0 + osc_raw[o - 1] as f64 * mod_amount_into[o],
-                        MOD_RM => am_rm_scale = osc_raw[o - 1] as f64 * mod_amount_into[o],
-                        _ => {}
+                    let (mut phase_mod, mut am_rm_scale) = (0.0, 1.0);
+                    if mod_type_into[o] != 0 && !stacked_mod[o] {
+                        (phase_mod, am_rm_scale) = chain.terms(o, osc_raw[o - 1]);
                     }
 
                     let gain_scale = unison_gain_scale[o] as f32;
                     let mut mono_sum = 0.0f32;
                     for k in 0..unison_n[o] {
+                        if stacked_mod[o] {
+                            let rate = unison_ratio[o][k] * vibrato_ratio;
+                            let m = chain.stacked(o, &mut voice.mod_phases[o][k], rate);
+                            (phase_mod, am_rm_scale) = chain.terms(o, m);
+                        }
                         let voice_dt = osc_dt[o] * unison_ratio[o][k] * vibrato_ratio;
                         let raw =
                             waveform_sample(waveform[o], voice.phases[o][k] + phase_mod, voice_dt)
@@ -504,6 +583,48 @@ impl AudioState {
         for s in out_l.iter_mut().chain(out_r.iter_mut()) {
             *s *= OUTPUT_TRIM;
         }
+    }
+}
+
+/// One voice's cross-mod settings for a block, for `render`.
+struct ModChain {
+    waveform: [i32; NUM_OSC],
+    osc_dt: [f64; NUM_OSC],
+    /// Per target oscillator (Osc 1's is always 0).
+    kind: [i32; NUM_OSC],
+    amount: [f64; NUM_OSC],
+}
+
+impl ModChain {
+    /// What modulator value `m` does to target `o`: (phase offset in
+    /// cycles, amplitude scale).
+    fn terms(&self, o: usize, m: f32) -> (f64, f64) {
+        match self.kind[o] {
+            MOD_FM => (FM_MOD_INDEX * self.amount[o] * m as f64, 1.0),
+            MOD_AM => (0.0, 1.0 + m as f64 * self.amount[o]),
+            MOD_RM => (0.0, m as f64 * self.amount[o]),
+            _ => (0.0, 1.0),
+        }
+    }
+
+    /// Target `o`'s modulator for one of its unison voices: its source
+    /// oscillator, itself modulated by Osc 1 when Osc 2 is the source,
+    /// both at the voice's `rate` (detune times vibrato), from that
+    /// voice's own `phases` (Osc 1, Osc 2), which it advances.
+    fn stacked(&self, o: usize, phases: &mut [f64; 2], rate: f64) -> f32 {
+        let src = o - 1;
+        let (phase_mod, am_rm_scale) = if src > 0 && self.kind[src] != 0 {
+            let dt = self.osc_dt[0] * rate;
+            let m = waveform_sample(self.waveform[0], phases[0], dt);
+            phases[0] += dt;
+            self.terms(src, m)
+        } else {
+            (0.0, 1.0)
+        };
+        let dt = self.osc_dt[src] * rate;
+        let m = waveform_sample(self.waveform[src], phases[src] + phase_mod, dt);
+        phases[src] += dt;
+        m * am_rm_scale as f32
     }
 }
 
@@ -738,6 +859,9 @@ mod test_support;
 
 #[cfg(test)]
 mod plugin_tests;
+
+#[cfg(test)]
+mod unison_diag;
 
 /// A panic inside `process` is contained by `clap_abi::guarded_process`
 /// instead of aborting the host.

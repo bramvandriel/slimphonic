@@ -63,6 +63,7 @@ fn poly_blamp(t: f64, dt: f64) -> f64 {
 /// phase 0: a fresh voice starts silent instead of jumping to the
 /// waveform's extreme, which would click on a zero attack. Block has no
 /// neutral point, so it is only band-limited.
+#[inline(always)]
 pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
     let mut p = phase % 1.0;
     if p < 0.0 {
@@ -127,6 +128,43 @@ pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
             v as f32
         }
     }
+}
+
+/// How tightly the inner unison voices bunch toward the centre: voice
+/// pair `t` (0..1, innermost to outermost) sits at `(e^(c t) - 1) /
+/// (e^c - 1)` of the Detune. Vital's default Detune Power; for 7 voices it
+/// gives 0.19 / 0.49 / 1, close to the JP-8000 supersaw's measured 0.18 /
+/// 0.57 / 1 (Szabo 2010). Uneven spacing also keeps the voices' beats
+/// from repeating as one periodic sweep, which even spacing does.
+const UNISON_DETUNE_CURVE: f64 = 1.5;
+
+/// Unison voice `k` of `n`: its detune as a fraction of the Detune
+/// (-1..1, sharp positive) and its side (-1 left, +1 right, 0 centre).
+/// An odd count's voice 0 is the centre voice; the rest come in pairs
+/// that share one detune, one voice of each pair on each side, the sharp
+/// one on alternating sides from pair to pair, so each channel holds both
+/// sharp and flat voices (Vital's layout). One voice is (0, 0).
+pub fn unison_voice(n: usize, k: usize) -> (f64, f64) {
+    if n < 2 || (n % 2 == 1 && k == 0) {
+        return (0.0, 0.0);
+    }
+    let (pair, member) = if n % 2 == 1 {
+        ((k - 1) / 2, (k - 1) % 2)
+    } else {
+        (k / 2, k % 2)
+    };
+    let t = if n % 2 == 1 {
+        (pair + 1) as f64 / (n / 2) as f64
+    } else {
+        (2 * pair + 1) as f64 / (n - 1) as f64
+    };
+    let position = ((UNISON_DETUNE_CURVE * t).exp() - 1.0) / (UNISON_DETUNE_CURVE.exp() - 1.0);
+    let left = member == 0;
+    let sharp = left == (pair % 2 == 0);
+    (
+        if sharp { position } else { -position },
+        if left { -1.0 } else { 1.0 },
+    )
 }
 
 /// Equal-power pan law: `pan` -1 (left) .. +1 (right), both gains
@@ -274,6 +312,46 @@ mod tests {
         let b = waveform_sample(WAVE_NOISE, 0.11, 0.01);
         assert!((-1.0..1.0).contains(&a) && (-1.0..1.0).contains(&b));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn unison_voices_are_symmetric_and_balanced_per_side() {
+        assert_eq!(unison_voice(1, 0), (0.0, 0.0));
+        for n in 2..=7 {
+            let voices: Vec<(f64, f64)> = (0..n).map(|k| unison_voice(n, k)).collect();
+            let detune_sum: f64 = voices.iter().map(|v| v.0).sum();
+            assert!(detune_sum.abs() < 1e-12, "{n} voices: detunes cancel");
+            let outer = voices.iter().map(|v| v.0.abs()).fold(0.0, f64::max);
+            assert!(
+                (outer - 1.0).abs() < 1e-12,
+                "{n} voices: the outer pair is the Detune"
+            );
+            for side in [-1.0, 1.0] {
+                let count = voices.iter().filter(|v| v.1 == side).count();
+                assert_eq!(count, n / 2, "{n} voices: as many left as right");
+            }
+            assert_eq!(voices.iter().filter(|v| v.1 == 0.0).count(), n % 2);
+            if n >= 4 {
+                for side in [-1.0, 1.0] {
+                    let sharp = voices.iter().filter(|v| v.1 == side && v.0 > 0.0).count();
+                    assert!(
+                        sharp > 0 && sharp < n / 2,
+                        "{n} voices: both sharp and flat on {side}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unison_detune_bunches_toward_the_centre() {
+        let positions: Vec<f64> = (1..7)
+            .step_by(2)
+            .map(|k| unison_voice(7, k).0.abs())
+            .collect();
+        assert!((positions[0] - 0.186).abs() < 0.001, "{positions:?}");
+        assert!((positions[1] - 0.494).abs() < 0.001, "{positions:?}");
+        assert_eq!(positions[2], 1.0);
     }
 
     #[test]
