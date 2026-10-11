@@ -52,17 +52,19 @@ pub struct ShaperParams {
 }
 
 impl Default for ShaperParams {
+    /// Drum-ready out of the box (Bram, 2026-10-11): the same fixed settings as the Drum
+    /// Kit's one-knob `drum_punch` base, with every shaping stage at zero.
     fn default() -> Self {
         Self {
             attack_pct: 0.0,
             sustain_pct: 0.0,
             detail_pct: 0.0,
-            speed: Speed::Medium,
-            release_ms: 300.0,
+            speed: Speed::Sharp,
+            release_ms: 150.0,
             attack_curve: 0.0,
             release_curve: 0.0,
-            split_hz: 250.0,
-            low_pct: 50.0,
+            split_hz: 150.0,
+            low_pct: 60.0,
             drive_pct: 0.0,
             mix_pct: 100.0,
             output_db: 0.0,

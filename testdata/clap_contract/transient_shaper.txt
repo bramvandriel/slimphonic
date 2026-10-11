@@ -17,24 +17,24 @@ params 14
   #2 id=2 name="Detail" module="" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0%" / "0%" / "100%"
      text_to_value(text(default)) = 0.0
-  #3 id=3 name="Speed" module="" min=0.0 max=2.0 default=1.0 flags=0x21 value=1.0
-     text min/default/max: "Sharp" / "Medium" / "Soft"
+  #3 id=3 name="Speed" module="" min=0.0 max=2.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Sharp" / "Sharp" / "Soft"
      text_to_value(text(default)) = <refused>
-  #4 id=4 name="Release" module="" min=50.0 max=1500.0 default=300.0 flags=0x20 value=300.0
-     text min/default/max: "50 ms" / "300 ms" / "1500 ms"
-     text_to_value(text(default)) = 300.0
+  #4 id=4 name="Release" module="" min=50.0 max=1500.0 default=150.0 flags=0x20 value=150.0
+     text min/default/max: "50 ms" / "150 ms" / "1500 ms"
+     text_to_value(text(default)) = 150.0
   #5 id=5 name="Attack Curve" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100%" / "+0%" / "+100%"
      text_to_value(text(default)) = 0.0
   #6 id=6 name="Release Curve" module="" min=-100.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-100%" / "+0%" / "+100%"
      text_to_value(text(default)) = 0.0
-  #7 id=7 name="Split" module="" min=60.0 max=1000.0 default=250.0 flags=0x20 value=250.0
-     text min/default/max: "60 Hz" / "250 Hz" / "1000 Hz"
-     text_to_value(text(default)) = 250.0
-  #8 id=8 name="Low" module="" min=0.0 max=100.0 default=50.0 flags=0x20 value=50.0
-     text min/default/max: "0%" / "50%" / "100%"
-     text_to_value(text(default)) = 50.0
+  #7 id=7 name="Split" module="" min=60.0 max=1000.0 default=150.0 flags=0x20 value=150.0
+     text min/default/max: "60 Hz" / "150 Hz" / "1000 Hz"
+     text_to_value(text(default)) = 150.0
+  #8 id=8 name="Low" module="" min=0.0 max=100.0 default=60.0 flags=0x20 value=60.0
+     text min/default/max: "0%" / "60%" / "100%"
+     text_to_value(text(default)) = 60.0
   #9 id=9 name="Drive" module="" min=0.0 max=100.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0%" / "0%" / "100%"
      text_to_value(text(default)) = 0.0
@@ -52,13 +52,13 @@ params 14
      text_to_value(text(default)) = <refused>
 state_default 120 bytes
     534e525401000000000000000000000000000000000000000000000000000000
-    000000000000f03f0000000000c0724000000000000000000000000000000000
-    0000000000406f40000000000000494000000000000000000000000000005940
+    00000000000000000000000000c0624000000000000000000000000000000000
+    0000000000c062400000000000004e4000000000000000000000000000005940
     0000000000000000000000000000f03f0000000000000000
 state_after_first_min_last_max 120 bytes
     534e52540100000000000000000059c000000000000000000000000000000000
-    000000000000f03f0000000000c0724000000000000000000000000000000000
-    0000000000406f40000000000000494000000000000000000000000000005940
+    00000000000000000000000000c0624000000000000000000000000000000000
+    0000000000c062400000000000004e4000000000000000000000000000005940
     0000000000000000000000000000f03f000000000000f03f
 process(silence) 1
 process(silence) after reset 1

@@ -60,9 +60,21 @@ fn run_with(params: ShaperParams, input: &[f32]) -> Run {
     }
     Run { out: l, gain }
 }
+/// The setting the plan's §2 behavioural tests were specified at (Medium, Release 300 ms,
+/// Split 250 Hz, Low 50 %), kept apart from `ShaperParams::default()` so the plugin's
+/// shipped defaults can change without moving these measurements.
+fn reference_params() -> ShaperParams {
+    ShaperParams {
+        speed: Speed::Medium,
+        release_ms: 300.0,
+        split_hz: 250.0,
+        low_pct: 50.0,
+        ..ShaperParams::default()
+    }
+}
 
 fn p(f: impl FnOnce(&mut ShaperParams)) -> ShaperParams {
-    let mut q = ShaperParams::default();
+    let mut q = reference_params();
     f(&mut q);
     q
 }
@@ -849,4 +861,11 @@ fn per_field_param_changes_match_full_recomputation() {
         full.process_stereo(&mut fl, &mut fr);
         assert_eq!((pl, pr), (fl, fr), "step {i}");
     }
+}
+
+#[test]
+fn the_plugins_defaults_are_the_drum_punch_base() {
+    // Bram, 2026-10-11: a fresh Transient Shaper is drum-ready, so its defaults are the
+    // one-knob base with every stage at zero; the two must never drift apart.
+    assert_eq!(drum_punch_params(0.5), ShaperParams::default());
 }
