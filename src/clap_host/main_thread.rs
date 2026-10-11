@@ -200,8 +200,17 @@ impl ClapMainThread {
     pub fn gui_adjust_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         self.gui.adjust_size(self.core.plugin_ptr, width, height)
     }
-    /// Fires due timers; returns how long until the next one is due.
+    /// Fires due timers; returns how long until the next one is due. Also
+    /// takes a size a fixed-size GUI settled on by itself
+    /// (`ClapGui::refresh_size`) as if the plugin had asked for it, so the
+    /// wrapper grows to the whole GUI.
     pub fn gui_pump(&mut self) -> Option<std::time::Duration> {
+        if let Some((width, height)) = self.gui.refresh_size(self.core.plugin_ptr) {
+            self.core
+                .host_data
+                .pending_resize
+                .store(super::host_ext::pack_size(width, height), Ordering::Release);
+        }
         let timer_ext = self.gui.timer_ext?;
         let (due, count) = ClapGui::collect_due(unsafe { self.core.gui_host() });
         for &id in &due[..count] {

@@ -150,6 +150,29 @@ impl ClapGui {
         embedded
     }
 
+    /// For a GUI the host can't resize: the size it reports now, when it
+    /// differs from the one recorded (which is then updated). DPF plugins
+    /// (AIDA-X) apply `set_scale` only some time after `set_parent`:
+    /// `get_size` reports the unscaled 940x378 at create, 0x0 just after
+    /// parenting, then the 1410x567 their window really is, with no
+    /// `request_resize` at any point. A resizable GUI is sized by the host
+    /// (`set_size`) and isn't second-guessed. `[main-thread]`.
+    pub(super) fn refresh_size(&mut self, plugin_ptr: *const ClapPlugin) -> Option<(u32, u32)> {
+        let gui_ext = self.gui_ext?;
+        if !self.created || !self.visible || !self.resize_confirmed_unsupported {
+            return None;
+        }
+        let (mut width, mut height) = (0u32, 0u32);
+        if !unsafe { ((*gui_ext).get_size)(plugin_ptr, &mut width, &mut height) } {
+            return None;
+        }
+        if width == 0 || height == 0 || self.native_size == Some((width, height)) {
+            return None;
+        }
+        self.native_size = Some((width, height));
+        Some((width, height))
+    }
+
     /// Re-shows a hidden GUI; idempotent, no-op if never created.
     pub(super) fn show(&mut self, plugin_ptr: *const ClapPlugin) {
         if !self.created || self.visible {
