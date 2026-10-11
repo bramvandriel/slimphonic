@@ -626,6 +626,23 @@ WAVs: `target/live/triadic-unison/{before,after}/`.
 - [ ] A project saved before this change opens with every pad's Envelope off
   (knob values kept).
 
+### Drum Kit Transients knob (master, 2026-10-11)
+- [ ] Drum Kit editor, Output pane: glue, transients, warmth top to bottom,
+  "transients" not touching its knob; it looks like a pan knob: reads 0 %
+  with no accent arc at the start, -100 % fully left, +100 % fully right,
+  the arc growing from the top; hover shows the help text, double-click
+  returns it to 0 %.
+- [ ] Default (0 %): an existing kit still sits on the grid against the click
+  and other tracks (72-sample delay compensated); A/B with the previous
+  build: the same apart from a very slight softening of kick attacks.
+- [ ] Sweep Transients -100 → +100 % on a loop: below 0 rounder hits, above 0
+  snappier and drier with ghost notes lifted; no clicks while turning or
+  automating it.
+- [ ] A kit with Glue and Warmth both up: the bus now runs Glue → Transients
+  → Warmth (was Warmth → Glue); judge whether the new order sounds right.
+- [ ] Open an older project with a Drum Kit: pads and settings intact,
+  Transients at 0 %.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
