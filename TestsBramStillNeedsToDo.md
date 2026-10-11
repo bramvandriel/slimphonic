@@ -1538,3 +1538,24 @@ WAVs: `target/live/triadic-unison/{before,after}/`.
   still creates the clip or track as before.
 - [ ] Editor open, drop just outside its edge: lands on the lane. A drop
   onto another instrument's editor still loads there once.
+
+## One editor window at a time (2026-10-11, evening)
+
+- [ ] First: `cargo run` after pulling; opening an instrument editor paints
+  and the app no longer freezes (the deadlock from the drop fix is fixed
+  in 22b7d81).
+- [ ] Open a synth, then click in the Browser, the Mixer, Filters & Effects
+  and the Top menu: it stays open.
+- [ ] Click an empty spot, a clip or a row in the Tracks pane: it hides;
+  reopen it: as it was.
+- [ ] Escape in the main window closes it; Escape in the editor's own bar
+  or Generic tab closes it; Escape inside a docked native plugin GUI goes
+  to the plugin, not to us (its own key handling). Escape in a text field
+  only cancels the edit.
+- [ ] Open an effect from Filters & Effects while a synth is open: the synth
+  closes; open a synth while an effect is open: the effect closes.
+- [ ] A track's name button opens its editor without flashing closed.
+- [ ] Unchanged on purpose, say if you want them in the rule: the piano
+  roll still closes when the main window regains focus; the Schrittmacher
+  editor, the automation editor and the Web inspector keep today's
+  behaviour.
