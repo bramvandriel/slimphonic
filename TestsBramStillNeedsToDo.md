@@ -595,6 +595,23 @@ WAVs: `target/live/triadic-unison/{before,after}/`.
 - [ ] CPU light with stacked, modulated oscillators (a modulated stack costs
   ~50 % more now).
 
+### Drum Kit: bigger pads, sample name, per-pad AHDSR (master, 2026-10-11)
+- [ ] Pads ~10 % bigger; Pad Settings and Output panes level with the grid's
+  top and bottom; no scrollbars on first open.
+- [ ] Pad numbers/names in the same light grey as "volume"/"pan".
+- [ ] Select pad 10: the top button reads "Browse for sample 10" (no sideways
+  jump between pads); its picker loads onto pad 10.
+- [ ] Pad Settings: volume/pan/tune now in one knob row (moved to make room),
+  choke squares, "Note-off stops sample", the sample's file name (long names
+  end in "…", full path on hover; empty pad "No sample"; moved file
+  "name.wav (missing)"), then atk/hold/dec/sus/rel. Nothing cut off.
+- [ ] A kit with untouched envelopes sounds exactly as before.
+- [ ] Kick: sus 0 %, dec ~100 ms: shorter hit; atk ~30 ms softens the click.
+- [ ] Hi-hat with "Note-off stops sample" on, rel ~200 ms: fades on release;
+  rel 0 cuts at once; with the option off, rel does nothing.
+- [ ] Envelope knobs follow the selected pad; save/reopen keeps them; hover
+  shows full names; inner knobs are the tensions.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
