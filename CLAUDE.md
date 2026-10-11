@@ -1653,7 +1653,11 @@ Letters are chronological. **Done** (`plans/done/`):
   the Schrittmacher draw one); `Init`, `Snare snap`, `Kick tighten`,
   `Room tamer`, `Detail lift` and `Soft rounder` are specified in the
   plan. `transient_core::drum_punch` is the Drum Kit's "Transients" knob
-  (see "N. Drum Kit").
+  (see "N. Drum Kit"). Since 2026-10-11 (Bram's interface feedback) the controls are
+  named by what they do and sit in three label-left panes, Detect / Shape / Out: Transient gain
+  (was Attack), Tail gain (Sustain), Sensitivity (Detail), Transient length (Speed, now a 2..30 ms
+  knob), Tail length (Release), Bite/Round and Drop/Fade (the curves), Low band freq (Split), Low
+  band share (Low), Auto level (Link), Ceiling (Clip).
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

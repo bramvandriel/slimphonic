@@ -346,6 +346,23 @@ pub(crate) fn label_knob_row(
     format: KnobFormat,
     width: f32,
 ) -> LabelKnobRow {
+    label_knob_row_with(ui, label, salt, control, size, format, width, false).0
+}
+
+/// [`label_knob_row`] that also hands back the knob's response (for a
+/// hover text) and, with `bipolar`, draws the Pan knob's centre-origin
+/// arc (no arc at the range's midpoint) through `pan_knob_control_ui`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn label_knob_row_with(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+    width: f32,
+    bipolar: bool,
+) -> (LabelKnobRow, egui::Response) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, size.px()), egui::Sense::hover());
     let mut row = ui.new_child(
         egui::UiBuilder::new()
@@ -353,12 +370,18 @@ pub(crate) fn label_knob_row(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let label = row.label(label).rect;
-    let knob = row
+    let id = egui::Id::new(salt);
+    let response = row
         .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            knob_control_ui(ui, egui::Id::new(salt), control, size, format).rect
+            if bipolar {
+                pan_knob_control_ui(ui, id, control, size, format)
+            } else {
+                knob_control_ui(ui, id, control, size, format)
+            }
         })
         .inner;
-    LabelKnobRow { rect, label, knob }
+    let knob = response.rect;
+    (LabelKnobRow { rect, label, knob }, response)
 }
 
 /// Where [`label_knob_row`] put its row, label and knob; read by the

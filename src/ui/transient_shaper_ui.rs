@@ -1,7 +1,8 @@
 //! Slim Transient Shaper's editor panel: a scrolling scope across the top
 //! (what the plugin heard, what it made, and the gain it applied), then
-//! four panes: Shape (Attack and Sustain are the product, drawn large),
-//! Release, Bands and Out. Same shape as `ui/compressor_ui.rs`; the
+//! three panes of "label ... knob" rows: Detect (what counts as a hit and
+//! a tail), Shape (what to do to them) and Out. Every knob is the same
+//! size; the bipolar ones draw the Pan knob's centre-origin arc. The
 //! plugin's params (`plugins/slimphonic_transient_shaper/src/lib.rs`'s
 //! `PARAM_SPECS`) are looked up by name.
 
@@ -14,10 +15,10 @@ use super::panel_probe::{
     PROBE_SALT,
 };
 use super::widgets::{
-    control_pills, control_toggle_pill, draw_scroll_scope, dynamics_knob_sized,
-    dynamics_scroll_scope, pill_width_for, text_width, titled_pane, with_scroll_scope_state,
-    KnobFormat, KnobSize, PillLook, PillSpec, ScrollScopeState, KNOB_SPACING, PANEL_ROW_GAP,
-    PERCENT_FORMAT, PILL_SPACING,
+    control_toggle_pill, draw_scroll_scope, dynamics_scroll_scope, label_knob_row_width,
+    label_knob_row_with, pill_width_for, titled_pane, titled_pane_inner_width,
+    with_scroll_scope_state, KnobFormat, KnobSize, ScrollScopeState, PANEL_ROW_GAP, PERCENT_FORMAT,
+    PILL_SPACING,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -27,24 +28,8 @@ const SCOPE_HEIGHT: f32 = 60.0;
 /// The panel is at least this wide, so the scope has some history to
 /// show even if the panes were ever narrower.
 const SCOPE_MIN_WIDTH: f32 = 320.0;
-/// Room a knob's label gets beside its text, so neighbours don't touch.
-const LABEL_SLACK: f32 = 6.0;
-
-/// The three Speed pills, each with what it does on hover.
-const SPEED_PILLS: [(&str, &str); 3] = [
-    (
-        "Sharp",
-        "Sharp: only the very start of a hit counts as the attack (about 3 ms)",
-    ),
-    (
-        "Medium",
-        "Medium: a balanced attack window (about 8 ms), right for most material",
-    ),
-    (
-        "Soft",
-        "Soft: a wide attack window (about 20 ms) that rounds up slow, soft onsets",
-    ),
-];
+/// Every knob of the panel; Bram judges the hierarchy afterwards.
+const KNOB: KnobSize = KnobSize::M;
 
 /// A signed whole percent as "+35%" (zero reads "0%"): the sign tells a
 /// boost from a cut. Linear travel in the raw value.
@@ -91,8 +76,15 @@ fn identity(v: f32) -> f32 {
     v
 }
 
-const RELEASE_FORMAT: KnobFormat = KnobFormat::LogRaw {
+/// Tail length: whole ms, equal rotation per ratio.
+const TAIL_LENGTH_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 0,
+    suffix: " ms",
+};
+
+/// Transient length, 2..30 ms: a decimal, as the plugin's own text has.
+const TRANSIENT_LENGTH_FORMAT: KnobFormat = KnobFormat::LogRaw {
+    decimals: 1,
     suffix: " ms",
 };
 
@@ -121,16 +113,15 @@ fn draw_panel_filling(
     let (scope_slot, _) =
         ui.allocate_exact_size(egui::vec2(1.0, SCOPE_HEIGHT), egui::Sense::hover());
 
-    // The tallest pane (Shape) sets every pane's height.
+    // The tallest pane (Shape, five rows) sets every pane's height.
     let mut probe = invisible_probe(ui, "transient_shaper_probe");
     let (shape_rect, ()) = draw_shape_pane(&mut probe, c, salt.wrapping_add(PROBE_SALT), 0.0);
     let height = shape_rect.height();
 
     let row = ui
         .horizontal(|ui| {
+            draw_detect_pane(ui, c, salt, height);
             draw_shape_pane(ui, c, salt, height);
-            draw_release_pane(ui, c, salt, height);
-            draw_bands_pane(ui, c, salt, height);
             draw_out_pane(ui, c, salt, height);
         })
         .response
@@ -153,31 +144,145 @@ fn draw_panel_filling(
     egui::vec2(width, row.bottom() - top)
 }
 
-/// The width a knob's column needs for `label` above a `size` knob.
-fn column_width(ui: &egui::Ui, label: &str, size: KnobSize) -> f32 {
-    (text_width(ui, label, egui::TextStyle::Body) + LABEL_SLACK)
-        .ceil()
-        .max(size.px())
+/// One knob row of a pane: the param it drives, how it reads and draws.
+struct Row {
+    name: &'static str,
+    format: KnobFormat,
+    /// Drawn with the Pan knob's centre-origin arc.
+    bipolar: bool,
+    hover: &'static str,
 }
 
-/// One knob of the panel in a column `width` wide, with its hover text.
-#[allow(clippy::too_many_arguments)]
-fn knob(
+/// The row label is the param's own name, so the generic panel, the
+/// automation lists and this panel all say the same thing.
+const DETECT_ROWS: [Row; 4] = [
+    Row {
+        name: "Transient length",
+        format: TRANSIENT_LENGTH_FORMAT,
+        bipolar: false,
+        hover: "Transient length: how long a rise still counts as a hit",
+    },
+    Row {
+        name: "Tail length",
+        format: TAIL_LENGTH_FORMAT,
+        bipolar: false,
+        hover: "Tail length: how long after a hit the sound counts as tail",
+    },
+    Row {
+        name: "Sensitivity",
+        format: PERCENT_FORMAT,
+        bipolar: false,
+        hover: "Sensitivity: treats quiet hits more like loud ones",
+    },
+    Row {
+        name: "Low band freq",
+        format: KnobFormat::Frequency,
+        bipolar: false,
+        hover: "Low band freq: where the low band starts",
+    },
+];
+
+const SHAPE_ROWS: [Row; 5] = [
+    Row {
+        name: "Transient gain",
+        format: SIGNED_PERCENT,
+        bipolar: true,
+        hover: "Transient gain: boost (+) or tame (-) the first hit of each sound. It follows \
+                the shape of the sound, not its level, so it works the same loud or quiet",
+    },
+    Row {
+        name: "Tail gain",
+        format: SIGNED_PERCENT,
+        bipolar: true,
+        hover: "Tail gain: holds the decay up (+) or pushes it down (-)",
+    },
+    Row {
+        name: "Bite \u{2194} Round",
+        format: SIGNED_PERCENT,
+        bipolar: true,
+        hover: "Bite (-) to Round (+): bends how the transient gain is applied, from sharp \
+                to soft",
+    },
+    Row {
+        name: "Drop \u{2194} Fade",
+        format: SIGNED_PERCENT,
+        bipolar: true,
+        hover: "Drop (-) to Fade (+): bends how the tail gain is applied, from abrupt to \
+                rounded",
+    },
+    Row {
+        name: "Low band share",
+        format: PERCENT_FORMAT,
+        bipolar: false,
+        hover: "Low band share: how much of the shaping, up or down, reaches the low band. 0% \
+                untouched",
+    },
+];
+
+const OUT_ROWS: [Row; 3] = [
+    Row {
+        name: "Drive",
+        format: PERCENT_FORMAT,
+        bipolar: false,
+        hover: "Drive: warmth added to the shaped sound, level-matched so it never just \
+                gets louder",
+    },
+    Row {
+        name: "Mix",
+        format: PERCENT_FORMAT,
+        bipolar: false,
+        hover: "Mix: blends the shaped sound with the dry input (delayed to line up)",
+    },
+    Row {
+        name: "Output",
+        format: SIGNED_DB,
+        bipolar: true,
+        hover: "Output: the final level, -12 to +12 dB",
+    },
+];
+
+/// One pane: its title over `rows`, each "label ... knob", then whatever
+/// `extra` adds. The row width is measured from the longest label and the
+/// title, never guessed.
+fn draw_rows_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
-    name: &str,
-    label: &str,
-    size: KnobSize,
-    format: KnobFormat,
-    width: f32,
-    hover: &str,
-) {
-    if let Some(response) =
-        dynamics_knob_sized(ui, c, salt, name, label, size, format, width / size.px())
-    {
-        response.on_hover_text(hover);
-    }
+    title: &str,
+    rows: &[Row],
+    min_height: f32,
+    extra: impl FnOnce(&mut egui::Ui),
+) -> (egui::Rect, ()) {
+    let labels: Vec<&str> = rows.iter().map(|r| r.name).collect();
+    let width = titled_pane_inner_width(ui, title, label_knob_row_width(ui, &labels, KNOB));
+    titled_pane(ui, title, min_height, None, |ui| {
+        for row in rows {
+            let Some(control) = find(c, row.name) else {
+                continue;
+            };
+            let (_, response) = label_knob_row_with(
+                ui,
+                row.name,
+                (salt, row.name),
+                control,
+                KNOB,
+                row.format,
+                width,
+                row.bipolar,
+            );
+            response.on_hover_text(row.hover);
+        }
+        extra(ui);
+    })
+}
+
+fn draw_detect_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    min_height: f32,
+) -> (egui::Rect, ()) {
+    draw_rows_pane(ui, c, salt, "Detect", &DETECT_ROWS, min_height, |_| {})
 }
 
 fn draw_shape_pane(
@@ -186,198 +291,33 @@ fn draw_shape_pane(
     salt: usize,
     min_height: f32,
 ) -> (egui::Rect, ()) {
-    let pill_width = pill_width_for(ui, &["Sharp", "Medium", "Soft"]);
-    let pills_width = 3.0 * pill_width + 2.0 * PILL_SPACING;
-    // The two large knobs sit over the pill row, half of it each.
-    let large = (pills_width - KNOB_SPACING) / 2.0;
-    titled_pane(ui, "Shape", min_height, None, |ui| {
-        ui.horizontal(|ui| {
-            knob(
-                ui,
-                c,
-                salt,
-                "Attack",
-                "Attack",
-                KnobSize::L,
-                SIGNED_PERCENT,
-                large,
-                "Attack: boost (+) or tame (-) the first hit of each sound. It follows \
-                 the shape of the sound, not its level, so it works the same loud or quiet",
-            );
-            knob(
-                ui,
-                c,
-                salt,
-                "Sustain",
-                "Sustain",
-                KnobSize::L,
-                SIGNED_PERCENT,
-                large,
-                "Sustain: the tail's level after the hit, raised (+) or lowered (-)",
-            );
-        });
-        if let Some(speed) = find(c, "Speed") {
-            let pills = SPEED_PILLS
-                .iter()
-                .enumerate()
-                .map(|(value, &(label, hover))| PillSpec::new(value, label).with_hover(hover))
-                .collect::<Vec<_>>();
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = PILL_SPACING;
-                control_pills(ui, speed, &pills, pill_width, PillLook::Accent);
-            });
-        }
-        knob(
-            ui,
-            c,
-            salt,
-            "Detail",
-            "Detail",
-            KnobSize::S,
-            PERCENT_FORMAT,
-            pills_width,
-            "Detail: lets quieter hits count as transients too, so they are shaped \
-             nearly as much as loud ones. Affects the attack only",
-        );
-    })
+    draw_rows_pane(ui, c, salt, "Shape", &SHAPE_ROWS, min_height, |_| {})
 }
 
-fn draw_release_pane(
+fn draw_out_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
     min_height: f32,
-) {
-    let attack = column_width(ui, "Attack curve", KnobSize::S);
-    let release = column_width(ui, "Release curve", KnobSize::S);
-    titled_pane(ui, "Release", min_height, None, |ui| {
-        knob(
-            ui,
-            c,
-            salt,
-            "Release",
-            "Release",
-            KnobSize::M,
-            RELEASE_FORMAT,
-            attack + release + KNOB_SPACING,
-            "Release: how long after a hit the tail counts (50 to 1500 ms). Short \
-             for tight drums, long for rooms and sustained notes",
-        );
-        ui.horizontal(|ui| {
-            knob(
-                ui,
-                c,
-                salt,
-                "Attack Curve",
-                "Attack curve",
-                KnobSize::S,
-                SIGNED_PERCENT,
-                attack,
-                "Attack curve: bends how the attack gain is applied, from sharp (-) to soft (+)",
-            );
-            knob(
-                ui,
-                c,
-                salt,
-                "Release Curve",
-                "Release curve",
-                KnobSize::S,
-                SIGNED_PERCENT,
-                release,
-                "Release curve: bends how the tail gain is applied, from exponential (-) \
-                 to rounded (+)",
-            );
-        });
-    });
-}
-
-fn draw_bands_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, min_height: f32) {
-    let split = column_width(ui, "Split", KnobSize::M);
-    let low = column_width(ui, "Low", KnobSize::M).max(split);
-    titled_pane(ui, "Bands", min_height, None, |ui| {
-        ui.horizontal(|ui| {
-            knob(
-                ui,
-                c,
-                salt,
-                "Split",
-                "Split",
-                KnobSize::M,
-                KnobFormat::Frequency,
-                low,
-                "Split: where the sound is divided into a low and a high band (60 to 1000 Hz)",
-            );
-            knob(
-                ui,
-                c,
-                salt,
-                "Low",
-                "Low",
-                KnobSize::M,
-                PERCENT_FORMAT,
-                low,
-                "Low: how much of the shaping the low band gets. 0% leaves the bass untouched",
-            );
-        });
-    });
-}
-
-fn draw_out_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, min_height: f32) {
-    let pill_width = pill_width_for(ui, &["Link", "Clip"]);
-    titled_pane(ui, "Out", min_height, None, |ui| {
-        ui.horizontal(|ui| {
-            let output = column_width(ui, "Output", KnobSize::M);
-            knob(
-                ui,
-                c,
-                salt,
-                "Output",
-                "Output",
-                KnobSize::M,
-                SIGNED_DB,
-                output,
-                "Output: the final level, -12 to +12 dB",
-            );
-            let drive = column_width(ui, "Drive", KnobSize::S);
-            knob(
-                ui,
-                c,
-                salt,
-                "Drive",
-                "Drive",
-                KnobSize::S,
-                PERCENT_FORMAT,
-                drive,
-                "Drive: warmth added to the shaped sound, level-matched so it never just gets louder",
-            );
-            let mix = column_width(ui, "Mix", KnobSize::S);
-            knob(
-                ui,
-                c,
-                salt,
-                "Mix",
-                "Mix",
-                KnobSize::S,
-                PERCENT_FORMAT,
-                mix,
-                "Mix: blends the shaped sound with the dry input (delayed to line up)",
-            );
-        });
+) -> (egui::Rect, ()) {
+    let pill_width = pill_width_for(ui, &["Auto level", "Ceiling"]);
+    draw_rows_pane(ui, c, salt, "Out", &OUT_ROWS, min_height, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = PILL_SPACING;
-            if let Some(link) = find(c, "Link") {
-                control_toggle_pill(ui, link, "Link", pill_width).on_hover_text(
-                    "Link: keeps the overall loudness close to unchanged (over about 300 ms), \
-                     so Attack and Sustain change the shape without changing the level",
+            if let Some(auto_level) = find(c, "Auto level") {
+                control_toggle_pill(ui, auto_level, "Auto level", pill_width).on_hover_text(
+                    "Auto level: keeps the overall loudness close to unchanged (over about \
+                     300 ms), so the gains change the shape without changing the level",
                 );
             }
-            if let Some(clip) = find(c, "Clip") {
-                control_toggle_pill(ui, clip, "Clip", pill_width).on_hover_text(
-                    "Clip: a soft ceiling at 0 dBFS starting at -6 dB. A safety net, not a limiter",
+            if let Some(ceiling) = find(c, "Ceiling") {
+                control_toggle_pill(ui, ceiling, "Ceiling", pill_width).on_hover_text(
+                    "Ceiling: a soft ceiling at 0 dBFS starting at -6 dB. A safety net, \
+                     not a limiter",
                 );
             }
         });
-    });
+    })
 }
 
 /// The panel's non-linear knobs by param name, for
@@ -385,8 +325,9 @@ fn draw_out_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize, m
 /// (`tapered_knobs_match_the_panel` checks it).
 pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
     match name {
-        "Split" => Some(KnobFormat::Frequency),
-        "Release" => Some(RELEASE_FORMAT),
+        "Low band freq" => Some(KnobFormat::Frequency),
+        "Tail length" => Some(TAIL_LENGTH_FORMAT),
+        "Transient length" => Some(TRANSIENT_LENGTH_FORMAT),
         _ => None,
     }
 }
@@ -411,20 +352,20 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 /// order; `the_probe_matches_the_bundled_plugin` checks it.
 fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
-        ("Attack", -100.0, 100.0, 0.0),
-        ("Sustain", -100.0, 100.0, 0.0),
-        ("Detail", 0.0, 100.0, 0.0),
-        ("Speed", 0.0, 2.0, 0.0),
-        ("Release", 50.0, 1500.0, 150.0),
-        ("Attack Curve", -100.0, 100.0, 0.0),
-        ("Release Curve", -100.0, 100.0, 0.0),
-        ("Split", 60.0, 1000.0, 150.0),
-        ("Low", 0.0, 100.0, 60.0),
+        ("Transient gain", -100.0, 100.0, 0.0),
+        ("Tail gain", -100.0, 100.0, 0.0),
+        ("Sensitivity", 0.0, 100.0, 0.0),
+        ("Transient length", 2.0, 30.0, 3.0),
+        ("Tail length", 50.0, 1500.0, 150.0),
+        ("Bite \u{2194} Round", -100.0, 100.0, 0.0),
+        ("Drop \u{2194} Fade", -100.0, 100.0, 0.0),
+        ("Low band freq", 60.0, 1000.0, 150.0),
+        ("Low band share", 0.0, 100.0, 60.0),
         ("Drive", 0.0, 100.0, 0.0),
         ("Mix", 0.0, 100.0, 100.0),
         ("Output", -12.0, 12.0, 0.0),
-        ("Link", 0.0, 1.0, 1.0),
-        ("Clip", 0.0, 1.0, 0.0),
+        ("Auto level", 0.0, 1.0, 1.0),
+        ("Ceiling", 0.0, 1.0, 0.0),
     ])
 }
 
@@ -451,7 +392,7 @@ mod taper_tests {
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             draw_panel(ui, &slot);
         });
-        assert_eq!(rules, 4);
+        assert_eq!(rules, 3);
     }
 
     #[test]
@@ -461,7 +402,8 @@ mod taper_tests {
         assert_eq!(SIGNED_PERCENT.display(0.2), "0%");
         assert_eq!(SIGNED_DB.display(1.5), "+1.5 dB");
         assert_eq!(SIGNED_DB.display(0.0), "0.0 dB");
-        assert_eq!(RELEASE_FORMAT.display(300.0), "300 ms");
+        assert_eq!(TAIL_LENGTH_FORMAT.display(300.0), "300 ms");
+        assert_eq!(TRANSIENT_LENGTH_FORMAT.display(3.0), "3.0 ms");
     }
 }
 
@@ -518,7 +460,7 @@ mod size_tests {
     }
 
     #[test]
-    fn the_four_panes_sit_side_by_side_inside_the_window_with_equal_heights() {
+    fn the_three_panes_sit_side_by_side_inside_the_window_with_equal_heights() {
         let ctx = crate::fonts::context();
         let measured = measured_size_in(crate::fonts::context());
         let slot = probe_effect_slot("Transient Shaper", probe_controls());
@@ -544,7 +486,7 @@ mod size_tests {
             })
             .collect();
         plates.sort_by(|a, b| a.left().total_cmp(&b.left()));
-        assert_eq!(plates.len(), 4, "{plates:?}");
+        assert_eq!(plates.len(), 3, "{plates:?}");
         for pair in plates.windows(2) {
             assert!(pair[0].right() <= pair[1].left() + 0.5, "{plates:?}");
             assert!(
@@ -568,6 +510,141 @@ mod probe_vs_plugin_tests {
         super::super::panel_probe::assert_probe_matches_bundled_plugin(
             "Slim Transient Shaper",
             &super::probe_controls(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    /// Runs the panel once in a big window and returns the frame's output.
+    fn run_panel(slot: &Arc<effects::EffectSlot>, ctx: &egui::Context) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(3000.0, 2000.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(ui, slot);
+            });
+        })
+    }
+
+    fn walk<'a>(shape: &'a egui::Shape, f: &mut impl FnMut(&'a egui::Shape)) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, f)),
+            other => f(other),
+        }
+    }
+
+    /// The rect of the text shape whose text is exactly `text`.
+    fn find_text(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<egui::Rect> {
+        let mut found = None;
+        for s in shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == text {
+                        found = Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                    }
+                }
+            });
+        }
+        found
+    }
+
+    /// The knob face (the black disc) right of `label` on the label's row.
+    fn knob_beside(shapes: &[egui::epaint::ClippedShape], label: egui::Rect) -> Option<egui::Rect> {
+        let mut best: Option<egui::Rect> = None;
+        for s in shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Circle(c) = shape {
+                    if c.fill == egui::Color32::BLACK
+                        && c.center.x > label.right()
+                        && (c.center.y - label.center().y).abs() < 4.0
+                    {
+                        best = Some(egui::Rect::from_center_size(
+                            c.center,
+                            egui::Vec2::splat(2.0 * c.radius),
+                        ));
+                    }
+                }
+            });
+        }
+        best
+    }
+
+    /// The accent value arcs painted in a frame.
+    fn arc_count(shapes: &[egui::epaint::ClippedShape], accent: egui::Color32) -> usize {
+        let mut n = 0;
+        for s in shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Path(p) = shape {
+                    if p.stroke.width == 2.5
+                        && p.stroke.color == egui::epaint::ColorMode::Solid(accent)
+                    {
+                        n += 1;
+                    }
+                }
+            });
+        }
+        n
+    }
+
+    #[test]
+    fn every_row_has_its_label_left_of_its_knob() {
+        let ctx = crate::fonts::context();
+        let slot = probe_effect_slot("Transient Shaper", probe_controls());
+        let out = run_panel(&slot, &ctx);
+        let mut checked = 0;
+        for row in DETECT_ROWS.iter().chain(&SHAPE_ROWS).chain(&OUT_ROWS) {
+            let label = find_text(&out.shapes, row.name)
+                .unwrap_or_else(|| panic!("no label for {}", row.name));
+            let knob = knob_beside(&out.shapes, label)
+                .unwrap_or_else(|| panic!("no knob on {}'s row", row.name));
+            assert!(
+                label.right() < knob.left(),
+                "{}: {label:?} {knob:?}",
+                row.name
+            );
+            assert!(
+                (label.center().y - knob.center().y).abs() < 2.0,
+                "{}",
+                row.name
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 12);
+    }
+
+    #[test]
+    fn the_bipolar_knobs_draw_no_arc_at_their_default() {
+        let ctx = crate::fonts::context();
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let slot = probe_effect_slot("Transient Shaper", probe_controls());
+        let bipolar: Vec<&str> = DETECT_ROWS
+            .iter()
+            .chain(&SHAPE_ROWS)
+            .chain(&OUT_ROWS)
+            .filter(|r| r.bipolar)
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(bipolar.len(), 5);
+        let plain = 12 - bipolar.len();
+        // Ordinary knobs always paint an arc; centre-origin ones none at their default.
+        assert_eq!(arc_count(&run_panel(&slot, &ctx).shapes, accent), plain);
+        for name in &bipolar {
+            let control = find(&slot.controls, name).unwrap();
+            control
+                .value
+                .set(control.default() + 0.5 * (control.max() - control.default()));
+        }
+        assert_eq!(
+            arc_count(&run_panel(&slot, &ctx).shapes, accent),
+            plain + bipolar.len()
         );
     }
 }
