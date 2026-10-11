@@ -1136,17 +1136,18 @@ Letters are chronological. **Done** (`plans/done/`):
   Warmth is `crates/warmth` (level-matched; the old `saturation::warm`
   got up to +13 dB louder on pink noise). Since 2026-10-11 every pad has
   its own AHDSR (`crates/envelope`, eight params per pad appended after
-  the rest, state version 4; versions 2 and 3 load with the defaults),
-  whose defaults play exactly as before (proved bit for bit against the
-  old voice and the old binary): Attack/Hold/Decay/Sustain shape a
-  one-shot, Release only acts with "Note-off stops sample" on (0 cuts at
-  once, as before); choke groups still cut. Param events land on their
+  the rest), applied only with that pad's automatable "Envelope" switch
+  on (one more param per pad, appended; state version 5, older versions
+  load with it off). Off, the default, the pad plays the fixed envelope
+  it always had, whatever the knobs say (proved bit for bit against the
+  old voice and the old binary); on, Attack/Hold/Decay/Sustain shape a
+  one-shot and Release acts with "Note-off stops sample" on (0 cuts at
+  once, as off does); choke groups still cut. Param events land on their
   own frame. The panel: pads 10 % larger (61.6 px), the panes as tall as
   the grid; Pad Settings has volume/pan/tune as one row of labelled
-  knobs, the sample's file name (from the pad extension's
-  `get_pad_path`; "(missing)" for an unloaded one) where the per-pad
-  Load Sample button was, then the envelope through the shared
-  `draw_adsr_knob_cluster`; the top button reads "Browse for sample N";
+  knobs, then the Envelope checkbox and the envelope through the shared
+  `draw_adsr_knob_cluster`, inside `add_enabled_ui` so the knobs stay in
+  place but greyed and inert while it is off; the top button reads "Browse for sample N";
   pad numbers in the panes' label grey; the window is measured from a
   layout pass (`drumkit_ui::measure_panel_size`).
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a

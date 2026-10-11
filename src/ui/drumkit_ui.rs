@@ -1,8 +1,8 @@
 //! The bundled Drum Kit's dedicated editor panel. A 4x4 pad grid (MIDI
 //! notes 36..=51), each pad colored by its choke group via
 //! `name_color::choke_group_color`; click-and-hold previews, click
-//! selects and shows the pad's settings (its sample's file name and its
-//! envelope among them) in the middle pane; the third pane holds the
+//! selects and shows the pad's settings (its envelope, with its on/off
+//! switch, among them) in the middle pane; the third pane holds the
 //! kit's output-bus Glue and Warmth. A sample loads onto the selected pad
 //! through "Browse for sample N", or is dragged from the Browser or the
 //! OS file manager straight onto a pad (`RawInput::hovered_files`/
@@ -50,7 +50,10 @@ const CHOKE_ON_RELEASE_BASE_ID: usize = WARMTH_PARAM_ID + 1;
 /// order, from here on.
 const ENVELOPE_BASE_ID: usize = CHOKE_ON_RELEASE_BASE_ID + PAD_COUNT;
 const ENVELOPE_SLOTS_PER_PAD: usize = 8;
-const PARAM_COUNT: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
+/// Each pad's Envelope switch: off, the pad plays its fixed envelope and
+/// the knobs don't apply.
+const ENVELOPE_ON_BASE_ID: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
+const PARAM_COUNT: usize = ENVELOPE_ON_BASE_ID + PAD_COUNT;
 
 /// The ids of `pad`'s envelope params, in `ADSR_PARAM_NAMES` order: what
 /// `draw_adsr_knob_cluster` takes.
@@ -62,7 +65,7 @@ fn envelope_indices(pad: usize) -> [usize; ENVELOPE_SLOTS_PER_PAD] {
 /// linear (the envelopes' time knobs), for
 /// `effects_ui::panel_knob_formats`.
 pub(crate) fn tapered_knob_format(index: usize) -> Option<KnobFormat> {
-    if !(ENVELOPE_BASE_ID..PARAM_COUNT).contains(&index) {
+    if !(ENVELOPE_BASE_ID..ENVELOPE_ON_BASE_ID).contains(&index) {
         return None;
     }
     adsr_cluster_format((index - ENVELOPE_BASE_ID) % ENVELOPE_SLOTS_PER_PAD)
@@ -99,6 +102,9 @@ pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
         for (name, (min, max, default)) in ADSR_PARAM_NAMES.iter().zip(envelope) {
             specs.push((format!("Pad {pad} {name}"), min, max, default));
         }
+    }
+    for pad in 1..=PAD_COUNT {
+        specs.push((format!("Pad {pad} Envelope"), 0.0, 1.0, 0.0));
     }
     super::panel_probe::probe_controls_from(specs)
 }
@@ -536,7 +542,7 @@ pub(crate) fn draw_panel(
                     ui.end_row();
                 }
             });
-        draw_pad_settings_pane(ui, handle, track, selected_pad);
+        draw_pad_settings_pane(ui, handle, selected_pad);
         draw_output_pane(ui, handle);
     });
     ui.memory_mut(|m| m.data.insert_temp(selected_id, selected_pad));
@@ -607,20 +613,15 @@ fn next_choke_group_selectable(
     }
 }
 
-/// The middle pane: the selected pad's Volume/Pan/Tune (one row per
-/// knob), Choke Group, note-off behaviour, sample file and envelope.
-fn draw_pad_settings_pane(
-    ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
-    track: &Arc<crate::audio::TrackHandle>,
-    pad: usize,
-) {
+/// The middle pane: the selected pad's Volume/Pan/Tune (one row of
+/// knobs), Choke Group, note-off behaviour and envelope with its switch.
+fn draw_pad_settings_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, pad: usize) {
     titled_pane(
         ui,
         &pad_settings_title(pad),
         SIDE_PANE_HEIGHT,
         Some(OPTIONS_PANE_WIDTH),
-        |ui| pad_settings_contents(ui, handle, pad, &pad_sample(track, pad)),
+        |ui| pad_settings_contents(ui, handle, pad),
     );
 }
 
@@ -629,12 +630,7 @@ fn pad_settings_title(pad: usize) -> String {
 }
 
 /// Split out so the height probe measures this exact content.
-fn pad_settings_contents(
-    ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
-    pad: usize,
-    sample: &PadSample,
-) {
+fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, pad: usize) {
     draw_pad_mix_knobs(ui, handle, pad);
     ui.separator();
 
@@ -710,25 +706,39 @@ fn pad_settings_contents(
         control_checkbox(ui, choke, "Note-off stops sample").on_hover_text(
             "Off (default): the pad always plays the full sample, like a real drum machine \
              one-shot.\nOn: releasing the key stops it, fading over the envelope's Release \
-             (rel), or at once when Release is 0 — useful for a hi-hat/cymbal you want to \
-             choke by hand.",
+             (rel) when the Envelope is on, else at once — useful for a hi-hat/cymbal you \
+             want to choke by hand.",
         );
     }
     ui.separator();
 
-    draw_pad_sample_name(ui, sample, pad);
-    // A build of the kit from before pads had envelopes has none to show.
+    // A build of the kit from before pads had an Envelope switch has none
+    // to show.
     if handle.controls.len() >= PARAM_COUNT {
-        let salt = egui::Id::new(("drumkit_pad_envelope", Arc::as_ptr(handle) as usize, pad));
-        draw_adsr_knob_cluster(
-            ui,
-            handle,
-            &envelope_indices(pad),
-            salt.value() as usize,
-            AdsrLabels::Short,
-            1.0,
+        let on = &handle.controls[ENVELOPE_ON_BASE_ID + pad];
+        control_checkbox(ui, on, "Envelope").on_hover_text(
+            "Off (default): the pad plays its sample as is, at full level.\nOn: the knobs \
+             below shape each hit.",
         );
+        // Off, the knobs stay in place (no jump) but greyed out and
+        // inert: a disabled `Ui` fades their paint and takes no input.
+        let salt = egui::Id::new(("drumkit_pad_envelope", Arc::as_ptr(handle) as usize, pad));
+        ui.add_enabled_ui(envelope_on(handle, pad), |ui| {
+            draw_adsr_knob_cluster(
+                ui,
+                handle,
+                &envelope_indices(pad),
+                salt.value() as usize,
+                AdsrLabels::Short,
+                1.0,
+            );
+        });
     }
+}
+
+/// Whether `pad`'s Envelope switch is on.
+fn envelope_on(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> bool {
+    handle.controls[ENVELOPE_ON_BASE_ID + pad].value.get() >= 0.5
 }
 
 /// Volume, pan and tune side by side, each label over its knob, as the
@@ -761,61 +771,6 @@ fn draw_pad_mix_knobs(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, pad
             pan_knob_control_ui(ui, id, control(SLOT_TUNE), KnobSize::L, format);
         });
     });
-}
-
-/// What a pad's sample is, as the plugin reports it.
-#[derive(Clone, Debug, PartialEq)]
-enum PadSample {
-    /// The file the pad plays.
-    Loaded(String),
-    /// The file the project named but that couldn't be loaded (missing or
-    /// undecodable): the pad is silent.
-    Missing(String),
-    Empty,
-}
-
-fn pad_sample(track: &Arc<crate::audio::TrackHandle>, pad: usize) -> PadSample {
-    track
-        .with_clap_main_thread(|main| {
-            let pad = pad as u32;
-            main.drum_pad_path(pad)
-                .map(PadSample::Loaded)
-                .or_else(|| main.unloaded_drum_pad_path(pad).map(PadSample::Missing))
-        })
-        .flatten()
-        .unwrap_or(PadSample::Empty)
-}
-
-/// The Pad Settings line for `sample` on pad `pad`: what it shows (the
-/// file's whole name) and its hover text (the full path). Pure, for a
-/// direct test.
-fn pad_sample_text(sample: &PadSample, pad: usize) -> (String, String) {
-    let file_name = |path: &str| {
-        Path::new(path)
-            .file_name()
-            .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
-    };
-    match sample {
-        PadSample::Loaded(path) => (file_name(path), path.clone()),
-        PadSample::Missing(path) => (
-            format!("{} (missing)", file_name(path)),
-            format!("Not found or couldn't be loaded, so the pad is silent:\n{path}"),
-        ),
-        PadSample::Empty => (
-            "No sample".to_string(),
-            format!(
-                "Drag a sample onto the pad, or use \"{}\" above",
-                browse_sample_label(pad)
-            ),
-        ),
-    }
-}
-
-/// The selected pad's sample file name, cut with "…" to the pane's width,
-/// the full path on hover.
-fn draw_pad_sample_name(ui: &mut egui::Ui, sample: &PadSample, pad: usize) {
-    let (text, hover) = pad_sample_text(sample, pad);
-    super::file_browser::truncating_label(ui, text, egui::Sense::hover()).on_hover_text(hover);
 }
 
 /// `file_browser::draw_sample_picker` with its folder kept in egui memory
@@ -1383,15 +1338,13 @@ mod layout_tests {
         handle
     }
 
-    /// Pad Settings, with everything now in it (the sample's name and the
+    /// Pad Settings, with everything now in it (the Envelope switch and the
     /// pad's envelope), fits beside the grid: no taller than the pads, no
-    /// wider than the pane, with a name far too long for one line, which
-    /// is cut with "…".
+    /// wider than the pane; the switch sits between the note-off switch
+    /// and the envelope's knobs.
     #[test]
     fn pad_settings_content_fits_its_pane() {
         let handle = handle_with_groups();
-        let name = format!("{}.wav", "Very Long Sample Name ".repeat(8));
-        let long = PadSample::Loaded(format!("/samples/{name}"));
         let (mut pane, mut content) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
         let ctx = crate::fonts::context();
         let out = ctx.run(Default::default(), |ctx| {
@@ -1402,7 +1355,7 @@ mod layout_tests {
                     0.0,
                     Some(OPTIONS_PANE_WIDTH),
                     |ui| {
-                        pad_settings_contents(ui, &handle, 0, &long);
+                        pad_settings_contents(ui, &handle, 0);
                         ui.min_rect()
                     },
                 );
@@ -1439,15 +1392,20 @@ mod layout_tests {
             content.max.x
         );
         let inner_right = pane.max.x - super::super::widgets::PANE_MARGIN + 0.5;
-        let (_, rect, elided) = texts
-            .iter()
-            .find(|(t, ..)| t.starts_with("Very Long"))
-            .expect("the sample's name is drawn");
-        assert!(*elided, "the long name is cut with …");
+        let rect_of = |text: &str| {
+            texts
+                .iter()
+                .find(|(t, ..)| t == text)
+                .unwrap_or_else(|| panic!("{text:?} is drawn: {texts:?}"))
+                .1
+        };
+        let switch = rect_of("Envelope");
         assert!(
-            rect.max.x <= inner_right,
-            "the name runs to {rect:?}, past {inner_right}"
+            switch.max.x <= inner_right,
+            "the switch runs to {switch:?}, past {inner_right}"
         );
+        assert!(rect_of("Note-off stops sample").max.y <= switch.min.y);
+        assert!(switch.max.y <= rect_of("atk").min.y);
     }
 
     /// The pad tiles are 10 % larger than the 56 px they were, both panes
@@ -1832,29 +1790,149 @@ mod pad_settings_tests {
         })
     }
 
-    /// The sample button names the selected pad; Pad Settings shows its
-    /// sample's name (here none) where the Load Sample button was, and the
-    /// envelope's knobs below it.
+    /// The sample button names the selected pad; Pad Settings shows the
+    /// Envelope switch (no sample file name) and the envelope's knobs below
+    /// it.
     #[test]
-    fn the_panel_names_the_selected_pad_and_its_sample() {
+    fn the_panel_names_the_selected_pad_and_shows_its_envelope_switch() {
         let handle = probe_handle();
         let texts = texts_with_pad_selected(&handle, 9);
         // Pane headings paint in capitals.
         for want in [
             "Browse for sample 10",
             "PAD 10 SETTINGS",
-            "No sample",
+            "Envelope",
             "volume",
             "atk",
             "rel",
         ] {
             assert!(texts.iter().any(|t| t == want), "{want:?} in {texts:?}");
         }
-        assert!(
-            !texts.iter().any(|t| t.contains("Load Sample")),
-            "{texts:?}"
-        );
+        for gone in ["Load Sample", "No sample"] {
+            assert!(!texts.iter().any(|t| t.contains(gone)), "{texts:?}");
+        }
         assert_eq!(browse_sample_label(0), "Browse for sample 1");
+    }
+
+    /// Pad Settings for `pad` drawn over a frame per entry of `frames`,
+    /// each frame's events fed in: the switch's rect, the hold knob's
+    /// response and whether its typed-value editor is open, after the last.
+    fn pad_settings_frames(
+        handle: &Arc<ClapInstrumentHandle>,
+        pad: usize,
+        frames: impl IntoIterator<Item = Vec<egui::Event>>,
+    ) -> (egui::Rect, egui::Response, bool) {
+        let ctx = crate::fonts::context();
+        let mut switch = egui::Rect::NOTHING;
+        let salt = egui::Id::new(("drumkit_pad_envelope", Arc::as_ptr(handle) as usize, pad));
+        let hold_id = egui::Id::new((salt.value() as usize, "hold"));
+        for events in std::iter::once(vec![]).chain(frames) {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    pad_settings_contents(ui, handle, pad);
+                });
+            });
+            fn find(shape: &egui::Shape) -> Option<egui::Rect> {
+                match shape {
+                    egui::Shape::Vec(v) => v.iter().find_map(find),
+                    egui::Shape::Text(t) if t.galley.text() == "Envelope" => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                }
+            }
+            switch = out
+                .shapes
+                .iter()
+                .find_map(|c| find(&c.shape))
+                .expect("the switch is drawn");
+        }
+        let hold = ctx.read_response(hold_id).expect("the hold knob is drawn");
+        let editing = ctx.memory(|m| m.data.get_temp::<bool>(hold_id.with("editing")));
+        (switch, hold, editing.unwrap_or(false))
+    }
+
+    fn click_at(pos: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        vec![
+            vec![egui::Event::PointerMoved(pos)],
+            vec![button(true)],
+            vec![button(false)],
+            vec![],
+        ]
+    }
+
+    /// The switch is the selected pad's own: clicking it turns that pad's
+    /// envelope on, and only that pad's; clicking again turns it off.
+    #[test]
+    fn the_envelope_switch_follows_the_selected_pad() {
+        let handle = probe_handle();
+        let switch_of = |pad: usize| handle.controls[ENVELOPE_ON_BASE_ID + pad].value.get();
+        let (rect, ..) = pad_settings_frames(&handle, 9, []);
+        pad_settings_frames(&handle, 9, click_at(rect.center()));
+        assert_eq!(switch_of(9), 1.0, "pad 10's envelope is on");
+        assert!(
+            (0..PAD_COUNT)
+                .filter(|&p| p != 9)
+                .all(|p| switch_of(p) == 0.0),
+            "no other pad's"
+        );
+        let (_, hold, _) = pad_settings_frames(&handle, 9, []);
+        assert!(hold.enabled, "its knobs come alive");
+        let (_, hold, _) = pad_settings_frames(&handle, 2, []);
+        assert!(!hold.enabled, "pad 3's stay off");
+        pad_settings_frames(&handle, 9, click_at(rect.center()));
+        assert_eq!(switch_of(9), 0.0, "and off again");
+    }
+
+    /// With the switch off the envelope's knobs are drawn where they always
+    /// are but disabled: a wheel over one leaves it alone, and right-click
+    /// opens no value editor; on, the same wheel moves it.
+    #[test]
+    fn envelope_knobs_are_disabled_while_the_switch_is_off() {
+        let handle = probe_handle();
+        let hold = &handle.controls[envelope_indices(4)[2]];
+        let wheel = || egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 5.0),
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (_, off, _) = pad_settings_frames(&handle, 4, []);
+        assert!(!off.enabled);
+        let at = off.rect.center();
+        let right_click = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let events = vec![
+            vec![egui::Event::PointerMoved(at)],
+            vec![wheel()],
+            vec![right_click(true)],
+            vec![right_click(false)],
+            vec![],
+        ];
+        let (_, after, editing) = pad_settings_frames(&handle, 4, events.clone());
+        assert_eq!(hold.value.get(), 0.0, "the wheel did nothing");
+        assert!(!editing, "no value editor");
+        assert_eq!(after.rect, off.rect, "the knob didn't move");
+
+        handle.controls[ENVELOPE_ON_BASE_ID + 4].value.set(1.0);
+        let (_, on, editing) = pad_settings_frames(&handle, 4, events);
+        assert!(on.enabled);
+        assert_eq!(on.rect, off.rect, "same place on or off");
+        assert!(hold.value.get() > 0.0, "the wheel moved it");
+        assert!(editing, "right-click opens the value editor");
     }
 
     /// The envelope knobs are the selected pad's own, and their time knobs
@@ -1907,24 +1985,5 @@ mod pad_settings_tests {
             let color = out.shapes.iter().find_map(|c| find(&c.shape, pad));
             assert_eq!(color, Some(crate::theme::plain_text_color()), "pad {pad}");
         }
-    }
-
-    #[test]
-    fn the_sample_line_reads_the_file_name_with_the_path_on_hover() {
-        let loaded = PadSample::Loaded("/kits/808/Kick 01.wav".to_string());
-        assert_eq!(
-            pad_sample_text(&loaded, 0),
-            (
-                "Kick 01.wav".to_string(),
-                "/kits/808/Kick 01.wav".to_string()
-            )
-        );
-        let missing = PadSample::Missing("/gone/Snare.wav".to_string());
-        let (text, hover) = pad_sample_text(&missing, 0);
-        assert_eq!(text, "Snare.wav (missing)");
-        assert!(hover.ends_with("/gone/Snare.wav"), "{hover}");
-        let (text, hover) = pad_sample_text(&PadSample::Empty, 4);
-        assert_eq!(text, "No sample");
-        assert!(hover.contains("Browse for sample 5"), "{hover}");
     }
 }

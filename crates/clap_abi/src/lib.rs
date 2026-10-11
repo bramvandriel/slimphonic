@@ -596,9 +596,8 @@ pub struct ClapPluginEnvelopePhase {
 
 // com.slimphonic.drumkit.pad: a custom extension only the Drum Kit
 // implements, to target one pad (a WAV dropped onto pad 7) without
-// resending the whole `clap.state`. A pad's name is read back through the
-// standard `clap.note-name` (the loaded sample's stem until renamed), its
-// file through `get_pad_path`.
+// resending the whole `clap.state`. What a pad holds is read back
+// through the standard `clap.note-name` (the loaded sample's stem).
 
 pub const CLAP_EXT_DRUMKIT_PAD: &[u8] = b"com.slimphonic.drumkit.pad\0";
 /// Pads the Drum Kit has; `pad_index` runs `0..CLAP_DRUMKIT_PAD_COUNT`.
@@ -621,10 +620,6 @@ pub struct ClapPluginDrumkitPad {
     /// was empty in the state, or was loaded or cleared since. Main thread
     /// only.
     pub get_unloaded_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
-    /// The path of the sample pad `pad_index` plays, as `get_unloaded_path`
-    /// returns its own: up to `capacity` bytes into `out`, the full length
-    /// returned, 0 for a pad with no sample. Main thread only.
-    pub get_pad_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
 }
 
 // clap.gui (embedding a third-party plugin's native GUI; see

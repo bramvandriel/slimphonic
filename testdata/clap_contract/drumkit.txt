@@ -8,7 +8,7 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=3 preferred=1 name="Pads"
 note_ports out 0
-params 210
+params 226
   #0 id=0 name="Pad 1 Volume" module="Pad 1" min=-60.0 max=12.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-60.0 dB" / "+0.0 dB" / "+12.0 dB"
      text_to_value(text(default)) = 0.0
@@ -639,8 +639,56 @@ params 210
   #209 id=209 name="Pad 16 Release Tension" module="Pad 16" min=-1.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "-1.00" / "+0.00" / "+1.00"
      text_to_value(text(default)) = 0.0
-state_default 1816 bytes
-    53544b4404000000000000000000000000000000000000000000000000000000
+  #210 id=210 name="Pad 1 Envelope" module="Pad 1" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #211 id=211 name="Pad 2 Envelope" module="Pad 2" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #212 id=212 name="Pad 3 Envelope" module="Pad 3" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #213 id=213 name="Pad 4 Envelope" module="Pad 4" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #214 id=214 name="Pad 5 Envelope" module="Pad 5" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #215 id=215 name="Pad 6 Envelope" module="Pad 6" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #216 id=216 name="Pad 7 Envelope" module="Pad 7" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #217 id=217 name="Pad 8 Envelope" module="Pad 8" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #218 id=218 name="Pad 9 Envelope" module="Pad 9" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #219 id=219 name="Pad 10 Envelope" module="Pad 10" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #220 id=220 name="Pad 11 Envelope" module="Pad 11" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #221 id=221 name="Pad 12 Envelope" module="Pad 12" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #222 id=222 name="Pad 13 Envelope" module="Pad 13" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #223 id=223 name="Pad 14 Envelope" module="Pad 14" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #224 id=224 name="Pad 15 Envelope" module="Pad 15" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+  #225 id=225 name="Pad 16 Envelope" module="Pad 16" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "Off" / "Off" / "On"
+     text_to_value(text(default)) = <refused>
+state_default 1944 bytes
+    53544b4405000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
@@ -693,12 +741,16 @@ state_default 1816 bytes
     000000000000f03f000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000049400000000000000000
     000000000000f03f000000000000000000000000000000000000000000000000
+    0000000000000000000000000000000000000000000000000000000000000000
+    0000000000000000000000000000000000000000000000000000000000000000
+    0000000000000000000000000000000000000000000000000000000000000000
+    0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     000000000000000000000000000000000000000000000000
-state_after_first_min_last_max 1816 bytes
-    53544b44040000000000000000004ec000000000000000000000000000000000
+state_after_first_min_last_max 1944 bytes
+    53544b44050000000000000000004ec000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
@@ -750,7 +802,11 @@ state_after_first_min_last_max 1816 bytes
     0000000000000000000000000000000000000000000049400000000000000000
     000000000000f03f000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000049400000000000000000
-    000000000000f03f0000000000000000000000000000f03f0000000000000000
+    000000000000f03f000000000000000000000000000000000000000000000000
+    0000000000000000000000000000000000000000000000000000000000000000
+    0000000000000000000000000000000000000000000000000000000000000000
+    0000000000000000000000000000000000000000000000000000000000000000
+    00000000000000000000000000000000000000000000f03f0000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000
     0000000000000000000000000000000000000000000000000000000000000000

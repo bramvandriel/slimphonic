@@ -633,11 +633,11 @@ mod drumkit_hosting_tests {
         let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         // 16 pads x (Volume, Pan, Tune, Choke Group, Note-Off Stops Sample,
-        // and the envelope's eight) + Glue + Warmth.
+        // the envelope's eight and its Envelope switch) + Glue + Warmth.
         assert_eq!(
             controls.len(),
-            210,
-            "expected 210 total parameters, got {}: {:?}",
+            226,
+            "expected 226 total parameters, got {}: {:?}",
             controls.len(),
             controls.iter().map(|c| c.name()).collect::<Vec<_>>()
         );
@@ -648,6 +648,7 @@ mod drumkit_hosting_tests {
         assert!(controls
             .iter()
             .any(|c| c.has_name("Pad 16 Release Tension")));
+        assert!(controls.iter().any(|c| c.has_name("Pad 16 Envelope")));
     }
 
     #[test]
@@ -686,8 +687,6 @@ mod drumkit_hosting_tests {
             "load_drum_pad should succeed for a real WAV file"
         );
         let main = clap_instrument.main_thread_mut().unwrap();
-        assert_eq!(main.drum_pad_path(2), Some(wav.display().to_string()));
-        assert_eq!(main.drum_pad_path(3), None, "an empty pad has no file");
         let names = main.note_names();
         assert_eq!(names.len(), 1, "only the loaded pad is named: {names:?}");
         assert_eq!(
