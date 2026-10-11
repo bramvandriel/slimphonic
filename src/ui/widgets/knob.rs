@@ -2038,23 +2038,9 @@ pub(crate) fn warmth_knob(
     control: &effects::EffectControl,
     size: KnobSize,
 ) {
-    percent_knob_row(ui, "warmth", WARMTH_HELP, salt, control, size);
-}
-
-/// A `right_aligned_knob` row for a one-knob stage: `label` on the left,
-/// the knob shown as 0-100 % of the control's own range, and `help` on
-/// hover over both. `warmth_knob` is one.
-pub(crate) fn percent_knob_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    help: &str,
-    salt: impl std::hash::Hash,
-    control: &effects::EffectControl,
-    size: KnobSize,
-) {
-    label_and_right_knobs(ui, label, Some(help), |ui| {
+    label_and_right_knobs(ui, "warmth", Some(WARMTH_HELP), |ui| {
         let format = percent_of_control(control);
-        knob_control_ui(ui, egui::Id::new(salt), control, size, format).on_hover_text(help);
+        knob_control_ui(ui, egui::Id::new(salt), control, size, format).on_hover_text(WARMTH_HELP);
     });
 }
 

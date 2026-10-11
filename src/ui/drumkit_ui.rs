@@ -21,7 +21,7 @@ use super::widgets::db_format;
 use super::widgets::{adsr_cluster_format, draw_adsr_knob_cluster, AdsrLabels, ADSR_PARAM_NAMES};
 use super::widgets::{control_checkbox, BrowseDialog};
 use super::widgets::{
-    knob_column, knob_control_ui, pan_knob_control_ui, percent_knob_row, right_aligned_knob,
+    knob_column, knob_control_ui, label_and_right_knobs, pan_knob_control_ui, right_aligned_knob,
     titled_pane, warmth_knob, InlineRename, KnobFormat, KnobSize, RenameEvent, ADSR_KNOB_SPACING,
     PILL_HEIGHT,
 };
@@ -1141,13 +1141,20 @@ const OPTIONS_PANE_WIDTH: f32 = 190.0;
 const OUTPUT_PANE_WIDTH: f32 = 110.0;
 
 /// What the Transients knob's hover text says it does.
-const TRANSIENTS_HELP: &str = "Transients: below 50 % softer hits, above it snappier, drier, \
-     with ghost notes lifted; 50 % is neutral";
+const TRANSIENTS_HELP: &str = "Transients: below 0 % softer hits, above it snappier, drier, \
+     with ghost notes lifted; 0 % is neutral";
+
+/// Transients is stored 0..100 with 50 neutral, so it reads like a pan
+/// knob: -100 % .. +100 %, 0 % at the centre, the arc drawn from there.
+const TRANSIENTS_FORMAT: KnobFormat = KnobFormat::Pan {
+    centre: 50.0,
+    half_range: 50.0,
+};
 
 /// The third column, in the bus's signal order, one row each: Glue
-/// (`right_aligned_knob`), Transients and the shared `warmth_knob`, the
-/// last two the same `percent_knob_row`. A double-click returns
-/// Transients to its default, the neutral 50 %.
+/// (`right_aligned_knob`), Transients (a centred knob, `TRANSIENTS_FORMAT`)
+/// and the shared `warmth_knob`. A double-click returns Transients to its
+/// default, the neutral centre.
 fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
     titled_pane(
         ui,
@@ -1165,14 +1172,16 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
                     hundred_percent_at: 100.0,
                 },
             );
-            percent_knob_row(
-                ui,
-                "transients",
-                TRANSIENTS_HELP,
-                "drumkit_transients",
-                &handle.controls[TRANSIENTS_PARAM_ID],
-                KnobSize::M,
-            );
+            label_and_right_knobs(ui, "transients", Some(TRANSIENTS_HELP), |ui| {
+                pan_knob_control_ui(
+                    ui,
+                    egui::Id::new("drumkit_transients"),
+                    &handle.controls[TRANSIENTS_PARAM_ID],
+                    KnobSize::M,
+                    TRANSIENTS_FORMAT,
+                )
+                .on_hover_text(TRANSIENTS_HELP);
+            });
             warmth_knob(
                 ui,
                 "drumkit_warmth",
@@ -1543,6 +1552,16 @@ mod layout_tests {
                 "{rect:?} runs into the knob at {knob_left}"
             );
         }
+    }
+
+    /// Transients reads like a pan knob: its neutral default shows 0 %,
+    /// the ends -100 % and +100 %.
+    #[test]
+    fn transients_reads_minus_100_to_plus_100_with_zero_at_neutral() {
+        let neutral = probe_controls()[TRANSIENTS_PARAM_ID].default();
+        assert_eq!(TRANSIENTS_FORMAT.display(neutral), "0 %");
+        assert_eq!(TRANSIENTS_FORMAT.display(0.0), "-100 %");
+        assert_eq!(TRANSIENTS_FORMAT.display(100.0), "+100 %");
     }
 
     fn walk_rects(shape: &egui::Shape, found: &mut impl FnMut(egui::Rect, egui::Color32)) {
