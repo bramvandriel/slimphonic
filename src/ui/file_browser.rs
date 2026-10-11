@@ -1510,6 +1510,14 @@ struct PluginRowActions {
     hide: Option<(PluginKey, bool)>,
     /// The Web catalogue entry whose files a row's Uninstall removes.
     uninstall: Option<String>,
+    /// File the plugin with this key under a category, or (`None`) back under its default.
+    category: Option<(PluginKey, Option<PluginCategory>)>,
+}
+
+/// A bundled "Slim <Name>" plugin: the "Native" section, flat and curated, so its rows have
+/// no Category menu. The raw descriptor name is exactly the filter needed.
+fn is_native(plugin: &AnyPluginInfo) -> bool {
+    plugin.name().starts_with("Slim ")
 }
 
 /// What a plugin row reads (the visibility lists, the install records) and where its menu
@@ -1540,8 +1548,9 @@ fn plugin_row_hover(plugin: &AnyPluginInfo, hidden_by: Option<HiddenBy>) -> Stri
 /// One draggable, selectable plugin row, shared by "Discovered" and
 /// "Browse for more". A click selects (the caller updates its state);
 /// the caller classifies the click with `list_click` for the tab's own
-/// double-click action. The right-click menu is Hide/Unhide, plus Uninstall for a plugin the
-/// Web tab installed; the Manual/Website/Support links live in the Web tab's inspector.
+/// double-click action. The right-click menu is Hide/Unhide, a Category submenu for a
+/// non-bundled instrument, plus Uninstall for a plugin the Web tab installed; the
+/// Manual/Website/Support links live in the Web tab's inspector.
 fn plugin_row_ui(
     ui: &mut egui::Ui,
     plugin: &AnyPluginInfo,
@@ -1570,6 +1579,9 @@ fn plugin_row_ui(
         if ui.button(if hide { "Hide" } else { "Unhide" }).clicked() {
             env.actions.hide = Some((plugin.key(), hide));
             ui.close_menu();
+        }
+        if plugin.is_instrument() && !is_native(plugin) {
+            category_menu(ui, plugin, env);
         }
         // A plugin the project uses is not offered for removal (Bram, 2026-10-10).
         if let Some(record) = env.catalog.record_for_path(plugin.path()) {
@@ -1640,6 +1652,33 @@ fn draw_plugin_rows(
             ListClick::None => {}
         }
     }
+}
+
+/// The Category submenu: every category with the current one checked, and "Use default
+/// (<label>)" while the user's own choice is set. Recorded, applied after the rows.
+fn category_menu(ui: &mut egui::Ui, plugin: &AnyPluginInfo, env: &mut PluginRowEnv<'_>) {
+    let prefs = &env.catalog.prefs;
+    let current = prefs.category_of(plugin);
+    let chosen = prefs.category_override(plugin);
+    let default = prefs.default_category_of(plugin);
+    ui.menu_button("Category", |ui| {
+        for category in PluginCategory::ALL {
+            if ui.radio(category == current, category.label()).clicked() {
+                env.actions.category = Some((plugin.key(), Some(category)));
+                ui.close_menu();
+            }
+        }
+        if chosen.is_some() {
+            ui.separator();
+            if ui
+                .button(format!("Use default ({})", default.label()))
+                .clicked()
+            {
+                env.actions.category = Some((plugin.key(), None));
+                ui.close_menu();
+            }
+        }
+    });
 }
 
 /// One plugin-list section drawn flat (a header and a filtered, ranked list in its own
@@ -2178,8 +2217,7 @@ impl SlimphonicApp {
         };
 
         // "Native": every bundled "Slim <Name>" plugin ahead of the
-        // alphabetical "Discovered" list; the raw descriptor name is
-        // exactly the filter needed.
+        // alphabetical "Discovered" list (`is_native`).
         let (listed, hidden) = self
             .web_catalog
             .prefs
@@ -2188,7 +2226,7 @@ impl SlimphonicApp {
             .iter()
             .filter(|p| p.is_instrument() == instruments)
             .cloned()
-            .partition(|p| p.name().starts_with("Slim "));
+            .partition(is_native);
         let hidden: Vec<AnyPluginInfo> = hidden
             .into_iter()
             .map(|(p, _)| p)
@@ -2300,6 +2338,11 @@ impl SlimphonicApp {
         if let Some((key, hide)) = row_actions.hide.take() {
             if let Err(e) = self.web_catalog.prefs.set_hidden(&key, hide) {
                 self.status_message = Some(format!("Could not save the plugin visibility: {e}"));
+            }
+        }
+        if let Some((key, category)) = row_actions.category.take() {
+            if let Err(e) = self.web_catalog.prefs.set_category(&key, category) {
+                self.status_message = Some(format!("Could not save the plugin category: {e}"));
             }
         }
         if let Some(catalog_id) = row_actions.uninstall.take() {
@@ -4817,7 +4860,7 @@ mod plugin_visibility_tests {
     }
 
     /// Opens the right-click menu of the row `name`; the frame that draws it.
-    fn open_menu(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str) -> Texts {
+    pub(super) fn open_menu(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str) -> Texts {
         let pos = rect_of(&frame(app, ctx, Vec::new()), name).center();
         let s = egui::PointerButton::Secondary;
         frame(
@@ -5022,7 +5065,7 @@ mod plugin_visibility_tests {
                 app.web_catalog.prefs.hidden_by(&plain),
                 Some(crate::plugin_prefs::HiddenBy::User)
             );
-            assert!(crate::settings::load_hidden_plugins()
+            assert!(crate::settings::load_plugin_prefs()
                 .hidden
                 .contains(&"clap:org.a.plain".to_string()));
 
@@ -5042,7 +5085,7 @@ mod plugin_visibility_tests {
                 "{texts:?}"
             );
             assert_eq!(
-                crate::settings::load_hidden_plugins().unhidden,
+                crate::settings::load_plugin_prefs().unhidden,
                 ["clap:org.a.editor".to_string()]
             );
         });

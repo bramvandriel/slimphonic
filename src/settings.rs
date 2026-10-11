@@ -70,14 +70,19 @@ struct SettingsFile {
     /// Plugins the Editor's catalogue list hides that the user brought back.
     #[serde(default)]
     unhidden_plugins: Vec<String>,
+    /// The user's own category per plugin (`PluginKey` string to `PluginCategory` id).
+    #[serde(default)]
+    plugin_categories: std::collections::BTreeMap<String, String>,
 }
 
-/// The user's two plugin-visibility lists, as `PluginKey` strings (parsed by the one owner,
-/// `app_web_catalog::WebCatalog`).
+/// The user's per-plugin preferences as the file holds them: the two visibility lists and
+/// the category overrides, all keyed by `PluginKey` strings (parsed, junk dropped, by the one
+/// owner, `plugin_prefs::PluginPrefs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct HiddenState {
+pub(crate) struct PluginPrefsState {
     pub hidden: Vec<String>,
     pub unhidden: Vec<String>,
+    pub categories: std::collections::BTreeMap<String, String>,
 }
 
 /// One plugin the Web tab installed: the files it placed (a `.clap`/`.vst3` file or bundle
@@ -505,19 +510,22 @@ pub(crate) fn save_web_installed(records: &[Record]) -> Result<(), String> {
     write_settings_file(&file)
 }
 
-pub(crate) fn load_hidden_plugins() -> HiddenState {
+pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
     let file = read_settings_or_default();
-    HiddenState {
+    PluginPrefsState {
         hidden: file.hidden_plugins,
         unhidden: file.unhidden_plugins,
+        categories: file.plugin_categories,
     }
 }
 
-/// Replaces both visibility lists, leaving other settings untouched.
-pub(crate) fn save_hidden_plugins(state: &HiddenState) -> Result<(), String> {
+/// Replaces the visibility lists and the category overrides together, leaving other
+/// settings untouched.
+pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> {
     let mut file = read_settings_for_update();
     file.hidden_plugins = state.hidden.clone();
     file.unhidden_plugins = state.unhidden.clone();
+    file.plugin_categories = state.categories.clone();
     write_settings_file(&file)
 }
 
@@ -723,25 +731,26 @@ mod tests {
     }
 
     #[test]
-    fn plugin_visibility_lists_round_trip_without_clobbering_other_settings() {
+    fn plugin_prefs_round_trip_without_clobbering_other_settings() {
         with_temp_config_home(|| {
-            assert_eq!(load_hidden_plugins(), HiddenState::default());
+            assert_eq!(load_plugin_prefs(), PluginPrefsState::default());
             save_last_midi_port("Port A").unwrap();
-            let state = HiddenState {
+            let state = PluginPrefsState {
                 hidden: vec!["clap:com.example.a".into(), "ladspa:1773".into()],
                 unhidden: vec!["ladspa:2601".into()],
+                categories: [("clap:com.example.b".to_string(), "fm".to_string())].into(),
             };
-            save_hidden_plugins(&state).unwrap();
-            assert_eq!(load_hidden_plugins(), state);
+            save_plugin_prefs(&state).unwrap();
+            assert_eq!(load_plugin_prefs(), state);
             assert_eq!(load_last_midi_port().as_deref(), Some("Port A"));
             save_last_midi_port("Port B").unwrap();
             assert_eq!(
-                load_hidden_plugins(),
+                load_plugin_prefs(),
                 state,
                 "another save must not touch the lists"
             );
-            save_hidden_plugins(&HiddenState::default()).unwrap();
-            assert_eq!(load_hidden_plugins(), HiddenState::default());
+            save_plugin_prefs(&PluginPrefsState::default()).unwrap();
+            assert_eq!(load_plugin_prefs(), PluginPrefsState::default());
         });
     }
 

@@ -40,12 +40,12 @@ pub(crate) struct PluginPrefs {
     /// `validate`.
     editor_hidden: HashSet<PluginKey>,
     /// The user's own Hide clicks, and their Unhide of an Editor-hidden plugin
-    /// (`settings::HiddenState`, kept in step with the file).
+    /// (`settings::PluginPrefsState`, kept in step with the file).
     user_hidden: HashSet<PluginKey>,
     unhidden: HashSet<PluginKey>,
     /// The catalogue's curated categories.
     curated: HashMap<PluginKey, PluginCategory>,
-    /// The user's own category choices (none yet: the resolver already has the layer).
+    /// The user's own category choices, stored under the key of the row they were made on.
     overrides: HashMap<PluginKey, PluginCategory>,
 }
 
@@ -70,10 +70,38 @@ impl PluginPrefs {
         }
     }
 
-    /// The user's part, as the settings file holds it; junk keys are dropped.
-    pub(crate) fn apply_saved(&mut self, saved: &settings::HiddenState) {
+    /// The user's part, as the settings file holds it; a key that does not parse or a
+    /// category this build does not know is dropped.
+    pub(crate) fn apply_saved(&mut self, saved: &settings::PluginPrefsState) {
         self.user_hidden = parse_keys(&saved.hidden);
         self.unhidden = parse_keys(&saved.unhidden);
+        self.overrides = saved
+            .categories
+            .iter()
+            .filter_map(|(key, id)| Some((PluginKey::parse(key)?, PluginCategory::from_id(id)?)))
+            .collect();
+    }
+
+    /// The user's part as the settings file holds it, sorted for a stable file.
+    fn saved_state(&self) -> settings::PluginPrefsState {
+        let sorted = |keys: &HashSet<PluginKey>| {
+            let mut texts: Vec<String> = keys.iter().map(PluginKey::to_string).collect();
+            texts.sort();
+            texts
+        };
+        settings::PluginPrefsState {
+            hidden: sorted(&self.user_hidden),
+            unhidden: sorted(&self.unhidden),
+            categories: self
+                .overrides
+                .iter()
+                .map(|(key, category)| (key.to_string(), category.id().to_string()))
+                .collect(),
+        }
+    }
+
+    fn save(&self) -> Result<(), String> {
+        settings::save_plugin_prefs(&self.saved_state())
     }
 
     /// The one lookup rule of every per-plugin map: the key itself, then its alias.
@@ -150,26 +178,46 @@ impl PluginPrefs {
                 self.unhidden.insert(key.clone());
             }
         }
-        let sorted = |keys: &HashSet<PluginKey>| {
-            let mut texts: Vec<String> = keys.iter().map(PluginKey::to_string).collect();
-            texts.sort();
-            texts
+        self.save()
+    }
+
+    /// Files the plugin with this key under `category`, or with `None` back under its
+    /// default (both of its keys' choices go), saved at once.
+    pub(crate) fn set_category(
+        &mut self,
+        key: &PluginKey,
+        category: Option<PluginCategory>,
+    ) -> Result<(), String> {
+        if let Some(alias) = self.aliases.alias(key) {
+            self.overrides.remove(&alias);
+        }
+        match category {
+            Some(c) => self.overrides.insert(key.clone(), c),
+            None => self.overrides.remove(key),
         };
-        settings::save_hidden_plugins(&settings::HiddenState {
-            hidden: sorted(&self.user_hidden),
-            unhidden: sorted(&self.unhidden),
-        })
+        self.save()
+    }
+
+    /// The user's own category for this plugin, if they picked one.
+    pub(crate) fn category_override(&self, plugin: &AnyPluginInfo) -> Option<PluginCategory> {
+        self.lookup(|k| self.overrides.get(k), &plugin.key())
+            .copied()
+    }
+
+    /// The category without the user's choice: the curated row, then the metadata.
+    pub(crate) fn default_category_of(&self, plugin: &AnyPluginInfo) -> PluginCategory {
+        resolve(
+            None,
+            self.lookup(|k| self.curated.get(k), &plugin.key()).copied(),
+            metadata_category(plugin),
+        )
     }
 
     /// The group an instrument is listed under: the user's override, the curated row, then
     /// the plugin's own metadata. Cheap enough to run per row per frame.
     pub(crate) fn category_of(&self, plugin: &AnyPluginInfo) -> PluginCategory {
-        let key = plugin.key();
-        resolve(
-            self.lookup(|k| self.overrides.get(k), &key).copied(),
-            self.lookup(|k| self.curated.get(k), &key).copied(),
-            metadata_category(plugin),
-        )
+        self.category_override(plugin)
+            .unwrap_or_else(|| self.default_category_of(plugin))
     }
 }
 
@@ -235,7 +283,7 @@ mod tests {
     #[test]
     fn a_vst3_face_finds_its_clap_row_with_the_clap_not_installed() {
         let prefs = prefs();
-        // Its own metadata would only say "Other synths".
+        // Its own metadata ("Instrument|Synth") would only say Other.
         assert_eq!(
             prefs.category_of(&surge_vst3("Instrument|Synth")),
             PluginCategory::Subtractive
@@ -247,12 +295,59 @@ mod tests {
     }
 
     #[test]
-    fn the_override_layer_beats_the_curated_row_through_the_alias_too() {
+    fn the_override_beats_the_curated_row_and_use_default_removes_it() {
+        crate::settings::with_temp_config_home(|| {
+            let mut prefs = prefs();
+            let vst3 = surge_vst3("");
+            // Set on the VST3 row, it holds for the CLAP row through the alias.
+            prefs
+                .set_category(&vst3.key(), Some(PluginCategory::Modular))
+                .unwrap();
+            let clap = clap(SURGE_CLAP, &["instrument"]);
+            assert_eq!(prefs.category_of(&clap), PluginCategory::Modular);
+            assert_eq!(
+                prefs.default_category_of(&clap),
+                PluginCategory::Subtractive
+            );
+            assert_eq!(
+                crate::settings::load_plugin_prefs().categories,
+                [(vst3.key().to_string(), "modular".to_string())].into()
+            );
+            // A choice on the CLAP row replaces the VST3 row's.
+            prefs
+                .set_category(&clap.key(), Some(PluginCategory::Fm))
+                .unwrap();
+            assert_eq!(prefs.category_of(&vst3), PluginCategory::Fm);
+            assert_eq!(crate::settings::load_plugin_prefs().categories.len(), 1);
+            // "Use default" from either row removes it.
+            prefs.set_category(&vst3.key(), None).unwrap();
+            assert_eq!(prefs.category_override(&clap), None);
+            assert_eq!(prefs.category_of(&clap), PluginCategory::Subtractive);
+            assert!(crate::settings::load_plugin_prefs().categories.is_empty());
+        });
+    }
+
+    #[test]
+    fn saved_overrides_load_and_bad_rows_are_ignored() {
         let mut prefs = prefs();
-        prefs
-            .overrides
-            .insert(PluginKey::Clap(SURGE_CLAP.into()), PluginCategory::Modular);
-        assert_eq!(prefs.category_of(&surge_vst3("")), PluginCategory::Modular);
+        prefs.apply_saved(&settings::PluginPrefsState {
+            categories: [
+                ("clap:org.x.y".to_string(), "keys".to_string()),
+                ("clap:org.x.z".to_string(), "chiptune".to_string()),
+                ("nonsense".to_string(), "fm".to_string()),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        assert_eq!(prefs.overrides.len(), 1);
+        assert_eq!(
+            prefs.category_of(&clap("org.x.y", &["instrument"])),
+            PluginCategory::Keys
+        );
+        assert_eq!(
+            prefs.category_of(&clap("org.x.z", &["instrument"])),
+            PluginCategory::Other
+        );
     }
 
     #[test]

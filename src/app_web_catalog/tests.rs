@@ -680,7 +680,7 @@ mod visibility_tests {
             web.prefs.set_hidden(&plain.key(), false).unwrap();
             assert_eq!(web.prefs.hidden_by(&plain), None);
             assert!(
-                !crate::settings::load_hidden_plugins()
+                !crate::settings::load_plugin_prefs()
                     .hidden
                     .contains(&plain.key().to_string()),
                 "unhiding a plugin the Editor never hid leaves no override behind"
@@ -697,7 +697,7 @@ mod visibility_tests {
             web.prefs.set_hidden(&ladspa(2601).key(), false).unwrap();
 
             // A new session: the saved lists, a catalogue with the same Editor list.
-            let saved = crate::settings::load_hidden_plugins();
+            let saved = crate::settings::load_plugin_prefs();
             let mut again = WebCatalog::for_tests(&["ladspa:2601"], Vec::new());
             again.prefs.apply_saved(&saved);
             assert_eq!(

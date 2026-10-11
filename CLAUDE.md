@@ -621,8 +621,10 @@ conversation, not ad hoc descriptions like "the left panel":
   calls the resolver. The Instruments and Effects tabs list "Native", "Discovered"
   and then a third header, **"Hidden"**, collapsed by default (a plain label while a query is
   typed, so matches show): plugins the user hid or the Editor's list hides, still draggable.
-  Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), plus Uninstall
-  when the Web tab installed it (`WebCatalog::record_for_path`); the Manual/Website/Support
+  Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), a Category
+  submenu on a non-bundled instrument (every category, the current one checked, and "Use
+  default (<label>)" while the user's own choice is set; a deferred `PluginRowActions`
+  action like Hide), plus Uninstall when the Web tab installed it (`WebCatalog::record_for_path`); the Manual/Website/Support
   links left these tabs. "Browse for more" belongs to the Effects tab alone (its Left/Right
   folder keys too). The pickers list `visible_plugins`; `plugin_facts` and a track already
   using a hidden plugin read the raw scan. A row's "Details…", or a double-click on an installed
@@ -1028,7 +1030,9 @@ Smaller, single-purpose modules:
 parser/printer and `AnyPluginInfo::key()`, what the visibility settings and the catalogue's
 hidden list name a plugin by; also the one VST3 class-id hex function),
 `plugin_prefs.rs` (`PluginPrefs`, the one per-plugin preference store `WebCatalog::prefs`
-holds: visibility, `hidden_by`/`partition_hidden`/`set_hidden`, and `category_of`; every map
+holds: visibility, `hidden_by`/`partition_hidden`/`set_hidden`, and `category_of`/
+`set_category`, all saved through one `settings::save_plugin_prefs` (`hidden_plugins`,
+`unhidden_plugins`, `plugin_categories`); every map
 is looked up by the plugin's own key, then its `FormatAliases` alias, so a setting on a VST3
 row holds once its CLAP is listed), `plugin_category.rs` (`PluginCategory`, the
 Instruments tab's ten groups; `from_metadata` over CLAP features and VST3
@@ -1701,7 +1705,10 @@ Letters are chronological. **Done** (`plans/done/`):
   and a synth with no dominant method). Resolution: the user's override, the
   curated row (own key, then the alias), the metadata (`plugin_category::from_metadata`;
   VST3 sub-categories through `IPluginFactory2`, `Vst3PluginInfo::sub_categories`), Other.
-  Known limit: a VST3 effect with an event input lists as an instrument (Other). The
+  The user's override (K-C3): the row menu's Category submenu, saved as settings
+  `plugin_categories` under the key of the row it was made on; "Use default" clears both of
+  the plugin's keys. Known limit: a VST3 effect with an event input lists as an instrument
+  (Other). The
   pickers stay flat. `web_try_again` and every other rescan go through `rescan_plugins`,
   which updates the Web tab's scanned ids.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.

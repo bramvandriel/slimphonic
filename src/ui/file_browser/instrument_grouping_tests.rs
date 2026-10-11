@@ -2,7 +2,7 @@
 //! the vendored catalogue, then metadata) and keeps "Native" flat; driven through the real
 //! Browser with the real catalogue and a temporary settings folder.
 
-use super::plugin_visibility_tests::{clap, click_text, frame, lists, y_of, Texts};
+use super::plugin_visibility_tests::{clap, click_text, frame, lists, open_menu, y_of, Texts};
 use super::*;
 use crate::settings::with_temp_config_home;
 use std::sync::Arc;
@@ -166,6 +166,95 @@ fn the_tabs_keep_their_own_group_open_state() {
         assert!(
             lists(&texts, "Odd Fx"),
             "the Effects tab's Other is still open: {texts:?}"
+        );
+    });
+}
+
+/// Picks `label` in the row `name`'s Category submenu.
+fn pick_category(app: &mut SlimphonicApp, ctx: &egui::Context, name: &str, label: &str) {
+    let menu = open_menu(app, ctx, name);
+    assert!(lists(&menu, "Category"), "{name}'s menu: {menu:?}");
+    click_text(app, ctx, "Category");
+    click_text(app, ctx, label);
+}
+
+/// Whether the row `name` is listed under `group`: below its header, above the next header.
+fn under(texts: &Texts, group: &str, name: &str) -> bool {
+    let Some(top) = header_y(texts, group) else {
+        return false;
+    };
+    let bottom = PluginCategory::LABELS
+        .iter()
+        .chain(["Hidden"].iter())
+        .filter_map(|l| header_y(texts, l))
+        .filter(|y| *y > top)
+        .fold(f32::MAX, f32::min);
+    texts
+        .iter()
+        .any(|(t, r)| t.ends_with(&format!(" {name}")) && r.min.y > top && r.min.y < bottom)
+}
+
+fn escape() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn the_category_menu_moves_a_row_and_use_default_brings_it_back() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        assert!(under(
+            &frame(&mut app, &ctx, Vec::new()),
+            "Other",
+            "Mystery"
+        ));
+
+        pick_category(&mut app, &ctx, "Mystery", "Wavetable");
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(under(&texts, "Wavetable", "Mystery"), "{texts:?}");
+        assert_eq!(
+            crate::settings::load_plugin_prefs().categories,
+            [("clap:org.x.mystery".to_string(), "wavetable".to_string())].into()
+        );
+
+        pick_category(&mut app, &ctx, "Mystery", "Use default (Other)");
+        let texts = frame(&mut app, &ctx, Vec::new());
+        assert!(under(&texts, "Other", "Mystery"), "{texts:?}");
+        assert_eq!(header_y(&texts, "Wavetable"), None);
+        assert!(crate::settings::load_plugin_prefs().categories.is_empty());
+    });
+}
+
+#[test]
+fn the_category_menu_is_offered_on_discovered_and_hidden_rows_not_native_ones() {
+    with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = app();
+        let native = open_menu(&mut app, &ctx, "Slim Luthier");
+        assert!(
+            lists(&native, "Hide") && !lists(&native, "Category"),
+            "{native:?}"
+        );
+        frame(&mut app, &ctx, vec![escape()]);
+
+        let key = crate::plugin_key::PluginKey::Clap("org.x.kick".into());
+        app.web_catalog.prefs.set_hidden(&key, true).unwrap();
+        click_text(&mut app, &ctx, "Hidden");
+        pick_category(&mut app, &ctx, "Kick Thing", "Samplers");
+        let kick = app
+            .available_plugins
+            .iter()
+            .find(|p| p.name() == "Kick Thing")
+            .unwrap();
+        assert_eq!(
+            app.web_catalog.prefs.category_override(kick),
+            Some(PluginCategory::Sampler)
         );
     });
 }

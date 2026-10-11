@@ -181,7 +181,7 @@ impl WebCatalog {
             tools::available().missing(),
             Box::new(PlanEnv::real),
         );
-        web.prefs.apply_saved(&settings::load_hidden_plugins());
+        web.prefs.apply_saved(&settings::load_plugin_prefs());
         web
     }
 
