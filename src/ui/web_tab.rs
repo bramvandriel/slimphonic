@@ -930,13 +930,17 @@ mod drag_tests {
 
     #[test]
     fn dragging_an_installed_row_starts_the_browsers_plugin_drag() {
-        let dexed = clap("com.digital-suburban.dexed", "Dexed");
-        let (ctx, mut app) = setup(vec![dexed.clone()]);
-        drag_from(&mut app, &ctx, "Dexed");
-        assert!(
-            matches!(&app.dragging, Some(crate::DragPayload::Plugin(p)) if *p == dexed),
-            "dragging was not the scanned plugin"
-        );
+        // Own settings: the user's real ones (a hidden plugin, an install record) or
+        // another test's must not change what the row drags.
+        crate::settings::with_temp_config_home(|| {
+            let dexed = clap("com.digital-suburban.dexed", "Dexed");
+            let (ctx, mut app) = setup(vec![dexed.clone()]);
+            drag_from(&mut app, &ctx, "Dexed");
+            assert!(
+                matches!(&app.dragging, Some(crate::DragPayload::Plugin(p)) if *p == dexed),
+                "dragging was not the scanned plugin"
+            );
+        });
     }
 
     #[test]

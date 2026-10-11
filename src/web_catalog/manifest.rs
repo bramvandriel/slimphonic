@@ -828,7 +828,10 @@ mod tests {
             .iter()
             .filter(|e| e.score.editors_pick)
             .count();
-        assert_eq!(picks, 13, "the 12 of decision 1 plus Vital");
+        assert_eq!(
+            picks, 15,
+            "the 12 of decision 1, Vital, Aeolus and RipplerX"
+        );
         let experimental: Vec<_> = catalog
             .plugins
             .iter()

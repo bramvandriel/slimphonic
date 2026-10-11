@@ -955,7 +955,7 @@ checks it; no egui anywhere in it, each file one concern:
 - `github` — the inspector's Refresh: two unauthenticated API calls,
   once per 24 h, session memory only.
 
-`catalog/linux.json` is the vendored manifest (43 entries, 13 editor's
+`catalog/linux.json` is the vendored manifest (43 entries, 15 editor's
 picks), synced from the catalogue repo (see "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
