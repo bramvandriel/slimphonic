@@ -1156,6 +1156,71 @@ pub(crate) struct AppDrag<'a> {
     pub released: bool,
 }
 
+/// The ROOT window's pointer in screen space, from its content rect (not the decorated outer
+/// rect). The X11 implicit grab ends on release and `hover_pos()` can go `None` on exactly
+/// that frame, when the drop needs it, so the last known position is cached every frame and
+/// used when the release frame has none.
+pub(crate) fn root_global_cursor_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
+    let released = ctx.input(|i| i.pointer.any_released());
+    let fresh = ctx.input(|i| i.viewport().inner_rect).and_then(|rect| {
+        ctx.input(|i| i.pointer.hover_pos())
+            .map(|local| rect.min + local.to_vec2())
+    });
+    let id = egui::Id::new("root_global_cursor_pos_last_known");
+    if let Some(pos) = fresh {
+        ctx.memory_mut(|m| m.data.insert_temp(id, pos));
+        Some(pos)
+    } else if released {
+        ctx.memory(|m| m.data.get_temp::<egui::Pos2>(id))
+    } else {
+        None
+    }
+}
+
+/// Where an instrument editor's content sits on screen, as its own viewport pass last saw
+/// it: remembered here because the ROOT pass draws the Tracks pane before the editors.
+fn editor_inner_rect_id(viewport: egui::ViewportId) -> egui::Id {
+    egui::Id::new("editor_inner_rect").with(viewport)
+}
+
+pub(crate) fn editor_inner_rect(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+) -> Option<egui::Rect> {
+    ctx.memory(|m| {
+        m.data
+            .get_temp::<egui::Rect>(editor_inner_rect_id(viewport))
+    })
+}
+
+/// Whether a drag at `cursor` (screen space) is over one of the open editor windows'
+/// content rects. The X11 grab routes the whole gesture, release included, to the ROOT
+/// window, so the Tracks pane still sees the cursor "over" a lane that an editor window
+/// covers; the editor resolves the drop itself, so the pane must neither light up nor accept
+/// it.
+pub(crate) fn drop_claimed_by_viewport(
+    cursor: Option<egui::Pos2>,
+    editor_inner_rects: impl IntoIterator<Item = egui::Rect>,
+) -> bool {
+    cursor.is_some_and(|c| editor_inner_rects.into_iter().any(|r| r.contains(c)))
+}
+
+impl crate::SlimphonicApp {
+    /// True while a Browser sample drag is over an open instrument editor window: computed
+    /// once per frame before the Tracks pane draws, which then ignores the pointer.
+    pub(crate) fn wav_drop_claimed_by_editor(&self, ctx: &egui::Context) -> bool {
+        if !matches!(self.dragging, Some(DragPayload::Wav(_))) {
+            return false;
+        }
+        let rects = self
+            .tracks
+            .iter()
+            .filter(|t| t.show_editor)
+            .filter_map(|t| editor_inner_rect(ctx, t.editor_viewport_id()));
+        drop_claimed_by_viewport(root_global_cursor_pos(ctx), rects)
+    }
+}
+
 /// Which bundled instrument (if any) `plugin_id` names — the one place
 /// that resolves a plugin id into "this instrument has its own
 /// dedicated, Slimphonic-drawn panel (`draw_instrument_panel`'s own
@@ -2930,7 +2995,6 @@ impl SlimphonicApp {
         // doc on `ViewportInfo::outer_rect`), while `hover_pos()` and every
         // widget rect are relative to the content area. Mixing them puts a
         // drop off by about a title bar's height.
-        let main_window_inner_rect = ctx.input(|i| i.viewport().inner_rect);
         // Read once, before the loop borrows `self.tracks`: every open
         // instrument editor (any plugin is a plausible drop target) stays
         // `WindowLevel::AlwaysOnTop` while a sample drag from the Browser
@@ -2961,24 +3025,7 @@ impl SlimphonicApp {
         // space the same way, via its own content rect, known only
         // from inside its own `show_viewport_immediate` closure.
         let root_drag_released = ctx.input(|i| i.pointer.any_released());
-        let fresh_root_global_cursor_pos: Option<egui::Pos2> =
-            main_window_inner_rect.and_then(|rect| {
-                ctx.input(|i| i.pointer.hover_pos())
-                    .map(|local| rect.min + local.to_vec2())
-            });
-        // The X11 implicit pointer grab ends on release, and `hover_pos()`
-        // can go `None` on exactly that frame, when the drop needs it. So
-        // the last known position is cached every frame and used when the
-        // release frame has none.
-        let last_known_pos_id = egui::Id::new("root_global_cursor_pos_last_known");
-        let root_global_cursor_pos = if let Some(pos) = fresh_root_global_cursor_pos {
-            ctx.memory_mut(|m| m.data.insert_temp(last_known_pos_id, pos));
-            Some(pos)
-        } else if root_drag_released {
-            ctx.memory(|m| m.data.get_temp::<egui::Pos2>(last_known_pos_id))
-        } else {
-            None
-        };
+        let root_global_cursor_pos = root_global_cursor_pos(ctx);
         let mut any_drumkit_drag_resolved = false;
         // A sample resolved onto some *other* open instrument editor
         // this frame (track index, dropped path) — applied after the
@@ -3333,6 +3380,12 @@ fn draw_instrument_window(
         // that's necessary. Shared by the Drum Kit arm below and
         // the generic drop handling right after it.
         let this_viewport_inner_rect = ctx.input(|i| i.viewport().inner_rect);
+        if let Some(rect) = this_viewport_inner_rect {
+            ctx.memory_mut(|m| {
+                m.data
+                    .insert_temp(editor_inner_rect_id(ctx.viewport_id()), rect)
+            });
+        }
         let this_local_pos = root_global_cursor_pos
             .and_then(|global| this_viewport_inner_rect.map(|rect| global - rect.min.to_vec2()));
         let drumkit_drag = drumkit_drag_path.map(|path| AppDrag {

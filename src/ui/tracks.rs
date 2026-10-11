@@ -2387,7 +2387,12 @@ impl SlimphonicApp {
         self.ensure_track_layout();
         let config = self.track_layout_config;
         let pointer_released = ctx.input(|i| i.pointer.any_released());
-        let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
+        // An editor window covering the cursor takes a sample drop itself.
+        let pointer_pos = if self.wav_drop_claimed_by_editor(ctx) {
+            None
+        } else {
+            ctx.input(|i| i.pointer.interact_pos())
+        };
         let mut focus_viewport: Option<egui::ViewportId> = None;
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -4976,6 +4981,120 @@ mod central_panel_smoke_tests {
         frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
         frame(app, ctx, vec![button(true)]);
         frame(app, ctx, vec![button(false)]);
+    }
+
+    /// `release_drag_at`, with the ROOT window's content rect known (as on a real display)
+    /// and the instrument editor of `editor_track` open over `editor_rect`.
+    fn release_wav_with_editor(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        path: std::path::PathBuf,
+        pos: egui::Pos2,
+        editor_track: usize,
+        editor_rect: egui::Rect,
+    ) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+        let viewport = |rect| egui::ViewportInfo {
+            inner_rect: Some(rect),
+            ..Default::default()
+        };
+        // What the editor's own viewport pass records each frame.
+        let editor_id = app.tracks[editor_track].editor_viewport_id();
+        ctx.memory_mut(|m| {
+            m.data.insert_temp(
+                egui::Id::new("editor_inner_rect").with(editor_id),
+                editor_rect,
+            )
+        });
+        app.tracks[editor_track].show_editor = true;
+        app.dragging = Some(DragPayload::Wav(path));
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![button(true)],
+            vec![button(false)],
+        ] {
+            let mut viewports = egui::viewport::ViewportIdMap::default();
+            viewports.insert(egui::ViewportId::ROOT, viewport(screen));
+            let _ = ctx.run(
+                egui::RawInput {
+                    viewports,
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.draw_central_panel(ctx);
+                },
+            );
+        }
+    }
+
+    /// An open editor window over the release point takes the sample drop alone: the lane
+    /// below it (X11 routes the release to the ROOT window) creates nothing; with no editor
+    /// there, or just outside its rect, the drop lands as before.
+    #[test]
+    fn a_sample_released_over_an_open_editor_is_not_also_dropped_on_the_tracks_pane() {
+        let ctx = crate::fonts::context();
+        let setup = || {
+            let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+            app.add_empty_instrument_track();
+            app.add_track(crate::InstrumentKind::Sample);
+            let probe = layout_at(&mut app, &ctx, 1200.0);
+            (app, probe)
+        };
+        let (mut app, probe) = setup();
+        let sample_row = app.tracks.len() - 1;
+        let lane_pos = egui::pos2(probe.ruler.center().x, probe.add_slot.top() - 10.0);
+        let path = temp_wav("editor_claims_drop", 44100, 4410);
+        let covering = egui::Rect::from_center_size(lane_pos, egui::vec2(100.0, 100.0));
+        let below = egui::pos2(probe.ruler.center().x, probe.add_slot.bottom() + 150.0);
+        let tracks_before = app.tracks.len();
+        let clips_before = app.tracks[sample_row].sample_instances.len();
+
+        // (2) over the editor: nothing on the lane.
+        release_wav_with_editor(&mut app, &ctx, path.clone(), lane_pos, 0, covering);
+        assert_eq!(app.tracks.len(), tracks_before);
+        assert_eq!(app.tracks[sample_row].sample_instances.len(), clips_before);
+        // (3) the new-track zone obeys the same rule.
+        let zone = egui::Rect::from_center_size(below, egui::vec2(100.0, 100.0));
+        release_wav_with_editor(&mut app, &ctx, path.clone(), below, 0, zone);
+        assert_eq!(app.tracks.len(), tracks_before);
+
+        // (1) no editor open: the same release creates a clip.
+        let (mut app, _) = setup();
+        app.dragging = None;
+        release_drag_at(&mut app, &ctx, DragPayload::Wav(path.clone()), lane_pos);
+        assert_eq!(
+            app.tracks[sample_row].sample_instances.len(),
+            clips_before + 1
+        );
+        // (4) an editor ending just short of the release point does not claim it.
+        let (mut app, _) = setup();
+        let beside = egui::Rect::from_min_max(
+            covering.min - egui::vec2(200.0, 0.0),
+            egui::pos2(lane_pos.x - 1.0, covering.max.y),
+        );
+        release_wav_with_editor(&mut app, &ctx, path.clone(), lane_pos, 0, beside);
+        assert_eq!(
+            app.tracks[sample_row].sample_instances.len(),
+            clips_before + 1
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn drop_claim_follows_the_editor_rects() {
+        let rect = egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(50.0, 50.0));
+        let claimed = |c| super::super::effects_ui::drop_claimed_by_viewport(c, [rect]);
+        assert!(claimed(Some(egui::pos2(20.0, 20.0))));
+        assert!(!claimed(Some(egui::pos2(60.0, 20.0))));
+        assert!(!claimed(None));
     }
 
     /// Through the real layout: an automation clip released well below the
