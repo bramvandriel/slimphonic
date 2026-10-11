@@ -17,6 +17,10 @@ const BUNDLED_REVERB_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/plugins/slimphonic_reverb/reverb.clap"
 );
+const BUNDLED_TRANSIENT_SHAPER_PATH: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/plugins/slimphonic_transient_shaper/transient_shaper.clap"
+);
 /// How long the song plays before the counters are reset, so start-up
 /// hiccups (plugin loads, the first frames) don't count.
 const SETTLE: Duration = Duration::from_millis(500);
@@ -116,6 +120,25 @@ impl SlimphonicApp {
         if handle.effects.snapshot().is_empty() {
             return Err(format!("Reverb didn't load: {:?}", self.status_message));
         }
+        // Behind the Reverb, with its lookahead delay and Attack up, so the run covers a
+        // latency-reporting effect on the chain.
+        let shaper = clap_host::plugins_in_file(Path::new(BUNDLED_TRANSIENT_SHAPER_PATH))
+            .map_err(|e| format!("{BUNDLED_TRANSIENT_SHAPER_PATH}: {e}"))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("no plugin in {BUNDLED_TRANSIENT_SHAPER_PATH}"))?;
+        self.add_effect_to_chain(
+            &handle.effects,
+            &AnyPluginInfo::Clap(Arc::new(shaper)),
+            None,
+        );
+        let slots = handle.effects.snapshot();
+        let attack = slots
+            .iter()
+            .flat_map(|slot| slot.controls.iter())
+            .find(|c| c.has_name("Attack") && c.max() > 50.0 && c.min() < -50.0)
+            .ok_or_else(|| format!("Transient Shaper didn't load: {:?}", self.status_message))?;
+        attack.value.set(50.0);
         let clip_id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
         self.midi_library.push(smoke_clip(clip_id));
@@ -243,7 +266,7 @@ mod tests {
     /// Headless, no audio device: the song builds from bundled plugins
     /// alone, and loops over its two bars.
     #[test]
-    fn the_smoke_song_builds_a_synth_track_with_reverb_and_a_placed_clip() {
+    fn the_smoke_song_builds_a_synth_track_with_reverb_shaper_and_a_placed_clip() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         app.build_smoke_song().expect("smoke song builds");
         assert_eq!(app.tracks.len(), 1);
@@ -253,8 +276,11 @@ mod tests {
         };
         assert_eq!(handle.plugin_id, crate::BUNDLED_TRIADIC_SYNTH_ID);
         let effects = track.track.effects.snapshot();
-        assert_eq!(effects.len(), 1);
+        assert_eq!(effects.len(), 2);
         assert_eq!(effects[0].display_name, "Reverb");
+        assert_eq!(effects[1].display_name, "Transient Shaper");
+        let attack = effects[1].controls.iter().find(|c| c.has_name("Attack"));
+        assert_eq!(attack.map(|c| c.value.get()), Some(50.0));
         assert_eq!(track.midi_instances.len(), 2, "the song and a generator");
         let clip_id = track.midi_instances[0].midi_id;
         assert!(app.midi_library.iter().any(|c| c.id == clip_id));

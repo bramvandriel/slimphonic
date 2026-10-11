@@ -513,6 +513,7 @@ const BUNDLED_COMPRESSOR_ID: &str = "com.slimphonic.compressor";
 const BUNDLED_LIMITER_ID: &str = "com.slimphonic.limiter";
 const BUNDLED_WUMMSGEBER_ID: &str = "com.slimphonic.wummsgeber";
 const BUNDLED_SATURATION_ID: &str = "com.slimphonic.saturation";
+const BUNDLED_TRANSIENT_SHAPER_ID: &str = "com.slimphonic.transient_shaper";
 
 /// The "Basic" entries quick-added from the Instruments tab. Sampler/
 /// TriadicSynth are real bundled CLAP plugins; `Bus`/`Sample` load no

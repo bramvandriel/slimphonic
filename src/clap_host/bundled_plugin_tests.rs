@@ -121,6 +121,26 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
             57,
             saturation,
         ),
+        (
+            bundled("slimphonic_transient_shaper", "transient_shaper.clap"),
+            14,
+            names(&[
+                "Attack",
+                "Sustain",
+                "Detail",
+                "Speed",
+                "Release",
+                "Attack Curve",
+                "Release Curve",
+                "Split",
+                "Low",
+                "Drive",
+                "Mix",
+                "Output",
+                "Link",
+                "Clip",
+            ]),
+        ),
     ];
     for (info, count, expected) in cases {
         assert!(!info.is_instrument(), "{} is an effect", info.name);
@@ -1398,5 +1418,109 @@ mod saturation_hosting_tests {
             latency_for(2.0) > 0,
             "Oversampling Heavy should report nonzero latency"
         );
+    }
+}
+
+/// Hosts the bundled Transient Shaper through the real path.
+#[cfg(test)]
+mod transient_shaper_hosting_tests {
+    use super::*;
+
+    fn find_shaper() -> ClapPluginInfo {
+        super::bundled("slimphonic_transient_shaper", "transient_shaper.clap")
+    }
+
+    /// The 1.5 ms lookahead is reported through `clap.latency` (72 samples at 48 kHz), the
+    /// value the engine's delay compensation reads to line the track up.
+    #[test]
+    fn hosted_plugin_reports_its_lookahead_as_latency() {
+        let info = find_shaper();
+        for (sample_rate, expected) in [(48_000u32, 72u32), (96_000, 144)] {
+            let (mut effect, _controls) = instantiate(&info, sample_rate, 512)
+                .expect("hosting our own plugin through our own host must succeed");
+            let mut dummy = vec![0.0f32; 256];
+            effect.process(&mut dummy, 2, sample_rate);
+            let clap_effect = effect
+                .as_any_mut()
+                .downcast_mut::<ClapEffect>()
+                .expect("Transient Shaper is a real ClapEffect");
+            let latency = crate::plugin_gui::NativeGui::query_latency(
+                clap_effect
+                    .main_thread_mut()
+                    .expect("not taken in this test"),
+            );
+            assert_eq!(latency, expected, "at {sample_rate} Hz");
+        }
+    }
+
+    /// Untouched, the plugin is a pure delay: an impulse comes out at the reported latency, in
+    /// both channels.
+    #[test]
+    fn an_impulse_arrives_after_the_reported_latency() {
+        let info = find_shaper();
+        let sample_rate = 48_000u32;
+        let (mut effect, _controls) = instantiate(&info, sample_rate, 512)
+            .expect("hosting our own plugin through our own host must succeed");
+        let frames = 512usize;
+        let mut block = vec![0.0f32; frames * 2];
+        block[0] = 0.5;
+        block[1] = 0.5;
+        effect.process(&mut block, 2, sample_rate);
+        assert!(block.iter().all(|s| s.is_finite()));
+        let peak_frame = (0..frames)
+            .max_by(|&a, &b| block[a * 2].abs().total_cmp(&block[b * 2].abs()))
+            .unwrap();
+        assert_eq!(peak_frame, 72);
+        assert!((block[72 * 2] - 0.5).abs() < 0.05, "{}", block[72 * 2]);
+        assert!((block[72 * 2 + 1] - 0.5).abs() < 0.05);
+    }
+
+    /// The 14 controls come in the plan's order and the generic panel's text for each is the
+    /// plugin's own.
+    #[test]
+    fn controls_carry_their_value_texts() {
+        let info = find_shaper();
+        let (mut effect, controls) = instantiate(&info, 48_000, 512)
+            .expect("hosting our own plugin through our own host must succeed");
+        let order = [
+            "Attack",
+            "Sustain",
+            "Detail",
+            "Speed",
+            "Release",
+            "Attack Curve",
+            "Release Curve",
+            "Split",
+            "Low",
+            "Drive",
+            "Mix",
+            "Output",
+            "Link",
+            "Clip",
+        ];
+        assert_eq!(controls.len(), order.len());
+        for (control, name) in controls.iter().zip(order) {
+            assert!(control.has_name(name), "{name} is out of order");
+        }
+        let clap_effect = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .expect("Transient Shaper is a real ClapEffect");
+        let main = clap_effect
+            .main_thread_mut()
+            .expect("not taken in this test");
+        let mut text = |index: usize, v: f32| main.param_text(index, v);
+        assert_eq!(text(0, 50.0).as_deref(), Some("+50%"));
+        assert_eq!(text(1, -25.0).as_deref(), Some("-25%"));
+        assert_eq!(text(2, 40.0).as_deref(), Some("40%"));
+        assert_eq!(text(3, 0.0).as_deref(), Some("Sharp"));
+        assert_eq!(text(3, 1.0).as_deref(), Some("Medium"));
+        assert_eq!(text(3, 2.0).as_deref(), Some("Soft"));
+        assert_eq!(text(4, 300.0).as_deref(), Some("300 ms"));
+        assert_eq!(text(5, -100.0).as_deref(), Some("-100%"));
+        assert_eq!(text(7, 250.0).as_deref(), Some("250 Hz"));
+        assert_eq!(text(11, 1.5).as_deref(), Some("+1.5 dB"));
+        assert_eq!(text(12, 1.0).as_deref(), Some("On"));
+        assert_eq!(text(13, 0.0).as_deref(), Some("Off"));
     }
 }

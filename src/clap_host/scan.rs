@@ -20,6 +20,7 @@ fn bundled_plugin_dirs() -> Vec<PathBuf> {
         "slimphonic_limiter",
         "slimphonic_wummsgeber",
         "slimphonic_saturation",
+        "slimphonic_transient_shaper",
     ]
     .iter()
     .map(|name| {
@@ -421,6 +422,7 @@ mod tests {
             ("Slim Limiter", Some("limiter")),
             ("Slim Parametric EQ", Some("equalizer")),
             ("Slim Saturation", Some("distortion")),
+            ("Slim Transient Shaper", Some("transient-shaper")),
             ("Slim Recorder", Some("utility")),
             ("Slim Wummsgeber", Some("compressor")),
             ("Slim Drum Kit", Some("drum-machine")),

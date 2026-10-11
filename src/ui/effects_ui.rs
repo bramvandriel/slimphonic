@@ -395,7 +395,7 @@ const MODULES_OPEN_UP_TO: usize = 40;
 /// identity, so nothing is renumbered. Controls with a `module` sit under
 /// a collapsing header per module (after those without one); a plugin
 /// that gives none gets a flat list.
-fn generic_control_list(
+pub(super) fn generic_control_list(
     ui: &mut egui::Ui,
     controls: &[effects::EffectControl],
     skip: &dyn Fn(usize) -> bool,
@@ -1594,6 +1594,7 @@ fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
         K::Limiter => super::limiter_ui::measure_panel_size(),
         K::Wummsgeber => super::wummsgeber_ui::measure_panel_size(),
         K::Saturation => super::saturation_ui::measure_panel_size(),
+        K::TransientShaper => super::transient_shaper_ui::measure_panel_size(),
     };
     wrapper_window_size(content).into()
 }
@@ -1811,6 +1812,9 @@ fn draw_effect_editor_window(
                                 }
                                 K::Saturation => {
                                     super::saturation_ui::draw_panel(ui, slot);
+                                }
+                                K::TransientShaper => {
+                                    super::transient_shaper_ui::draw_panel(ui, slot);
                                 }
                             }
                         } else if slot.controls.is_empty() {

@@ -37,6 +37,7 @@ mod schrittmacher_ui;
 mod timeline;
 mod top_bar;
 pub(crate) mod tracks;
+mod transient_shaper_ui;
 mod triadic_synth_ui;
 mod web_inspector;
 mod web_tab;

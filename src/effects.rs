@@ -63,10 +63,11 @@ pub enum BundledEffectKind {
     Limiter,
     Wummsgeber,
     Saturation,
+    TransientShaper,
 }
 
 impl BundledEffectKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::ParametricEq,
         Self::Recorder,
         Self::Delay,
@@ -76,6 +77,7 @@ impl BundledEffectKind {
         Self::Limiter,
         Self::Wummsgeber,
         Self::Saturation,
+        Self::TransientShaper,
     ];
 
     pub fn plugin_id(self) -> &'static str {
@@ -89,6 +91,7 @@ impl BundledEffectKind {
             Self::Limiter => crate::BUNDLED_LIMITER_ID,
             Self::Wummsgeber => crate::BUNDLED_WUMMSGEBER_ID,
             Self::Saturation => crate::BUNDLED_SATURATION_ID,
+            Self::TransientShaper => crate::BUNDLED_TRANSIENT_SHAPER_ID,
         }
     }
 
@@ -105,7 +108,8 @@ impl BundledEffectKind {
             | Self::Compressor
             | Self::Limiter
             | Self::Wummsgeber
-            | Self::Saturation => true,
+            | Self::Saturation
+            | Self::TransientShaper => true,
             Self::Recorder | Self::Delay | Self::Reverb => false,
         }
     }
