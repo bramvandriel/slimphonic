@@ -3381,10 +3381,11 @@ fn draw_instrument_window(
         // the generic drop handling right after it.
         let this_viewport_inner_rect = ctx.input(|i| i.viewport().inner_rect);
         if let Some(rect) = this_viewport_inner_rect {
-            ctx.memory_mut(|m| {
-                m.data
-                    .insert_temp(editor_inner_rect_id(ctx.viewport_id()), rect)
-            });
+            // Read the viewport id before taking the memory lock: egui's context is
+            // one RwLock, so `ctx.viewport_id()` inside `memory_mut` deadlocks the
+            // GUI thread (seen live as an editor that never paints, then a hang).
+            let slot = editor_inner_rect_id(ctx.viewport_id());
+            ctx.memory_mut(|m| m.data.insert_temp(slot, rect));
         }
         let this_local_pos = root_global_cursor_pos
             .and_then(|global| this_viewport_inner_rect.map(|rect| global - rect.min.to_vec2()));
