@@ -566,6 +566,11 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Browser Instruments rows, preset picker, drag ghost: the ⊞ glyph; the
   top bar's keyboard toggle keeps the painted flat keyboard.
 
+### Tabs: bar colour, fill, outline (master, 2026-10-11)
+- [ ] Plugin windows: the bar behind the tabs is the panes' grey (pane_fill, #464646); Sidechain:/status labels light grey and readable.
+- [ ] Tabs: no background peeking past the rounded corners (open, closed and hovered tabs).
+- [ ] Tab outlines and the line under the tabs are the window's line colour, in the plugin windows and the Browser, Recorder and Luthier tabs.
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
