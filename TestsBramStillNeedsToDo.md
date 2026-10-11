@@ -1456,3 +1456,28 @@ WAVs: `target/live/triadic-unison/{before,after}/`.
   (weak grey for the template, the placing track's colour for a clip).
 - [ ] Instruments/Effects: right-click a Web-installed plugin that a track
   uses: only Hide; remove it from the track: Hide and Uninstall.
+
+## Slim Transient Shaper S1–S4 (2026-10-11)
+
+- [ ] Ear, first: the 16 listening files in `target/live/transient_*.wav`
+  (dry, Attack ±100, Sustain ±100, Detail 100, each Speed, each curve,
+  the stick clicks at Attack ±100 for the lookahead). → Say which
+  settings sound right, which too much, and whether the clicks' leading
+  edge still escapes at Attack −100.
+- [ ] Add "Slim Transient Shaper" to a drum track: the window opens at its
+  measured size (about 681×215 plus the bar), no scrollbars, no empty
+  space; Attack and Sustain are the two large knobs; four panes of equal
+  height; the Speed pills sit under the large knobs.
+- [ ] Value texts: "+35%", "300 ms", "250 Hz", "+1.5 dB", Sharp/Medium/Soft,
+  Link On by default, Clip Off.
+- [ ] The scope: a flat white line at mid-height when idle; with Attack +50
+  on a loop, bumps exactly at the hits, accent fill above the faint
+  input; about 2 s of history; resets cleanly after Stop/Play; widening
+  the window stretches the scope and leaves the panes put.
+- [ ] Ear: Attack + adds snap, Attack − softens; Sustain + lengthens tails,
+  − dries them; Detail brings ghost notes up without touching the loud
+  hits; Release and the two Curve knobs change the tail's shape; Low 0
+  leaves the kick's body alone; Link keeps loudness steady; Drive and
+  Clip behave as labelled. A held pad or a steady bass note must not
+  wobble (the deadband). → Any wobble: say the note and Speed.
+- [ ] Hover texts on Link, Clip, Detail, Low, Sustain and Release read well.
