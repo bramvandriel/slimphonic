@@ -107,11 +107,13 @@ impl SlimphonicApp {
     /// Walks the plugin directories again (CLAP and VST3; LADSPA stays as
     /// scanned) and refreshes what the Browser lists, so a plugin copied
     /// in while the app runs shows up without a restart. Tracks already
-    /// holding a plugin keep their loaded instance.
+    /// holding a plugin keep their loaded instance. The Web tab's view of what is installed
+    /// follows every rescan.
     pub(crate) fn rescan_plugins(&mut self) {
         clap_host::invalidate_scan_cache();
         vst3_host::invalidate_scan_cache();
         self.available_plugins = self.web_catalog.scan_plugins();
+        self.web_catalog.set_scanned(&self.available_plugins);
     }
 
     /// The library path of every plugin a track or an effect chain (Master's too) has loaded,
@@ -474,6 +476,7 @@ impl SlimphonicApp {
             class_id,
             name: display_name.to_string(),
             is_instrument: true,
+            sub_categories: String::new(),
         };
         match vst3_host::instantiate_instrument(
             &info,
@@ -810,6 +813,7 @@ impl SlimphonicApp {
                 class_id: *class_id,
                 name: display_name.clone(),
                 is_instrument: false,
+                sub_categories: String::new(),
             })),
         };
         let saved_state = match data {

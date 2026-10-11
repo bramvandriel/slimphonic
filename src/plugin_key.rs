@@ -142,6 +142,7 @@ mod tests {
             class_id: id,
             name: "V".into(),
             is_instrument: false,
+            sub_categories: String::new(),
         }));
         assert_eq!(
             vst3.key().to_string(),

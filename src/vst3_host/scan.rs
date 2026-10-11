@@ -27,6 +27,9 @@ pub struct Vst3PluginInfo {
     /// signal). Probed at scan time by briefly instantiating the
     /// component; `SCAN_CACHE` keeps that affordable.
     pub is_instrument: bool,
+    /// `PClassInfo2::subCategories` ("Instrument|Synth"): empty when the factory has no
+    /// `IPluginFactory2`. Read by `plugin_category::from_metadata`.
+    pub sub_categories: String,
 }
 
 /// Every audio-module class under `scan_roots()`, cached for the process
@@ -131,6 +134,7 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Result<Vec<Vst3PluginInfo>,
         if !factory_ptr.is_null() {
             let factory_obj = factory_ptr as *mut c_void;
             let vtbl = &*(*(factory_ptr as *const *const IPluginFactoryVtbl));
+            let factory2 = query_factory2(vtbl, factory_obj);
             let count = (vtbl.count_classes)(factory_obj);
             for i in 0..count {
                 let mut info: PClassInfo = std::mem::zeroed();
@@ -146,13 +150,39 @@ pub fn plugins_in_file(so_path: &std::path::Path) -> Result<Vec<Vst3PluginInfo>,
                         class_id: info.cid,
                         name: c_str_from_bytes(&info.name),
                         is_instrument,
+                        sub_categories: factory2.map(|f| sub_categories(f, i)).unwrap_or_default(),
                     });
                 }
+            }
+            if let Some(f) = factory2 {
+                release(f);
             }
         }
         std::mem::forget(libloading::os::unix::Library::from_raw(raw));
     }
     Ok(found)
+}
+
+/// The factory's `IPluginFactory2` face (a counted reference the caller releases), or `None`
+/// for a plain `IPluginFactory`.
+unsafe fn query_factory2(
+    vtbl: &IPluginFactoryVtbl,
+    factory_obj: *mut c_void,
+) -> Option<*mut c_void> {
+    let mut obj: *mut c_void = std::ptr::null_mut();
+    ((vtbl.query_interface)(factory_obj, &IID_IPLUGIN_FACTORY2, &mut obj) == K_RESULT_OK
+        && !obj.is_null())
+    .then_some(obj)
+}
+
+/// Class `index`'s sub-categories through `IPluginFactory2`; empty when the call fails.
+unsafe fn sub_categories(factory2: *mut c_void, index: i32) -> String {
+    let vtbl = &*(*(factory2 as *const *const IPluginFactory2Vtbl));
+    let mut info: PClassInfo2 = std::mem::zeroed();
+    if (vtbl.get_class_info2)(factory2, index, &mut info) != K_RESULT_OK {
+        return String::new();
+    }
+    c_str_from_bytes(&info.sub_categories)
 }
 
 /// Briefly instantiates `class_id`'s component to check for an event
@@ -195,5 +225,26 @@ mod scan_dirs_tests {
         assert!(!is_loaded(&bad));
         assert!(scan_dirs(std::slice::from_ref(&dir), &[]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `IPluginFactory2` on a real plugin: every installed VST3 instrument reports its
+    /// sub-categories (Surge XT: "Instrument|Synth"). Needs installed VST3 instruments.
+    #[test]
+    #[ignore = "needs installed VST3 instruments"]
+    fn installed_vst3_instruments_report_sub_categories() {
+        let instruments: Vec<_> = scan_plugins()
+            .into_iter()
+            .filter(|p| p.is_instrument)
+            .collect();
+        assert!(!instruments.is_empty(), "no VST3 instrument installed");
+        for p in &instruments {
+            eprintln!("{}: {:?}", p.name, p.sub_categories);
+            assert!(
+                p.sub_categories.split('|').any(|t| t == "Instrument"),
+                "{}: {:?}",
+                p.name,
+                p.sub_categories
+            );
+        }
     }
 }

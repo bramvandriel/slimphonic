@@ -2716,6 +2716,7 @@ impl SlimphonicApp {
         };
         let available_effects: Vec<AnyPluginInfo> = self
             .web_catalog
+            .prefs
             .visible_plugins(&self.available_plugins)
             .iter()
             .filter(|p| !p.is_instrument())

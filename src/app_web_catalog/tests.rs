@@ -452,6 +452,7 @@ mod dedupe_tests {
             class_id,
             name: name.into(),
             is_instrument: true,
+            sub_categories: String::new(),
         }))
     }
 
@@ -543,6 +544,7 @@ mod draggable_tests {
             class_id,
             name: name.into(),
             is_instrument: true,
+            sub_categories: String::new(),
         }))
     }
 
@@ -630,6 +632,7 @@ mod draggable_tests {
 mod visibility_tests {
     use super::*;
     use crate::plugin_key::PluginKey;
+    use crate::plugin_prefs::{parse_keys, HiddenBy};
     use std::sync::Arc;
 
     fn clap(id: &str, path: &str) -> AnyPluginInfo {
@@ -660,22 +663,22 @@ mod visibility_tests {
         crate::settings::with_temp_config_home(|| {
             let mut web = WebCatalog::for_tests(&["ladspa:2601"], Vec::new());
             let (editor, plain) = (ladspa(2601), clap("org.a.plain", "/a.clap"));
-            assert_eq!(web.hidden_by(&editor), Some(HiddenBy::Editor));
-            assert_eq!(web.hidden_by(&plain), None);
+            assert_eq!(web.prefs.hidden_by(&editor), Some(HiddenBy::Editor));
+            assert_eq!(web.prefs.hidden_by(&plain), None);
 
             // Unhide an Editor-hidden plugin: the override shows it.
-            web.set_hidden(&editor.key(), false).unwrap();
-            assert_eq!(web.hidden_by(&editor), None);
+            web.prefs.set_hidden(&editor.key(), false).unwrap();
+            assert_eq!(web.prefs.hidden_by(&editor), None);
             // Hide it again by hand: now it is the user's, and Unhide brings the override back.
-            web.set_hidden(&editor.key(), true).unwrap();
-            assert_eq!(web.hidden_by(&editor), Some(HiddenBy::User));
-            web.set_hidden(&editor.key(), false).unwrap();
-            assert_eq!(web.hidden_by(&editor), None);
+            web.prefs.set_hidden(&editor.key(), true).unwrap();
+            assert_eq!(web.prefs.hidden_by(&editor), Some(HiddenBy::User));
+            web.prefs.set_hidden(&editor.key(), false).unwrap();
+            assert_eq!(web.prefs.hidden_by(&editor), None);
 
-            web.set_hidden(&plain.key(), true).unwrap();
-            assert_eq!(web.hidden_by(&plain), Some(HiddenBy::User));
-            web.set_hidden(&plain.key(), false).unwrap();
-            assert_eq!(web.hidden_by(&plain), None);
+            web.prefs.set_hidden(&plain.key(), true).unwrap();
+            assert_eq!(web.prefs.hidden_by(&plain), Some(HiddenBy::User));
+            web.prefs.set_hidden(&plain.key(), false).unwrap();
+            assert_eq!(web.prefs.hidden_by(&plain), None);
             assert!(
                 !crate::settings::load_hidden_plugins()
                     .hidden
@@ -690,19 +693,20 @@ mod visibility_tests {
         crate::settings::with_temp_config_home(|| {
             let mut web = WebCatalog::for_tests(&["ladspa:2601"], Vec::new());
             let here = clap("org.a.plain", "/usr/lib/clap/a.clap");
-            web.set_hidden(&here.key(), true).unwrap();
-            web.set_hidden(&ladspa(2601).key(), false).unwrap();
+            web.prefs.set_hidden(&here.key(), true).unwrap();
+            web.prefs.set_hidden(&ladspa(2601).key(), false).unwrap();
 
             // A new session: the saved lists, a catalogue with the same Editor list.
             let saved = crate::settings::load_hidden_plugins();
             let mut again = WebCatalog::for_tests(&["ladspa:2601"], Vec::new());
-            again.user_hidden = parse_keys(&saved.hidden);
-            again.unhidden = parse_keys(&saved.unhidden);
+            again.prefs.apply_saved(&saved);
             assert_eq!(
-                again.hidden_by(&clap("org.a.plain", "/home/u/.clap/a.clap")),
+                again
+                    .prefs
+                    .hidden_by(&clap("org.a.plain", "/home/u/.clap/a.clap")),
                 Some(HiddenBy::User)
             );
-            assert_eq!(again.hidden_by(&ladspa(2601)), None);
+            assert_eq!(again.prefs.hidden_by(&ladspa(2601)), None);
         });
     }
 
@@ -715,11 +719,11 @@ mod visibility_tests {
                 clap("org.a.two", "/two.clap"),
                 ladspa(2601),
             ];
-            web.set_hidden(&all[1].key(), true).unwrap();
+            web.prefs.set_hidden(&all[1].key(), true).unwrap();
             let names =
                 |v: &[AnyPluginInfo]| v.iter().map(|p| p.key().to_string()).collect::<Vec<_>>();
-            assert_eq!(names(&web.visible_plugins(&all)), ["clap:org.a.one"]);
-            let (visible, hidden) = web.partition_hidden(&all);
+            assert_eq!(names(&web.prefs.visible_plugins(&all)), ["clap:org.a.one"]);
+            let (visible, hidden) = web.prefs.partition_hidden(&all);
             assert_eq!(names(&visible), ["clap:org.a.one"]);
             let hidden: Vec<_> = hidden
                 .iter()

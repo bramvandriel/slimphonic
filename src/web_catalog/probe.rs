@@ -121,6 +121,7 @@ fn load_plugins(path: &Path) -> Result<Vec<Value>, String> {
                         "vendor": "",
                         "is_instrument": p.is_instrument,
                         "features": Vec::<String>::new(),
+                        "sub_categories": p.sub_categories,
                     })
                 })
                 .collect())

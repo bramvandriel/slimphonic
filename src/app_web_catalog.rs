@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::load_safety::LoadWarnings;
-use crate::plugin_key::{vst3_class_id_hex, PluginKey};
+use crate::plugin_key::vst3_class_id_hex;
+use crate::plugin_prefs::PluginPrefs;
 use crate::web_catalog::format::Format;
 use crate::web_catalog::github::refresh_allowed;
 use crate::web_catalog::install::{
@@ -131,34 +132,10 @@ pub(crate) enum WebEvent {
     },
 }
 
-/// Who hid a plugin from the Browser's lists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HiddenBy {
-    User,
-    Editor,
-}
-
-impl HiddenBy {
-    /// The last line of a hidden row's hover text.
-    pub(crate) fn hover_note(self) -> &'static str {
-        match self {
-            HiddenBy::User => "Hidden by you.",
-            HiddenBy::Editor => "Hidden by the Editor.",
-        }
-    }
-}
-
 pub(crate) struct WebCatalog {
     pub(crate) catalog: Validated<Catalog>,
-    /// The catalogue's Editor-hidden keys; keys that do not parse were already refused by
-    /// `validate`.
-    editor_hidden: HashSet<PluginKey>,
-    /// The user's own Hide clicks, and their Unhide of an Editor-hidden plugin
-    /// (`settings::HiddenState`, kept in step with the file).
-    user_hidden: HashSet<PluginKey>,
-    unhidden: HashSet<PluginKey>,
-    /// VST3-to-CLAP ids of `catalog`, built once: the Browser dedupes every frame.
-    aliases: FormatAliases,
+    /// Visibility and categories: the catalogue's lists and the user's own choices.
+    pub(crate) prefs: PluginPrefs,
     pub(crate) jobs: Vec<InstallJob>,
     /// `settings.web_installed`, kept in step with the file.
     records: Vec<Record>,
@@ -204,9 +181,7 @@ impl WebCatalog {
             tools::available().missing(),
             Box::new(PlanEnv::real),
         );
-        let saved = settings::load_hidden_plugins();
-        web.user_hidden = parse_keys(&saved.hidden);
-        web.unhidden = parse_keys(&saved.unhidden);
+        web.prefs.apply_saved(&settings::load_hidden_plugins());
         web
     }
 
@@ -218,10 +193,7 @@ impl WebCatalog {
         plan_env: Box<dyn Fn() -> Result<PlanEnv, Refusal>>,
     ) -> Self {
         WebCatalog {
-            aliases: FormatAliases::from_catalog(&catalog),
-            editor_hidden: parse_keys(catalog.hidden.iter().map(|h| &h.key)),
-            user_hidden: HashSet::new(),
-            unhidden: HashSet::new(),
+            prefs: PluginPrefs::from_catalog(&catalog),
             catalog,
             jobs: Vec::new(),
             records,
@@ -328,71 +300,6 @@ impl WebCatalog {
             .retain(|q| !files.iter().any(|file| q.starts_with(file)));
     }
 
-    /// Remembers where each plugin of the latest scan lives.
-    /// `available` as the Browser and the pickers list it: a plugin installed in both
-    /// formats shows as its CLAP.
-    pub(crate) fn displayed_plugins(&self, available: &[AnyPluginInfo]) -> Vec<AnyPluginInfo> {
-        dedupe_formats(available, &self.aliases)
-    }
-
-    /// Who hides this plugin, if anyone: the user's list wins, then the Editor's minus the
-    /// user's overrides. Listing only: a hidden plugin still loads, drags and plays.
-    pub(crate) fn hidden_by(&self, plugin: &AnyPluginInfo) -> Option<HiddenBy> {
-        let key = plugin.key();
-        if self.user_hidden.contains(&key) {
-            Some(HiddenBy::User)
-        } else if self.editor_hidden.contains(&key) && !self.unhidden.contains(&key) {
-            Some(HiddenBy::Editor)
-        } else {
-            None
-        }
-    }
-
-    /// What the pickers offer: `displayed_plugins` without the hidden ones.
-    pub(crate) fn visible_plugins(&self, available: &[AnyPluginInfo]) -> Vec<AnyPluginInfo> {
-        self.partition_hidden(available).0
-    }
-
-    /// The Browser's two lists: the visible plugins and the hidden ones with who hid them,
-    /// both in the order of `displayed_plugins`.
-    pub(crate) fn partition_hidden(
-        &self,
-        available: &[AnyPluginInfo],
-    ) -> (Vec<AnyPluginInfo>, Vec<(AnyPluginInfo, HiddenBy)>) {
-        let mut visible = Vec::new();
-        let mut hidden = Vec::new();
-        for plugin in self.displayed_plugins(available) {
-            match self.hidden_by(&plugin) {
-                None => visible.push(plugin),
-                Some(by) => hidden.push((plugin, by)),
-            }
-        }
-        (visible, hidden)
-    }
-
-    /// Hide or Unhide, saved at once. Unhiding an Editor-hidden plugin records the override;
-    /// hiding clears it, so the plugin is hidden by the user from then on.
-    pub(crate) fn set_hidden(&mut self, key: &PluginKey, hide: bool) -> Result<(), String> {
-        if hide {
-            self.user_hidden.insert(key.clone());
-            self.unhidden.remove(key);
-        } else {
-            self.user_hidden.remove(key);
-            if self.editor_hidden.contains(key) {
-                self.unhidden.insert(key.clone());
-            }
-        }
-        let sorted = |keys: &HashSet<PluginKey>| {
-            let mut texts: Vec<String> = keys.iter().map(PluginKey::to_string).collect();
-            texts.sort();
-            texts
-        };
-        settings::save_hidden_plugins(&settings::HiddenState {
-            hidden: sorted(&self.user_hidden),
-            unhidden: sorted(&self.unhidden),
-        })
-    }
-
     /// The install record whose file is `path` or holds it (a VST3's library sits inside its
     /// bundle): what a Browser row's Uninstall acts on.
     pub(crate) fn record_for_path(&self, path: &Path) -> Option<&Record> {
@@ -401,6 +308,7 @@ impl WebCatalog {
             .find(|r| r.files.iter().any(|(_, file)| path.starts_with(file)))
     }
 
+    /// Remembers where each plugin of the latest scan lives (`rescan_plugins` calls it).
     pub(crate) fn set_scanned(&mut self, plugins: &[AnyPluginInfo]) {
         self.scanned = scanned_paths_by_id(plugins);
         self.scanned_versions = scanned_versions_by_id(plugins);
@@ -718,14 +626,6 @@ impl WebCatalog {
     }
 }
 
-/// The keys among `texts`; a hand-edited settings file may hold junk, which is dropped.
-fn parse_keys<S: AsRef<str>>(texts: impl IntoIterator<Item = S>) -> HashSet<PluginKey> {
-    texts
-        .into_iter()
-        .filter_map(|t| PluginKey::parse(t.as_ref()))
-        .collect()
-}
-
 /// The plugins to list: a VST3 whose alias names a scanned CLAP is left out (CLAP is the
 /// preferred format). Display only; the scan result itself stays whole.
 pub(crate) fn dedupe_formats(
@@ -971,7 +871,6 @@ impl SlimphonicApp {
         }
         if files_changed {
             self.rescan_plugins();
-            self.web_catalog.set_scanned(&self.available_plugins);
         }
         if message.is_some() {
             self.status_message = message;
@@ -983,7 +882,6 @@ impl SlimphonicApp {
     pub(crate) fn web_try_again(&mut self, catalog_id: &str) {
         self.web_catalog.forget_quarantine(catalog_id);
         self.rescan_plugins();
-        self.web_catalog.set_scanned(&self.available_plugins);
     }
 
     /// Removes an installed entry's files, unless a track or effect uses one.

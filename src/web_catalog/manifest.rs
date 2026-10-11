@@ -10,6 +10,7 @@ use std::ops::Deref;
 use serde::Deserialize;
 
 use crate::load_safety::{load_guarded, LoadWarnings};
+use crate::plugin_category::PluginCategory;
 use crate::plugin_key::PluginKey;
 
 /// The newest manifest schema this binary understands.
@@ -46,6 +47,23 @@ pub(crate) struct Catalog {
     /// Plugins the Editor hides from the Browser's lists for everyone (a user can unhide).
     #[serde(default)]
     pub hidden: Vec<HiddenPlugin>,
+    /// The curated plugin categories (the Instruments tab's groups). A runtime refresh (C13)
+    /// must raise `min_app_version` before adding a field here: `Catalog` refuses unknown
+    /// fields, so an older app would reject the whole manifest.
+    #[serde(default)]
+    pub categories: Vec<PluginCategoryRow>,
+}
+
+/// One curated category: which group a plugin is listed under.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PluginCategoryRow {
+    /// `PluginKey` syntax; a dual-format plugin is filed under its CLAP key.
+    pub key: String,
+    /// For a person reading the file.
+    pub name: String,
+    /// A `PluginCategory` id.
+    pub category: String,
 }
 
 /// One plugin on the Editor-hidden list.
@@ -235,6 +253,7 @@ impl Catalog {
             min_app_version: "0.0.0".to_string(),
             plugins: Vec::new(),
             hidden: Vec::new(),
+            categories: Vec::new(),
         }
     }
 
@@ -417,6 +436,7 @@ impl Checker {
             return;
         }
         self.hidden(&c.hidden);
+        self.categories(&c.categories);
         let mut seen = BTreeSet::new();
         for entry in &c.plugins {
             if !seen.insert(entry.catalog_id.as_str()) {
@@ -447,6 +467,31 @@ impl Checker {
                 self.fail("key", format!("{:?} appears twice", h.key));
             }
             self.text("name", &h.name, MAX_NAME);
+        }
+        self.context.clear();
+    }
+
+    fn categories(&mut self, rows: &[PluginCategoryRow]) {
+        self.context = "categories".to_string();
+        if rows.len() > MAX_ENTRIES {
+            self.fail("categories", format!("more than {MAX_ENTRIES} entries"));
+            self.context.clear();
+            return;
+        }
+        let mut seen = BTreeSet::new();
+        for row in rows {
+            if PluginKey::parse(&row.key).is_none() {
+                self.fail("key", format!("{:?} is not a plugin key", row.key));
+            } else if !seen.insert(row.key.as_str()) {
+                self.fail("key", format!("{:?} appears twice", row.key));
+            }
+            self.text("name", &row.name, MAX_NAME);
+            if PluginCategory::from_id(&row.category).is_none() {
+                self.fail(
+                    "category",
+                    format!("{:?} is not a known category", row.category),
+                );
+            }
         }
         self.context.clear();
     }
@@ -708,29 +753,52 @@ fn component_match(pattern: &str, text: &str) -> bool {
 }
 
 /// VST3 class id (lowercase hex) to the CLAP plugin id of the same plugin, so the Browser
-/// can show a plugin installed in both formats once.
+/// can show a plugin installed in both formats once, and back, so a per-plugin setting made
+/// on either face reaches the other (`alias`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct FormatAliases(HashMap<String, String>);
+pub(crate) struct FormatAliases {
+    to_clap: HashMap<String, String>,
+    /// CLAP id to its one class id; an id paired with several class ids (DPF-Plugins reuses
+    /// MVerb's) is left out rather than guessed.
+    to_vst3: HashMap<String, String>,
+}
 
 impl FormatAliases {
     pub(crate) fn from_catalog(catalog: &Catalog) -> Self {
-        let mut map = HashMap::new();
+        let mut to_clap = HashMap::new();
+        let mut pairs: HashMap<String, BTreeSet<String>> = HashMap::new();
         for entry in &catalog.plugins {
             let (Some(clap), Some(vst3)) = (&entry.formats.clap, &entry.formats.vst3) else {
                 continue;
             };
             // `validate` guarantees equal lengths whenever both are non-empty.
             for (class_id, plugin_id) in vst3.class_ids.iter().zip(&clap.plugin_ids) {
-                map.insert(class_id.to_ascii_lowercase(), plugin_id.clone());
+                let class_id = class_id.to_ascii_lowercase();
+                to_clap.insert(class_id.clone(), plugin_id.clone());
+                pairs.entry(plugin_id.clone()).or_default().insert(class_id);
             }
         }
-        FormatAliases(map)
+        let to_vst3 = pairs
+            .into_iter()
+            .filter(|(_, class_ids)| class_ids.len() == 1)
+            .filter_map(|(id, class_ids)| Some((id, class_ids.into_iter().next()?)))
+            .collect();
+        FormatAliases { to_clap, to_vst3 }
     }
 
     pub(crate) fn clap_id_for(&self, class_id: &str) -> Option<&str> {
-        self.0
+        self.to_clap
             .get(&class_id.to_ascii_lowercase())
             .map(String::as_str)
+    }
+
+    /// The same plugin's key in its other format, if the catalogue pairs them.
+    pub(crate) fn alias(&self, key: &PluginKey) -> Option<PluginKey> {
+        match key {
+            PluginKey::Vst3(hex) => self.clap_id_for(hex).map(|id| PluginKey::Clap(id.into())),
+            PluginKey::Clap(id) => self.to_vst3.get(id).map(|hex| PluginKey::Vst3(hex.clone())),
+            PluginKey::Ladspa(_) => None,
+        }
     }
 }
 
@@ -808,6 +876,101 @@ mod tests {
             .map(|i| json!({"key": format!("ladspa:{i}"), "name": "n"}))
             .collect();
         assert!(with(Value::Array(many)).is_err());
+    }
+
+    #[test]
+    fn the_category_list_is_checked() {
+        let with = |categories: Value| {
+            let mut d = doc(vec![entry("test")]);
+            d["categories"] = categories;
+            validate(&d.to_string())
+        };
+        let ok = with(json!([{"key": "clap:org.a.b", "name": "B", "category": "fm"}])).unwrap();
+        assert_eq!(ok.categories.len(), 1);
+        for bad in [
+            json!([{"key": "clap:", "name": "x", "category": "fm"}]),
+            json!([{"key": "vst3:ABC", "name": "x", "category": "fm"}]),
+            json!([{"key": "clap:a", "name": "x", "category": "chiptune"}]),
+            json!([{"key": "clap:a", "name": "", "category": "fm"}]),
+            json!([
+                {"key": "clap:a", "name": "a", "category": "fm"},
+                {"key": "clap:a", "name": "b", "category": "keys"}
+            ]),
+            json!([{"key": "clap:a", "name": "a", "category": "fm", "extra": 1}]),
+        ] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_vendored_catalogue_files_every_bundled_instrument() {
+        let mut warnings = LoadWarnings::default();
+        let catalog = Catalog::embedded(&mut warnings);
+        let category = |key: &str| {
+            catalog
+                .categories
+                .iter()
+                .find(|r| r.key == key)
+                .and_then(|r| PluginCategory::from_id(&r.category))
+        };
+        assert_eq!(
+            category("clap:com.slimphonic.triwave_synth"),
+            Some(PluginCategory::Subtractive)
+        );
+        assert_eq!(
+            category("clap:com.slimphonic.luthier"),
+            Some(PluginCategory::Physical)
+        );
+        assert_eq!(
+            category("clap:com.slimphonic.sampler"),
+            Some(PluginCategory::Sampler)
+        );
+        assert_eq!(
+            category("clap:com.slimphonic.drumkit"),
+            Some(PluginCategory::Drums)
+        );
+        // Every bundled instrument plugin's id has a row.
+        for dir in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/plugins"))
+            .unwrap()
+            .flatten()
+        {
+            let lib = dir.path().join("src/lib.rs");
+            let Ok(text) = std::fs::read_to_string(&lib) else {
+                continue;
+            };
+            let is_instrument = text.contains("c\"instrument\"");
+            let id = text
+                .lines()
+                .find_map(|l| l.split("const PLUGIN_ID: &CStr = c\"").nth(1))
+                .and_then(|rest| rest.split('"').next());
+            if let (true, Some(id)) = (is_instrument, id) {
+                assert!(category(&format!("clap:{id}")).is_some(), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn aliases_go_both_ways_unless_ambiguous() {
+        let mut a = entry("a");
+        a["formats"]["clap"]["plugin_ids"] = json!(["org.a.b"]);
+        a["formats"]["vst3"]["class_ids"] = json!([CLASS_A]);
+        let mut b = entry("b");
+        b["formats"]["clap"]["plugin_ids"] = json!(["org.dup", "org.dup"]);
+        b["formats"]["clap"]["paths"] = json!(["*/B.clap", "*/C.clap"]);
+        b["formats"]["vst3"]["class_ids"] = json!([CLASS_B, "00".repeat(16)]);
+        b["formats"]["vst3"]["bundles"] = json!(["*/B.vst3", "*/C.vst3"]);
+        let catalog = validate(&doc(vec![a, b]).to_string()).unwrap();
+        let aliases = FormatAliases::from_catalog(&catalog);
+        let clap = PluginKey::Clap("org.a.b".into());
+        let vst3 = PluginKey::Vst3(CLASS_A.into());
+        assert_eq!(aliases.alias(&vst3), Some(clap.clone()));
+        assert_eq!(aliases.alias(&clap), Some(vst3));
+        assert_eq!(
+            aliases.alias(&PluginKey::Vst3(CLASS_B.into())),
+            Some(PluginKey::Clap("org.dup".into()))
+        );
+        assert_eq!(aliases.alias(&PluginKey::Clap("org.dup".into())), None);
+        assert_eq!(aliases.alias(&PluginKey::Ladspa(1)), None);
     }
 
     #[test]

@@ -10,9 +10,11 @@ use super::list_click::{list_click, long_pressed, ListClick};
 use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 use super::widgets::{tab_strip, RenameEvent, TAB_STRIP_HEIGHT};
 use crate::app_clips::{ClipColor, ClipLibraries};
-use crate::app_web_catalog::{HiddenBy, WebCatalog};
+use crate::app_web_catalog::WebCatalog;
 use crate::midi_generator::GeneratorKind;
+use crate::plugin_category::PluginCategory;
 use crate::plugin_key::PluginKey;
+use crate::plugin_prefs::HiddenBy;
 use crate::{
     clap_host, ladspa, name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp,
 };
@@ -1548,7 +1550,7 @@ fn plugin_row_ui(
     dragging: &mut Option<DragPayload>,
     env: &mut PluginRowEnv<'_>,
 ) -> egui::Response {
-    let hidden_by = env.catalog.hidden_by(plugin);
+    let hidden_by = env.catalog.prefs.hidden_by(plugin);
     let icon = if plugin.is_instrument() {
         icons::INSTRUMENT
     } else {
@@ -1580,26 +1582,78 @@ fn plugin_row_ui(
     response
 }
 
-/// One plugin-list section (a header and a filtered, ranked list),
-/// shared by the "Native"/"Discovered" sections of both tabs. Every row
-/// is appended to `order` in visual sequence for keyboard nav.
-#[allow(clippy::too_many_arguments)]
+/// What every plugin-list helper below shares: the selection it draws, where it records
+/// rows and clicks, and the row environment.
+struct PluginListCtx<'a, 'e> {
+    selected: Option<&'a AnyPluginInfo>,
+    active: bool,
+    dragging: &'a mut Option<DragPayload>,
+    /// Every drawn row in visual sequence, for keyboard navigation.
+    order: &'a mut Vec<NavItem<AnyPluginInfo>>,
+    select: &'a mut Option<AnyPluginInfo>,
+    activate: &'a mut Option<AnyPluginInfo>,
+    env: &'a mut PluginRowEnv<'e>,
+}
+
+/// One "Native"/"Discovered" section of a plugin tab.
+struct PluginSection<'a> {
+    title: &'a str,
+    plugins: &'a [AnyPluginInfo],
+    /// Listed under collapsible groups (`Grouping`) rather than as one flat list.
+    grouped: bool,
+}
+
+/// How a tab splits a section into groups: the group labels in listed order, and each
+/// plugin's index into them (an index past the end lands in the last group).
+struct Grouping<'a> {
+    labels: &'a [&'a str],
+    group_of: &'a dyn Fn(&AnyPluginInfo) -> usize,
+}
+
+/// The Effects tab's groups: the CLAP category of `CATEGORY_GROUPS`, "Other" last. Only CLAP
+/// descriptors name a category.
+fn effect_group_of(plugin: &AnyPluginInfo) -> usize {
+    let groups = crate::clap_host::CATEGORY_GROUPS;
+    let label = match plugin {
+        AnyPluginInfo::Clap(c) => crate::clap_host::category_group_label(c.category()),
+        _ => "Other",
+    };
+    groups
+        .iter()
+        .position(|g| *g == label)
+        .unwrap_or(groups.len() - 1)
+}
+
+/// The rows of one plugin list, each appended to `order` in visual sequence.
+fn draw_plugin_rows(
+    ui: &mut egui::Ui,
+    plugins: Vec<AnyPluginInfo>,
+    cx: &mut PluginListCtx<'_, '_>,
+) {
+    for plugin in plugins {
+        cx.order.push(NavItem::Item(plugin.clone()));
+        let is_selected = cx.selected == Some(&plugin);
+        let response = plugin_row_ui(ui, &plugin, is_selected, cx.active, cx.dragging, cx.env);
+        match list_click(ui, egui::Id::new(("plugin_row", &plugin)), &response) {
+            ListClick::Double => *cx.activate = Some(plugin),
+            ListClick::Single => *cx.select = Some(plugin),
+            ListClick::None => {}
+        }
+    }
+}
+
+/// One plugin-list section drawn flat (a header and a filtered, ranked list in its own
+/// scroll area): every section of a tab while a query is typed, or when the tab lists
+/// nothing. Every row is appended to `order` in visual sequence for keyboard nav.
 fn draw_plugin_list_section(
     ui: &mut egui::Ui,
     id_salt: &str,
-    header: &str,
-    plugins: &[AnyPluginInfo],
+    section: &PluginSection<'_>,
     filter: &str,
     draw_empty: impl FnOnce(&mut egui::Ui),
-    selected: Option<&AnyPluginInfo>,
-    active: bool,
-    dragging: &mut Option<DragPayload>,
-    order: &mut Vec<NavItem<AnyPluginInfo>>,
-    select: &mut Option<AnyPluginInfo>,
-    activate: &mut Option<AnyPluginInfo>,
-    env: &mut PluginRowEnv<'_>,
+    cx: &mut PluginListCtx<'_, '_>,
 ) {
-    let filtered: Vec<AnyPluginInfo> = filter_and_rank(plugins, filter, |p| p.name())
+    let filtered: Vec<AnyPluginInfo> = filter_and_rank(section.plugins, filter, |p| p.name())
         .into_iter()
         .cloned()
         .collect();
@@ -1609,7 +1663,7 @@ fn draw_plugin_list_section(
         draw_empty(ui);
         return;
     }
-    ui.label(egui::RichText::new(header).weak());
+    ui.label(egui::RichText::new(section.title).weak());
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
         // Default `auto_shrink` is `true` on both axes: the area (and so
@@ -1621,11 +1675,7 @@ fn draw_plugin_list_section(
         // panel's real right edge. Never shrink horizontally; still
         // shrink vertically, same as any ordinary scrollable list.
         .auto_shrink([false, true])
-        .show(ui, |ui| {
-            draw_plugin_rows(
-                ui, filtered, selected, active, dragging, order, select, activate, env,
-            );
-        });
+        .show(ui, |ui| draw_plugin_rows(ui, filtered, cx));
 }
 
 /// The "Hidden" section after "Native" and "Discovered": one flat list under a header that
@@ -1633,19 +1683,12 @@ fn draw_plugin_list_section(
 /// collapsed one would hide matches) and its saved open/closed state is left alone, as the
 /// Samples tab does. Draws nothing when no hidden plugin matches. The caller supplies the
 /// scroll area.
-#[allow(clippy::too_many_arguments)]
 fn draw_hidden_section(
     ui: &mut egui::Ui,
     id_salt: &str,
     hidden: &[AnyPluginInfo],
     filter: &str,
-    selected: Option<&AnyPluginInfo>,
-    active: bool,
-    dragging: &mut Option<DragPayload>,
-    order: &mut Vec<NavItem<AnyPluginInfo>>,
-    select: &mut Option<AnyPluginInfo>,
-    activate: &mut Option<AnyPluginInfo>,
-    env: &mut PluginRowEnv<'_>,
+    cx: &mut PluginListCtx<'_, '_>,
 ) {
     let shown: Vec<AnyPluginInfo> = filter_and_rank(hidden, filter, |p| p.name())
         .into_iter()
@@ -1656,114 +1699,78 @@ fn draw_hidden_section(
     }
     if search_active(filter) {
         ui.label(egui::RichText::new("Hidden").weak());
-        draw_plugin_rows(
-            ui, shown, selected, active, dragging, order, select, activate, env,
-        );
+        draw_plugin_rows(ui, shown, cx);
     } else {
         egui::CollapsingHeader::new("Hidden")
             .id_salt((id_salt, "hidden"))
             .default_open(false)
-            .show(ui, |ui| {
-                draw_plugin_rows(
-                    ui, shown, selected, active, dragging, order, select, activate, env,
-                );
-            });
+            .show(ui, |ui| draw_plugin_rows(ui, shown, cx));
     }
 }
 
-/// The rows of one plugin list, each appended to `order` in visual sequence.
-#[allow(clippy::too_many_arguments)]
-fn draw_plugin_rows(
-    ui: &mut egui::Ui,
-    plugins: Vec<AnyPluginInfo>,
-    selected: Option<&AnyPluginInfo>,
-    active: bool,
-    dragging: &mut Option<DragPayload>,
-    order: &mut Vec<NavItem<AnyPluginInfo>>,
-    select: &mut Option<AnyPluginInfo>,
-    activate: &mut Option<AnyPluginInfo>,
-    env: &mut PluginRowEnv<'_>,
-) {
+/// `plugins` split into `grouping`'s groups in one pass: listed order, empty groups left
+/// out, each plugin keeping its place in `plugins` within its group.
+fn plugins_by_group<'l>(
+    plugins: &[AnyPluginInfo],
+    grouping: &Grouping<'l>,
+) -> Vec<(&'l str, Vec<AnyPluginInfo>)> {
+    let last = grouping.labels.len().saturating_sub(1);
+    let mut buckets: Vec<Vec<AnyPluginInfo>> = vec![Vec::new(); grouping.labels.len()];
     for plugin in plugins {
-        order.push(NavItem::Item(plugin.clone()));
-        let is_selected = selected == Some(&plugin);
-        let response = plugin_row_ui(ui, &plugin, is_selected, active, dragging, env);
-        match list_click(ui, egui::Id::new(("plugin_row", &plugin)), &response) {
-            ListClick::Double => *activate = Some(plugin),
-            ListClick::Single => *select = Some(plugin),
-            ListClick::None => {}
+        if let Some(bucket) = buckets.get_mut((grouping.group_of)(plugin).min(last)) {
+            bucket.push(plugin.clone());
         }
     }
-}
-
-/// The Effects tab's "Discovered" plugins split into category groups
-/// (`CATEGORY_GROUPS` order, "Other" last, empty groups left out); a
-/// plugin keeps its place in `plugins` within its group. Only CLAP
-/// descriptors name a category.
-fn plugins_by_group(plugins: &[AnyPluginInfo]) -> Vec<(&'static str, Vec<AnyPluginInfo>)> {
-    crate::clap_host::CATEGORY_GROUPS
+    grouping
+        .labels
         .iter()
-        .filter_map(|&group| {
-            let members: Vec<AnyPluginInfo> = plugins
-                .iter()
-                .filter(|p| match p {
-                    AnyPluginInfo::Clap(c) => {
-                        crate::clap_host::category_group_label(c.category()) == group
-                    }
-                    _ => group == "Other",
-                })
-                .cloned()
-                .collect();
-            (!members.is_empty()).then_some((group, members))
-        })
+        .zip(buckets)
+        .filter(|(_, members)| !members.is_empty())
+        .map(|(label, members)| (*label, members))
         .collect()
 }
 
-/// The Effects tab's "Native" and "Discovered" sections, each split into
-/// collapsible category groups, in one scroll area. A header's open/closed
-/// state is egui's persistent `CollapsingState` under its own id (salted
-/// per section), like a sample library's; a collapsed group draws no
-/// rows, so keyboard navigation skips them. The flat "Hidden" section closes the same
-/// scroll area.
-#[allow(clippy::too_many_arguments)]
+/// A tab's "Native" and "Discovered" sections in one scroll area, each either flat or split
+/// into collapsible groups (`section.grouped`). A group header's open/closed state is egui's
+/// persistent `CollapsingState` under an id salted per tab and section, like a sample
+/// library's; a collapsed group draws no rows, so keyboard navigation skips them. The flat
+/// "Hidden" section closes the same scroll area.
 fn draw_grouped_plugin_sections(
     ui: &mut egui::Ui,
-    id_salt: &str,
-    sections: &[(&str, &[AnyPluginInfo])],
+    tab_salt: &str,
+    sections: &[PluginSection<'_>],
+    grouping: &Grouping<'_>,
     hidden: &[AnyPluginInfo],
-    selected: Option<&AnyPluginInfo>,
-    active: bool,
-    dragging: &mut Option<DragPayload>,
-    order: &mut Vec<NavItem<AnyPluginInfo>>,
-    select: &mut Option<AnyPluginInfo>,
-    activate: &mut Option<AnyPluginInfo>,
-    env: &mut PluginRowEnv<'_>,
+    cx: &mut PluginListCtx<'_, '_>,
 ) {
     egui::ScrollArea::vertical()
-        .id_salt(id_salt)
+        .id_salt(format!("{tab_salt}_scroll"))
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            for (section, plugins) in sections {
-                if plugins.is_empty() {
+            for section in sections {
+                if section.plugins.is_empty() {
                     continue;
                 }
-                ui.label(egui::RichText::new(*section).weak());
-                for (group, members) in plugins_by_group(plugins) {
+                ui.label(egui::RichText::new(section.title).weak());
+                if !section.grouped {
+                    draw_plugin_rows(ui, section.plugins.to_vec(), cx);
+                    continue;
+                }
+                for (group, members) in plugins_by_group(section.plugins, grouping) {
                     egui::CollapsingHeader::new(group)
-                        .id_salt(("effects_category", *section, group))
+                        .id_salt(category_header_id(tab_salt, section.title, group))
                         .default_open(true)
-                        .show(ui, |ui| {
-                            draw_plugin_rows(
-                                ui, members, selected, active, dragging, order, select, activate,
-                                env,
-                            );
-                        });
+                        .show(ui, |ui| draw_plugin_rows(ui, members, cx));
                 }
             }
-            draw_hidden_section(
-                ui, id_salt, hidden, "", selected, active, dragging, order, select, activate, env,
-            );
+            draw_hidden_section(ui, tab_salt, hidden, "", cx);
         });
+}
+
+/// A group header's id salt: per tab, so the Instruments and Effects tabs never share a
+/// group's open/closed state.
+fn category_header_id<'a>(tab_salt: &'a str, section: &'a str, group: &'a str) -> egui::Id {
+    egui::Id::new(("plugin_category", tab_salt, section, group))
 }
 
 impl SlimphonicApp {
@@ -2173,7 +2180,10 @@ impl SlimphonicApp {
         // "Native": every bundled "Slim <Name>" plugin ahead of the
         // alphabetical "Discovered" list; the raw descriptor name is
         // exactly the filter needed.
-        let (listed, hidden) = self.web_catalog.partition_hidden(&self.available_plugins);
+        let (listed, hidden) = self
+            .web_catalog
+            .prefs
+            .partition_hidden(&self.available_plugins);
         let (native, discovered): (Vec<AnyPluginInfo>, Vec<AnyPluginInfo>) = listed
             .iter()
             .filter(|p| p.is_instrument() == instruments)
@@ -2193,46 +2203,59 @@ impl SlimphonicApp {
         };
         let filter = self.browser_filters.get(self.left_tab).to_string();
         let salt = if instruments { "insts" } else { "effects" };
-        // Effects group by category; a query flattens them (a collapsed
-        // group would hide matches), as the Samples tab does.
-        let grouped = !instruments
-            && !search_active(&filter)
-            && !(native.is_empty() && discovered.is_empty());
-        if grouped {
-            draw_grouped_plugin_sections(
-                ui,
-                &format!("{salt}_scroll"),
-                &[("Native", &native), ("Discovered", &discovered)],
-                &hidden,
-                selected_item.as_ref(),
-                self.browser_active,
-                &mut self.dragging,
-                &mut order,
-                &mut select,
-                &mut activate,
-                &mut env,
-            );
+        // Effects group both sections by CLAP category; instruments group "Discovered" by
+        // `PluginCategory` and keep the bundled "Native" ones flat. A query flattens every
+        // section (a collapsed group would hide matches), as the Samples tab does.
+        let prefs = &self.web_catalog.prefs;
+        let instrument_group_of = |p: &AnyPluginInfo| prefs.category_of(p).index();
+        let grouping = if instruments {
+            Grouping {
+                labels: &PluginCategory::LABELS,
+                group_of: &instrument_group_of,
+            }
         } else {
+            Grouping {
+                labels: crate::clap_host::CATEGORY_GROUPS,
+                group_of: &effect_group_of,
+            }
+        };
+        let sections = [
+            PluginSection {
+                title: "Native",
+                plugins: &native,
+                grouped: !instruments,
+            },
+            PluginSection {
+                title: "Discovered",
+                plugins: &discovered,
+                grouped: true,
+            },
+        ];
+        let mut cx = PluginListCtx {
+            selected: selected_item.as_ref(),
+            active: self.browser_active,
+            dragging: &mut self.dragging,
+            order: &mut order,
+            select: &mut select,
+            activate: &mut activate,
+            env: &mut env,
+        };
+        if !search_active(&filter) && !(native.is_empty() && discovered.is_empty()) {
+            draw_grouped_plugin_sections(ui, salt, &sections, &grouping, &hidden, &mut cx);
+        } else {
+            let [native_section, discovered_section] = &sections;
             draw_plugin_list_section(
                 ui,
                 &format!("{salt}_native_scroll"),
-                "Native",
-                &native,
+                native_section,
                 &filter,
                 |_ui| {},
-                selected_item.as_ref(),
-                self.browser_active,
-                &mut self.dragging,
-                &mut order,
-                &mut select,
-                &mut activate,
-                &mut env,
+                &mut cx,
             );
             draw_plugin_list_section(
                 ui,
                 &format!("{salt}_discovered_scroll"),
-                "Discovered",
-                &discovered,
+                discovered_section,
                 &filter,
                 |ui| {
                     ui.label(egui::RichText::new("Discovered").weak());
@@ -2245,32 +2268,14 @@ impl SlimphonicApp {
                         ui.weak("Scanned $LADSPA_PATH/$CLAP_PATH, or /usr/lib/ladspa, /usr/lib/clap and friends.");
                     }
                 },
-                selected_item.as_ref(),
-                self.browser_active,
-                &mut self.dragging,
-                &mut order,
-                &mut select,
-                &mut activate,
-                &mut env,
+                &mut cx,
             );
             if !hidden.is_empty() {
                 egui::ScrollArea::vertical()
                     .id_salt(format!("{salt}_hidden_scroll"))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        draw_hidden_section(
-                            ui,
-                            salt,
-                            &hidden,
-                            &filter,
-                            selected_item.as_ref(),
-                            self.browser_active,
-                            &mut self.dragging,
-                            &mut order,
-                            &mut select,
-                            &mut activate,
-                            &mut env,
-                        );
+                        draw_hidden_section(ui, salt, &hidden, &filter, &mut cx)
                     });
             }
         }
@@ -2293,7 +2298,7 @@ impl SlimphonicApp {
             );
         }
         if let Some((key, hide)) = row_actions.hide.take() {
-            if let Err(e) = self.web_catalog.set_hidden(&key, hide) {
+            if let Err(e) = self.web_catalog.prefs.set_hidden(&key, hide) {
                 self.status_message = Some(format!("Could not save the plugin visibility: {e}"));
             }
         }
@@ -3816,6 +3821,7 @@ mod effects_grouping_tests {
                 ],
                 name: "Surge XT".into(),
                 is_instrument: true,
+                sub_categories: String::new(),
             })),
             AnyPluginInfo::Clap(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
                 plugin_id: "org.surge-synth-team.surge-xt".into(),
@@ -3925,12 +3931,19 @@ mod effects_grouping_tests {
                 ..Default::default()
             }))
         };
-        let groups = plugins_by_group(&[
-            clap("plain", &["audio-effect"]),
-            clap("verb", &["audio-effect", "reverb"]),
-            clap("squash", &["audio-effect", "limiter"]),
-            clap("another", &["audio-effect", "compressor"]),
-        ]);
+        let effects = Grouping {
+            labels: crate::clap_host::CATEGORY_GROUPS,
+            group_of: &effect_group_of,
+        };
+        let groups = plugins_by_group(
+            &[
+                clap("plain", &["audio-effect"]),
+                clap("verb", &["audio-effect", "reverb"]),
+                clap("squash", &["audio-effect", "limiter"]),
+                clap("another", &["audio-effect", "compressor"]),
+            ],
+            &effects,
+        );
         let shape: Vec<(&str, Vec<&str>)> = groups
             .iter()
             .map(|(g, ps)| (*g, ps.iter().map(|p| p.name()).collect()))
@@ -3946,16 +3959,23 @@ mod effects_grouping_tests {
     }
 
     #[test]
-    fn the_instruments_tab_stays_flat() {
+    fn the_instruments_tab_never_shows_an_effect_group() {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx.clone(), None, None);
         app.left_tab = LeftTab::Instruments;
         let texts = frame(&mut app, &ctx, Vec::new());
-        for group in crate::clap_host::CATEGORY_GROUPS {
+        // "Other" is a label both tabs have.
+        for group in crate::clap_host::CATEGORY_GROUPS
+            .iter()
+            .filter(|g| **g != "Other")
+        {
             assert!(!texts.iter().any(|(t, _)| t == group), "{group}: {texts:?}");
         }
     }
 }
+
+#[cfg(test)]
+mod instrument_grouping_tests;
 
 #[cfg(test)]
 mod plugin_tab_tests {
@@ -4649,9 +4669,9 @@ mod plugin_visibility_tests {
     use crate::web_catalog::install::Record;
     use std::sync::Arc;
 
-    type Texts = Vec<(String, egui::Rect)>;
+    pub(super) type Texts = Vec<(String, egui::Rect)>;
 
-    fn clap(name: &str, id: &str, features: &[&str], path: &str) -> AnyPluginInfo {
+    pub(super) fn clap(name: &str, id: &str, features: &[&str], path: &str) -> AnyPluginInfo {
         AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
             path: path.into(),
             plugin_id: id.into(),
@@ -4703,14 +4723,18 @@ mod plugin_visibility_tests {
         );
         for id in ["org.a.user", "org.b.user"] {
             let key = crate::plugin_key::PluginKey::Clap(id.into());
-            app.web_catalog.set_hidden(&key, true).unwrap();
+            app.web_catalog.prefs.set_hidden(&key, true).unwrap();
         }
         app
     }
 
     /// One Browser frame a second after the last, with the pointer parked in the Browser so
     /// its keys are live; every text drawn, with where.
-    fn frame(app: &mut SlimphonicApp, ctx: &egui::Context, events: Vec<egui::Event>) -> Texts {
+    pub(super) fn frame(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Texts {
         fn walk(shape: &egui::Shape, out: &mut Texts) {
             match shape {
                 egui::Shape::Text(t) => out.push((
@@ -4736,15 +4760,15 @@ mod plugin_visibility_tests {
         out
     }
 
-    fn is_text(drawn: &str, needle: &str) -> bool {
+    pub(super) fn is_text(drawn: &str, needle: &str) -> bool {
         drawn == needle || drawn.ends_with(&format!(" {needle}"))
     }
 
-    fn lists(texts: &Texts, needle: &str) -> bool {
+    pub(super) fn lists(texts: &Texts, needle: &str) -> bool {
         texts.iter().any(|(t, _)| is_text(t, needle))
     }
 
-    fn rect_of(texts: &Texts, needle: &str) -> egui::Rect {
+    pub(super) fn rect_of(texts: &Texts, needle: &str) -> egui::Rect {
         texts
             .iter()
             .find(|(t, _)| is_text(t, needle))
@@ -4752,11 +4776,15 @@ mod plugin_visibility_tests {
             .1
     }
 
-    fn y_of(texts: &Texts, needle: &str) -> f32 {
+    pub(super) fn y_of(texts: &Texts, needle: &str) -> f32 {
         rect_of(texts, needle).min.y
     }
 
-    fn button(pos: egui::Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    pub(super) fn button(
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+        pressed: bool,
+    ) -> egui::Event {
         egui::Event::PointerButton {
             pos,
             button,
@@ -4776,7 +4804,7 @@ mod plugin_visibility_tests {
     }
 
     /// Clicks the text `needle` with the left button.
-    fn click_text(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) {
+    pub(super) fn click_text(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) {
         let pos = rect_of(&frame(app, ctx, Vec::new()), needle).center();
         let p = egui::PointerButton::Primary;
         frame(
@@ -4864,10 +4892,10 @@ mod plugin_visibility_tests {
             );
             // A hidden row's hover (egui shows no tooltip to a test's pointer) says who hid it.
             let plugin = app.available_plugins[2].clone();
-            let by = app.web_catalog.hidden_by(&plugin);
+            let by = app.web_catalog.prefs.hidden_by(&plugin);
             assert!(plugin_row_hover(&plugin, by).ends_with("\nHidden by you."));
             let editor = app.available_plugins[3].clone();
-            let by = app.web_catalog.hidden_by(&editor);
+            let by = app.web_catalog.prefs.hidden_by(&editor);
             assert!(plugin_row_hover(&editor, by).ends_with("\nHidden by the Editor."));
             assert!(!plugin_row_hover(&editor, None).contains("Hidden by"));
         });
@@ -4991,8 +5019,8 @@ mod plugin_visibility_tests {
                 "moved under the collapsed Hidden: {texts:?}"
             );
             assert_eq!(
-                app.web_catalog.hidden_by(&plain),
-                Some(crate::app_web_catalog::HiddenBy::User)
+                app.web_catalog.prefs.hidden_by(&plain),
+                Some(crate::plugin_prefs::HiddenBy::User)
             );
             assert!(crate::settings::load_hidden_plugins()
                 .hidden

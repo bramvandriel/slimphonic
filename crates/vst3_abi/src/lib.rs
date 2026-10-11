@@ -81,7 +81,7 @@ pub struct FUnknownVtbl {
     pub release: unsafe extern "C" fn(this: *mut c_void) -> u32,
 }
 
-// IPluginFactory (`ipluginbase.h`): just the base, not `2`/`3`.
+// IPluginFactory (`ipluginbase.h`); `2` follows below, `3` is not used.
 
 pub const PFACTORY_VENDOR_SIZE: usize = 64;
 pub const PFACTORY_URL_SIZE: usize = 256;
@@ -124,6 +124,35 @@ pub struct IPluginFactoryVtbl {
 #[repr(C)]
 pub struct IPluginFactory {
     pub vtbl: *const IPluginFactoryVtbl,
+}
+
+// IPluginFactory2 (`ipluginbase.h`): `IPluginFactory` plus `getClassInfo2`, whose
+// `PClassInfo2` carries the `|`-separated sub-categories ("Instrument|Synth").
+
+pub const IID_IPLUGIN_FACTORY2: TUid = tuid(0x0007B650, 0xF24B4C0B, 0xA464EDB9, 0xF00B2ABB);
+pub const PCLASS_VENDOR_SIZE: usize = 64;
+pub const PCLASS_VERSION_SIZE: usize = 64;
+pub const PCLASS_SUB_CATEGORIES_SIZE: usize = 128;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PClassInfo2 {
+    pub cid: TUid,
+    pub cardinality: i32,
+    pub category: [u8; PCLASS_CATEGORY_SIZE],
+    pub name: [u8; PCLASS_NAME_SIZE],
+    pub class_flags: u32,
+    pub sub_categories: [u8; PCLASS_SUB_CATEGORIES_SIZE],
+    pub vendor: [u8; PCLASS_VENDOR_SIZE],
+    pub version: [u8; PCLASS_VERSION_SIZE],
+    pub sdk_version: [u8; PCLASS_VERSION_SIZE],
+}
+
+/// `IPluginFactoryVtbl`'s slots, then `getClassInfo2`.
+#[repr(C)]
+pub struct IPluginFactory2Vtbl {
+    pub base: IPluginFactoryVtbl,
+    pub get_class_info2: unsafe extern "C" fn(*mut c_void, i32, *mut PClassInfo2) -> TResult,
 }
 
 // IComponent (`ivstcomponent.h`): inherits `IPluginBase`
@@ -813,6 +842,30 @@ pub struct IInfoListener {
 pub type ModuleEntryFn = unsafe extern "C" fn(shared_library_handle: *mut c_void) -> bool;
 pub type ModuleExitFn = unsafe extern "C" fn() -> bool;
 pub type GetPluginFactoryFn = unsafe extern "C" fn() -> *mut IPluginFactory;
+
+#[cfg(test)]
+mod plugin_factory2_tests {
+    use super::*;
+
+    #[test]
+    fn factory2_matches_the_header() {
+        // `DECLARE_CLASS_IID (IPluginFactory2, 0x0007B650, 0xF24B4C0B, 0xA464EDB9, 0xF00B2ABB)`.
+        assert_eq!(
+            IID_IPLUGIN_FACTORY2,
+            [
+                0x00, 0x07, 0xB6, 0x50, 0xF2, 0x4B, 0x4C, 0x0B, 0xA4, 0x64, 0xED, 0xB9, 0xF0, 0x0B,
+                0x2A, 0xBB
+            ]
+        );
+        // cid 16, cardinality 4, category 32, name 64, classFlags 4, subCategories 128,
+        // vendor 64, version 64, sdkVersion 64: no padding anywhere.
+        assert_eq!(std::mem::size_of::<PClassInfo2>(), 440);
+        assert_eq!(std::mem::offset_of!(PClassInfo2, class_flags), 116);
+        assert_eq!(std::mem::offset_of!(PClassInfo2, sub_categories), 120);
+        // FUnknown's three, the factory's four, then `getClassInfo2`.
+        assert_eq!(std::mem::size_of::<IPluginFactory2Vtbl>(), 8 * 8);
+    }
+}
 
 #[cfg(test)]
 mod channel_context_tests {
