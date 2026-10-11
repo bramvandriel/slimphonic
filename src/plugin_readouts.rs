@@ -76,6 +76,8 @@ pub struct PluginReadouts {
     /// bundled plugin does so for good once it panicked), for the panel's
     /// "plugin error" line.
     process_failed: AtomicBool,
+    /// The last blocks' applied gain, for a panel's scrolling scope.
+    gain_ring: GainRing,
 }
 
 /// Set in `PluginReadouts::rescan_flags` beside the spec's own bits when the
@@ -141,6 +143,61 @@ impl ChangedParams {
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
         Some(id)
     }
+}
+
+/// How many blocks of applied gain `PluginReadouts` keeps.
+pub const GAIN_TRACE_BLOCKS: usize = 256;
+const GAIN_FRAMES_BITS: u32 = 48;
+const GAIN_FRAMES_MASK: u64 = (1 << GAIN_FRAMES_BITS) - 1;
+/// Gain is stored in hundredths of a dB, a signed 16-bit number.
+const GAIN_UNITS_PER_DB: f32 = 100.0;
+
+/// A fixed ring of `(frames stamp, gain dB)` per block. Each entry is one
+/// `AtomicU64` (48 bits of stamp, 16 of gain), so a reader can never see
+/// a stamp from one write beside a gain from another; the audio thread is
+/// the only writer and never waits on the reader.
+struct GainRing {
+    slots: [AtomicU64; GAIN_TRACE_BLOCKS],
+    /// Entries written so far; entry `i` lives in slot `i % GAIN_TRACE_BLOCKS`.
+    head: AtomicU64,
+}
+
+impl Default for GainRing {
+    fn default() -> Self {
+        Self {
+            slots: std::array::from_fn(|_| AtomicU64::new(0)),
+            head: AtomicU64::new(0),
+        }
+    }
+}
+
+/// A copy of the gain ring, oldest first: `(frames, gain_db)` where
+/// `frames` is the spectrum tap's `frames_pushed` at the end of the block
+/// the gain was applied in, so it lines up with the tap's audio.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GainTrace {
+    pub entries: Vec<(u64, f32)>,
+}
+
+impl GainTrace {
+    /// The newest block's stamp.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn newest_frames(&self) -> Option<u64> {
+        self.entries.last().map(|&(frames, _)| frames)
+    }
+}
+
+/// A gain in dB as a `GainRing` slot's low 16 bits.
+fn pack_gain(frames: u64, gain_db: f32) -> u64 {
+    let units = (gain_db * GAIN_UNITS_PER_DB)
+        .round()
+        .clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+    ((frames & GAIN_FRAMES_MASK) << 16) | units as u16 as u64
+}
+
+fn unpack_gain(slot: u64) -> (u64, f32) {
+    let units = (slot & 0xffff) as u16 as i16;
+    (slot >> 16, units as f32 / GAIN_UNITS_PER_DB)
 }
 
 /// An `AtomicF32` whose NaN means "no value".
@@ -282,6 +339,47 @@ impl PluginReadouts {
     /// Whether the plugin's last `process` reported an error.
     pub fn process_failed(&self) -> bool {
         self.process_failed.load(Ordering::Relaxed)
+    }
+
+    /// Audio thread, once per block (single writer): the gain the plugin
+    /// applied, stamped with the spectrum tap's `frames_pushed` after that
+    /// block. Wait-free, no allocation.
+    pub fn push_gain(&self, frames: u64, gain_db: f32) {
+        let head = self.gain_ring.head.load(Ordering::Relaxed);
+        self.gain_ring.slots[head as usize % GAIN_TRACE_BLOCKS]
+            .store(pack_gain(frames, gain_db), Ordering::Relaxed);
+        self.gain_ring.head.store(head + 1, Ordering::Release);
+    }
+
+    /// The last `GAIN_TRACE_BLOCKS` blocks' gain, oldest first (GUI, once
+    /// per frame). Entries the audio thread overwrote while this copied
+    /// are left out, never torn.
+    pub fn gain_trace(&self) -> GainTrace {
+        let ring = &self.gain_ring;
+        let before = ring.head.load(Ordering::Acquire);
+        let count = (before as usize).min(GAIN_TRACE_BLOCKS);
+        let first = before - count as u64;
+        let mut entries: Vec<(u64, f32)> = (first..before)
+            .map(|i| {
+                unpack_gain(ring.slots[i as usize % GAIN_TRACE_BLOCKS].load(Ordering::Relaxed))
+            })
+            .collect();
+        let after = ring.head.load(Ordering::Acquire);
+        // Writes up to entry `after` (the last one maybe half-way) have
+        // landed on the slots of entries `<= after - GAIN_TRACE_BLOCKS`.
+        let lapped = if after > before {
+            (after + 1).saturating_sub(GAIN_TRACE_BLOCKS as u64)
+        } else {
+            first
+        };
+        let skip = (lapped.saturating_sub(first) as usize).min(entries.len());
+        entries.drain(..skip);
+        // The write that was under way when `after` was read, if it hit
+        // the oldest slot, left a newer stamp at the front.
+        while entries.len() > 1 && entries[0].0 > entries[1].0 {
+            entries.remove(0);
+        }
+        GainTrace { entries }
     }
 
     /// Reads and clears the dirty flag.
@@ -497,5 +595,37 @@ mod tests {
         };
         r.set_recorder(Some(status));
         assert_eq!(r.recorder(), Some(status));
+    }
+
+    #[test]
+    fn the_gain_trace_ring_keeps_the_last_256_blocks_in_order() {
+        let r = PluginReadouts::default();
+        assert!(r.gain_trace().entries.is_empty());
+        r.push_gain(512, 3.25);
+        r.push_gain(1024, -7.5);
+        assert_eq!(r.gain_trace().entries, vec![(512, 3.25), (1024, -7.5)]);
+
+        for block in 1..=(GAIN_TRACE_BLOCKS as u64 + 40) {
+            r.push_gain(block * 512, (block % 20) as f32 - 10.0);
+        }
+        let trace = r.gain_trace();
+        assert_eq!(trace.entries.len(), GAIN_TRACE_BLOCKS);
+        let newest = GAIN_TRACE_BLOCKS as u64 + 40;
+        let first = newest - GAIN_TRACE_BLOCKS as u64 + 1;
+        for (k, &(frames, db)) in trace.entries.iter().enumerate() {
+            let block = first + k as u64;
+            assert_eq!((frames, db), (block * 512, (block % 20) as f32 - 10.0));
+        }
+        assert_eq!(trace.newest_frames(), Some(newest * 512));
+    }
+
+    #[test]
+    fn gain_survives_the_packing_at_its_extremes() {
+        let r = PluginReadouts::default();
+        r.push_gain(7, -400.0);
+        r.push_gain(GAIN_FRAMES_MASK, 400.0);
+        let entries = r.gain_trace().entries;
+        assert_eq!(entries[0], (7, -327.68));
+        assert_eq!(entries[1], (GAIN_FRAMES_MASK, 327.67));
     }
 }

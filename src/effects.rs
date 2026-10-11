@@ -1424,7 +1424,14 @@ impl EffectChain {
                     // The phase the plugin just reported belongs to this
                     // block's last frame, which is the tap's newest.
                     if processed {
-                        slot.readouts.publish_envelope_stamp(tap.frames_pushed());
+                        let frames = tap.frames_pushed();
+                        slot.readouts.publish_envelope_stamp(frames);
+                        // The meter value `publish_readouts` just read is
+                        // this block's gain; the stamp places it on the
+                        // tap's audio for a scrolling scope.
+                        if let Some(gain_db) = slot.readouts.gain_reduction_db() {
+                            slot.readouts.push_gain(frames, gain_db);
+                        }
                     }
                 }
             }

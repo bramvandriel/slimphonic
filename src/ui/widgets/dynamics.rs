@@ -2,6 +2,7 @@
 //! overlay shared by the Gate, Compressor and Limiter panels.
 
 use super::*;
+use crate::plugin_readouts;
 
 // Dynamics transfer-curve graph + gain-reduction meter, shared by the
 // Gate/Compressor/Limiter panels; generic over `dynamics_core::GainComputer`.
@@ -300,17 +301,41 @@ pub(crate) fn dynamics_knob(
     format: KnobFormat,
     width_factor: f32,
 ) {
-    if let Some(ctrl) = effects::find_control(controls, name) {
-        labeled_knob_control_sized(
-            ui,
-            label,
-            (salt, name),
-            ctrl,
-            KnobSize::M,
-            format,
-            width_factor,
-        );
-    }
+    dynamics_knob_sized(
+        ui,
+        controls,
+        salt,
+        name,
+        label,
+        KnobSize::M,
+        format,
+        width_factor,
+    );
+}
+
+/// [`dynamics_knob`] at any `size`; returns the knob column's response
+/// (for a hover text), `None` if the plugin lacks `name`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dynamics_knob_sized(
+    ui: &mut egui::Ui,
+    controls: &[effects::EffectControl],
+    salt: usize,
+    name: &str,
+    label: &str,
+    size: KnobSize,
+    format: KnobFormat,
+    width_factor: f32,
+) -> Option<egui::Response> {
+    let ctrl = effects::find_control(controls, name)?;
+    Some(labeled_knob_control_sized(
+        ui,
+        label,
+        (salt, name),
+        ctrl,
+        size,
+        format,
+        width_factor,
+    ))
 }
 
 /// What a dynamics panel's transfer-curve graph and meter show.
@@ -431,6 +456,233 @@ pub(crate) fn dynamics_sidechain_pane(
     });
 }
 
+// A scrolling scope: about two seconds of what a plugin heard and what it
+// made, with its own applied gain drawn over them.
+
+/// Frames each scope bucket covers; fixed in frames (not time) so the
+/// buckets stay aligned to the tap's frame stamps and to the gain trace.
+pub(crate) const SCROLL_SCOPE_BUCKET_FRAMES: u64 = 256;
+/// Buckets the scope keeps: 384 x 256 frames is 2.05 s at 48 kHz.
+pub(crate) const SCROLL_SCOPE_BUCKETS: usize = 384;
+/// The gain line's scale: +-15 dB spans the strip's half height, 0 dB is
+/// the middle.
+pub(crate) const SCROLL_SCOPE_GAIN_RANGE_DB: f32 = 15.0;
+
+/// The GUI-side history behind [`dynamics_scroll_scope`]: per-bucket
+/// min/max of the tap's pre and post audio, filled each frame from
+/// `SpectrumTap::read_since`. Buckets are aligned to absolute frames
+/// (bucket `b` holds frames `b * 256 ..`), the newest still filling.
+#[derive(Default)]
+pub(crate) struct ScrollScopeState {
+    /// The newest tap stamp already accumulated.
+    last_stamp: u64,
+    /// Index of the newest bucket in `pre`/`post`; meaningful when they
+    /// are not empty.
+    newest_bucket: u64,
+    pre: std::collections::VecDeque<(f32, f32)>,
+    post: std::collections::VecDeque<(f32, f32)>,
+}
+
+impl ScrollScopeState {
+    /// The stamp to hand `SpectrumTap::read_since`.
+    pub(crate) fn last_stamp(&self) -> u64 {
+        self.last_stamp
+    }
+
+    /// Folds `slice` (the tap's frames after `last_stamp`) in. A hole
+    /// between what is held and what arrived (the tap's ring lapped, or
+    /// the tap restarted) starts the history afresh rather than joining
+    /// two stretches of audio.
+    pub(crate) fn advance(&mut self, slice: &effects::SpectrumSlice) {
+        let len = slice.post.len().min(slice.pre.len());
+        let newest = slice.newest_stamp;
+        if newest < self.last_stamp {
+            self.clear();
+        }
+        if len == 0 {
+            return;
+        }
+        let first_stamp = newest + 1 - len as u64;
+        if first_stamp > self.last_stamp + 1 {
+            self.clear();
+        }
+        for j in 0..len {
+            // Stamp `s` is the `s`th frame handed over: frame index `s - 1`.
+            let bucket = (first_stamp + j as u64 - 1) / SCROLL_SCOPE_BUCKET_FRAMES;
+            if self.pre.is_empty() || bucket != self.newest_bucket {
+                self.pre.push_back((0.0, 0.0));
+                self.post.push_back((0.0, 0.0));
+                self.newest_bucket = bucket;
+                while self.pre.len() > SCROLL_SCOPE_BUCKETS {
+                    self.pre.pop_front();
+                    self.post.pop_front();
+                }
+            }
+            for (peaks, v) in [
+                (&mut self.pre, slice.pre[j]),
+                (&mut self.post, slice.post[j]),
+            ] {
+                if let Some(back) = peaks.back_mut() {
+                    back.0 = back.0.min(v);
+                    back.1 = back.1.max(v);
+                }
+            }
+        }
+        self.last_stamp = newest;
+    }
+
+    fn clear(&mut self) {
+        self.pre.clear();
+        self.post.clear();
+        self.last_stamp = 0;
+    }
+
+    /// The end of the newest bucket, in frames: the right edge of the
+    /// scope; `None` before any audio.
+    fn right_edge_frames(&self) -> Option<u64> {
+        (!self.pre.is_empty()).then(|| (self.newest_bucket + 1) * SCROLL_SCOPE_BUCKET_FRAMES)
+    }
+
+    /// `peaks` as exactly [`SCROLL_SCOPE_BUCKETS`] pairs, the missing
+    /// older ones silent, so the newest always sits at the right edge.
+    fn padded(peaks: &std::collections::VecDeque<(f32, f32)>) -> Vec<(f32, f32)> {
+        let missing = SCROLL_SCOPE_BUCKETS.saturating_sub(peaks.len());
+        std::iter::repeat_n((0.0, 0.0), missing)
+            .chain(peaks.iter().copied())
+            .collect()
+    }
+}
+
+/// The applied gain in dB for each of `buckets` equal slices of the
+/// `window_frames` ending at `end_frames`: each slice takes the gain of
+/// the block that was running at its middle (a trace entry's stamp is
+/// the end of its block). 0 dB where the trace has nothing, so an idle
+/// plugin draws a flat line.
+pub(crate) fn scope_line_to(
+    trace: &plugin_readouts::GainTrace,
+    end_frames: u64,
+    window_frames: u64,
+    buckets: usize,
+) -> Vec<f32> {
+    let entries = &trace.entries;
+    let start = end_frames.saturating_sub(window_frames);
+    let span = end_frames - start;
+    (0..buckets)
+        .map(|b| {
+            let middle = start + (2 * b as u64 + 1) * span / (2 * buckets as u64);
+            let at = entries.partition_point(|&(stamp, _)| stamp < middle);
+            match (entries.first(), entries.get(at)) {
+                // Before the oldest block there is nothing to say.
+                (Some(&(first, _)), _) if middle <= first => 0.0,
+                (_, Some(&(_, db))) => db,
+                // Past the newest block: its gain still holds.
+                (_, None) => entries.last().map_or(0.0, |&(_, db)| db),
+            }
+        })
+        .collect()
+}
+
+/// [`scope_line_to`] for the window ending at the trace's newest block.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn scope_line(
+    trace: &plugin_readouts::GainTrace,
+    window_frames: u64,
+    buckets: usize,
+) -> Vec<f32> {
+    scope_line_to(
+        trace,
+        trace.newest_frames().unwrap_or(0),
+        window_frames,
+        buckets,
+    )
+}
+
+/// The scrolling scope strip `height` high across the available width:
+/// the audio `tap` heard as a faint fill, what it produced in the accent,
+/// and `gain_trace` (the plugin's own applied gain, +-15 dB, 0 dB in the
+/// middle) as a white line. `state` is the caller's history, kept between
+/// frames (`with_scroll_scope_state`).
+pub(crate) fn dynamics_scroll_scope(
+    ui: &mut egui::Ui,
+    height: f32,
+    tap: &effects::SpectrumTap,
+    gain_trace: &plugin_readouts::GainTrace,
+    state: &mut ScrollScopeState,
+) {
+    let slice = tap.read_since(state.last_stamp(), effects::SPECTRUM_RING_CAPACITY);
+    state.advance(&slice);
+    draw_scroll_scope(ui, height, gain_trace, state);
+}
+
+/// The drawing half of [`dynamics_scroll_scope`], over a given history
+/// (also what a panel without a tap draws: the empty frame).
+pub(crate) fn draw_scroll_scope(
+    ui: &mut egui::Ui,
+    height: f32,
+    gain_trace: &plugin_readouts::GainTrace,
+    state: &ScrollScopeState,
+) {
+    let rect = waveform_frame_ui(ui, height).rect;
+    let Some(right_edge) = state.right_edge_frames() else {
+        return;
+    };
+    let visuals = ui.visuals();
+    let (accent, strong, weak) = (
+        visuals.selection.bg_fill,
+        visuals.strong_text_color(),
+        visuals.weak_text_color(),
+    );
+    let faint = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
+    waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.pre), faint);
+    waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.post), accent);
+
+    let mid_y = rect.center().y;
+    ui.painter().hline(
+        rect.x_range(),
+        mid_y,
+        egui::Stroke::new(1.0_f32, weak.gamma_multiply(0.3)),
+    );
+    let line = scope_line_to(
+        gain_trace,
+        right_edge,
+        SCROLL_SCOPE_BUCKETS as u64 * SCROLL_SCOPE_BUCKET_FRAMES,
+        SCROLL_SCOPE_BUCKETS,
+    );
+    let half_h = rect.height() * 0.5 - 1.0;
+    let points: Vec<egui::Pos2> = line
+        .iter()
+        .enumerate()
+        .map(|(i, &db)| {
+            let x = rect.left() + (i as f32 + 0.5) / line.len() as f32 * rect.width();
+            let y = mid_y - (db / SCROLL_SCOPE_GAIN_RANGE_DB).clamp(-1.0, 1.0) * half_h;
+            egui::pos2(x, y)
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.5_f32, strong),
+    ));
+}
+
+/// Runs `draw` with the scope history kept in egui memory under `id`
+/// (shared behind an `Arc` because memory hands values out by clone).
+pub(crate) fn with_scroll_scope_state<R>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    draw: impl FnOnce(&mut egui::Ui, &mut ScrollScopeState) -> R,
+) -> R {
+    use crate::lock::LockIgnorePoison;
+    let state = ui.memory_mut(|m| {
+        m.data
+            .get_temp_mut_or_insert_with(id, || {
+                Arc::new(std::sync::Mutex::new(ScrollScopeState::default()))
+            })
+            .clone()
+    });
+    let mut state = state.lock_ignore_poison();
+    draw(ui, &mut state)
+}
+
 /// A dynamics panel's measured size, once: `draw` draws the panel and
 /// returns its lower row's size (`draw_panel`'s own return); the top row
 /// is `top_row_width` wide at least and `DYNAMICS_TOP_ROW_HEIGHT` tall.
@@ -447,4 +699,80 @@ pub(crate) fn measure_dynamics_panel(
             size.y + DYNAMICS_TOP_ROW_HEIGHT + PANEL_ROW_GAP,
         ) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
+}
+
+#[cfg(test)]
+mod scroll_scope_tests {
+    use super::*;
+    use crate::plugin_readouts::{GainTrace, PluginReadouts};
+
+    #[test]
+    fn the_scope_line_is_flat_for_an_empty_trace_and_bumps_for_a_boost() {
+        let flat = scope_line(&GainTrace::default(), 48_000, 100);
+        assert_eq!(flat, vec![0.0; 100]);
+
+        // 512-frame blocks over one second, +9 dB between 0.4 s and 0.5 s.
+        let readouts = PluginReadouts::default();
+        for block in 1..=100u64 {
+            let end = block * 512;
+            let boosted = (19_200..24_000).contains(&(end - 256));
+            readouts.push_gain(end, if boosted { 9.0 } else { 0.0 });
+        }
+        let trace = readouts.gain_trace();
+        let newest = trace.newest_frames().unwrap();
+        let line = scope_line(&trace, 48_000, 96);
+        assert_eq!(line.len(), 96);
+        let peak = line.iter().copied().fold(f32::MIN, f32::max);
+        assert!((peak - 9.0).abs() < 0.01, "{peak}");
+        // The bump sits where its frames are: bucket = (frame - start) / 500.
+        let start = newest - 48_000;
+        let at = ((21_600 - start) / 500) as usize;
+        assert!(line[at] > 8.9, "{:?}", &line[at - 2..at + 3]);
+        assert_eq!(line[0], 0.0);
+        assert_eq!(*line.last().unwrap(), 0.0);
+        assert!(line.iter().filter(|&&db| db > 1.0).count() < 16);
+    }
+
+    fn slice(newest: u64, len: usize, pre: f32, post: f32) -> effects::SpectrumSlice {
+        effects::SpectrumSlice {
+            pre: vec![pre; len],
+            post: vec![post; len],
+            sidechain: vec![0.0; len],
+            newest_stamp: newest,
+        }
+    }
+
+    #[test]
+    fn peaks_fill_aligned_buckets_and_a_gap_starts_afresh() {
+        let mut state = ScrollScopeState::default();
+        state.advance(&slice(300, 300, 0.5, 0.25));
+        // Frames 0..255 are bucket 0, 256..299 bucket 1.
+        assert_eq!(state.post.len(), 2);
+        assert_eq!(state.post[0], (0.0, 0.25));
+        assert_eq!(state.pre[1], (0.0, 0.5));
+        assert_eq!(state.last_stamp(), 300);
+        // The next block continues bucket 1.
+        state.advance(&slice(400, 100, 0.5, 0.75));
+        assert_eq!(state.post.len(), 2);
+        assert_eq!(state.post[1], (0.0, 0.75));
+        // 1000 frames went missing: only the new audio remains.
+        state.advance(&slice(1500, 100, 0.1, 0.1));
+        assert_eq!(state.post.len(), 1);
+        assert_eq!(state.post[0], (0.0, 0.1));
+    }
+
+    #[test]
+    fn the_history_never_outgrows_its_window() {
+        let mut state = ScrollScopeState::default();
+        let mut stamp = 0;
+        for _ in 0..200 {
+            stamp += 4096;
+            state.advance(&slice(stamp, 4096, 0.1, 0.1));
+        }
+        assert_eq!(state.post.len(), SCROLL_SCOPE_BUCKETS);
+        assert_eq!(
+            ScrollScopeState::padded(&state.pre).len(),
+            SCROLL_SCOPE_BUCKETS
+        );
+    }
 }
