@@ -406,13 +406,29 @@ fn generic_control_list(
     let visible: Vec<usize> = (0..controls.len())
         .filter(|&i| !controls[i].flags().hidden() && !skip(i))
         .collect();
+    // Only rows in view are laid out (a plugin may have thousands: Fire has
+    // 4634): a row out of view takes the height it had when last drawn
+    // (remembered per row, a plain row's height until then) as empty space.
+    let clip = ui.clip_rect();
+    let default_height = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
     let row = |ui: &mut egui::Ui, drawn: &mut DrawnRows, i: usize| {
+        let height_id = ui.id().with(("generic_row_height", i));
+        let top = ui.cursor().top();
+        let height = ui
+            .data(|d| d.get_temp::<f32>(height_id))
+            .unwrap_or(default_height);
+        if top + height < clip.top() || top > clip.bottom() {
+            ui.add_space(height);
+            return;
+        }
         let clap = call_main.map(|call_main| ClapRow {
             index: i,
             call_main,
             context_menu,
         });
         let rects = generic_control_row(ui, &controls[i], clap);
+        let drawn_height = ui.cursor().top() - top;
+        ui.data_mut(|d| d.insert_temp(height_id, drawn_height));
         drawn.rows.push((i, row_kind(controls[i].flags())));
         drawn.rects.push(rects);
     };
@@ -2065,6 +2081,13 @@ fn open_slot_editor(ui: &egui::Ui, slot: &effects::EffectSlot) {
         Some(ui.input(|i| i.time) + crate::VIEWPORT_FOCUS_RETRY_SECS);
 }
 
+/// One row of an effect slot's parameter list in the Filters & Effects pane
+/// (`right_aligned_knob`: a label beside a small knob), for `show_rows`.
+fn slot_param_row_height(ui: &egui::Ui) -> f32 {
+    ui.text_style_height(&egui::TextStyle::Body)
+        .max(KnobSize::S.px())
+}
+
 /// Draws one effect chain as a row of slot boxes plus a trailing
 /// add-effect zone (a drop target and a button opening a picker of
 /// `available_effects`). Bypass/remove/open act on the shared
@@ -2293,7 +2316,15 @@ fn draw_effect_chain_ui(
                                             (EFFECT_SLOT_HEIGHT - EFFECT_SLOT_HEADER_HEIGHT)
                                                 .max(0.0),
                                         )
-                                        .show(ui, |ui| {
+                                        .show_rows(ui, slot_param_row_height(ui), {
+                                            let promoted = header_knob_index(&slot.controls);
+                                            slot.controls.len()
+                                                - usize::from(promoted.is_some())
+                                        }, |ui, rows| {
+                                            // Only the rows in view are laid out: a
+                                            // plugin with thousands of parameters (Fire:
+                                            // 4634) cost ~12 ms a frame in release, far
+                                            // more in a debug build, when every one was.
                                             // Each knob in its panel's format: a knob
                                             // declares its taper as it draws, and the
                                             // editor window may draw the same control
@@ -2304,12 +2335,15 @@ fn draw_effect_chain_ui(
                                                 &slot.controls,
                                             );
                                             let promoted = header_knob_index(&slot.controls);
+                                            let shown = slot
+                                                .controls
+                                                .iter()
+                                                .zip(formats)
+                                                .enumerate()
+                                                .filter(|(p, _)| promoted != Some(*p));
                                             for (p, (control, format)) in
-                                                slot.controls.iter().zip(formats).enumerate()
+                                                shown.skip(rows.start).take(rows.len())
                                             {
-                                                if promoted == Some(p) {
-                                                    continue;
-                                                }
                                                 right_aligned_knob(
                                                     ui,
                                                     &control.name(),
@@ -5509,5 +5543,51 @@ mod wrapper_consistency_tests {
             .filter(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.stroke.color == ACCENT))
             .count();
         assert_eq!(accent_handles, 2, "one accent handle per slider");
+    }
+}
+
+#[cfg(test)]
+mod many_params_tests {
+    use super::*;
+
+    /// A plugin with thousands of parameters (Fire has 4634) lays out only the rows in
+    /// view: drawing all of them cost ~12 ms a frame in release.
+    #[test]
+    fn the_generic_list_draws_only_the_rows_in_view() {
+        let controls: Vec<effects::EffectControl> = (0..3000)
+            .map(|i| {
+                effects::EffectControl::new(
+                    format!("Param {i}"),
+                    Arc::new(crate::atomic_value::AtomicF32::new(0.5)),
+                    0.0,
+                    1.0,
+                    0.5,
+                )
+            })
+            .collect();
+        let facts = PluginFacts::default();
+        let ctx = crate::fonts::context();
+        let mut drawn = DrawnRows::default();
+        for _ in 0..2 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 600.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        drawn = draw_generic_panel(ui, &controls, None, &facts, None, None, false);
+                    });
+                },
+            );
+        }
+        assert!(
+            !drawn.rows.is_empty() && drawn.rows[0].0 == 0,
+            "the top rows are drawn"
+        );
+        assert!(drawn.rows.len() < 60, "{} rows laid out", drawn.rows.len());
     }
 }
