@@ -612,6 +612,20 @@ WAVs: `target/live/triadic-unison/{before,after}/`.
 - [ ] Envelope knobs follow the selected pad; save/reopen keeps them; hover
   shows full names; inner knobs are the tensions.
 
+### Drum Kit: Envelope switch per pad (master, 2026-10-11)
+- [ ] Pad Settings shows an "Envelope" checkbox where the file name was,
+  unticked, the atk/hold/dec/sus/rel knobs greyed below it; greyed knobs
+  ignore drag, scroll, double-click and right-click.
+- [ ] Tick it: knobs light up, nothing in the pane moves; another pad shows
+  its own state.
+- [ ] Switch off with a long attack and low sustain set: sounds exactly as
+  before; tick it: the hit is shaped.
+- [ ] Off, with "Note-off stops sample" and a Release set: releasing cuts at
+  once.
+- [ ] "Pad N Envelope" can be automated and switches shaping while playing.
+- [ ] A project saved before this change opens with every pad's Envelope off
+  (knob values kept).
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
