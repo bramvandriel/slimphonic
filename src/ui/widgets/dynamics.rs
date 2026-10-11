@@ -644,10 +644,14 @@ pub(crate) fn draw_scroll_scope(
         return;
     };
     let visuals = ui.visuals();
-    let (accent, weak) = (visuals.selection.bg_fill, visuals.weak_text_color());
+    let weak = visuals.weak_text_color();
     let faint = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
+    // The output in the plain grey every other plugin waveform uses (the
+    // dynamics scope's, the Sampler's), not the accent; the bright gain
+    // line stays the one highlight.
+    let output = visuals.widgets.noninteractive.fg_stroke.color;
     waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.pre), faint);
-    waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.post), accent);
+    waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.post), output);
 
     let mid_y = rect.center().y;
     ui.painter().hline(

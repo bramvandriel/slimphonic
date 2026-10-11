@@ -18,13 +18,15 @@ use super::widgets::{
     control_toggle_pill, draw_scroll_scope, dynamics_scroll_scope, label_knob_row_width,
     label_knob_row_with, pill_width_for, titled_pane, titled_pane_inner_width,
     with_scroll_scope_state, KnobFormat, KnobSize, ScrollScopeState, PANEL_ROW_GAP, PERCENT_FORMAT,
-    PILL_SPACING,
 };
 use crate::effects;
 use crate::effects::find_control as find;
 
 /// The scope strip's height.
-const SCOPE_HEIGHT: f32 = 60.0;
+const SCOPE_HEIGHT: f32 = 90.0;
+/// Room added between the labels and the knobs of the Detect and Shape
+/// panes, whose labels are long.
+const LABEL_KNOB_EXTRA_GAP: f32 = 16.0;
 /// The panel is at least this wide, so the scope has some history to
 /// show even if the panes were ever narrower.
 const SCOPE_MIN_WIDTH: f32 = 320.0;
@@ -241,20 +243,40 @@ const OUT_ROWS: [Row; 3] = [
     },
 ];
 
-/// One pane: its title over `rows`, each "label ... knob", then whatever
+/// A pane of rows: its title, its rows, and how its row width is widened
+/// past the measured label + knob width.
+struct RowsPane<'a> {
+    title: &'a str,
+    rows: &'a [Row],
+    /// Added between the labels and the knobs.
+    extra_gap: f32,
+    /// The rows are at least this wide.
+    min_row_width: f32,
+}
+
+/// One pane: its title over its rows, each "label ... knob", then whatever
 /// `extra` adds. The row width is measured from the longest label and the
 /// title, never guessed.
 fn draw_rows_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
-    title: &str,
-    rows: &[Row],
+    pane: RowsPane<'_>,
     min_height: f32,
     extra: impl FnOnce(&mut egui::Ui),
 ) -> (egui::Rect, ()) {
+    let RowsPane {
+        title,
+        rows,
+        extra_gap,
+        min_row_width,
+    } = pane;
     let labels: Vec<&str> = rows.iter().map(|r| r.name).collect();
-    let width = titled_pane_inner_width(ui, title, label_knob_row_width(ui, &labels, KNOB));
+    let width = titled_pane_inner_width(
+        ui,
+        title,
+        (label_knob_row_width(ui, &labels, KNOB) + extra_gap).max(min_row_width),
+    );
     titled_pane(ui, title, min_height, None, |ui| {
         for row in rows {
             let Some(control) = find(c, row.name) else {
@@ -282,7 +304,13 @@ fn draw_detect_pane(
     salt: usize,
     min_height: f32,
 ) -> (egui::Rect, ()) {
-    draw_rows_pane(ui, c, salt, "Detect", &DETECT_ROWS, min_height, |_| {})
+    let pane = RowsPane {
+        title: "Detect",
+        rows: &DETECT_ROWS,
+        extra_gap: LABEL_KNOB_EXTRA_GAP,
+        min_row_width: 0.0,
+    };
+    draw_rows_pane(ui, c, salt, pane, min_height, |_| {})
 }
 
 fn draw_shape_pane(
@@ -291,7 +319,13 @@ fn draw_shape_pane(
     salt: usize,
     min_height: f32,
 ) -> (egui::Rect, ()) {
-    draw_rows_pane(ui, c, salt, "Shape", &SHAPE_ROWS, min_height, |_| {})
+    let pane = RowsPane {
+        title: "Shape",
+        rows: &SHAPE_ROWS,
+        extra_gap: LABEL_KNOB_EXTRA_GAP,
+        min_row_width: 0.0,
+    };
+    draw_rows_pane(ui, c, salt, pane, min_height, |_| {})
 }
 
 fn draw_out_pane(
@@ -301,22 +335,29 @@ fn draw_out_pane(
     min_height: f32,
 ) -> (egui::Rect, ()) {
     let pill_width = pill_width_for(ui, &["Auto level", "Ceiling"]);
-    draw_rows_pane(ui, c, salt, "Out", &OUT_ROWS, min_height, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = PILL_SPACING;
-            if let Some(auto_level) = find(c, "Auto level") {
-                control_toggle_pill(ui, auto_level, "Auto level", pill_width).on_hover_text(
-                    "Auto level: keeps the overall loudness close to unchanged (over about \
-                     300 ms), so the gains change the shape without changing the level",
-                );
-            }
-            if let Some(ceiling) = find(c, "Ceiling") {
-                control_toggle_pill(ui, ceiling, "Ceiling", pill_width).on_hover_text(
-                    "Ceiling: a soft ceiling at 0 dBFS starting at -6 dB. A safety net, \
-                     not a limiter",
-                );
-            }
-        });
+    // The two switches stacked under the knobs, so the pane is only as
+    // wide as its rows and the knobs line up on its right edge.
+    // The rows are at least as wide as a switch, so the knobs stay on
+    // the pane's right edge.
+    let pane = RowsPane {
+        title: "Out",
+        rows: &OUT_ROWS,
+        extra_gap: 0.0,
+        min_row_width: pill_width,
+    };
+    draw_rows_pane(ui, c, salt, pane, min_height, |ui| {
+        if let Some(auto_level) = find(c, "Auto level") {
+            control_toggle_pill(ui, auto_level, "Auto level", pill_width).on_hover_text(
+                "Auto level: keeps the overall loudness close to unchanged (over about \
+                 300 ms), so the gains change the shape without changing the level",
+            );
+        }
+        if let Some(ceiling) = find(c, "Ceiling") {
+            control_toggle_pill(ui, ceiling, "Ceiling", pill_width).on_hover_text(
+                "Ceiling: a soft ceiling at 0 dBFS starting at -6 dB. A safety net, \
+                 not a limiter",
+            );
+        }
     })
 }
 
@@ -565,7 +606,10 @@ mod row_tests {
                     if c.fill == egui::Color32::BLACK
                         && c.center.x > label.right()
                         && (c.center.y - label.center().y).abs() < 4.0
+                        && best.is_none_or(|b| c.center.x < b.center().x)
                     {
+                        // The nearest to the right: other panes' knobs
+                        // can share the row's height.
                         best = Some(egui::Rect::from_center_size(
                             c.center,
                             egui::Vec2::splat(2.0 * c.radius),
@@ -618,6 +662,57 @@ mod row_tests {
             checked += 1;
         }
         assert_eq!(checked, 12);
+    }
+
+    /// Every pane's knobs line up on one right edge, the same distance
+    /// from the pane's edge in all three, and the Out pane's two switches
+    /// sit one above the other.
+    #[test]
+    fn the_knobs_right_align_in_every_pane_and_the_switches_stack() {
+        let ctx = crate::fonts::context();
+        let slot = probe_effect_slot("Transient Shaper", probe_controls());
+        let out = run_panel(&slot, &ctx);
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let mut plates: Vec<egui::Rect> = Vec::new();
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if r.fill == accent && r.rect.height() > 40.0 {
+                        plates.push(r.rect);
+                    }
+                }
+            });
+        }
+        plates.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        assert_eq!(plates.len(), 3, "{plates:?}");
+        let mut insets = Vec::new();
+        for (plate, rows) in plates
+            .iter()
+            .zip([&DETECT_ROWS[..], &SHAPE_ROWS, &OUT_ROWS])
+        {
+            let rights: Vec<f32> = rows
+                .iter()
+                .map(|row| {
+                    let label = find_text(&out.shapes, row.name).unwrap();
+                    knob_beside(&out.shapes, label).unwrap().right()
+                })
+                .collect();
+            assert!(
+                rights.iter().all(|r| (r - rights[0]).abs() < 0.5),
+                "{rights:?}"
+            );
+            insets.push(plate.right() - rights[0]);
+        }
+        assert!(
+            insets.iter().all(|i| (i - insets[0]).abs() < 1.0),
+            "{insets:?}"
+        );
+        let auto_level = find_text(&out.shapes, "Auto level").unwrap();
+        let ceiling = find_text(&out.shapes, "Ceiling").unwrap();
+        assert!(
+            auto_level.bottom() <= ceiling.top(),
+            "{auto_level:?} {ceiling:?}"
+        );
     }
 
     #[test]
