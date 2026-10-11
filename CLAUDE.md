@@ -996,7 +996,7 @@ checks it; no egui anywhere in it, each file one concern:
 - `github` — the inspector's Refresh: two unauthenticated API calls,
   once per 24 h, session memory only.
 
-`catalog/linux.json` is the vendored manifest (43 entries, 16 editor's
+`catalog/linux.json` is the vendored manifest (45 entries, 16 editor's
 picks), synced from the catalogue repo (see "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
@@ -1904,7 +1904,7 @@ Letters are chronological. **Done** (`plans/done/`):
   your system" refusal depends on the ids the probe recorded (present
   for all 32 entries now; 43 entries since 2026-10-10: K1 added eleven
   from awesome-linux-clap-list, SpectMorph is experimental, and the OAS
-  registry is stale on Actuate and Floe, which are on the upstream list). Four visibility tiers since 2026-10-10 (`plans/20261010.PluginTiers.md`): Editor's pick,
+  registry is stale on Actuate and Floe, which are on the upstream list; 45 since 2026-10-11: Sunset Circuits, and The Usual Suspects as a `manual-link` since it needs ROMs from the user's own hardware; Firefly Synth 2 left out, its editor calls `clap.posix-fd-support` without checking for it and this host has none, a crash). Four visibility tiers since 2026-10-10 (`plans/20261010.PluginTiers.md`): Editor's pick,
 Default, Hidden by user (`settings.json` `hidden_plugins`) and Hidden by the Editor (the
 catalogue's top-level `hidden` list, generated from `hidden.json` in the catalogue repo:
 30 LADSPA plugins from caps and TAP at first); the user's `unhidden_plugins` overrides an
