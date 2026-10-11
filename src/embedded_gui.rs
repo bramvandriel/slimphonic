@@ -41,6 +41,59 @@ macro_rules! gui_debug {
     };
 }
 
+/// Keeps X errors from other Xlib connections in this process out of
+/// winit's. winit's error handler is process-wide (Xlib has only one) and
+/// records every error as its own "latest error", which its next checked
+/// call (`XUnmapWindow`, destroying an input context, ...) then reports as
+/// a failure and panics on. A hosted plugin's GUI (JUCE: Odin 2) opens its
+/// own Xlib connection and gets an error there now and then, a
+/// `GetProperty` on a window that has gone; that error belongs to the
+/// plugin, which carries on, not to winit. Errors on winit's own
+/// connection still reach it unchanged. Call once, at app creation.
+#[cfg(target_os = "linux")]
+pub fn keep_foreign_x_errors_from_winit(cc: &eframe::CreationContext<'_>) {
+    use winit::raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};
+    let Ok(handle) = cc.display_handle() else {
+        return;
+    };
+    let RawDisplayHandle::Xlib(xlib) = handle.as_raw() else {
+        return;
+    };
+    let Some(ours) = xlib.display else {
+        return;
+    };
+    let ours = ours.as_ptr() as usize;
+    winit::platform::x11::register_xlib_error_hook(Box::new(move |display, event| {
+        if display as usize == ours {
+            return false;
+        }
+        if debug_enabled() {
+            // `XErrorEvent`'s leading fields, as Xlib lays them out.
+            #[repr(C)]
+            struct XErrorEvent {
+                kind: std::ffi::c_int,
+                display: *mut std::ffi::c_void,
+                resource_id: std::ffi::c_ulong,
+                serial: std::ffi::c_ulong,
+                error_code: u8,
+                request_code: u8,
+                minor_code: u8,
+            }
+            // SAFETY: Xlib hands its error handler a valid `XErrorEvent`.
+            let e = unsafe { &*(event as *const XErrorEvent) };
+            eprintln!(
+                "[gui] X error {} (request {}) on resource {:#x} from another Xlib \
+                 connection (a plugin's): left to it",
+                e.error_code, e.request_code, e.resource_id
+            );
+        }
+        true
+    }));
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn keep_foreign_x_errors_from_winit(_cc: &eframe::CreationContext<'_>) {}
+
 /// The app id (X11 WM_CLASS) of the plugin wrapper viewport `viewport_id`:
 /// unique across every window on the display (our pid plus the viewport's
 /// id), so `EmbeddedPluginGui::try_dock` can find the wrapper's X11 window
@@ -273,6 +326,7 @@ mod linux {
                     .event_mask(EventMask::STRUCTURE_NOTIFY),
             )
             .map_err(|e| e.to_string())?;
+            gui_debug!("companion {win_id:#x}: created");
 
             // Grab a bare Space press on this window's whole subtree so it
             // reaches the transport instead of the plugin's own toolkit

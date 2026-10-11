@@ -64,6 +64,10 @@ libc = "0.2"
 zbus = { version = "5.19.0", features = ["blocking-api"] }
 libpulse-binding = "2.30"
 libpulse-simple-binding = "2.29"
+# The same winit eframe already builds, not a new one: its X error hook
+# (`embedded_gui::keep_foreign_x_errors_from_winit`), and the live
+# native-GUI tests' X11 `with_any_thread`.
+winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
 
 # The shared plugin concurrency test (src/clap_host/concurrency_tests.rs
 # runs it against every committed .clap).
@@ -73,12 +77,6 @@ clap_test_host = { path = "crates/clap_test_host" }
 # The Drum Kit's bus tests compute its neutral Transients stage (an LR4
 # all-pass) independently (src/clap_host/bundled_plugin_tests.rs).
 crossover = { path = "crates/crossover" }
-
-# The live native-GUI test (src/ui/native_gui_live_tests.rs) runs eframe
-# off the main thread, which needs winit's X11 `with_any_thread`; the
-# same winit eframe already builds, not a new one.
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-winit = { version = "0.30", default-features = false, features = ["x11"] }
 
 [profile.release]
 opt-level = 2

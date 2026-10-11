@@ -2497,6 +2497,7 @@ fn main() -> eframe::Result<()> {
         "Slimphonic",
         native_options,
         Box::new(|cc| {
+            embedded_gui::keep_foreign_x_errors_from_winit(cc);
             fonts::apply_text_style_sizes(&cc.egui_ctx);
             cc.egui_ctx.set_visuals(theme::daw_visuals());
             // Context-wide: secondary viewports share it, so once is enough.

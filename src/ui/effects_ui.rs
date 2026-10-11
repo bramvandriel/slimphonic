@@ -1065,8 +1065,8 @@ fn draw_native_gui_or_fallback(
             )));
         }
 
-        // Always try to follow the wrapper's content rect: the spec doesn't
-        // gate `set_size()` on resizability and Vital honors it anyway.
+        // Follow the wrapper's content rect when the plugin is resizable
+        // (`gui_set_size` is `None` otherwise: CLAP checks `can_resize`).
         // Sync the companion window to the size the plugin actually
         // applied (after `adjust_size`), not the requested one; the
         // mismatch left it fighting the plugin's layout every frame.

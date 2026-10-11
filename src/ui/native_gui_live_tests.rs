@@ -7,7 +7,9 @@
 //! wrapper hides it and showing the wrapper again brings it back docked.
 //! `#[ignore]`d: it opens real windows for a few seconds. Run with
 //! `cargo test native_gui_live_docks -- --ignored --nocapture`; it skips
-//! itself without `DISPLAY` or Vital. One test per run (each test here
+//! itself without `DISPLAY` or Vital. `SLIMPHONIC_LIVE_CLAP=<path>` runs
+//! `native_gui_live_docks` on another CLAP instead (Odin 2: a JUCE GUI that
+//! answers `show` with false and terminates on a `set_size` it can't take). One test per run (each test here
 //! names its own filter): winit allows one event loop per process, and
 //! this module's name matches every test in it.
 
@@ -395,7 +397,11 @@ fn native_gui_live_docks_and_stays_visible() {
         eprintln!("skipping: no DISPLAY");
         return;
     }
-    let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".clap/Vital.clap");
+    let path = std::env::var_os("SLIMPHONIC_LIVE_CLAP")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".clap/Vital.clap")
+        });
     let Some(info) = plugins_in_file(&path)
         .unwrap_or_default()
         .into_iter()
@@ -442,7 +448,10 @@ fn native_gui_live_docks_and_stays_visible() {
     eframe::run_native(
         "slimphonic-live-test",
         options,
-        Box::new(|_| Ok(Box::new(app))),
+        Box::new(|cc| {
+            crate::embedded_gui::keep_foreign_x_errors_from_winit(cc);
+            Ok(Box::new(app))
+        }),
     )
     .expect("eframe runs");
     let failures = failures.lock_ignore_poison();
@@ -647,7 +656,10 @@ fn instrument_swap_live_gives_each_plugin_its_own_view() {
     eframe::run_native(
         "slimphonic-swap-live-test",
         options,
-        Box::new(|_| Ok(Box::new(app))),
+        Box::new(|cc| {
+            crate::embedded_gui::keep_foreign_x_errors_from_winit(cc);
+            Ok(Box::new(app))
+        }),
     )
     .expect("eframe runs");
     let failures = failures.lock_ignore_poison();
@@ -922,7 +934,10 @@ fn hidden_editor_live_reopens_the_same_gui() {
     eframe::run_native(
         "slimphonic-hidden-editor-live-test",
         options,
-        Box::new(|_| Ok(Box::new(app))),
+        Box::new(|cc| {
+            crate::embedded_gui::keep_foreign_x_errors_from_winit(cc);
+            Ok(Box::new(app))
+        }),
     )
     .expect("eframe runs");
     let failures = failures.lock_ignore_poison();
@@ -1184,7 +1199,10 @@ fn wrapper_sizes_live() {
     eframe::run_native(
         "slimphonic-sizes-live-test",
         options,
-        Box::new(|_| Ok(Box::new(app))),
+        Box::new(|cc| {
+            crate::embedded_gui::keep_foreign_x_errors_from_winit(cc);
+            Ok(Box::new(app))
+        }),
     )
     .expect("eframe runs");
 }

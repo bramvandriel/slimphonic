@@ -14,8 +14,9 @@ pub(super) struct ClapGui {
     /// Size reported right after `create()`, so `create` is cheap to call
     /// every frame.
     native_size: Option<(u32, u32)>,
-    /// `set_size` returned `false` once; stop calling it (Vital logs a
-    /// warning on every call while non-resizable). Reset on create/destroy.
+    /// Don't call `set_size`: `can_resize` said no at create, or `set_size`
+    /// returned `false` once (Vital logs a warning on every call while
+    /// non-resizable). Set on create, reset on destroy.
     resize_confirmed_unsupported: bool,
     /// The last size *requested*: an identical request skips the call
     /// (calling `set_size` 60x/s into a JUCE plugin contributed to audio
@@ -104,7 +105,10 @@ impl ClapGui {
             // Advisory on X11 (sizes stay physical pixels): a plugin that
             // declines still draws, at 1x.
             let _ = (gui.set_scale)(plugin_ptr, f64::from(pixels_per_point));
-            self.resize_confirmed_unsupported = false;
+            // The spec allows `set_size` on a resizable GUI only; Odin 2
+            // (clap-helpers' strict checking) terminates the process
+            // otherwise.
+            self.resize_confirmed_unsupported = !(gui.can_resize)(plugin_ptr);
             self.last_size = None;
             self.last_applied_size = None;
             let mut width = 0u32;
@@ -130,9 +134,17 @@ impl ClapGui {
             api: CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
             handle: x11_window,
         };
+        // Embedded once `set_parent` succeeds; `show`'s answer is ignored.
+        // Odin 2 answers false and shows anyway; treating that as a failure
+        // dropped our window, which destroyed the plugin's inside it, and
+        // every retry then failed on the plugin's dead window.
         let embedded = unsafe {
             let gui = &*gui_ext;
-            (gui.set_parent)(plugin_ptr, &window) && (gui.show)(plugin_ptr)
+            let parented = (gui.set_parent)(plugin_ptr, &window);
+            if parented {
+                let _ = (gui.show)(plugin_ptr);
+            }
+            parented
         };
         self.visible = embedded;
         embedded
