@@ -571,6 +571,9 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 - [ ] Tabs: no background peeking past the rounded corners (open, closed and hovered tabs).
 - [ ] Tab outlines and the line under the tabs are the window's line colour, in the plugin windows and the Browser, Recorder and Luthier tabs.
 
+### Quit dialog on top (master, 2026-10-11)
+- [ ] Open a synth editor over the main window, change something, close the main window: the main window comes to the front with the Quit dialog, above the synth. Cancel: the main window behaves normally again (the editor can come on top).
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
