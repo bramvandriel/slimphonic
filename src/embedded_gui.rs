@@ -109,7 +109,7 @@ pub fn wrapper_app_id(viewport_id: eframe::egui::ViewportId) -> String {
 /// Whether a raw WM_CLASS property value ("instance\0class\0") has the
 /// class `class`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn wm_class_is(value: &[u8], class: &str) -> bool {
+pub(crate) fn wm_class_is(value: &[u8], class: &str) -> bool {
     value.split(|&b| b == 0).nth(1) == Some(class.as_bytes())
 }
 

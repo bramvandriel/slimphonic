@@ -1741,6 +1741,20 @@ fn draw_effect_editor_window(
             placement_key,
             ctx.input(|i| i.viewport().outer_rect).map(|r| r.min),
         );
+        // Above the main window while the app is in use, like the
+        // instrument editor; sent only on a change.
+        let gui_focused = slot
+            .embedded_gui
+            .lock_ignore_poison()
+            .as_mut()
+            .is_some_and(|gui| gui.has_input_focus());
+        super::window_placement::note_window_focus(ctx, ctx.input(|i| i.focused) || gui_focused);
+        let level = super::window_placement::editor_window_level(ctx);
+        let level_id = egui::Id::new("effect_window_level_sent").with(viewport_id);
+        if ctx.memory(|m| m.data.get_temp::<egui::WindowLevel>(level_id)) != Some(level) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            ctx.memory_mut(|m| m.data.insert_temp(level_id, level));
+        }
         // The same wrapper bar every editor gets (`wrapper_first_tab`).
         wrapper_bar_panel(ctx, "effect_wrapper_bar").show(ctx, |ui| {
             let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
@@ -3371,10 +3385,19 @@ fn draw_instrument_window(
         // focus (this window was never clicked, so the main
         // window plausibly still has focus) must both still count.
         let this_focused = ctx.input(|i| i.focused);
+        super::window_placement::note_window_focus(
+            ctx,
+            this_focused
+                || embedded_gui
+                    .as_mut()
+                    .is_some_and(|gui| gui.has_input_focus()),
+        );
         let level = if browser_drag_active && (main_window_focused || this_focused) {
             egui::WindowLevel::AlwaysOnTop
         } else {
-            egui::WindowLevel::Normal
+            // The open editor stays above the main window while the app
+            // is in use (`editor_window_level`).
+            super::window_placement::editor_window_level(ctx)
         };
         // Sent only on a change: each send is an X11 `_NET_WM_STATE`
         // message, and one per frame is enough window-manager churn to

@@ -921,7 +921,10 @@ from), and `window_placement.rs` (where every editor window opens:
 halfway between the opening click and the Tracks pane's lane area, on
 screen, or where the user last moved it this session; one
 `WindowPlacements` on `SlimphonicApp`, keyed per track instrument,
-effect slot, piano roll and automation clip), `widgets/` (the shared
+effect slot, piano roll and automation clip; the open plugin editor stays
+above the main window while the app has the focus, `editor_window_level`,
+and stacks normally while another application does or a `confirm_modal`
+dialog shows), `widgets/` (the shared
 widgets, by kind: `knob`, `panes`, `popups`, `buttons`, `waveform`,
 `dynamics`, and `inline_rename`, the one in-place rename field every
 renamable thing uses), `icons.rs` (every glyph the UI draws as a named

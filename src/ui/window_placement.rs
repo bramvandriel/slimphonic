@@ -270,6 +270,63 @@ impl WindowPlacements {
     }
 }
 
+/// How long the app may be without a focused window before the open
+/// editor stops staying on top: moving focus between our own windows
+/// passes through a moment where none has it.
+const FOCUS_GRACE_SECS: f64 = 0.3;
+
+fn app_focus_id() -> egui::Id {
+    egui::Id::new("window_placement_app_focused_at")
+}
+
+fn modal_dialog_id() -> egui::Id {
+    egui::Id::new("window_placement_modal_dialog_pass")
+}
+
+/// Called every frame by the main window and every editor with whether
+/// that window (or a plugin GUI docked in it) has the keyboard focus.
+pub(crate) fn note_window_focus(ctx: &egui::Context, focused: bool) {
+    if focused {
+        let now = ctx.input(|i| i.time);
+        ctx.data_mut(|d| d.insert_temp(app_focus_id(), now));
+    }
+}
+
+/// Marks this frame as showing a modal dialog in the main window; the
+/// open editor then stacks normally so the dialog can't hide behind it.
+pub(crate) fn note_modal_dialog(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(modal_dialog_id(), pass));
+}
+
+/// The window level of the one open plugin editor: on top (of the main
+/// window too) while this app is in use, so the main window can't cover
+/// it; normal while another application is, so that one can, and while a
+/// modal dialog shows in the main window. Call from inside the editor's
+/// viewport after `note_window_focus`; schedules the repaint that drops it
+/// once the focus grace ends.
+pub(crate) fn editor_window_level(ctx: &egui::Context) -> egui::WindowLevel {
+    let pass = ctx.cumulative_pass_nr();
+    let modal = ctx
+        .data(|d| d.get_temp::<u64>(modal_dialog_id()))
+        .is_some_and(|at| pass.saturating_sub(at) <= 1);
+    let now = ctx.input(|i| i.time);
+    let unfocused_for = ctx
+        .data(|d| d.get_temp::<f64>(app_focus_id()))
+        .map_or(f64::INFINITY, |at| now - at);
+    if modal || unfocused_for >= FOCUS_GRACE_SECS {
+        return egui::WindowLevel::Normal;
+    }
+    if unfocused_for > 0.0 {
+        // The root's frame draws every editor viewport.
+        ctx.request_repaint_after_for(
+            std::time::Duration::from_secs_f64(FOCUS_GRACE_SECS - unfocused_for),
+            egui::ViewportId::ROOT,
+        );
+    }
+    egui::WindowLevel::AlwaysOnTop
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,3 +531,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "window_level_live_tests.rs"]
+mod window_level_live_tests;

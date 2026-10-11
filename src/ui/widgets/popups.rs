@@ -421,6 +421,8 @@ pub(crate) fn confirm_modal(
     buttons: &[&str],
     cancel: usize,
 ) -> Option<usize> {
+    // The open plugin editor stops staying on top meanwhile.
+    crate::ui::window_placement::note_modal_dialog(ctx);
     let screen = ctx.screen_rect();
     egui::Area::new(egui::Id::new(("confirm_modal_backdrop", title)))
         .order(egui::Order::Middle)

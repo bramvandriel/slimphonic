@@ -1706,6 +1706,7 @@ impl eframe::App for SlimphonicApp {
         self.retired_tracks.clear();
         self.ui_time = ctx.input(|i| i.time);
         self.main_window_focused = ctx.input(|i| i.focused);
+        ui::window_placement::note_window_focus(ctx, self.main_window_focused);
         self.window_placements
             .begin_frame(ui::window_placement::RootFrame::read(ctx));
         self.step_clip_preview(ctx);
