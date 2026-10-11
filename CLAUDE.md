@@ -282,6 +282,13 @@ Three layers, cleanly separated:
      change an existing track's instrument, and the instrument-editor
      GUI lifecycle (exclusive-open, a closed editor only hidden,
      never destroyed, so it reopens as it was; latency-cache refresh).
+     One policy for every plugin editor, instrument or effect
+     (`EditorWindow`, `open_editor`, `close_editor`,
+     `editor_close_requests`): at most one is open, it stays open, and it
+     closes only on a click in the Tracks pane, Escape (in the main window
+     or the editor) or another editor opening, never on a click in the
+     Browser, Mixer, Filters & Effects pane or Top menu, nor on focus
+     loss.
    - `app_midi.rs` — the MIDI clip/instance lifecycle (create, import,
      rename, clone, delete, place, move, remove) for `midi_clip::
      MidiClip`/`MidiClipInstance`. Also `first_instance_of`/
@@ -687,7 +694,11 @@ conversation, not ad hoc descriptions like "the left panel":
   the window's top edge down to the tabs' baseline, which runs edge to
   edge (`wrapper_tab_strip` on `tab_strip_styled`); the tabs are filled
   with the window's background (the open one's label in the accent), bar
-  labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel. Both wrappers take their tabs from `wrapper_first_tab`:
+  labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel. An editor window stays open until a click in the
+  Tracks pane, Escape or another editor opening (`app_tracks.rs`'s
+  editor policy; the host grabs only Space and the letter keys from a docked native GUI, so Escape typed into it reaches the plugin
+  alone and not us). Both
+  wrappers take their tabs from `wrapper_first_tab`:
   "Native" (the plugin's own GUI) or "Slimphonic" (a bundled plugin's
   panel), then "Generic"; Generic alone for a plugin with neither. The
   effect wrapper's bar has the promoted Mix knob but no Bypass (that is

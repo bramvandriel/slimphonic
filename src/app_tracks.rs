@@ -4,6 +4,7 @@
 
 use crate::lock::LockIgnorePoison;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use crate::app_midi::make_unique_name;
@@ -12,6 +13,8 @@ use crate::{
     ClapInstrumentHandle, InstrumentKind, InstrumentSlot, RouteTarget, SlimphonicApp, Track,
     TrackKind, Vst3InstrumentHandle,
 };
+#[cfg(test)]
+mod editor_policy_tests;
 #[cfg(test)]
 mod param_rescan_tests;
 #[cfg(test)]
@@ -69,6 +72,35 @@ enum ParamPollOwner {
 /// no attack fade or note-off release shapes the clip.
 fn hidden_sampler_params() -> [(String, f32); 1] {
     [("Envelope".to_string(), 0.0)]
+}
+
+/// The one plugin editor window that may be open: a track's instrument
+/// editor or an effect slot's (on a track's chain or Master's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EditorWindow {
+    Instrument(u64),
+    Effect(u64),
+}
+
+/// An editor window's own report that Escape was pressed in it. The window
+/// is its own viewport with its own input, which the root window's
+/// `update()` never sees, so it leaves the news in egui's shared memory
+/// for `apply_editor_close_policy`.
+pub(crate) struct EditorEscape;
+
+impl EditorEscape {
+    fn id() -> egui::Id {
+        egui::Id::new("editor_escape_pressed")
+    }
+
+    /// Called from inside an editor window's viewport, last in its
+    /// frame, so a widget that wants Escape (a text field, the Luthier
+    /// canvas) has already taken it.
+    pub(crate) fn report_if_pressed(ctx: &egui::Context) {
+        if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.data_mut(|d| d.insert_temp(Self::id(), true));
+        }
+    }
 }
 
 impl SlimphonicApp {
@@ -499,18 +531,123 @@ impl SlimphonicApp {
         self.open_editor_exclusively(idx);
     }
 
-    /// Opens `idx`'s instrument editor and hides every other track's (the
-    /// "one instrument editor open at a time" rule).
+    /// Opens `idx`'s instrument editor (the one-open rule: `open_editor`).
     pub(crate) fn open_editor_exclusively(&mut self, idx: usize) {
-        for (j, track) in self.tracks.iter_mut().enumerate() {
-            if j == idx {
-                track.show_editor = true;
-            } else if track.show_editor {
+        if let Some(track) = self.tracks.get(idx) {
+            self.open_editor(EditorWindow::Instrument(track.id));
+        }
+    }
+
+    /// Every effect slot, on any track's chain or Master's.
+    fn all_effect_slots(&self) -> Vec<Arc<crate::effects::EffectSlot>> {
+        let mut slots: Vec<_> = self
+            .tracks
+            .iter()
+            .flat_map(|t| t.track.effects.snapshot())
+            .collect();
+        if let Some(audio) = &self.audio {
+            slots.extend(audio.master_effects.snapshot());
+        }
+        slots
+    }
+
+    /// The plugin editors currently open. The policy keeps this at one or
+    /// none; it is derived from the windows' own flags, so nothing can
+    /// drift from them.
+    #[cfg(test)]
+    pub(crate) fn open_editors(&self) -> Vec<EditorWindow> {
+        let instruments = self
+            .tracks
+            .iter()
+            .filter(|t| t.show_editor)
+            .map(|t| EditorWindow::Instrument(t.id));
+        let effects = self
+            .all_effect_slots()
+            .into_iter()
+            .filter(|s| s.show_editor.load(Ordering::Relaxed))
+            .map(|s| EditorWindow::Effect(s.id));
+        instruments.chain(effects).collect()
+    }
+
+    /// The one way a plugin editor opens (Browser pick, track name button,
+    /// Filters & Effects slot, ...): every other editor, instrument or
+    /// effect, is hidden first, and the one open stays open until
+    /// `editor_close_requests` fires or another opens. A hide, never a
+    /// destroy, so a closed editor reopens as it was.
+    pub(crate) fn open_editor(&mut self, which: EditorWindow) {
+        for track in &mut self.tracks {
+            if track.show_editor && which != EditorWindow::Instrument(track.id) {
                 track.hide_editor();
             }
         }
-        // Opening a synth leaves the Tracks pane: drop the clip cursor.
-        self.loaded_clip = None;
+        let slots = self.all_effect_slots();
+        for slot in &slots {
+            if slot.show_editor.load(Ordering::Relaxed) && which != EditorWindow::Effect(slot.id) {
+                slot.hide_editor();
+            }
+        }
+        match which {
+            EditorWindow::Instrument(id) => {
+                if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
+                    track.show_editor = true;
+                }
+                // Opening a synth leaves the Tracks pane: drop the clip cursor.
+                self.loaded_clip = None;
+            }
+            EditorWindow::Effect(id) => {
+                if let Some(slot) = slots.iter().find(|s| s.id == id) {
+                    slot.show_editor.store(true, Ordering::Relaxed);
+                    // Bring it to the foreground even if already open.
+                    *slot.focus_until.lock_ignore_poison() =
+                        Some(self.ui_time + crate::VIEWPORT_FOCUS_RETRY_SECS);
+                }
+            }
+        }
+        self.editor_opened_this_frame = true;
+    }
+
+    /// Hides whatever plugin editor is open (a hide, not a destroy).
+    pub(crate) fn close_editor(&mut self) {
+        for track in &mut self.tracks {
+            if track.show_editor {
+                track.hide_editor();
+            }
+        }
+        for slot in self.all_effect_slots() {
+            if slot.show_editor.load(Ordering::Relaxed) {
+                slot.hide_editor();
+            }
+        }
+    }
+
+    /// Whether this frame asks the open editor to close: exactly a primary
+    /// press inside the Tracks pane's rect in the root window, or Escape in
+    /// the root window. (Escape in an editor window is reported by the
+    /// window itself, `EditorEscape`; a click in the Browser, Mixer,
+    /// Filters & Effects pane, Top menu or Status bar, focus loss and a
+    /// click in another OS window never close it.) Escape is ignored while
+    /// a text field has the keyboard, where it cancels the edit.
+    pub(crate) fn editor_close_requests(&self, ctx: &egui::Context) -> bool {
+        let click_in_tracks = ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| self.tracks_pane_rect.contains(p))
+        });
+        let escape = !ctx.wants_keyboard_input()
+            && ctx.input(|i| i.focused && i.key_pressed(egui::Key::Escape));
+        click_in_tracks || escape
+    }
+
+    /// Run once per frame after the Tracks pane drew: applies
+    /// `editor_close_requests` and an Escape an editor window reported,
+    /// unless that very frame opened an editor (the click that opens one
+    /// from a track's name button lands inside the Tracks pane too).
+    pub(crate) fn apply_editor_close_policy(&mut self, ctx: &egui::Context, close: bool) {
+        let escaped_in_editor = ctx.data_mut(|d| d.remove_temp::<bool>(EditorEscape::id()));
+        if (close || escaped_in_editor.unwrap_or(false)) && !self.editor_opened_this_frame {
+            self.close_editor();
+        }
     }
 
     /// Hides every open instrument editor. An editor stays open across a

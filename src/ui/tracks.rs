@@ -2394,6 +2394,8 @@ impl SlimphonicApp {
             ctx.input(|i| i.pointer.interact_pos())
         };
         let mut focus_viewport: Option<egui::ViewportId> = None;
+        // Every panel but this one is already placed, so what is left is the pane itself.
+        self.tracks_pane_rect = ctx.available_rect();
 
         egui::CentralPanel::default().show(ctx, |ui| {
             super::widgets::main_pane_header(ui, "Tracks");

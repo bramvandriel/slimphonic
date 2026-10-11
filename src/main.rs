@@ -1326,6 +1326,12 @@ struct SlimphonicApp {
     /// Horizontal zoom/pan of the lanes and ruler.
     tracks_visible_bars: f32,
     tracks_scroll_beats: f32,
+    /// The Tracks pane (CentralPanel) as last laid out in the root window: where a click
+    /// closes the open plugin editor (`editor_close_requests`).
+    tracks_pane_rect: egui::Rect,
+    /// Set by `open_editor`, cleared at the start of each frame: the click that opens an
+    /// editor from the Tracks pane must not also close it.
+    editor_opened_this_frame: bool,
 
     /// `None` when no output device could be opened; the GUI still runs.
     audio: Option<audio::AudioEngine>,
@@ -1523,6 +1529,8 @@ impl SlimphonicApp {
             window_placements: Default::default(),
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
             tracks_scroll_beats: 0.0,
+            tracks_pane_rect: egui::Rect::NOTHING,
+            editor_opened_this_frame: false,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             audio_settings_popup_open: false,
             cpu_load_peak_hold: metering::PeakHold::new(
@@ -1970,11 +1978,16 @@ impl eframe::App for SlimphonicApp {
         }
 
         self.refresh_track_layout();
+        self.editor_opened_this_frame = false;
         self.draw_top_bar(ctx);
         self.draw_file_browser(ctx);
         self.draw_mixer(ctx);
         self.draw_bottom_panel(ctx);
+        self.take_slot_editor_request(ctx);
         let focus_viewport = self.draw_central_panel(ctx);
+        // The one editor-close policy (`app_tracks.rs`): decided on this frame's root input,
+        // applied after every window drew, so an open this frame wins over it.
+        let close_editor = self.editor_close_requests(ctx);
 
         // `draw_instrument_windows` needs first crack at `self.dragging`
         // while it's still valid: on the exact frame the button is
@@ -2003,6 +2016,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_folder_picker_window(ctx);
         self.draw_sample_library_manager_window(ctx);
         let (effects_space_toggled, recorder_actions) = self.draw_effect_windows(ctx);
+        self.apply_editor_close_policy(ctx, close_editor);
         for action in recorder_actions {
             self.apply_recorder_panel_action(action);
         }

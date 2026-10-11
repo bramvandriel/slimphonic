@@ -1923,6 +1923,7 @@ fn draw_effect_editor_window(
         }
     });
     drop(param_undo);
+    crate::app_tracks::EditorEscape::report_if_pressed(ctx);
     if close_requested {
         // A hide, not a destroy; see `EffectSlot::hide_editor`.
         slot.hide_editor();
@@ -2150,10 +2151,23 @@ fn sidechain_options(picks: &[SidechainPick], owner: u64) -> Vec<&SidechainPick>
 /// Opens (or re-foregrounds) an effect slot's editor: the box's own click
 /// and the name label's click both land here.
 fn open_slot_editor(ui: &egui::Ui, slot: &effects::EffectSlot) {
-    slot.show_editor.store(true, Ordering::Relaxed);
-    // Bring it to the foreground even if open.
-    *slot.focus_until.lock_ignore_poison() =
-        Some(ui.input(|i| i.time) + crate::VIEWPORT_FOCUS_RETRY_SECS);
+    // The pane has no app to open through; the request is picked up once
+    // per frame by `SlimphonicApp::take_slot_editor_request`.
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new(SLOT_EDITOR_REQUEST), slot.id));
+}
+
+const SLOT_EDITOR_REQUEST: &str = "slot_editor_request";
+
+impl crate::SlimphonicApp {
+    /// Opens the effect editor a Filters & Effects slot asked for this
+    /// frame, through the one policy (`open_editor`).
+    pub(crate) fn take_slot_editor_request(&mut self, ctx: &egui::Context) {
+        let id = ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::new(SLOT_EDITOR_REQUEST)));
+        if let Some(id) = id {
+            self.open_editor(crate::app_tracks::EditorWindow::Effect(id));
+        }
+    }
 }
 
 /// One row of an effect slot's parameter list in the Filters & Effects pane
@@ -3690,6 +3704,7 @@ fn draw_instrument_window(
         }
     });
 
+    crate::app_tracks::EditorEscape::report_if_pressed(ctx);
     if close_requested {
         // The window's [X]: a hide, see `Track::hide_editor`.
         track.hide_editor();
