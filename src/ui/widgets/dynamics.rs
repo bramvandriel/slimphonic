@@ -467,6 +467,10 @@ pub(crate) const SCROLL_SCOPE_BUCKETS: usize = 384;
 /// The gain line's scale: +-15 dB spans the strip's half height, 0 dB is
 /// the middle.
 pub(crate) const SCROLL_SCOPE_GAIN_RANGE_DB: f32 = 15.0;
+/// How far past the newest trace entry a bucket still takes its gain.
+const SCROLL_SCOPE_HOLD_FRAMES: u64 = 4096;
+/// The gain line's colour: light grey, clearly brighter than the peaks' fills.
+const SCROLL_SCOPE_GAIN_LINE: egui::Color32 = egui::Color32::from_gray(210);
 
 /// The GUI-side history behind [`dynamics_scroll_scope`]: per-bucket
 /// min/max of the tap's pre and post audio, filled each frame from
@@ -572,11 +576,24 @@ pub(crate) fn scope_line_to(
             let middle = start + (2 * b as u64 + 1) * span / (2 * buckets as u64);
             let at = entries.partition_point(|&(stamp, _)| stamp < middle);
             match (entries.first(), entries.get(at)) {
-                // Before the oldest block there is nothing to say.
-                (Some(&(first, _)), _) if middle <= first => 0.0,
+                // Before the oldest block there is nothing to say, unless the
+                // ring is full: then older blocks were only overwritten, and
+                // the oldest value is the best known one.
+                (Some(&(first, db)), _) if middle <= first => {
+                    if entries.len() >= plugin_readouts::GAIN_TRACE_BLOCKS {
+                        db
+                    } else {
+                        0.0
+                    }
+                }
                 (_, Some(&(_, db))) => db,
-                // Past the newest block: its gain still holds.
-                (_, None) => entries.last().map_or(0.0, |&(_, db)| db),
+                // Just past the newest block (the trace snapshot is a frame older
+                // than the tap): its gain still holds. Far past it the plugin
+                // stopped reporting (transport stopped), so no stale bump.
+                (_, None) => entries
+                    .last()
+                    .filter(|&&(stamp, _)| middle - stamp <= SCROLL_SCOPE_HOLD_FRAMES)
+                    .map_or(0.0, |&(_, db)| db),
             }
         })
         .collect()
@@ -600,7 +617,7 @@ pub(crate) fn scope_line(
 /// The scrolling scope strip `height` high across the available width:
 /// the audio `tap` heard as a faint fill, what it produced in the accent,
 /// and `gain_trace` (the plugin's own applied gain, +-15 dB, 0 dB in the
-/// middle) as a white line. `state` is the caller's history, kept between
+/// middle) as a light grey step line. `state` is the caller's history, kept between
 /// frames (`with_scroll_scope_state`).
 pub(crate) fn dynamics_scroll_scope(
     ui: &mut egui::Ui,
@@ -627,11 +644,7 @@ pub(crate) fn draw_scroll_scope(
         return;
     };
     let visuals = ui.visuals();
-    let (accent, strong, weak) = (
-        visuals.selection.bg_fill,
-        visuals.strong_text_color(),
-        visuals.weak_text_color(),
-    );
+    let (accent, weak) = (visuals.selection.bg_fill, visuals.weak_text_color());
     let faint = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
     waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.pre), faint);
     waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.post), accent);
@@ -649,19 +662,30 @@ pub(crate) fn draw_scroll_scope(
         SCROLL_SCOPE_BUCKETS,
     );
     let half_h = rect.height() * 0.5 - 1.0;
-    let points: Vec<egui::Pos2> = line
-        .iter()
-        .enumerate()
-        .map(|(i, &db)| {
-            let x = rect.left() + (i as f32 + 0.5) / line.len() as f32 * rect.width();
+    let points: Vec<egui::Pos2> = scope_step_points(&line)
+        .into_iter()
+        .map(|(x, db)| {
             let y = mid_y - (db / SCROLL_SCOPE_GAIN_RANGE_DB).clamp(-1.0, 1.0) * half_h;
-            egui::pos2(x, y)
+            egui::pos2(rect.left() + x * rect.width(), y)
         })
         .collect();
+    // After the peaks, so the accent fill never hides it; a fixed light grey
+    // because the theme's strong text colour is too dim against the fill.
     ui.painter().add(egui::Shape::line(
         points,
-        egui::Stroke::new(1.5_f32, strong),
+        egui::Stroke::new(1.5_f32, SCROLL_SCOPE_GAIN_LINE),
     ));
+}
+
+/// `line` (one value per bucket) as a step plot: `(x, value)` with x in 0..1,
+/// each bucket a flat run over its own width. The gain is constant within a
+/// block, so joining bucket middles would draw ramps that never happened.
+fn scope_step_points(line: &[f32]) -> Vec<(f32, f32)> {
+    let n = line.len() as f32;
+    line.iter()
+        .enumerate()
+        .flat_map(|(i, &db)| [(i as f32 / n, db), ((i + 1) as f32 / n, db)])
+        .collect()
 }
 
 /// Runs `draw` with the scope history kept in egui memory under `id`
@@ -731,6 +755,48 @@ mod scroll_scope_tests {
         assert_eq!(line[0], 0.0);
         assert_eq!(*line.last().unwrap(), 0.0);
         assert!(line.iter().filter(|&&db| db > 1.0).count() < 16);
+    }
+
+    #[test]
+    fn the_step_plot_holds_each_bucket_flat_across_its_width() {
+        let pts = scope_step_points(&[0.0, 9.0, 0.0, 0.0]);
+        assert_eq!(pts.len(), 8);
+        assert_eq!(pts[2], (0.25, 9.0));
+        assert_eq!(pts[3], (0.5, 9.0));
+        assert_eq!(pts[0].0, 0.0);
+        assert_eq!(pts[7].0, 1.0);
+        assert!(scope_step_points(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_scope_line_does_not_hold_a_stale_gain_after_the_plugin_stops_reporting() {
+        let readouts = PluginReadouts::default();
+        readouts.push_gain(512, 9.0);
+        let trace = readouts.gain_trace();
+        // Just past the entry its gain holds; long after it the plugin stopped
+        // reporting, so the line is flat.
+        assert_eq!(scope_line_to(&trace, 2000, 1000, 4), vec![9.0; 4]);
+        assert_eq!(scope_line_to(&trace, 100_000, 1000, 4), vec![0.0; 4]);
+        // A window ending before the oldest entry is flat too.
+        let early = scope_line_to(&trace, 400, 400, 4);
+        assert_eq!(early, vec![0.0; 4]);
+    }
+
+    #[test]
+    fn the_trace_covers_the_whole_scope_window_at_small_blocks() {
+        // 256-frame blocks for 3 s at 48 kHz, +6 dB throughout: the ring holds
+        // far more than the 2.05 s window, so no bucket falls back to 0.
+        let readouts = PluginReadouts::default();
+        for block in 1..=(3 * 48_000 / 256) as u64 {
+            readouts.push_gain(block * 256, 6.0);
+        }
+        let trace = readouts.gain_trace();
+        let line = scope_line(
+            &trace,
+            SCROLL_SCOPE_BUCKETS as u64 * SCROLL_SCOPE_BUCKET_FRAMES,
+            SCROLL_SCOPE_BUCKETS,
+        );
+        assert!(line.iter().all(|&db| db == 6.0), "{:?}", &line[..8]);
     }
 
     fn slice(newest: u64, len: usize, pre: f32, post: f32) -> effects::SpectrumSlice {

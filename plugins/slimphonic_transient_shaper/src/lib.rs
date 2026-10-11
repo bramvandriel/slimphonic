@@ -283,7 +283,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 break;
             }
         }
-        shared.last_gain_db.set(inst.shaper.last_gain_db());
+        shared.last_gain_db.set(inst.shaper.take_shaping_peak_db());
 
         CLAP_PROCESS_CONTINUE
     })

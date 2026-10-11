@@ -145,8 +145,9 @@ impl ChangedParams {
     }
 }
 
-/// How many blocks of applied gain `PluginReadouts` keeps.
-pub const GAIN_TRACE_BLOCKS: usize = 256;
+/// How many blocks of applied gain `PluginReadouts` keeps: the scrolling
+/// scope's 2.05 s window at 64-frame blocks and 96 kHz is 3072 blocks.
+pub const GAIN_TRACE_BLOCKS: usize = 4096;
 const GAIN_FRAMES_BITS: u32 = 48;
 const GAIN_FRAMES_MASK: u64 = (1 << GAIN_FRAMES_BITS) - 1;
 /// Gain is stored in hundredths of a dB, a signed 16-bit number.

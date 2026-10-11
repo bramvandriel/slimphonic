@@ -869,3 +869,29 @@ fn the_plugins_defaults_are_the_drum_punch_base() {
     // one-knob base with every stage at zero; the two must never drift apart.
     assert_eq!(drum_punch_params(0.5), ShaperParams::default());
 }
+
+#[test]
+fn the_meter_reports_shaping_gain_without_link() {
+    let input = scene(2.5, 0.0316, &[(12_000, 1.0), (24_000, 1.0), (36_000, 1.0)]);
+    let mut s = TransientShaper::new(SR);
+    s.set_params(&p(|q| {
+        q.attack_pct = 100.0;
+        q.link = true;
+    }));
+    let (mut l, mut r) = (input.clone(), input);
+    let (mut shaping, mut linked) = (Vec::new(), Vec::new());
+    for (cl, cr) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+        s.process_stereo(cl, cr);
+        shaping.push(s.take_shaping_peak_db());
+        linked.push(s.last_gain_db());
+    }
+    let bump = shaping.iter().copied().fold(0.0f32, f32::max);
+    assert!(bump > 3.0, "the hits are shaped: {bump}");
+    // 0.5 s to 1.0 s after the last hit: nothing is being shaped, yet Link's slow term
+    // still pulls the applied gain away from 0.
+    let (from, to) = ((36_000 + 24_000) / 512, (36_000 + 48_000) / 512);
+    let quiet_shaping = shaping[from..to].iter().fold(0.0f32, |m, g| m.max(g.abs()));
+    let quiet_linked = linked[from..to].iter().fold(0.0f32, |m, g| m.max(g.abs()));
+    assert!(quiet_shaping < 0.1, "shaping {quiet_shaping}");
+    assert!(quiet_linked > quiet_shaping, "linked {quiet_linked}");
+}

@@ -113,6 +113,12 @@ impl DrumPunch {
         self.shaper.latency_samples()
     }
 
+    /// The high band's shaping gain of largest magnitude since the last call, without
+    /// Link's compensation, for a meter.
+    pub fn take_shaping_peak_db(&mut self) -> f32 {
+        self.shaper.take_shaping_peak_db()
+    }
+
     /// The high band's applied gain at the last hop in dB, for a meter.
     pub fn last_gain_db(&self) -> f32 {
         self.shaper.last_gain_db()

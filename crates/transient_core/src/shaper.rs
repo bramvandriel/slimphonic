@@ -207,6 +207,10 @@ pub struct TransientShaper {
     /// The 300 ms average of the mean applied gain, in dB.
     link_db: f32,
     last_gain_db: f32,
+    /// The high band's own shaping gain at the last hop, before Link's term.
+    shaping_db: f32,
+    /// The largest-magnitude shaping gain since `take_shaping_peak_db`, if any hop ran.
+    shaping_peak_db: Option<f32>,
     ring: Vec<Slot>,
     mask: usize,
     write: usize,
@@ -250,6 +254,8 @@ impl TransientShaper {
             link_coeff: (-1000.0 / (LINK_MS * hop_rate)).exp(),
             link_db: 0.0,
             last_gain_db: 0.0,
+            shaping_db: 0.0,
+            shaping_peak_db: None,
             ring: vec![[0.0; 6]; capacity],
             mask: capacity - 1,
             write: 0,
@@ -314,6 +320,8 @@ impl TransientShaper {
         self.gain_high.reset();
         self.link_db = 0.0;
         self.last_gain_db = 0.0;
+        self.shaping_db = 0.0;
+        self.shaping_peak_db = None;
         self.ring.fill([0.0; 6]);
         self.write = 0;
         self.warmth.reset();
@@ -333,6 +341,19 @@ impl TransientShaper {
         self.last_gain_db
     }
 
+    /// The high band's shaping gain at the last hop in dB without Link's loudness
+    /// compensation: 0 when nothing is being shaped, positive for a boost. This is what a
+    /// meter should show; Link's slow term would make it wander off 0 after a run of hits.
+    pub fn last_shaping_gain_db(&self) -> f32 {
+        self.shaping_db
+    }
+
+    /// The shaping gain of largest magnitude over the hops since the last call (the last
+    /// hop's value if none ran), so a bump shorter than a block is not missed.
+    pub fn take_shaping_peak_db(&mut self) -> f32 {
+        self.shaping_peak_db.take().unwrap_or(self.shaping_db)
+    }
+
     fn hop(&mut self, low_db: f32, high_db: f32) {
         let g_low_raw = self
             .derived
@@ -347,6 +368,10 @@ impl TransientShaper {
         self.gain_high
             .set_target(db_to_linear(g_high - compensation));
         self.last_gain_db = g_high - compensation;
+        self.shaping_db = g_high;
+        if self.shaping_peak_db.is_none_or(|p| g_high.abs() > p.abs()) {
+            self.shaping_peak_db = Some(g_high);
+        }
     }
 
     /// Shapes a stereo block in place; `l` and `r` should have equal lengths (the shorter
