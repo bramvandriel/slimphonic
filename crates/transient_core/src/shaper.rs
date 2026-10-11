@@ -1,0 +1,356 @@
+//! The whole shaper: crossover, undelayed detectors, delayed bands, gain ramps, Link,
+//! Drive, Mix, Output and Clip. Detection runs per hop (every `HOP` samples), the audio
+//! path per sample; all state lives in the struct, so blocks and event segments of any
+//! length, even under `HOP`, give the same output as one long block.
+
+use crate::blocks::{bend, detail_curve, BandGain, LevelHop, Signals, Speed, TransientDetector};
+use crate::{ATTACK_CAP_DB, HOP, LOOKAHEAD_MS, SUSTAIN_CAP_DB};
+use crossover::StereoLr4;
+use dynamics_core::db_to_linear;
+use warmth::Warmth;
+use waveshaping::{SoftClipCubic, Waveshaper};
+
+/// Samples processed between the per-sample pass and the Drive/Mix/Output pass; the dry
+/// copy for Mix lives on the stack at this size.
+const CHUNK: usize = 256;
+/// Link's average of the applied gain, in ms.
+const LINK_MS: f32 = 300.0;
+/// Level-follower time constants (ms): the RMS integrator and the fast attack, high / low.
+const RMS_MS: (f32, f32) = (2.0, 10.0);
+const FAST_ATTACK_MS: (f32, f32) = (1.0, 3.0);
+
+/// The 14 plugin parameters in their raw units (the order of the plan's table).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShaperParams {
+    /// -100..100 %
+    pub attack_pct: f32,
+    /// -100..100 %
+    pub sustain_pct: f32,
+    /// 0..100 %
+    pub detail_pct: f32,
+    pub speed: Speed,
+    /// 50..1500 ms
+    pub release_ms: f32,
+    /// -100..100
+    pub attack_curve: f32,
+    /// -100..100
+    pub release_curve: f32,
+    /// 60..1000 Hz
+    pub split_hz: f32,
+    /// 0..100 %
+    pub low_pct: f32,
+    /// 0..100 %
+    pub drive_pct: f32,
+    /// 0..100 %
+    pub mix_pct: f32,
+    /// -12..12 dB
+    pub output_db: f32,
+    pub link: bool,
+    pub clip: bool,
+}
+
+impl Default for ShaperParams {
+    fn default() -> Self {
+        Self {
+            attack_pct: 0.0,
+            sustain_pct: 0.0,
+            detail_pct: 0.0,
+            speed: Speed::Medium,
+            release_ms: 300.0,
+            attack_curve: 0.0,
+            release_curve: 0.0,
+            split_hz: 250.0,
+            low_pct: 50.0,
+            drive_pct: 0.0,
+            mix_pct: 100.0,
+            output_db: 0.0,
+            link: true,
+            clip: false,
+        }
+    }
+}
+
+/// One value clamped into range; a NaN takes the default.
+fn sane(x: f32, lo: f32, hi: f32, default: f32) -> f32 {
+    if x.is_nan() {
+        default
+    } else {
+        x.clamp(lo, hi)
+    }
+}
+
+/// The set of knob values as the audio path uses them.
+#[derive(Clone, Copy)]
+struct Derived {
+    attack: f32,
+    sustain: f32,
+    detail: f32,
+    attack_curve: f32,
+    release_curve: f32,
+    low: f32,
+    drive: f32,
+    dry_gain: f32,
+    wet_gain: f32,
+    out_gain: f32,
+}
+
+impl Derived {
+    fn from(p: &ShaperParams) -> Self {
+        let d = ShaperParams::default();
+        let (dry_gain, wet_gain) =
+            mix_law::dry_wet_gains(sane(p.mix_pct, 0.0, 100.0, d.mix_pct) / 100.0);
+        Self {
+            attack: sane(p.attack_pct, -100.0, 100.0, 0.0) / 100.0,
+            sustain: sane(p.sustain_pct, -100.0, 100.0, 0.0) / 100.0,
+            detail: sane(p.detail_pct, 0.0, 100.0, 0.0) / 100.0,
+            attack_curve: sane(p.attack_curve, -100.0, 100.0, 0.0) / 100.0,
+            release_curve: sane(p.release_curve, -100.0, 100.0, 0.0) / 100.0,
+            low: sane(p.low_pct, 0.0, 100.0, d.low_pct) / 100.0,
+            drive: sane(p.drive_pct, 0.0, 100.0, 0.0) / 100.0,
+            dry_gain,
+            wet_gain,
+            out_gain: db_to_linear(sane(p.output_db, -12.0, 12.0, 0.0)),
+        }
+    }
+
+    /// One band's gain in dB from its detector signals: each stage clamped to its cap, then
+    /// bent inside it.
+    fn stage_gain(&self, s: Signals) -> f32 {
+        let mut g = 0.0;
+        if self.attack != 0.0 {
+            let a = detail_curve(s.attack_db, self.detail);
+            let ga = (self.attack * a).clamp(-ATTACK_CAP_DB, ATTACK_CAP_DB);
+            g += bend(ga, ATTACK_CAP_DB, self.attack_curve);
+        }
+        if self.sustain != 0.0 {
+            let gs = (self.sustain * s.sustain_db).clamp(-SUSTAIN_CAP_DB, SUSTAIN_CAP_DB);
+            g += bend(gs, SUSTAIN_CAP_DB, self.release_curve);
+        }
+        g
+    }
+}
+
+/// Six lanes per delay slot: low L/R, high L/R, input L/R (the dry path for Mix).
+type Slot = [f32; 6];
+
+pub struct TransientShaper {
+    sample_rate: f32,
+    params: ShaperParams,
+    derived: Derived,
+    crossover: StereoLr4,
+    level_low: LevelHop,
+    level_high: LevelHop,
+    detector_low: TransientDetector,
+    detector_high: TransientDetector,
+    gain_low: BandGain,
+    gain_high: BandGain,
+    link_coeff: f32,
+    /// The 300 ms average of the mean applied gain, in dB.
+    link_db: f32,
+    last_gain_db: f32,
+    ring: Vec<Slot>,
+    mask: usize,
+    write: usize,
+    delay: usize,
+    warmth: Warmth,
+    /// The gains the previous chunk ended on, so a change ramps across the next one.
+    dry_prev: f32,
+    wet_prev: f32,
+    out_prev: f32,
+}
+
+impl TransientShaper {
+    pub fn new(sample_rate: f32) -> Self {
+        let params = ShaperParams::default();
+        let derived = Derived::from(&params);
+        let sr = sample_rate.max(8000.0);
+        let hop_rate = sr / HOP as f32;
+        let delay = ((LOOKAHEAD_MS * 0.001 * sr).round() as usize).max(1);
+        let capacity = (delay + 1).next_power_of_two();
+        Self {
+            sample_rate: sr,
+            params,
+            derived,
+            crossover: StereoLr4::new(params.split_hz, sr),
+            level_low: LevelHop::new(RMS_MS.1, sr),
+            level_high: LevelHop::new(RMS_MS.0, sr),
+            detector_low: TransientDetector::new(
+                FAST_ATTACK_MS.1,
+                params.speed,
+                params.release_ms,
+                hop_rate,
+            ),
+            detector_high: TransientDetector::new(
+                FAST_ATTACK_MS.0,
+                params.speed,
+                params.release_ms,
+                hop_rate,
+            ),
+            gain_low: BandGain::new(),
+            gain_high: BandGain::new(),
+            link_coeff: (-1000.0 / (LINK_MS * hop_rate)).exp(),
+            link_db: 0.0,
+            last_gain_db: 0.0,
+            ring: vec![[0.0; 6]; capacity],
+            mask: capacity - 1,
+            write: 0,
+            delay,
+            warmth: Warmth::new(sr),
+            dry_prev: derived.dry_gain,
+            wet_prev: derived.wet_gain,
+            out_prev: derived.out_gain,
+        }
+    }
+
+    /// Rebuilds everything for a new rate (allocates the delay ring: call at activate, not
+    /// from the audio callback) and keeps the parameters.
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        let params = self.params;
+        *self = Self::new(sample_rate);
+        self.set_params(&params);
+        self.reset();
+    }
+
+    /// Cheap when nothing changed; otherwise only what a value feeds is recomputed.
+    pub fn set_params(&mut self, p: &ShaperParams) {
+        if *p == self.params {
+            return;
+        }
+        let old = self.params;
+        self.params = *p;
+        self.derived = Derived::from(p);
+        if p.speed != old.speed || p.release_ms != old.release_ms {
+            let hop_rate = self.sample_rate / HOP as f32;
+            let release = sane(p.release_ms, 50.0, 1500.0, 300.0);
+            self.detector_low
+                .set_times(FAST_ATTACK_MS.1, p.speed, release, hop_rate);
+            self.detector_high
+                .set_times(FAST_ATTACK_MS.0, p.speed, release, hop_rate);
+        }
+        if p.split_hz != old.split_hz {
+            self.crossover
+                .set_frequency(sane(p.split_hz, 60.0, 1000.0, 250.0));
+        }
+    }
+
+    /// Back to the start-up state: silence in the delay, filters, followers, gains.
+    pub fn reset(&mut self) {
+        self.crossover.reset();
+        self.level_low.reset();
+        self.level_high.reset();
+        self.detector_low.reset();
+        self.detector_high.reset();
+        self.gain_low.reset();
+        self.gain_high.reset();
+        self.link_db = 0.0;
+        self.last_gain_db = 0.0;
+        self.ring.fill([0.0; 6]);
+        self.write = 0;
+        self.warmth.reset();
+        self.dry_prev = self.derived.dry_gain;
+        self.wet_prev = self.derived.wet_gain;
+        self.out_prev = self.derived.out_gain;
+    }
+
+    /// The lookahead in samples at the current rate.
+    pub fn latency_samples(&self) -> u32 {
+        self.delay as u32
+    }
+
+    /// The high band's gain at the last hop in dB, Link's compensation included (a boost is
+    /// positive).
+    pub fn last_gain_db(&self) -> f32 {
+        self.last_gain_db
+    }
+
+    fn hop(&mut self, low_db: f32, high_db: f32) {
+        let g_low_raw = self
+            .derived
+            .stage_gain(self.detector_low.process_hop(low_db));
+        let g_high = self
+            .derived
+            .stage_gain(self.detector_high.process_hop(high_db));
+        let g_low = self.derived.low * g_low_raw;
+        self.link_db += (1.0 - self.link_coeff) * (0.5 * (g_low + g_high) - self.link_db);
+        let compensation = if self.params.link { self.link_db } else { 0.0 };
+        self.gain_low.set_target(db_to_linear(g_low - compensation));
+        self.gain_high
+            .set_target(db_to_linear(g_high - compensation));
+        self.last_gain_db = g_high - compensation;
+    }
+
+    /// Shapes a stereo block in place; `l` and `r` should have equal lengths (the shorter
+    /// decides).
+    pub fn process_stereo(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len().min(r.len());
+        let (mut l, mut r) = (&mut l[..n], &mut r[..n]);
+        while !l.is_empty() {
+            let take = l.len().min(CHUNK);
+            let (cl, rest_l) = l.split_at_mut(take);
+            let (cr, rest_r) = r.split_at_mut(take);
+            self.process_chunk(cl, cr);
+            l = rest_l;
+            r = rest_r;
+        }
+    }
+
+    fn process_chunk(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let mut dry_l = [0.0f32; CHUNK];
+        let mut dry_r = [0.0f32; CHUNK];
+        for i in 0..l.len() {
+            let (xl, xr) = (l[i], r[i]);
+            let (lo_l, hi_l) = self.crossover.l.split(xl);
+            let (lo_r, hi_r) = self.crossover.r.split(xr);
+            let low_db = self.level_low.push(0.5 * (lo_l + lo_r));
+            let high_db = self.level_high.push(0.5 * (hi_l + hi_r));
+            if let (Some(lo), Some(hi)) = (low_db, high_db) {
+                self.hop(lo, hi);
+            }
+            self.ring[self.write & self.mask] = [lo_l, lo_r, hi_l, hi_r, xl, xr];
+            let d = self.ring[self.write.wrapping_sub(self.delay) & self.mask];
+            self.write = self.write.wrapping_add(1);
+            let (gl, gh) = (self.gain_low.advance(), self.gain_high.advance());
+            l[i] = d[0] * gl + d[2] * gh;
+            r[i] = d[1] * gl + d[3] * gh;
+            dry_l[i] = d[4];
+            dry_r[i] = d[5];
+        }
+        self.warmth.process_stereo(l, r, self.derived.drive);
+        self.finish(l, r, &dry_l, &dry_r);
+    }
+
+    /// Mix, Output and Clip; the three gains ramp linearly across the chunk.
+    fn finish(&mut self, l: &mut [f32], r: &mut [f32], dry_l: &[f32], dry_r: &[f32]) {
+        let d = self.derived;
+        let inv = 1.0 / l.len() as f32;
+        let (mut dg, mut wg, mut og) = (self.dry_prev, self.wet_prev, self.out_prev);
+        let (sd, sw, so) = (
+            (d.dry_gain - dg) * inv,
+            (d.wet_gain - wg) * inv,
+            (d.out_gain - og) * inv,
+        );
+        let clip = self.params.clip;
+        for i in 0..l.len() {
+            dg += sd;
+            wg += sw;
+            og += so;
+            let (mut yl, mut yr) = (
+                (l[i] * wg + dry_l[i] * dg) * og,
+                (r[i] * wg + dry_r[i] * dg) * og,
+            );
+            if clip {
+                yl = soft_clip(yl);
+                yr = soft_clip(yr);
+            }
+            l[i] = yl;
+            r[i] = yr;
+        }
+        (self.dry_prev, self.wet_prev, self.out_prev) = (d.dry_gain, d.wet_gain, d.out_gain);
+    }
+}
+
+/// The cubic soft clip with its ceiling moved from 2/3 to exactly 1.0.
+#[inline]
+fn soft_clip(x: f32) -> f32 {
+    1.5 * SoftClipCubic.eval(x / 1.5)
+}

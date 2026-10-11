@@ -10,10 +10,12 @@
 //! the leading edge. `blocks` holds the small pieces, `shaper` the chain.
 
 mod blocks;
+mod shaper;
 
 pub use blocks::{
     bend, detail_curve, AsymOnePole, BandGain, LevelHop, Signals, Speed, TransientDetector,
 };
+pub use shaper::{ShaperParams, TransientShaper};
 
 /// Samples per detector hop (fixed in samples: 167 us at 48 kHz).
 pub const HOP: usize = 8;
@@ -31,3 +33,5 @@ pub const DETAIL_EPS_DB: f32 = 1.5;
 pub const ATTACK_CAP_DB: f32 = 15.0;
 pub const SUSTAIN_CAP_DB: f32 = 24.0;
 
+#[cfg(test)]
+mod tests;

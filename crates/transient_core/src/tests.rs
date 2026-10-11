@@ -1,0 +1,635 @@
+use super::*;
+use std::f32::consts::TAU;
+use xorshift::XorShift64Star;
+
+#[global_allocator]
+static ALLOCATOR: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
+
+const SR: f32 = 48_000.0;
+/// Where the (first) hit starts in the synthetic scenes, in samples.
+const HIT_AT: usize = 24_000;
+
+fn ms(m: f32) -> usize {
+    (m * 0.001 * SR) as usize
+}
+
+fn noise(rng: &mut XorShift64Star) -> f32 {
+    rng.next_f32() * 2.0 - 1.0
+}
+
+/// A stationary noise pad of amplitude `pad` with hits of the given (start, amplitude):
+/// noise under a 5 ms exponential decay. Mono (left = right).
+fn scene(seconds: f32, pad: f32, hits: &[(usize, f32)]) -> Vec<f32> {
+    let mut rng = XorShift64Star::new(0x5eed);
+    let n = (seconds * SR) as usize;
+    let mut x: Vec<f32> = (0..n).map(|_| pad * noise(&mut rng)).collect();
+    for &(start, amp) in hits {
+        for k in 0..ms(60.0) {
+            if let Some(v) = x.get_mut(start + k) {
+                *v += amp * noise(&mut rng) * (-(k as f32) / (0.005 * SR)).exp();
+            }
+        }
+    }
+    x
+}
+
+/// The standard scene: a hit at amplitude 1.0 over a pad 30 dB below it, scaled whole.
+fn standard_scene(scale_db: f32) -> Vec<f32> {
+    let g = 10f32.powf(scale_db / 20.0);
+    scene(1.5, 0.0316, &[(HIT_AT, 1.0)])
+        .into_iter()
+        .map(|v| v * g)
+        .collect()
+}
+
+struct Run {
+    out: Vec<f32>,
+    /// `last_gain_db` after every hop.
+    gain: Vec<f32>,
+}
+
+fn run_with(params: ShaperParams, input: &[f32]) -> Run {
+    let mut s = TransientShaper::new(SR);
+    s.set_params(&params);
+    let mut l = input.to_vec();
+    let mut r = input.to_vec();
+    let mut gain = Vec::new();
+    for (cl, cr) in l.chunks_mut(HOP).zip(r.chunks_mut(HOP)) {
+        s.process_stereo(cl, cr);
+        gain.push(s.last_gain_db());
+    }
+    Run { out: l, gain }
+}
+
+fn p(f: impl FnOnce(&mut ShaperParams)) -> ShaperParams {
+    let mut q = ShaperParams::default();
+    f(&mut q);
+    q
+}
+
+fn rms_db(x: &[f32]) -> f32 {
+    let ms = x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len().max(1) as f64;
+    (10.0 * (ms + 1e-30).log10()) as f32
+}
+
+/// Output level change in dB over `[from, from + len)` of the input, the output read one
+/// lookahead later.
+fn change_db(run: &Run, input: &[f32], from: usize, len: usize) -> f32 {
+    let d = TransientShaper::new(SR).latency_samples() as usize;
+    rms_db(&run.out[from + d..from + d + len]) - rms_db(&input[from..from + len])
+}
+
+#[test]
+fn latency_is_the_lookahead_in_samples() {
+    assert_eq!(TransientShaper::new(48_000.0).latency_samples(), 72);
+    assert_eq!(TransientShaper::new(96_000.0).latency_samples(), 144);
+}
+
+/// Largest gain difference between the 0 dB scene and the same scene scaled by `scale_db`,
+/// over the hops after start-up where the scaled scene sits above the floor's fade (the
+/// floor, by design, is the one level dependence). Link is off: it averages the gain, which
+/// the missing floor-faded hops would shift.
+fn level_dependence_db(scale_db: f32, attack: f32, sustain: f32) -> (f32, usize) {
+    let params = p(|q| {
+        q.attack_pct = attack;
+        q.sustain_pct = sustain;
+        q.link = false;
+    });
+    let reference = standard_scene(0.0);
+    let scaled = standard_scene(scale_db);
+    let (a, b) = (run_with(params, &reference), run_with(params, &scaled));
+    let mut meter = LevelHop::new(2.0, SR);
+    let mut worst = 0.0f32;
+    let mut compared = 0;
+    for (hop, chunk) in scaled.chunks(HOP).enumerate() {
+        let level = chunk
+            .iter()
+            .filter_map(|&v| meter.push(v))
+            .last()
+            .unwrap_or(-120.0);
+        if hop * HOP < ms(250.0) || level < -69.5 {
+            continue;
+        }
+        compared += 1;
+        worst = worst.max((a.gain[hop] - b.gain[hop]).abs());
+    }
+    (worst, compared)
+}
+
+#[test]
+fn the_same_scene_at_0_and_minus_40_db_gets_the_same_gain_curve_within_0_2_db() {
+    let (worst, compared) = level_dependence_db(-40.0, 100.0, 100.0);
+    assert!(compared > 50, "{compared}");
+    assert!(worst < 0.2, "{worst}");
+}
+
+#[test]
+fn the_same_scene_at_0_and_minus_60_db_gets_the_same_gain_curve_within_0_2_db() {
+    let (worst, compared) = level_dependence_db(-60.0, 100.0, 100.0);
+    assert!(compared > 10, "{compared}");
+    assert!(worst < 0.2, "{worst}");
+}
+
+#[test]
+fn attack_plus_100_raises_the_first_10_ms_rms_by_at_least_6_db_and_leaves_the_pad_after_200_ms_within_0_3_db(
+) {
+    let x = standard_scene(0.0);
+    let run = run_with(p(|q| q.attack_pct = 100.0), &x);
+    let rise = change_db(&run, &x, HIT_AT, ms(10.0));
+    assert!(rise >= 6.0, "{rise}");
+    let pad = change_db(&run, &x, HIT_AT + ms(200.0), ms(100.0));
+    assert!(pad.abs() <= 0.3, "{pad}");
+}
+
+#[test]
+fn attack_minus_100_lowers_the_first_10_ms_rms_by_at_least_6_db() {
+    let x = standard_scene(0.0);
+    let run = run_with(p(|q| q.attack_pct = -100.0), &x);
+    let fall = change_db(&run, &x, HIT_AT, ms(10.0));
+    assert!(fall <= -6.0, "{fall}");
+}
+
+#[test]
+fn a_boost_lands_on_the_peak_sample() {
+    let x = standard_scene(0.0);
+    let d = TransientShaper::new(SR).latency_samples() as usize;
+    let peak = (HIT_AT..HIT_AT + ms(20.0))
+        .max_by(|&a, &b| x[a].abs().total_cmp(&x[b].abs()))
+        .unwrap();
+    let at_peak = |run: &Run| 20.0 * (run.out[peak + d].abs() / x[peak].abs()).log10();
+    let up = at_peak(&run_with(p(|q| q.attack_pct = 100.0), &x));
+    assert!(up >= 3.0, "boost on the peak sample: {up} dB");
+    let down = at_peak(&run_with(p(|q| q.attack_pct = -100.0), &x));
+    assert!(down <= -6.0, "cut on the peak sample: {down} dB");
+}
+
+#[test]
+fn sustain_plus_100_raises_100_to_300_ms_after_the_hit_and_minus_100_lowers_it_with_the_first_5_ms_within_0_5_db(
+) {
+    let x = standard_scene(0.0);
+    let up = run_with(p(|q| q.sustain_pct = 100.0), &x);
+    let down = run_with(p(|q| q.sustain_pct = -100.0), &x);
+    let (from, len) = (HIT_AT + ms(100.0), ms(200.0));
+    let raised = change_db(&up, &x, from, len);
+    let lowered = change_db(&down, &x, from, len);
+    assert!(raised >= 3.0, "{raised}");
+    assert!(lowered <= -3.0, "{lowered}");
+    for run in [&up, &down] {
+        let head = change_db(run, &x, HIT_AT, ms(5.0));
+        assert!(head.abs() <= 0.5, "{head}");
+    }
+}
+
+#[test]
+fn detail_100_brings_a_minus_20_db_hits_gain_closer_to_the_0_db_hits() {
+    // The small hit is 20 dB under the big one; the pad sits between them.
+    let x = scene(2.5, 0.1, &[(HIT_AT, 1.0), (HIT_AT + ms(1000.0), 0.1 * 3.0)]);
+    let peak = |gain: &[f32], from: usize| {
+        gain[from / HOP..(from + ms(30.0)) / HOP]
+            .iter()
+            .fold(0.0f32, |m, g| m.max(g.abs()))
+    };
+    let gap = |detail: f32| {
+        let run = run_with(
+            p(|q| {
+                q.attack_pct = 100.0;
+                q.detail_pct = detail;
+                q.link = false;
+            }),
+            &x,
+        );
+        (peak(&run.gain, HIT_AT) - peak(&run.gain, HIT_AT + ms(1000.0))).abs()
+    };
+    let (flat, detailed) = (gap(0.0), gap(100.0));
+    assert!(flat > 1.0, "the control must differ: {flat}");
+    assert!(detailed < flat, "{detailed} !< {flat}");
+}
+
+#[test]
+fn curves_are_monotone_and_zero_is_identity() {
+    let x = standard_scene(0.0);
+    for which in 0..2 {
+        let peaks: Vec<f32> = [-100.0f32, -50.0, 0.0, 50.0, 100.0]
+            .iter()
+            .map(|&c| {
+                let run = run_with(
+                    p(|q| {
+                        q.link = false;
+                        if which == 0 {
+                            q.attack_pct = 30.0;
+                            q.attack_curve = c;
+                        } else {
+                            q.sustain_pct = 30.0;
+                            q.release_curve = c;
+                        }
+                    }),
+                    &x,
+                );
+                run.gain.iter().map(|g| g.abs()).sum::<f32>()
+            })
+            .collect();
+        assert!(
+            peaks.windows(2).all(|w| w[1] <= w[0] + 1e-3),
+            "{which}: {peaks:?}"
+        );
+        assert!(
+            peaks[0] > peaks[4],
+            "{which}: the curve must act: {peaks:?}"
+        );
+    }
+    // Zero is the unbent mapping: the curve value written as 0 changes nothing.
+    let a = run_with(p(|q| q.attack_pct = 30.0), &x);
+    let b = run_with(
+        p(|q| {
+            q.attack_pct = 30.0;
+            q.attack_curve = 0.0;
+            q.release_curve = 0.0;
+        }),
+        &x,
+    );
+    assert_eq!(a.out, b.out);
+}
+
+#[test]
+fn silence_gives_unity_gain() {
+    let run = run_with(
+        p(|q| {
+            q.attack_pct = 100.0;
+            q.sustain_pct = 100.0;
+        }),
+        &vec![0.0; 24_000],
+    );
+    assert!(run.out.iter().all(|v| *v == 0.0));
+    assert!(run.gain.iter().all(|g| *g == 0.0));
+}
+
+fn tone(freq: f32, seconds: f32) -> Vec<f32> {
+    (0..(seconds * SR) as usize)
+        .map(|i| 0.5 * (TAU * freq * i as f32 / SR).sin())
+        .collect()
+}
+
+#[test]
+fn steady_tones_give_unity_gain() {
+    for (freq, tolerance) in [(1000.0f32, 0.02f32), (40.0, 0.1), (60.0, 0.1), (100.0, 0.1)] {
+        let x = tone(freq, 4.0);
+        for (attack, sustain) in [(100.0, 100.0), (-100.0, -100.0)] {
+            let run = run_with(
+                p(|q| {
+                    q.attack_pct = attack;
+                    q.sustain_pct = sustain;
+                    q.low_pct = 100.0;
+                }),
+                &x,
+            );
+            let from = x.len() - 48_000;
+            let change = change_db(&run, &x, from - 100, 48_000);
+            assert!(
+                change.abs() <= tolerance,
+                "{freq} Hz at {attack}/{sustain}: {change} dB"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_hit_below_the_floor_is_not_shaped() {
+    // The whole scene at -95 dBFS.
+    let x = standard_scene(-95.0);
+    let run = run_with(
+        p(|q| {
+            q.attack_pct = 100.0;
+            q.sustain_pct = 100.0;
+        }),
+        &x,
+    );
+    assert!(
+        run.gain.iter().all(|g| g.abs() < 0.05),
+        "{:?}",
+        run.gain.iter().cloned().fold(0.0, f32::max)
+    );
+}
+
+#[test]
+fn low_0_leaves_a_60_hz_thump_within_0_05_db_while_an_8_khz_tick_is_shaped() {
+    let n = 48_000;
+    let mut thump = vec![0.0f32; n];
+    let mut tick = vec![0.0f32; n];
+    for k in 0..ms(300.0) {
+        let t = k as f32 / SR;
+        let fade = (0.5 - 0.5 * (TAU * 0.5 * (k as f32 / ms(20.0) as f32).min(1.0)).cos()).min(1.0);
+        thump[HIT_AT / 2 + k] = 0.8 * fade * (TAU * 60.0 * t).sin() * (-t / 0.08).exp();
+    }
+    for k in 0..ms(20.0) {
+        let t = k as f32 / SR;
+        tick[HIT_AT / 2 + k] = 0.5 * (TAU * 8000.0 * t).sin() * (-t / 0.002).exp();
+    }
+    let params = p(|q| {
+        q.attack_pct = 100.0;
+        q.sustain_pct = 100.0;
+        q.low_pct = 0.0;
+        q.link = false;
+    });
+    let thump_change = change_db(
+        &run_with(params, &thump),
+        &thump,
+        HIT_AT / 2 - 200,
+        ms(500.0),
+    );
+    assert!(thump_change.abs() <= 0.05, "{thump_change}");
+    let tick_change = change_db(&run_with(params, &tick), &tick, HIT_AT / 2 - 200, ms(500.0));
+    assert!(tick_change.abs() >= 1.0, "{tick_change}");
+}
+
+#[test]
+fn link_holds_a_burst_loop_within_1_5_db_over_its_last_2_s() {
+    // Link holds the *mean applied gain in dB* near 0 (not the energy, which a sparse
+    // loop's boosted hits dominate): the mean of the high band's gain over the last 2 s.
+    let hits: Vec<(usize, f32)> = (0..24).map(|i| (i * ms(250.0) + 2000, 1.0)).collect();
+    let x = scene(6.0, 0.02, &hits);
+    let mean_gain = |link: bool| {
+        let run = run_with(
+            p(|q| {
+                q.attack_pct = 100.0;
+                q.link = link;
+            }),
+            &x,
+        );
+        let tail = &run.gain[run.gain.len() - 2 * 48_000 / HOP..];
+        tail.iter().sum::<f32>() / tail.len() as f32
+    };
+    let linked = mean_gain(true);
+    assert!(linked.abs() <= 1.5, "{linked}");
+    let free = mean_gain(false);
+    assert!(
+        free > linked.abs() + 0.5,
+        "link must act: {free} vs {linked}"
+    );
+}
+
+#[test]
+fn segments_of_any_length_match_one_long_block() {
+    let x = standard_scene(0.0);
+    let params = p(|q| {
+        q.attack_pct = 80.0;
+        q.sustain_pct = 40.0;
+        q.detail_pct = 50.0;
+    });
+    let whole = run_with(params, &x).out;
+    for seg in [1usize, 3, 7, 8, 9, 100, 257] {
+        let mut s = TransientShaper::new(SR);
+        s.set_params(&params);
+        let mut l = x.clone();
+        let mut r = x.clone();
+        for (cl, cr) in l.chunks_mut(seg).zip(r.chunks_mut(seg)) {
+            s.process_stereo(cl, cr);
+        }
+        assert_eq!(l, whole, "segments of {seg}");
+    }
+}
+
+#[test]
+fn reset_returns_to_the_start_up_state() {
+    let x = standard_scene(0.0);
+    let params = p(|q| {
+        q.attack_pct = 100.0;
+        q.sustain_pct = 100.0;
+    });
+    let first = run_with(params, &x).out;
+    let mut s = TransientShaper::new(SR);
+    s.set_params(&params);
+    let (mut a, mut b) = (x.clone(), x.clone());
+    s.process_stereo(&mut a, &mut b);
+    s.reset();
+    let (mut a, mut b) = (x.clone(), x.clone());
+    s.process_stereo(&mut a, &mut b);
+    assert_eq!(a, first);
+}
+
+#[test]
+fn mix_0_is_the_delayed_input_and_clip_stays_under_0_dbfs() {
+    let x = standard_scene(0.0);
+    let run = run_with(
+        p(|q| {
+            q.attack_pct = 100.0;
+            q.mix_pct = 0.0;
+        }),
+        &x,
+    );
+    let d = TransientShaper::new(SR).latency_samples() as usize;
+    // The mix gain ramps in from its start-up value, which already is mix 0.
+    assert_eq!(&run.out[d..], &x[..x.len() - d]);
+    let loud: Vec<f32> = x.iter().map(|v| v * 8.0).collect();
+    let run = run_with(p(|q| q.clip = true), &loud);
+    let peak = run.out.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(peak <= 1.0 && peak > 0.95, "{peak}");
+}
+
+#[test]
+fn process_never_allocates() {
+    let x = standard_scene(0.0);
+    let mut s = TransientShaper::new(SR);
+    let mut l = x.clone();
+    let mut r = x.clone();
+    s.process_stereo(&mut l[..1000], &mut r[..1000]);
+    let (allocs, frees) = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    let mut at = 1000;
+    for (i, seg) in [5usize, 300, 1, 8192, 77, 600]
+        .iter()
+        .cycle()
+        .take(40)
+        .enumerate()
+    {
+        let end = (at + seg).min(l.len());
+        s.set_params(&p(|q| {
+            q.attack_pct = (i as f32 * 7.0) % 100.0;
+            q.drive_pct = 30.0;
+            q.split_hz = 200.0 + i as f32 * 10.0;
+            q.speed = Speed::Soft;
+            q.clip = i % 2 == 0;
+        }));
+        s.process_stereo(&mut l[at..end], &mut r[at..end]);
+        at = if end >= l.len() { 0 } else { end };
+        s.last_gain_db();
+    }
+    s.reset();
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs);
+    assert_eq!(alloc_counter::thread_free_count(), frees);
+}
+
+#[test]
+#[ignore]
+fn bench_shaper_vs_compressor() {
+    use dynamics_core::{DynamicsProcessor, GainMode};
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let profile = std::process::Command::new("powerprofilesctl")
+        .arg("get")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|_| "unknown".into());
+    let frames = 1 << 20;
+    let x = scene(
+        frames as f32 / SR,
+        0.05,
+        &[(HIT_AT, 0.8), (HIT_AT * 5, 0.8)],
+    );
+    let mut shaper = TransientShaper::new(SR);
+    shaper.set_params(&p(|q| {
+        q.attack_pct = 60.0;
+        q.sustain_pct = 40.0;
+    }));
+    let mut comp = DynamicsProcessor::new(GainMode::Compress, SR);
+    let (mut best_s, mut best_c) = (f64::MAX, f64::MAX);
+    for _ in 0..5 {
+        let mut l = x.clone();
+        let mut r = x.clone();
+        let t = Instant::now();
+        for (cl, cr) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+            shaper.process_stereo(cl, cr);
+        }
+        best_s = best_s.min(t.elapsed().as_secs_f64());
+        black_box(&l);
+        let t = Instant::now();
+        let mut acc = 0.0f32;
+        for v in &x {
+            let (gl, gr) = comp.process_stereo(*v, *v);
+            acc += gl.gain_linear * v + gr.gain_linear * v;
+        }
+        best_c = best_c.min(t.elapsed().as_secs_f64());
+        black_box(acc);
+    }
+    let (ns_s, ns_c) = (best_s * 1e9 / frames as f64, best_c * 1e9 / frames as f64);
+    println!(
+        "power profile {profile}: shaper {ns_s:.1} ns/frame, compressor {ns_c:.1} ns/frame, ratio {:.2}x",
+        ns_s / ns_c
+    );
+}
+
+fn stick_clicks(seconds: f32) -> Vec<f32> {
+    // Sharp clicks (0.5 ms decay) every 0.5 s over a quiet pad: the lookahead's test.
+    let hits: Vec<(usize, f32)> = (0..(seconds * 2.0) as usize)
+        .map(|i| (i * ms(500.0) + 3000, 0.9))
+        .collect();
+    let mut rng = XorShift64Star::new(7);
+    let mut x = scene(seconds, 0.01, &[]);
+    for (start, amp) in hits {
+        for k in 0..ms(12.0) {
+            x[start + k] += amp * noise(&mut rng) * (-(k as f32) / (0.0005 * SR)).exp();
+        }
+    }
+    x
+}
+
+/// Writes the listening files into `target/live/` for Bram to judge by ear.
+#[test]
+#[ignore]
+fn write_listening_file() {
+    let dir = std::path::Path::new("target/live");
+    std::fs::create_dir_all(dir).unwrap();
+    // A small loop: kick-like thump, snare-like noise burst, hat ticks, over a soft pad.
+    let n = (4.0 * SR) as usize;
+    let mut rng = XorShift64Star::new(99);
+    let mut song: Vec<f32> = (0..n).map(|_| 0.01 * noise(&mut rng)).collect();
+    for beat in 0..8 {
+        let at = beat * ms(500.0) + 2000;
+        for k in 0..ms(250.0) {
+            let t = k as f32 / SR;
+            if beat % 2 == 0 {
+                song[at + k] +=
+                    0.7 * (TAU * (50.0 + 60.0 * (-t / 0.02).exp()) * t).sin() * (-t / 0.09).exp();
+            } else {
+                song[at + k] += 0.6 * noise(&mut rng) * (-t / 0.05).exp();
+            }
+            if k < ms(30.0) {
+                song[at + ms(250.0) + k] += 0.25 * (TAU * 8000.0 * t).sin() * (-t / 0.004).exp();
+            }
+        }
+    }
+    let clicks = stick_clicks(4.0);
+    let write = |name: &str, params: ShaperParams, input: &[f32]| {
+        let run = run_with(params, input);
+        let mut inter = Vec::with_capacity(run.out.len() * 2);
+        for v in &run.out {
+            inter.push(*v);
+            inter.push(*v);
+        }
+        wav_writer::write_wav_f32(&dir.join(name), 2, SR as u32, &inter).unwrap();
+    };
+    write("transient_dry.wav", ShaperParams::default(), &song);
+    write(
+        "transient_attack_plus100.wav",
+        p(|q| q.attack_pct = 100.0),
+        &song,
+    );
+    write(
+        "transient_attack_minus100.wav",
+        p(|q| q.attack_pct = -100.0),
+        &song,
+    );
+    write(
+        "transient_sustain_plus100.wav",
+        p(|q| q.sustain_pct = 100.0),
+        &song,
+    );
+    write(
+        "transient_sustain_minus100.wav",
+        p(|q| q.sustain_pct = -100.0),
+        &song,
+    );
+    write(
+        "transient_detail100_attack_plus100.wav",
+        p(|q| {
+            q.attack_pct = 100.0;
+            q.detail_pct = 100.0;
+        }),
+        &song,
+    );
+    for (name, speed) in [
+        ("sharp", Speed::Sharp),
+        ("medium", Speed::Medium),
+        ("soft", Speed::Soft),
+    ] {
+        write(
+            &format!("transient_speed_{name}_attack_plus100.wav"),
+            p(|q| {
+                q.attack_pct = 100.0;
+                q.speed = speed;
+            }),
+            &song,
+        );
+    }
+    for (name, c) in [("sharp", -100.0), ("soft", 100.0)] {
+        write(
+            &format!("transient_attack_curve_{name}_attack_plus60.wav"),
+            p(|q| {
+                q.attack_pct = 60.0;
+                q.attack_curve = c;
+            }),
+            &song,
+        );
+        write(
+            &format!("transient_release_curve_{name}_sustain_plus60.wav"),
+            p(|q| {
+                q.sustain_pct = 60.0;
+                q.release_curve = c;
+            }),
+            &song,
+        );
+    }
+    write("transient_clicks_dry.wav", ShaperParams::default(), &clicks);
+    write(
+        "transient_clicks_attack_minus100_lookahead.wav",
+        p(|q| q.attack_pct = -100.0),
+        &clicks,
+    );
+    write(
+        "transient_clicks_attack_plus100_lookahead.wav",
+        p(|q| q.attack_pct = 100.0),
+        &clicks,
+    );
+}
