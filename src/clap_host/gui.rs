@@ -194,6 +194,14 @@ impl ClapGui {
         if self.last_size == Some((width, height)) {
             return self.last_applied_size;
         }
+        // Already that size (the first open sizes the wrapper from
+        // `get_size`): nothing to ask. OB-Xf answers `adjust_size` with its
+        // next zoom step even for its own current size, and grew past the
+        // window it had been given.
+        let current = self.last_applied_size.or(self.native_size);
+        if current == Some((width, height)) {
+            return current;
+        }
         let gui_ext = self.gui_ext?;
         // The spec requires `adjust_size()` first and `set_size()` with
         // exactly that result; skipping it made size-constrained plugins
@@ -202,6 +210,14 @@ impl ClapGui {
         let (adjusted_w, adjusted_h) = self
             .adjust_size(plugin_ptr, width, height)
             .unwrap_or((width, height));
+        // `adjust_size` must fit inside the request; OB-Xf answers with a
+        // larger zoom step (1326x1026 -> 2432x1218), which would overflow the
+        // window and get cropped. Keep the current size instead.
+        if adjusted_w > width || adjusted_h > height {
+            self.last_size = Some((width, height));
+            self.last_applied_size = current;
+            return current;
+        }
         let ok = unsafe {
             let gui = &*gui_ext;
             (gui.set_size)(plugin_ptr, adjusted_w, adjusted_h)
