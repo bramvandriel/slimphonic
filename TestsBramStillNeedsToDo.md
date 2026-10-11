@@ -1527,3 +1527,14 @@ WAVs: `target/live/triadic-unison/{before,after}/`.
 - [ ] Ear: Transient length at 3 ms on a snare = the old Sharp; 8 ms = the
   old Medium; 20 ms = Soft. Automation lanes and the generic panel show
   the new names.
+
+## Drum Kit sample drop no longer falls through (2026-10-11, evening)
+
+- [ ] Drum Kit editor over the Tracks pane (over a Samples lane and over
+  the empty area below the last track): drag a sample onto a pad; the
+  pad loads and nothing appears underneath; the lane and the new-track
+  zone do not light up while the cursor is over the editor.
+- [ ] Move the editor off the lanes: a drop on a lane or on the empty area
+  still creates the clip or track as before.
+- [ ] Editor open, drop just outside its edge: lands on the lane. A drop
+  onto another instrument's editor still loads there once.
