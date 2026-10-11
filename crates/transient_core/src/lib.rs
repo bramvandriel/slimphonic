@@ -10,11 +10,13 @@
 //! the leading edge. `blocks` holds the small pieces, `shaper` the chain.
 
 mod blocks;
+pub mod drum_punch;
 mod shaper;
 
 pub use blocks::{
     bend, detail_curve, AsymOnePole, BandGain, LevelHop, Signals, Speed, TransientDetector,
 };
+pub use drum_punch::{drum_punch_params, DrumPunch};
 pub use shaper::{ShaperParams, TransientShaper};
 
 /// Samples per detector hop (fixed in samples: 167 us at 48 kHz).

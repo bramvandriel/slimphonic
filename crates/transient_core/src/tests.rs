@@ -633,3 +633,178 @@ fn write_listening_file() {
         &clicks,
     );
 }
+
+fn drum_run(amount: f32, input: &[f32]) -> Vec<f32> {
+    let mut d = DrumPunch::new(SR);
+    d.set_amount(amount);
+    let mut l = input.to_vec();
+    let mut r = input.to_vec();
+    for (cl, cr) in l.chunks_mut(HOP).zip(r.chunks_mut(HOP)) {
+        d.process_stereo(cl, cr);
+    }
+    l
+}
+
+#[test]
+fn neutral_is_the_fixed_base_with_every_stage_at_zero() {
+    let q = drum_punch_params(0.5);
+    let base = ShaperParams {
+        speed: Speed::Sharp,
+        release_ms: 150.0,
+        split_hz: 150.0,
+        low_pct: 60.0,
+        ..ShaperParams::default()
+    };
+    assert_eq!(q, base);
+    assert_eq!(drum_punch_params(f32::NAN), base);
+    for v in [
+        q.attack_pct,
+        q.sustain_pct,
+        q.detail_pct,
+        q.attack_curve,
+        q.release_curve,
+    ] {
+        assert_eq!(v, 0.0);
+    }
+}
+
+#[test]
+fn the_endpoints_match_the_table() {
+    let hi = drum_punch_params(1.0);
+    assert_eq!(hi.attack_pct, 100.0);
+    assert_eq!(hi.sustain_pct, -40.0);
+    assert_eq!(hi.detail_pct, 60.0);
+    assert_eq!(hi.attack_curve, -30.0);
+    assert_eq!((hi.release_ms, hi.speed), (150.0, Speed::Sharp));
+    let lo = drum_punch_params(0.0);
+    assert_eq!(lo.attack_pct, -100.0);
+    assert_eq!(lo.sustain_pct, 25.0);
+    assert_eq!(lo.detail_pct, 0.0);
+    assert_eq!(lo.attack_curve, 40.0);
+    assert_eq!((lo.release_ms, lo.speed), (250.0, Speed::Medium));
+    assert_eq!(drum_punch_params(7.0), hi);
+    assert_eq!(drum_punch_params(-3.0), lo);
+    for q in [hi, lo] {
+        assert_eq!(
+            (q.split_hz, q.low_pct, q.mix_pct, q.drive_pct),
+            (150.0, 60.0, 100.0, 0.0)
+        );
+        assert!(q.link && !q.clip && q.output_db == 0.0 && q.release_curve == 0.0);
+    }
+}
+
+#[test]
+fn attack_is_monotone_in_the_knob() {
+    let mut prev = f32::NEG_INFINITY;
+    for i in 0..=100 {
+        let a = drum_punch_params(i as f32 / 100.0).attack_pct;
+        assert!(a >= prev, "{i}: {a} < {prev}");
+        prev = a;
+    }
+}
+
+/// The LR4 split's low + high is an all-pass (flat magnitude, a phase turn around the split
+/// frequency), so neutral equals the input through that crossover, delayed: every other stage
+/// is exactly unity.
+#[test]
+fn half_is_bypass_up_to_the_lookahead_delay() {
+    let x = standard_scene(0.0);
+    let y = drum_run(0.5, &x);
+    let d = DrumPunch::new(SR).latency_samples() as usize;
+    let mut xo = crossover::Lr4Crossover::new(150.0, SR);
+    let allpassed: Vec<f32> = x
+        .iter()
+        .map(|v| {
+            let (lo, hi) = xo.split(*v);
+            lo + hi
+        })
+        .collect();
+    let worst = (ms(250.0)..x.len())
+        .map(|i| (y[i] - allpassed[i - d]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 1e-6, "{worst}");
+    // And the level is untouched: the all-pass keeps the energy.
+    let drift = (rms_db(&y[ms(250.0)..]) - rms_db(&x[ms(250.0) - d..x.len() - d])).abs();
+    assert!(drift < 0.05, "{drift}");
+}
+
+#[test]
+fn one_raises_a_hits_first_10_ms_by_at_least_6_db_and_zero_lowers_it() {
+    let x = standard_scene(0.0);
+    let d = DrumPunch::new(SR).latency_samples() as usize;
+    let change = |amount: f32| {
+        let y = drum_run(amount, &x);
+        rms_db(&y[HIT_AT + d..HIT_AT + d + ms(10.0)]) - rms_db(&x[HIT_AT..HIT_AT + ms(10.0)])
+    };
+    let up = change(1.0);
+    let down = change(0.0);
+    assert!(up >= 6.0, "{up}");
+    assert!(down < -1.0, "{down}");
+}
+
+#[test]
+fn drum_punch_never_allocates() {
+    let x = standard_scene(0.0);
+    let mut d = DrumPunch::new(SR);
+    let mut l = x.clone();
+    let mut r = x.clone();
+    d.process_stereo(&mut l[..1000], &mut r[..1000]);
+    let (allocs, frees) = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    let mut at = 1000;
+    for (i, seg) in [5usize, 300, 1, 8192, 77]
+        .iter()
+        .cycle()
+        .take(30)
+        .enumerate()
+    {
+        let end = (at + seg).min(l.len());
+        d.set_amount((i % 11) as f32 / 10.0);
+        d.process_stereo(&mut l[at..end], &mut r[at..end]);
+        at = if end >= l.len() { 0 } else { end };
+        d.last_gain_db();
+    }
+    d.reset();
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs);
+    assert_eq!(alloc_counter::thread_free_count(), frees);
+}
+
+/// A synthetic kit in a two-bar pattern at 120 BPM (4 s): kick on 1 and 3, snare on 2 and 4,
+/// a hat tick on every off-beat eighth. The Drum Kit's factory samples are not reachable from
+/// this crate's tests (they live in the plugin project), so the kit is synthesized.
+fn synthetic_kit_pattern() -> Vec<f32> {
+    let mut rng = XorShift64Star::new(0xd111);
+    let mut x = vec![0.0f32; (4.0 * SR) as usize];
+    for beat in 0..8 {
+        let at = beat * ms(500.0);
+        for k in 0..ms(300.0) {
+            let t = k as f32 / SR;
+            if beat % 2 == 0 {
+                x[at + k] += 0.8 * (TAU * 60.0 * t).sin() * (-t / 0.12).exp();
+            } else {
+                x[at + k] += 0.6 * noise(&mut rng) * (-t / 0.06).exp();
+            }
+        }
+        for k in 0..ms(30.0) {
+            let t = k as f32 / SR;
+            x[at + ms(250.0) + k] += 0.25 * (TAU * 8000.0 * t).sin() * (-t / 0.004).exp();
+        }
+    }
+    x
+}
+
+#[test]
+#[ignore]
+fn write_drum_punch_listening_files() {
+    let dir = std::path::Path::new("target/live");
+    std::fs::create_dir_all(dir).unwrap();
+    let kit = synthetic_kit_pattern();
+    for (name, amount) in [("0", 0.0), ("50", 0.5), ("100", 1.0)] {
+        let y = drum_run(amount, &kit);
+        let inter: Vec<f32> = y.iter().flat_map(|v| [*v, *v]).collect();
+        let path = dir.join(format!("transient_drum_punch_{name}.wav"));
+        wav_writer::write_wav_f32(&path, 2, SR as u32, &inter).unwrap();
+    }
+}
