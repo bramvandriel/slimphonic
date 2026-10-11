@@ -70,6 +70,9 @@ libpulse-simple-binding = "2.29"
 [dev-dependencies]
 alloc_counter = { path = "crates/alloc_counter" }
 clap_test_host = { path = "crates/clap_test_host" }
+# The Drum Kit's bus tests compute its neutral Transients stage (an LR4
+# all-pass) independently (src/clap_host/bundled_plugin_tests.rs).
+crossover = { path = "crates/crossover" }
 
 # The live native-GUI test (src/ui/native_gui_live_tests.rs) runs eframe
 # off the main thread, which needs winit's X11 `with_any_thread`; the

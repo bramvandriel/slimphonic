@@ -71,6 +71,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
+name = "crossover"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+]
+
+[[package]]
+name = "curve"
+version = "0.1.0"
+
+[[package]]
+name = "delay_line"
+version = "0.1.0"
+
+[[package]]
+name = "dynamics_core"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "delay_line",
+ "resampling",
+]
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.41"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -106,6 +130,10 @@ name = "log"
 version = "0.4.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
+
+[[package]]
+name = "mix_law"
+version = "0.1.0"
 
 [[package]]
 name = "multiversion"
@@ -199,9 +227,11 @@ dependencies = [
  "clap_plugin_support",
  "clap_test_host",
  "compressor",
+ "crossover",
  "resampling",
  "rt_handoff",
  "sample_asset",
+ "transient_core",
  "warmth",
 ]
 
@@ -389,6 +419,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "transient_core"
+version = "0.1.0"
+dependencies = [
+ "crossover",
+ "dynamics_core",
+ "mix_law",
+ "warmth",
+ "waveshaping",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -397,3 +438,11 @@ checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
 [[package]]
 name = "warmth"
 version = "0.1.0"
+
+[[package]]
+name = "waveshaping"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "curve",
+]

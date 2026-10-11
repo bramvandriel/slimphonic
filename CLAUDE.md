@@ -821,9 +821,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   gain so loudness stays near unity. `set_params` recomputes per field
   (`per_field_param_changes_match_full_recomputation`). `drum_punch` is
   the one-knob mapping over the same engine (`DrumPunch`, 0.5 neutral,
-  fixed drum settings): it is for the Drum Kit's bus ("Transients"),
-  after Glue and before Warmth, with its 72-sample latency reported; not
-  yet wired in (`plans/20261011.TransientShaper.md` section 9).
+  fixed drum settings): the Drum Kit's bus "Transients" knob, after
+  Glue and before Warmth, with its 72-sample latency reported.
 - `warmth` — the one-knob, level-matched Warmth stage (the Drum Kit's
   bus; meant for any synth that wants one): biased-tanh saturation
   normalized to unity small-signal gain, a blended treble shelf, ADAA
@@ -1159,7 +1158,8 @@ Letters are chronological. **Done** (`plans/done/`):
   process, same-or-split controller, one stereo bus, notes and pitch
   bend; no GUI or state persistence then; both shipped since, see
   "20260920. VST3 GUI" below).
-- **N. Drum Kit** — 16 pads, choke groups, Glue/Warmth bus, SFZ/IDF
+- **N. Drum Kit** — 16 pads, choke groups, a Glue/Transients/Warmth
+  bus, SFZ/IDF
   import. One sample per pad, no velocity layers. Since 2026-10-01 the
   Warmth is `crates/warmth` (level-matched; the old `saturation::warm`
   got up to +13 dB louder on pink noise). Since 2026-10-11 every pad has
@@ -1177,7 +1177,18 @@ Letters are chronological. **Done** (`plans/done/`):
   `draw_adsr_knob_cluster`, inside `add_enabled_ui` so the knobs stay in
   place but greyed and inert while it is off; the top button reads "Browse for sample N";
   pad numbers in the panes' label grey; the window is measured from a
-  layout pass (`drumkit_ui::measure_panel_size`).
+  layout pass (`drumkit_ui::measure_panel_size`). Also since 2026-10-11
+  the bus runs Glue, then Transients (`transient_core::DrumPunch`, one
+  automatable 0-100 % knob appended last, 50 neutral; state version 6,
+  version 5 loads it neutral; landing on its own frame), then Warmth
+  (Warmth used to run before Glue). Transients always runs, so the kit
+  reports its 72-sample lookahead through `clap.latency`; at 50 % it is
+  the old output through the LR4 all-pass at 150 Hz, delayed (no level
+  change; a kick's first 10 ms read 0.5 dB lower, its peak 0.75 dB, as
+  the low band's phase turns). The voice tests check the pads with the
+  bus left out (a test-only `voices_only`), and the default-envelope test
+  also the whole output, bit for bit, against the old voice through a
+  neutral `DrumPunch`. Cost: about 5.5 µs per 256-frame block.
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
   hysteresis/hold state machine), Compressor (auto release) and Limiter
   (true peak, lookahead, dither); shared transfer-curve graph and
@@ -1641,8 +1652,8 @@ Letters are chronological. **Done** (`plans/done/`):
   built because effects have no preset bar yet (only the instruments and
   the Schrittmacher draw one); `Init`, `Snare snap`, `Kick tighten`,
   `Room tamer`, `Detail lift` and `Soft rounder` are specified in the
-  plan. Open follow-up: wire `transient_core::drum_punch` into the Drum
-  Kit as its "Transients" knob.
+  plan. `transient_core::drum_punch` is the Drum Kit's "Transients" knob
+  (see "N. Drum Kit").
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

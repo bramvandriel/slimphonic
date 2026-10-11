@@ -15,6 +15,7 @@ resampling = { path = "../../crates/resampling" }
 sample_asset = { path = "../../crates/sample_asset" }
 compressor = { path = "../../crates/compressor" }
 warmth = { path = "../../crates/warmth" }
+transient_core = { path = "../../crates/transient_core" }
 clap_abi = { path = "../../crates/clap_abi" }
 clap_plugin_support = { path = "../../crates/clap_plugin_support" }
 rt_handoff = { path = "../../crates/rt_handoff" }
@@ -23,6 +24,7 @@ audio_decode = { path = "../../crates/audio_decode" }
 [dev-dependencies]
 alloc_counter = { path = "../../crates/alloc_counter" }
 clap_test_host = { path = "../../crates/clap_test_host" }
+crossover = { path = "../../crates/crossover" }
 
 [profile.release]
 opt-level = 2

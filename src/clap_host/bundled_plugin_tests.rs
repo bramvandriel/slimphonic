@@ -653,11 +653,12 @@ mod drumkit_hosting_tests {
         let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
         // 16 pads x (Volume, Pan, Tune, Choke Group, Note-Off Stops Sample,
-        // the envelope's eight and its Envelope switch) + Glue + Warmth.
+        // the envelope's eight and its Envelope switch) + Glue + Warmth +
+        // Transients.
         assert_eq!(
             controls.len(),
-            226,
-            "expected 226 total parameters, got {}: {:?}",
+            227,
+            "expected 227 total parameters, got {}: {:?}",
             controls.len(),
             controls.iter().map(|c| c.name()).collect::<Vec<_>>()
         );
@@ -665,6 +666,13 @@ mod drumkit_hosting_tests {
         assert!(controls.iter().any(|c| c.has_name("Pad 16 Choke Group")));
         assert!(controls.iter().any(|c| c.has_name("Glue")));
         assert!(controls.iter().any(|c| c.has_name("Warmth")));
+        let transients = controls.last().unwrap();
+        assert!(transients.has_name("Transients"), "appended last");
+        assert_eq!(
+            (transients.min(), transients.max(), transients.default()),
+            (0.0, 100.0, 50.0)
+        );
+        assert_eq!(transients.value.get(), 50.0, "neutral by default");
         assert!(controls
             .iter()
             .any(|c| c.has_name("Pad 16 Release Tension")));
@@ -727,119 +735,165 @@ mod drumkit_hosting_tests {
         std::fs::remove_file(&wav).ok();
     }
 
-    #[test]
-    fn a_choke_group_actually_stops_the_other_pad_not_just_a_graceful_fade() {
-        let info = find_drum_kit();
+    /// A Drum Kit at 48 kHz with `wav` on pad 1 and `params` (by name)
+    /// set.
+    fn kit_with_pad_1(
+        wav: &std::path::Path,
+        params: &[(&str, f32)],
+    ) -> Box<dyn crate::instrument::Instrument> {
         let (mut instrument, controls) =
-            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
-
-        // A long, sustained, always-audible tone on pad 1 only — pad 2
-        // stays empty. Both pads share choke group 1.
-        let wav = temp_wav("choke", 48_000, 48_000);
-        {
-            let clap_instrument = instrument
-                .as_any_mut()
-                .downcast_mut::<ClapInstrument>()
-                .expect("the Drum Kit hosts through ClapInstrument");
-            assert!(clap_instrument
-                .main_thread_mut()
-                .unwrap()
-                .load_drum_pad(0, &wav.display().to_string()));
+            instantiate_instrument(&find_drum_kit(), 48_000, 512).expect("hosting should succeed");
+        let clap_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .expect("the Drum Kit hosts through ClapInstrument");
+        assert!(clap_instrument
+            .main_thread_mut()
+            .unwrap()
+            .load_drum_pad(0, &wav.display().to_string()));
+        for (name, value) in params {
+            controls
+                .iter()
+                .find(|c| c.has_name(name))
+                .unwrap_or_else(|| panic!("{name} control"))
+                .value
+                .set(*value);
         }
-        controls
-            .iter()
-            .find(|c| c.has_name("Pad 1 Choke Group"))
-            .expect("Pad 1 Choke Group control")
-            .value
-            .set(1.0);
-        controls
-            .iter()
-            .find(|c| c.has_name("Pad 2 Choke Group"))
-            .expect("Pad 2 Choke Group control")
-            .value
-            .set(1.0);
+        instrument
+    }
 
-        let transport = crate::instrument::TransportInfo {
+    fn still_transport() -> crate::instrument::TransportInfo {
+        crate::instrument::TransportInfo {
             tempo_bpm: 120.0,
             time_sig_num: 4,
             time_sig_den: 4,
             playing: false,
             song_pos_beats: 0.0,
             ..Default::default()
-        };
+        }
+    }
 
-        instrument.note_on(36, 100); // pad 1
+    /// One interleaved stereo 512-frame block.
+    fn render_block(instrument: &mut dyn crate::instrument::Instrument) -> Vec<f32> {
         let mut buf = vec![0.0f32; 512 * 2];
-        instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(
-            buf.iter().any(|&s| s.abs() > 1e-6),
-            "pad 1's own sustained tone should be audible right after triggering it"
-        );
+        instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &still_transport());
+        buf
+    }
 
-        instrument.note_on(37, 100); // pad 2 — empty, but shares pad 1's own choke group
-        let mut buf2 = vec![0.0f32; 512 * 2];
-        instrument.render(&mut buf2, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(buf2.iter().all(|&s| s == 0.0), "triggering pad 2 should choke pad 1's own still-sustaining voice immediately, not let it ring out — got {:?}", &buf2[..8]);
+    /// The bus's neutral Transients stage (an LR4 all-pass at 150 Hz
+    /// after its 72-frame lookahead), computed independently, applied to
+    /// a step from 0 to `level` (interleaved stereo) at frame 0: what a
+    /// kit puts out once a constant tone starts there.
+    fn neutral_bus_of_a_step(level: (f32, f32), frames: usize) -> Vec<f32> {
+        let mut xo = [
+            crossover::Lr4Crossover::new(150.0, 48_000.0),
+            crossover::Lr4Crossover::new(150.0, 48_000.0),
+        ];
+        let mut out = vec![0.0f32; frames * 2];
+        for frame in 72..frames {
+            for (channel, step) in [level.0, level.1].into_iter().enumerate() {
+                let (lo, hi) = xo[channel].split(step);
+                out[frame * 2 + channel] = lo + hi;
+            }
+        }
+        out
+    }
+
+    /// A voice that stops at once shows through the bus (linear while
+    /// Transients is neutral) as: what kept playing (`kept`) minus what
+    /// stopped (`stopped`) is, to within float rounding, the bus's answer
+    /// to the steady tone switched on at the stop's frame (frame 0 of
+    /// `kept[0]`); a fade would leave less. `level` is the tone's steady output, read off
+    /// `kept`'s settled end.
+    fn assert_stopped_at_once(kept: &[Vec<f32>], stopped: &[Vec<f32>], what: &str) {
+        let (kept, stopped) = (kept.concat(), stopped.concat());
+        let n = kept.len();
+        let level = (kept[n - 2], kept[n - 1]);
+        assert!(
+            level.0.abs() > 0.1,
+            "{what}: the tone still sounds: {level:?}"
+        );
+        let expected = neutral_bus_of_a_step(level, n / 2);
+        assert!(
+            stopped[..72 * 2] == kept[..72 * 2],
+            "{what}: the bus's lookahead still plays what it held"
+        );
+        let worst = (0..n)
+            .map(|i| (kept[i] - stopped[i] - expected[i]).abs())
+            .fold(0.0f32, f32::max);
+        // Float rounding only: the bus's 150 Hz filters carry a steady
+        // (DC) tone at a large internal gain, about 1e-4 here. A fade of
+        // even 1 ms would leave tenths.
+        assert!(worst < 1e-3, "{what}: off by {worst}");
+    }
+
+    #[test]
+    fn a_choke_group_actually_stops_the_other_pad_not_just_a_graceful_fade() {
+        // A long, sustained, always-audible tone on pad 1 only — pad 2
+        // stays empty. Both pads share choke group 1.
+        let wav = temp_wav("choke", 48_000, 48_000);
+        let groups = [("Pad 1 Choke Group", 1.0), ("Pad 2 Choke Group", 1.0)];
+        let (mut kept, mut choked) = (kit_with_pad_1(&wav, &groups), kit_with_pad_1(&wav, &groups));
+        for kit in [&mut kept, &mut choked] {
+            kit.note_on(36, 100); // pad 1
+            let buf = render_block(kit.as_mut());
+            assert!(
+                buf.iter().any(|&s| s.abs() > 1e-6),
+                "pad 1's own sustained tone should be audible right after triggering it"
+            );
+        }
+        choked.note_on(37, 100); // pad 2 — empty, but shares pad 1's own choke group
+        let blocks = |kit: &mut Box<dyn crate::instrument::Instrument>| {
+            (0..6)
+                .map(|_| render_block(kit.as_mut()))
+                .collect::<Vec<_>>()
+        };
+        let (kept, choked) = (blocks(&mut kept), blocks(&mut choked));
+        assert_stopped_at_once(&kept, &choked, "triggering pad 2 chokes pad 1 at once");
 
         std::fs::remove_file(&wav).ok();
     }
 
     #[test]
     fn note_off_stops_a_pad_only_when_its_own_setting_is_on() {
-        let info = find_drum_kit();
-        let (mut instrument, controls) =
-            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
         let wav = temp_wav("note_off", 48_000, 48_000);
-        {
-            let clap_instrument = instrument
-                .as_any_mut()
-                .downcast_mut::<ClapInstrument>()
-                .expect("the Drum Kit hosts through ClapInstrument");
-            assert!(clap_instrument
-                .main_thread_mut()
-                .unwrap()
-                .load_drum_pad(0, &wav.display().to_string()));
-        }
-        let transport = crate::instrument::TransportInfo {
-            tempo_bpm: 120.0,
-            time_sig_num: 4,
-            time_sig_den: 4,
-            playing: false,
-            song_pos_beats: 0.0,
-            ..Default::default()
+        let blocks = |kit: &mut Box<dyn crate::instrument::Instrument>| {
+            (0..6)
+                .map(|_| render_block(kit.as_mut()))
+                .collect::<Vec<_>>()
+        };
+        // Two kits with `params`, both hit on pad 1 and rendered one block,
+        // then only the second sent a note-off: their next six blocks.
+        let with_and_without_note_off = |params: &[(&str, f32)]| {
+            let (mut kept, mut released) =
+                (kit_with_pad_1(&wav, params), kit_with_pad_1(&wav, params));
+            for kit in [&mut kept, &mut released] {
+                kit.note_on(36, 100);
+                let buf = render_block(kit.as_mut());
+                assert!(
+                    buf.iter().any(|&s| s.abs() > 1e-6),
+                    "pad 1 should be audible right after triggering it"
+                );
+            }
+            released.note_off(36);
+            (blocks(&mut kept), blocks(&mut released))
         };
 
         // Default (off): note-off is a no-op, the pad is a one-shot.
-        instrument.note_on(36, 100);
-        let mut buf = vec![0.0f32; 512 * 2];
-        instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
+        let (kept, released) = with_and_without_note_off(&[]);
         assert!(
-            buf.iter().any(|&s| s.abs() > 1e-6),
-            "pad 1 should be audible right after triggering it"
+            kept == released,
+            "with \"Note-Off Stops Sample\" off (the default), note-off must NOT stop the pad — \
+             it's a one-shot"
         );
-        instrument.note_off(36);
-        let mut buf2 = vec![0.0f32; 512 * 2];
-        instrument.render(&mut buf2, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(buf2.iter().any(|&s| s.abs() > 1e-6), "with \"Note-Off Stops Sample\" off (the default), note-off must NOT stop the pad — it's a one-shot");
 
-        // Turn the setting on, then confirm note-off now stops it.
-        controls
-            .iter()
-            .find(|c| c.has_name("Pad 1 Note-Off Stops Sample"))
-            .expect("Pad 1 Note-Off Stops Sample control")
-            .value
-            .set(1.0);
-        instrument.note_on(36, 100);
-        let mut buf3 = vec![0.0f32; 512 * 2];
-        instrument.render(&mut buf3, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(
-            buf3.iter().any(|&s| s.abs() > 1e-6),
-            "pad 1 should be audible again after re-triggering it"
+        // With the setting on, note-off stops it at once.
+        let (kept, stopped) = with_and_without_note_off(&[("Pad 1 Note-Off Stops Sample", 1.0)]);
+        assert_stopped_at_once(
+            &kept,
+            &stopped,
+            "with \"Note-Off Stops Sample\" on, note-off stops the pad at once",
         );
-        instrument.note_off(36);
-        let mut buf4 = vec![0.0f32; 512 * 2];
-        instrument.render(&mut buf4, 2, 48_000, 1.0, 1.0, &transport);
-        assert!(buf4.iter().all(|&s| s == 0.0), "with \"Note-Off Stops Sample\" on, note-off should choke the pad immediately — got {:?}", &buf4[..8]);
 
         std::fs::remove_file(&wav).ok();
     }
@@ -891,92 +945,89 @@ mod drumkit_hosting_tests {
     }
 
     /// `note_on_at`'s offset must reach the plugin as the event's own
-    /// `time`: frames before it stay silent, frames after it sound.
+    /// `time`: the hit comes out at that offset plus the latency the kit
+    /// reports (the bus's Transients lookahead), silent before it.
     #[test]
     fn a_note_on_with_a_sample_offset_starts_sounding_at_that_offset() {
-        let info = find_drum_kit();
         let wav = temp_wav("offset", 48_000, 48_000);
-        let transport = crate::instrument::TransportInfo {
-            tempo_bpm: 120.0,
-            time_sig_num: 4,
-            time_sig_den: 4,
-            playing: false,
-            song_pos_beats: 0.0,
-            ..Default::default()
-        };
-        let (mut instrument, _controls) =
-            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
-        let clap_instrument = instrument
-            .as_any_mut()
-            .downcast_mut::<ClapInstrument>()
-            .expect("the Drum Kit hosts through ClapInstrument");
-        assert!(clap_instrument
-            .main_thread_mut()
-            .unwrap()
-            .load_drum_pad(0, &wav.display().to_string()));
+        let mut instrument = kit_with_pad_1(&wav, &[]);
+        let latency = latency_of(instrument.as_mut()) as usize;
+        assert_eq!(latency, 72);
         instrument.note_on_at(36, 127, 0, 200, false);
-        let mut buf = vec![0.0f32; 512 * 2];
-        instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-        let before = buf[..200 * 2].iter().fold(0.0f32, |m, &s| m.max(s.abs()));
-        let after = buf[200 * 2..].iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        let buf = render_block(instrument.as_mut());
+        let heard = 200 + latency;
+        let before = buf[..heard * 2].iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        let after = buf[heard * 2..].iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         assert!(
             before == 0.0,
-            "nothing should sound before the offset, got peak {before}"
+            "nothing should sound before the offset plus the latency, got peak {before}"
         );
         assert!(
             after > 0.1,
-            "the pad should sound from the offset on, got peak {after}"
+            "the pad should sound from the offset plus the latency on, got peak {after}"
         );
         std::fs::remove_file(&wav).ok();
     }
 
-    #[test]
-    fn glue_and_warmth_never_produce_non_finite_output() {
-        let info = find_drum_kit();
-        let (mut instrument, controls) =
-            instantiate_instrument(&info, 48_000, 512).expect("hosting should succeed");
-        let wav = temp_wav("glue_warmth", 48_000, 4800);
-        {
-            let clap_instrument = instrument
-                .as_any_mut()
-                .downcast_mut::<ClapInstrument>()
-                .expect("the Drum Kit hosts through ClapInstrument");
-            assert!(clap_instrument
-                .main_thread_mut()
-                .unwrap()
-                .load_drum_pad(0, &wav.display().to_string()));
-        }
-        controls
-            .iter()
-            .find(|c| c.has_name("Glue"))
-            .unwrap()
-            .value
-            .set(100.0);
-        controls
-            .iter()
-            .find(|c| c.has_name("Warmth"))
-            .unwrap()
-            .value
-            .set(100.0);
+    /// What the kit reports through `clap.latency`.
+    fn latency_of(instrument: &mut dyn crate::instrument::Instrument) -> u32 {
+        let clap_instrument = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .expect("the Drum Kit hosts through ClapInstrument");
+        crate::plugin_gui::NativeGui::query_latency(clap_instrument.main_thread_mut().unwrap())
+    }
 
-        let transport = crate::instrument::TransportInfo {
-            tempo_bpm: 120.0,
-            time_sig_num: 4,
-            time_sig_den: 4,
-            playing: false,
-            song_pos_beats: 0.0,
-            ..Default::default()
-        };
-        instrument.note_on(36, 127);
-        for _ in 0..10 {
-            let mut buf = vec![0.0f32; 512 * 2];
-            instrument.render(&mut buf, 2, 48_000, 1.0, 1.0, &transport);
-            assert!(
-                buf.iter().all(|s| s.is_finite()),
-                "Glue+Warmth at 100% should never produce non-finite output"
+    /// The bus's Transients lookahead (1.5 ms) is reported through
+    /// `clap.latency` at each rate, the value delay compensation reads.
+    #[test]
+    fn hosted_kit_reports_its_transients_lookahead_as_latency() {
+        for (sample_rate, expected) in [(48_000u32, 72u32), (96_000, 144)] {
+            let (mut instrument, _controls) =
+                instantiate_instrument(&find_drum_kit(), sample_rate, 512)
+                    .expect("hosting should succeed");
+            assert_eq!(
+                latency_of(instrument.as_mut()),
+                expected,
+                "at {sample_rate} Hz"
             );
         }
+    }
 
+    /// Loading the kit onto a track puts its latency where the engine's
+    /// delay compensation reads it (`TrackHandle::instrument_latency`,
+    /// summed into the track's own latency in `audio::plan_routing`).
+    #[test]
+    fn a_track_with_the_kit_carries_its_latency() {
+        let (instrument, _controls) =
+            instantiate_instrument(&find_drum_kit(), 48_000, 512).expect("hosting should succeed");
+        let track = crate::audio::TrackHandle::new(1);
+        assert_eq!(track.instrument_latency(), 0);
+        track.set_instrument(Some(instrument));
+        assert_eq!(track.instrument_latency(), 72);
+        track.set_instrument(None);
+        assert_eq!(track.instrument_latency(), 0);
+    }
+
+    #[test]
+    fn the_bus_at_its_extremes_never_produces_non_finite_output() {
+        let wav = temp_wav("glue_warmth", 48_000, 4800);
+        for transients in [0.0, 100.0] {
+            let bus = [
+                ("Glue", 100.0),
+                ("Transients", transients),
+                ("Warmth", 100.0),
+            ];
+            let mut instrument = kit_with_pad_1(&wav, &bus);
+            instrument.note_on(36, 127);
+            for _ in 0..10 {
+                let buf = render_block(instrument.as_mut());
+                assert!(
+                    buf.iter().all(|s| s.is_finite()),
+                    "Glue and Warmth at 100%, Transients at {transients}%: non-finite output"
+                );
+            }
+        }
         std::fs::remove_file(&wav).ok();
     }
 }

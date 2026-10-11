@@ -334,7 +334,7 @@ fn sampler_subject(path: &Path) -> Subject<'static> {
 
 /// The Drum Kit playing a sixteenth-note pattern over three pads (a
 /// 70 Hz kick, a noise snare, a short hat), its bus stages set by
-/// `preset` (Glue, Warmth), so the bus cost shows against the voices'.
+/// `preset` (Glue, Transients, Warmth), so the bus cost shows against the voices'.
 fn drumkit_subject(path: &Path, preset: &[(&str, f32)]) -> Subject<'static> {
     let info = plugin_info(path);
     let (mut kit, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("kit loads");
@@ -580,6 +580,10 @@ fn bench_clap_host() {
         });
         report("drumkit", label, &m);
     }
+    // Transients away from neutral; no baseline, an older kit has no such knob.
+    let kit = plugin_path("slimphonic_drumkit", "drumkit.clap", None).expect("the current .clap");
+    let m = measure(drumkit_subject(&kit, &[("Transients", 80.0)]), None, false);
+    report("drumkit", "transients", &m);
 
     // Vital, if installed: no baseline (not ours), one line per block size,
     // voice count and automation, with its share of the block's budget.

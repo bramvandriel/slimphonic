@@ -3,7 +3,7 @@
 //! `name_color::choke_group_color`; click-and-hold previews, click
 //! selects and shows the pad's settings (its envelope, with its on/off
 //! switch, among them) in the middle pane; the third pane holds the
-//! kit's output-bus Glue and Warmth. A sample loads onto the selected pad
+//! kit's output bus in its signal order: Glue, Transients, Warmth. A sample loads onto the selected pad
 //! through "Browse for sample N", or is dragged from the Browser or the
 //! OS file manager straight onto a pad (`RawInput::hovered_files`/
 //! `dropped_files`, which reaches a plugin editor's separate viewport
@@ -21,8 +21,9 @@ use super::widgets::db_format;
 use super::widgets::{adsr_cluster_format, draw_adsr_knob_cluster, AdsrLabels, ADSR_PARAM_NAMES};
 use super::widgets::{control_checkbox, BrowseDialog};
 use super::widgets::{
-    knob_column, knob_control_ui, pan_knob_control_ui, right_aligned_knob, titled_pane,
-    warmth_knob, InlineRename, KnobFormat, KnobSize, RenameEvent, ADSR_KNOB_SPACING, PILL_HEIGHT,
+    knob_column, knob_control_ui, pan_knob_control_ui, percent_knob_row, right_aligned_knob,
+    titled_pane, warmth_knob, InlineRename, KnobFormat, KnobSize, RenameEvent, ADSR_KNOB_SPACING,
+    PILL_HEIGHT,
 };
 use crate::load_safety::LoadWarnings;
 use crate::{name_color, truncate_label, ClapInstrumentHandle};
@@ -53,7 +54,9 @@ const ENVELOPE_SLOTS_PER_PAD: usize = 8;
 /// Each pad's Envelope switch: off, the pad plays its fixed envelope and
 /// the knobs don't apply.
 const ENVELOPE_ON_BASE_ID: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
-const PARAM_COUNT: usize = ENVELOPE_ON_BASE_ID + PAD_COUNT;
+/// The bus's Transients knob, 0..100 % with 50 neutral.
+const TRANSIENTS_PARAM_ID: usize = ENVELOPE_ON_BASE_ID + PAD_COUNT;
+const PARAM_COUNT: usize = TRANSIENTS_PARAM_ID + 1;
 
 /// The ids of `pad`'s envelope params, in `ADSR_PARAM_NAMES` order: what
 /// `draw_adsr_knob_cluster` takes.
@@ -106,6 +109,7 @@ pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
     for pad in 1..=PAD_COUNT {
         specs.push((format!("Pad {pad} Envelope"), 0.0, 1.0, 0.0));
     }
+    specs.push(("Transients".to_string(), 0.0, 100.0, 50.0));
     super::panel_probe::probe_controls_from(specs)
 }
 
@@ -1136,8 +1140,14 @@ const OPTIONS_PANE_WIDTH: f32 = 190.0;
 
 const OUTPUT_PANE_WIDTH: f32 = 110.0;
 
-/// The third column: Glue (`right_aligned_knob`) and the shared
-/// `warmth_knob`, one row each.
+/// What the Transients knob's hover text says it does.
+const TRANSIENTS_HELP: &str = "Transients: below 50 % softer hits, above it snappier, drier, \
+     with ghost notes lifted; 50 % is neutral";
+
+/// The third column, in the bus's signal order, one row each: Glue
+/// (`right_aligned_knob`), Transients and the shared `warmth_knob`, the
+/// last two the same `percent_knob_row`. A double-click returns
+/// Transients to its default, the neutral 50 %.
 fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
     titled_pane(
         ui,
@@ -1154,6 +1164,14 @@ fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
                 KnobFormat::Percent {
                     hundred_percent_at: 100.0,
                 },
+            );
+            percent_knob_row(
+                ui,
+                "transients",
+                TRANSIENTS_HELP,
+                "drumkit_transients",
+                &handle.controls[TRANSIENTS_PARAM_ID],
+                KnobSize::M,
             );
             warmth_knob(
                 ui,
@@ -1467,6 +1485,64 @@ mod layout_tests {
             measure_panel_size(),
             panel.size() + egui::Vec2::splat(margin)
         );
+    }
+
+    /// The Output pane lists the bus in its signal order, Glue, Transients,
+    /// Warmth, top to bottom, and each label clears the knob beside it
+    /// inside the pane.
+    #[test]
+    fn the_output_pane_lists_glue_transients_warmth_and_fits() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let ctx = crate::fonts::context();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_panel(ui, &handle, &track, None, None);
+            });
+        });
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let mut output_pane = egui::Rect::NOTHING;
+        let mut texts: Vec<(String, egui::Rect)> = Vec::new();
+        fn walk_texts(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk_texts(s, texts)),
+                egui::Shape::Text(t) => {
+                    texts.push((t.galley.text().to_string(), t.visual_bounding_rect()))
+                }
+                _ => {}
+            }
+        }
+        for clipped in &out.shapes {
+            walk_rects(&clipped.shape, &mut |rect, fill| {
+                // The rightmost accent pane.
+                if fill == accent
+                    && (output_pane == egui::Rect::NOTHING || rect.min.x > output_pane.min.x)
+                {
+                    output_pane = rect;
+                }
+            });
+            walk_texts(&clipped.shape, &mut texts);
+        }
+        assert!(
+            (output_pane.width() - OUTPUT_PANE_WIDTH).abs() < 1.0,
+            "{output_pane:?}"
+        );
+        let label = |name: &str| {
+            texts
+                .iter()
+                .find(|(t, r)| t == name && output_pane.contains_rect(*r))
+                .unwrap_or_else(|| panic!("{name:?} in the Output pane: {texts:?}"))
+                .1
+        };
+        let (glue, transients, warmth) = (label("glue"), label("transients"), label("warmth"));
+        assert!(glue.max.y <= transients.min.y && transients.max.y <= warmth.min.y);
+        let knob_left = output_pane.max.x - super::super::widgets::PANE_MARGIN - KnobSize::M.px();
+        for rect in [glue, transients, warmth] {
+            assert!(
+                rect.max.x < knob_left,
+                "{rect:?} runs into the knob at {knob_left}"
+            );
+        }
     }
 
     fn walk_rects(shape: &egui::Shape, found: &mut impl FnMut(egui::Rect, egui::Color32)) {
