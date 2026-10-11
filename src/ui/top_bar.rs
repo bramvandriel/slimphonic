@@ -450,10 +450,13 @@ impl SlimphonicApp {
                             // warnings) -- only its Err case needs
                             // reporting here.
                             if let Err(e) = self.open_project(entry.path.clone()) {
-                                self.status_message = Some(e);
+                                self.report_open_failure(&entry.name, e);
                             }
                         } else {
-                            self.status_message = Some(format!("Can't open \"{}\" — its folder or project.json is missing (renamed or deleted since it was last opened).", entry.name));
+                            self.report_open_failure(
+                                &entry.name,
+                                "its folder or project.json is missing (renamed or deleted since it was last opened).".to_string(),
+                            );
                         }
                     }
                 }
@@ -930,8 +933,12 @@ impl SlimphonicApp {
                     // success (a plain "ready" or any load warnings) --
                     // only its Err case needs reporting here.
                     PickerMode::Open => {
+                        let name = dir.file_name().map_or_else(
+                            || dir.display().to_string(),
+                            |n| n.to_string_lossy().into_owned(),
+                        );
                         if let Err(e) = self.open_project(dir) {
-                            self.status_message = Some(e);
+                            self.report_open_failure(&name, e);
                         }
                     }
                     PickerMode::SaveAs => {
@@ -1103,6 +1110,26 @@ impl SlimphonicApp {
         match &self.project_dir {
             Some(_) => Some(self.dirty_fingerprint()) != self.last_saved_snapshot,
             None => !self.tracks.is_empty() || !self.midi_library.is_empty(),
+        }
+    }
+
+    /// A project that couldn't be opened: said in the status bar and in a
+    /// dialog that stays until dismissed, since the open project simply
+    /// stays as it was and nothing else would show that anything happened.
+    pub(crate) fn report_open_failure(&mut self, name: &str, reason: String) {
+        let message = format!("Couldn't open \"{name}\": {reason}");
+        self.status_message = Some(message.clone());
+        self.open_failure = Some(message);
+    }
+
+    /// The dialog `report_open_failure` raises; once per frame from
+    /// `update()`.
+    pub(crate) fn draw_open_failure(&mut self, ctx: &egui::Context) {
+        let Some(message) = &self.open_failure else {
+            return;
+        };
+        if crate::ui::confirm_modal(ctx, "Project not opened", message, &["OK"], 0).is_some() {
+            self.open_failure = None;
         }
     }
 

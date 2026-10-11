@@ -1265,6 +1265,9 @@ struct SlimphonicApp {
     folder_picker: Option<ui::FolderPicker>,
     /// The "unsaved changes, quit anyway?" dialog is showing.
     quit_dialog_open: bool,
+    /// Why the last project open failed, shown in a dialog until
+    /// dismissed (`report_open_failure`).
+    open_failure: Option<String>,
     /// The user chose to quit: the next close goes through unasked.
     quit_allowed: bool,
     /// Fingerprint of the state at the last save/new/open (see
@@ -1508,6 +1511,7 @@ impl SlimphonicApp {
             project_dir: None,
             folder_picker: None,
             quit_dialog_open: false,
+            open_failure: None,
             quit_allowed: false,
             last_saved_snapshot: None,
             last_dirty_check: f64::NEG_INFINITY,
@@ -1696,6 +1700,7 @@ impl eframe::App for SlimphonicApp {
         fonts::set_probe_pixels_per_point(ctx.pixels_per_point());
         self.drive_smoke_run(ctx);
         self.handle_quit_request(ctx);
+        self.draw_open_failure(ctx);
         // Finish a track removal deferred last frame (its editor viewport
         // needed a frame to close).
         for id in std::mem::take(&mut self.pending_track_removal) {

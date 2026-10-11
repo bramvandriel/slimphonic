@@ -1475,6 +1475,59 @@ mod stale_reference_tests {
         dir
     }
 
+    /// A project.json this version can't read (an older format) fails
+    /// with a reason naming the version that saved it, keeps the open
+    /// project as it was, and shows a dialog until it is dismissed.
+    #[test]
+    fn an_unreadable_project_fails_with_a_dialog_and_keeps_the_open_one() {
+        crate::settings::with_temp_config_home(|| {
+            let dir = temp_project_dir("old_format");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("project.json"),
+                r#"{"daw_version": "0.0.1", "project_name": "old"}"#,
+            )
+            .unwrap();
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            app.add_track(InstrumentKind::Sampler);
+            let err = app
+                .open_project(dir.clone())
+                .expect_err("an old format fails");
+            assert!(err.contains("saved by Slimphonic 0.0.1"), "{err}");
+            assert_eq!(app.tracks.len(), 1, "the open project stays");
+
+            app.report_open_failure("old", err);
+            let ctx = egui::Context::default();
+            fn has_text(shape: &egui::Shape, text: &str) -> bool {
+                match shape {
+                    egui::Shape::Vec(v) => v.iter().any(|s| has_text(s, text)),
+                    egui::Shape::Text(t) => t.galley.text() == text,
+                    _ => false,
+                }
+            }
+            // A new egui window lays itself out on its first frame and
+            // paints from the second.
+            let _ = ctx.run(Default::default(), |ctx| app.draw_open_failure(ctx));
+            let out = ctx.run(Default::default(), |ctx| app.draw_open_failure(ctx));
+            assert!(out
+                .shapes
+                .iter()
+                .any(|s| has_text(&s.shape, "Project not opened")));
+            assert!(app.open_failure.is_some());
+            let mut input = egui::RawInput::default();
+            input.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+            let _ = ctx.run(input, |ctx| app.draw_open_failure(ctx));
+            assert!(app.open_failure.is_none(), "dismissed");
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
     #[test]
     fn a_route_to_a_track_id_that_no_longer_exists_is_dropped_and_reported() {
         crate::settings::with_temp_config_home(|| {

@@ -440,8 +440,24 @@ impl InstrumentData {
 }
 
 pub fn read(dir: &Path) -> Result<ProjectFile, String> {
-    let text = std::fs::read_to_string(dir.join("project.json")).map_err(|e| e.to_string())?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+    let text = std::fs::read_to_string(dir.join("project.json"))
+        .map_err(|e| format!("project.json can't be read: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| {
+        // Pre-1.0 the format changes without migration, so the usual cause
+        // is a project saved by an older build: say which, if it says.
+        let saved_by = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("daw_version")?.as_str().map(str::to_string))
+            .map(|v| match v == env!("CARGO_PKG_VERSION") {
+                true => format!(" (saved by an earlier build of Slimphonic {v})"),
+                false => format!(" (saved by Slimphonic {v})"),
+            })
+            .unwrap_or_default();
+        format!(
+            "project.json doesn't match this version of Slimphonic{saved_by}; \
+             it may be from an older version or damaged. Details: {e}"
+        )
+    })
 }
 
 pub fn write(dir: &Path, project: &ProjectFile) -> Result<(), String> {
