@@ -822,15 +822,15 @@ mod tests {
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
         assert_eq!(catalog.plugins.len(), 43);
-        assert_eq!(catalog.hidden.len(), 30);
+        assert_eq!(catalog.hidden.len(), 32);
         let picks = catalog
             .plugins
             .iter()
             .filter(|e| e.score.editors_pick)
             .count();
         assert_eq!(
-            picks, 15,
-            "the 12 of decision 1, Vital, Aeolus and RipplerX"
+            picks, 16,
+            "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick and Terrain"
         );
         let experimental: Vec<_> = catalog
             .plugins
