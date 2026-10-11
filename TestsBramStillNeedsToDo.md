@@ -1481,3 +1481,12 @@ WAVs: `target/live/triadic-unison/{before,after}/`.
   Clip behave as labelled. A held pad or a steady bass note must not
   wobble (the deadband). → Any wobble: say the note and Speed.
 - [ ] Hover texts on Link, Clip, Detail, Low, Sustain and Release read well.
+
+## Drum Kit one-knob transients, `drum_punch` (2026-10-11)
+
+- [ ] Ear: `target/live/transient_drum_punch_{0,50,100}.wav` (a synthetic
+  kick/snare/hat loop): 50 equals the dry loop; 100 is snappier with
+  drier tails and audible ghost hits; 0 is rounder and softer but the
+  kit keeps its body. → Say where the two ends overshoot; the mapping is
+  plan §9's table and is meant to be tuned by ear before the Drum Kit's
+  knob is built.
