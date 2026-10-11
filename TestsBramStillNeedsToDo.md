@@ -574,6 +574,9 @@ WAVs `target/live/round4/2-bowed-dynamics/` and `3-violin-brightness/`.
 ### Quit dialog on top (master, 2026-10-11)
 - [ ] Open a synth editor over the main window, change something, close the main window: the main window comes to the front with the Quit dialog, above the synth. Cancel: the main window behaves normally again (the editor can come on top).
 
+### Editor's picks: Aeolus, RipplerX (master, 2026-10-11)
+- [ ] Web tab: Aeolus and RipplerX listed among the editor's picks (shown without Show all).
+
 ## Recording (fallback path, no JACK)
 
 ### Synced takes on one interface (master 82b686d)
