@@ -144,6 +144,11 @@ pub(crate) struct ClapPluginCore {
     voice_info_ext: Option<*const ClapPluginVoiceInfo>,
     /// `clap.param-indication` (or its draft id).
     pub(super) param_indication_ext: Option<*const ClapPluginParamIndication>,
+    /// Between a successful `activate` and its `deactivate`: a refused
+    /// reactivation leaves the plugin inactive, and `deactivate` is
+    /// `[main-thread & active]`, so neither the next reactivation nor the
+    /// drop may call it then.
+    activated: AtomicBool,
     /// Between a successful `start_processing` and its `stop_processing`.
     processing_started: AtomicBool,
     /// A save's request that every host-side param change reach the
@@ -204,10 +209,13 @@ impl ClapPluginCore {
         self.stop_processing();
         unsafe {
             let plugin = &*self.plugin_ptr;
-            (plugin.deactivate)(self.plugin_ptr);
+            if self.activated.swap(false, Ordering::AcqRel) {
+                (plugin.deactivate)(self.plugin_ptr);
+            }
             if !(plugin.activate)(self.plugin_ptr, sample_rate as f64, 1, max_block as u32) {
                 return false;
             }
+            self.activated.store(true, Ordering::Release);
         }
         let started = crate::audio_role::run_as_audio_role(|| unsafe {
             ((*self.plugin_ptr).start_processing)(self.plugin_ptr)
@@ -471,7 +479,9 @@ impl Drop for ClapPluginCore {
             // and no `entry.deinit()`: the library is shared and cached,
             // possibly backing other live instances (deinit-ing it here
             // caused test-suite segfaults).
-            (plugin.deactivate)(self.plugin_ptr);
+            if self.activated.swap(false, Ordering::AcqRel) {
+                (plugin.deactivate)(self.plugin_ptr);
+            }
             (plugin.destroy)(self.plugin_ptr);
         }
     }
@@ -515,9 +525,24 @@ pub(super) unsafe fn load_and_activate(
         // instances (see `plugins_in_file`).
         return Err(format!("{name} has no plugin factory"));
     }
-    let factory = &*factory_ptr;
-
     let plugin_id_c = CString::new(plugin_id).map_err(|e| e.to_string())?;
+    create_and_activate(lib, factory_ptr, &plugin_id_c, name, sample_rate, max_block)
+}
+
+/// `load_and_activate` from the factory on: the host structs, create,
+/// init, activate, every extension, `start_processing` and the warm-up.
+/// A plugin that fails `init` or `activate` is destroyed here, while the
+/// host structs it points into are still alive (`plugin.h`: "the host
+/// must destroy the plugin instance").
+pub(super) unsafe fn create_and_activate(
+    lib: Arc<LeakedLibrary>,
+    factory_ptr: *const ClapPluginFactory,
+    plugin_id_c: &CStr,
+    name: &str,
+    sample_rate: u32,
+    max_block: usize,
+) -> Result<ClapPluginCore, String> {
+    let factory = &*factory_ptr;
 
     let host_strings = ClapHostStrings::new();
     // Both boxed so the plugin can hold pointers into them for its whole
@@ -548,12 +573,17 @@ pub(super) unsafe fn load_and_activate(
     }
     let plugin = &*plugin_ptr;
 
+    // On either failure `host`, `host_data` and `gui_host` are dropped
+    // only on return, after `destroy`: the plugin may still call back
+    // into them until then.
     if !(plugin.init)(plugin_ptr) {
+        (plugin.destroy)(plugin_ptr);
         return Err(format!("{name} failed to init"));
     }
 
     let max_frames = max_block as u32;
     if !(plugin.activate)(plugin_ptr, sample_rate as f64, 1, max_frames) {
+        (plugin.destroy)(plugin_ptr);
         return Err(format!("{name} failed to activate"));
     }
 
@@ -592,6 +622,7 @@ pub(super) unsafe fn load_and_activate(
         voice_info_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_VOICE_INFO),
         param_indication_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_PARAM_INDICATION)
             .or_else(|| query_ext(plugin, plugin_ptr, CLAP_EXT_PARAM_INDICATION_COMPAT)),
+        activated: AtomicBool::new(true),
         processing_started: AtomicBool::new(false),
         flush_request: AtomicU64::new(0),
         flush_ack: AtomicU64::new(0),

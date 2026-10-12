@@ -349,31 +349,39 @@ pub fn instantiate(
     // Eager pool init off the audio thread — see `global_thread_pool`.
     let _ = global_thread_pool();
     unsafe {
-        let mut core = load_and_activate(
+        let core = load_and_activate(
             &info.path,
             &info.plugin_id,
             &info.name,
             sample_rate,
             max_block,
         )?;
-        let (params, controls) = enumerate_params(&mut core);
-        let readouts = core.host_data.readouts.clone();
-        let ports = core.take_ports();
-        let core = Arc::new(core);
-        let effect = ClapEffect {
-            main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
-            core,
-            ports,
-            pending_events: EventList::with_capacity(params.len() * 3 + EVENT_HEADROOM),
-            in_flight: params.in_flight(),
-            params,
-            steady_time: 0,
-            max_block,
-            transport: None,
-            last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
-            readouts,
-        };
-
-        Ok((Box::new(effect) as Box<dyn Effect>, controls))
+        Ok(effect_from_core(core, max_block))
     }
+}
+
+/// The effect around an activated `core`: params, ports, both halves.
+pub(super) unsafe fn effect_from_core(
+    mut core: ClapPluginCore,
+    max_block: usize,
+) -> (Box<dyn Effect>, Vec<EffectControl>) {
+    let (params, controls) = enumerate_params(&mut core);
+    let readouts = core.host_data.readouts.clone();
+    let ports = core.take_ports();
+    let core = Arc::new(core);
+    let effect = ClapEffect {
+        main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
+        core,
+        ports,
+        pending_events: EventList::with_capacity(params.len() * 3 + EVENT_HEADROOM),
+        in_flight: params.in_flight(),
+        params,
+        steady_time: 0,
+        max_block,
+        transport: None,
+        last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
+        readouts,
+    };
+
+    (Box::new(effect) as Box<dyn Effect>, controls)
 }

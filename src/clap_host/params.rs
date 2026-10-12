@@ -60,6 +60,11 @@ pub(super) fn push_param_changes(
 /// the audio half's reused list, so nothing allocates. `force` calls
 /// `flush` even with nothing queued (the plugin asked for one through
 /// `request_flush`, to emit output events).
+///
+/// Does nothing while the plugin isn't processing (a refused reactivation
+/// leaves it inactive): `flush` on an inactive plugin is `[main-thread]`,
+/// and the audio thread calling it would race the GUI's main-thread
+/// calls. The values stay pending and go out once it processes again.
 pub(super) unsafe fn flush_pending_param_changes(
     core: &ClapPluginCore,
     params: &ParamMirror,
@@ -68,7 +73,7 @@ pub(super) unsafe fn flush_pending_param_changes(
     readouts: &Arc<crate::plugin_readouts::PluginReadouts>,
     force: bool,
 ) {
-    if core.params_ext.is_null() {
+    if core.params_ext.is_null() || !core.is_processing() {
         return;
     }
     events.clear();

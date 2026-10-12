@@ -1,0 +1,210 @@
+//! A CLAP plugin written in the test itself, for host behaviour no real
+//! plugin can be told to show: refusing `init` or `activate` on cue, and
+//! counting every lifecycle call and `params.flush`. It is created through
+//! a fake factory and the host's real `create_and_activate`, so the host
+//! structs it is handed are the ones a real load builds. One parameter,
+//! no audio ports.
+
+use super::*;
+use std::sync::atomic::AtomicUsize;
+
+/// What the fake plugin does and what it saw. Shared with the test.
+#[derive(Default)]
+pub(super) struct FakeState {
+    pub fail_init: AtomicBool,
+    pub fail_activate: AtomicBool,
+    pub inits: AtomicUsize,
+    pub activates: AtomicUsize,
+    pub deactivates: AtomicUsize,
+    pub destroys: AtomicUsize,
+    pub flushes: AtomicUsize,
+    /// `destroy` asked the host, through `clap.thread-check`, whether it
+    /// runs on the main thread, and the host answered yes: the host data
+    /// was still alive then.
+    pub host_alive_at_destroy: AtomicBool,
+    /// Extension ids the plugin asks the host for during `init`.
+    pub asks_in_init: std::sync::Mutex<Vec<&'static CStr>>,
+    host: std::sync::atomic::AtomicPtr<ClapHost>,
+}
+
+impl FakeState {
+    pub(super) fn host(&self) -> *const ClapHost {
+        self.host.load(Ordering::Acquire)
+    }
+}
+
+fn state<'a>(plugin: *const ClapPlugin) -> &'a FakeState {
+    unsafe { &*((*plugin).plugin_data as *const FakeState) }
+}
+
+unsafe extern "C" fn init(plugin: *const ClapPlugin) -> bool {
+    let s = state(plugin);
+    s.inits.fetch_add(1, Ordering::Relaxed);
+    let host = s.host();
+    for id in s.asks_in_init.lock_ignore_poison().iter() {
+        ((*host).get_extension)(host, id.as_ptr());
+    }
+    !s.fail_init.load(Ordering::Relaxed)
+}
+unsafe extern "C" fn destroy(plugin: *const ClapPlugin) {
+    let s = state(plugin);
+    s.destroys.fetch_add(1, Ordering::Relaxed);
+    let host = s.host();
+    let ext = ((*host).get_extension)(host, c"clap.thread-check".as_ptr());
+    if !ext.is_null() {
+        let check = &*(ext as *const ClapHostThreadCheck);
+        s.host_alive_at_destroy
+            .store((check.is_main_thread)(host), Ordering::Relaxed);
+    }
+}
+unsafe extern "C" fn activate(plugin: *const ClapPlugin, _: f64, _: u32, _: u32) -> bool {
+    let s = state(plugin);
+    s.activates.fetch_add(1, Ordering::Relaxed);
+    !s.fail_activate.load(Ordering::Relaxed)
+}
+unsafe extern "C" fn deactivate(plugin: *const ClapPlugin) {
+    state(plugin).deactivates.fetch_add(1, Ordering::Relaxed);
+}
+unsafe extern "C" fn returns_true(_: *const ClapPlugin) -> bool {
+    true
+}
+unsafe extern "C" fn does_nothing(_: *const ClapPlugin) {}
+unsafe extern "C" fn process(_: *const ClapPlugin, _: *const ClapProcess) -> i32 {
+    CLAP_PROCESS_CONTINUE
+}
+
+unsafe extern "C" fn params_count(_: *const ClapPlugin) -> u32 {
+    1
+}
+unsafe extern "C" fn params_get_info(
+    _: *const ClapPlugin,
+    index: u32,
+    info: *mut ClapParamInfo,
+) -> bool {
+    if index != 0 {
+        return false;
+    }
+    let info = &mut *info;
+    info.id = 0;
+    info.flags = CLAP_PARAM_IS_AUTOMATABLE;
+    info.cookie = std::ptr::null_mut();
+    info.name[0] = b'P' as c_char;
+    info.name[1] = 0;
+    info.module[0] = 0;
+    info.min_value = 0.0;
+    info.max_value = 1.0;
+    info.default_value = 0.0;
+    true
+}
+unsafe extern "C" fn params_get_value(_: *const ClapPlugin, id: u32, out: *mut f64) -> bool {
+    *out = 0.0;
+    id == 0
+}
+unsafe extern "C" fn params_value_to_text(
+    _: *const ClapPlugin,
+    _: u32,
+    _: f64,
+    _: *mut c_char,
+    _: u32,
+) -> bool {
+    false
+}
+unsafe extern "C" fn params_text_to_value(
+    _: *const ClapPlugin,
+    _: u32,
+    _: *const c_char,
+    _: *mut f64,
+) -> bool {
+    false
+}
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    _: *const ClapInputEvents,
+    _: *const ClapOutputEvents,
+) {
+    state(plugin).flushes.fetch_add(1, Ordering::Relaxed);
+}
+static PARAMS: ClapPluginParams = ClapPluginParams {
+    count: params_count,
+    get_info: params_get_info,
+    get_value: params_get_value,
+    value_to_text: params_value_to_text,
+    text_to_value: params_text_to_value,
+    flush: params_flush,
+};
+
+unsafe extern "C" fn get_extension(_: *const ClapPlugin, id: *const c_char) -> *const c_void {
+    if CStr::from_ptr(id).to_bytes_with_nul() == CLAP_EXT_PARAMS {
+        &PARAMS as *const ClapPluginParams as *const c_void
+    } else {
+        std::ptr::null()
+    }
+}
+
+/// The factory the host is handed; `create_plugin` reads `state` back
+/// from the factory pointer.
+#[repr(C)]
+pub(super) struct FakeFactory {
+    factory: ClapPluginFactory,
+    state: Arc<FakeState>,
+}
+
+unsafe extern "C" fn get_plugin_count(_: *const ClapPluginFactory) -> u32 {
+    1
+}
+unsafe extern "C" fn get_plugin_descriptor(
+    _: *const ClapPluginFactory,
+    _: u32,
+) -> *const ClapPluginDescriptor {
+    std::ptr::null()
+}
+unsafe extern "C" fn create_plugin(
+    factory: *const ClapPluginFactory,
+    host: *const ClapHost,
+    _: *const c_char,
+) -> *const ClapPlugin {
+    let state = &(*(factory as *const FakeFactory)).state;
+    state.host.store(host as *mut ClapHost, Ordering::Release);
+    // Leaked: the host may call into it until `destroy`, and a test reads
+    // the counters afterwards through its own `Arc`.
+    Box::leak(Box::new(ClapPlugin {
+        desc: std::ptr::null(),
+        plugin_data: Arc::as_ptr(state) as *mut c_void,
+        init,
+        destroy,
+        activate,
+        deactivate,
+        start_processing: returns_true,
+        stop_processing: does_nothing,
+        reset: does_nothing,
+        process,
+        get_extension,
+        on_main_thread: does_nothing,
+    }))
+}
+
+impl FakeFactory {
+    pub(super) fn new(state: Arc<FakeState>) -> Box<Self> {
+        Box::new(Self {
+            factory: ClapPluginFactory {
+                get_plugin_count,
+                get_plugin_descriptor,
+                create_plugin,
+            },
+            state,
+        })
+    }
+
+    /// Creates, inits and activates the fake through the host's real path
+    /// (`create_and_activate`), as a plugin named `name`.
+    pub(super) fn load(&self, name: &str) -> Result<ClapPluginCore, String> {
+        // Any library keeps the core's `_library` field honest; the fake
+        // lives in this binary.
+        let library = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_test_probe/test_probe.clap");
+        unsafe {
+            let lib = load_library_cached(&library)?;
+            create_and_activate(lib, &self.factory, c"com.slimphonic.fake", name, 48_000, 64)
+        }
+    }
+}
