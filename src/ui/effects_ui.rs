@@ -5841,6 +5841,103 @@ mod mini_curve_slot_tests {
         assert_eq!(state.renders_while_unobserved.load(Ordering::Relaxed), 0);
     }
 
+    /// What the strip of `slot` currently shows: its first curve's values,
+    /// and how many renders it took.
+    fn eq_curve(slot: &effects::EffectSlot, ctx: &egui::Context, n: usize) -> (Vec<u16>, usize) {
+        slot.with_clap_main_thread(|main| {
+            let renders = main.mini_curve_for_test().expect("a curve").1;
+            // The pass the strip drew in: no new render.
+            let pass = ctx.cumulative_pass_nr() - 1;
+            let view = main
+                .mini_curve(pass, n, std::time::Instant::now())
+                .expect("a curve");
+            let (_, values) = view.curves().next().expect("one curve");
+            (values.to_vec(), renders)
+        })
+        .expect("a CLAP slot")
+    }
+
+    /// The values the bundled EQ's strip should hold for its controls: the
+    /// panel's own response (`parametric_eq_ui::response_from_controls`)
+    /// at each value's pixel centre, on this host's gain-response axes.
+    fn expected_eq_curve(slot: &effects::EffectSlot, sample_rate: f32, n: usize) -> Vec<u16> {
+        let hints = crate::clap_host::axis_hints(
+            clap_abi::CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE,
+        )
+        .expect("gain-response axes");
+        let freqs: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = (i as f64 + 0.5) / n as f64;
+                (hints.x_min * (hints.x_max / hints.x_min).powf(t)) as f32
+            })
+            .collect();
+        super::super::parametric_eq_ui::response_from_controls(&slot.controls, sample_rate, &freqs)
+            .into_iter()
+            .map(|db| {
+                let t =
+                    ((f64::from(db) - hints.y_min) / (hints.y_max - hints.y_min)).clamp(0.0, 1.0);
+                (1.0 + t * 65533.0).round() as u16
+            })
+            .collect()
+    }
+
+    /// The bundled Parametric EQ in a slot draws its response in the strip,
+    /// the same response its panel draws. A band boosted from the host
+    /// (delivered to the plugin, one block processed) makes the plugin
+    /// report the change through `on_main_thread`; the next frame renders
+    /// the new curve, once.
+    #[test]
+    fn the_parametric_eq_slot_draws_its_response_and_follows_a_band() {
+        let info = crate::clap_host::scan_plugins()
+            .into_iter()
+            .find(|p| p.plugin_id == crate::BUNDLED_PARAMETRIC_EQ_ID)
+            .expect("parametric_eq.clap is committed");
+        let ctx = crate::fonts::context();
+        let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Bus);
+        let handle = app.tracks[idx].track.clone();
+        let chain = &handle.effects;
+        app.add_effect_to_chain(chain, &AnyPluginInfo::Clap(Arc::new(info)), None);
+        let slot = chain.snapshot()[0].clone();
+        // `add_effect_to_chain`'s rate with no stream running.
+        let sample_rate = 44_100.0;
+
+        strips();
+        draw(&ctx, chain);
+        let (_, strip) = strips()[0];
+        let n = (strip.width() * ctx.pixels_per_point()).round() as usize;
+        let (curve, renders) = eq_curve(&slot, &ctx, n);
+        assert_eq!(renders, 1);
+        assert_eq!(curve.len(), n);
+        assert_eq!(curve, expected_eq_curve(&slot, sample_rate, n));
+
+        // Band 4 (a Peaking band by default) up 9 dB at 1 kHz.
+        let set = |name: &str, value: f32| {
+            slot.controls
+                .iter()
+                .find(|c| c.has_name(name))
+                .unwrap_or_else(|| panic!("{name}"))
+                .value
+                .set(value)
+        };
+        set("Band 4 Freq", 1_000.0);
+        set("Band 4 Gain", 9.0);
+        slot.with_clap_effect_mut(|effect| {
+            crate::audio_role::run_as_audio_role(|| {
+                effect.flush_pending_params_offline();
+                let mut block = vec![0.0f32; 2 * 64];
+                crate::effects::Effect::process(effect, &mut block, 2, 44_100);
+            })
+        });
+        app.service_plugin_callbacks();
+        app.retire_unseen_mini_curves(ctx.cumulative_pass_nr());
+        draw(&ctx, chain);
+        let (moved, renders) = eq_curve(&slot, &ctx, n);
+        assert_eq!(renders, 2, "rendered again, once");
+        assert_ne!(moved, curve);
+        assert_eq!(moved, expected_eq_curve(&slot, sample_rate, n));
+    }
+
     /// A strip scrolled out of view is laid out but never asks for the
     /// curve: nothing observed, nothing rendered.
     #[test]

@@ -804,7 +804,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   sample loads), with the foreign-input rules written once: a truncated
   tail keeps what decoded, a bad packet is skipped, no audio is an error.
 - `biquad` — RBJ-cookbook filters (the Parametric EQ's own core, plus
-  every other plugin's Tone/DC-block stage).
+  every other plugin's Tone/DC-block stage). `eq_curve_db` is the one
+  summed EQ response (each band's sections built once, then evaluated
+  per point; equal bit for bit to summing `eq_band_response_db`): the
+  EQ panel's curve and the EQ plugin's mini curve both call it.
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct
@@ -815,14 +818,17 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   shared/audio split), `MainThreadCell` for main-thread-only state,
   `ParamSpec` + `PluginParams` (a whole `clap.params` from one
   description per parameter), the magic/version/f64-per-param state
-  format, the stream and C-string helpers, and
-  `single_plugin_entry!` (descriptor, factory, `clap_entry`), all
+  format, the stream and C-string helpers, the null-safe host calls
+  (`request_callback`/`Instance::request_callback`, `host_extension`),
+  and `single_plugin_entry!` (descriptor, factory, `clap_entry`), all
   inside `clap_abi::ffi_guard`. See `StyleGuideAndTips.md` section 11.
 - `clap_test_host` — test-only (a dev-dependency of the bundled
   plugins and the app): a minimal in-process CLAP host that drives a
   plugin through its real C ABI, plus the shared concurrency test
   (`process` on one thread while another saves/loads state and reads
-  params and latency). The Rust plugins run it in-crate; the app's
+  params and latency). It offers `clap.voice-info` and
+  `clap.mini-curve-display/3` host side, counting their `changed` calls
+  (and any made off the main thread). The Rust plugins run it in-crate; the app's
   `clap_host/concurrency_tests.rs` runs it on every committed `.clap`
   as the host loads it.
 - `compressor` / `dynamics_core` — `compressor` is an older, small
@@ -1237,7 +1243,13 @@ Letters are chronological. **Done** (`plans/done/`):
   2026-10-02 the analyzer draws 1/24-octave band power (tones read their
   true level, pink noise reads flat, tilt 1.5 dB/oct) with its long and
   short FFTs cross-faded over 300-800 Hz: a hard switch at 250 Hz drew a
-  seam there (`parametric_eq_ui/analyzer_tests.rs`).
+  seam there (`parametric_eq_ui/analyzer_tests.rs`). Since 2026-10-12
+  the plugin offers its total response (bands plus Output Gain) as a
+  static `clap.mini-curve-display/3` gain-response curve
+  (`plugins/slimphonic_parametric_eq/src/mini_curve.rs`), computed with
+  the panel's own `biquad::eq_curve_db` on the host's axes, so its
+  effect slot shows the EQ's shape; a band moving in `process` asks for
+  `on_main_thread` once, which tells the host `changed` while it looks.
 - **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
   interpolation, AHDSR with the same tension curve as the Triadic
   Synth's) and
@@ -1662,8 +1674,8 @@ Letters are chronological. **Done** (`plans/done/`):
   param-indication `set_mapping` (no hardware controller support),
   surround/ambisonic (stereo by design), and the drafts transport-control
   and triggers (nothing needs them). mini-curve-display/3 shipped on
-  2026-10-12 (`plans/20261012.ClapHostRound2.md` R6): the curve strip in
-  the effect slot.
+  2026-10-12 (`plans/20261012.ClapHostRound2.md` R6, R7): the curve
+  strip in the effect slot, the Slim Parametric EQ its first plugin.
   Since 2026-10-09 (`plans/20261009.ClapCompleteness.md`): per-port
   audio buffers, a test probe plugin (`plugins/slimphonic_test_probe`),
   the full transport fields and the record flag, the note port index,

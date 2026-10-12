@@ -29,8 +29,8 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, parse_leading_number, returns_true, stream_read_exact, stream_write_all,
-    write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    does_nothing, host_extension, parse_leading_number, returns_true, stream_read_exact,
+    stream_write_all, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
 use resampling::{playback_ratio, AdsrParams, InterpolationQuality, VoicePool};
 use rt_handoff::Mailbox;
@@ -461,7 +461,8 @@ struct AudioState {
 
 /// The instance behind `plugin_data`: `Shared` for every callback,
 /// `AudioState` for the audio-thread ones (see `Instance`). The host is
-/// used only for `request_callback`, which is `[thread-safe]`.
+/// used for `request_callback` (`[thread-safe]`) and, on the main thread,
+/// `clap.note-name`.
 type Plugin = Instance<Shared, AudioState>;
 
 /// `AudioState::transients_changes`' capacity: far above what a host
@@ -502,15 +503,6 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             segments: Vec::with_capacity(SEGMENTS_CAPACITY),
         },
     )
-}
-
-/// Asks the host for `on_main_thread`, where retired pads are freed.
-fn request_main_thread_callback(host: *const ClapHost) {
-    if !host.is_null() {
-        // SAFETY: the host outlives the plugin; `request_callback` is
-        // `[thread-safe]`.
-        unsafe { ((*host).request_callback)(host) };
-    }
 }
 
 impl Shared {
@@ -788,7 +780,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // Pad samples `load_pad` decoded on the main thread: installed by
         // swapping, the replaced ones handed back to be freed there.
         if shared.install_pending_swaps(inst) {
-            request_main_thread_callback(Plugin::host_of(plugin));
+            // `on_main_thread` frees the retired pads.
+            Plugin::request_callback(plugin);
         }
 
         if proc.audio_outputs_count == 0 || frame_count == 0 {
@@ -1163,13 +1156,8 @@ fn note_names_changed(plugin: *const ClapPlugin) {
     // runs on the main thread, as `changed` requires.
     unsafe {
         let host = Plugin::host_of(plugin);
-        if host.is_null() {
-            return;
-        }
-        let ext = ((*host).get_extension)(host, CLAP_EXT_NOTE_NAME.as_ptr().cast())
-            as *const ClapHostNoteName;
-        if !ext.is_null() {
-            ((*ext).changed)(host);
+        if let Some(ext) = host_extension::<ClapHostNoteName>(host, CLAP_EXT_NOTE_NAME) {
+            (ext.changed)(host);
         }
     }
 }

@@ -93,6 +93,15 @@ impl<S, A> Instance<S, A> {
         Self::of(plugin).host
     }
 
+    /// Asks the instance's host for `on_main_thread` (see
+    /// [`crate::request_callback`]); any thread, nothing without a host.
+    ///
+    /// # Safety
+    /// As for [`Self::shared_of`].
+    pub unsafe fn request_callback(plugin: *const ClapPlugin) {
+        crate::request_callback(Self::host_of(plugin));
+    }
+
     /// The audio state. Only from `activate`, `deactivate`, `reset`,
     /// `start_processing`, `stop_processing` or `process`, once per call,
     /// and never kept past it.

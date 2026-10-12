@@ -36,8 +36,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
-    apply_f64_values, does_nothing, read_f64_values, returns_true, stream_read_exact,
-    stream_write_all, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    apply_f64_values, does_nothing, host_extension, read_f64_values, request_callback,
+    returns_true, stream_read_exact, stream_write_all, write_c_string, Instance, ParamSpec,
+    PluginInfo, PluginParams,
 };
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -869,27 +870,23 @@ fn new_instance(host: *const ClapHost) -> Plugin {
     )
 }
 
-/// Asks the host for `on_main_thread`, where the retired swap is freed.
-fn request_main_thread_callback(host: *const ClapHost) {
-    if !host.is_null() {
-        // SAFETY: the host outlives the plugin; `request_callback` is
-        // `[thread-safe]`.
-        unsafe { ((*host).request_callback)(host) };
-    }
-}
-
 impl Shared {
     /// Looks up the host's `clap.voice-info`. Main thread, from `init`.
     fn query_host_voice_info(&self) {
-        let host = self.host.load(Ordering::Relaxed);
-        if host.is_null() {
-            return;
-        }
         // SAFETY: the host outlives the plugin; `get_extension` may be
         // called from `init` on.
-        let ext = unsafe { ((*host).get_extension)(host, CLAP_EXT_VOICE_INFO.as_ptr().cast()) };
-        self.host_voice_info
-            .store(ext as *mut ClapHostVoiceInfo, Ordering::Relaxed);
+        let ext = unsafe {
+            host_extension::<ClapHostVoiceInfo>(
+                self.host.load(Ordering::Relaxed),
+                CLAP_EXT_VOICE_INFO,
+            )
+        };
+        self.host_voice_info.store(
+            ext.map_or(std::ptr::null_mut(), |ext| {
+                ext as *const ClapHostVoiceInfo as *mut ClapHostVoiceInfo
+            }),
+            Ordering::Relaxed,
+        );
     }
 
     /// What `clap.voice-info.get` answers: the Polyphony setting out of a
@@ -913,7 +910,8 @@ impl Shared {
                 .voice_info_callback_pending
                 .swap(true, Ordering::AcqRel)
         {
-            request_main_thread_callback(self.host.load(Ordering::Relaxed));
+            // SAFETY: the host outlives the plugin; `[thread-safe]`.
+            unsafe { request_callback(self.host.load(Ordering::Relaxed)) };
         }
     }
 
@@ -1127,7 +1125,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // A sample `state_load` decoded on the main thread: installed by
         // swapping, and the replaced one handed back to be freed there.
         if shared.install_pending_swap(inst) {
-            request_main_thread_callback(Plugin::host_of(plugin));
+            // `on_main_thread` frees the retired swap.
+            Plugin::request_callback(plugin);
         }
         shared.install_derived(inst);
 

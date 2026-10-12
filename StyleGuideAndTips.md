@@ -718,7 +718,13 @@ From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
   `single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)` writes
   the descriptor, factory and `clap_entry`. Every callback it provides
   already runs in `ffi_guard`; the plugin's own callbacks do the same
-  (`process` in `guarded_process`). Before this crate every plugin
+  (`process` in `guarded_process`). Calls into the host go through its
+  null-safe helpers: `Instance::request_callback(plugin)` (fine from
+  `process`), `host_extension::<T>(host, CLAP_EXT_...)` (from `init` on;
+  cache the pointer there). A host `changed` that is `[main-thread]` (a
+  mini curve, voice info, note names) is sent from `on_main_thread`,
+  after `process` set a flag and asked for the callback once (the EQ's
+  `mini_curve.rs`). Before this crate every plugin
   carried its own copy of all of it, and one (Luthier) had no panic
   guards at all.
 - **A bundled plugin hands data to `process()` through `rt_handoff::

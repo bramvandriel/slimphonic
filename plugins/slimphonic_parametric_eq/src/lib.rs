@@ -17,8 +17,10 @@
 //!
 //! Main-thread callbacks (`state_load`, `params.*`, `latency.get`) touch
 //! only atomics; a preset load flags `derived_dirty` and `process`
-//! re-applies every band (see `Shared`).
+//! re-applies every band (see `Shared`). The total response is offered to
+//! the host as a `clap.mini-curve-display/3` curve (`mini_curve.rs`).
 
+mod mini_curve;
 mod oversample;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -33,7 +35,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    does_nothing, host_extension, returns_true, write_c_string, Instance, ParamSpec, PluginInfo,
+    PluginParams,
 };
 
 // Band layout, defaults, and parameter identity
@@ -270,6 +273,11 @@ struct Shared {
     derived_dirty: AtomicBool,
     band_params: [BandParams; BAND_COUNT],
     output_gain_db: AtomicF32,
+    /// The session rate `activate` was given, for the mini curve (main
+    /// thread), which computes the response the audio path runs.
+    sample_rate: AtomicF32,
+    /// The `clap.mini-curve-display` state.
+    curve: mini_curve::CurveShared,
 }
 
 impl Shared {
@@ -585,6 +593,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
                 BandParams::new(DEFAULT_BAND_FREQS_HZ[i], DEFAULT_BAND_KINDS[i])
             }),
             output_gain_db: AtomicF32::new(0.0),
+            sample_rate: AtomicF32::new(48_000.0),
+            curve: mini_curve::CurveShared::new(),
         },
         AudioState {
             sample_rate: 48_000.0,
@@ -638,6 +648,7 @@ unsafe extern "C" fn plugin_activate(
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         inst.sample_rate = sample_rate.max(1.0);
+        shared.sample_rate.set(inst.sample_rate as f32);
         inst.build_paths(shared);
         shared
             .latency
@@ -680,6 +691,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // Bucket param events by sample offset once, up front. `inst.band_
         // events` is cleared, not reallocated -- see its own doc comment.
         let mut type_or_slope_changed = [false; BAND_COUNT];
+        // Any band or Output Gain event, or a re-apply: the curve moved.
+        let mut curve_moved = false;
         for events in inst.band_events.iter_mut() {
             events.clear();
         }
@@ -696,6 +709,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 }
                 let ev = &*(header as *const ClapEventParamValue);
                 shared.set_value(ev.param_id, ev.value);
+                curve_moved = true;
                 let band = (ev.param_id / 10) as usize;
                 if band < BAND_COUNT {
                     match ev.param_id % 10 {
@@ -715,6 +729,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // Params changed without events (a preset or project load, a main-thread
         // flush): glide every band to its atomics and re-apply Type/Slope.
         if shared.derived_dirty.swap(false, Ordering::AcqRel) {
+            curve_moved = true;
             for (band, p) in shared.band_params.iter().enumerate() {
                 type_or_slope_changed[band] = true;
                 let base = band as u32 * 10;
@@ -728,6 +743,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     }
                 }
             }
+        }
+
+        if curve_moved {
+            mini_curve::note_moved(plugin);
         }
 
         // A Type/Slope change has no glide: applied directly, once per block.
@@ -870,6 +889,8 @@ unsafe extern "C" fn plugin_get_extension(
             &STATE_EXT as *const ClapPluginState as *const c_void
         } else if id == CLAP_EXT_LATENCY {
             &LATENCY_EXT as *const ClapPluginLatency as *const c_void
+        } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
+            &mini_curve::MINI_CURVE_EXT as *const ClapPluginMiniCurveDisplay as *const c_void
         } else {
             std::ptr::null()
         }
@@ -938,7 +959,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
     ClapPlugin {
         desc,
         plugin_data: new_instance(host).into_plugin_data(),
-        init: returns_true,
+        init: plugin_init,
         destroy: Plugin::destroy,
         activate: plugin_activate,
         deactivate: plugin_deactivate,
@@ -947,8 +968,19 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         reset: plugin_reset,
         process: plugin_process,
         get_extension: plugin_get_extension,
-        on_main_thread: does_nothing,
+        on_main_thread: plugin_on_main_thread,
     }
+}
+
+unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
+    clap_abi::ffi_guard(false, || {
+        mini_curve::init(plugin);
+        true
+    })
+}
+
+unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || mini_curve::on_main_thread(plugin))
 }
 
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);

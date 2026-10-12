@@ -3,7 +3,9 @@
 //! `process`, `clap.params`, `clap.state`, `clap.latency`) from one or
 //! more threads, the way the app's host does. A dev-dependency only.
 //! The host also offers `clap.voice-info`, whose `changed` calls it
-//! counts per instance, noting any made off the main thread.
+//! counts per instance, noting any made off the main thread, and
+//! `clap.mini-curve-display/3` ([`TEST_CURVE_HINTS`] for a gain response;
+//! `changed` counted the same way, `set_dynamic` recorded).
 //!
 //! [`process_while_loading_states`] is the shared concurrency test every
 //! bundled plugin runs: `process` on one thread while another thread keeps
@@ -28,6 +30,10 @@ struct HostLog {
     callback_requests: AtomicUsize,
     voice_info_changed: AtomicUsize,
     voice_info_changed_off_main: AtomicUsize,
+    curve_changed: AtomicUsize,
+    curve_changed_off_main: AtomicUsize,
+    /// `set_dynamic`'s last value: 0 never called, 1 static, 2 dynamic.
+    curve_dynamic: std::sync::atomic::AtomicU8,
 }
 
 /// # Safety
@@ -49,11 +55,60 @@ static HOST_VOICE_INFO: ClapHostVoiceInfo = ClapHostVoiceInfo {
     changed: host_voice_info_changed,
 };
 
-unsafe extern "C" fn host_get_extension(_: *const ClapHost, id: *const c_char) -> *const c_void {
-    if !id.is_null() && CStr::from_ptr(id).to_bytes_with_nul() == CLAP_EXT_VOICE_INFO {
-        return &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void;
+/// The axis ranges the test host answers for a gain response (the only
+/// kind it answers): a narrower dB range than the app's, so a test sees
+/// the plugin honour the host's.
+pub const TEST_CURVE_HINTS: ClapMiniCurveDisplayCurveHints = ClapMiniCurveDisplayCurveHints {
+    x_min: 20.0,
+    x_max: 20_000.0,
+    y_min: -12.0,
+    y_max: 12.0,
+};
+
+unsafe extern "C" fn host_curve_get_hints(
+    _: *const ClapHost,
+    kind: u32,
+    hints: *mut ClapMiniCurveDisplayCurveHints,
+) -> bool {
+    if hints.is_null() || kind != CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE as u32 {
+        return false;
     }
-    std::ptr::null()
+    *hints = TEST_CURVE_HINTS;
+    true
+}
+
+unsafe extern "C" fn host_curve_set_dynamic(host: *const ClapHost, dynamic: bool) {
+    host_log(host)
+        .curve_dynamic
+        .store(1 + u8::from(dynamic), Ordering::Relaxed);
+}
+
+unsafe extern "C" fn host_curve_changed(host: *const ClapHost, _flags: u32) {
+    let log = host_log(host);
+    log.curve_changed.fetch_add(1, Ordering::Relaxed);
+    if std::thread::current().id() != log.main_thread {
+        log.curve_changed_off_main.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+static HOST_MINI_CURVE: ClapHostMiniCurveDisplay = ClapHostMiniCurveDisplay {
+    get_hints: host_curve_get_hints,
+    set_dynamic: host_curve_set_dynamic,
+    changed: host_curve_changed,
+};
+
+unsafe extern "C" fn host_get_extension(_: *const ClapHost, id: *const c_char) -> *const c_void {
+    if id.is_null() {
+        return std::ptr::null();
+    }
+    let id = CStr::from_ptr(id).to_bytes_with_nul();
+    if id == CLAP_EXT_VOICE_INFO {
+        &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void
+    } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
+        &HOST_MINI_CURVE as *const ClapHostMiniCurveDisplay as *const c_void
+    } else {
+        std::ptr::null()
+    }
 }
 unsafe extern "C" fn host_noop(_: *const ClapHost) {}
 unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
@@ -88,6 +143,9 @@ impl TestPlugin {
             callback_requests: AtomicUsize::new(0),
             voice_info_changed: AtomicUsize::new(0),
             voice_info_changed_off_main: AtomicUsize::new(0),
+            curve_changed: AtomicUsize::new(0),
+            curve_changed_off_main: AtomicUsize::new(0),
+            curve_dynamic: Default::default(),
         });
         let host = Box::new(ClapHost {
             clap_version: CLAP_VERSION,
@@ -131,6 +189,24 @@ impl TestPlugin {
             self.log.voice_info_changed.load(Ordering::Relaxed),
             self.log.voice_info_changed_off_main.load(Ordering::Relaxed),
         )
+    }
+
+    /// How often this instance called the host's `clap.mini-curve-display`
+    /// `changed`, and how many of those came off the main thread (a spec
+    /// violation: `[main-thread]`).
+    pub fn curve_changed(&self) -> (usize, usize) {
+        (
+            self.log.curve_changed.load(Ordering::Relaxed),
+            self.log.curve_changed_off_main.load(Ordering::Relaxed),
+        )
+    }
+
+    /// What the plugin last told the host's `set_dynamic`, if anything.
+    pub fn curve_dynamic(&self) -> Option<bool> {
+        match self.log.curve_dynamic.load(Ordering::Relaxed) {
+            0 => None,
+            v => Some(v == 2),
+        }
     }
 
     /// `clap.voice-info.get`, if the plugin implements it.

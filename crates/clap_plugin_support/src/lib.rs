@@ -14,12 +14,15 @@
 //!   parameter;
 //! - [`MainThreadCell`]: main-thread-only state (a GUI) inside the shared
 //!   state;
-//! - [`single_plugin_entry!`]: the descriptor, factory and `clap_entry`.
+//! - [`single_plugin_entry!`]: the descriptor, factory and `clap_entry`;
+//! - [`request_callback`] and [`host_extension`]: calls into the host,
+//!   null-safe ([`Instance::request_callback`] for the instance's own).
 //!
 //! Every callback here is wrapped in `clap_abi::ffi_guard`, as the
 //! plugins' own are, so a panic never unwinds into the host.
 
 mod entry;
+mod host;
 mod instance;
 mod main_thread;
 mod params;
@@ -31,6 +34,7 @@ pub use entry::{
     descriptor, does_nothing, entry_deinit, entry_init, factory_for_id, plugin_id_matches,
     returns_true, PluginInfo,
 };
+pub use host::{host_extension, request_callback};
 pub use instance::Instance;
 pub use main_thread::MainThreadCell;
 pub use params::{parse_leading_number, ParamSpec, PluginParams};

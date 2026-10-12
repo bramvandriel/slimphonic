@@ -497,6 +497,37 @@ pub fn eq_band_response_db(
         .sum()
 }
 
+/// One active band of an EQ curve for [`eq_curve_db`]: its filter and
+/// its slope setting (see [`eq_stage_count`]).
+#[derive(Clone, Copy)]
+pub struct EqCurveBand {
+    pub params: FilterParams,
+    pub slope_stages: usize,
+}
+
+/// The summed response of `bands` in series (their dB add) at each of
+/// `freqs_hz`, written to `out_db` (as many as the shorter of the two):
+/// the curve an EQ panel draws and the Parametric EQ's mini curve renders.
+/// Each band's sections come from [`eq_stage_coeffs`] once, not once per
+/// frequency; the result equals summing [`eq_band_response_db`] over the
+/// bands at every point, bit for bit. Allocates nothing.
+pub fn eq_curve_db(bands: &[EqCurveBand], sample_rate: f32, freqs_hz: &[f32], out_db: &mut [f32]) {
+    let n = freqs_hz.len().min(out_db.len());
+    out_db[..n].fill(0.0);
+    for band in bands {
+        let stages = eq_stage_count(band.params.kind, band.slope_stages);
+        let coeffs = eq_stage_coeffs(&band.params, band.slope_stages, sample_rate);
+        for (out, &freq) in out_db[..n].iter_mut().zip(freqs_hz) {
+            // The band's own sum first, as `eq_band_response_db` adds it.
+            let band_db: f32 = coeffs[..stages]
+                .iter()
+                .map(|c| c.magnitude_response_db(freq, sample_rate))
+                .sum();
+            *out += band_db;
+        }
+    }
+}
+
 /// One EQ band: a type, smoothed frequency/gain/Q, and a
 /// [`BiquadCascade`] built by [`eq_stage_coeffs`].
 pub struct EqBand {
@@ -1301,5 +1332,103 @@ mod tests {
         }
         assert_eq!(filter.z1, 0.0, "filter state should have been flushed to exact zero once it decayed below the denormal floor, not left as a denormal");
         assert_eq!(filter.z2, 0.0);
+    }
+
+    /// Seven bands of every kind and slope, as an EQ's curve takes them.
+    fn seven_bands() -> Vec<EqCurveBand> {
+        let band = |kind, freq_hz, gain_db, q, slope_stages| EqCurveBand {
+            params: FilterParams {
+                kind,
+                freq_hz,
+                gain_db,
+                q,
+            },
+            slope_stages,
+        };
+        vec![
+            band(FilterKind::HighPass, 40.0, 0.0, 0.9, 4),
+            band(FilterKind::LowShelf, 120.0, 4.0, 0.7, 1),
+            band(FilterKind::Peaking, 400.0, -6.0, 2.0, 1),
+            band(FilterKind::Notch, 1_000.0, 0.0, 8.0, 1),
+            band(FilterKind::Peaking, 3_000.0, 5.0, 0.5, 1),
+            band(FilterKind::HighShelf, 8_000.0, -3.0, 0.7, 1),
+            band(FilterKind::LowPass, 16_000.0, 0.0, 0.7, 2),
+        ]
+    }
+
+    /// `n` frequencies, log-spaced from 20 Hz to 20 kHz.
+    fn log_freqs(n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| 20.0 * 1000f32.powf(i as f32 / (n - 1) as f32))
+            .collect()
+    }
+
+    /// The summed curve is, bit for bit, every band's own response added
+    /// up, at every point; an empty band list is flat, and a shorter
+    /// output only gets its own length.
+    #[test]
+    fn eq_curve_db_sums_the_band_responses() {
+        let bands = seven_bands();
+        let freqs = log_freqs(200);
+        let mut out = vec![f32::NAN; 200];
+        eq_curve_db(&bands, SR, &freqs, &mut out);
+        for (&f, &db) in freqs.iter().zip(&out) {
+            let expected: f32 = bands
+                .iter()
+                .map(|b| eq_band_response_db(&b.params, b.slope_stages, SR, f))
+                .sum();
+            assert_eq!(db.to_bits(), expected.to_bits(), "{f} Hz");
+        }
+        eq_curve_db(&[], SR, &freqs, &mut out);
+        assert!(out.iter().all(|&db| db == 0.0));
+        let mut short = [f32::NAN; 3];
+        eq_curve_db(&bands, SR, &freqs, &mut short);
+        assert_eq!(short[2], {
+            let mut full = vec![0.0; 200];
+            eq_curve_db(&bands, SR, &freqs, &mut full);
+            full[2]
+        });
+    }
+
+    /// The curve a 200-pixel strip needs from seven bands, computed per
+    /// point as the panel used to (`eq_band_response_db` rebuilding its
+    /// coefficients every time) and with the coefficients once per band:
+    /// `cargo test --release bench_eq_curve -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark: run by hand in release"]
+    fn bench_eq_curve() {
+        let bands = seven_bands();
+        let freqs = log_freqs(200);
+        let mut out = vec![0.0f32; 200];
+        let runs = 2_000;
+        let time = |f: &mut dyn FnMut()| {
+            let mut best = f64::INFINITY;
+            for _ in 0..5 {
+                let start = std::time::Instant::now();
+                for _ in 0..runs {
+                    f();
+                }
+                best = best.min(start.elapsed().as_secs_f64() / runs as f64);
+            }
+            best * 1e6
+        };
+        let per_point = time(&mut || {
+            for (o, &f) in out.iter_mut().zip(&freqs) {
+                *o = bands
+                    .iter()
+                    .map(|b| eq_band_response_db(&b.params, b.slope_stages, SR, f))
+                    .sum();
+            }
+            std::hint::black_box(&out);
+        });
+        let once_per_band = time(&mut || {
+            eq_curve_db(&bands, SR, &freqs, &mut out);
+            std::hint::black_box(&out);
+        });
+        println!(
+            "[bench] 7-band EQ curve over 200 points: {per_point:.1} µs per point-wise, \
+             {once_per_band:.1} µs with eq_curve_db ({:.2}x)",
+            per_point / once_per_band
+        );
     }
 }

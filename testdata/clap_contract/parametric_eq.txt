@@ -1,7 +1,7 @@
 id com.slimphonic.parametric-eq
 name Slim Parametric EQ
 features audio-effect, equalizer
-extensions clap.audio-ports, clap.params, clap.state, clap.latency
+extensions clap.audio-ports, clap.params, clap.state, clap.latency, clap.mini-curve-display/3
 audio_ports in 1
   id=0 name="Input" flags=1 channels=2 type="stereo" in_place=0
 audio_ports out 1

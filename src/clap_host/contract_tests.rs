@@ -104,6 +104,7 @@ const KNOWN_EXTENSIONS: &[&[u8]] = &[
     CLAP_EXT_ENVELOPE_PHASE,
     CLAP_EXT_DRUMKIT_PAD,
     CLAP_EXT_LUTHIER_READOUTS,
+    CLAP_EXT_MINI_CURVE_DISPLAY,
 ];
 
 unsafe fn ext<T>(plugin_ptr: *const ClapPlugin, id: &[u8]) -> Option<&'static T> {

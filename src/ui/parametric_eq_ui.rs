@@ -343,28 +343,49 @@ fn analyzer_db_to_y(display_db: f32, rect: egui::Rect) -> f32 {
     rect.bottom() - analyzer_norm(display_db) * rect.height()
 }
 
-/// The summed response of every active band at `freq_hz`, in dB (series
-/// bands multiply, so dB sums); `Off` bands contribute nothing. Each band
-/// comes from the same `biquad::eq_stage_coeffs` sections the plugin
-/// runs, so the drawn curve is the actual response.
-fn combined_response_db(bands: &[BandValues; BAND_COUNT], freq_hz: f32, sample_rate: f32) -> f32 {
+/// The active bands as `biquad::eq_curve_db` takes them; `Off` bands
+/// contribute nothing.
+fn curve_bands(bands: &[BandValues; BAND_COUNT]) -> Vec<biquad::EqCurveBand> {
     bands
         .iter()
         .filter_map(|b| match b.kind {
             BandType::Off => None,
-            BandType::Filter(kind) => Some(biquad::eq_band_response_db(
-                &FilterParams {
+            BandType::Filter(kind) => Some(biquad::EqCurveBand {
+                params: FilterParams {
                     kind,
                     freq_hz: b.freq_hz,
                     gain_db: b.gain_db,
                     q: b.q,
                 },
-                b.slope_stages,
-                sample_rate,
-                freq_hz,
-            )),
+                slope_stages: b.slope_stages,
+            }),
         })
-        .sum()
+        .collect()
+}
+
+/// The summed response of every active band at `freq_hz`, in dB, from
+/// the same `biquad::eq_curve_db` (and so the same sections the plugin
+/// runs) that draws the whole curve.
+#[cfg(test)]
+fn combined_response_db(bands: &[BandValues; BAND_COUNT], freq_hz: f32, sample_rate: f32) -> f32 {
+    let mut db = [0.0];
+    biquad::eq_curve_db(&curve_bands(bands), sample_rate, &[freq_hz], &mut db);
+    db[0]
+}
+
+/// The total response the EQ's `controls` describe (every band plus the
+/// Output Gain) at each of `freqs_hz`, in dB: what its mini curve shows.
+#[cfg(test)]
+pub(crate) fn response_from_controls(
+    controls: &[EffectControl],
+    sample_rate: f32,
+    freqs_hz: &[f32],
+) -> Vec<f32> {
+    let bands: [BandValues; BAND_COUNT] = std::array::from_fn(|band| read_band(controls, band));
+    let mut db = vec![0.0; freqs_hz.len()];
+    biquad::eq_curve_db(&curve_bands(&bands), sample_rate, freqs_hz, &mut db);
+    let output_gain = controls[PARAM_OUTPUT_GAIN_INDEX].value.get();
+    db.iter().map(|d| d + output_gain).collect()
 }
 
 /// The selected band, local UI state in `ui.memory()` keyed by slot id.
@@ -1149,14 +1170,20 @@ fn draw_graph(
     }
 
     // The combined response, sampled evenly in x (log frequency) so the
-    // screen-space resolution is constant; cheap even at 480.
+    // screen-space resolution is constant; each band's sections are built
+    // once for all 480 points (`biquad::eq_curve_db`).
     const CURVE_SAMPLES: usize = 480;
-    let points: Vec<egui::Pos2> = (0..CURVE_SAMPLES)
-        .map(|i| {
-            let x = rect.left() + i as f32 / (CURVE_SAMPLES - 1) as f32 * rect.width();
-            let freq = x_to_freq(x, rect);
-            let db = combined_response_db(bands, freq, sample_rate)
-                .clamp(GAIN_MIN_DB - 4.0, GAIN_MAX_DB + 4.0);
+    let xs: Vec<f32> = (0..CURVE_SAMPLES)
+        .map(|i| rect.left() + i as f32 / (CURVE_SAMPLES - 1) as f32 * rect.width())
+        .collect();
+    let freqs: Vec<f32> = xs.iter().map(|&x| x_to_freq(x, rect)).collect();
+    let mut curve_db = vec![0.0; CURVE_SAMPLES];
+    biquad::eq_curve_db(&curve_bands(bands), sample_rate, &freqs, &mut curve_db);
+    let points: Vec<egui::Pos2> = xs
+        .iter()
+        .zip(&curve_db)
+        .map(|(&x, &db)| {
+            let db = db.clamp(GAIN_MIN_DB - 4.0, GAIN_MAX_DB + 4.0);
             egui::pos2(x, db_to_y(db, rect))
         })
         .collect();
