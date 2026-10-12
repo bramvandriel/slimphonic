@@ -153,6 +153,16 @@ pub(crate) struct ClapPluginCore {
     activated: AtomicBool,
     /// Between a successful `start_processing` and its `stop_processing`.
     processing_started: AtomicBool,
+    /// The rate the plugin was last activated at, so a restart activates it
+    /// at the same one.
+    sample_rate: std::sync::atomic::AtomicU32,
+    /// The block size every activation promises (`max_frames_count`).
+    pub(super) max_block: usize,
+    /// An instrument without `clap.audio-ports` is assumed to have one
+    /// stereo output (`query_ports`); an effect without it has no ports.
+    pub(super) default_stereo_output: bool,
+    /// `request_restart`'s handshake with the audio half; see `restart.rs`.
+    pub(super) restart: super::restart::RestartHandshake,
     /// A save's request that every host-side param change reach the
     /// plugin (`ClapMainThread::await_param_delivery`): bumped by the main
     /// thread, and stored into `flush_ack` by the audio half once a block
@@ -209,6 +219,20 @@ impl ClapPluginCore {
         ports: &mut PortBuffers,
     ) -> bool {
         self.stop_processing();
+        let started = self.activate_and_start(sample_rate, max_block);
+        if started {
+            self.warm_up(ports, max_block);
+        }
+        started
+    }
+
+    /// `deactivate` (if active), `activate` at `sample_rate`, then
+    /// `start_processing` on an audio-role thread. Main thread, with
+    /// processing already stopped and nothing processing the plugin.
+    /// `false` if the plugin refused either; it is then inactive, or active
+    /// but not processing, and the audio half leaves it alone.
+    pub(super) fn activate_and_start(&self, sample_rate: u32, max_block: usize) -> bool {
+        debug_assert!(!self.is_processing(), "stopped before a reactivation");
         unsafe {
             let plugin = &*self.plugin_ptr;
             if self.activated.swap(false, Ordering::AcqRel) {
@@ -219,14 +243,95 @@ impl ClapPluginCore {
             }
             self.activated.store(true, Ordering::Release);
         }
+        self.sample_rate.store(sample_rate, Ordering::Relaxed);
         let started = crate::audio_role::run_as_audio_role(|| unsafe {
             ((*self.plugin_ptr).start_processing)(self.plugin_ptr)
         });
         self.processing_started.store(started, Ordering::Release);
-        if started {
-            self.warm_up(ports, max_block);
-        }
         started
+    }
+
+    /// The rate of the last activation.
+    pub(super) fn sample_rate(&self) -> u32 {
+        self.sample_rate.load(Ordering::Relaxed)
+    }
+
+    /// Whether the plugin is activated (a refused activation leaves it
+    /// inactive).
+    pub(super) fn is_activated(&self) -> bool {
+        self.activated.load(Ordering::Acquire)
+    }
+
+    /// The buffers for every audio port the plugin declares now, sized
+    /// for `max_block`; see `default_stereo_output`. `[main-thread]`.
+    pub(super) fn query_ports(&self) -> PortBuffers {
+        // SAFETY: main thread; the plugin pointer lives as long as `self`.
+        unsafe {
+            let plugin = &*self.plugin_ptr;
+            let has_ext =
+                query_ext::<ClapPluginAudioPorts>(plugin, self.plugin_ptr, CLAP_EXT_AUDIO_PORTS)
+                    .is_some();
+            if self.default_stereo_output && !has_ext {
+                let main_stereo = PortSpec {
+                    channels: 2,
+                    flags: CLAP_AUDIO_PORT_IS_MAIN,
+                };
+                PortBuffers::from_specs(&[], &[main_stereo], self.max_block)
+            } else {
+                PortBuffers::query(self.plugin_ptr, self.max_block)
+            }
+        }
+    }
+
+    /// The dialect notes go out in: the first note input port's
+    /// (`clap.note-ports`), CLAP's when accepted, CLAP without the
+    /// extension. `[main-thread]`.
+    pub(super) fn note_dialect(&self) -> u32 {
+        // SAFETY: main thread; the plugin pointer lives as long as `self`.
+        unsafe {
+            let plugin = &*self.plugin_ptr;
+            let mut dialect = CLAP_NOTE_DIALECT_CLAP;
+            if let Some(ext) =
+                query_ext::<ClapPluginNotePorts>(plugin, self.plugin_ptr, CLAP_EXT_NOTE_PORTS)
+            {
+                let count = ((*ext).count)(self.plugin_ptr, true);
+                let mut info: ClapNotePortInfo = std::mem::zeroed();
+                if count > 0 && ((*ext).get)(self.plugin_ptr, 0, true, &mut info) {
+                    // `preferred_dialect` is only a preference.
+                    dialect = if info.supported_dialects & CLAP_NOTE_DIALECT_CLAP != 0 {
+                        CLAP_NOTE_DIALECT_CLAP
+                    } else {
+                        info.preferred_dialect
+                    };
+                }
+            }
+            dialect
+        }
+    }
+
+    /// The audio ports' names, inputs then outputs. `[main-thread]`.
+    pub(super) fn audio_port_names(&self) -> Vec<String> {
+        // SAFETY: main thread; the plugin pointer lives as long as `self`.
+        unsafe {
+            let plugin = &*self.plugin_ptr;
+            let Some(ext) =
+                query_ext::<ClapPluginAudioPorts>(plugin, self.plugin_ptr, CLAP_EXT_AUDIO_PORTS)
+            else {
+                return Vec::new();
+            };
+            let mut names = Vec::new();
+            for is_input in [true, false] {
+                for i in 0..((*ext).count)(self.plugin_ptr, is_input).min(MAX_AUDIO_PORTS) {
+                    let mut info: ClapAudioPortInfo = std::mem::zeroed();
+                    if ((*ext).get)(self.plugin_ptr, i, is_input, &mut info) {
+                        let last = info.name.len() - 1;
+                        info.name[last] = 0;
+                        names.push(c_str_to_string(info.name.as_ptr()));
+                    }
+                }
+            }
+            names
+        }
     }
 
     /// Renders one silent `max_block`-frame block on an audio-role thread
@@ -248,13 +353,22 @@ impl ClapPluginCore {
     /// that on its first real block. The audio halves count steady time
     /// on their own from 0, which "not available" (`-1`) here leaves
     /// valid.
-    fn warm_up(&self, ports: &mut PortBuffers, max_block: usize) {
+    pub(super) fn warm_up(&self, ports: &mut PortBuffers, max_block: usize) {
         crate::audio_role::run_as_audio_role(|| unsafe {
             process_silent_block(self.plugin_ptr, ports, max_block);
             ((*self.plugin_ptr).reset)(self.plugin_ptr);
         });
         #[cfg(test)]
         self.warm_ups.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `stop_processing`, if processing, on this thread, which is the
+    /// audio thread: the audio half suspending for a restart
+    /// (`restart::RestartHandshake::audio_gate`).
+    pub(super) fn stop_processing_here(&self) {
+        if self.processing_started.swap(false, Ordering::AcqRel) {
+            unsafe { ((*self.plugin_ptr).stop_processing)(self.plugin_ptr) };
+        }
     }
 
     /// `stop_processing`, if processing, on an audio-role thread. The
@@ -357,7 +471,12 @@ impl ClapPluginCore {
         unsafe { ((*ext).get)(self.plugin_ptr, &mut info) }.then_some(info)
     }
 
+    /// `[main-thread & active]`: 0 for an instance a refused activation
+    /// left inactive.
     pub(super) fn latency(&self) -> u32 {
+        if !self.is_activated() {
+            return 0;
+        }
         match self.latency_ext {
             Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
             None => 0,
@@ -679,6 +798,10 @@ pub(super) unsafe fn create_and_activate(
         posix_fd_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_POSIX_FD_SUPPORT),
         activated: AtomicBool::new(true),
         processing_started: AtomicBool::new(false),
+        sample_rate: std::sync::atomic::AtomicU32::new(sample_rate),
+        max_block,
+        default_stereo_output: false,
+        restart: Default::default(),
         flush_request: AtomicU64::new(0),
         flush_ack: AtomicU64::new(0),
         #[cfg(test)]
@@ -699,8 +822,21 @@ pub(super) unsafe fn create_and_activate(
     let mut ports = unsafe { PortBuffers::query(core.plugin_ptr, max_block) };
     core.warm_up(&mut ports, max_block);
     core.initial_ports = Some(ports);
+    // A restart asked for during the load (a port rescan from `init`, a
+    // request from `activate` or the warm-up) is answered by it: the ports
+    // were just read after `activate`.
+    core.host_data
+        .readouts
+        .take_attention_bit(crate::plugin_readouts::ATTENTION_RESTART);
     Ok(core)
 }
+
+/// The most audio ports per direction this host builds buffers for; a
+/// plugin claiming more (a bug, or garbage) gets the first this many.
+const MAX_AUDIO_PORTS: u32 = 64;
+/// The most channels per port this host builds buffers for; see
+/// `MAX_AUDIO_PORTS`.
+const MAX_PORT_CHANNELS: u32 = 64;
 
 /// One audio port as `clap.audio-ports` declares it.
 #[derive(Clone, Copy)]
@@ -717,8 +853,9 @@ pub(super) struct PortSpec {
 /// main port carries the real audio, the first non-main input the
 /// sidechain, every other port is scratch (inputs stay zero, outputs are
 /// written by the plugin and ignored). Sized by `max_block` and never
-/// resized: a plugin may only change its ports through `rescan`, which
-/// this host doesn't offer.
+/// resized: a plugin that changes its ports (`clap_host_audio_ports.
+/// rescan`) gets a new set, built on the main thread by its restart and
+/// handed to the audio half (`restart.rs`).
 pub(super) struct PortBuffers {
     in_data: Vec<Vec<Vec<f32>>>,
     out_data: Vec<Vec<Vec<f32>>>,
@@ -761,7 +898,7 @@ impl PortBuffers {
                 return Vec::new();
             };
             let ports = &*ports;
-            (0..(ports.count)(plugin_ptr, is_input))
+            (0..(ports.count)(plugin_ptr, is_input).min(MAX_AUDIO_PORTS))
                 .map(|i| {
                     let mut info: ClapAudioPortInfo = std::mem::zeroed();
                     if (ports.get)(plugin_ptr, i, is_input, &mut info) {
@@ -788,7 +925,7 @@ impl PortBuffers {
         let build = |specs: &[PortSpec]| {
             let mut data: Vec<Vec<Vec<f32>>> = specs
                 .iter()
-                .map(|s| vec![vec![0.0f32; max_block]; s.channels as usize])
+                .map(|s| vec![vec![0.0f32; max_block]; s.channels.min(MAX_PORT_CHANNELS) as usize])
                 .collect();
             let mut ptrs: Vec<Vec<*mut f32>> = data
                 .iter_mut()

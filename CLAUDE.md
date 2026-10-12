@@ -74,7 +74,7 @@ instead of SDK crates) exist specifically to keep that true.
   incidental:
   - **CLAP** (`clap_host.rs`, split by concern into `clap_host/`:
     `host_ext`, `scan`, `events`, `plugin_core`, `library`, `params`,
-    `effect`, `instrument`, `main_thread`, `gui`) — the primary format;
+    `effect`, `instrument`, `main_thread`, `gui`, `restart`) — the primary format;
     every bundled instrument (Sampler, Triadic Synth, Drum Kit, Luthier)
     is itself an ordinary CLAP plugin, not
     special-cased Rust DSP. Implements notes, per-parameter automation,
@@ -243,6 +243,28 @@ Three layers, cleanly separated:
      into audio-thread-only state. That is deliberately not done: don't
      reopen it unless the counters show losses during plugin swaps or
      users hear a glitch while swapping plugins during playback.
+   - **A plugin's restart takes no lock** (`clap_host/restart.rs`, Bram:
+     right away, also while playing). CLAP `request_restart`, or an
+     audio-ports/note-ports rescan that needs the plugin inactive, only
+     sets `ATTENTION_RESTART`; the GUI's per-frame pass
+     (`service_plugin_callbacks`) runs a suspend handshake: it asks the
+     audio half to stop, the audio half calls `stop_processing` itself
+     at its next visit (`RestartHandshake::audio_gate`, first thing on
+     every path into the plugin: process, flush, reset) and acknowledges;
+     the main thread then deactivates, activates at the same rate and
+     block size, starts and warms the plugin up and re-reads its ports and
+     note dialect, with no lock held, and hands the new port buffers back
+     through a `Mailbox`. Meanwhile an effect passes dry and an instrument
+     is silent (about 17-20 ms for Vital, Surge XT and Odin 2): the dropout
+     counters' `plugin_restarts`, never a lost lock and not in the "⚠ N"
+     total. With no stream (or none visiting the plugin) the main thread
+     marks it suspended under a momentary `try_lock_audio` and does the
+     audio half's part itself. Requests made during the cycle are its own
+     echo and dropped; after 3 restarts in 10 s a plugin's requests are
+     ignored until it is reloaded (one status line); a refused activate
+     leaves it inactive, never called from the audio thread, with a
+     status line. VST3 reaches the same `NativeGui::service_restart`
+     hook, a no-op until `restartComponent` gets a cycle of its own.
    - Events are sample-accurate: every scheduled note carries its frame
      offset into the block (`Instrument::note_on_at`, CLAP `header.time`,
      VST3 `sampleOffset`), and beat-to-sample arithmetic is `f64`.
@@ -1658,7 +1680,11 @@ Letters are chronological. **Done** (`plans/done/`):
   playback and drawing).
 - **L. CLAP extensions review** — built from it: latency/PDC, tail
   (queried, but nothing consumes it and no bundled plugin implements it),
-  note-ports, preset-load, undo, context-menu, thread-pool,
+  note-ports (a `RESCAN_ALL` restarts the plugin), audio-ports and
+  audio-ports-config host side (2026-10-12: every rescan flag; `NAMES`
+  live, the rest through a real `request_restart`, `clap_host/
+  restart.rs`; a port list change can add or drop the sidechain input
+  and the slot follows), preset-load, undo, context-menu, thread-pool,
   thread-check, posix-fd-support (2026-10-12, with one run loop for both
   formats and the fd waker; Firefly Synth 2's editor needed it), the host
   side of state (`mark_dirty`, 2026-10-12: a change in a plugin's own
@@ -1772,6 +1798,20 @@ Letters are chronological. **Done** (`plans/done/`):
   (was Attack), Tail gain (Sustain), Sensitivity (Detail), Transient length (Speed, now a 2..30 ms
   knob), Tail length (Release), Bite/Round and Drop/Fade (the curves), Low band freq (Split), Low
   band share (Low), Auto level (Link), Ceiling (Clip).
+- **20261012. CLAP host round 2** (`plans/20261012.ClapHostRound2.md`,
+  two reviews folded in) — R0 (no `flush` on an inactive plugin,
+  `destroy` after a failed `init`/`activate`), R5 (an unoffered host
+  extension logged once per instance), R4 (draft-id aliases both ways),
+  R1 (`posix-fd-support`, `plugin_run_loop.rs`, `fd_waker.rs`, Firefly
+  Synth 2), R2 (`mark_dirty`, effect slots in the dirty check), R6/R7
+  (mini-curve-display, the EQ's curve) and R3, all 2026-10-12. R3: a
+  real `request_restart` as a suspend handshake rather than a placeholder
+  swap under the structural lock (that would have held a render lock
+  around `activate`); Bram chose "right away, also while playing" over
+  deferring to Stop. Live-checked on Vital, Surge XT and Odin 2 while
+  rendering (`live_host_ext_restart_while_rendering`). Left out: the
+  plugin side of `audio-ports-config` (this host never selects a
+  configuration) and a VST3 restart cycle.
 - **20261012. Instrument categories** — Bram's ask: cluster synths like effects, reliably
   and scalably. CLAP features and VST3 sub-categories only tell the role (drums, sampler, a
   bare synth) and are sometimes wrong (Aeolus, an organ, says "virtual analog"), so the method
@@ -1987,7 +2027,9 @@ Letters are chronological. **Done** (`plans/done/`):
   held by both the audio half and `Vst3Gui`, so `getState` (project
   save) and `getLatencySamples` run on the main thread with no audio
   lock; `restartComponent(kLatencyChanged)` triggers an immediate
-  latency re-query (no activation cycle yet, `TODO(restart)`).
+  latency re-query (no activation cycle yet, `TODO(restart)`; the
+  format-agnostic hook is `NativeGui::service_restart`, which CLAP
+  implements).
 - **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
   catalogue of free plugins, installed into the user's own
   `~/.clap`/`~/.vst3` on their behalf (no root). **We link, never

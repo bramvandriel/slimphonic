@@ -62,15 +62,24 @@ impl Effect for ClapEffect {
     }
 
     fn deliver_requested_params(&mut self) {
+        // Every visit, so a suspend for a restart is acknowledged even
+        // with nothing to deliver.
+        let may_call = self.may_call_plugin();
         let request = self.core.flush_request.load(Ordering::Acquire);
         let forced = self.core.host_data.flush_forced.load(Ordering::Acquire);
         if request != self.core.flush_ack.load(Ordering::Relaxed) || forced {
-            self.flush_pending_params(forced);
+            // Stopped, the values stay pending; the request is still
+            // acknowledged so a save doesn't wait out its timeout.
+            if may_call {
+                self.flush_pending_params(forced);
+            }
             self.core.acknowledge_flush(request);
         }
     }
 
     fn reactivate(&mut self, sample_rate: u32) -> bool {
+        // A finished restart's ports first: the warm-up runs on them.
+        self.may_call_plugin();
         self.core
             .reactivate(sample_rate, self.max_block, &mut self.ports)
     }
@@ -86,7 +95,9 @@ impl Effect for ClapEffect {
         channels: usize,
         _sample_rate: u32,
     ) {
-        if channels == 0 || !self.core.is_processing() {
+        // Not processing (stopped for a restart, or refused one): the
+        // buffer passes through dry.
+        if channels == 0 || !self.may_call_plugin() {
             return;
         }
         let frame_count = (buffer.len() / channels).min(self.max_block);
@@ -234,6 +245,17 @@ impl ClapEffect {
         &self.ports
     }
 
+    /// Whether this half may call into the plugin now: the restart
+    /// handshake's gate (which also installs a finished restart's ports,
+    /// `restart::RestartHandshake::audio_gate`), then `is_processing`.
+    /// First thing on every path into the plugin.
+    fn may_call_plugin(&mut self) -> bool {
+        let ports = &mut self.ports;
+        self.core.restart.audio_gate(&self.core, |handoff| {
+            std::mem::swap(ports, &mut handoff.ports)
+        }) && self.core.is_processing()
+    }
+
     /// Not read yet — see the field.
     #[allow(dead_code)]
     pub fn last_process_status(&self) -> i32 {
@@ -266,7 +288,9 @@ impl ClapEffect {
     /// (`run_as_audio_role`), holding this half's lock, so nothing else
     /// processes the plugin.
     pub fn flush_pending_params_offline(&mut self) {
-        self.flush_pending_params(false);
+        if self.may_call_plugin() {
+            self.flush_pending_params(false);
+        }
     }
 
     /// See `flush_pending_param_changes`.

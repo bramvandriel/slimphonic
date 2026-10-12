@@ -83,6 +83,22 @@ impl ClapInstrument {
         &self.ports
     }
 
+    #[cfg(test)]
+    pub(super) fn note_dialect_for_test(&self) -> u32 {
+        self.note_dialect
+    }
+
+    /// See `ClapEffect::may_call_plugin`; a restart also brings the note
+    /// dialect its note ports now declare.
+    fn may_call_plugin(&mut self) -> bool {
+        let ports = &mut self.ports;
+        let note_dialect = &mut self.note_dialect;
+        self.core.restart.audio_gate(&self.core, |handoff| {
+            std::mem::swap(ports, &mut handoff.ports);
+            *note_dialect = handoff.note_dialect;
+        }) && self.core.is_processing()
+    }
+
     fn queue(&mut self, offset: u32, live: bool, kind: QueuedKind) {
         let seq = self.pending.len() as u32;
         self.pending.push(QueuedEvent {
@@ -179,15 +195,24 @@ impl crate::instrument::Instrument for ClapInstrument {
     }
 
     fn deliver_requested_params(&mut self) {
+        // Every visit, so a suspend for a restart is acknowledged even
+        // with nothing to deliver.
+        let may_call = self.may_call_plugin();
         let request = self.core.flush_request.load(Ordering::Acquire);
         let forced = self.core.host_data.flush_forced.load(Ordering::Acquire);
         if request != self.core.flush_ack.load(Ordering::Relaxed) || forced {
-            self.flush_pending_params(forced);
+            // Stopped, the values stay pending; the request is still
+            // acknowledged so a save doesn't wait out its timeout.
+            if may_call {
+                self.flush_pending_params(forced);
+            }
             self.core.acknowledge_flush(request);
         }
     }
 
     fn reactivate(&mut self, sample_rate: u32) -> bool {
+        // A finished restart's ports first: the warm-up runs on them.
+        self.may_call_plugin();
         self.core
             .reactivate(sample_rate, self.max_block, &mut self.ports)
     }
@@ -205,7 +230,13 @@ impl crate::instrument::Instrument for ClapInstrument {
         gain_r: f32,
         transport: &crate::instrument::TransportInfo,
     ) {
-        if out_channels == 0 || !self.core.is_processing() {
+        if out_channels == 0 {
+            return;
+        }
+        // Stopped for a restart (or a refused one): silent, and what was
+        // queued for it is dropped; its voices end with the deactivation.
+        if !self.may_call_plugin() {
+            self.pending.clear();
             return;
         }
         let frame_count = (output.len() / out_channels).min(self.max_block);
@@ -419,9 +450,12 @@ impl crate::instrument::Instrument for ClapInstrument {
         // `[audio-thread]`: called from the audio callback's Stop reset, or
         // from `TrackHandle::reset_offline`'s helper thread, never the main
         // thread, so thread-check already answers "audio thread".
-        unsafe {
-            let plugin_ptr = self.core.plugin_ptr;
-            ((*plugin_ptr).reset)(plugin_ptr);
+        // `[audio-thread & active]`: not while stopped.
+        if self.may_call_plugin() {
+            unsafe {
+                let plugin_ptr = self.core.plugin_ptr;
+                ((*plugin_ptr).reset)(plugin_ptr);
+            }
         }
         self.pending.clear();
         // A choke event on the next render: `reset` clears state but
@@ -463,7 +497,9 @@ impl ClapInstrument {
 
     /// See `ClapEffect::flush_pending_params_offline`.
     pub fn flush_pending_params_offline(&mut self) {
-        self.flush_pending_params(false);
+        if self.may_call_plugin() {
+            self.flush_pending_params(false);
+        }
     }
 
     /// See `flush_pending_param_changes`.
@@ -515,75 +551,62 @@ pub fn instantiate_instrument(
     // Eager pool init — see `global_thread_pool`.
     let _ = global_thread_pool();
     unsafe {
-        let mut core = load_and_activate(
+        let core = load_and_activate(
             &info.path,
             &info.plugin_id,
             &info.name,
             sample_rate,
             max_block,
         )?;
-        let plugin_ptr = core.plugin_ptr;
-        let plugin = &*plugin_ptr;
-
-        let (params, controls) = enumerate_params(&mut core);
-        let param_names: Vec<String> = controls.iter().map(|c| c.name().to_string()).collect();
-        let param_cells: Vec<crate::effects::ParamCell> =
-            controls.iter().map(|c| c.cell()).collect();
-
-        // `clap.note-ports`: which dialect to send notes in.
-        let note_dialect = {
-            let mut dialect = CLAP_NOTE_DIALECT_CLAP;
-            if let Some(ext) =
-                query_ext::<ClapPluginNotePorts>(plugin, plugin_ptr, CLAP_EXT_NOTE_PORTS)
-            {
-                let count = ((*ext).count)(plugin_ptr, true);
-                let mut info: ClapNotePortInfo = std::mem::zeroed();
-                if count > 0 && ((*ext).get)(plugin_ptr, 0, true, &mut info) {
-                    // Prefer CLAP dialect when accepted; `preferred_dialect`
-                    // is only a preference.
-                    dialect = if info.supported_dialects & CLAP_NOTE_DIALECT_CLAP != 0 {
-                        CLAP_NOTE_DIALECT_CLAP
-                    } else {
-                        info.preferred_dialect
-                    };
-                }
-            }
-            dialect
-        };
-        let readouts = core.host_data.readouts.clone();
-        let mut ports = core.take_ports();
-        // Without `clap.audio-ports` the plugin is assumed to have one
-        // stereo output.
-        if query_ext::<ClapPluginAudioPorts>(plugin, plugin_ptr, CLAP_EXT_AUDIO_PORTS).is_none() {
-            let main_stereo = PortSpec {
-                channels: 2,
-                flags: CLAP_AUDIO_PORT_IS_MAIN,
-            };
-            ports = PortBuffers::from_specs(&[], &[main_stereo], max_block);
-        }
-        let core = Arc::new(core);
-
-        let instrument = ClapInstrument {
-            main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
-            core,
-            note_dialect,
-            last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
-            ports,
-            pending_events: EventList::with_capacity(params.len() * 3 + EVENT_HEADROOM),
-            pending: Vec::with_capacity(EVENT_HEADROOM),
-            in_flight: params.in_flight(),
-            params,
-            param_cells,
-            param_names,
-            pending_choke: false,
-            steady_time: 0,
-            max_block,
-            readouts,
-        };
-
-        Ok((
-            Box::new(instrument) as Box<dyn crate::instrument::Instrument>,
-            controls,
-        ))
+        Ok(instrument_from_core(core, max_block))
     }
+}
+
+/// The instrument around an activated `core`: params, note dialect, ports,
+/// both halves.
+pub(super) unsafe fn instrument_from_core(
+    mut core: ClapPluginCore,
+    max_block: usize,
+) -> (Box<dyn crate::instrument::Instrument>, Vec<EffectControl>) {
+    let plugin_ptr = core.plugin_ptr;
+    let plugin = &*plugin_ptr;
+
+    let (params, controls) = enumerate_params(&mut core);
+    let param_names: Vec<String> = controls.iter().map(|c| c.name().to_string()).collect();
+    let param_cells: Vec<crate::effects::ParamCell> = controls.iter().map(|c| c.cell()).collect();
+
+    // `clap.note-ports`: which dialect to send notes in.
+    let note_dialect = core.note_dialect();
+    let readouts = core.host_data.readouts.clone();
+    core.default_stereo_output = true;
+    let mut ports = core.take_ports();
+    // The warm-up's ports came from `clap.audio-ports` alone; without it
+    // the instrument has the assumed stereo output.
+    if query_ext::<ClapPluginAudioPorts>(plugin, plugin_ptr, CLAP_EXT_AUDIO_PORTS).is_none() {
+        ports = core.query_ports();
+    }
+    let core = Arc::new(core);
+
+    let instrument = ClapInstrument {
+        main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
+        core,
+        note_dialect,
+        last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
+        ports,
+        pending_events: EventList::with_capacity(params.len() * 3 + EVENT_HEADROOM),
+        pending: Vec::with_capacity(EVENT_HEADROOM),
+        in_flight: params.in_flight(),
+        params,
+        param_cells,
+        param_names,
+        pending_choke: false,
+        steady_time: 0,
+        max_block,
+        readouts,
+    };
+
+    (
+        Box::new(instrument) as Box<dyn crate::instrument::Instrument>,
+        controls,
+    )
 }

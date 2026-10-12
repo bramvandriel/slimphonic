@@ -555,6 +555,40 @@ impl TrackHandle {
         ok
     }
 
+    /// Main thread: the instrument's restart, as `EffectSlot::
+    /// service_restart` does for an effect; its new latency is stored for
+    /// delay compensation.
+    pub fn service_instrument_restart(
+        &self,
+        heartbeat: Option<&AtomicU64>,
+    ) -> Option<crate::plugin_gui::RestartReport> {
+        use crate::plugin_gui::RestartReport;
+        let with_audio_lock = |f: &mut dyn FnMut()| {
+            crate::lock::as_audio_thread(|| match self.instrument.try_lock_audio() {
+                Ok(_held) => {
+                    f();
+                    true
+                }
+                Err(_) => false,
+            })
+        };
+        let ctx = crate::plugin_gui::RestartContext {
+            heartbeat,
+            with_audio_lock: &with_audio_lock,
+        };
+        let report = self.with_native_gui_mut(|gui| gui.service_restart(&ctx))??;
+        let latency = match report {
+            RestartReport::Restarted { latency, .. } => latency,
+            RestartReport::Refused { .. } => 0,
+            RestartReport::GaveUp => return Some(report),
+        };
+        self.instrument_latency.store(
+            clamp_plugin_latency(latency, "Instrument"),
+            Ordering::Relaxed,
+        );
+        Some(report)
+    }
+
     pub fn refresh_instrument_latency(&self) {
         if let Some(latency) = self
             .with_native_gui_mut(|gui| gui.latency_if_due())

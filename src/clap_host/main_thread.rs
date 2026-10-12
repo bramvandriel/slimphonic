@@ -47,6 +47,9 @@ pub struct ClapMainThread {
     param_text: Vec<Option<(f32, String)>>,
     /// `clap.mini-curve-display/3`, if the plugin offers it.
     pub(super) mini_curve: Option<MiniCurve>,
+    /// Recent restarts, so a plugin that keeps asking is stopped
+    /// (`service_restart`).
+    pub(super) restart_limiter: super::restart::RestartLimiter,
     /// How many `value_to_text` calls reached the plugin.
     #[cfg(test)]
     pub(crate) text_queries: usize,
@@ -105,6 +108,7 @@ impl ClapMainThread {
             init_state: None,
             param_text: Vec::new(),
             mini_curve,
+            restart_limiter: Default::default(),
             #[cfg(test)]
             text_queries: 0,
         }
@@ -160,6 +164,19 @@ impl ClapMainThread {
         };
         let updates = indication_updates(&mut self.sent_indications, wanted);
         unsafe { send_indications(&*ext, self.core.plugin_ptr, &self.core.param_ids, &updates) };
+    }
+
+    /// The audio ports' names (inputs, then outputs), read again only after
+    /// the plugin's `NAMES` rescan or a restart. No panel shows them yet.
+    #[allow(dead_code)]
+    pub fn audio_port_names(&mut self) -> Vec<String> {
+        // SAFETY: main thread; no reference lives across the plugin call.
+        if let Some(names) = &unsafe { self.core.gui_host() }.audio_port_names {
+            return names.clone();
+        }
+        let names = self.core.audio_port_names();
+        unsafe { self.core.gui_host() }.audio_port_names = Some(names.clone());
+        names
     }
 
     /// The plugin's `clap.voice-info`, cached; re-read only after the
@@ -815,6 +832,12 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
             .last_latency_query
             .is_none_or(|at| at.elapsed() >= LATENCY_POLL_INTERVAL);
         (dirty || due).then(|| self.query_latency())
+    }
+    fn service_restart(
+        &mut self,
+        ctx: &crate::plugin_gui::RestartContext,
+    ) -> Option<crate::plugin_gui::RestartReport> {
+        self.restart(ctx)
     }
     fn as_clap_main_mut(&mut self) -> Option<&mut ClapMainThread> {
         Some(self)

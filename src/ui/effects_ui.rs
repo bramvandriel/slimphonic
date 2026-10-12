@@ -1779,7 +1779,7 @@ fn draw_effect_editor_window(
                 if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
                     *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
                 }
-                if let (true, Some(owner)) = (slot.has_sidechain_port, owner_track_id) {
+                if let (true, Some(owner)) = (slot.has_sidechain_port(), owner_track_id) {
                     ui.add_space(WRAPPER_BAR_GAP);
                     draw_sidechain_picker(ui, slot, owner, track_picker);
                 }
@@ -3990,7 +3990,7 @@ mod sidechain_picker_tests {
             None,
         );
         let slot = handle.effects.snapshot()[0].clone();
-        assert!(slot.has_sidechain_port);
+        assert!(slot.has_sidechain_port());
         slot.show_editor.store(true, Ordering::Relaxed);
         let picks = sidechain_picks(&app.tracks);
         let bass_id = app.tracks[bass].id;

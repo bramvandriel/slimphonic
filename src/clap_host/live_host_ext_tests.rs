@@ -298,3 +298,106 @@ fn live_host_ext_state_reload_is_not_unsaved_work() {
         );
     }
 }
+
+/// A requested restart while the instrument renders on another thread, the
+/// way the clap-validator's lifecycle test cycles a plugin: the render
+/// thread stops processing at its next block, the main thread deactivates,
+/// activates (same rate and block size), starts and warms it up, and the
+/// render thread processes again. Vital, Surge XT and Odin 2; the output
+/// stays finite throughout and sounds again after the cycle.
+#[test]
+#[ignore]
+fn live_host_ext_restart_while_rendering() {
+    use crate::plugin_gui::RestartReport;
+    use std::sync::atomic::AtomicU64;
+    let plugins = [
+        installed_vital(),
+        installed_surge("Surge XT.clap"),
+        installed_user_clap("Odin2.clap"),
+    ];
+    for info in plugins.into_iter().flatten() {
+        let mut instrument = load(&info);
+        let readouts = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .expect("a CLAP instrument")
+            .readouts();
+        let track = crate::audio::TrackHandle::new(1);
+        track.set_instrument(Some(instrument));
+        let heartbeat = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        // (block, peak) for every block, and whether any sample wasn't finite.
+        let peaks = Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
+        let not_finite = Arc::new(AtomicBool::new(false));
+        let render = {
+            let (track, heartbeat, stop, peaks, not_finite) = (
+                track.clone(),
+                heartbeat.clone(),
+                stop.clone(),
+                peaks.clone(),
+                not_finite.clone(),
+            );
+            std::thread::spawn(move || {
+                let mut out = vec![0.0f32; 2 * 512];
+                while !stop.load(Ordering::Relaxed) {
+                    out.fill(0.0);
+                    crate::lock::as_audio_thread(|| {
+                        track.render_for_test(&mut out, 2, 48_000, 1.0, 1.0)
+                    });
+                    if out.iter().any(|s| !s.is_finite()) {
+                        not_finite.store(true, Ordering::Relaxed);
+                    }
+                    let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                    peaks.lock_ignore_poison().push(peak);
+                    heartbeat.fetch_add(1, Ordering::Relaxed);
+                    // About real time for 512 frames at 48 kHz.
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            })
+        };
+        let wait_blocks = |n: usize| {
+            let target = peaks.lock_ignore_poison().len() + n;
+            while peaks.lock_ignore_poison().len() < target {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        track.note_on(60, 100);
+        wait_blocks(30);
+        let before = peaks.lock_ignore_poison().len();
+
+        // What the plugin's `request_restart` does: flags it.
+        readouts.request_attention(crate::plugin_readouts::ATTENTION_RESTART);
+        assert!(readouts.take_attention() & crate::plugin_readouts::ATTENTION_RESTART != 0);
+        let started = std::time::Instant::now();
+        let report = track.service_instrument_restart(Some(&heartbeat));
+        let took = started.elapsed();
+        assert!(
+            matches!(report, Some(RestartReport::Restarted { .. })),
+            "{}: {report:?}",
+            info.name
+        );
+        let during = peaks.lock_ignore_poison().len() - before;
+
+        track.note_off(60);
+        track.note_on(64, 100);
+        wait_blocks(60);
+        stop.store(true, Ordering::Relaxed);
+        render.join().expect("the render thread ran clean");
+        let peaks = peaks.lock_ignore_poison().clone();
+        let after = &peaks[before + during + 5..];
+        let after_peak = after.iter().fold(0.0f32, |m, p| m.max(*p));
+        println!(
+            "{}: restart took {took:?} ({during} blocks rendered meanwhile), {report:?}, \
+             peak before {:.3}, after {after_peak:.3}",
+            info.name,
+            peaks[..before].iter().fold(0.0f32, |m, p| m.max(*p)),
+        );
+        assert!(!not_finite.load(Ordering::Relaxed), "{}: finite", info.name);
+        assert!(
+            after_peak > 1e-4,
+            "{}: sounds again after the cycle",
+            info.name
+        );
+        drop(track);
+    }
+}

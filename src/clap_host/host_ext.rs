@@ -68,6 +68,9 @@ pub(super) struct ClapGuiHostState {
     /// Param ids the plugin passed to `clap_host_params.clear` (with
     /// automation in the flags), for the next poll to act on.
     pub(super) cleared_params: Vec<u32>,
+    /// The audio ports' names as last read, `None` until read or after a
+    /// `NAMES` rescan or a restart (`ClapMainThread::audio_port_names`).
+    pub(super) audio_port_names: Option<Vec<String>>,
 }
 
 impl ClapGuiHostState {
@@ -82,6 +85,7 @@ impl ClapGuiHostState {
             track_info: None,
             voice_info_changed: false,
             cleared_params: Vec::new(),
+            audio_port_names: None,
         }
     }
 }
@@ -640,16 +644,90 @@ static HOST_NOTE_NAME: ClapHostNoteName = ClapHostNoteName {
     changed: host_note_name_changed,
 };
 
-// clap.note-ports (host side): this host sends CLAP or MIDI dialect and
-// never changes its port setup.
+// clap.note-ports (host side): this host sends CLAP or MIDI dialect. A
+// `RESCAN_ALL` is `[!active]`, so it goes through the restart path, which
+// re-reads the note ports (`clap_host::restart`); this host shows no note
+// port names, so `RESCAN_NAMES` needs nothing.
 
 unsafe extern "C" fn host_note_ports_supported_dialects(_host: *const ClapHost) -> u32 {
     CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI
 }
-unsafe extern "C" fn host_note_ports_rescan(_host: *const ClapHost, _flags: u32) {}
+unsafe extern "C" fn host_note_ports_rescan(host: *const ClapHost, flags: u32) {
+    clap_abi::ffi_guard((), || {
+        if flags & CLAP_NOTE_PORTS_RESCAN_ALL != 0 {
+            request_restart_for_rescan(host, "clap_host_note_ports.rescan");
+        }
+    })
+}
 static HOST_NOTE_PORTS: ClapHostNotePorts = ClapHostNotePorts {
     supported_dialects: host_note_ports_supported_dialects,
     rescan: host_note_ports_rescan,
+};
+
+// clap.audio-ports / clap.audio-ports-config (host side, `[main-thread]`).
+// A plugin may change any aspect of its ports: every port's buffers are
+// rebuilt from what it declares (`PortBuffers::from_specs`), and the slot's
+// sidechain follows the list. `NAMES` is allowed while active and only
+// marks the cached names stale; every other flag is `[!active]`, so the
+// plugin should have asked for a restart first. Either way it goes through
+// the restart path, which re-reads the ports after `activate`
+// (`clap_host::restart`). A rescan from another thread is the plugin's bug:
+// logged, and the restart still requested (an atomic).
+
+/// The `clap_host_audio_ports.rescan` flags this host follows: all of them.
+pub(super) const SUPPORTED_AUDIO_PORTS_RESCAN: u32 = CLAP_AUDIO_PORTS_RESCAN_NAMES
+    | CLAP_AUDIO_PORTS_RESCAN_FLAGS
+    | CLAP_AUDIO_PORTS_RESCAN_CHANNEL_COUNT
+    | CLAP_AUDIO_PORTS_RESCAN_PORT_TYPE
+    | CLAP_AUDIO_PORTS_RESCAN_IN_PLACE_PAIR
+    | CLAP_AUDIO_PORTS_RESCAN_LIST;
+
+/// A rescan that needs the plugin inactive: a restart request, like
+/// `request_restart`.
+unsafe fn request_restart_for_rescan(host: *const ClapHost, what: &'static str) {
+    if host.is_null() || (*host).host_data.is_null() {
+        return;
+    }
+    let data = ClapHostData::of(host);
+    if std::thread::current().id() != data.thread_check.main_thread_id {
+        warn_off_main_thread(data, what);
+    }
+    data.readouts
+        .request_attention(crate::plugin_readouts::ATTENTION_RESTART);
+}
+
+unsafe extern "C" fn host_audio_ports_is_rescan_flag_supported(
+    _host: *const ClapHost,
+    flag: u32,
+) -> bool {
+    flag != 0 && flag & !SUPPORTED_AUDIO_PORTS_RESCAN == 0
+}
+unsafe extern "C" fn host_audio_ports_rescan(host: *const ClapHost, flags: u32) {
+    clap_abi::ffi_guard((), || {
+        if flags & CLAP_AUDIO_PORTS_RESCAN_NAMES != 0 {
+            if let Some(state) = main_thread_state(host, "clap_host_audio_ports.rescan") {
+                state.audio_port_names = None;
+            }
+        }
+        if flags & !CLAP_AUDIO_PORTS_RESCAN_NAMES != 0 {
+            request_restart_for_rescan(host, "clap_host_audio_ports.rescan");
+        }
+    })
+}
+static HOST_AUDIO_PORTS: ClapHostAudioPorts = ClapHostAudioPorts {
+    is_rescan_flag_supported: host_audio_ports_is_rescan_flag_supported,
+    rescan: host_audio_ports_rescan,
+};
+
+/// The list of configurations changed. This host never selects one, so
+/// its ports are unaffected: nothing to do beyond the thread check.
+unsafe extern "C" fn host_audio_ports_config_rescan(host: *const ClapHost) {
+    clap_abi::ffi_guard((), || {
+        main_thread_data(host, "clap_host_audio_ports_config.rescan");
+    })
+}
+static HOST_AUDIO_PORTS_CONFIG: ClapHostAudioPortsConfig = ClapHostAudioPortsConfig {
+    rescan: host_audio_ports_config_rescan,
 };
 
 // clap.thread-pool: `request_exec` calls back into the plugin's `exec`
@@ -908,6 +986,10 @@ pub(super) fn offered_extension(id: &[u8]) -> *const c_void {
         b"clap.latency" => &HOST_LATENCY as *const ClapHostLatency as *const c_void,
         b"clap.tail" => &HOST_TAIL as *const ClapHostTail as *const c_void,
         b"clap.note-ports" => &HOST_NOTE_PORTS as *const ClapHostNotePorts as *const c_void,
+        b"clap.audio-ports" => &HOST_AUDIO_PORTS as *const ClapHostAudioPorts as *const c_void,
+        b"clap.audio-ports-config" => {
+            &HOST_AUDIO_PORTS_CONFIG as *const ClapHostAudioPortsConfig as *const c_void
+        }
         b"clap.thread-pool" => &HOST_THREAD_POOL as *const ClapHostThreadPool as *const c_void,
         b"clap.undo/4" => &HOST_UNDO as *const ClapHostUndo as *const c_void,
         // A draft id is answered only where its structs are identical to
@@ -961,11 +1043,17 @@ pub(super) unsafe fn run_requested_main_thread_callback(
     true
 }
 
-/// `request_restart`: the plugin wants a deactivate/activate cycle (a
-/// latency change is the usual reason). This host doesn't perform it; it
-/// marks the latency for re-query, like `latency_changed`.
+/// `request_restart` (`[thread-safe]`, often called from `process()`): the
+/// plugin wants a deactivate/activate cycle (a latency or port change).
+/// Only flagged; the GUI's per-frame pass runs the cycle
+/// (`clap_host::restart`). The latency is marked for re-query too, as
+/// `latency_changed` does, so a restart the host declines (a storm) still
+/// picks up a new latency.
 pub(super) unsafe extern "C" fn host_request_restart(host: *const ClapHost) {
-    host_latency_changed(host);
+    let data = &*((*host).host_data as *const ClapHostData);
+    data.latency_dirty.store(true, Ordering::Release);
+    data.readouts
+        .request_attention(crate::plugin_readouts::ATTENTION_RESTART);
 }
 
 /// Owns the C strings `ClapHost` points to; must outlive the host struct.

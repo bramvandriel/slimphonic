@@ -616,8 +616,10 @@ pub struct EffectSlot {
     pub readouts: Arc<crate::plugin_readouts::PluginReadouts>,
     /// Fixed capabilities of the hosted plugin, read once at
     /// construction so per-frame GUI code never locks `processor` for
-    /// them. All `false` for a non-CLAP processor.
-    pub has_sidechain_port: bool,
+    /// them. All `false` for a non-CLAP processor. The sidechain port
+    /// follows a CLAP restart that changes the plugin's ports
+    /// (`service_restart`), so it is an atomic.
+    pub has_sidechain_port: AtomicBool,
     pub preset_load_supported: bool,
     pub context_menu_supported: bool,
     /// The plugin's main-thread half (`plugin_gui::NativeGui`: a CLAP
@@ -699,12 +701,60 @@ impl EffectSlot {
             sidechain_source_cleared: AtomicBool::new(false),
             gui_supported_cache: Default::default(),
             readouts,
-            has_sidechain_port,
+            has_sidechain_port: AtomicBool::new(has_sidechain_port),
             preset_load_supported,
             context_menu_supported,
             native_gui: Mutex::new(native_gui),
             latency: AtomicU32::new(latency),
         })
+    }
+
+    /// Whether the plugin has a sidechain input now.
+    pub fn has_sidechain_port(&self) -> bool {
+        self.has_sidechain_port.load(Ordering::Relaxed)
+    }
+
+    /// Main thread, once the per-frame pass took this slot's
+    /// `ATTENTION_RESTART`: runs the plugin's restart
+    /// (`NativeGui::service_restart`) and follows it, storing its new
+    /// latency (delay compensation picks that up at the next block) and
+    /// whether it now has a sidechain input. The slot's sidechain source is
+    /// kept either way: it feeds the port again if the plugin brings it
+    /// back. `heartbeat`: see `RestartContext`.
+    pub fn service_restart(
+        &self,
+        heartbeat: Option<&std::sync::atomic::AtomicU64>,
+    ) -> Option<crate::plugin_gui::RestartReport> {
+        use crate::plugin_gui::RestartReport;
+        let with_audio_lock = |f: &mut dyn FnMut()| {
+            crate::lock::as_audio_thread(|| match self.processor.try_lock_audio() {
+                Ok(_held) => {
+                    f();
+                    true
+                }
+                Err(_) => false,
+            })
+        };
+        let ctx = crate::plugin_gui::RestartContext {
+            heartbeat,
+            with_audio_lock: &with_audio_lock,
+        };
+        let report = self.with_native_gui_mut(|gui| gui.service_restart(&ctx))??;
+        let (latency, has_sidechain) = match report {
+            RestartReport::Restarted {
+                latency,
+                has_sidechain,
+            } => (latency, has_sidechain),
+            RestartReport::Refused { has_sidechain } => (0, has_sidechain),
+            RestartReport::GaveUp => return Some(report),
+        };
+        self.latency.store(
+            crate::audio::clamp_plugin_latency(latency, &self.display_name),
+            Ordering::Relaxed,
+        );
+        self.has_sidechain_port
+            .store(has_sidechain, Ordering::Relaxed);
+        Some(report)
     }
 
     /// Runs `f` on the slot's main-thread half, if it has one.

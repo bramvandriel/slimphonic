@@ -69,6 +69,15 @@ pub(crate) trait NativeGui: Send {
     /// service_plugin_callbacks`): CLAP's `on_main_thread`, and the run
     /// loop's ready fds for both formats. Runs whether or not a GUI is open.
     fn service_attention(&mut self, _bits: u32) {}
+    /// Runs the deactivate/activate cycle the plugin asked for
+    /// (`plugin_readouts::ATTENTION_RESTART`: CLAP `request_restart` or a
+    /// port rescan), suspending the audio half without taking its lock
+    /// (`clap_host::restart`). `None` when nothing ran: this format doesn't
+    /// restart yet (VST3's `restartComponent` only re-reads latency), or
+    /// the audio lock was busy and the request stays pending.
+    fn service_restart(&mut self, _ctx: &RestartContext) -> Option<RestartReport> {
+        None
+    }
     /// A size the plugin itself requested, once.
     fn take_pending_resize(&mut self) -> Option<(u32, u32)>;
     /// Whether the plugin reported its own GUI closed.
@@ -107,6 +116,34 @@ pub(crate) trait NativeGui: Send {
     fn as_vst3_gui_mut(&mut self) -> Option<&mut crate::vst3_host::Vst3Gui> {
         None
     }
+}
+
+/// What `NativeGui::service_restart` needs from whoever holds the plugin's
+/// audio lock (an effect slot, a track's instrument).
+pub(crate) struct RestartContext<'a> {
+    /// The running stream's heartbeat (`AudioEngine::heartbeat_counter`);
+    /// `None` with no stream, when nothing visits the plugin and the main
+    /// thread does the audio half's part of the restart itself.
+    pub heartbeat: Option<&'a std::sync::atomic::AtomicU64>,
+    /// Runs the closure holding the plugin's audio lock as the audio
+    /// thread's stand-in (`lock::as_audio_thread` + `try_lock_audio`), for
+    /// that closure only; `false`, without running it, if the lock is busy.
+    pub with_audio_lock: &'a dyn Fn(&mut dyn FnMut()) -> bool,
+}
+
+/// How a restart went (`NativeGui::service_restart`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RestartReport {
+    /// Active and processing again with `latency` samples of latency;
+    /// `has_sidechain`: its ports now include a sidechain input.
+    Restarted { latency: u32, has_sidechain: bool },
+    /// It refused to activate or start, so it stays inactive: silent (an
+    /// instrument) or dry (an effect) until reloaded or restarted again.
+    Refused { has_sidechain: bool },
+    /// It asked too often (`clap_host::MAX_RESTARTS` in
+    /// `RESTART_WINDOW`): this and every later request is ignored until
+    /// the plugin is reloaded. Reported once.
+    GaveUp,
 }
 
 /// `NativeGui::supported`, asked once per plugin and remembered. Resettable

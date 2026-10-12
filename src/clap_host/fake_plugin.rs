@@ -2,11 +2,17 @@
 //! plugin can be told to show: refusing `init` or `activate` on cue, and
 //! counting every lifecycle call and `params.flush`, registering fds
 //! through `clap.posix-fd-support`, reporting its state dirty through
-//! the host's `clap.state`, and offering a `clap.mini-curve-display/3`
-//! curve that can misbehave on cue. It is created through a fake factory
-//! and the host's real `create_and_activate`, so the host structs it is
-//! handed are the ones a real load builds. One parameter, no audio ports,
-//! and stub extensions under whichever ids a test picks.
+//! the host's `clap.state`, offering a `clap.mini-curve-display/3`
+//! curve that can misbehave on cue, asking for a restart and changing its
+//! audio ports. It is created through a fake factory and the host's real
+//! `create_and_activate`, so the host structs it is handed are the ones a
+//! real load builds. One parameter, the audio ports a test sets (none by
+//! default), and stub extensions under whichever ids a test picks.
+//!
+//! Its `process` writes, per output channel, twice the main input's
+//! channel plus the sidechain input's (the first non-main input), plus
+//! `tone`: a block it processed is told apart from one the host passed
+//! through dry.
 
 use super::*;
 use std::sync::atomic::AtomicUsize;
@@ -56,12 +62,83 @@ pub(crate) struct FakeState {
     /// `render` scribbles over the structs it is handed (kind 99, a null
     /// `values`, a huge `values_count`) and claims `u32::MAX` curves.
     pub curve_garbage: AtomicBool,
+    /// `start_processing` returns false.
+    pub fail_start: AtomicBool,
+    pub starts: AtomicUsize,
+    pub stops: AtomicUsize,
+    /// `stop_processing` calls made on the thread that loaded the plugin
+    /// (the host's main thread): a spec violation.
+    pub stops_on_main_thread: AtomicUsize,
+    pub processes: AtomicUsize,
+    pub resets: AtomicUsize,
+    /// Calls the spec forbids in the plugin's current state: `process` or
+    /// `reset` while not processing, `flush` off the main thread while
+    /// inactive, `activate` while active, `deactivate` while inactive or
+    /// processing, `start_processing` while inactive or processing.
+    pub bad_calls: AtomicUsize,
+    /// Between `activate` and `deactivate`, between `start_processing` and
+    /// `stop_processing`.
+    pub active: AtomicBool,
+    pub processing: AtomicBool,
+    /// Every `activate` calls the host's `request_restart`.
+    pub restart_in_activate: AtomicBool,
+    /// The next this many `process` calls each call `request_restart`.
+    pub restarts_in_process: AtomicUsize,
+    /// The audio ports, as (channels, flags) per port, answered with
+    /// `clap.audio-ports` in `answers`.
+    pub ports_in: std::sync::Mutex<Vec<(u32, u32)>>,
+    pub ports_out: std::sync::Mutex<Vec<(u32, u32)>>,
+    /// Prefixes every port name ("<prefix>in0", "<prefix>out0").
+    pub port_name_prefix: std::sync::Mutex<String>,
+    /// `clap.audio-ports.count` calls.
+    pub port_queries: AtomicUsize,
+    /// `supported_dialects` of the one note input port, answered with
+    /// `clap.note-ports` in `answers`.
+    pub note_dialects: std::sync::atomic::AtomicU32,
+    /// Added to every output sample, as `f32` bits.
+    pub tone: std::sync::atomic::AtomicU32,
     host: std::sync::atomic::AtomicPtr<ClapHost>,
 }
 
 impl FakeState {
     pub(super) fn host(&self) -> *const ClapHost {
         self.host.load(Ordering::Acquire)
+    }
+
+    /// Sets `tone`.
+    pub(crate) fn set_tone(&self, tone: f32) {
+        self.tone.store(tone.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Calls the host's `request_restart`, from whatever thread calls this.
+    pub(crate) fn request_restart(&self) {
+        let host = self.host();
+        unsafe { ((*host).request_restart)(host) };
+    }
+
+    /// The host's `clap.audio-ports`, as the plugin sees it.
+    pub(crate) fn host_audio_ports(&self) -> &'static ClapHostAudioPorts {
+        let host = self.host();
+        let ext = unsafe { ((*host).get_extension)(host, c"clap.audio-ports".as_ptr()) };
+        assert!(!ext.is_null(), "the host offers clap.audio-ports");
+        unsafe { &*(ext as *const ClapHostAudioPorts) }
+    }
+
+    /// Calls the host's `clap_host_audio_ports.rescan(flags)`.
+    pub(crate) fn rescan_audio_ports(&self, flags: u32) {
+        unsafe { (self.host_audio_ports().rescan)(self.host(), flags) }
+    }
+
+    fn on_main_thread(&self) -> bool {
+        let host = self.host();
+        unsafe {
+            let ext = ((*host).get_extension)(host, c"clap.thread-check".as_ptr());
+            !ext.is_null() && ((*(ext as *const ClapHostThreadCheck)).is_main_thread)(host)
+        }
+    }
+
+    fn bad(&self) {
+        self.bad_calls.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Calls the host's `clap_host_state.mark_dirty`, as the plugin would
@@ -138,16 +215,88 @@ unsafe extern "C" fn destroy(plugin: *const ClapPlugin) {
 unsafe extern "C" fn activate(plugin: *const ClapPlugin, _: f64, _: u32, _: u32) -> bool {
     let s = state(plugin);
     s.activates.fetch_add(1, Ordering::Relaxed);
-    !s.fail_activate.load(Ordering::Relaxed)
+    if s.active.load(Ordering::Relaxed) {
+        s.bad();
+    }
+    if s.restart_in_activate.load(Ordering::Relaxed) {
+        s.request_restart();
+    }
+    let ok = !s.fail_activate.load(Ordering::Relaxed);
+    s.active.store(ok, Ordering::Relaxed);
+    ok
 }
 unsafe extern "C" fn deactivate(plugin: *const ClapPlugin) {
-    state(plugin).deactivates.fetch_add(1, Ordering::Relaxed);
+    let s = state(plugin);
+    s.deactivates.fetch_add(1, Ordering::Relaxed);
+    if !s.active.swap(false, Ordering::Relaxed) || s.processing.load(Ordering::Relaxed) {
+        s.bad();
+    }
 }
-unsafe extern "C" fn returns_true(_: *const ClapPlugin) -> bool {
-    true
+unsafe extern "C" fn start_processing(plugin: *const ClapPlugin) -> bool {
+    let s = state(plugin);
+    s.starts.fetch_add(1, Ordering::Relaxed);
+    if !s.active.load(Ordering::Relaxed) || s.processing.load(Ordering::Relaxed) {
+        s.bad();
+    }
+    let ok = !s.fail_start.load(Ordering::Relaxed);
+    s.processing.store(ok, Ordering::Relaxed);
+    ok
+}
+unsafe extern "C" fn stop_processing(plugin: *const ClapPlugin) {
+    let s = state(plugin);
+    s.stops.fetch_add(1, Ordering::Relaxed);
+    if s.on_main_thread() {
+        s.stops_on_main_thread.fetch_add(1, Ordering::Relaxed);
+    }
+    if !s.processing.swap(false, Ordering::Relaxed) {
+        s.bad();
+    }
+}
+unsafe extern "C" fn reset(plugin: *const ClapPlugin) {
+    let s = state(plugin);
+    s.resets.fetch_add(1, Ordering::Relaxed);
+    if !s.processing.load(Ordering::Relaxed) {
+        s.bad();
+    }
 }
 unsafe extern "C" fn does_nothing(_: *const ClapPlugin) {}
-unsafe extern "C" fn process(_: *const ClapPlugin, _: *const ClapProcess) -> i32 {
+unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
+    let s = state(plugin);
+    s.processes.fetch_add(1, Ordering::Relaxed);
+    if !s.processing.load(Ordering::Relaxed) {
+        s.bad();
+    }
+    if s.restarts_in_process
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        .is_ok()
+    {
+        s.request_restart();
+    }
+    let p = &*process;
+    let frames = p.frames_count as usize;
+    let tone = f32::from_bits(s.tone.load(Ordering::Relaxed));
+    let channel = |buffers: *const ClapAudioBuffer, count: u32, port: usize, ch: usize| {
+        if buffers.is_null() || port >= count as usize {
+            return None;
+        }
+        let buffer = &*buffers.add(port);
+        if buffer.channel_count == 0 {
+            return None;
+        }
+        let ch = ch.min(buffer.channel_count as usize - 1);
+        Some(std::slice::from_raw_parts(*buffer.data32.add(ch), frames))
+    };
+    for port in 0..p.audio_outputs_count as usize {
+        let out = &*p.audio_outputs.add(port);
+        for ch in 0..out.channel_count as usize {
+            let samples = std::slice::from_raw_parts_mut(*out.data32.add(ch), frames);
+            let main = channel(p.audio_inputs, p.audio_inputs_count, 0, ch);
+            let side = channel(p.audio_inputs, p.audio_inputs_count, 1, ch);
+            for (i, sample) in samples.iter_mut().enumerate() {
+                *sample = 2.0 * main.map_or(0.0, |m| m[i]) + side.map_or(0.0, |sc| sc[i]) + tone;
+            }
+        }
+    }
     CLAP_PROCESS_CONTINUE
 }
 
@@ -200,7 +349,11 @@ unsafe extern "C" fn params_flush(
     _: *const ClapInputEvents,
     _: *const ClapOutputEvents,
 ) {
-    state(plugin).flushes.fetch_add(1, Ordering::Relaxed);
+    let s = state(plugin);
+    s.flushes.fetch_add(1, Ordering::Relaxed);
+    if !s.active.load(Ordering::Relaxed) && !s.on_main_thread() {
+        s.bad();
+    }
 }
 static PARAMS: ClapPluginParams = ClapPluginParams {
     count: params_count,
@@ -328,6 +481,68 @@ static MINI_CURVE: ClapPluginMiniCurveDisplay = ClapPluginMiniCurveDisplay {
     get_axis_name: curve_axis_name,
 };
 
+unsafe extern "C" fn audio_ports_count(plugin: *const ClapPlugin, is_input: bool) -> u32 {
+    let s = state(plugin);
+    s.port_queries.fetch_add(1, Ordering::Relaxed);
+    let ports = if is_input { &s.ports_in } else { &s.ports_out };
+    ports.lock_ignore_poison().len() as u32
+}
+unsafe extern "C" fn audio_ports_get(
+    plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapAudioPortInfo,
+) -> bool {
+    let s = state(plugin);
+    let ports = if is_input { &s.ports_in } else { &s.ports_out };
+    let Some(&(channels, flags)) = ports.lock_ignore_poison().get(index as usize) else {
+        return false;
+    };
+    let info = &mut *info;
+    info.id = index;
+    info.flags = flags;
+    info.channel_count = channels;
+    info.port_type = std::ptr::null();
+    info.in_place_pair = u32::MAX;
+    let name = format!(
+        "{}{}{index}",
+        s.port_name_prefix.lock_ignore_poison(),
+        if is_input { "in" } else { "out" }
+    );
+    for (dst, src) in info.name.iter_mut().zip(name.bytes().chain([0])) {
+        *dst = src as c_char;
+    }
+    true
+}
+static AUDIO_PORTS: ClapPluginAudioPorts = ClapPluginAudioPorts {
+    count: audio_ports_count,
+    get: audio_ports_get,
+};
+unsafe extern "C" fn note_ports_count(_: *const ClapPlugin, is_input: bool) -> u32 {
+    u32::from(is_input)
+}
+unsafe extern "C" fn note_ports_get(
+    plugin: *const ClapPlugin,
+    index: u32,
+    is_input: bool,
+    info: *mut ClapNotePortInfo,
+) -> bool {
+    if !is_input || index != 0 {
+        return false;
+    }
+    let dialects = state(plugin).note_dialects.load(Ordering::Relaxed);
+    let info = &mut *info;
+    info.id = 0;
+    info.supported_dialects = dialects;
+    info.preferred_dialect = dialects.isolate_lowest_one();
+    info.name[0] = 0;
+    true
+}
+static NOTE_PORTS: ClapPluginNotePorts = ClapPluginNotePorts {
+    count: note_ports_count,
+    get: note_ports_get,
+};
+
 /// A one-byte state, so `save` gives the host something to keep.
 unsafe extern "C" fn state_save(_: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     let byte = 1u8;
@@ -367,6 +582,10 @@ unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char)
         &POSIX_FD as *const ClapPluginPosixFdSupport as *const c_void
     } else if name == b"clap.state" {
         &STATE as *const ClapPluginState as *const c_void
+    } else if name == b"clap.audio-ports" {
+        &AUDIO_PORTS as *const ClapPluginAudioPorts as *const c_void
+    } else if name == b"clap.note-ports" {
+        &NOTE_PORTS as *const ClapPluginNotePorts as *const c_void
     } else if name == b"clap.mini-curve-display/3" {
         &MINI_CURVE as *const ClapPluginMiniCurveDisplay as *const c_void
     } else {
@@ -410,9 +629,9 @@ unsafe extern "C" fn create_plugin(
         destroy,
         activate,
         deactivate,
-        start_processing: returns_true,
-        stop_processing: does_nothing,
-        reset: does_nothing,
+        start_processing,
+        stop_processing,
+        reset,
         process,
         get_extension,
         on_main_thread: does_nothing,
@@ -425,8 +644,33 @@ pub(crate) fn fake_effect(
     state: Arc<FakeState>,
     name: &str,
 ) -> (Box<dyn Effect>, Vec<EffectControl>) {
-    let core = FakeFactory::new(state).load(name).expect("the fake loads");
-    unsafe { super::effect::effect_from_core(core, 64) }
+    fake_effect_sized(state, name, 64)
+}
+
+/// `fake_effect`, activated for blocks of up to `max_block` frames (an
+/// engine render needs its block size).
+pub(crate) fn fake_effect_sized(
+    state: Arc<FakeState>,
+    name: &str,
+    max_block: usize,
+) -> (Box<dyn Effect>, Vec<EffectControl>) {
+    let core = FakeFactory::new(state)
+        .load_sized(name, max_block)
+        .expect("the fake loads");
+    unsafe { super::effect::effect_from_core(core, max_block) }
+}
+
+/// The fake, loaded through the host's real path as an instrument named
+/// `name`, for blocks of up to `max_block` frames.
+pub(crate) fn fake_instrument(
+    state: Arc<FakeState>,
+    name: &str,
+    max_block: usize,
+) -> (Box<dyn crate::instrument::Instrument>, Vec<EffectControl>) {
+    let core = FakeFactory::new(state)
+        .load_sized(name, max_block)
+        .expect("the fake loads");
+    unsafe { super::instrument::instrument_from_core(core, max_block) }
 }
 
 impl FakeFactory {
@@ -444,13 +688,29 @@ impl FakeFactory {
     /// Creates, inits and activates the fake through the host's real path
     /// (`create_and_activate`), as a plugin named `name`.
     pub(super) fn load(&self, name: &str) -> Result<ClapPluginCore, String> {
+        self.load_sized(name, 64)
+    }
+
+    /// `load`, activated for blocks of up to `max_block` frames.
+    pub(super) fn load_sized(
+        &self,
+        name: &str,
+        max_block: usize,
+    ) -> Result<ClapPluginCore, String> {
         // Any library keeps the core's `_library` field honest; the fake
         // lives in this binary.
         let library = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_test_probe/test_probe.clap");
         unsafe {
             let lib = load_library_cached(&library)?;
-            create_and_activate(lib, &self.factory, c"com.slimphonic.fake", name, 48_000, 64)
+            create_and_activate(
+                lib,
+                &self.factory,
+                c"com.slimphonic.fake",
+                name,
+                48_000,
+                max_block,
+            )
         }
     }
 }

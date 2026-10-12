@@ -348,6 +348,12 @@ impl AudioEngine {
         self.shared.preview.play_stream(stream);
     }
 
+    /// Whether a stream is open (a failed rebuild, or a rate change in
+    /// progress, leaves none).
+    pub fn has_stream(&self) -> bool {
+        self.stream.is_some()
+    }
+
     /// The callback's heartbeat itself, for a GUI-side wait on the audio
     /// thread (`wait_while_callback_runs`).
     pub fn heartbeat_counter(&self) -> &AtomicU64 {

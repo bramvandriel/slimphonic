@@ -37,6 +37,7 @@ mod mini_curve;
 pub(crate) use main_thread::ALL_RESCANS_LOGGED;
 mod params;
 mod plugin_core;
+mod restart;
 mod scan;
 
 pub use effect::*;

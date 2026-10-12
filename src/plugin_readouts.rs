@@ -97,6 +97,10 @@ pub const ATTENTION_FD: u32 = 1 << 1;
 /// (`clap.mini-curve-display`'s `changed`); it is rendered again the next
 /// time its effect slot draws it.
 pub const ATTENTION_CURVE: u32 = 1 << 2;
+/// `PluginReadouts::attention`: the plugin wants a deactivate/activate
+/// cycle (CLAP `request_restart`, or a port rescan that needs one); the
+/// per-frame pass runs it (`clap_host::restart`).
+pub const ATTENTION_RESTART: u32 = 1 << 3;
 
 /// Set in `PluginReadouts::rescan_flags` beside the spec's own bits when the
 /// plugin called `clap_host_params.clear` (the ids wait in the main-thread

@@ -8,12 +8,14 @@ use std::collections::HashMap;
 use crate::clap_host::AutomationIndication;
 use crate::effects::EffectControl;
 use crate::parameters::{ParameterId, ParameterOwner};
-use crate::plugin_gui::{PluginTrackInfo, TrackRole};
+use crate::plugin_gui::{PluginTrackInfo, RestartReport, TrackRole};
+use crate::plugin_readouts::ATTENTION_RESTART;
 use crate::{plugin_log, InstrumentSlot, SlimphonicApp, TrackKind};
 use clap_abi::{
     CLAP_PARAM_INDICATION_AUTOMATION_OVERRIDING, CLAP_PARAM_INDICATION_AUTOMATION_PLAYING,
     CLAP_PARAM_INDICATION_AUTOMATION_PRESENT,
 };
+use std::sync::atomic::AtomicU64;
 
 /// The longest a plugin's `request_callback` or `latency_changed` waits
 /// for the GUI to service it while idle (playback repaints every frame).
@@ -28,10 +30,35 @@ pub(crate) const PLUGIN_SERVICE_INTERVAL: std::time::Duration =
 /// (in track order) targeting it: that track's own color or `None`.
 type AutomatedParams = HashMap<ParameterId, Option<egui::Color32>>;
 
-fn service_slot(slot: &crate::effects::EffectSlot) {
+/// One effect slot's share of `service_plugin_callbacks`; a restart's
+/// report is pushed onto `restarts` with the slot's name.
+fn service_slot(
+    slot: &crate::effects::EffectSlot,
+    heartbeat: Option<&AtomicU64>,
+    restarts: &mut Vec<(String, RestartReport, bool)>,
+) {
     let bits = slot.readouts.take_attention();
-    if bits != 0 {
-        slot.with_native_gui_mut(|gui| gui.service_attention(bits));
+    if bits & !ATTENTION_RESTART != 0 {
+        slot.with_native_gui_mut(|gui| gui.service_attention(bits & !ATTENTION_RESTART));
+    }
+    if bits & ATTENTION_RESTART != 0 {
+        if let Some(report) = slot.service_restart(heartbeat) {
+            restarts.push((slot.display_name.clone(), report, true));
+        }
+    }
+}
+
+/// The status line for a restart that didn't simply work, `None` when it
+/// did. `effect`: the plugin is an effect (passes dry) rather than an
+/// instrument (silent).
+fn restart_status(name: &str, report: RestartReport, effect: bool) -> Option<String> {
+    match report {
+        RestartReport::Restarted { .. } => None,
+        RestartReport::Refused { .. } => Some(format!(
+            "{name} refused to restart and is {} until reloaded.",
+            if effect { "bypassed" } else { "silent" }
+        )),
+        RestartReport::GaveUp => Some(format!("{name} keeps asking to restart; ignored.")),
     }
 }
 
@@ -86,22 +113,55 @@ impl SlimphonicApp {
     /// `request_callback`, a ready run-loop fd from the fd waker) and
     /// served through its main-thread half (`NativeGui::service_attention`),
     /// never its audio lock. An instance with nothing owed costs one
-    /// atomic swap.
-    pub(crate) fn service_plugin_callbacks(&self) {
+    /// atomic swap. A restart (`ATTENTION_RESTART`) runs right away, also
+    /// while playing: that one plugin is silent (or dry) for the few
+    /// blocks of its cycle (`clap_host::restart`), counted in the dropout
+    /// counters' `plugin_restarts`; a refused or runaway one says so in
+    /// the status bar.
+    pub(crate) fn service_plugin_callbacks(&mut self) {
+        let heartbeat = self
+            .audio
+            .as_ref()
+            .filter(|audio| audio.has_stream())
+            .map(|audio| audio.heartbeat_counter());
+        let mut restarts = Vec::new();
         for track in &self.tracks {
             let bits = track.track.instrument_readouts().take_attention();
-            if bits != 0 {
+            if bits & !ATTENTION_RESTART != 0 {
                 track
                     .track
-                    .with_native_gui_mut(|gui| gui.service_attention(bits));
+                    .with_native_gui_mut(|gui| gui.service_attention(bits & !ATTENTION_RESTART));
+            }
+            if bits & ATTENTION_RESTART != 0 {
+                if let Some(report) = track.track.service_instrument_restart(heartbeat) {
+                    let name = match &track.slot {
+                        InstrumentSlot::Clap(handle) => handle.display_name.clone(),
+                        InstrumentSlot::Vst3(handle) => handle.display_name.clone(),
+                        InstrumentSlot::Empty => track.name.clone(),
+                    };
+                    restarts.push((name, report, false));
+                }
             }
             for slot in track.track.effects.snapshot() {
-                service_slot(&slot);
+                service_slot(&slot, heartbeat, &mut restarts);
             }
         }
         if let Some(audio) = &self.audio {
             for slot in audio.master_effects.snapshot() {
-                service_slot(&slot);
+                service_slot(&slot, heartbeat, &mut restarts);
+            }
+        }
+        for (name, report, effect) in restarts {
+            if report != RestartReport::GaveUp {
+                if let Some(audio) = &self.audio {
+                    audio
+                        .dropouts()
+                        .plugin_restarts
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            if let Some(status) = restart_status(&name, report, effect) {
+                self.status_message = Some(status);
             }
         }
     }

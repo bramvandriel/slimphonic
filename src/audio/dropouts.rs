@@ -34,14 +34,19 @@ pub struct DropoutCounters {
     pub monitor_overflows: AtomicU64,
     /// Blocks that found too little monitor input queued (a gap).
     pub monitor_starved: AtomicU64,
+    /// Plugin restarts the host ran (CLAP `request_restart`): that plugin's
+    /// track was silent, or its effect dry, for the few blocks of the
+    /// cycle. Not a lost block (no lock was missed), so not in
+    /// `dropout_total`; counted by the GUI thread.
+    pub plugin_restarts: AtomicU64,
 }
 
 /// A `DropoutCounters` reading: each counter's name and value, in a fixed
 /// order.
-pub type DropoutSnapshot = [(&'static str, u64); 9];
+pub type DropoutSnapshot = [(&'static str, u64); 10];
 
 impl DropoutCounters {
-    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 9] {
+    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 10] {
         [
             ("overrun_blocks", &self.overrun_blocks),
             ("xruns", &self.xruns),
@@ -52,6 +57,7 @@ impl DropoutCounters {
             ("take_audio_lost", &self.take_audio_lost),
             ("monitor_overflows", &self.monitor_overflows),
             ("monitor_starved", &self.monitor_starved),
+            ("plugin_restarts", &self.plugin_restarts),
         ]
     }
 
@@ -86,11 +92,12 @@ impl DropoutCounters {
 }
 
 /// The number the Top menu's "⚠ N" shows: every counter except
-/// `stream_errors`, which describes the backend rather than a lost block.
+/// `stream_errors`, which describes the backend rather than a lost block,
+/// and `plugin_restarts`, which a plugin asked for.
 pub fn dropout_total(snapshot: &DropoutSnapshot) -> u64 {
     snapshot
         .iter()
-        .filter(|(name, _)| *name != "stream_errors")
+        .filter(|(name, _)| !matches!(*name, "stream_errors" | "plugin_restarts"))
         .map(|(_, n)| n)
         .sum()
 }

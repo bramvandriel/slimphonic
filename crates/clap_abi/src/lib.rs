@@ -269,6 +269,31 @@ pub struct ClapPluginAudioPorts {
     pub get: unsafe extern "C" fn(*const ClapPlugin, u32, bool, *mut ClapAudioPortInfo) -> bool,
 }
 
+/// `clap_host_audio_ports.rescan` flags. Only `NAMES` may be sent while
+/// the plugin is active; the rest are `[!active]`.
+pub const CLAP_AUDIO_PORTS_RESCAN_NAMES: u32 = 1 << 0;
+pub const CLAP_AUDIO_PORTS_RESCAN_FLAGS: u32 = 1 << 1;
+pub const CLAP_AUDIO_PORTS_RESCAN_CHANNEL_COUNT: u32 = 1 << 2;
+pub const CLAP_AUDIO_PORTS_RESCAN_PORT_TYPE: u32 = 1 << 3;
+pub const CLAP_AUDIO_PORTS_RESCAN_IN_PLACE_PAIR: u32 = 1 << 4;
+pub const CLAP_AUDIO_PORTS_RESCAN_LIST: u32 = 1 << 5;
+
+#[repr(C)]
+pub struct ClapHostAudioPorts {
+    pub is_rescan_flag_supported: unsafe extern "C" fn(*const ClapHost, u32) -> bool,
+    pub rescan: unsafe extern "C" fn(*const ClapHost, u32),
+}
+
+// clap.audio-ports-config (host side only: this host never selects a
+// configuration, so the plugin side isn't bound).
+
+pub const CLAP_EXT_AUDIO_PORTS_CONFIG: &[u8] = b"clap.audio-ports-config\0";
+
+#[repr(C)]
+pub struct ClapHostAudioPortsConfig {
+    pub rescan: unsafe extern "C" fn(*const ClapHost),
+}
+
 // clap.note-ports
 
 pub const CLAP_EXT_NOTE_PORTS: &[u8] = b"clap.note-ports\0";
