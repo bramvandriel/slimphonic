@@ -58,11 +58,17 @@ pub(crate) trait NativeGui: Send {
     fn can_resize(&mut self) -> bool {
         false
     }
-    /// Services whatever this GUI needs now (CLAP timers; a VST3 view's
-    /// run-loop fds/timers) and returns how soon it next needs servicing,
-    /// `None` if nothing is scheduled. The wrapper schedules its next
-    /// frame from this, so an open GUI costs frames at its timers' rate.
+    /// Services whatever this GUI needs now (the plugin's run loop:
+    /// timers and ready fds, `plugin_run_loop.rs`) and returns how soon it
+    /// next needs servicing, `None` if no timer is scheduled. The wrapper
+    /// schedules its next frame from this, so an open GUI costs frames at
+    /// its timers' rate; ready fds bring their own frame (the fd waker).
     fn pump(&mut self) -> Option<std::time::Duration>;
+    /// Acts on the `plugin_readouts::ATTENTION_*` bits the GUI's per-frame
+    /// pass took from this instance (`SlimphonicApp::
+    /// service_plugin_callbacks`): CLAP's `on_main_thread`, and the run
+    /// loop's ready fds for both formats. Runs whether or not a GUI is open.
+    fn service_attention(&mut self, _bits: u32) {}
     /// A size the plugin itself requested, once.
     fn take_pending_resize(&mut self) -> Option<(u32, u32)>;
     /// Whether the plugin reported its own GUI closed.

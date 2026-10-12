@@ -8,7 +8,7 @@ use super::*;
 use crate::plugin_gui::NativeGui;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 // ---- IAttributeList --------------------------------------------
 
@@ -186,82 +186,172 @@ static FAKE_TIMER_HANDLER_VTBL: ITimerHandlerVtbl = ITimerHandlerVtbl {
     on_timer: fth_on_timer,
 };
 
-/// The wrapper's next frame: the earliest timer, capped by the fd poll
-/// interval while an fd is registered, and nothing with neither.
-#[test]
-fn the_run_loop_asks_for_service_at_its_earliest_timer_or_fd_poll() {
-    let now = Instant::now();
-    let timer = |ms| RegisteredTimer {
-        handler: std::ptr::null_mut(),
-        interval: Duration::from_millis(ms),
-        next_due: now + Duration::from_millis(ms),
-    };
-    assert_eq!(next_service_in(now, &[], false), None);
-    assert_eq!(
-        next_service_in(now, &[timer(50), timer(30)], false),
-        Some(Duration::from_millis(30))
-    );
-    assert_eq!(
-        next_service_in(now, &[timer(50)], true),
-        Some(RUN_LOOP_FD_POLL_INTERVAL)
-    );
-    assert_eq!(
-        next_service_in(now, &[], true),
-        Some(RUN_LOOP_FD_POLL_INTERVAL)
-    );
-    assert_eq!(
-        next_service_in(now + Duration::from_millis(80), &[timer(50)], false),
-        Some(Duration::ZERO),
-        "an overdue timer is due now"
-    );
+/// A fake `Linux::IEventHandler`: counts `onFDIsSet` calls and, if set,
+/// unregisters every handler in `unregister` from inside its own call
+/// (itself, or the next ready one: `pump_host_frame` once read a stale
+/// index after that).
+#[repr(C)]
+struct FakeEventHandler {
+    vtbl: *const IEventHandlerVtbl,
+    ref_count: AtomicU32,
+    calls: Cell<u32>,
+    run_loop: Cell<Option<*mut c_void>>,
+    unregister: RefCell<Vec<*mut c_void>>,
 }
 
-#[test]
-fn due_timers_fires_two_different_periods_the_right_number_of_times() {
-    let now = Instant::now();
-    let handler_a = new_fake_timer_handler();
-    let handler_b = new_fake_timer_handler();
-    let mut timers = vec![
-        RegisteredTimer {
-            handler: handler_a,
-            interval: Duration::from_millis(100),
-            next_due: now + Duration::from_millis(100),
-        },
-        RegisteredTimer {
-            handler: handler_b,
-            interval: Duration::from_millis(300),
-            next_due: now + Duration::from_millis(300),
-        },
-    ];
-    // 10 ticks of 100ms (1s total): A (every 100ms) should fire 10
-    // times; B (every 300ms) should fire 3 times (at 300/600/900ms).
-    for tick in 1..=10 {
-        let t = now + Duration::from_millis(tick * 100);
-        for h in due_timers(t, &mut timers) {
-            unsafe {
-                let vtbl = &*(*(h as *const *const ITimerHandlerVtbl));
-                (vtbl.on_timer)(h);
-            }
+fn new_fake_event_handler() -> *mut c_void {
+    Box::into_raw(Box::new(FakeEventHandler {
+        vtbl: &FAKE_EVENT_HANDLER_VTBL,
+        ref_count: AtomicU32::new(1),
+        calls: Cell::new(0),
+        run_loop: Cell::new(None),
+        unregister: RefCell::new(Vec::new()),
+    })) as *mut c_void
+}
+
+unsafe extern "C" fn feh_query_interface(
+    this: *mut c_void,
+    _iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    feh_add_ref(this);
+    *obj = this;
+    K_RESULT_OK
+}
+unsafe extern "C" fn feh_add_ref(this: *mut c_void) -> u32 {
+    let s = &*(this as *mut FakeEventHandler);
+    s.ref_count.fetch_add(1, Ordering::Relaxed) + 1
+}
+unsafe extern "C" fn feh_release(this: *mut c_void) -> u32 {
+    let s = &*(this as *mut FakeEventHandler);
+    let prev = s.ref_count.fetch_sub(1, Ordering::AcqRel);
+    if prev == 1 {
+        drop(Box::from_raw(this as *mut FakeEventHandler));
+        0
+    } else {
+        prev - 1
+    }
+}
+unsafe extern "C" fn feh_on_fd_is_set(this: *mut c_void, _fd: i32) {
+    let s = &*(this as *mut FakeEventHandler);
+    s.calls.set(s.calls.get() + 1);
+    if let Some(run_loop) = s.run_loop.get() {
+        let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
+        for handler in s.unregister.borrow().iter() {
+            (vtbl.unregister_event_handler)(run_loop, *handler);
         }
     }
+}
+static FAKE_EVENT_HANDLER_VTBL: IEventHandlerVtbl = IEventHandlerVtbl {
+    query_interface: feh_query_interface,
+    add_ref: feh_add_ref,
+    release: feh_release,
+    on_fd_is_set: feh_on_fd_is_set,
+};
+
+fn pipe() -> (i32, i32) {
+    let mut fds = [0; 2];
+    assert_eq!(
+        unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) },
+        0
+    );
+    (fds[0], fds[1])
+}
+
+/// The run loop asks for a frame at its earliest timer only: a registered
+/// fd brings its own frame through the fd waker, so it never schedules a
+/// poll (VST3's old 16 ms one repainted the app at 60 Hz).
+#[test]
+fn the_run_loop_asks_for_service_at_its_earliest_timer_only() {
     unsafe {
+        let frame_ptr = new_host_frame_raw(Arc::default());
+        let run_loop = qi(frame_ptr, &IID_LINUX_IRUN_LOOP).expect("IRunLoop");
+        let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
+        let (read, write) = pipe();
+        let handler = new_fake_event_handler();
         assert_eq!(
-            (&*(handler_a as *const FakeTimerHandler)).fire_count.get(),
-            10
+            (vtbl.register_event_handler)(run_loop, handler, read),
+            K_RESULT_OK
+        );
+        assert_eq!(pump_host_frame(frame_ptr), None, "an fd alone: no frame");
+        let timer = new_fake_timer_handler();
+        assert_eq!((vtbl.register_timer)(run_loop, timer, 50), K_RESULT_OK);
+        let next = pump_host_frame(frame_ptr).expect("a timer");
+        assert!(next <= Duration::from_millis(50), "{next:?}");
+        assert_eq!(
+            (vtbl.register_event_handler)(run_loop, handler, -1),
+            K_INVALID_ARGUMENT
         );
         assert_eq!(
-            (&*(handler_b as *const FakeTimerHandler)).fire_count.get(),
-            3
+            (vtbl.register_event_handler)(run_loop, handler, read),
+            K_RESULT_FALSE,
+            "the same handler and fd twice"
         );
-        release(handler_a);
-        release(handler_b);
+        assert_eq!((vtbl.unregister_timer)(run_loop, timer), K_RESULT_OK);
+        assert_eq!(
+            (vtbl.unregister_event_handler)(run_loop, handler),
+            K_RESULT_OK
+        );
+        assert_eq!(
+            (vtbl.unregister_event_handler)(run_loop, handler),
+            K_RESULT_FALSE
+        );
+        release(timer);
+        release(handler);
+        release(run_loop);
+        release(frame_ptr);
+        libc::close(read);
+        libc::close(write);
+    }
+}
+
+/// A readable fd calls its handler; a handler that unregisters itself and
+/// the next ready handler from inside `onFDIsSet` leaves the other one
+/// uncalled (it was released), and both stay gone.
+#[test]
+fn an_event_handler_unregistering_others_inside_its_call_is_safe() {
+    unsafe {
+        let frame_ptr = new_host_frame_raw(Arc::default());
+        let run_loop = qi(frame_ptr, &IID_LINUX_IRUN_LOOP).expect("IRunLoop");
+        let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
+        let (a_read, a_write) = pipe();
+        let (b_read, b_write) = pipe();
+        let a = new_fake_event_handler();
+        let b = new_fake_event_handler();
+        (vtbl.register_event_handler)(run_loop, a, a_read);
+        (vtbl.register_event_handler)(run_loop, b, b_read);
+        pump_host_frame(frame_ptr);
+        let calls = |h: *mut c_void| (&*(h as *const FakeEventHandler)).calls.get();
+        assert_eq!((calls(a), calls(b)), (0, 0), "nothing to read yet");
+
+        libc::write(a_write, b"x".as_ptr().cast(), 1);
+        pump_host_frame(frame_ptr);
+        assert_eq!((calls(a), calls(b)), (1, 0));
+
+        let fake_a = &*(a as *const FakeEventHandler);
+        fake_a.run_loop.set(Some(run_loop));
+        *fake_a.unregister.borrow_mut() = vec![a, b];
+        libc::write(b_write, b"x".as_ptr().cast(), 1);
+        pump_host_frame(frame_ptr);
+        assert_eq!((calls(a), calls(b)), (2, 0), "b was unregistered by a");
+        assert!(!(*(frame_ptr as *const HostFrameObj)).services.has_fds());
+        pump_host_frame(frame_ptr);
+        assert_eq!((calls(a), calls(b)), (2, 0));
+
+        release(a);
+        release(b);
+        release(run_loop);
+        release(frame_ptr);
+        for fd in [a_read, a_write, b_read, b_write] {
+            libc::close(fd);
+        }
     }
 }
 
 #[test]
 fn unregistering_a_timer_from_inside_its_own_callback_does_not_skip_or_double_fire() {
     unsafe {
-        let frame_ptr = new_host_frame_raw();
+        let frame_ptr = new_host_frame_raw(Arc::default());
         let run_loop_ptr =
             qi(frame_ptr, &IID_LINUX_IRUN_LOOP).expect("the frame object must answer IRunLoop");
         let run_loop_vtbl = &*(*(run_loop_ptr as *const *const IRunLoopVtbl));
@@ -277,7 +367,7 @@ fn unregistering_a_timer_from_inside_its_own_callback_does_not_skip_or_double_fi
 
         // Force it due without any real sleep.
         let outer = &mut *(frame_ptr as *mut HostFrameObj);
-        outer.timers[0].next_due = Instant::now() - Duration::from_millis(1);
+        outer.services.force_timers_due();
         pump_host_frame(frame_ptr);
         assert_eq!(
             (&*(handler as *const FakeTimerHandler)).fire_count.get(),
@@ -285,7 +375,7 @@ fn unregistering_a_timer_from_inside_its_own_callback_does_not_skip_or_double_fi
             "should fire exactly once"
         );
         assert!(
-            (&*(frame_ptr as *const HostFrameObj)).timers.is_empty(),
+            !(*(frame_ptr as *const HostFrameObj)).services.has_timers(),
             "unregistering from inside on_timer must actually remove it from the run loop"
         );
 
@@ -484,7 +574,7 @@ fn synthetic_gui(
         controller_connection: None,
         host_app_ptr: new_host_application_raw(),
         host_handler_ptr: new_component_handler_raw(),
-        host_frame_ptr: new_host_frame_raw(),
+        host_frame_ptr: new_host_frame_raw(Arc::default()),
         param_ids,
         controls,
         last_synced,
@@ -498,6 +588,7 @@ fn synthetic_gui(
         last_applied_size: None,
         last_latency_query: None,
         latency_dirty: false,
+        readouts: Arc::default(),
         core: None,
     })
 }

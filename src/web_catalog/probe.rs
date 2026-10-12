@@ -26,8 +26,6 @@ const RESULT_MARKER: &str = "slimphonic-probe-result:";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// A document of this size holds hundreds of plugins; anything past it is not a plugin list.
 const STDOUT_CAP: usize = 1024 * 1024;
-/// Where a Linux `.vst3` bundle's binary lives.
-const VST3_SO_SUBDIR: &str = "Contents/x86_64-linux";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProbedPlugin {
@@ -135,13 +133,10 @@ fn vst3_binary(path: &Path) -> Result<PathBuf, String> {
     if !path.is_dir() {
         return Ok(path.to_path_buf());
     }
-    let dir = path.join(VST3_SO_SUBDIR);
-    std::fs::read_dir(&dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| p.extension().and_then(|e| e.to_str()) == Some("so"))
-        .ok_or_else(|| format!("no .so in {}", dir.display()))
+    crate::plugin_library::bundle_binaries(path, "so")
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("no .so in {}", path.display()))
 }
 
 // ---- parent side ---------------------------------------------------------------------

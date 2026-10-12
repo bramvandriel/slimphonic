@@ -1112,9 +1112,9 @@ fn draw_native_gui_or_fallback(
             }
         }
         win.pump();
-        // The next frame comes when the plugin's own timers (or a VST3
-        // view's fd poll) are due, and a grabbed key wakes one sooner
-        // (`set_waker`); nothing else about an open GUI needs a frame.
+        // The next frame comes when the plugin's own timers are due; a
+        // grabbed key or a ready plugin fd wakes one sooner (`fd_waker`);
+        // nothing else about an open GUI needs a frame.
         let next = gui.gui_pump();
         schedule_native_gui_service(ctx, next, std::time::Duration::ZERO);
         if win.docking() {

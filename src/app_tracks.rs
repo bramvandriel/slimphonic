@@ -38,16 +38,6 @@ pub(crate) const PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS: f64 = 0.05;
 /// about 700 params. See `ClapMainThread::next_dirty_param`.
 const PARAM_POLL_DIRTY_BUDGET: usize = 256;
 
-/// The longest a plugin's `request_callback` or `latency_changed` waits
-/// for the GUI to service it while idle (playback repaints every frame).
-/// Those callbacks come from `process()` on the audio thread, where
-/// `egui::Context::request_repaint` would take a lock and allocate, so they
-/// only set a flag and the GUI polls at this cadence while any plugin is
-/// loaded; a waker thread would poll the same flags, at the cost of a
-/// thread and a registry of every instance's readouts.
-pub(crate) const PLUGIN_SERVICE_INTERVAL: std::time::Duration =
-    std::time::Duration::from_millis(100);
-
 /// One hosted CLAP instance as `poll_plugin_params` sees it.
 struct ParamPollTarget {
     owner: ParamPollOwner,
@@ -1381,45 +1371,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// Whether any track or the Master chain hosts a plugin (lock-free).
-    pub(crate) fn hosts_any_plugin(&self) -> bool {
-        self.tracks.iter().any(|t| {
-            !matches!(t.slot, InstrumentSlot::Empty) || !t.track.effects.snapshot().is_empty()
-        }) || self
-            .audio
-            .as_ref()
-            .is_some_and(|audio| !audio.master_effects.snapshot().is_empty())
-    }
-
-    /// Once per frame: calls `on_main_thread` on every CLAP plugin that
-    /// asked for it (`request_callback`), through its main-thread half. The
-    /// request flag is read lock-free.
-    pub(crate) fn service_plugin_callbacks(&self) {
-        for track in &self.tracks {
-            if track
-                .track
-                .instrument_readouts()
-                .main_thread_callback_pending()
-            {
-                track
-                    .track
-                    .with_clap_main_thread(|main| main.run_requested_main_thread_callback());
-            }
-            for slot in track.track.effects.snapshot() {
-                if slot.readouts.main_thread_callback_pending() {
-                    slot.with_clap_main_thread(|main| main.run_requested_main_thread_callback());
-                }
-            }
-        }
-        if let Some(audio) = &self.audio {
-            for slot in audio.master_effects.snapshot() {
-                if slot.readouts.main_thread_callback_pending() {
-                    slot.with_clap_main_thread(|main| main.run_requested_main_thread_callback());
-                }
-            }
-        }
-    }
-
     /// Reads back parameters a hosted plugin changed on its own (a knob
     /// dragged in its native GUI) so the DAW's own controls, automation and
     /// the last-touched-parameter readout follow. A CLAP instance that
@@ -1811,11 +1762,15 @@ mod app_instrument_flow_tests {
         let slot = chain_owner.effects.snapshot()[0].clone();
 
         slot.with_clap_effect_mut(|e| e.simulate_callback_request());
-        assert!(slot.readouts.main_thread_callback_pending());
+        assert_eq!(
+            slot.readouts.attention_pending(),
+            crate::plugin_readouts::ATTENTION_CALLBACK
+        );
         let _rendering = slot.processor.lock_for_test();
         app.service_plugin_callbacks();
-        assert!(
-            !slot.readouts.main_thread_callback_pending(),
+        assert_eq!(
+            slot.readouts.attention_pending(),
+            0,
             "serviced without the processor"
         );
     }

@@ -144,6 +144,8 @@ pub(crate) struct ClapPluginCore {
     pub(super) voice_info_ext: Option<*const ClapPluginVoiceInfo>,
     /// `clap.param-indication` (or its draft id).
     pub(super) param_indication_ext: Option<*const ClapPluginParamIndication>,
+    /// `clap.posix-fd-support`'s `on_fd`, for the fds the plugin registers.
+    pub(super) posix_fd_ext: Option<*const ClapPluginPosixFdSupport>,
     /// Between a successful `activate` and its `deactivate`: a refused
     /// reactivation leaves the plugin inactive, and `deactivate` is
     /// `[main-thread & active]`, so neither the next reactivation nor the
@@ -271,6 +273,14 @@ impl ClapPluginCore {
     #[allow(clippy::mut_from_ref)]
     pub(super) unsafe fn gui_host(&self) -> &mut ClapGuiHostState {
         &mut *self.gui_host.get()
+    }
+
+    /// The instance's run loop, as a pointer for `RunLoop::service_timers`/
+    /// `service_fds`, which call into the plugin and so may hold no
+    /// reference across those calls. Main thread only.
+    pub(super) fn run_loop_ptr(&self) -> *mut ClapRunLoop {
+        // SAFETY: a place projection, no reference formed.
+        unsafe { std::ptr::addr_of_mut!((*self.gui_host.get()).run_loop) }
     }
 
     /// Latest-wins `flush_ack` from the audio half; `request` is what it
@@ -412,6 +422,7 @@ impl ClapPluginCore {
 
     /// Calls `on_main_thread` if `readouts` holds a request
     /// (`request_callback`). `[main-thread]`.
+    #[cfg(test)]
     pub(super) fn run_requested_main_thread_callback(
         &self,
         readouts: &crate::plugin_readouts::PluginReadouts,
@@ -550,6 +561,12 @@ pub(super) unsafe fn create_and_activate(
     let gui_host = Box::new(std::cell::UnsafeCell::new(ClapGuiHostState::new()));
     let mut host_data = Box::new(ClapHostData::new(gui_host.get()));
     host_data.log_name = crate::plugin_log::LogName::new(name);
+    // Before `create_plugin`: a plugin may register fds from `init` on.
+    let readouts = host_data.readouts.clone();
+    (*gui_host.get()).run_loop.set_waker(
+        Arc::new(move || readouts.request_attention(crate::plugin_readouts::ATTENTION_FD)),
+        name,
+    );
     let host_data_ptr: *mut ClapHostData = &mut *host_data;
 
     // Boxed for a stable address; the plugin keeps this pointer.
@@ -640,6 +657,7 @@ pub(super) unsafe fn create_and_activate(
             plugin_ptr,
             &[CLAP_EXT_PARAM_INDICATION, CLAP_EXT_PARAM_INDICATION_COMPAT],
         ),
+        posix_fd_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_POSIX_FD_SUPPORT),
         activated: AtomicBool::new(true),
         processing_started: AtomicBool::new(false),
         flush_request: AtomicU64::new(0),

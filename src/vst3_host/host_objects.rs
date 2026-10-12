@@ -564,12 +564,10 @@ static COMPONENT_HANDLER2_VTBL: IComponentHandler2Vtbl = IComponentHandler2Vtbl 
 
 // ---- IPlugFrame + Linux::IRunLoop ---------------------------------
 
-pub(super) struct RegisteredTimer {
-    /// `Linux::ITimerHandler*`, `addRef`'d while registered.
-    pub(super) handler: *mut c_void,
-    pub(super) interval: std::time::Duration,
-    pub(super) next_due: std::time::Instant,
-}
+/// The frame's run loop: `Linux::ITimerHandler*`s and
+/// `Linux::IEventHandler*`s, each `addRef`'d while registered (once per
+/// registration) and released when unregistered or with the frame.
+pub(super) type Vst3RunLoop = crate::plugin_run_loop::RunLoop<*mut c_void, *mut c_void>;
 
 #[repr(C)]
 struct FrameSub {
@@ -586,12 +584,22 @@ pub(super) struct HostFrameObj {
     run_loop: RunLoopSub,
     ref_count: AtomicU32,
     pub(super) pending_resize: Option<(u32, u32)>,
-    /// `(Linux::IEventHandler*, fd)`, `addRef`'d while registered.
-    event_handlers: Vec<(*mut c_void, i32)>,
-    pub(super) timers: Vec<RegisteredTimer>,
+    /// Timers and event handlers, shared code with CLAP's
+    /// (`plugin_run_loop.rs`); the fd waker sets `ATTENTION_FD` on the
+    /// readouts it was given.
+    pub(super) services: Vst3RunLoop,
 }
 
-pub(super) fn new_host_frame_raw() -> *mut c_void {
+/// A frame whose ready fds set `ATTENTION_FD` on `readouts`, so the GUI's
+/// per-frame pass services them whether or not the view is open.
+pub(super) fn new_host_frame_raw(
+    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+) -> *mut c_void {
+    let mut services = Vst3RunLoop::new();
+    services.set_waker(
+        Arc::new(move || readouts.request_attention(crate::plugin_readouts::ATTENTION_FD)),
+        "VST3 plugin",
+    );
     let obj = Box::new(HostFrameObj {
         frame: FrameSub {
             vtbl: &PLUG_FRAME_VTBL,
@@ -601,8 +609,7 @@ pub(super) fn new_host_frame_raw() -> *mut c_void {
         },
         ref_count: AtomicU32::new(1),
         pending_resize: None,
-        event_handlers: Vec::new(),
-        timers: Vec::new(),
+        services,
     });
     Box::into_raw(obj) as *mut c_void
 }
@@ -614,6 +621,12 @@ unsafe fn frame_outer(this: *mut c_void) -> *mut HostFrameObj {
 }
 unsafe fn run_loop_outer(this: *mut c_void) -> *mut HostFrameObj {
     (this as *mut u8).sub(RUN_LOOP_OFFSET) as *mut HostFrameObj
+}
+
+/// The frame's run loop, as a pointer: servicing calls into the plugin,
+/// whose handlers re-enter the frame, so no reference may span the calls.
+unsafe fn services_of(frame_ptr: *mut c_void) -> *mut Vst3RunLoop {
+    std::ptr::addr_of_mut!((*frame_outer(frame_ptr)).services)
 }
 
 unsafe extern "C" fn frame_query_interface(
@@ -651,14 +664,16 @@ unsafe extern "C" fn frame_release(this: *mut c_void) -> u32 {
         .ref_count
         .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
     if prev == 1 {
-        let owned = Box::from_raw(outer_ptr);
-        for (h, _) in &owned.event_handlers {
-            release(*h);
+        // Emptied before the releases: a handler's own teardown that
+        // unregisters finds nothing left to release twice.
+        let (handlers, timers) = {
+            let owned = &mut *outer_ptr;
+            (owned.services.take_fds(), owned.services.take_timers())
+        };
+        for handler in handlers.into_iter().chain(timers) {
+            release(handler);
         }
-        for t in &owned.timers {
-            release(t.handler);
-        }
-        drop(owned);
+        drop(Box::from_raw(outer_ptr));
         0
     } else {
         prev - 1
@@ -705,13 +720,19 @@ unsafe extern "C" fn rl_register_event_handler(
     handler: *mut c_void,
     fd: i32,
 ) -> TResult {
-    if handler.is_null() {
+    if handler.is_null() || fd < 0 {
         return K_INVALID_ARGUMENT;
     }
     let outer = &mut *run_loop_outer(this);
+    if outer
+        .services
+        .add_fd(handler, fd, crate::plugin_run_loop::FD_READ)
+        .is_err()
+    {
+        return K_RESULT_FALSE;
+    }
     let vtbl = *(handler as *const *const FUnknownVtbl);
     ((*vtbl).add_ref)(handler);
-    outer.event_handlers.push((handler, fd));
     K_RESULT_OK
 }
 unsafe extern "C" fn rl_unregister_event_handler(
@@ -719,9 +740,11 @@ unsafe extern "C" fn rl_unregister_event_handler(
     handler: *mut c_void,
 ) -> TResult {
     let outer = &mut *run_loop_outer(this);
-    if let Some(pos) = outer.event_handlers.iter().position(|(h, _)| *h == handler) {
-        let (h, _) = outer.event_handlers.remove(pos);
-        release(h);
+    let removed = outer.services.remove_fds_of(handler);
+    for _ in 0..removed {
+        release(handler);
+    }
+    if removed > 0 {
         K_RESULT_OK
     } else {
         K_RESULT_FALSE
@@ -736,21 +759,21 @@ unsafe extern "C" fn rl_register_timer(
         return K_INVALID_ARGUMENT;
     }
     let outer = &mut *run_loop_outer(this);
+    let interval = std::time::Duration::from_millis(milliseconds.max(1));
+    if outer.services.add_timer(handler, interval).is_err() {
+        return K_RESULT_FALSE;
+    }
     let vtbl = *(handler as *const *const FUnknownVtbl);
     ((*vtbl).add_ref)(handler);
-    let interval = std::time::Duration::from_millis(milliseconds.max(1));
-    outer.timers.push(RegisteredTimer {
-        handler,
-        interval,
-        next_due: std::time::Instant::now() + interval,
-    });
     K_RESULT_OK
 }
 unsafe extern "C" fn rl_unregister_timer(this: *mut c_void, handler: *mut c_void) -> TResult {
     let outer = &mut *run_loop_outer(this);
-    if let Some(pos) = outer.timers.iter().position(|t| t.handler == handler) {
-        let t = outer.timers.remove(pos);
-        release(t.handler);
+    let removed = outer.services.remove_timers(handler);
+    for _ in 0..removed {
+        release(handler);
+    }
+    if removed > 0 {
         K_RESULT_OK
     } else {
         K_RESULT_FALSE
@@ -767,91 +790,27 @@ static RUN_LOOP_VTBL: IRunLoopVtbl = IRunLoopVtbl {
     unregister_timer: rl_unregister_timer,
 };
 
-/// How often a registered fd is polled: nothing wakes the GUI thread when
-/// one becomes readable (it's the plugin's own X11 connection, so its
-/// mouse and keyboard input), so it's checked at a steady frame rate.
-pub(super) const RUN_LOOP_FD_POLL_INTERVAL: std::time::Duration =
-    std::time::Duration::from_millis(16);
+/// Calls `onFDIsSet` for every registered fd that is ready (a handler
+/// unregistered earlier in the same pass is skipped, never called after
+/// its release) and rearms the fd waker for them.
+pub(super) unsafe fn service_host_frame_fds(frame_ptr: *mut c_void) {
+    Vst3RunLoop::service_fds(services_of(frame_ptr), |handler, fd, _| {
+        let vtbl = &*(*(handler as *const *const IEventHandlerVtbl));
+        (vtbl.on_fd_is_set)(handler, fd);
+    });
+}
 
-/// Services every registered fd (zero-timeout poll) and due timer -- the
-/// VST3/Linux counterpart of `ClapGui::pump`'s `clap.timer-support`
-/// service, same "collect due timers first, a handler may re-register"
-/// shape. Returns how soon it next needs to run (`next_service_in`).
+/// Services every ready fd and due timer, the VST3/Linux counterpart of
+/// `ClapMainThread::gui_pump`; returns how long until the next timer is
+/// due (fds bring their own frame through the fd waker).
 pub(super) unsafe fn pump_host_frame(frame_ptr: *mut c_void) -> Option<std::time::Duration> {
-    let outer = &mut *frame_outer(frame_ptr);
-    if !outer.event_handlers.is_empty() {
-        let mut fds: Vec<libc::pollfd> = outer
-            .event_handlers
-            .iter()
-            .map(|(_, fd)| libc::pollfd {
-                fd: *fd,
-                events: libc::POLLIN,
-                revents: 0,
-            })
-            .collect();
-        if libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 0) > 0 {
-            for (i, pfd) in fds.iter().enumerate() {
-                if pfd.revents & libc::POLLIN != 0 {
-                    let (handler, fd) = outer.event_handlers[i];
-                    let vtbl = &*(*(handler as *const *const IEventHandlerVtbl));
-                    (vtbl.on_fd_is_set)(handler, fd);
-                }
-            }
-        }
-    }
-    let due = due_timers(std::time::Instant::now(), &mut outer.timers);
-    for handler in due {
-        let vtbl = &*(*(handler as *const *const ITimerHandlerVtbl));
-        (vtbl.on_timer)(handler);
-    }
-    // Re-borrowed: a handler may have (un)registered a timer or fd.
-    let outer = &*frame_outer(frame_ptr);
-    next_service_in(
+    service_host_frame_fds(frame_ptr);
+    Vst3RunLoop::service_timers(
+        services_of(frame_ptr),
         std::time::Instant::now(),
-        &outer.timers,
-        !outer.event_handlers.is_empty(),
+        |handler| {
+            let vtbl = &*(*(handler as *const *const ITimerHandlerVtbl));
+            (vtbl.on_timer)(handler);
+        },
     )
-}
-
-/// How long from `now` until the run loop next needs servicing: the
-/// earliest timer, or the fd poll interval if any fd is registered;
-/// `None` if neither.
-pub(super) fn next_service_in(
-    now: std::time::Instant,
-    timers: &[RegisteredTimer],
-    has_fds: bool,
-) -> Option<std::time::Duration> {
-    let timer = timers
-        .iter()
-        .map(|t| t.next_due.saturating_duration_since(now))
-        .min();
-    let fds = has_fds.then_some(RUN_LOOP_FD_POLL_INTERVAL);
-    match (timer, fds) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }
-}
-
-/// Which registered timers are due at `now`, advancing each one's own
-/// `next_due` in the same pass -- pulled out as a pure function (a
-/// direct, deterministic "tick with a fake clock" test instead of a
-/// real-time sleep, same convention as `audio::compute_latency_
-/// compensation`) so `pump_host_frame`'s own real-clock call is the only
-/// thing that isn't directly testable. Collects every due handler
-/// before the caller invokes any of them, same reasoning as `ClapGui::
-/// pump`: a handler's own `on_timer` may re-register (or unregister)
-/// itself or another timer, and mutating `timers` while iterating it
-/// would be a use-after-free risk, not just a logic bug.
-pub(super) fn due_timers(
-    now: std::time::Instant,
-    timers: &mut [RegisteredTimer],
-) -> Vec<*mut c_void> {
-    let mut due = Vec::new();
-    for t in timers.iter_mut() {
-        if now >= t.next_due {
-            due.push(t.handler);
-            t.next_due = now + t.interval;
-        }
-    }
-    due
 }

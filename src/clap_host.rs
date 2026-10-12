@@ -64,6 +64,8 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod live_host_ext_tests;
 #[cfg(test)]
+mod posix_fd_tests;
+#[cfg(test)]
 pub(crate) mod test_probe_tests;
 #[cfg(test)]
 mod vital_tests;
@@ -370,33 +372,6 @@ mod plugin_param_drift_tests {
 }
 
 #[cfg(test)]
-mod timer_service_tests {
-    use super::*;
-    use std::time::{Duration, Instant};
-
-    /// The wrapper's next frame is the earliest timer; none without timers.
-    #[test]
-    fn the_next_service_is_the_earliest_timer() {
-        let now = Instant::now();
-        let timer = |id, ms| ClapHostTimer {
-            id,
-            period: Duration::from_millis(ms),
-            next_due: now + Duration::from_millis(ms),
-        };
-        assert_eq!(ClapGui::next_timer_in(&[], now), None);
-        assert_eq!(
-            ClapGui::next_timer_in(&[timer(1, 20), timer(2, 50)], now),
-            Some(Duration::from_millis(20))
-        );
-        assert_eq!(
-            ClapGui::next_timer_in(&[timer(1, 20)], now + Duration::from_millis(30)),
-            Some(Duration::ZERO),
-            "an overdue timer is due now"
-        );
-    }
-}
-
-#[cfg(test)]
 mod request_callback_tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
@@ -466,7 +441,10 @@ mod request_callback_tests {
             (latency.changed)(&host);
         }
         assert_eq!(counts(), before, "no allocation or free");
-        assert!(host_data.readouts.main_thread_callback_pending());
+        assert_eq!(
+            host_data.readouts.attention_pending(),
+            crate::plugin_readouts::ATTENTION_CALLBACK
+        );
         assert!(host_data.latency_dirty.swap(false, Ordering::Relaxed));
 
         let before = counts();
@@ -685,7 +663,9 @@ mod gui_host_callback_tests {
             role: TrackRole::Track,
         };
         assert!(store_track_info(
-            unsafe { &mut (*gui_state_ptr(&host)).track_info },
+            &mut unsafe { main_thread_state(&host, "test") }
+                .expect("main thread")
+                .track_info,
             &lead
         ));
         assert!(get(&mut out));

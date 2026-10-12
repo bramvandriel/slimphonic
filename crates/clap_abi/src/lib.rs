@@ -693,6 +693,30 @@ pub struct ClapHostTimerSupport {
     pub unregister_timer: unsafe extern "C" fn(*const ClapHost, u32) -> bool,
 }
 
+// clap.posix-fd-support (`ext/posix-fd-support.h`): a plugin hooks its
+// fds (a GUI toolkit's X11 connection, async I/O) into the host's reactor.
+// Every call `[main-thread]`; `on_fd` is level-triggered.
+
+pub const CLAP_EXT_POSIX_FD_SUPPORT: &[u8] = b"clap.posix-fd-support\0";
+
+/// `clap_posix_fd_flags_t` bits: interest (`register_fd`/`modify_fd`) and
+/// what happened (`on_fd`).
+pub const CLAP_POSIX_FD_READ: u32 = 1 << 0;
+pub const CLAP_POSIX_FD_WRITE: u32 = 1 << 1;
+pub const CLAP_POSIX_FD_ERROR: u32 = 1 << 2;
+
+#[repr(C)]
+pub struct ClapPluginPosixFdSupport {
+    pub on_fd: unsafe extern "C" fn(*const ClapPlugin, i32, u32),
+}
+
+#[repr(C)]
+pub struct ClapHostPosixFdSupport {
+    pub register_fd: unsafe extern "C" fn(*const ClapHost, i32, u32) -> bool,
+    pub modify_fd: unsafe extern "C" fn(*const ClapHost, i32, u32) -> bool,
+    pub unregister_fd: unsafe extern "C" fn(*const ClapHost, i32) -> bool,
+}
+
 // clap.thread-check (host-only: the host's answers to a plugin's
 // `is_main_thread`/`is_audio_thread`)
 
@@ -1164,6 +1188,17 @@ mod layout_tests {
             ],
             [0, 1, 2, 3, 4, 5, 6]
         );
+    }
+
+    #[test]
+    fn posix_fd_support_matches_the_header() {
+        assert_eq!(CLAP_EXT_POSIX_FD_SUPPORT, b"clap.posix-fd-support\0");
+        assert_eq!(
+            [CLAP_POSIX_FD_READ, CLAP_POSIX_FD_WRITE, CLAP_POSIX_FD_ERROR],
+            [1, 2, 4]
+        );
+        assert_eq!(size_of::<ClapPluginPosixFdSupport>(), 8);
+        assert_eq!(size_of::<ClapHostPosixFdSupport>(), 24);
     }
 
     #[test]

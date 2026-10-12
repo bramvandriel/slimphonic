@@ -14,9 +14,6 @@ pub(crate) enum Format {
     Vst3,
 }
 
-/// Where a Linux `.vst3` bundle's binary lives.
-const VST3_SO_SUBDIR: &str = "Contents/x86_64-linux";
-
 impl Format {
     /// Which format an entry installs: CLAP whenever the entry has it (decision 5: never both
     /// formats of one plugin), VST3 only for a VST3-only entry.
@@ -84,12 +81,15 @@ impl Format {
         match self {
             Format::Clap => {
                 crate::clap_host::is_loaded(path)
-                    || inner_files(path, "clap").any(|f| crate::clap_host::is_loaded(&f))
+                    || crate::plugin_library::bundle_binaries(path, "clap")
+                        .iter()
+                        .any(|f| crate::clap_host::is_loaded(f))
             }
             Format::Vst3 => {
                 crate::vst3_host::is_loaded(path)
-                    || inner_files(&path.join(VST3_SO_SUBDIR), "so")
-                        .any(|f| crate::vst3_host::is_loaded(&f))
+                    || crate::plugin_library::bundle_binaries(path, "so")
+                        .iter()
+                        .any(|f| crate::vst3_host::is_loaded(f))
             }
         }
     }
@@ -99,16 +99,6 @@ impl Format {
     pub(crate) fn in_use(self, path: &Path, in_use: &[PathBuf]) -> bool {
         in_use.iter().any(|used| used.starts_with(path))
     }
-}
-
-/// The files with extension `ext` directly inside `dir` (none when `dir` is not one).
-fn inner_files<'a>(dir: &Path, ext: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(move |p| p.extension().and_then(|e| e.to_str()) == Some(ext))
 }
 
 fn bundled_plugins_root() -> PathBuf {

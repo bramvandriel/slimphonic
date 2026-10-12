@@ -1206,3 +1206,206 @@ fn wrapper_sizes_live() {
     )
     .expect("eframe runs");
 }
+
+/// What an open native GUI costs while nobody touches it, and while the
+/// mouse moves over it: the real app (`SlimphonicApp`'s own `update`, so
+/// every per-frame service and repaint request is the shipping one) with
+/// one plugin's editor open, docked. Prints frames per second and the
+/// process's CPU time (all threads, the plugin's own included) over 10 s
+/// idle and 5 s of pointer motion warped across the plugin's window (the
+/// pointer really moves). Vital by default, `SLIMPHONIC_LIVE_CLAP=<path>`
+/// for another. Run alone (one event loop per process):
+/// `cargo test native_gui_idle_cost_live -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn native_gui_idle_cost_live() {
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("skipping: no DISPLAY");
+        return;
+    }
+    let path = std::env::var_os("SLIMPHONIC_LIVE_CLAP")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".clap/Vital.clap")
+        });
+    let Some(info) = plugins_in_file(&path)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|i| i.is_instrument())
+    else {
+        eprintln!("skipping: no instrument in {}", path.display());
+        return;
+    };
+    let (conn, screen) = x11rb::connect(None).expect("X server");
+    let root = conn.setup().roots[screen].root;
+
+    fn cpu_seconds() -> f64 {
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+        let secs = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 * 1e-6;
+        secs(usage.ru_utime) + secs(usage.ru_stime)
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Step {
+        Open,
+        Settle,
+        Idle,
+        Mouse,
+        Done,
+    }
+
+    struct CostApp {
+        app: Option<SlimphonicApp>,
+        info: crate::clap_host::ClapPluginInfo,
+        probe: Probe,
+        step: Step,
+        step_at: std::time::Instant,
+        frames: u32,
+        cpu_at: f64,
+        wakes_at: u64,
+        mover: Option<(
+            std::sync::Arc<std::sync::atomic::AtomicBool>,
+            std::thread::JoinHandle<()>,
+        )>,
+        results: std::sync::Arc<Mutex<Vec<String>>>,
+    }
+
+    impl CostApp {
+        fn go(&mut self, step: Step) {
+            let secs = self.step_at.elapsed().as_secs_f64();
+            if matches!(self.step, Step::Idle | Step::Mouse) {
+                let line = format!(
+                    "{:?}: {:.1} frames/s ({:.1} fd wakes/s), CPU {:.1} % of one core over \
+                     {secs:.1} s",
+                    self.step,
+                    self.frames as f64 / secs,
+                    (crate::fd_waker::repaints_requested() - self.wakes_at) as f64 / secs,
+                    100.0 * (cpu_seconds() - self.cpu_at) / secs
+                );
+                eprintln!("[cost] {line}");
+                self.results.lock_ignore_poison().push(line);
+            }
+            self.step = step;
+            self.step_at = std::time::Instant::now();
+            self.frames = 0;
+            self.cpu_at = cpu_seconds();
+            self.wakes_at = crate::fd_waker::repaints_requested();
+        }
+    }
+
+    impl eframe::App for CostApp {
+        fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+            self.frames += 1;
+            if self.step == Step::Done {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            if self.app.is_none() {
+                let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+                app.add_track_with_clap_plugin(
+                    &self.info.path,
+                    &self.info.plugin_id,
+                    &self.info.name,
+                );
+                app.open_editor_exclusively(0);
+                self.app = Some(app);
+                self.step_at = std::time::Instant::now();
+            }
+            eframe::App::update(self.app.as_mut().unwrap(), ctx, frame);
+            let companion = self.app.as_ref().unwrap().tracks[0]
+                .embedded_gui
+                .as_ref()
+                .map(|w| w.window_id() as u32);
+            let elapsed = self.step_at.elapsed();
+            match self.step {
+                Step::Open => {
+                    if companion.map(|id| self.probe.seen(id)) == Some(DOCKED_AND_VIEWABLE) {
+                        self.go(Step::Settle);
+                    } else if elapsed.as_secs() >= 10 {
+                        self.results
+                            .lock_ignore_poison()
+                            .push("never docked".into());
+                        self.go(Step::Done);
+                    } else {
+                        // The probe needs frames while opening.
+                        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                    }
+                }
+                Step::Settle if elapsed.as_secs() >= 3 => self.go(Step::Idle),
+                Step::Idle if elapsed.as_secs() >= 10 => {
+                    let window = companion.unwrap();
+                    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let thread_stop = stop.clone();
+                    let mover = std::thread::spawn(move || {
+                        let (conn, _) = x11rb::connect(None).expect("X server");
+                        let mut i = 0i16;
+                        while !thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            i = i.wrapping_add(7);
+                            let x = 100 + (i.rem_euclid(400));
+                            let y = 100 + ((i / 3).rem_euclid(300));
+                            let _ = conn.warp_pointer(x11rb::NONE, window, 0, 0, 0, 0, x, y);
+                            let _ = conn.flush();
+                            std::thread::sleep(std::time::Duration::from_millis(8));
+                        }
+                    });
+                    self.mover = Some((stop, mover));
+                    self.go(Step::Mouse);
+                }
+                Step::Mouse if elapsed.as_secs() >= 5 => {
+                    if let Some((stop, mover)) = self.mover.take() {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        let _ = mover.join();
+                    }
+                    self.go(Step::Done);
+                    self.app.as_mut().unwrap().graceful_shutdown_plugins();
+                    ctx.request_repaint();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let results = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let app = CostApp {
+        app: None,
+        info,
+        probe: Probe {
+            conn,
+            root,
+            watched: None,
+            unmaps: 0,
+            maps: 0,
+        },
+        step: Step::Open,
+        step_at: std::time::Instant::now(),
+        frames: 0,
+        cpu_at: 0.0,
+        wakes_at: 0,
+        mover: None,
+        results: results.clone(),
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Slimphonic idle cost live test")
+            .with_inner_size([1200.0, 800.0])
+            .with_position([100.0, 100.0]),
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11 as _;
+            builder.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "slimphonic-idle-cost-live-test",
+        options,
+        Box::new(|cc| {
+            crate::embedded_gui::keep_foreign_x_errors_from_winit(cc);
+            Ok(Box::new(app))
+        }),
+    )
+    .expect("eframe runs");
+    let results = results.lock_ignore_poison();
+    eprintln!("[cost] {}: {results:#?}", path.display());
+    assert!(!results.iter().any(|r| r == "never docked"));
+}

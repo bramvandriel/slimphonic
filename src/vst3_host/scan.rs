@@ -14,9 +14,6 @@ pub fn scan_roots() -> Vec<PathBuf> {
     paths
 }
 
-/// Where a Linux `.vst3` bundle's binary lives.
-const BUNDLE_SO_SUBDIR: &str = "Contents/x86_64-linux";
-
 /// One discovered VST3 class, enough to list and instantiate it.
 #[derive(Clone)]
 pub struct Vst3PluginInfo {
@@ -72,15 +69,7 @@ pub fn scan_dirs(roots: &[PathBuf], skip: &[PathBuf]) -> Vec<Vst3PluginInfo> {
             if path.extension().and_then(|e| e.to_str()) != Some("vst3") {
                 continue;
             }
-            let so_dir = path.join(BUNDLE_SO_SUBDIR);
-            let Ok(so_entries) = std::fs::read_dir(&so_dir) else {
-                continue;
-            };
-            for so_entry in so_entries.flatten() {
-                let so_path = so_entry.path();
-                if so_path.extension().and_then(|e| e.to_str()) != Some("so") {
-                    continue;
-                }
+            for so_path in crate::plugin_library::bundle_binaries(&path, "so") {
                 if crate::plugin_library::is_skipped(&so_path, skip) {
                     continue;
                 }

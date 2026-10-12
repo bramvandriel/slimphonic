@@ -1035,6 +1035,57 @@ fn live_dragonfly_reverb_installs_from_the_embedded_catalogue() {
     assert!(found.len() >= 4, "{} plugins", found.len());
 }
 
+/// Downloads the real Firefly Synth 2 release into a temp folder, installs it (a `.clap`
+/// bundle with its binary under `Contents/x86_64-linux/`), finds it with the scan and plays a
+/// note through it. Needs network access and the real `curl` and `unzip`:
+/// `cargo test live_firefly -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn live_firefly_synth_2_installs_and_plays_from_the_embedded_catalogue() {
+    let mut warnings = crate::load_safety::LoadWarnings::default();
+    let catalog = Catalog::embedded(&mut warnings);
+    let tmp = TempDir::new();
+    let mut env = PlanEnv::real().unwrap();
+    env.clap_dir = Ok(tmp.path().join("clap"));
+    env.cache_dir = tmp.path().join("cache");
+    let plan = plan_install_in(&env, &catalog, "firefly-synth-2", &[], &HashMap::new()).unwrap();
+    let record = install(&plan, &Arc::new(AtomicBool::new(false)), &|step| {
+        if !matches!(step, Step::Downloading { .. }) {
+            eprintln!("{step:?}");
+        }
+    })
+    .unwrap();
+    eprintln!("{record:?}");
+    assert!(tmp
+        .path()
+        .join("clap/FireflySynth2.clap/Contents/x86_64-linux/FireflySynth2.clap")
+        .is_file());
+    let found = crate::clap_host::scan_dirs(&[tmp.path().join("clap")], &[]);
+    let info = found
+        .iter()
+        .find(|p| p.plugin_id == "754068B351A04DB4813B58D562BDFC1F")
+        .expect("the scan finds Firefly Synth 2");
+    assert!(info.is_instrument());
+    let (mut synth, _) = crate::clap_host::instantiate_instrument(info, 48_000, 512).unwrap();
+    let transport = crate::instrument::TransportInfo {
+        tempo_bpm: 120.0,
+        time_sig_num: 4,
+        time_sig_den: 4,
+        ..Default::default()
+    };
+    synth.note_on(60, 100);
+    let mut peak = 0.0f32;
+    for _ in 0..40 {
+        let mut block = vec![0.0f32; 512 * 2];
+        synth.render(&mut block, 2, 48_000, 1.0, 1.0, &transport);
+        assert!(block.iter().all(|s| s.is_finite()));
+        peak = block.iter().fold(peak, |p, s| p.max(s.abs()));
+    }
+    synth.note_off(60);
+    eprintln!("Firefly Synth 2 peak over 40 blocks: {peak}");
+    assert!(peak > 1e-3, "a held note sounds");
+}
+
 // ---- bundle directories -----------------------------------------------------------------
 
 /// A rig whose `tar` logs each call's arguments and then runs the real one.
@@ -1083,6 +1134,31 @@ fn a_symlink_inside_a_bundle_directory_still_refuses_the_install() {
     let why = rig.run(&rig.plan(&catalog, &[])).unwrap_err().to_string();
     assert!(why.contains("link or device"), "{why}");
     assert!(names_in(&rig.target).is_empty());
+}
+
+/// A bundle with its binary in `Contents/x86_64-linux/` (Firefly Synth 2's layout) is probed
+/// through that binary, installed whole, and found by the scan.
+#[test]
+fn a_bundle_with_its_binary_under_contents_installs_and_scans() {
+    let rig = Rig::new(|pre| {
+        let inner = pre.join("Fake.clap/Contents/x86_64-linux");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir_all(pre.join("Fake.clap/Contents/Resources")).unwrap();
+        std::fs::copy(bundled_clap(), inner.join("Fake.clap")).unwrap();
+        std::fs::write(pre.join("Fake.clap/Contents/Resources/theme.json"), b"{}").unwrap();
+    });
+    let catalog = rig.catalog(|_| {});
+    rig.run(&rig.plan(&catalog, &[])).unwrap();
+    assert!(rig
+        .target
+        .join("Fake.clap/Contents/x86_64-linux/Fake.clap")
+        .is_file());
+    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target), &[]);
+    assert_eq!(
+        found.len(),
+        1,
+        "the bundled Delay, through its nested binary"
+    );
 }
 
 /// Installs the real DPF-Plugins release from a copy of the cached download (no network):

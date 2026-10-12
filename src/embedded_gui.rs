@@ -27,7 +27,7 @@
 /// `SLIMPHONIC_GUI_DEBUG=1`: log docking and every show/hide of a plugin
 /// GUI's companion window to stderr.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn debug_enabled() -> bool {
+pub(crate) fn debug_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("SLIMPHONIC_GUI_DEBUG").is_some_and(|v| v == "1"))
 }
@@ -217,8 +217,8 @@ mod linux {
         /// The last `has_input_focus` answer and when it was asked.
         focus_checked: Option<(std::time::Instant, bool)>,
         /// Wakes the GUI thread when a grabbed key arrives; see
-        /// `set_waker`.
-        waker: Option<EventWaker>,
+        /// `set_waker`. Rearmed by `pump`, which drains the connection.
+        waker: Option<crate::fd_waker::FdWatch>,
     }
 
     /// How long a `has_input_focus` answer is reused: it costs a few X11
@@ -226,75 +226,23 @@ mod linux {
     /// application (to release keys held for the computer-keyboard MIDI).
     const FOCUS_RECHECK: std::time::Duration = std::time::Duration::from_millis(100);
 
-    /// How long the waker thread's `poll` blocks before rechecking its stop
-    /// flag, and how long it waits after a wake for the GUI thread to read.
-    const WAKER_POLL_TIMEOUT_MS: i32 = 250;
-    const WAKER_REARM: std::time::Duration = std::time::Duration::from_millis(5);
-
-    /// A thread that asks for a repaint of the root viewport (which draws
-    /// every wrapper) whenever the companion's X11 connection has input:
-    /// the grabbed Space and alphanumeric keys arrive there, and an open
-    /// plugin GUI no longer repaints the app every frame to look for them.
-    struct EventWaker {
-        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    }
-
-    impl EventWaker {
-        fn spawn(fd: std::os::fd::RawFd, ctx: egui::Context) -> Option<Self> {
-            // Its own descriptor for the same socket, so the thread never
-            // polls a number the connection closed and something reused.
-            let fd = unsafe { libc::dup(fd) };
-            if fd < 0 {
-                return None;
-            }
-            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let thread_stop = stop.clone();
-            let spawned = std::thread::Builder::new()
-                .name("plugin-gui-waker".into())
-                .spawn(move || {
-                    use std::sync::atomic::Ordering;
-                    while !thread_stop.load(Ordering::Acquire) {
-                        let mut pfd = libc::pollfd {
-                            fd,
-                            events: libc::POLLIN,
-                            revents: 0,
-                        };
-                        let ready = unsafe { libc::poll(&mut pfd, 1, WAKER_POLL_TIMEOUT_MS) };
-                        if ready < 0 || pfd.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
-                            break;
-                        }
-                        if ready > 0 && !thread_stop.load(Ordering::Acquire) {
-                            ctx.request_repaint_of(egui::ViewportId::ROOT);
-                            // Still readable until the GUI thread drains it.
-                            std::thread::sleep(WAKER_REARM);
-                        }
-                    }
-                    unsafe { libc::close(fd) };
-                });
-            if spawned.is_err() {
-                unsafe { libc::close(fd) };
-                return None;
-            }
-            Some(Self { stop })
-        }
-    }
-
-    impl Drop for EventWaker {
-        fn drop(&mut self) {
-            // Not joined: it notices within `WAKER_POLL_TIMEOUT_MS` and
-            // closes its own descriptor.
-            self.stop.store(true, std::sync::atomic::Ordering::Release);
-        }
-    }
-
     impl EmbeddedPluginGui {
         /// Starts waking `ctx` when this window's grabbed keys arrive
-        /// (once; later calls do nothing). Without it, they're read on
-        /// whatever frame comes next.
+        /// (once; later calls do nothing), through the process-wide
+        /// `fd_waker`. Without it, they're read on whatever frame comes
+        /// next.
         pub fn set_waker(&mut self, ctx: &egui::Context) {
             if self.waker.is_none() {
                 use std::os::fd::AsRawFd as _;
-                self.waker = EventWaker::spawn(self.conn.stream().as_raw_fd(), ctx.clone());
+                crate::fd_waker::set_repaint_context(ctx);
+                self.waker = crate::fd_waker::watch(
+                    self.conn.stream().as_raw_fd(),
+                    crate::fd_waker::Interest {
+                        read: true,
+                        write: false,
+                    },
+                    std::sync::Arc::new(|| {}),
+                );
             }
         }
 
@@ -649,6 +597,15 @@ mod linux {
                         }
                     }
                     _ => {}
+                }
+            }
+            if let Some(waker) = self.waker.as_mut() {
+                if waker.rearm() == crate::fd_waker::Rearm::GaveUp {
+                    eprintln!(
+                        "Slimphonic: plugin GUI companion {:#x}: its X11 connection stays \
+                         readable; grabbed keys now wait for the next frame",
+                        self.win_id
+                    );
                 }
             }
         }

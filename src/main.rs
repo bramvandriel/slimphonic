@@ -31,6 +31,7 @@ mod computer_keyboard;
 mod edit_history;
 mod effects;
 mod embedded_gui;
+mod fd_waker;
 mod instrument;
 mod ladspa;
 mod live_events;
@@ -57,6 +58,7 @@ mod plugin_library;
 mod plugin_log;
 mod plugin_prefs;
 mod plugin_readouts;
+mod plugin_run_loop;
 mod presets;
 mod project;
 mod published;
@@ -1754,7 +1756,7 @@ impl eframe::App for SlimphonicApp {
         self.drain_plugin_log();
         self.sync_plugin_track_info();
         if self.hosts_any_plugin() {
-            ctx.request_repaint_after(app_tracks::PLUGIN_SERVICE_INTERVAL);
+            ctx.request_repaint_after(app_plugin_host::PLUGIN_SERVICE_INTERVAL);
         }
         if let Some(audio) = &self.audio {
             // Frees, on this thread, whatever the audio thread replaced
@@ -2506,6 +2508,7 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(|cc| {
             embedded_gui::keep_foreign_x_errors_from_winit(cc);
+            fd_waker::set_repaint_context(&cc.egui_ctx);
             fonts::apply_text_style_sizes(&cc.egui_ctx);
             cc.egui_ctx.set_visuals(theme::daw_visuals());
             // Context-wide: secondary viewports share it, so once is enough.

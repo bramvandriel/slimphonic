@@ -276,39 +276,6 @@ impl ClapGui {
         unsafe { ((*gui_ext).adjust_size)(plugin_ptr, &mut w, &mut h) }.then_some((w, h))
     }
 
-    /// Marks up to 16 due `clap.timer-support` timers as fired and returns
-    /// their ids; any beyond that fire next frame. Collected first, and the
-    /// host-state borrow ends here, because `on_timer` may re-enter the
-    /// host (register or unregister a timer) with its own borrow.
-    pub(super) fn collect_due(host_state: &mut ClapGuiHostState) -> ([u32; 16], usize) {
-        let now = std::time::Instant::now();
-        let mut due = [0u32; 16];
-        let mut count = 0;
-        for t in &mut host_state.timers {
-            if count == due.len() {
-                break;
-            }
-            if now >= t.next_due {
-                due[count] = t.id;
-                count += 1;
-                t.next_due = now + t.period;
-            }
-        }
-        (due, count)
-    }
-
-    /// How long from `now` until the earliest timer is due (zero if one is
-    /// overdue); `None` without timers.
-    pub(super) fn next_timer_in(
-        timers: &[ClapHostTimer],
-        now: std::time::Instant,
-    ) -> Option<std::time::Duration> {
-        timers
-            .iter()
-            .map(|t| t.next_due.saturating_duration_since(now))
-            .min()
-    }
-
     /// Frees the GUI resources; safe if never created. The caller clears
     /// the host-side timers and pending resize afterwards.
     pub(super) fn destroy(&mut self, plugin_ptr: *const ClapPlugin) {

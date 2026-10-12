@@ -462,9 +462,11 @@ impl TrackHandle {
             } else if let Some(vst3_instrument) =
                 any.downcast_mut::<crate::vst3_host::Vst3Instrument>()
             {
-                native_gui = vst3_instrument
-                    .take_gui_state()
-                    .map(|gui| gui as Box<dyn crate::plugin_gui::NativeGui>);
+                let gui = vst3_instrument.take_gui_state();
+                if let Some(gui) = gui.as_ref() {
+                    readouts = gui.readouts();
+                }
+                native_gui = gui.map(|gui| gui as Box<dyn crate::plugin_gui::NativeGui>);
             }
             if let Some(gui) = native_gui.as_mut() {
                 latency = gui.query_latency();

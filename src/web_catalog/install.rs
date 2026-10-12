@@ -750,12 +750,7 @@ fn probe_hit(format: Format, from: &Path, is_dir: bool) -> Result<(), String> {
         (Format::Vst3, true) => vec![from.to_path_buf()],
         (Format::Vst3, false) => return Err("a .vst3 must be a bundle folder".into()),
         (Format::Clap, false) => vec![from.to_path_buf()],
-        (Format::Clap, true) => std::fs::read_dir(from)
-            .map_err(|e| e.to_string())?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("clap") && p.is_file())
-            .collect(),
+        (Format::Clap, true) => crate::plugin_library::bundle_binaries(from, "clap"),
     };
     if libraries.is_empty() {
         return Err("no .clap file inside the folder".into());

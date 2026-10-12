@@ -64,11 +64,11 @@ pub struct PluginReadouts {
     /// The params the plugin's own parameter events named (a knob dragged
     /// in its native GUI), read back one by one ahead of anything else.
     changed_params: ChangedParams,
-    /// Set by the host's `request_callback` (any thread, the plugin's
-    /// choice); the GUI's per-frame pass (`SlimphonicApp::
-    /// service_plugin_callbacks`) then calls the plugin's
-    /// `on_main_thread` and clears it.
-    callback_requested: AtomicBool,
+    /// What the plugin wants from the main thread, as `ATTENTION_*` bits:
+    /// set from any thread (a host callback inside `process()`, the fd
+    /// waker), taken in one swap by the GUI's per-frame pass
+    /// (`SlimphonicApp::service_plugin_callbacks`), which acts on each bit.
+    attention: AtomicU32,
     /// `clap_host_params.rescan` flags (and `RESCAN_CLEAR_PENDING` after a
     /// `clear`) since the poll last looked; see `request_param_rescan`.
     rescan_flags: AtomicU32,
@@ -79,6 +79,14 @@ pub struct PluginReadouts {
     /// The last blocks' applied gain, for a panel's scrolling scope.
     gain_ring: GainRing,
 }
+
+/// `PluginReadouts::attention`: the plugin asked for `on_main_thread`
+/// (`request_callback`).
+pub const ATTENTION_CALLBACK: u32 = 1 << 0;
+/// `PluginReadouts::attention`: one of the plugin's run-loop fds (CLAP
+/// `posix-fd-support`, a VST3 `IRunLoop` handler) is ready; the fd waker
+/// (`fd_waker.rs`) sets it.
+pub const ATTENTION_FD: u32 = 1 << 1;
 
 /// Set in `PluginReadouts::rescan_flags` beside the spec's own bits when the
 /// plugin called `clap_host_params.clear` (the ids wait in the main-thread
@@ -317,19 +325,27 @@ impl PluginReadouts {
         self.rescan_flags.swap(0, Ordering::AcqRel)
     }
 
-    pub fn request_main_thread_callback(&self) {
-        self.callback_requested.store(true, Ordering::Release);
+    /// ORs `bits` (`ATTENTION_*`) in for the next frame's pass. Wait-free;
+    /// safe on the audio thread.
+    pub fn request_attention(&self, bits: u32) {
+        self.attention.fetch_or(bits, Ordering::AcqRel);
     }
 
-    /// Whether `on_main_thread` is owed, without clearing it: the GUI checks
-    /// this lock-free before trying the instance's lock.
-    pub fn main_thread_callback_pending(&self) -> bool {
-        self.callback_requested.load(Ordering::Acquire)
+    /// The `ATTENTION_*` bits owed, without clearing them.
+    #[cfg(test)]
+    pub fn attention_pending(&self) -> u32 {
+        self.attention.load(Ordering::Acquire)
     }
 
-    /// Reads and clears the callback request.
-    pub fn take_main_thread_callback(&self) -> bool {
-        self.callback_requested.swap(false, Ordering::AcqRel)
+    /// Reads and clears every owed bit; the caller acts on each.
+    pub fn take_attention(&self) -> u32 {
+        self.attention.swap(0, Ordering::AcqRel)
+    }
+
+    /// Reads and clears just `bit`.
+    #[cfg(test)]
+    pub fn take_attention_bit(&self, bit: u32) -> bool {
+        self.attention.fetch_and(!bit, Ordering::AcqRel) & bit != 0
     }
 
     /// Audio thread, after each `process`.

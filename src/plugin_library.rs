@@ -71,3 +71,75 @@ pub(crate) fn is_skipped(path: &std::path::Path, skip: &[std::path::PathBuf]) ->
     let path = canon(path);
     skip.iter().any(|s| path.starts_with(canon(s)))
 }
+
+/// Where a Linux plugin bundle directory keeps its binary: every `.vst3`
+/// bundle, and a `.clap` bundle built the same way (Firefly Synth 2's
+/// `FireflySynth2.clap/Contents/x86_64-linux/FireflySynth2.clap`).
+pub(crate) const BUNDLE_BINARY_SUBDIR: &str = "Contents/x86_64-linux";
+
+/// The binaries with extension `ext` ("clap", "so") inside the bundle
+/// directory `bundle`: the files directly in it (Cardinal's `Cardinal.clap/`
+/// holds one `.clap` per plugin there), else those in
+/// `BUNDLE_BINARY_SUBDIR`. Sorted; empty when `bundle` is no directory.
+/// Every place that looks inside a bundle (the CLAP and VST3 scans, the
+/// install probe, "is it loaded") asks this.
+pub(crate) fn bundle_binaries(bundle: &std::path::Path, ext: &str) -> Vec<std::path::PathBuf> {
+    let files_in = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some(ext) && p.is_file())
+            .collect();
+        files.sort();
+        files
+    };
+    let at_root = files_in(bundle);
+    if !at_root.is_empty() {
+        return at_root;
+    }
+    files_in(&bundle.join(BUNDLE_BINARY_SUBDIR))
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
+
+    fn touch(path: &std::path::Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"").unwrap();
+    }
+
+    /// Both layouts: binaries at the bundle root (Cardinal), or only in
+    /// `Contents/x86_64-linux/` (Firefly Synth 2, every VST3); the root
+    /// wins when both have some, and other extensions and directories are
+    /// ignored.
+    #[test]
+    fn a_bundles_binary_is_found_in_either_layout() {
+        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let flat = tmp.path().join("Cardinal.clap");
+        touch(&flat.join("CardinalFX.clap"));
+        touch(&flat.join("Cardinal.clap"));
+        touch(&flat.join("README.txt"));
+        std::fs::create_dir_all(flat.join("Sub.clap")).unwrap();
+        assert_eq!(
+            bundle_binaries(&flat, "clap"),
+            [flat.join("Cardinal.clap"), flat.join("CardinalFX.clap")]
+        );
+
+        let nested = tmp.path().join("FireflySynth2.clap");
+        let inner = nested.join("Contents/x86_64-linux/FireflySynth2.clap");
+        touch(&inner);
+        touch(&nested.join("Contents/Resources/x.clap"));
+        assert_eq!(bundle_binaries(&nested, "clap"), [inner]);
+
+        let vst3 = tmp.path().join("Surge XT.vst3");
+        let so = vst3.join("Contents/x86_64-linux/Surge XT.so");
+        touch(&so);
+        assert_eq!(bundle_binaries(&vst3, "so"), [so]);
+
+        assert!(bundle_binaries(&tmp.path().join("missing.clap"), "clap").is_empty());
+        assert!(bundle_binaries(&flat.join("Cardinal.clap"), "clap").is_empty());
+    }
+}

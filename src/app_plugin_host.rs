@@ -1,6 +1,7 @@
 //! Per-frame host services for hosted plugins beyond their parameters
-//! (`app_tracks::poll_plugin_params`): the `clap.log` drain, and telling
-//! each plugin which track it is on.
+//! (`app_tracks::poll_plugin_params`): what a plugin asked the main thread
+//! for (`service_plugin_callbacks`: `on_main_thread`, ready run-loop fds),
+//! the `clap.log` drain, and telling each plugin which track it is on.
 
 use std::collections::HashMap;
 
@@ -14,9 +15,25 @@ use clap_abi::{
     CLAP_PARAM_INDICATION_AUTOMATION_PRESENT,
 };
 
+/// The longest a plugin's `request_callback` or `latency_changed` waits
+/// for the GUI to service it while idle (playback repaints every frame).
+/// Those callbacks come from `process()` on the audio thread, where
+/// `egui::Context::request_repaint` would take a lock and allocate, so they
+/// only set an attention bit and the GUI polls at this cadence while any
+/// plugin is loaded. A ready fd needs no poll: the fd waker repaints.
+pub(crate) const PLUGIN_SERVICE_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(100);
+
 /// Every automated parameter and the color of the first Automation track
 /// (in track order) targeting it: that track's own color or `None`.
 type AutomatedParams = HashMap<ParameterId, Option<egui::Color32>>;
+
+fn service_slot(slot: &crate::effects::EffectSlot) {
+    let bits = slot.readouts.take_attention();
+    if bits != 0 {
+        slot.with_native_gui_mut(|gui| gui.service_attention(bits));
+    }
+}
 
 /// The indications for one plugin (`owner`, with `controls` by index):
 /// PRESENT while stopped, PLAYING while the transport plays, OVERRIDING
@@ -54,6 +71,41 @@ fn wanted_indications(
 const MASTER_TRACK_NAME: &str = "Master";
 
 impl SlimphonicApp {
+    /// Whether any track or the Master chain hosts a plugin (lock-free).
+    pub(crate) fn hosts_any_plugin(&self) -> bool {
+        self.tracks.iter().any(|t| {
+            !matches!(t.slot, InstrumentSlot::Empty) || !t.track.effects.snapshot().is_empty()
+        }) || self
+            .audio
+            .as_ref()
+            .is_some_and(|audio| !audio.master_effects.snapshot().is_empty())
+    }
+
+    /// Once per frame: what each hosted plugin asked the main thread for,
+    /// read lock-free from its `PluginReadouts::attention` bits (CLAP's
+    /// `request_callback`, a ready run-loop fd from the fd waker) and
+    /// served through its main-thread half (`NativeGui::service_attention`),
+    /// never its audio lock. An instance with nothing owed costs one
+    /// atomic swap.
+    pub(crate) fn service_plugin_callbacks(&self) {
+        for track in &self.tracks {
+            let bits = track.track.instrument_readouts().take_attention();
+            if bits != 0 {
+                track
+                    .track
+                    .with_native_gui_mut(|gui| gui.service_attention(bits));
+            }
+            for slot in track.track.effects.snapshot() {
+                service_slot(&slot);
+            }
+        }
+        if let Some(audio) = &self.audio {
+            for slot in audio.master_effects.snapshot() {
+                service_slot(&slot);
+            }
+        }
+    }
+
     /// Tells every hosted plugin (instrument and effect slots, Master's
     /// chain too) the name, color and kind of its track. Each plugin's
     /// main-thread half notifies it only on a change, so a rename, a

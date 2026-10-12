@@ -89,13 +89,26 @@ instead of SDK crates) exist specifically to keep that true.
     `#[ignore]`d `native_gui_live_docks_and_stays_visible` test checks it all with Vital on the
     real display — see that module's doc comment; an open GUI gets a
     frame only when its timers are due, `NativeGui::pump` returning the
-    wait, or a grabbed key arrives, a waker thread polling the
-    companion's X11 connection: never at the display's rate; a closed
+    wait, or a watched fd is ready (a grabbed key on the companion's X11
+    connection, or a plugin's own run-loop fd): `fd_waker.rs`, one
+    process-wide epoll thread over `dup`s of those fds, one-shot (rearmed
+    once the GUI thread has serviced the fd, so a level-triggered fd wakes
+    at most once per frame), wakes as a whole capped at 60 Hz, and an fd
+    still ready after 50 services in a row given up on: never at the
+    display's rate just because a GUI is open; a closed
     editor is only hidden, never destroyed, so it reopens as the same
     GUI however long it was away, `hidden_editor_live` checking that
-    with Vital and Surge XT), `clap.timer-
-    support`, and `clap.state` (used by the bundled Sampler to persist
-    which sample it's playing).
+    with Vital and Surge XT), `clap.timer-support` and
+    `clap.posix-fd-support` (both on `plugin_run_loop.rs`'s `RunLoop`, the
+    one run loop CLAP and VST3 share: timers and fds per instance, capped
+    at 256 and 64, serviced with no reference held across a plugin call
+    and a re-check before each, so a handler that unregisters itself or
+    another mid-pass is safe; fds belong to the plugin, not its GUI, and
+    are serviced from the per-frame pass whether an editor is open or
+    not), and `clap.state` (used by the bundled Sampler to persist
+    which sample it's playing). Every `[main-thread]` host callback goes
+    through `host_ext::main_thread_state`, which refuses a call from
+    another thread with a warning assembled on the stack.
   - **LADSPA** (`ladspa.rs`) — effects only (the format has no note/MIDI
     concept), plugged into the same `effects::Effect`/`EffectChain`
     abstraction a CLAP effect uses, so the chain itself never needs to
@@ -110,7 +123,9 @@ instead of SDK crates) exist specifically to keep that true.
     off, pitch bend via `IMidiMapping`), same-or-split processor/
     controller classes (connected through `IConnectionPoint` when
     split), one main stereo bus. Native GUI embedding (`IPlugView`, X11
-    XEmbed) through `Vst3Gui`, the VST3 half of `plugin_gui::NativeGui`
+    XEmbed; its `Linux::IRunLoop` is the shared `plugin_run_loop.rs`,
+    woken by `fd_waker.rs`, with no fd poll interval) through `Vst3Gui`,
+    the VST3 half of `plugin_gui::NativeGui`
     — the same trait a CLAP plugin's `clap.gui` state now also
     implements, so the wrapper window/companion-window machinery above
     it is fully format-agnostic (`plans/20260920.Vst3Gui.md`).
@@ -370,7 +385,11 @@ Three layers, cleanly separated:
      `app_midi.rs`/`app_samples.rs`/`app_automation.rs` are one-line
      wrappers over these.
    - `app_plugin_host.rs` — per-frame host services for hosted plugins
-     beyond their parameters: the `clap.log` drain (`plugin_log.rs`'s
+     beyond their parameters: `service_plugin_callbacks` (each instance's
+     `PluginReadouts` attention bits, one swap per instance: CLAP's
+     `request_callback` and a ready run-loop fd, served through
+     `NativeGui::service_attention`, never the audio lock), the
+     `clap.log` drain (`plugin_log.rs`'s
      lock-free queue, WARNING and worse to the status bar, rate-limited),
      and each plugin's track name/color/kind (`NativeGui::set_track_info`:
      CLAP `clap.track-info`, VST3 `ChannelContext::IInfoListener`,
@@ -1015,7 +1034,7 @@ checks it; no egui anywhere in it, each file one concern:
 - `github` — the inspector's Refresh: two unauthenticated API calls,
   once per 24 h, session memory only.
 
-`catalog/linux.json` is the vendored manifest (56 entries, 23 editor's
+`catalog/linux.json` is the vendored manifest (57 entries, 23 editor's
 picks, 10 of them free closed source), synced from the catalogue repo (see "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
@@ -1049,7 +1068,12 @@ sub-categories; `resolve`: override, curated row, metadata, Other; pure, resolve
 `param_mirror.rs` (`ParamMirror`, the per-block param delivery both
 plugin hosts share; see "Automation" above), `plugin_library.rs` (every
 plugin library is opened through it, bound eagerly; CLAP and VST3 never
-unload one),
+unload one; `bundle_binaries` is the one answer to "the binary inside a
+`*.clap`/`*.vst3` bundle directory", the bundle root then
+`Contents/x86_64-linux/`, for both scans, the install probe and "is it
+loaded"), `plugin_run_loop.rs` (`RunLoop`, the timers and fds a hosted
+plugin hooks into, both formats; see "Plugin hosting" above), `fd_waker.rs`
+(the process-wide thread that wakes the GUI for a ready fd),
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
 in "Audio engine" above), `audio_backend/` (the `AudioBackend`/
 `AudioStream`/`Process` seam, `DuplexBlock`, `FrameClock`; `cpal_pulse.rs`
@@ -1592,7 +1616,9 @@ Letters are chronological. **Done** (`plans/done/`):
 - **L. CLAP extensions review** — built from it: latency/PDC, tail
   (queried, but nothing consumes it and no bundled plugin implements it),
   note-ports, preset-load, undo, context-menu, thread-pool,
-  thread-check, log (errors/warnings to the status bar,
+  thread-check, posix-fd-support (2026-10-12, with one run loop for both
+  formats and the fd waker; Firefly Synth 2's editor needed it), log
+  (errors/warnings to the status bar,
   `plugin_log.rs`, lock-free from the audio thread), track-info (plus
   VST3's `IInfoListener`: name and colour), voice-info (a "voices" line
   heading an Instrument track's name-button right-click menu) and param-indication (automation state
@@ -1952,7 +1978,7 @@ Letters are chronological. **Done** (`plans/done/`):
   your system" refusal depends on the ids the probe recorded (present
   for all 32 entries now; 43 entries since 2026-10-10: K1 added eleven
   from awesome-linux-clap-list, SpectMorph is experimental, and the OAS
-  registry is stale on Actuate and Floe, which are on the upstream list; 45 since 2026-10-11: Sunset Circuits, and The Usual Suspects as a `manual-link` since it needs ROMs from the user's own hardware; Firefly Synth 2 left out, its editor calls `clap.posix-fd-support` without checking for it and this host has none, a crash). Four visibility tiers since 2026-10-10 (`plans/20261010.PluginTiers.md`): Editor's pick,
+  registry is stale on Actuate and Floe, which are on the upstream list; 45 since 2026-10-11: Sunset Circuits, and The Usual Suspects as a `manual-link` since it needs ROMs from the user's own hardware; Firefly Synth 2 added 2026-10-12 once this host offered `clap.posix-fd-support` (its editor calls it without checking; its binary sits in `Contents/x86_64-linux/` of the `.clap` bundle). Four visibility tiers since 2026-10-10 (`plans/20261010.PluginTiers.md`): Editor's pick,
 Default, Hidden by user (`settings.json` `hidden_plugins`) and Hidden by the Editor (the
 catalogue's top-level `hidden` list, generated from `hidden.json` in the catalogue repo:
 30 LADSPA plugins from caps and TAP at first); the user's `unhidden_plugins` overrides an

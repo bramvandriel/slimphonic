@@ -259,9 +259,10 @@ fn is_clap_name(path: &std::path::Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("clap")
 }
 
-/// The `.clap` files directly in `dir`, plus those one level inside a
-/// `*.clap` directory (a bundle such as Cardinal's `Cardinal.clap/`,
-/// which holds one `.clap` per plugin). Never deeper.
+/// The `.clap` files directly in `dir`, plus the binaries inside each
+/// `*.clap` bundle directory (`plugin_library::bundle_binaries`: Cardinal's
+/// one `.clap` per plugin at the bundle root, or Firefly Synth 2's in
+/// `Contents/x86_64-linux/`).
 fn clap_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -273,14 +274,7 @@ fn clap_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
             continue;
         }
         if path.is_dir() {
-            if let Ok(inner) = std::fs::read_dir(&path) {
-                files.extend(
-                    inner
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| is_clap_name(p) && p.is_file()),
-                );
-            }
+            files.extend(crate::plugin_library::bundle_binaries(&path, "clap"));
         } else {
             files.push(path);
         }

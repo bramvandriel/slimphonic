@@ -51,6 +51,10 @@ pub(crate) struct Vst3Gui {
     /// passed to it; see `set_track_info`.
     pub(super) info_listener: Option<*mut c_void>,
     pub(super) last_track_info: Option<crate::plugin_gui::OwnedTrackInfo>,
+    /// The instance's attention bits (`plugin_readouts`), shared with the
+    /// slot or track that owns this half: the run loop's ready fds land
+    /// here (`ATTENTION_FD`).
+    pub(super) readouts: Arc<crate::plugin_readouts::PluginReadouts>,
     /// The plugin itself, shared with the audio half. Last, so it drops
     /// after `Drop::drop` has released the controller: the SDK tears the
     /// controller down before the component. `None` only in a synthetic
@@ -100,6 +104,11 @@ impl Drop for Vst3Gui {
 }
 
 impl Vst3Gui {
+    /// The instance's attention bits, for the owning slot or track.
+    pub(crate) fn readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
+        self.readouts.clone()
+    }
+
     unsafe fn destroy_view(&mut self) {
         if let Some(view) = self.view.take() {
             let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
@@ -408,6 +417,12 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         }
     }
 
+    fn service_attention(&mut self, bits: u32) {
+        if bits & crate::plugin_readouts::ATTENTION_FD != 0 {
+            unsafe { service_host_frame_fds(self.host_frame_ptr) };
+        }
+    }
+
     fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
         unsafe {
             (*(self.host_frame_ptr as *mut HostFrameObj))
@@ -506,7 +521,8 @@ pub(super) unsafe fn build_vst3_gui(
         let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
         (controller_vtbl.set_component_handler)(controller_obj, host_handler_ptr);
     }
-    let host_frame_ptr = new_host_frame_raw();
+    let readouts: Arc<crate::plugin_readouts::PluginReadouts> = Arc::default();
+    let host_frame_ptr = new_host_frame_raw(readouts.clone());
     let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
     let controller_seen = last_synced.clone();
     let info_listener = controller.and_then(|c| qi(c, &IID_IINFO_LISTENER));
@@ -533,6 +549,7 @@ pub(super) unsafe fn build_vst3_gui(
         last_applied_size: None,
         last_latency_query: None,
         latency_dirty: false,
+        readouts,
         core: Some(core),
     })
 }

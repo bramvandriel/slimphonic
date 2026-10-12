@@ -671,10 +671,10 @@ impl EffectSlot {
             .as_any_mut()
             .downcast_mut::<crate::vst3_host::Vst3Effect>()
         {
-            let gui = vst3
-                .take_gui_state()
-                .map(|g| g as Box<dyn crate::plugin_gui::NativeGui>);
-            (Arc::new(Default::default()), false, false, false, gui)
+            let gui = vst3.take_gui_state();
+            let readouts = gui.as_ref().map(|g| g.readouts()).unwrap_or_default();
+            let gui = gui.map(|g| g as Box<dyn crate::plugin_gui::NativeGui>);
+            (readouts, false, false, false, gui)
         } else {
             (Arc::new(Default::default()), false, false, false, None)
         };

@@ -200,10 +200,10 @@ impl ClapMainThread {
     pub fn gui_adjust_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
         self.gui.adjust_size(self.core.plugin_ptr, width, height)
     }
-    /// Fires due timers; returns how long until the next one is due. Also
-    /// takes a size a fixed-size GUI settled on by itself
-    /// (`ClapGui::refresh_size`) as if the plugin had asked for it, so the
-    /// wrapper grows to the whole GUI.
+    /// Services the run loop (due timers, ready fds); returns how long
+    /// until the next timer is due. Also takes a size a fixed-size GUI
+    /// settled on by itself (`ClapGui::refresh_size`) as if the plugin had
+    /// asked for it, so the wrapper grows to the whole GUI.
     pub fn gui_pump(&mut self) -> Option<std::time::Duration> {
         if let Some((width, height)) = self.gui.refresh_size(self.core.plugin_ptr) {
             self.core
@@ -211,16 +211,36 @@ impl ClapMainThread {
                 .pending_resize
                 .store(super::host_ext::pack_size(width, height), Ordering::Release);
         }
-        let timer_ext = self.gui.timer_ext?;
-        let (due, count) = ClapGui::collect_due(unsafe { self.core.gui_host() });
-        for &id in &due[..count] {
-            unsafe { ((*timer_ext).on_timer)(self.core.plugin_ptr, id) };
+        self.service_fds();
+        let run_loop = self.core.run_loop_ptr();
+        let plugin_ptr = self.core.plugin_ptr;
+        let now = std::time::Instant::now();
+        match self.gui.timer_ext {
+            // SAFETY: main thread; the loop is reached only through this
+            // pointer and the plugin's own host callbacks.
+            Some(ext) => unsafe {
+                ClapRunLoop::service_timers(run_loop, now, |id| ((*ext).on_timer)(plugin_ptr, id))
+            },
+            // Timers registered without `on_timer` to call: none to fire.
+            None => None,
         }
-        // Read after the calls: `on_timer` may (un)register timers.
-        ClapGui::next_timer_in(
-            &unsafe { self.core.gui_host() }.timers,
-            std::time::Instant::now(),
-        )
+    }
+
+    /// Calls the plugin's `on_fd` for each registered fd that is ready, and
+    /// rearms the fd waker for them; returns how many calls it made. A
+    /// plugin without `clap.posix-fd-support` is never serviced (the waker
+    /// then fires once for its fd and stays quiet).
+    pub fn service_fds(&mut self) -> usize {
+        let Some(ext) = self.core.posix_fd_ext else {
+            return 0;
+        };
+        let plugin_ptr = self.core.plugin_ptr;
+        // SAFETY: as in `gui_pump`.
+        unsafe {
+            ClapRunLoop::service_fds(self.core.run_loop_ptr(), |(), fd, flags| {
+                ((*ext).on_fd)(plugin_ptr, fd, flags)
+            })
+        }
     }
     /// A size the plugin requested via `request_resize`, once.
     pub fn gui_take_pending_resize(&mut self) -> Option<(u32, u32)> {
@@ -241,7 +261,8 @@ impl ClapMainThread {
             return;
         }
         self.gui.destroy(self.core.plugin_ptr);
-        unsafe { self.core.gui_host() }.timers.clear();
+        // Fds stay: they are the plugin's, not its GUI's.
+        unsafe { self.core.gui_host() }.run_loop.take_timers();
         self.core
             .host_data
             .pending_resize
@@ -259,6 +280,7 @@ impl ClapMainThread {
     }
 
     /// Calls `on_main_thread` if the plugin asked for it (`request_callback`).
+    #[cfg(test)]
     pub fn run_requested_main_thread_callback(&mut self) -> bool {
         self.core
             .run_requested_main_thread_callback(&self.core.host_data.readouts)
@@ -705,6 +727,16 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
     }
     fn pump(&mut self) -> Option<std::time::Duration> {
         self.gui_pump()
+    }
+    fn service_attention(&mut self, bits: u32) {
+        use crate::plugin_readouts::{ATTENTION_CALLBACK, ATTENTION_FD};
+        if bits & ATTENTION_CALLBACK != 0 {
+            // SAFETY: main thread (this half's own contract).
+            unsafe { ((*self.core.plugin_ptr).on_main_thread)(self.core.plugin_ptr) };
+        }
+        if bits & ATTENTION_FD != 0 {
+            self.service_fds();
+        }
     }
     fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
         self.gui_take_pending_resize()

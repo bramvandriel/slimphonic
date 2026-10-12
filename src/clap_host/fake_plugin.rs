@@ -1,9 +1,10 @@
 //! A CLAP plugin written in the test itself, for host behaviour no real
 //! plugin can be told to show: refusing `init` or `activate` on cue, and
-//! counting every lifecycle call and `params.flush`. It is created through
-//! a fake factory and the host's real `create_and_activate`, so the host
-//! structs it is handed are the ones a real load builds. One parameter,
-//! no audio ports, and stub extensions under whichever ids a test picks.
+//! counting every lifecycle call and `params.flush`, and registering fds
+//! through `clap.posix-fd-support`. It is created through a fake factory
+//! and the host's real `create_and_activate`, so the host structs it is
+//! handed are the ones a real load builds. One parameter, no audio ports,
+//! and stub extensions under whichever ids a test picks.
 
 use super::*;
 use std::sync::atomic::AtomicUsize;
@@ -28,12 +29,27 @@ pub(super) struct FakeState {
     /// `clap.context-menu`, `clap.preset-load` and `clap.voice-info` under
     /// any of their ids (inert stubs).
     pub answers: std::sync::Mutex<Vec<&'static CStr>>,
+    /// An fd and flags the plugin registers during `init` (needs
+    /// `clap.posix-fd-support` in `answers` for `on_fd` to be found).
+    pub fd_in_init: std::sync::Mutex<Option<(i32, u32)>>,
+    /// Every `on_fd` call, as (fd, flags). A readable fd is drained.
+    pub on_fd_calls: std::sync::Mutex<Vec<(i32, u32)>>,
+    /// `on_fd` unregisters the fd it is called for.
+    pub unregister_in_on_fd: AtomicBool,
     host: std::sync::atomic::AtomicPtr<ClapHost>,
 }
 
 impl FakeState {
     pub(super) fn host(&self) -> *const ClapHost {
         self.host.load(Ordering::Acquire)
+    }
+
+    /// The host's `clap.posix-fd-support`, as the plugin sees it.
+    pub(super) fn host_fd_support(&self) -> &'static ClapHostPosixFdSupport {
+        let host = self.host();
+        let ext = unsafe { ((*host).get_extension)(host, c"clap.posix-fd-support".as_ptr()) };
+        assert!(!ext.is_null(), "the host offers clap.posix-fd-support");
+        unsafe { &*(ext as *const ClapHostPosixFdSupport) }
     }
 }
 
@@ -47,6 +63,10 @@ unsafe extern "C" fn init(plugin: *const ClapPlugin) -> bool {
     let host = s.host();
     for id in s.asks_in_init.lock_ignore_poison().iter() {
         ((*host).get_extension)(host, id.as_ptr());
+    }
+    if let Some((fd, flags)) = *s.fd_in_init.lock_ignore_poison() {
+        let fds = s.host_fd_support();
+        assert!((fds.register_fd)(host, fd, flags), "registered in init");
     }
     !s.fail_init.load(Ordering::Relaxed)
 }
@@ -172,6 +192,19 @@ unsafe extern "C" fn voice_info_get(_: *const ClapPlugin, _: *mut ClapVoiceInfo)
 static VOICE_INFO: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
     get: voice_info_get,
 };
+unsafe extern "C" fn on_fd(plugin: *const ClapPlugin, fd: i32, flags: u32) {
+    let s = state(plugin);
+    s.on_fd_calls.lock_ignore_poison().push((fd, flags));
+    if flags & CLAP_POSIX_FD_READ != 0 {
+        let mut buf = [0u8; 64];
+        while libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) > 0 {}
+    }
+    if s.unregister_in_on_fd.load(Ordering::Relaxed) {
+        let host = s.host();
+        (s.host_fd_support().unregister_fd)(host, fd);
+    }
+}
+static POSIX_FD: ClapPluginPosixFdSupport = ClapPluginPosixFdSupport { on_fd };
 
 unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
     let id = CStr::from_ptr(id);
@@ -188,6 +221,8 @@ unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char)
         &PRESET_LOAD as *const ClapPluginPresetLoad as *const c_void
     } else if name.starts_with(b"clap.voice-info") {
         &VOICE_INFO as *const ClapPluginVoiceInfo as *const c_void
+    } else if name == b"clap.posix-fd-support" {
+        &POSIX_FD as *const ClapPluginPosixFdSupport as *const c_void
     } else {
         std::ptr::null()
     }
