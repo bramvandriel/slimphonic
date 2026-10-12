@@ -25,6 +25,20 @@ fn installed_surge(file: &str) -> Option<ClapPluginInfo> {
         .next()
 }
 
+fn installed_user_clap(file: &str) -> Option<ClapPluginInfo> {
+    let path = PathBuf::from(std::env::var_os("HOME")?)
+        .join(".clap")
+        .join(file);
+    if !path.exists() {
+        eprintln!("skipping: {} not installed", path.display());
+        return None;
+    }
+    plugins_in_file(&path)
+        .unwrap_or_default()
+        .into_iter()
+        .next()
+}
+
 fn installed_vital() -> Option<ClapPluginInfo> {
     let vital = super::contract_tests::installed_vital();
     if vital.is_none() {
@@ -199,18 +213,45 @@ fn live_host_ext_surge_xt_effects_rename_params_on_a_type_switch() {
     assert!(changed > 0, "a type switch renames parameters");
 }
 
-/// Surge XT's `clap.context-menu` answers the GLOBAL target with entries
-/// (the patch and zoom menu the wrapper bar's right-click shows).
+/// Plugins built against an older CLAP SDK answer some extensions only
+/// under their draft ids, which the host looks up too (`query_ext_any`).
+/// As of 2026-10-12: CHOW Tape Model answers only
+/// `clap.context-menu.draft/0`, BYOD only `clap.preset-load.draft/2`,
+/// OctaSine only `clap.voice-info.draft/0`. (Surge XT 1.3 answers no
+/// `clap.context-menu` at all: its JUCE wrapper only uses the host's.)
 #[test]
 #[ignore]
-fn live_host_ext_surge_xt_global_menu_has_entries() {
-    let Some(info) = installed_surge("Surge XT.clap") else {
-        return;
-    };
-    let mut instrument = load(&info);
-    let main = main_half(&mut instrument);
-    assert!(main.context_menu_supported());
-    let items = main.context_menu_populate(clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL, 0);
-    eprintln!("Surge XT global menu: {} items", items.len());
-    assert!(!items.is_empty());
+fn live_host_ext_draft_only_extensions_are_found() {
+    if let Some(info) = installed_user_clap("CHOWTapeModel.clap") {
+        let mut plugin = load(&info);
+        let main = main_half(&mut plugin);
+        assert!(
+            main.context_menu_supported(),
+            "CHOW Tape Model's context menu"
+        );
+        for (kind, id) in [
+            (clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL, 0),
+            (
+                clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM,
+                main.core.param_ids[0],
+            ),
+        ] {
+            let items = main.context_menu_populate(kind, id);
+            eprintln!("CHOW Tape Model menu (kind {kind}): {} items", items.len());
+        }
+    }
+    if let Some(info) = installed_user_clap("BYOD.clap") {
+        let mut plugin = load(&info);
+        assert!(
+            main_half(&mut plugin).core.preset_load_ext.is_some(),
+            "BYOD's preset-load"
+        );
+    }
+    if let Some(info) = installed_user_clap("OctaSine v0.9.clap") {
+        let mut plugin = load(&info);
+        let voices = main_half(&mut plugin)
+            .voice_info()
+            .expect("OctaSine's voice-info");
+        assert!((1..=voices.voice_capacity).contains(&voices.voice_count));
+    }
 }

@@ -3,7 +3,7 @@
 //! counting every lifecycle call and `params.flush`. It is created through
 //! a fake factory and the host's real `create_and_activate`, so the host
 //! structs it is handed are the ones a real load builds. One parameter,
-//! no audio ports.
+//! no audio ports, and stub extensions under whichever ids a test picks.
 
 use super::*;
 use std::sync::atomic::AtomicUsize;
@@ -24,6 +24,10 @@ pub(super) struct FakeState {
     pub host_alive_at_destroy: AtomicBool,
     /// Extension ids the plugin asks the host for during `init`.
     pub asks_in_init: std::sync::Mutex<Vec<&'static CStr>>,
+    /// Extension ids the plugin answers besides `clap.params`, among
+    /// `clap.context-menu`, `clap.preset-load` and `clap.voice-info` under
+    /// any of their ids (inert stubs).
+    pub answers: std::sync::Mutex<Vec<&'static CStr>>,
     host: std::sync::atomic::AtomicPtr<ClapHost>,
 }
 
@@ -133,9 +137,57 @@ static PARAMS: ClapPluginParams = ClapPluginParams {
     flush: params_flush,
 };
 
-unsafe extern "C" fn get_extension(_: *const ClapPlugin, id: *const c_char) -> *const c_void {
-    if CStr::from_ptr(id).to_bytes_with_nul() == CLAP_EXT_PARAMS {
-        &PARAMS as *const ClapPluginParams as *const c_void
+unsafe extern "C" fn menu_populate(
+    _: *const ClapPlugin,
+    _: *const ClapContextMenuTarget,
+    _: *const ClapContextMenuBuilder,
+) -> bool {
+    false
+}
+unsafe extern "C" fn menu_perform(
+    _: *const ClapPlugin,
+    _: *const ClapContextMenuTarget,
+    _: u32,
+) -> bool {
+    false
+}
+static CONTEXT_MENU: ClapPluginContextMenu = ClapPluginContextMenu {
+    populate: menu_populate,
+    perform: menu_perform,
+};
+unsafe extern "C" fn preset_from_location(
+    _: *const ClapPlugin,
+    _: u32,
+    _: *const c_char,
+    _: *const c_char,
+) -> bool {
+    false
+}
+static PRESET_LOAD: ClapPluginPresetLoad = ClapPluginPresetLoad {
+    from_location: preset_from_location,
+};
+unsafe extern "C" fn voice_info_get(_: *const ClapPlugin, _: *mut ClapVoiceInfo) -> bool {
+    false
+}
+static VOICE_INFO: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
+    get: voice_info_get,
+};
+
+unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
+    let id = CStr::from_ptr(id);
+    if id.to_bytes_with_nul() == CLAP_EXT_PARAMS {
+        return &PARAMS as *const ClapPluginParams as *const c_void;
+    }
+    if !state(plugin).answers.lock_ignore_poison().contains(&id) {
+        return std::ptr::null();
+    }
+    let name = id.to_bytes();
+    if name.starts_with(b"clap.context-menu") {
+        &CONTEXT_MENU as *const ClapPluginContextMenu as *const c_void
+    } else if name.starts_with(b"clap.preset-load") {
+        &PRESET_LOAD as *const ClapPluginPresetLoad as *const c_void
+    } else if name.starts_with(b"clap.voice-info") {
+        &VOICE_INFO as *const ClapPluginVoiceInfo as *const c_void
     } else {
         std::ptr::null()
     }

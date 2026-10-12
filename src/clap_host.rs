@@ -56,6 +56,8 @@ mod concurrency_tests;
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
+mod ext_id_tests;
+#[cfg(test)]
 mod fake_plugin;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -94,6 +96,17 @@ unsafe fn query_ext<T>(
     } else {
         Some(ptr)
     }
+}
+
+/// The first of `ids` the plugin answers: a stable id, then the draft ids
+/// its header calls compatible (plugins built against an older SDK expose
+/// only the draft).
+unsafe fn query_ext_any<T>(
+    plugin: &ClapPlugin,
+    plugin_ptr: *const ClapPlugin,
+    ids: &[&[u8]],
+) -> Option<*const T> {
+    ids.iter().find_map(|id| query_ext(plugin, plugin_ptr, id))
 }
 
 #[cfg(test)]

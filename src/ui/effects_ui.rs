@@ -481,8 +481,7 @@ fn clap_param_menu(ui: &mut egui::Ui, index: usize, call_main: MainThreadCall) {
         });
     });
 }
-/// The plugin's `clap.context-menu` for the plugin as a whole (Surge XT's
-/// patch and zoom entries).
+/// The plugin's `clap.context-menu` for the plugin as a whole.
 fn clap_global_menu(ui: &mut egui::Ui, call_main: MainThreadCall) {
     let kind = clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL;
     let mut items = Vec::new();

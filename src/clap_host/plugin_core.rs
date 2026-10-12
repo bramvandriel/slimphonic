@@ -141,7 +141,7 @@ pub(crate) struct ClapPluginCore {
     pub(super) luthier_readouts_ext: Option<*const ClapPluginLuthierReadouts>,
     /// `clap.track-info` (or its draft id): told when the track changes.
     pub(super) track_info_ext: Option<*const ClapPluginTrackInfo>,
-    voice_info_ext: Option<*const ClapPluginVoiceInfo>,
+    pub(super) voice_info_ext: Option<*const ClapPluginVoiceInfo>,
     /// `clap.param-indication` (or its draft id).
     pub(super) param_indication_ext: Option<*const ClapPluginParamIndication>,
     /// Between a successful `activate` and its `deactivate`: a refused
@@ -607,8 +607,16 @@ pub(super) unsafe fn create_and_activate(
         latency_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LATENCY),
         tail_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_TAIL),
         state_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_STATE),
-        context_menu_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_CONTEXT_MENU),
-        preset_load_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_PRESET_LOAD),
+        context_menu_ext: query_ext_any(
+            plugin,
+            plugin_ptr,
+            &[CLAP_EXT_CONTEXT_MENU, CLAP_EXT_CONTEXT_MENU_COMPAT],
+        ),
+        preset_load_ext: query_ext_any(
+            plugin,
+            plugin_ptr,
+            &[CLAP_EXT_PRESET_LOAD, CLAP_EXT_PRESET_LOAD_COMPAT],
+        ),
         note_name_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_NOTE_NAME),
         drumkit_pad_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DRUMKIT_PAD),
         sampler_playhead_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_SAMPLER_PLAYHEAD),
@@ -617,11 +625,21 @@ pub(super) unsafe fn create_and_activate(
         dynamics_meter_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_DYNAMICS_METER),
         envelope_phase_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_ENVELOPE_PHASE),
         luthier_readouts_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LUTHIER_READOUTS),
-        track_info_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_TRACK_INFO)
-            .or_else(|| query_ext(plugin, plugin_ptr, CLAP_EXT_TRACK_INFO_COMPAT)),
-        voice_info_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_VOICE_INFO),
-        param_indication_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_PARAM_INDICATION)
-            .or_else(|| query_ext(plugin, plugin_ptr, CLAP_EXT_PARAM_INDICATION_COMPAT)),
+        track_info_ext: query_ext_any(
+            plugin,
+            plugin_ptr,
+            &[CLAP_EXT_TRACK_INFO, CLAP_EXT_TRACK_INFO_COMPAT],
+        ),
+        voice_info_ext: query_ext_any(
+            plugin,
+            plugin_ptr,
+            &[CLAP_EXT_VOICE_INFO, CLAP_EXT_VOICE_INFO_COMPAT],
+        ),
+        param_indication_ext: query_ext_any(
+            plugin,
+            plugin_ptr,
+            &[CLAP_EXT_PARAM_INDICATION, CLAP_EXT_PARAM_INDICATION_COMPAT],
+        ),
         activated: AtomicBool::new(true),
         processing_started: AtomicBool::new(false),
         flush_request: AtomicU64::new(0),

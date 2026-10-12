@@ -292,6 +292,8 @@ pub struct ClapPluginNotePorts {
 // clap.voice-info
 
 pub const CLAP_EXT_VOICE_INFO: &[u8] = b"clap.voice-info\0";
+/// The draft id (CLAP 1.0.3, `ext/draft/voice-info.h`): the same structs.
+pub const CLAP_EXT_VOICE_INFO_COMPAT: &[u8] = b"clap.voice-info.draft/0\0";
 pub const CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES: u64 = 1 << 0;
 
 /// `voice_count` is how many voices the patch can use (`1` = mono),
@@ -759,6 +761,8 @@ pub struct ClapHostThreadPool {
 // direction (`clap_host_context_menu`) is deliberately not implemented.
 
 pub const CLAP_EXT_CONTEXT_MENU: &[u8] = b"clap.context-menu/1\0";
+/// "The latest draft is 100% compatible" (`context-menu.h`).
+pub const CLAP_EXT_CONTEXT_MENU_COMPAT: &[u8] = b"clap.context-menu.draft/0\0";
 pub const CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL: u32 = 0;
 pub const CLAP_CONTEXT_MENU_TARGET_KIND_PARAM: u32 = 1;
 
@@ -826,6 +830,8 @@ pub struct ClapPluginContextMenu {
 // preset saves.
 
 pub const CLAP_EXT_PRESET_LOAD: &[u8] = b"clap.preset-load/2\0";
+/// "The latest draft is 100% compatible" (`preset-load.h`).
+pub const CLAP_EXT_PRESET_LOAD_COMPAT: &[u8] = b"clap.preset-load.draft/2\0";
 /// A plain path on disk, the only location kind this host uses;
 /// `PLUGIN` (an index into bundled presets) is never constructed.
 pub const CLAP_PRESET_DISCOVERY_LOCATION_FILE: u32 = 0;
@@ -1262,6 +1268,15 @@ mod layout_tests {
         assert_eq!(size_of::<ClapHostVoiceInfo>(), 8);
         assert_eq!(CLAP_VOICE_INFO_SUPPORTS_OVERLAPPING_NOTES, 1);
         assert_eq!(CLAP_EXT_VOICE_INFO, b"clap.voice-info\0");
+        assert_eq!(CLAP_EXT_VOICE_INFO_COMPAT, b"clap.voice-info.draft/0\0");
+    }
+
+    #[test]
+    fn draft_ids_match_the_headers() {
+        assert_eq!(CLAP_EXT_CONTEXT_MENU, b"clap.context-menu/1\0");
+        assert_eq!(CLAP_EXT_CONTEXT_MENU_COMPAT, b"clap.context-menu.draft/0\0");
+        assert_eq!(CLAP_EXT_PRESET_LOAD, b"clap.preset-load/2\0");
+        assert_eq!(CLAP_EXT_PRESET_LOAD_COMPAT, b"clap.preset-load.draft/2\0");
     }
 
     #[test]

@@ -740,7 +740,7 @@ pub(super) unsafe extern "C" fn clap_host_get_extension(
 }
 
 /// The host extension answering `id`, null if this host doesn't offer it.
-fn offered_extension(id: &[u8]) -> *const c_void {
+pub(super) fn offered_extension(id: &[u8]) -> *const c_void {
     match id {
         b"clap.gui" => &HOST_GUI as *const ClapHostGui as *const c_void,
         b"clap.timer-support" => {
@@ -753,10 +753,19 @@ fn offered_extension(id: &[u8]) -> *const c_void {
         b"clap.note-ports" => &HOST_NOTE_PORTS as *const ClapHostNotePorts as *const c_void,
         b"clap.thread-pool" => &HOST_THREAD_POOL as *const ClapHostThreadPool as *const c_void,
         b"clap.undo/4" => &HOST_UNDO as *const ClapHostUndo as *const c_void,
-        b"clap.preset-load/2" => &HOST_PRESET_LOAD as *const ClapHostPresetLoad as *const c_void,
+        // A draft id is answered only where its structs are identical to
+        // the stable id's (here and voice-info below). Not
+        // `clap.track-info.draft/0`: its `clap_track_info` has other
+        // fields (`id`, `index`, `path`, ...), so a plugin asking for it
+        // would misread ours.
+        b"clap.preset-load/2" | b"clap.preset-load.draft/2" => {
+            &HOST_PRESET_LOAD as *const ClapHostPresetLoad as *const c_void
+        }
         b"clap.note-name" => &HOST_NOTE_NAME as *const ClapHostNoteName as *const c_void,
         b"clap.log" => &HOST_LOG as *const ClapHostLog as *const c_void,
-        b"clap.voice-info" => &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void,
+        b"clap.voice-info" | b"clap.voice-info.draft/0" => {
+            &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void
+        }
         b"clap.track-info/1" | b"clap.track-info.draft/1" => {
             &HOST_TRACK_INFO as *const ClapHostTrackInfo as *const c_void
         }
