@@ -126,6 +126,10 @@ pub(super) struct ClapHostData {
     /// host's own doing, not an unsaved change. Main thread only; atomic
     /// for `Sync`.
     pub(super) host_loading_state: AtomicBool,
+    /// `clap.mini-curve-display`'s `set_dynamic`: the plugin's curve keeps
+    /// changing and is re-rendered on a clock (`ClapMainThread::mini_curve`).
+    /// Main thread only; atomic for `Sync`.
+    pub(super) curve_dynamic: AtomicBool,
 }
 
 impl ClapHostData {
@@ -142,6 +146,7 @@ impl ClapHostData {
             flush_forced: AtomicBool::new(false),
             unoffered: UnofferedAsks::new(),
             host_loading_state: AtomicBool::new(false),
+            curve_dynamic: AtomicBool::new(false),
         }
     }
 
@@ -180,7 +185,7 @@ pub(super) unsafe fn main_thread_state<'a>(
 
 /// The host data for a `[main-thread]` callback that needs only its
 /// atomics, or `None` (with the same queued warning) off the main thread.
-unsafe fn main_thread_data<'a>(
+pub(super) unsafe fn main_thread_data<'a>(
     host: *const ClapHost,
     what: &'static str,
 ) -> Option<&'a ClapHostData> {
@@ -921,6 +926,11 @@ pub(super) fn offered_extension(id: &[u8]) -> *const c_void {
         }
         b"clap.track-info/1" | b"clap.track-info.draft/1" => {
             &HOST_TRACK_INFO as *const ClapHostTrackInfo as *const c_void
+        }
+        // Only `/3`: the earlier drafts' structs differ.
+        b"clap.mini-curve-display/3" => {
+            &super::mini_curve::HOST_MINI_CURVE_DISPLAY as *const ClapHostMiniCurveDisplay
+                as *const c_void
         }
         _ => std::ptr::null(),
     }

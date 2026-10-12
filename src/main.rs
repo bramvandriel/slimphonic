@@ -1752,6 +1752,7 @@ impl eframe::App for SlimphonicApp {
         }
         self.refresh_latency_caches();
         self.service_plugin_callbacks();
+        self.retire_unseen_mini_curves(ctx.cumulative_pass_nr());
         self.poll_plugin_params();
         self.drain_plugin_log();
         self.sync_plugin_track_info();

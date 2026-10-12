@@ -93,6 +93,10 @@ pub const ATTENTION_CALLBACK: u32 = 1 << 0;
 /// `posix-fd-support`, a VST3 `IRunLoop` handler) is ready; the fd waker
 /// (`fd_waker.rs`) sets it.
 pub const ATTENTION_FD: u32 = 1 << 1;
+/// `PluginReadouts::attention`: the plugin's static mini curve changed
+/// (`clap.mini-curve-display`'s `changed`); it is rendered again the next
+/// time its effect slot draws it.
+pub const ATTENTION_CURVE: u32 = 1 << 2;
 
 /// Set in `PluginReadouts::rescan_flags` beside the spec's own bits when the
 /// plugin called `clap_host_params.clear` (the ids wait in the main-thread
@@ -349,7 +353,6 @@ impl PluginReadouts {
     }
 
     /// Reads and clears just `bit`.
-    #[cfg(test)]
     pub fn take_attention_bit(&self, bit: u32) -> bool {
         self.attention.fetch_and(!bit, Ordering::AcqRel) & bit != 0
     }

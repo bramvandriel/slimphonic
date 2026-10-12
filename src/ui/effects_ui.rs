@@ -15,9 +15,9 @@ use super::list_click::list_click;
 use super::plugin_facts::{draw_facts_line, plugin_facts, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
-    adsr_cluster_format, adsr_indices, commit_control_edit, knob_control_ui, picker_popup,
-    right_aligned_knob, tab_strip_styled, KnobFormat, KnobSize, TabStyle, PILL_HEIGHT,
-    TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
+    adsr_cluster_format, adsr_indices, commit_control_edit, effect_slot_curve_strip,
+    knob_control_ui, picker_popup, right_aligned_knob, tab_strip_styled, KnobFormat, KnobSize,
+    TabStyle, PILL_HEIGHT, TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
@@ -932,7 +932,10 @@ const DOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_milli
 /// (`InputState::predicted_dt`, about 17 ms): a request for less than that
 /// becomes "right now", and a GUI asking to be serviced every 16 ms kept
 /// the app repainting at the display's full rate.
-fn repaint_delay_for(wait: std::time::Duration, predicted_dt: f32) -> std::time::Duration {
+pub(crate) fn repaint_delay_for(
+    wait: std::time::Duration,
+    predicted_dt: f32,
+) -> std::time::Duration {
     wait + std::time::Duration::try_from_secs_f32(predicted_dt).unwrap_or_default()
 }
 
@@ -2401,6 +2404,7 @@ fn draw_effect_chain_ui(
                                         );
                                     });
                                     ui.separator();
+                                    let curve_height = effect_slot_curve_strip(ui, slot, accent);
                                     draw_plugin_error(ui, &slot.readouts);
                                     // The generic parameter list, scrolling rather than
                                     // growing the box. Plain `ScrollArea`: a left-gutter
@@ -2420,7 +2424,9 @@ fn draw_effect_chain_ui(
                                             slot.id,
                                         ))
                                         .max_height(
-                                            (EFFECT_SLOT_HEIGHT - EFFECT_SLOT_HEADER_HEIGHT)
+                                            (EFFECT_SLOT_HEIGHT
+                                                - EFFECT_SLOT_HEADER_HEIGHT
+                                                - curve_height)
                                                 .max(0.0),
                                         )
                                         .show_rows(ui, slot_param_row_height(ui), {
@@ -5696,5 +5702,162 @@ mod many_params_tests {
             "the top rows are drawn"
         );
         assert!(drawn.rows.len() < 60, "{} rows laid out", drawn.rows.len());
+    }
+}
+
+#[cfg(test)]
+mod mini_curve_slot_tests {
+    use super::*;
+    use crate::clap_host::fake_plugin::{fake_effect, FakeState};
+    use crate::ui::widgets::{MINI_CURVE_STRIP_HEIGHT, STRIPS_DRAWN};
+
+    /// An effect slot hosting the fake plugin, with `curves` mini curves
+    /// (`None`: no `clap.mini-curve-display` at all).
+    fn fake_slot(curves: Option<u32>) -> (Arc<FakeState>, Arc<effects::EffectSlot>) {
+        let state = Arc::new(FakeState::default());
+        if let Some(count) = curves {
+            state.curve_count.store(count, Ordering::Relaxed);
+            state
+                .answers
+                .lock_ignore_poison()
+                .push(c"clap.mini-curve-display/3");
+        }
+        let (processor, controls) = fake_effect(state.clone(), "Fake");
+        let slot = effects::EffectSlot::new(
+            "Fake".to_string(),
+            EffectSource::Clap {
+                path: "/nowhere/fake.clap".into(),
+                plugin_id: "com.slimphonic.fake".to_string(),
+            },
+            controls,
+            processor,
+            None,
+        );
+        (state, slot)
+    }
+
+    /// One frame of `chain` in the pane; the row's height.
+    fn draw(ctx: &egui::Context, chain: &effects::EffectChain) -> f32 {
+        let mut height = 0.0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let top = ui.cursor().top();
+                draw_effect_chain_ui(
+                    ui,
+                    chain,
+                    &mut None,
+                    egui::Color32::WHITE,
+                    None,
+                    None,
+                    false,
+                    &[],
+                );
+                height = ui.min_rect().bottom() - top;
+            });
+        });
+        height
+    }
+
+    fn strips() -> Vec<(u64, egui::Rect)> {
+        STRIPS_DRAWN.with(|strips| std::mem::take(&mut *strips.borrow_mut()))
+    }
+
+    /// A slot whose plugin offers a curve gets a full-width strip under
+    /// its header; the slot keeps its height, and its first knob row sits
+    /// below the strip, inside the slot. A slot without one draws no strip
+    /// and is laid out as before.
+    #[test]
+    fn a_curve_strip_keeps_the_slot_height_and_its_first_knob() {
+        let ctx = crate::fonts::context();
+        let (curve_state, curve_slot) = fake_slot(Some(1));
+        let (_, plain_slot) = fake_slot(None);
+        let with_curve = effects::EffectChain::new();
+        with_curve.edit(|slots| slots.push(curve_slot.clone()));
+        let plain = effects::EffectChain::new();
+        plain.edit(|slots| slots.push(plain_slot.clone()));
+
+        strips();
+        let plain_height = draw(&ctx, &plain);
+        assert!(strips().is_empty(), "no curve, no strip");
+        let curve_height = draw(&ctx, &with_curve);
+        assert_eq!(curve_height, plain_height, "same outer height");
+
+        let drawn = strips();
+        assert_eq!(drawn.len(), 1);
+        let (id, strip) = drawn[0];
+        assert_eq!(id, curve_slot.id);
+        assert_eq!(strip.height(), MINI_CURVE_STRIP_HEIGHT);
+        assert!(
+            (strip.width() - EFFECT_SLOT_WIDTH).abs() < 1.0,
+            "full slot width: {}",
+            strip.width()
+        );
+        let knob_id = egui::Id::new((
+            &with_curve as *const effects::EffectChain as usize,
+            curve_slot.id,
+            0usize,
+        ));
+        let knob = ctx.read_response(knob_id).expect("the first knob").rect;
+        assert!(
+            knob.top() >= strip.bottom(),
+            "knob {knob:?} under strip {strip:?}"
+        );
+        assert!(
+            knob.bottom() <= strip.top() + EFFECT_SLOT_HEIGHT,
+            "knob {knob:?} inside the slot"
+        );
+        assert_eq!(
+            curve_state.curve_width_seen.load(Ordering::Relaxed),
+            (strip.width() * ctx.pixels_per_point()).round() as u32,
+            "one value per physical pixel"
+        );
+    }
+
+    /// The app's per-frame service unobserves a curve no frame drew since
+    /// the last one: the pane showing another chain, say.
+    #[test]
+    fn the_app_retires_a_curve_no_frame_drew() {
+        let ctx = crate::fonts::context();
+        let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Bus);
+        let (state, slot) = fake_slot(Some(1));
+        app.tracks[idx]
+            .track
+            .effects
+            .edit(|slots| slots.push(slot.clone()));
+        let observed = || {
+            slot.with_clap_main_thread(|main| main.mini_curve_for_test())
+                .flatten()
+                .map(|(observed, _)| observed)
+        };
+        draw(&ctx, &app.tracks[idx].track.effects);
+        assert_eq!(observed(), Some(true));
+        assert_eq!(state.curve_renders.load(Ordering::Relaxed), 1);
+        let pass = ctx.cumulative_pass_nr();
+        app.retire_unseen_mini_curves(pass);
+        assert_eq!(observed(), Some(true), "drawn in the pass before");
+        app.retire_unseen_mini_curves(pass + 1);
+        assert_eq!(observed(), Some(false));
+        assert_eq!(state.renders_while_unobserved.load(Ordering::Relaxed), 0);
+    }
+
+    /// A strip scrolled out of view is laid out but never asks for the
+    /// curve: nothing observed, nothing rendered.
+    #[test]
+    fn a_strip_out_of_view_asks_nothing() {
+        let ctx = crate::fonts::context();
+        let (state, slot) = fake_slot(Some(1));
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_clip_rect(egui::Rect::from_min_size(
+                    egui::pos2(-500.0, -500.0),
+                    egui::vec2(10.0, 10.0),
+                ));
+                let height = effect_slot_curve_strip(ui, &slot, egui::Color32::WHITE);
+                assert!(height >= MINI_CURVE_STRIP_HEIGHT, "room is still made");
+            });
+        });
+        assert!(state.set_observed_calls.lock_ignore_poison().is_empty());
+        assert_eq!(state.curve_renders.load(Ordering::Relaxed), 0);
     }
 }

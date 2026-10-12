@@ -45,6 +45,8 @@ pub struct ClapMainThread {
     /// and the text (empty when the plugin refused). A generic panel asks
     /// every frame; the plugin is asked again only when the value moved.
     param_text: Vec<Option<(f32, String)>>,
+    /// `clap.mini-curve-display/3`, if the plugin offers it.
+    pub(super) mini_curve: Option<MiniCurve>,
     /// How many `value_to_text` calls reached the plugin.
     #[cfg(test)]
     pub(crate) text_queries: usize,
@@ -80,6 +82,8 @@ impl ClapMainThread {
     pub(super) fn new(core: Arc<ClapPluginCore>, params: ParamMirror) -> Self {
         let gui = unsafe { ClapGui::lookup(core.plugin_ptr) };
         let voice_info = core.read_voice_info();
+        // SAFETY: main thread, as every constructor of this half.
+        let mini_curve = unsafe { MiniCurve::lookup(core.plugin_ptr) };
         let param_index_by_id = core
             .param_ids
             .iter()
@@ -100,6 +104,7 @@ impl ClapMainThread {
             sent_indications: std::collections::HashMap::new(),
             init_state: None,
             param_text: Vec::new(),
+            mini_curve,
             #[cfg(test)]
             text_queries: 0,
         }
@@ -753,13 +758,24 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
         self.gui_pump()
     }
     fn service_attention(&mut self, bits: u32) {
-        use crate::plugin_readouts::{ATTENTION_CALLBACK, ATTENTION_FD};
+        use crate::plugin_readouts::{ATTENTION_CALLBACK, ATTENTION_CURVE, ATTENTION_FD};
+        let mut curve_changed = bits & ATTENTION_CURVE != 0;
         if bits & ATTENTION_CALLBACK != 0 {
             // SAFETY: main thread (this half's own contract).
             unsafe { ((*self.core.plugin_ptr).on_main_thread)(self.core.plugin_ptr) };
+            // `on_main_thread` is where a plugin usually reports its curve
+            // changed: taken now, so this frame's draw already has it.
+            curve_changed |= self
+                .core
+                .host_data
+                .readouts
+                .take_attention_bit(ATTENTION_CURVE);
         }
         if bits & ATTENTION_FD != 0 {
             self.service_fds();
+        }
+        if curve_changed {
+            self.mini_curve_changed();
         }
     }
     fn take_pending_resize(&mut self) -> Option<(u32, u32)> {

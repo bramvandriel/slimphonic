@@ -106,6 +106,27 @@ impl SlimphonicApp {
         }
     }
 
+    /// Once per frame, before drawing: every effect slot's mini curve
+    /// (`clap.mini-curve-display`) that no strip drew in the previous pass
+    /// is no longer observed (a slot scrolled away, another track's chain
+    /// shown, the pane gone); `pass` is this frame's
+    /// `egui::Context::cumulative_pass_nr`.
+    pub(crate) fn retire_unseen_mini_curves(&self, pass: u64) {
+        let retire = |slot: &crate::effects::EffectSlot| {
+            slot.with_clap_main_thread(|main| main.retire_unseen_mini_curve(pass));
+        };
+        for track in &self.tracks {
+            for slot in track.track.effects.snapshot() {
+                retire(&slot);
+            }
+        }
+        if let Some(audio) = &self.audio {
+            for slot in audio.master_effects.snapshot() {
+                retire(&slot);
+            }
+        }
+    }
+
     /// Tells every hosted plugin (instrument and effect slots, Master's
     /// chain too) the name, color and kind of its track. Each plugin's
     /// main-thread half notifies it only on a change, so a rename, a

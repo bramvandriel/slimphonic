@@ -110,7 +110,18 @@ instead of SDK crates) exist specifically to keep that true.
     instance's dirty epoch, `PluginReadouts::state_dirty_epoch`, which
     the unsaved-changes fingerprint reads, except while the host itself
     loads the plugin's state, `ClapPluginCore::while_host_loads_state`,
-    so an opened or undone project reads as saved; not an undo point). Every `[main-thread]` host callback goes
+    so an opened or undone project reads as saved; not an undo point),
+    and `clap.mini-curve-display/3` (draft; `clap_host/mini_curve.rs`):
+    the host answers `get_hints` with its own axis ranges per curve kind
+    (`axis_hints`: a gain response is 20 Hz-20 kHz, ±18 dB), owns the value
+    buffers (at most 4 curves, one `u16` per physical pixel, reallocated
+    only on a resize) and reads back only its own buffers and clamped
+    counts; `changed` is the `ATTENTION_CURVE` bit and `set_dynamic` an
+    atomic. The effect slot asks for the curve only while it is on
+    screen, which observes it and renders at most once per pass (a static
+    curve on `changed`, a dynamic one at most 30 Hz); the per-frame
+    `retire_unseen_mini_curves` unobserves any curve no slot drew last
+    pass, so no call site has to. Every `[main-thread]` host callback goes
     through `host_ext::main_thread_state`, which refuses a call from
     another thread with a warning assembled on the stack.
   - **LADSPA** (`ladspa.rs`) — effects only (the format has no note/MIDI
@@ -727,7 +738,12 @@ conversation, not ad hoc descriptions like "the left panel":
   (`header_knob_index`, `draw_header_controls`; the same `EffectControl`
   as the body's copy, so both move together; the generic list drops
   its copy). A middle-drag pans the row; it reads the scroll area's
-  real persisted id (StyleGuideAndTips section 20).
+  real persisted id (StyleGuideAndTips section 20). A slot whose plugin
+  offers a `clap.mini-curve-display/3` curve gets a full-width strip
+  (`MINI_CURVE_STRIP_HEIGHT`, 24 pt) between its header and its knobs
+  (`widgets::effect_slot_curve_strip`, the one call in
+  `draw_effect_chain_ui`); the slot keeps its fixed height, the knob list
+  gives up the room. Without a curve the slot is unchanged.
 - **Plugin wrapper window** (`ui/effects_ui.rs`, instrument and effect
   editors alike): a bar of tabs at `TAB_STRIP_HEIGHT` (the selected tab
   drawn in front of its neighbours, no separator before the buttons,
@@ -1644,8 +1660,10 @@ Letters are chronological. **Done** (`plans/done/`):
   offline export yet), multi-I/O `audio-ports-config` (one stereo in/out
   per slot is an architecture assumption), `remote-controls` and
   param-indication `set_mapping` (no hardware controller support),
-  surround/ambisonic (stereo by design), and the drafts (mini-curve-
-  display, transport-control, triggers: nothing needs them).
+  surround/ambisonic (stereo by design), and the drafts transport-control
+  and triggers (nothing needs them). mini-curve-display/3 shipped on
+  2026-10-12 (`plans/20261012.ClapHostRound2.md` R6): the curve strip in
+  the effect slot.
   Since 2026-10-09 (`plans/20261009.ClapCompleteness.md`): per-port
   audio buffers, a test probe plugin (`plugins/slimphonic_test_probe`),
   the full transport fields and the record flag, the note port index,

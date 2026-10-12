@@ -1,8 +1,9 @@
 //! A CLAP plugin written in the test itself, for host behaviour no real
 //! plugin can be told to show: refusing `init` or `activate` on cue, and
 //! counting every lifecycle call and `params.flush`, registering fds
-//! through `clap.posix-fd-support`, and reporting its state dirty through
-//! the host's `clap.state`. It is created through a fake factory
+//! through `clap.posix-fd-support`, reporting its state dirty through
+//! the host's `clap.state`, and offering a `clap.mini-curve-display/3`
+//! curve that can misbehave on cue. It is created through a fake factory
 //! and the host's real `create_and_activate`, so the host structs it is
 //! handed are the ones a real load builds. One parameter, no audio ports,
 //! and stub extensions under whichever ids a test picks.
@@ -42,6 +43,19 @@ pub(crate) struct FakeState {
     pub mark_dirty_in_load: AtomicBool,
     /// `clap.state.load` calls.
     pub state_loads: AtomicUsize,
+    /// What `clap.mini-curve-display`'s `get_curve_count` answers.
+    pub curve_count: std::sync::atomic::AtomicU32,
+    /// `render` calls, and those made while not observed (a host bug).
+    pub curve_renders: AtomicUsize,
+    pub renders_while_unobserved: AtomicUsize,
+    /// What the host last passed to `set_observed`, and every call.
+    pub curve_observed: AtomicBool,
+    pub set_observed_calls: std::sync::Mutex<Vec<bool>>,
+    /// `values_count` the last `render` was handed for curve 0.
+    pub curve_width_seen: std::sync::atomic::AtomicU32,
+    /// `render` scribbles over the structs it is handed (kind 99, a null
+    /// `values`, a huge `values_count`) and claims `u32::MAX` curves.
+    pub curve_garbage: AtomicBool,
     host: std::sync::atomic::AtomicPtr<ClapHost>,
 }
 
@@ -59,6 +73,26 @@ impl FakeState {
             assert!(!ext.is_null(), "the host offers clap.state");
             ((*(ext as *const ClapHostState)).mark_dirty)(host);
         }
+    }
+
+    /// The host's `clap.mini-curve-display/3`, as the plugin sees it.
+    pub(crate) fn host_mini_curve(&self) -> &'static ClapHostMiniCurveDisplay {
+        let host = self.host();
+        let ext = unsafe { ((*host).get_extension)(host, c"clap.mini-curve-display/3".as_ptr()) };
+        assert!(!ext.is_null(), "the host offers clap.mini-curve-display/3");
+        unsafe { &*(ext as *const ClapHostMiniCurveDisplay) }
+    }
+
+    /// Calls the host's `changed(CURVE_CHANGED)`.
+    pub(crate) fn curve_changed(&self) {
+        unsafe {
+            (self.host_mini_curve().changed)(self.host(), CLAP_MINI_CURVE_DISPLAY_CURVE_CHANGED)
+        }
+    }
+
+    /// Calls the host's `set_dynamic`.
+    pub(crate) fn set_curve_dynamic(&self, dynamic: bool) {
+        unsafe { (self.host_mini_curve().set_dynamic)(self.host(), dynamic) }
     }
 
     /// The host's `clap.posix-fd-support`, as the plugin sees it.
@@ -226,6 +260,74 @@ unsafe extern "C" fn on_fd(plugin: *const ClapPlugin, fd: i32, flags: u32) {
 }
 static POSIX_FD: ClapPluginPosixFdSupport = ClapPluginPosixFdSupport { on_fd };
 
+unsafe extern "C" fn curve_count(plugin: *const ClapPlugin) -> u32 {
+    state(plugin).curve_count.load(Ordering::Relaxed)
+}
+/// Curve `i`'s value `j` of `n`: a ramp from the bottom (1) to the top
+/// (65534), each curve offset a little.
+pub(crate) fn fake_curve_value(i: usize, j: usize, n: usize) -> u16 {
+    let t = j as f64 / (n.max(2) - 1) as f64;
+    (1.0 + t * 65533.0 - i as f64 * 100.0).clamp(1.0, 65534.0) as u16
+}
+unsafe extern "C" fn curve_render(
+    plugin: *const ClapPlugin,
+    curves: *mut ClapMiniCurveDisplayCurveData,
+    size: u32,
+) -> u32 {
+    let s = state(plugin);
+    s.curve_renders.fetch_add(1, Ordering::Relaxed);
+    if !s.curve_observed.load(Ordering::Relaxed) {
+        s.renders_while_unobserved.fetch_add(1, Ordering::Relaxed);
+    }
+    let curves = std::slice::from_raw_parts_mut(curves, size as usize);
+    if let Some(first) = curves.first() {
+        s.curve_width_seen
+            .store(first.values_count, Ordering::Relaxed);
+    }
+    for (i, curve) in curves.iter_mut().enumerate() {
+        let n = curve.values_count as usize;
+        let values = std::slice::from_raw_parts_mut(curve.values, n);
+        for (j, v) in values.iter_mut().enumerate() {
+            *v = fake_curve_value(i, j, n);
+        }
+        curve.curve_kind = if i == 0 {
+            CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE
+        } else {
+            CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_PHASE_RESPONSE
+        };
+        if s.curve_garbage.load(Ordering::Relaxed) {
+            curve.curve_kind = 99;
+            curve.values = std::ptr::null_mut();
+            curve.values_count = u32::MAX;
+        }
+    }
+    if s.curve_garbage.load(Ordering::Relaxed) {
+        u32::MAX
+    } else {
+        size
+    }
+}
+unsafe extern "C" fn curve_set_observed(plugin: *const ClapPlugin, observed: bool) {
+    let s = state(plugin);
+    s.curve_observed.store(observed, Ordering::Relaxed);
+    s.set_observed_calls.lock_ignore_poison().push(observed);
+}
+unsafe extern "C" fn curve_axis_name(
+    _: *const ClapPlugin,
+    _: u32,
+    _: *mut c_char,
+    _: *mut c_char,
+    _: u32,
+) -> bool {
+    false
+}
+static MINI_CURVE: ClapPluginMiniCurveDisplay = ClapPluginMiniCurveDisplay {
+    get_curve_count: curve_count,
+    render: curve_render,
+    set_observed: curve_set_observed,
+    get_axis_name: curve_axis_name,
+};
+
 /// A one-byte state, so `save` gives the host something to keep.
 unsafe extern "C" fn state_save(_: *const ClapPlugin, stream: *const ClapOStream) -> bool {
     let byte = 1u8;
@@ -265,6 +367,8 @@ unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char)
         &POSIX_FD as *const ClapPluginPosixFdSupport as *const c_void
     } else if name == b"clap.state" {
         &STATE as *const ClapPluginState as *const c_void
+    } else if name == b"clap.mini-curve-display/3" {
+        &MINI_CURVE as *const ClapPluginMiniCurveDisplay as *const c_void
     } else {
         std::ptr::null()
     }

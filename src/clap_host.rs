@@ -32,6 +32,7 @@ mod host_ext;
 mod instrument;
 mod library;
 mod main_thread;
+mod mini_curve;
 #[cfg(test)]
 pub(crate) use main_thread::ALL_RESCANS_LOGGED;
 mod params;
@@ -47,6 +48,8 @@ pub use instrument::*;
 pub use library::is_loaded;
 use library::*;
 pub use main_thread::*;
+use mini_curve::MiniCurve;
+pub(crate) use mini_curve::{axis_hints, DYNAMIC_RENDER_INTERVAL};
 use params::*;
 pub use plugin_core::*;
 pub use scan::*;

@@ -1056,6 +1056,75 @@ pub struct ClapPluginParamIndication {
     pub set_automation: unsafe extern "C" fn(*const ClapPlugin, u32, u32, *const ClapColor),
 }
 
+// clap.mini-curve-display (draft, `ext/draft/mini-curve-display.h`): a
+// small curve the host draws for the plugin (an EQ's response in the
+// effect slot). The host owns the value buffers and picks the axis ranges
+// per kind (`get_hints`); the plugin fills `uint16` values, 1 at the
+// bottom to 65534 at the top, 0 and 65535 not drawn. Only `/3`: earlier
+// draft versions differ.
+
+pub const CLAP_EXT_MINI_CURVE_DISPLAY: &[u8] = b"clap.mini-curve-display/3\0";
+
+/// `clap_mini_curve_display_curve_kind`.
+pub const CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_UNSPECIFIED: i32 = 0;
+/// dB over Hz (logarithmic): an EQ's total response.
+pub const CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE: i32 = 1;
+/// Radians over Hz (logarithmic).
+pub const CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_PHASE_RESPONSE: i32 = 2;
+/// dB over dB: a compressor's or a distortion's transfer curve.
+pub const CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TRANSFER_CURVE: i32 = 3;
+/// dB over the last `x_max` seconds (`x_min` always 0).
+pub const CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_REDUCTION: i32 = 4;
+/// Anything over the last `x_max` seconds; y is the plugin's.
+pub const CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES: i32 = 5;
+
+/// `clap_mini_curve_display_change_flags`.
+pub const CLAP_MINI_CURVE_DISPLAY_CURVE_CHANGED: u32 = 1 << 0;
+pub const CLAP_MINI_CURVE_DISPLAY_AXIS_NAME_CHANGED: u32 = 1 << 1;
+
+/// `clap_mini_curve_display_curve_hints`: the axis ranges the host wants.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClapMiniCurveDisplayCurveHints {
+    pub x_min: f64,
+    pub x_max: f64,
+    pub y_min: f64,
+    pub y_max: f64,
+}
+
+/// `clap_mini_curve_display_curve_data`: one host-allocated buffer of
+/// `values_count` values for the plugin to fill.
+#[repr(C)]
+pub struct ClapMiniCurveDisplayCurveData {
+    pub curve_kind: i32,
+    pub values: *mut u16,
+    pub values_count: u32,
+}
+
+#[repr(C)]
+pub struct ClapPluginMiniCurveDisplay {
+    pub get_curve_count: unsafe extern "C" fn(*const ClapPlugin) -> u32,
+    /// `(plugin, curves, curves_size)`: fills up to `curves_size` curves,
+    /// returns how many. `[main-thread]`, only while observed.
+    pub render:
+        unsafe extern "C" fn(*const ClapPlugin, *mut ClapMiniCurveDisplayCurveData, u32) -> u32,
+    pub set_observed: unsafe extern "C" fn(*const ClapPlugin, bool),
+    /// `(plugin, curve_index, x_name, y_name, name_capacity)`.
+    pub get_axis_name:
+        unsafe extern "C" fn(*const ClapPlugin, u32, *mut c_char, *mut c_char, u32) -> bool,
+}
+
+#[repr(C)]
+pub struct ClapHostMiniCurveDisplay {
+    /// `(host, kind, hints)`: fills `hints`, `false` for a kind the host
+    /// has no ranges for. `[main-thread]`.
+    pub get_hints:
+        unsafe extern "C" fn(*const ClapHost, u32, *mut ClapMiniCurveDisplayCurveHints) -> bool,
+    pub set_dynamic: unsafe extern "C" fn(*const ClapHost, bool),
+    /// `(host, CLAP_MINI_CURVE_DISPLAY_*_CHANGED flags)`.
+    pub changed: unsafe extern "C" fn(*const ClapHost, u32),
+}
+
 // A tiny lock-free f32 cell (GUI writes, audio reads). Deliberately a
 // separate type from the host's `src/atomic_value.rs::AtomicF32`, which
 // is not part of the wire format.
@@ -1195,6 +1264,36 @@ mod layout_tests {
             ],
             [0, 1, 2, 3, 4, 5, 6]
         );
+    }
+
+    #[test]
+    fn mini_curve_display_matches_the_header() {
+        use std::mem::offset_of;
+        assert_eq!(CLAP_EXT_MINI_CURVE_DISPLAY, b"clap.mini-curve-display/3\0");
+        assert_eq!(
+            [
+                CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_UNSPECIFIED,
+                CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE,
+                CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_PHASE_RESPONSE,
+                CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TRANSFER_CURVE,
+                CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_REDUCTION,
+                CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES,
+            ],
+            [0, 1, 2, 3, 4, 5]
+        );
+        assert_eq!(
+            [
+                CLAP_MINI_CURVE_DISPLAY_CURVE_CHANGED,
+                CLAP_MINI_CURVE_DISPLAY_AXIS_NAME_CHANGED
+            ],
+            [1, 2]
+        );
+        assert_eq!(size_of::<ClapMiniCurveDisplayCurveHints>(), 32);
+        assert_eq!(size_of::<ClapMiniCurveDisplayCurveData>(), 24);
+        assert_eq!(offset_of!(ClapMiniCurveDisplayCurveData, values), 8);
+        assert_eq!(offset_of!(ClapMiniCurveDisplayCurveData, values_count), 16);
+        assert_eq!(size_of::<ClapPluginMiniCurveDisplay>(), 32);
+        assert_eq!(size_of::<ClapHostMiniCurveDisplay>(), 24);
     }
 
     #[test]
