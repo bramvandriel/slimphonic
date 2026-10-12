@@ -574,6 +574,53 @@ mod surge_xt_hosting_tests {
         assert!(peak > 0.0, "still sounding after the re-activation");
     }
 
+    /// JUCE runs `prepareToPlay` inside `setActive(true)`, so the host must
+    /// call `setupProcessing` first or the plugin is prepared for its
+    /// 44.1 kHz default: a held A4 at 48 kHz would read about 479 Hz.
+    #[test]
+    #[ignore = "needs Surge XT VST3 installed"]
+    fn surge_xt_instrument_plays_in_tune_at_48k() {
+        let Some(info) = find_surge_instrument() else {
+            eprintln!("skipping: no Surge XT instrument VST3 class found");
+            return;
+        };
+        let (mut instrument, _) = instantiate_instrument(&info, 48_000, 512, None)
+            .expect("Surge XT instrument should instantiate cleanly");
+        let transport = TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: true,
+            ..Default::default()
+        };
+        instrument.note_on(69, 100);
+        let mut mono = Vec::new();
+        for _ in 0..94 {
+            let mut buffer = vec![0.0f32; 512 * 2];
+            instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
+            mono.extend(buffer.chunks(2).map(|f| f[0]));
+        }
+        // Skip the attack, then take the autocorrelation peak between 200 and
+        // 1000 Hz, refined by parabolic interpolation.
+        let x = &mono[12_000..];
+        let n = x.len() - 1_000;
+        let corr = |lag: usize| -> f64 { (0..n).map(|i| x[i] as f64 * x[i + lag] as f64).sum() };
+        let (lo, hi) = (48, 240);
+        let values: Vec<f64> = (lo - 1..=hi + 1).map(corr).collect();
+        let best = (1..values.len() - 1)
+            .filter(|&i| values[i] >= values[i - 1] && values[i] >= values[i + 1])
+            .max_by(|&a, &b| values[a].total_cmp(&values[b]))
+            .expect("a correlation peak");
+        let (a, b, c) = (values[best - 1], values[best], values[best + 1]);
+        let lag = (lo - 1 + best) as f64 + 0.5 * (a - c) / (a - 2.0 * b + c);
+        let hz = 48_000.0 / lag;
+        eprintln!("measured fundamental: {hz:.2} Hz");
+        assert!(
+            (hz - 440.0).abs() < 4.4,
+            "A4 should read 440 Hz, read {hz:.2} Hz"
+        );
+    }
+
     /// Runs `work` on its own thread and fails if it takes longer than
     /// `secs`: a JUCE `MessageManagerLock` that can never be taken spins
     /// forever rather than failing, so a hang has to be caught from outside.

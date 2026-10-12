@@ -62,7 +62,7 @@ pub(super) unsafe fn cleanup_controller(controller: Option<*mut c_void>, is_sepa
 
 /// Loads `info`'s bundle for real (never unloaded), instantiates its
 /// class and brings it up through the spec's sequence (`initialize` ->
-/// `activateBus` -> `setActive` -> `setupProcessing` -> `setProcessing`),
+/// `setupProcessing` -> `activateBus` -> `setActive` -> `setProcessing`),
 /// with `input` as its input bus: what `instantiate` and
 /// `instantiate_instrument` share. Every failure releases what was
 /// created so far. The caller holds `VST3_ENTRY_LOCK`.
@@ -254,6 +254,17 @@ pub(super) unsafe fn load_vst3(
         ));
     }
 
+    // Spec order: setupProcessing, activateBus, setActive, setProcessing.
+    // JUCE runs prepareToPlay inside setActive(true) with whatever
+    // setupProcessing last gave it.
+    let mut setup = ProcessSetup {
+        process_mode: 0,
+        symbolic_sample_size: SAMPLE_SIZE_32,
+        max_samples_per_block: max_block as i32,
+        sample_rate: sample_rate as f64,
+    };
+    (processor_vtbl.setup_processing)(processor_obj, &mut setup);
+
     let (has_input, input_media_type) = match input {
         BusKind::Audio => (stereo_audio_in, MEDIA_TYPE_AUDIO),
         BusKind::Event => (
@@ -268,13 +279,6 @@ pub(super) unsafe fn load_vst3(
     (component_vtbl.activate_bus)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT, 0, 1);
     (component_vtbl.set_active)(component_obj, 1);
 
-    let mut setup = ProcessSetup {
-        process_mode: 0,
-        symbolic_sample_size: SAMPLE_SIZE_32,
-        max_samples_per_block: max_block as i32,
-        sample_rate: sample_rate as f64,
-    };
-    (processor_vtbl.setup_processing)(processor_obj, &mut setup);
     set_processing_as_audio_role(processor_obj, processor_vtbl, 1);
 
     // Parameters, if a controller was found.
