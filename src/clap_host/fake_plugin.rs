@@ -80,6 +80,9 @@ unsafe extern "C" fn destroy(plugin: *const ClapPlugin) {
         s.host_alive_at_destroy
             .store((check.is_main_thread)(host), Ordering::Relaxed);
     }
+    // The plugin's own reference, taken in `create_plugin`; `s` is not
+    // used past this.
+    drop(Arc::from_raw((*plugin).plugin_data as *const FakeState));
 }
 unsafe extern "C" fn activate(plugin: *const ClapPlugin, _: f64, _: u32, _: u32) -> bool {
     let s = state(plugin);
@@ -252,11 +255,14 @@ unsafe extern "C" fn create_plugin(
 ) -> *const ClapPlugin {
     let state = &(*(factory as *const FakeFactory)).state;
     state.host.store(host as *mut ClapHost, Ordering::Release);
-    // Leaked: the host may call into it until `destroy`, and a test reads
-    // the counters afterwards through its own `Arc`.
+    // The plugin holds its own strong reference to the state until
+    // `destroy`, as a real plugin owns its data: a test that drops its
+    // `Arc` (or the factory) before the core must not leave `destroy`
+    // writing into freed memory. The struct itself is leaked: the host may
+    // call into it until `destroy`.
     Box::leak(Box::new(ClapPlugin {
         desc: std::ptr::null(),
-        plugin_data: Arc::as_ptr(state) as *mut c_void,
+        plugin_data: Arc::into_raw(state.clone()) as *mut c_void,
         init,
         destroy,
         activate,
