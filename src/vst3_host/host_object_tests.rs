@@ -1003,6 +1003,33 @@ fn set_dirty_bumps_the_dirty_epoch() {
     }
 }
 
+/// A `setDirty(true)` raised during a host-initiated state load, even one
+/// drained afterwards, is ignored; one raised after it counts.
+#[test]
+fn set_dirty_during_a_host_state_load_is_ignored() {
+    let mut gui = synthetic_gui(vec![], vec![], None);
+    let readouts = gui.readouts.clone();
+    unsafe {
+        let mut handler2: *mut c_void = std::ptr::null_mut();
+        let vtbl = &*(*(gui.host_handler_ptr as *const *const IComponentHandlerVtbl));
+        (vtbl.query_interface)(
+            gui.host_handler_ptr,
+            &IID_ICOMPONENT_HANDLER2,
+            &mut handler2,
+        );
+        let vtbl2 = &*(*(handler2 as *const *const IComponentHandler2Vtbl));
+        gui.while_host_loads_state(|_| {
+            (vtbl2.set_dirty)(handler2, 1);
+        });
+        gui.latency_if_due();
+        assert_eq!(readouts.state_dirty_epoch(), 0, "the load's own setDirty");
+        (vtbl2.set_dirty)(handler2, 1);
+        gui.latency_if_due();
+        assert_eq!(readouts.state_dirty_epoch(), 1, "a later one counts");
+        (vtbl2.release)(handler2);
+    }
+}
+
 // ---- Vst3SavedState on-disk format -----------------------------
 
 #[test]

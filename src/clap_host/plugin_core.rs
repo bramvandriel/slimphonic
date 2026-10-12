@@ -415,11 +415,7 @@ impl ClapPluginCore {
     /// load as a change must not make an opened project, or an undone one,
     /// read as unsaved. Main thread only.
     pub(super) fn while_host_loads_state<R>(&self, load: impl FnOnce() -> R) -> R {
-        let flag = &self.host_data.host_loading_state;
-        let outer = flag.swap(true, Ordering::Relaxed);
-        let result = load();
-        flag.store(outer, Ordering::Relaxed);
-        result
+        self.host_data.readouts.while_host_loads_state(load)
     }
 
     /// The instance's dirty epoch, bumped for a state change the host made

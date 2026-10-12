@@ -182,6 +182,24 @@ impl Vst3Gui {
         true
     }
 
+    /// Runs `load` (a host-initiated `setState`/`setComponentState` on this
+    /// plugin) with the plugin's own dirty signal ignored. `setDirty` is
+    /// only queued by the handler and counted when drained, so the queue
+    /// is drained before the flag clears: a `setDirty` the load raised is
+    /// applied (and ignored) while the flag is still set, one raised
+    /// later is counted. Nothing calls it yet (the state loads today run
+    /// in `load.rs` before the handler is installed); V1/V2 do.
+    #[allow(dead_code)]
+    pub(crate) fn while_host_loads_state<R>(&mut self, load: impl FnOnce(&mut Self) -> R) -> R {
+        let readouts = self.readouts.clone();
+        readouts.while_host_loads_state(|| {
+            let result = load(self);
+            // SAFETY: `host_handler_ptr` is this GUI's own live handler.
+            unsafe { self.apply_pending_component_edits() };
+            result
+        })
+    }
+
     /// Editor -> host, the eager path: drains `HostComponentHandlerObj`'s
     /// pending edits, applying each to the matching control (by
     /// `ParamID`) or, for `restartComponent(kParamValuesChanged)`,
@@ -206,7 +224,7 @@ impl Vst3Gui {
                 continue;
             }
             if let PendingComponentEditKind::SetDirty = edit.kind {
-                self.readouts.mark_state_dirty();
+                self.readouts.mark_state_dirty_from_plugin();
                 continue;
             }
             let Some(index) = self.param_ids.iter().position(|&id| id == edit.param_id) else {

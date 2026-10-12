@@ -115,7 +115,8 @@ instead of SDK crates) exist specifically to keep that true.
     which sample it's playing; host side, `mark_dirty` bumps the
     instance's dirty epoch, `PluginReadouts::state_dirty_epoch`, which
     the unsaved-changes fingerprint reads, except while the host itself
-    loads the plugin's state, `ClapPluginCore::while_host_loads_state`,
+    loads the plugin's state (`PluginReadouts::while_host_loads_state`,
+    format-neutral; CLAP's `ClapPluginCore::while_host_loads_state` wraps it),
     so an opened or undone project reads as saved; not an undo point),
     and `clap.mini-curve-display/3` (draft; `clap_host/mini_curve.rs`):
     the host answers `get_hints` with its own axis ranges per curve kind

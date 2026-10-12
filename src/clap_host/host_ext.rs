@@ -128,12 +128,6 @@ pub(super) struct ClapHostData {
     /// Host extension ids the plugin asked for and got null, so each is
     /// logged once (`note_unoffered`).
     unoffered: UnofferedAsks,
-    /// Set while the host itself loads the plugin's state (a project open,
-    /// an undo restore, a preset, a sample: `ClapPluginCore::
-    /// while_host_loads_state`): `clap_host_state.mark_dirty` is then the
-    /// host's own doing, not an unsaved change. Main thread only; atomic
-    /// for `Sync`.
-    pub(super) host_loading_state: AtomicBool,
     /// `clap.mini-curve-display`'s `set_dynamic`: the plugin's curve keeps
     /// changing and is re-rendered on a clock (`ClapMainThread::mini_curve`).
     /// Main thread only; atomic for `Sync`.
@@ -163,7 +157,6 @@ impl ClapHostData {
             warned: crate::plugin_callback_guard::WarnedCallbacks::new(),
             flush_forced: AtomicBool::new(false),
             unoffered: UnofferedAsks::new(),
-            host_loading_state: AtomicBool::new(false),
             curve_dynamic: AtomicBool::new(false),
         }
     }
@@ -275,9 +268,7 @@ unsafe extern "C" fn host_state_mark_dirty(host: *const ClapHost) {
         let Some(data) = main_thread_data(host, "clap_host_state.mark_dirty") else {
             return;
         };
-        if !data.host_loading_state.load(Ordering::Relaxed) {
-            data.readouts.mark_state_dirty();
-        }
+        data.readouts.mark_state_dirty_from_plugin();
     })
 }
 static HOST_STATE: ClapHostState = ClapHostState {

@@ -75,6 +75,11 @@ pub struct PluginReadouts {
     /// preset, a Drum Kit pad); part of the unsaved-changes fingerprint
     /// (`SlimphonicApp::dirty_fingerprint`), so a save "sees" it.
     state_dirty_epoch: AtomicU64,
+    /// Set while the host itself loads the plugin's state
+    /// (`while_host_loads_state`): a "state changed" signal the plugin
+    /// raises then is the host's own doing (`mark_state_dirty_from_plugin`
+    /// ignores it). Main thread only; atomic for `Sync`.
+    host_loading_state: AtomicBool,
     /// `clap_host_params.rescan` flags (and `RESCAN_CLEAR_PENDING` after a
     /// `clear`) since the poll last looked; see `request_param_rescan`.
     rescan_flags: AtomicU32,
@@ -373,6 +378,25 @@ impl PluginReadouts {
     /// One more unsaved state change (see `state_dirty_epoch`). Wait-free.
     pub fn mark_state_dirty(&self) {
         self.state_dirty_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The plugin's own "my state changed" signal (CLAP `mark_dirty`, VST3
+    /// `setDirty`): counted like `mark_state_dirty`, except while the host
+    /// loads the plugin's state, when it is ignored so an opened or undone
+    /// project does not read as unsaved.
+    pub fn mark_state_dirty_from_plugin(&self) {
+        if !self.host_loading_state.load(Ordering::Relaxed) {
+            self.mark_state_dirty();
+        }
+    }
+
+    /// Runs `load` (a host-initiated state load) with
+    /// `mark_state_dirty_from_plugin` ignored. Nests. Main thread only.
+    pub fn while_host_loads_state<R>(&self, load: impl FnOnce() -> R) -> R {
+        let outer = self.host_loading_state.swap(true, Ordering::Relaxed);
+        let result = load();
+        self.host_loading_state.store(outer, Ordering::Relaxed);
+        result
     }
 
     /// How many state changes `mark_state_dirty` has counted.
