@@ -378,6 +378,37 @@ lrwxrwxrwx  3.0 unx        5 bx stor 26-Oct-09 15:51 d/lnk
     );
 }
 
+/// A zip made on Windows (MT Power DrumKit 2's): DOS attributes and the host `fat`. Without the
+/// host a seven-letter token is not taken for a mode.
+#[test]
+fn parse_unzip_list_reads_dos_attribute_entries() {
+    let text = "\
+Archive:  m.zip
+Zip file size: 63865691 bytes, number of entries: 4
+-rw----     3.1 fat     1033 bx defN 25-Dec-10 05:07 INSTALL on Arch.txt
+drwx---     3.1 fat        0 bx stor 26-Jul-23 11:40 MT-PowerDrumKit.vst3/
+-rw----     3.1 fat    18340 bx defN 26-Jul-23 11:40 MT-PowerDrumKit.vst3/Contents/a b.png
+-rw----     3.1 unx       10 bx defN 26-Jul-23 11:40 not-dos.txt
+4 files, 19373 bytes uncompressed, 1 bytes compressed:  0.0%
+";
+    let got: Vec<_> = parse_unzip_list(text)
+        .iter()
+        .map(|m| (m.path.clone(), m.size, m.kind))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("INSTALL on Arch.txt".to_string(), 1033, MemberKind::File),
+            ("MT-PowerDrumKit.vst3".to_string(), 0, MemberKind::Dir),
+            (
+                "MT-PowerDrumKit.vst3/Contents/a b.png".to_string(),
+                18340,
+                MemberKind::File
+            ),
+        ]
+    );
+}
+
 /// An archiver that stores no Unix file type (Wolf Shaper's release zip): zipinfo shows `?`;
 /// a name ending in `/` is a directory, anything else a plain file.
 #[test]

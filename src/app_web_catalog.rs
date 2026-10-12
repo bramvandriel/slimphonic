@@ -171,6 +171,9 @@ impl WebCatalog {
             &[Format::Clap, Format::Vst3]
                 .map(|f| f.target_dir())
                 .into_iter()
+                .chain([crate::web_catalog::install::data_root(
+                    crate::web_catalog::manifest::InstallTo::UHeData,
+                )])
                 .flatten()
                 .collect::<Vec<_>>(),
         );

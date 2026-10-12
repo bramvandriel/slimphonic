@@ -845,6 +845,21 @@ XT Effects).
   their lifetime is owned directly by ordinary Rust ownership
   (`Box`/local variables) for the duration of one call, not by the
   refcount protocol real long-lived interface pointers need.
+- **A struct the host writes into the plugin's memory must be exactly the
+  header's size, union included.** `IEventList::getEvent` copies a whole
+  `Event` into one the plugin allocated. `Event`'s union was modelled as 32
+  bytes where the SDK's largest member (`NoteExpressionTextEvent`) makes it
+  24, so every note overran the plugin's event by 8 bytes: Surge XT shrugged
+  it off, u-he's synths crashed on their first note (2026-10-12). Size such
+  a union from its largest member as the header declares it, and pin the
+  total with a `size_of`/`offset_of` test (`event_matches_the_header`).
+- **"Optional" in the spec is not "may be null" in practice.** Pointers the
+  SDK calls optional (`processData.inputs` with no input bus counted, the
+  parameter and event lists, `initialize`'s host context) are dereferenced
+  unchecked by real plugins (u-he's). Pass an empty object or a silent bus
+  instead of null, as mainstream hosts do, and do the same in every call
+  path, not only the hot one (the scan's `initialize` and the warm-up
+  block were the ones still passing null).
 
 ## 13. Diagnosing a live-reported plugin-hosting segfault
 

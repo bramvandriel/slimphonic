@@ -209,12 +209,57 @@ const GROUPS: [(PluginKind, &str); 3] = [
     (PluginKind::Both, "Both"),
 ];
 
+/// The heading of the closed-source group, after the open-source ones under "Show all".
+pub(crate) const CLOSED_SOURCE_GROUP: &str = "Free (closed source)";
+/// The badge on every closed-source row, in the picks too, and in the inspector.
+pub(crate) const CLOSED_SOURCE_BADGE: &str = "closed source";
+
+/// Which group heading a row is drawn under: every row by its kind while only the picks are
+/// listed (a closed-source pick keeps its badge there), the closed-source rows in a group of
+/// their own under "Show all".
+pub(crate) fn group_of(kind: PluginKind, closed_source: bool, show_all: bool) -> &'static str {
+    if closed_source && show_all {
+        return CLOSED_SOURCE_GROUP;
+    }
+    GROUPS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map_or("Both", |(_, heading)| heading)
+}
+
+/// The group headings in drawing order.
+fn headings() -> impl Iterator<Item = &'static str> {
+    GROUPS
+        .iter()
+        .map(|(_, heading)| *heading)
+        .chain([CLOSED_SOURCE_GROUP])
+}
+
+/// The badge's look: small weak text on a faint fill.
+fn badge_format(ui: &egui::Ui) -> egui::TextFormat {
+    egui::TextFormat {
+        font_id: egui::TextStyle::Small.resolve(ui.style()),
+        color: ui.visuals().weak_text_color(),
+        background: ui.visuals().widgets.noninteractive.weak_bg_fill,
+        valign: egui::Align::Center,
+        ..Default::default()
+    }
+}
+
+/// The closed-source badge as its own widget (the inspector's).
+pub(crate) fn closed_source_badge(ui: &mut egui::Ui) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&format!(" {CLOSED_SOURCE_BADGE} "), 0.0, badge_format(ui));
+    ui.label(job);
+}
+
 /// Everything one row draws, owned so the catalogue is free again before anything changes.
 struct Row {
     id: String,
     kind: PluginKind,
     name: String,
     suffix: String,
+    closed_source: bool,
     label: String,
     hover: String,
     /// A link-only entry's button text, in place of the label.
@@ -245,6 +290,7 @@ fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
         kind: entry.kind,
         name: entry.name.clone(),
         suffix: name_suffix(entry),
+        closed_source: entry.is_closed_source(),
         label,
         hover: state_hover
             .unwrap_or_else(|| format!("{} - {}\n{}", entry.name, entry.vendor, entry.description)),
@@ -332,6 +378,9 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool, active: bool) -> (egui
             0.0,
             egui::TextFormat::simple(font.clone(), ui.visuals().text_color()),
         );
+        if row.closed_source {
+            job.append(&format!(" {CLOSED_SOURCE_BADGE} "), 6.0, badge_format(ui));
+        }
         if !row.suffix.is_empty() {
             job.append(
                 &row.suffix,
@@ -350,8 +399,9 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool, active: bool) -> (egui
     (response, button_clicked)
 }
 
-/// The Web tab: "Show all", then the rows under Instruments / Effects / Both (flat while a
-/// filter is typed), then the over-size confirmation when one is pending.
+/// The Web tab: "Show all", then the rows under Instruments / Effects / Both, and under "Show
+/// all" the closed-source ones under their own heading (`group_of`; flat while a filter is
+/// typed), then the over-size confirmation when one is pending.
 pub(super) fn draw_web_tab(ui: &mut egui::Ui, app: &mut SlimphonicApp) {
     let filter = app.browser_filters.get(LeftTab::Web).to_string();
     let total = app.web_catalog.catalog.plugins.len();
@@ -398,9 +448,13 @@ pub(super) fn draw_web_tab(ui: &mut egui::Ui, app: &mut SlimphonicApp) {
                 });
             }
             let selected = &app.web_tab.selected_entry;
+            let show_all = app.web_tab.show_all;
             if filter.is_empty() {
-                for (kind, heading) in GROUPS {
-                    let mut group = rows.iter().filter(|r| r.kind == kind).peekable();
+                for heading in headings() {
+                    let mut group = rows
+                        .iter()
+                        .filter(|r| group_of(r.kind, r.closed_source, show_all) == heading)
+                        .peekable();
                     if group.peek().is_none() {
                         continue;
                     }
@@ -556,6 +610,7 @@ mod tests {
             version: version.into(),
             files: Vec::new(),
             installed_at: 0,
+            data_dirs: Vec::new(),
         }
     }
 
@@ -839,6 +894,41 @@ mod tests {
         app.web_tab.show_all = true;
         let t = texts(&mut app, &ctx);
         assert!(plugins.iter().all(|e| drawn(&t, e)), "{t:?}");
+    }
+
+    #[test]
+    fn closed_source_rows_group_apart_only_under_show_all() {
+        use PluginKind::*;
+        assert_eq!(group_of(Instrument, true, true), CLOSED_SOURCE_GROUP);
+        assert_eq!(group_of(Effect, true, true), CLOSED_SOURCE_GROUP);
+        assert_eq!(group_of(Instrument, true, false), "Instruments");
+        assert_eq!(group_of(Effect, false, true), "Effects");
+        assert_eq!(group_of(Both, false, false), "Both");
+        assert_eq!(headings().last(), Some(CLOSED_SOURCE_GROUP));
+    }
+
+    #[test]
+    fn the_closed_source_group_and_badge_are_drawn() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        app.left_tab = LeftTab::Web;
+        let badge = format!(" {CLOSED_SOURCE_BADGE} ");
+        let has = |t: &[String], s: &str| t.iter().any(|x| x.contains(s));
+        // Picks only: the u-he picks under Instruments, badged; no closed-source heading.
+        let t = texts(&mut app, &ctx);
+        assert!(has(&t, "Zebralette 3") && has(&t, &badge), "{t:?}");
+        assert!(!t.iter().any(|s| s == CLOSED_SOURCE_GROUP), "{t:?}");
+        // Show all: the heading, after the open-source groups, and the TAL rows.
+        app.web_tab.show_all = true;
+        let t = texts(&mut app, &ctx);
+        let at = |s: &str| t.iter().position(|x| x == s);
+        let closed = at(CLOSED_SOURCE_GROUP).expect("the closed-source heading");
+        assert!(at("Instruments").unwrap() < closed && at("Effects").unwrap() < closed);
+        let noisemaker = t
+            .iter()
+            .position(|x| x.starts_with("TAL-NoiseMaker"))
+            .unwrap();
+        assert!(noisemaker > closed, "{t:?}");
     }
 
     #[test]

@@ -24,14 +24,23 @@ const MAX_PATH: usize = 256;
 /// Any other free-text field (notes, versions, ids, hints).
 const MAX_TEXT: usize = 300;
 const MAX_ARCHIVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-/// The only hosts an installable asset may come from; anything else is `manual-link`.
-/// Where a GitHub release asset may come from: the release page's own host and the two
-/// storage hosts its download redirects to (`release-assets` since 2025; `objects` for older
-/// assets). The live Dragonfly install test is what catches a new one.
-pub(crate) const ASSET_HOSTS: [&str; 3] = [
+/// The only hosts an installable asset may come from, and the only ones its download may be
+/// redirected to; anything else is `manual-link`. Exact names, no subdomains.
+/// - GitHub: the release page's own host and the two storage hosts its download redirects to
+///   (`release-assets` since 2025; `objects` for older assets). The live Dragonfly install
+///   test is what catches a new one.
+/// - Free closed-source vendors with a direct download: TAL, MeldaProduction's CDN (MT Power
+///   DrumKit), and u-he, whose `dl.u-he.com` links redirect through its CDN pull zone
+///   (`uhe-dl.b-cdn.net`) and, for some files, on to `u-he.com/downloads/`.
+pub(crate) const ASSET_HOSTS: [&str; 8] = [
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
+    "tal-software.com",
+    "cdn1.resources.manda-audio.com",
+    "dl.u-he.com",
+    "uhe-dl.b-cdn.net",
+    "u-he.com",
 ];
 
 const EMBEDDED: &str = include_str!("../../catalog/linux.json");
@@ -99,7 +108,8 @@ pub(crate) struct Entry {
     pub description: String,
     pub image: Option<Image>,
     pub homepage: String,
-    pub source: String,
+    /// The source code; `None` exactly when the licence is `FreeClosedSource`.
+    pub source: Option<String>,
     pub github: Option<GitHub>,
     pub score: Score,
     pub formats: Formats,
@@ -111,8 +121,19 @@ pub(crate) struct Entry {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct License {
+    /// An SPDX id for open source; the vendor's own name for its terms otherwise ("Freeware").
     pub spdx: String,
     pub url: String,
+    pub kind: LicenseKind,
+}
+
+/// The catalogue lists open-source plugins and free closed-source ones (freeware,
+/// donationware); the Web tab keeps the two apart and badges the second kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum LicenseKind {
+    OpenSource,
+    FreeClosedSource,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -175,12 +196,46 @@ pub(crate) struct Vst3Format {
     pub bundles: Vec<String>,
 }
 
-/// Where a content pack is extracted.
+/// Where a content pack (`Content`) or a plugin's data folder (`DataInstall`) is extracted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub(crate) enum InstallTo {
     ClapDir,
     Vst3Dir,
     SurgeData,
+    /// `~/.u-he/<Name>`, where a u-he plugin finds its presets and skins. Only a
+    /// `DataInstall` goes there, never a `Content`.
+    UHeData,
+}
+
+/// A plugin that needs its vendor's data folder (u-he): the folder at `path` in the archive is
+/// placed as `<install_to>/<Name>`, `<Name>` being its last path component, and the plugin's
+/// one library, a `.so` inside that folder, is placed as `<Name>.clap` (CLAP) or as the bundle
+/// `<Name>.vst3` (VST3): copied, never linked, and the vendor's install script never run.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DataInstall {
+    pub install_to: InstallTo,
+    /// A glob relative to the archive root that names one folder; its last component is a
+    /// plain name (`plain_product_name`).
+    pub path: String,
+}
+
+impl DataInstall {
+    /// `TripleCheese` for `*/TripleCheese`.
+    pub(crate) fn product_name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+}
+
+/// A folder name that can be placed under a fixed root as it is: letters, digits, space, `.`,
+/// `_`, `-`, not starting with `.`, no `*`.
+pub(crate) fn plain_product_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
 }
 
 /// An optional second download (factory content) behind its own button.
@@ -200,6 +255,8 @@ pub(crate) struct Content {
 pub(crate) enum InstallKind {
     GithubReleaseAsset,
     DebAsset,
+    /// A direct download from the vendor's own site (a free closed-source plugin).
+    VendorDownload,
     ManualLink,
 }
 
@@ -239,6 +296,10 @@ pub(crate) struct Install {
     pub link_url: Option<String>,
     /// `manual-link` only: the button's label ("Open vital.audio").
     pub link_label: Option<String>,
+    /// The plugin's data folder, for the few plugins that cannot work from their library
+    /// alone; absent on every other entry.
+    #[serde(default)]
+    pub data: Option<DataInstall>,
 }
 
 impl Catalog {
@@ -277,6 +338,18 @@ impl Catalog {
 impl Entry {
     pub(crate) fn linux_install(&self) -> Option<&Install> {
         self.install.get("linux-x86_64")
+    }
+
+    pub(crate) fn is_closed_source(&self) -> bool {
+        self.license.kind == LicenseKind::FreeClosedSource
+    }
+
+    /// Where the download comes from, for "downloaded from ...": the host of the install URL,
+    /// or of the download page for a link-only entry.
+    pub(crate) fn download_host(&self) -> Option<&str> {
+        let install = self.linux_install()?;
+        let url = install.url.as_deref().or(install.link_url.as_deref())?;
+        url.strip_prefix("https://")?.split(['/', '?', '#']).next()
     }
 }
 
@@ -512,7 +585,16 @@ impl Checker {
         self.text("license.spdx", &e.license.spdx, MAX_TEXT);
         self.https_url("license.url", &e.license.url);
         self.https_url("homepage", &e.homepage);
-        self.https_url("source", &e.source);
+        match (e.license.kind, &e.source) {
+            (LicenseKind::OpenSource, Some(source)) => {
+                self.https_url("source", source);
+            }
+            (LicenseKind::OpenSource, None) => self.fail("source", "open source needs one"),
+            (LicenseKind::FreeClosedSource, Some(_)) => {
+                self.fail("source", "a closed-source entry has none")
+            }
+            (LicenseKind::FreeClosedSource, None) => {}
+        }
         self.bounded("score.note", &e.score.note, MAX_DESCRIPTION);
         self.opt_text("score.tested_with", &e.score.tested_with, MAX_TEXT);
         if let Some(image) = &e.image {
@@ -537,6 +619,9 @@ impl Checker {
             self.asset_url("content.url", &content.url);
             self.sha256("content.sha256", &content.sha256, false);
             self.size("content.size_bytes", content.size_bytes);
+            if content.install_to == InstallTo::UHeData {
+                self.fail("content.install_to", "UHeData is only for install.data");
+            }
         }
         if e.install.is_empty() {
             self.fail("install", "needs at least one platform");
@@ -554,7 +639,38 @@ impl Checker {
             installable |= install.kind != InstallKind::ManualLink;
             self.install(platform, install);
         }
-        self.formats(&e.formats, installable);
+        let data = e.install.values().find_map(|i| i.data.as_ref());
+        self.formats(&e.formats, installable, data.is_some());
+        if let Some(data) = data {
+            self.data_layout(&e.formats, data);
+        }
+    }
+
+    /// A data-folder entry's plugin globs: one per format, each a `.so` inside the folder.
+    fn data_layout(&mut self, f: &Formats, data: &DataInstall) {
+        let globs = [
+            f.clap.as_ref().map(|c| &c.paths),
+            f.vst3.as_ref().map(|v| &v.bundles),
+        ];
+        for paths in globs.into_iter().flatten() {
+            if paths.len() != 1 {
+                self.fail(
+                    "formats",
+                    "a data-folder entry has one library path per format",
+                );
+            }
+            for path in paths {
+                let inside = path
+                    .strip_prefix(data.path.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'));
+                if !inside {
+                    self.fail(
+                        "formats",
+                        format!("{path:?} is not inside the data folder {:?}", data.path),
+                    );
+                }
+            }
+        }
     }
 
     fn size(&mut self, what: &str, bytes: u64) {
@@ -563,7 +679,14 @@ impl Checker {
         }
     }
 
-    fn formats(&mut self, f: &Formats, installable: bool) {
+    /// `data_layout`: the paths name the library inside a data folder (`DataInstall`), a
+    /// `.so` that installing renames, not a `.clap` or `.vst3` placed as it is.
+    fn formats(&mut self, f: &Formats, installable: bool, data_layout: bool) {
+        let (clap_ext, vst3_ext) = if data_layout {
+            (".so", ".so")
+        } else {
+            (".clap", ".vst3")
+        };
         if let Some(clap) = &f.clap {
             if clap.plugin_ids.len() > MAX_ENTRIES || clap.features.len() > MAX_ENTRIES {
                 self.fail("formats.clap", "too many ids or features");
@@ -574,7 +697,7 @@ impl Checker {
             for feature in clap.features.iter().take(MAX_ENTRIES) {
                 self.text("formats.clap.features", feature, MAX_NAME);
             }
-            self.paths("formats.clap.paths", &clap.paths, Some(".clap"));
+            self.paths("formats.clap.paths", &clap.paths, Some(clap_ext));
         }
         if let Some(vst3) = &f.vst3 {
             for id in vst3.class_ids.iter().take(MAX_ENTRIES) {
@@ -586,7 +709,7 @@ impl Checker {
                     );
                 }
             }
-            self.paths("formats.vst3.bundles", &vst3.bundles, Some(".vst3"));
+            self.paths("formats.vst3.bundles", &vst3.bundles, Some(vst3_ext));
         }
         if let (Some(clap), Some(vst3)) = (&f.clap, &f.vst3) {
             let (c, v) = (clap.plugin_ids.len(), vst3.class_ids.len());
@@ -641,8 +764,13 @@ impl Checker {
                 if i.archive != Archive::None {
                     self.fail(&w("archive"), "a manual-link has archive \"none\"");
                 }
+                if i.data.is_some() {
+                    self.fail(&w("data"), "a manual-link installs nothing");
+                }
             }
-            InstallKind::GithubReleaseAsset | InstallKind::DebAsset => {
+            InstallKind::GithubReleaseAsset
+            | InstallKind::DebAsset
+            | InstallKind::VendorDownload => {
                 if i.link_url.is_some() || i.link_label.is_some() {
                     self.fail(&what, "only a manual-link has link_url or link_label");
                 }
@@ -668,6 +796,18 @@ impl Checker {
                 if !archive_ok {
                     self.fail(&w("archive"), "does not fit the install kind");
                 }
+            }
+        }
+        if let Some(data) = &i.data {
+            if data.install_to != InstallTo::UHeData {
+                self.fail(&w("data.install_to"), "only UHeData takes a data folder");
+            }
+            self.glob(&w("data.path"), &data.path, None);
+            if !plain_product_name(data.product_name()) {
+                self.fail(
+                    &w("data.path"),
+                    "must end in a plain folder name (letters, digits, space . _ -)",
+                );
             }
         }
     }
@@ -814,7 +954,7 @@ mod tests {
         json!({
             "catalog_id": id, "name": "Test", "vendor": "Someone", "kind": "effect",
             "experimental": false,
-            "license": {"spdx": "MIT", "url": "https://github.com/a/b"},
+            "license": {"spdx": "MIT", "url": "https://github.com/a/b", "kind": "open-source"},
             "description": "A plugin.",
             "image": {"url": "https://open-audio-stack.github.io/x.jpg", "sha256": ""},
             "homepage": "https://example.org/", "source": "https://github.com/a/b",
@@ -984,7 +1124,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 46);
+        assert_eq!(catalog.plugins.len(), 56);
         assert_eq!(catalog.hidden.len(), 32);
         let picks = catalog
             .plugins
@@ -992,9 +1132,10 @@ mod tests {
             .filter(|e| e.score.editors_pick)
             .count();
         assert_eq!(
-            picks, 20,
+            picks, 23,
             "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick, Terrain, \
-             BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits"
+             BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits, plus the three u-he \
+             freeware synths"
         );
         let experimental: Vec<_> = catalog
             .plugins
@@ -1020,9 +1161,58 @@ mod tests {
                 "odin2",
                 "airwindows-consolidated",
                 "shortcircuit-xt",
-                "monique"
+                "monique",
+                "tal-noisemaker",
+                "tal-filter-2",
+                "tal-reverb-4",
+                "tal-chorus-lx",
+                "tal-vocoder",
+                "tal-bitcrusher"
             ]
         );
+    }
+
+    #[test]
+    fn the_vendored_closed_source_entries_are_marked_and_the_u_he_ones_carry_their_data() {
+        let catalog = Catalog::embedded(&mut LoadWarnings::default());
+        let closed: Vec<_> = catalog
+            .plugins
+            .iter()
+            .filter(|e| e.is_closed_source())
+            .map(|e| e.catalog_id.as_str())
+            .collect();
+        assert_eq!(
+            closed,
+            [
+                "tal-noisemaker",
+                "tal-filter-2",
+                "tal-reverb-4",
+                "tal-chorus-lx",
+                "tal-vocoder",
+                "tal-bitcrusher",
+                "mt-power-drumkit",
+                "triplecheese",
+                "zebralette3",
+                "podolski"
+            ]
+        );
+        for e in catalog.plugins.iter().filter(|e| e.is_closed_source()) {
+            assert!(e.source.is_none() && e.github.is_none(), "{}", e.catalog_id);
+            let install = e.linux_install().unwrap();
+            assert_eq!(
+                install.kind,
+                InstallKind::VendorDownload,
+                "{}",
+                e.catalog_id
+            );
+            let uhe = e.vendor == "u-he";
+            assert_eq!(install.data.is_some(), uhe, "{}", e.catalog_id);
+            assert_eq!(e.score.editors_pick, uhe, "{}", e.catalog_id);
+        }
+        // Podolski and Triple Cheese ship no CLAP on Linux: their VST3 is installed.
+        for id in ["podolski", "triplecheese"] {
+            assert!(catalog.entry(id).unwrap().formats.clap.is_none(), "{id}");
+        }
     }
 
     #[test]
@@ -1127,6 +1317,142 @@ mod tests {
             })
             .unwrap();
         }
+    }
+
+    fn closed_source(e: &mut Value) {
+        e["license"] = json!({"spdx": "Freeware", "url": "https://vendor.example/eula",
+            "kind": "free-closed-source"});
+        e["source"] = Value::Null;
+        e["github"] = Value::Null;
+        e["install"]["linux-x86_64"]["kind"] = json!("vendor-download");
+        e["install"]["linux-x86_64"]["url"] =
+            json!("https://tal-software.com/downloads/plugins/TAL-X_64_linux.zip");
+    }
+
+    #[test]
+    fn a_closed_source_entry_has_no_source_and_an_open_one_needs_it() {
+        let catalog = check(closed_source).unwrap();
+        assert!(catalog.plugins[0].is_closed_source());
+        assert_eq!(catalog.plugins[0].download_host(), Some("tal-software.com"));
+        rejected(
+            |e| {
+                closed_source(e);
+                e["source"] = json!("https://github.com/a/b");
+            },
+            "closed-source entry has none",
+        );
+        rejected(|e| e["source"] = Value::Null, "open source needs one");
+        rejected(|e| e["license"]["kind"] = json!("shareware"), "shareware");
+        rejected(
+            |e| e["license"] = json!({"spdx": "MIT", "url": "https://github.com/a/b"}),
+            "kind",
+        );
+    }
+
+    #[test]
+    fn the_vendor_hosts_are_allowed_exactly() {
+        for url in [
+            "https://tal-software.com/downloads/plugins/x.zip",
+            "https://cdn1.resources.manda-audio.com/DOWNLOADS/x.zip",
+            "https://dl.u-he.com/releases/x.tar.xz",
+        ] {
+            check(|e| {
+                closed_source(e);
+                e["install"]["linux-x86_64"]["url"] = json!(url);
+            })
+            .unwrap();
+        }
+        for url in [
+            "https://evil.tal-software.com/x.zip",
+            "https://tal-software.com.evil.example/x.zip",
+            "http://dl.u-he.com/x.tar.xz",
+        ] {
+            assert!(
+                check(|e| {
+                    closed_source(e);
+                    e["install"]["linux-x86_64"]["url"] = json!(url);
+                })
+                .is_err(),
+                "{url}"
+            );
+        }
+    }
+
+    /// A u-he style entry: one `.so` inside the data folder, per format.
+    fn uhe(e: &mut Value) {
+        closed_source(e);
+        e["install"]["linux-x86_64"]["url"] = json!("https://dl.u-he.com/releases/Z_Linux.tar.xz");
+        e["install"]["linux-x86_64"]["archive"] = json!("tar.xz");
+        e["install"]["linux-x86_64"]["data"] = json!({"install_to": "UHeData", "path": "*/Z"});
+        e["formats"]["clap"]["paths"] = json!(["*/Z/Z.64.so"]);
+        e["formats"]["vst3"]["bundles"] = json!(["*/Z/Z.64.so"]);
+    }
+
+    #[test]
+    fn a_data_folder_entry_names_one_library_inside_it() {
+        let catalog = check(uhe).unwrap();
+        let data = catalog.plugins[0]
+            .linux_install()
+            .unwrap()
+            .data
+            .clone()
+            .unwrap();
+        assert_eq!(data.install_to, InstallTo::UHeData);
+        assert_eq!(data.product_name(), "Z");
+        rejected(
+            |e| {
+                uhe(e);
+                e["formats"]["clap"]["paths"] = json!(["*/Other/Z.64.so"]);
+            },
+            "not inside the data folder",
+        );
+        rejected(
+            |e| {
+                uhe(e);
+                e["formats"]["clap"]["paths"] = json!(["*/Z/Z.64.so", "*/Z/Y.64.so"]);
+            },
+            "one library path",
+        );
+        rejected(
+            |e| {
+                uhe(e);
+                e["formats"]["clap"]["paths"] = json!(["*/Z/Z.clap"]);
+            },
+            "must end with .so",
+        );
+        rejected(
+            |e| {
+                uhe(e);
+                e["install"]["linux-x86_64"]["data"]["install_to"] = json!("SurgeData");
+            },
+            "only UHeData",
+        );
+        for bad in ["*/.hidden", "*/Z*", "../Z", "*/Z$"] {
+            assert!(
+                check(|e| {
+                    uhe(e);
+                    e["install"]["linux-x86_64"]["data"]["path"] = json!(bad);
+                })
+                .is_err(),
+                "{bad}"
+            );
+        }
+        // Without a data folder a `.so` is no plugin path.
+        rejected(
+            |e| e["formats"]["clap"]["paths"] = json!(["*/Z/Z.64.so"]),
+            "must end with .clap",
+        );
+    }
+
+    #[test]
+    fn uhe_data_is_never_a_content_target() {
+        rejected(
+            |e| {
+                e["content"] = json!({"note": "n", "url": "https://github.com/a/b/c.tar.gz",
+                    "sha256": "b".repeat(64), "size_bytes": 5, "install_to": "UHeData"});
+            },
+            "only for install.data",
+        );
     }
 
     #[test]

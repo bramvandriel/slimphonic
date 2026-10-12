@@ -34,6 +34,7 @@ fn wanted<'a>(plugins: &'a [String], companions: &'a [String]) -> Wanted<'a> {
     Wanted {
         plugins,
         companions,
+        data: None,
         archive_size: 1000,
     }
 }
@@ -113,6 +114,71 @@ fn companions_are_kept_with_their_own_role() {
     assert_eq!(hits(&kept).len(), 1, "a companion is not a plugin hit");
 }
 
+/// A u-he tarball's shape: the library inside a data folder, an install script beside it.
+fn uhe_listing() -> Vec<Member> {
+    vec![
+        of_kind("Z-1/", MemberKind::Dir),
+        file("Z-1/install.sh", 10),
+        of_kind("Z-1/Z/", MemberKind::Dir),
+        file("Z-1/Z/Z.64.so", 100),
+        file("Z-1/Z/Data/a [x].png", 10),
+        file("Z-1/Z/Presets/Z/one.h2p", 10),
+    ]
+}
+
+fn uhe_wanted(plugins: &[String]) -> Wanted<'_> {
+    Wanted {
+        plugins,
+        companions: &[],
+        data: Some("*/Z"),
+        archive_size: 1000,
+    }
+}
+
+#[test]
+fn a_data_folder_brings_every_file_below_it_and_nothing_beside_it() {
+    let plugins = globs(&["*/Z/Z.64.so"]);
+    let kept = safe_members(&uhe_listing(), &uhe_wanted(&plugins)).unwrap();
+    let mut paths: Vec<(&str, Role)> = kept.iter().map(|m| (m.path.as_str(), m.role)).collect();
+    paths.sort_by_key(|p| p.0);
+    assert_eq!(
+        paths,
+        [
+            ("Z-1/Z/Data/a [x].png", Role::Data),
+            ("Z-1/Z/Presets/Z/one.h2p", Role::Data),
+            ("Z-1/Z/Z.64.so", Role::Plugin),
+        ]
+    );
+    assert_eq!(data_root(&kept), Some("Z-1/Z"));
+    // Only the folder reaches the tool's command line, never the odd inner names.
+    let hits = hits(&kept);
+    assert_eq!(hits.len(), 1);
+    assert!(!hits[0].is_dir);
+}
+
+#[test]
+fn a_data_folder_with_a_link_or_two_matches_or_none_is_refused() {
+    let plugins = globs(&["*/Z/Z.64.so"]);
+    let mut linked = uhe_listing();
+    linked.push(of_kind("Z-1/Z/Presets/escape", MemberKind::Symlink));
+    let why = safe_members(&linked, &uhe_wanted(&plugins)).unwrap_err();
+    assert!(why.contains("link"), "{why}");
+
+    let mut two = uhe_listing();
+    two.push(file("Z-2/Z/other.txt", 1));
+    let why = safe_members(&two, &uhe_wanted(&plugins)).unwrap_err();
+    assert!(why.contains("two folders"), "{why}");
+
+    let none = vec![file("Z-1/Q/Z.64.so", 1)];
+    let plugins = globs(&["*/Q/Z.64.so"]);
+    let why = safe_members(&none, &uhe_wanted(&plugins)).unwrap_err();
+    assert!(why.contains("*/Z"), "{why}");
+
+    let as_file = vec![file("Z-1/Z", 1), file("Z-1/Q/Z.64.so", 1)];
+    let why = safe_members(&as_file, &uhe_wanted(&plugins)).unwrap_err();
+    assert!(why.contains("not a folder"), "{why}");
+}
+
 #[test]
 fn a_symlink_the_glob_reaches_is_refused() {
     for kind in [MemberKind::Symlink, MemberKind::Other] {
@@ -176,6 +242,7 @@ fn the_absolute_total_cap_is_four_gib() {
     let want = Wanted {
         plugins: &plugins,
         companions: &[],
+        data: None,
         archive_size: u64::MAX / 8,
     };
     assert!(safe_members(&huge, &want).is_err());

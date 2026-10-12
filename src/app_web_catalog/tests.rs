@@ -73,6 +73,7 @@ fn record(catalog_id: &str, version: &str, file: &str) -> Record {
         version: version.into(),
         files: vec![(Format::Clap, PathBuf::from(file))],
         installed_at: 0,
+        data_dirs: Vec::new(),
     }
 }
 
@@ -561,6 +562,7 @@ mod draggable_tests {
             version: "1".into(),
             files: Vec::new(),
             installed_at: 0,
+            data_dirs: Vec::new(),
         };
         let job = JobState::Probing;
         let yields = |s: &EntryStatus| draggable_plugins(&entry, s, &scanned).len();
@@ -746,6 +748,7 @@ mod visibility_tests {
             version: "1".into(),
             files: vec![(format, PathBuf::from(file))],
             installed_at: 0,
+            data_dirs: Vec::new(),
         };
         let web = WebCatalog::for_tests(
             &[],

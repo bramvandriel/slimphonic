@@ -162,6 +162,16 @@ impl Vst3Core {
             sample_rate: sample_rate as f64,
             ..Default::default()
         };
+        // Empty lists rather than null, as every real block passes them: u-he's plugins read
+        // both without a null check and crash on this very first block otherwise.
+        let mut param_changes = ParamChangesObj {
+            vtbl: &PARAM_CHANGES_VTBL,
+            queues: Vec::new(),
+        };
+        let mut events = EventListObj {
+            vtbl: &EVENT_LIST_VTBL,
+            notes: Vec::new(),
+        };
         struct Data(ProcessData);
         // Only the helper thread touches it, while this thread waits.
         unsafe impl Send for Data {}
@@ -171,15 +181,13 @@ impl Vst3Core {
             num_samples: max_block as i32,
             num_inputs: i32::from(self.stereo_in),
             num_outputs: 1,
-            inputs: if self.stereo_in {
-                &mut in_bus
-            } else {
-                std::ptr::null_mut()
-            },
+            // Never null, even with no input bus counted: u-he's plugins read `inputs[0]`
+            // whatever `num_inputs` says.
+            inputs: &mut in_bus,
             outputs: &mut out_bus,
-            input_parameter_changes: std::ptr::null_mut(),
+            input_parameter_changes: &mut param_changes as *mut ParamChangesObj as *mut c_void,
             output_parameter_changes: std::ptr::null_mut(),
-            input_events: std::ptr::null_mut(),
+            input_events: &mut events as *mut EventListObj as *mut c_void,
             output_events: std::ptr::null_mut(),
             process_context: &mut ctx,
         });

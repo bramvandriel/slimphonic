@@ -75,6 +75,8 @@ fn deb_data_archive(ctx: &ToolCtx, archive: &ArchiveRef) -> Result<PathBuf, Stri
 pub(crate) enum Role {
     Plugin,
     Companion,
+    /// Inside the plugin's data folder (`manifest::DataInstall`).
+    Data,
 }
 
 /// A member `safe_members` accepted: a regular file, extractable by exactly this name.
@@ -91,7 +93,17 @@ pub(crate) struct SafeMember {
 pub(crate) struct Wanted<'a> {
     pub plugins: &'a [String],
     pub companions: &'a [String],
+    /// A glob naming the plugin's data folder, whose regular files at any depth all come along.
+    pub data: Option<&'a str>,
     pub archive_size: u64,
+}
+
+/// The data folder `safe_members` kept, by its name in the archive.
+pub(crate) fn data_root(members: &[SafeMember]) -> Option<&str> {
+    members
+        .iter()
+        .find(|m| m.role == Role::Data)
+        .map(|m| m.root.as_str())
 }
 
 /// A plugin file or bundle directory the globs hit, `root` being its name in the archive.
@@ -217,6 +229,43 @@ pub(crate) fn safe_members(members: &[Member], wanted: &Wanted) -> Result<Vec<Sa
             return Err(format!("nothing in the archive matches {glob}"));
         }
     }
+    if let Some(glob) = wanted.data {
+        let mut root_found: Option<&str> = None;
+        for m in members {
+            // A strict prefix: the glob names the folder, never a file.
+            let Some(root) = prefixes(&m.path)
+                .filter(|p| p.len() < m.path.trim_end_matches('/').len())
+                .find(|p| glob_match(glob, p))
+            else {
+                if glob_match(glob, m.path.trim_end_matches('/')) && m.kind != MemberKind::Dir {
+                    return Err(format!("{:?} is not a folder", m.path));
+                }
+                continue;
+            };
+            match m.kind {
+                MemberKind::File => {}
+                MemberKind::Dir => continue,
+                MemberKind::Symlink | MemberKind::Other => {
+                    return Err(format!("{:?} is a link or device file", m.path));
+                }
+            }
+            match root_found {
+                Some(other) if other != root => {
+                    return Err(format!("{glob} matches two folders, {other} and {root}"));
+                }
+                _ => root_found = Some(root),
+            }
+            kept.push(SafeMember {
+                path: m.path.clone(),
+                size: m.size,
+                root: root.to_string(),
+                role: Role::Data,
+            });
+        }
+        if root_found.is_none() {
+            return Err(format!("nothing in the archive matches {glob}"));
+        }
+    }
 
     let mut seen = HashSet::new();
     kept.retain(|m| seen.insert(m.path.clone()));
@@ -224,7 +273,7 @@ pub(crate) fn safe_members(members: &[Member], wanted: &Wanted) -> Result<Vec<Sa
     // directory's (`extract_members`); the files inside a bundle come along with their
     // directory and may hold any characters the archive's format allows.
     for m in &kept {
-        let inside_bundle = m.role == Role::Plugin && m.path != m.root;
+        let inside_bundle = matches!(m.role, Role::Plugin | Role::Data) && m.path != m.root;
         let (name, what) = if inside_bundle {
             (&m.root, "a folder")
         } else {
@@ -271,6 +320,7 @@ fn extraction_names(members: &[SafeMember]) -> (Vec<String>, Vec<String>) {
     for hit in hits(members).into_iter().filter(|h| h.is_dir) {
         dirs.push(hit.root);
     }
+    dirs.extend(data_root(members).map(str::to_string));
     let mut files: Vec<String> = Vec::new();
     for m in members {
         let in_dir = dirs.iter().any(|d| {

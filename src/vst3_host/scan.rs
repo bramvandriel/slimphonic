@@ -200,14 +200,18 @@ unsafe fn class_has_event_input(
         return false;
     }
     let component_vtbl = &*(*(component_obj as *const *const IComponentVtbl));
-    if (component_vtbl.initialize)(component_obj, std::ptr::null_mut()) != K_RESULT_OK {
+    // A real context, as a load gives it: u-he's plugins dereference a null one and crash.
+    let host_app = super::host_objects::new_host_application_raw();
+    if (component_vtbl.initialize)(component_obj, host_app) != K_RESULT_OK {
         release(component_obj);
+        release(host_app);
         return false;
     }
     let has_event_in =
         (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT) > 0;
     (component_vtbl.terminate)(component_obj);
     release(component_obj);
+    release(host_app);
     has_event_in
 }
 

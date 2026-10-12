@@ -609,7 +609,8 @@ conversation, not ad hoc descriptions like "the left panel":
   then the user's generator clips, each with the ▦ glyph) and
   `Automation`) and Web (`ui/web_tab.rs`: the plugin
   catalogue, editor's picks first, "Show all" for the rest, a state
-  label per row). The Samples tab opens with a `Project` section (the
+  label per row; free closed-source entries carry a small "closed source" badge and, under
+  "Show all", sit in their own "Free (closed source)" group after the open-source ones). The Samples tab opens with a `Project` section (the
   project's sample clips, or "no project samples yet") above the filter
   box, then the libraries. `BROWSER_MIN_WIDTH` is measured, not guessed: the fit test
   (`tabs.rs`) checks the last tab's right edge fits at that width.
@@ -976,9 +977,12 @@ checks it; no egui anywhere in it, each file one concern:
   `PluginCategoryRow` (the curated categories, validated the same way: a bad key, an
   unknown category or a duplicate fails the manifest); `FormatAliases::alias` maps a key
   to its other format's key both ways (an id paired with several class ids is left out);
+  `License::kind` (`OpenSource` or `FreeClosedSource`, which has no `source`) and
+  `DataInstall` (`install.data`: a vendor data folder, `InstallTo::UHeData` only);
   embeds `catalog/linux.json` through `include_str!`.
 - `tools` — the only spawner of external programs, plus the pure
-  listing parsers; `MAX_LIST_ENTRIES` is 100 000 (Cardinal lists 57 220).
+  listing parsers; `MAX_LIST_ENTRIES` is 100 000 (Cardinal lists 57 220). A zip made on
+  Windows lists DOS attributes (`-rw----`, host `fat`/`ntf`): files or folders, never links.
 - `probe` — the `SLIMPHONIC_PROBE=<path>` child mode (run first in
   `main`, like `SLIMPHONIC_SMOKE`: no window, no audio, no settings;
   loads the file with the format's own `plugins_in_file`, prints one
@@ -998,7 +1002,12 @@ checks it; no egui anywhere in it, each file one concern:
   `Record` stored in settings. Never replaces a path the entry's record
   does not list; files are renamed into place, a bundle directory is
   swapped with `renameat2(RENAME_EXCHANGE)`; a plugin whose ids the
-  system already provides refuses with "installed by your system".
+  system already provides refuses with "installed by your system". A data-folder entry
+  (u-he) places the folder as `~/.u-he/<Name>` before the probe (the library writes into it
+  as it loads, through the passwd home whatever `$HOME` says), copies its `.so` to
+  `<Name>.clap` or into a `<Name>.vst3` bundle, records the folder in `Record::data_dirs`
+  (uninstall removes it, only directly inside `~/.u-he`), merges file by file on an update
+  (the user's presets stay) and refuses a folder it did not record.
 - `worker` — the thread installs run on: requests in, replies out, a
   panic is that job's failure, a dead thread respawns on the next send.
 - `images` — fetch, cache (32 MB) and decode a picture to RGBA on the
@@ -1006,8 +1015,8 @@ checks it; no egui anywhere in it, each file one concern:
 - `github` — the inspector's Refresh: two unauthenticated API calls,
   once per 24 h, session memory only.
 
-`catalog/linux.json` is the vendored manifest (46 entries, 20 editor's
-picks), synced from the catalogue repo (see "Established conventions").
+`catalog/linux.json` is the vendored manifest (56 entries, 23 editor's
+picks, 10 of them free closed source), synced from the catalogue repo (see "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
 is the second child mode beside `SLIMPHONIC_SMOKE`.
@@ -1907,9 +1916,9 @@ Letters are chronological. **Done** (`plans/done/`):
   lock; `restartComponent(kLatencyChanged)` triggers an immediate
   latency re-query (no activation cycle yet, `TODO(restart)`).
 - **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
-  catalogue of open-source plugins, installed into the user's own
+  catalogue of free plugins, installed into the user's own
   `~/.clap`/`~/.vst3` on their behalf (no root). **We link, never
-  redistribute**: every entry names its licence and source and points at
+  redistribute**: every entry names its licence (and source, when open) and points at
   the upstream release asset; an entry we may not fetch (Vital: download
   needs an account and the licence forbids redistribution; Vitalium: no
   binary release, distro packages only) is the generic `manual-link`
@@ -1964,7 +1973,30 @@ Added the same evening: a `manual-link` entry
   refuse as wildcards. The probe re-executes `/proc/self/exe`
   (`web_catalog/probe.rs`), not `current_exe()`, which reads "(deleted)"
   once a rebuild replaces the running binary and made a live install
-  fail.
+  fail. **Free closed source (2026-10-12, Bram):** the open-source-only rule is replaced by
+  this policy: free closed-source plugins (freeware, donationware) may be listed, marked by
+  `license.kind` `free-closed-source` (no `source`), shown with a "closed source" badge in
+  the picks and in their own "Free (closed source)" group under "Show all", the inspector
+  saying "Free, closed source; downloaded from <vendor> (<host>)". One-click install only
+  where the vendor offers a direct download (`install.kind` `vendor-download`, the same
+  pipeline and checks), else `manual-link`; vendor hosts are exact names in `ASSET_HOSTS`
+  (`tal-software.com`, `cdn1.resources.manda-audio.com`, `dl.u-he.com` and the hosts its
+  downloads redirect to, `uhe-dl.b-cdn.net` and `u-he.com`). The first batch: TAL's free
+  set (NoiseMaker, Filter-2, Reverb-4, Chorus-LX, Vocoder, Bitcrusher; unversioned URLs, so
+  `rolling_tag`), MT Power DrumKit 2 (VST3, donationware with a nag screen, so not a pick)
+  and u-he's Triple Cheese, Zebralette 3 and Podolski (picks; Triple Cheese and Podolski
+  ship no CLAP on Linux, so their VST3 goes in). u-he's tarballs hold the library inside a
+  data folder and an `install.sh` that copies to `~/.u-he/<Name>` and symlinks the library
+  into the plugin folders: `InstallTo::UHeData` does the copy itself, never the script,
+  never a link. The u-he plugins also exposed three VST3 host bugs, fixed with them: the
+  scan initialised a component with a null host context, the warm-up block passed null
+  parameter and event lists and every block a null `inputs` when no input bus is counted,
+  and `Event` was 56 bytes where the SDK's is 48, so `getEvent` overran the plugin's own
+  event (crash on the first note). Flechtwerk stays out (Bram). Open: MT Power DrumKit 2
+  installs, loads and docks, but rendered silence in every headless check (notes on MIDI
+  channels 1 and 10, transport playing, its editor open; it has eight stereo outputs, all
+  active by default, and reads only an index of its 100 MB `d.bin` at load); not yet heard
+  in the app.
 
 ## Established conventions
 

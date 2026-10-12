@@ -68,8 +68,8 @@ impl InspectorButton {
 }
 
 /// The buttons for this state, in order: the row menu's actions (derived from the same
-/// function, so the two never disagree), then Source, then Close.
-pub(super) fn inspector_buttons(status: &EntryStatus) -> Vec<InspectorButton> {
+/// function, so the two never disagree), then Source when there is source code, then Close.
+pub(super) fn inspector_buttons(status: &EntryStatus, has_source: bool) -> Vec<InspectorButton> {
     let mut out: Vec<InspectorButton> = row_actions(status)
         .into_iter()
         .map(|a| match a {
@@ -83,9 +83,31 @@ pub(super) fn inspector_buttons(status: &EntryStatus) -> Vec<InspectorButton> {
             RowAction::OpenHomepage => InspectorButton::Homepage,
         })
         .collect();
-    out.push(InspectorButton::Source);
+    if has_source {
+        out.push(InspectorButton::Source);
+    }
     out.push(InspectorButton::Close);
     out
+}
+
+/// "Free, closed source; downloaded from TAL Software (tal-software.com)": what a closed-source
+/// entry is, and whose server it comes from. `None` for open source.
+pub(super) fn closed_source_line(entry: &Entry) -> Option<String> {
+    if !entry.is_closed_source() {
+        return None;
+    }
+    let link_only = entry
+        .linux_install()
+        .is_some_and(|i| i.kind == crate::web_catalog::manifest::InstallKind::ManualLink);
+    let verb = if link_only {
+        "download it from"
+    } else {
+        "downloaded from"
+    };
+    Some(match entry.download_host() {
+        Some(host) => format!("Free, closed source; {verb} {} ({host})", entry.vendor),
+        None => format!("Free, closed source; {verb} {}", entry.vendor),
+    })
 }
 
 /// A stable window key per catalogue entry (`EditorWindow` keys are numbers).
@@ -279,6 +301,12 @@ fn draw_content(ui: &mut egui::Ui, entry: &Entry, status: &EntryStatus, extras: 
             clicks.open_license = true;
         }
     });
+    if let Some(line) = closed_source_line(entry) {
+        ui.horizontal_wrapped(|ui| {
+            super::web_tab::closed_source_badge(ui);
+            ui.label(line);
+        });
+    }
     field(ui, "Formats", formats_line(entry));
     if let Some(install) = entry.linux_install() {
         let mut parts = Vec::new();
@@ -403,7 +431,11 @@ fn run_button(ctx: &egui::Context, app: &mut SlimphonicApp, id: &str, button: In
     match button {
         InspectorButton::Close => app.web_tab.inspector = None,
         InspectorButton::Source => {
-            let url = app.web_catalog.catalog.entry(id).map(|e| e.source.clone());
+            let url = app
+                .web_catalog
+                .catalog
+                .entry(id)
+                .and_then(|e| e.source.clone());
             if let Some(Err(message)) = url.map(|u| open_url(ctx, &u)) {
                 app.status_message = Some(message);
             }
@@ -447,7 +479,7 @@ impl SlimphonicApp {
             github,
         };
         let status = row_status(&self.web_catalog, &id);
-        let buttons = inspector_buttons(&status);
+        let buttons = inspector_buttons(&status, entry.source.is_some());
         let running = matches!(&status, EntryStatus::Busy(job) if job.is_active());
         let mut clicked = None;
         let mut close = false;
@@ -507,6 +539,7 @@ mod tests {
             version: version.into(),
             files: Vec::new(),
             installed_at: 0,
+            data_dirs: Vec::new(),
         }
     }
 
@@ -521,9 +554,9 @@ mod tests {
             installed: &r,
             latest: "2",
         };
-        let job = |j: &JobState| inspector_buttons(&EntryStatus::Busy(j));
+        let job = |j: &JobState| inspector_buttons(&EntryStatus::Busy(j), true);
         let check = |status: &EntryStatus, head: &[InspectorButton]| {
-            let got = inspector_buttons(status);
+            let got = inspector_buttons(status, true);
             let (body, end) = got.split_at(got.len() - 2);
             assert_eq!(end, [Source, Close], "{status:?}");
             assert_eq!(body, head, "{status:?}");
@@ -557,6 +590,19 @@ mod tests {
         for ended in [JobState::Failed("x".into()), JobState::Cancelled] {
             assert_eq!(job(&ended), [Install, Dismiss, Homepage, Source, Close]);
         }
+    }
+
+    #[test]
+    fn a_closed_source_entry_says_so_and_has_no_source_button() {
+        let catalog = crate::web_catalog::manifest::Catalog::embedded(&mut Default::default());
+        let tal = catalog.entry("tal-noisemaker").unwrap();
+        assert_eq!(
+            closed_source_line(tal).unwrap(),
+            "Free, closed source; downloaded from TAL Software (tal-software.com)"
+        );
+        assert_eq!(closed_source_line(&first_entry()), None);
+        let buttons = inspector_buttons(&EntryStatus::NotInstalled, tal.source.is_some());
+        assert_eq!(buttons, [Install, Homepage, Close]);
     }
 
     #[test]
@@ -639,7 +685,7 @@ mod tests {
         let entry = first_entry();
         for (button, url) in [
             (Homepage, entry.homepage.clone()),
-            (Source, entry.source.clone()),
+            (Source, entry.source.clone().unwrap()),
         ] {
             let output = ctx.run(Default::default(), |ctx| {
                 run_button(ctx, &mut app, &entry.catalog_id, button)

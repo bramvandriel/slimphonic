@@ -137,11 +137,9 @@ impl Effect for Vst3Effect {
             num_samples: frame_count as i32,
             num_inputs: if self.stereo_in { 1 } else { 0 },
             num_outputs: 1,
-            inputs: if self.stereo_in {
-                &mut in_bus
-            } else {
-                std::ptr::null_mut()
-            },
+            // Never null, even with no input bus counted: u-he's plugins read `inputs[0]`
+            // whatever `num_inputs` says.
+            inputs: &mut in_bus,
             outputs: &mut out_bus,
             input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
                 as *mut c_void,

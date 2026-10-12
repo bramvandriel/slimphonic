@@ -4759,6 +4759,7 @@ mod plugin_visibility_tests {
             version: "1".into(),
             files: vec![(Format::Clap, "/home/u/.clap/plain.clap".into())],
             installed_at: 0,
+            data_dirs: Vec::new(),
         };
         app.web_catalog = crate::app_web_catalog::WebCatalog::for_tests(
             &["clap:org.a.editor", "ladspa:2601"],
@@ -5010,6 +5011,7 @@ mod plugin_visibility_tests {
                 PathBuf::from("/home/u/.vst3/X.vst3"),
             )],
             installed_at: 0,
+            data_dirs: Vec::new(),
         };
         let inside = PathBuf::from("/home/u/.vst3/X.vst3/Contents/x86_64-linux/X.so");
         assert!(record_in_use(&record, &[inside]));

@@ -94,6 +94,10 @@ pub(crate) struct Record {
     pub(crate) files: Vec<(crate::web_catalog::format::Format, PathBuf)>,
     /// Seconds since the Unix epoch.
     pub(crate) installed_at: u64,
+    /// Data folders placed beside the plugin (`~/.u-he/<Name>`); uninstall removes them too.
+    /// Absent from a record written before data folders existed.
+    #[serde(default)]
+    pub(crate) data_dirs: Vec<PathBuf>,
 }
 
 /// The Tracks pane's and Mixer's row sizes (plan

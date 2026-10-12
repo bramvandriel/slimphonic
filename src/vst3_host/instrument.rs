@@ -51,6 +51,7 @@ pub fn instantiate_instrument(
             has_event_in,
             out_l: vec![0.0; max_block],
             out_r: vec![0.0; max_block],
+            silent_in: vec![0.0; max_block],
             param_ids: parts.param_ids,
             in_flight: parts.params.in_flight(),
             params: parts.params,
@@ -90,6 +91,8 @@ pub struct Vst3Instrument {
     has_event_in: bool,
     out_l: Vec<f32>,
     out_r: Vec<f32>,
+    /// Both channels of the silent input bus `render` points `inputs` at.
+    silent_in: Vec<f32>,
     param_ids: Vec<u32>,
     /// See `Vst3Effect::params`.
     params: ParamMirror,
@@ -234,6 +237,14 @@ impl Instrument for Vst3Instrument {
             silence_flags: 0,
             channel_buffers32: out_ptrs.as_mut_ptr(),
         };
+        // Re-zeroed every block in case a plugin writes to its input.
+        self.silent_in[..frame_count].fill(0.0);
+        let mut in_ptrs = [self.silent_in.as_mut_ptr(); 2];
+        let mut in_bus = AudioBusBuffers {
+            num_channels: 2,
+            silence_flags: 3,
+            channel_buffers32: in_ptrs.as_mut_ptr(),
+        };
         let mut ctx = ProcessContext {
             sample_rate: self.sample_rate,
             ..Default::default()
@@ -245,7 +256,9 @@ impl Instrument for Vst3Instrument {
             num_samples: frame_count as i32,
             num_inputs: 0,
             num_outputs: 1,
-            inputs: std::ptr::null_mut(),
+            // Never null, even with no input bus counted: u-he's plugins read `inputs[0]`
+            // whatever `num_inputs` says.
+            inputs: &mut in_bus,
             outputs: &mut out_bus,
             input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
                 as *mut c_void,

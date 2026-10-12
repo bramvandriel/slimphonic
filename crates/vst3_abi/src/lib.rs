@@ -428,26 +428,28 @@ pub struct NoteOffEvent {
 }
 
 /// The real `Event::type` union has ten variants, some with pointer
-/// fields, so its alignment is 8. This host only writes `NoteOnEvent`
-/// (20 bytes) or `NoteOffEvent` (16) at offset 0, modeled as a
-/// right-sized `#[repr(C, align(8))]` byte buffer so `Event`'s layout
-/// gets the same padding the real union would.
+/// fields, so its alignment is 8; its largest, `NoteExpressionTextEvent`,
+/// is 24 bytes, so the union is too and `Event` 48. This host only writes
+/// `NoteOnEvent` (20 bytes) or `NoteOffEvent` (16) at offset 0, modeled as
+/// a `#[repr(C, align(8))]` byte buffer of exactly that size: `getEvent`
+/// writes a whole `Event` into the plugin's own, so a larger one overruns
+/// it (u-he's synths crashed on their first note when it was 32).
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct EventData {
-    pub bytes: [u8; 32],
+    pub bytes: [u8; 24],
 }
 
 impl EventData {
     pub fn note_on(e: NoteOnEvent) -> Self {
-        let mut d = EventData { bytes: [0; 32] };
-        // SAFETY: 20 bytes fit the 32-byte buffer and the alignment matches
+        let mut d = EventData { bytes: [0; 24] };
+        // SAFETY: 20 bytes fit the 24-byte buffer and the alignment matches
         // or exceeds `NoteOnEvent`'s.
         unsafe { std::ptr::write(d.bytes.as_mut_ptr() as *mut NoteOnEvent, e) };
         d
     }
     pub fn note_off(e: NoteOffEvent) -> Self {
-        let mut d = EventData { bytes: [0; 32] };
+        let mut d = EventData { bytes: [0; 24] };
         unsafe { std::ptr::write(d.bytes.as_mut_ptr() as *mut NoteOffEvent, e) };
         d
     }
@@ -864,6 +866,16 @@ mod plugin_factory2_tests {
         assert_eq!(std::mem::offset_of!(PClassInfo2, sub_categories), 120);
         // FUnknown's three, the factory's four, then `getClassInfo2`.
         assert_eq!(std::mem::size_of::<IPluginFactory2Vtbl>(), 8 * 8);
+    }
+
+    #[test]
+    fn event_matches_the_header() {
+        // busIndex, sampleOffset, ppqPosition, flags, type, then the 24-byte union at 24.
+        assert_eq!(std::mem::size_of::<EventData>(), 24);
+        assert_eq!(std::mem::offset_of!(Event, data), 24);
+        assert_eq!(std::mem::size_of::<Event>(), 48);
+        assert_eq!(std::mem::size_of::<NoteOnEvent>(), 20);
+        assert_eq!(std::mem::size_of::<NoteOffEvent>(), 16);
     }
 }
 

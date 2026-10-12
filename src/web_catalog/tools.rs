@@ -755,6 +755,17 @@ fn is_mode(token: &str) -> bool {
         && "-dlhcbps".contains(&token[..1])
 }
 
+/// zipinfo's host field for the archivers whose entries carry DOS attributes, not a Unix mode.
+const DOS_HOSTS: [&str; 2] = ["fat", "ntf"];
+
+/// zipinfo's DOS attributes: `-` or `d`, then six of `rwxahs-`.
+fn is_dos_mode(token: &str) -> bool {
+    token.len() == 7
+        && token.is_ascii()
+        && "-d".contains(&token[..1])
+        && token[1..].chars().all(|c| "rwxahs-".contains(c))
+}
+
 fn kind_of_mode(mode: &str) -> MemberKind {
     match mode.as_bytes()[0] {
         b'-' => MemberKind::File,
@@ -821,11 +832,15 @@ pub(crate) fn parse_unzip_list(text: &str) -> Vec<Member> {
         // zipinfo prints `?` for the type of an entry whose archiver stored no Unix file type
         // (Wolf Shaper's release zip): such an entry can't be a link or device, unzip writes
         // it as a plain file, or a directory when its name ends in `/`.
-        let Some(first) = line
-            .split_whitespace()
-            .next()
-            .filter(|t| is_mode(t) || is_mode(&t.replacen('?', "-", 1)))
-        else {
+        // A zip made on Windows (MT Power DrumKit's) lists DOS attributes instead of a Unix mode
+        // (`-rw----`, `drwx---`) with the host `fat` or `ntf`: those file systems have no
+        // links or devices, so the entry is a file, or a directory by its `d`.
+        let mut tokens = line.split_whitespace();
+        let Some(first) = tokens.next().filter(|t| {
+            is_mode(t)
+                || is_mode(&t.replacen('?', "-", 1))
+                || (is_dos_mode(t) && tokens.nth(1).is_some_and(|host| DOS_HOSTS.contains(&host)))
+        }) else {
             continue;
         };
         let Some((fields, rest)) = split_fields(line, 8) else {
@@ -837,6 +852,10 @@ pub(crate) fn parse_unzip_list(text: &str) -> Vec<Member> {
         let kind = match first.as_bytes()[0] {
             b'?' if rest.ends_with('/') => MemberKind::Dir,
             b'?' => MemberKind::File,
+            _ if is_dos_mode(first) => match first.as_bytes()[0] {
+                b'd' => MemberKind::Dir,
+                _ => MemberKind::File,
+            },
             _ => kind_of_mode(first),
         };
         members.push(Member {
