@@ -71,7 +71,13 @@ unsafe impl Send for Vst3Gui {}
 impl Drop for Vst3Gui {
     fn drop(&mut self) {
         unsafe {
+            // Before the lock: see `NativeGui::destroy`.
             self.destroy_view();
+        }
+        // The controller's teardown; see `VST3_ENTRY_LOCK`. Released before
+        // the `core` field drops, which takes it itself.
+        let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
+        unsafe {
             if let (Some(cc), Some(comp_c)) =
                 (self.controller_connection, self.component_connection)
             {
@@ -442,6 +448,11 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         false
     }
 
+    /// Not under `VST3_ENTRY_LOCK`: while its view is attached, a JUCE
+    /// plugin makes the attaching thread its message thread, so a load on
+    /// another thread, holding the lock, can be waiting in a
+    /// `MessageManagerLock` for this thread to release the view. The view is
+    /// never a module's last instance (`core` outlives it).
     fn destroy(&mut self) {
         unsafe { self.destroy_view() }
     }

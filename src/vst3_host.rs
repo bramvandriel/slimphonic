@@ -74,11 +74,23 @@ pub use scan::*;
 // closed once a plugin is instantiated (`ModuleExit` is never called
 // either).
 
-/// Serializes `ModuleEntry`/`GetPluginFactory`/`createInstance` across
-/// the process, the counterpart of `clap_host::CLAP_ENTRY_LOCK`: this
-/// host opens the same `.so` per call, and a third-party module's init
-/// builds process-wide static state. Never taken in `Drop` (which may
-/// run on the audio thread, and only makes per-instance vtable calls).
+/// Serializes, across the process, the calls that create a plugin's
+/// component and controller (`ModuleEntry`/`GetPluginFactory`/
+/// `createInstance`, in a load or a scan) and those that tear them down
+/// (`Vst3Core`'s and `Vst3Gui`'s `Drop`). The counterpart of
+/// `clap_host::CLAP_ENTRY_LOCK`: this host opens the same `.so` per call,
+/// and a module's init builds process-wide static state. The VST3 spec
+/// puts all of these on the one UI thread, and JUCE plugins depend on it:
+/// when a module's last instance goes, its shared message thread sets
+/// `quitMessagePosted` while it stops, and a `createInstance` on another
+/// thread in that window starts a new message thread under the same,
+/// never re-created `MessageManager`, whose posts are then all refused,
+/// so every later `MessageManagerLock` spins forever (Surge XT,
+/// `live_surge_xt_vst3_load_racing_the_last_drop_never_hangs`). The app
+/// does all of this on its GUI thread, where it is uncontended; the
+/// parallel test threads are what it orders. Not taken around an editor
+/// view (see `Vst3Gui`'s `NativeGui::destroy`), nor on the audio thread,
+/// which never creates or drops a plugin.
 static VST3_ENTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn c_str_from_bytes(bytes: &[u8]) -> String {
@@ -478,6 +490,158 @@ mod surge_xt_hosting_tests {
             peak = buffer.iter().fold(peak, |p, s| p.max(s.abs()));
         }
         assert!(peak > 0.0, "still sounding after the re-activation");
+    }
+
+    /// Runs `work` on its own thread and fails if it takes longer than
+    /// `secs`: a JUCE `MessageManagerLock` that can never be taken spins
+    /// forever rather than failing, so a hang has to be caught from outside.
+    fn within(secs: u64, what: &str, work: impl FnOnce() + Send + 'static) {
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            work();
+            let _ = done_tx.send(());
+        });
+        match done_rx.recv_timeout(std::time::Duration::from_secs(secs)) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("{what} hung for {secs} s")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("{what} panicked"),
+        }
+    }
+
+    /// Drives `instrument` with one held note and reports whether it sounded.
+    fn sounds(instrument: &mut dyn Instrument) -> bool {
+        let transport = TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            ..Default::default()
+        };
+        instrument.note_on(60, 100);
+        let mut heard = false;
+        for _ in 0..20 {
+            let mut buffer = vec![0.0f32; 512 * 2];
+            instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
+            heard |= buffer.iter().any(|s| s.abs() > 1e-6);
+        }
+        heard
+    }
+
+    /// The app's own lifecycle patterns, all on one thread as the app runs
+    /// them: the last instance of a JUCE module dropped (its message thread
+    /// and `ScopedJuceInitialiser_GUI` go with it), then a new one created
+    /// (a swapped instrument, a track removed and added again), a fresh scan
+    /// (which creates and drops a component per class) in between, either
+    /// half dropped last, and an editor view created and destroyed before the
+    /// drop. Every new instance must still load and sound.
+    #[test]
+    #[ignore = "needs Surge XT's VST3; run with --ignored"]
+    fn live_surge_xt_vst3_reloads_after_its_last_instance_drops_on_one_thread() {
+        within(180, "the single-threaded reload sequence", || {
+            use crate::plugin_gui::NativeGui;
+            for round in 0..3 {
+                invalidate_scan_cache();
+                let Some(info) = find_surge_instrument() else {
+                    eprintln!("skipping: no Surge XT VST3 instrument");
+                    return;
+                };
+                let effect_info = find_surge_effects();
+
+                // A swap: the old one goes, the new one loads.
+                let (mut first, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
+                assert!(sounds(first.as_mut()), "round {round}: first instance");
+                let gui = first
+                    .as_any_mut()
+                    .downcast_mut::<Vst3Instrument>()
+                    .unwrap()
+                    .take_gui_state()
+                    .unwrap();
+                // The GUI half last, as a hidden editor can outlive its track.
+                drop(first);
+                drop(gui);
+
+                let (mut second, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
+                assert!(
+                    sounds(second.as_mut()),
+                    "round {round}: after the last drop"
+                );
+                if let Some(mut gui) = second
+                    .as_any_mut()
+                    .downcast_mut::<Vst3Instrument>()
+                    .unwrap()
+                    .take_gui_state()
+                {
+                    if gui.supported() && gui.create(1.0).is_some() {
+                        gui.destroy();
+                    }
+                    drop(gui);
+                }
+                drop(second);
+
+                // Another module (Surge XT Effects) loaded and dropped between.
+                if let Some(effect_info) = &effect_info {
+                    let (effect, _) = instantiate(effect_info, 48_000, 512, None).unwrap();
+                    drop(effect);
+                }
+
+                // A rescan with no instance alive, then two at once.
+                invalidate_scan_cache();
+                let info = find_surge_instrument().expect("still scanned");
+                let (mut a, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
+                let (mut b, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
+                assert!(
+                    sounds(a.as_mut()) && sounds(b.as_mut()),
+                    "round {round}: a pair"
+                );
+                drop(a);
+                drop(b);
+            }
+        });
+    }
+
+    /// The race the parallel test suite used to hit about once in 20 runs,
+    /// aimed at: one thread drops the module's last instance while another
+    /// thread's load, held back behind `VST3_ENTRY_LOCK` (by a scan or
+    /// another plugin's load in the suite, by this test here), is let in at
+    /// a swept offset into that drop. JUCE 7's message thread is a
+    /// `SharedResourcePointer`: its last release starts `~MessageThread`,
+    /// which calls `stopDispatchLoop` (`quitMessagePosted = true`); a
+    /// `createInstance` arriving before the dropping component's own
+    /// `ScopedJuceInitialiser_GUI` is gone keeps the `MessageManager` alive
+    /// but starts a new message thread, and every later `MessageManagerLock`
+    /// spins forever because each post is refused. Passes only while a VST3
+    /// teardown is serialized with loads (`VST3_ENTRY_LOCK`).
+    #[test]
+    #[ignore = "needs Surge XT's VST3; run with --ignored"]
+    fn live_surge_xt_vst3_load_racing_the_last_drop_never_hangs() {
+        let Some(info) = find_surge_instrument() else {
+            eprintln!("skipping: no Surge XT VST3 instrument");
+            return;
+        };
+        within(600, "a load racing the last instance's drop", move || {
+            // How long a drop takes, to sweep the release across it.
+            let (probe, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
+            let started = std::time::Instant::now();
+            drop(probe);
+            let drop_us = started.elapsed().as_micros().max(1) as u64;
+            let mut rng = xorshift::XorShift64Star::new(7);
+            let (mut last, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
+            for _ in 0..60 {
+                let entry = VST3_ENTRY_LOCK.lock_ignore_poison();
+                let info = info.clone();
+                let loader =
+                    std::thread::spawn(move || instantiate_instrument(&info, 48_000, 512, None));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                let dropper = std::thread::spawn(move || drop(last));
+                let offset_us = rng.next_u64() % (drop_us + drop_us / 4);
+                std::thread::sleep(std::time::Duration::from_micros(offset_us));
+                drop(entry);
+                dropper.join().unwrap();
+                last = loader.join().unwrap().unwrap().0;
+            }
+            drop(last);
+        });
     }
 
     /// The `Vst3Core` split: the main-thread half serializes state and

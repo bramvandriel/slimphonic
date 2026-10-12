@@ -204,6 +204,9 @@ impl Vst3Core {
 
 impl Drop for Vst3Core {
     fn drop(&mut self) {
+        // The component's release can end the module's last instance; see
+        // `VST3_ENTRY_LOCK`.
+        let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
         unsafe {
             set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
             release(self.processor_obj);

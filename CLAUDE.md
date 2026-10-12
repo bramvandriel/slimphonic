@@ -137,7 +137,14 @@ instead of SDK crates) exist specifically to keep that true.
     library opener (`plugin_library.rs`). Hosts both effects and instruments (note-on/
     off, pitch bend via `IMidiMapping`), same-or-split processor/
     controller classes (connected through `IConnectionPoint` when
-    split), one main stereo bus. Native GUI embedding (`IPlugView`, X11
+    split), one main stereo bus. Creating a component/controller and
+    tearing one down (`Vst3Core`'s and `Vst3Gui`'s `Drop`) both run under
+    `VST3_ENTRY_LOCK`, the spec's one-UI-thread rule made structural: a
+    JUCE plugin whose last instance drops on one thread while another
+    thread's `createInstance` starts spins in `MessageManagerLock` forever
+    (`live_surge_xt_vst3_load_racing_the_last_drop_never_hangs`); editor
+    views stay outside it (an attached JUCE view makes its thread JUCE's
+    message thread). Native GUI embedding (`IPlugView`, X11
     XEmbed; its `Linux::IRunLoop` is the shared `plugin_run_loop.rs`,
     woken by `fd_waker.rs`, with no fd poll interval) through `Vst3Gui`,
     the VST3 half of `plugin_gui::NativeGui`
