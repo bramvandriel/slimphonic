@@ -600,11 +600,12 @@ mod linux {
                 }
             }
             if let Some(waker) = self.waker.as_mut() {
-                if waker.rearm() == crate::fd_waker::Rearm::GaveUp {
+                if waker.rearm() == crate::fd_waker::Rearm::BackedOff {
                     eprintln!(
                         "Slimphonic: plugin GUI companion {:#x}: its X11 connection stays \
-                         readable; grabbed keys now wait for the next frame",
-                        self.win_id
+                         readable; woken for it at most every {} ms until it drains",
+                        self.win_id,
+                        crate::fd_waker::BACKOFF_INTERVAL.as_millis()
                     );
                 }
             }

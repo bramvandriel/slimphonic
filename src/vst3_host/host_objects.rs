@@ -823,7 +823,8 @@ unsafe extern "C" fn rl_register_timer(
         let Some(outer) = run_loop_on_main_thread(this, "IRunLoop::registerTimer") else {
             return K_RESULT_FALSE;
         };
-        let interval = std::time::Duration::from_millis(milliseconds.max(1));
+        // The run loop clamps the period (`plugin_run_loop::MIN_TIMER_PERIOD`).
+        let interval = std::time::Duration::from_millis(milliseconds);
         if outer.services.add_timer(handler, interval).is_err() {
             return K_RESULT_FALSE;
         }

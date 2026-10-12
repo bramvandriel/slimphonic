@@ -94,7 +94,12 @@ instead of SDK crates) exist specifically to keep that true.
     process-wide epoll thread over `dup`s of those fds, one-shot (rearmed
     once the GUI thread has serviced the fd, so a level-triggered fd wakes
     at most once per frame), wakes as a whole capped at 60 Hz, and an fd
-    still ready after 50 services in a row given up on: never at the
+    still ready after 50 services in a row backed off to one wake per
+    100 ms until it drains (busy-but-drained and never-drained look the
+    same; neither stops being serviced); a registered fd is polled
+    through that `dup`, and its number checked against it (`kcmp`), so a
+    closed and reused number reads as closed; timers clamp to 16 ms for
+    both formats (`plugin_run_loop::MIN_TIMER_PERIOD`): never at the
     display's rate just because a GUI is open; a closed
     editor is only hidden, never destroyed, so it reopens as the same
     GUI however long it was away, `hidden_editor_live` checking that

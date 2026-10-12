@@ -256,37 +256,52 @@ pub(super) static HOST_GUI: ClapHostGui = ClapHostGui {
     closed: host_gui_closed,
 };
 
+// clap.timer-support (`[main-thread]`): the run loop clamps the period
+// (`plugin_run_loop::MIN_TIMER_PERIOD`). Guarded: a panic here must not
+// unwind into the plugin.
 unsafe extern "C" fn host_register_timer(
     host: *const ClapHost,
     period_ms: u32,
     timer_id_out: *mut u32,
 ) -> bool {
-    let Some(state) = main_thread_state(host, "clap_host_timer_support.register_timer") else {
-        return false;
-    };
-    if timer_id_out.is_null() {
-        return false;
-    }
-    // "30 Hz should be allowed" per spec; shorter periods clamp to our
-    // polling granularity.
-    let period = std::time::Duration::from_millis(period_ms.max(16) as u64);
-    let id = state.next_timer_id;
-    if state.run_loop.add_timer(id, period).is_err() {
-        return false;
-    }
-    state.next_timer_id = state.next_timer_id.wrapping_add(1).max(1);
-    *timer_id_out = id;
-    if crate::embedded_gui::debug_enabled() {
-        let name = ClapHostData::of(host).log_name.as_str();
-        eprintln!("[gui] {name}: registered timer {id} every {period_ms} ms");
-    }
-    true
+    clap_abi::ffi_guard(false, || {
+        let Some(state) = main_thread_state(host, "clap_host_timer_support.register_timer") else {
+            return false;
+        };
+        if timer_id_out.is_null() {
+            return false;
+        }
+        let period = std::time::Duration::from_millis(u64::from(period_ms));
+        let id = state.next_timer_id;
+        if state.run_loop.add_timer(id, period).is_err() {
+            return false;
+        }
+        state.next_timer_id = state.next_timer_id.wrapping_add(1).max(1);
+        *timer_id_out = id;
+        if crate::embedded_gui::debug_enabled() {
+            let name = ClapHostData::of(host).log_name.as_str();
+            stderr_line(format_args!(
+                "[gui] {name}: registered timer {id} every {period_ms} ms"
+            ));
+        }
+        true
+    })
 }
 unsafe extern "C" fn host_unregister_timer(host: *const ClapHost, timer_id: u32) -> bool {
-    let Some(state) = main_thread_state(host, "clap_host_timer_support.unregister_timer") else {
-        return false;
-    };
-    state.run_loop.remove_timers(timer_id) > 0
+    clap_abi::ffi_guard(false, || {
+        let Some(state) = main_thread_state(host, "clap_host_timer_support.unregister_timer")
+        else {
+            return false;
+        };
+        state.run_loop.remove_timers(timer_id) > 0
+    })
+}
+
+/// One line to stderr from inside a host callback: unlike `eprintln!`, a
+/// closed stderr (EPIPE) is ignored instead of panicking.
+fn stderr_line(line: std::fmt::Arguments) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport {
     register_timer: host_register_timer,
@@ -302,10 +317,10 @@ static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport {
 /// Logs a refused fd registration (main thread: may print).
 unsafe fn log_fd_refusal(host: *const ClapHost, call: &str, fd: i32, why: Refused) {
     let data = ClapHostData::of(host);
-    eprintln!(
+    stderr_line(format_args!(
         "[clap] {}: posix-fd-support {call}(fd {fd}) refused: {why:?}",
         data.log_name.as_str()
-    );
+    ));
 }
 
 unsafe extern "C" fn host_register_fd(host: *const ClapHost, fd: i32, flags: u32) -> bool {
@@ -317,7 +332,9 @@ unsafe extern "C" fn host_register_fd(host: *const ClapHost, fd: i32, flags: u32
             Ok(()) => {
                 if crate::embedded_gui::debug_enabled() {
                     let name = ClapHostData::of(host).log_name.as_str();
-                    eprintln!("[gui] {name}: registered fd {fd} (flags {flags:#x})");
+                    stderr_line(format_args!(
+                        "[gui] {name}: registered fd {fd} (flags {flags:#x})"
+                    ));
                 }
                 true
             }
@@ -919,11 +936,11 @@ unsafe fn note_unoffered(host: *const ClapHost, id: &[u8]) {
         return;
     }
     if std::thread::current().id() == data.thread_check.main_thread_id {
-        eprintln!(
+        stderr_line(format_args!(
             "[clap] {} asked for host extension {}, not offered",
             data.log_name.as_str(),
             String::from_utf8_lossy(id)
-        );
+        ));
         #[cfg(test)]
         UNOFFERED_LINES.with(|n| n.set(n.get() + 1));
         return;
@@ -953,13 +970,15 @@ pub(super) unsafe extern "C" fn clap_host_get_extension(
     if id.is_null() {
         return std::ptr::null();
     }
-    // Bounded: no id this host offers is anywhere near that long.
-    let id = crate::plugin_log::bounded_c_bytes(id);
-    let ext = offered_extension(id);
-    if ext.is_null() {
-        note_unoffered(host, id);
-    }
-    ext
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        // Bounded: no id this host offers is anywhere near that long.
+        let id = crate::plugin_log::bounded_c_bytes(id);
+        let ext = offered_extension(id);
+        if ext.is_null() {
+            note_unoffered(host, id);
+        }
+        ext
+    })
 }
 
 /// The host extension answering `id`, null if this host doesn't offer it.

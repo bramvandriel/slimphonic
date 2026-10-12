@@ -31,6 +31,10 @@ pub(crate) const MAX_FDS: usize = 64;
 pub(crate) const MAX_TIMERS: usize = 256;
 /// Due timers fired per service; any beyond fire on the next one.
 const DUE_PER_SERVICE: usize = 16;
+/// The shortest timer period, for both formats: timers fire from the GUI's
+/// frame, so a shorter one would only ask for a frame more often than the
+/// display shows one (CLAP's spec asks that 30 Hz be allowed; this is 60).
+pub(crate) const MIN_TIMER_PERIOD: Duration = Duration::from_millis(16);
 
 /// What an fd is watched for, and what happened to it: CLAP's
 /// `clap_posix_fd_flags_t` bits, which this module uses for both formats.
@@ -94,8 +98,10 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
 
     // ---- timers --------------------------------------------------------
 
-    /// Registers a timer due every `period`, first `period` from now.
+    /// Registers a timer due every `period` (at least `MIN_TIMER_PERIOD`),
+    /// first one period from now.
     pub(crate) fn add_timer(&mut self, key: T, period: Duration) -> Result<(), Refused> {
+        let period = period.max(MIN_TIMER_PERIOD);
         if self.timers.len() >= MAX_TIMERS {
             return Err(Refused::Full);
         }
@@ -265,7 +271,9 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
     /// Polls every registered fd once (no wait) and calls `fire(key, fd,
     /// flags)` for each that is ready, `flags` being what happened (`FD_*`;
     /// an error or hang-up is always reported as `FD_ERROR`). An fd that
-    /// was closed behind the loop's back is reported once as an error and
+    /// was closed behind the loop's back (or closed, and its number reused:
+    /// a watched fd is polled through the waker's `dup`, and its number
+    /// checked against it) is reported once as an error and
     /// dropped, then handed to `dropped(key)` (VST3 releases the handler
     /// the registration held). Afterwards every watch the waker fired is
     /// rearmed. Returns how many handlers were called.
@@ -280,26 +288,43 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
         if (*this).fds.is_empty() {
             return 0;
         }
-        let mut keys: [Option<F>; MAX_FDS] = [None; MAX_FDS];
+        let mut keys: [Option<(F, RawFd)>; MAX_FDS] = [None; MAX_FDS];
         let mut polled = [libc::pollfd {
             fd: -1,
             events: 0,
             revents: 0,
         }; MAX_FDS];
+        // Numbers the plugin closed (and maybe reused) behind our back.
+        let mut stale = [false; MAX_FDS];
         let mut count = 0;
         for entry in (*this).fds.iter().take(MAX_FDS) {
-            keys[count] = Some(entry.key);
+            keys[count] = Some((entry.key, entry.fd));
+            // Our `dup` when watched: the plugin's number may have been
+            // closed and reused, and then names something else, which is
+            // reported as closed. `poll` skips the negative fd.
+            let fd = match &entry.watch {
+                Some(watch) if !watch.still_names(entry.fd) => {
+                    stale[count] = true;
+                    -1
+                }
+                Some(watch) => watch.dup_fd(),
+                None => entry.fd,
+            };
             polled[count] = libc::pollfd {
-                fd: entry.fd,
+                fd,
                 events: poll_events(entry.interest),
                 revents: 0,
             };
             count += 1;
         }
         let mut called = 0;
-        if libc::poll(polled.as_mut_ptr(), count as libc::nfds_t, 0) > 0 {
+        let ready = libc::poll(polled.as_mut_ptr(), count as libc::nfds_t, 0) > 0;
+        for (pfd, _) in polled.iter_mut().zip(stale).filter(|(_, stale)| *stale) {
+            pfd.revents = libc::POLLNVAL;
+        }
+        if ready || stale.contains(&true) {
             for (key, pfd) in keys[..count].iter().zip(&polled[..count]) {
-                let Some(key) = *key else { continue };
+                let Some((key, fd)) = *key else { continue };
                 if pfd.revents == 0 {
                     continue;
                 }
@@ -307,7 +332,7 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
                 let Some(interest) = (*this)
                     .fds
                     .iter()
-                    .find(|e| e.key == key && e.fd == pfd.fd)
+                    .find(|e| e.key == key && e.fd == fd)
                     .map(|e| e.interest)
                 else {
                     continue;
@@ -318,12 +343,12 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
                     eprintln!(
                         "[plugin] {}: fd {} was closed while registered; dropped",
                         (*this).label,
-                        pfd.fd
+                        fd
                     );
-                    (*this).remove_fd(key, pfd.fd);
+                    (*this).remove_fd(key, fd);
                 }
                 if flags != 0 {
-                    fire(key, pfd.fd, flags);
+                    fire(key, fd, flags);
                     called += 1;
                 }
                 // After its last call: the handler stays alive for it.
@@ -337,19 +362,20 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
     }
 
     /// Rearms every watch the waker fired since the last service; logs an
-    /// fd it gave up on.
+    /// fd whose wakes it backs off.
     fn rearm_watches(&mut self) {
         for entry in &mut self.fds {
             let Some(watch) = entry.watch.as_mut() else {
                 continue;
             };
-            if watch.rearm() == Rearm::GaveUp {
+            if watch.rearm() == Rearm::BackedOff {
                 eprintln!(
                     "[plugin] {}: fd {} stays ready after being serviced {} times in a row; \
-                     no longer woken for it",
+                     woken for it at most every {} ms until it drains",
                     self.label,
                     entry.fd,
-                    crate::fd_waker::UNDRAINED_LIMIT
+                    crate::fd_waker::UNDRAINED_LIMIT,
+                    crate::fd_waker::BACKOFF_INTERVAL.as_millis()
                 );
             }
         }
@@ -450,7 +476,7 @@ mod tests {
                 .unwrap();
         }
         let ptr = run_loop.as_ptr();
-        let later = Instant::now() + Duration::from_millis(5);
+        let later = Instant::now() + MIN_TIMER_PERIOD + Duration::from_millis(5);
         let mut fired = Vec::new();
         unsafe {
             Loop::service_timers(ptr, later, |key| {
@@ -557,6 +583,64 @@ mod tests {
         assert_eq!(calls, [1]);
         assert!(!run_loop.borrow().has_fds());
         close(&[a_read, a_write, b_read, b_write]);
+    }
+
+    /// A period below `MIN_TIMER_PERIOD` (VST3 asks for as little as 1 ms,
+    /// CLAP for anything) is clamped to it, the same for both formats.
+    #[test]
+    fn timer_periods_are_clamped_once_for_both_formats() {
+        let mut run_loop = Loop::new();
+        run_loop.add_timer(1, Duration::from_millis(1)).unwrap();
+        run_loop.add_timer(2, Duration::ZERO).unwrap();
+        run_loop.add_timer(3, Duration::from_millis(40)).unwrap();
+        let periods: Vec<_> = run_loop.timers.iter().map(|t| t.period).collect();
+        assert_eq!(
+            periods,
+            [
+                MIN_TIMER_PERIOD,
+                MIN_TIMER_PERIOD,
+                Duration::from_millis(40)
+            ]
+        );
+    }
+
+    /// A watched fd is polled through the waker's `dup`. When the plugin
+    /// closes its number and the number comes back as another file
+    /// (without unregistering), the handler is told once that the fd is
+    /// gone, never about the new file's readiness, and the number can be
+    /// registered again.
+    #[test]
+    fn a_reused_fd_number_is_reported_closed_not_polled() {
+        let run_loop = RefCell::new(Loop::new());
+        run_loop
+            .borrow_mut()
+            .set_waker(Arc::new(|| {}), "test plugin");
+        let (read, write) = pipe();
+        let (other_read, other_write) = pipe();
+        run_loop.borrow_mut().add_fd(4, read, FD_READ).unwrap();
+        assert!(run_loop.borrow().fds[0].watch.is_some(), "watched");
+        let ptr = run_loop.as_ptr();
+        let mut calls = Vec::new();
+
+        unsafe { libc::write(write, b"x".as_ptr().cast(), 1) };
+        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f)), |_| {}) };
+        assert_eq!(calls, [(4, read, FD_READ)], "polled through the dup");
+        calls.clear();
+
+        // `read` now names the other pipe, which is readable; the first
+        // pipe is drained, so only a stale poll could report a read.
+        let mut buf = [0u8; 8];
+        unsafe { libc::read(read, buf.as_mut_ptr().cast(), buf.len()) };
+        assert_eq!(unsafe { libc::dup2(other_read, read) }, read);
+        unsafe { libc::write(other_write, b"x".as_ptr().cast(), 1) };
+        let mut dropped = Vec::new();
+        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f)), |k| dropped.push(k)) };
+        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f)), |_| {}) };
+        assert_eq!(calls, [(4, read, FD_ERROR)]);
+        assert_eq!(dropped, [4]);
+        assert!(!run_loop.borrow().has_fds());
+        assert_eq!(run_loop.borrow_mut().add_fd(4, read, FD_READ), Ok(()));
+        close(&[read, write, other_read, other_write]);
     }
 
     /// An fd that is no longer open is reported once as an error and

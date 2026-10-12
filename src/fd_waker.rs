@@ -15,17 +15,26 @@
 //! watched again until the GUI thread has serviced it and called
 //! `FdWatch::rearm`, so a level-triggered fd wakes the app at most once
 //! per GUI frame, and wakes as a whole come at most at 60 Hz
-//! (`MIN_WAKE_INTERVAL`). An fd still ready at `UNDRAINED_LIMIT` rearms in a row
-//! (its owner never reads it, or it hung up) is not rearmed again: the
-//! GUI then services it only on frames that happen anyway, and the caller
-//! logs it once.
+//! (`MIN_WAKE_INTERVAL`). An fd still ready at `UNDRAINED_LIMIT` rearms in
+//! a row is backed off, not dropped: its owner may never read it (or it
+//! hung up), or it may be busy but drained each time and ready again by the
+//! rearm, and the two look the same from here. A backed-off fd still wakes
+//! the app, at most once per `BACKOFF_INTERVAL`, so it keeps being serviced
+//! with no other frames coming; the first rearm that finds it drained ends
+//! the backoff.
 
 use std::os::fd::RawFd;
 use std::sync::Arc;
 
-/// Rearms in a row at which the fd was still ready: past this, its owner
-/// isn't draining it and the waker stops waking for it.
+/// Rearms in a row at which the fd was still ready: from then on its wakes
+/// are backed off to one per `BACKOFF_INTERVAL` until it drains.
 pub(crate) const UNDRAINED_LIMIT: u32 = 50;
+
+/// The shortest gap between two wakes for a backed-off fd: the GUI's idle
+/// service cadence for plugins (`app_plugin_host::PLUGIN_SERVICE_INTERVAL`),
+/// so a plugin whose fd never reads as drained still has its handler run
+/// ten times a second, and costs no more frames than an idle loaded plugin.
+pub(crate) const BACKOFF_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// The shortest gap between two repaints the waker asks for. Every wake is
 /// a whole app frame, and a plugin whose GUI posts to its own fd for every
@@ -46,12 +55,14 @@ pub(crate) struct Interest {
 pub(crate) enum Rearm {
     /// Watched again.
     Armed,
-    /// It hadn't fired since the last rearm (still watched), or the waker
-    /// already gave up on it: nothing to do.
+    /// It hadn't fired since the last rearm (still watched), or it couldn't
+    /// be watched again (the next rearm tries again): nothing to do.
     Unchanged,
-    /// Still ready at `UNDRAINED_LIMIT` rearms in a row: no longer watched.
-    /// Returned once, for the caller's log line.
-    GaveUp,
+    /// Watched again, but still ready at `UNDRAINED_LIMIT` rearms in a row:
+    /// from now on it wakes at most once per `BACKOFF_INTERVAL` until a
+    /// rearm finds it drained. Returned once per such episode, for the
+    /// caller's log line.
+    BackedOff,
 }
 
 /// Sets the context whose root viewport a wake repaints. Without one a
@@ -93,6 +104,7 @@ mod imp {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Mutex;
+    use std::time::Instant;
 
     pub(super) static REPAINT: Mutex<Option<eframe::egui::Context>> = Mutex::new(None);
 
@@ -102,6 +114,10 @@ mod imp {
     struct Entry {
         notify: Arc<dyn Fn() + Send + Sync>,
         armed: Arc<AtomicBool>,
+        /// Set by the owner's `rearm` while the fd is backed off.
+        backed_off: Arc<AtomicBool>,
+        /// When `notify` last ran (waker thread only, under the lock).
+        last_notify: Option<Instant>,
     }
 
     struct Waker {
@@ -137,10 +153,28 @@ mod imp {
 
     fn run(waker: &'static Waker) {
         let mut events = [libc::epoll_event { events: 0, u64: 0 }; 32];
-        let mut last_repaint: Option<std::time::Instant> = None;
+        let mut last_repaint: Option<Instant> = None;
+        // Backed-off fds that fired too soon after their last wake: their
+        // token and when to notify. Only this thread touches it.
+        let mut deferred: Vec<(u64, Instant)> = Vec::new();
         loop {
+            let timeout_ms = deferred
+                .iter()
+                .map(|&(_, due)| due)
+                .min()
+                .map_or(-1, |due| {
+                    // Rounded up: waking a millisecond early would only loop
+                    // back here.
+                    let wait = due.saturating_duration_since(Instant::now());
+                    wait.as_micros().div_ceil(1000).min(i32::MAX as u128) as i32
+                });
             let n = unsafe {
-                libc::epoll_wait(waker.epoll, events.as_mut_ptr(), events.len() as i32, -1)
+                libc::epoll_wait(
+                    waker.epoll,
+                    events.as_mut_ptr(),
+                    events.len() as i32,
+                    timeout_ms,
+                )
             };
             if n < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
@@ -151,16 +185,41 @@ mod imp {
             }
             let mut woke = false;
             {
-                let entries = waker.entries.lock_ignore_poison();
+                let mut entries = waker.entries.lock_ignore_poison();
+                let now = Instant::now();
                 for event in &events[..n as usize] {
                     let token = event.u64;
                     // Gone: it was dropped after this event was queued.
-                    if let Some(entry) = entries.get(&token) {
-                        entry.armed.store(false, Ordering::Release);
+                    let Some(entry) = entries.get_mut(&token) else {
+                        continue;
+                    };
+                    entry.armed.store(false, Ordering::Release);
+                    let held_until = entry
+                        .last_notify
+                        .filter(|_| entry.backed_off.load(Ordering::Acquire))
+                        .map(|at| at + BACKOFF_INTERVAL)
+                        .filter(|&due| due > now);
+                    match held_until {
+                        Some(due) => deferred.push((token, due)),
+                        None => {
+                            entry.last_notify = Some(now);
+                            (entry.notify)();
+                            woke = true;
+                        }
+                    }
+                }
+                deferred.retain(|&(token, due)| {
+                    if due > now {
+                        return true;
+                    }
+                    // A watch dropped meanwhile is simply forgotten.
+                    if let Some(entry) = entries.get_mut(&token) {
+                        entry.last_notify = Some(now);
                         (entry.notify)();
                         woke = true;
                     }
-                }
+                    false
+                });
             }
             if woke {
                 // At most one wake per `MIN_WAKE_INTERVAL`: waiting here
@@ -172,7 +231,7 @@ mod imp {
                         std::thread::sleep(MIN_WAKE_INTERVAL - since);
                     }
                 }
-                last_repaint = Some(std::time::Instant::now());
+                last_repaint = Some(Instant::now());
                 REPAINTS.fetch_add(1, Ordering::Relaxed);
                 if let Some(ctx) = REPAINT.lock_ignore_poison().as_ref() {
                     // Not `request_repaint_of`: egui answers a zero-delay
@@ -218,8 +277,10 @@ mod imp {
         /// Cleared by the waker thread when it fires (it is then not
         /// watched until `rearm`).
         armed: Arc<AtomicBool>,
+        /// Shared with the waker thread: at most one wake per
+        /// `BACKOFF_INTERVAL` while set.
+        backed_off: Arc<AtomicBool>,
         undrained: u32,
-        gave_up: bool,
     }
 
     pub(super) fn watch(
@@ -237,11 +298,14 @@ mod imp {
         }
         let token = waker.next_token.fetch_add(1, Ordering::Relaxed);
         let armed = Arc::new(AtomicBool::new(true));
+        let backed_off = Arc::new(AtomicBool::new(false));
         waker.entries.lock_ignore_poison().insert(
             token,
             Entry {
                 notify,
                 armed: armed.clone(),
+                backed_off: backed_off.clone(),
+                last_notify: None,
             },
         );
         let mut event = libc::epoll_event {
@@ -258,8 +322,8 @@ mod imp {
             fd: dup,
             interest,
             armed,
+            backed_off,
             undrained: 0,
-            gave_up: false,
         })
     }
 
@@ -267,7 +331,7 @@ mod imp {
         /// Watches the fd again after a wake, once its owner has serviced
         /// it (GUI thread). Cheap when it hasn't fired: one atomic load.
         pub(crate) fn rearm(&mut self) -> Rearm {
-            if self.gave_up || self.armed.load(Ordering::Acquire) {
+            if self.armed.load(Ordering::Acquire) {
                 return Rearm::Unchanged;
             }
             let mut pfd = libc::pollfd {
@@ -276,11 +340,13 @@ mod imp {
                 revents: 0,
             };
             let still_ready = unsafe { libc::poll(&mut pfd, 1, 0) } > 0 && pfd.revents != 0;
-            self.undrained = if still_ready { self.undrained + 1 } else { 0 };
-            if self.undrained >= UNDRAINED_LIMIT {
-                self.gave_up = true;
-                return Rearm::GaveUp;
-            }
+            self.undrained = if still_ready {
+                self.undrained.saturating_add(1)
+            } else {
+                0
+            };
+            let backing_off = self.undrained >= UNDRAINED_LIMIT;
+            let was_backed_off = self.backed_off.swap(backing_off, Ordering::AcqRel);
             let Some(waker) = waker() else {
                 return Rearm::Unchanged;
             };
@@ -289,14 +355,66 @@ mod imp {
                 events: epoll_events(self.interest),
                 u64: self.token,
             };
-            unsafe { libc::epoll_ctl(waker.epoll, libc::EPOLL_CTL_MOD, self.fd, &mut event) };
-            Rearm::Armed
+            if unsafe { libc::epoll_ctl(waker.epoll, libc::EPOLL_CTL_MOD, self.fd, &mut event) }
+                != 0
+            {
+                // Not watched: the next rearm tries again.
+                self.armed.store(false, Ordering::Release);
+                return Rearm::Unchanged;
+            }
+            if backing_off && !was_backed_off {
+                Rearm::BackedOff
+            } else {
+                Rearm::Armed
+            }
         }
 
-        /// Whether the waker gave up on this fd (`Rearm::GaveUp`).
+        /// Whether wakes for this fd are backed off (`Rearm::BackedOff`).
         #[cfg(test)]
-        pub(crate) fn gave_up(&self) -> bool {
-            self.gave_up
+        pub(crate) fn backed_off(&self) -> bool {
+            self.backed_off.load(Ordering::Acquire)
+        }
+
+        /// Our `dup` of the watched fd: what `plugin_run_loop` polls, so a
+        /// number the owner closed and something else reused is never
+        /// polled in its place.
+        pub(crate) fn dup_fd(&self) -> RawFd {
+            self.fd
+        }
+
+        /// Whether `fd` (the owner's number) still names the open file this
+        /// watch duplicated: `false` once the owner closed it, or closed it
+        /// and the number was reused. `kcmp` compares the open file
+        /// descriptions themselves (an eventfd reusing an eventfd's number
+        /// shares its inode, which `fstat` would miss); without `kcmp`
+        /// (seccomp, a kernel built without it) device and inode decide.
+        pub(crate) fn still_names(&self, fd: RawFd) -> bool {
+            const KCMP_FILE: libc::c_long = 0;
+            let pid = libc::c_long::from(unsafe { libc::getpid() });
+            let order = unsafe {
+                libc::syscall(
+                    libc::SYS_kcmp,
+                    pid,
+                    pid,
+                    KCMP_FILE,
+                    libc::c_long::from(fd),
+                    libc::c_long::from(self.fd),
+                )
+            };
+            if order >= 0 {
+                return order == 0;
+            }
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EBADF) {
+                return false;
+            }
+            let identity = |fd: RawFd| {
+                let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+                (unsafe { libc::fstat(fd, st.as_mut_ptr()) } == 0).then(|| {
+                    let st = unsafe { st.assume_init() };
+                    (st.st_dev, st.st_ino)
+                })
+            };
+            matches!((identity(fd), identity(self.fd)), (Some(a), Some(b)) if a == b)
         }
     }
 
@@ -342,8 +460,14 @@ mod imp {
             Rearm::Unchanged
         }
         #[cfg(test)]
-        pub(crate) fn gave_up(&self) -> bool {
+        pub(crate) fn backed_off(&self) -> bool {
             false
+        }
+        pub(crate) fn dup_fd(&self) -> RawFd {
+            -1
+        }
+        pub(crate) fn still_names(&self, _fd: RawFd) -> bool {
+            true
         }
     }
 }
@@ -431,11 +555,60 @@ mod tests {
         }
     }
 
+    /// Wakes `watch` up to `UNDRAINED_LIMIT` times, `service` running before
+    /// each rearm the way the GUI's service would, until the rearm reports
+    /// the backoff.
+    fn back_off(watch: &mut FdWatch, count: &AtomicUsize, mut service: impl FnMut()) {
+        for wake in 1..UNDRAINED_LIMIT as usize {
+            assert!(reaches(count, wake), "wake {wake}");
+            service();
+            assert_eq!(watch.rearm(), Rearm::Armed, "wake {wake}");
+        }
+        assert!(reaches(count, UNDRAINED_LIMIT as usize));
+        service();
+        assert_eq!(watch.rearm(), Rearm::BackedOff);
+        assert!(watch.backed_off());
+    }
+
+    /// Services `watch` (`service`, then a rearm) on every wake for
+    /// `window`; returns the times the wakes were seen, and the wake count
+    /// it serviced last.
+    fn serve_for(
+        watch: &mut FdWatch,
+        count: &AtomicUsize,
+        window: Duration,
+        mut service: impl FnMut(),
+    ) -> (Vec<Instant>, usize) {
+        let mut seen = count.load(Ordering::SeqCst);
+        let mut wakes = Vec::new();
+        let end = Instant::now() + window;
+        while Instant::now() < end {
+            let now = count.load(Ordering::SeqCst);
+            if now > seen {
+                seen = now;
+                wakes.push(Instant::now());
+                service();
+                assert_ne!(watch.rearm(), Rearm::BackedOff, "reported once per episode");
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (wakes, seen)
+    }
+
+    /// The shortest gap between two of `wakes`.
+    fn shortest_gap(wakes: &[Instant]) -> Duration {
+        wakes
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .min()
+            .unwrap_or(Duration::MAX)
+    }
+
     /// An fd its owner never drains wakes once per rearm until
-    /// `UNDRAINED_LIMIT` rearms in a row found it still ready; then the
-    /// waker gives up, once, and stops waking for it.
+    /// `UNDRAINED_LIMIT` rearms in a row found it still ready; from then on
+    /// it is not dropped but wakes at most once per `BACKOFF_INTERVAL`.
     #[test]
-    fn an_undrained_fd_is_given_up_after_the_limit() {
+    fn an_undrained_fd_backs_off_to_the_capped_rate() {
         let (read, write) = pipe();
         let (count, notify) = counter();
         let mut watch = watch(
@@ -448,20 +621,96 @@ mod tests {
         )
         .expect("watched");
         write_byte(write);
-        for wake in 1..UNDRAINED_LIMIT as usize {
-            assert!(reaches(&count, wake), "wake {wake}");
-            assert_eq!(watch.rearm(), Rearm::Armed);
-        }
-        assert!(reaches(&count, UNDRAINED_LIMIT as usize));
-        assert_eq!(watch.rearm(), Rearm::GaveUp);
-        assert!(watch.gave_up());
-        assert_eq!(watch.rearm(), Rearm::Unchanged, "reported once");
-        std::thread::sleep(Duration::from_millis(20));
-        assert_eq!(count.load(Ordering::SeqCst), UNDRAINED_LIMIT as usize);
+        back_off(&mut watch, &count, || {});
+        let (wakes, _) = serve_for(&mut watch, &count, Duration::from_millis(650), || {});
+        assert!(
+            (3..=7).contains(&wakes.len()),
+            "{} wakes in 650 ms",
+            wakes.len()
+        );
+        assert!(
+            shortest_gap(&wakes) >= BACKOFF_INTERVAL - Duration::from_millis(5),
+            "{:?}",
+            shortest_gap(&wakes)
+        );
         drop(watch);
         unsafe {
             libc::close(read);
             libc::close(write);
+        }
+    }
+
+    /// An fd that is busy but drained by every service, and ready again by
+    /// the rearm, looks undrained: it backs off, and keeps being woken at
+    /// the backed-off rate (each wake drains what came). Once a rearm finds
+    /// it drained, the backoff ends and new data wakes it at once.
+    #[test]
+    fn a_busy_but_drained_fd_keeps_being_serviced_then_recovers() {
+        let (read, write) = pipe();
+        let (count, notify) = counter();
+        let mut watch = watch(
+            read,
+            Interest {
+                read: true,
+                write: false,
+            },
+            notify,
+        )
+        .expect("watched");
+        // Each service drains, and more data lands before the rearm.
+        let busy = || {
+            drain(read);
+            write_byte(write);
+        };
+        write_byte(write);
+        back_off(&mut watch, &count, busy);
+        let (wakes, serviced) = serve_for(&mut watch, &count, Duration::from_millis(650), busy);
+        assert!(wakes.len() >= 3, "still serviced: {} wakes", wakes.len());
+        assert!(
+            shortest_gap(&wakes) >= BACKOFF_INTERVAL - Duration::from_millis(5),
+            "{:?}",
+            shortest_gap(&wakes)
+        );
+
+        // Quiet: the next service drains it and nothing more comes.
+        assert!(reaches(&count, serviced + 1));
+        drain(read);
+        assert_eq!(watch.rearm(), Rearm::Armed);
+        assert!(!watch.backed_off(), "drained: back to normal");
+        let at = Instant::now();
+        write_byte(write);
+        assert!(reaches(&count, serviced + 2));
+        assert!(
+            at.elapsed() < BACKOFF_INTERVAL / 2,
+            "woken at once, not held back: {:?}",
+            at.elapsed()
+        );
+        drop(watch);
+        unsafe {
+            libc::close(read);
+            libc::close(write);
+        }
+    }
+
+    /// `still_names`: the owner's number names the watched file until it is
+    /// closed, or replaced by another file under the same number.
+    #[test]
+    fn still_names_follows_the_owners_number() {
+        let (read, write) = pipe();
+        let (other_read, other_write) = pipe();
+        let (_, notify) = counter();
+        let watch = watch(read, Interest::default(), notify).expect("watched");
+        assert!(watch.still_names(read));
+        assert!(!watch.still_names(other_read), "another file");
+        // The number now names the other pipe.
+        assert_eq!(unsafe { libc::dup2(other_read, read) }, read);
+        assert!(!watch.still_names(read), "reused number");
+        drop(watch);
+        unsafe {
+            libc::close(read);
+            libc::close(write);
+            libc::close(other_read);
+            libc::close(other_write);
         }
     }
 
