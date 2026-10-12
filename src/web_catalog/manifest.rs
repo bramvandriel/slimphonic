@@ -31,8 +31,9 @@ const MAX_ARCHIVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 ///   test is what catches a new one.
 /// - Free closed-source vendors with a direct download: TAL, MeldaProduction's CDN (MT Power
 ///   DrumKit), and u-he, whose `dl.u-he.com` links redirect through its CDN pull zone
-///   (`uhe-dl.b-cdn.net`) and, for some files, on to `u-he.com/downloads/`.
-pub(crate) const ASSET_HOSTS: [&str; 8] = [
+///   (`uhe-dl.b-cdn.net`) and, for some files, on to `u-he.com/downloads/`; Auburn Sounds
+///   (Graillon), only under `www.` (the bare name redirects there).
+pub(crate) const ASSET_HOSTS: [&str; 9] = [
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
@@ -41,6 +42,7 @@ pub(crate) const ASSET_HOSTS: [&str; 8] = [
     "dl.u-he.com",
     "uhe-dl.b-cdn.net",
     "u-he.com",
+    "www.auburnsounds.com",
 ];
 
 const EMBEDDED: &str = include_str!("../../catalog/linux.json");
@@ -1124,7 +1126,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 57);
+        assert_eq!(catalog.plugins.len(), 58);
         assert_eq!(catalog.hidden.len(), 32);
         let picks = catalog
             .plugins
@@ -1193,7 +1195,8 @@ mod tests {
                 "mt-power-drumkit",
                 "triplecheese",
                 "zebralette3",
-                "podolski"
+                "podolski",
+                "graillon"
             ]
         );
         for e in catalog.plugins.iter().filter(|e| e.is_closed_source()) {
@@ -1355,6 +1358,7 @@ mod tests {
             "https://tal-software.com/downloads/plugins/x.zip",
             "https://cdn1.resources.manda-audio.com/DOWNLOADS/x.zip",
             "https://dl.u-he.com/releases/x.tar.xz",
+            "https://www.auburnsounds.com/downloads/x.zip",
         ] {
             check(|e| {
                 closed_source(e);
@@ -1366,6 +1370,7 @@ mod tests {
             "https://evil.tal-software.com/x.zip",
             "https://tal-software.com.evil.example/x.zip",
             "http://dl.u-he.com/x.tar.xz",
+            "https://auburnsounds.com/downloads/x.zip",
         ] {
             assert!(
                 check(|e| {

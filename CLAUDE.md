@@ -1034,8 +1034,8 @@ checks it; no egui anywhere in it, each file one concern:
 - `github` — the inspector's Refresh: two unauthenticated API calls,
   once per 24 h, session memory only.
 
-`catalog/linux.json` is the vendored manifest (57 entries, 23 editor's
-picks, 10 of them free closed source), synced from the catalogue repo (see "Established conventions").
+`catalog/linux.json` is the vendored manifest (58 entries, 23 editor's
+picks; 11 entries free closed source), synced from the catalogue repo (see "Established conventions").
 `ui/web_tab.rs` draws the rows and applies their actions through
 `WebCatalog`; `ui/web_inspector.rs` is the inspector. `SLIMPHONIC_PROBE`
 is the second child mode beside `SLIMPHONIC_SMOKE`.
@@ -2007,7 +2007,7 @@ Added the same evening: a `manual-link` entry
   where the vendor offers a direct download (`install.kind` `vendor-download`, the same
   pipeline and checks), else `manual-link`; vendor hosts are exact names in `ASSET_HOSTS`
   (`tal-software.com`, `cdn1.resources.manda-audio.com`, `dl.u-he.com` and the hosts its
-  downloads redirect to, `uhe-dl.b-cdn.net` and `u-he.com`). The first batch: TAL's free
+  downloads redirect to, `uhe-dl.b-cdn.net` and `u-he.com`; `www.auburnsounds.com`). The first batch: TAL's free
   set (NoiseMaker, Filter-2, Reverb-4, Chorus-LX, Vocoder, Bitcrusher; unversioned URLs, so
   `rolling_tag`), MT Power DrumKit 2 (VST3, donationware with a nag screen, so not a pick)
   and u-he's Triple Cheese, Zebralette 3 and Podolski (picks; Triple Cheese and Podolski
@@ -2022,7 +2022,10 @@ Added the same evening: a `manual-link` entry
   installs, loads and docks, but rendered silence in every headless check (notes on MIDI
   channels 1 and 10, transport playing, its editor open; it has eight stereo outputs, all
   active by default, and reads only an index of its 100 MB `d.bin` at load); not yet heard
-  in the app.
+  in the app. Graillon 3 (Auburn Sounds' free edition, 2026-10-12, not a pick): a direct,
+  versioned zip from `www.auburnsounds.com`; its CLAP is an effect (`audio-effect`,
+  `pitch-correction`), but its VST3 has an event input, so the scan files that one under
+  Instruments; its MIDI-driven correction waits for MIDI into effects.
 
 ## Established conventions
 
