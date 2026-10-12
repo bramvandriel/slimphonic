@@ -8,8 +8,7 @@
 //! (`SlimphonicApp::drain_plugin_log`); `LogReporter` decides what reaches
 //! the status bar, everything goes to stderr.
 
-use std::cell::UnsafeCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use rt_handoff::BoundedMpsc;
 use std::time::{Duration, Instant};
 
 /// Queue slots; a power of two (the index is masked).
@@ -48,6 +47,7 @@ impl LogName {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Entry {
     severity: i32,
     name: LogName,
@@ -56,98 +56,35 @@ struct Entry {
     truncated: bool,
 }
 
-struct Slot {
-    /// Vyukov's bounded-queue sequence: `== position` when free for the
-    /// producer claiming `position`, `== position + 1` once written.
-    sequence: AtomicUsize,
-    entry: UnsafeCell<Entry>,
-}
-
-/// A bounded multi-producer queue of log entries (Vyukov's array queue):
-/// producers claim a slot with one compare-exchange and publish it with a
-/// release store, so any number of threads may log at once and none ever
-/// waits on another. Built `const`, so the process-wide instance is a
-/// plain static with nothing to initialise at runtime.
+/// A bounded multi-producer queue of log entries
+/// (`rt_handoff::BoundedMpsc`): any number of threads may log at once and
+/// none ever waits on another. Built `const`, so the process-wide instance
+/// is a plain static with nothing to initialise at runtime.
 pub(crate) struct LogQueue {
-    slots: [Slot; CAPACITY],
-    enqueue_pos: AtomicUsize,
-    dequeue_pos: AtomicUsize,
-    dropped: AtomicUsize,
+    entries: BoundedMpsc<Entry, CAPACITY>,
 }
-
-// SAFETY: a slot's entry is written only by the producer that claimed it
-// and read only by the consumer that claimed it, each ordered by the
-// slot's `sequence` (release store, acquire load).
-unsafe impl Sync for LogQueue {}
 
 impl LogQueue {
     pub(crate) const fn new() -> Self {
-        let mut slots = [const {
-            Slot {
-                sequence: AtomicUsize::new(0),
-                entry: UnsafeCell::new(Entry {
-                    severity: 0,
-                    name: LogName {
-                        bytes: [0; MAX_NAME_BYTES],
-                        len: 0,
-                    },
-                    msg: [0; MAX_MESSAGE_BYTES],
-                    len: 0,
-                    truncated: false,
-                }),
-            }
-        }; CAPACITY];
-        let mut i = 0;
-        while i < CAPACITY {
-            slots[i].sequence = AtomicUsize::new(i);
-            i += 1;
-        }
         Self {
-            slots,
-            enqueue_pos: AtomicUsize::new(0),
-            dequeue_pos: AtomicUsize::new(0),
-            dropped: AtomicUsize::new(0),
+            entries: BoundedMpsc::new(),
         }
     }
 
     /// Copies `msg` in (truncated to `MAX_MESSAGE_BYTES`); `false`, and
-    /// counted, when the queue is full. Wait-free apart from the claim's
-    /// retry loop, allocation-free, lock-free: safe on the audio thread.
+    /// counted, when the queue is full. Allocation-free and lock-free: safe
+    /// on the audio thread.
     pub(crate) fn push(&self, severity: i32, name: &LogName, msg: &[u8]) -> bool {
-        let mut pos = self.enqueue_pos.load(Ordering::Relaxed);
-        loop {
-            let slot = &self.slots[pos % CAPACITY];
-            let seq = slot.sequence.load(Ordering::Acquire);
-            let diff = seq as isize - pos as isize;
-            if diff == 0 {
-                match self.enqueue_pos.compare_exchange_weak(
-                    pos,
-                    pos + 1,
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                ) {
-                    Ok(_) => {
-                        // SAFETY: this producer alone owns the slot until
-                        // the release store below.
-                        let entry = unsafe { &mut *slot.entry.get() };
-                        let len = msg.len().min(MAX_MESSAGE_BYTES);
-                        entry.severity = severity;
-                        entry.name = *name;
-                        entry.msg[..len].copy_from_slice(&msg[..len]);
-                        entry.len = len;
-                        entry.truncated = len < msg.len();
-                        slot.sequence.store(pos + 1, Ordering::Release);
-                        return true;
-                    }
-                    Err(actual) => pos = actual,
-                }
-            } else if diff < 0 {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
-                return false;
-            } else {
-                pos = self.enqueue_pos.load(Ordering::Relaxed);
-            }
-        }
+        let len = msg.len().min(MAX_MESSAGE_BYTES);
+        let mut entry = Entry {
+            severity,
+            name: *name,
+            msg: [0; MAX_MESSAGE_BYTES],
+            len,
+            truncated: len < msg.len(),
+        };
+        entry.msg[..len].copy_from_slice(&msg[..len]);
+        self.entries.try_push(entry)
     }
 
     /// Queues the warning for a `[main-thread]` host callback (`what`,
@@ -165,39 +102,14 @@ impl LogQueue {
 
     /// The oldest entry, if any. GUI thread.
     pub(crate) fn pop(&self) -> Option<LogMessage> {
-        let mut pos = self.dequeue_pos.load(Ordering::Relaxed);
-        loop {
-            let slot = &self.slots[pos % CAPACITY];
-            let seq = slot.sequence.load(Ordering::Acquire);
-            let diff = seq as isize - (pos + 1) as isize;
-            if diff == 0 {
-                match self.dequeue_pos.compare_exchange_weak(
-                    pos,
-                    pos + 1,
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                ) {
-                    Ok(_) => {
-                        // SAFETY: published by the acquire load above, and
-                        // this consumer alone owns it until the store below.
-                        let entry = unsafe { &*slot.entry.get() };
-                        let message = LogMessage::from_entry(entry);
-                        slot.sequence.store(pos + CAPACITY, Ordering::Release);
-                        return Some(message);
-                    }
-                    Err(actual) => pos = actual,
-                }
-            } else if diff < 0 {
-                return None;
-            } else {
-                pos = self.dequeue_pos.load(Ordering::Relaxed);
-            }
-        }
+        self.entries
+            .pop()
+            .map(|entry| LogMessage::from_entry(&entry))
     }
 
     /// Messages dropped on a full queue since the last call.
     pub(crate) fn take_dropped(&self) -> usize {
-        self.dropped.swap(0, Ordering::Relaxed)
+        self.entries.take_dropped()
     }
 }
 

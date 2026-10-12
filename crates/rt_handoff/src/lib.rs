@@ -3,11 +3,15 @@
 //! audio side:
 //! - [`Mailbox`] hands over owned values (a new sample, a new list) and
 //!   hands the replaced ones back to be freed elsewhere;
-//! - [`SpscRing`] streams `f32` samples one way.
+//! - [`SpscRing`] streams `f32` samples one way;
+//! - [`BoundedMpsc`] queues `Copy` items from any number of threads, dropping
+//!   (and counting) on a full queue instead of waiting.
 
+mod bounded_mpsc;
 mod mailbox;
 mod spsc_ring;
 
+pub use bounded_mpsc::BoundedMpsc;
 pub use mailbox::Mailbox;
 pub use spsc_ring::SpscRing;
 

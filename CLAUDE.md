@@ -920,8 +920,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   own voice architecture.
 - `rt_handoff` — wait-free handoff to the audio thread with no
   allocation or deallocation there: `Mailbox<T>` (owned values in, the
-  replaced ones handed back to be freed elsewhere) and `SpscRing` (the
-  `f32` sample ring the input capture and preview streams use).
+  replaced ones handed back to be freed elsewhere), `SpscRing` (the
+  `f32` sample ring the input capture and preview streams use) and
+  `BoundedMpsc<T: Copy, N>` (pushes from any thread, a full queue drops
+  and counts; `plugin_log.rs`'s queue is built on it).
 - `sample_asset` — `SampleAsset` plus its non-destructive edit list
   (trim/gain/fade/loop-points) — what the Sampler/Recorder/wave editor
   UI all actually edit.
