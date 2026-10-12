@@ -609,6 +609,7 @@ pub(super) struct HostFrameObj {
     /// name; `plugin_log::GLOBAL_LOG` outside tests.
     pub(super) log_queue: &'static crate::plugin_log::LogQueue,
     log_name: crate::plugin_log::LogName,
+    warned: crate::plugin_callback_guard::WarnedCallbacks,
 }
 
 /// A frame whose ready fds set `ATTENTION_FD` on `readouts`, so the GUI's
@@ -636,6 +637,7 @@ pub(super) fn new_host_frame_raw(
         main_thread: std::thread::current().id(),
         log_queue: &crate::plugin_log::GLOBAL_LOG,
         log_name: crate::plugin_log::LogName::new(plugin_name),
+        warned: crate::plugin_callback_guard::WarnedCallbacks::new(),
     });
     Box::into_raw(obj) as *mut c_void
 }
@@ -759,10 +761,13 @@ unsafe fn run_loop_on_main_thread<'a>(
     }
     // Only fields fixed at construction are read before the check: the
     // main thread may hold the frame mutably right now.
-    if std::thread::current().id() != (*outer).main_thread {
-        (*outer)
-            .log_queue
-            .warn_off_main_thread(&(*outer).log_name, what);
+    let gate = crate::plugin_callback_guard::ThreadGate {
+        main: (*outer).main_thread,
+        log: (*outer).log_queue,
+        name: &(*outer).log_name,
+        warned: &(*outer).warned,
+    };
+    if !gate.check(what) {
         return None;
     }
     Some(&mut *outer)

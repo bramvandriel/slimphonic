@@ -2,6 +2,7 @@
 //! logged once per instance and id.
 
 use super::*;
+use crate::plugin_callback_guard::OnceSet;
 
 /// How many distinct unoffered ids one instance logs; a plugin asking
 /// for more is not logged further.
@@ -10,19 +11,18 @@ const UNOFFERED_SLOTS: usize = 32;
 /// the main thread), so one plugin can't crowd out others' warnings.
 const MAX_QUEUED_UNOFFERED: u32 = 4;
 
-/// The ids a plugin asked for that this host doesn't offer, as nonzero
-/// 64-bit hashes in a fixed table of atomics. `get_extension` is
-/// `[thread-safe]` and plugins call it from `process()`, so recording an
-/// ask neither allocates nor locks. A hash collision only costs a line.
+/// The ids a plugin asked for that this host doesn't offer. `get_extension`
+/// is `[thread-safe]` and plugins call it from `process()`, so recording an
+/// ask neither allocates nor locks (`OnceSet`).
 pub(super) struct UnofferedAsks {
-    seen: [AtomicU64; UNOFFERED_SLOTS],
+    seen: OnceSet<UNOFFERED_SLOTS>,
     queued: std::sync::atomic::AtomicU32,
 }
 
 impl UnofferedAsks {
     pub(super) fn new() -> Self {
         Self {
-            seen: std::array::from_fn(|_| AtomicU64::new(0)),
+            seen: OnceSet::new(),
             queued: std::sync::atomic::AtomicU32::new(0),
         }
     }
@@ -30,24 +30,8 @@ impl UnofferedAsks {
     /// Records `id`; `true` the first time it is asked for (and the table
     /// had room).
     fn first_ask(&self, id: &[u8]) -> bool {
-        let hash = id_hash(id);
-        for slot in &self.seen {
-            match slot.compare_exchange(0, hash, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return true,
-                Err(existing) if existing == hash => return false,
-                Err(_) => {}
-            }
-        }
-        false
+        self.seen.first(id)
     }
-}
-
-/// FNV-1a, never 0 (an empty slot).
-fn id_hash(id: &[u8]) -> u64 {
-    let hash = id.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    });
-    hash.max(1)
 }
 
 #[cfg(test)]
