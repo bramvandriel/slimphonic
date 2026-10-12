@@ -142,8 +142,13 @@ unsafe extern "C" fn bs_query_interface(
     _iid: *const TUid,
     obj: *mut *mut c_void,
 ) -> TResult {
-    *obj = std::ptr::null_mut();
-    K_NO_INTERFACE
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if obj.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        *obj = std::ptr::null_mut();
+        K_NO_INTERFACE
+    })
 }
 unsafe extern "C" fn bs_add_ref(_this: *mut c_void) -> u32 {
     1
@@ -157,17 +162,22 @@ unsafe extern "C" fn bs_read(
     num_bytes: i32,
     num_bytes_read: *mut i32,
 ) -> TResult {
-    let s = &mut *(this as *mut MemBStreamObj);
-    let remaining = s.data.len().saturating_sub(s.pos);
-    let n = (num_bytes.max(0) as usize).min(remaining);
-    if n > 0 {
-        std::ptr::copy_nonoverlapping(s.data.as_ptr().add(s.pos), buffer as *mut u8, n);
-    }
-    s.pos += n;
-    if !num_bytes_read.is_null() {
-        *num_bytes_read = n as i32;
-    }
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if buffer.is_null() && num_bytes > 0 {
+            return K_INVALID_ARGUMENT;
+        }
+        let s = &mut *(this as *mut MemBStreamObj);
+        let remaining = s.data.len().saturating_sub(s.pos);
+        let n = (num_bytes.max(0) as usize).min(remaining);
+        if n > 0 {
+            std::ptr::copy_nonoverlapping(s.data.as_ptr().add(s.pos), buffer as *mut u8, n);
+        }
+        s.pos += n;
+        if !num_bytes_read.is_null() {
+            *num_bytes_read = n as i32;
+        }
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn bs_write(
     this: *mut c_void,
@@ -175,44 +185,53 @@ unsafe extern "C" fn bs_write(
     num_bytes: i32,
     num_bytes_written: *mut i32,
 ) -> TResult {
-    let s = &mut *(this as *mut MemBStreamObj);
-    let n = num_bytes.max(0) as usize;
-    if n > 0 {
-        let src = std::slice::from_raw_parts(buffer as *const u8, n);
-        if s.pos + n > s.data.len() {
-            s.data.resize(s.pos + n, 0);
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if buffer.is_null() && num_bytes > 0 {
+            return K_INVALID_ARGUMENT;
         }
-        s.data[s.pos..s.pos + n].copy_from_slice(src);
-    }
-    s.pos += n;
-    if !num_bytes_written.is_null() {
-        *num_bytes_written = n as i32;
-    }
-    K_RESULT_OK
+        let s = &mut *(this as *mut MemBStreamObj);
+        let n = num_bytes.max(0) as usize;
+        if n > 0 {
+            let src = std::slice::from_raw_parts(buffer as *const u8, n);
+            if s.pos + n > s.data.len() {
+                s.data.resize(s.pos + n, 0);
+            }
+            s.data[s.pos..s.pos + n].copy_from_slice(src);
+        }
+        s.pos += n;
+        if !num_bytes_written.is_null() {
+            *num_bytes_written = n as i32;
+        }
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn bs_seek(this: *mut c_void, pos: i64, mode: i32, result: *mut i64) -> TResult {
-    let s = &mut *(this as *mut MemBStreamObj);
-    let new_pos = match mode {
-        0 => pos,                       // kIBSeekSet
-        1 => s.pos as i64 + pos,        // kIBSeekCur
-        2 => s.data.len() as i64 + pos, // kIBSeekEnd
-        _ => return K_INVALID_ARGUMENT,
-    };
-    if new_pos < 0 {
-        return K_INVALID_ARGUMENT;
-    }
-    s.pos = new_pos as usize;
-    if !result.is_null() {
-        *result = s.pos as i64;
-    }
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        let s = &mut *(this as *mut MemBStreamObj);
+        let new_pos = match mode {
+            0 => pos,                       // kIBSeekSet
+            1 => s.pos as i64 + pos,        // kIBSeekCur
+            2 => s.data.len() as i64 + pos, // kIBSeekEnd
+            _ => return K_INVALID_ARGUMENT,
+        };
+        if new_pos < 0 {
+            return K_INVALID_ARGUMENT;
+        }
+        s.pos = new_pos as usize;
+        if !result.is_null() {
+            *result = s.pos as i64;
+        }
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn bs_tell(this: *mut c_void, pos: *mut i64) -> TResult {
-    let s = &*(this as *mut MemBStreamObj);
-    if !pos.is_null() {
-        *pos = s.pos as i64;
-    }
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        let s = &*(this as *mut MemBStreamObj);
+        if !pos.is_null() {
+            *pos = s.pos as i64;
+        }
+        K_RESULT_OK
+    })
 }
 
 pub(super) static MEM_BSTREAM_VTBL: IBStreamVtbl = IBStreamVtbl {

@@ -731,6 +731,22 @@ pub struct IHostApplication {
     pub vtbl: *const IHostApplicationVtbl,
 }
 
+/// `IPlugInterfaceSupport` (`ivstpluginterfacesupport.h`): the host object a
+/// plugin asks, through the `IHostApplication` context, which interfaces
+/// this host implements.
+pub const IID_IPLUG_INTERFACE_SUPPORT: TUid = tuid(0x4FB58B9E, 0x9EAA4E0F, 0xAB361C1C, 0xCCB56FEA);
+
+#[repr(C)]
+pub struct IPlugInterfaceSupportVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// `kResultTrue` when the host implements the interface, else
+    /// `kResultFalse`.
+    pub is_plug_interface_supported: unsafe extern "C" fn(*mut c_void, *const TUid) -> TResult,
+}
+
 // IMessage / IAttributeList / IConnectionPoint (`ivstmessage.h`): how a
 // split controller and processor find each other and pass values once
 // connected. `IMessage`/`IAttributeList` are host-implemented (created

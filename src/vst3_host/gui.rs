@@ -26,6 +26,8 @@ pub(crate) struct Vst3Gui {
     /// Parallel to `controls`: the controller's own `ParamID` for each,
     /// what `performEdit`/`getParamNormalized` address by.
     pub(super) param_ids: Vec<u32>,
+    /// `param_ids` reversed: an edit names its parameter by id.
+    pub(super) param_index_by_id: std::collections::HashMap<u32, usize>,
     pub(super) controls: Vec<EffectControl>,
     /// Host -> editor mirror: the value each control held as of the
     /// last `setParamNormalized` push, so `pump` only pushes changes.
@@ -183,12 +185,11 @@ impl Vst3Gui {
     }
 
     /// Runs `load` (a host-initiated `setState`/`setComponentState` on this
-    /// plugin) with the plugin's own dirty signal ignored. `setDirty` is
-    /// only queued by the handler and counted when drained, so the queue
-    /// is drained before the flag clears: a `setDirty` the load raised is
-    /// applied (and ignored) while the flag is still set, one raised
-    /// later is counted. Nothing calls it yet (the state loads today run
-    /// in `load.rs` before the handler is installed); V1/V2 do.
+    /// plugin) with the plugin's own dirty signal ignored: the handler
+    /// checks the flag when `setDirty` and `performEdit` arrive, so a
+    /// signal the load raised never counts. Edits already queued are
+    /// drained before it clears. Nothing calls it yet (the state loads
+    /// today run in `load.rs` before the handler is installed); V2 does.
     #[allow(dead_code)]
     pub(crate) fn while_host_loads_state<R>(&mut self, load: impl FnOnce(&mut Self) -> R) -> R {
         let readouts = self.readouts.clone();
@@ -201,52 +202,58 @@ impl Vst3Gui {
     }
 
     /// Editor -> host, the eager path: drains `HostComponentHandlerObj`'s
-    /// pending edits, applying each to the matching control (by
-    /// `ParamID`) or, for `restartComponent(kParamValuesChanged)`,
+    /// edit queue and restart flags (written from any thread), applying
+    /// each edit to the matching control (by `ParamID`) or, for
+    /// `restartComponent(kParamValuesChanged)` or a queue that overflowed,
     /// re-reading every control fresh from the controller. See
     /// `plans/20260920.Vst3Gui.md`'s "Parameters, both directions".
     unsafe fn apply_pending_component_edits(&mut self) {
-        let pending =
-            std::mem::take(&mut (*(self.host_handler_ptr as *mut HostComponentHandlerObj)).pending);
-        let mut resync_all = false;
-        for edit in pending {
-            if let PendingComponentEditKind::Restart(flags) = edit.kind {
-                if flags & RESTART_PARAM_VALUES_CHANGED != 0 {
-                    resync_all = true;
-                }
-                // TODO(restart): the spec asks the host to deactivate and
-                // reactivate the component for a latency change; this only
-                // re-queries it (and so re-applies compensation). Full
-                // restart handling is its own piece of work.
-                if flags & RESTART_LATENCY_CHANGED != 0 {
-                    self.latency_dirty = true;
-                }
-                continue;
-            }
-            if let PendingComponentEditKind::SetDirty = edit.kind {
-                self.readouts.mark_state_dirty_from_plugin();
-                continue;
-            }
-            let Some(index) = self.param_ids.iter().position(|&id| id == edit.param_id) else {
-                continue;
+        let handler = &*(self.host_handler_ptr as *const HostComponentHandlerObj);
+        let flags = handler
+            .restart_flags
+            .swap(0, std::sync::atomic::Ordering::AcqRel);
+        let mut resync_all = flags & RESTART_PARAM_VALUES_CHANGED != 0;
+        // TODO(restart): the spec asks the host to deactivate and
+        // reactivate the component for a latency change; this only
+        // re-queries it (and so re-applies compensation). Full restart
+        // handling is its own piece of work.
+        if flags & RESTART_LATENCY_CHANGED != 0 {
+            self.latency_dirty = true;
+        }
+        // Bounded, so a plugin pushing as fast as it is drained cannot
+        // hold the GUI thread here.
+        for _ in 0..2 * EDIT_CAPACITY {
+            let Some(edit) = handler.edits.pop() else {
+                break;
             };
-            match edit.kind {
-                PendingComponentEditKind::Begin => {
-                    self.controls[index].set_user_controlled(true);
+            match edit {
+                ComponentEdit::Begin(id) => {
+                    if let Some(&index) = self.param_index_by_id.get(&id) {
+                        self.controls[index].set_user_controlled(true);
+                    }
                 }
-                PendingComponentEditKind::End => {
-                    self.controls[index].set_user_controlled(false);
+                ComponentEdit::End(id) => {
+                    if let Some(&index) = self.param_index_by_id.get(&id) {
+                        self.controls[index].set_user_controlled(false);
+                    }
                 }
-                PendingComponentEditKind::Perform(value) => {
-                    let v = value as f32;
-                    crate::parameters::apply_user_edit(&self.controls[index], v);
-                    self.last_synced[index] = v;
-                    self.controller_seen[index] = v;
-                }
-                PendingComponentEditKind::Restart(_) | PendingComponentEditKind::SetDirty => {
-                    unreachable!()
+                ComponentEdit::Perform(id, value) => {
+                    if let Some(&index) = self.param_index_by_id.get(&id) {
+                        let v = value as f32;
+                        crate::parameters::apply_user_edit(&self.controls[index], v);
+                        self.last_synced[index] = v;
+                        self.controller_seen[index] = v;
+                    }
                 }
             }
+        }
+        if handler.edits.take_dropped() > 0 {
+            // Edits were lost, possibly an `End` among them: no control may
+            // stay latched as mid-drag, and values moved since are re-read.
+            for control in &self.controls {
+                control.set_user_controlled(false);
+            }
+            resync_all = true;
         }
         if resync_all {
             if let Some(controller) = self.controller_obj {
@@ -456,6 +463,21 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         if bits & crate::plugin_readouts::ATTENTION_FD != 0 {
             unsafe { service_host_frame_fds(self.host_frame_ptr) };
         }
+        if bits & crate::plugin_readouts::ATTENTION_PARAM_EDIT != 0 {
+            unsafe { self.apply_pending_component_edits() };
+        }
+    }
+
+    /// The restart flags `restartComponent` raised (`ATTENTION_RESTART`):
+    /// until the deactivate/activate cycle exists, only the two things a
+    /// restart has always meant here, a re-read of the parameters and of
+    /// the latency, both done by the drain.
+    fn service_restart(
+        &mut self,
+        _ctx: &crate::plugin_gui::RestartContext,
+    ) -> Option<crate::plugin_gui::RestartReport> {
+        unsafe { self.apply_pending_component_edits() };
+        None
     }
 
     fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
@@ -557,12 +579,12 @@ pub(super) unsafe fn build_vst3_gui(
             }
         }
     }
-    let host_handler_ptr = new_component_handler_raw();
+    let readouts: Arc<crate::plugin_readouts::PluginReadouts> = Arc::default();
+    let host_handler_ptr = new_component_handler_raw(readouts.clone(), plugin_name);
     if let Some(controller_obj) = controller {
         let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
         (controller_vtbl.set_component_handler)(controller_obj, host_handler_ptr);
     }
-    let readouts: Arc<crate::plugin_readouts::PluginReadouts> = Arc::default();
     let host_frame_ptr = new_host_frame_raw(readouts.clone(), plugin_name);
     let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
     let controller_seen = last_synced.clone();
@@ -577,6 +599,11 @@ pub(super) unsafe fn build_vst3_gui(
         host_app_ptr,
         host_handler_ptr,
         host_frame_ptr,
+        param_index_by_id: param_ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| (id, i))
+            .collect(),
         param_ids,
         controls,
         last_synced,

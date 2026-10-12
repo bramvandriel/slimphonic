@@ -91,14 +91,19 @@ unsafe extern "C" fn al_query_interface(
     iid: *const TUid,
     obj: *mut *mut c_void,
 ) -> TResult {
-    let want = *iid;
-    if want == IID_FUNKNOWN || want == IID_IATTRIBUTE_LIST {
-        al_add_ref(this);
-        *obj = this;
-        return K_RESULT_OK;
-    }
-    *obj = std::ptr::null_mut();
-    K_NO_INTERFACE
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if iid.is_null() || obj.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        let want = *iid;
+        if want == IID_FUNKNOWN || want == IID_IATTRIBUTE_LIST {
+            al_add_ref(this);
+            *obj = this;
+            return K_RESULT_OK;
+        }
+        *obj = std::ptr::null_mut();
+        K_NO_INTERFACE
+    })
 }
 unsafe extern "C" fn al_add_ref(this: *mut c_void) -> u32 {
     let s = &*(this as *mut HostAttributeListObj);
@@ -119,49 +124,74 @@ unsafe extern "C" fn al_release(this: *mut c_void) -> u32 {
     }
 }
 unsafe extern "C" fn al_set_int(this: *mut c_void, id: *const u8, value: i64) -> TResult {
-    let s = &mut *(this as *mut HostAttributeListObj);
-    s.values.insert(read_c_string(id), AttrValue::Int(value));
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if id.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        let s = &mut *(this as *mut HostAttributeListObj);
+        s.values.insert(read_c_string(id), AttrValue::Int(value));
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn al_get_int(this: *mut c_void, id: *const u8, value: *mut i64) -> TResult {
-    let s = &*(this as *mut HostAttributeListObj);
-    match s.values.get(&read_c_string(id)) {
-        Some(AttrValue::Int(v)) => {
-            *value = *v;
-            K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if id.is_null() || value.is_null() {
+            return K_INVALID_ARGUMENT;
         }
-        _ => K_RESULT_FALSE,
-    }
+        let s = &*(this as *mut HostAttributeListObj);
+        match s.values.get(&read_c_string(id)) {
+            Some(AttrValue::Int(v)) => {
+                *value = *v;
+                K_RESULT_OK
+            }
+            _ => K_RESULT_FALSE,
+        }
+    })
 }
 unsafe extern "C" fn al_set_float(this: *mut c_void, id: *const u8, value: f64) -> TResult {
-    let s = &mut *(this as *mut HostAttributeListObj);
-    s.values.insert(read_c_string(id), AttrValue::Float(value));
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if id.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        let s = &mut *(this as *mut HostAttributeListObj);
+        s.values.insert(read_c_string(id), AttrValue::Float(value));
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn al_get_float(this: *mut c_void, id: *const u8, value: *mut f64) -> TResult {
-    let s = &*(this as *mut HostAttributeListObj);
-    match s.values.get(&read_c_string(id)) {
-        Some(AttrValue::Float(v)) => {
-            *value = *v;
-            K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if id.is_null() || value.is_null() {
+            return K_INVALID_ARGUMENT;
         }
-        _ => K_RESULT_FALSE,
-    }
+        let s = &*(this as *mut HostAttributeListObj);
+        match s.values.get(&read_c_string(id)) {
+            Some(AttrValue::Float(v)) => {
+                *value = *v;
+                K_RESULT_OK
+            }
+            _ => K_RESULT_FALSE,
+        }
+    })
 }
 unsafe extern "C" fn al_set_string(
     this: *mut c_void,
     id: *const u8,
     string: *const Char16,
 ) -> TResult {
-    let s = &mut *(this as *mut HostAttributeListObj);
-    let mut len = 0usize;
-    while *string.add(len) != 0 {
-        len += 1;
-    }
-    let units = std::slice::from_raw_parts(string, len);
-    let text = String::from_utf16_lossy(units);
-    s.values.insert(read_c_string(id), AttrValue::Str(text));
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if id.is_null() || string.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        let s = &mut *(this as *mut HostAttributeListObj);
+        let mut len = 0usize;
+        while *string.add(len) != 0 {
+            len += 1;
+        }
+        let units = std::slice::from_raw_parts(string, len);
+        let text = String::from_utf16_lossy(units);
+        s.values.insert(read_c_string(id), AttrValue::Str(text));
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn al_get_string(
     this: *mut c_void,
@@ -169,15 +199,20 @@ unsafe extern "C" fn al_get_string(
     string: *mut Char16,
     size_in_bytes: u32,
 ) -> TResult {
-    let s = &*(this as *mut HostAttributeListObj);
-    match s.values.get(&read_c_string(id)) {
-        Some(AttrValue::Str(v)) => {
-            let max_chars = (size_in_bytes as usize) / std::mem::size_of::<Char16>();
-            write_char16(v, string, max_chars);
-            K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if id.is_null() || string.is_null() {
+            return K_INVALID_ARGUMENT;
         }
-        _ => K_RESULT_FALSE,
-    }
+        let s = &*(this as *mut HostAttributeListObj);
+        match s.values.get(&read_c_string(id)) {
+            Some(AttrValue::Str(v)) => {
+                let max_chars = (size_in_bytes as usize) / std::mem::size_of::<Char16>();
+                write_char16(v, string, max_chars);
+                K_RESULT_OK
+            }
+            _ => K_RESULT_FALSE,
+        }
+    })
 }
 unsafe extern "C" fn al_set_binary(
     this: *mut c_void,
@@ -185,10 +220,15 @@ unsafe extern "C" fn al_set_binary(
     data: *const c_void,
     size_in_bytes: u32,
 ) -> TResult {
-    let s = &mut *(this as *mut HostAttributeListObj);
-    let bytes = std::slice::from_raw_parts(data as *const u8, size_in_bytes as usize).to_vec();
-    s.values.insert(read_c_string(id), AttrValue::Binary(bytes));
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if id.is_null() || (data.is_null() && size_in_bytes != 0) {
+            return K_INVALID_ARGUMENT;
+        }
+        let s = &mut *(this as *mut HostAttributeListObj);
+        let bytes = std::slice::from_raw_parts(data as *const u8, size_in_bytes as usize).to_vec();
+        s.values.insert(read_c_string(id), AttrValue::Binary(bytes));
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn al_get_binary(
     this: *mut c_void,
@@ -196,15 +236,20 @@ unsafe extern "C" fn al_get_binary(
     data: *mut *const c_void,
     size_in_bytes: *mut u32,
 ) -> TResult {
-    let s = &*(this as *mut HostAttributeListObj);
-    match s.values.get(&read_c_string(id)) {
-        Some(AttrValue::Binary(v)) => {
-            *data = v.as_ptr() as *const c_void;
-            *size_in_bytes = v.len() as u32;
-            K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if id.is_null() || data.is_null() || size_in_bytes.is_null() {
+            return K_INVALID_ARGUMENT;
         }
-        _ => K_RESULT_FALSE,
-    }
+        let s = &*(this as *mut HostAttributeListObj);
+        match s.values.get(&read_c_string(id)) {
+            Some(AttrValue::Binary(v)) => {
+                *data = v.as_ptr() as *const c_void;
+                *size_in_bytes = v.len() as u32;
+                K_RESULT_OK
+            }
+            _ => K_RESULT_FALSE,
+        }
+    })
 }
 
 static ATTRIBUTE_LIST_VTBL: IAttributeListVtbl = IAttributeListVtbl {
@@ -252,14 +297,19 @@ unsafe extern "C" fn msg_query_interface(
     iid: *const TUid,
     obj: *mut *mut c_void,
 ) -> TResult {
-    let want = *iid;
-    if want == IID_FUNKNOWN || want == IID_IMESSAGE {
-        msg_add_ref(this);
-        *obj = this;
-        return K_RESULT_OK;
-    }
-    *obj = std::ptr::null_mut();
-    K_NO_INTERFACE
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if iid.is_null() || obj.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        let want = *iid;
+        if want == IID_FUNKNOWN || want == IID_IMESSAGE {
+            msg_add_ref(this);
+            *obj = this;
+            return K_RESULT_OK;
+        }
+        *obj = std::ptr::null_mut();
+        K_NO_INTERFACE
+    })
 }
 unsafe extern "C" fn msg_add_ref(this: *mut c_void) -> u32 {
     let s = &*(this as *mut HostMessageObj);
@@ -281,19 +331,28 @@ unsafe extern "C" fn msg_release(this: *mut c_void) -> u32 {
     }
 }
 unsafe extern "C" fn msg_get_message_id(this: *mut c_void) -> *const u8 {
-    let s = &*(this as *mut HostMessageObj);
-    s.message_id
-        .as_ref()
-        .map(|c| c.as_ptr() as *const u8)
-        .unwrap_or(std::ptr::null())
+    clap_abi::ffi_guard(std::ptr::null(), || {
+        let s = &*(this as *mut HostMessageObj);
+        s.message_id
+            .as_ref()
+            .map(|c| c.as_ptr() as *const u8)
+            .unwrap_or(std::ptr::null())
+    })
 }
 unsafe extern "C" fn msg_set_message_id(this: *mut c_void, id: *const u8) {
-    let s = &mut *(this as *mut HostMessageObj);
-    s.message_id = std::ffi::CString::new(read_c_string(id)).ok();
+    clap_abi::ffi_guard((), || {
+        if id.is_null() {
+            return;
+        }
+        let s = &mut *(this as *mut HostMessageObj);
+        s.message_id = std::ffi::CString::new(read_c_string(id)).ok();
+    })
 }
 unsafe extern "C" fn msg_get_attributes(this: *mut c_void) -> *mut c_void {
-    let s = &*(this as *mut HostMessageObj);
-    s.attributes
+    clap_abi::ffi_guard(std::ptr::null_mut(), || {
+        let s = &*(this as *mut HostMessageObj);
+        s.attributes
+    })
 }
 
 static MESSAGE_VTBL: IMessageVtbl = IMessageVtbl {
@@ -305,17 +364,27 @@ static MESSAGE_VTBL: IMessageVtbl = IMessageVtbl {
     get_attributes: msg_get_attributes,
 };
 
-// ---- IHostApplication -------------------------------------------------
+// ---- IHostApplication + IPlugInterfaceSupport -----------------------
 
 #[repr(C)]
 struct HostApplicationObj {
     vtbl: *const IHostApplicationVtbl,
+    /// The second interface, `IPlugInterfaceSupport`: a pointer to this
+    /// field is what `queryInterface` hands out for it.
+    support_vtbl: *const IPlugInterfaceSupportVtbl,
     ref_count: AtomicU32,
+}
+
+const SUPPORT_OFFSET: usize = std::mem::offset_of!(HostApplicationObj, support_vtbl);
+
+unsafe fn support_outer(this: *mut c_void) -> *mut c_void {
+    (this as *mut u8).sub(SUPPORT_OFFSET) as *mut c_void
 }
 
 pub(super) fn new_host_application_raw() -> *mut c_void {
     let obj = Box::new(HostApplicationObj {
         vtbl: &HOST_APPLICATION_VTBL,
+        support_vtbl: &PLUG_INTERFACE_SUPPORT_VTBL,
         ref_count: AtomicU32::new(1),
     });
     Box::into_raw(obj) as *mut c_void
@@ -326,14 +395,25 @@ unsafe extern "C" fn ha_query_interface(
     iid: *const TUid,
     obj: *mut *mut c_void,
 ) -> TResult {
-    let want = *iid;
-    if want == IID_FUNKNOWN || want == IID_IHOST_APPLICATION {
-        ha_add_ref(this);
-        *obj = this;
-        return K_RESULT_OK;
-    }
-    *obj = std::ptr::null_mut();
-    K_NO_INTERFACE
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if iid.is_null() || obj.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        let want = *iid;
+        if want == IID_FUNKNOWN || want == IID_IHOST_APPLICATION {
+            ha_add_ref(this);
+            *obj = this;
+            return K_RESULT_OK;
+        }
+        if want == IID_IPLUG_INTERFACE_SUPPORT {
+            ha_add_ref(this);
+            *obj = std::ptr::addr_of_mut!((*(this as *mut HostApplicationObj)).support_vtbl)
+                as *mut c_void;
+            return K_RESULT_OK;
+        }
+        *obj = std::ptr::null_mut();
+        K_NO_INTERFACE
+    })
 }
 unsafe extern "C" fn ha_add_ref(this: *mut c_void) -> u32 {
     let s = &*(this as *mut HostApplicationObj);
@@ -354,25 +434,98 @@ unsafe extern "C" fn ha_release(this: *mut c_void) -> u32 {
     }
 }
 unsafe extern "C" fn ha_get_name(_this: *mut c_void, name: *mut Char16) -> TResult {
-    write_char16("Slimphonic", name, STRING128_LEN);
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if name.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        write_char16("Slimphonic", name, STRING128_LEN);
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn ha_create_instance(
     _this: *mut c_void,
     cid: *const TUid,
-    _iid: *const TUid,
+    iid: *const TUid,
     obj: *mut *mut c_void,
 ) -> TResult {
-    // Only the two host object kinds the spec actually names for this
-    // call (`allocateMessage`'s own doc comment); anything else declines.
-    let want = *cid;
-    if want == IID_IMESSAGE {
-        *obj = new_message_raw();
-        return K_RESULT_OK;
-    }
-    *obj = std::ptr::null_mut();
-    K_NO_INTERFACE
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if cid.is_null() || iid.is_null() || obj.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        // The two host object kinds the spec names for this call
+        // (`allocateMessage`'s own doc comment, and `IAttributeList`),
+        // handed out as the interface asked for, or declined.
+        let want = *cid;
+        let created = if want == IID_IMESSAGE {
+            new_message_raw()
+        } else if want == IID_IATTRIBUTE_LIST {
+            HostAttributeListObj::new_raw()
+        } else {
+            *obj = std::ptr::null_mut();
+            return K_NO_INTERFACE;
+        };
+        let vtbl = &*(*(created as *const *const IAttributeListVtbl));
+        let result = (vtbl.query_interface)(created, iid, obj);
+        // Our creation reference goes; the one `queryInterface` took, if
+        // it answered, stays with the caller.
+        release(created);
+        if result != K_RESULT_OK {
+            *obj = std::ptr::null_mut();
+        }
+        result
+    })
 }
+
+/// The interfaces this host implements: what `isPlugInterfaceSupported`
+/// answers `kResultTrue` for (the host application and its support
+/// object, messages, attribute lists, the component handlers, the frame
+/// and its run loop).
+fn host_implements(iid: &TUid) -> bool {
+    [
+        IID_IHOST_APPLICATION,
+        IID_IPLUG_INTERFACE_SUPPORT,
+        IID_IMESSAGE,
+        IID_IATTRIBUTE_LIST,
+        IID_ICOMPONENT_HANDLER,
+        IID_ICOMPONENT_HANDLER2,
+        IID_IPLUG_FRAME,
+        IID_LINUX_IRUN_LOOP,
+    ]
+    .contains(iid)
+}
+
+unsafe extern "C" fn pis_query_interface(
+    this: *mut c_void,
+    iid: *const TUid,
+    obj: *mut *mut c_void,
+) -> TResult {
+    ha_query_interface(support_outer(this), iid, obj)
+}
+unsafe extern "C" fn pis_add_ref(this: *mut c_void) -> u32 {
+    ha_add_ref(support_outer(this))
+}
+unsafe extern "C" fn pis_release(this: *mut c_void) -> u32 {
+    ha_release(support_outer(this))
+}
+unsafe extern "C" fn pis_is_supported(_this: *mut c_void, iid: *const TUid) -> TResult {
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if iid.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        if host_implements(&*iid) {
+            K_RESULT_TRUE
+        } else {
+            K_RESULT_FALSE
+        }
+    })
+}
+
+static PLUG_INTERFACE_SUPPORT_VTBL: IPlugInterfaceSupportVtbl = IPlugInterfaceSupportVtbl {
+    query_interface: pis_query_interface,
+    add_ref: pis_add_ref,
+    release: pis_release,
+    is_plug_interface_supported: pis_is_supported,
+};
 
 static HOST_APPLICATION_VTBL: IHostApplicationVtbl = IHostApplicationVtbl {
     query_interface: ha_query_interface,
@@ -385,22 +538,19 @@ static HOST_APPLICATION_VTBL: IHostApplicationVtbl = IHostApplicationVtbl {
 // ---- IComponentHandler + IComponentHandler2 ----------------------
 
 /// A parameter edit reported through `beginEdit`/`performEdit`/`endEdit`,
-/// applied by `Vst3Gui::pump` on the GUI thread (never from inside the
-/// vtable call itself, which may run on a callback the plugin doesn't
-/// expect to reenter into more app state than an atomic write).
-pub(super) struct PendingComponentEdit {
-    pub(super) param_id: u32,
-    pub(super) kind: PendingComponentEditKind,
+/// applied by `Vst3Gui::apply_pending_component_edits` on the GUI thread
+/// (never from inside the vtable call itself). `Copy`, so the queue
+/// neither allocates nor frees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ComponentEdit {
+    Begin(u32),
+    Perform(u32, f64),
+    End(u32),
 }
-pub(super) enum PendingComponentEditKind {
-    Begin,
-    Perform(f64),
-    End,
-    Restart(i32),
-    /// `IComponentHandler2::setDirty(true)`: the plugin's state changed
-    /// beyond its params (counted in the instance's dirty epoch).
-    SetDirty,
-}
+
+/// Room for this many edits between two drains; a plugin sending more
+/// gets a full resync instead (`BoundedMpsc::take_dropped`).
+pub(super) const EDIT_CAPACITY: usize = 1024;
 
 #[repr(C)]
 struct ComponentHandlerSub {
@@ -411,15 +561,34 @@ struct ComponentHandler2Sub {
     vtbl: *const IComponentHandler2Vtbl,
 }
 
+/// The host's `IComponentHandler(2)`. A plugin may call it from any
+/// thread (its audio thread, or a message thread of its own), so every
+/// field is atomic or fixed at construction: edits go through a
+/// lock-free bounded queue, restart requests are OR-ed into a bitmask,
+/// and the GUI thread drains both.
 #[repr(C)]
 pub(super) struct HostComponentHandlerObj {
     handler: ComponentHandlerSub,
     handler2: ComponentHandler2Sub,
     ref_count: AtomicU32,
-    pub(super) pending: Vec<PendingComponentEdit>,
+    pub(super) edits: rt_handoff::BoundedMpsc<ComponentEdit, EDIT_CAPACITY>,
+    /// `restartComponent` flags since the GUI thread last looked.
+    pub(super) restart_flags: std::sync::atomic::AtomicI32,
+    /// Owned, so a plugin that keeps the handler past `Vst3Gui` still
+    /// has somewhere to land its signals.
+    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    /// The thread that built the handler (the app's GUI thread); the
+    /// callbacks are accepted from any thread but reported from others.
+    main_thread: std::thread::ThreadId,
+    pub(super) log_queue: &'static crate::plugin_log::LogQueue,
+    log_name: crate::plugin_log::LogName,
+    warned: crate::plugin_callback_guard::WarnedCallbacks,
 }
 
-pub(super) fn new_component_handler_raw() -> *mut c_void {
+pub(super) fn new_component_handler_raw(
+    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    plugin_name: &str,
+) -> *mut c_void {
     let obj = Box::new(HostComponentHandlerObj {
         handler: ComponentHandlerSub {
             vtbl: &COMPONENT_HANDLER_VTBL,
@@ -428,7 +597,13 @@ pub(super) fn new_component_handler_raw() -> *mut c_void {
             vtbl: &COMPONENT_HANDLER2_VTBL,
         },
         ref_count: AtomicU32::new(1),
-        pending: Vec::new(),
+        edits: rt_handoff::BoundedMpsc::new(),
+        restart_flags: std::sync::atomic::AtomicI32::new(0),
+        readouts,
+        main_thread: std::thread::current().id(),
+        log_queue: &crate::plugin_log::GLOBAL_LOG,
+        log_name: crate::plugin_log::LogName::new(plugin_name),
+        warned: crate::plugin_callback_guard::WarnedCallbacks::new(),
     });
     Box::into_raw(obj) as *mut c_void
 }
@@ -442,26 +617,99 @@ unsafe fn handler2_outer(this: *mut c_void) -> *mut HostComponentHandlerObj {
     (this as *mut u8).sub(HANDLER2_OFFSET) as *mut HostComponentHandlerObj
 }
 
+fn handler_gate(h: &HostComponentHandlerObj) -> crate::plugin_callback_guard::ThreadGate<'_> {
+    crate::plugin_callback_guard::ThreadGate {
+        main: h.main_thread,
+        log: h.log_queue,
+        name: &h.log_name,
+        warned: &h.warned,
+    }
+}
+
+/// Runs a handler callback `what` under `ffi_guard` (a panic must not
+/// cross the `extern "C"` boundary), returning `panicked` if it does. A
+/// call from another thread is accepted, since JUCE plugins send their
+/// edits from a message thread of their own, with one warning per
+/// callback (`ThreadGate`); the state it touches is all atomic.
+unsafe fn handler_call<R>(
+    h: *mut HostComponentHandlerObj,
+    what: &'static str,
+    panicked: R,
+    f: impl FnOnce(&HostComponentHandlerObj) -> R,
+) -> R {
+    clap_abi::ffi_guard(panicked, || {
+        #[cfg(test)]
+        if run_loop_test_hooks::PANIC_INSIDE.with(std::cell::Cell::get) {
+            panic!("a test's panic inside {what}");
+        }
+        let h = &*h;
+        handler_gate(h).check(what);
+        f(h)
+    })
+}
+
+impl HostComponentHandlerObj {
+    fn push_edit(&self, edit: ComponentEdit) {
+        // A value the plugin raises while the host loads its state is the
+        // host's own doing (the same rule `setDirty` follows).
+        if matches!(edit, ComponentEdit::Perform(..)) && self.readouts.host_is_loading_state() {
+            return;
+        }
+        if !self.edits.try_push(edit) && self.warned.first(b"edit queue full") {
+            self.log_queue.push(
+                clap_abi::CLAP_LOG_WARNING,
+                &self.log_name,
+                b"parameter edits arrived faster than the host takes them; resyncing",
+            );
+        }
+        self.readouts
+            .request_attention(crate::plugin_readouts::ATTENTION_PARAM_EDIT);
+    }
+}
+
+/// Logs, once per distinct `iid`, an interface a plugin asked this host
+/// object for and does not get; assembled on the stack (any thread).
+fn log_unoffered(h: &HostComponentHandlerObj, iid: &TUid) {
+    if !h.warned.first(iid) {
+        return;
+    }
+    const HEAD: &[u8] = b"plugin asked the host for an interface it does not offer: ";
+    let mut msg = [0u8; HEAD.len() + 32];
+    msg[..HEAD.len()].copy_from_slice(HEAD);
+    for (i, byte) in iid.iter().enumerate() {
+        msg[HEAD.len() + 2 * i] = b"0123456789ABCDEF"[(byte >> 4) as usize];
+        msg[HEAD.len() + 2 * i + 1] = b"0123456789ABCDEF"[(byte & 15) as usize];
+    }
+    h.log_queue
+        .push(clap_abi::CLAP_LOG_WARNING, &h.log_name, &msg);
+}
+
 unsafe extern "C" fn ch_query_interface(
     this: *mut c_void,
     iid: *const TUid,
     obj: *mut *mut c_void,
 ) -> TResult {
+    if iid.is_null() || obj.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
     let outer = handler_outer(this);
-    let want = *iid;
-    if want == IID_FUNKNOWN || want == IID_ICOMPONENT_HANDLER {
-        ch_add_ref(this);
-        *obj = this;
-        return K_RESULT_OK;
-    }
-    if want == IID_ICOMPONENT_HANDLER2 {
-        let ptr = std::ptr::addr_of_mut!((*outer).handler2) as *mut c_void;
-        ch_add_ref(this);
-        *obj = ptr;
-        return K_RESULT_OK;
-    }
-    *obj = std::ptr::null_mut();
-    K_NO_INTERFACE
+    handler_call(outer, "queryInterface", K_INTERNAL_ERROR, |h| {
+        let want = *iid;
+        if want == IID_FUNKNOWN || want == IID_ICOMPONENT_HANDLER {
+            ch_add_ref(this);
+            *obj = this;
+            return K_RESULT_OK;
+        }
+        if want == IID_ICOMPONENT_HANDLER2 {
+            let ptr = std::ptr::addr_of_mut!((*outer).handler2) as *mut c_void;
+            ch_add_ref(this);
+            *obj = ptr;
+            return K_RESULT_OK;
+        }
+        log_unoffered(h, &want);
+        *obj = std::ptr::null_mut();
+        K_NO_INTERFACE
+    })
 }
 unsafe extern "C" fn ch_add_ref(this: *mut c_void) -> u32 {
     let outer = &*handler_outer(this);
@@ -483,36 +731,38 @@ unsafe extern "C" fn ch_release(this: *mut c_void) -> u32 {
     }
 }
 unsafe extern "C" fn ch_begin_edit(this: *mut c_void, id: u32) -> TResult {
-    let outer = &mut *handler_outer(this);
-    outer.pending.push(PendingComponentEdit {
-        param_id: id,
-        kind: PendingComponentEditKind::Begin,
-    });
-    K_RESULT_OK
+    handler_call(handler_outer(this), "beginEdit", K_INTERNAL_ERROR, |h| {
+        h.push_edit(ComponentEdit::Begin(id));
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn ch_perform_edit(this: *mut c_void, id: u32, value: f64) -> TResult {
-    let outer = &mut *handler_outer(this);
-    outer.pending.push(PendingComponentEdit {
-        param_id: id,
-        kind: PendingComponentEditKind::Perform(value),
-    });
-    K_RESULT_OK
+    handler_call(handler_outer(this), "performEdit", K_INTERNAL_ERROR, |h| {
+        h.push_edit(ComponentEdit::Perform(id, value));
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn ch_end_edit(this: *mut c_void, id: u32) -> TResult {
-    let outer = &mut *handler_outer(this);
-    outer.pending.push(PendingComponentEdit {
-        param_id: id,
-        kind: PendingComponentEditKind::End,
-    });
-    K_RESULT_OK
+    handler_call(handler_outer(this), "endEdit", K_INTERNAL_ERROR, |h| {
+        h.push_edit(ComponentEdit::End(id));
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn ch_restart_component(this: *mut c_void, flags: i32) -> TResult {
-    let outer = &mut *handler_outer(this);
-    outer.pending.push(PendingComponentEdit {
-        param_id: 0,
-        kind: PendingComponentEditKind::Restart(flags),
-    });
-    K_RESULT_OK
+    handler_call(
+        handler_outer(this),
+        "restartComponent",
+        K_INTERNAL_ERROR,
+        |h| {
+            h.restart_flags
+                .fetch_or(flags, std::sync::atomic::Ordering::AcqRel);
+            h.readouts.request_attention(
+                crate::plugin_readouts::ATTENTION_RESTART
+                    | crate::plugin_readouts::ATTENTION_PARAM_EDIT,
+            );
+            K_RESULT_OK
+        },
+    )
 }
 
 static COMPONENT_HANDLER_VTBL: IComponentHandlerVtbl = IComponentHandlerVtbl {
@@ -527,10 +777,10 @@ static COMPONENT_HANDLER_VTBL: IComponentHandlerVtbl = IComponentHandlerVtbl {
 
 // `IComponentHandler2` is implemented minimally (`plans/20260920.
 // Vst3Gui.md`): JUCE queries it, but this host doesn't batch group edits
-// and every call succeeds. `setDirty(true)` is queued like an edit and
-// counted in the instance's dirty epoch (`Vst3Gui::
-// apply_pending_component_edits`); `false` (the plugin saying it was
-// saved) changes nothing, since only a project save clears it here.
+// and every call succeeds. `setDirty(true)` counts in the instance's
+// dirty epoch at once (an atomic; ignored while the host loads the
+// plugin's state); `false` (the plugin saying it was saved) changes
+// nothing, since only a project save clears it here.
 unsafe extern "C" fn ch2_query_interface(
     this: *mut c_void,
     iid: *const TUid,
@@ -546,23 +796,36 @@ unsafe extern "C" fn ch2_release(this: *mut c_void) -> u32 {
     ch_release(handler2_outer(this) as *mut c_void)
 }
 unsafe extern "C" fn ch2_set_dirty(this: *mut c_void, state: TBool) -> TResult {
-    if state != 0 {
-        let outer = &mut *handler2_outer(this);
-        outer.pending.push(PendingComponentEdit {
-            param_id: 0,
-            kind: PendingComponentEditKind::SetDirty,
-        });
-    }
-    K_RESULT_OK
+    handler_call(handler2_outer(this), "setDirty", K_INTERNAL_ERROR, |h| {
+        if state != 0 {
+            h.readouts.mark_state_dirty_from_plugin();
+        }
+        K_RESULT_OK
+    })
 }
-unsafe extern "C" fn ch2_request_open_editor(_this: *mut c_void, _name: *const u8) -> TResult {
-    K_RESULT_OK
+unsafe extern "C" fn ch2_request_open_editor(this: *mut c_void, _name: *const u8) -> TResult {
+    handler_call(
+        handler2_outer(this),
+        "requestOpenEditor",
+        K_INTERNAL_ERROR,
+        |_| K_RESULT_OK,
+    )
 }
-unsafe extern "C" fn ch2_start_group_edit(_this: *mut c_void) -> TResult {
-    K_RESULT_OK
+unsafe extern "C" fn ch2_start_group_edit(this: *mut c_void) -> TResult {
+    handler_call(
+        handler2_outer(this),
+        "startGroupEdit",
+        K_INTERNAL_ERROR,
+        |_| K_RESULT_OK,
+    )
 }
-unsafe extern "C" fn ch2_finish_group_edit(_this: *mut c_void) -> TResult {
-    K_RESULT_OK
+unsafe extern "C" fn ch2_finish_group_edit(this: *mut c_void) -> TResult {
+    handler_call(
+        handler2_outer(this),
+        "finishGroupEdit",
+        K_INTERNAL_ERROR,
+        |_| K_RESULT_OK,
+    )
 }
 
 static COMPONENT_HANDLER2_VTBL: IComponentHandler2Vtbl = IComponentHandler2Vtbl {
@@ -662,6 +925,9 @@ unsafe extern "C" fn frame_query_interface(
     iid: *const TUid,
     obj: *mut *mut c_void,
 ) -> TResult {
+    if iid.is_null() || obj.is_null() {
+        return K_INVALID_ARGUMENT;
+    }
     let outer = frame_outer(this);
     let want = *iid;
     if want == IID_FUNKNOWN || want == IID_IPLUG_FRAME {
@@ -712,15 +978,30 @@ unsafe extern "C" fn frame_resize_view(
     _view: *mut c_void,
     new_size: *mut ViewRect,
 ) -> TResult {
-    let outer = &mut *frame_outer(this);
     if new_size.is_null() {
         return K_INVALID_ARGUMENT;
     }
-    let r = &*new_size;
-    let w = (r.right - r.left).max(0) as u32;
-    let h = (r.bottom - r.top).max(0) as u32;
-    outer.pending_resize = Some((w, h));
-    K_RESULT_OK
+    let outer = frame_outer(this);
+    // `pending_resize` is plain state the main thread owns, so another
+    // thread's request is refused (with one warning), not queued.
+    let gate = frame_gate(outer);
+    crate::plugin_callback_guard::guarded(
+        &gate,
+        "resizeView",
+        K_NOT_IMPLEMENTED,
+        K_INTERNAL_ERROR,
+        || {
+            #[cfg(test)]
+            if run_loop_test_hooks::PANIC_INSIDE.with(std::cell::Cell::get) {
+                panic!("a test's panic inside resizeView");
+            }
+            let r = &*new_size;
+            let w = (r.right - r.left).max(0) as u32;
+            let h = (r.bottom - r.top).max(0) as u32;
+            (*outer).pending_resize = Some((w, h));
+            K_RESULT_OK
+        },
+    )
 }
 
 static PLUG_FRAME_VTBL: IPlugFrameVtbl = IPlugFrameVtbl {
@@ -743,6 +1024,17 @@ unsafe extern "C" fn rl_add_ref(this: *mut c_void) -> u32 {
 unsafe extern "C" fn rl_release(this: *mut c_void) -> u32 {
     frame_release(run_loop_outer(this) as *mut c_void)
 }
+/// The frame's main-thread rule, from the fields fixed at construction
+/// only (the main thread may hold the rest mutably right now).
+unsafe fn frame_gate<'a>(outer: *mut HostFrameObj) -> crate::plugin_callback_guard::ThreadGate<'a> {
+    crate::plugin_callback_guard::ThreadGate {
+        main: (*outer).main_thread,
+        log: (*outer).log_queue,
+        name: &(*outer).log_name,
+        warned: &(*outer).warned,
+    }
+}
+
 /// The frame behind a `Linux::IRunLoop` callback named `what`, or `None`
 /// when it comes from another thread than the one that built the frame
 /// (a warning is queued, without allocating). The run loop is serviced on
@@ -761,13 +1053,7 @@ unsafe fn run_loop_on_main_thread<'a>(
     }
     // Only fields fixed at construction are read before the check: the
     // main thread may hold the frame mutably right now.
-    let gate = crate::plugin_callback_guard::ThreadGate {
-        main: (*outer).main_thread,
-        log: (*outer).log_queue,
-        name: &(*outer).log_name,
-        warned: &(*outer).warned,
-    };
-    if !gate.check(what) {
+    if !frame_gate(outer).check(what) {
         return None;
     }
     Some(&mut *outer)

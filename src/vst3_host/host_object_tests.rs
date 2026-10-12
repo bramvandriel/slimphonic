@@ -565,6 +565,7 @@ fn synthetic_gui(
     let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
     let controller_seen = last_synced.clone();
     let info_listener = controller_obj.and_then(|c| unsafe { qi(c, &IID_IINFO_LISTENER) });
+    let readouts: Arc<crate::plugin_readouts::PluginReadouts> = Arc::default();
     Box::new(Vst3Gui {
         info_listener,
         last_track_info: None,
@@ -573,8 +574,13 @@ fn synthetic_gui(
         component_connection: None,
         controller_connection: None,
         host_app_ptr: new_host_application_raw(),
-        host_handler_ptr: new_component_handler_raw(),
+        host_handler_ptr: new_component_handler_raw(readouts.clone(), "Test VST3"),
         host_frame_ptr: new_host_frame_raw(Arc::default(), "Test VST3"),
+        param_index_by_id: param_ids
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| (id, i))
+            .collect(),
         param_ids,
         controls,
         last_synced,
@@ -588,7 +594,7 @@ fn synthetic_gui(
         last_applied_size: None,
         last_latency_query: None,
         latency_dirty: false,
-        readouts: Arc::default(),
+        readouts,
         core: None,
     })
 }
@@ -989,9 +995,7 @@ fn set_dirty_bumps_the_dirty_epoch() {
         );
         let vtbl2 = &*(*(handler2 as *const *const IComponentHandler2Vtbl));
         assert_eq!((vtbl2.set_dirty)(handler2, 1), K_RESULT_OK);
-        assert_eq!(readouts.state_dirty_epoch(), 0, "queued, not yet applied");
-        gui.latency_if_due();
-        assert_eq!(readouts.state_dirty_epoch(), 1);
+        assert_eq!(readouts.state_dirty_epoch(), 1, "counted at once");
         (vtbl2.set_dirty)(handler2, 0);
         gui.latency_if_due();
         assert_eq!(
@@ -1493,5 +1497,349 @@ fn a_vst3_instrument_block_carries_its_notes_or_an_empty_list() {
             [expected],
             "event bus {has_event_in}"
         );
+    }
+}
+
+// ---- V1: thread-safe, guarded component-handler and host objects ------
+
+/// A component handler whose warnings land in a queue of the test's own.
+fn handler_with_own_log() -> (
+    *mut c_void,
+    Arc<crate::plugin_readouts::PluginReadouts>,
+    &'static crate::plugin_log::LogQueue,
+) {
+    let queue: &'static crate::plugin_log::LogQueue =
+        Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
+    let readouts: Arc<crate::plugin_readouts::PluginReadouts> = Arc::default();
+    let handler = new_component_handler_raw(readouts.clone(), "Test VST3");
+    unsafe { (*(handler as *mut HostComponentHandlerObj)).log_queue = queue };
+    (handler, readouts, queue)
+}
+
+fn handler_vtbl(handler: *mut c_void) -> &'static IComponentHandlerVtbl {
+    unsafe { &*(*(handler as *const *const IComponentHandlerVtbl)) }
+}
+
+/// Edits from another thread arrive in the order that thread made them,
+/// and the pushing thread allocates nothing (it may be the audio thread).
+#[test]
+fn edits_from_another_thread_arrive_in_order_without_allocating() {
+    let (handler, readouts, _log) = handler_with_own_log();
+    let addr = handler as usize;
+    let allocs = std::thread::spawn(move || {
+        let handler = addr as *mut c_void;
+        let vtbl = handler_vtbl(handler);
+        let before = alloc_counter::thread_alloc_count();
+        for i in 0..100u32 {
+            unsafe {
+                (vtbl.begin_edit)(handler, i);
+                (vtbl.perform_edit)(handler, i, i as f64 / 100.0);
+                (vtbl.end_edit)(handler, i);
+            }
+        }
+        alloc_counter::thread_alloc_count() - before
+    })
+    .join()
+    .unwrap();
+    assert_eq!(allocs, 0);
+    let edits = unsafe { &(*(handler as *const HostComponentHandlerObj)).edits };
+    for i in 0..100u32 {
+        assert_eq!(edits.pop(), Some(ComponentEdit::Begin(i)));
+        assert_eq!(
+            edits.pop(),
+            Some(ComponentEdit::Perform(i, i as f64 / 100.0))
+        );
+        assert_eq!(edits.pop(), Some(ComponentEdit::End(i)));
+    }
+    assert_eq!(edits.pop(), None);
+    assert_ne!(
+        readouts.take_attention() & crate::plugin_readouts::ATTENTION_PARAM_EDIT,
+        0
+    );
+    unsafe { release(handler) };
+}
+
+/// Eight threads each sending 100 edits to a draining main thread: every
+/// edit arrives, in each thread's own order, or the loss is counted.
+#[test]
+fn edits_from_many_threads_all_arrive_or_are_counted() {
+    let (handler, _readouts, _log) = handler_with_own_log();
+    let addr = handler as usize;
+    let threads: Vec<_> = (0..8u32)
+        .map(|t| {
+            std::thread::spawn(move || {
+                let handler = addr as *mut c_void;
+                for i in 0..100u32 {
+                    unsafe { (handler_vtbl(handler).perform_edit)(handler, t, i as f64) };
+                }
+            })
+        })
+        .collect();
+    let edits = unsafe { &(*(handler as *const HostComponentHandlerObj)).edits };
+    let mut next = [0.0f64; 8];
+    let mut received = 0;
+    let drain = |next: &mut [f64; 8], received: &mut usize| {
+        while let Some(ComponentEdit::Perform(t, v)) = edits.pop() {
+            assert!(v >= next[t as usize], "thread {t} out of order");
+            next[t as usize] = v;
+            *received += 1;
+        }
+    };
+    for t in threads {
+        drain(&mut next, &mut received);
+        t.join().unwrap();
+    }
+    drain(&mut next, &mut received);
+    assert_eq!(received + edits.take_dropped(), 800);
+    unsafe { release(handler) };
+}
+
+/// `performEdit` from a thread other than the one that built the handler
+/// is accepted, with exactly one warning however many calls follow.
+#[test]
+fn perform_edit_off_the_main_thread_is_accepted_with_one_warning() {
+    let (handler, _readouts, log) = handler_with_own_log();
+    let addr = handler as usize;
+    let results = std::thread::spawn(move || {
+        let handler = addr as *mut c_void;
+        let vtbl = handler_vtbl(handler);
+        unsafe {
+            [
+                (vtbl.perform_edit)(handler, 1, 0.1),
+                (vtbl.perform_edit)(handler, 1, 0.2),
+            ]
+        }
+    })
+    .join()
+    .unwrap();
+    assert_eq!(results, [K_RESULT_OK; 2]);
+    let edits = unsafe { &(*(handler as *const HostComponentHandlerObj)).edits };
+    assert_eq!(edits.pop(), Some(ComponentEdit::Perform(1, 0.1)));
+    assert_eq!(edits.pop(), Some(ComponentEdit::Perform(1, 0.2)));
+    let warnings: Vec<_> = std::iter::from_fn(|| log.pop()).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].text.starts_with("performEdit"));
+    unsafe { release(handler) };
+}
+
+/// A full queue drops (and counts) the overflow, warns once, and the next
+/// drain unlatches every control and applies what did fit.
+#[test]
+fn a_full_edit_queue_drops_warns_once_and_resyncs() {
+    let control = EffectControl::new(
+        "Gain".to_string(),
+        Arc::new(AtomicF32::new(0.0)),
+        0.0,
+        1.0,
+        0.0,
+    );
+    let mut gui = synthetic_gui(vec![control.clone()], vec![7], None);
+    let log: &'static crate::plugin_log::LogQueue =
+        Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
+    let handler = gui.host_handler_ptr;
+    unsafe { (*(handler as *mut HostComponentHandlerObj)).log_queue = log };
+    let vtbl = handler_vtbl(handler);
+    unsafe { (vtbl.begin_edit)(handler, 7) };
+    for _ in 0..(EDIT_CAPACITY + 50) {
+        unsafe { (vtbl.perform_edit)(handler, 7, 0.5) };
+    }
+    let warnings: Vec<_> = std::iter::from_fn(|| log.pop()).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].text.contains("faster than the host takes"));
+    gui.pump();
+    assert!(
+        !control.is_user_controlled(),
+        "a lost End must not leave the control latched"
+    );
+    assert_eq!(control.value.get(), 0.5, "the edits that fit were applied");
+}
+
+/// A panic inside any handler or frame callback is caught at the
+/// `extern "C"` boundary and reported as `kInternalError`, with nothing
+/// queued.
+#[test]
+fn a_panic_inside_a_handler_or_frame_callback_is_caught() {
+    use super::host_objects::run_loop_test_hooks::PANIC_INSIDE;
+    unsafe {
+        let (handler, _readouts, _log) = handler_with_own_log();
+        let vtbl = handler_vtbl(handler);
+        let mut handler2: *mut c_void = std::ptr::null_mut();
+        (vtbl.query_interface)(handler, &IID_ICOMPONENT_HANDLER2, &mut handler2);
+        let vtbl2 = &*(*(handler2 as *const *const IComponentHandler2Vtbl));
+        let frame = new_host_frame_raw(Arc::default(), "Test VST3");
+        let frame_vtbl = &*(*(frame as *const *const IPlugFrameVtbl));
+        let mut rect = ViewRect::default();
+
+        PANIC_INSIDE.with(|p| p.set(true));
+        let results = [
+            (vtbl.begin_edit)(handler, 1),
+            (vtbl.perform_edit)(handler, 1, 0.5),
+            (vtbl.end_edit)(handler, 1),
+            (vtbl.restart_component)(handler, RESTART_LATENCY_CHANGED),
+            (vtbl2.set_dirty)(handler2, 1),
+            (vtbl2.request_open_editor)(handler2, std::ptr::null()),
+            (vtbl2.start_group_edit)(handler2),
+            (vtbl2.finish_group_edit)(handler2),
+            (frame_vtbl.resize_view)(frame, std::ptr::null_mut(), &mut rect),
+        ];
+        PANIC_INSIDE.with(|p| p.set(false));
+        assert_eq!(results, [K_INTERNAL_ERROR; 9]);
+        let h = &*(handler as *const HostComponentHandlerObj);
+        assert_eq!(h.edits.pop(), None);
+        assert_eq!(h.restart_flags.load(Ordering::Relaxed), 0);
+        assert!((*(frame as *const HostFrameObj)).pending_resize.is_none());
+
+        (vtbl2.release)(handler2);
+        release(handler);
+        release(frame);
+    }
+}
+
+/// Null arguments are refused with `kInvalidArgument`, never dereferenced.
+#[test]
+fn null_arguments_to_host_objects_are_refused() {
+    unsafe {
+        let (handler, _readouts, _log) = handler_with_own_log();
+        let mut out: *mut c_void = std::ptr::null_mut();
+        assert_eq!(
+            (handler_vtbl(handler).query_interface)(handler, std::ptr::null(), &mut out),
+            K_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            (handler_vtbl(handler).query_interface)(
+                handler,
+                &IID_ICOMPONENT_HANDLER,
+                std::ptr::null_mut()
+            ),
+            K_INVALID_ARGUMENT
+        );
+        release(handler);
+
+        let frame = new_host_frame_raw(Arc::default(), "Test VST3");
+        let frame_vtbl = &*(*(frame as *const *const IPlugFrameVtbl));
+        assert_eq!(
+            (frame_vtbl.resize_view)(frame, std::ptr::null_mut(), std::ptr::null_mut()),
+            K_INVALID_ARGUMENT
+        );
+        release(frame);
+
+        let app = new_host_application_raw();
+        let app_vtbl = &*(*(app as *const *const IHostApplicationVtbl));
+        assert_eq!(
+            (app_vtbl.get_name)(app, std::ptr::null_mut()),
+            K_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            (app_vtbl.create_instance)(app, std::ptr::null(), &IID_IMESSAGE, &mut out),
+            K_INVALID_ARGUMENT
+        );
+        release(app);
+
+        let list = HostAttributeListObj::new_raw();
+        let list_vtbl = &*(*(list as *const *const IAttributeListVtbl));
+        assert_eq!(
+            (list_vtbl.get_int)(list, c"x".as_ptr().cast::<u8>(), std::ptr::null_mut()),
+            K_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            (list_vtbl.set_int)(list, std::ptr::null(), 1),
+            K_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            (list_vtbl.set_string)(list, c"x".as_ptr().cast::<u8>(), std::ptr::null()),
+            K_INVALID_ARGUMENT
+        );
+        release(list);
+
+        let mut stream = MemBStreamObj {
+            vtbl: &MEM_BSTREAM_VTBL,
+            data: vec![1, 2, 3],
+            pos: 0,
+        };
+        let s = &mut stream as *mut MemBStreamObj as *mut c_void;
+        let stream_vtbl = &*(*(s as *const *const IBStreamVtbl));
+        let mut n = 0;
+        assert_eq!(
+            (stream_vtbl.read)(s, std::ptr::null_mut(), 3, &mut n),
+            K_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            (stream_vtbl.write)(s, std::ptr::null(), 3, &mut n),
+            K_INVALID_ARGUMENT
+        );
+    }
+}
+
+/// `restartComponent` from another thread ORs its flags into the bitmask
+/// and asks for attention; `service_restart` then drains it and keeps
+/// today's behaviour (a latency re-query).
+#[test]
+fn a_restart_from_another_thread_sets_its_bits_and_is_served() {
+    let mut gui = synthetic_gui(vec![], vec![], None);
+    assert_eq!(gui.latency_if_due(), Some(0), "the first call queries");
+    let handler = gui.host_handler_ptr as usize;
+    std::thread::spawn(move || {
+        let handler = handler as *mut c_void;
+        unsafe {
+            (handler_vtbl(handler).restart_component)(handler, RESTART_LATENCY_CHANGED);
+            (handler_vtbl(handler).restart_component)(handler, RESTART_PARAM_VALUES_CHANGED);
+        }
+    })
+    .join()
+    .unwrap();
+    let h = unsafe { &*(gui.host_handler_ptr as *const HostComponentHandlerObj) };
+    assert_eq!(
+        h.restart_flags.load(Ordering::Relaxed),
+        RESTART_LATENCY_CHANGED | RESTART_PARAM_VALUES_CHANGED
+    );
+    let bits = gui.readouts.take_attention();
+    assert_ne!(bits & crate::plugin_readouts::ATTENTION_RESTART, 0);
+    let ctx = crate::plugin_gui::RestartContext {
+        heartbeat: None,
+        with_audio_lock: &|_| false,
+    };
+    assert!(gui.service_restart(&ctx).is_none());
+    assert_eq!(h.restart_flags.load(Ordering::Relaxed), 0, "drained");
+    assert_eq!(gui.latency_if_due(), Some(0), "the restart forces a query");
+}
+
+/// `IHostApplication` answers `IPlugInterfaceSupport` with exactly the
+/// interfaces the host implements, and `createInstance` honours `iid` and
+/// makes attribute lists too.
+#[test]
+fn host_application_answers_interface_support_and_creates_objects() {
+    unsafe {
+        let app = new_host_application_raw();
+        let support = qi(app, &IID_IPLUG_INTERFACE_SUPPORT).expect("IPlugInterfaceSupport");
+        let vtbl = &*(*(support as *const *const IPlugInterfaceSupportVtbl));
+        for yes in [IID_ICOMPONENT_HANDLER, IID_IPLUG_FRAME, IID_LINUX_IRUN_LOOP] {
+            assert_eq!(
+                (vtbl.is_plug_interface_supported)(support, &yes),
+                K_RESULT_TRUE
+            );
+        }
+        for no in [IID_IEDIT_CONTROLLER, IID_IPLUG_VIEW] {
+            assert_eq!(
+                (vtbl.is_plug_interface_supported)(support, &no),
+                K_RESULT_FALSE
+            );
+        }
+        let app_vtbl = &*(*(app as *const *const IHostApplicationVtbl));
+        let mut list: *mut c_void = std::ptr::null_mut();
+        assert_eq!(
+            (app_vtbl.create_instance)(app, &IID_IATTRIBUTE_LIST, &IID_IATTRIBUTE_LIST, &mut list),
+            K_RESULT_OK
+        );
+        assert!(!list.is_null());
+        let mut wrong: *mut c_void = std::ptr::null_mut();
+        assert_eq!(
+            (app_vtbl.create_instance)(app, &IID_IMESSAGE, &IID_IATTRIBUTE_LIST, &mut wrong),
+            K_NO_INTERFACE,
+            "a message is not an attribute list"
+        );
+        assert!(wrong.is_null());
+        release(list);
+        release(support);
+        release(app);
     }
 }

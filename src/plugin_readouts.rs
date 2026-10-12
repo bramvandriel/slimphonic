@@ -112,6 +112,10 @@ pub const ATTENTION_RESTART: u32 = 1 << 3;
 /// `take_attention` but by the latency refresh (`NativeGui::latency_if_due`,
 /// through `take_attention_bit`), which runs on its own schedule.
 pub const ATTENTION_LATENCY: u32 = 1 << 4;
+/// `PluginReadouts::attention`: a VST3 plugin reported a parameter edit
+/// (`IComponentHandler::performEdit` and friends) or a restart that the
+/// GUI thread has yet to apply.
+pub const ATTENTION_PARAM_EDIT: u32 = 1 << 5;
 
 /// Set in `PluginReadouts::rescan_flags` beside the spec's own bits when the
 /// plugin called `clap_host_params.clear` (the ids wait in the main-thread
@@ -397,6 +401,11 @@ impl PluginReadouts {
         let result = load();
         self.host_loading_state.store(outer, Ordering::Relaxed);
         result
+    }
+
+    /// Whether the host is inside `while_host_loads_state`. Any thread.
+    pub fn host_is_loading_state(&self) -> bool {
+        self.host_loading_state.load(Ordering::Relaxed)
     }
 
     /// How many state changes `mark_state_dirty` has counted.

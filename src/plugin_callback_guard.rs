@@ -80,8 +80,6 @@ impl ThreadGate<'_> {
 /// Runs `f` under `clap_abi::ffi_guard` (a panic would abort the process
 /// at the `extern "C"` boundary) when the gate passes: `refused` off the
 /// main thread, `panicked` if `f` panics.
-// Unused until the VST3 component-handler callbacks (unit V1) take it.
-#[allow(dead_code)]
 pub(crate) fn guarded<R>(
     gate: &ThreadGate,
     what: &'static str,

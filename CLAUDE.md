@@ -144,7 +144,17 @@ instead of SDK crates) exist specifically to keep that true.
     library opener (`plugin_library.rs`). Hosts both effects and instruments (note-on/
     off, pitch bend via `IMidiMapping`), same-or-split processor/
     controller classes (connected through `IConnectionPoint` when
-    split), one main stereo bus. Creating a component/controller and
+    split), one main stereo bus. Every host-object callback runs under
+    `ffi_guard` with null checks; the component handler is safe from any
+    thread (a plugin may call it from `process` or its own thread):
+    edits go through a lock-free `rt_handoff::BoundedMpsc` of a `Copy`
+    enum (1024, overflow drops, warns once and resyncs), `restartComponent`
+    ORs into an atomic mask plus `ATTENTION_RESTART`, `setDirty` honours
+    the host-load suppression, and the GUI thread drains on
+    `ATTENTION_PARAM_EDIT`; an off-thread call is accepted with one
+    warning per callback (`plugin_callback_guard`), except `resizeView`,
+    which is refused. The host application also answers
+    `IPlugInterfaceSupport`. Creating a component/controller and
     tearing one down (`Vst3Core`'s and `Vst3Gui`'s `Drop`) both run under
     `VST3_ENTRY_LOCK`, the spec's one-UI-thread rule made structural: a
     JUCE plugin whose last instance drops on one thread while another
