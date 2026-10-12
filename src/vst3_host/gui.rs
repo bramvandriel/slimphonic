@@ -73,6 +73,11 @@ impl Drop for Vst3Gui {
         unsafe {
             // Before the lock: see `NativeGui::destroy`.
             self.destroy_view();
+            // Our reference to the frame; with the view gone, normally the
+            // last. Its release releases every handler still registered and
+            // closes its fd watches. Outside the lock like the view: the
+            // handlers are the editor's.
+            release(self.host_frame_ptr);
         }
         // The controller's teardown; see `VST3_ENTRY_LOCK`. Released before
         // the `core` field drops, which takes it itself.
@@ -515,6 +520,7 @@ pub(super) unsafe fn build_vst3_gui(
     host_app_ptr: *mut c_void,
     param_ids: Vec<u32>,
     controls: Vec<EffectControl>,
+    plugin_name: &str,
 ) -> Box<Vst3Gui> {
     let component_obj = core.component_obj;
     let mut component_connection = None;
@@ -539,7 +545,7 @@ pub(super) unsafe fn build_vst3_gui(
         (controller_vtbl.set_component_handler)(controller_obj, host_handler_ptr);
     }
     let readouts: Arc<crate::plugin_readouts::PluginReadouts> = Arc::default();
-    let host_frame_ptr = new_host_frame_raw(readouts.clone());
+    let host_frame_ptr = new_host_frame_raw(readouts.clone(), plugin_name);
     let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
     let controller_seen = last_synced.clone();
     let info_listener = controller.and_then(|c| qi(c, &IID_IINFO_LISTENER));

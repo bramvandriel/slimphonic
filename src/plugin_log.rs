@@ -150,6 +150,19 @@ impl LogQueue {
         }
     }
 
+    /// Queues the warning for a `[main-thread]` host callback (`what`,
+    /// such as "clap_host_timer_support.register_timer") that `name` made
+    /// from another thread, assembled on the stack: that thread may be the
+    /// audio thread.
+    pub(crate) fn warn_off_main_thread(&self, name: &LogName, what: &str) {
+        const SUFFIX: &[u8] = b" is [main-thread] but was called from another thread";
+        let mut msg = [0u8; 160];
+        let what = &what.as_bytes()[..what.len().min(msg.len() - SUFFIX.len())];
+        msg[..what.len()].copy_from_slice(what);
+        msg[what.len()..what.len() + SUFFIX.len()].copy_from_slice(SUFFIX);
+        self.push(CLAP_LOG_WARNING, name, &msg[..what.len() + SUFFIX.len()]);
+    }
+
     /// The oldest entry, if any. GUI thread.
     pub(crate) fn pop(&self) -> Option<LogMessage> {
         let mut pos = self.dequeue_pos.load(Ordering::Relaxed);

@@ -146,7 +146,10 @@ instead of SDK crates) exist specifically to keep that true.
     views stay outside it (an attached JUCE view makes its thread JUCE's
     message thread). Native GUI embedding (`IPlugView`, X11
     XEmbed; its `Linux::IRunLoop` is the shared `plugin_run_loop.rs`,
-    woken by `fd_waker.rs`, with no fd poll interval) through `Vst3Gui`,
+    woken by `fd_waker.rs`, with no fd poll interval, refusing a call
+    from any thread but the loading one as CLAP's `[main-thread]`
+    callbacks do, and released with the `Vst3Gui`, handlers and fd
+    watches included) through `Vst3Gui`,
     the VST3 half of `plugin_gui::NativeGui`
     — the same trait a CLAP plugin's `clap.gui` state now also
     implements, so the wrapper window/companion-window machinery above

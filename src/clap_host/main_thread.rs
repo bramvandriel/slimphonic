@@ -259,9 +259,12 @@ impl ClapMainThread {
         let plugin_ptr = self.core.plugin_ptr;
         // SAFETY: as in `gui_pump`.
         unsafe {
-            ClapRunLoop::service_fds(self.core.run_loop_ptr(), |(), fd, flags| {
-                ((*ext).on_fd)(plugin_ptr, fd, flags)
-            })
+            ClapRunLoop::service_fds(
+                self.core.run_loop_ptr(),
+                |(), fd, flags| ((*ext).on_fd)(plugin_ptr, fd, flags),
+                // A CLAP fd registration holds no reference.
+                |()| {},
+            )
         }
     }
     /// A size the plugin requested via `request_resize`, once.

@@ -32,6 +32,8 @@ pub(super) struct LoadedVst3 {
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
     pub(super) controls: Vec<EffectControl>,
+    /// For the run loop's log lines.
+    name: String,
 }
 
 /// What `LoadedVst3::finish` hands each kind's tail.
@@ -321,6 +323,7 @@ pub(super) unsafe fn load_vst3(
         param_ids,
         param_atomics,
         controls,
+        name: info.name.clone(),
     })
 }
 
@@ -349,6 +352,7 @@ impl LoadedVst3 {
             self.host_app_ptr,
             self.param_ids.clone(),
             self.controls.clone(),
+            &self.name,
         );
         Vst3Parts {
             core,

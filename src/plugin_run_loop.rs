@@ -266,14 +266,16 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
     /// flags)` for each that is ready, `flags` being what happened (`FD_*`;
     /// an error or hang-up is always reported as `FD_ERROR`). An fd that
     /// was closed behind the loop's back is reported once as an error and
-    /// dropped. Afterwards every watch the waker fired is rearmed. Returns
-    /// how many handlers were called.
+    /// dropped, then handed to `dropped(key)` (VST3 releases the handler
+    /// the registration held). Afterwards every watch the waker fired is
+    /// rearmed. Returns how many handlers were called.
     ///
     /// # Safety
     /// As `service_timers`.
     pub(crate) unsafe fn service_fds(
         this: *mut Self,
         mut fire: impl FnMut(F, RawFd, u32),
+        mut dropped: impl FnMut(F),
     ) -> usize {
         if (*this).fds.is_empty() {
             return 0;
@@ -323,6 +325,10 @@ impl<T: Copy + PartialEq, F: Copy + PartialEq> RunLoop<T, F> {
                 if flags != 0 {
                     fire(key, pfd.fd, flags);
                     called += 1;
+                }
+                // After its last call: the handler stays alive for it.
+                if closed {
+                    dropped(key);
                 }
             }
         }
@@ -510,14 +516,14 @@ mod tests {
         let ptr = run_loop.as_ptr();
         let mut calls = Vec::new();
         assert_eq!(
-            unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f))) },
+            unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f)), |_| {}) },
             0
         );
         unsafe {
             libc::write(write, b"x".as_ptr().cast(), 1);
             libc::write(other_write, b"x".as_ptr().cast(), 1);
         }
-        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f))) };
+        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f)), |_| {}) };
         assert_eq!(calls, [(7, read, FD_READ)]);
         close(&[read, write, other_read, other_write]);
     }
@@ -538,11 +544,15 @@ mod tests {
         let ptr = run_loop.as_ptr();
         let mut calls = Vec::new();
         unsafe {
-            Loop::service_fds(ptr, |key, _, _| {
-                calls.push(key);
-                (*ptr).remove_fds_of(1);
-                (*ptr).remove_fds_of(2);
-            })
+            Loop::service_fds(
+                ptr,
+                |key, _, _| {
+                    calls.push(key);
+                    (*ptr).remove_fds_of(1);
+                    (*ptr).remove_fds_of(2);
+                },
+                |_| {},
+            )
         };
         assert_eq!(calls, [1]);
         assert!(!run_loop.borrow().has_fds());
@@ -560,8 +570,8 @@ mod tests {
         run_loop.borrow_mut().add_fd(3, read, FD_READ).unwrap();
         let ptr = run_loop.as_ptr();
         let mut calls = Vec::new();
-        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f))) };
-        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f))) };
+        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f)), |_| {}) };
+        unsafe { Loop::service_fds(ptr, |k, fd, f| calls.push((k, fd, f)), |_| {}) };
         assert_eq!(calls, [(3, read, FD_ERROR)]);
         assert!(!run_loop.borrow().has_fds());
     }

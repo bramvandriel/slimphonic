@@ -15,26 +15,15 @@ pub fn instantiate(
         let loaded = load_vst3(info, sample_rate, max_block, saved_state, BusKind::Audio)?;
         let stereo_in = loaded.has_input;
         let parts = loaded.finish(sample_rate, max_block, stereo_in);
-        let param_count = parts.param_ids.len();
-        let effect = Vst3Effect {
-            gui: Some(parts.gui),
-            core: parts.core,
-            sample_rate: sample_rate as f64,
+        let effect = Vst3Effect::assemble(
+            parts.core,
+            Some(parts.gui),
+            sample_rate,
             max_block,
             stereo_in,
-            in_l: vec![0.0; max_block],
-            in_r: vec![0.0; max_block],
-            out_l: vec![0.0; max_block],
-            out_r: vec![0.0; max_block],
-            param_ids: parts.param_ids,
-            in_flight: parts.params.in_flight(),
-            params: parts.params,
-            // Sized so a block's diff never grows it on the audio thread.
-            param_changes: Box::new(ParamChangesObj {
-                vtbl: &PARAM_CHANGES_VTBL,
-                queues: Vec::with_capacity(param_count),
-            }),
-        };
+            parts.param_ids,
+            parts.params,
+        );
         Ok((Box::new(effect) as Box<dyn Effect>, parts.controls))
     }
 }
@@ -65,6 +54,10 @@ pub struct Vst3Effect {
     params: ParamMirror,
     in_flight: InFlight,
     param_changes: Box<ParamChangesObj>,
+    /// Always empty: an effect is sent no events, but the list is never
+    /// null (StyleGuideAndTips section 12; u-he's plugins read it
+    /// unchecked).
+    no_events: Box<EventListObj>,
 }
 
 // `ParamChangesObj` holds raw vtable pointers; it is only touched by
@@ -72,6 +65,42 @@ pub struct Vst3Effect {
 unsafe impl Send for Vst3Effect {}
 
 impl Vst3Effect {
+    /// The audio half around a loaded `core`, its buffers and lists sized
+    /// so no block grows them.
+    pub(super) fn assemble(
+        core: Arc<Vst3Core>,
+        gui: Option<Box<Vst3Gui>>,
+        sample_rate: u32,
+        max_block: usize,
+        stereo_in: bool,
+        param_ids: Vec<u32>,
+        params: ParamMirror,
+    ) -> Self {
+        let param_count = param_ids.len();
+        Vst3Effect {
+            gui,
+            core,
+            sample_rate: sample_rate as f64,
+            max_block,
+            stereo_in,
+            in_l: vec![0.0; max_block],
+            in_r: vec![0.0; max_block],
+            out_l: vec![0.0; max_block],
+            out_r: vec![0.0; max_block],
+            param_ids,
+            in_flight: params.in_flight(),
+            params,
+            param_changes: Box::new(ParamChangesObj {
+                vtbl: &PARAM_CHANGES_VTBL,
+                queues: Vec::with_capacity(param_count),
+            }),
+            no_events: Box::new(EventListObj {
+                vtbl: &EVENT_LIST_VTBL,
+                notes: Vec::new(),
+            }),
+        }
+    }
+
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
     }
@@ -144,7 +173,7 @@ impl Effect for Vst3Effect {
             input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
                 as *mut c_void,
             output_parameter_changes: std::ptr::null_mut(),
-            input_events: std::ptr::null_mut(),
+            input_events: self.no_events.as_mut() as *mut EventListObj as *mut c_void,
             output_events: std::ptr::null_mut(),
             process_context: &mut ctx,
         };

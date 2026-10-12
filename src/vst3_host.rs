@@ -461,6 +461,85 @@ mod surge_xt_hosting_tests {
         drop(instrument);
     }
 
+    fn open_fd_count() -> usize {
+        std::fs::read_dir("/proc/self/fd")
+            .expect("/proc/self/fd")
+            .count()
+    }
+
+    /// Surge XT's effect and instrument, each created, its editor opened
+    /// (attached to an unmapped companion window when there is a display),
+    /// pumped, closed, and both halves dropped, five times over: from the
+    /// second round on, no fds are left behind (the host frame, its run
+    /// loop's fd watches and handlers all go with the `Vst3Gui`). The first
+    /// round is the baseline, since a module's first load opens what it
+    /// keeps for the process. Run alone (`--test-threads=1`): it counts
+    /// every fd in the process. Surge (JUCE) unregisters its handlers in
+    /// `removed()`, so this guards the real teardown path; a plugin that
+    /// never unregisters is `dropping_a_vst3_gui_releases_its_frame_
+    /// handlers_and_fd_watches`.
+    #[test]
+    #[ignore = "needs Surge XT's VST3 and a quiet process; run with --ignored --test-threads=1"]
+    fn live_surge_xt_vst3_create_edit_drop_cycles_leave_no_fds() {
+        use crate::plugin_gui::NativeGui;
+        let _gui_test_guard = GUI_TEST_LOCK.lock_ignore_poison();
+        let (Some(effect_info), Some(instrument_info)) =
+            (find_surge_effects(), find_surge_instrument())
+        else {
+            eprintln!("skipping: no Surge XT VST3");
+            return;
+        };
+        let cycle = || {
+            let win = std::env::var_os("DISPLAY")
+                .and_then(|_| crate::embedded_gui::EmbeddedPluginGui::new().ok());
+            let edit = |gui: &mut Vst3Gui| {
+                if gui.supported() && gui.create(1.0).is_some() {
+                    if let Some(win) = &win {
+                        assert!(gui.embed(win.window_id()));
+                    }
+                    for _ in 0..10 {
+                        gui.pump();
+                    }
+                    gui.destroy();
+                }
+            };
+            let (mut effect, _) = instantiate(&effect_info, 48_000, 512, None).unwrap();
+            let mut gui = effect
+                .as_any_mut()
+                .downcast_mut::<Vst3Effect>()
+                .unwrap()
+                .take_gui_state()
+                .unwrap();
+            edit(&mut gui);
+            drop(gui);
+            drop(effect);
+            let (mut instrument, _) =
+                instantiate_instrument(&instrument_info, 48_000, 512, None).unwrap();
+            let mut gui = instrument
+                .as_any_mut()
+                .downcast_mut::<Vst3Instrument>()
+                .unwrap()
+                .take_gui_state()
+                .unwrap();
+            edit(&mut gui);
+            drop(gui);
+            drop(instrument);
+            drop(win);
+        };
+        cycle();
+        let baseline = open_fd_count();
+        let mut counts = Vec::new();
+        for _ in 0..4 {
+            cycle();
+            counts.push(open_fd_count());
+        }
+        eprintln!("open fds: baseline {baseline}, then {counts:?}");
+        assert!(
+            counts.iter().all(|&n| n <= baseline),
+            "fds grew: baseline {baseline}, then {counts:?}"
+        );
+    }
+
     /// Step 5.1: a sample-rate change's re-activation (setProcessing off,
     /// setActive off, setupProcessing at the new rate, back on) succeeds on
     /// a real plugin, and it keeps processing at the new rate.

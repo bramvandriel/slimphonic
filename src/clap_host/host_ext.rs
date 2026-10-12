@@ -205,18 +205,9 @@ pub(super) unsafe fn main_thread_data<'a>(
 }
 
 /// Queues "<what> is [main-thread] but was called from another thread"
-/// for the plugin, assembled on the stack.
+/// for the plugin.
 fn warn_off_main_thread(data: &ClapHostData, what: &'static str) {
-    const SUFFIX: &[u8] = b" is [main-thread] but was called from another thread";
-    let mut msg = [0u8; 160];
-    let what = &what.as_bytes()[..what.len().min(msg.len() - SUFFIX.len())];
-    msg[..what.len()].copy_from_slice(what);
-    msg[what.len()..what.len() + SUFFIX.len()].copy_from_slice(SUFFIX);
-    data.log_queue.push(
-        CLAP_LOG_WARNING,
-        &data.log_name,
-        &msg[..what.len() + SUFFIX.len()],
-    );
+    data.log_queue.warn_off_main_thread(&data.log_name, what);
 }
 
 /// A `clap.undo` host callback, queued for the UI's per-frame poll

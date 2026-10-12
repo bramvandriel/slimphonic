@@ -42,36 +42,17 @@ pub fn instantiate_instrument(
         }
 
         let parts = loaded.finish(sample_rate, max_block, false);
-        let param_count = parts.param_ids.len();
-        let instrument = Vst3Instrument {
-            gui: Some(parts.gui),
-            core: parts.core,
-            sample_rate: sample_rate as f64,
+        let instrument = Vst3Instrument::assemble(
+            parts.core,
+            Some(parts.gui),
+            sample_rate,
             max_block,
             has_event_in,
-            out_l: vec![0.0; max_block],
-            out_r: vec![0.0; max_block],
-            silent_in: vec![0.0; max_block],
-            param_ids: parts.param_ids,
-            in_flight: parts.params.in_flight(),
-            params: parts.params,
+            parts.param_ids,
+            parts.params,
             param_cells,
-            // All sized so a block never grows them on the audio thread:
-            // every param changed plus pitch bend; up to `NOTE_HEADROOM`
-            // notes queued, delivered and held per block.
-            param_changes: Box::new(ParamChangesObj {
-                vtbl: &PARAM_CHANGES_VTBL,
-                queues: Vec::with_capacity(param_count + 1),
-            }),
-            event_list: Box::new(EventListObj {
-                vtbl: &EVENT_LIST_VTBL,
-                notes: Vec::with_capacity(NOTE_HEADROOM),
-            }),
-            pending_notes: Vec::with_capacity(NOTE_HEADROOM),
-            held_notes: Vec::with_capacity(NOTE_HEADROOM),
             pitch_bend_param_id,
-            pending_pitch_bend: None,
-        };
+        );
         Ok((Box::new(instrument) as Box<dyn Instrument>, parts.controls))
     }
 }
@@ -118,6 +99,51 @@ pub struct Vst3Instrument {
 unsafe impl Send for Vst3Instrument {}
 
 impl Vst3Instrument {
+    /// The audio half around a loaded `core`; see `Vst3Effect::assemble`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn assemble(
+        core: Arc<Vst3Core>,
+        gui: Option<Box<Vst3Gui>>,
+        sample_rate: u32,
+        max_block: usize,
+        has_event_in: bool,
+        param_ids: Vec<u32>,
+        params: ParamMirror,
+        param_cells: Vec<crate::effects::ParamCell>,
+        pitch_bend_param_id: Option<u32>,
+    ) -> Self {
+        let param_count = param_ids.len();
+        Vst3Instrument {
+            gui,
+            core,
+            sample_rate: sample_rate as f64,
+            max_block,
+            has_event_in,
+            out_l: vec![0.0; max_block],
+            out_r: vec![0.0; max_block],
+            silent_in: vec![0.0; max_block],
+            param_ids,
+            in_flight: params.in_flight(),
+            params,
+            param_cells,
+            // All sized so a block never grows them on the audio thread:
+            // every param changed plus pitch bend; up to `NOTE_HEADROOM`
+            // notes queued, delivered and held per block.
+            param_changes: Box::new(ParamChangesObj {
+                vtbl: &PARAM_CHANGES_VTBL,
+                queues: Vec::with_capacity(param_count + 1),
+            }),
+            event_list: Box::new(EventListObj {
+                vtbl: &EVENT_LIST_VTBL,
+                notes: Vec::with_capacity(NOTE_HEADROOM),
+            }),
+            pending_notes: Vec::with_capacity(NOTE_HEADROOM),
+            held_notes: Vec::with_capacity(NOTE_HEADROOM),
+            pitch_bend_param_id,
+            pending_pitch_bend: None,
+        }
+    }
+
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
     }
@@ -230,6 +256,11 @@ impl Instrument for Vst3Instrument {
             .sort_unstable_by_key(|n| (n.offset, n.seq));
         self.event_list.notes.clear();
         self.event_list.notes.append(&mut self.pending_notes);
+        if !self.has_event_in {
+            // No event bus to send them to; the list still goes, empty
+            // (never null, StyleGuideAndTips section 12).
+            self.event_list.notes.clear();
+        }
 
         let mut out_ptrs = [self.out_l.as_mut_ptr(), self.out_r.as_mut_ptr()];
         let mut out_bus = AudioBusBuffers {
@@ -263,11 +294,7 @@ impl Instrument for Vst3Instrument {
             input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
                 as *mut c_void,
             output_parameter_changes: std::ptr::null_mut(),
-            input_events: if self.has_event_in {
-                self.event_list.as_mut() as *mut EventListObj as *mut c_void
-            } else {
-                std::ptr::null_mut()
-            },
+            input_events: self.event_list.as_mut() as *mut EventListObj as *mut c_void,
             output_events: std::ptr::null_mut(),
             process_context: &mut ctx,
         };

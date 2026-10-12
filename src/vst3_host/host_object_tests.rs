@@ -264,7 +264,7 @@ fn pipe() -> (i32, i32) {
 #[test]
 fn the_run_loop_asks_for_service_at_its_earliest_timer_only() {
     unsafe {
-        let frame_ptr = new_host_frame_raw(Arc::default());
+        let frame_ptr = new_host_frame_raw(Arc::default(), "Test VST3");
         let run_loop = qi(frame_ptr, &IID_LINUX_IRUN_LOOP).expect("IRunLoop");
         let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
         let (read, write) = pipe();
@@ -311,7 +311,7 @@ fn the_run_loop_asks_for_service_at_its_earliest_timer_only() {
 #[test]
 fn an_event_handler_unregistering_others_inside_its_call_is_safe() {
     unsafe {
-        let frame_ptr = new_host_frame_raw(Arc::default());
+        let frame_ptr = new_host_frame_raw(Arc::default(), "Test VST3");
         let run_loop = qi(frame_ptr, &IID_LINUX_IRUN_LOOP).expect("IRunLoop");
         let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
         let (a_read, a_write) = pipe();
@@ -351,7 +351,7 @@ fn an_event_handler_unregistering_others_inside_its_call_is_safe() {
 #[test]
 fn unregistering_a_timer_from_inside_its_own_callback_does_not_skip_or_double_fire() {
     unsafe {
-        let frame_ptr = new_host_frame_raw(Arc::default());
+        let frame_ptr = new_host_frame_raw(Arc::default(), "Test VST3");
         let run_loop_ptr =
             qi(frame_ptr, &IID_LINUX_IRUN_LOOP).expect("the frame object must answer IRunLoop");
         let run_loop_vtbl = &*(*(run_loop_ptr as *const *const IRunLoopVtbl));
@@ -574,7 +574,7 @@ fn synthetic_gui(
         controller_connection: None,
         host_app_ptr: new_host_application_raw(),
         host_handler_ptr: new_component_handler_raw(),
-        host_frame_ptr: new_host_frame_raw(Arc::default()),
+        host_frame_ptr: new_host_frame_raw(Arc::default(), "Test VST3"),
         param_ids,
         controls,
         last_synced,
@@ -1054,5 +1054,417 @@ fn a_failed_load_terminates_a_separate_controller() {
         assert_eq!(fake.terminate_calls.load(Ordering::Relaxed), terminated);
         assert_eq!(fake.ref_count.load(Ordering::Relaxed), 1, "released once");
         unsafe { release(controller) };
+    }
+}
+
+// ---- Frame teardown and the run loop's thread rule -------------------
+
+/// How many of this process's open fds are the pipe `fd` belongs to: the
+/// test's own ends plus any `dup` the fd waker holds. By inode, so fds
+/// other tests open at the same time don't count.
+fn open_fds_on_pipe_of(fd: i32) -> usize {
+    let target = std::fs::read_link(format!("/proc/self/fd/{fd}")).expect("our own fd");
+    std::fs::read_dir("/proc/self/fd")
+        .expect("/proc/self/fd")
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|link| *link == target)
+        .count()
+}
+
+fn handler_refs(handler: *mut c_void) -> u32 {
+    unsafe {
+        (*(handler as *const FakeEventHandler))
+            .ref_count
+            .load(Ordering::Relaxed)
+    }
+}
+
+fn timer_refs(handler: *mut c_void) -> u32 {
+    unsafe {
+        (*(handler as *const FakeTimerHandler))
+            .ref_count
+            .load(Ordering::Relaxed)
+    }
+}
+
+/// Dropping a `Vst3Gui` releases its host frame: the frame's run loop
+/// goes with it, releasing every handler still registered (a plugin that
+/// never unregisters them) and closing the fd waker's `dup` of each fd.
+#[test]
+fn dropping_a_vst3_gui_releases_its_frame_handlers_and_fd_watches() {
+    unsafe {
+        let gui = synthetic_gui(Vec::new(), Vec::new(), None);
+        let run_loop = qi(gui.host_frame_ptr, &IID_LINUX_IRUN_LOOP).expect("IRunLoop");
+        let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
+        let (read, write) = pipe();
+        let before = open_fds_on_pipe_of(read);
+        let handler = new_fake_event_handler();
+        let timer = new_fake_timer_handler();
+        assert_eq!(
+            (vtbl.register_event_handler)(run_loop, handler, read),
+            K_RESULT_OK
+        );
+        assert_eq!((vtbl.register_timer)(run_loop, timer, 10), K_RESULT_OK);
+        // The plugin's own `queryInterface` reference, given back as a
+        // plugin does once it has registered.
+        release(run_loop);
+        assert_eq!((handler_refs(handler), timer_refs(timer)), (2, 2));
+        assert_eq!(
+            open_fds_on_pipe_of(read),
+            before + 1,
+            "the fd waker watches a dup of the registered fd"
+        );
+
+        drop(gui);
+
+        assert_eq!(
+            (handler_refs(handler), timer_refs(timer)),
+            (1, 1),
+            "the frame reached zero and released both handlers"
+        );
+        assert_eq!(
+            open_fds_on_pipe_of(read),
+            before,
+            "the waker's dup was closed with its watch"
+        );
+        release(handler);
+        release(timer);
+        libc::close(read);
+        libc::close(write);
+    }
+}
+
+/// A frame whose refused-call warnings land in a queue of the test's own.
+fn frame_with_own_log() -> (*mut c_void, &'static crate::plugin_log::LogQueue) {
+    let queue: &'static crate::plugin_log::LogQueue =
+        Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
+    let frame = new_host_frame_raw(Arc::default(), "Test VST3");
+    unsafe { (*(frame as *mut HostFrameObj)).log_queue = queue };
+    (frame, queue)
+}
+
+/// Every `IRunLoop` callback from another thread than the one that built
+/// the frame is refused with a warning and changes nothing: no
+/// registration, no reference taken or given back.
+#[test]
+fn run_loop_calls_from_another_thread_are_refused_with_a_warning() {
+    unsafe {
+        let (frame, log) = frame_with_own_log();
+        let run_loop = qi(frame, &IID_LINUX_IRUN_LOOP).expect("IRunLoop");
+        let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
+        let (read, write) = pipe();
+        let handler = new_fake_event_handler();
+        let timer = new_fake_timer_handler();
+        // Registered on the right thread, to see an off-thread unregister
+        // leave them be.
+        let registered = new_fake_event_handler();
+        let registered_timer = new_fake_timer_handler();
+        (vtbl.register_event_handler)(run_loop, registered, read);
+        (vtbl.register_timer)(run_loop, registered_timer, 10);
+
+        let ptrs = [run_loop, handler, timer, registered, registered_timer].map(|p| p as usize);
+        let results = std::thread::spawn(move || {
+            let [run_loop, handler, timer, registered, registered_timer] =
+                ptrs.map(|p| p as *mut c_void);
+            let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
+            [
+                (vtbl.register_event_handler)(run_loop, handler, read),
+                (vtbl.register_timer)(run_loop, timer, 10),
+                (vtbl.unregister_event_handler)(run_loop, registered),
+                (vtbl.unregister_timer)(run_loop, registered_timer),
+            ]
+        })
+        .join()
+        .expect("no panic");
+        assert_eq!(results, [K_RESULT_FALSE; 4]);
+
+        let services = &(*(frame as *const HostFrameObj)).services;
+        assert!(services.has_fds() && services.has_timers());
+        assert_eq!((handler_refs(handler), timer_refs(timer)), (1, 1));
+        assert_eq!(
+            (handler_refs(registered), timer_refs(registered_timer)),
+            (2, 2)
+        );
+        let warnings: Vec<_> = std::iter::from_fn(|| log.pop()).collect();
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert!(warnings.iter().all(|w| w.plugin == "Test VST3"
+            && w.severity == clap_abi::CLAP_LOG_WARNING
+            && w.text
+                .contains("is [main-thread] but was called from another thread")));
+        assert!(warnings[0]
+            .text
+            .starts_with("IRunLoop::registerEventHandler"));
+
+        release(run_loop);
+        release(frame);
+        assert_eq!(
+            (handler_refs(registered), timer_refs(registered_timer)),
+            (1, 1)
+        );
+        for h in [handler, registered] {
+            release(h);
+        }
+        for t in [timer, registered_timer] {
+            release(t);
+        }
+        libc::close(read);
+        libc::close(write);
+    }
+}
+
+/// A panic inside any of the four `IRunLoop` callbacks is caught at the
+/// `extern "C"` boundary (it would abort the process) and reported as
+/// `kInternalError`, with nothing registered or released.
+#[test]
+fn a_panic_inside_a_run_loop_callback_is_caught() {
+    use super::host_objects::run_loop_test_hooks::PANIC_INSIDE;
+    unsafe {
+        let frame = new_host_frame_raw(Arc::default(), "Test VST3");
+        let run_loop = qi(frame, &IID_LINUX_IRUN_LOOP).expect("IRunLoop");
+        let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
+        let (read, write) = pipe();
+        let handler = new_fake_event_handler();
+        let timer = new_fake_timer_handler();
+        (vtbl.register_timer)(run_loop, timer, 10);
+
+        PANIC_INSIDE.with(|p| p.set(true));
+        let results = [
+            (vtbl.register_event_handler)(run_loop, handler, read),
+            (vtbl.register_timer)(run_loop, handler, 10),
+            (vtbl.unregister_event_handler)(run_loop, handler),
+            (vtbl.unregister_timer)(run_loop, timer),
+        ];
+        PANIC_INSIDE.with(|p| p.set(false));
+        assert_eq!(results, [K_INTERNAL_ERROR; 4]);
+        let services = &(*(frame as *const HostFrameObj)).services;
+        assert!(!services.has_fds() && services.has_timers());
+        assert_eq!((handler_refs(handler), timer_refs(timer)), (1, 2));
+
+        assert_eq!((vtbl.unregister_timer)(run_loop, timer), K_RESULT_OK);
+        release(run_loop);
+        release(frame);
+        release(handler);
+        release(timer);
+        libc::close(read);
+        libc::close(write);
+    }
+}
+
+/// A handler whose fd was closed while still registered is told once
+/// (`onFDIsSet`), dropped, and its registration's reference given back.
+#[test]
+fn a_handler_dropped_for_a_closed_fd_is_released() {
+    unsafe {
+        let frame = new_host_frame_raw(Arc::default(), "Test VST3");
+        let run_loop = qi(frame, &IID_LINUX_IRUN_LOOP).expect("IRunLoop");
+        let vtbl = &*(*(run_loop as *const *const IRunLoopVtbl));
+        let handler = new_fake_event_handler();
+        // Past any descriptor table: stands in for one the plugin closed
+        // (closing a real one could close another test's reused number).
+        assert_eq!(
+            (vtbl.register_event_handler)(run_loop, handler, 999_999),
+            K_RESULT_OK
+        );
+        assert_eq!(handler_refs(handler), 2);
+        pump_host_frame(frame);
+        pump_host_frame(frame);
+        assert_eq!((*(handler as *const FakeEventHandler)).calls.get(), 1);
+        assert!(!(*(frame as *const HostFrameObj)).services.has_fds());
+        assert_eq!(handler_refs(handler), 1, "the registration's reference");
+        release(run_loop);
+        release(frame);
+        release(handler);
+    }
+}
+
+// ---- The lists every process call carries ------------------------------
+
+/// A plugin with no-op `IComponent`/`IAudioProcessor` vtables whose
+/// `process` records what each call's event list held.
+#[repr(C)]
+struct FakeProcessor {
+    vtbl: *const IAudioProcessorVtbl,
+    /// Per call: the event list's event count, `None` for a null list.
+    events_seen: RefCell<Vec<Option<i32>>>,
+}
+
+#[repr(C)]
+struct FakeComponent {
+    vtbl: *const IComponentVtbl,
+}
+
+unsafe extern "C" fn fake_qi(_: *mut c_void, _: *const TUid, obj: *mut *mut c_void) -> TResult {
+    *obj = std::ptr::null_mut();
+    K_NO_INTERFACE
+}
+unsafe extern "C" fn fake_ref(_: *mut c_void) -> u32 {
+    1
+}
+unsafe extern "C" fn fake_ok(_: *mut c_void) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn fake_ok_ptr(_: *mut c_void, _: *mut c_void) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn fake_ok_flag(_: *mut c_void, _: TBool) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn fake_ok_i32(_: *mut c_void, _: i32) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn fake_zero(_: *mut c_void) -> u32 {
+    0
+}
+unsafe extern "C" fn fp_set_bus_arrangements(
+    _: *mut c_void,
+    _: *mut u64,
+    _: i32,
+    _: *mut u64,
+    _: i32,
+) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn fp_get_bus_arrangement(
+    _: *mut c_void,
+    _: i32,
+    _: i32,
+    _: *mut u64,
+) -> TResult {
+    K_RESULT_FALSE
+}
+unsafe extern "C" fn fp_setup_processing(_: *mut c_void, _: *mut ProcessSetup) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn fp_process(this: *mut c_void, data: *mut ProcessData) -> TResult {
+    let fake = &*(this as *const FakeProcessor);
+    let list = (*data).input_events;
+    let seen = (!list.is_null()).then(|| {
+        let vtbl = &*(*(list as *const *const IEventListVtbl));
+        (vtbl.get_event_count)(list)
+    });
+    fake.events_seen.borrow_mut().push(seen);
+    K_RESULT_OK
+}
+static FAKE_PROCESSOR_VTBL: IAudioProcessorVtbl = IAudioProcessorVtbl {
+    query_interface: fake_qi,
+    add_ref: fake_ref,
+    release: fake_ref,
+    set_bus_arrangements: fp_set_bus_arrangements,
+    get_bus_arrangement: fp_get_bus_arrangement,
+    can_process_sample_size: fake_ok_i32,
+    get_latency_samples: fake_zero,
+    setup_processing: fp_setup_processing,
+    set_processing: fake_ok_flag,
+    process: fp_process,
+    get_tail_samples: fake_zero,
+};
+unsafe extern "C" fn fc_get_controller_class_id(_: *mut c_void, _: *mut TUid) -> TResult {
+    K_RESULT_FALSE
+}
+unsafe extern "C" fn fc_get_bus_count(_: *mut c_void, _: i32, _: i32) -> i32 {
+    0
+}
+unsafe extern "C" fn fc_get_bus_info(
+    _: *mut c_void,
+    _: i32,
+    _: i32,
+    _: i32,
+    _: *mut BusInfo,
+) -> TResult {
+    K_RESULT_FALSE
+}
+unsafe extern "C" fn fc_get_routing_info(
+    _: *mut c_void,
+    _: *mut c_void,
+    _: *mut c_void,
+) -> TResult {
+    K_RESULT_FALSE
+}
+unsafe extern "C" fn fc_activate_bus(_: *mut c_void, _: i32, _: i32, _: i32, _: TBool) -> TResult {
+    K_RESULT_OK
+}
+static FAKE_COMPONENT_VTBL: IComponentVtbl = IComponentVtbl {
+    query_interface: fake_qi,
+    add_ref: fake_ref,
+    release: fake_ref,
+    initialize: fake_ok_ptr,
+    terminate: fake_ok,
+    get_controller_class_id: fc_get_controller_class_id,
+    set_io_mode: fake_ok_i32,
+    get_bus_count: fc_get_bus_count,
+    get_bus_info: fc_get_bus_info,
+    get_routing_info: fc_get_routing_info,
+    activate_bus: fc_activate_bus,
+    set_active: fake_ok_flag,
+    set_state: fake_ok_ptr,
+    get_state: fake_ok_ptr,
+};
+
+/// A `Vst3Core` around the fakes (leaked: the vtables return constant
+/// reference counts), and the processor to read back.
+fn fake_core() -> (Arc<Vst3Core>, &'static FakeProcessor) {
+    let processor: &'static FakeProcessor = Box::leak(Box::new(FakeProcessor {
+        vtbl: &FAKE_PROCESSOR_VTBL,
+        events_seen: RefCell::new(Vec::new()),
+    }));
+    let component: &'static mut FakeComponent = Box::leak(Box::new(FakeComponent {
+        vtbl: &FAKE_COMPONENT_VTBL,
+    }));
+    let lib = libloading::os::unix::Library::this();
+    let core = Arc::new(Vst3Core {
+        component_obj: component as *mut FakeComponent as *mut c_void,
+        processor_obj: processor as *const FakeProcessor as *mut c_void,
+        processor_vtbl: &FAKE_PROCESSOR_VTBL,
+        stereo_in: true,
+        _lib: Arc::new(LeakedLibrary::new(lib)),
+    });
+    (core, processor)
+}
+
+/// An effect's every block carries an event list, empty, never null:
+/// u-he's plugins read it unchecked.
+#[test]
+fn a_vst3_effect_block_carries_an_empty_event_list() {
+    let (core, processor) = fake_core();
+    let mut effect = Vst3Effect::assemble(
+        core,
+        None,
+        48_000,
+        64,
+        true,
+        Vec::new(),
+        ParamMirror::new(Vec::new()),
+    );
+    let mut buffer = vec![0.25f32; 64 * 2];
+    effect.process(&mut buffer, 2, 48_000);
+    effect.process(&mut buffer, 2, 48_000);
+    assert_eq!(*processor.events_seen.borrow(), [Some(0), Some(0)]);
+}
+
+/// An instrument's list is never null either: with an event bus it carries
+/// the block's notes, without one it goes empty.
+#[test]
+fn a_vst3_instrument_block_carries_its_notes_or_an_empty_list() {
+    for (has_event_in, expected) in [(true, Some(1)), (false, Some(0))] {
+        let (core, processor) = fake_core();
+        let mut instrument = Vst3Instrument::assemble(
+            core,
+            None,
+            48_000,
+            64,
+            has_event_in,
+            Vec::new(),
+            ParamMirror::new(Vec::new()),
+            Vec::new(),
+            None,
+        );
+        instrument.note_on(60, 100);
+        let mut buffer = vec![0.0f32; 64 * 2];
+        instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &TransportInfo::default());
+        assert_eq!(
+            *processor.events_seen.borrow(),
+            [expected],
+            "event bus {has_event_in}"
+        );
     }
 }

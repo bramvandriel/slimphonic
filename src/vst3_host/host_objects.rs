@@ -601,17 +601,27 @@ pub(super) struct HostFrameObj {
     /// (`plugin_run_loop.rs`); the fd waker sets `ATTENTION_FD` on the
     /// readouts it was given.
     pub(super) services: Vst3RunLoop,
+    /// The thread that built the frame (the one that loaded the plugin,
+    /// the app's GUI thread), the only one the run loop's callbacks accept:
+    /// `services` is serviced there, without a lock.
+    main_thread: std::thread::ThreadId,
+    /// Where a refused off-thread callback is reported, under the plugin's
+    /// name; `plugin_log::GLOBAL_LOG` outside tests.
+    pub(super) log_queue: &'static crate::plugin_log::LogQueue,
+    log_name: crate::plugin_log::LogName,
 }
 
 /// A frame whose ready fds set `ATTENTION_FD` on `readouts`, so the GUI's
-/// per-frame pass services them whether or not the view is open.
+/// per-frame pass services them whether or not the view is open. Its run
+/// loop accepts calls only from the calling thread.
 pub(super) fn new_host_frame_raw(
     readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    plugin_name: &str,
 ) -> *mut c_void {
     let mut services = Vst3RunLoop::new();
     services.set_waker(
         Arc::new(move || readouts.request_attention(crate::plugin_readouts::ATTENTION_FD)),
-        "VST3 plugin",
+        plugin_name,
     );
     let obj = Box::new(HostFrameObj {
         frame: FrameSub {
@@ -623,6 +633,9 @@ pub(super) fn new_host_frame_raw(
         ref_count: AtomicU32::new(1),
         pending_resize: None,
         services,
+        main_thread: std::thread::current().id(),
+        log_queue: &crate::plugin_log::GLOBAL_LOG,
+        log_name: crate::plugin_log::LogName::new(plugin_name),
     });
     Box::into_raw(obj) as *mut c_void
 }
@@ -728,69 +741,112 @@ unsafe extern "C" fn rl_add_ref(this: *mut c_void) -> u32 {
 unsafe extern "C" fn rl_release(this: *mut c_void) -> u32 {
     frame_release(run_loop_outer(this) as *mut c_void)
 }
+/// The frame behind a `Linux::IRunLoop` callback named `what`, or `None`
+/// when it comes from another thread than the one that built the frame
+/// (a warning is queued, without allocating). The run loop is serviced on
+/// that thread without a lock, so an off-thread registration would change
+/// it under an iteration; the VST3 counterpart of `clap_host`'s
+/// `main_thread_state`. Each callback derives its `&mut` for its own body
+/// only, never across a call into the plugin.
+unsafe fn run_loop_on_main_thread<'a>(
+    this: *mut c_void,
+    what: &'static str,
+) -> Option<&'a mut HostFrameObj> {
+    let outer = run_loop_outer(this);
+    #[cfg(test)]
+    if run_loop_test_hooks::PANIC_INSIDE.with(std::cell::Cell::get) {
+        panic!("a test's panic inside {what}");
+    }
+    // Only fields fixed at construction are read before the check: the
+    // main thread may hold the frame mutably right now.
+    if std::thread::current().id() != (*outer).main_thread {
+        (*outer)
+            .log_queue
+            .warn_off_main_thread(&(*outer).log_name, what);
+        return None;
+    }
+    Some(&mut *outer)
+}
+
 unsafe extern "C" fn rl_register_event_handler(
     this: *mut c_void,
     handler: *mut c_void,
     fd: i32,
 ) -> TResult {
-    if handler.is_null() || fd < 0 {
-        return K_INVALID_ARGUMENT;
-    }
-    let outer = &mut *run_loop_outer(this);
-    if outer
-        .services
-        .add_fd(handler, fd, crate::plugin_run_loop::FD_READ)
-        .is_err()
-    {
-        return K_RESULT_FALSE;
-    }
-    let vtbl = *(handler as *const *const FUnknownVtbl);
-    ((*vtbl).add_ref)(handler);
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if handler.is_null() || fd < 0 {
+            return K_INVALID_ARGUMENT;
+        }
+        let Some(outer) = run_loop_on_main_thread(this, "IRunLoop::registerEventHandler") else {
+            return K_RESULT_FALSE;
+        };
+        if outer
+            .services
+            .add_fd(handler, fd, crate::plugin_run_loop::FD_READ)
+            .is_err()
+        {
+            return K_RESULT_FALSE;
+        }
+        let vtbl = *(handler as *const *const FUnknownVtbl);
+        ((*vtbl).add_ref)(handler);
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn rl_unregister_event_handler(
     this: *mut c_void,
     handler: *mut c_void,
 ) -> TResult {
-    let outer = &mut *run_loop_outer(this);
-    let removed = outer.services.remove_fds_of(handler);
-    for _ in 0..removed {
-        release(handler);
-    }
-    if removed > 0 {
-        K_RESULT_OK
-    } else {
-        K_RESULT_FALSE
-    }
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        let Some(outer) = run_loop_on_main_thread(this, "IRunLoop::unregisterEventHandler") else {
+            return K_RESULT_FALSE;
+        };
+        let removed = outer.services.remove_fds_of(handler);
+        for _ in 0..removed {
+            release(handler);
+        }
+        if removed > 0 {
+            K_RESULT_OK
+        } else {
+            K_RESULT_FALSE
+        }
+    })
 }
 unsafe extern "C" fn rl_register_timer(
     this: *mut c_void,
     handler: *mut c_void,
     milliseconds: u64,
 ) -> TResult {
-    if handler.is_null() {
-        return K_INVALID_ARGUMENT;
-    }
-    let outer = &mut *run_loop_outer(this);
-    let interval = std::time::Duration::from_millis(milliseconds.max(1));
-    if outer.services.add_timer(handler, interval).is_err() {
-        return K_RESULT_FALSE;
-    }
-    let vtbl = *(handler as *const *const FUnknownVtbl);
-    ((*vtbl).add_ref)(handler);
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if handler.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        let Some(outer) = run_loop_on_main_thread(this, "IRunLoop::registerTimer") else {
+            return K_RESULT_FALSE;
+        };
+        let interval = std::time::Duration::from_millis(milliseconds.max(1));
+        if outer.services.add_timer(handler, interval).is_err() {
+            return K_RESULT_FALSE;
+        }
+        let vtbl = *(handler as *const *const FUnknownVtbl);
+        ((*vtbl).add_ref)(handler);
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn rl_unregister_timer(this: *mut c_void, handler: *mut c_void) -> TResult {
-    let outer = &mut *run_loop_outer(this);
-    let removed = outer.services.remove_timers(handler);
-    for _ in 0..removed {
-        release(handler);
-    }
-    if removed > 0 {
-        K_RESULT_OK
-    } else {
-        K_RESULT_FALSE
-    }
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        let Some(outer) = run_loop_on_main_thread(this, "IRunLoop::unregisterTimer") else {
+            return K_RESULT_FALSE;
+        };
+        let removed = outer.services.remove_timers(handler);
+        for _ in 0..removed {
+            release(handler);
+        }
+        if removed > 0 {
+            K_RESULT_OK
+        } else {
+            K_RESULT_FALSE
+        }
+    })
 }
 
 static RUN_LOOP_VTBL: IRunLoopVtbl = IRunLoopVtbl {
@@ -807,10 +863,16 @@ static RUN_LOOP_VTBL: IRunLoopVtbl = IRunLoopVtbl {
 /// unregistered earlier in the same pass is skipped, never called after
 /// its release) and rearms the fd waker for them.
 pub(super) unsafe fn service_host_frame_fds(frame_ptr: *mut c_void) {
-    Vst3RunLoop::service_fds(services_of(frame_ptr), |handler, fd, _| {
-        let vtbl = &*(*(handler as *const *const IEventHandlerVtbl));
-        (vtbl.on_fd_is_set)(handler, fd);
-    });
+    Vst3RunLoop::service_fds(
+        services_of(frame_ptr),
+        |handler, fd, _| {
+            let vtbl = &*(*(handler as *const *const IEventHandlerVtbl));
+            (vtbl.on_fd_is_set)(handler, fd);
+        },
+        // A registration dropped for a closed fd gives back its reference,
+        // as `unregisterEventHandler` would have.
+        |handler| release(handler),
+    );
 }
 
 /// Services every ready fd and due timer, the VST3/Linux counterpart of
@@ -826,4 +888,14 @@ pub(super) unsafe fn pump_host_frame(frame_ptr: *mut c_void) -> Option<std::time
             (vtbl.on_timer)(handler);
         },
     )
+}
+
+/// A panic inside a run-loop callback, injected by a test to prove each
+/// one is caught at the `extern "C"` boundary (`clap_abi::ffi_guard`).
+#[cfg(test)]
+pub(super) mod run_loop_test_hooks {
+    thread_local! {
+        pub(in crate::vst3_host) static PANIC_INSIDE: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
 }
