@@ -307,9 +307,21 @@ impl ClapMainThread {
             .context_menu_perform(target_kind, target_id, action_id)
     }
 
-    /// See `ClapPluginCore::load_preset`.
+    /// See `ClapPluginCore::load_preset`. Always the user's pick, so an
+    /// accepted load counts as an unsaved change.
     pub fn load_preset(&self, path: &str) -> bool {
-        self.core.load_preset(path)
+        let accepted = self.core.load_preset(path);
+        if accepted {
+            self.core.host_changed_state();
+        }
+        accepted
+    }
+
+    /// Counts a state load the user asked for (a preset, the editor's
+    /// undo) as an unsaved change: `load_state` itself is silent, being
+    /// also how a project opens.
+    pub fn note_user_state_load(&self) {
+        self.core.host_changed_state();
     }
 
     /// The plugin's own current value of param `index` via
@@ -511,7 +523,9 @@ impl ClapMainThread {
     /// Restores a `save_state` blob, then re-reads every parameter into
     /// the host's mirror (`ParamMirror::resync`). The audio half may run
     /// meanwhile; see `adopt_plugin_param_value` for why sharing the
-    /// mirror that way is safe.
+    /// mirror that way is safe. The plugin's `mark_dirty` during it is
+    /// ignored (`while_host_loads_state`); a load the user asked for is
+    /// counted by `note_user_state_load`.
     pub fn load_state(&mut self, bytes: &[u8]) -> bool {
         let Some(ext) = self.core.state_ext else {
             return false;
@@ -524,7 +538,11 @@ impl ClapMainThread {
             ctx: &mut reader as *mut SliceIStream as *mut c_void,
             read: slice_istream_read,
         };
-        if !unsafe { ((*ext).load)(self.core.plugin_ptr, &stream) } {
+        let plugin = self.core.plugin_ptr;
+        if !self
+            .core
+            .while_host_loads_state(|| unsafe { ((*ext).load)(plugin, &stream) })
+        {
             return false;
         }
         for i in 0..self.core.param_ids.len() {
@@ -555,7 +573,9 @@ impl ClapMainThread {
             ctx: &mut reader as *mut SliceIStream as *mut c_void,
             read: slice_istream_read,
         };
-        unsafe { ((*state_ext).load)(self.core.plugin_ptr, &istream) }
+        let plugin = self.core.plugin_ptr;
+        self.core
+            .while_host_loads_state(|| unsafe { ((*state_ext).load)(plugin, &istream) })
     }
 
     /// The plugin's `clap.note-name` list (empty without the extension),
@@ -603,14 +623,18 @@ impl ClapMainThread {
             return false;
         };
         self.note_names = None;
-        unsafe {
+        let loaded = unsafe {
             ((*ext).load_pad)(
                 self.core.plugin_ptr,
                 pad_index,
                 path.as_ptr(),
                 path.len() as u32,
             )
+        };
+        if loaded {
+            self.core.host_changed_state();
         }
+        loaded
     }
 
     /// The pads whose sample the last `load_state` couldn't load (a

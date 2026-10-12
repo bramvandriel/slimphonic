@@ -1,7 +1,8 @@
 //! A CLAP plugin written in the test itself, for host behaviour no real
 //! plugin can be told to show: refusing `init` or `activate` on cue, and
-//! counting every lifecycle call and `params.flush`, and registering fds
-//! through `clap.posix-fd-support`. It is created through a fake factory
+//! counting every lifecycle call and `params.flush`, registering fds
+//! through `clap.posix-fd-support`, and reporting its state dirty through
+//! the host's `clap.state`. It is created through a fake factory
 //! and the host's real `create_and_activate`, so the host structs it is
 //! handed are the ones a real load builds. One parameter, no audio ports,
 //! and stub extensions under whichever ids a test picks.
@@ -11,7 +12,7 @@ use std::sync::atomic::AtomicUsize;
 
 /// What the fake plugin does and what it saw. Shared with the test.
 #[derive(Default)]
-pub(super) struct FakeState {
+pub(crate) struct FakeState {
     pub fail_init: AtomicBool,
     pub fail_activate: AtomicBool,
     pub inits: AtomicUsize,
@@ -36,12 +37,28 @@ pub(super) struct FakeState {
     pub on_fd_calls: std::sync::Mutex<Vec<(i32, u32)>>,
     /// `on_fd` unregisters the fd it is called for.
     pub unregister_in_on_fd: AtomicBool,
+    /// `clap.state.load` (answered with `clap.state` in `answers`) calls
+    /// the host's `mark_dirty` before it returns, as JUCE plugins do.
+    pub mark_dirty_in_load: AtomicBool,
+    /// `clap.state.load` calls.
+    pub state_loads: AtomicUsize,
     host: std::sync::atomic::AtomicPtr<ClapHost>,
 }
 
 impl FakeState {
     pub(super) fn host(&self) -> *const ClapHost {
         self.host.load(Ordering::Acquire)
+    }
+
+    /// Calls the host's `clap_host_state.mark_dirty`, as the plugin would
+    /// after an edit in its own window.
+    pub(crate) fn mark_dirty(&self) {
+        let host = self.host();
+        unsafe {
+            let ext = ((*host).get_extension)(host, c"clap.state".as_ptr());
+            assert!(!ext.is_null(), "the host offers clap.state");
+            ((*(ext as *const ClapHostState)).mark_dirty)(host);
+        }
     }
 
     /// The host's `clap.posix-fd-support`, as the plugin sees it.
@@ -209,6 +226,26 @@ unsafe extern "C" fn on_fd(plugin: *const ClapPlugin, fd: i32, flags: u32) {
 }
 static POSIX_FD: ClapPluginPosixFdSupport = ClapPluginPosixFdSupport { on_fd };
 
+/// A one-byte state, so `save` gives the host something to keep.
+unsafe extern "C" fn state_save(_: *const ClapPlugin, stream: *const ClapOStream) -> bool {
+    let byte = 1u8;
+    ((*stream).write)(stream, (&byte as *const u8).cast(), 1) == 1
+}
+unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
+    let s = state(plugin);
+    s.state_loads.fetch_add(1, Ordering::Relaxed);
+    let mut byte = 0u8;
+    ((*stream).read)(stream, (&mut byte as *mut u8).cast(), 1);
+    if s.mark_dirty_in_load.load(Ordering::Relaxed) {
+        s.mark_dirty();
+    }
+    true
+}
+static STATE: ClapPluginState = ClapPluginState {
+    save: state_save,
+    load: state_load,
+};
+
 unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
     let id = CStr::from_ptr(id);
     if id.to_bytes_with_nul() == CLAP_EXT_PARAMS {
@@ -226,6 +263,8 @@ unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char)
         &VOICE_INFO as *const ClapPluginVoiceInfo as *const c_void
     } else if name == b"clap.posix-fd-support" {
         &POSIX_FD as *const ClapPluginPosixFdSupport as *const c_void
+    } else if name == b"clap.state" {
+        &STATE as *const ClapPluginState as *const c_void
     } else {
         std::ptr::null()
     }
@@ -274,6 +313,16 @@ unsafe extern "C" fn create_plugin(
         get_extension,
         on_main_thread: does_nothing,
     }))
+}
+
+/// The fake, loaded through the host's real path as an effect named
+/// `name`, for a test above this module (an `EffectSlot` in the app).
+pub(crate) fn fake_effect(
+    state: Arc<FakeState>,
+    name: &str,
+) -> (Box<dyn Effect>, Vec<EffectControl>) {
+    let core = FakeFactory::new(state).load(name).expect("the fake loads");
+    unsafe { super::effect::effect_from_core(core, 64) }
 }
 
 impl FakeFactory {

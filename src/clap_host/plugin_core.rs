@@ -295,6 +295,25 @@ impl ClapPluginCore {
             self.flush_ack.store(request, Ordering::Release);
         }
     }
+
+    /// Runs `load` (a host-initiated `clap.state.load`) with the plugin's
+    /// `clap_host_state.mark_dirty` ignored: a plugin that reports its own
+    /// load as a change must not make an opened project, or an undone one,
+    /// read as unsaved. Main thread only.
+    pub(super) fn while_host_loads_state<R>(&self, load: impl FnOnce() -> R) -> R {
+        let flag = &self.host_data.host_loading_state;
+        let outer = flag.swap(true, Ordering::Relaxed);
+        let result = load();
+        flag.store(outer, Ordering::Relaxed);
+        result
+    }
+
+    /// The instance's dirty epoch, bumped for a state change the host made
+    /// on the user's behalf (a preset, a pad sample), which the plugin may
+    /// not report itself.
+    pub(super) fn host_changed_state(&self) {
+        self.host_data.readouts.mark_state_dirty();
+    }
 }
 
 // Calls both halves make, each on the thread its CLAP annotation names.

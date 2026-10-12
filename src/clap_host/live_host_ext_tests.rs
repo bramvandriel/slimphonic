@@ -255,3 +255,46 @@ fn live_host_ext_draft_only_extensions_are_found() {
         assert!((1..=voices.voice_capacity).contains(&voices.voice_count));
     }
 }
+
+/// `clap_host_state.mark_dirty` against real plugins: reloading a plugin's
+/// own saved state (what a project open and an undo restore do) leaves its
+/// dirty epoch alone, and a few hundred ms of main-thread service after it
+/// (`on_main_thread`, fds, timers) count no change either, so an opened
+/// project reads as saved. Prints each plugin's epoch after `init`.
+#[test]
+#[ignore]
+fn live_host_ext_state_reload_is_not_unsaved_work() {
+    use crate::plugin_gui::NativeGui;
+    let plugins = [
+        installed_vital(),
+        installed_surge("Surge XT.clap"),
+        installed_surge("Surge XT Effects.clap"),
+        installed_user_clap("Odin2.clap"),
+        installed_user_clap("OB-Xf.clap"),
+    ];
+    for info in plugins.into_iter().flatten() {
+        let mut instrument = load(&info);
+        let readouts = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .expect("a CLAP instrument")
+            .readouts();
+        let main = main_half(&mut instrument);
+        let after_init = readouts.state_dirty_epoch();
+        let saved = main.save_state().expect("saves");
+        assert!(main.load_state(&saved), "{}: reloads", info.name);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while std::time::Instant::now() < deadline {
+            main.service_attention(readouts.take_attention());
+            main.pump();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        println!("{}: dirty epoch {after_init} after init", info.name);
+        assert_eq!(
+            readouts.state_dirty_epoch(),
+            after_init,
+            "{}: a host reload is not a change",
+            info.name
+        );
+    }
+}

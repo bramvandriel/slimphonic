@@ -799,6 +799,12 @@ impl TrackHandle {
         Some(f(clap_instrument))
     }
 
+    /// The current instrument's state-dirty epoch (`PluginReadouts::
+    /// state_dirty_epoch`), without cloning the handle.
+    pub fn instrument_state_dirty_epoch(&self) -> u64 {
+        self.readouts.lock_ignore_poison().state_dirty_epoch()
+    }
+
     /// The current instrument's readouts handle (see `plugin_readouts`).
     pub fn instrument_readouts(&self) -> Arc<crate::plugin_readouts::PluginReadouts> {
         self.readouts.lock_ignore_poison().clone()

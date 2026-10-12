@@ -194,6 +194,10 @@ impl Vst3Gui {
                 }
                 continue;
             }
+            if let PendingComponentEditKind::SetDirty = edit.kind {
+                self.readouts.mark_state_dirty();
+                continue;
+            }
             let Some(index) = self.param_ids.iter().position(|&id| id == edit.param_id) else {
                 continue;
             };
@@ -210,7 +214,9 @@ impl Vst3Gui {
                     self.last_synced[index] = v;
                     self.controller_seen[index] = v;
                 }
-                PendingComponentEditKind::Restart(_) => unreachable!(),
+                PendingComponentEditKind::Restart(_) | PendingComponentEditKind::SetDirty => {
+                    unreachable!()
+                }
             }
         }
         if resync_all {

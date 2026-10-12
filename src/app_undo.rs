@@ -54,17 +54,17 @@ struct TrackSnapshot {
     instrument: InstrumentSnapshot,
 }
 
+/// The instrument's identity; its params and dirty epoch are hashed
+/// straight into the fingerprint (`hash_plugin_state`).
 #[derive(Serialize)]
 enum InstrumentSnapshot {
     Empty,
     Clap {
         plugin_id: String,
-        params: Vec<(String, f32)>,
         sample_path: Option<String>,
     },
     Vst3 {
         class_id: [u8; 16],
-        params: Vec<(String, f32)>,
     },
 }
 
@@ -619,7 +619,9 @@ impl SlimphonicApp {
         }
     }
 
-    /// The saveable state as a `DirtySnapshot`.
+    /// The saveable state as a `DirtySnapshot`, all but the plugins' params,
+    /// effect chains and dirty epochs, which `dirty_fingerprint` hashes
+    /// directly.
     pub(crate) fn build_dirty_snapshot(&self) -> DirtySnapshot {
         DirtySnapshot {
             project_name: self.project_name.clone(),
@@ -673,11 +675,6 @@ impl SlimphonicApp {
                         InstrumentSlot::Empty => InstrumentSnapshot::Empty,
                         InstrumentSlot::Clap(handle) => InstrumentSnapshot::Clap {
                             plugin_id: handle.plugin_id.clone(),
-                            params: handle
-                                .controls
-                                .iter()
-                                .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
-                                .collect(),
                             sample_path: handle
                                 .sample_path
                                 .lock_ignore_poison()
@@ -686,11 +683,6 @@ impl SlimphonicApp {
                         },
                         InstrumentSlot::Vst3(handle) => InstrumentSnapshot::Vst3 {
                             class_id: handle.class_id,
-                            params: handle
-                                .controls
-                                .iter()
-                                .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
-                                .collect(),
                         },
                     },
                 })
@@ -716,7 +708,11 @@ impl SlimphonicApp {
         self.last_dirty_check = f64::NEG_INFINITY;
     }
 
-    /// A 64-bit hash of the saveable state, streamed through a hasher.
+    /// A 64-bit hash of the saveable state: `build_dirty_snapshot` streamed
+    /// through a hasher, then every plugin's params, dirty epoch and effect
+    /// chain hashed straight in (no names, no copies: a Surge FX alone has
+    /// hundreds of params). Every `DIRTY_CHECK_INTERVAL_SECS` while a
+    /// project is open, and on a close request.
     pub(crate) fn dirty_fingerprint(&self) -> u64 {
         use std::hash::Hasher;
         struct HashWriter(std::collections::hash_map::DefaultHasher);
@@ -731,8 +727,52 @@ impl SlimphonicApp {
         }
         let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
         let _ = serde_json::to_writer(&mut w, &self.build_dirty_snapshot());
+        let hasher = &mut w.0;
+        for track in &self.tracks {
+            let controls: &[crate::effects::EffectControl] = match &track.slot {
+                InstrumentSlot::Empty => &[],
+                InstrumentSlot::Clap(handle) => &handle.controls,
+                InstrumentSlot::Vst3(handle) => &handle.controls,
+            };
+            hash_plugin_state(hasher, controls, track.track.instrument_state_dirty_epoch());
+            chain_fingerprint(hasher, &track.track.effects);
+        }
+        if let Some(audio) = &self.audio {
+            chain_fingerprint(hasher, &audio.master_effects);
+        }
         w.0.finish()
     }
+}
+
+/// One plugin's share of the dirty fingerprint: its param values in index
+/// order (the index is a control's identity) and its dirty epoch.
+fn hash_plugin_state(
+    hasher: &mut impl std::hash::Hasher,
+    controls: &[crate::effects::EffectControl],
+    dirty_epoch: u64,
+) {
+    hasher.write_usize(controls.len());
+    for control in controls {
+        hasher.write_u32(control.value.get().to_bits());
+    }
+    hasher.write_u64(dirty_epoch);
+}
+
+/// An effect chain's share of the dirty fingerprint, the same for a
+/// track's chain and Master's: each slot in order (so a reorder counts),
+/// by its plugin's identity, bypass, sidechain source and plugin state.
+fn chain_fingerprint(hasher: &mut impl std::hash::Hasher, chain: &crate::effects::EffectChain) {
+    use std::hash::Hash;
+    use std::sync::atomic::Ordering;
+    chain.with_slots(|slots| {
+        hasher.write_usize(slots.len());
+        for slot in slots {
+            slot.source.hash(hasher);
+            hasher.write_u8(slot.bypassed.load(Ordering::Relaxed) as u8);
+            hasher.write_u64(slot.sidechain_source.load(Ordering::Relaxed));
+            hash_plugin_state(hasher, &slot.controls, slot.readouts.state_dirty_epoch());
+        }
+    });
 }
 
 /// Whether `track` can keep its live instrument for a snapshot slot: the
@@ -848,5 +888,259 @@ mod height_undo_tests {
         assert_eq!(app.dirty_fingerprint(), clean);
         app.redo();
         assert_eq!(heights(&app), after);
+    }
+}
+
+#[cfg(test)]
+mod unsaved_plugin_state_tests {
+    use crate::atomic_value::AtomicF32;
+    use crate::clap_host::fake_plugin::{fake_effect, FakeState};
+    use crate::effects::{EffectControl, EffectSlot, EffectSource, NoopEffect};
+    use crate::lock::LockIgnorePoison;
+    use crate::{AnyPluginInfo, InstrumentKind, SlimphonicApp};
+    use eframe::egui;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_unsaved_state_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn noop_slot(name: &str) -> Arc<EffectSlot> {
+        let control = EffectControl::new(
+            "Amount".to_string(),
+            Arc::new(AtomicF32::new(0.5)),
+            0.0,
+            1.0,
+            0.5,
+        );
+        EffectSlot::new(
+            name.to_string(),
+            EffectSource::Clap {
+                path: format!("/nowhere/{name}.clap").into(),
+                plugin_id: format!("com.example.{name}"),
+            },
+            vec![control],
+            Box::new(NoopEffect),
+            None,
+        )
+    }
+
+    fn fake_slot(state: Arc<FakeState>) -> Arc<EffectSlot> {
+        let (processor, controls) = fake_effect(state, "Fake");
+        EffectSlot::new(
+            "Fake".to_string(),
+            EffectSource::Clap {
+                path: "/nowhere/fake.clap".into(),
+                plugin_id: "com.slimphonic.fake".to_string(),
+            },
+            controls,
+            processor,
+            None,
+        )
+    }
+
+    /// A saved project with one Bus track holding `slots`.
+    fn saved_project_with(slots: Vec<Arc<EffectSlot>>) -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(InstrumentKind::Bus);
+        app.tracks[idx]
+            .track
+            .effects
+            .edit(|chain| chain.extend(slots));
+        app.project_dir = Some(std::env::temp_dir());
+        app.mark_saved();
+        assert!(!app.has_unsaved_work());
+        app
+    }
+
+    /// Effect slots are part of the unsaved-work check: a param, a bypass
+    /// and a reorder each count, and undoing the change by hand reads as
+    /// saved again (the fingerprint is of values, not of edits).
+    #[test]
+    fn effect_params_bypass_and_order_are_unsaved_work() {
+        let (a, b) = (noop_slot("a"), noop_slot("b"));
+        let app = saved_project_with(vec![a.clone(), b.clone()]);
+        let chain = &app.tracks[0].track.effects;
+
+        a.controls[0].value.set(0.75);
+        assert!(app.has_unsaved_work(), "a param");
+        a.controls[0].value.set(0.5);
+        assert!(!app.has_unsaved_work());
+
+        b.bypassed.store(true, Ordering::Relaxed);
+        assert!(app.has_unsaved_work(), "a bypass");
+        b.bypassed.store(false, Ordering::Relaxed);
+        assert!(!app.has_unsaved_work());
+
+        chain.edit(|slots| slots.swap(0, 1));
+        assert!(app.has_unsaved_work(), "a reorder");
+        chain.edit(|slots| slots.swap(0, 1));
+        assert!(!app.has_unsaved_work());
+
+        chain.edit(|slots| slots.pop());
+        assert!(app.has_unsaved_work(), "a removal");
+    }
+
+    /// An instrument's dirty epoch counts like an effect's.
+    #[test]
+    fn an_instrument_state_change_is_unsaved_work() {
+        let app = saved_project_with(Vec::new());
+        app.tracks[0].track.instrument_readouts().mark_state_dirty();
+        assert!(app.has_unsaved_work());
+    }
+
+    /// A plugin's `mark_dirty` (a change in its own window that no param
+    /// shows) is unsaved work, and a save takes it in.
+    #[test]
+    fn a_plugin_marking_its_state_dirty_is_unsaved_until_saved() {
+        crate::settings::with_temp_config_home(|| {
+            let state = Arc::new(FakeState::default());
+            state.answers.lock_ignore_poison().push(c"clap.state");
+            let mut app = saved_project_with(vec![fake_slot(state.clone())]);
+            let dir = temp_dir("mark_dirty");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save should succeed");
+            assert!(!app.has_unsaved_work());
+
+            state.mark_dirty();
+            assert!(app.has_unsaved_work(), "the plugin's own change");
+            app.save_project().expect("save should succeed");
+            assert!(!app.has_unsaved_work(), "the save saw it");
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    /// A plugin that calls `mark_dirty` while the host loads its state (a
+    /// project open, an undo restore) leaves the project saved; the same
+    /// load as the user's preset pick counts once.
+    #[test]
+    fn mark_dirty_during_a_host_state_load_keeps_the_project_saved() {
+        let state = Arc::new(FakeState::default());
+        state.answers.lock_ignore_poison().push(c"clap.state");
+        state.mark_dirty_in_load.store(true, Ordering::Relaxed);
+        let slot = fake_slot(state.clone());
+        let app = saved_project_with(vec![slot.clone()]);
+        let bytes = slot
+            .with_clap_main_thread(|main| main.save_state())
+            .flatten()
+            .expect("the fake saves");
+        assert_eq!(
+            slot.with_clap_main_thread(|main| main.load_state(&bytes)),
+            Some(true)
+        );
+        assert_eq!(state.state_loads.load(Ordering::Relaxed), 1);
+        assert!(!app.has_unsaved_work(), "the host's own load");
+
+        slot.with_clap_main_thread(|main| main.note_user_state_load());
+        assert!(app.has_unsaved_work(), "a load the user asked for");
+    }
+
+    /// End to end with real bundled plugins (a Sampler instrument and a
+    /// Gate effect, both with `clap.state`): an opened project reads as
+    /// saved.
+    #[test]
+    fn an_opened_project_with_plugins_reads_as_saved() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(InstrumentKind::Sampler);
+            let gate = crate::clap_host::plugins_in_file(
+                &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("plugins/slimphonic_gate/gate.clap"),
+            )
+            .expect("the bundled Gate scans")
+            .remove(0);
+            let chain = app.tracks[idx].track.clone();
+            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::Clap(Arc::new(gate)), None);
+            assert_eq!(chain.effects.snapshot().len(), 1, "the Gate loaded");
+            chain.effects.snapshot()[0].controls[0].value.set(0.3);
+
+            let dir = temp_dir("open");
+            app.project_dir = Some(dir.clone());
+            app.save_project().expect("save should succeed");
+            assert!(!app.has_unsaved_work());
+
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("opens");
+            assert_eq!(reopened.tracks[0].track.effects.snapshot().len(), 1);
+            assert!(!reopened.has_unsaved_work(), "an opened project is saved");
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+}
+
+#[cfg(test)]
+mod dirty_fingerprint_bench {
+    use crate::atomic_value::AtomicF32;
+    use crate::effects::{EffectControl, EffectSlot, EffectSource, NoopEffect};
+    use crate::{ClapInstrumentHandle, InstrumentKind, InstrumentSlot, SlimphonicApp};
+    use eframe::egui;
+    use std::sync::{Arc, Mutex};
+
+    fn controls(n: usize) -> Vec<EffectControl> {
+        (0..n)
+            .map(|i| {
+                EffectControl::new(
+                    format!("Parameter {i}"),
+                    Arc::new(AtomicF32::new(0.5)),
+                    0.0,
+                    1.0,
+                    0.0,
+                )
+            })
+            .collect()
+    }
+
+    /// A heavy session: 32 instrument tracks of 300 params, each with
+    /// four effects of 200 params.
+    fn heavy_session() -> SlimphonicApp {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        for t in 0..32 {
+            let idx = app.add_track(InstrumentKind::Bus);
+            app.tracks[idx].slot = InstrumentSlot::Clap(Arc::new(ClapInstrumentHandle {
+                plugin_path: format!("/usr/lib/clap/synth{t}.clap").into(),
+                plugin_id: format!("com.example.synth{t}"),
+                display_name: "Synth".to_string(),
+                controls: controls(300),
+                sample_path: Mutex::new(None),
+            }));
+            for e in 0..4 {
+                let slot = EffectSlot::new(
+                    format!("Effect {e}"),
+                    EffectSource::Clap {
+                        path: format!("/usr/lib/clap/fx{e}.clap").into(),
+                        plugin_id: format!("com.example.fx{e}"),
+                    },
+                    controls(200),
+                    Box::new(NoopEffect),
+                    None,
+                );
+                app.tracks[idx].track.effects.edit(|slots| slots.push(slot));
+            }
+        }
+        app
+    }
+
+    /// The unsaved-changes check's cost on a heavy session; it runs every
+    /// `DIRTY_CHECK_INTERVAL_SECS` while a project is open, and on a close
+    /// request.
+    #[test]
+    #[ignore]
+    fn bench_dirty_fingerprint() {
+        let app = heavy_session();
+        let runs = 200;
+        let _ = app.dirty_fingerprint();
+        let start = std::time::Instant::now();
+        for _ in 0..runs {
+            std::hint::black_box(app.dirty_fingerprint());
+        }
+        let per = start.elapsed() / runs;
+        println!("bench_dirty_fingerprint: {per:?} per fingerprint");
     }
 }

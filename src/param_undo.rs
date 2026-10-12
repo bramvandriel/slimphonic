@@ -48,6 +48,10 @@ pub(crate) trait StateAccess {
     fn save_state(&self) -> Option<Vec<u8>>;
     /// Loads `bytes`; `false` if the plugin rejected it.
     fn load_state(&self, bytes: &[u8]) -> bool;
+    /// Counts a load the user asked for as an unsaved change of the
+    /// plugin's state (its dirty epoch, `PluginReadouts::
+    /// mark_state_dirty`), which its params alone may not show.
+    fn note_user_state_load(&self) {}
 }
 
 /// Loads `bytes` as a user edit: every control is latched first, so an
@@ -61,7 +65,11 @@ pub(crate) fn load_state_as_user_edit(
     for control in controls {
         control.latch_automation_override();
     }
-    access.load_state(bytes)
+    let loaded = access.load_state(bytes);
+    if loaded {
+        access.note_user_state_load();
+    }
+    loaded
 }
 
 #[derive(Default)]

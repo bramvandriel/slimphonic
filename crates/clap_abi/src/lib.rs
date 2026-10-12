@@ -413,6 +413,13 @@ pub struct ClapPluginState {
     pub load: unsafe extern "C" fn(*const ClapPlugin, *const ClapIStream) -> bool,
 }
 
+/// The host side of `clap.state`: the plugin's state changed in a way
+/// the host can't see through its params (`[main-thread]`).
+#[repr(C)]
+pub struct ClapHostState {
+    pub mark_dirty: unsafe extern "C" fn(*const ClapHost),
+}
+
 // clap.latency
 
 pub const CLAP_EXT_LATENCY: &[u8] = b"clap.latency\0";

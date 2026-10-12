@@ -16,7 +16,7 @@ use crate::taper::Taper;
 
 /// Where a slot's plugin came from: dispatches a bundled plugin to its
 /// own panel and reconstructs the plugin on project reload.
-#[derive(Clone)]
+#[derive(Clone, Hash)]
 pub enum EffectSource {
     Ladspa {
         path: PathBuf,
@@ -1268,6 +1268,12 @@ impl EffectChain {
     /// thread; never locks `slots`.
     pub fn snapshot(&self) -> Vec<Arc<EffectSlot>> {
         self.gui_slots.lock_ignore_poison().clone()
+    }
+
+    /// Runs `f` on the chain as the GUI last edited it, without cloning.
+    /// GUI thread; never locks `slots`.
+    pub fn with_slots<R>(&self, f: impl FnOnce(&[Arc<EffectSlot>]) -> R) -> R {
+        f(&self.gui_slots.lock_ignore_poison())
     }
 
     /// See `audio::AudioEngine::reactivate_plugins`: re-activates every

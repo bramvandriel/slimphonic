@@ -120,6 +120,12 @@ pub(super) struct ClapHostData {
     /// Host extension ids the plugin asked for and got null, so each is
     /// logged once (`note_unoffered`).
     pub(super) unoffered: UnofferedAsks,
+    /// Set while the host itself loads the plugin's state (a project open,
+    /// an undo restore, a preset, a sample: `ClapPluginCore::
+    /// while_host_loads_state`): `clap_host_state.mark_dirty` is then the
+    /// host's own doing, not an unsaved change. Main thread only; atomic
+    /// for `Sync`.
+    pub(super) host_loading_state: AtomicBool,
 }
 
 impl ClapHostData {
@@ -135,6 +141,7 @@ impl ClapHostData {
             log_name: crate::plugin_log::LogName::new(""),
             flush_forced: AtomicBool::new(false),
             unoffered: UnofferedAsks::new(),
+            host_loading_state: AtomicBool::new(false),
         }
     }
 
@@ -168,6 +175,15 @@ pub(super) unsafe fn main_thread_state<'a>(
     host: *const ClapHost,
     what: &'static str,
 ) -> Option<&'a mut ClapGuiHostState> {
+    main_thread_data(host, what)?.gui.as_mut()
+}
+
+/// The host data for a `[main-thread]` callback that needs only its
+/// atomics, or `None` (with the same queued warning) off the main thread.
+unsafe fn main_thread_data<'a>(
+    host: *const ClapHost,
+    what: &'static str,
+) -> Option<&'a ClapHostData> {
     if host.is_null() || (*host).host_data.is_null() {
         return None;
     }
@@ -176,7 +192,7 @@ pub(super) unsafe fn main_thread_state<'a>(
         warn_off_main_thread(data, what);
         return None;
     }
-    data.gui.as_mut()
+    Some(data)
 }
 
 /// Queues "<what> is [main-thread] but was called from another thread"
@@ -335,6 +351,27 @@ unsafe extern "C" fn host_unregister_fd(host: *const ClapHost, fd: i32) -> bool 
         state.run_loop.remove_fd((), fd)
     })
 }
+// clap.state (`[main-thread]`): the plugin's state changed in a way its
+// params don't show (a wavetable edited in its own window, a sample
+// loaded). Counted in the instance's dirty epoch, which the unsaved-
+// changes fingerprint reads; not an undo point (`clap.undo` is the
+// plugin's own history). Off the main thread it is refused with a
+// warning, like every `[main-thread]` callback, and changes nothing;
+// during a host-initiated state load it is the host's doing and ignored.
+unsafe extern "C" fn host_state_mark_dirty(host: *const ClapHost) {
+    clap_abi::ffi_guard((), || {
+        let Some(data) = main_thread_data(host, "clap_host_state.mark_dirty") else {
+            return;
+        };
+        if !data.host_loading_state.load(Ordering::Relaxed) {
+            data.readouts.mark_state_dirty();
+        }
+    })
+}
+static HOST_STATE: ClapHostState = ClapHostState {
+    mark_dirty: host_state_mark_dirty,
+};
+
 static HOST_POSIX_FD_SUPPORT: ClapHostPosixFdSupport = ClapHostPosixFdSupport {
     register_fd: host_register_fd,
     modify_fd: host_modify_fd,
@@ -878,6 +915,7 @@ pub(super) fn offered_extension(id: &[u8]) -> *const c_void {
         }
         b"clap.note-name" => &HOST_NOTE_NAME as *const ClapHostNoteName as *const c_void,
         b"clap.log" => &HOST_LOG as *const ClapHostLog as *const c_void,
+        b"clap.state" => &HOST_STATE as *const ClapHostState as *const c_void,
         b"clap.voice-info" | b"clap.voice-info.draft/0" => {
             &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void
         }

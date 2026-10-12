@@ -96,6 +96,11 @@ impl crate::param_undo::StateAccess for InstrumentPresetHost<'_> {
             .with_clap_main_thread(|main| main.load_state(bytes))
             .unwrap_or(false)
     }
+
+    fn note_user_state_load(&self) {
+        self.track
+            .with_clap_main_thread(|main| main.note_user_state_load());
+    }
 }
 
 impl super::preset_ui::PresetHost for InstrumentPresetHost<'_> {

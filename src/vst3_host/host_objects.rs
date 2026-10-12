@@ -397,6 +397,9 @@ pub(super) enum PendingComponentEditKind {
     Perform(f64),
     End,
     Restart(i32),
+    /// `IComponentHandler2::setDirty(true)`: the plugin's state changed
+    /// beyond its params (counted in the instance's dirty epoch).
+    SetDirty,
 }
 
 #[repr(C)]
@@ -523,8 +526,11 @@ static COMPONENT_HANDLER_VTBL: IComponentHandlerVtbl = IComponentHandlerVtbl {
 };
 
 // `IComponentHandler2` is implemented minimally (`plans/20260920.
-// Vst3Gui.md`): JUCE queries it, but this host doesn't batch group
-// edits or track a separate dirty flag -- every call just succeeds.
+// Vst3Gui.md`): JUCE queries it, but this host doesn't batch group edits
+// and every call succeeds. `setDirty(true)` is queued like an edit and
+// counted in the instance's dirty epoch (`Vst3Gui::
+// apply_pending_component_edits`); `false` (the plugin saying it was
+// saved) changes nothing, since only a project save clears it here.
 unsafe extern "C" fn ch2_query_interface(
     this: *mut c_void,
     iid: *const TUid,
@@ -539,7 +545,14 @@ unsafe extern "C" fn ch2_add_ref(this: *mut c_void) -> u32 {
 unsafe extern "C" fn ch2_release(this: *mut c_void) -> u32 {
     ch_release(handler2_outer(this) as *mut c_void)
 }
-unsafe extern "C" fn ch2_set_dirty(_this: *mut c_void, _state: TBool) -> TResult {
+unsafe extern "C" fn ch2_set_dirty(this: *mut c_void, state: TBool) -> TResult {
+    if state != 0 {
+        let outer = &mut *handler2_outer(this);
+        outer.pending.push(PendingComponentEdit {
+            param_id: 0,
+            kind: PendingComponentEditKind::SetDirty,
+        });
+    }
     K_RESULT_OK
 }
 unsafe extern "C" fn ch2_request_open_editor(_this: *mut c_void, _name: *const u8) -> TResult {

@@ -58,13 +58,15 @@ mod contract_tests;
 #[cfg(test)]
 mod ext_id_tests;
 #[cfg(test)]
-mod fake_plugin;
+pub(crate) mod fake_plugin;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod live_host_ext_tests;
 #[cfg(test)]
 mod posix_fd_tests;
+#[cfg(test)]
+mod state_dirty_tests;
 #[cfg(test)]
 pub(crate) mod test_probe_tests;
 #[cfg(test)]

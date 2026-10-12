@@ -69,6 +69,12 @@ pub struct PluginReadouts {
     /// waker), taken in one swap by the GUI's per-frame pass
     /// (`SlimphonicApp::service_plugin_callbacks`), which acts on each bit.
     attention: AtomicU32,
+    /// Bumped each time the plugin reports a state change its params don't
+    /// show (CLAP `clap_host_state.mark_dirty`, VST3 `IComponentHandler2::
+    /// setDirty`) or the host itself changes that state for the user (a
+    /// preset, a Drum Kit pad); part of the unsaved-changes fingerprint
+    /// (`SlimphonicApp::dirty_fingerprint`), so a save "sees" it.
+    state_dirty_epoch: AtomicU64,
     /// `clap_host_params.rescan` flags (and `RESCAN_CLEAR_PENDING` after a
     /// `clear`) since the poll last looked; see `request_param_rescan`.
     rescan_flags: AtomicU32,
@@ -346,6 +352,16 @@ impl PluginReadouts {
     #[cfg(test)]
     pub fn take_attention_bit(&self, bit: u32) -> bool {
         self.attention.fetch_and(!bit, Ordering::AcqRel) & bit != 0
+    }
+
+    /// One more unsaved state change (see `state_dirty_epoch`). Wait-free.
+    pub fn mark_state_dirty(&self) {
+        self.state_dirty_epoch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How many state changes `mark_state_dirty` has counted.
+    pub fn state_dirty_epoch(&self) -> u64 {
+        self.state_dirty_epoch.load(Ordering::Relaxed)
     }
 
     /// Audio thread, after each `process`.

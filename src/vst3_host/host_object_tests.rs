@@ -968,6 +968,41 @@ fn latency_changed_restart_requeries_without_waiting_for_the_poll() {
     assert_eq!(gui.latency_if_due(), None, "and clears once served");
 }
 
+/// `IComponentHandler2::setDirty(true)`, reached through the handler's
+/// own `queryInterface` as a plugin would, counts one change in the
+/// instance's dirty epoch once the GUI's per-frame pass drains it, with
+/// the editor closed; `setDirty(false)` counts nothing.
+#[test]
+fn set_dirty_bumps_the_dirty_epoch() {
+    let mut gui = synthetic_gui(vec![], vec![], None);
+    let readouts = gui.readouts.clone();
+    unsafe {
+        let mut handler2: *mut c_void = std::ptr::null_mut();
+        let vtbl = &*(*(gui.host_handler_ptr as *const *const IComponentHandlerVtbl));
+        assert_eq!(
+            (vtbl.query_interface)(
+                gui.host_handler_ptr,
+                &IID_ICOMPONENT_HANDLER2,
+                &mut handler2
+            ),
+            K_RESULT_OK
+        );
+        let vtbl2 = &*(*(handler2 as *const *const IComponentHandler2Vtbl));
+        assert_eq!((vtbl2.set_dirty)(handler2, 1), K_RESULT_OK);
+        assert_eq!(readouts.state_dirty_epoch(), 0, "queued, not yet applied");
+        gui.latency_if_due();
+        assert_eq!(readouts.state_dirty_epoch(), 1);
+        (vtbl2.set_dirty)(handler2, 0);
+        gui.latency_if_due();
+        assert_eq!(
+            readouts.state_dirty_epoch(),
+            1,
+            "setDirty(false) changes nothing"
+        );
+        (vtbl2.release)(handler2);
+    }
+}
+
 // ---- Vst3SavedState on-disk format -----------------------------
 
 #[test]

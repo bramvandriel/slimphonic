@@ -106,7 +106,11 @@ instead of SDK crates) exist specifically to keep that true.
     another mid-pass is safe; fds belong to the plugin, not its GUI, and
     are serviced from the per-frame pass whether an editor is open or
     not), and `clap.state` (used by the bundled Sampler to persist
-    which sample it's playing). Every `[main-thread]` host callback goes
+    which sample it's playing; host side, `mark_dirty` bumps the
+    instance's dirty epoch, `PluginReadouts::state_dirty_epoch`, which
+    the unsaved-changes fingerprint reads, except while the host itself
+    loads the plugin's state, `ClapPluginCore::while_host_loads_state`,
+    so an opened or undone project reads as saved; not an undo point). Every `[main-thread]` host callback goes
     through `host_ext::main_thread_state`, which refuses a call from
     another thread with a warning assembled on the stack.
   - **LADSPA** (`ladspa.rs`) — effects only (the format has no note/MIDI
@@ -131,7 +135,9 @@ instead of SDK crates) exist specifically to keep that true.
     it is fully format-agnostic (`plans/20260920.Vst3Gui.md`).
     Parameters mirror both ways between the editor and this app's own
     panels. Project save/load persists component and controller state
-    (`getState`/`setState`, `Vst3SavedState`). No MIDI CC passthrough —
+    (`getState`/`setState`, `Vst3SavedState`); `IComponentHandler2::
+    setDirty(true)` bumps the same dirty epoch as CLAP's `mark_dirty`.
+    No MIDI CC passthrough —
     see that file's own top-of-file doc comment for the full, current
     scope list.
 - **Realtime scheduling:** `libc` (direct `SCHED_FIFO` attempt) + `zbus`
@@ -378,7 +384,16 @@ Three layers, cleanly separated:
      one `EditHistory` per window, one entry per gesture over the edits
      its panel made; Ctrl+Z in that window only, never while a text
      field has focus). The Filters & Effects pane has none: it sits in
-     the main window, where Ctrl+Z is the app's.
+     the main window, where Ctrl+Z is the app's. Also the unsaved-
+     changes check: `dirty_fingerprint` (every 0.25 s while a project is
+     open, and on a close request, `has_unsaved_work`) hashes
+     `build_dirty_snapshot` plus every plugin's param values and dirty
+     epoch and each effect chain (`chain_fingerprint`: order, plugin
+     identity, bypass, sidechain source; values and ids hashed directly,
+     no names), compared with the one `mark_saved` took at the last
+     save/open. A user's preset load, editor undo of a state or Drum Kit
+     pad load counts as a change (`ClapPluginCore::host_changed_state`); about 170 µs
+     for 32 tracks with 35 000 params.
    - `app_clips.rs` — the placement operations every clip kind shares
      (move, remove, finish a Ctrl+drag duplicate), generic over
      `clip_placement::PlacedClip`; the kind-named entry points in
@@ -1617,7 +1632,9 @@ Letters are chronological. **Done** (`plans/done/`):
   (queried, but nothing consumes it and no bundled plugin implements it),
   note-ports, preset-load, undo, context-menu, thread-pool,
   thread-check, posix-fd-support (2026-10-12, with one run loop for both
-  formats and the fd waker; Firefly Synth 2's editor needed it), log
+  formats and the fd waker; Firefly Synth 2's editor needed it), the host
+  side of state (`mark_dirty`, 2026-10-12: a change in a plugin's own
+  window that no param shows is unsaved work), log
   (errors/warnings to the status bar,
   `plugin_log.rs`, lock-free from the audio thread), track-info (plus
   VST3's `IInfoListener`: name and colour), voice-info (a "voices" line
