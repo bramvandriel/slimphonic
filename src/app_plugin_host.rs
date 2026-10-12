@@ -62,6 +62,25 @@ fn restart_status(name: &str, report: RestartReport, effect: bool) -> Option<Str
     }
 }
 
+/// The shortest gap between two "restarted" status lines: several plugins
+/// restarting at once, or one stepping through presets, read as one line
+/// instead of a flicker. A problem (`restart_status`) is always shown.
+pub(crate) const RESTART_NOTICE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The status line for plugins that restarted fine this frame (`names`,
+/// in order), `None` for none.
+fn restarted_status(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [name] => Some(format!("{name} restarted.")),
+        [name, rest @ ..] => Some(format!(
+            "{name} and {} other plugin{} restarted.",
+            rest.len(),
+            if rest.len() == 1 { "" } else { "s" }
+        )),
+    }
+}
+
 /// The indications for one plugin (`owner`, with `controls` by index):
 /// PRESENT while stopped, PLAYING while the transport plays, OVERRIDING
 /// while the user holds the parameter this pass
@@ -116,8 +135,9 @@ impl SlimphonicApp {
     /// atomic swap. A restart (`ATTENTION_RESTART`) runs right away, also
     /// while playing: that one plugin is silent (or dry) for the few
     /// blocks of its cycle (`clap_host::restart`), counted in the dropout
-    /// counters' `plugin_restarts`; a refused or runaway one says so in
-    /// the status bar.
+    /// counters' `plugin_restarts`. The status bar says "<plugin>
+    /// restarted." (at most once per `RESTART_NOTICE_INTERVAL`), and always
+    /// says when one was refused or is asking in a loop.
     pub(crate) fn service_plugin_callbacks(&mut self) {
         let heartbeat = self
             .audio
@@ -151,6 +171,11 @@ impl SlimphonicApp {
                 service_slot(&slot, heartbeat, &mut restarts);
             }
         }
+        if restarts.is_empty() {
+            return;
+        }
+        let mut restarted = Vec::new();
+        let mut problem = None;
         for (name, report, effect) in restarts {
             if report != RestartReport::GaveUp {
                 if let Some(audio) = &self.audio {
@@ -160,9 +185,19 @@ impl SlimphonicApp {
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
-            if let Some(status) = restart_status(&name, report, effect) {
-                self.status_message = Some(status);
+            match restart_status(&name, report, effect) {
+                Some(status) => problem = Some(status),
+                None => restarted.push(name),
             }
+        }
+        let now = std::time::Instant::now();
+        let notice_due = self
+            .last_restart_notice
+            .is_none_or(|at| now.saturating_duration_since(at) >= RESTART_NOTICE_INTERVAL);
+        let status = problem.or_else(|| restarted_status(&restarted).filter(|_| notice_due));
+        if status.is_some() {
+            self.status_message = status;
+            self.last_restart_notice = Some(now);
         }
     }
 

@@ -1226,6 +1226,9 @@ struct SlimphonicApp {
     /// also fired the still-selected Browser row.
     browser_active: bool,
     status_message: Option<String>,
+    /// When the status bar last reported a plugin restart
+    /// (`app_plugin_host::RESTART_NOTICE_INTERVAL`).
+    last_restart_notice: Option<std::time::Instant>,
     /// The watchdog's last heartbeat reading and when it was seen.
     audio_last_heartbeat: u64,
     audio_last_heartbeat_seen_at: f64,
@@ -1491,6 +1494,7 @@ impl SlimphonicApp {
             takes_held_off: std::collections::HashSet::new(),
             input_losses_seen: std::collections::HashMap::new(),
             status_message: (!start_up_message.is_empty()).then(|| start_up_message.join("  ")),
+            last_restart_notice: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
             rt_warnings: Default::default(),

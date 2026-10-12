@@ -276,7 +276,11 @@ Three layers, cleanly separated:
      marks it suspended under a momentary `try_lock_audio` and does the
      audio half's part itself. Requests made during the cycle are its own
      echo and dropped; after 3 restarts in 10 s a plugin's requests are
-     ignored until it is reloaded (one status line); a refused activate
+     ignored until it goes 10 s without asking (`QUIET_TO_RECOVER`: a
+     loop never does, a user stepping through presets that change the
+     latency does once they pause), one status line per such episode; a
+     successful restart says "<plugin> restarted." in the status bar, at
+     most every 2 s (`RESTART_NOTICE_INTERVAL`); a refused activate
      leaves it inactive, never called from the audio thread, with a
      status line. VST3 reaches the same `NativeGui::service_restart`
      hook, a no-op until `restartComponent` gets a cycle of its own.

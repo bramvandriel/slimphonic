@@ -234,8 +234,11 @@ fn a_requested_restart_runs_one_cycle_while_the_engine_renders() {
     assert_eq!(rig.counter("lost_instrument_lock"), 0);
     assert_eq!(rig.counter("plugin_restarts"), 1);
     assert!(rig.slot.readouts.attention_pending() & ATTENTION_RESTART == 0);
-    let status = rig.app.status_message.clone().unwrap_or_default();
-    assert!(!status.contains("restart"), "{status}");
+    assert_eq!(
+        rig.app.status_message.as_deref(),
+        Some("Fake FX restarted."),
+        "a plain notice, no problem"
+    );
 }
 
 /// The same for the instrument: silent only during its cycle.
@@ -386,6 +389,116 @@ fn a_restart_storm_stops_after_three_in_ten_seconds() {
         ]
     );
     assert_eq!(fx.activates.load(Ordering::Relaxed), 4, "load + three");
+}
+
+/// A refused plugin that then goes `QUIET_TO_RECOVER` without asking is
+/// restarted again at its next request, with a fresh window: three more
+/// restarts, then the storm guard refuses again and reports it again (a
+/// new episode). A request inside the quiet period starts it over.
+#[test]
+fn a_refused_plugin_recovers_after_a_quiet_period() {
+    let fx = fake(true, 0.0);
+    let slot = slot_for(&fx);
+    let restart = || {
+        fx.request_restart();
+        slot.readouts.take_attention();
+        slot.service_restart(None)
+    };
+    let age = |by| {
+        slot.with_clap_main_thread(|main| main.restart_limiter.age(by))
+            .expect("a CLAP slot");
+    };
+    let restarted = Some(RestartReport::Restarted {
+        latency: 0,
+        has_sidechain: false,
+    });
+    for _ in 0..MAX_RESTARTS {
+        assert_eq!(restart(), restarted);
+    }
+    assert_eq!(restart(), Some(RestartReport::GaveUp));
+
+    // Asking again just short of the quiet period starts it over.
+    age(QUIET_TO_RECOVER - std::time::Duration::from_secs(1));
+    assert_eq!(restart(), None, "not quiet yet");
+    age(QUIET_TO_RECOVER - std::time::Duration::from_secs(1));
+    assert_eq!(restart(), None, "the last request reset the quiet period");
+    let activates = fx.activates.load(Ordering::Relaxed);
+
+    age(QUIET_TO_RECOVER);
+    for _ in 0..MAX_RESTARTS {
+        assert_eq!(restart(), restarted, "recovered, with a fresh window");
+    }
+    assert_eq!(
+        fx.activates.load(Ordering::Relaxed),
+        activates + MAX_RESTARTS
+    );
+    assert_eq!(
+        restart(),
+        Some(RestartReport::GaveUp),
+        "still guarded, and a new episode is reported again"
+    );
+    assert_eq!(restart(), None);
+    no_bad_calls(&fx);
+}
+
+/// The limiter on its own clock: a plugin asking every second after a storm
+/// is never quiet long enough, so it stays refused for as long as it asks.
+#[test]
+fn a_plugin_that_keeps_asking_stays_refused() {
+    let mut limiter = RestartLimiter::default();
+    let start = std::time::Instant::now();
+    let at = |secs: u64| start + std::time::Duration::from_secs(secs);
+    for s in 0..MAX_RESTARTS as u64 {
+        assert_eq!(limiter.admit(at(s)), Ok(()));
+        limiter.record(at(s));
+    }
+    assert_eq!(limiter.admit(at(3)), Err(true));
+    for s in 4..60 {
+        assert_eq!(limiter.admit(at(s)), Err(false), "at {s} s");
+    }
+    assert_eq!(
+        limiter.admit(at(59) + QUIET_TO_RECOVER),
+        Ok(()),
+        "quiet at last"
+    );
+}
+
+/// A successful restart says so in the status bar ("<plugin> restarted."),
+/// at most once per `RESTART_NOTICE_INTERVAL`, so a run of restarts doesn't
+/// flicker over whatever else the bar says.
+#[test]
+fn a_restart_is_reported_in_the_status_bar_rate_limited() {
+    use crate::app_plugin_host::RESTART_NOTICE_INTERVAL;
+    let fx = fake(true, 0.0);
+    let slot = slot_for(&fx);
+    let mut app = crate::SlimphonicApp::new(egui::Context::default(), None, None);
+    let idx = app.add_track(crate::InstrumentKind::Bus);
+    app.tracks[idx]
+        .track
+        .effects
+        .edit(|chain| chain.push(slot.clone()));
+
+    fx.request_restart();
+    app.service_plugin_callbacks();
+    assert_eq!(app.status_message.as_deref(), Some("Fake FX restarted."));
+
+    app.status_message = Some("something else".into());
+    fx.request_restart();
+    app.service_plugin_callbacks();
+    assert_eq!(
+        app.status_message.as_deref(),
+        Some("something else"),
+        "too soon for another notice"
+    );
+    assert_eq!(fx.activates.load(Ordering::Relaxed), 3, "it did restart");
+
+    app.last_restart_notice = app
+        .last_restart_notice
+        .and_then(|at| at.checked_sub(RESTART_NOTICE_INTERVAL));
+    fx.request_restart();
+    app.service_plugin_callbacks();
+    assert_eq!(app.status_message.as_deref(), Some("Fake FX restarted."));
+    no_bad_calls(&fx);
 }
 
 /// A refused `activate` leaves the plugin inactive: the audio half never

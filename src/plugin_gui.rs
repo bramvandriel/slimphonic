@@ -142,7 +142,8 @@ pub(crate) enum RestartReport {
     Refused { has_sidechain: bool },
     /// It asked too often (`clap_host::MAX_RESTARTS` in
     /// `RESTART_WINDOW`): this and every later request is ignored until
-    /// the plugin is reloaded. Reported once.
+    /// it goes `QUIET_TO_RECOVER` without asking. Reported once per such
+    /// episode.
     GaveUp,
 }
 

@@ -238,34 +238,52 @@ impl ClapPluginCore {
 
 /// A plugin restarted this many times within `RESTART_WINDOW` is asking in
 /// a loop (some do from `activate` or from the warm-up block's `process`):
-/// its next request is refused, and every one after it until it is
-/// reloaded, so a playing track doesn't drop out every second.
+/// its next request is refused, and so is every one after it until it has
+/// been quiet for `QUIET_TO_RECOVER`, so a playing track doesn't drop out
+/// every second.
 pub(crate) const MAX_RESTARTS: usize = 3;
 pub(crate) const RESTART_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a refused plugin must go without asking before its next request
+/// is honoured again. A loop asks far more often than this, so it stays
+/// refused; a user stepping through presets that each change the latency
+/// (a lookahead or oversampling switch) gets restarts again once they
+/// pause, instead of wrong delay compensation until a reload. As long as
+/// the window: a plugin that recovers can then cost at most `MAX_RESTARTS`
+/// cycles per twice the window, the same order as the cap itself.
+pub(crate) const QUIET_TO_RECOVER: std::time::Duration = RESTART_WINDOW;
 
 /// The restarts one instance has had, for `MAX_RESTARTS`.
 #[derive(Default)]
 pub(crate) struct RestartLimiter {
     recent: std::collections::VecDeque<std::time::Instant>,
-    given_up: bool,
+    /// While refusing: when the plugin last asked (each refused request
+    /// starts the quiet period over).
+    refused_at: Option<std::time::Instant>,
 }
 
 impl RestartLimiter {
-    /// Whether a restart may run `now`; the first refusal returns `Err(true)`
-    /// (report it), later ones `Err(false)`.
+    /// Whether a restart may run `now`; the first refusal of an episode
+    /// returns `Err(true)` (report it), later ones `Err(false)`. A request
+    /// at least `QUIET_TO_RECOVER` after the last refused one ends the
+    /// episode and is admitted with a fresh window.
     fn admit(&mut self, now: std::time::Instant) -> Result<(), bool> {
-        if self.given_up {
-            return Err(false);
+        if let Some(last) = self.refused_at {
+            if now.saturating_duration_since(last) < QUIET_TO_RECOVER {
+                self.refused_at = Some(now);
+                return Err(false);
+            }
+            self.refused_at = None;
+            self.recent.clear();
         }
         while self
             .recent
             .front()
-            .is_some_and(|&at| now.duration_since(at) >= RESTART_WINDOW)
+            .is_some_and(|&at| now.saturating_duration_since(at) >= RESTART_WINDOW)
         {
             self.recent.pop_front();
         }
         if self.recent.len() >= MAX_RESTARTS {
-            self.given_up = true;
+            self.refused_at = Some(now);
             return Err(true);
         }
         Ok(())
@@ -273,6 +291,15 @@ impl RestartLimiter {
 
     fn record(&mut self, at: std::time::Instant) {
         self.recent.push_back(at);
+    }
+
+    /// Moves everything the limiter remembers `by` into the past, as if
+    /// that much time had gone by with no requests.
+    #[cfg(test)]
+    pub(super) fn age(&mut self, by: std::time::Duration) {
+        for at in self.recent.iter_mut().chain(self.refused_at.as_mut()) {
+            *at = at.checked_sub(by).expect("an Instant that far back");
+        }
     }
 }
 
@@ -292,8 +319,9 @@ impl ClapMainThread {
                 }
                 eprintln!(
                     "[clap] {name}: asked to restart more than {MAX_RESTARTS} times in {} s; \
-                     ignoring its requests until it is reloaded",
-                    RESTART_WINDOW.as_secs()
+                     ignoring its requests until it has been quiet for {} s",
+                    RESTART_WINDOW.as_secs(),
+                    QUIET_TO_RECOVER.as_secs()
                 );
                 return Some(RestartReport::GaveUp);
             }
