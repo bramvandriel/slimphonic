@@ -1088,11 +1088,29 @@ checks it; no egui anywhere in it, each file one concern:
   does not list; files are renamed into place, a bundle directory is
   swapped with `renameat2(RENAME_EXCHANGE)`; a plugin whose ids the
   system already provides refuses with "installed by your system". A data-folder entry
-  (u-he) places the folder as `~/.u-he/<Name>` before the probe (the library writes into it
-  as it loads, through the passwd home whatever `$HOME` says), copies its `.so` to
-  `<Name>.clap` or into a `<Name>.vst3` bundle, records the folder in `Record::data_dirs`
-  (uninstall removes it, only directly inside `~/.u-he`), merges file by file on an update
-  (the user's presets stay) and refuses a folder it did not record.
+  (u-he) places the folder as `~/.u-he/<Name>` before the probe and copies its `.so` to
+  `<Name>.clap` or into a `<Name>.vst3` bundle; the folder itself is `data_folder`'s.
+- `data_folder` — a vendor data folder (`InstallTo::UHeData`), where the user's own presets
+  and the plugin's settings live beside the download's files; the rule is that those stay.
+  `~/.u-he` is under the passwd entry's home (`getpwuid_r`), not `$HOME`: the u-he library
+  resolves it that way as it loads (and writes into it). The record lists the folder
+  (`Record::data_dirs`, directly inside `~/.u-he` only) and every file the downloads placed
+  there with its sha256 (`Record::data_files`, relative to `~/.u-he`). An update replaces
+  only listed files; any other file already there is the user's and stays (the download's
+  copy skipped unless it is the same bytes). Uninstall removes only listed files that still
+  hold their recorded bytes (a changed one is the user's), never through a link, then the
+  folders that leaves empty; a folder still holding files stays, and the status line says
+  so ("kept your presets and settings in ~/.u-he/Zebralette3"; the Uninstall buttons' hover
+  says it beforehand). A record from before the list existed (`data_files: None`) has its
+  whole folder kept. A marker file, `.slimphonic-install.json`, tells our folders from the
+  vendor's: `Installing { pid }` from the first copy until the app has saved the record (a
+  folder whose process died is an orphan, replaced by the next install and removed by the
+  start-up sweep, `sweep_orphaned_data`), and `Kept` after an uninstall, which lets a
+  reinstall of the same entry merge into it. A folder without a marker or record is never
+  replaced. The real u-he tarballs (Zebralette 3, Triple Cheese, Podolski, listed
+  2026-10-12) ship `Support/`, `UserPresets/` and `PresetDatabase/` empty, so an update
+  never overwrites the plugin's settings there; they do ship `Data/Scripts/*_Presets.tagsdb`
+  and `<Name>default.txt`, which the vendor's own `cp -R` overwrites on an update too.
 - `worker` — the thread installs run on: requests in, replies out, a
   panic is that job's failure, a dead thread respawns on the next send.
 - `images` — fetch, cache (32 MB) and decode a picture to RGBA on the

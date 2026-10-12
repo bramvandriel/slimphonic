@@ -94,10 +94,26 @@ pub(crate) struct Record {
     pub(crate) files: Vec<(crate::web_catalog::format::Format, PathBuf)>,
     /// Seconds since the Unix epoch.
     pub(crate) installed_at: u64,
-    /// Data folders placed beside the plugin (`~/.u-he/<Name>`); uninstall removes them too.
-    /// Absent from a record written before data folders existed.
+    /// Data folders placed beside the plugin (`~/.u-he/<Name>`). Uninstall removes only the
+    /// files `data_files` lists from them, never the user's own. Absent from a record written
+    /// before data folders existed.
     #[serde(default)]
     pub(crate) data_dirs: Vec<PathBuf>,
+    /// Every file the downloads placed in `data_dirs`, as it was placed. `None` in a record
+    /// written before the list existed: uninstall then keeps the whole folder.
+    #[serde(default)]
+    pub(crate) data_files: Option<Vec<DataFile>>,
+}
+
+/// One file a download placed in a data folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DataFile {
+    /// Relative to the data root (`~/.u-he`), so its first component is the folder's name:
+    /// `Zebralette3/Presets/Zebralette3/Init.h2p`.
+    pub(crate) path: PathBuf,
+    /// Its content as placed; a file that no longer matches was changed by the plugin or the
+    /// user, and an uninstall keeps it.
+    pub(crate) sha256: String,
 }
 
 /// The Tracks pane's and Mixer's row sizes (plan

@@ -407,6 +407,7 @@ fn draw_buttons(
     ui: &mut egui::Ui,
     entry: &Entry,
     buttons: &[InspectorButton],
+    uninstall_note: Option<&str>,
 ) -> Option<InspectorButton> {
     let mut clicked = None;
     ui.horizontal_wrapped(|ui| {
@@ -418,7 +419,11 @@ fn draw_buttons(
                     .unwrap_or_else(|| button.label().to_string()),
                 _ => button.label().to_string(),
             };
-            if ui.button(label).clicked() {
+            let mut response = ui.button(label);
+            if let (InspectorButton::Uninstall, Some(note)) = (button, uninstall_note) {
+                response = response.on_hover_text(note);
+            }
+            if response.clicked() {
                 clicked = Some(button);
             }
         }
@@ -480,6 +485,7 @@ impl SlimphonicApp {
         };
         let status = row_status(&self.web_catalog, &id);
         let buttons = inspector_buttons(&status, entry.source.is_some());
+        let uninstall_note = self.web_catalog.uninstall_note(&id);
         let running = matches!(&status, EntryStatus::Busy(job) if job.is_active());
         let mut clicked = None;
         let mut close = false;
@@ -493,7 +499,7 @@ impl SlimphonicApp {
             }
             egui::TopBottomPanel::bottom("web_inspector_buttons").show(ctx, |ui| {
                 ui.add_space(4.0);
-                clicked = draw_buttons(ui, &entry, &buttons);
+                clicked = draw_buttons(ui, &entry, &buttons, uninstall_note.as_deref());
                 ui.add_space(4.0);
             });
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -540,6 +546,7 @@ mod tests {
             files: Vec::new(),
             installed_at: 0,
             data_dirs: Vec::new(),
+            data_files: None,
         }
     }
 

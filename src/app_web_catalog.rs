@@ -19,7 +19,7 @@ use crate::plugin_prefs::PluginPrefs;
 use crate::web_catalog::format::Format;
 use crate::web_catalog::github::refresh_allowed;
 use crate::web_catalog::install::{
-    plan_install_in, InstallError, PlanEnv, Record, Refusal, Step, CONFIRM_BYTES,
+    plan_install_in, InstallError, KeptFolder, PlanEnv, Record, Refusal, Step, CONFIRM_BYTES,
 };
 use crate::web_catalog::manifest::{
     Catalog, Entry, FormatAliases, InstallKind, Snapshot, Validated,
@@ -122,6 +122,8 @@ pub(crate) enum WebEvent {
     Uninstalled {
         catalog_id: String,
         unloads_at_restart: bool,
+        /// Data folders left in place for the user's own files.
+        kept: Vec<KeptFolder>,
     },
     Failed {
         catalog_id: String,
@@ -177,9 +179,20 @@ impl WebCatalog {
                 .flatten()
                 .collect::<Vec<_>>(),
         );
+        let records = settings::load_web_installed();
+        #[cfg(not(test))]
+        if let Ok(root) =
+            crate::web_catalog::install::data_root(crate::web_catalog::manifest::InstallTo::UHeData)
+        {
+            let recorded: Vec<PathBuf> = records
+                .iter()
+                .flat_map(|r| r.data_dirs.iter().cloned())
+                .collect();
+            crate::web_catalog::install::sweep_orphaned_data(&root, &recorded);
+        }
         let mut web = Self::with_parts(
             catalog,
-            settings::load_web_installed(),
+            records,
             quarantined,
             tools::available().missing(),
             Box::new(PlanEnv::real),
@@ -309,6 +322,20 @@ impl WebCatalog {
         self.records
             .iter()
             .find(|r| r.files.iter().any(|(_, file)| path.starts_with(file)))
+    }
+
+    /// What an Uninstall of `catalog_id` keeps, for its button's hover: `None` when it placed
+    /// no data folder.
+    pub(crate) fn uninstall_note(&self, catalog_id: &str) -> Option<String> {
+        let record = self.records.iter().find(|r| r.catalog_id == catalog_id)?;
+        let dirs: Vec<String> = record.data_dirs.iter().map(|d| tilde(d)).collect();
+        (!dirs.is_empty()).then(|| {
+            format!(
+                "Removes the plugin and the files its download placed in {}; your own \
+                 presets and settings there are kept",
+                dirs.join(", ")
+            )
+        })
     }
 
     /// Remembers where each plugin of the latest scan lives (`rescan_plugins` calls it).
@@ -507,9 +534,13 @@ impl WebCatalog {
                     let catalog_id = record.catalog_id.clone();
                     self.records.retain(|r| r.catalog_id != catalog_id);
                     self.records.push(record.clone());
-                    self.set_state(&catalog_id, JobState::Installed(record));
+                    self.set_state(&catalog_id, JobState::Installed(record.clone()));
                     events.push(WebEvent::Installed { catalog_id });
-                    events.extend(self.save_records());
+                    match self.save_records() {
+                        Some(failed) => events.push(failed),
+                        // Saved: the record now covers its data folder, not the marker.
+                        None => crate::web_catalog::install::record_saved(&record),
+                    }
                 }
                 Reply::InstallFailed {
                     catalog_id,
@@ -535,6 +566,7 @@ impl WebCatalog {
                     events.push(WebEvent::Uninstalled {
                         catalog_id,
                         unloads_at_restart: outcome.unloads_at_restart,
+                        kept: outcome.kept,
                     });
                     events.extend(self.save_records());
                 }
@@ -825,6 +857,42 @@ pub(crate) fn derive_status<'a>(input: &StatusInputs<'a>) -> EntryStatus<'a> {
     EntryStatus::NotInstalled
 }
 
+/// `path` with the home folder written `~`.
+fn tilde(path: &Path) -> String {
+    let home = crate::web_catalog::install::plugin_home(
+        crate::web_catalog::install::passwd_home(),
+        dirs::home_dir(),
+    );
+    match home.and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The status line after an uninstall: what went, what unloads later, and what was kept.
+pub(crate) fn uninstalled_message(
+    name: &str,
+    unloads_at_restart: bool,
+    kept: &[KeptFolder],
+) -> String {
+    let mut text = format!("Removed {name}");
+    for folder in kept {
+        let dir = tilde(&folder.dir);
+        text += &if folder.untouched {
+            format!(
+                "; kept {dir} untouched (an older Slimphonic installed it without listing \
+                 its files; delete it yourself if you want it gone)"
+            )
+        } else {
+            format!("; kept your presets and settings in {dir}")
+        };
+    }
+    if unloads_at_restart {
+        text += "; it unloads when Slimphonic restarts";
+    }
+    text + "."
+}
+
 impl SlimphonicApp {
     /// Once per frame: takes in the worker's replies, rescans after files changed and
     /// reports to the status bar.
@@ -850,14 +918,11 @@ impl SlimphonicApp {
                 WebEvent::Uninstalled {
                     catalog_id,
                     unloads_at_restart,
+                    kept,
                 } => {
                     files_changed = true;
                     let name = name_of(self, catalog_id);
-                    message = Some(if *unloads_at_restart {
-                        format!("Removed {name}; it unloads when Slimphonic restarts.")
-                    } else {
-                        format!("Removed {name}.")
-                    });
+                    message = Some(uninstalled_message(&name, *unloads_at_restart, kept));
                 }
                 WebEvent::Failed { catalog_id, reason } => {
                     let text = if catalog_id.is_empty() {

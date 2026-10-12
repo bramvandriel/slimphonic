@@ -3,6 +3,7 @@
 //! has the design; CLAUDE.md's "Where things live" names each file's concern.
 
 pub(crate) mod archive;
+pub(crate) mod data_folder;
 pub(crate) mod download;
 pub(crate) mod format;
 pub(crate) mod github;

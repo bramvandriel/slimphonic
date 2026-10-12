@@ -1585,7 +1585,16 @@ fn plugin_row_ui(
         }
         // A plugin the project uses is not offered for removal (Bram, 2026-10-10).
         if let Some(record) = env.catalog.record_for_path(plugin.path()) {
-            if !record_in_use(record, env.in_use) && ui.button("Uninstall").clicked() {
+            if !record_in_use(record, env.in_use)
+                && ui
+                    .button("Uninstall")
+                    .on_hover_text(
+                        env.catalog
+                            .uninstall_note(&record.catalog_id)
+                            .unwrap_or_else(|| "Removes the files its download placed".into()),
+                    )
+                    .clicked()
+            {
                 env.actions.uninstall = Some(record.catalog_id.clone());
                 ui.close_menu();
             }
@@ -4760,6 +4769,7 @@ mod plugin_visibility_tests {
             files: vec![(Format::Clap, "/home/u/.clap/plain.clap".into())],
             installed_at: 0,
             data_dirs: Vec::new(),
+            data_files: None,
         };
         app.web_catalog = crate::app_web_catalog::WebCatalog::for_tests(
             &["clap:org.a.editor", "ladspa:2601"],
@@ -5012,6 +5022,7 @@ mod plugin_visibility_tests {
             )],
             installed_at: 0,
             data_dirs: Vec::new(),
+            data_files: None,
         };
         let inside = PathBuf::from("/home/u/.vst3/X.vst3/Contents/x86_64-linux/X.so");
         assert!(record_in_use(&record, &[inside]));

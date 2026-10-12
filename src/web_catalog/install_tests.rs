@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use super::data_folder::{read_marker, DataMarker, DATA_MARKER};
 use super::download::{self, Download};
 use super::format::Format;
 use super::install::*;
@@ -166,8 +167,11 @@ impl Rig {
         plan_install_in(&self.env(), catalog, "fake", installed, &HashMap::new()).unwrap()
     }
 
+    /// Installs and, like the app once it has saved the record, clears the data marker.
     fn run(&self, plan: &PlannedInstall) -> Result<Record, InstallError> {
-        install(plan, &Arc::new(AtomicBool::new(false)), &|_| {})
+        let record = install(plan, &Arc::new(AtomicBool::new(false)), &|_| {})?;
+        record_saved(&record);
+        Ok(record)
     }
 }
 
@@ -288,6 +292,7 @@ fn another_entrys_record_does_not_license_a_replacement_either() {
         files: vec![(Format::Clap, rig.target.join("Fake.clap"))],
         installed_at: 0,
         data_dirs: Vec::new(),
+        data_files: None,
     };
     let catalog = rig.catalog(|_| {});
     let why = rig.run(&rig.plan(&catalog, &[other])).unwrap_err();
@@ -342,6 +347,7 @@ fn a_bundle_directory_is_exchanged_over_a_recorded_one_and_leaves_no_old_files()
         files: vec![(Format::Clap, old_bundle.clone())],
         installed_at: 0,
         data_dirs: Vec::new(),
+        data_files: None,
     };
     let catalog = rig.catalog(|_| {});
     let record = rig.run(&rig.plan(&catalog, &[previous])).unwrap();
@@ -719,7 +725,7 @@ fn the_real_free_space_query_answers() {
 
 /// A u-he style archive: `pre/install.sh` beside the data folder `pre/Z`, which holds the
 /// library (here a CLAP, so the child probe has something real to load), data and presets.
-fn uhe_rig() -> Rig {
+pub(crate) fn uhe_rig() -> Rig {
     Rig::new(|pre| {
         std::fs::write(pre.join("install.sh"), b"#!/bin/sh\nexit 1\n").unwrap();
         let z = pre.join("Z");
@@ -731,7 +737,7 @@ fn uhe_rig() -> Rig {
     })
 }
 
-fn uhe_catalog(rig: &Rig) -> Validated<Catalog> {
+pub(crate) fn uhe_catalog(rig: &Rig) -> Validated<Catalog> {
     rig.catalog(|e| {
         set_install(e, "data", json!({"install_to": "UHeData", "path": "pre/Z"}));
         e["formats"]["clap"]["paths"] = json!(["pre/Z/Z.64.so"]);
@@ -812,7 +818,7 @@ fn an_update_merges_the_data_folder_and_keeps_the_users_files() {
 }
 
 #[test]
-fn uninstall_removes_the_library_and_its_data_folder() {
+fn uninstall_removes_the_library_and_its_data_folder_once_it_is_empty() {
     let rig = uhe_rig();
     let catalog = uhe_catalog(&rig);
     let record = rig.run(&rig.plan(&catalog, &[])).unwrap();
@@ -869,6 +875,463 @@ fn a_data_folder_entry_needs_its_data_root() {
     assert_eq!(err, Refusal::NoTargetDir("no home directory found".into()));
 }
 
+// ---- the data folder keeps the user's files -------------------------------------------
+
+fn uninstall_uhe(rig: &Rig, record: &Record) -> Result<UninstallOutcome, String> {
+    uninstall_in(
+        record,
+        &[],
+        |_, _| false,
+        &dirs_for(&rig.target),
+        std::slice::from_ref(&rig.data),
+    )
+}
+
+/// Every file under `dir`, relative to it, sorted.
+fn tree(dir: &Path) -> Vec<String> {
+    fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = format!("{rel}{}", entry.file_name().to_string_lossy());
+            if entry.file_type().unwrap().is_dir() {
+                walk(&entry.path(), &format!("{name}/"), out);
+            } else {
+                out.push(name);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, "", &mut out);
+    out.sort();
+    out
+}
+
+/// A pid no process has: above any `pid_max`.
+const DEAD_PID: u32 = 0x7fff_fff0;
+
+#[test]
+fn the_record_lists_every_file_the_download_placed() {
+    let rig = uhe_rig();
+    let record = rig.run(&rig.plan(&uhe_catalog(&rig), &[])).unwrap();
+    let mut listed: Vec<String> = record
+        .data_files
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|f| f.path.to_string_lossy().into_owned())
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        [
+            "Z/Data/Skins/a [x].png",
+            "Z/Presets/Z/Init.h2p",
+            "Z/Z.64.so"
+        ]
+    );
+    let files = record.data_files.as_ref().unwrap();
+    let init = files.iter().find(|f| f.path.ends_with("Init.h2p")).unwrap();
+    assert_eq!(
+        init.sha256,
+        super::download::sha256_file(&rig.data.join("Z/Presets/Z/Init.h2p")).unwrap()
+    );
+}
+
+#[test]
+fn uninstall_keeps_the_users_files_and_removes_every_vendor_file() {
+    let rig = uhe_rig();
+    let record = rig.run(&rig.plan(&uhe_catalog(&rig), &[])).unwrap();
+    std::fs::create_dir_all(rig.data.join("Z/UserPresets/Mine")).unwrap();
+    std::fs::write(rig.data.join("Z/UserPresets/Mine/Pad.h2p"), b"mine").unwrap();
+    std::fs::write(rig.data.join("Z/Presets/Z/Lead.h2p"), b"mine too").unwrap();
+    // A shipped file the plugin rewrote (a settings file, say): the user's now.
+    std::fs::write(rig.data.join("Z/Data/Skins/a [x].png"), b"re-themed").unwrap();
+
+    let outcome = uninstall_uhe(&rig, &record).unwrap();
+    assert_eq!(outcome.removed, [rig.target.join("Z.clap")]);
+    assert_eq!(
+        outcome.kept,
+        [KeptFolder {
+            dir: rig.data.join("Z"),
+            untouched: false
+        }]
+    );
+    assert_eq!(
+        tree(&rig.data.join("Z")),
+        [
+            DATA_MARKER,
+            "Data/Skins/a [x].png",
+            "Presets/Z/Lead.h2p",
+            "UserPresets/Mine/Pad.h2p"
+        ]
+    );
+    assert_eq!(
+        read_marker(&rig.data.join("Z")),
+        Some(DataMarker::Kept {
+            catalog_id: "fake".into(),
+            files_listed: true
+        })
+    );
+    assert!(names_in(&rig.target).is_empty());
+}
+
+#[test]
+fn uninstall_removes_the_folders_its_files_leave_empty_and_no_others() {
+    let rig = uhe_rig();
+    let record = rig.run(&rig.plan(&uhe_catalog(&rig), &[])).unwrap();
+    std::fs::write(rig.data.join("Z/Presets/Z/Lead.h2p"), b"mine").unwrap();
+    std::fs::create_dir_all(rig.data.join("Z/Empty/But/Mine")).unwrap();
+    uninstall_uhe(&rig, &record).unwrap();
+    assert!(!rig.data.join("Z/Data").exists(), "Data/Skins emptied");
+    assert!(
+        rig.data.join("Z/Empty/But/Mine").is_dir(),
+        "the user's own folder"
+    );
+    assert!(rig.data.join("Z/Presets/Z/Lead.h2p").is_file());
+}
+
+#[test]
+fn a_reinstall_after_uninstall_finds_the_users_files_again() {
+    let rig = uhe_rig();
+    let catalog = uhe_catalog(&rig);
+    let first = rig.run(&rig.plan(&catalog, &[])).unwrap();
+    std::fs::write(rig.data.join("Z/Presets/Z/Lead.h2p"), b"mine").unwrap();
+    std::fs::write(rig.data.join("Z/Presets/Z/Init.h2p"), b"my edit").unwrap();
+    uninstall_uhe(&rig, &first).unwrap();
+
+    let second = rig.run(&rig.plan(&catalog, &[])).unwrap();
+    let z = rig.data.join("Z");
+    assert_eq!(
+        std::fs::read(z.join("Presets/Z/Lead.h2p")).unwrap(),
+        b"mine"
+    );
+    assert_eq!(
+        std::fs::read(z.join("Presets/Z/Init.h2p")).unwrap(),
+        b"my edit",
+        "a file the user changed is theirs, even at a factory path"
+    );
+    assert!(z.join("Z.64.so").is_file() && z.join("Data/Skins/a [x].png").is_file());
+    assert_eq!(read_marker(&z), None, "the record covers the folder again");
+    let listed: Vec<&Path> = second
+        .data_files
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|f| f.path.as_path())
+        .collect();
+    assert!(listed.contains(&Path::new("Z/Z.64.so")));
+    assert!(!listed.contains(&Path::new("Z/Presets/Z/Init.h2p")));
+    assert!(!listed.contains(&Path::new("Z/Presets/Z/Lead.h2p")));
+
+    // And the next uninstall still keeps them.
+    uninstall_uhe(&rig, &second).unwrap();
+    assert_eq!(
+        tree(&z),
+        [DATA_MARKER, "Presets/Z/Init.h2p", "Presets/Z/Lead.h2p"]
+    );
+}
+
+#[test]
+fn a_kept_folder_of_another_entry_is_still_refused() {
+    let rig = uhe_rig();
+    std::fs::create_dir_all(rig.data.join("Z")).unwrap();
+    std::fs::write(
+        rig.data.join("Z").join(DATA_MARKER),
+        r#"{"state":"kept","catalog_id":"other","files_listed":true}"#,
+    )
+    .unwrap();
+    let why = rig
+        .run(&rig.plan(&uhe_catalog(&rig), &[]))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("already exists"), "{why}");
+}
+
+#[test]
+fn a_new_data_folder_is_marked_until_the_record_is_saved() {
+    let rig = uhe_rig();
+    let plan = rig.plan(&uhe_catalog(&rig), &[]);
+    let record = install(&plan, &Arc::new(AtomicBool::new(false)), &|_| {}).unwrap();
+    assert_eq!(
+        read_marker(&rig.data.join("Z")),
+        Some(DataMarker::Installing {
+            catalog_id: "fake".into(),
+            pid: std::process::id()
+        })
+    );
+    record_saved(&record);
+    assert_eq!(
+        names_in(&rig.data.join("Z")),
+        ["Data", "Presets", "Z.64.so"]
+    );
+}
+
+#[test]
+fn a_failed_install_takes_its_new_data_folder_with_it() {
+    let rig = Rig::new(|pre| {
+        let z = pre.join("Z");
+        std::fs::create_dir_all(z.join("Presets")).unwrap();
+        std::fs::write(z.join("Z.64.so"), b"not a library").unwrap();
+        std::fs::write(z.join("Presets/Init.h2p"), b"preset").unwrap();
+    });
+    let why = rig
+        .run(&rig.plan(&uhe_catalog(&rig), &[]))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("no usable plugin"), "{why}");
+    assert!(names_in(&rig.data).is_empty(), "{:?}", names_in(&rig.data));
+}
+
+/// The folder an install leaves when its process dies after placing it.
+fn orphan(rig: &Rig, pid: u32) -> PathBuf {
+    let z = rig.data.join("Z");
+    std::fs::create_dir_all(z.join("Presets/Z")).unwrap();
+    std::fs::write(z.join("Presets/Z/Init.h2p"), b"half").unwrap();
+    std::fs::write(
+        z.join(DATA_MARKER),
+        format!(r#"{{"state":"installing","catalog_id":"fake","pid":{pid}}}"#),
+    )
+    .unwrap();
+    z
+}
+
+#[test]
+fn an_interrupted_install_leaves_no_folder_that_blocks_a_reinstall() {
+    let rig = uhe_rig();
+    let z = orphan(&rig, DEAD_PID);
+    let record = rig.run(&rig.plan(&uhe_catalog(&rig), &[])).unwrap();
+    assert_eq!(record.data_dirs, std::slice::from_ref(&z));
+    assert_eq!(
+        std::fs::read(z.join("Presets/Z/Init.h2p")).unwrap(),
+        b"preset v1"
+    );
+    assert_eq!(read_marker(&z), None);
+}
+
+#[test]
+fn the_start_up_sweep_removes_orphans_only() {
+    let rig = uhe_rig();
+    let dead = orphan(&rig, DEAD_PID);
+    let live = rig.data.join("Live");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(
+        live.join(DATA_MARKER),
+        format!(
+            r#"{{"state":"installing","catalog_id":"x","pid":{}}}"#,
+            std::os::unix::process::parent_id()
+        ),
+    )
+    .unwrap();
+    let vendor = rig.data.join("Vendor");
+    std::fs::create_dir_all(&vendor).unwrap();
+    let kept = rig.data.join("Kept");
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(
+        kept.join(DATA_MARKER),
+        r#"{"state":"kept","catalog_id":"x","files_listed":true}"#,
+    )
+    .unwrap();
+    let recorded = rig.data.join("Recorded");
+    std::fs::create_dir_all(&recorded).unwrap();
+    std::fs::write(
+        recorded.join(DATA_MARKER),
+        format!(r#"{{"state":"installing","catalog_id":"y","pid":{DEAD_PID}}}"#),
+    )
+    .unwrap();
+    // A link to an orphan-looking folder elsewhere is never followed.
+    let elsewhere = TempDir::new();
+    let target = elsewhere.path().join("T");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(
+        target.join(DATA_MARKER),
+        format!(r#"{{"state":"installing","catalog_id":"z","pid":{DEAD_PID}}}"#),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&target, rig.data.join("Link")).unwrap();
+
+    sweep_orphaned_data(&rig.data, std::slice::from_ref(&recorded));
+    assert!(!dead.exists());
+    assert!(read_marker(&live).is_some(), "its install is still running");
+    assert!(vendor.is_dir() && kept.join(DATA_MARKER).is_file());
+    assert!(recorded.is_dir() && read_marker(&recorded).is_none());
+    assert!(target.join(DATA_MARKER).is_file());
+}
+
+#[test]
+fn an_old_record_without_a_file_list_keeps_the_whole_folder() {
+    let old: Record = serde_json::from_str(
+        r#"{"catalog_id":"fake","version":"1","files":[],"installed_at":0,
+            "data_dirs":["/x/.u-he/Z"]}"#,
+    )
+    .unwrap();
+    assert_eq!(old.data_files, None);
+
+    let rig = uhe_rig();
+    let catalog = uhe_catalog(&rig);
+    let mut record = rig.run(&rig.plan(&catalog, &[])).unwrap();
+    record.data_files = None;
+    std::fs::write(rig.data.join("Z/Presets/Z/Lead.h2p"), b"mine").unwrap();
+    let outcome = uninstall_uhe(&rig, &record).unwrap();
+    assert_eq!(outcome.removed, [rig.target.join("Z.clap")]);
+    assert_eq!(
+        outcome.kept,
+        [KeptFolder {
+            dir: rig.data.join("Z"),
+            untouched: true
+        }]
+    );
+    assert!(rig.data.join("Z/Z.64.so").is_file(), "nothing removed");
+    assert_eq!(
+        read_marker(&rig.data.join("Z")),
+        Some(DataMarker::Kept {
+            catalog_id: "fake".into(),
+            files_listed: false
+        })
+    );
+
+    // A reinstall takes the folder back, replacing as an old-style update did.
+    std::fs::write(rig.data.join("Z/Presets/Z/Init.h2p"), b"stale").unwrap();
+    rig.run(&rig.plan(&catalog, &[])).unwrap();
+    assert_eq!(
+        std::fs::read(rig.data.join("Z/Presets/Z/Init.h2p")).unwrap(),
+        b"preset v1"
+    );
+    assert_eq!(
+        std::fs::read(rig.data.join("Z/Presets/Z/Lead.h2p")).unwrap(),
+        b"mine"
+    );
+}
+
+#[test]
+fn an_update_from_an_old_record_lists_its_files() {
+    let rig = uhe_rig();
+    let catalog = uhe_catalog(&rig);
+    let mut first = rig.run(&rig.plan(&catalog, &[])).unwrap();
+    first.data_files = None;
+    std::fs::write(rig.data.join("Z/Presets/Z/Lead.h2p"), b"mine").unwrap();
+    let second = rig
+        .run(&rig.plan(&catalog, std::slice::from_ref(&first)))
+        .unwrap();
+    assert_eq!(second.data_files.as_ref().map(Vec::len), Some(3));
+    uninstall_uhe(&rig, &second).unwrap();
+    assert_eq!(
+        tree(&rig.data.join("Z")),
+        [DATA_MARKER, "Presets/Z/Lead.h2p"]
+    );
+}
+
+#[test]
+fn uninstall_refuses_a_data_file_outside_its_folder() {
+    let rig = uhe_rig();
+    let record = rig.run(&rig.plan(&uhe_catalog(&rig), &[])).unwrap();
+    std::fs::write(rig.data.join("Other"), b"another product's").unwrap();
+    for bad in [
+        "../escape",
+        "/etc/passwd",
+        "Z/../Other",
+        "Other",
+        "Y/file",
+        "Z",
+        "Z/.slimphonic-install.json",
+    ] {
+        let mut edited = record.clone();
+        edited.data_files.as_mut().unwrap().push(DataFile {
+            path: PathBuf::from(bad),
+            sha256: "0".repeat(64),
+        });
+        let why = uninstall_uhe(&rig, &edited).unwrap_err();
+        assert!(why.contains("nothing was touched"), "{bad}: {why}");
+    }
+    assert!(
+        rig.target.join("Z.clap").is_file(),
+        "refused before anything"
+    );
+    assert!(rig.data.join("Z/Z.64.so").is_file());
+    assert!(rig.data.join("Other").is_file());
+}
+
+#[test]
+fn uninstall_never_follows_a_link_in_the_data_folder() {
+    let rig = uhe_rig();
+    let record = rig.run(&rig.plan(&uhe_catalog(&rig), &[])).unwrap();
+    let z = rig.data.join("Z");
+    // The same bytes elsewhere, reached through a linked folder and a linked file.
+    let elsewhere = TempDir::new();
+    let presets = elsewhere.path().join("Presets/Z");
+    std::fs::create_dir_all(&presets).unwrap();
+    std::fs::copy(z.join("Presets/Z/Init.h2p"), presets.join("Init.h2p")).unwrap();
+    std::fs::copy(z.join("Z.64.so"), elsewhere.path().join("Z.64.so")).unwrap();
+    std::fs::remove_dir_all(z.join("Presets")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path().join("Presets"), z.join("Presets")).unwrap();
+    std::fs::remove_file(z.join("Z.64.so")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path().join("Z.64.so"), z.join("Z.64.so")).unwrap();
+
+    let outcome = uninstall_uhe(&rig, &record).unwrap();
+    assert!(presets.join("Init.h2p").is_file());
+    assert!(elsewhere.path().join("Z.64.so").is_file());
+    assert_eq!(outcome.kept.len(), 1);
+    assert!(std::fs::symlink_metadata(z.join("Presets"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(!z.join("Data").exists(), "the real files still went");
+}
+
+#[test]
+fn uninstall_leaves_a_linked_data_folder_alone() {
+    let rig = uhe_rig();
+    let record = rig.run(&rig.plan(&uhe_catalog(&rig), &[])).unwrap();
+    let elsewhere = TempDir::new();
+    let moved = elsewhere.path().join("Z");
+    std::fs::rename(rig.data.join("Z"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, rig.data.join("Z")).unwrap();
+    let outcome = uninstall_uhe(&rig, &record).unwrap();
+    assert_eq!(outcome.kept.len(), 1);
+    assert!(moved.join("Z.64.so").is_file());
+    assert!(moved.join("Presets/Z/Init.h2p").is_file());
+}
+
+#[test]
+fn a_download_carrying_the_marker_name_is_refused() {
+    let rig = Rig::new(|pre| {
+        let z = pre.join("Z");
+        std::fs::create_dir_all(&z).unwrap();
+        std::fs::copy(bundled_clap(), z.join("Z.64.so")).unwrap();
+        std::fs::write(
+            z.join(DATA_MARKER),
+            r#"{"state":"kept","catalog_id":"fake","files_listed":false}"#,
+        )
+        .unwrap();
+    });
+    let why = rig
+        .run(&rig.plan(&uhe_catalog(&rig), &[]))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains(DATA_MARKER), "{why}");
+    assert!(names_in(&rig.data).is_empty());
+}
+
+#[test]
+fn the_data_folder_follows_the_passwd_home_not_home() {
+    let passwd = PathBuf::from("/home/real");
+    let env = PathBuf::from("/tmp/redirected");
+    assert_eq!(
+        plugin_home(Some(passwd.clone()), Some(env.clone())),
+        Some(passwd)
+    );
+    assert_eq!(plugin_home(None, Some(env.clone())), Some(env.clone()));
+    assert_eq!(
+        plugin_home(Some(PathBuf::from("relative")), Some(env.clone())),
+        Some(env)
+    );
+    assert_eq!(plugin_home(None, None), None);
+    let home = passwd_home().expect("this user has a passwd entry");
+    assert!(home.is_absolute());
+    assert_eq!(
+        data_root(super::manifest::InstallTo::UHeData).unwrap(),
+        home.join(".u-he")
+    );
+}
+
 // ---- uninstall, sweep, cache ----------------------------------------------------------
 
 fn record_in(dir: &Path, names: &[&str]) -> Record {
@@ -878,6 +1341,7 @@ fn record_in(dir: &Path, names: &[&str]) -> Record {
         files: names.iter().map(|n| (Format::Clap, dir.join(n))).collect(),
         installed_at: 0,
         data_dirs: Vec::new(),
+        data_files: None,
     }
 }
 

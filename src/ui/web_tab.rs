@@ -270,6 +270,8 @@ struct Row {
     /// The scanned plugins an installed entry can be dragged onto a track as; the row drags
     /// the first.
     plugins: Vec<crate::AnyPluginInfo>,
+    /// The Uninstall item's hover: which data folder it keeps the user's files in.
+    uninstall_note: Option<String>,
 }
 
 fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
@@ -299,6 +301,7 @@ fn build_row(app: &SlimphonicApp, entry: &Entry) -> Row {
         actions: row_actions(&status),
         on_double_click: double_click_action(&status),
         plugins: draggable_plugins(entry, &status, &app.available_plugins),
+        uninstall_note: app.web_catalog.uninstall_note(&entry.catalog_id),
     }
 }
 
@@ -518,7 +521,11 @@ fn draw_one(
             ui.close_menu();
         }
         for action in &row.actions {
-            if ui.button(action.label()).clicked() {
+            let mut button = ui.button(action.label());
+            if let (RowAction::Uninstall, Some(note)) = (action, &row.uninstall_note) {
+                button = button.on_hover_text(note);
+            }
+            if button.clicked() {
                 intents.push(Intent::Do(row.id.clone(), *action));
                 ui.close_menu();
             }
@@ -611,6 +618,7 @@ mod tests {
             files: Vec::new(),
             installed_at: 0,
             data_dirs: Vec::new(),
+            data_files: None,
         }
     }
 

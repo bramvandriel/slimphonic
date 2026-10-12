@@ -74,6 +74,7 @@ fn record(catalog_id: &str, version: &str, file: &str) -> Record {
         files: vec![(Format::Clap, PathBuf::from(file))],
         installed_at: 0,
         data_dirs: Vec::new(),
+        data_files: None,
     }
 }
 
@@ -101,6 +102,60 @@ fn an_install_ends_installed_with_the_record_saved() {
         // The rescan armed the new file and its guard went away with the scan.
         assert!(Quarantine::in_settings().unwrap().pending().is_empty());
     });
+}
+
+#[test]
+fn a_saved_record_takes_over_from_the_data_folder_marker() {
+    settings::with_temp_config_home(|| {
+        let rig = crate::web_catalog::install_tests::uhe_rig();
+        let catalog = crate::web_catalog::install_tests::uhe_catalog(&rig);
+        let mut app = app_for(catalog, rig.env());
+        assert_eq!(app.web_catalog.install("fake"), None);
+        poll_until(&mut app, "the install", |wc| {
+            wc.job_of("fake").is_some_and(|j| !j.state.is_active())
+        });
+        let Some(JobState::Installed(rec)) = state_of(&app, "fake") else {
+            panic!("not installed: {:?}", state_of(&app, "fake"));
+        };
+        assert_eq!(settings::load_web_installed(), vec![rec.clone()]);
+        assert_eq!(rec.data_dirs, [rig.data.join("Z")]);
+        assert_eq!(
+            crate::web_catalog::data_folder::read_marker(&rig.data.join("Z")),
+            None
+        );
+        assert!(app
+            .web_catalog
+            .uninstall_note("fake")
+            .is_some_and(|n| n.contains("presets and settings there are kept")));
+    });
+}
+
+#[test]
+fn the_uninstall_message_names_what_was_kept() {
+    use crate::web_catalog::install::KeptFolder;
+    let home = crate::web_catalog::install::plugin_home(
+        crate::web_catalog::install::passwd_home(),
+        dirs::home_dir(),
+    )
+    .unwrap();
+    let kept = KeptFolder {
+        dir: home.join(".u-he/Zebralette3"),
+        untouched: false,
+    };
+    assert_eq!(
+        uninstalled_message("Zebralette 3", false, std::slice::from_ref(&kept)),
+        "Removed Zebralette 3; kept your presets and settings in ~/.u-he/Zebralette3."
+    );
+    assert_eq!(
+        uninstalled_message("Fake", true, &[]),
+        "Removed Fake; it unloads when Slimphonic restarts."
+    );
+    let old = KeptFolder {
+        untouched: true,
+        ..kept
+    };
+    assert!(uninstalled_message("Zebralette 3", false, &[old])
+        .contains("kept ~/.u-he/Zebralette3 untouched"));
 }
 
 #[test]
@@ -563,6 +618,7 @@ mod draggable_tests {
             files: Vec::new(),
             installed_at: 0,
             data_dirs: Vec::new(),
+            data_files: None,
         };
         let job = JobState::Probing;
         let yields = |s: &EntryStatus| draggable_plugins(&entry, s, &scanned).len();
@@ -749,6 +805,7 @@ mod visibility_tests {
             files: vec![(format, PathBuf::from(file))],
             installed_at: 0,
             data_dirs: Vec::new(),
+            data_files: None,
         };
         let web = WebCatalog::for_tests(
             &[],

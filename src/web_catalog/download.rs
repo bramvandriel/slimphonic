@@ -136,27 +136,30 @@ fn redirect_problem(stdout: &str) -> Option<String> {
     }
 }
 
-/// Streams `path` through SHA-256 and compares with `expected` (lowercase hex). A mismatch
-/// deletes the file. On a rolling release tag the usual cause is an upstream file that was
-/// replaced since the catalogue was made.
-pub(crate) fn verify_sha256(path: &Path, expected: &str, rolling_tag: bool) -> Result<(), String> {
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+/// `path`'s SHA-256 as lowercase hex, streamed.
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
     }
-    let actual: String = hasher
+    Ok(hasher
         .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect();
+        .collect())
+}
+
+/// Streams `path` through SHA-256 and compares with `expected` (lowercase hex). A mismatch
+/// deletes the file. On a rolling release tag the usual cause is an upstream file that was
+/// replaced since the catalogue was made.
+pub(crate) fn verify_sha256(path: &Path, expected: &str, rolling_tag: bool) -> Result<(), String> {
+    let actual = sha256_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if actual.eq_ignore_ascii_case(expected) {
         return Ok(());
     }

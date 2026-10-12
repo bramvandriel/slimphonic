@@ -6,7 +6,8 @@
 //! (`plan_install_in`) -> lock -> download -> verify -> list -> `safe_members` -> extract only
 //! those -> probe every plugin in a child process -> place -> clean up. Nothing reaches the
 //! user's plugin folder before a plugin has loaded in a child, and an existing path is only
-//! replaced when this entry's own `Record` lists it.
+//! replaced when this entry's own `Record` lists it. A vendor data folder beside the plugin
+//! (u-he's), where the user's own files live too, is `data_folder.rs`'s.
 
 use std::collections::HashMap;
 use std::ffi::{CString, OsString};
@@ -24,7 +25,14 @@ use super::manifest::{Catalog, Entry, Install, InstallKind, InstallTo, Validated
 use super::probe::{self, ProbeResult};
 use super::tools::{self, Tool, ToolCtx};
 
-pub(crate) use crate::settings::Record;
+use super::data_folder::{
+    data_file_path_ok, merge_previous_data_files, place_data, remove_data_files, write_marker,
+    DataMarker,
+};
+pub(crate) use super::data_folder::{
+    data_root, passwd_home, plugin_home, record_saved, sweep_orphaned_data, KeptFolder,
+};
+pub(crate) use crate::settings::{DataFile, Record};
 
 /// An archive this big asks the user to confirm before it is downloaded.
 pub(crate) const CONFIRM_BYTES: u64 = 200 * 1024 * 1024;
@@ -153,16 +161,6 @@ impl PlanEnv {
             free_bytes,
             tool_path: None,
         })
-    }
-}
-
-/// The folder a data-folder target places into.
-pub(crate) fn data_root(to: InstallTo) -> Result<PathBuf, String> {
-    match to {
-        InstallTo::UHeData => Ok(dirs::home_dir()
-            .ok_or("no home directory found")?
-            .join(".u-he")),
-        other => Err(format!("{other:?} is not a data-folder target")),
     }
 }
 
@@ -474,18 +472,18 @@ pub(crate) fn install(
     // The data folder goes in before the probe: a u-he library finds it, and writes into it
     // as it loads, through the passwd entry's home whatever `$HOME` says, so a probe before
     // would itself create the folder the install then refuses to replace. A folder this call
-    // created goes again if the install does not finish; an updated one keeps its new files.
+    // created goes again if the install does not finish (a marker inside it covers a process
+    // that dies: `sweep_orphaned_data`); an updated one keeps its new files.
     let mut new_data = NewDataFolder(None);
-    let data_dirs = match &data {
+    let (data_dirs, data_files) = match &data {
         Some(d) => {
-            let created = !recorded_data(plan, &d.to);
-            let dir = place_data(plan, d)?;
-            if created {
-                new_data.0 = Some(dir.clone());
+            let placed = place_data(plan, d)?;
+            if placed.created {
+                new_data.0 = Some(placed.dir.clone());
             }
-            vec![dir]
+            (vec![placed.dir], placed.files)
         }
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     let library = data.as_ref().map(|d| DataLibrary {
         product: d.to.file_name().map(PathBuf::from).unwrap_or_default(),
@@ -505,6 +503,10 @@ pub(crate) fn install(
     let files = place_all(plan, &placements)?;
     new_data.0 = None;
     let version = install.version.clone().unwrap_or_default();
+    let data_files = match &data {
+        Some(_) => Some(merge_previous_data_files(plan, data_files)),
+        None => plan.previous.as_ref().and_then(|r| r.data_files.clone()),
+    };
     let record = Record {
         catalog_id: entry.catalog_id.clone(),
         version,
@@ -513,6 +515,7 @@ pub(crate) fn install(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
         data_dirs: merge_previous_data(plan, data_dirs),
+        data_files,
     };
 
     evict_cache(&plan.archive_cache_dir, &archive_path, ARCHIVE_CACHE_BYTES);
@@ -544,13 +547,6 @@ fn merge_previous_data(plan: &PlannedInstall, mut dirs: Vec<PathBuf>) -> Vec<Pat
         }
     }
     dirs
-}
-
-/// Did an earlier install of this entry place the data folder `path`?
-fn recorded_data(plan: &PlannedInstall, path: &Path) -> bool {
-    plan.previous
-        .as_ref()
-        .is_some_and(|r| r.data_dirs.iter().any(|d| d == path))
 }
 
 /// The extracted data folder and where it goes (`<data_dir>/<Name>`), when the entry has one.
@@ -612,70 +608,6 @@ impl DataLibrary<'_> {
             }
         }
     }
-}
-
-/// Puts the data folder in place. New: copied beside it and renamed in. Already there from
-/// this entry's own earlier install: merged file by file, so what the plugin wrote there since
-/// (the user's presets) stays. Already there otherwise (the vendor's own installer, or another
-/// copy): refused, never replaced.
-fn place_data(plan: &PlannedInstall, p: &Placement) -> Result<PathBuf, InstallError> {
-    let exists = std::fs::symlink_metadata(&p.to);
-    if let Ok(meta) = &exists {
-        if !recorded_data(plan, &p.to) {
-            return Err(InstallError::Failed(format!(
-                "{} already exists and was not installed by Slimphonic (the vendor's own \
-                 installer?); remove it first",
-                p.to.display()
-            )));
-        }
-        if !meta.is_dir() {
-            return Err(InstallError::Failed(format!(
-                "{} is not a folder; remove it first",
-                p.to.display()
-            )));
-        }
-    }
-    if let Some(parent) = p.to.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    let result = if exists.is_ok() {
-        merge_tree(&p.from, &p.to)
-    } else {
-        place(p)
-    };
-    result.map_err(|e| InstallError::Failed(format!("{}: {e}", p.to.display())))?;
-    Ok(p.to.clone())
-}
-
-/// Copies `from` into the existing folder `to`: each file through a temporary sibling and a
-/// rename, files only in `to` left alone. A link found in `to` is never followed: it is
-/// replaced like a file.
-fn merge_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            match std::fs::symlink_metadata(&target) {
-                Ok(m) if m.is_dir() => {}
-                Ok(_) => {
-                    remove_path(&target)?;
-                    std::fs::create_dir(&target)?;
-                }
-                Err(_) => std::fs::create_dir(&target)?,
-            }
-            merge_tree(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            if std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir()) {
-                remove_path(&target)?;
-            }
-            let tmp = temp_sibling(&target);
-            std::fs::copy(entry.path(), &tmp)?;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
-            std::fs::rename(&tmp, &target)?;
-        }
-    }
-    Ok(())
 }
 
 /// One file or directory to put in the target folder.
@@ -814,7 +746,7 @@ pub(crate) fn place_all(
         .collect())
 }
 
-fn temp_sibling(to: &Path) -> PathBuf {
+pub(super) fn temp_sibling(to: &Path) -> PathBuf {
     let mut name = to.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.tmp", std::process::id()));
     to.with_file_name(name)
@@ -848,7 +780,7 @@ fn place(p: &Placement) -> std::io::Result<()> {
     result
 }
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(super) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -886,7 +818,7 @@ fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
 }
 
 /// Removes a file, link or directory tree; a missing path is fine.
-fn remove_path(path: &Path) -> std::io::Result<()> {
+pub(super) fn remove_path(path: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
@@ -942,6 +874,8 @@ pub(crate) struct UninstallOutcome {
     pub removed: Vec<PathBuf>,
     /// A removed library is loaded in this session; it unloads at the next start.
     pub unloads_at_restart: bool,
+    /// Data folders left in place because they still hold the user's files.
+    pub kept: Vec<KeptFolder>,
 }
 
 /// Removes exactly the files `record` lists, refusing while a track or chain uses one.
@@ -980,6 +914,19 @@ pub(crate) fn uninstall_in(
             ));
         }
     }
+    let folder_names: Vec<&std::ffi::OsStr> = record
+        .data_dirs
+        .iter()
+        .filter_map(|d| d.file_name())
+        .collect();
+    for file in record.data_files.iter().flatten() {
+        if !data_file_path_ok(&file.path, &folder_names) {
+            return Err(format!(
+                "{} is not a data file this app installs; nothing was touched",
+                file.path.display()
+            ));
+        }
+    }
     for (format, path) in &record.files {
         let inside = target_dirs
             .iter()
@@ -1002,6 +949,7 @@ pub(crate) fn uninstall_in(
     let mut outcome = UninstallOutcome {
         removed: Vec::new(),
         unloads_at_restart: false,
+        kept: Vec::new(),
     };
     for (format, path) in &record.files {
         outcome.unloads_at_restart |= loaded(*format, path);
@@ -1010,8 +958,35 @@ pub(crate) fn uninstall_in(
     }
     // After the plugin, so a plugin is never left without its data.
     for dir in &record.data_dirs {
-        remove_path(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        outcome.removed.push(dir.clone());
+        let name = dir.file_name().unwrap_or_default();
+        let files: Option<Vec<(&Path, &str)>> = record.data_files.as_ref().map(|files| {
+            files
+                .iter()
+                .filter_map(|f| Some((f.path.strip_prefix(name).ok()?, f.sha256.as_str())))
+                .collect()
+        });
+        let gone = match &files {
+            Some(files) => {
+                remove_data_files(dir, files).map_err(|e| format!("{}: {e}", dir.display()))?
+            }
+            None => std::fs::symlink_metadata(dir).is_err(),
+        };
+        if gone {
+            outcome.removed.push(dir.clone());
+            continue;
+        }
+        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+            let marker = DataMarker::Kept {
+                catalog_id: record.catalog_id.clone(),
+                files_listed: files.is_some(),
+            };
+            // Best effort: without it a reinstall refuses the folder, which loses nothing.
+            let _ = write_marker(dir, &marker);
+        }
+        outcome.kept.push(KeptFolder {
+            dir: dir.clone(),
+            untouched: files.is_none(),
+        });
     }
     Ok(outcome)
 }
