@@ -1515,9 +1515,10 @@ struct PluginRowActions {
 }
 
 /// A bundled "Slim <Name>" plugin: the "Native" section, flat and curated, so its rows have
-/// no Category menu. The raw descriptor name is exactly the filter needed.
+/// no Category menu. Known by where it is loaded from (`AnyPluginInfo::is_bundled`), never by
+/// its name, which any plugin could take.
 fn is_native(plugin: &AnyPluginInfo) -> bool {
-    plugin.name().starts_with("Slim ")
+    plugin.is_bundled()
 }
 
 /// What a plugin row reads (the visibility lists, the install records) and where its menu
@@ -3926,7 +3927,7 @@ mod effects_grouping_tests {
         app.left_tab = LeftTab::Effects;
         // Only the bundled plugins, so the Native section is the whole list.
         app.available_plugins
-            .retain(|p| p.name().starts_with("Slim ") && !p.is_instrument());
+            .retain(|p| is_native(p) && !p.is_instrument());
         let texts = frame(&mut app, &ctx, Vec::new());
         let header_y = |label: &str| {
             texts
@@ -4733,6 +4734,32 @@ mod plugin_visibility_tests {
         }))
     }
 
+    /// A path inside a bundled plugin's directory: what makes a test plugin "Native".
+    pub(super) fn bundled_path(file: &str) -> String {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay");
+        dir.join(file).to_string_lossy().into_owned()
+    }
+
+    /// "Native" is where a plugin is loaded from: a third-party plugin calling itself
+    /// "Slim ..." (even with a `com.slimphonic.` id) is not, a bundled binary is.
+    #[test]
+    fn a_plugin_named_slim_elsewhere_is_not_native() {
+        let spoof = clap(
+            "Slim Spoof",
+            "com.slimphonic.spoof",
+            &["instrument"],
+            "/home/u/.clap/spoof.clap",
+        );
+        assert!(!is_native(&spoof));
+        let bundled = clap(
+            "Slim Delay",
+            "com.slimphonic.delay",
+            &[],
+            &bundled_path("x.clap"),
+        );
+        assert!(is_native(&bundled));
+    }
+
     fn cabinet() -> AnyPluginInfo {
         AnyPluginInfo::Ladspa(Arc::new(crate::ladspa::LadspaPluginInfo {
             path: "/usr/lib/ladspa/caps.so".into(),
@@ -4753,12 +4780,18 @@ mod plugin_visibility_tests {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let synth = |n: &str, id: &str, path: &str| clap(n, id, &["instrument"], path);
         let fx = |n: &str, id: &str, f: &str| clap(n, id, &["audio-effect", f], "/fx.clap");
+        let (bundled_synth, bundled_fx) = (bundled_path("t.clap"), bundled_path("d.clap"));
         app.available_plugins = vec![
-            synth("Slim Test Synth", "com.slimphonic.t", "/bundled/t.clap"),
+            synth("Slim Test Synth", "com.slimphonic.t", &bundled_synth),
             synth("Plain Synth", "org.a.plain", "/home/u/.clap/plain.clap"),
             synth("User Hid Synth", "org.a.user", "/u.clap"),
             synth("Editor Hid Synth", "org.a.editor", "/e.clap"),
-            fx("Slim Test Delay", "com.slimphonic.d", "delay"),
+            clap(
+                "Slim Test Delay",
+                "com.slimphonic.d",
+                &["audio-effect", "delay"],
+                &bundled_fx,
+            ),
             fx("Plain Fx", "org.b.plain", "reverb"),
             fx("User Hid Fx", "org.b.user", "reverb"),
             cabinet(),

@@ -101,6 +101,12 @@ pub const ATTENTION_CURVE: u32 = 1 << 2;
 /// cycle (CLAP `request_restart`, or a port rescan that needs one); the
 /// per-frame pass runs it (`clap_host::restart`).
 pub const ATTENTION_RESTART: u32 = 1 << 3;
+/// `PluginReadouts::attention`: the plugin said its latency changed (CLAP
+/// `latency_changed`, or `request_restart`, so a declined restart still
+/// picks a new latency up). Unlike the others it is not taken by
+/// `take_attention` but by the latency refresh (`NativeGui::latency_if_due`,
+/// through `take_attention_bit`), which runs on its own schedule.
+pub const ATTENTION_LATENCY: u32 = 1 << 4;
 
 /// Set in `PluginReadouts::rescan_flags` beside the spec's own bits when the
 /// plugin called `clap_host_params.clear` (the ids wait in the main-thread
@@ -351,9 +357,12 @@ impl PluginReadouts {
         self.attention.load(Ordering::Acquire)
     }
 
-    /// Reads and clears every owed bit; the caller acts on each.
+    /// Reads and clears every owed bit but `ATTENTION_LATENCY` (left for
+    /// the latency refresh); the caller acts on each.
     pub fn take_attention(&self) -> u32 {
-        self.attention.swap(0, Ordering::AcqRel)
+        self.attention
+            .fetch_and(ATTENTION_LATENCY, Ordering::AcqRel)
+            & !ATTENTION_LATENCY
     }
 
     /// Reads and clears just `bit`.

@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use super::install::InstallError;
-use super::manifest::ASSET_HOSTS;
 use super::tools::{self, CurlDownload, ToolCtx, ToolError};
 
 /// How often progress is reported and the file is measured.
@@ -36,6 +35,8 @@ pub(crate) struct Download<'a> {
     pub url: &'a str,
     pub dest: &'a Path,
     pub size_bytes: u64,
+    /// The hosts the download may end on after redirects (`InstallKind::asset_hosts`).
+    pub hosts: &'a [&'a str],
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -109,7 +110,7 @@ pub(crate) fn download(
         Ok(Err(e)) => return Err(InstallError::Failed(e.to_string())),
         Err(_) => return Err(InstallError::Failed("the download thread panicked".into())),
     };
-    if let Some(why) = redirect_problem(&out.stdout) {
+    if let Some(why) = redirect_problem(&out.stdout, req.hosts) {
         let _ = std::fs::remove_file(&part);
         return Err(InstallError::Failed(why));
     }
@@ -120,8 +121,9 @@ pub(crate) fn download(
 }
 
 /// curl's `-w` output is `<http code> <final url>`; a redirect may only have ended on an
-/// allowed host (curl's `--proto-redir` already limits the scheme to https).
-fn redirect_problem(stdout: &str) -> Option<String> {
+/// allowed host (curl's `--proto-redir` already limits the scheme to https, and
+/// `--max-redirs` the hops).
+fn redirect_problem(stdout: &str, hosts: &[&str]) -> Option<String> {
     let Some(url) = stdout.split_whitespace().nth(1) else {
         return Some("the download server's answer could not be checked".into());
     };
@@ -129,7 +131,7 @@ fn redirect_problem(stdout: &str) -> Option<String> {
         .strip_prefix("https://")
         .map(|rest| rest.split(['/', '?', '#']).next().unwrap_or(""));
     match host {
-        Some(h) if ASSET_HOSTS.contains(&h) => None,
+        Some(h) if hosts.contains(&h) => None,
         _ => Some(format!(
             "the download was redirected to an unexpected place: {url}"
         )),

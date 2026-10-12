@@ -47,6 +47,9 @@ pub(crate) struct PluginPrefs {
     curated: HashMap<PluginKey, PluginCategory>,
     /// The user's own category choices, stored under the key of the row they were made on.
     overrides: HashMap<PluginKey, PluginCategory>,
+    /// Saved rows this build can't read (a key or a category from a newer build), written back
+    /// unchanged so that build still has them.
+    unread: settings::PluginPrefsState,
 }
 
 impl PluginPrefs {
@@ -71,7 +74,7 @@ impl PluginPrefs {
     }
 
     /// The user's part, as the settings file holds it; a key that does not parse or a
-    /// category this build does not know is dropped.
+    /// category this build does not know is ignored here, and kept for the next save.
     pub(crate) fn apply_saved(&mut self, saved: &settings::PluginPrefsState) {
         self.user_hidden = parse_keys(&saved.hidden);
         self.unhidden = parse_keys(&saved.unhidden);
@@ -80,23 +83,45 @@ impl PluginPrefs {
             .iter()
             .filter_map(|(key, id)| Some((PluginKey::parse(key)?, PluginCategory::from_id(id)?)))
             .collect();
+        let unread = |keys: &[String]| -> Vec<String> {
+            keys.iter()
+                .filter(|k| PluginKey::parse(k).is_none())
+                .cloned()
+                .collect()
+        };
+        self.unread = settings::PluginPrefsState {
+            hidden: unread(&saved.hidden),
+            unhidden: unread(&saved.unhidden),
+            categories: saved
+                .categories
+                .iter()
+                .filter(|(key, id)| {
+                    PluginKey::parse(key).is_none() || PluginCategory::from_id(id).is_none()
+                })
+                .map(|(key, id)| (key.clone(), id.clone()))
+                .collect(),
+        };
     }
 
     /// The user's part as the settings file holds it, sorted for a stable file.
+    /// The rows this build couldn't read go back as they came.
     fn saved_state(&self) -> settings::PluginPrefsState {
-        let sorted = |keys: &HashSet<PluginKey>| {
+        let sorted = |keys: &HashSet<PluginKey>, unread: &[String]| {
             let mut texts: Vec<String> = keys.iter().map(PluginKey::to_string).collect();
+            texts.extend_from_slice(unread);
             texts.sort();
             texts
         };
-        settings::PluginPrefsState {
-            hidden: sorted(&self.user_hidden),
-            unhidden: sorted(&self.unhidden),
-            categories: self
-                .overrides
+        let mut categories = self.unread.categories.clone();
+        categories.extend(
+            self.overrides
                 .iter()
-                .map(|(key, category)| (key.to_string(), category.id().to_string()))
-                .collect(),
+                .map(|(key, category)| (key.to_string(), category.id().to_string())),
+        );
+        settings::PluginPrefsState {
+            hidden: sorted(&self.user_hidden, &self.unread.hidden),
+            unhidden: sorted(&self.unhidden, &self.unread.unhidden),
+            categories,
         }
     }
 
@@ -189,8 +214,11 @@ impl PluginPrefs {
         category: Option<PluginCategory>,
     ) -> Result<(), String> {
         if let Some(alias) = self.aliases.alias(key) {
+            self.unread.categories.remove(&alias.to_string());
             self.overrides.remove(&alias);
         }
+        // A newer build's category for this plugin is replaced by this choice.
+        self.unread.categories.remove(&key.to_string());
         match category {
             Some(c) => self.overrides.insert(key.clone(), c),
             None => self.overrides.remove(key),
@@ -348,6 +376,47 @@ mod tests {
             prefs.category_of(&clap("org.x.z", &["instrument"])),
             PluginCategory::Other
         );
+    }
+
+    /// Rows a newer build wrote (a category this build doesn't know, a key it can't parse)
+    /// survive a save made here; a choice made here for the same plugin replaces its row.
+    #[test]
+    fn rows_from_a_newer_build_survive_a_save() {
+        crate::settings::with_temp_config_home(|| {
+            let mut prefs = prefs();
+            let saved = settings::PluginPrefsState {
+                hidden: vec!["lv2:urn:x".to_string(), "clap:org.a.b".to_string()],
+                unhidden: vec!["au:x".to_string()],
+                categories: [
+                    ("clap:org.x.z".to_string(), "chiptune".to_string()),
+                    ("lv2:urn:y".to_string(), "fm".to_string()),
+                    ("clap:org.x.y".to_string(), "keys".to_string()),
+                ]
+                .into(),
+            };
+            prefs.apply_saved(&saved);
+            let plain = clap("org.q.r", &["instrument"]);
+            prefs.set_hidden(&plain.key(), true).unwrap();
+            let file = crate::settings::load_plugin_prefs();
+            assert_eq!(
+                file.hidden,
+                ["clap:org.a.b", "clap:org.q.r", "lv2:urn:x"],
+                "the unknown key kept"
+            );
+            assert_eq!(file.unhidden, ["au:x"]);
+            assert_eq!(file.categories, saved.categories, "every category row kept");
+
+            let newer = clap("org.x.z", &["instrument"]);
+            prefs
+                .set_category(&newer.key(), Some(PluginCategory::Keys))
+                .unwrap();
+            let file = crate::settings::load_plugin_prefs();
+            assert_eq!(file.categories["clap:org.x.z"], "keys", "replaced here");
+            prefs.set_category(&newer.key(), None).unwrap();
+            let file = crate::settings::load_plugin_prefs();
+            assert!(!file.categories.contains_key("clap:org.x.z"), "and gone");
+            assert_eq!(file.categories["lv2:urn:y"], "fm");
+        });
     }
 
     #[test]

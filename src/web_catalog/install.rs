@@ -424,6 +424,7 @@ pub(crate) fn install(
             url,
             dest: &archive_path,
             size_bytes: size,
+            hosts: install.kind.asset_hosts(),
         };
         download::download(&ctx, &req, &|bytes| {
             progress(Step::Downloading { bytes, total: size })

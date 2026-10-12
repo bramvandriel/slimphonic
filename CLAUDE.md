@@ -73,7 +73,8 @@ instead of SDK crates) exist specifically to keep that true.
   dependency tree minimal, which is a stated project goal, not just
   incidental:
   - **CLAP** (`clap_host.rs`, split by concern into `clap_host/`:
-    `host_ext`, `scan`, `events`, `plugin_core`, `library`, `params`,
+    `host_ext` (with `host_ext/run_loop` for timers and fds, `host_ext/
+    unoffered` for asks this host doesn't answer), `scan`, `events`, `plugin_core`, `library`, `params`,
     `effect`, `instrument`, `main_thread`, `gui`, `restart`) — the primary format;
     every bundled instrument (Sampler, Triadic Synth, Drum Kit, Luthier)
     is itself an ordinary CLAP plugin, not
@@ -439,8 +440,9 @@ Three layers, cleanly separated:
      the main window, where Ctrl+Z is the app's. Also the unsaved-
      changes check: `dirty_fingerprint` (every 0.25 s while a project is
      open, and on a close request, `has_unsaved_work`) hashes
-     `build_dirty_snapshot` plus every plugin's param values and dirty
-     epoch and each effect chain (`chain_fingerprint`: order, plugin
+     `build_dirty_snapshot` plus every plugin's param values (not its
+     read-only ones: a meter published as a param is the plugin's output)
+     and dirty epoch and each effect chain (`chain_fingerprint`: order, plugin
      identity, bypass, sidechain source; values and ids hashed directly,
      no names), compared with the one `mark_saved` took at the last
      save/open. A user's preset load, editor undo of a state or Drum Kit
@@ -705,7 +707,9 @@ conversation, not ad hoc descriptions like "the left panel":
   plugins, grouped }` per section, `Grouping { labels, group_of }` per tab (Effects: CLAP
   category, both sections; Instruments: `plugin_prefs::PluginPrefs::category_of`, Discovered
   only), `PluginListCtx` for the shared arguments, header ids salted per tab; the UI only
-  calls the resolver. The Instruments and Effects tabs list "Native", "Discovered"
+  calls the resolver. The Instruments and Effects tabs list "Native" (a plugin loaded from a
+  bundled plugin's own directory, `AnyPluginInfo::is_bundled`, never by its "Slim " name),
+  "Discovered"
   and then a third header, **"Hidden"**, collapsed by default (a plain label while a query is
   typed, so matches show): plugins the user hid or the Editor's list hides, still draggable.
   Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), a Category
@@ -1074,7 +1078,9 @@ checks it; no egui anywhere in it, each file one concern:
   `PluginCategoryRow` (the curated categories, validated the same way: a bad key, an
   unknown category or a duplicate fails the manifest); `FormatAliases::alias` maps a key
   to its other format's key both ways (an id paired with several class ids is left out);
-  `License::kind` (`OpenSource` or `FreeClosedSource`, which has no `source`) and
+  `License::kind` (`OpenSource` or `FreeClosedSource`, which has no `source` and no
+  `github`, and installs only by `vendor-download` or `manual-link`; a `vendor-download`
+  is only ever closed source: `validate` enforces both) and
   `DataInstall` (`install.data`: a vendor data folder, `InstallTo::UHeData` only);
   embeds `catalog/linux.json` through `include_str!`.
 - `tools` — the only spawner of external programs, plus the pure
@@ -1089,11 +1095,14 @@ checks it; no egui anywhere in it, each file one concern:
   branches on format: target dir, file shape, loaded this session,
   in use by a track. CLAP is installed whenever the entry has it.
 - `archive` — list, then `safe_members` (pure: regular files only, no
-  `..`, no absolute paths), extract only those, then `verify_extracted`
+  `..`, no absolute paths, no `\` anywhere: `unzip` reads one as a
+  separator in a Windows-made zip), extract only those, then `verify_extracted`
   (no symlinks landed). The declared expansion is capped at 64 times the
   archive (xz over unstripped binaries: Dragonfly 25, DPF 12.6) and 4 GB.
 - `download` — curl with a size kill-switch (the part file is measured,
-  Content-Length may be absent), resume and cancel; `verify_sha256`.
+  Content-Length may be absent), resume and cancel, at most 5 redirects
+  ending on the install kind's own hosts (`InstallKind::asset_hosts`);
+  `verify_sha256`.
 - `install` — `plan_install` (refuse early), the pipeline (download,
   verify, extract, probe each hit in a child, place), uninstall, and the
   `Record` stored in settings. Never replaces a path the entry's record
@@ -2131,7 +2140,8 @@ Added the same evening: a `manual-link` entry
   the picks and in their own "Free (closed source)" group under "Show all", the inspector
   saying "Free, closed source; downloaded from <vendor> (<host>)". One-click install only
   where the vendor offers a direct download (`install.kind` `vendor-download`, the same
-  pipeline and checks), else `manual-link`; vendor hosts are exact names in `ASSET_HOSTS`
+  pipeline and checks), else `manual-link`; vendor hosts are exact names in
+  `VENDOR_ASSET_HOSTS` (GitHub's in `GITHUB_ASSET_HOSTS`, each kind held to its own list)
   (`tal-software.com`, `cdn1.resources.manda-audio.com`, `dl.u-he.com` and the hosts its
   downloads redirect to, `uhe-dl.b-cdn.net` and `u-he.com`; `www.auburnsounds.com`). The first batch: TAL's free
   set (NoiseMaker, Filter-2, Reverb-4, Chorus-LX, Vocoder, Bitcrusher; unversioned URLs, so
@@ -2166,11 +2176,13 @@ Added the same evening: a `manual-link` entry
   every time until v1.0 actually ships; revisit this note once it has.
 - **Before every commit:** `cargo build --quiet`, `cargo test --quiet`,
   `cargo clippy --quiet --all-targets`, and a runtime smoke test
-  (`SLIMPHONIC_SMOKE=1 timeout 20 cargo run --release --quiet > FILE
+  (`SLIMPHONIC_SMOKE=1 timeout 30 cargo run --release --quiet > FILE
   2>&1`, redirected to a file rather than piped through another command
   — piping alongside `timeout` has silently dropped buffered stdout in
-  practice; build the release binary first so the 20 s aren't spent
-  compiling). Smoke mode (`app_smoke.rs`) plays a built-in song for
+  practice; build the release binary first so the 30 s aren't spent
+  compiling: 15 s of play leaves the rest for cargo, the plugin scan
+  and the shutdown, which 20 s did not always cover). Smoke mode
+  (`app_smoke.rs`) plays a built-in song for
   `SLIMPHONIC_SMOKE_SECS` (default 15), prints one `[smoke]` line with
   the dropout counters, and closes through the normal exit path, which
   prints `[smoke] shutdown done`. All four clean before considering a

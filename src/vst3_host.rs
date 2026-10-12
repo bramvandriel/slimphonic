@@ -142,11 +142,14 @@ mod surge_xt_hosting_tests {
     static GUI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Against a real third-party plugin (Surge XT Effects under
-    /// `/usr/lib/vst3`); skips if absent.
+    /// `/usr/lib/vst3`); skips if absent. By its exact name: "Surge XT", the
+    /// instrument, also contains "surge" and scans first.
     fn find_surge_effects() -> Option<Vst3PluginInfo> {
-        scan_plugins()
+        let info = scan_plugins()
             .into_iter()
-            .find(|p| p.name.to_lowercase().contains("surge"))
+            .find(|p| p.name == "Surge XT Effects")?;
+        assert!(!info.is_instrument, "Surge XT Effects is an effect");
+        Some(info)
     }
 
     /// Surge XT's controller (a JUCE build) implements `ChannelContext::

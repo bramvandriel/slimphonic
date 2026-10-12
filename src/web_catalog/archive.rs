@@ -156,10 +156,11 @@ pub(crate) fn safe_members(members: &[Member], wanted: &Wanted) -> Result<Vec<Sa
     if members.len() >= MAX_MEMBERS {
         return Err(format!("the archive has more than {MAX_MEMBERS} entries"));
     }
-    if let Some(m) = members
-        .iter()
-        .find(|m| m.path.starts_with('/') || m.path.split('/').any(|c| c == ".."))
-    {
+    // A `\` is refused outright: `unzip` turns it into a separator for an archive made on
+    // Windows, so `..\x` would otherwise pass as one harmless name here and land as `../x`.
+    if let Some(m) = members.iter().find(|m| {
+        m.path.starts_with('/') || m.path.contains('\\') || m.path.split('/').any(|c| c == "..")
+    }) {
         return Err(format!(
             "the archive has an unsafe member name {:?}",
             m.path

@@ -24,7 +24,7 @@ All four must be clean:
 cargo build --quiet
 cargo test --quiet
 cargo clippy --quiet --all-targets
-timeout 20 cargo run --release --quiet > /tmp/smoke.log 2>&1
+SLIMPHONIC_SMOKE=1 timeout 30 cargo run --release --quiet > /tmp/smoke.log 2>&1
 ```
 
 Redirect the smoke run to a file rather than piping it: piping through

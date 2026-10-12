@@ -25,18 +25,22 @@ const MAX_PATH: usize = 256;
 const MAX_TEXT: usize = 300;
 const MAX_ARCHIVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// The only hosts an installable asset may come from, and the only ones its download may be
-/// redirected to; anything else is `manual-link`. Exact names, no subdomains.
-/// - GitHub: the release page's own host and the two storage hosts its download redirects to
-///   (`release-assets` since 2025; `objects` for older assets). The live Dragonfly install
-///   test is what catches a new one.
-/// - Free closed-source vendors with a direct download: TAL, MeldaProduction's CDN (MT Power
-///   DrumKit), and u-he, whose `dl.u-he.com` links redirect through its CDN pull zone
-///   (`uhe-dl.b-cdn.net`) and, for some files, on to `u-he.com/downloads/`; Auburn Sounds
-///   (Graillon), only under `www.` (the bare name redirects there).
-pub(crate) const ASSET_HOSTS: [&str; 9] = [
+/// redirected to, per install kind (`InstallKind::asset_hosts`); anything else is
+/// `manual-link`. Exact names, no subdomains.
+/// - GitHub (`github-release-asset`, `deb-asset`): the release page's own host and the two
+///   storage hosts its download redirects to (`release-assets` since 2025; `objects` for
+///   older assets). The live Dragonfly install test is what catches a new one.
+pub(crate) const GITHUB_ASSET_HOSTS: [&str; 3] = [
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
+];
+/// - Free closed-source vendors with a direct download (`vendor-download`): TAL,
+///   MeldaProduction's CDN (MT Power DrumKit), and u-he, whose `dl.u-he.com` links redirect
+///   through its CDN pull zone (`uhe-dl.b-cdn.net`) and, for some files, on to
+///   `u-he.com/downloads/`; Auburn Sounds (Graillon), only under `www.` (the bare name
+///   redirects there).
+pub(crate) const VENDOR_ASSET_HOSTS: [&str; 6] = [
     "tal-software.com",
     "cdn1.resources.manda-audio.com",
     "dl.u-he.com",
@@ -262,6 +266,18 @@ pub(crate) enum InstallKind {
     ManualLink,
 }
 
+impl InstallKind {
+    /// The hosts this kind's asset may come from and be redirected to (none for a
+    /// manual-link, which downloads nothing).
+    pub(crate) fn asset_hosts(self) -> &'static [&'static str] {
+        match self {
+            InstallKind::GithubReleaseAsset | InstallKind::DebAsset => &GITHUB_ASSET_HOSTS,
+            InstallKind::VendorDownload => &VENDOR_ASSET_HOSTS,
+            InstallKind::ManualLink => &[],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub(crate) enum Archive {
     #[serde(rename = "tar.gz")]
@@ -452,9 +468,9 @@ impl Checker {
         Some(host)
     }
 
-    fn asset_url(&mut self, what: &str, url: &str) {
+    fn asset_url(&mut self, what: &str, url: &str, hosts: &[&str]) {
         if let Some(host) = self.https_url(what, url) {
-            if !ASSET_HOSTS.contains(&host) {
+            if !hosts.contains(&host) {
                 self.fail(what, format!("host {host} is not an allowed download host"));
             }
         }
@@ -618,7 +634,14 @@ impl Checker {
         }
         if let Some(content) = &e.content {
             self.text("content.note", &content.note, MAX_TEXT);
-            self.asset_url("content.url", &content.url);
+            // Not installed yet (SurgeData); from where the entry's own kind of download is.
+            let hosts = if e.is_closed_source() {
+                InstallKind::VendorDownload
+            } else {
+                InstallKind::GithubReleaseAsset
+            }
+            .asset_hosts();
+            self.asset_url("content.url", &content.url, hosts);
             self.sha256("content.sha256", &content.sha256, false);
             self.size("content.size_bytes", content.size_bytes);
             if content.install_to == InstallTo::UHeData {
@@ -640,6 +663,10 @@ impl Checker {
             }
             installable |= install.kind != InstallKind::ManualLink;
             self.install(platform, install);
+            self.install_policy(platform, e.license.kind, install.kind);
+        }
+        if e.is_closed_source() && e.github.is_some() {
+            self.fail("github", "a closed-source entry has none");
         }
         let data = e.install.values().find_map(|i| i.data.as_ref());
         self.formats(&e.formats, installable, data.is_some());
@@ -731,6 +758,27 @@ impl Checker {
         }
     }
 
+    /// The listing policy for free closed-source plugins (Bram, 2026-10-12): one-click
+    /// install only from the vendor's own direct download, otherwise the page; and a vendor
+    /// download is only ever for a closed-source plugin (an open-source one installs from its
+    /// GitHub release or not at all).
+    fn install_policy(&mut self, platform: &str, license: LicenseKind, kind: InstallKind) {
+        let what = format!("install.{platform}.kind");
+        match (license, kind) {
+            (LicenseKind::OpenSource, InstallKind::VendorDownload) => {
+                self.fail(&what, "a vendor download is only for a closed-source entry")
+            }
+            (
+                LicenseKind::FreeClosedSource,
+                InstallKind::GithubReleaseAsset | InstallKind::DebAsset,
+            ) => self.fail(
+                &what,
+                "a closed-source entry installs by vendor-download or manual-link",
+            ),
+            _ => {}
+        }
+    }
+
     fn install(&mut self, platform: &str, i: &Install) {
         let what = format!("install.{platform}");
         let w = |field: &str| format!("{what}.{field}");
@@ -777,7 +825,7 @@ impl Checker {
                     self.fail(&what, "only a manual-link has link_url or link_label");
                 }
                 match &i.url {
-                    Some(url) => self.asset_url(&w("url"), url),
+                    Some(url) => self.asset_url(&w("url"), url, i.kind.asset_hosts()),
                     None => self.fail(&w("url"), "missing"),
                 }
                 match &i.sha256 {
@@ -1381,6 +1429,62 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    /// The closed-source policy is the validator's, not only the vendored file's: an
+    /// open-source entry never installs by vendor download, a closed-source one never from a
+    /// GitHub release or a deb (vendor download or manual link only) and names no GitHub
+    /// repo; and each kind's URL is held to its own hosts.
+    #[test]
+    fn the_closed_source_policy_is_enforced_by_validation() {
+        rejected(
+            |e| {
+                e["install"]["linux-x86_64"]["kind"] = json!("vendor-download");
+                e["install"]["linux-x86_64"]["url"] =
+                    json!("https://tal-software.com/downloads/plugins/x.zip");
+            },
+            "vendor download is only for a closed-source entry",
+        );
+        for kind in ["github-release-asset", "deb-asset"] {
+            rejected(
+                |e| {
+                    closed_source(e);
+                    e["install"]["linux-x86_64"]["kind"] = json!(kind);
+                    e["install"]["linux-x86_64"]["url"] = json!("https://github.com/a/b.zip");
+                },
+                "installs by vendor-download or manual-link",
+            );
+        }
+        rejected(
+            |e| {
+                let github = e["github"].clone();
+                closed_source(e);
+                e["github"] = github;
+            },
+            "closed-source entry has none",
+        );
+        check(|e| {
+            closed_source(e);
+            e["install"] = json!({"linux-x86_64": {
+                "kind": "manual-link", "version": null, "url": null, "sha256": null,
+                "size_bytes": null, "archive": "none", "link_url": "https://vendor.example",
+                "link_label": "Open vendor.example"}});
+            e["formats"]["clap"]["paths"] = json!([]);
+            e["formats"]["vst3"] = Value::Null;
+        })
+        .expect("a closed-source manual link");
+        // An open-source asset on a vendor host, and a vendor download on GitHub.
+        rejected(
+            |e| e["install"]["linux-x86_64"]["url"] = json!("https://dl.u-he.com/x.tar.gz"),
+            "not an allowed download host",
+        );
+        rejected(
+            |e| {
+                closed_source(e);
+                e["install"]["linux-x86_64"]["url"] = json!("https://github.com/a/b.zip");
+            },
+            "not an allowed download host",
+        );
     }
 
     /// A u-he style entry: one `.so` inside the data folder, per format.

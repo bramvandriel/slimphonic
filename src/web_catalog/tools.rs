@@ -556,6 +556,10 @@ pub(crate) fn curl_download(req: &CurlDownload) -> Result<Invocation, ToolError>
         "=https",
         "--proto-redir",
         "=https",
+        // GitHub and u-he redirect twice; a chain longer than this is refused outright, and
+        // where it ends is checked against the entry's hosts (`download::redirect_problem`).
+        "--max-redirs",
+        "5",
         "--tlsv1.2",
         "--retry",
         "2",

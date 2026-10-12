@@ -200,9 +200,16 @@ fn a_symlink_inside_a_matched_bundle_is_refused() {
 }
 
 #[test]
-fn parent_directory_and_absolute_names_refuse_the_whole_archive() {
+fn parent_directory_absolute_and_backslash_names_refuse_the_whole_archive() {
     let plugins = globs(&["pre/Fake.clap"]);
-    for bad in ["pre/../../evil.clap", "/etc/evil.clap", "../x"] {
+    // A backslash is a separator to `unzip` for a Windows-made zip.
+    for bad in [
+        "pre/../../evil.clap",
+        "/etc/evil.clap",
+        "../x",
+        "pre\\..\\..\\evil.clap",
+        "pre/odd\\name.clap",
+    ] {
         let members = [file("pre/Fake.clap", 5), file(bad, 1)];
         let why = safe_members(&members, &wanted(&plugins, &[])).unwrap_err();
         assert!(why.contains("unsafe member name"), "{bad}: {why}");

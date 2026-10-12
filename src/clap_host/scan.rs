@@ -31,6 +31,16 @@ fn bundled_plugin_dirs() -> Vec<PathBuf> {
     .collect()
 }
 
+/// Whether `path` is one of the bundled plugins' own binaries: it lies in
+/// a bundled plugin's directory. By where it is, not what it calls itself,
+/// so a third-party plugin named "Slim ..." (or with a `com.slimphonic.`
+/// id) is never taken for one.
+pub fn is_bundled_plugin_path(path: &std::path::Path) -> bool {
+    bundled_plugin_dirs()
+        .iter()
+        .any(|dir| path.starts_with(dir))
+}
+
 /// Where installed CLAP plugins usually live, in scan order: `$CLAP_PATH`
 /// if set (colon-separated, same convention as LADSPA_PATH; it also
 /// disables `~/.clap`), else the system dirs, the bundled dirs, then

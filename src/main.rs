@@ -395,6 +395,11 @@ impl AnyPluginInfo {
             AnyPluginInfo::Vst3(p) => &p.name,
         }
     }
+    /// One of Slimphonic's own bundled CLAP plugins ("Slim <Name>"), known
+    /// by where its binary is (`clap_host::is_bundled_plugin_path`).
+    fn is_bundled(&self) -> bool {
+        matches!(self, AnyPluginInfo::Clap(p) if clap_host::is_bundled_plugin_path(&p.path))
+    }
     /// Whether this is an instrument (droppable on a track) rather than an
     /// effect. LADSPA has no instruments.
     fn is_instrument(&self) -> bool {

@@ -76,7 +76,7 @@ struct SettingsFile {
 }
 
 /// The user's per-plugin preferences as the file holds them: the two visibility lists and
-/// the category overrides, all keyed by `PluginKey` strings (parsed, junk dropped, by the one
+/// the category overrides, all keyed by `PluginKey` strings (parsed by the one
 /// owner, `plugin_prefs::PluginPrefs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PluginPrefsState {

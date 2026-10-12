@@ -108,6 +108,8 @@ fn curl_download_argv_is_exact() {
             "=https",
             "--proto-redir",
             "=https",
+            "--max-redirs",
+            "5",
             "--tlsv1.2",
             "--retry",
             "2",

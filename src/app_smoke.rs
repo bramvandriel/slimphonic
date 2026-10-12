@@ -6,7 +6,9 @@
 //! through the normal exit path (`on_exit`, `graceful_shutdown_plugins`),
 //! so the run also proves shutdown. The ritual's smoke run
 //! (CLAUDE.md, "Before every commit") uses it:
-//! `SLIMPHONIC_SMOKE=1 timeout 20 cargo run --release --quiet > FILE 2>&1`.
+//! `SLIMPHONIC_SMOKE=1 timeout 30 cargo run --release --quiet > FILE 2>&1`: the
+//! default 15 s of play, with the rest of the 30 s for cargo, the plugin scan
+//! and the shutdown.
 
 use crate::{clap_host, midi_clip, AnyPluginInfo, InstrumentKind, SlimphonicApp};
 use std::path::Path;

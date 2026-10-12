@@ -829,8 +829,8 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
         let dirty = self
             .core
             .host_data
-            .latency_dirty
-            .swap(false, Ordering::AcqRel);
+            .readouts
+            .take_attention_bit(crate::plugin_readouts::ATTENTION_LATENCY);
         let due = self
             .last_latency_query
             .is_none_or(|at| at.elapsed() >= LATENCY_POLL_INTERVAL);

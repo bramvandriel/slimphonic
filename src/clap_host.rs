@@ -449,15 +449,22 @@ mod request_callback_tests {
         assert_eq!(counts(), before, "no allocation or free");
         assert_eq!(
             host_data.readouts.attention_pending(),
-            crate::plugin_readouts::ATTENTION_CALLBACK
+            crate::plugin_readouts::ATTENTION_CALLBACK | crate::plugin_readouts::ATTENTION_LATENCY
         );
-        assert!(host_data.latency_dirty.swap(false, Ordering::Relaxed));
+        assert_eq!(
+            host_data.readouts.take_attention(),
+            crate::plugin_readouts::ATTENTION_CALLBACK,
+            "the latency bit is left for the latency refresh"
+        );
+        assert!(host_data
+            .readouts
+            .take_attention_bit(crate::plugin_readouts::ATTENTION_LATENCY));
 
         let before = counts();
         unsafe { (host.request_restart)(&host) };
         assert_eq!(counts(), before, "no allocation or free");
         assert!(
-            host_data.latency_dirty.load(Ordering::Relaxed),
+            host_data.readouts.attention_pending() & crate::plugin_readouts::ATTENTION_LATENCY != 0,
             "a restart request marks the latency for re-query"
         );
     }
@@ -1173,8 +1180,8 @@ mod latency_refresh_tests {
         slot.with_clap_main_thread(|main| {
             main.core
                 .host_data
-                .latency_dirty
-                .store(true, Ordering::Relaxed)
+                .readouts
+                .request_attention(crate::plugin_readouts::ATTENTION_LATENCY)
         });
         slot.refresh_latency();
         let announced = slot.latency.load(Ordering::Relaxed);

@@ -565,8 +565,8 @@ extract, don't reimplement":
   showing the user's actual browser/Signal windows. Launching `cargo
   run` (not `--release`, or without redirecting output) can pop a real
   window on the user's actual screen. Prefer non-interactive,
-  redirected smoke tests (`timeout 20 cargo run --release --quiet >
-  logfile 2>&1`) over anything that assumes an isolated X server, and
+  redirected smoke tests (`SLIMPHONIC_SMOKE=1 timeout 30 cargo run --release
+  --quiet > logfile 2>&1`) over anything that assumes an isolated X server, and
   don't reach for screenshot/interaction tooling (`xdotool`, `scrot`)
   without first confirming the display is actually isolated.
 - **Piping `cargo run` through `timeout` and another command can
@@ -596,7 +596,7 @@ extract, don't reimplement":
    not a hand-typed guess — wired into `effects_ui.rs`'s size `if`/
    `else` chain.
 7. Before calling it done: `cargo build --quiet`, `cargo test --quiet`,
-   `cargo clippy --quiet --all-targets`, and a redirected `timeout 20
+   `cargo clippy --quiet --all-targets`, and a redirected `SLIMPHONIC_SMOKE=1 timeout 30
    cargo run --release --quiet` smoke test, all clean.
 
 ## 11. Hosting third-party CLAP plugins / real-time audio engine work

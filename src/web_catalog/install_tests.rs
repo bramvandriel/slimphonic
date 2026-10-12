@@ -17,7 +17,7 @@ use super::data_folder::{read_marker, DataMarker, DATA_MARKER};
 use super::download::{self, Download};
 use super::format::Format;
 use super::install::*;
-use super::manifest::{self, Catalog, Validated};
+use super::manifest::{self, Catalog, Validated, GITHUB_ASSET_HOSTS, VENDOR_ASSET_HOSTS};
 use super::tools::{self, Invocation, Tool, ToolCtx};
 use super::tools_tests::{FakeTools, TempDir};
 
@@ -491,6 +491,7 @@ fn a_download_past_the_size_limit_is_killed_and_removed() {
             url: URL,
             dest: &dest,
             size_bytes: 1000,
+            hosts: &GITHUB_ASSET_HOSTS,
         },
         &|_| {},
     )
@@ -524,6 +525,7 @@ fn progress_reports_the_growing_file() {
             url: URL,
             dest: &dest,
             size_bytes: 100,
+            hosts: &GITHUB_ASSET_HOSTS,
         },
         &|bytes| {
             seen.fetch_max(bytes, Ordering::Relaxed);
@@ -551,10 +553,49 @@ fn a_redirect_to_another_host_is_refused() {
         url: URL,
         dest: &dest,
         size_bytes: 100,
+        hosts: &GITHUB_ASSET_HOSTS,
     };
     let err = download::download(&ctx, &req, &|_| {}).unwrap_err();
     assert!(err.to_string().contains("redirected"), "{err}");
     assert!(!dest.exists());
+}
+
+/// The hosts are per install kind: a GitHub release asset may not end on a vendor's host,
+/// nor a vendor download on GitHub's; each ends fine on its own.
+#[test]
+fn a_redirect_must_end_on_the_install_kinds_own_hosts() {
+    let ends_on = |end: &str, hosts: &[&str]| {
+        let dir = TempDir::new();
+        let fakes = FakeTools::new().script(
+            Tool::Curl,
+            &format!(
+                "while [ $# -gt 0 ]; do [ \"$1\" = \"-o\" ] && out=\"$2\"; shift; done\n\
+                 printf 'x' > \"$out\"\necho '200 https://{end}/x'"
+            ),
+        );
+        let ctx = ToolCtx {
+            path: Some(fakes.path_env()),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let dest = dir.path().join("a.bin");
+        let req = Download {
+            url: URL,
+            dest: &dest,
+            size_bytes: 100,
+            hosts,
+        };
+        download::download(&ctx, &req, &|_| {}).is_ok()
+    };
+    assert!(!ends_on("dl.u-he.com", &GITHUB_ASSET_HOSTS));
+    assert!(!ends_on(
+        "release-assets.githubusercontent.com",
+        &VENDOR_ASSET_HOSTS
+    ));
+    assert!(ends_on(
+        "release-assets.githubusercontent.com",
+        &GITHUB_ASSET_HOSTS
+    ));
+    assert!(ends_on("uhe-dl.b-cdn.net", &VENDOR_ASSET_HOSTS));
 }
 
 #[test]

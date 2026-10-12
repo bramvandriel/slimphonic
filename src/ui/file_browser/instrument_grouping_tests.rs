@@ -24,7 +24,7 @@ fn app() -> SlimphonicApp {
     let mut plugins: Vec<AnyPluginInfo> = app
         .available_plugins
         .iter()
-        .filter(|p| p.name().starts_with("Slim "))
+        .filter(|p| is_native(p))
         .cloned()
         .collect();
     assert!(plugins.iter().any(|p| p.name() == "Slim Luthier"));

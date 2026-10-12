@@ -2,7 +2,12 @@
 //! the host-side state they read and write.
 
 use super::*;
-use crate::plugin_run_loop::Refused;
+
+mod run_loop;
+mod unoffered;
+
+use run_loop::{stderr_line, HOST_POSIX_FD_SUPPORT, HOST_TIMER_SUPPORT};
+use unoffered::{note_unoffered, UnofferedAsks};
 
 /// Host-callback state reachable from inside `process()`
 /// (`clap.thread-check`, `clap.thread-pool`). Written only while loading,
@@ -97,13 +102,10 @@ pub(super) struct ClapHostData {
     /// `ClapPluginCore::gui_host`'s contents. Never null after
     /// `load_and_activate`.
     gui: *mut ClapGuiHostState,
-    /// The instance's lock-free GUI state; `request_callback` sets its
-    /// `callback_requested` flag, which the GUI reads without any lock.
+    /// The instance's lock-free GUI state: every `[thread-safe]` request
+    /// (`request_callback`, `latency_changed`, `request_restart`) is an
+    /// `ATTENTION_*` bit there, which the GUI takes without any lock.
     pub(super) readouts: Arc<crate::plugin_readouts::PluginReadouts>,
-    /// Set by `latency_changed` and `request_restart` (`[thread-safe]`
-    /// enough to be called from anywhere); `ClapMainThread::latency_if_due`
-    /// re-queries right away instead of waiting for its next poll.
-    pub(super) latency_dirty: std::sync::atomic::AtomicBool,
     /// `clap.gui`'s `request_resize` (`[thread-safe]`): the latest size
     /// packed by `pack_size`, or `NO_PENDING_RESIZE`; taken by
     /// `ClapMainThread::gui_take_pending_resize`.
@@ -123,7 +125,7 @@ pub(super) struct ClapHostData {
     pub(super) flush_forced: AtomicBool,
     /// Host extension ids the plugin asked for and got null, so each is
     /// logged once (`note_unoffered`).
-    pub(super) unoffered: UnofferedAsks,
+    unoffered: UnofferedAsks,
     /// Set while the host itself loads the plugin's state (a project open,
     /// an undo restore, a preset, a sample: `ClapPluginCore::
     /// while_host_loads_state`): `clap_host_state.mark_dirty` is then the
@@ -142,7 +144,6 @@ impl ClapHostData {
             thread_check: ClapThreadCheckState::new(),
             gui,
             readouts: Arc::new(Default::default()),
-            latency_dirty: AtomicBool::new(false),
             pending_resize: AtomicU64::new(NO_PENDING_RESIZE),
             gui_closed: AtomicBool::new(false),
             log_queue: &crate::plugin_log::GLOBAL_LOG,
@@ -256,118 +257,6 @@ pub(super) static HOST_GUI: ClapHostGui = ClapHostGui {
     closed: host_gui_closed,
 };
 
-// clap.timer-support (`[main-thread]`): the run loop clamps the period
-// (`plugin_run_loop::MIN_TIMER_PERIOD`). Guarded: a panic here must not
-// unwind into the plugin.
-unsafe extern "C" fn host_register_timer(
-    host: *const ClapHost,
-    period_ms: u32,
-    timer_id_out: *mut u32,
-) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Some(state) = main_thread_state(host, "clap_host_timer_support.register_timer") else {
-            return false;
-        };
-        if timer_id_out.is_null() {
-            return false;
-        }
-        let period = std::time::Duration::from_millis(u64::from(period_ms));
-        let id = state.next_timer_id;
-        if state.run_loop.add_timer(id, period).is_err() {
-            return false;
-        }
-        state.next_timer_id = state.next_timer_id.wrapping_add(1).max(1);
-        *timer_id_out = id;
-        if crate::embedded_gui::debug_enabled() {
-            let name = ClapHostData::of(host).log_name.as_str();
-            stderr_line(format_args!(
-                "[gui] {name}: registered timer {id} every {period_ms} ms"
-            ));
-        }
-        true
-    })
-}
-unsafe extern "C" fn host_unregister_timer(host: *const ClapHost, timer_id: u32) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Some(state) = main_thread_state(host, "clap_host_timer_support.unregister_timer")
-        else {
-            return false;
-        };
-        state.run_loop.remove_timers(timer_id) > 0
-    })
-}
-
-/// One line to stderr from inside a host callback: unlike `eprintln!`, a
-/// closed stderr (EPIPE) is ignored instead of panicking.
-fn stderr_line(line: std::fmt::Arguments) {
-    use std::io::Write;
-    let _ = writeln!(std::io::stderr(), "{line}");
-}
-static HOST_TIMER_SUPPORT: ClapHostTimerSupport = ClapHostTimerSupport {
-    register_timer: host_register_timer,
-    unregister_timer: host_unregister_timer,
-};
-
-// clap.posix-fd-support (`[main-thread]`): the fds join the instance's run
-// loop (`plugin_run_loop.rs`), which the fd waker watches; the GUI's
-// per-frame pass then calls the plugin's `on_fd`
-// (`ClapMainThread::service_fds`). Guarded: a panic here must not unwind
-// into the plugin.
-
-/// Logs a refused fd registration (main thread: may print).
-unsafe fn log_fd_refusal(host: *const ClapHost, call: &str, fd: i32, why: Refused) {
-    let data = ClapHostData::of(host);
-    stderr_line(format_args!(
-        "[clap] {}: posix-fd-support {call}(fd {fd}) refused: {why:?}",
-        data.log_name.as_str()
-    ));
-}
-
-unsafe extern "C" fn host_register_fd(host: *const ClapHost, fd: i32, flags: u32) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Some(state) = main_thread_state(host, "clap_host_posix_fd_support.register_fd") else {
-            return false;
-        };
-        match state.run_loop.add_fd((), fd, flags) {
-            Ok(()) => {
-                if crate::embedded_gui::debug_enabled() {
-                    let name = ClapHostData::of(host).log_name.as_str();
-                    stderr_line(format_args!(
-                        "[gui] {name}: registered fd {fd} (flags {flags:#x})"
-                    ));
-                }
-                true
-            }
-            Err(why) => {
-                log_fd_refusal(host, "register_fd", fd, why);
-                false
-            }
-        }
-    })
-}
-unsafe extern "C" fn host_modify_fd(host: *const ClapHost, fd: i32, flags: u32) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Some(state) = main_thread_state(host, "clap_host_posix_fd_support.modify_fd") else {
-            return false;
-        };
-        match state.run_loop.modify_fd((), fd, flags) {
-            Ok(()) => true,
-            Err(why) => {
-                log_fd_refusal(host, "modify_fd", fd, why);
-                false
-            }
-        }
-    })
-}
-unsafe extern "C" fn host_unregister_fd(host: *const ClapHost, fd: i32) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let Some(state) = main_thread_state(host, "clap_host_posix_fd_support.unregister_fd")
-        else {
-            return false;
-        };
-        state.run_loop.remove_fd((), fd)
-    })
-}
 // clap.state (`[main-thread]`): the plugin's state changed in a way its
 // params don't show (a wavetable edited in its own window, a sample
 // loaded). Counted in the instance's dirty epoch, which the unsaved-
@@ -387,12 +276,6 @@ unsafe extern "C" fn host_state_mark_dirty(host: *const ClapHost) {
 }
 static HOST_STATE: ClapHostState = ClapHostState {
     mark_dirty: host_state_mark_dirty,
-};
-
-static HOST_POSIX_FD_SUPPORT: ClapHostPosixFdSupport = ClapHostPosixFdSupport {
-    register_fd: host_register_fd,
-    modify_fd: host_modify_fd,
-    unregister_fd: host_unregister_fd,
 };
 
 unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
@@ -462,7 +345,8 @@ static HOST_PARAMS: ClapHostParams = ClapHostParams {
 
 unsafe extern "C" fn host_latency_changed(host: *const ClapHost) {
     let data = &*((*host).host_data as *const ClapHostData);
-    data.latency_dirty.store(true, Ordering::Release);
+    data.readouts
+        .request_attention(crate::plugin_readouts::ATTENTION_LATENCY);
 }
 static HOST_LATENCY: ClapHostLatency = ClapHostLatency {
     changed: host_latency_changed,
@@ -869,98 +753,6 @@ static HOST_PRESET_LOAD: ClapHostPresetLoad = ClapHostPresetLoad {
     loaded: host_preset_load_loaded,
 };
 
-/// How many distinct unoffered ids one instance logs; a plugin asking
-/// for more is not logged further.
-const UNOFFERED_SLOTS: usize = 32;
-/// How many of those may go through the shared log queue (asks made off
-/// the main thread), so one plugin can't crowd out others' warnings.
-const MAX_QUEUED_UNOFFERED: u32 = 4;
-
-/// The ids a plugin asked for that this host doesn't offer, as nonzero
-/// 64-bit hashes in a fixed table of atomics. `get_extension` is
-/// `[thread-safe]` and plugins call it from `process()`, so recording an
-/// ask neither allocates nor locks. A hash collision only costs a line.
-pub(super) struct UnofferedAsks {
-    seen: [AtomicU64; UNOFFERED_SLOTS],
-    queued: std::sync::atomic::AtomicU32,
-}
-
-impl UnofferedAsks {
-    pub(super) fn new() -> Self {
-        Self {
-            seen: std::array::from_fn(|_| AtomicU64::new(0)),
-            queued: std::sync::atomic::AtomicU32::new(0),
-        }
-    }
-
-    /// Records `id`; `true` the first time it is asked for (and the table
-    /// had room).
-    fn first_ask(&self, id: &[u8]) -> bool {
-        let hash = id_hash(id);
-        for slot in &self.seen {
-            match slot.compare_exchange(0, hash, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return true,
-                Err(existing) if existing == hash => return false,
-                Err(_) => {}
-            }
-        }
-        false
-    }
-}
-
-/// FNV-1a, never 0 (an empty slot).
-fn id_hash(id: &[u8]) -> u64 {
-    let hash = id.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    });
-    hash.max(1)
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Lines `note_unoffered` printed on this thread, for the tests.
-    pub(super) static UNOFFERED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Logs, once per instance and id, that the plugin asked for a host
-/// extension this host doesn't offer. On the main thread the line is
-/// printed directly; elsewhere (possibly the audio thread) it is copied
-/// into the lock-free log queue at debug severity (stderr only), from a
-/// stack buffer.
-unsafe fn note_unoffered(host: *const ClapHost, id: &[u8]) {
-    if host.is_null() || (*host).host_data.is_null() {
-        return;
-    }
-    let data = ClapHostData::of(host);
-    if !data.unoffered.first_ask(id) {
-        return;
-    }
-    if std::thread::current().id() == data.thread_check.main_thread_id {
-        stderr_line(format_args!(
-            "[clap] {} asked for host extension {}, not offered",
-            data.log_name.as_str(),
-            String::from_utf8_lossy(id)
-        ));
-        #[cfg(test)]
-        UNOFFERED_LINES.with(|n| n.set(n.get() + 1));
-        return;
-    }
-    if data.unoffered.queued.fetch_add(1, Ordering::Relaxed) >= MAX_QUEUED_UNOFFERED {
-        return;
-    }
-    const PREFIX: &[u8] = b"asked for host extension ";
-    const SUFFIX: &[u8] = b", not offered";
-    let mut msg = [0u8; 320];
-    let id = &id[..id.len().min(msg.len() - PREFIX.len() - SUFFIX.len())];
-    let mut len = 0;
-    for part in [PREFIX, id, SUFFIX] {
-        msg[len..len + part.len()].copy_from_slice(part);
-        len += part.len();
-    }
-    data.log_queue
-        .push(CLAP_LOG_DEBUG, &data.log_name, &msg[..len]);
-}
-
 pub(super) unsafe extern "C" fn clap_host_get_extension(
     host: *const ClapHost,
     id: *const c_char,
@@ -1061,9 +853,9 @@ pub(super) unsafe fn run_requested_main_thread_callback(
 /// picks up a new latency.
 pub(super) unsafe extern "C" fn host_request_restart(host: *const ClapHost) {
     let data = &*((*host).host_data as *const ClapHostData);
-    data.latency_dirty.store(true, Ordering::Release);
-    data.readouts
-        .request_attention(crate::plugin_readouts::ATTENTION_RESTART);
+    data.readouts.request_attention(
+        crate::plugin_readouts::ATTENTION_RESTART | crate::plugin_readouts::ATTENTION_LATENCY,
+    );
 }
 
 /// Owns the C strings `ClapHost` points to; must outlive the host struct.
@@ -1119,116 +911,5 @@ mod host_strings_tests {
     fn the_host_reports_the_crate_version() {
         let strings = ClapHostStrings::new();
         assert_eq!(strings.version.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
-    }
-}
-
-#[cfg(test)]
-mod unoffered_tests {
-    use super::*;
-
-    fn host_for(data: *const ClapHostData) -> ClapHost {
-        ClapHost {
-            clap_version: CLAP_VERSION,
-            host_data: data as *mut c_void,
-            name: std::ptr::null(),
-            vendor: std::ptr::null(),
-            url: std::ptr::null(),
-            version: std::ptr::null(),
-            get_extension: clap_host_get_extension,
-            request_restart: host_request_restart,
-            request_process: clap_host_noop,
-            request_callback: host_request_callback,
-        }
-    }
-
-    fn lines() -> usize {
-        UNOFFERED_LINES.with(|n| n.get())
-    }
-
-    /// A plugin asking for the same missing extension again (every frame,
-    /// say) is logged once; another id gets its own line, an offered one
-    /// none, and a null id is answered null.
-    #[test]
-    fn each_unoffered_id_is_logged_once_per_instance() {
-        let data = ClapHostData::new(std::ptr::null_mut());
-        let host = host_for(&data);
-        let before = lines();
-        unsafe {
-            for _ in 0..2 {
-                assert!(clap_host_get_extension(&host, c"clap.nope/1".as_ptr()).is_null());
-            }
-            assert_eq!(lines(), before + 1, "two asks, one line");
-            assert!(!clap_host_get_extension(&host, c"clap.log".as_ptr()).is_null());
-            assert_eq!(lines(), before + 1, "an offered id logs nothing");
-            clap_host_get_extension(&host, c"clap.nope/2".as_ptr());
-            assert_eq!(lines(), before + 2);
-            assert!(clap_host_get_extension(&host, std::ptr::null()).is_null());
-        }
-        // A second instance logs its own asks.
-        let other = ClapHostData::new(std::ptr::null_mut());
-        unsafe { clap_host_get_extension(&host_for(&other), c"clap.nope/1".as_ptr()) };
-        assert_eq!(lines(), before + 3);
-    }
-
-    /// Off the main thread (where `process()` may ask) an unoffered id is
-    /// recorded and queued without allocating or freeing; asked twice it
-    /// is queued once, and the queue carries at most
-    /// `MAX_QUEUED_UNOFFERED` such lines per instance.
-    #[test]
-    fn an_ask_off_the_main_thread_is_queued_once_without_allocating() {
-        let queue: &'static crate::plugin_log::LogQueue =
-            Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
-        let mut data = ClapHostData::new(std::ptr::null_mut());
-        data.log_queue = queue;
-        data.log_name = crate::plugin_log::LogName::new("Fake Synth");
-        struct DataPtr(*const ClapHostData);
-        unsafe impl Send for DataPtr {}
-        let ptr = DataPtr(&data);
-        let (allocations, frees) = crate::audio_role::run_as_audio_role(move || {
-            let ptr = ptr;
-            let host = host_for(ptr.0);
-            let ids = [
-                c"clap.nope/a",
-                c"clap.nope/a",
-                c"clap.nope/b",
-                c"clap.nope/c",
-                c"clap.nope/d",
-                c"clap.nope/e",
-            ];
-            let allocs = alloc_counter::thread_alloc_count();
-            let frees = alloc_counter::thread_free_count();
-            for id in ids {
-                unsafe { clap_host_get_extension(&host, id.as_ptr()) };
-            }
-            (
-                alloc_counter::thread_alloc_count() - allocs,
-                alloc_counter::thread_free_count() - frees,
-            )
-        });
-        assert_eq!((allocations, frees), (0, 0), "no allocation or free");
-        let mut texts = Vec::new();
-        while let Some(message) = queue.pop() {
-            assert_eq!(message.severity, CLAP_LOG_DEBUG, "stderr only");
-            assert_eq!(message.plugin, "Fake Synth");
-            texts.push(message.text);
-        }
-        assert_eq!(
-            texts,
-            ["a", "b", "c", "d"]
-                .map(|x| format!("asked for host extension clap.nope/{x}, not offered")),
-            "each id once, capped at {MAX_QUEUED_UNOFFERED}"
-        );
-    }
-
-    /// End to end: a plugin asking twice during `init` gets one line.
-    #[test]
-    fn a_loaded_plugin_asking_twice_logs_one_line() {
-        use super::super::fake_plugin::{FakeFactory, FakeState};
-        let state = Arc::new(FakeState::default());
-        *state.asks_in_init.lock_ignore_poison() = vec![c"clap.nope/x", c"clap.nope/x"];
-        let before = lines();
-        let core = FakeFactory::new(state).load("Fake").expect("loads");
-        assert_eq!(lines(), before + 1);
-        drop(core);
     }
 }

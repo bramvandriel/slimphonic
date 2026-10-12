@@ -745,7 +745,10 @@ impl SlimphonicApp {
 }
 
 /// One plugin's share of the dirty fingerprint: its param values in index
-/// order (the index is a control's identity) and its dirty epoch.
+/// order (the index is a control's identity) and its dirty epoch. A
+/// read-only param (CLAP `IS_READONLY`, VST3 `kIsReadOnly`) is left out:
+/// it is the plugin's output, often a meter such as gain reduction, which
+/// would otherwise read as unsaved work for as long as it moves.
 fn hash_plugin_state(
     hasher: &mut impl std::hash::Hasher,
     controls: &[crate::effects::EffectControl],
@@ -753,7 +756,9 @@ fn hash_plugin_state(
 ) {
     hasher.write_usize(controls.len());
     for control in controls {
-        hasher.write_u32(control.value.get().to_bits());
+        if !control.flags().read_only() {
+            hasher.write_u32(control.value.get().to_bits());
+        }
     }
     hasher.write_u64(dirty_epoch);
 }
@@ -986,6 +991,37 @@ mod unsaved_plugin_state_tests {
 
         chain.edit(|slots| slots.pop());
         assert!(app.has_unsaved_work(), "a removal");
+    }
+
+    /// A read-only param (a meter a plugin publishes as a param, in either
+    /// format's flag) moving is not unsaved work; a writable one still is.
+    #[test]
+    fn a_read_only_param_moving_is_not_unsaved_work() {
+        let (clap, vst3) = (noop_slot("clap meter"), noop_slot("vst3 meter"));
+        let mut app = saved_project_with(vec![clap.clone(), vst3.clone()]);
+        for (slot, flags) in [
+            (
+                &clap,
+                crate::effects::ControlFlags::from_clap(clap_abi::CLAP_PARAM_IS_READONLY),
+            ),
+            (&vst3, crate::effects::ControlFlags::from_vst3(2)),
+        ] {
+            assert!(flags.read_only());
+            slot.controls[0].set_meta(crate::effects::ControlMeta {
+                module: Arc::from(""),
+                flags,
+            });
+        }
+        app.mark_saved();
+        for slot in [&clap, &vst3] {
+            slot.controls[0].value.set(0.9);
+            assert!(!app.has_unsaved_work(), "{}", slot.display_name);
+        }
+        clap.controls[0].set_meta(crate::effects::ControlMeta {
+            module: Arc::from(""),
+            flags: crate::effects::ControlFlags::from_clap(0),
+        });
+        assert!(app.has_unsaved_work(), "writable again: its value counts");
     }
 
     /// An instrument's dirty epoch counts like an effect's.

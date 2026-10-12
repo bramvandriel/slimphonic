@@ -339,10 +339,7 @@ impl ClapMainThread {
         // SAFETY: main thread; the reference ends here.
         unsafe { self.core.gui_host() }.audio_port_names = None;
         self.voice_info = self.core.read_voice_info();
-        self.core
-            .host_data
-            .latency_dirty
-            .store(false, Ordering::Release);
+        readouts.take_attention_bit(crate::plugin_readouts::ATTENTION_LATENCY);
         let latency = crate::plugin_gui::NativeGui::query_latency(self);
         if result.started {
             Some(RestartReport::Restarted {
