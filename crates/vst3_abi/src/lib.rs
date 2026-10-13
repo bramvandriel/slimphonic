@@ -915,3 +915,69 @@ mod channel_context_tests {
         assert_eq!(CHANNEL_COLOR_KEY, b"channel color\0");
     }
 }
+
+#[cfg(test)]
+mod struct_layout_tests {
+    use super::*;
+    use std::mem::{offset_of, size_of};
+
+    // Sizes and offsets from the SDK headers on x86-64 (`vsttypes.h`,
+    // `ivstaudioprocessor.h`, `ivstcomponent.h`, `ivsteditcontroller.h`),
+    // which a plugin compiled against them reads at exactly these places.
+
+    #[test]
+    fn process_context_is_112_bytes() {
+        assert_eq!(size_of::<ProcessContext>(), 112);
+        assert_eq!(offset_of!(ProcessContext, sample_rate), 8);
+        assert_eq!(offset_of!(ProcessContext, project_time_samples), 16);
+        assert_eq!(offset_of!(ProcessContext, system_time), 24);
+        assert_eq!(offset_of!(ProcessContext, continuous_time_samples), 32);
+        assert_eq!(offset_of!(ProcessContext, project_time_music), 40);
+        assert_eq!(offset_of!(ProcessContext, bar_position_music), 48);
+        assert_eq!(offset_of!(ProcessContext, cycle_start_music), 56);
+        assert_eq!(offset_of!(ProcessContext, cycle_end_music), 64);
+        assert_eq!(offset_of!(ProcessContext, tempo), 72);
+        assert_eq!(offset_of!(ProcessContext, time_sig_numerator), 80);
+        assert_eq!(offset_of!(ProcessContext, time_sig_denominator), 84);
+        assert_eq!(offset_of!(ProcessContext, chord_key_note), 88);
+        assert_eq!(offset_of!(ProcessContext, smpte_offset_subframes), 92);
+        assert_eq!(offset_of!(ProcessContext, frame_rate_fps), 96);
+        assert_eq!(offset_of!(ProcessContext, frame_rate_flags), 100);
+        assert_eq!(offset_of!(ProcessContext, samples_to_next_clock), 104);
+    }
+
+    #[test]
+    fn process_data_and_buses_match_the_header() {
+        assert_eq!(size_of::<ProcessData>(), 80);
+        assert_eq!(offset_of!(ProcessData, inputs), 24);
+        assert_eq!(offset_of!(ProcessData, outputs), 32);
+        assert_eq!(offset_of!(ProcessData, input_parameter_changes), 40);
+        assert_eq!(offset_of!(ProcessData, output_parameter_changes), 48);
+        assert_eq!(offset_of!(ProcessData, input_events), 56);
+        assert_eq!(offset_of!(ProcessData, output_events), 64);
+        assert_eq!(offset_of!(ProcessData, process_context), 72);
+        assert_eq!(size_of::<AudioBusBuffers>(), 24);
+        assert_eq!(offset_of!(AudioBusBuffers, silence_flags), 8);
+        assert_eq!(offset_of!(AudioBusBuffers, channel_buffers32), 16);
+        assert_eq!(size_of::<ProcessSetup>(), 24);
+        assert_eq!(offset_of!(ProcessSetup, max_samples_per_block), 8);
+        assert_eq!(offset_of!(ProcessSetup, sample_rate), 16);
+    }
+
+    #[test]
+    fn parameter_and_bus_info_match_the_header() {
+        // id, three String128 (UTF-16, 256 bytes each), stepCount, then the double.
+        assert_eq!(size_of::<ParameterInfo>(), 792);
+        assert_eq!(offset_of!(ParameterInfo, title), 4);
+        assert_eq!(offset_of!(ParameterInfo, short_title), 260);
+        assert_eq!(offset_of!(ParameterInfo, units), 516);
+        assert_eq!(offset_of!(ParameterInfo, step_count), 772);
+        assert_eq!(offset_of!(ParameterInfo, default_normalized_value), 776);
+        assert_eq!(offset_of!(ParameterInfo, unit_id), 784);
+        assert_eq!(offset_of!(ParameterInfo, flags), 788);
+        assert_eq!(size_of::<BusInfo>(), 276);
+        assert_eq!(offset_of!(BusInfo, name), 12);
+        assert_eq!(offset_of!(BusInfo, bus_type), 268);
+        assert_eq!(offset_of!(BusInfo, flags), 272);
+    }
+}

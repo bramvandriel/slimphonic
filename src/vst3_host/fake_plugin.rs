@@ -1,0 +1,869 @@
+//! A VST3 plugin written in the test itself, for host behaviour no real
+//! plugin can be told to show: failing any one call on cue, and a call
+//! log to check the lifecycle order against. It is created through a fake
+//! `IPluginFactory` and `load_from_factory`, so the host structs it is
+//! handed are the ones a real load builds. Combined (one object is
+//! component, processor and controller) or split (a second object is the
+//! controller); two parameters; a stereo output bus plus, per config, a
+//! stereo audio input or an event input.
+//!
+//! Ownership: every object holds its own `Arc<FakeState>` until its
+//! reference count reaches 0, and the counts live in the state, so a test
+//! can read "refcounts back to 0" after the last release and dropping the
+//! test's handle first cannot leave a dangling pointer. The state the
+//! plugin was handed (`setState`) is owned by the state until then.
+
+use super::*;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Mutex;
+
+pub(super) const COMPONENT_CID: TUid = [1; 16];
+pub(super) const CONTROLLER_CID: TUid = [2; 16];
+/// Parameter ids, in the controller's order.
+pub(super) const PARAM_IDS: [u32; 2] = [100, 200];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Role {
+    /// Component, processor and controller in one object.
+    Combined,
+    /// The component and processor half of a split class.
+    SplitComponent,
+    /// The separate controller of a split class.
+    SplitController,
+}
+
+pub(super) struct FakeConfig {
+    pub split: bool,
+    /// An audio input bus (an effect) rather than an event input (an instrument).
+    pub audio_in: bool,
+}
+
+#[derive(Default)]
+pub(super) struct FakeState {
+    /// `"<object>.<call>"` per call, in order. Objects: `factory`,
+    /// `component`, `processor`, `controller`.
+    log: Mutex<Vec<String>>,
+    /// The call named here (`"component.initialize"`, ...) returns an
+    /// error instead of succeeding.
+    fail: Mutex<Option<&'static str>>,
+    /// References held on the component object and the controller object
+    /// (the same object when combined, counted in the first).
+    refs: [AtomicI32; 2],
+    /// What the plugin was last handed through `setState` /
+    /// `setComponentState`, and its controller state.
+    pub component_state: Mutex<Vec<u8>>,
+    pub controller_state: Mutex<Vec<u8>>,
+    /// The controller's parameter values.
+    pub values: Mutex<[f64; 2]>,
+    split: bool,
+    audio_in: bool,
+}
+
+impl FakeState {
+    pub(super) fn new(config: FakeConfig) -> Arc<FakeState> {
+        Arc::new(FakeState {
+            split: config.split,
+            audio_in: config.audio_in,
+            values: Mutex::new([0.25, 0.75]),
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn calls(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    pub(super) fn position(&self, call: &str) -> usize {
+        self.calls()
+            .iter()
+            .position(|c| c == call)
+            .unwrap_or_else(|| panic!("{call} not called: {:?}", self.calls()))
+    }
+
+    pub(super) fn count(&self, call: &str) -> usize {
+        self.calls().iter().filter(|c| *c == call).count()
+    }
+
+    pub(super) fn set_fail(&self, call: &'static str) {
+        *self.fail.lock().unwrap() = Some(call);
+    }
+
+    /// Both objects fully released.
+    pub(super) fn all_released(&self) -> bool {
+        self.refs.iter().all(|r| r.load(Ordering::SeqCst) == 0)
+    }
+
+    fn note(&self, call: &str) {
+        self.log.lock().unwrap().push(call.to_string());
+    }
+
+    /// Logs `call`; the result it must return.
+    fn call(&self, call: &str) -> TResult {
+        self.note(call);
+        if *self.fail.lock().unwrap() == Some(call) {
+            K_INTERNAL_ERROR
+        } else {
+            K_RESULT_OK
+        }
+    }
+}
+
+#[repr(C)]
+struct FakeObj {
+    component: *const IComponentVtbl,
+    processor: *const IAudioProcessorVtbl,
+    controller: *const IEditControllerVtbl,
+    connection: *const IConnectionPointVtbl,
+    role: Role,
+    state: Arc<FakeState>,
+}
+
+const PROCESSOR_OFFSET: usize = std::mem::offset_of!(FakeObj, processor);
+const CONTROLLER_OFFSET: usize = std::mem::offset_of!(FakeObj, controller);
+const CONNECTION_OFFSET: usize = std::mem::offset_of!(FakeObj, connection);
+
+unsafe fn obj<'a>(this: *mut c_void, offset: usize) -> &'a FakeObj {
+    &*((this as *mut u8).sub(offset) as *const FakeObj)
+}
+
+impl FakeObj {
+    fn ref_slot(&self) -> &AtomicI32 {
+        match self.role {
+            Role::SplitController => &self.state.refs[1],
+            _ => &self.state.refs[0],
+        }
+    }
+
+    fn has_component(&self) -> bool {
+        self.role != Role::SplitController
+    }
+
+    fn has_controller(&self) -> bool {
+        self.role != Role::SplitComponent
+    }
+}
+
+/// Creates the plugin's object for `role`, with one reference.
+fn new_obj(state: &Arc<FakeState>, role: Role) -> *mut c_void {
+    let obj = Box::new(FakeObj {
+        component: &COMPONENT_VTBL,
+        processor: &PROCESSOR_VTBL,
+        controller: &CONTROLLER_VTBL,
+        connection: &CONNECTION_VTBL,
+        role,
+        state: state.clone(),
+    });
+    obj.ref_slot().store(1, Ordering::SeqCst);
+    Box::into_raw(obj) as *mut c_void
+}
+
+unsafe fn add_ref_at(this: *mut c_void, offset: usize) -> u32 {
+    (obj(this, offset).ref_slot().fetch_add(1, Ordering::SeqCst) + 1) as u32
+}
+
+unsafe fn release_at(this: *mut c_void, offset: usize) -> u32 {
+    let base = (this as *mut u8).sub(offset) as *mut FakeObj;
+    let left = (*base).ref_slot().fetch_sub(1, Ordering::SeqCst) - 1;
+    assert!(left >= 0, "fake VST3 object released too often");
+    if left == 0 {
+        let name = if (*base).role == Role::SplitController {
+            "controller.destroyed"
+        } else {
+            "component.destroyed"
+        };
+        (*base).state.note(name);
+        drop(Box::from_raw(base));
+    }
+    left as u32
+}
+
+/// `queryInterface` for the interface whose sub-object is at `offset`.
+unsafe fn query(
+    this: *mut c_void,
+    offset: usize,
+    iid: *const TUid,
+    out: *mut *mut c_void,
+) -> TResult {
+    let o = obj(this, offset);
+    let want = *iid;
+    let base = o as *const FakeObj as *mut u8;
+    let field = |off: usize| base.add(off) as *mut c_void;
+    let found = if want == IID_FUNKNOWN {
+        Some(this)
+    } else if want == IID_ICOMPONENT && o.has_component() {
+        Some(field(0))
+    } else if want == IID_IAUDIO_PROCESSOR && o.has_component() {
+        Some(field(PROCESSOR_OFFSET))
+    } else if want == IID_IEDIT_CONTROLLER && o.has_controller() {
+        Some(field(CONTROLLER_OFFSET))
+    } else if want == IID_ICONNECTION_POINT && o.state.split {
+        Some(field(CONNECTION_OFFSET))
+    } else {
+        None
+    };
+    match found {
+        Some(p) => {
+            add_ref_at(this, offset);
+            *out = p;
+            K_RESULT_OK
+        }
+        None => {
+            *out = std::ptr::null_mut();
+            K_NO_INTERFACE
+        }
+    }
+}
+
+macro_rules! unknown_fns {
+    ($q:ident, $a:ident, $r:ident, $off:expr) => {
+        unsafe extern "C" fn $q(
+            this: *mut c_void,
+            iid: *const TUid,
+            out: *mut *mut c_void,
+        ) -> TResult {
+            query(this, $off, iid, out)
+        }
+        unsafe extern "C" fn $a(this: *mut c_void) -> u32 {
+            add_ref_at(this, $off)
+        }
+        unsafe extern "C" fn $r(this: *mut c_void) -> u32 {
+            release_at(this, $off)
+        }
+    };
+}
+unknown_fns!(comp_qi, comp_add_ref, comp_release, 0);
+unknown_fns!(proc_qi, proc_add_ref, proc_release, PROCESSOR_OFFSET);
+unknown_fns!(ctrl_qi, ctrl_add_ref, ctrl_release, CONTROLLER_OFFSET);
+unknown_fns!(conn_qi, conn_add_ref, conn_release, CONNECTION_OFFSET);
+
+/// Everything `stream` (a host `IBStream`) holds, from its start.
+unsafe fn read_stream(stream: *mut c_void) -> Vec<u8> {
+    let vtbl = &*(*(stream as *const *const IBStreamVtbl));
+    let mut out = Vec::new();
+    let mut buf = [0u8; 256];
+    loop {
+        let mut got = 0i32;
+        (vtbl.read)(
+            stream,
+            buf.as_mut_ptr() as *mut c_void,
+            buf.len() as i32,
+            &mut got,
+        );
+        if got <= 0 {
+            return out;
+        }
+        out.extend_from_slice(&buf[..got as usize]);
+    }
+}
+
+unsafe fn write_stream(stream: *mut c_void, bytes: &[u8]) {
+    let vtbl = &*(*(stream as *const *const IBStreamVtbl));
+    let mut put = 0i32;
+    (vtbl.write)(
+        stream,
+        bytes.as_ptr() as *const c_void,
+        bytes.len() as i32,
+        &mut put,
+    );
+}
+
+// ---- IComponent -------------------------------------------------------
+
+unsafe extern "C" fn comp_initialize(this: *mut c_void, _context: *mut c_void) -> TResult {
+    obj(this, 0).state.call("component.initialize")
+}
+unsafe extern "C" fn comp_terminate(this: *mut c_void) -> TResult {
+    obj(this, 0).state.call("component.terminate")
+}
+unsafe extern "C" fn comp_controller_class_id(this: *mut c_void, cid: *mut TUid) -> TResult {
+    if obj(this, 0).state.split {
+        *cid = CONTROLLER_CID;
+        K_RESULT_OK
+    } else {
+        K_RESULT_FALSE
+    }
+}
+unsafe extern "C" fn comp_set_io_mode(_: *mut c_void, _: i32) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn comp_bus_count(this: *mut c_void, media: i32, dir: i32) -> i32 {
+    let state = &obj(this, 0).state;
+    match (media, dir) {
+        (MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT) => 1,
+        (MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT) => state.audio_in as i32,
+        (MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT) => !state.audio_in as i32,
+        _ => 0,
+    }
+}
+unsafe extern "C" fn comp_bus_info(
+    _: *mut c_void,
+    media: i32,
+    dir: i32,
+    _index: i32,
+    info: *mut BusInfo,
+) -> TResult {
+    (*info).media_type = media;
+    (*info).direction = dir;
+    (*info).channel_count = if media == MEDIA_TYPE_AUDIO { 2 } else { 1 };
+    (*info).bus_type = BUS_TYPE_MAIN;
+    K_RESULT_OK
+}
+unsafe extern "C" fn comp_routing(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> TResult {
+    K_RESULT_FALSE
+}
+unsafe extern "C" fn comp_activate_bus(
+    this: *mut c_void,
+    media: i32,
+    dir: i32,
+    _index: i32,
+    on: TBool,
+) -> TResult {
+    let kind = if media == MEDIA_TYPE_AUDIO {
+        "audio"
+    } else {
+        "event"
+    };
+    let side = if dir == BUS_DIRECTION_INPUT {
+        "in"
+    } else {
+        "out"
+    };
+    obj(this, 0)
+        .state
+        .call(&format!("component.activateBus({kind}-{side},{on})"))
+}
+unsafe extern "C" fn comp_set_active(this: *mut c_void, on: TBool) -> TResult {
+    obj(this, 0)
+        .state
+        .call(&format!("component.setActive({on})"))
+}
+unsafe extern "C" fn comp_set_state(this: *mut c_void, stream: *mut c_void) -> TResult {
+    let state = &obj(this, 0).state;
+    let r = state.call("component.setState");
+    *state.component_state.lock().unwrap() = read_stream(stream);
+    r
+}
+unsafe extern "C" fn comp_get_state(this: *mut c_void, stream: *mut c_void) -> TResult {
+    let state = &obj(this, 0).state;
+    let r = state.call("component.getState");
+    write_stream(stream, &state.component_state.lock().unwrap());
+    r
+}
+static COMPONENT_VTBL: IComponentVtbl = IComponentVtbl {
+    query_interface: comp_qi,
+    add_ref: comp_add_ref,
+    release: comp_release,
+    initialize: comp_initialize,
+    terminate: comp_terminate,
+    get_controller_class_id: comp_controller_class_id,
+    set_io_mode: comp_set_io_mode,
+    get_bus_count: comp_bus_count,
+    get_bus_info: comp_bus_info,
+    get_routing_info: comp_routing,
+    activate_bus: comp_activate_bus,
+    set_active: comp_set_active,
+    set_state: comp_set_state,
+    get_state: comp_get_state,
+};
+
+// ---- IAudioProcessor ---------------------------------------------------
+
+unsafe extern "C" fn proc_set_bus_arrangements(
+    _: *mut c_void,
+    _: *mut u64,
+    _: i32,
+    _: *mut u64,
+    _: i32,
+) -> TResult {
+    K_RESULT_OK
+}
+unsafe extern "C" fn proc_get_bus_arrangement(
+    _: *mut c_void,
+    _: i32,
+    _: i32,
+    arrangement: *mut u64,
+) -> TResult {
+    *arrangement = 3; // stereo
+    K_RESULT_OK
+}
+unsafe extern "C" fn proc_can_process(this: *mut c_void, size: i32) -> TResult {
+    let r = obj(this, PROCESSOR_OFFSET)
+        .state
+        .call("processor.canProcessSampleSize");
+    if r == K_RESULT_OK && size == SAMPLE_SIZE_32 {
+        K_RESULT_TRUE
+    } else {
+        K_RESULT_FALSE
+    }
+}
+unsafe extern "C" fn proc_latency(_: *mut c_void) -> u32 {
+    0
+}
+unsafe extern "C" fn proc_setup(this: *mut c_void, setup: *mut ProcessSetup) -> TResult {
+    let state = &obj(this, PROCESSOR_OFFSET).state;
+    state.note(&format!(
+        "processor.setupProcessing({})",
+        (*setup).sample_rate as u32
+    ));
+    if *state.fail.lock().unwrap() == Some("processor.setupProcessing") {
+        K_INTERNAL_ERROR
+    } else {
+        K_RESULT_OK
+    }
+}
+unsafe extern "C" fn proc_set_processing(this: *mut c_void, on: TBool) -> TResult {
+    obj(this, PROCESSOR_OFFSET)
+        .state
+        .call(&format!("processor.setProcessing({on})"))
+}
+unsafe extern "C" fn proc_process(this: *mut c_void, _: *mut ProcessData) -> TResult {
+    obj(this, PROCESSOR_OFFSET).state.call("processor.process")
+}
+unsafe extern "C" fn proc_tail(_: *mut c_void) -> u32 {
+    0
+}
+static PROCESSOR_VTBL: IAudioProcessorVtbl = IAudioProcessorVtbl {
+    query_interface: proc_qi,
+    add_ref: proc_add_ref,
+    release: proc_release,
+    set_bus_arrangements: proc_set_bus_arrangements,
+    get_bus_arrangement: proc_get_bus_arrangement,
+    can_process_sample_size: proc_can_process,
+    get_latency_samples: proc_latency,
+    setup_processing: proc_setup,
+    set_processing: proc_set_processing,
+    process: proc_process,
+    get_tail_samples: proc_tail,
+};
+
+// ---- IEditController ----------------------------------------------------
+
+fn ctrl_state<'a>(this: *mut c_void) -> &'a Arc<FakeState> {
+    unsafe { &obj(this, CONTROLLER_OFFSET).state }
+}
+unsafe extern "C" fn ctrl_initialize(this: *mut c_void, _: *mut c_void) -> TResult {
+    ctrl_state(this).call("controller.initialize")
+}
+unsafe extern "C" fn ctrl_terminate(this: *mut c_void) -> TResult {
+    ctrl_state(this).call("controller.terminate")
+}
+unsafe extern "C" fn ctrl_set_component_state(this: *mut c_void, stream: *mut c_void) -> TResult {
+    let state = ctrl_state(this);
+    let r = state.call("controller.setComponentState");
+    let bytes = read_stream(stream);
+    // The fake's parameters follow the component state: one byte each.
+    if bytes.len() == 2 {
+        *state.values.lock().unwrap() = [bytes[0] as f64 / 255.0, bytes[1] as f64 / 255.0];
+    }
+    r
+}
+unsafe extern "C" fn ctrl_set_state(this: *mut c_void, stream: *mut c_void) -> TResult {
+    let state = ctrl_state(this);
+    let r = state.call("controller.setState");
+    *state.controller_state.lock().unwrap() = read_stream(stream);
+    r
+}
+unsafe extern "C" fn ctrl_get_state(this: *mut c_void, stream: *mut c_void) -> TResult {
+    let state = ctrl_state(this);
+    let r = state.call("controller.getState");
+    write_stream(stream, &state.controller_state.lock().unwrap());
+    r
+}
+unsafe extern "C" fn ctrl_param_count(_: *mut c_void) -> i32 {
+    PARAM_IDS.len() as i32
+}
+unsafe extern "C" fn ctrl_param_info(
+    _: *mut c_void,
+    index: i32,
+    info: *mut ParameterInfo,
+) -> TResult {
+    let Some(&id) = PARAM_IDS.get(index as usize) else {
+        return K_INVALID_ARGUMENT;
+    };
+    (*info).id = id;
+    for (slot, c) in (*info)
+        .title
+        .iter_mut()
+        .zip(format!("Param {index}").encode_utf16())
+    {
+        *slot = c;
+    }
+    (*info).default_normalized_value = 0.5;
+    K_RESULT_OK
+}
+unsafe extern "C" fn ctrl_string_by_value(
+    _: *mut c_void,
+    _: u32,
+    _: f64,
+    _: *mut Char16,
+) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn ctrl_value_by_string(
+    _: *mut c_void,
+    _: u32,
+    _: *mut Char16,
+    _: *mut f64,
+) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn ctrl_identity(_: *mut c_void, _: u32, v: f64) -> f64 {
+    v
+}
+unsafe extern "C" fn ctrl_get_normalized(this: *mut c_void, id: u32) -> f64 {
+    match PARAM_IDS.iter().position(|&p| p == id) {
+        Some(i) => ctrl_state(this).values.lock().unwrap()[i],
+        None => 0.0,
+    }
+}
+unsafe extern "C" fn ctrl_set_normalized(this: *mut c_void, id: u32, v: f64) -> TResult {
+    let state = ctrl_state(this);
+    state.note("controller.setParamNormalized");
+    match PARAM_IDS.iter().position(|&p| p == id) {
+        Some(i) => {
+            state.values.lock().unwrap()[i] = v;
+            K_RESULT_OK
+        }
+        None => K_INVALID_ARGUMENT,
+    }
+}
+unsafe extern "C" fn ctrl_set_handler(this: *mut c_void, handler: *mut c_void) -> TResult {
+    ctrl_state(this).call(if handler.is_null() {
+        "controller.setComponentHandler(null)"
+    } else {
+        "controller.setComponentHandler"
+    })
+}
+unsafe extern "C" fn ctrl_create_view(_: *mut c_void, _: *const u8) -> *mut c_void {
+    std::ptr::null_mut()
+}
+static CONTROLLER_VTBL: IEditControllerVtbl = IEditControllerVtbl {
+    query_interface: ctrl_qi,
+    add_ref: ctrl_add_ref,
+    release: ctrl_release,
+    initialize: ctrl_initialize,
+    terminate: ctrl_terminate,
+    set_component_state: ctrl_set_component_state,
+    set_state: ctrl_set_state,
+    get_state: ctrl_get_state,
+    get_parameter_count: ctrl_param_count,
+    get_parameter_info: ctrl_param_info,
+    get_param_string_by_value: ctrl_string_by_value,
+    get_param_value_by_string: ctrl_value_by_string,
+    normalized_param_to_plain: ctrl_identity,
+    plain_param_to_normalized: ctrl_identity,
+    get_param_normalized: ctrl_get_normalized,
+    set_param_normalized: ctrl_set_normalized,
+    set_component_handler: ctrl_set_handler,
+    create_view: ctrl_create_view,
+};
+
+// ---- IConnectionPoint ---------------------------------------------------
+
+unsafe fn conn_call(this: *mut c_void, call: &str) -> TResult {
+    let o = obj(this, CONNECTION_OFFSET);
+    let side = if o.role == Role::SplitController {
+        "controller"
+    } else {
+        "component"
+    };
+    o.state.call(&format!("{side}.{call}"))
+}
+unsafe extern "C" fn conn_connect(this: *mut c_void, _: *mut c_void) -> TResult {
+    conn_call(this, "connect")
+}
+unsafe extern "C" fn conn_disconnect(this: *mut c_void, _: *mut c_void) -> TResult {
+    conn_call(this, "disconnect")
+}
+unsafe extern "C" fn conn_notify(_: *mut c_void, _: *mut c_void) -> TResult {
+    K_RESULT_OK
+}
+static CONNECTION_VTBL: IConnectionPointVtbl = IConnectionPointVtbl {
+    query_interface: conn_qi,
+    add_ref: conn_add_ref,
+    release: conn_release,
+    connect: conn_connect,
+    disconnect: conn_disconnect,
+    notify: conn_notify,
+};
+
+// ---- IPluginFactory -------------------------------------------------------
+
+#[repr(C)]
+struct FakeFactory {
+    vtbl: *const IPluginFactoryVtbl,
+    state: Arc<FakeState>,
+}
+
+unsafe extern "C" fn fac_qi(_: *mut c_void, _: *const TUid, _: *mut *mut c_void) -> TResult {
+    K_NO_INTERFACE
+}
+unsafe extern "C" fn fac_ref(_: *mut c_void) -> u32 {
+    1
+}
+unsafe extern "C" fn fac_info(_: *mut c_void, _: *mut PFactoryInfo) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn fac_count(_: *mut c_void) -> i32 {
+    0
+}
+unsafe extern "C" fn fac_class_info(_: *mut c_void, _: i32, _: *mut PClassInfo) -> TResult {
+    K_INVALID_ARGUMENT
+}
+unsafe extern "C" fn fac_create(
+    this: *mut c_void,
+    cid: *const TUid,
+    iid: *const TUid,
+    out: *mut *mut c_void,
+) -> TResult {
+    let state = &(*(this as *const FakeFactory)).state;
+    let role = if *cid == COMPONENT_CID {
+        state.note("factory.createComponent");
+        if state.split {
+            Role::SplitComponent
+        } else {
+            Role::Combined
+        }
+    } else if *cid == CONTROLLER_CID && state.split {
+        state.note("factory.createController");
+        Role::SplitController
+    } else {
+        return K_INVALID_ARGUMENT;
+    };
+    let created = new_obj(state, role);
+    // Hand out the requested interface: `query` adds its reference, then
+    // the creation reference goes.
+    let r = query(created, 0, iid, out);
+    release_at(created, 0);
+    r
+}
+static FACTORY_VTBL: IPluginFactoryVtbl = IPluginFactoryVtbl {
+    query_interface: fac_qi,
+    add_ref: fac_ref,
+    release: fac_ref,
+    get_factory_info: fac_info,
+    count_classes: fac_count,
+    get_class_info: fac_class_info,
+    create_instance: fac_create,
+};
+
+/// `load_from_factory` on the fake, as `instantiate` would call it (the
+/// factory is leaked, a few words: a real module's lives as long as the
+/// module). The current process's own library stands in for the plugin's.
+pub(super) fn load(
+    state: &Arc<FakeState>,
+    saved: Option<&Vst3SavedState>,
+    input: BusKind,
+) -> Result<LoadedVst3, String> {
+    let factory = Box::into_raw(Box::new(FakeFactory {
+        vtbl: &FACTORY_VTBL,
+        state: state.clone(),
+    })) as *mut c_void;
+    let _entry = VST3_ENTRY_LOCK.lock_ignore_poison();
+    unsafe {
+        load_from_factory(
+            Arc::new(LeakedLibrary::new(libloading::os::unix::Library::this())),
+            factory,
+            FactoryClass {
+                name: "Fake",
+                class_id: &COMPONENT_CID,
+            },
+            48_000,
+            256,
+            saved,
+            input,
+        )
+    }
+}
+
+/// A fake brought all the way up, then dropped the way a track does
+/// (GUI half first, then the core).
+pub(super) fn bring_up_and_drop(
+    state: &Arc<FakeState>,
+    saved: Option<&Vst3SavedState>,
+    input: BusKind,
+) -> Vec<EffectControl> {
+    let loaded = load(state, saved, input).expect("the fake loads");
+    let stereo_in = loaded.has_input;
+    let parts = unsafe { loaded.finish(48_000, 256, stereo_in) };
+    let Vst3Parts {
+        core,
+        gui,
+        controls,
+        ..
+    } = parts;
+    drop(gui);
+    drop(core);
+    controls
+}
+
+// ---- Tests ----------------------------------------------------------------
+
+fn before(state: &FakeState, first: &str, second: &str) {
+    assert!(
+        state.position(first) < state.position(second),
+        "{first} should come before {second}: {:?}",
+        state.calls()
+    );
+}
+
+/// The current bring-up and teardown order of a combined effect: the
+/// spec's `setupProcessing`, `activateBus`, `setActive`, `setProcessing`
+/// (V0), and on the way out `setProcessing(0)`, `setActive(0)`,
+/// `terminate`, then the last release.
+#[test]
+fn a_combined_effect_is_brought_up_and_torn_down_in_spec_order() {
+    let state = FakeState::new(FakeConfig {
+        split: false,
+        audio_in: true,
+    });
+    let controls = bring_up_and_drop(&state, None, BusKind::Audio);
+    assert_eq!(controls.len(), 2);
+    before(
+        &state,
+        "component.initialize",
+        "processor.setupProcessing(48000)",
+    );
+    before(
+        &state,
+        "processor.setupProcessing(48000)",
+        "component.activateBus(audio-in,1)",
+    );
+    before(
+        &state,
+        "component.activateBus(audio-out,1)",
+        "component.setActive(1)",
+    );
+    before(
+        &state,
+        "component.setActive(1)",
+        "processor.setProcessing(1)",
+    );
+    before(&state, "processor.setProcessing(1)", "processor.process");
+    assert_eq!(state.count("processor.process"), 1, "one warm-up block");
+    let down = state.calls();
+    let teardown = &down[down.len() - 4..];
+    assert_eq!(
+        teardown[1..],
+        [
+            "component.setActive(0)",
+            "component.terminate",
+            "component.destroyed"
+        ]
+    );
+    assert!(state.count("processor.setProcessing(0)") >= 1);
+    assert!(state.all_released(), "{:?}", state.calls());
+}
+
+#[test]
+fn an_instrument_activates_its_event_input_not_an_audio_one() {
+    let state = FakeState::new(FakeConfig {
+        split: false,
+        audio_in: false,
+    });
+    bring_up_and_drop(&state, None, BusKind::Event);
+    assert_eq!(state.count("component.activateBus(event-in,1)"), 1);
+    assert_eq!(state.count("component.activateBus(audio-in,1)"), 0);
+    assert!(state.all_released());
+}
+
+/// A split class: the controller is its own initialized object, the two
+/// are connected both ways and disconnected on the way out, and the
+/// controller is terminated before its last release.
+#[test]
+fn a_split_class_connects_and_disconnects_and_terminates_both_halves() {
+    let state = FakeState::new(FakeConfig {
+        split: true,
+        audio_in: true,
+    });
+    let controls = bring_up_and_drop(&state, None, BusKind::Audio);
+    assert_eq!(controls.len(), 2);
+    assert_eq!(state.count("controller.initialize"), 1);
+    assert_eq!(state.count("component.connect"), 1);
+    assert_eq!(state.count("controller.connect"), 1);
+    assert_eq!(state.count("component.disconnect"), 1);
+    assert_eq!(state.count("controller.disconnect"), 1);
+    before(&state, "controller.disconnect", "controller.terminate");
+    before(&state, "controller.terminate", "controller.destroyed");
+    before(&state, "component.terminate", "component.destroyed");
+    assert!(state.all_released(), "{:?}", state.calls());
+}
+
+/// A saved state is restored in the SDK's order, and the plugin keeps what
+/// it was handed after the host's streams are gone.
+#[test]
+fn a_saved_state_is_restored_component_then_controller() {
+    for split in [false, true] {
+        let state = FakeState::new(FakeConfig {
+            split,
+            audio_in: true,
+        });
+        let saved = Vst3SavedState {
+            component: vec![51, 204],
+            controller: Some(vec![9, 8, 7]),
+        };
+        let loaded = load(&state, Some(&saved), BusKind::Audio).expect("loads");
+        before(&state, "component.setState", "controller.setComponentState");
+        before(
+            &state,
+            "controller.setComponentState",
+            "controller.setState",
+        );
+        assert_eq!(*state.component_state.lock().unwrap(), vec![51, 204]);
+        assert_eq!(*state.controller_state.lock().unwrap(), vec![9, 8, 7]);
+        assert_eq!(*state.values.lock().unwrap(), [51.0 / 255.0, 204.0 / 255.0]);
+        let parts = unsafe { loaded.finish(48_000, 256, true) };
+        drop(parts);
+        assert!(state.all_released(), "split={split}: {:?}", state.calls());
+    }
+}
+
+/// A fresh plugin (no saved state) syncs its controller from its own
+/// `getState`.
+#[test]
+fn a_fresh_plugin_syncs_the_controller_from_get_state() {
+    let state = FakeState::new(FakeConfig {
+        split: true,
+        audio_in: true,
+    });
+    bring_up_and_drop(&state, None, BusKind::Audio);
+    before(&state, "component.getState", "controller.setComponentState");
+    assert_eq!(state.count("component.setState"), 0);
+}
+
+/// A failed `initialize` leaves nothing behind and is not followed by a
+/// `terminate` (the spec's `terminate` pairs a successful `initialize`).
+#[test]
+fn a_refused_initialize_leaks_nothing_and_is_not_terminated() {
+    let state = FakeState::new(FakeConfig {
+        split: false,
+        audio_in: true,
+    });
+    state.set_fail("component.initialize");
+    assert!(load(&state, None, BusKind::Audio).is_err());
+    assert_eq!(state.count("component.terminate"), 0);
+    assert_eq!(state.count("component.setActive(1)"), 0);
+    assert!(state.all_released(), "{:?}", state.calls());
+}
+
+/// A failure after both halves are initialized unwinds through
+/// `terminate` on each, before their releases, whichever step it is.
+#[test]
+fn a_late_failure_terminates_both_halves_before_releasing_them() {
+    for (split, fail) in [
+        (false, "processor.canProcessSampleSize"),
+        (true, "processor.canProcessSampleSize"),
+    ] {
+        let state = FakeState::new(FakeConfig {
+            split,
+            audio_in: true,
+        });
+        state.set_fail(fail);
+        assert!(load(&state, None, BusKind::Audio).is_err());
+        before(&state, "component.terminate", "component.destroyed");
+        if split {
+            before(&state, "controller.terminate", "controller.destroyed");
+        }
+        assert!(state.all_released(), "split={split}: {:?}", state.calls());
+    }
+}

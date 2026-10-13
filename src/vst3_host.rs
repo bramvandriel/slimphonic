@@ -123,6 +123,8 @@ unsafe fn release(obj: *mut c_void) {
 }
 
 #[cfg(test)]
+mod fake_plugin;
+#[cfg(test)]
 mod host_object_tests;
 
 #[cfg(test)]

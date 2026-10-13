@@ -96,8 +96,41 @@ pub(super) unsafe fn load_vst3(
     if factory_ptr.is_null() {
         return Err("GetPluginFactory returned null".to_string());
     }
-    let factory_obj = factory_ptr as *mut c_void;
-    let factory_vtbl = &*(*(factory_ptr as *const *const IPluginFactoryVtbl));
+    load_from_factory(
+        lib,
+        factory_ptr as *mut c_void,
+        FactoryClass {
+            name: &info.name,
+            class_id: &info.class_id,
+        },
+        sample_rate,
+        max_block,
+        saved_state,
+        input,
+    )
+}
+
+/// Which class of a factory to bring up, and what to call it in logs.
+pub(super) struct FactoryClass<'a> {
+    pub(super) name: &'a str,
+    pub(super) class_id: &'a TUid,
+}
+
+/// The COM bring-up behind `load_vst3`, from an already-obtained
+/// `IPluginFactory` (its `createInstance` makes the `class_id` component):
+/// the seam the tests' fake plugin (`fake_plugin.rs`) goes through, so it
+/// sees the exact calls a real load makes. `lib` is kept alive for the
+/// instance's lifetime. The caller holds `VST3_ENTRY_LOCK`.
+pub(super) unsafe fn load_from_factory(
+    lib: Arc<LeakedLibrary>,
+    factory_obj: *mut c_void,
+    class: FactoryClass,
+    sample_rate: u32,
+    max_block: usize,
+    saved_state: Option<&Vst3SavedState>,
+    input: BusKind,
+) -> Result<LoadedVst3, String> {
+    let factory_vtbl = &*(*(factory_obj as *const *const IPluginFactoryVtbl));
 
     // The `context` every `initialize()` below gets, real rather than
     // null (`plans/20260920.Vst3Gui.md`'s "Why a GUI needs more than
@@ -110,7 +143,7 @@ pub(super) unsafe fn load_vst3(
     let mut component_obj: *mut c_void = std::ptr::null_mut();
     let r = (factory_vtbl.create_instance)(
         factory_obj,
-        &info.class_id,
+        class.class_id,
         &IID_ICOMPONENT,
         &mut component_obj,
     );
@@ -327,7 +360,7 @@ pub(super) unsafe fn load_vst3(
         param_ids,
         param_atomics,
         controls,
-        name: info.name.clone(),
+        name: class.name.to_string(),
     })
 }
 

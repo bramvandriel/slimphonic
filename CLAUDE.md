@@ -137,7 +137,7 @@ instead of SDK crates) exist specifically to keep that true.
     know which format backs a given slot.
   - **VST3** (`vst3_host.rs`, split into `vst3_host/`: `scan`, `load`,
     `plugin_core`, `process_objects`, `host_objects`, `gui`, `effect`,
-    `instrument`; `crates/vst3_abi`) — a genuinely separate
+    `instrument`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection and refcounts kept in its state, loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
     wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
     with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
     trait line above it, the param delivery (`param_mirror.rs`) and the
