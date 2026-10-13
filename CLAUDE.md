@@ -149,7 +149,13 @@ instead of SDK crates) exist specifically to keep that true.
     cycle flags; no `systemTime` yet), a zero-sample param flush (zero-
     channel, never-null buses) for a bypassed or muted slot and for a save
     with no stream, same-or-split processor/
-    controller classes, one main stereo bus. Bring-up
+    controller classes. Buses (`bus_layout.rs`): `setBusArrangements`
+    asks stereo in/out (mono in if declared mono; a mono out is
+    duplicated), main in/out, an aux second input (fed from the slot's
+    sidechain source like CLAP's port) and event input 0 are activated,
+    the rest switched off, and `process` gets a preallocated real buffer
+    for every declared bus (inactive inputs silent and flagged, outputs
+    scratch). Bring-up
     (`load_from_factory`) follows the spec's order: component and
     controller `initialize`, the component handler installed and a split
     pair connected, then state (inside `PluginReadouts::

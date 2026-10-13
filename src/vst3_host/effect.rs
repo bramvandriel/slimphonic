@@ -13,14 +13,12 @@ pub fn instantiate(
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
         let loaded = load_vst3(info, sample_rate, max_block, saved_state, BusKind::Audio)?;
-        let stereo_in = loaded.has_input;
-        let parts = loaded.finish(sample_rate, max_block, stereo_in);
+        let parts = loaded.finish(sample_rate, max_block);
         let effect = Vst3Effect::assemble(
             parts.core,
             Some(parts.gui),
             sample_rate,
             max_block,
-            stereo_in,
             parts.param_ids,
             parts.params,
         );
@@ -41,11 +39,8 @@ pub struct Vst3Effect {
     pub(super) core: Arc<Vst3Core>,
     sample_rate: f64,
     max_block: usize,
-    stereo_in: bool,
-    in_l: Vec<f32>,
-    in_r: Vec<f32>,
-    out_l: Vec<f32>,
-    out_r: Vec<f32>,
+    /// Memory for every declared bus (`bus_layout.rs`), sized at load.
+    buses: BusBuffers,
     param_ids: Vec<u32>,
     /// What each param last delivered to the processor; see
     /// `push_param_changes`. Audio half only: `Vst3Gui` reads the
@@ -75,21 +70,17 @@ impl Vst3Effect {
         gui: Option<Box<Vst3Gui>>,
         sample_rate: u32,
         max_block: usize,
-        stereo_in: bool,
         param_ids: Vec<u32>,
         params: ParamMirror,
     ) -> Self {
         let param_count = param_ids.len();
+        let buses = BusBuffers::new(&core.plan, max_block);
         Vst3Effect {
             gui,
             core,
             sample_rate: sample_rate as f64,
             max_block,
-            stereo_in,
-            in_l: vec![0.0; max_block],
-            in_r: vec![0.0; max_block],
-            out_l: vec![0.0; max_block],
-            out_r: vec![0.0; max_block],
+            buses,
             param_ids,
             in_flight: params.in_flight(),
             params,
@@ -127,6 +118,11 @@ impl Vst3Effect {
         );
     }
 
+    /// Whether the plugin has a sidechain input the slot's source feeds.
+    pub fn has_sidechain_port(&self) -> bool {
+        self.core.plan.sidechain > 0
+    }
+
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
     }
@@ -152,7 +148,17 @@ impl Effect for Vst3Effect {
         self.flush_pending_params();
     }
 
-    fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
+    fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
+        self.process_with_sidechain(buffer, None, channels, sample_rate);
+    }
+
+    fn process_with_sidechain(
+        &mut self,
+        buffer: &mut [f32],
+        sidechain: Option<&[f32]>,
+        channels: usize,
+        _sample_rate: u32,
+    ) {
         if channels == 0 {
             return;
         }
@@ -168,15 +174,9 @@ impl Effect for Vst3Effect {
             return;
         }
 
-        for frame in 0..frame_count {
-            let base = frame * channels;
-            self.in_l[frame] = buffer[base];
-            self.in_r[frame] = if channels >= 2 {
-                buffer[base + 1]
-            } else {
-                buffer[base]
-            };
-        }
+        self.buses.begin_block(frame_count);
+        self.buses.feed_main(buffer, channels, frame_count);
+        self.buses.feed_sidechain(sidechain, channels, frame_count);
 
         // Block-granular parameter diffing (see the module doc).
         push_param_changes(
@@ -186,30 +186,16 @@ impl Effect for Vst3Effect {
             &mut self.in_flight,
         );
 
-        let mut in_ptrs = [self.in_l.as_mut_ptr(), self.in_r.as_mut_ptr()];
-        let mut out_ptrs = [self.out_l.as_mut_ptr(), self.out_r.as_mut_ptr()];
-        let mut in_bus = AudioBusBuffers {
-            num_channels: 2,
-            silence_flags: 0,
-            channel_buffers32: in_ptrs.as_mut_ptr(),
-        };
-        let mut out_bus = AudioBusBuffers {
-            num_channels: 2,
-            silence_flags: 0,
-            channel_buffers32: out_ptrs.as_mut_ptr(),
-        };
         self.ctx.sample_rate = self.sample_rate;
 
         let mut data = ProcessData {
             process_mode: 0,
             symbolic_sample_size: SAMPLE_SIZE_32,
             num_samples: frame_count as i32,
-            num_inputs: if self.stereo_in { 1 } else { 0 },
-            num_outputs: 1,
-            // Never null, even with no input bus counted: u-he's plugins read `inputs[0]`
-            // whatever `num_inputs` says.
-            inputs: &mut in_bus,
-            outputs: &mut out_bus,
+            num_inputs: 0,
+            num_outputs: 0,
+            inputs: std::ptr::null_mut(),
+            outputs: std::ptr::null_mut(),
             input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
                 as *mut c_void,
             output_parameter_changes: std::ptr::null_mut(),
@@ -218,15 +204,19 @@ impl Effect for Vst3Effect {
             process_context: &mut self.ctx,
         };
 
+        self.buses.attach(&mut data);
+
         unsafe { self.core.process(&mut data) };
         self.params.commit(&mut self.in_flight);
         self.core.param_delivery.acknowledge(delivery_request);
 
+        self.buses.finish_block(frame_count);
+        let (out_l, out_r) = self.buses.main_out();
         for frame in 0..frame_count {
             let base = frame * channels;
-            buffer[base] = self.out_l[frame];
+            buffer[base] = out_l[frame];
             if channels >= 2 {
-                buffer[base + 1] = self.out_r[frame];
+                buffer[base + 1] = out_r[frame];
             }
         }
     }

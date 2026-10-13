@@ -165,6 +165,11 @@ pub const MEDIA_TYPE_EVENT: i32 = 1;
 pub const BUS_DIRECTION_INPUT: i32 = 0;
 pub const BUS_DIRECTION_OUTPUT: i32 = 1;
 pub const BUS_TYPE_MAIN: i32 = 0;
+/// `kAux`: a bus that isn't the plugin's main signal (a sidechain input).
+pub const BUS_TYPE_AUX: i32 = 1;
+/// `SpeakerArrangement` bit masks: `kSpeakerL | kSpeakerR`, and `kSpeakerM`.
+pub const SPEAKER_ARR_STEREO: u64 = 0b11;
+pub const SPEAKER_ARR_MONO: u64 = 1 << 19;
 
 pub const STRING128_LEN: usize = 128;
 

@@ -63,9 +63,9 @@ pub(crate) struct Vst3Core {
     pub(super) component_obj: *mut c_void,
     pub(super) processor_obj: *mut c_void,
     pub(super) processor_vtbl: *const IAudioProcessorVtbl,
-    /// Whether the audio half hands the plugin a stereo input bus (an
-    /// effect with one); the warm-up block matches it.
-    pub(super) stereo_in: bool,
+    /// The negotiated buses; the audio half and the warm-up block size
+    /// their `BusBuffers` from it.
+    pub(super) plan: BusPlan,
     /// Whether `setActive(true)` / `setProcessing(true)` are in force: the
     /// audio half's gate (`may_call_plugin`), and what makes
     /// `shutdown_processing` idempotent (the GUI half runs it before it
@@ -193,22 +193,8 @@ impl Vst3Core {
     /// reset some buffers (like Delay line or Reverb)"), so the block is
     /// followed by `setProcessing(false)` and `(true)` again.
     pub(super) fn warm_up(&self, sample_rate: u32, max_block: usize) {
-        let mut buffers = vec![vec![0.0f32; max_block]; 4];
-        let [in_l, in_r, out_l, out_r] = &mut buffers[..] else {
-            unreachable!()
-        };
-        let mut in_ptrs = [in_l.as_mut_ptr(), in_r.as_mut_ptr()];
-        let mut out_ptrs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
-        let mut in_bus = AudioBusBuffers {
-            num_channels: 2,
-            silence_flags: 0,
-            channel_buffers32: in_ptrs.as_mut_ptr(),
-        };
-        let mut out_bus = AudioBusBuffers {
-            num_channels: 2,
-            silence_flags: 0,
-            channel_buffers32: out_ptrs.as_mut_ptr(),
-        };
+        let mut buses = BusBuffers::new(&self.plan, max_block);
+        buses.begin_block(max_block);
         let mut ctx = ProcessContext {
             sample_rate: sample_rate as f64,
             ..Default::default()
@@ -223,25 +209,25 @@ impl Vst3Core {
             vtbl: &EVENT_LIST_VTBL,
             notes: Vec::new(),
         };
-        struct Data(ProcessData);
+        struct Data(ProcessData, #[allow(dead_code)] BusBuffers);
         // Only the helper thread touches it, while this thread waits.
         unsafe impl Send for Data {}
-        let mut data = Data(ProcessData {
+        let mut process_data = ProcessData {
             process_mode: 0,
             symbolic_sample_size: SAMPLE_SIZE_32,
             num_samples: max_block as i32,
-            num_inputs: i32::from(self.stereo_in),
-            num_outputs: 1,
-            // Never null, even with no input bus counted: u-he's plugins read `inputs[0]`
-            // whatever `num_inputs` says.
-            inputs: &mut in_bus,
-            outputs: &mut out_bus,
+            num_inputs: 0,
+            num_outputs: 0,
+            inputs: std::ptr::null_mut(),
+            outputs: std::ptr::null_mut(),
             input_parameter_changes: &mut param_changes as *mut ParamChangesObj as *mut c_void,
             output_parameter_changes: std::ptr::null_mut(),
             input_events: &mut events as *mut EventListObj as *mut c_void,
             output_events: std::ptr::null_mut(),
             process_context: &mut ctx,
-        });
+        };
+        buses.attach(&mut process_data);
+        let mut data = Data(process_data, buses);
         crate::audio_role::run_as_audio_role(|| {
             let data = &mut data;
             unsafe {

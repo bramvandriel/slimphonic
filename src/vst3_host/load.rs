@@ -26,9 +26,11 @@ pub(super) struct LoadedVst3 {
     pub(super) controller: Option<*mut c_void>,
     controller_is_separate_object: bool,
     wired: WiredHost,
-    /// The `BusKind` input bus exists (an audio one only if stereo) and
+    /// The `BusKind` input bus exists (an audio one only if mono or stereo) and
     /// was activated.
     pub(super) has_input: bool,
+    /// The negotiated buses; `finish` hands them to the core.
+    plan: BusPlan,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
     pub(super) controls: Vec<EffectControl>,
@@ -223,36 +225,12 @@ pub(super) unsafe fn load_from_factory(
         return Err(b.fail("plugin does not support 32-bit float processing"));
     }
 
-    // An effect's audio input, queried before the output.
-    let stereo_audio_in = input == BusKind::Audio && {
-        let mut in_info = BusInfo::default();
-        (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT) > 0
-            && (component_vtbl.get_bus_info)(
-                component_obj,
-                MEDIA_TYPE_AUDIO,
-                BUS_DIRECTION_INPUT,
-                0,
-                &mut in_info,
-            ) == K_RESULT_OK
-            && in_info.channel_count == 2
+    // Bus layout while inactive: what the plugin declares, our stereo
+    // request, and what it answered.
+    let mut plan = match bus_layout::negotiate(component_obj, processor_obj, input) {
+        Ok(plan) => plan,
+        Err(message) => return Err(b.fail(&message)),
     };
-    let mut out_info = BusInfo::default();
-    let has_out =
-        (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT) > 0
-            && (component_vtbl.get_bus_info)(
-                component_obj,
-                MEDIA_TYPE_AUDIO,
-                BUS_DIRECTION_OUTPUT,
-                0,
-                &mut out_info,
-            ) == K_RESULT_OK;
-    // One main stereo output bus: anything else is declined.
-    if !has_out || out_info.channel_count != 2 {
-        return Err(b.fail(&format!(
-            "plugin's main output bus isn't stereo (channel_count={})",
-            out_info.channel_count
-        )));
-    }
 
     // The host's handler goes in before anything can call it, and a split
     // controller is connected to its component before either sees a state
@@ -388,18 +366,14 @@ pub(super) unsafe fn load_from_factory(
         );
     }
 
-    let (has_input, input_media_type) = match input {
-        BusKind::Audio => (stereo_audio_in, MEDIA_TYPE_AUDIO),
-        BusKind::Event => (
-            (component_vtbl.get_bus_count)(component_obj, MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT)
-                > 0,
-            MEDIA_TYPE_EVENT,
-        ),
+    let event_in_on = match bus_layout::activate_buses(component_obj, &mut plan) {
+        Ok(on) => on,
+        Err(message) => return Err(b.fail(&message)),
     };
-    if has_input {
-        (component_vtbl.activate_bus)(component_obj, input_media_type, BUS_DIRECTION_INPUT, 0, 1);
-    }
-    (component_vtbl.activate_bus)(component_obj, MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT, 0, 1);
+    let has_input = match input {
+        BusKind::Audio => plan.main_in > 0,
+        BusKind::Event => event_in_on,
+    };
     if (component_vtbl.set_active)(component_obj, 1) != K_RESULT_OK {
         return Err(b.fail("IComponent::setActive refused"));
     }
@@ -459,6 +433,7 @@ pub(super) unsafe fn load_from_factory(
             controller_connection: b.connections.map(|(_, cn)| cn),
         },
         has_input,
+        plan,
         param_ids,
         param_atomics,
         controls,
@@ -525,12 +500,7 @@ impl Bringup {
 impl LoadedVst3 {
     /// Wraps the instance in its `Vst3Core` (warmed up) and builds its
     /// `Vst3Gui`, which takes over the controller and the host objects.
-    pub(super) unsafe fn finish(
-        self,
-        sample_rate: u32,
-        max_block: usize,
-        stereo_in: bool,
-    ) -> Vst3Parts {
+    pub(super) unsafe fn finish(self, sample_rate: u32, max_block: usize) -> Vst3Parts {
         // Built from the atomics as `load_from_factory` read them, so each
         // value counts as delivered: the plugin already holds it.
         let params = ParamMirror::new(self.param_atomics);
@@ -538,7 +508,7 @@ impl LoadedVst3 {
             component_obj: self.component_obj,
             processor_obj: self.processor_obj,
             processor_vtbl: self.processor_vtbl,
-            stereo_in,
+            plan: self.plan,
             lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
             param_delivery: Default::default(),
             _lib: self.lib,

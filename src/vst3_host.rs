@@ -10,8 +10,11 @@
 //!   split pair is connected through `IConnectionPoint`, and every
 //!   `initialize()` gets a real `IHostApplication` context (no
 //!   out-of-process controllers, though).
-//! - One main stereo bus, 32-bit float only; no `setBusArrangements`,
-//!   no sidechain/aux buses.
+//! - 32-bit float only. Buses (`bus_layout.rs`): `setBusArrangements`
+//!   asks for stereo in/out (mono in if declared mono; a mono output is
+//!   accepted and duplicated), main in/out, an aux second input (the
+//!   slot's sidechain) and event input 0 are activated, every other bus
+//!   is switched off; `process` gets a real buffer for every declared bus.
 //! - Notes via a host `IEventList`, pitch bend via `IMidiMapping`; no
 //!   MIDI CC passthrough. A class is offered as an instrument only if
 //!   `scan_plugins` found an event input bus.
@@ -51,6 +54,7 @@ use crate::param_mirror::{InFlight, ParamEvent, ParamMirror};
 use crate::plugin_library::{open_library_eager, LeakedLibrary};
 use vst3_abi::*;
 
+mod bus_layout;
 mod effect;
 mod gui;
 mod host_objects;
@@ -60,6 +64,7 @@ mod plugin_core;
 mod process_objects;
 mod scan;
 
+use bus_layout::*;
 pub use effect::*;
 pub(crate) use gui::*;
 use host_objects::*;
@@ -122,6 +127,8 @@ unsafe fn release(obj: *mut c_void) {
     ((*vtbl).release)(obj);
 }
 
+#[cfg(test)]
+mod bus_tests;
 #[cfg(test)]
 mod fake_plugin;
 #[cfg(test)]

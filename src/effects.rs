@@ -676,7 +676,7 @@ impl EffectSlot {
             let gui = vst3.take_gui_state();
             let readouts = gui.as_ref().map(|g| g.readouts()).unwrap_or_default();
             let gui = gui.map(|g| g as Box<dyn crate::plugin_gui::NativeGui>);
-            (readouts, false, false, false, gui)
+            (readouts, vst3.has_sidechain_port(), false, false, gui)
         } else {
             (Arc::new(Default::default()), false, false, false, None)
         };

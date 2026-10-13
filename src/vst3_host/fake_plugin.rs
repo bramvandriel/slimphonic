@@ -38,6 +38,37 @@ pub(super) struct FakeConfig {
     pub audio_in: bool,
 }
 
+/// The buses the fake declares. Channel counts change when the host's
+/// `setBusArrangements` is accepted.
+#[derive(Clone, Debug, Default)]
+pub(super) struct FakeLayout {
+    /// Audio inputs: (channels, bus type).
+    pub audio_in: Vec<(i32, i32)>,
+    pub audio_out: Vec<i32>,
+    pub event_in: i32,
+    pub event_out: i32,
+    /// `setBusArrangements` answers `kResultFalse` and changes nothing.
+    pub refuse_arrangement: bool,
+}
+
+/// One audio bus as `process` saw it.
+#[derive(Clone, Debug)]
+pub(super) struct BusSeen {
+    pub channels: i32,
+    pub silence_flags: u64,
+    /// Every channel pointer non-null.
+    pub non_null: bool,
+    /// The first samples of each channel.
+    pub samples: Vec<Vec<f32>>,
+}
+
+/// Every audio bus of one `process` call.
+#[derive(Clone, Debug)]
+pub(super) struct BlockBuses {
+    pub inputs: Vec<BusSeen>,
+    pub outputs: Vec<BusSeen>,
+}
+
 /// What one `process` call carried.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ProcessSeen {
@@ -81,15 +112,43 @@ pub(super) struct FakeState {
     /// Makes `process` do nothing at all (no log, no record, no
     /// allocation), so a test can count the host's own allocations.
     pub quiet: AtomicBool,
+    /// The declared buses (`new` derives them from the config).
+    pub layout: Mutex<FakeLayout>,
+    /// The arrangements the host last asked for, inputs then outputs.
+    pub requested: Mutex<Vec<u64>>,
+    /// Record each block's buses in `bus_blocks`.
+    pub record_buses: AtomicBool,
+    pub bus_blocks: Mutex<Vec<BlockBuses>>,
+    /// The value the plugin writes to every output channel (None: leaves
+    /// them alone).
+    pub out_fill: Mutex<Option<f32>>,
+    /// The plugin writes 9.0 over every input channel after reading it.
+    pub scribble_inputs: AtomicBool,
     split: bool,
-    audio_in: bool,
+}
+
+fn arrangement_for(channels: i32) -> u64 {
+    match channels {
+        1 => SPEAKER_ARR_MONO,
+        n => (1u64 << n) - 1,
+    }
 }
 
 impl FakeState {
     pub(super) fn new(config: FakeConfig) -> Arc<FakeState> {
         Arc::new(FakeState {
             split: config.split,
-            audio_in: config.audio_in,
+            layout: Mutex::new(FakeLayout {
+                audio_in: if config.audio_in {
+                    vec![(2, BUS_TYPE_MAIN)]
+                } else {
+                    Vec::new()
+                },
+                audio_out: vec![2],
+                event_in: !config.audio_in as i32,
+                event_out: 0,
+                refuse_arrangement: false,
+            }),
             values: Mutex::new([0.25, 0.75]),
             ..Default::default()
         })
@@ -333,25 +392,34 @@ unsafe extern "C" fn comp_set_io_mode(_: *mut c_void, _: i32) -> TResult {
     K_RESULT_OK
 }
 unsafe extern "C" fn comp_bus_count(this: *mut c_void, media: i32, dir: i32) -> i32 {
-    let state = &obj(this, 0).state;
+    let layout = obj(this, 0).state.layout.lock().unwrap();
     match (media, dir) {
-        (MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT) => 1,
-        (MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT) => state.audio_in as i32,
-        (MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT) => !state.audio_in as i32,
+        (MEDIA_TYPE_AUDIO, BUS_DIRECTION_OUTPUT) => layout.audio_out.len() as i32,
+        (MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT) => layout.audio_in.len() as i32,
+        (MEDIA_TYPE_EVENT, BUS_DIRECTION_INPUT) => layout.event_in,
+        (MEDIA_TYPE_EVENT, BUS_DIRECTION_OUTPUT) => layout.event_out,
         _ => 0,
     }
 }
 unsafe extern "C" fn comp_bus_info(
-    _: *mut c_void,
+    this: *mut c_void,
     media: i32,
     dir: i32,
-    _index: i32,
+    index: i32,
     info: *mut BusInfo,
 ) -> TResult {
+    let layout = obj(this, 0).state.layout.lock().unwrap();
     (*info).media_type = media;
     (*info).direction = dir;
-    (*info).channel_count = if media == MEDIA_TYPE_AUDIO { 2 } else { 1 };
     (*info).bus_type = BUS_TYPE_MAIN;
+    (*info).channel_count = match (media, dir) {
+        (MEDIA_TYPE_AUDIO, BUS_DIRECTION_INPUT) => {
+            (*info).bus_type = layout.audio_in[index as usize].1;
+            layout.audio_in[index as usize].0
+        }
+        (MEDIA_TYPE_AUDIO, _) => layout.audio_out[index as usize],
+        _ => 1,
+    };
     K_RESULT_OK
 }
 unsafe extern "C" fn comp_routing(_: *mut c_void, _: *mut c_void, _: *mut c_void) -> TResult {
@@ -361,7 +429,7 @@ unsafe extern "C" fn comp_activate_bus(
     this: *mut c_void,
     media: i32,
     dir: i32,
-    _index: i32,
+    index: i32,
     on: TBool,
 ) -> TResult {
     let kind = if media == MEDIA_TYPE_AUDIO {
@@ -374,9 +442,15 @@ unsafe extern "C" fn comp_activate_bus(
     } else {
         "out"
     };
+    // Bus 0 keeps the plain name; the others carry their index.
+    let at = if index == 0 {
+        String::new()
+    } else {
+        format!("#{index}")
+    };
     obj(this, 0)
         .state
-        .call(&format!("component.activateBus({kind}-{side},{on})"))
+        .call(&format!("component.activateBus({kind}-{side}{at},{on})"))
 }
 unsafe extern "C" fn comp_set_active(this: *mut c_void, on: TBool) -> TResult {
     let state = &obj(this, 0).state;
@@ -419,21 +493,47 @@ static COMPONENT_VTBL: IComponentVtbl = IComponentVtbl {
 // ---- IAudioProcessor ---------------------------------------------------
 
 unsafe extern "C" fn proc_set_bus_arrangements(
-    _: *mut c_void,
-    _: *mut u64,
-    _: i32,
-    _: *mut u64,
-    _: i32,
+    this: *mut c_void,
+    ins: *mut u64,
+    num_ins: i32,
+    outs: *mut u64,
+    num_outs: i32,
 ) -> TResult {
+    let state = &obj(this, PROCESSOR_OFFSET).state;
+    state.note("processor.setBusArrangements");
+    let mut requested = Vec::new();
+    for i in 0..num_ins as usize {
+        requested.push(*ins.add(i));
+    }
+    for i in 0..num_outs as usize {
+        requested.push(*outs.add(i));
+    }
+    *state.requested.lock().unwrap() = requested;
+    let mut layout = state.layout.lock().unwrap();
+    if layout.refuse_arrangement {
+        return K_RESULT_FALSE;
+    }
+    for i in 0..num_ins as usize {
+        layout.audio_in[i].0 = (*ins.add(i)).count_ones() as i32;
+    }
+    for i in 0..num_outs as usize {
+        layout.audio_out[i] = (*outs.add(i)).count_ones() as i32;
+    }
     K_RESULT_OK
 }
 unsafe extern "C" fn proc_get_bus_arrangement(
-    _: *mut c_void,
-    _: i32,
-    _: i32,
+    this: *mut c_void,
+    dir: i32,
+    index: i32,
     arrangement: *mut u64,
 ) -> TResult {
-    *arrangement = 3; // stereo
+    let layout = obj(this, PROCESSOR_OFFSET).state.layout.lock().unwrap();
+    let channels = if dir == BUS_DIRECTION_INPUT {
+        layout.audio_in[index as usize].0
+    } else {
+        layout.audio_out[index as usize]
+    };
+    *arrangement = arrangement_for(channels);
     K_RESULT_OK
 }
 unsafe extern "C" fn proc_can_process(this: *mut c_void, size: i32) -> TResult {
@@ -495,6 +595,9 @@ unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> 
             context: d.process_context.as_ref().copied(),
         });
     }
+    if state.record_buses.load(Ordering::Relaxed) || state.out_fill.lock().unwrap().is_some() {
+        record_and_write_buses(state, &*data);
+    }
     let changes = (*data).input_parameter_changes;
     if !changes.is_null() {
         let vtbl = &**(changes as *const *const IParameterChangesVtbl);
@@ -510,6 +613,60 @@ unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> 
         }
     }
     state.call("processor.process")
+}
+/// Reads every bus the host counted, then writes the configured output
+/// and scribbles over the inputs.
+unsafe fn record_and_write_buses(state: &FakeState, d: &ProcessData) {
+    let n = d.num_samples.max(0) as usize;
+    let look = n.min(8);
+    let read = |count: i32, buses: *mut AudioBusBuffers| -> Vec<BusSeen> {
+        (0..count as usize)
+            .map(|i| {
+                let bus = &*buses.add(i);
+                let mut non_null = !bus.channel_buffers32.is_null();
+                let mut samples = Vec::new();
+                for c in 0..bus.num_channels.max(0) as usize {
+                    let ptr = *bus.channel_buffers32.add(c);
+                    non_null &= !ptr.is_null();
+                    samples.push(if ptr.is_null() {
+                        Vec::new()
+                    } else {
+                        std::slice::from_raw_parts(ptr, look).to_vec()
+                    });
+                }
+                BusSeen {
+                    channels: bus.num_channels,
+                    silence_flags: bus.silence_flags,
+                    non_null,
+                    samples,
+                }
+            })
+            .collect()
+    };
+    if state.record_buses.load(Ordering::Relaxed) {
+        let block = BlockBuses {
+            inputs: read(d.num_inputs, d.inputs),
+            outputs: read(d.num_outputs, d.outputs),
+        };
+        state.bus_blocks.lock().unwrap().push(block);
+    }
+    if state.scribble_inputs.load(Ordering::Relaxed) {
+        for i in 0..d.num_inputs as usize {
+            let bus = &*d.inputs.add(i);
+            for c in 0..bus.num_channels as usize {
+                std::slice::from_raw_parts_mut(*bus.channel_buffers32.add(c), n).fill(9.0);
+            }
+        }
+    }
+    if let Some(value) = *state.out_fill.lock().unwrap() {
+        for i in 0..d.num_outputs as usize {
+            let bus = &mut *d.outputs.add(i);
+            for c in 0..bus.num_channels as usize {
+                std::slice::from_raw_parts_mut(*bus.channel_buffers32.add(c), n).fill(value);
+            }
+            bus.silence_flags = 0;
+        }
+    }
 }
 unsafe extern "C" fn proc_tail(_: *mut c_void) -> u32 {
     0
@@ -779,8 +936,7 @@ pub(super) fn bring_up_and_drop(
     input: BusKind,
 ) -> Vec<EffectControl> {
     let loaded = load(state, saved, input).expect("the fake loads");
-    let stereo_in = loaded.has_input;
-    let parts = unsafe { loaded.finish(48_000, 256, stereo_in) };
+    let parts = unsafe { loaded.finish(48_000, 256) };
     let Vst3Parts {
         core,
         gui,
@@ -913,7 +1069,7 @@ fn a_saved_state_is_restored_component_then_controller() {
         assert_eq!(*state.component_state.lock().unwrap(), vec![51, 204]);
         assert_eq!(*state.controller_state.lock().unwrap(), vec![9, 8, 7]);
         assert_eq!(*state.values.lock().unwrap(), [51.0 / 255.0, 204.0 / 255.0]);
-        let parts = unsafe { loaded.finish(48_000, 256, true) };
+        let parts = unsafe { loaded.finish(48_000, 256) };
         drop(parts);
         assert!(state.all_released(), "split={split}: {:?}", state.calls());
     }
@@ -1084,7 +1240,7 @@ fn a_refused_state_load_still_brings_the_plugin_up() {
         let loaded = load(&state, Some(&saved), BusKind::Audio)
             .unwrap_or_else(|e| panic!("{fail} must not fail the load: {e}"));
         assert_eq!(state.count("processor.setProcessing(1)"), 1, "{fail}");
-        drop(unsafe { loaded.finish(48_000, 256, true) });
+        drop(unsafe { loaded.finish(48_000, 256) });
         assert!(state.all_released(), "{fail}");
     }
     // A fresh plugin whose sync is refused likewise.
@@ -1131,7 +1287,7 @@ fn controls_start_at_the_restored_values_with_no_override_latched() {
             controller: None,
         };
         let loaded = load(&state, Some(&saved), BusKind::Audio).expect("loads");
-        let parts = unsafe { loaded.finish(48_000, 256, true) };
+        let parts = unsafe { loaded.finish(48_000, 256) };
         for (i, want) in [51.0f32 / 255.0, 204.0 / 255.0].into_iter().enumerate() {
             let control = &parts.controls[i];
             assert!((control.value.get() - want).abs() < 1e-6, "split={split}");
@@ -1167,7 +1323,7 @@ fn restart_bits_raised_during_bring_up_are_cleared_when_a_cycle_covers_them() {
         controller: None,
     };
     let loaded = load(&state, Some(&saved), BusKind::Audio).expect("loads");
-    let parts = unsafe { loaded.finish(48_000, 256, true) };
+    let parts = unsafe { loaded.finish(48_000, 256) };
     assert_eq!(handler_flags(&parts), 0);
     assert_eq!(parts.gui.readouts().attention_pending(), 0);
     drop(parts);
@@ -1181,7 +1337,7 @@ fn restart_bits_raised_during_bring_up_are_cleared_when_a_cycle_covers_them() {
         Ordering::SeqCst,
     );
     let loaded = load(&state, Some(&saved), BusKind::Audio).expect("loads");
-    let parts = unsafe { loaded.finish(48_000, 256, true) };
+    let parts = unsafe { loaded.finish(48_000, 256) };
     assert_eq!(handler_flags(&parts), RESTART_PARAM_VALUES_CHANGED);
     assert_ne!(
         parts.gui.readouts().attention_pending() & crate::plugin_readouts::ATTENTION_RESTART,

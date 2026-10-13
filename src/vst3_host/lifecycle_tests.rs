@@ -9,22 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// beside it (as a track holds both).
 pub(super) fn fake_effect(state: &Arc<FakeState>) -> (Vst3Effect, Box<Vst3Gui>) {
     let loaded = load(state, None, BusKind::Audio).expect("the fake loads");
-    let parts = unsafe { loaded.finish(48_000, 256, true) };
-    let effect = Vst3Effect::assemble(
-        parts.core,
-        None,
-        48_000,
-        256,
-        true,
-        parts.param_ids,
-        parts.params,
-    );
+    let parts = unsafe { loaded.finish(48_000, 256) };
+    let effect = Vst3Effect::assemble(parts.core, None, 48_000, 256, parts.param_ids, parts.params);
     (effect, parts.gui)
 }
 
 pub(super) fn fake_instrument(state: &Arc<FakeState>) -> (Vst3Instrument, Box<Vst3Gui>) {
     let loaded = load(state, None, BusKind::Event).expect("the fake loads");
-    let parts = unsafe { loaded.finish(48_000, 256, false) };
+    let parts = unsafe { loaded.finish(48_000, 256) };
     let instrument = Vst3Instrument::assemble(
         parts.core,
         None,
@@ -161,17 +153,9 @@ fn with_audio_thread<T: Send + 'static, R>(
 fn a_save_holds_the_delivered_value_not_the_stale_one() {
     let state = FakeState::new(config(true));
     let loaded = load(&state, None, BusKind::Audio).expect("the fake loads");
-    let parts = unsafe { loaded.finish(48_000, 256, true) };
+    let parts = unsafe { loaded.finish(48_000, 256) };
     let controls = parts.controls.clone();
-    let effect = Vst3Effect::assemble(
-        parts.core,
-        None,
-        48_000,
-        256,
-        true,
-        parts.param_ids,
-        parts.params,
-    );
+    let effect = Vst3Effect::assemble(parts.core, None, 48_000, 256, parts.param_ids, parts.params);
     let gui = parts.gui;
     assert_eq!(saved_value(&gui), None, "nothing delivered yet");
     controls[0].value.set(0.625);

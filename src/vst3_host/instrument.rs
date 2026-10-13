@@ -41,7 +41,7 @@ pub fn instantiate_instrument(
             }
         }
 
-        let parts = loaded.finish(sample_rate, max_block, false);
+        let parts = loaded.finish(sample_rate, max_block);
         let instrument = Vst3Instrument::assemble(
             parts.core,
             Some(parts.gui),
@@ -70,10 +70,8 @@ pub struct Vst3Instrument {
     sample_rate: f64,
     max_block: usize,
     has_event_in: bool,
-    out_l: Vec<f32>,
-    out_r: Vec<f32>,
-    /// Both channels of the silent input bus `render` points `inputs` at.
-    silent_in: Vec<f32>,
+    /// Memory for every declared bus; the inputs stay silent.
+    buses: BusBuffers,
     param_ids: Vec<u32>,
     /// See `Vst3Effect::params`.
     params: ParamMirror,
@@ -113,15 +111,14 @@ impl Vst3Instrument {
         pitch_bend_param_id: Option<u32>,
     ) -> Self {
         let param_count = param_ids.len();
+        let core_plan = core.plan.clone();
         Vst3Instrument {
             gui,
             core,
             sample_rate: sample_rate as f64,
             max_block,
             has_event_in,
-            out_l: vec![0.0; max_block],
-            out_r: vec![0.0; max_block],
-            silent_in: vec![0.0; max_block],
+            buses: BusBuffers::new(&core_plan, max_block),
             param_ids,
             in_flight: params.in_flight(),
             params,
@@ -288,20 +285,7 @@ impl Instrument for Vst3Instrument {
             self.event_list.notes.clear();
         }
 
-        let mut out_ptrs = [self.out_l.as_mut_ptr(), self.out_r.as_mut_ptr()];
-        let mut out_bus = AudioBusBuffers {
-            num_channels: 2,
-            silence_flags: 0,
-            channel_buffers32: out_ptrs.as_mut_ptr(),
-        };
-        // Re-zeroed every block in case a plugin writes to its input.
-        self.silent_in[..frame_count].fill(0.0);
-        let mut in_ptrs = [self.silent_in.as_mut_ptr(); 2];
-        let mut in_bus = AudioBusBuffers {
-            num_channels: 2,
-            silence_flags: 3,
-            channel_buffers32: in_ptrs.as_mut_ptr(),
-        };
+        self.buses.begin_block(frame_count);
         let mut ctx = process_context(transport, transport.playhead_samples, self.sample_rate);
 
         let mut data = ProcessData {
@@ -309,11 +293,9 @@ impl Instrument for Vst3Instrument {
             symbolic_sample_size: SAMPLE_SIZE_32,
             num_samples: frame_count as i32,
             num_inputs: 0,
-            num_outputs: 1,
-            // Never null, even with no input bus counted: u-he's plugins read `inputs[0]`
-            // whatever `num_inputs` says.
-            inputs: &mut in_bus,
-            outputs: &mut out_bus,
+            num_outputs: 0,
+            inputs: std::ptr::null_mut(),
+            outputs: std::ptr::null_mut(),
             input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
                 as *mut c_void,
             output_parameter_changes: std::ptr::null_mut(),
@@ -322,14 +304,18 @@ impl Instrument for Vst3Instrument {
             process_context: &mut ctx,
         };
 
+        self.buses.attach(&mut data);
+
         unsafe { self.core.process(&mut data) };
         self.params.commit(&mut self.in_flight);
         self.core.param_delivery.acknowledge(delivery_request);
 
+        self.buses.finish_block(frame_count);
+        let (out_l, out_r) = self.buses.main_out();
         for frame in 0..frame_count {
             let base = frame * out_channels;
-            let l = self.out_l[frame];
-            let r = self.out_r[frame];
+            let l = out_l[frame];
+            let r = out_r[frame];
             if out_channels >= 1 {
                 output[base] += l * gain_l;
             }

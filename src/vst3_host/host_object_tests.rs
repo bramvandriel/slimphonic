@@ -1446,7 +1446,7 @@ fn fake_core() -> (Arc<Vst3Core>, &'static FakeProcessor) {
         component_obj: component as *mut FakeComponent as *mut c_void,
         processor_obj: processor as *const FakeProcessor as *mut c_void,
         processor_vtbl: &FAKE_PROCESSOR_VTBL,
-        stereo_in: true,
+        plan: BusPlan::stereo_effect(),
         lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
         param_delivery: Default::default(),
         _lib: Arc::new(LeakedLibrary::new(lib)),
@@ -1464,7 +1464,6 @@ fn a_vst3_effect_block_carries_an_empty_event_list() {
         None,
         48_000,
         64,
-        true,
         Vec::new(),
         ParamMirror::new(Vec::new()),
     );
