@@ -56,6 +56,7 @@ mod plugin_category;
 mod plugin_gui;
 mod plugin_key;
 mod plugin_library;
+mod plugin_lifecycle;
 mod plugin_log;
 mod plugin_prefs;
 mod plugin_readouts;

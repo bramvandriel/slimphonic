@@ -120,6 +120,11 @@ impl Effect for Vst3Effect {
         if channels == 0 {
             return;
         }
+        // Inactive after a refused reactivation: the input passes dry and
+        // nothing is queued, delivered or committed.
+        if !self.core.may_call_plugin() {
+            return;
+        }
         let frame_count = (buffer.len() / channels).min(self.max_block);
         if frame_count == 0 {
             return;

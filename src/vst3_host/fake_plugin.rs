@@ -95,6 +95,10 @@ impl FakeState {
         *self.fail.lock().unwrap() = Some(call);
     }
 
+    pub(super) fn clear_fail(&self) {
+        *self.fail.lock().unwrap() = None;
+    }
+
     /// Both objects fully released.
     pub(super) fn all_released(&self) -> bool {
         self.refs.iter().all(|r| r.load(Ordering::SeqCst) == 0)

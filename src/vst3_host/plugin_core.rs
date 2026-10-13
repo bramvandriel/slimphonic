@@ -2,7 +2,6 @@
 //! the audio-role `setProcessing`.
 
 use super::*;
-use std::sync::atomic::Ordering::Relaxed;
 
 /// A plugin's own opaque `getState`/`setState` blobs
 /// (`plans/20260920.Vst3Gui.md`'s state step): the component's is
@@ -67,11 +66,11 @@ pub(crate) struct Vst3Core {
     /// Whether the audio half hands the plugin a stereo input bus (an
     /// effect with one); the warm-up block matches it.
     pub(super) stereo_in: bool,
-    /// Whether `setActive(true)` / `setProcessing(true)` are in force, so
-    /// `shutdown_processing` is idempotent: the GUI half runs it before it
-    /// terminates the controller, and the core's own drop runs it again.
-    pub(super) active: std::sync::atomic::AtomicBool,
-    pub(super) processing: std::sync::atomic::AtomicBool,
+    /// Whether `setActive(true)` / `setProcessing(true)` are in force: the
+    /// audio half's gate (`may_call_plugin`), and what makes
+    /// `shutdown_processing` idempotent (the GUI half runs it before it
+    /// terminates the controller, and the core's own drop runs it again).
+    pub(super) lifecycle: crate::plugin_lifecycle::PluginLifecycle,
     /// Kept alive for the instance's lifetime; never read after load.
     pub(super) _lib: Arc<LeakedLibrary>,
 }
@@ -115,29 +114,49 @@ impl Vst3Core {
     /// `setProcessing(true)` (audio role). Main thread, while nothing
     /// processes the plugin.
     pub(super) fn reactivate(&self, sample_rate: u32, max_block: usize) -> bool {
-        unsafe {
-            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
-            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
+        let processor = ProcessorPtr(self.processor_obj, self.processor_vtbl);
+        let component_vtbl = unsafe { &*(*(self.component_obj as *const *const IComponentVtbl)) };
+        self.lifecycle.stop_as_role(move || unsafe {
+            let processor = processor;
+            ((*processor.1).set_processing)(processor.0, 0);
+        });
+        self.lifecycle.deactivate_if_active(|| unsafe {
             (component_vtbl.set_active)(self.component_obj, 0);
-            self.active.store(false, Relaxed);
-            self.processing.store(false, Relaxed);
-            let mut setup = ProcessSetup {
-                process_mode: 0,
-                symbolic_sample_size: SAMPLE_SIZE_32,
-                max_samples_per_block: max_block as i32,
-                sample_rate: sample_rate as f64,
-            };
-            let set_up = ((*self.processor_vtbl).setup_processing)(self.processor_obj, &mut setup)
-                == K_RESULT_OK;
-            let active = (component_vtbl.set_active)(self.component_obj, 1) == K_RESULT_OK;
-            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 1);
-            self.active.store(active, Relaxed);
-            self.processing.store(true, Relaxed);
-            if set_up && active {
-                self.warm_up(sample_rate, max_block);
-            }
-            set_up && active
+        });
+        // A refused setup or activation leaves the plugin inactive and the
+        // gate shut: nothing calls in until a later activation succeeds.
+        let started = self.lifecycle.activate_and_start(
+            || unsafe {
+                let mut setup = ProcessSetup {
+                    process_mode: 0,
+                    symbolic_sample_size: SAMPLE_SIZE_32,
+                    max_samples_per_block: max_block as i32,
+                    sample_rate: sample_rate as f64,
+                };
+                if ((*self.processor_vtbl).setup_processing)(self.processor_obj, &mut setup)
+                    != K_RESULT_OK
+                {
+                    return false;
+                }
+                (component_vtbl.set_active)(self.component_obj, 1) == K_RESULT_OK
+            },
+            move || unsafe {
+                let processor = processor;
+                let r = ((*processor.1).set_processing)(processor.0, 1);
+                r == K_RESULT_OK || r == K_NOT_IMPLEMENTED
+            },
+        );
+        if started {
+            self.warm_up(sample_rate, max_block);
         }
+        started
+    }
+
+    /// Whether the audio half may call into the plugin now: activated and
+    /// processing. A refused reactivation leaves it so no longer, and
+    /// `process` on a plugin not processing is outside the spec.
+    pub(super) fn may_call_plugin(&self) -> bool {
+        self.lifecycle.may_call_plugin()
     }
 
     /// `setProcessing(false)` then `setActive(false)`, each only if in
@@ -147,15 +166,14 @@ impl Vst3Core {
     /// first; the core's own drop calls it again, harmlessly. Main thread,
     /// while nothing processes the plugin.
     pub(super) fn shutdown_processing(&self) {
-        unsafe {
-            if self.processing.swap(false, Relaxed) {
-                set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
-            }
-            if self.active.swap(false, Relaxed) {
-                let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
-                (component_vtbl.set_active)(self.component_obj, 0);
-            }
-        }
+        // `set_processing_as_audio_role` brings its own audio-role thread.
+        self.lifecycle.stop_here(|| unsafe {
+            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
+        });
+        self.lifecycle.deactivate_if_active(|| unsafe {
+            let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
+            (component_vtbl.set_active)(self.component_obj, 0);
+        });
     }
 
     /// One silent `max_block` block through `process` on an audio-role
@@ -262,3 +280,9 @@ pub(super) unsafe fn set_processing_as_audio_role(
         unsafe { ((*processor.1).set_processing)(processor.0, state) }
     })
 }
+
+/// The processor's raw pointers, for the audio-role helper thread.
+#[derive(Clone, Copy)]
+struct ProcessorPtr(*mut c_void, *const IAudioProcessorVtbl);
+// Only the helper thread touches it, while the caller waits.
+unsafe impl Send for ProcessorPtr {}

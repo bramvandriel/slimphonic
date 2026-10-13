@@ -539,8 +539,7 @@ impl LoadedVst3 {
             processor_obj: self.processor_obj,
             processor_vtbl: self.processor_vtbl,
             stereo_in,
-            active: std::sync::atomic::AtomicBool::new(true),
-            processing: std::sync::atomic::AtomicBool::new(true),
+            lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
             _lib: self.lib,
         });
         core.warm_up(sample_rate, max_block);

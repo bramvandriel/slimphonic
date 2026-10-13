@@ -1198,6 +1198,7 @@ is looked up by the plugin's own key, then its `FormatAliases` alias, so a setti
 row holds once its CLAP is listed), `plugin_category.rs` (`PluginCategory`, the
 Instruments tab's ten groups; `from_metadata` over CLAP features and VST3
 sub-categories; `resolve`: override, curated row, metadata, Other; pure, resolved per frame),
+`plugin_lifecycle.rs` (`PluginLifecycle`, the inactive/active/processing flags and the audio half's one gate `may_call_plugin`; CLAP and VST3 both ask it before `process`, a flush or `reset`, so a plugin a refused reactivation left inactive is passed dry or silent),
 `param_mirror.rs` (`ParamMirror`, the per-block param delivery both
 plugin hosts share; see "Automation" above), `plugin_callback_guard.rs` (`ThreadGate`: the main-thread check for a host callback, one static non-allocating warning per callback, `guarded` adding `ffi_guard`; `OnceSet`; used by the CLAP and VST3 run-loop callbacks), `plugin_library.rs` (every
 plugin library is opened through it, bound eagerly; CLAP and VST3 never

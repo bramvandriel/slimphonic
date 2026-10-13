@@ -225,6 +225,13 @@ impl Instrument for Vst3Instrument {
         if out_channels == 0 {
             return;
         }
+        // Inactive after a refused reactivation: silent, and what was
+        // queued for it is dropped rather than piling up.
+        if !self.core.may_call_plugin() {
+            self.pending_notes.clear();
+            self.pending_pitch_bend = None;
+            return;
+        }
         let frame_count = (output.len() / out_channels).min(self.max_block);
         if frame_count == 0 {
             return;
@@ -324,6 +331,13 @@ impl Instrument for Vst3Instrument {
     }
 
     fn reset(&mut self) {
+        // No note-offs into a plugin that isn't processing; a later
+        // activation starts clean anyway.
+        if !self.core.may_call_plugin() {
+            self.held_notes.clear();
+            self.pending_notes.clear();
+            return;
+        }
         // `held_notes` is rebuilt by `queue_note` itself, so it's taken
         // (no new allocation) and reused as the loop source.
         let mut held = std::mem::take(&mut self.held_notes);

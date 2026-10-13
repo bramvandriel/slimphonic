@@ -1,0 +1,122 @@
+//! E4 on the VST3 host: a plugin that isn't processing is never called
+//! from the audio thread (`process`, `setProcessing`), whatever refused it.
+
+use super::fake_plugin::{load, FakeConfig, FakeState};
+use super::*;
+
+/// An effect audio half around the fake, with the GUI half kept alive
+/// beside it (as a track holds both).
+fn fake_effect(state: &Arc<FakeState>) -> (Vst3Effect, Box<Vst3Gui>) {
+    let loaded = load(state, None, BusKind::Audio).expect("the fake loads");
+    let parts = unsafe { loaded.finish(48_000, 256, true) };
+    let effect = Vst3Effect::assemble(
+        parts.core,
+        None,
+        48_000,
+        256,
+        true,
+        parts.param_ids,
+        parts.params,
+    );
+    (effect, parts.gui)
+}
+
+fn fake_instrument(state: &Arc<FakeState>) -> (Vst3Instrument, Box<Vst3Gui>) {
+    let loaded = load(state, None, BusKind::Event).expect("the fake loads");
+    let parts = unsafe { loaded.finish(48_000, 256, false) };
+    let instrument = Vst3Instrument::assemble(
+        parts.core,
+        None,
+        48_000,
+        256,
+        true,
+        parts.param_ids,
+        parts.params,
+        Vec::new(),
+        None,
+    );
+    (instrument, parts.gui)
+}
+
+fn config(audio_in: bool) -> FakeConfig {
+    FakeConfig {
+        split: false,
+        audio_in,
+    }
+}
+
+/// A reactivation the plugin refuses leaves it inactive; the effect then
+/// passes dry and never calls `process`, and a later successful
+/// activation turns it back on.
+#[test]
+fn an_effect_whose_reactivation_is_refused_passes_dry_and_recovers() {
+    let state = FakeState::new(config(true));
+    let (mut effect, _gui) = fake_effect(&state);
+    let mut block = vec![0.5f32; 64 * 2];
+    effect.process(&mut block, 2, 48_000);
+    assert!(state.count("processor.process") > 0);
+
+    state.set_fail("component.setActive(1)");
+    assert!(!effect.reactivate(44_100));
+    let (starts, processes) = (
+        state.count("processor.setProcessing(1)"),
+        state.count("processor.process"),
+    );
+    for _ in 0..3 {
+        let mut block = vec![0.25f32; 64 * 2];
+        effect.process(&mut block, 2, 44_100);
+        assert!(block.iter().all(|&v| v == 0.25), "dry");
+    }
+    assert_eq!(
+        state.count("processor.process"),
+        processes,
+        "never processed"
+    );
+    assert_eq!(state.count("processor.setProcessing(1)"), starts);
+
+    state.clear_fail();
+    assert!(effect.reactivate(44_100));
+    let after_warm_up = state.count("processor.process");
+    effect.process(&mut block, 2, 44_100);
+    assert_eq!(state.count("processor.process"), after_warm_up + 1);
+}
+
+/// A refused setup, or a refused start, also shuts the gate.
+#[test]
+fn a_refused_setup_or_start_shuts_the_gate_too() {
+    for fail in ["processor.setupProcessing", "processor.setProcessing(1)"] {
+        let state = FakeState::new(config(true));
+        let (mut effect, _gui) = fake_effect(&state);
+        state.set_fail(fail);
+        assert!(!effect.reactivate(44_100), "{fail}");
+        let processes = state.count("processor.process");
+        let mut block = vec![0.25f32; 64 * 2];
+        effect.process(&mut block, 2, 44_100);
+        assert!(block.iter().all(|&v| v == 0.25), "{fail}");
+        assert_eq!(state.count("processor.process"), processes, "{fail}");
+    }
+}
+
+/// The same for an instrument: silent, nothing delivered, notes dropped,
+/// and it plays again after a good activation.
+#[test]
+fn an_instrument_whose_reactivation_is_refused_is_silent_and_recovers() {
+    let state = FakeState::new(config(false));
+    let (mut instrument, _gui) = fake_instrument(&state);
+    let transport = crate::instrument::TransportInfo::default();
+    state.set_fail("component.setActive(1)");
+    assert!(!instrument.reactivate(44_100));
+    let processes = state.count("processor.process");
+    instrument.note_on(60, 100);
+    let mut out = vec![0.0f32; 64 * 2];
+    instrument.render(&mut out, 2, 44_100, 1.0, 1.0, &transport);
+    instrument.reset();
+    assert!(out.iter().all(|&v| v == 0.0), "silent");
+    assert_eq!(state.count("processor.process"), processes);
+
+    state.clear_fail();
+    assert!(instrument.reactivate(44_100));
+    let after_warm_up = state.count("processor.process");
+    instrument.render(&mut out, 2, 44_100, 1.0, 1.0, &transport);
+    assert_eq!(state.count("processor.process"), after_warm_up + 1);
+}

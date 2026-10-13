@@ -126,6 +126,8 @@ unsafe fn release(obj: *mut c_void) {
 mod fake_plugin;
 #[cfg(test)]
 mod host_object_tests;
+#[cfg(test)]
+mod lifecycle_tests;
 
 #[cfg(test)]
 mod surge_xt_hosting_tests {
