@@ -840,4 +840,102 @@ mod surge_xt_hosting_tests {
             }
         }
     }
+
+    /// V2b live: a plugin's saved state, loaded into a fresh instance,
+    /// reproduces its parameters, and the controls start at those values
+    /// with no override latched (the spec's lifecycle order: handler and
+    /// connection before the state, parameters read after it).
+    #[test]
+    #[ignore = "needs RipplerX and/or Surge XT as VST3 instruments; run with --ignored"]
+    fn live_vst3_state_round_trip_reproduces_the_parameters() {
+        let candidates: Vec<Vst3PluginInfo> = scan_plugins()
+            .into_iter()
+            .filter(|p| {
+                let name = p.name.to_lowercase();
+                p.is_instrument && (name.contains("rippler") || name.contains("surge"))
+            })
+            .collect();
+        if candidates.is_empty() {
+            eprintln!("skipping: neither RipplerX nor Surge XT found");
+            return;
+        }
+        for info in candidates {
+            let (mut first, controls) =
+                instantiate_instrument(&info, 48_000, 512, None).expect("the first instance loads");
+            // Move parameters to distinct values and let a rendered block
+            // deliver them to the processor, so its state holds them.
+            for (i, control) in controls.iter().enumerate().take(64) {
+                control.value.set(((i * 37) % 100) as f32 / 100.0);
+            }
+            let transport = TransportInfo {
+                tempo_bpm: 120.0,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                playing: true,
+                ..Default::default()
+            };
+            let mut buffer = vec![0.0f32; 512 * 2];
+            for _ in 0..4 {
+                first.note_on(60, 100);
+                first.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
+            }
+            let gui = first
+                .as_any_mut()
+                .downcast_mut::<Vst3Instrument>()
+                .expect("a VST3 instrument")
+                .take_gui_state()
+                .expect("a GUI half");
+            let saved = Vst3SavedState {
+                component: gui.get_component_state().expect("component state"),
+                controller: gui.get_controller_state(),
+            };
+            let expected: Vec<f64> = (0..controls.len())
+                .map(|i| gui.live_param_value(i).unwrap_or(f64::NAN))
+                .collect();
+
+            let (mut second, restored) = instantiate_instrument(&info, 48_000, 512, Some(&saved))
+                .expect("the restored instance loads");
+            let second_gui = second
+                .as_any_mut()
+                .downcast_mut::<Vst3Instrument>()
+                .expect("a VST3 instrument")
+                .take_gui_state()
+                .expect("a GUI half");
+            let (mut moved, mut equal) = (0usize, 0usize);
+            for i in 0..restored.len() {
+                let live = second_gui
+                    .live_param_value(i)
+                    .expect("a controller")
+                    .clamp(0.0, 1.0);
+                assert!(
+                    (restored[i].value.get() as f64 - live).abs() < 1e-6,
+                    "{}: control {i} starts at the plugin value: {} vs {live}",
+                    info.name,
+                    restored[i].value.get()
+                );
+                assert!(
+                    !restored[i].is_automation_overridden(),
+                    "{}: control {i} latched",
+                    info.name
+                );
+                if expected[i].is_finite() && (expected[i] - 0.5).abs() > 0.01 {
+                    moved += 1;
+                    if (expected[i] - live).abs() < 1e-3 {
+                        equal += 1;
+                    }
+                }
+            }
+            eprintln!("{}: {equal} of {moved} moved params reproduced", info.name);
+            assert!(moved > 0, "{}: nothing moved to check", info.name);
+            assert!(
+                equal * 100 >= moved * 95,
+                "{}: only {equal} of {moved} params reproduced",
+                info.name
+            );
+            drop(gui);
+            drop(first);
+            drop(second_gui);
+            drop(second);
+        }
+    }
 }

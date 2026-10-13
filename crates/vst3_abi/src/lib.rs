@@ -663,6 +663,12 @@ pub struct IRunLoop {
 pub const IID_ICOMPONENT_HANDLER: TUid = tuid(0x93A0BEA3, 0x0BD045DB, 0x8E890B0C, 0xC1E46AC6);
 pub const IID_ICOMPONENT_HANDLER2: TUid = tuid(0xF040B4B3, 0xA36045EC, 0xABCDC045, 0xB4D5A2CC);
 
+/// `RestartFlags::kReloadComponent`.
+pub const RESTART_RELOAD_COMPONENT: i32 = 1 << 0;
+/// `RestartFlags::kIoChanged`.
+pub const RESTART_IO_CHANGED: i32 = 1 << 1;
+/// `RestartFlags::kPrefetchableSupportChanged`.
+pub const RESTART_PREFETCHABLE_SUPPORT_CHANGED: i32 = 1 << 7;
 /// `RestartFlags::kParamValuesChanged`: re-read every parameter's value.
 pub const RESTART_PARAM_VALUES_CHANGED: i32 = 1 << 2;
 /// `RestartFlags::kLatencyChanged`: `IAudioProcessor::getLatencySamples`

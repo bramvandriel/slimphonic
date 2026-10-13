@@ -2,6 +2,7 @@
 //! the audio-role `setProcessing`.
 
 use super::*;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// A plugin's own opaque `getState`/`setState` blobs
 /// (`plans/20260920.Vst3Gui.md`'s state step): the component's is
@@ -66,6 +67,11 @@ pub(crate) struct Vst3Core {
     /// Whether the audio half hands the plugin a stereo input bus (an
     /// effect with one); the warm-up block matches it.
     pub(super) stereo_in: bool,
+    /// Whether `setActive(true)` / `setProcessing(true)` are in force, so
+    /// `shutdown_processing` is idempotent: the GUI half runs it before it
+    /// terminates the controller, and the core's own drop runs it again.
+    pub(super) active: std::sync::atomic::AtomicBool,
+    pub(super) processing: std::sync::atomic::AtomicBool,
     /// Kept alive for the instance's lifetime; never read after load.
     pub(super) _lib: Arc<LeakedLibrary>,
 }
@@ -113,6 +119,8 @@ impl Vst3Core {
             set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
             let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
             (component_vtbl.set_active)(self.component_obj, 0);
+            self.active.store(false, Relaxed);
+            self.processing.store(false, Relaxed);
             let mut setup = ProcessSetup {
                 process_mode: 0,
                 symbolic_sample_size: SAMPLE_SIZE_32,
@@ -123,10 +131,30 @@ impl Vst3Core {
                 == K_RESULT_OK;
             let active = (component_vtbl.set_active)(self.component_obj, 1) == K_RESULT_OK;
             set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 1);
+            self.active.store(active, Relaxed);
+            self.processing.store(true, Relaxed);
             if set_up && active {
                 self.warm_up(sample_rate, max_block);
             }
             set_up && active
+        }
+    }
+
+    /// `setProcessing(false)` then `setActive(false)`, each only if in
+    /// force. Idempotent. The spec has the processor stopped before its
+    /// controller goes away, and the GUI half (which drops after the audio
+    /// half) is the one that terminates the controller, so it calls this
+    /// first; the core's own drop calls it again, harmlessly. Main thread,
+    /// while nothing processes the plugin.
+    pub(super) fn shutdown_processing(&self) {
+        unsafe {
+            if self.processing.swap(false, Relaxed) {
+                set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
+            }
+            if self.active.swap(false, Relaxed) {
+                let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
+                (component_vtbl.set_active)(self.component_obj, 0);
+            }
         }
     }
 
@@ -207,11 +235,10 @@ impl Drop for Vst3Core {
         // The component's release can end the module's last instance; see
         // `VST3_ENTRY_LOCK`.
         let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
+        self.shutdown_processing();
         unsafe {
-            set_processing_as_audio_role(self.processor_obj, self.processor_vtbl, 0);
             release(self.processor_obj);
             let component_vtbl = &*(*(self.component_obj as *const *const IComponentVtbl));
-            (component_vtbl.set_active)(self.component_obj, 0);
             (component_vtbl.terminate)(self.component_obj);
             release(self.component_obj);
         }
@@ -225,13 +252,13 @@ pub(super) unsafe fn set_processing_as_audio_role(
     processor_obj: *mut c_void,
     processor_vtbl: *const IAudioProcessorVtbl,
     state: TBool,
-) {
+) -> TResult {
     struct Processor(*mut c_void, *const IAudioProcessorVtbl);
     // Only the helper thread touches it, while the caller waits.
     unsafe impl Send for Processor {}
     let processor = Processor(processor_obj, processor_vtbl);
     crate::audio_role::run_as_audio_role(move || {
         let processor = processor;
-        unsafe { ((*processor.1).set_processing)(processor.0, state) };
-    });
+        unsafe { ((*processor.1).set_processing)(processor.0, state) }
+    })
 }

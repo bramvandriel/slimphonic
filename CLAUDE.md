@@ -143,8 +143,23 @@ instead of SDK crates) exist specifically to keep that true.
     trait line above it, the param delivery (`param_mirror.rs`) and the
     library opener (`plugin_library.rs`). Hosts both effects and instruments (note-on/
     off, pitch bend via `IMidiMapping`), same-or-split processor/
-    controller classes (connected through `IConnectionPoint` when
-    split), one main stereo bus. Every host-object callback runs under
+    controller classes, one main stereo bus. Bring-up
+    (`load_from_factory`) follows the spec's order: component and
+    controller `initialize`, the component handler installed and a split
+    pair connected, then state (inside `PluginReadouts::
+    while_host_loads_state`: a saved one component, controller
+    `setComponentState`, controller `setState`; a fresh plugin synced from
+    `getState`), the parameters read as the plugin holds them (so controls
+    start at real values, no override latched), `setupProcessing`,
+    `activateBus`, `setActive`, `setProcessing`, a re-read, and the load's
+    own chatter dropped (queued edits, the cycle-covered restart bits).
+    A refused `initialize`/`setupProcessing`/`setActive` fails the load
+    through one unwind (`Bringup::fail`, no `terminate` after a failed
+    `initialize`); a refused state is a log warning, the plugin loads with
+    what it kept. Teardown: the audio half drops first, then `Vst3Gui`
+    stops processing (`Vst3Core::shutdown_processing`, idempotent), clears
+    the handler, disconnects and terminates the controller; `Vst3Core`
+    terminates the component. Every host-object callback runs under
     `ffi_guard` with null checks; the component handler is safe from any
     thread (a plugin may call it from `process` or its own thread):
     edits go through a lock-free `rt_handoff::BoundedMpsc` of a `Copy`

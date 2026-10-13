@@ -1447,6 +1447,8 @@ fn fake_core() -> (Arc<Vst3Core>, &'static FakeProcessor) {
         processor_obj: processor as *const FakeProcessor as *mut c_void,
         processor_vtbl: &FAKE_PROCESSOR_VTBL,
         stereo_in: true,
+        active: std::sync::atomic::AtomicBool::new(false),
+        processing: std::sync::atomic::AtomicBool::new(false),
         _lib: Arc::new(LeakedLibrary::new(lib)),
     });
     (core, processor)

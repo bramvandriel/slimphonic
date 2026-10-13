@@ -14,7 +14,7 @@
 //! plugin was handed (`setState`) is owned by the state until then.
 
 use super::*;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 pub(super) const COMPONENT_CID: TUid = [1; 16];
@@ -55,6 +55,13 @@ pub(super) struct FakeState {
     pub controller_state: Mutex<Vec<u8>>,
     /// The controller's parameter values.
     pub values: Mutex<[f64; 2]>,
+    /// The host's `IComponentHandler` as `setComponentHandler` last got it.
+    handler: AtomicUsize,
+    /// A plugin that is noisy while it loads (JUCE's way): during
+    /// `setState` and `setActive(1)` it raises these `restartComponent`
+    /// flags, and during `setState` also a `beginEdit` on the first param.
+    pub restart_on_load: AtomicI32,
+    pub edit_on_load: AtomicBool,
     split: bool,
     audio_in: bool,
 }
@@ -91,6 +98,22 @@ impl FakeState {
     /// Both objects fully released.
     pub(super) fn all_released(&self) -> bool {
         self.refs.iter().all(|r| r.load(Ordering::SeqCst) == 0)
+    }
+
+    /// What a noisy plugin does through the host's handler while loading.
+    unsafe fn chatter(&self, during_state: bool) {
+        let handler = self.handler.load(Ordering::SeqCst) as *mut c_void;
+        if handler.is_null() {
+            return;
+        }
+        let vtbl = &*(*(handler as *const *const IComponentHandlerVtbl));
+        if during_state && self.edit_on_load.load(Ordering::SeqCst) {
+            (vtbl.begin_edit)(handler, PARAM_IDS[0]);
+        }
+        let flags = self.restart_on_load.load(Ordering::SeqCst);
+        if flags != 0 {
+            (vtbl.restart_component)(handler, flags);
+        }
     }
 
     fn note(&self, call: &str) {
@@ -333,13 +356,17 @@ unsafe extern "C" fn comp_activate_bus(
         .call(&format!("component.activateBus({kind}-{side},{on})"))
 }
 unsafe extern "C" fn comp_set_active(this: *mut c_void, on: TBool) -> TResult {
-    obj(this, 0)
-        .state
-        .call(&format!("component.setActive({on})"))
+    let state = &obj(this, 0).state;
+    let r = state.call(&format!("component.setActive({on})"));
+    if on != 0 {
+        state.chatter(false);
+    }
+    r
 }
 unsafe extern "C" fn comp_set_state(this: *mut c_void, stream: *mut c_void) -> TResult {
     let state = &obj(this, 0).state;
     let r = state.call("component.setState");
+    state.chatter(true);
     *state.component_state.lock().unwrap() = read_stream(stream);
     r
 }
@@ -528,6 +555,9 @@ unsafe extern "C" fn ctrl_set_normalized(this: *mut c_void, id: u32, v: f64) -> 
     }
 }
 unsafe extern "C" fn ctrl_set_handler(this: *mut c_void, handler: *mut c_void) -> TResult {
+    ctrl_state(this)
+        .handler
+        .store(handler as usize, Ordering::SeqCst);
     ctrl_state(this).call(if handler.is_null() {
         "controller.setComponentHandler(null)"
     } else {
@@ -692,8 +722,10 @@ pub(super) fn bring_up_and_drop(
         controls,
         ..
     } = parts;
-    drop(gui);
+    // The audio half (the other holder of `core`) goes first, then the
+    // GUI half, as `EffectSlot::processor` and `native_gui` drop.
     drop(core);
+    drop(gui);
     controls
 }
 
@@ -741,17 +773,21 @@ fn a_combined_effect_is_brought_up_and_torn_down_in_spec_order() {
     );
     before(&state, "processor.setProcessing(1)", "processor.process");
     assert_eq!(state.count("processor.process"), 1, "one warm-up block");
+    // V2b: the GUI half shuts the processor down first (it terminates the
+    // controller, same object here), so `setActive(0)` is followed by the
+    // handler being cleared, not directly by `terminate`.
     let down = state.calls();
-    let teardown = &down[down.len() - 4..];
+    let teardown = &down[down.len() - 5..];
     assert_eq!(
-        teardown[1..],
+        teardown[..],
         [
+            "processor.setProcessing(0)",
             "component.setActive(0)",
+            "controller.setComponentHandler(null)",
             "component.terminate",
             "component.destroyed"
         ]
     );
-    assert!(state.count("processor.setProcessing(0)") >= 1);
     assert!(state.all_released(), "{:?}", state.calls());
 }
 
@@ -846,24 +882,266 @@ fn a_refused_initialize_leaks_nothing_and_is_not_terminated() {
     assert!(state.all_released(), "{:?}", state.calls());
 }
 
-/// A failure after both halves are initialized unwinds through
-/// `terminate` on each, before their releases, whichever step it is.
+/// The position of the last `call`.
+fn last(state: &FakeState, call: &str) -> usize {
+    state
+        .calls()
+        .iter()
+        .rposition(|c| c == call)
+        .unwrap_or_else(|| panic!("{call} not called: {:?}", state.calls()))
+}
+
+/// V2b (was V2a's `a_late_failure_terminates_both_halves_before_releasing_
+/// them`, one step): a failure injected at each step of the bring-up, in
+/// both class shapes and for both input kinds, fails the load with no
+/// plugin left half started: nothing leaks, the processor never starts,
+/// `terminate` pairs every successful `initialize` and nothing else,
+/// connections are undone before the controller goes.
 #[test]
-fn a_late_failure_terminates_both_halves_before_releasing_them() {
-    for (split, fail) in [
-        (false, "processor.canProcessSampleSize"),
-        (true, "processor.canProcessSampleSize"),
+fn a_failure_injected_at_each_step_unwinds_clean() {
+    // (failing call, component initialized, controller initialized)
+    let steps: [(&'static str, bool, bool); 5] = [
+        ("component.initialize", false, false),
+        ("controller.initialize", true, false),
+        ("processor.canProcessSampleSize", true, true),
+        ("processor.setupProcessing", true, true),
+        ("component.setActive(1)", true, true),
+    ];
+    for split in [false, true] {
+        for input in [BusKind::Audio, BusKind::Event] {
+            for (fail, component_up, controller_up) in steps {
+                if fail == "controller.initialize" && !split {
+                    continue; // a combined class has no separate controller to refuse
+                }
+                let state = FakeState::new(FakeConfig {
+                    split,
+                    audio_in: input == BusKind::Audio,
+                });
+                state.set_fail(fail);
+                let err = load(&state, None, input).err();
+                let what = format!("split={split} fail={fail}: {:?}", state.calls());
+                assert!(err.is_some(), "{what}");
+                assert!(state.all_released(), "{what}");
+                assert_eq!(
+                    state.count("component.terminate"),
+                    component_up as usize,
+                    "{what}"
+                );
+                if split {
+                    // The controller's `terminate` pairs its own `initialize`
+                    // (the failed one included in neither: it was released).
+                    let controller_terminated =
+                        (controller_up && fail != "controller.initialize") as usize;
+                    let controller_initialized = state.count("controller.initialize");
+                    assert_eq!(
+                        state.count("controller.terminate"),
+                        controller_terminated,
+                        "{what}"
+                    );
+                    assert_eq!(
+                        controller_initialized,
+                        usize::from(controller_up || fail == "controller.initialize"),
+                        "{what}"
+                    );
+                }
+                assert_eq!(state.count("processor.setProcessing(1)"), 0, "{what}");
+                assert_eq!(state.count("processor.process"), 0, "{what}");
+                // Never active when it fails, so never deactivated either.
+                assert_eq!(state.count("component.setActive(0)"), 0, "{what}");
+                if component_up && split && fail != "controller.initialize" {
+                    // Disconnected before terminated, when it got that far.
+                    if state.count("controller.connect") > 0 {
+                        before(&state, "controller.disconnect", "controller.terminate");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Spec order for a split class (V2b): the handler is installed and the
+/// pair connected before either side sees a state or the component is
+/// set up and activated.
+#[test]
+fn a_split_controller_is_connected_before_state_sync_and_activation() {
+    let state = FakeState::new(FakeConfig {
+        split: true,
+        audio_in: true,
+    });
+    let saved = Vst3SavedState {
+        component: vec![51, 204],
+        controller: Some(vec![1]),
+    };
+    drop(load(&state, Some(&saved), BusKind::Audio).expect("loads"));
+    before(
+        &state,
+        "controller.initialize",
+        "controller.setComponentHandler",
+    );
+    for later in [
+        "component.setState",
+        "controller.setComponentState",
+        "controller.setState",
+        "processor.setupProcessing(48000)",
+        "component.setActive(1)",
     ] {
+        before(&state, "component.connect", later);
+        before(&state, "controller.connect", later);
+        before(&state, "controller.setComponentHandler", later);
+    }
+    // And a fresh plugin: connected before its state is read to sync.
+    let state = FakeState::new(FakeConfig {
+        split: true,
+        audio_in: true,
+    });
+    drop(load(&state, None, BusKind::Audio).expect("loads"));
+    before(&state, "component.connect", "component.getState");
+}
+
+/// A refused step of a state restore or sync is not a failed load: the
+/// plugin comes up (with whatever it kept), a warning goes to the log.
+#[test]
+fn a_refused_state_load_still_brings_the_plugin_up() {
+    for fail in [
+        "component.setState",
+        "controller.setComponentState",
+        "controller.setState",
+    ] {
+        let state = FakeState::new(FakeConfig {
+            split: true,
+            audio_in: true,
+        });
+        state.set_fail(fail);
+        let saved = Vst3SavedState {
+            component: vec![51, 204],
+            controller: Some(vec![9]),
+        };
+        let loaded = load(&state, Some(&saved), BusKind::Audio)
+            .unwrap_or_else(|e| panic!("{fail} must not fail the load: {e}"));
+        assert_eq!(state.count("processor.setProcessing(1)"), 1, "{fail}");
+        drop(unsafe { loaded.finish(48_000, 256, true) });
+        assert!(state.all_released(), "{fail}");
+    }
+    // A fresh plugin whose sync is refused likewise.
+    let state = FakeState::new(FakeConfig {
+        split: true,
+        audio_in: true,
+    });
+    state.set_fail("controller.setComponentState");
+    drop(load(&state, None, BusKind::Audio).expect("loads"));
+}
+
+/// An empty saved component state is accepted without calling the
+/// plugin with nothing.
+#[test]
+fn an_empty_saved_state_is_accepted_silently() {
+    let state = FakeState::new(FakeConfig {
+        split: false,
+        audio_in: true,
+    });
+    let saved = Vst3SavedState {
+        component: Vec::new(),
+        controller: None,
+    };
+    drop(load(&state, Some(&saved), BusKind::Audio).expect("loads"));
+    assert_eq!(state.count("component.setState"), 0);
+}
+
+/// After a project load the controls hold the plugin's real values, the
+/// mirror counts them as delivered, and nothing is latched as a user
+/// edit (neither by the load's own chatter nor by a mid-load `beginEdit`).
+#[test]
+fn controls_start_at_the_restored_values_with_no_override_latched() {
+    for split in [false, true] {
         let state = FakeState::new(FakeConfig {
             split,
             audio_in: true,
         });
-        state.set_fail(fail);
-        assert!(load(&state, None, BusKind::Audio).is_err());
-        before(&state, "component.terminate", "component.destroyed");
-        if split {
-            before(&state, "controller.terminate", "controller.destroyed");
+        state.edit_on_load.store(true, Ordering::SeqCst);
+        state
+            .restart_on_load
+            .store(RESTART_PARAM_VALUES_CHANGED, Ordering::SeqCst);
+        let saved = Vst3SavedState {
+            component: vec![51, 204],
+            controller: None,
+        };
+        let loaded = load(&state, Some(&saved), BusKind::Audio).expect("loads");
+        let parts = unsafe { loaded.finish(48_000, 256, true) };
+        for (i, want) in [51.0f32 / 255.0, 204.0 / 255.0].into_iter().enumerate() {
+            let control = &parts.controls[i];
+            assert!((control.value.get() - want).abs() < 1e-6, "split={split}");
+            assert_eq!(parts.params.delivered(i), Some(control.value.get()));
+            assert!(!control.is_automation_overridden(), "split={split} {i}");
+            assert_ne!(control.value.get(), 0.5, "not the default");
         }
-        assert!(state.all_released(), "split={split}: {:?}", state.calls());
+        drop(parts);
+        assert!(state.all_released());
     }
+}
+
+/// C6: restarts a plugin raises while loading (JUCE does, from `setState`
+/// and `setActive`) leave no cycle for the first frame to run: the bits a
+/// deactivate/activate cycle covers are cleared, the ones the main thread
+/// handles for free stay.
+#[test]
+fn restart_bits_raised_during_bring_up_are_cleared_when_a_cycle_covers_them() {
+    let handler_flags = |parts: &Vst3Parts| {
+        let handler = unsafe { &*(parts.gui.host_handler_ptr as *const HostComponentHandlerObj) };
+        handler.restart_flags.load(Ordering::SeqCst)
+    };
+    let state = FakeState::new(FakeConfig {
+        split: false,
+        audio_in: true,
+    });
+    state.restart_on_load.store(
+        RESTART_LATENCY_CHANGED | RESTART_IO_CHANGED | RESTART_RELOAD_COMPONENT,
+        Ordering::SeqCst,
+    );
+    let saved = Vst3SavedState {
+        component: vec![1, 2],
+        controller: None,
+    };
+    let loaded = load(&state, Some(&saved), BusKind::Audio).expect("loads");
+    let parts = unsafe { loaded.finish(48_000, 256, true) };
+    assert_eq!(handler_flags(&parts), 0);
+    assert_eq!(parts.gui.readouts().attention_pending(), 0);
+    drop(parts);
+
+    let state = FakeState::new(FakeConfig {
+        split: false,
+        audio_in: true,
+    });
+    state.restart_on_load.store(
+        RESTART_LATENCY_CHANGED | RESTART_PARAM_VALUES_CHANGED,
+        Ordering::SeqCst,
+    );
+    let loaded = load(&state, Some(&saved), BusKind::Audio).expect("loads");
+    let parts = unsafe { loaded.finish(48_000, 256, true) };
+    assert_eq!(handler_flags(&parts), RESTART_PARAM_VALUES_CHANGED);
+    assert_ne!(
+        parts.gui.readouts().attention_pending() & crate::plugin_readouts::ATTENTION_RESTART,
+        0
+    );
+}
+
+/// C4: the processor stops, then deactivates, before its controller is
+/// disconnected and terminated, and the component is terminated last,
+/// which is the order the structure (audio half, then GUI half) can
+/// actually produce.
+#[test]
+fn teardown_stops_the_processor_before_the_controller_goes() {
+    let state = FakeState::new(FakeConfig {
+        split: true,
+        audio_in: true,
+    });
+    bring_up_and_drop(&state, None, BusKind::Audio);
+    let stop = last(&state, "processor.setProcessing(0)");
+    let deactivate = last(&state, "component.setActive(0)");
+    assert!(stop < deactivate);
+    assert!(deactivate < state.position("controller.disconnect"));
+    before(&state, "controller.disconnect", "controller.terminate");
+    before(&state, "controller.terminate", "component.terminate");
+    before(&state, "component.terminate", "component.destroyed");
+    assert_eq!(state.count("component.setActive(0)"), 1, "once, idempotent");
+    assert!(state.all_released());
 }

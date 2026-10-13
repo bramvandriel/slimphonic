@@ -84,6 +84,14 @@ impl Drop for Vst3Gui {
         // The controller's teardown; see `VST3_ENTRY_LOCK`. Released before
         // the `core` field drops, which takes it itself.
         let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
+        // The processor stops before its controller goes away. The audio
+        // half drops first (so this is normally the last holder); if it
+        // somehow still lives, it may be processing, so leave it be.
+        if let Some(core) = &self.core {
+            if Arc::strong_count(core) == 1 {
+                core.shutdown_processing();
+            }
+        }
         unsafe {
             if let (Some(cc), Some(comp_c)) =
                 (self.controller_connection, self.component_connection)
@@ -544,47 +552,26 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
     }
 }
 
-/// Shared GUI-hosting bring-up for both `instantiate` and `instantiate_
-/// instrument`, run once the controller (same-object or separate, or
-/// none) is known and its parameter list has been read: connects a
-/// split controller/component pair (`IConnectionPoint`) -- a no-op a
-/// same-object controller's own `queryInterface` simply declines, not a
-/// case this needs to special-case -- installs the host's
-/// `IComponentHandler`, and packages everything `Vst3Gui` needs.
-/// `host_app_ptr` must already be the context both `initialize()` calls
-/// used; `Vst3Gui` becomes its one remaining owner.
+/// Packages a brought-up instance for `Vst3Gui`: the controller, the host
+/// objects `load_from_factory` already wired (handler, connections) and
+/// the editor-side host frame. `host_app_ptr` is the context both
+/// `initialize()` calls used; `Vst3Gui` becomes its one remaining owner.
 pub(super) unsafe fn build_vst3_gui(
     core: Arc<Vst3Core>,
+    wired: WiredHost,
     controller: Option<*mut c_void>,
     controller_is_separate_object: bool,
-    host_app_ptr: *mut c_void,
     param_ids: Vec<u32>,
     controls: Vec<EffectControl>,
     plugin_name: &str,
 ) -> Box<Vst3Gui> {
-    let component_obj = core.component_obj;
-    let mut component_connection = None;
-    let mut controller_connection = None;
-    if let Some(controller_obj) = controller {
-        if let Some(cc) = qi(component_obj, &IID_ICONNECTION_POINT) {
-            if let Some(cn) = qi(controller_obj, &IID_ICONNECTION_POINT) {
-                let cc_vtbl = &*(*(cc as *const *const IConnectionPointVtbl));
-                let cn_vtbl = &*(*(cn as *const *const IConnectionPointVtbl));
-                (cc_vtbl.connect)(cc, cn);
-                (cn_vtbl.connect)(cn, cc);
-                component_connection = Some(cc);
-                controller_connection = Some(cn);
-            } else {
-                release(cc);
-            }
-        }
-    }
-    let readouts: Arc<crate::plugin_readouts::PluginReadouts> = Arc::default();
-    let host_handler_ptr = new_component_handler_raw(readouts.clone(), plugin_name);
-    if let Some(controller_obj) = controller {
-        let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
-        (controller_vtbl.set_component_handler)(controller_obj, host_handler_ptr);
-    }
+    let WiredHost {
+        readouts,
+        handler_ptr: host_handler_ptr,
+        host_app_ptr,
+        component_connection,
+        controller_connection,
+    } = wired;
     let host_frame_ptr = new_host_frame_raw(readouts.clone(), plugin_name);
     let last_synced: Vec<f32> = controls.iter().map(|c| c.value.get()).collect();
     let controller_seen = last_synced.clone();

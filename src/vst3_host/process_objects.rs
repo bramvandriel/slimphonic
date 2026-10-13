@@ -19,8 +19,13 @@ unsafe extern "C" fn pvq_query_interface(
     _iid: *const TUid,
     obj: *mut *mut c_void,
 ) -> TResult {
-    *obj = std::ptr::null_mut();
-    K_NO_INTERFACE
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if obj.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        *obj = std::ptr::null_mut();
+        K_NO_INTERFACE
+    })
 }
 unsafe extern "C" fn pvq_add_ref(_this: *mut c_void) -> u32 {
     1
@@ -29,7 +34,12 @@ unsafe extern "C" fn pvq_release(_this: *mut c_void) -> u32 {
     1
 }
 unsafe extern "C" fn pvq_get_parameter_id(this: *mut c_void) -> u32 {
-    (*(this as *mut ParamValueQueueObj)).param_id
+    clap_abi::ffi_guard(0, || {
+        if this.is_null() {
+            return 0;
+        }
+        (*(this as *mut ParamValueQueueObj)).param_id
+    })
 }
 unsafe extern "C" fn pvq_get_point_count(_this: *mut c_void) -> i32 {
     1
@@ -40,17 +50,19 @@ unsafe extern "C" fn pvq_get_point(
     sample_offset: *mut i32,
     value: *mut f64,
 ) -> TResult {
-    if index != 0 {
-        return K_INVALID_ARGUMENT;
-    }
-    let q = &*(this as *mut ParamValueQueueObj);
-    if !sample_offset.is_null() {
-        *sample_offset = 0;
-    }
-    if !value.is_null() {
-        *value = q.value;
-    }
-    K_RESULT_OK
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if index != 0 || this.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        let q = &*(this as *mut ParamValueQueueObj);
+        if !sample_offset.is_null() {
+            *sample_offset = 0;
+        }
+        if !value.is_null() {
+            *value = q.value;
+        }
+        K_RESULT_OK
+    })
 }
 unsafe extern "C" fn pvq_add_point(
     _this: *mut c_void,
@@ -59,10 +71,12 @@ unsafe extern "C" fn pvq_add_point(
     index: *mut i32,
 ) -> TResult {
     // Plugin -> host direction only; never attached by this host.
-    if !index.is_null() {
-        *index = 0;
-    }
-    K_NOT_IMPLEMENTED
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if !index.is_null() {
+            *index = 0;
+        }
+        K_NOT_IMPLEMENTED
+    })
 }
 
 pub(super) static PARAM_VALUE_QUEUE_VTBL: IParamValueQueueVtbl = IParamValueQueueVtbl {
@@ -86,8 +100,13 @@ unsafe extern "C" fn pc_query_interface(
     _iid: *const TUid,
     obj: *mut *mut c_void,
 ) -> TResult {
-    *obj = std::ptr::null_mut();
-    K_NO_INTERFACE
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if obj.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        *obj = std::ptr::null_mut();
+        K_NO_INTERFACE
+    })
 }
 unsafe extern "C" fn pc_add_ref(_this: *mut c_void) -> u32 {
     1
@@ -96,24 +115,36 @@ unsafe extern "C" fn pc_release(_this: *mut c_void) -> u32 {
     1
 }
 unsafe extern "C" fn pc_get_parameter_count(this: *mut c_void) -> i32 {
-    (*(this as *mut ParamChangesObj)).queues.len() as i32
+    clap_abi::ffi_guard(0, || {
+        if this.is_null() {
+            return 0;
+        }
+        (*(this as *mut ParamChangesObj)).queues.len() as i32
+    })
 }
 unsafe extern "C" fn pc_get_parameter_data(this: *mut c_void, index: i32) -> *mut c_void {
-    let obj = &mut *(this as *mut ParamChangesObj);
-    match obj.queues.get_mut(index as usize) {
-        Some(q) => q as *mut ParamValueQueueObj as *mut c_void,
-        None => std::ptr::null_mut(),
-    }
+    clap_abi::ffi_guard(std::ptr::null_mut(), || {
+        if this.is_null() || index < 0 {
+            return std::ptr::null_mut();
+        }
+        let obj = &mut *(this as *mut ParamChangesObj);
+        match obj.queues.get_mut(index as usize) {
+            Some(q) => q as *mut ParamValueQueueObj as *mut c_void,
+            None => std::ptr::null_mut(),
+        }
+    })
 }
 unsafe extern "C" fn pc_add_parameter_data(
     _this: *mut c_void,
     _id: *const u32,
     index: *mut i32,
 ) -> *mut c_void {
-    if !index.is_null() {
-        *index = -1;
-    }
-    std::ptr::null_mut()
+    clap_abi::ffi_guard(std::ptr::null_mut(), || {
+        if !index.is_null() {
+            *index = -1;
+        }
+        std::ptr::null_mut()
+    })
 }
 
 pub(super) static PARAM_CHANGES_VTBL: IParameterChangesVtbl = IParameterChangesVtbl {
@@ -135,6 +166,17 @@ pub(super) struct MemBStreamObj {
     pub(super) vtbl: *const IBStreamVtbl,
     pub(super) data: Vec<u8>,
     pub(super) pos: usize,
+}
+
+impl MemBStreamObj {
+    /// A stream over `data`, positioned at 0: each state call gets a fresh one.
+    pub(super) fn new(data: Vec<u8>) -> Self {
+        Self {
+            vtbl: &MEM_BSTREAM_VTBL,
+            data,
+            pos: 0,
+        }
+    }
 }
 
 unsafe extern "C" fn bs_query_interface(
@@ -269,8 +311,13 @@ unsafe extern "C" fn el_query_interface(
     _iid: *const TUid,
     obj: *mut *mut c_void,
 ) -> TResult {
-    *obj = std::ptr::null_mut();
-    K_NO_INTERFACE
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
+        if obj.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        *obj = std::ptr::null_mut();
+        K_NO_INTERFACE
+    })
 }
 unsafe extern "C" fn el_add_ref(_this: *mut c_void) -> u32 {
     1
@@ -279,10 +326,18 @@ unsafe extern "C" fn el_release(_this: *mut c_void) -> u32 {
     1
 }
 unsafe extern "C" fn el_get_event_count(this: *mut c_void) -> i32 {
-    (*(this as *mut EventListObj)).notes.len() as i32
+    clap_abi::ffi_guard(0, || {
+        if this.is_null() {
+            return 0;
+        }
+        (*(this as *mut EventListObj)).notes.len() as i32
+    })
 }
 unsafe extern "C" fn el_get_event(this: *mut c_void, index: i32, out: *mut Event) -> TResult {
-    if out.is_null() {
+    clap_abi::ffi_guard(K_INTERNAL_ERROR, || el_get_event_body(this, index, out))
+}
+unsafe fn el_get_event_body(this: *mut c_void, index: i32, out: *mut Event) -> TResult {
+    if out.is_null() || this.is_null() || index < 0 {
         return K_INVALID_ARGUMENT;
     }
     let obj = &*(this as *mut EventListObj);
