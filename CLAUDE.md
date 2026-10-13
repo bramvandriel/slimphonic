@@ -659,7 +659,10 @@ mechanism (see `plans/D.Automation.md` for the full design):
   controller mirror (`last_synced`, plus `controller_seen` for what the
   controller reported back) and pushes a host write the controller
   hasn't had yet to it instead; VST3's `ParamMirror` stays in its audio
-  half.
+  half. A project save first makes pending values reach the plugin through
+  `param_mirror::ParamDeliveryGate` (request/ack, same 50 ms timeout; the
+  audio half acknowledges from `process`, or without a call when the plugin
+  is bypassed or inactive), CLAP and VST3 alike.
   LADSPA has no GUI at all, so nothing to poll.
 - **Clip-bound** (`midi_clip::MidiAutomationLane`): a MIDI clip's own
   automation (Pitch Bend / Mod Wheel / a specific CC number, picked from

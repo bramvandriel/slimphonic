@@ -1448,6 +1448,7 @@ fn fake_core() -> (Arc<Vst3Core>, &'static FakeProcessor) {
         processor_vtbl: &FAKE_PROCESSOR_VTBL,
         stereo_in: true,
         lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
+        param_delivery: Default::default(),
         _lib: Arc::new(LeakedLibrary::new(lib)),
     });
     (core, processor)

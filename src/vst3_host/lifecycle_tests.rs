@@ -3,6 +3,7 @@
 
 use super::fake_plugin::{load, FakeConfig, FakeState};
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// An effect audio half around the fake, with the GUI half kept alive
 /// beside it (as a track holds both).
@@ -119,4 +120,115 @@ fn an_instrument_whose_reactivation_is_refused_is_silent_and_recovers() {
     let after_warm_up = state.count("processor.process");
     instrument.render(&mut out, 2, 44_100, 1.0, 1.0, &transport);
     assert_eq!(state.count("processor.process"), after_warm_up + 1);
+}
+
+// ---- E7: a save waits for pending param values ---------------------------
+
+/// What `getState` returned, as the value the fake's `process` applied.
+fn saved_value(gui: &Vst3Gui) -> Option<f64> {
+    let bytes = gui.get_component_state()?;
+    Some(f64::from_le_bytes(bytes.try_into().ok()?))
+}
+
+/// Runs `block` on a stand-in audio thread (a heartbeat bump per call)
+/// while `f` runs on this one.
+fn with_audio_thread<T: Send + 'static, R>(
+    mut audio: T,
+    block: impl Fn(&mut T) + Send + 'static,
+    f: impl FnOnce(&std::sync::atomic::AtomicU64) -> R,
+) -> R {
+    let heartbeat = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = {
+        let (heartbeat, stop) = (heartbeat.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                block(&mut audio);
+                heartbeat.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        })
+    };
+    let result = f(&heartbeat);
+    stop.store(true, Ordering::Relaxed);
+    thread.join().unwrap();
+    result
+}
+
+/// A param changed just before a save is in the saved state, not the stale
+/// one: the save waited for the next block to deliver it.
+#[test]
+fn a_save_holds_the_delivered_value_not_the_stale_one() {
+    let state = FakeState::new(config(true));
+    let loaded = load(&state, None, BusKind::Audio).expect("the fake loads");
+    let parts = unsafe { loaded.finish(48_000, 256, true) };
+    let controls = parts.controls.clone();
+    let effect = Vst3Effect::assemble(
+        parts.core,
+        None,
+        48_000,
+        256,
+        true,
+        parts.param_ids,
+        parts.params,
+    );
+    let gui = parts.gui;
+    assert_eq!(saved_value(&gui), None, "nothing delivered yet");
+    controls[0].value.set(0.625);
+    let saved = with_audio_thread(
+        effect,
+        |e| {
+            let mut block = vec![0.0f32; 64 * 2];
+            e.process(&mut block, 2, 48_000);
+        },
+        |heartbeat| {
+            assert!(gui.await_param_delivery(heartbeat), "acknowledged in time");
+            saved_value(&gui)
+        },
+    );
+    assert_eq!(saved, Some(0.625));
+}
+
+/// A slot the host may not call acknowledges without being called: a
+/// bypassed one (never processed, only visited) and an inactive one.
+#[test]
+fn a_slot_that_may_not_be_called_acknowledges_without_a_call() {
+    let state = FakeState::new(config(true));
+    let (mut effect, gui) = fake_effect(&state);
+    let processes = state.count("processor.process");
+    // Bypassed: the chain visits instead of processing.
+    let request = gui_request(&effect);
+    effect.deliver_requested_params();
+    assert_eq!(effect.core.param_delivery.acknowledged(), request);
+    // Inactive: process itself acknowledges.
+    state.set_fail("component.setActive(1)");
+    assert!(!effect.reactivate(44_100));
+    let request = gui_request(&effect);
+    let mut block = vec![0.5f32; 64 * 2];
+    effect.process(&mut block, 2, 44_100);
+    assert_eq!(effect.core.param_delivery.acknowledged(), request);
+    assert_eq!(state.count("processor.process"), processes, "never called");
+    drop(gui);
+}
+
+fn gui_request(effect: &Vst3Effect) -> u64 {
+    effect.core.param_delivery.request_delivery()
+}
+
+/// No allocation on the audio side of the handshake (the fake's own call
+/// log allocates, so `process` is not inside the count).
+#[test]
+fn the_audio_side_of_the_handshake_does_not_allocate() {
+    let state = FakeState::new(config(true));
+    let (mut effect, _gui) = fake_effect(&state);
+    let (allocs, frees) = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for _ in 0..100 {
+        effect.core.param_delivery.request_delivery();
+        effect.deliver_requested_params();
+    }
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs);
+    assert_eq!(alloc_counter::thread_free_count(), frees);
 }

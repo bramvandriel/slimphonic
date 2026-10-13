@@ -65,9 +65,9 @@ impl Effect for ClapEffect {
         // Every visit, so a suspend for a restart is acknowledged even
         // with nothing to deliver.
         let may_call = self.may_call_plugin();
-        let request = self.core.flush_request.load(Ordering::Acquire);
+        let request = self.core.param_delivery.requested();
         let forced = self.core.host_data.flush_forced.load(Ordering::Acquire);
-        if request != self.core.flush_ack.load(Ordering::Relaxed) || forced {
+        if self.core.param_delivery.is_pending() || forced {
             // Stopped, the values stay pending; the request is still
             // acknowledged so a save doesn't wait out its timeout.
             if may_call {
@@ -154,7 +154,7 @@ impl Effect for ClapEffect {
         self.pending_events.clear();
         // Read before the atomics, so a save's request covers every host
         // change made before it (see `ClapMainThread::await_param_delivery`).
-        let flush_request = self.core.flush_request.load(Ordering::Acquire);
+        let flush_request = self.core.param_delivery.requested();
         push_param_changes(
             &mut self.pending_events,
             &self.core.param_ids,

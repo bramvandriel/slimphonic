@@ -324,7 +324,8 @@ impl SlimphonicApp {
                     .map(SavedInstrumentState::Clap)
             }
             InstrumentSlot::Vst3(_) => {
-                crate::app_project_io::vst3_instrument_saved_state(&track.track)
+                let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
+                crate::app_project_io::vst3_instrument_saved_state(&track.track, heartbeat)
                     .map(SavedInstrumentState::Vst3)
             }
         }

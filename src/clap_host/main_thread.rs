@@ -71,11 +71,6 @@ impl Drop for ClapMainThread {
 pub(crate) static ALL_RESCANS_LOGGED: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// How long a save waits for the audio thread to deliver pending param
-/// changes (`ClapMainThread::await_param_delivery`): a few blocks even at
-/// the largest buffer size.
-const PARAM_DELIVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// How often `ClapMainThread::latency_if_due` re-queries a plugin that
 /// didn't announce a change: the bundled EQ and Saturation change latency
 /// with a parameter without calling `latency.changed`.
@@ -512,16 +507,9 @@ impl ClapMainThread {
     /// it isn't processed. `false` if it gave up; a save then misses only
     /// changes made in that window, which the host's atomics still hold.
     pub fn await_param_delivery(&self, heartbeat: &AtomicU64) -> bool {
-        if !self.params.any_pending() {
-            return true;
-        }
-        let request = self.core.flush_request.fetch_add(1, Ordering::AcqRel) + 1;
-        crate::audio::wait_while_callback_runs(
-            heartbeat,
-            PARAM_DELIVERY_TIMEOUT,
-            std::time::Duration::from_millis(1),
-            || self.core.flush_ack.load(Ordering::Acquire) >= request,
-        )
+        self.core
+            .param_delivery
+            .await_delivery(self.params.any_pending(), heartbeat)
     }
 
     /// The plugin's full `clap.state` blob, for project save. Pending host

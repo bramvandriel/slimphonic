@@ -447,8 +447,26 @@ unsafe extern "C" fn proc_set_processing(this: *mut c_void, on: TBool) -> TResul
         .state
         .call(&format!("processor.setProcessing({on})"))
 }
-unsafe extern "C" fn proc_process(this: *mut c_void, _: *mut ProcessData) -> TResult {
-    obj(this, PROCESSOR_OFFSET).state.call("processor.process")
+/// Applies the block's parameter changes the way a plugin whose state is
+/// its parameters does: the last point of a queue becomes the state
+/// `getState` returns (the value's eight little-endian bytes).
+unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> TResult {
+    let state = &obj(this, PROCESSOR_OFFSET).state;
+    let changes = (*data).input_parameter_changes;
+    if !changes.is_null() {
+        let vtbl = &**(changes as *const *const IParameterChangesVtbl);
+        for i in 0..(vtbl.get_parameter_count)(changes) {
+            let queue = (vtbl.get_parameter_data)(changes, i);
+            let queue_vtbl = &**(queue as *const *const IParamValueQueueVtbl);
+            let points = (queue_vtbl.get_point_count)(queue);
+            if points > 0 {
+                let (mut offset, mut value) = (0, 0.0);
+                (queue_vtbl.get_point)(queue, points - 1, &mut offset, &mut value);
+                *state.component_state.lock().unwrap() = value.to_le_bytes().to_vec();
+            }
+        }
+    }
+    state.call("processor.process")
 }
 unsafe extern "C" fn proc_tail(_: *mut c_void) -> u32 {
     0

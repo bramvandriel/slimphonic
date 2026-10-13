@@ -38,7 +38,7 @@ pub struct Vst3Effect {
     /// `None` once taken. Before `core`, so an untaken GUI releases the
     /// controller before the component goes.
     gui: Option<Box<Vst3Gui>>,
-    core: Arc<Vst3Core>,
+    pub(super) core: Arc<Vst3Core>,
     sample_rate: f64,
     max_block: usize,
     stereo_in: bool,
@@ -116,13 +116,23 @@ impl Effect for Vst3Effect {
         self.core.reactivate(sample_rate, self.max_block)
     }
 
+    fn deliver_requested_params(&mut self) {
+        // Not processed this block (bypassed, or the plugin is inactive):
+        // no call goes in, so acknowledge and leave the values pending.
+        self.core
+            .param_delivery
+            .acknowledge(self.core.param_delivery.requested());
+    }
+
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
         if channels == 0 {
             return;
         }
         // Inactive after a refused reactivation: the input passes dry and
         // nothing is queued, delivered or committed.
+        let delivery_request = self.core.param_delivery.requested();
         if !self.core.may_call_plugin() {
+            self.core.param_delivery.acknowledge(delivery_request);
             return;
         }
         let frame_count = (buffer.len() / channels).min(self.max_block);
@@ -185,6 +195,7 @@ impl Effect for Vst3Effect {
 
         unsafe { self.core.process(&mut data) };
         self.params.commit(&mut self.in_flight);
+        self.core.param_delivery.acknowledge(delivery_request);
 
         for frame in 0..frame_count {
             let base = frame * channels;

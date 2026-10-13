@@ -540,6 +540,7 @@ impl LoadedVst3 {
             processor_vtbl: self.processor_vtbl,
             stereo_in,
             lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
+            param_delivery: Default::default(),
             _lib: self.lib,
         });
         core.warm_up(sample_rate, max_block);

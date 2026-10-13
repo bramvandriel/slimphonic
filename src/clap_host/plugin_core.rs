@@ -163,11 +163,10 @@ pub(crate) struct ClapPluginCore {
     /// `request_restart`'s handshake with the audio half; see `restart.rs`.
     pub(super) restart: super::restart::RestartHandshake,
     /// A save's request that every host-side param change reach the
-    /// plugin (`ClapMainThread::await_param_delivery`): bumped by the main
-    /// thread, and stored into `flush_ack` by the audio half once a block
-    /// delivered everything pending when it read the request.
-    pub(super) flush_request: AtomicU64,
-    pub(super) flush_ack: AtomicU64,
+    /// plugin (`ClapMainThread::await_param_delivery`); the audio half
+    /// acknowledges once a block delivered everything pending when it
+    /// read the request.
+    pub(super) param_delivery: crate::param_mirror::ParamDeliveryGate,
     /// The port buffers the load's warm-up block used, for the audio half
     /// to take (`take_ports`) before the core is shared.
     initial_ports: Option<PortBuffers>,
@@ -398,17 +397,15 @@ impl ClapPluginCore {
         unsafe { std::ptr::addr_of_mut!((*self.gui_host.get()).run_loop) }
     }
 
-    /// Latest-wins `flush_ack` from the audio half; `request` is what it
-    /// read from `flush_request` before building that block's events.
+    /// Latest-wins ack from the audio half; `request` is what it
+    /// read from `param_delivery.requested()` before building that block's events.
     /// Also ends a plugin's `request_flush`: a `process` or `flush` call
     /// just served it.
     pub(super) fn acknowledge_flush(&self, request: u64) {
         if self.host_data.flush_forced.load(Ordering::Relaxed) {
             self.host_data.flush_forced.store(false, Ordering::Release);
         }
-        if self.flush_ack.load(Ordering::Relaxed) != request {
-            self.flush_ack.store(request, Ordering::Release);
-        }
+        self.param_delivery.acknowledge(request);
     }
 
     /// Runs `load` (a host-initiated `clap.state.load`) with the plugin's
@@ -797,8 +794,7 @@ pub(super) unsafe fn create_and_activate(
         max_block,
         default_stereo_output: false,
         restart: Default::default(),
-        flush_request: AtomicU64::new(0),
-        flush_ack: AtomicU64::new(0),
+        param_delivery: Default::default(),
         #[cfg(test)]
         warm_ups: Default::default(),
         initial_ports: None,

@@ -71,6 +71,11 @@ pub(crate) struct Vst3Core {
     /// `shutdown_processing` idempotent (the GUI half runs it before it
     /// terminates the controller, and the core's own drop runs it again).
     pub(super) lifecycle: crate::plugin_lifecycle::PluginLifecycle,
+    /// A save's request that pending host param changes reach the
+    /// processor (`Vst3Gui::await_param_delivery`); the audio half
+    /// acknowledges from `process`, or without a call when it may not make
+    /// one.
+    pub(super) param_delivery: crate::param_mirror::ParamDeliveryGate,
     /// Kept alive for the instance's lifetime; never read after load.
     pub(super) _lib: Arc<LeakedLibrary>,
 }

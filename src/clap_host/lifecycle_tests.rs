@@ -64,15 +64,11 @@ fn a_refused_reactivation_stops_param_flushes_and_skips_deactivate() {
 
     // Processing: a delivery request flushes.
     controls[0].value.set(0.25);
-    let request =
-        |e: &mut Box<dyn Effect>| as_clap(e).core.flush_request.fetch_add(1, Ordering::AcqRel) + 1;
+    let request = |e: &mut Box<dyn Effect>| as_clap(e).core.param_delivery.request_delivery();
     let r = request(&mut effect);
     effect.deliver_requested_params();
     assert_eq!(state.flushes.load(Ordering::Relaxed), 1);
-    assert_eq!(
-        as_clap(&mut effect).core.flush_ack.load(Ordering::Acquire),
-        r
-    );
+    assert_eq!(as_clap(&mut effect).core.param_delivery.acknowledged(), r);
 
     state.fail_activate.store(true, Ordering::Relaxed);
     assert!(!effect.reactivate(48_000), "the plugin refused");
@@ -88,7 +84,7 @@ fn a_refused_reactivation_stops_param_flushes_and_skips_deactivate() {
         "no flush on an inactive plugin"
     );
     assert_eq!(
-        as_clap(&mut effect).core.flush_ack.load(Ordering::Acquire),
+        as_clap(&mut effect).core.param_delivery.acknowledged(),
         r,
         "the request is still acknowledged"
     );

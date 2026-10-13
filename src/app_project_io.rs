@@ -74,7 +74,15 @@ fn load_vst3_saved_state(
 /// if any), read through its `Vst3Gui` alone: no audio lock is held, so
 /// the callback keeps processing while the plugin serializes. `None` when
 /// the plugin declined `getState` outright (no component state to save).
-fn vst3_saved_state(gui: &crate::vst3_host::Vst3Gui) -> Option<crate::vst3_host::Vst3SavedState> {
+fn vst3_saved_state(
+    gui: &crate::vst3_host::Vst3Gui,
+    heartbeat: Option<&std::sync::atomic::AtomicU64>,
+) -> Option<crate::vst3_host::Vst3SavedState> {
+    // Pending host param changes reach the processor first, as for CLAP;
+    // with no stream there is no audio thread to deliver them.
+    if let Some(heartbeat) = heartbeat {
+        gui.await_param_delivery(heartbeat);
+    }
     Some(crate::vst3_host::Vst3SavedState {
         component: gui.get_component_state()?,
         controller: gui.get_controller_state(),
@@ -84,16 +92,26 @@ fn vst3_saved_state(gui: &crate::vst3_host::Vst3Gui) -> Option<crate::vst3_host:
 /// `vst3_saved_state` for a track's VST3 instrument.
 pub(crate) fn vst3_instrument_saved_state(
     handle: &crate::audio::TrackHandle,
+    heartbeat: Option<&std::sync::atomic::AtomicU64>,
 ) -> Option<crate::vst3_host::Vst3SavedState> {
     handle
-        .with_native_gui_mut(|gui| gui.as_vst3_gui_mut().and_then(|g| vst3_saved_state(g)))
+        .with_native_gui_mut(|gui| {
+            gui.as_vst3_gui_mut()
+                .and_then(|g| vst3_saved_state(g, heartbeat))
+        })
         .flatten()
 }
 
 /// `vst3_saved_state` for a VST3 effect slot.
-fn vst3_effect_saved_state(slot: &effects::EffectSlot) -> Option<crate::vst3_host::Vst3SavedState> {
-    slot.with_native_gui_mut(|gui| gui.as_vst3_gui_mut().and_then(|g| vst3_saved_state(g)))
-        .flatten()
+fn vst3_effect_saved_state(
+    slot: &effects::EffectSlot,
+    heartbeat: Option<&std::sync::atomic::AtomicU64>,
+) -> Option<crate::vst3_host::Vst3SavedState> {
+    slot.with_native_gui_mut(|gui| {
+        gui.as_vst3_gui_mut()
+            .and_then(|g| vst3_saved_state(g, heartbeat))
+    })
+    .flatten()
 }
 
 /// Writes a plugin's saved state to `<project>/plugins/<file_name>`,
@@ -1054,10 +1072,11 @@ impl SlimphonicApp {
                             }
                         }
                         effects::EffectSource::Vst3 { so_path, class_id } => {
-                            let state_path = vst3_effect_saved_state(slot).and_then(|state| {
-                                let file_name = format!("effect_{}.vst3state", slot.id);
-                                write_vst3_saved_state(&dir, &file_name, &state)
-                            });
+                            let state_path =
+                                vst3_effect_saved_state(slot, heartbeat).and_then(|state| {
+                                    let file_name = format!("effect_{}.vst3state", slot.id);
+                                    write_vst3_saved_state(&dir, &file_name, &state)
+                                });
                             project::EffectSlotData::Vst3 {
                                 so_path: so_path.display().to_string(),
                                 class_id: *class_id,
@@ -1129,10 +1148,11 @@ impl SlimphonicApp {
                     ),
                 },
                 InstrumentSlot::Vst3(handle) => {
-                    let state_path = vst3_instrument_saved_state(&track.track).and_then(|state| {
-                        let file_name = format!("track_{}.vst3state", track.id);
-                        write_vst3_saved_state(&dir, &file_name, &state)
-                    });
+                    let state_path =
+                        vst3_instrument_saved_state(&track.track, heartbeat).and_then(|state| {
+                            let file_name = format!("track_{}.vst3state", track.id);
+                            write_vst3_saved_state(&dir, &file_name, &state)
+                        });
                     project::InstrumentData::Vst3 {
                         so_path: handle.so_path.display().to_string(),
                         class_id: handle.class_id,

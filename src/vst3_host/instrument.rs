@@ -227,7 +227,9 @@ impl Instrument for Vst3Instrument {
         }
         // Inactive after a refused reactivation: silent, and what was
         // queued for it is dropped rather than piling up.
+        let delivery_request = self.core.param_delivery.requested();
         if !self.core.may_call_plugin() {
+            self.core.param_delivery.acknowledge(delivery_request);
             self.pending_notes.clear();
             self.pending_pitch_bend = None;
             return;
@@ -308,6 +310,7 @@ impl Instrument for Vst3Instrument {
 
         unsafe { self.core.process(&mut data) };
         self.params.commit(&mut self.in_flight);
+        self.core.param_delivery.acknowledge(delivery_request);
 
         for frame in 0..frame_count {
             let base = frame * out_channels;
@@ -328,6 +331,13 @@ impl Instrument for Vst3Instrument {
                 *c += mono;
             }
         }
+    }
+
+    fn deliver_requested_params(&mut self) {
+        // As `Vst3Effect::deliver_requested_params`.
+        self.core
+            .param_delivery
+            .acknowledge(self.core.param_delivery.requested());
     }
 
     fn reset(&mut self) {

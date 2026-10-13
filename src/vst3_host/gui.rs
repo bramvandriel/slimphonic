@@ -319,6 +319,15 @@ impl Vst3Gui {
     /// `IComponent::getState`, `[main-thread]`, allowed while the audio
     /// thread processes; takes no audio lock. `None` when the plugin
     /// declines (or in a synthetic test GUI).
+    pub(crate) fn await_param_delivery(&self, heartbeat: &std::sync::atomic::AtomicU64) -> bool {
+        // The audio half's mirror is the only judge of "pending" and it
+        // isn't reachable here, so always ask: one block's wait.
+        self.core
+            .as_ref()
+            .is_none_or(|core| core.param_delivery.await_delivery(true, heartbeat))
+    }
+
+    /// See `get_component_state`.
     pub(crate) fn get_component_state(&self) -> Option<Vec<u8>> {
         self.core.as_ref()?.get_component_state()
     }

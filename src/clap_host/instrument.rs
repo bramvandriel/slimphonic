@@ -198,9 +198,9 @@ impl crate::instrument::Instrument for ClapInstrument {
         // Every visit, so a suspend for a restart is acknowledged even
         // with nothing to deliver.
         let may_call = self.may_call_plugin();
-        let request = self.core.flush_request.load(Ordering::Acquire);
+        let request = self.core.param_delivery.requested();
         let forced = self.core.host_data.flush_forced.load(Ordering::Acquire);
-        if request != self.core.flush_ack.load(Ordering::Relaxed) || forced {
+        if self.core.param_delivery.is_pending() || forced {
             // Stopped, the values stay pending; the request is still
             // acknowledged so a save doesn't wait out its timeout.
             if may_call {
@@ -252,7 +252,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         // applied when that note-on is processed. Notes/MIDI follow,
         // sorted by their own sample offsets. The flush request is read
         // before the atomics; see `ClapEffect::process_with_sidechain`.
-        let flush_request = self.core.flush_request.load(Ordering::Acquire);
+        let flush_request = self.core.param_delivery.requested();
         push_param_changes(
             &mut self.pending_events,
             &self.core.param_ids,
