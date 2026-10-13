@@ -1087,16 +1087,14 @@ unsafe extern "C" fn vec_ostream_write(
 /// so the bar fields follow that, not the musical meter. The loop runs
 /// from beat 0 to `loop_length_beats`; 0 means the engine isn't looping.
 pub(super) fn transport_event(transport: &crate::instrument::TransportInfo) -> ClapEventTransport {
-    let bar_beats = transport.time_sig_num.max(1) as f64;
-    let bar = (transport.song_pos_beats / bar_beats).floor();
-    let looping = transport.loop_length_beats > 0.0;
+    let m = transport.musical_fields();
     let mut flags = CLAP_TRANSPORT_HAS_TEMPO
         | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
         | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
     for (on, flag) in [
-        (transport.playing, CLAP_TRANSPORT_IS_PLAYING),
-        (transport.recording, CLAP_TRANSPORT_IS_RECORDING),
-        (looping, CLAP_TRANSPORT_IS_LOOP_ACTIVE),
+        (m.playing, CLAP_TRANSPORT_IS_PLAYING),
+        (m.recording, CLAP_TRANSPORT_IS_RECORDING),
+        (m.looping, CLAP_TRANSPORT_IS_LOOP_ACTIVE),
     ] {
         if on {
             flags |= flag;
@@ -1111,17 +1109,17 @@ pub(super) fn transport_event(transport: &crate::instrument::TransportInfo) -> C
             flags: 0,
         },
         flags,
-        song_pos_beats: (transport.song_pos_beats * CLAP_BEATTIME_FACTOR) as i64,
+        song_pos_beats: (m.song_pos_beats * CLAP_BEATTIME_FACTOR) as i64,
         song_pos_seconds: 0,
-        tempo: transport.tempo_bpm as f64,
+        tempo: m.tempo_bpm,
         tempo_inc: 0.0,
         loop_start_beats: 0,
-        loop_end_beats: (transport.loop_length_beats * CLAP_BEATTIME_FACTOR) as i64,
+        loop_end_beats: (m.loop_end_beats * CLAP_BEATTIME_FACTOR) as i64,
         loop_start_seconds: 0,
         loop_end_seconds: 0,
-        bar_start: (bar * bar_beats * CLAP_BEATTIME_FACTOR) as i64,
-        bar_number: bar as i32,
-        tsig_num: transport.time_sig_num.min(u16::MAX as u32) as u16,
-        tsig_denom: transport.time_sig_den.min(u16::MAX as u32) as u16,
+        bar_start: (m.bar_start_beats * CLAP_BEATTIME_FACTOR) as i64,
+        bar_number: m.bar_number as i32,
+        tsig_num: m.time_sig_num.min(u16::MAX as u32) as u16,
+        tsig_denom: m.time_sig_den.min(u16::MAX as u32) as u16,
     }
 }

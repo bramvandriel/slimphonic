@@ -1346,7 +1346,13 @@ fn mix_callback(
     shared.preview.process_into(output, out_channels);
 
     let frame_count = output.len() / out_channels;
-    let clock = begin_block(shared, &mut scratch.routing, sample_rate, frame_count);
+    let clock = begin_block(
+        shared,
+        &mut scratch.routing,
+        sample_rate,
+        frame_count,
+        scratch.next_out_frame,
+    );
     shared.transport_stamps.publish_block(
         scratch.next_out_frame,
         frame_count as u64,
@@ -1468,6 +1474,7 @@ fn begin_block(
     routing_scratch: &mut RoutingScratch,
     sample_rate: u32,
     frame_count: usize,
+    out_frame: u64,
 ) -> BlockClock {
     let EngineShared {
         playing,
@@ -1557,6 +1564,9 @@ fn begin_block(
         // The engine always loops over the song's length.
         loop_length_beats: loop_length_beats.get().max(1.0) as f64,
         recording: recording.load(Ordering::Relaxed),
+        playhead_samples: effective_base,
+        frame_clock: out_frame,
+        system_time_ns: 0,
     };
     BlockClock {
         frame_count,

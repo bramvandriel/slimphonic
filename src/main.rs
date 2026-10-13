@@ -78,6 +78,7 @@ mod thread_pool;
 mod track_hierarchy;
 mod track_layout;
 mod track_selection;
+mod transport_fields;
 mod ui;
 mod vst3_host;
 mod waveform_overview;

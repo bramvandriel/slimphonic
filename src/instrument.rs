@@ -12,6 +12,15 @@ pub struct TransportInfo {
     pub loop_length_beats: f64,
     /// A take is being recorded.
     pub recording: bool,
+    /// Song position in samples at the start of this block (what
+    /// `song_pos_beats` is in beats; follows seeks and loop wraps).
+    pub playhead_samples: u64,
+    /// The engine's monotonic output frame at the start of this block; never
+    /// rewinds, so a plugin has a continuous clock across seeks and loops.
+    pub frame_clock: u64,
+    /// Wall-clock nanoseconds when the block's first frame is heard; 0 when
+    /// unknown.
+    pub system_time_ns: i64,
 }
 
 /// Anything that can be plugged into a track's instrument slot. Every
