@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// An effect audio half around the fake, with the GUI half kept alive
 /// beside it (as a track holds both).
-fn fake_effect(state: &Arc<FakeState>) -> (Vst3Effect, Box<Vst3Gui>) {
+pub(super) fn fake_effect(state: &Arc<FakeState>) -> (Vst3Effect, Box<Vst3Gui>) {
     let loaded = load(state, None, BusKind::Audio).expect("the fake loads");
     let parts = unsafe { loaded.finish(48_000, 256, true) };
     let effect = Vst3Effect::assemble(
@@ -22,7 +22,7 @@ fn fake_effect(state: &Arc<FakeState>) -> (Vst3Effect, Box<Vst3Gui>) {
     (effect, parts.gui)
 }
 
-fn fake_instrument(state: &Arc<FakeState>) -> (Vst3Instrument, Box<Vst3Gui>) {
+pub(super) fn fake_instrument(state: &Arc<FakeState>) -> (Vst3Instrument, Box<Vst3Gui>) {
     let loaded = load(state, None, BusKind::Event).expect("the fake loads");
     let parts = unsafe { loaded.finish(48_000, 256, false) };
     let instrument = Vst3Instrument::assemble(
@@ -39,7 +39,7 @@ fn fake_instrument(state: &Arc<FakeState>) -> (Vst3Instrument, Box<Vst3Gui>) {
     (instrument, parts.gui)
 }
 
-fn config(audio_in: bool) -> FakeConfig {
+pub(super) fn config(audio_in: bool) -> FakeConfig {
     FakeConfig {
         split: false,
         audio_in,
@@ -125,7 +125,7 @@ fn an_instrument_whose_reactivation_is_refused_is_silent_and_recovers() {
 // ---- E7: a save waits for pending param values ---------------------------
 
 /// What `getState` returned, as the value the fake's `process` applied.
-fn saved_value(gui: &Vst3Gui) -> Option<f64> {
+pub(super) fn saved_value(gui: &Vst3Gui) -> Option<f64> {
     let bytes = gui.get_component_state()?;
     Some(f64::from_le_bytes(bytes.try_into().ok()?))
 }

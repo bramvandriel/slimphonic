@@ -784,6 +784,20 @@ impl TrackHandle {
             .flatten()
     }
 
+    /// A VST3 instrument's pending host-side param changes, delivered by a
+    /// zero-sample flush for a save with no stream running.
+    pub fn flush_vst3_instrument_offline(&self) {
+        let _ = crate::audio_role::run_as_audio_role(|| {
+            let mut guard = self.instrument.try_lock_audio().ok()?;
+            guard
+                .as_mut()?
+                .as_any_mut()
+                .downcast_mut::<crate::vst3_host::Vst3Instrument>()?
+                .flush_pending_params_offline();
+            Some(())
+        });
+    }
+
     /// Runs `f` on the CLAP instrument's main-thread half, if there is one.
     /// Never touches `instrument`.
     pub fn with_clap_main_thread<R>(

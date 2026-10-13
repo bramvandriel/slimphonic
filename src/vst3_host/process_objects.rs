@@ -422,3 +422,113 @@ pub(super) fn push_param_changes(
         }
     });
 }
+
+/// The `ProcessContext` a block carries, from the same `MusicalFields` the
+/// CLAP transport event reads (a bar is `time_sig_num` engine beats, which
+/// are the quarter notes the format counts in). `playhead_samples` is the
+/// song position in samples; `continuousTimeSamples` is the engine's
+/// never-rewinding frame clock. `systemTime` is set only when the engine
+/// supplies one (`system_time_ns` != 0; it doesn't yet), with its valid
+/// flag. Pure arithmetic, no allocation.
+pub(super) fn process_context(
+    transport: &TransportInfo,
+    playhead_samples: u64,
+    sample_rate: f64,
+) -> ProcessContext {
+    let m = transport.musical_fields();
+    let mut state = PROCESS_CONTEXT_PROJECT_TIME_MUSIC_VALID
+        | PROCESS_CONTEXT_BAR_POSITION_VALID
+        | PROCESS_CONTEXT_CONT_TIME_VALID;
+    for (on, flag) in [
+        (m.playing, PROCESS_CONTEXT_PLAYING),
+        (m.recording, PROCESS_CONTEXT_RECORDING),
+        (
+            m.looping,
+            PROCESS_CONTEXT_CYCLE_ACTIVE | PROCESS_CONTEXT_CYCLE_VALID,
+        ),
+        (m.tempo_bpm > 0.0, PROCESS_CONTEXT_TEMPO_VALID),
+        (
+            m.time_sig_num > 0 && m.time_sig_den > 0,
+            PROCESS_CONTEXT_TIME_SIG_VALID,
+        ),
+        (m.system_time_ns != 0, PROCESS_CONTEXT_SYSTEM_TIME_VALID),
+    ] {
+        if on {
+            state |= flag;
+        }
+    }
+    ProcessContext {
+        state,
+        sample_rate,
+        project_time_samples: playhead_samples as i64,
+        system_time: m.system_time_ns,
+        continuous_time_samples: m.frame_clock as i64,
+        project_time_music: m.song_pos_beats,
+        bar_position_music: m.bar_start_beats,
+        cycle_start_music: m.loop_start_beats,
+        cycle_end_music: m.loop_end_beats,
+        tempo: m.tempo_bpm,
+        time_sig_numerator: m.time_sig_num.min(i32::MAX as u32) as i32,
+        time_sig_denominator: m.time_sig_den.min(i32::MAX as u32) as i32,
+        ..Default::default()
+    }
+}
+
+/// A zero-sample `process` that hands the plugin its pending param changes
+/// when no audio block does (a bypassed slot, a muted track, a save with no
+/// stream). Both bus lists point at real `AudioBusBuffers` with zero
+/// channels, and every list is non-null (StyleGuideAndTips section 12:
+/// u-he's plugins read `inputs[0]` whatever `numInputs` says). Does nothing
+/// while the plugin may not be called; commits and acknowledges the way a
+/// real block does. Audio role only.
+pub(super) fn flush_params(
+    core: &Vst3Core,
+    changes: &mut ParamChangesObj,
+    events: &mut EventListObj,
+    param_ids: &[u32],
+    params: &ParamMirror,
+    in_flight: &mut InFlight,
+    sample_rate: f64,
+) {
+    let request = core.param_delivery.requested();
+    if !core.may_call_plugin() {
+        core.param_delivery.acknowledge(request);
+        return;
+    }
+    push_param_changes(changes, param_ids, params, in_flight);
+    if !changes.queues.is_empty() {
+        let mut no_channels: [*mut f32; 1] = [std::ptr::null_mut()];
+        let mut in_bus = AudioBusBuffers {
+            num_channels: 0,
+            silence_flags: 0,
+            channel_buffers32: no_channels.as_mut_ptr(),
+        };
+        let mut out_bus = AudioBusBuffers {
+            num_channels: 0,
+            silence_flags: 0,
+            channel_buffers32: no_channels.as_mut_ptr(),
+        };
+        let mut ctx = ProcessContext {
+            sample_rate,
+            ..Default::default()
+        };
+        events.notes.clear();
+        let mut data = ProcessData {
+            process_mode: 0,
+            symbolic_sample_size: SAMPLE_SIZE_32,
+            num_samples: 0,
+            num_inputs: 0,
+            num_outputs: 0,
+            inputs: &mut in_bus,
+            outputs: &mut out_bus,
+            input_parameter_changes: changes as *mut ParamChangesObj as *mut c_void,
+            output_parameter_changes: std::ptr::null_mut(),
+            input_events: events as *mut EventListObj as *mut c_void,
+            output_events: std::ptr::null_mut(),
+            process_context: &mut ctx,
+        };
+        unsafe { core.process(&mut data) };
+    }
+    params.commit(in_flight);
+    core.param_delivery.acknowledge(request);
+}

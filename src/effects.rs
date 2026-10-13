@@ -800,6 +800,21 @@ impl EffectSlot {
             .flatten()
     }
 
+    /// A VST3 effect's pending host-side param changes, delivered by a
+    /// zero-sample flush for a save with no stream running (what
+    /// `save_clap_state`'s `None` branch does for CLAP). A busy processor
+    /// (something renders it after all) skips it.
+    pub fn flush_vst3_params_offline(&self) {
+        let _ = crate::audio_role::run_as_audio_role(|| {
+            let mut guard = self.processor.try_lock_audio().ok()?;
+            guard
+                .as_any_mut()
+                .downcast_mut::<crate::vst3_host::Vst3Effect>()?
+                .flush_pending_params_offline();
+            Some(())
+        });
+    }
+
     /// Main thread, once per frame: see `NativeGui::latency_if_due`.
     pub fn refresh_latency(&self) {
         if let Some(latency) = self

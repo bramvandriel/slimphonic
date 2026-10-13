@@ -58,6 +58,9 @@ pub struct Vst3Effect {
     /// null (StyleGuideAndTips section 12; u-he's plugins read it
     /// unchecked).
     no_events: Box<EventListObj>,
+    /// This block's transport (`set_transport`); sent with every block,
+    /// stopped or not.
+    ctx: ProcessContext,
 }
 
 // `ParamChangesObj` holds raw vtable pointers; it is only touched by
@@ -98,7 +101,30 @@ impl Vst3Effect {
                 vtbl: &EVENT_LIST_VTBL,
                 notes: Vec::new(),
             }),
+            ctx: ProcessContext {
+                sample_rate: sample_rate as f64,
+                ..Default::default()
+            },
         }
+    }
+
+    /// Delivers every pending host-side param change now, for a save with
+    /// no stream running. Call only as the audio role (`run_as_audio_role`),
+    /// holding this half's lock, so nothing else processes the plugin.
+    pub(crate) fn flush_pending_params_offline(&mut self) {
+        self.flush_pending_params();
+    }
+
+    fn flush_pending_params(&mut self) {
+        flush_params(
+            &self.core,
+            &mut self.param_changes,
+            &mut self.no_events,
+            &self.param_ids,
+            &self.params,
+            &mut self.in_flight,
+            self.sample_rate,
+        );
     }
 
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
@@ -116,12 +142,14 @@ impl Effect for Vst3Effect {
         self.core.reactivate(sample_rate, self.max_block)
     }
 
+    fn set_transport(&mut self, transport: &TransportInfo, playhead_samples: u64) {
+        self.ctx = process_context(transport, playhead_samples, self.sample_rate);
+    }
+
     fn deliver_requested_params(&mut self) {
-        // Not processed this block (bypassed, or the plugin is inactive):
-        // no call goes in, so acknowledge and leave the values pending.
-        self.core
-            .param_delivery
-            .acknowledge(self.core.param_delivery.requested());
+        // Not processed this block (bypassed): a zero-sample flush carries
+        // the pending values; an inactive plugin is not called at all.
+        self.flush_pending_params();
     }
 
     fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
@@ -170,10 +198,7 @@ impl Effect for Vst3Effect {
             silence_flags: 0,
             channel_buffers32: out_ptrs.as_mut_ptr(),
         };
-        let mut ctx = ProcessContext {
-            sample_rate: self.sample_rate,
-            ..Default::default()
-        };
+        self.ctx.sample_rate = self.sample_rate;
 
         let mut data = ProcessData {
             process_mode: 0,
@@ -190,7 +215,7 @@ impl Effect for Vst3Effect {
             output_parameter_changes: std::ptr::null_mut(),
             input_events: self.no_events.as_mut() as *mut EventListObj as *mut c_void,
             output_events: std::ptr::null_mut(),
-            process_context: &mut ctx,
+            process_context: &mut self.ctx,
         };
 
         unsafe { self.core.process(&mut data) };

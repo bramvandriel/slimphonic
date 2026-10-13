@@ -38,6 +38,20 @@ pub(super) struct FakeConfig {
     pub audio_in: bool,
 }
 
+/// What one `process` call carried.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ProcessSeen {
+    pub num_samples: i32,
+    pub num_inputs: i32,
+    pub num_outputs: i32,
+    /// The bus lists and the context were non-null.
+    pub lists_non_null: bool,
+    /// Channels of `inputs[0]` / `outputs[0]`, read whatever the counts say.
+    pub in0_channels: i32,
+    pub out0_channels: i32,
+    pub context: Option<ProcessContext>,
+}
+
 #[derive(Default)]
 pub(super) struct FakeState {
     /// `"<object>.<call>"` per call, in order. Objects: `factory`,
@@ -62,6 +76,11 @@ pub(super) struct FakeState {
     /// flags, and during `setState` also a `beginEdit` on the first param.
     pub restart_on_load: AtomicI32,
     pub edit_on_load: AtomicBool,
+    /// Every `process` the plugin got, in order (a test reads them).
+    pub processes: Mutex<Vec<ProcessSeen>>,
+    /// Makes `process` do nothing at all (no log, no record, no
+    /// allocation), so a test can count the host's own allocations.
+    pub quiet: AtomicBool,
     split: bool,
     audio_in: bool,
 }
@@ -452,6 +471,30 @@ unsafe extern "C" fn proc_set_processing(this: *mut c_void, on: TBool) -> TResul
 /// `getState` returns (the value's eight little-endian bytes).
 unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> TResult {
     let state = &obj(this, PROCESSOR_OFFSET).state;
+    if state.quiet.load(Ordering::Relaxed) {
+        return 0;
+    }
+    {
+        let d = &*data;
+        let lists_non_null = !d.inputs.is_null()
+            && !d.outputs.is_null()
+            && !d.input_parameter_changes.is_null()
+            && !d.input_events.is_null();
+        let (in0, out0) = if lists_non_null {
+            ((*d.inputs).num_channels, (*d.outputs).num_channels)
+        } else {
+            (-1, -1)
+        };
+        state.processes.lock().unwrap().push(ProcessSeen {
+            num_samples: d.num_samples,
+            num_inputs: d.num_inputs,
+            num_outputs: d.num_outputs,
+            lists_non_null,
+            in0_channels: in0,
+            out0_channels: out0,
+            context: d.process_context.as_ref().copied(),
+        });
+    }
     let changes = (*data).input_parameter_changes;
     if !changes.is_null() {
         let vtbl = &**(changes as *const *const IParameterChangesVtbl);

@@ -142,7 +142,13 @@ instead of SDK crates) exist specifically to keep that true.
     with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
     trait line above it, the param delivery (`param_mirror.rs`) and the
     library opener (`plugin_library.rs`). Hosts both effects and instruments (note-on/
-    off, pitch bend via `IMidiMapping`), same-or-split processor/
+    off, pitch bend via `IMidiMapping`), a `ProcessContext` every block
+    (`process_objects::process_context`, from the same `TransportInfo::
+    musical_fields` CLAP's transport event reads: tempo, signature, project
+    time in samples and quarters, bar position, cycle, playing/recording/
+    cycle flags; no `systemTime` yet), a zero-sample param flush (zero-
+    channel, never-null buses) for a bypassed or muted slot and for a save
+    with no stream, same-or-split processor/
     controller classes, one main stereo bus. Bring-up
     (`load_from_factory`) follows the spec's order: component and
     controller `initialize`, the component handler installed and a split

@@ -150,6 +150,23 @@ impl Vst3Instrument {
 }
 
 impl Vst3Instrument {
+    /// See `Vst3Effect::flush_pending_params_offline`.
+    pub(crate) fn flush_pending_params_offline(&mut self) {
+        self.flush_pending_params();
+    }
+
+    fn flush_pending_params(&mut self) {
+        flush_params(
+            &self.core,
+            &mut self.param_changes,
+            &mut self.event_list,
+            &self.param_ids,
+            &self.params,
+            &mut self.in_flight,
+            self.sample_rate,
+        );
+    }
+
     fn queue_note(&mut self, offset: u32, note: u8, velocity: u8, is_on: bool) {
         let seq = self.pending_notes.len() as u32;
         self.pending_notes.push(QueuedNote {
@@ -220,7 +237,7 @@ impl Instrument for Vst3Instrument {
         _sample_rate: u32,
         gain_l: f32,
         gain_r: f32,
-        _transport: &TransportInfo,
+        transport: &TransportInfo,
     ) {
         if out_channels == 0 {
             return;
@@ -285,10 +302,7 @@ impl Instrument for Vst3Instrument {
             silence_flags: 3,
             channel_buffers32: in_ptrs.as_mut_ptr(),
         };
-        let mut ctx = ProcessContext {
-            sample_rate: self.sample_rate,
-            ..Default::default()
-        };
+        let mut ctx = process_context(transport, transport.playhead_samples, self.sample_rate);
 
         let mut data = ProcessData {
             process_mode: 0,
@@ -335,9 +349,7 @@ impl Instrument for Vst3Instrument {
 
     fn deliver_requested_params(&mut self) {
         // As `Vst3Effect::deliver_requested_params`.
-        self.core
-            .param_delivery
-            .acknowledge(self.core.param_delivery.requested());
+        self.flush_pending_params();
     }
 
     fn reset(&mut self) {

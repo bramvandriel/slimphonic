@@ -234,7 +234,7 @@ pub struct AudioBusBuffers {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, Clone, Copy, Debug, PartialEq)]
 pub struct ProcessContext {
     pub state: u32,
     pub sample_rate: f64,
@@ -259,9 +259,17 @@ pub struct ProcessContext {
     pub samples_to_next_clock: i32,
 }
 
+// `ProcessContext::State` bits (`ivstprocesscontext.h`).
 pub const PROCESS_CONTEXT_PLAYING: u32 = 1 << 1;
+pub const PROCESS_CONTEXT_CYCLE_ACTIVE: u32 = 1 << 2;
+pub const PROCESS_CONTEXT_RECORDING: u32 = 1 << 3;
+pub const PROCESS_CONTEXT_SYSTEM_TIME_VALID: u32 = 1 << 8;
+pub const PROCESS_CONTEXT_PROJECT_TIME_MUSIC_VALID: u32 = 1 << 9;
 pub const PROCESS_CONTEXT_TEMPO_VALID: u32 = 1 << 10;
+pub const PROCESS_CONTEXT_BAR_POSITION_VALID: u32 = 1 << 11;
+pub const PROCESS_CONTEXT_CYCLE_VALID: u32 = 1 << 12;
 pub const PROCESS_CONTEXT_TIME_SIG_VALID: u32 = 1 << 13;
+pub const PROCESS_CONTEXT_CONT_TIME_VALID: u32 = 1 << 17;
 
 #[repr(C)]
 pub struct ProcessData {

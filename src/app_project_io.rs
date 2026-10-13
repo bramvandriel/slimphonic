@@ -94,6 +94,9 @@ pub(crate) fn vst3_instrument_saved_state(
     handle: &crate::audio::TrackHandle,
     heartbeat: Option<&std::sync::atomic::AtomicU64>,
 ) -> Option<crate::vst3_host::Vst3SavedState> {
+    if heartbeat.is_none() {
+        handle.flush_vst3_instrument_offline();
+    }
     handle
         .with_native_gui_mut(|gui| {
             gui.as_vst3_gui_mut()
@@ -107,6 +110,9 @@ fn vst3_effect_saved_state(
     slot: &effects::EffectSlot,
     heartbeat: Option<&std::sync::atomic::AtomicU64>,
 ) -> Option<crate::vst3_host::Vst3SavedState> {
+    if heartbeat.is_none() {
+        slot.flush_vst3_params_offline();
+    }
     slot.with_native_gui_mut(|gui| {
         gui.as_vst3_gui_mut()
             .and_then(|g| vst3_saved_state(g, heartbeat))

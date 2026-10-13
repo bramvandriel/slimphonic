@@ -128,6 +128,8 @@ mod fake_plugin;
 mod host_object_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod transport_tests;
 
 #[cfg(test)]
 mod surge_xt_hosting_tests {
