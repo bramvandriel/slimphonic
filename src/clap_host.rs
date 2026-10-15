@@ -988,7 +988,7 @@ mod save_flush_tests {
             let state = slot.save_clap_state(None).expect("Gate has clap.state");
             return (threshold_in(&state, threshold), wanted);
         };
-        slot.bypassed.store(bypassed, Ordering::Relaxed);
+        slot.set_bypassed(bypassed);
         let chain = EffectChain::new();
         chain.edit(|slots| slots.push(slot.clone()));
         let heartbeat = AtomicU64::new(0);

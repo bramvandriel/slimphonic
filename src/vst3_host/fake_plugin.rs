@@ -177,6 +177,17 @@ pub(super) struct FakeState {
     /// not), and how many of those calls the host refused.
     pub out_points: Mutex<Vec<(u32, i32, f64)>>,
     pub out_refused: AtomicUsize,
+    /// Per parameter (by index): its `stepCount`, flags added to
+    /// `param_flags`, and `unitId`. A parameter past the list has none.
+    pub param_presentation: Mutex<Vec<(i32, i32, i32)>>,
+    /// The units `IUnitInfo` lists, as (id, parent id, name); the
+    /// controller offers `IUnitInfo` only when there are some.
+    pub units: Mutex<Vec<(i32, i32, &'static str)>>,
+    /// `getParamStringByValue` answers "<id>=<value, 2 decimals>" and
+    /// `getParamValueByString` reads that back; otherwise neither is
+    /// implemented. Calls of the first are counted.
+    pub value_text: AtomicBool,
+    pub text_queries: AtomicUsize,
     split: bool,
 }
 
@@ -287,6 +298,7 @@ struct FakeObj {
     controller: *const IEditControllerVtbl,
     connection: *const IConnectionPointVtbl,
     midi_mapping: *const IMidiMappingVtbl,
+    unit_info: *const IUnitInfoVtbl,
     role: Role,
     state: Arc<FakeState>,
 }
@@ -295,6 +307,7 @@ const PROCESSOR_OFFSET: usize = std::mem::offset_of!(FakeObj, processor);
 const CONTROLLER_OFFSET: usize = std::mem::offset_of!(FakeObj, controller);
 const CONNECTION_OFFSET: usize = std::mem::offset_of!(FakeObj, connection);
 const MIDI_MAPPING_OFFSET: usize = std::mem::offset_of!(FakeObj, midi_mapping);
+const UNIT_INFO_OFFSET: usize = std::mem::offset_of!(FakeObj, unit_info);
 
 unsafe fn obj<'a>(this: *mut c_void, offset: usize) -> &'a FakeObj {
     &*((this as *mut u8).sub(offset) as *const FakeObj)
@@ -325,6 +338,7 @@ fn new_obj(state: &Arc<FakeState>, role: Role) -> *mut c_void {
         controller: &CONTROLLER_VTBL,
         connection: &CONNECTION_VTBL,
         midi_mapping: &MIDI_MAPPING_VTBL,
+        unit_info: &UNIT_INFO_VTBL,
         role,
         state: state.clone(),
     });
@@ -375,6 +389,11 @@ unsafe fn query(
         Some(field(CONNECTION_OFFSET))
     } else if want == IID_IMIDI_MAPPING && o.has_controller() {
         Some(field(MIDI_MAPPING_OFFSET))
+    } else if want == IID_IUNIT_INFO
+        && o.has_controller()
+        && !o.state.units.lock().unwrap().is_empty()
+    {
+        Some(field(UNIT_INFO_OFFSET))
     } else {
         None
     };
@@ -413,6 +432,7 @@ unknown_fns!(proc_qi, proc_add_ref, proc_release, PROCESSOR_OFFSET);
 unknown_fns!(ctrl_qi, ctrl_add_ref, ctrl_release, CONTROLLER_OFFSET);
 unknown_fns!(conn_qi, conn_add_ref, conn_release, CONNECTION_OFFSET);
 unknown_fns!(mm_qi, mm_add_ref, mm_release, MIDI_MAPPING_OFFSET);
+unknown_fns!(ui_qi, ui_add_ref, ui_release, UNIT_INFO_OFFSET);
 
 // ---- IMidiMapping -------------------------------------------------------
 
@@ -442,6 +462,95 @@ static MIDI_MAPPING_VTBL: IMidiMappingVtbl = IMidiMappingVtbl {
     add_ref: mm_add_ref,
     release: mm_release,
     get_midi_controller_assignment: mm_assignment,
+};
+
+// ---- IUnitInfo ----------------------------------------------------------
+
+unsafe extern "C" fn ui_count(this: *mut c_void) -> i32 {
+    obj(this, UNIT_INFO_OFFSET)
+        .state
+        .units
+        .lock()
+        .unwrap()
+        .len() as i32
+}
+unsafe extern "C" fn ui_info(this: *mut c_void, index: i32, info: *mut UnitInfo) -> TResult {
+    let units = obj(this, UNIT_INFO_OFFSET).state.units.lock().unwrap();
+    let Some(&(id, parent, name)) = units.get(index as usize) else {
+        return K_INVALID_ARGUMENT;
+    };
+    (*info).id = id;
+    (*info).parent_unit_id = parent;
+    write_char16(name, (*info).name.as_mut_ptr(), STRING128_LEN);
+    K_RESULT_OK
+}
+unsafe extern "C" fn ui_none_i32(_: *mut c_void) -> i32 {
+    0
+}
+unsafe extern "C" fn ui_unused_list_info(_: *mut c_void, _: i32, _: *mut c_void) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn ui_unused_name(_: *mut c_void, _: i32, _: i32, _: *mut Char16) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn ui_unused_info(
+    _: *mut c_void,
+    _: i32,
+    _: i32,
+    _: *const u8,
+    _: *mut Char16,
+) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn ui_unused_has_pitch(_: *mut c_void, _: i32, _: i32) -> TResult {
+    K_RESULT_FALSE
+}
+unsafe extern "C" fn ui_unused_pitch(
+    _: *mut c_void,
+    _: i32,
+    _: i32,
+    _: i16,
+    _: *mut Char16,
+) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn ui_unused_select(_: *mut c_void, _: i32) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn ui_unused_by_bus(
+    _: *mut c_void,
+    _: i32,
+    _: i32,
+    _: i32,
+    _: i32,
+    _: *mut i32,
+) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn ui_unused_program_data(
+    _: *mut c_void,
+    _: i32,
+    _: i32,
+    _: *mut c_void,
+) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+static UNIT_INFO_VTBL: IUnitInfoVtbl = IUnitInfoVtbl {
+    query_interface: ui_qi,
+    add_ref: ui_add_ref,
+    release: ui_release,
+    get_unit_count: ui_count,
+    get_unit_info: ui_info,
+    get_program_list_count: ui_none_i32,
+    get_program_list_info: ui_unused_list_info,
+    get_program_name: ui_unused_name,
+    get_program_info: ui_unused_info,
+    has_program_pitch_names: ui_unused_has_pitch,
+    get_program_pitch_name: ui_unused_pitch,
+    get_selected_unit: ui_none_i32,
+    select_unit: ui_unused_select,
+    get_unit_by_bus: ui_unused_by_bus,
+    set_unit_program_data: ui_unused_program_data,
 };
 
 /// Everything `stream` (a host `IBStream`) holds, from its start.
@@ -932,24 +1041,52 @@ unsafe extern "C" fn ctrl_param_info(
         *slot = c;
     }
     (*info).default_normalized_value = 0.5;
-    (*info).flags = state.param_flags.load(Ordering::SeqCst);
+    let (step_count, flags, unit_id) = state
+        .param_presentation
+        .lock()
+        .unwrap()
+        .get(index as usize)
+        .copied()
+        .unwrap_or_default();
+    (*info).step_count = step_count;
+    (*info).unit_id = unit_id;
+    (*info).flags = state.param_flags.load(Ordering::SeqCst) | flags;
     K_RESULT_OK
 }
 unsafe extern "C" fn ctrl_string_by_value(
-    _: *mut c_void,
-    _: u32,
-    _: f64,
-    _: *mut Char16,
+    this: *mut c_void,
+    id: u32,
+    value: f64,
+    out: *mut Char16,
 ) -> TResult {
-    K_NOT_IMPLEMENTED
+    let state = ctrl_state(this);
+    if !state.value_text.load(Ordering::SeqCst) {
+        return K_NOT_IMPLEMENTED;
+    }
+    state.text_queries.fetch_add(1, Ordering::SeqCst);
+    write_char16(&format!("{id}={value:.2}"), out, STRING128_LEN);
+    K_RESULT_OK
 }
 unsafe extern "C" fn ctrl_value_by_string(
-    _: *mut c_void,
-    _: u32,
-    _: *mut Char16,
-    _: *mut f64,
+    this: *mut c_void,
+    id: u32,
+    text: *mut Char16,
+    value: *mut f64,
 ) -> TResult {
-    K_NOT_IMPLEMENTED
+    if !ctrl_state(this).value_text.load(Ordering::SeqCst) {
+        return K_NOT_IMPLEMENTED;
+    }
+    let text = char16_to_string(std::slice::from_raw_parts(text, STRING128_LEN));
+    match text
+        .strip_prefix(&format!("{id}="))
+        .and_then(|v| v.parse::<f64>().ok())
+    {
+        Some(v) => {
+            *value = v;
+            K_RESULT_OK
+        }
+        None => K_RESULT_FALSE,
+    }
 }
 unsafe extern "C" fn ctrl_identity(_: *mut c_void, _: u32, v: f64) -> f64 {
     v

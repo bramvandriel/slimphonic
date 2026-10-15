@@ -230,15 +230,29 @@ fn test_note_button(ui: &mut egui::Ui, track: &crate::audio::TrackHandle, held: 
     }
 }
 
-/// Runs a closure on a plugin's CLAP main-thread half, if it has one.
-type MainThreadCall<'a> = &'a dyn Fn(&mut dyn FnMut(&mut crate::clap_host::ClapMainThread));
+/// Runs a closure on a plugin's main-thread half (`NativeGui`: CLAP or
+/// VST3), if it has one.
+type MainThreadCall<'a> = &'a dyn Fn(&mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui));
 
-/// A generic panel row's reach into its plugin's CLAP main-thread half:
-/// the control's index (its identity, mapped to the real id through
-/// `param_id_at_index`), the call, and whether the plugin offers a
+/// Runs `f` on the CLAP main-thread half behind `call_main`, if it is one:
+/// what only CLAP offers (`clap.context-menu`).
+fn with_clap_main(
+    call_main: MainThreadCall,
+    f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread),
+) {
+    call_main(&mut |gui| {
+        if let Some(main) = gui.as_clap_main_mut() {
+            f(main);
+        }
+    });
+}
+
+/// A generic panel row's reach into its plugin's main-thread half, either
+/// format: the control's index (its identity), the call (the value's text
+/// both ways, `NativeGui::param_text`), and whether the plugin offers a
 /// `clap.context-menu`.
 #[derive(Clone, Copy)]
-struct ClapRow<'a> {
+struct PluginRow<'a> {
     index: usize,
     call_main: MainThreadCall<'a>,
     context_menu: bool,
@@ -290,19 +304,29 @@ pub(crate) struct RowRects {
 
 /// A generic panel's row for `control`: its name left-aligned (truncated to the room
 /// left), the widget its flags call for (`row_kind`) in a fixed column flush right,
-/// committed as a user edit (drag edges latch it user-controlled). With `clap`, a stepped
-/// or read-only value shows the plugin's `value_to_text`, and a right-click on the row,
+/// committed as a user edit (drag edges latch it user-controlled). With `plugin`, a value
+/// shows as the plugin's own text when it gives one (`NativeGui::param_text`), a typed
+/// value is read by the plugin (`param_value_from_text`), and a right-click on the row,
 /// its name or its widget shows the plugin's `clap.context-menu` for the param.
 fn generic_control_row(
     ui: &mut egui::Ui,
     control: &effects::EffectControl,
-    clap: Option<ClapRow>,
+    plugin: Option<PluginRow>,
 ) -> RowRects {
     let text_of = |value: f32| -> Option<String> {
-        let clap = clap?;
+        let plugin = plugin?;
         let mut text = None;
-        (clap.call_main)(&mut |m| text = m.param_text(clap.index, value));
+        (plugin.call_main)(&mut |gui| text = gui.param_text(plugin.index, value));
         text
+    };
+    let value_of = |text: &str| -> Option<f64> {
+        let mut value = None;
+        if let Some(plugin) = plugin {
+            (plugin.call_main)(&mut |gui| {
+                value = gui.param_value_from_text(plugin.index, text);
+            });
+        }
+        value.map(f64::from).or_else(|| text.trim().parse().ok())
     };
     let row = ui.horizontal(|ui| {
         let height = ui.spacing().interact_size.y;
@@ -323,7 +347,8 @@ fn generic_control_row(
         let before = control.value.get();
         let mut value = before;
         let (min, max) = (control.min(), control.max());
-        let kind = row_kind(control.flags());
+        let meta = control.meta();
+        let kind = row_kind(meta.flags);
         // Sliders start at the column's left edge, so every rail starts at the same x;
         // a readout or a toggle sits at its right edge, under the values.
         let layout = match kind {
@@ -336,17 +361,38 @@ fn generic_control_row(
             ui.spacing_mut().interact_size.x = GENERIC_VALUE_WIDTH;
             match kind {
                 RowKind::Slider => {
-                    let slider = ui.add(egui::Slider::new(&mut value, min..=max));
+                    let mut slider = egui::Slider::new(&mut value, min..=max);
+                    // The plugin's own text when it has one ("440 Hz"; a VST3 value is
+                    // otherwise a bare 0..1), else egui's number.
+                    if text_of(before).is_some() {
+                        slider = slider
+                            .custom_formatter(|v, _| {
+                                text_of(v as f32).unwrap_or_else(|| format!("{v:.3}"))
+                            })
+                            .custom_parser(value_of);
+                    }
+                    let slider = ui.add(slider);
                     commit_control_edit(control, &slider, before, value);
                     slider
                 }
                 RowKind::Stepped => {
+                    let step = meta.step_size(min, max);
                     let slider = ui.add(
                         egui::Slider::new(&mut value, min..=max)
-                            .step_by(1.0)
+                            .step_by(step as f64)
                             .custom_formatter(|v, _| {
-                                text_of(v as f32).unwrap_or_else(|| format!("{}", v.round()))
-                            }),
+                                text_of(v as f32).unwrap_or_else(|| {
+                                    // The step's number: counted from the range's start
+                                    // when the range is cut into steps.
+                                    let at = if meta.step_count > 0 {
+                                        (v - min as f64) / step as f64
+                                    } else {
+                                        v
+                                    };
+                                    format!("{}", at.round())
+                                })
+                            })
+                            .custom_parser(value_of),
                     );
                     commit_control_edit(control, &slider, before, value);
                     slider
@@ -355,10 +401,10 @@ fn generic_control_row(
                     ui.label(text_of(before).unwrap_or_else(|| format!("{before:.3}")))
                 }
                 RowKind::Bypass => {
-                    let bypassed = before > min;
+                    let bypassed = control.is_on();
                     let radio = bypass_radio(ui, bypassed);
                     if radio.clicked() {
-                        parameters::apply_user_edit(control, if bypassed { min } else { max });
+                        parameters::apply_user_edit(control, control.on_value(!bypassed));
                     }
                     radio
                 }
@@ -372,10 +418,10 @@ fn generic_control_row(
         ([label, column.inner], rects)
     });
     let ([label, widget], rects) = row.inner;
-    if let Some(clap) = clap.filter(|c| c.context_menu) {
+    if let Some(plugin) = plugin.filter(|p| p.context_menu) {
         // The name and the widget take the pointer over the row itself.
         for response in [&label, &widget, &row.response] {
-            response.context_menu(|ui| clap_param_menu(ui, clap.index, clap.call_main));
+            response.context_menu(|ui| clap_param_menu(ui, plugin.index, plugin.call_main));
         }
     }
     rects
@@ -426,12 +472,12 @@ fn generic_control_list(
             ui.add_space(height);
             return;
         }
-        let clap = call_main.map(|call_main| ClapRow {
+        let plugin = call_main.map(|call_main| PluginRow {
             index: i,
             call_main,
             context_menu,
         });
-        let rects = generic_control_row(ui, &controls[i], clap);
+        let rects = generic_control_row(ui, &controls[i], plugin);
         let drawn_height = ui.cursor().top() - top;
         ui.data_mut(|d| d.insert_temp(height_id, drawn_height));
         drawn.rows.push((i, row_kind(controls[i].flags())));
@@ -474,14 +520,16 @@ fn generic_control_list(
 fn clap_param_menu(ui: &mut egui::Ui, index: usize, call_main: MainThreadCall) {
     let kind = clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_PARAM;
     let mut param_id = None;
-    call_main(&mut |m| param_id = m.param_id_at_index(index));
+    with_clap_main(call_main, &mut |m| param_id = m.param_id_at_index(index));
     let Some(param_id) = param_id else {
         return;
     };
     let mut items = Vec::new();
-    call_main(&mut |m| items = m.context_menu_populate(kind, param_id));
+    with_clap_main(call_main, &mut |m| {
+        items = m.context_menu_populate(kind, param_id)
+    });
     draw_clap_menu_items(ui, &items, |action_id| {
-        call_main(&mut |m| {
+        with_clap_main(call_main, &mut |m| {
             m.context_menu_perform(kind, param_id, action_id);
         });
     });
@@ -490,12 +538,12 @@ fn clap_param_menu(ui: &mut egui::Ui, index: usize, call_main: MainThreadCall) {
 fn clap_global_menu(ui: &mut egui::Ui, call_main: MainThreadCall) {
     let kind = clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL;
     let mut items = Vec::new();
-    call_main(&mut |m| items = m.context_menu_populate(kind, 0));
+    with_clap_main(call_main, &mut |m| items = m.context_menu_populate(kind, 0));
     if items.is_empty() {
         ui.weak("No plugin menu entries.");
     }
     draw_clap_menu_items(ui, &items, |action_id| {
-        call_main(&mut |m| {
+        with_clap_main(call_main, &mut |m| {
             m.context_menu_perform(kind, 0, action_id);
         });
     });
@@ -559,9 +607,9 @@ fn draw_header_controls(
     accent: Option<egui::Color32>,
 ) -> HeaderRects {
     let knob = draw_header_knob(ui, slot, accent);
-    let bypass = bypass_radio(ui, slot.bypassed.load(Ordering::Relaxed));
+    let bypass = bypass_radio(ui, slot.is_bypassed());
     if bypass.clicked() {
-        slot.bypassed.fetch_xor(true, Ordering::Relaxed);
+        slot.toggle_bypass_by_user();
     }
     HeaderRects {
         knob,
@@ -1444,8 +1492,8 @@ fn draw_instrument_panel(
             let menu_supported = track
                 .with_clap_main_thread(|m| m.context_menu_supported())
                 .unwrap_or(false);
-            let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
-                track.with_clap_main_thread(|m| f(m));
+            let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
+                track.with_native_gui_mut(|g| f(g));
             };
             draw_generic_panel(
                 ui,
@@ -1764,8 +1812,8 @@ fn draw_effect_editor_window(
         }
         // The same wrapper bar every editor gets (`wrapper_first_tab`).
         wrapper_bar_panel(ctx, "effect_wrapper_bar").show(ctx, |ui| {
-            let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
-                slot.with_clap_main_thread(|m| f(m));
+            let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
+                slot.with_native_gui_mut(|g| f(g));
             };
             wrapper_bar_global_menu(
                 ui,
@@ -1910,8 +1958,8 @@ fn draw_effect_editor_window(
                             ui.weak("No adjustable parameters.");
                         } else {
                             let call_main =
-                                |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
-                                    slot.with_clap_main_thread(|m| f(m));
+                                |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
+                                    slot.with_native_gui_mut(|g| f(g));
                                 };
                             draw_generic_panel(
                                 ui,
@@ -2322,7 +2370,7 @@ fn draw_effect_chain_ui(
                     let slots: Vec<Arc<effects::EffectSlot>> = chain.snapshot();
                     slot_count = slots.len();
                     for (i, slot) in slots.iter().enumerate() {
-                        let bypassed = slot.bypassed.load(Ordering::Relaxed);
+                        let bypassed = slot.is_bypassed();
                         let slot_size = egui::vec2(EFFECT_SLOT_WIDTH, EFFECT_SLOT_HEIGHT);
                         let slot_rect = egui::Rect::from_min_size(ui.cursor().min, slot_size);
                         // The whole box is the drag source and right-click target,
@@ -3527,8 +3575,8 @@ fn draw_instrument_window(
         // The wrapper bar: `wrapper_first_tab` beside Generic, as in the effect
         // wrapper, or Generic alone for a plugin with neither a GUI nor a panel of ours.
         wrapper_bar_panel(ctx, "instrument_wrapper_bar").show(ctx, |ui| {
-            let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
-                track.track.with_clap_main_thread(|m| f(m));
+            let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
+                track.track.with_native_gui_mut(|g| f(g));
             };
             let menu_supported = track
                 .track
@@ -3665,13 +3713,17 @@ fn draw_instrument_window(
                             viewport_id,
                             &slot_label,
                             |ui| {
+                                let call_main =
+                                    |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
+                                        track_handle.with_native_gui_mut(|g| f(g));
+                                    };
                                 draw_generic_panel(
                                     ui,
                                     &handle.controls,
                                     None,
                                     &facts,
                                     Some((track_handle, test_note_held)),
-                                    None,
+                                    Some(&call_main),
                                     false,
                                 );
                             },
@@ -4502,8 +4554,9 @@ mod generic_control_row_tests {
     use super::*;
     use std::cell::Cell;
 
-    /// Right-clicks a generic row; returns how often it asked the plugin's
-    /// main thread for the param's menu.
+    /// Right-clicks a generic row; returns how often it reached the plugin's
+    /// main thread (the value's text every frame, the param's menu on the
+    /// right-click).
     fn right_click_row(with_menu: bool) -> usize {
         let control = effects::EffectControl::new(
             "Cutoff".to_string(),
@@ -4513,7 +4566,7 @@ mod generic_control_row_tests {
             0.5,
         );
         let calls = Cell::new(0);
-        let call_main = |_: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
+        let call_main = |_: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
             calls.set(calls.get() + 1);
         };
         let ctx = crate::fonts::context();
@@ -4538,12 +4591,12 @@ mod generic_control_row_tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let clap = ClapRow {
+                    let plugin = PluginRow {
                         index: 3,
                         call_main: &call_main,
                         context_menu: with_menu,
                     };
-                    generic_control_row(ui, &control, Some(clap));
+                    generic_control_row(ui, &control, Some(plugin));
                 });
             });
         }
@@ -4554,8 +4607,68 @@ mod generic_control_row_tests {
     /// (a CLAP instrument's too) now gets through the one row widget.
     #[test]
     fn a_right_click_asks_the_plugin_for_the_param_menu() {
-        assert!(right_click_row(true) > 0);
-        assert_eq!(right_click_row(false), 0);
+        assert!(right_click_row(true) > right_click_row(false));
+    }
+
+    /// A stepped VST3 param (normalized 0..1, `stepCount` 4) dragged across
+    /// its slider reaches exactly its five values (the review's C3: a step
+    /// of 1 reached only the ends).
+    #[test]
+    fn a_four_step_param_reaches_all_five_values() {
+        let control = effects::EffectControl::new(
+            "Mode".to_string(),
+            Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
+            0.0,
+            1.0,
+            0.0,
+        )
+        .with_meta(effects::ControlMeta {
+            flags: effects::ControlFlags::from_vst3(vst3_abi::PARAM_CAN_AUTOMATE, 4),
+            step_count: 4,
+            ..Default::default()
+        });
+        let ctx = crate::fonts::context();
+        let frame = |events: Vec<egui::Event>, n: usize| {
+            let input = egui::RawInput {
+                time: Some(n as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            let mut rects = None;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    rects = Some(generic_control_row(ui, &control, None));
+                });
+            });
+            rects.unwrap()
+        };
+        let rail = frame(Vec::new(), 0).widget;
+        let (left, right, y) = (
+            rail.left(),
+            rail.left() + GENERIC_SLIDER_WIDTH,
+            rail.center().y,
+        );
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let start = egui::pos2(left, y);
+        frame(
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+            1,
+        );
+        let mut seen = Vec::new();
+        for i in 0..=40 {
+            let pos = egui::pos2(left + (right - left) * i as f32 / 40.0, y);
+            frame(vec![egui::Event::PointerMoved(pos)], 2 + i);
+            let value = control.value.get();
+            if !seen.contains(&value) {
+                seen.push(value);
+            }
+        }
+        assert_eq!(seen, [0.0, 0.25, 0.5, 0.75, 1.0]);
     }
 }
 
@@ -4630,8 +4743,8 @@ mod generic_control_list_tests {
         main: Option<&RefCell<&mut crate::clap_host::ClapMainThread>>,
         frames: usize,
     ) -> DrawnRows {
-        let call_main = |f: &mut dyn FnMut(&mut crate::clap_host::ClapMainThread)| {
-            f(&mut main.unwrap().borrow_mut());
+        let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
+            f(&mut **main.unwrap().borrow_mut());
         };
         let ctx = crate::fonts::context();
         let mut drawn = DrawnRows::default();
@@ -4977,6 +5090,7 @@ mod header_knob_tests {
         let flagged = |clap_flags| effects::ControlMeta {
             module: Arc::from(""),
             flags: effects::ControlFlags::from_clap(clap_flags),
+            step_count: 0,
         };
         list[0].set_meta(flagged(clap_abi::CLAP_PARAM_IS_READONLY));
         assert_eq!(header_knob_index(&list), Some(2), "the next Mix");
@@ -5161,11 +5275,13 @@ mod generic_panel_tests {
         let controls = named(&["Gain".to_string(), "Program".to_string()]);
         controls[0].set_meta(effects::ControlMeta {
             module: Arc::from(""),
-            flags: effects::ControlFlags::from_vst3(1),
+            flags: effects::ControlFlags::from_vst3(1, 0),
+            step_count: 0,
         });
         controls[1].set_meta(effects::ControlMeta {
             module: Arc::from(""),
-            flags: effects::ControlFlags::from_vst3(1 | 16),
+            flags: effects::ControlFlags::from_vst3(1 | 16, 0),
+            step_count: 0,
         });
         let (drawn, _) = draw(&controls, None, None);
         assert_eq!(drawn.rows, [(0, RowKind::Slider)], "hidden skipped");
@@ -5178,6 +5294,7 @@ mod generic_panel_tests {
         let module = |m: &str| effects::ControlMeta {
             module: Arc::from(m),
             flags: effects::ControlFlags::DEFAULT,
+            step_count: 0,
         };
         controls[1].set_meta(module("Stage"));
         controls[2].set_meta(module("Stage"));
@@ -5500,14 +5617,11 @@ mod wrapper_consistency_tests {
         let before = radios_drawn();
         let rect = header_frames(&slot, None);
         assert!(radios_drawn() > before, "the pane's header draws the radio");
-        assert!(!slot.bypassed.load(Ordering::Relaxed));
+        assert!(!slot.is_bypassed());
         header_frames(&slot, Some(rect.center()));
-        assert!(slot.bypassed.load(Ordering::Relaxed), "a click bypasses");
+        assert!(slot.is_bypassed(), "a click bypasses");
         header_frames(&slot, Some(rect.center()));
-        assert!(
-            !slot.bypassed.load(Ordering::Relaxed),
-            "a second click enables"
-        );
+        assert!(!slot.is_bypassed(), "a second click enables");
     }
 
     struct GenericFrame {
@@ -5641,6 +5755,7 @@ mod wrapper_consistency_tests {
         controls[1].set_meta(effects::ControlMeta {
             module: Arc::from("Stage"),
             flags: effects::ControlFlags::DEFAULT,
+            step_count: 0,
         });
         let frame = generic_frame(&controls);
         let [flat, module] = [frame.drawn.rects[0], frame.drawn.rects[1]];
@@ -5660,6 +5775,7 @@ mod wrapper_consistency_tests {
         controls[1].set_meta(effects::ControlMeta {
             module: Arc::from("Stage"),
             flags: effects::ControlFlags::DEFAULT,
+            step_count: 0,
         });
         let frame = generic_frame(&controls);
         let grey = theme::plain_text_color();
@@ -5897,7 +6013,7 @@ mod mini_curve_slot_tests {
             "underline and curve: {active:?}"
         );
         assert!(active.contains(&knob_accent), "a knob arc: {active:?}");
-        slot.bypassed.store(true, Ordering::Relaxed);
+        slot.set_bypassed(true);
         let bypassed = stroke_colors(&ctx, &chain, accent);
         assert!(
             !bypassed.contains(&accent) && !bypassed.contains(&knob_accent),

@@ -91,24 +91,13 @@ impl MidiMap {
 
 /// JUCE's per-channel controller proxies, "MIDI CC <channel>|<controller>"
 /// (2080 of them on a JUCE instrument that takes MIDI).
-fn is_juce_midi_proxy(name: &str) -> bool {
+pub(super) fn is_juce_midi_proxy(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("MIDI CC ") else {
         return false;
     };
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     rest.split_once('|')
         .is_some_and(|(channel, number)| digits(channel) && digits(number))
-}
-
-/// A `ParameterInfo`'s flags as a control's, with JUCE's MIDI proxies
-/// hidden by name.
-pub(super) fn control_flags(info_flags: i32, name: &str) -> crate::effects::ControlFlags {
-    let flags = crate::effects::ControlFlags::from_vst3(info_flags);
-    if is_juce_midi_proxy(name) {
-        flags.with_hidden()
-    } else {
-        flags
-    }
 }
 
 impl Vst3Gui {
@@ -162,8 +151,6 @@ mod tests {
         ] {
             assert!(!is_juce_midi_proxy(name), "{name}");
         }
-        assert!(control_flags(1, "MIDI CC 3|7").hidden());
-        assert!(!control_flags(1, "Cutoff").hidden());
     }
 
     #[test]

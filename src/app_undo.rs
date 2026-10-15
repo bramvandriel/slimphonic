@@ -774,7 +774,7 @@ fn chain_fingerprint(hasher: &mut impl std::hash::Hasher, chain: &crate::effects
         hasher.write_usize(slots.len());
         for slot in slots {
             slot.source.hash(hasher);
-            hasher.write_u8(slot.bypassed.load(Ordering::Relaxed) as u8);
+            hasher.write_u8(slot.is_bypassed() as u8);
             hasher.write_u64(slot.sidechain_source.load(Ordering::Relaxed));
             hash_plugin_state(hasher, &slot.controls, slot.readouts.state_dirty_epoch());
         }
@@ -980,9 +980,9 @@ mod unsaved_plugin_state_tests {
         a.controls[0].value.set(0.5);
         assert!(!app.has_unsaved_work());
 
-        b.bypassed.store(true, Ordering::Relaxed);
+        b.set_bypassed(true);
         assert!(app.has_unsaved_work(), "a bypass");
-        b.bypassed.store(false, Ordering::Relaxed);
+        b.set_bypassed(false);
         assert!(!app.has_unsaved_work());
 
         chain.edit(|slots| slots.swap(0, 1));
@@ -1005,12 +1005,13 @@ mod unsaved_plugin_state_tests {
                 &clap,
                 crate::effects::ControlFlags::from_clap(clap_abi::CLAP_PARAM_IS_READONLY),
             ),
-            (&vst3, crate::effects::ControlFlags::from_vst3(2)),
+            (&vst3, crate::effects::ControlFlags::from_vst3(2, 0)),
         ] {
             assert!(flags.read_only());
             slot.controls[0].set_meta(crate::effects::ControlMeta {
                 module: Arc::from(""),
                 flags,
+                step_count: 0,
             });
         }
         app.mark_saved();
@@ -1021,6 +1022,7 @@ mod unsaved_plugin_state_tests {
         clap.controls[0].set_meta(crate::effects::ControlMeta {
             module: Arc::from(""),
             flags: crate::effects::ControlFlags::from_clap(0),
+            step_count: 0,
         });
         assert!(app.has_unsaved_work(), "writable again: its value counts");
     }

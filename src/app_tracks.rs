@@ -849,8 +849,7 @@ impl SlimphonicApp {
                     }
                 }
             }
-            slot.bypassed
-                .store(bypassed, std::sync::atomic::Ordering::Relaxed);
+            slot.set_bypassed(bypassed);
         }
         slot
     }
@@ -1505,6 +1504,11 @@ impl SlimphonicApp {
             let indices = self
                 .with_poll_target_clap_main(target, |main| main.apply_param_rescan(controls))
                 .unwrap_or_default();
+            if let ParamPollOwner::TrackEffect { slot, .. }
+            | ParamPollOwner::MasterEffect { slot } = &target.owner
+            {
+                slot.refresh_own_bypass();
+            }
             for index in indices {
                 controls[index].clear_automation_override();
                 cleared.push((owner, index));

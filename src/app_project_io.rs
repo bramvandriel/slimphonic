@@ -1059,7 +1059,7 @@ impl SlimphonicApp {
                         .iter()
                         .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                         .collect();
-                    let bypassed = slot.bypassed.load(std::sync::atomic::Ordering::Relaxed);
+                    let bypassed = slot.is_bypassed();
                     let sidechain_source_track_id =
                         slot.sidechain_source().filter(|&id| has_track(id));
                     match &slot.source {

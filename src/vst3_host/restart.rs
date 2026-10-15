@@ -259,6 +259,9 @@ impl Vst3Gui {
                 }
                 infos.push(info);
             }
+            let units = UnitNames::query(controller);
+            // A title change may come with new value texts.
+            self.param_text.clear();
             for (control, info) in self.controls.iter().zip(&infos) {
                 let default = info.default_normalized_value as f32;
                 let default = if default.is_finite() {
@@ -267,16 +270,7 @@ impl Vst3Gui {
                     control.default()
                 };
                 let name = char16_to_string(&info.title);
-                control.set_info(
-                    &name,
-                    crate::effects::ControlMeta {
-                        flags: control_flags(info.flags, &name),
-                        ..control.meta()
-                    },
-                    0.0,
-                    1.0,
-                    default,
-                );
+                control.set_info(&name, control_meta(info, &name, &units), 0.0, 1.0, default);
             }
         }
         self.hide_midi_targets();
@@ -392,4 +386,4 @@ impl Vst3Gui {
 
 #[cfg(test)]
 #[path = "restart_tests.rs"]
-mod tests;
+pub(super) mod tests;

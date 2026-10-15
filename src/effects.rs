@@ -4,7 +4,7 @@
 
 use crate::lock::{AudioMutex, LockIgnorePoison, WouldBlock};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// `EffectSlot::sidechain_source` sentinel for "none". An atomic (read
@@ -298,24 +298,25 @@ impl ControlFlags {
         )
     }
 
-    /// From a VST3 `ParameterInfo.flags` word (kCanAutomate 1, kIsReadOnly 2,
-    /// kIsWrapAround 4, kIsHidden 16, kIsBypass 1 << 16). Step counts are
-    /// left alone: VST3 values are normalized, so a stepped slider would
-    /// need the step count mapped onto 0..1.
-    pub fn from_vst3(flags: i32) -> Self {
+    /// From a VST3 `ParameterInfo`'s flags and step count: a step count
+    /// makes it stepped (1 is a toggle), `kIsList` an enum, and a program
+    /// change is hidden (it switches presets, not a sound). The step count
+    /// itself goes in `ControlMeta::step_count`.
+    pub fn from_vst3(flags: i32, step_count: i32) -> Self {
+        use vst3_abi::*;
         let table = [
-            (16, Self::HIDDEN),
-            (2, Self::READ_ONLY),
-            (1 << 16, Self::BYPASS),
-            (4, Self::PERIODIC),
-            (1, Self::AUTOMATABLE),
+            (PARAM_IS_HIDDEN | PARAM_IS_PROGRAM_CHANGE, Self::HIDDEN),
+            (PARAM_IS_READ_ONLY, Self::READ_ONLY),
+            (PARAM_IS_BYPASS, Self::BYPASS),
+            (PARAM_IS_WRAP_AROUND, Self::PERIODIC),
+            (PARAM_IS_LIST, Self::ENUM | Self::STEPPED),
+            (PARAM_CAN_AUTOMATE, Self::AUTOMATABLE),
         ];
-        Self(
-            table
-                .iter()
-                .filter(|(vst, _)| flags & vst != 0)
-                .fold(0, |acc, (_, own)| acc | own),
-        )
+        let own = table
+            .iter()
+            .filter(|(vst, _)| flags & vst != 0)
+            .fold(0, |acc, (_, own)| acc | own);
+        Self(own | if step_count > 0 { Self::STEPPED } else { 0 })
     }
 
     pub fn hidden(self) -> bool {
@@ -356,6 +357,11 @@ pub struct ControlMeta {
     /// The plugin's `module` path ("Osc/Filter"); empty when it has none.
     pub module: Arc<str>,
     pub flags: ControlFlags,
+    /// How many steps a stepped control's range is cut into (a VST3
+    /// `stepCount` over its normalized 0..1: 1 is a toggle, n gives n + 1
+    /// values); 0 for whole-number steps of the range (CLAP's stepped
+    /// params) or a continuous control.
+    pub step_count: u32,
 }
 
 impl Default for ControlMeta {
@@ -363,6 +369,19 @@ impl Default for ControlMeta {
         Self {
             module: Arc::from(""),
             flags: ControlFlags::DEFAULT,
+            step_count: 0,
+        }
+    }
+}
+
+impl ControlMeta {
+    /// A stepped control's step over `min..max`: the range cut into
+    /// `step_count` steps, else whole numbers.
+    pub fn step_size(&self, min: f32, max: f32) -> f32 {
+        if self.step_count > 0 {
+            (max - min) / self.step_count as f32
+        } else {
+            1.0
         }
     }
 }
@@ -480,6 +499,21 @@ impl EffectControl {
         self.range.default()
     }
 
+    /// A two-state control (a plugin's bypass) read as on: past the middle
+    /// of its range. Lock-free, so the audio thread may ask too.
+    pub fn is_on(&self) -> bool {
+        self.value.get() > (self.range.min() + self.range.max()) * 0.5
+    }
+
+    /// The value a two-state control holds when `on` (`is_on`).
+    pub fn on_value(&self, on: bool) -> f32 {
+        if on {
+            self.max()
+        } else {
+            self.min()
+        }
+    }
+
     pub fn is_user_controlled(&self) -> bool {
         self.user_controlled.load(Ordering::Acquire)
     }
@@ -581,7 +615,12 @@ pub struct EffectSlot {
     pub display_name: String,
     /// See `EffectSource`.
     pub source: EffectSource,
-    pub bypassed: AtomicBool,
+    /// The slot's own (dry) bypass, for a plugin without a bypass param of
+    /// its own; see `is_bypassed`.
+    bypassed: AtomicBool,
+    /// The index of the plugin's own bypass param (`own_bypass`), or
+    /// `NO_OWN_BYPASS`. Read by the audio thread every block.
+    own_bypass: AtomicUsize,
     /// Whether this slot's parameter-editor OS window is currently open.
     pub show_editor: AtomicBool,
     /// GUI-thread only. While `Some(deadline)`, the editor window keeps
@@ -643,6 +682,20 @@ pub struct EffectSlot {
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
 
+/// `EffectSlot::own_bypass` when the plugin has none.
+const NO_OWN_BYPASS: usize = usize::MAX;
+
+/// The first control a plugin declares as its bypass and lets the host set.
+fn find_own_bypass(controls: &[EffectControl]) -> usize {
+    controls
+        .iter()
+        .position(|control| {
+            let flags = control.flags();
+            flags.bypass() && !flags.read_only()
+        })
+        .unwrap_or(NO_OWN_BYPASS)
+}
+
 /// See `audio::TrackHandle`'s `Drop`: the main-thread half goes first.
 impl Drop for EffectSlot {
     fn drop(&mut self) {
@@ -697,6 +750,7 @@ impl EffectSlot {
             display_name,
             source,
             bypassed: AtomicBool::new(false),
+            own_bypass: AtomicUsize::new(find_own_bypass(&controls)),
             show_editor: AtomicBool::new(false),
             focus_until: Mutex::new(None),
             controls,
@@ -748,7 +802,12 @@ impl EffectSlot {
             heartbeat,
             with_audio_lock: &with_audio_lock,
         };
-        let report = self.with_native_gui_mut(|gui| gui.service_restart(&ctx))??;
+        let report = self
+            .with_native_gui_mut(|gui| gui.service_restart(&ctx))
+            .flatten();
+        // A VST3 `kParamTitlesChanged` (no cycle) may have re-read the flags.
+        self.refresh_own_bypass();
+        let report = report?;
         let (latency, has_sidechain) = match report {
             RestartReport::Restarted {
                 latency,
@@ -847,6 +906,67 @@ impl EffectSlot {
         if let Ok(mut processor) = self.processor.try_lock_audio() {
             processor.deliver_requested_params();
         }
+    }
+
+    /// The plugin's own bypass parameter (CLAP `IS_BYPASS`, VST3
+    /// `kIsBypass`), if it has one the host may set. The slot's Bypass then
+    /// drives it (Bram, 2026-10-13): the plugin keeps being processed and
+    /// bypasses itself, latency-correct, its tails ringing out, and its own
+    /// GUI or automation moving the param moves the slot's Bypass too.
+    /// Without one the slot bypasses dry: the plugin isn't called.
+    pub fn own_bypass(&self) -> Option<&EffectControl> {
+        self.controls.get(self.own_bypass.load(Ordering::Relaxed))
+    }
+
+    /// Main thread, after the plugin re-described its params (a CLAP
+    /// `RESCAN_INFO`, a VST3 `kParamTitlesChanged`): finds its bypass param
+    /// again. A slot that gains or loses one keeps whether it is bypassed.
+    pub fn refresh_own_bypass(&self) {
+        let found = find_own_bypass(&self.controls);
+        if found == self.own_bypass.load(Ordering::Relaxed) {
+            return;
+        }
+        let bypassed = self.is_bypassed();
+        self.own_bypass.store(found, Ordering::Relaxed);
+        self.set_bypassed(bypassed);
+    }
+
+    /// Whether the slot is bypassed: its plugin's own bypass param when it
+    /// has one (`own_bypass`), else the slot's dry bypass. Lock-free.
+    pub fn is_bypassed(&self) -> bool {
+        match self.own_bypass() {
+            Some(control) => control.is_on(),
+            None => self.bypassed.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Sets the bypass as saved state (a project load, a test), with no
+    /// user touch. Main thread.
+    pub fn set_bypassed(&self, bypassed: bool) {
+        match self.own_bypass() {
+            Some(control) => control.value.set(control.on_value(bypassed)),
+            None => self.bypassed.store(bypassed, Ordering::Relaxed),
+        }
+    }
+
+    /// The user clicked the slot's Bypass. On the plugin's own bypass param
+    /// that is a user edit like a knob's (`parameters::apply_user_edit`:
+    /// automation leaves it alone for the rest of the pass). Main thread.
+    pub fn toggle_bypass_by_user(&self) {
+        match self.own_bypass() {
+            Some(control) => {
+                crate::parameters::apply_user_edit(control, control.on_value(!control.is_on()))
+            }
+            None => {
+                self.bypassed.fetch_xor(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Audio thread: whether the chain passes this slot dry, without calling
+    /// the plugin (the dry bypass of a plugin without its own).
+    pub fn passes_dry(&self) -> bool {
+        self.own_bypass().is_none() && self.bypassed.load(Ordering::Relaxed)
     }
 
     pub fn sidechain_source(&self) -> Option<u64> {
@@ -1410,7 +1530,8 @@ impl EffectChain {
         self.slots.try_lock_audio()
     }
 
-    /// Sum of every non-bypassed slot's latency, from the slots' atomics.
+    /// Sum of every slot's latency but a dry-bypassed one's (a plugin bypassing itself
+    /// keeps its latency, so the signal doesn't jump), from the slots' atomics.
     /// If `slots` is busy (an `edit` is swapping it), the previous sum:
     /// never 0, which would jump delay compensation on every other track.
     /// Audio thread.
@@ -1420,7 +1541,7 @@ impl EffectChain {
         };
         let total = slots
             .iter()
-            .filter(|slot| !slot.bypassed.load(Ordering::Relaxed))
+            .filter(|slot| !slot.passes_dry())
             .map(|slot| slot.latency.load(Ordering::Relaxed))
             .fold(0, u32::saturating_add);
         self.last_total_latency.store(total, Ordering::Relaxed);
@@ -1499,7 +1620,7 @@ impl EffectChain {
                 .map(|frames| frames as f64 / sample_rate.max(1) as f64)
                 .unwrap_or(0.0);
             for slot in slots.iter() {
-                if slot.bypassed.load(Ordering::Relaxed) {
+                if slot.passes_dry() {
                     slot.deliver_requested_params();
                     continue;
                 }
@@ -1669,13 +1790,13 @@ mod sidechain_tests {
             let _busy = slot.processor.lock_for_test();
             assert_eq!(chain.total_latency_samples(), 128);
         }
-        slot.bypassed.store(true, Ordering::Relaxed);
+        slot.set_bypassed(true);
         assert_eq!(
             chain.total_latency_samples(),
             0,
             "a bypassed slot adds none"
         );
-        slot.bypassed.store(false, Ordering::Relaxed);
+        slot.set_bypassed(false);
         assert_eq!(chain.total_latency_samples(), 128);
         let _busy = chain.slots.lock_for_test();
         assert_eq!(chain.total_latency_samples(), 128, "the last sum");
@@ -2229,9 +2350,14 @@ mod control_flags_tests {
 
     #[test]
     fn vst3_flags_map_what_exists_and_a_new_control_is_automatable() {
-        let f = ControlFlags::from_vst3(1 | 2 | 16 | (1 << 16));
+        let f = ControlFlags::from_vst3(1 | 2 | 16 | (1 << 16), 0);
         assert!(f.automatable() && f.read_only() && f.hidden() && f.bypass());
         assert!(!f.stepped());
+        let toggle = ControlFlags::from_vst3(1, 1);
+        assert!(toggle.stepped() && !toggle.is_enum());
+        let list = ControlFlags::from_vst3(vst3_abi::PARAM_IS_LIST, 3);
+        assert!(list.stepped() && list.is_enum());
+        assert!(ControlFlags::from_vst3(vst3_abi::PARAM_IS_PROGRAM_CHANGE, 9).hidden());
         let control = EffectControl::new(
             "x".into(),
             Arc::new(crate::atomic_value::AtomicF32::new(0.0)),

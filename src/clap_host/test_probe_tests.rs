@@ -581,3 +581,59 @@ fn the_probe_s_flags_and_modules_reach_the_controls() {
     assert_eq!(&*controls[0].meta().module, "Probe/Flags");
     assert_eq!(&*controls[6].meta().module, "Probe/Enum");
 }
+
+/// V8, CLAP side: the probe's `IS_BYPASS` param is the slot's Bypass. A
+/// click sets it as a user edit and the probe keeps being processed (its
+/// block marks continue), getting the value as a `PARAM_VALUE` event.
+#[test]
+fn the_slot_bypass_drives_the_probe_s_own_bypass_param() {
+    let info = probe_info();
+    let (effect, controls) = instantiate(&info, 48_000, 512).expect("loads");
+    let slot = crate::effects::EffectSlot::new(
+        "Probe".to_string(),
+        crate::effects::EffectSource::Clap {
+            path: info.path.clone(),
+            plugin_id: PROBE_ID.to_string(),
+        },
+        controls,
+        effect,
+        None,
+    );
+    let bypass = slot.own_bypass().expect("the probe declares one");
+    assert!(std::ptr::eq(bypass, &slot.controls[3]));
+    assert!(!slot.is_bypassed());
+    let chain = crate::effects::EffectChain::new();
+    chain.edit(|slots| slots.push(slot.clone()));
+    let block = || {
+        let mut buffer = vec![0.5f32; 128 * 2];
+        let mut scratch = Vec::new();
+        crate::lock::as_audio_thread(|| {
+            chain.process(
+                &mut buffer,
+                2,
+                48_000,
+                &transport(),
+                0,
+                &mut scratch,
+                &mut |_, _| false,
+            );
+        });
+    };
+    block();
+    slot.toggle_bypass_by_user();
+    assert!(slot.is_bypassed() && !slot.passes_dry());
+    block();
+    let state = slot.save_clap_state(None).expect("clap.state");
+    let (_, records) = decode_probe_log(&state);
+    let on = slot.controls[3].on_value(true) as f64;
+    let at = records
+        .iter()
+        .position(|e| e.event_type == CLAP_EVENT_PARAM_VALUE && e.value == on)
+        .unwrap_or_else(|| panic!("the bypass value reached the probe: {records:?}"));
+    // The mark of the call that carried it: a `process` block, not a flush.
+    let mark = records[..at]
+        .iter()
+        .rev()
+        .find(|r| matches!(r.event_type, 0xF001 | 0xF002));
+    assert_eq!(mark.map(|r| r.event_type), Some(RECORD_BLOCK));
+}

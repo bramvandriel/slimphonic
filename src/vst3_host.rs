@@ -61,6 +61,11 @@
 //!   controller and records it as delivered, so it is never sent back.
 //!   The warm-up block's report is where the controls start. Event
 //!   output buses stay off.
+//! - Parameter presentation (`param_info.rs`): step counts, lists, program
+//!   changes (hidden) and units (`IUnitInfo`, as module paths) from each
+//!   `ParameterInfo`; value text both ways through the controller. A
+//!   `kIsBypass` parameter is the effect slot's Bypass
+//!   (`effects::EffectSlot::own_bypass`).
 
 use crate::lock::LockIgnorePoison;
 use std::ffi::c_void;
@@ -82,6 +87,7 @@ mod host_objects;
 mod instrument;
 mod load;
 mod midi_map;
+mod param_info;
 mod plugin_core;
 mod process_objects;
 mod restart;
@@ -94,6 +100,7 @@ use host_objects::*;
 pub use instrument::*;
 use load::*;
 use midi_map::*;
+use param_info::*;
 pub(crate) use plugin_core::*;
 use process_objects::*;
 use restart::*;
@@ -164,6 +171,8 @@ mod lifecycle_tests;
 mod midi_tests;
 #[cfg(test)]
 mod output_param_tests;
+#[cfg(test)]
+mod param_presentation_tests;
 #[cfg(test)]
 mod transport_tests;
 
@@ -1033,6 +1042,142 @@ mod surge_xt_hosting_tests {
             drop(second_gui);
             drop(second);
         }
+    }
+
+    /// V8 live: RipplerX's and Surge XT's controllers give a text for their
+    /// parameters' values (what the generic panel shows instead of a bare
+    /// 0..1), read back through `getParamValueByString`; their step counts,
+    /// lists and units reach the controls.
+    #[test]
+    #[ignore = "needs RipplerX and/or Surge XT as VST3 instruments; run with --ignored"]
+    fn live_surge_xt_and_ripplerx_vst3_params_show_their_text() {
+        use crate::plugin_gui::NativeGui;
+        let candidates: Vec<Vst3PluginInfo> = scan_plugins()
+            .into_iter()
+            .filter(|p| {
+                let name = p.name.to_lowercase();
+                p.is_instrument && (name.contains("rippler") || name.contains("surge"))
+            })
+            .collect();
+        if candidates.is_empty() {
+            eprintln!("skipping: neither RipplerX nor Surge XT found");
+            return;
+        }
+        for info in candidates {
+            let (mut instrument, controls) =
+                instantiate_instrument(&info, 48_000, 512, None).expect("loads");
+            let mut gui = instrument
+                .as_any_mut()
+                .downcast_mut::<Vst3Instrument>()
+                .expect("a VST3 instrument")
+                .take_gui_state()
+                .expect("a GUI half");
+            let visible: Vec<usize> = (0..controls.len())
+                .filter(|&i| !controls[i].flags().hidden())
+                .collect();
+            let texts: Vec<(usize, String)> = visible
+                .iter()
+                .filter_map(|&i| gui.param_text(i, controls[i].value.get()).map(|t| (i, t)))
+                .collect();
+            let count = |f: &dyn Fn(&crate::effects::ControlMeta) -> bool| {
+                visible.iter().filter(|&&i| f(&controls[i].meta())).count()
+            };
+            eprintln!(
+                "{}: {} of {} visible params have text ({:?}); {} stepped, {} lists, {} in a \
+                 module, {} bypass",
+                info.name,
+                texts.len(),
+                visible.len(),
+                texts.iter().take(3).collect::<Vec<_>>(),
+                count(&|m| m.flags.stepped()),
+                count(&|m| m.flags.is_enum()),
+                count(&|m| !m.module.is_empty()),
+                count(&|m| m.flags.bypass()),
+            );
+            assert!(
+                texts.len() * 2 >= visible.len(),
+                "{}: most params have a text",
+                info.name
+            );
+            // A text reads back as (about) the value it was made from.
+            let read_back = texts
+                .iter()
+                .filter(|(i, text)| {
+                    gui.param_value_from_text(*i, text)
+                        .is_some_and(|v| (v - controls[*i].value.get()).abs() < 0.02)
+                })
+                .count();
+            eprintln!("{}: {read_back} texts read back", info.name);
+            assert!(read_back > 0, "{}: no text reads back", info.name);
+            drop(gui);
+            drop(instrument);
+        }
+    }
+
+    /// V8 live: Surge XT Effects (JUCE) declares a `kIsBypass` param, so the
+    /// slot's Bypass drives it: the plugin keeps being processed with its
+    /// latency counted, and its controller learns the value.
+    #[test]
+    #[ignore = "needs Surge XT VST3 installed"]
+    fn live_surge_xt_effects_vst3_bypass_is_its_own_param() {
+        use crate::plugin_gui::NativeGui;
+        let Some(info) = find_surge_effects() else {
+            eprintln!("skipping: no Surge XT Effects VST3 found");
+            return;
+        };
+        let (effect, controls) = instantiate(&info, 48_000, 512, None).expect("loads");
+        let slot = crate::effects::EffectSlot::new(
+            info.name.clone(),
+            crate::effects::EffectSource::Vst3 {
+                so_path: info.so_path.clone(),
+                class_id: info.class_id,
+            },
+            controls,
+            effect,
+            None,
+        );
+        let bypass = slot.own_bypass().expect("JUCE declares a bypass param");
+        let index = slot
+            .controls
+            .iter()
+            .position(|c| std::ptr::eq(c, bypass))
+            .unwrap();
+        eprintln!("{}: bypass param {index} {:?}", info.name, bypass.name());
+        assert!(!slot.is_bypassed());
+        let chain = crate::effects::EffectChain::new();
+        chain.edit(|slots| slots.push(slot.clone()));
+        let block = || {
+            let mut buffer = vec![0.25f32; 512 * 2];
+            let mut scratch = Vec::new();
+            crate::lock::as_audio_thread(|| {
+                chain.process(
+                    &mut buffer,
+                    2,
+                    48_000,
+                    &TransportInfo::default(),
+                    0,
+                    &mut scratch,
+                    &mut |_, _| false,
+                )
+            });
+            buffer
+        };
+        block();
+        slot.toggle_bypass_by_user();
+        assert!(slot.is_bypassed() && !slot.passes_dry());
+        for _ in 0..4 {
+            assert!(block().iter().all(|s| s.is_finite()));
+        }
+        // The poll's reconcile hands the controller the host's value.
+        slot.with_native_gui_mut(|gui| {
+            let gui = gui.as_vst3_gui_mut().unwrap();
+            gui.adopt_plugin_param_value(index, 1e-4);
+            assert!(
+                gui.live_param_value(index).unwrap() > 0.5,
+                "the controller follows"
+            );
+            assert!(gui.param_text(index, 1.0).is_some());
+        });
     }
 
     /// V7 live: Surge XT Effects' processor (JUCE) reports its parameters

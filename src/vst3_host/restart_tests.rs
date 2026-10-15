@@ -47,7 +47,7 @@ fn slot_for_saved(state: &Arc<FakeState>, saved: Option<&Vst3SavedState>) -> Arc
     )
 }
 
-fn slot_for(state: &Arc<FakeState>) -> Arc<EffectSlot> {
+pub(in crate::vst3_host) fn slot_for(state: &Arc<FakeState>) -> Arc<EffectSlot> {
     slot_for_saved(state, None)
 }
 
@@ -95,7 +95,7 @@ fn cycle(between: &[&str], buses: &[&str]) -> Vec<String> {
 
 /// The request as the per-frame pass sees it: the attention bit taken,
 /// then the slot's restart serviced with no stream.
-fn serve(slot: &EffectSlot) -> Option<RestartReport> {
+pub(in crate::vst3_host) fn serve(slot: &EffectSlot) -> Option<RestartReport> {
     slot.readouts.take_attention();
     slot.service_restart(None)
 }

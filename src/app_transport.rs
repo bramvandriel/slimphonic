@@ -505,9 +505,7 @@ mod stop_tests {
         let handle = app.tracks[idx].track.clone();
         handle.set_instrument(Some(Box::new(LoggingInstrument(log.clone()))));
         let bypassed = slot(&log, "bypassed");
-        bypassed
-            .bypassed
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        bypassed.set_bypassed(true);
         handle
             .effects
             .edit(|slots| slots.extend([slot(&log, "insert"), bypassed]));

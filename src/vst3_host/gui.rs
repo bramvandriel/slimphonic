@@ -60,6 +60,8 @@ pub(crate) struct Vst3Gui {
     /// The parameters (indices) the last `IMidiMapping` table targets, so
     /// a `ParameterInfo` re-read can hide them again (`midi_map.rs`).
     pub(super) midi_targets: Vec<usize>,
+    /// `getParamStringByValue` per control (`param_info.rs`).
+    pub(super) param_text: crate::plugin_gui::ParamTextCache,
     /// The controller's `ChannelContext::IInfoListener`, if it has one
     /// (our own reference, released in `Drop`), and the track info last
     /// passed to it; see `set_track_info`.
@@ -459,6 +461,14 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         unsafe { self.ensure_view() }
     }
 
+    fn param_text(&mut self, index: usize, value: f32) -> Option<String> {
+        self.controller_param_text(index, value)
+    }
+
+    fn param_value_from_text(&mut self, index: usize, text: &str) -> Option<f32> {
+        self.controller_param_value(index, text)
+    }
+
     fn create(&mut self, _pixels_per_point: f32) -> Option<(u32, u32)> {
         if unsafe { self.ensure_view() } {
             self.native_size
@@ -693,6 +703,7 @@ pub(super) unsafe fn build_vst3_gui(
         restart_limiter: Default::default(),
         acknowledged_restart_bits: 0,
         midi_targets: Vec::new(),
+        param_text: Default::default(),
         readouts,
         core: Some(core),
     })

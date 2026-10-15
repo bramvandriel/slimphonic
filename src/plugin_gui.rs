@@ -101,6 +101,20 @@ pub(crate) trait NativeGui: Send {
     /// (about 4 times a second); `None` otherwise. Once per GUI frame.
     fn latency_if_due(&mut self) -> Option<u32>;
 
+    /// The plugin's own text for `value` of the control at `index` ("Saw",
+    /// "440 Hz": CLAP `value_to_text`, VST3 `getParamStringByValue`), or
+    /// `None` if it gives none. Cached per control and value
+    /// (`ParamTextCache`), so an unchanged value costs no plugin call.
+    fn param_text(&mut self, _index: usize, _value: f32) -> Option<String> {
+        None
+    }
+    /// The value the plugin reads `text` as for the control at `index`
+    /// (CLAP `text_to_value`, VST3 `getParamValueByString`), in the
+    /// control's own range; `None` if it can't.
+    fn param_value_from_text(&mut self, _index: usize, _text: &str) -> Option<f32> {
+        None
+    }
+
     /// Tells the plugin which track it sits on (CLAP `clap.track-info`,
     /// VST3 `ChannelContext::IInfoListener`). Called every frame; an
     /// implementation notifies the plugin only when `info` differs from
@@ -193,6 +207,45 @@ impl GuiSupportedCache {
     }
 }
 
+/// `NativeGui::param_text`'s cache, both formats: per control, the value
+/// last asked about and the plugin's text for it (empty: it gave none).
+/// Main thread.
+#[derive(Default)]
+pub(crate) struct ParamTextCache(Vec<Option<(f32, String)>>);
+
+impl ParamTextCache {
+    /// The text for `value` of control `index` (of `count`), asking the
+    /// plugin (`query`) only when the cached value differs.
+    pub(crate) fn get_or_query(
+        &mut self,
+        index: usize,
+        count: usize,
+        value: f32,
+        query: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        if index >= count {
+            return None;
+        }
+        if self.0.len() != count {
+            self.0.resize(count, None);
+        }
+        if let Some((seen, text)) = &self.0[index] {
+            if *seen == value {
+                return (!text.is_empty()).then(|| text.clone());
+            }
+        }
+        let text = query().unwrap_or_default();
+        let shown = (!text.is_empty()).then(|| text.clone());
+        self.0[index] = Some((value, text));
+        shown
+    }
+
+    /// Forgets every text (the plugin renamed or re-described its params).
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// What kind of channel a plugin is on, for `NativeGui::set_track_info`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrackRole {
@@ -249,6 +302,42 @@ pub(crate) fn cap_native_size(size: (u32, u32), max: (u32, u32)) -> (u32, u32) {
         ((size.0 as f64 * factor).floor() as u32).clamp(1, max.0.max(1)),
         ((size.1 as f64 * factor).floor() as u32).clamp(1, max.1.max(1)),
     )
+}
+
+#[cfg(test)]
+mod param_text_cache_tests {
+    use super::ParamTextCache;
+
+    #[test]
+    fn the_plugin_is_asked_once_per_value_and_again_after_a_clear() {
+        let mut cache = ParamTextCache::default();
+        let mut asked = 0;
+        let mut ask = |cache: &mut ParamTextCache, value: f32, text: Option<&str>| {
+            cache.get_or_query(1, 3, value, || {
+                asked += 1;
+                text.map(String::from)
+            })
+        };
+        assert_eq!(ask(&mut cache, 0.5, Some("Saw")).as_deref(), Some("Saw"));
+        assert_eq!(ask(&mut cache, 0.5, Some("other")).as_deref(), Some("Saw"));
+        assert_eq!(ask(&mut cache, 0.7, None), None, "refused");
+        assert_eq!(
+            ask(&mut cache, 0.7, Some("late")),
+            None,
+            "the refusal is cached"
+        );
+        cache.clear();
+        assert_eq!(
+            ask(&mut cache, 0.7, Some("Square")).as_deref(),
+            Some("Square")
+        );
+        assert_eq!(asked, 3);
+        assert_eq!(
+            cache.get_or_query(3, 3, 0.0, || unreachable!()),
+            None,
+            "out of range"
+        );
+    }
 }
 
 #[cfg(test)]

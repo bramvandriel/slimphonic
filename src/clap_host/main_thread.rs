@@ -39,7 +39,7 @@ pub struct ClapMainThread {
     /// `params.value_to_text` per param index: the value it was asked for
     /// and the text (empty when the plugin refused). A generic panel asks
     /// every frame; the plugin is asked again only when the value moved.
-    param_text: Vec<Option<(f32, String)>>,
+    param_text: crate::plugin_gui::ParamTextCache,
     /// `clap.mini-curve-display/3`, if the plugin offers it.
     pub(super) mini_curve: Option<MiniCurve>,
     /// Recent restarts, so a plugin that keeps asking is stopped
@@ -89,7 +89,7 @@ impl ClapMainThread {
             voice_info,
             sent_indications: std::collections::HashMap::new(),
             init_state: None,
-            param_text: Vec::new(),
+            param_text: Default::default(),
             mini_curve,
             restart_limiter: Default::default(),
             #[cfg(test)]
@@ -105,36 +105,49 @@ impl ClapMainThread {
         if self.core.params_ext.is_null() {
             return None;
         }
-        if self.param_text.len() != self.core.param_ids.len() {
-            self.param_text.resize(self.core.param_ids.len(), None);
-        }
-        if let Some((seen, text)) = &self.param_text[index] {
-            if *seen == value {
-                return (!text.is_empty()).then(|| text.clone());
-            }
-        }
+        let (params_ext, plugin) = (self.core.params_ext, self.core.plugin_ptr);
         #[cfg(test)]
-        {
-            self.text_queries += 1;
+        let queries = &mut self.text_queries;
+        self.param_text
+            .get_or_query(index, self.core.param_ids.len(), value, || {
+                #[cfg(test)]
+                {
+                    *queries += 1;
+                }
+                let mut buf = [0 as std::ffi::c_char; 256];
+                // SAFETY: main thread, `params_ext` is non-null and fixed at load.
+                let ok = unsafe {
+                    ((*params_ext).value_to_text)(
+                        plugin,
+                        id,
+                        value as f64,
+                        buf.as_mut_ptr(),
+                        buf.len() as u32,
+                    )
+                };
+                ok.then(|| super::c_char_array_to_string(&buf))
+            })
+    }
+
+    /// The value the plugin reads `text` as for the param at `index`
+    /// (`text_to_value`); `None` if it has none or refused.
+    pub fn param_value_from_text(&mut self, index: usize, text: &str) -> Option<f32> {
+        let id = *self.core.param_ids.get(index)?;
+        if self.core.params_ext.is_null() {
+            return None;
         }
-        let mut buf = [0 as std::ffi::c_char; 256];
+        let text = std::ffi::CString::new(text).ok()?;
+        let mut value = 0.0f64;
         // SAFETY: main thread, `params_ext` is non-null and fixed at load.
         let ok = unsafe {
-            ((*self.core.params_ext).value_to_text)(
+            ((*self.core.params_ext).text_to_value)(
                 self.core.plugin_ptr,
                 id,
-                value as f64,
-                buf.as_mut_ptr(),
-                buf.len() as u32,
+                text.as_ptr(),
+                &mut value,
             )
         };
-        let text = if ok {
-            super::c_char_array_to_string(&buf)
-        } else {
-            String::new()
-        };
-        self.param_text[index] = Some((value, text.clone()));
-        (!text.is_empty()).then_some(text)
+        (ok && value.is_finite()).then_some(value as f32)
     }
 
     /// Brings the plugin's `clap.param-indication` automation marks to
@@ -441,10 +454,7 @@ impl ClapMainThread {
                 if let Some(control) = controls.get(index) {
                     control.set_info(
                         &c_char_array_to_string(&info.name),
-                        crate::effects::ControlMeta {
-                            module: c_char_array_to_string(&info.module).into(),
-                            flags: crate::effects::ControlFlags::from_clap(info.flags),
-                        },
+                        super::params::control_meta(&info),
                         info.min_value as f32,
                         info.max_value as f32,
                         info.default_value as f32,
@@ -698,6 +708,12 @@ impl ClapMainThread {
 impl crate::plugin_gui::NativeGui for ClapMainThread {
     fn supported(&mut self) -> bool {
         self.gui_supported()
+    }
+    fn param_text(&mut self, index: usize, value: f32) -> Option<String> {
+        ClapMainThread::param_text(self, index, value)
+    }
+    fn param_value_from_text(&mut self, index: usize, text: &str) -> Option<f32> {
+        ClapMainThread::param_value_from_text(self, index, text)
     }
     fn create(&mut self, pixels_per_point: f32) -> Option<(u32, u32)> {
         self.gui_create(pixels_per_point)

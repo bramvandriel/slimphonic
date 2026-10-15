@@ -97,6 +97,16 @@ pub(super) unsafe fn flush_pending_param_changes(
 // `param_mirror::adopt_plugin_param_value`.
 pub(super) use crate::param_mirror::{adopt_plugin_param_value, adopt_rescanned_param_value};
 
+/// A `clap_param_info` as a control's metadata (at load and on
+/// `RESCAN_INFO`): a stepped param steps through whole numbers.
+pub(super) fn control_meta(info: &ClapParamInfo) -> crate::effects::ControlMeta {
+    crate::effects::ControlMeta {
+        module: c_char_array_to_string(&info.module).into(),
+        flags: crate::effects::ControlFlags::from_clap(info.flags),
+        step_count: 0,
+    }
+}
+
 /// Enumerates `core`'s params once, filling `core.param_ids`, and mirrors
 /// each into a shared atomic the GUI writes; the audio half turns changes
 /// into `CLAP_EVENT_PARAM_VALUE` events each block. Returns the mirror
@@ -140,10 +150,7 @@ pub(super) unsafe fn enumerate_params(
                 param_info.max_value as f32,
                 default,
             )
-            .with_meta(crate::effects::ControlMeta {
-                module: c_char_array_to_string(&param_info.module).into(),
-                flags: crate::effects::ControlFlags::from_clap(param_info.flags),
-            });
+            .with_meta(control_meta(&param_info));
             param_gestures.push(control.gesture_seq.clone());
             controls.push(control);
         }

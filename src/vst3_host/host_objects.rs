@@ -44,7 +44,7 @@ pub(super) unsafe fn read_c_string(ptr: *const u8) -> String {
 /// Writes `s` as null-terminated UTF-16 into `out`, which has room for
 /// `max_chars` including the terminator (the same `String128` shape
 /// `ParameterInfo`'s own fields use).
-unsafe fn write_char16(s: &str, out: *mut Char16, max_chars: usize) {
+pub(super) unsafe fn write_char16(s: &str, out: *mut Char16, max_chars: usize) {
     if out.is_null() || max_chars == 0 {
         return;
     }

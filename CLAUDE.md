@@ -137,7 +137,7 @@ instead of SDK crates) exist specifically to keep that true.
     know which format backs a given slot.
   - **VST3** (`vst3_host.rs`, split into `vst3_host/`: `scan`, `load`,
     `plugin_core`, `process_objects`, `host_objects`, `gui`, `effect`,
-    `instrument`, `bus_layout`, `restart`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses and latency, restart requests from any thread or `process`, and `IMidiMapping`, loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
+    `instrument`, `bus_layout`, `restart`, `midi_map`, `param_info`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses and latency, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, and value text both ways, loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
     wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
     with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
     trait line above it, the param delivery (`param_mirror.rs`) and the
@@ -222,7 +222,17 @@ instead of SDK crates) exist specifically to keep that true.
     Parameters mirror both ways between the editor and this app's own
     panels; what the processor reports in its output parameter changes
     is adopted on the poll's priority path and never sent back
-    (`ProcessorOutput`, see "Automation"). Project save/load persists component and controller state
+    (`ProcessorOutput`, see "Automation"). A parameter is presented from
+    its `ParameterInfo` (`param_info.rs`, at load and on
+    `kParamTitlesChanged`): `stepCount` n makes it stepped with n steps
+    over 0..1 (`ControlMeta::step_count`, clamped to 1024; 1 is a toggle),
+    `kIsList` an enum, `kIsProgramChange` hidden, and `unitId` its module,
+    named through `IUnitInfo` one level deep ("Osc 1/Filter"); its value
+    text comes from `getParamStringByValue` and typed text goes through
+    `getParamValueByString` (`NativeGui::param_text`/
+    `param_value_from_text`, the same calls CLAP's `value_to_text`/
+    `text_to_value` answer; one `plugin_gui::ParamTextCache` per instance
+    for both). Project save/load persists component and controller state
     (`getState`/`setState`, `Vst3SavedState`); `IComponentHandler2::
     setDirty(true)` bumps the same dirty epoch as CLAP's `mark_dirty`.
     No channel pressure yet (nothing produces it) — see that file's own
@@ -866,7 +876,15 @@ conversation, not ad hoc descriptions like "the left panel":
   button, filled while active) left of it
   (`header_knob_index`, `draw_header_controls`; the same `EffectControl`
   as the body's copy, so both move together; the generic list drops
-  its copy). A middle-drag pans the row; it reads the scroll area's
+  its copy). A plugin with its own bypass parameter (CLAP `IS_BYPASS`,
+  VST3 `kIsBypass`, not read-only; `EffectSlot::own_bypass`) has that
+  parameter as the slot's Bypass (Bram, 2026-10-13): a click is a user
+  edit of it, the plugin keeps being processed and bypasses itself
+  (latency still counted, tails ring out), and its own GUI or automation
+  moving it moves the radio; it stays an automation target. Any other
+  plugin is bypassed dry (`EffectSlot::passes_dry`: not called, its
+  latency dropped). `is_bypassed`/`set_bypassed` read and write
+  whichever applies. A middle-drag pans the row; it reads the scroll area's
   real persisted id (StyleGuideAndTips section 20). A slot whose plugin
   offers a `clap.mini-curve-display/3` curve gets a full-width strip
   (`MINI_CURVE_STRIP_HEIGHT`, 29 pt) and a separator between its header
@@ -900,7 +918,11 @@ conversation, not ad hoc descriptions like "the left panel":
   a row (name left, a fixed slider+value column flush right, so the
   rails line up) grouped under its module header, driven by the
   parameter's flags, nothing matched by name, so the wrapper looks the
-  same whatever it wraps. Plain on purpose: all its text in
+  same whatever it wraps. A value shows as the plugin's own text when it
+  gives one and a typed value is read by the plugin (`NativeGui::
+  param_text`/`param_value_from_text`, CLAP or VST3, through the row's
+  `PluginRow`); a stepped row steps by `ControlMeta::step_size` (whole
+  numbers for CLAP, 1/n of 0..1 for a VST3 `stepCount` n). Plain on purpose: all its text in
   `theme::plain_text_color`, only the slider handles in the accent. Sizing:
   `wrapper_window_size(content)` (content + bar + 2x `CENTRAL_PANEL_MARGIN`)
   for both the first open and a plugin's own later resize
@@ -2186,7 +2208,9 @@ Letters are chronological. **Done** (`plans/done/`):
   plugin_param_value` with no audio lock); since V7
   (`plans/20261013.Vst3HostCompleteness.md`) the processor's output
   parameter changes put a VST3 param on the priority path CLAP's events
-  use (see "Automation"). State
+  use (see "Automation"); since V8 parameters show their step counts,
+  lists, units and value texts, and a `kIsBypass` param is the effect
+  slot's Bypass (see "Plugin hosting" and "Filters & Effects"). State
   save/load (the plan's own step 4) has landed since: component and
   controller state round-trip through `Vst3SavedState` on project
   save/load. `plans/20260920.Vst3Gui.md` has the full design. Since

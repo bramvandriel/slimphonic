@@ -339,6 +339,62 @@ impl Default for ParameterInfo {
     }
 }
 
+// `ParameterInfo::ParameterFlags` (`ivsteditcontroller.h`).
+pub const PARAM_CAN_AUTOMATE: i32 = 1;
+pub const PARAM_IS_READ_ONLY: i32 = 1 << 1;
+pub const PARAM_IS_WRAP_AROUND: i32 = 1 << 2;
+pub const PARAM_IS_LIST: i32 = 1 << 3;
+pub const PARAM_IS_HIDDEN: i32 = 1 << 4;
+pub const PARAM_IS_PROGRAM_CHANGE: i32 = 1 << 15;
+pub const PARAM_IS_BYPASS: i32 = 1 << 16;
+
+// IUnitInfo (`ivstunits.h`): the controller's tree of units ("Osc 1",
+// "Filter"), which `ParameterInfo::unitId` names. Only the units are read;
+// the program-list half is declared for the offsets.
+
+pub const IID_IUNIT_INFO: TUid = tuid(0x3D4BD6B5, 0x913A4FD2, 0xA886E768, 0xA5EB92C1);
+/// `kRootUnitId`: the unit every parameter without one belongs to.
+pub const ROOT_UNIT_ID: i32 = 0;
+/// `kNoParentUnitId`: the root unit's parent.
+pub const NO_PARENT_UNIT_ID: i32 = -1;
+
+#[repr(C)]
+pub struct UnitInfo {
+    pub id: i32,
+    pub parent_unit_id: i32,
+    pub name: [Char16; STRING128_LEN],
+    pub program_list_id: i32,
+}
+
+impl Default for UnitInfo {
+    fn default() -> Self {
+        // SAFETY: every field accepts an all-zero bit pattern.
+        unsafe { std::mem::zeroed() }
+    }
+}
+
+#[repr(C)]
+pub struct IUnitInfoVtbl {
+    pub query_interface:
+        unsafe extern "C" fn(*mut c_void, *const TUid, *mut *mut c_void) -> TResult,
+    pub add_ref: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub release: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub get_unit_count: unsafe extern "C" fn(*mut c_void) -> i32,
+    pub get_unit_info: unsafe extern "C" fn(*mut c_void, i32, *mut UnitInfo) -> TResult,
+    pub get_program_list_count: unsafe extern "C" fn(*mut c_void) -> i32,
+    pub get_program_list_info: unsafe extern "C" fn(*mut c_void, i32, *mut c_void) -> TResult,
+    pub get_program_name: unsafe extern "C" fn(*mut c_void, i32, i32, *mut Char16) -> TResult,
+    pub get_program_info:
+        unsafe extern "C" fn(*mut c_void, i32, i32, *const u8, *mut Char16) -> TResult,
+    pub has_program_pitch_names: unsafe extern "C" fn(*mut c_void, i32, i32) -> TResult,
+    pub get_program_pitch_name:
+        unsafe extern "C" fn(*mut c_void, i32, i32, i16, *mut Char16) -> TResult,
+    pub get_selected_unit: unsafe extern "C" fn(*mut c_void) -> i32,
+    pub select_unit: unsafe extern "C" fn(*mut c_void, i32) -> TResult,
+    pub get_unit_by_bus: unsafe extern "C" fn(*mut c_void, i32, i32, i32, i32, *mut i32) -> TResult,
+    pub set_unit_program_data: unsafe extern "C" fn(*mut c_void, i32, i32, *mut c_void) -> TResult,
+}
+
 #[repr(C)]
 pub struct IEditControllerVtbl {
     pub query_interface:
@@ -1048,5 +1104,27 @@ mod struct_layout_tests {
         assert_eq!(offset_of!(BusInfo, name), 12);
         assert_eq!(offset_of!(BusInfo, bus_type), 268);
         assert_eq!(offset_of!(BusInfo, flags), 272);
+    }
+
+    #[test]
+    fn unit_info_matches_the_header() {
+        // `DECLARE_CLASS_IID (IUnitInfo, 0x3D4BD6B5, 0x913A4FD2, 0xA886E768, 0xA5EB92C1)`.
+        assert_eq!(
+            IID_IUNIT_INFO,
+            [
+                0x3D, 0x4B, 0xD6, 0xB5, 0x91, 0x3A, 0x4F, 0xD2, 0xA8, 0x86, 0xE7, 0x68, 0xA5, 0xEB,
+                0x92, 0xC1
+            ]
+        );
+        // id, parentUnitId, String128 name, programListId.
+        assert_eq!(size_of::<UnitInfo>(), 268);
+        assert_eq!(offset_of!(UnitInfo, name), 8);
+        assert_eq!(offset_of!(UnitInfo, program_list_id), 264);
+        // FUnknown's three, then the interface's twelve.
+        assert_eq!(size_of::<IUnitInfoVtbl>(), 15 * 8);
+        assert_eq!(offset_of!(IUnitInfoVtbl, get_unit_info), 4 * 8);
+        assert_eq!(PARAM_IS_LIST, 8);
+        assert_eq!(PARAM_IS_PROGRAM_CHANGE, 0x8000);
+        assert_eq!(PARAM_IS_BYPASS, 0x10000);
     }
 }

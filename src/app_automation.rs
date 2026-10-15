@@ -1059,8 +1059,7 @@ mod automation_persistence_tests {
                     .expect("Output Gain param")
                     .value
                     .set(3.0);
-                slot.bypassed
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                slot.set_bypassed(true);
             } else {
                 eprintln!("skipping EQ effect coverage: parametric_eq.clap not built");
             }
@@ -1264,7 +1263,7 @@ mod automation_persistence_tests {
                     gain.value.get()
                 );
                 assert!(
-                    slot.bypassed.load(std::sync::atomic::Ordering::Relaxed),
+                    slot.is_bypassed(),
                     "the bypassed flag should survive reload"
                 );
             }

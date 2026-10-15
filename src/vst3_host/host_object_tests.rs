@@ -609,6 +609,7 @@ fn synthetic_gui(
         restart_limiter: Default::default(),
         acknowledged_restart_bits: 0,
         midi_targets: Vec::new(),
+        param_text: Default::default(),
         readouts,
         core: None,
     })

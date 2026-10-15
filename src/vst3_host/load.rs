@@ -320,13 +320,14 @@ pub(super) unsafe fn load_from_factory(
     if let Some(controller_obj) = b.controller {
         let controller_vtbl = &*(*(controller_obj as *const *const IEditControllerVtbl));
         let count = (controller_vtbl.get_parameter_count)(controller_obj);
+        let units = UnitNames::query(controller_obj);
         for i in 0..count {
             let mut info: ParameterInfo = ParameterInfo::default();
             if (controller_vtbl.get_parameter_info)(controller_obj, i, &mut info) != K_RESULT_OK {
                 continue;
             }
             let name = char16_to_string(&info.title);
-            let flags = control_flags(info.flags, &name);
+            let meta = control_meta(&info, &name, &units);
             let default = info.default_normalized_value as f32;
             let current = (controller_vtbl.get_param_normalized)(controller_obj, info.id) as f32;
             let current = if current.is_finite() {
@@ -346,10 +347,7 @@ pub(super) unsafe fn load_from_factory(
                     1.0,
                     default,
                 )
-                .with_meta(crate::effects::ControlMeta {
-                    flags,
-                    ..Default::default()
-                }),
+                .with_meta(meta),
             );
         }
     }
