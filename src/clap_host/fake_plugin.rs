@@ -266,10 +266,24 @@ unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProc
     if !s.processing.load(Ordering::Relaxed) {
         s.bad();
     }
-    if s.restarts_in_process
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-        .is_ok()
-    {
+    // A compare-exchange loop rather than `fetch_update`, which Rust 1.99
+    // deprecates for `try_update` (absent before 1.99).
+    let mut left = s.restarts_in_process.load(Ordering::Relaxed);
+    let take_one = loop {
+        if left == 0 {
+            break false;
+        }
+        match s.restarts_in_process.compare_exchange_weak(
+            left,
+            left - 1,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break true,
+            Err(now) => left = now,
+        }
+    };
+    if take_one {
         s.request_restart();
     }
     let p = &*process;
