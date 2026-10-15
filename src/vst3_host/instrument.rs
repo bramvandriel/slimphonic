@@ -81,7 +81,8 @@ pub struct Vst3Instrument {
     in_flight: InFlight,
     /// See `ClapInstrument::param_cells`.
     param_cells: Vec<crate::effects::ParamCell>,
-    param_changes: Box<ParamChangesObj>,
+    /// The host's changes (and MIDI points) in, the processor's out.
+    lists: ParamLists,
     event_list: Box<EventListObj>,
     /// Notes queued since the last `render`; only reached under the outer
     /// instrument mutex.
@@ -116,7 +117,6 @@ impl Vst3Instrument {
         param_cells: Vec<crate::effects::ParamCell>,
         midi_map: Box<MidiMap>,
     ) -> Self {
-        let param_count = param_ids.len();
         let core_plan = core.plan();
         Vst3Instrument {
             gui,
@@ -125,14 +125,14 @@ impl Vst3Instrument {
             max_block,
             has_event_in,
             buses: BusBuffers::new(&core_plan, max_block),
+            // All sized so a block never grows them on the audio thread:
+            // every param changed plus the MIDI points; up to
+            // `NOTE_HEADROOM` notes queued, delivered and held per block.
+            lists: ParamLists::new(&param_ids, MIDI_POINT_CAPACITY),
             param_ids,
             in_flight: params.in_flight(),
             params,
             param_cells,
-            // All sized so a block never grows them on the audio thread:
-            // every param changed plus the MIDI points; up to
-            // `NOTE_HEADROOM` notes queued, delivered and held per block.
-            param_changes: Box::new(ParamChangesObj::new(param_count, MIDI_POINT_CAPACITY)),
             event_list: Box::new(EventListObj {
                 vtbl: &EVENT_LIST_VTBL,
                 notes: Vec::with_capacity(NOTE_HEADROOM),
@@ -166,7 +166,7 @@ impl Vst3Instrument {
         }
         flush_params(
             &self.core,
-            &mut self.param_changes,
+            &mut self.lists,
             &mut self.event_list,
             &self.param_ids,
             &self.params,
@@ -235,7 +235,7 @@ impl Vst3Instrument {
     /// queues' own, and points past a parameter queue's or the pool's).
     #[cfg(test)]
     pub(super) fn dropped_events(&self) -> u64 {
-        self.dropped_events + self.param_changes.overflowed()
+        self.dropped_events + self.lists.input.overflowed()
     }
 }
 
@@ -336,7 +336,7 @@ impl Instrument for Vst3Instrument {
         let midi_map = &self.midi_map;
         let pending_midi = &mut self.pending_midi;
         push_param_changes_with(
-            &mut self.param_changes,
+            &mut self.lists.input,
             &self.param_ids,
             &self.params,
             &mut self.in_flight,
@@ -376,8 +376,7 @@ impl Instrument for Vst3Instrument {
             num_outputs: 0,
             inputs: std::ptr::null_mut(),
             outputs: std::ptr::null_mut(),
-            input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
-                as *mut c_void,
+            input_parameter_changes: std::ptr::null_mut(),
             output_parameter_changes: std::ptr::null_mut(),
             input_events: self.event_list.as_mut() as *mut EventListObj as *mut c_void,
             output_events: std::ptr::null_mut(),
@@ -385,9 +384,11 @@ impl Instrument for Vst3Instrument {
         };
 
         self.buses.attach(&mut data);
+        self.lists.attach(&mut data);
 
         unsafe { self.core.process(&mut data) };
         self.params.commit(&mut self.in_flight);
+        self.core.processor_out.collect(&mut self.lists.output);
         self.core.param_delivery.acknowledge(delivery_request);
 
         self.buses.finish_block(frame_count);

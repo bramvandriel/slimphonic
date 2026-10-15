@@ -39,7 +39,7 @@ impl MidiMap {
     /// (channel, controller). Main thread.
     pub(super) unsafe fn query(
         controller: *mut c_void,
-        index_by_id: &std::collections::HashMap<u32, usize>,
+        index_of: impl Fn(u32) -> Option<usize>,
     ) -> Box<MidiMap> {
         let mut map = MidiMap::empty();
         let Some(midi_mapping) = qi(controller, &IID_IMIDI_MAPPING) else {
@@ -57,7 +57,7 @@ impl MidiMap {
                     &mut id,
                 ) == K_RESULT_TRUE;
                 if mapped {
-                    *target = index_by_id.get(&id).map(|&i| i as u32);
+                    *target = index_of(id).map(|i| i as u32);
                 }
             }
         }
@@ -117,7 +117,9 @@ impl Vst3Gui {
     /// returns the table for the audio half. Main thread.
     pub(super) fn query_midi_map(&mut self) -> Box<MidiMap> {
         let map = match self.controller_obj {
-            Some(controller) => unsafe { MidiMap::query(controller, &self.param_index_by_id) },
+            Some(controller) => unsafe {
+                MidiMap::query(controller, |id| self.dirty_params.index_of(id))
+            },
             None => MidiMap::empty(),
         };
         self.midi_targets = map.targeted();

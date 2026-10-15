@@ -3,9 +3,11 @@
 
 use super::*;
 
-// Host-implemented `IParameterChanges`/`IParamValueQueue`. `add_ref`/
-// `release` are no-op stubs: these objects live only for one `process()`
-// call, owned by Rust, never retained by the plugin.
+// Host-implemented `IParameterChanges`/`IParamValueQueue`, in both
+// directions: the input list the host fills before `process`, and the
+// output list the plugin fills during it (`ParamChangesObj::for_output`).
+// `add_ref`/`release` are no-op stubs: these objects live only for one
+// `process()` call, owned by Rust, never retained by the plugin.
 
 /// Points one parameter's queue carries per block. Past it the queue's
 /// last point takes each later point's offset and value, so the block
@@ -27,13 +29,17 @@ pub(super) struct ParamPoint {
     pub(super) value: f64,
 }
 
-/// One parameter's points: a range of its `ParamChangesObj`'s pool.
+/// One parameter's points: a range of its `ParamChangesObj`'s pool. An
+/// output queue (`writable`) owns one slot of it and keeps only the latest
+/// point the plugin adds, as JUCE's host does: the host reads the last
+/// value, nothing else.
 #[repr(C)]
 pub(super) struct ParamValueQueueObj {
     pub(super) vtbl: *const IParamValueQueueVtbl,
     pub(super) param_id: u32,
-    points: *const ParamPoint,
+    points: *mut ParamPoint,
     len: usize,
+    writable: bool,
 }
 
 impl ParamValueQueueObj {
@@ -106,18 +112,34 @@ unsafe extern "C" fn pvq_get_point(
         K_RESULT_OK
     })
 }
+/// The plugin's point on an output queue: it replaces the queue's one
+/// point (`index` 0). An input queue refuses; a non-finite value is refused.
 unsafe extern "C" fn pvq_add_point(
-    _this: *mut c_void,
-    _sample_offset: i32,
-    _value: f64,
+    this: *mut c_void,
+    sample_offset: i32,
+    value: f64,
     index: *mut i32,
 ) -> TResult {
-    // Plugin -> host direction only; never attached by this host.
     clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
         if !index.is_null() {
             *index = 0;
         }
-        K_NOT_IMPLEMENTED
+        if this.is_null() {
+            return K_INVALID_ARGUMENT;
+        }
+        let q = &mut *(this as *mut ParamValueQueueObj);
+        if !q.writable {
+            return K_NOT_IMPLEMENTED;
+        }
+        if !value.is_finite() {
+            return K_INVALID_ARGUMENT;
+        }
+        // SAFETY: a writable queue's own slot of its list's pool.
+        let point = &mut *q.points;
+        point.offset = sample_offset;
+        point.value = value;
+        q.len = 1;
+        K_RESULT_OK
     })
 }
 
@@ -140,9 +162,18 @@ pub(super) struct ParamChangesObj {
     pub(super) queues: Vec<ParamValueQueueObj>,
     points: Vec<ParamPoint>,
     /// Points that didn't fit (the pool full, or folded into a full
-    /// queue's last point), since construction.
+    /// queue's last point), and output queues refused (an id not in the
+    /// list), since construction.
     overflowed: u64,
+    /// An output list's own (empty for an input list, whose `add*` calls
+    /// are refused): `(ParamID, param index)` sorted by id, and per param
+    /// index the queue `addParameterData` gave it this block.
+    output_ids: Box<[(u32, u32)]>,
+    output_queue_of: Box<[u32]>,
 }
+
+/// `ParamChangesObj::output_queue_of`: no queue yet this block.
+const NO_QUEUE: u32 = u32::MAX;
 
 impl ParamChangesObj {
     /// Room for one host value per parameter plus `midi_points`.
@@ -152,7 +183,87 @@ impl ParamChangesObj {
             queues: Vec::with_capacity(param_count),
             points: Vec::with_capacity(param_count + midi_points),
             overflowed: 0,
+            output_ids: Box::new([]),
+            output_queue_of: Box::new([]),
         }
+    }
+
+    /// The list the plugin reports its own parameter changes in
+    /// (`ProcessData::outputParameterChanges`): at most one queue per
+    /// parameter in `param_ids` (one pool slot each, so it never grows);
+    /// an id not among them is refused.
+    pub(super) fn for_output(param_ids: &[u32]) -> Self {
+        let mut output_ids: Vec<(u32, u32)> = param_ids
+            .iter()
+            .enumerate()
+            .map(|(index, &id)| (id, index as u32))
+            .collect();
+        output_ids.sort_unstable();
+        ParamChangesObj {
+            output_ids: output_ids.into_boxed_slice(),
+            output_queue_of: vec![NO_QUEUE; param_ids.len()].into_boxed_slice(),
+            ..Self::new(param_ids.len(), 0)
+        }
+    }
+
+    /// `addParameterData` on an output list: the queue for `id` (a new one,
+    /// with no point yet, the first time this block), by index; `None`
+    /// (counted) for an id not in the list. Never allocates.
+    fn output_queue(&mut self, id: u32) -> Option<usize> {
+        let Ok(found) = self.output_ids.binary_search_by_key(&id, |&(id, _)| id) else {
+            self.overflowed += 1;
+            return None;
+        };
+        let index = self.output_ids[found].1;
+        let queue = self.output_queue_of[index as usize];
+        if queue != NO_QUEUE {
+            return Some(queue as usize);
+        }
+        // One queue and one slot per parameter: the room is always there.
+        if self.queues.len() == self.queues.capacity()
+            || self.points.len() == self.points.capacity()
+        {
+            self.overflowed += 1;
+            return None;
+        }
+        self.points.push(ParamPoint {
+            index,
+            offset: 0,
+            seq: 0,
+            value: f64::NAN,
+        });
+        // SAFETY: the slot just pushed; the pool never reallocates.
+        let slot = unsafe { self.points.as_mut_ptr().add(self.points.len() - 1) };
+        self.queues.push(ParamValueQueueObj {
+            vtbl: &PARAM_VALUE_QUEUE_VTBL,
+            param_id: id,
+            points: slot,
+            len: 0,
+            writable: true,
+        });
+        let queue = self.queues.len() - 1;
+        self.output_queue_of[index as usize] = queue as u32;
+        Some(queue)
+    }
+
+    /// Each output queue's `ParamID`, parameter index and the value of its
+    /// point, in the order the plugin added them; a queue it added no point
+    /// to is left out.
+    pub(super) fn output_values(&self) -> impl Iterator<Item = (u32, usize, f64)> + '_ {
+        self.queues.iter().filter_map(|q| {
+            let point = q.points().last()?;
+            Some((q.param_id, point.index as usize, point.value))
+        })
+    }
+
+    /// Empties an output list for the next block.
+    pub(super) fn clear_output(&mut self) {
+        for point in &self.points {
+            if let Some(queue) = self.output_queue_of.get_mut(point.index as usize) {
+                *queue = NO_QUEUE;
+            }
+        }
+        self.clear();
     }
 
     /// Starts a block: no queues, no points.
@@ -212,7 +323,7 @@ impl ParamChangesObj {
             write += 1;
         }
         self.points.truncate(write);
-        let base = self.points.as_ptr();
+        let base = self.points.as_mut_ptr();
         let mut start = 0;
         while start < self.points.len() {
             let index = self.points[start].index;
@@ -228,6 +339,7 @@ impl ParamChangesObj {
                         // SAFETY: `start < len()`, inside the pool.
                         points: unsafe { base.add(start) },
                         len,
+                        writable: false,
                     });
                 }
             }
@@ -275,16 +387,28 @@ unsafe extern "C" fn pc_get_parameter_data(this: *mut c_void, index: i32) -> *mu
         }
     })
 }
+/// An output list's queue for `*id` (`ParamChangesObj::output_queue`); an
+/// input list refuses, as does an output list for an id not its plugin's.
 unsafe extern "C" fn pc_add_parameter_data(
-    _this: *mut c_void,
-    _id: *const u32,
+    this: *mut c_void,
+    id: *const u32,
     index: *mut i32,
 ) -> *mut c_void {
     clap_abi::ffi_guard(std::ptr::null_mut(), || {
         if !index.is_null() {
             *index = -1;
         }
-        std::ptr::null_mut()
+        if this.is_null() || id.is_null() {
+            return std::ptr::null_mut();
+        }
+        let obj = &mut *(this as *mut ParamChangesObj);
+        let Some(queue) = obj.output_queue(*id) else {
+            return std::ptr::null_mut();
+        };
+        if !index.is_null() {
+            *index = queue as i32;
+        }
+        &mut obj.queues[queue] as *mut ParamValueQueueObj as *mut c_void
     })
 }
 
@@ -548,6 +672,86 @@ pub(super) static EVENT_LIST_VTBL: IEventListVtbl = IEventListVtbl {
     add_event: el_add_event,
 };
 
+/// One audio half's two parameter lists, both sized at load: the host's
+/// changes going in (`input`, plus room for `midi_points`) and the
+/// plugin's own coming out (`output`, `ParamChangesObj::for_output`).
+pub(super) struct ParamLists {
+    pub(super) input: Box<ParamChangesObj>,
+    pub(super) output: Box<ParamChangesObj>,
+}
+
+impl ParamLists {
+    pub(super) fn new(param_ids: &[u32], midi_points: usize) -> Self {
+        Self {
+            input: Box::new(ParamChangesObj::new(param_ids.len(), midi_points)),
+            output: Box::new(ParamChangesObj::for_output(param_ids)),
+        }
+    }
+
+    /// Points `data` at both lists.
+    pub(super) fn attach(&mut self, data: &mut ProcessData) {
+        data.input_parameter_changes = self.input.as_mut() as *mut ParamChangesObj as *mut c_void;
+        data.output_parameter_changes = self.output.as_mut() as *mut ParamChangesObj as *mut c_void;
+    }
+}
+
+/// What the processor last reported through its output parameter changes,
+/// per param index, for the main thread to adopt (`Vst3Gui::
+/// adopt_plugin_param_value`): the controller never sees it, and the id
+/// alone (`PluginReadouts::param_changed`, which puts the param ahead of
+/// the round-robin poll) carries no value. Shared by both halves through
+/// `Vst3Core`; the audio half writes, the main thread takes.
+pub(super) struct ProcessorOutput {
+    /// The last value per param; NaN when none is waiting.
+    values: Box<[AtomicF32]>,
+    /// The instance's `ParamID`s, by param index, for an output list of
+    /// its own (`Vst3Core::warm_up`).
+    param_ids: Box<[u32]>,
+    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+}
+
+impl ProcessorOutput {
+    pub(super) fn new(
+        param_ids: &[u32],
+        readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    ) -> Self {
+        Self {
+            values: param_ids.iter().map(|_| AtomicF32::new(f32::NAN)).collect(),
+            param_ids: param_ids.into(),
+            readouts,
+        }
+    }
+
+    /// An output list for these params (one per call, not for the audio
+    /// thread).
+    pub(super) fn new_list(&self) -> ParamChangesObj {
+        ParamChangesObj::for_output(&self.param_ids)
+    }
+
+    /// After `process`: keeps each output queue's value (a non-finite one
+    /// is ignored), queues its id for the main thread's next read, and
+    /// empties the list for the next block. Audio half; never allocates.
+    pub(super) fn collect(&self, output: &mut ParamChangesObj) {
+        for (id, index, value) in output.output_values() {
+            let Some(slot) = self.values.get(index) else {
+                continue;
+            };
+            if !value.is_finite() {
+                continue;
+            }
+            slot.set(value.clamp(0.0, 1.0) as f32);
+            self.readouts.param_changed(id);
+        }
+        output.clear_output();
+    }
+
+    /// The value waiting for param `index`, taken. Main thread.
+    pub(super) fn take(&self, index: usize) -> Option<f32> {
+        let value = self.values.get(index)?.swap(f32::NAN);
+        value.is_finite().then_some(value)
+    }
+}
+
 /// Fills `changes` with every pending param (`ParamMirror::
 /// queue_pending`; one point at offset 0 per changed param). The caller
 /// commits after `process` (`ParamMirror::commit`).
@@ -642,7 +846,7 @@ pub(super) fn process_context(
 /// real block does. Audio role only.
 pub(super) fn flush_params(
     core: &Vst3Core,
-    changes: &mut ParamChangesObj,
+    lists: &mut ParamLists,
     events: &mut EventListObj,
     param_ids: &[u32],
     params: &ParamMirror,
@@ -654,8 +858,8 @@ pub(super) fn flush_params(
         core.param_delivery.acknowledge(request);
         return;
     }
-    push_param_changes(changes, param_ids, params, in_flight);
-    if !changes.queues.is_empty() {
+    push_param_changes(&mut lists.input, param_ids, params, in_flight);
+    if !lists.input.queues.is_empty() {
         let mut no_channels: [*mut f32; 1] = [std::ptr::null_mut()];
         let mut in_bus = AudioBusBuffers {
             num_channels: 0,
@@ -680,13 +884,15 @@ pub(super) fn flush_params(
             num_outputs: 0,
             inputs: &mut in_bus,
             outputs: &mut out_bus,
-            input_parameter_changes: changes as *mut ParamChangesObj as *mut c_void,
+            input_parameter_changes: std::ptr::null_mut(),
             output_parameter_changes: std::ptr::null_mut(),
             input_events: events as *mut EventListObj as *mut c_void,
             output_events: std::ptr::null_mut(),
             process_context: &mut ctx,
         };
+        lists.attach(&mut data);
         unsafe { core.process(&mut data) };
+        core.processor_out.collect(&mut lists.output);
     }
     params.commit(in_flight);
     core.param_delivery.acknowledge(request);

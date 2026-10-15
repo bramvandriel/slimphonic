@@ -172,6 +172,11 @@ pub(super) struct FakeState {
     pub title_suffix: Mutex<String>,
     /// A third parameter (id 300) appears in the list.
     pub extra_param: AtomicBool,
+    /// What every `process` reports through the host's output parameter
+    /// changes, as `(ParamID, offset, value)` points in order (quiet or
+    /// not), and how many of those calls the host refused.
+    pub out_points: Mutex<Vec<(u32, i32, f64)>>,
+    pub out_refused: AtomicUsize,
     split: bool,
 }
 
@@ -676,6 +681,7 @@ unsafe extern "C" fn proc_set_processing(this: *mut c_void, on: TBool) -> TResul
 /// `getState` returns (the value's eight little-endian bytes).
 unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> TResult {
     let state = &obj(this, PROCESSOR_OFFSET).state;
+    write_output_changes(state, &*data);
     if state.quiet.load(Ordering::Relaxed) {
         return 0;
     }
@@ -727,6 +733,30 @@ unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> 
     }
     state.call("processor.process")
 }
+/// Reports `out_points` through the host's `outputParameterChanges`, as a
+/// plugin does (`addParameterData`, then `addPoint`), counting what the
+/// host refuses. Allocates nothing.
+unsafe fn write_output_changes(state: &FakeState, d: &ProcessData) {
+    let changes = d.output_parameter_changes;
+    if changes.is_null() {
+        return;
+    }
+    let vtbl = &**(changes as *const *const IParameterChangesVtbl);
+    for &(id, offset, value) in state.out_points.lock().unwrap().iter() {
+        let mut queue_index = 0;
+        let queue = (vtbl.add_parameter_data)(changes, &id, &mut queue_index);
+        if queue.is_null() {
+            state.out_refused.fetch_add(1, Ordering::SeqCst);
+            continue;
+        }
+        let queue_vtbl = &**(queue as *const *const IParamValueQueueVtbl);
+        let mut point_index = 0;
+        if (queue_vtbl.add_point)(queue, offset, value, &mut point_index) != K_RESULT_OK {
+            state.out_refused.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
 /// Every parameter point and event of one block, through the host's own
 /// `IParameterChanges` and `IEventList` calls.
 unsafe fn read_block(d: &ProcessData) -> BlockSeen {

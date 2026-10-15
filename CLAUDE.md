@@ -220,7 +220,9 @@ instead of SDK crates) exist specifically to keep that true.
     implements, so the wrapper window/companion-window machinery above
     it is fully format-agnostic (`plans/20260920.Vst3Gui.md`).
     Parameters mirror both ways between the editor and this app's own
-    panels. Project save/load persists component and controller state
+    panels; what the processor reports in its output parameter changes
+    is adopted on the poll's priority path and never sent back
+    (`ProcessorOutput`, see "Automation"). Project save/load persists component and controller state
     (`getState`/`setState`, `Vst3SavedState`); `IComponentHandler2::
     setDirty(true)` bumps the same dirty epoch as CLAP's `mark_dirty`.
     No channel pressure yet (nothing produces it) — see that file's own
@@ -663,21 +665,26 @@ mechanism (see `plans/D.Automation.md` for the full design):
   (on a clock, not per frame: frames follow the display, up to 240 Hz;
   smaller while playing). A read goes through the plugin's main-thread
   half (`clap_host::ClapMainThread`, `vst3_host::Vst3Gui`), never an
-  audio mutex. CLAP
-  additionally jumps the queue: the plugin's own `CLAP_EVENT_
-  PARAM_VALUE` output events (`clap_host::out_events_try_push`, which
-  carries the instance's `PluginReadouts` as its context) queue that
-  param's id in a small wait-free ring (`PluginReadouts::param_changed`),
-  and `ClapMainThread::next_dirty_param` reads just those params first;
+  audio mutex. What the plugin reports itself jumps the queue, both
+  formats: CLAP's `CLAP_EVENT_PARAM_VALUE` output events
+  (`clap_host::out_events_try_push`, which carries the instance's
+  `PluginReadouts` as its context) and VST3's output parameter changes
+  (`ParamChangesObj::for_output`, preallocated, one queue and point per
+  param) queue that param's id in a small wait-free ring
+  (`PluginReadouts::param_changed`), and `NativeGui::next_dirty_param`
+  (`plugin_readouts::DirtyParamCursor`) reads just those params first;
   only a full ring sets the per-instance dirty bit, a full pass (256
-  reads per frame in total). The audio thread records only the id: the
-  value is still read and adopted on the main thread, by the rule
-  below. VST3 has no equivalent
-  per-block signal (this host doesn't wire an output parameter-changes
-  queue for it), so a VST3 target's dirty bit never lights up and it
-  always falls to the plain round-robin share — real coverage, just
-  never prioritized. The subtle rule behind adoption (CLAP's
-  `clap_host::adopt_plugin_param_value`): the live value is compared
+  reads per frame in total). For CLAP the audio thread records only the
+  id and the value is read on the main thread; a VST3 controller never
+  sees the processor's output, so the audio half also keeps the last
+  value per param (`vst3_host::ProcessorOutput`), which `Vst3Gui` adopts
+  by the rule below, records as delivered (never sent back to the
+  processor) and hands the controller. The warm-up block's report (JUCE
+  reports its values in its first block) is where the controls start, no
+  override latched. A read-only param (a meter) is adopted but never
+  counts as a touch. The subtle rule behind adoption
+  (`param_mirror::adopt_plugin_param_value`, CLAP's live value and
+  VST3's processor output alike): the live value is compared
   against what the plugin *last applied* (`ParamMirror::delivered`,
   shared by both halves), never against `EffectControl.value`, so a
   knob drag or automation write the audio thread hasn't processed yet
@@ -690,15 +697,15 @@ mechanism (see `plans/D.Automation.md` for the full design):
   returns `CLAP_PROCESS_ERROR` commits nothing (`discard`), so its
   values go out again next block. A read in between,
   which still sees the plugin's old value, declines rather than
-  adopting it and latching the override. Adoption is not shared: a
-  VST3 read comes off the controller (`Vst3Gui::live_param_value`),
+  adopting it and latching the override. A VST3 read with no processor
+  output waiting comes off the controller (`Vst3Gui::live_param_value`),
   whether or not a view is open, and the controller never sees what
   the processor is sent, so VST3's own rule
   (`vst3_host::reconcile_with_controller`) compares against the host's
   controller mirror (`last_synced`, plus `controller_seen` for what the
   controller reported back) and pushes a host write the controller
-  hasn't had yet to it instead; VST3's `ParamMirror` stays in its audio
-  half. A project save first makes pending values reach the plugin through
+  hasn't had yet to it instead; `Vst3Gui` shares the audio half's
+  `ParamMirror` only for the processor-output adoption. A project save first makes pending values reach the plugin through
   `param_mirror::ParamDeliveryGate` (request/ack, same 50 ms timeout; the
   audio half acknowledges from `process`, or without a call when the plugin
   is bypassed or inactive), CLAP and VST3 alike.
@@ -2176,10 +2183,10 @@ Letters are chronological. **Done** (`plans/done/`):
   is still alive, all clean. `poll_plugin_params` now also covers VST3
   instruments/effects (`Vst3Gui::live_param_value` off the controller,
   independent of whether a view is open, adopted by `Vst3Gui::adopt_
-  plugin_param_value` with no audio lock) —
-  always the plain round-robin share, never the priority path, since
-  this host doesn't wire an output parameter-changes queue for VST3 and
-  so has no real per-block dirty signal the way CLAP's does. State
+  plugin_param_value` with no audio lock); since V7
+  (`plans/20261013.Vst3HostCompleteness.md`) the processor's output
+  parameter changes put a VST3 param on the priority path CLAP's events
+  use (see "Automation"). State
   save/load (the plan's own step 4) has landed since: component and
   controller state round-trip through `Vst3SavedState` on project
   save/load. `plans/20260920.Vst3Gui.md` has the full design. Since

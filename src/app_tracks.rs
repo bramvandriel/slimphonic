@@ -35,7 +35,7 @@ const PARAM_POLL_BUDGET_PLAYING: usize = 2;
 pub(crate) const PARAM_POLL_ROUND_ROBIN_INTERVAL_SECS: f64 = 0.05;
 /// Reads per frame, across every instance, for plugins that reported
 /// their own param changes: `get_value` is third-party code and Vital has
-/// about 700 params. See `ClapMainThread::next_dirty_param`.
+/// about 700 params. See `plugin_readouts::DirtyParamCursor`.
 const PARAM_POLL_DIRTY_BUDGET: usize = 256;
 
 /// One hosted CLAP instance as `poll_plugin_params` sees it.
@@ -1373,13 +1373,13 @@ impl SlimphonicApp {
 
     /// Reads back parameters a hosted plugin changed on its own (a knob
     /// dragged in its native GUI) so the DAW's own controls, automation and
-    /// the last-touched-parameter readout follow. A CLAP instance that
-    /// pushed a param event (`params_dirty`) is read in full passes first,
+    /// the last-touched-parameter readout follow. The params an instance
+    /// reported changing itself (CLAP output events, VST3 output parameter
+    /// changes; `NativeGui::next_dirty_param`) are read first,
     /// `PARAM_POLL_DIRTY_BUDGET` reads per frame in total; the rest share a
-    /// small round-robin budget 20 times a second, smaller while playing. CLAP
-    /// reads go through the main-thread half; a VST3 adoption `try_lock`s
-    /// its processor, and a miss just waits for the next frame. Returns
-    /// how many parameters were read.
+    /// small round-robin budget 20 times a second, smaller while playing.
+    /// Every read goes through the plugin's main-thread half, never an audio
+    /// lock. Returns how many parameters were read.
     pub(crate) fn poll_plugin_params(&mut self) -> usize {
         let targets = self.param_poll_targets();
         self.drain_param_rescans(&targets);
@@ -1388,7 +1388,7 @@ impl SlimphonicApp {
         for target in &targets {
             while dirty_budget > 0 {
                 let Some(index) = self
-                    .with_poll_target_clap_main(target, |main| main.next_dirty_param())
+                    .with_poll_target_native_gui(target, |gui| gui.next_dirty_param())
                     .flatten()
                 else {
                     break;
@@ -1436,7 +1436,7 @@ impl SlimphonicApp {
                 })
                 .expect("cursor is below the summed control count");
             self.param_poll_cursor = (cursor + 1) % total;
-            if self.poll_target_control_hidden(target, index) {
+            if self.poll_target_control_flags(target, index).hidden() {
                 continue;
             }
             swept += 1;
@@ -1450,19 +1450,23 @@ impl SlimphonicApp {
         polled
     }
 
-    /// Whether `target`'s control `index` is hidden.
-    fn poll_target_control_hidden(&self, target: &ParamPollTarget, index: usize) -> bool {
+    /// `target`'s control `index`'s flags (default when it has none).
+    fn poll_target_control_flags(
+        &self,
+        target: &ParamPollTarget,
+        index: usize,
+    ) -> effects::ControlFlags {
         let controls = match &target.owner {
             ParamPollOwner::Instrument { track_index } => match &self.tracks[*track_index].slot {
                 InstrumentSlot::Clap(handle) => &handle.controls,
                 InstrumentSlot::Vst3(handle) => &handle.controls,
-                InstrumentSlot::Empty => return false,
+                InstrumentSlot::Empty => return Default::default(),
             },
             ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
                 &slot.controls
             }
         };
-        controls.get(index).is_some_and(|c| c.flags().hidden())
+        controls.get(index).map(|c| c.flags()).unwrap_or_default()
     }
 
     /// Acts on each CLAP instance's `clap_host_params` requests
@@ -1618,9 +1622,30 @@ impl SlimphonicApp {
         }
     }
 
+    /// Runs `f` on a poll target's main-thread half, either format.
+    fn with_poll_target_native_gui<R>(
+        &self,
+        target: &ParamPollTarget,
+        f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui) -> R,
+    ) -> Option<R> {
+        match &target.owner {
+            ParamPollOwner::Instrument { track_index } => {
+                self.tracks[*track_index].track.with_native_gui_mut(f)
+            }
+            ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
+                slot.with_native_gui_mut(f)
+            }
+        }
+    }
+
     /// The plugin moved a control itself (its own GUI): surface it like a
-    /// knob drag. The adoption already latched the automation override.
+    /// knob drag. The adoption already latched the automation override. A
+    /// read-only one (a meter the plugin publishes as a param, moving every
+    /// block) is its output, not a touch.
     fn record_plugin_param_touch(&self, target: &ParamPollTarget, index: usize) {
+        if self.poll_target_control_flags(target, index).read_only() {
+            return;
+        }
         let (id, name) = match &target.owner {
             ParamPollOwner::Instrument { track_index } => {
                 let track = &self.tracks[*track_index];

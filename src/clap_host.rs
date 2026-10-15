@@ -1083,6 +1083,7 @@ mod save_flush_tests {
     /// pass after it.
     #[test]
     fn a_dirty_pass_covers_every_param_once_across_frames() {
+        use crate::plugin_gui::NativeGui;
         let (mut effect, controls) = instantiate(&gate(), 48_000, 256).expect("Gate loads");
         let count = controls.len();
         let clap = effect

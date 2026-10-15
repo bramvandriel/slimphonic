@@ -78,6 +78,14 @@ pub(crate) trait NativeGui: Send {
     fn service_restart(&mut self, _ctx: &RestartContext) -> Option<RestartReport> {
         None
     }
+    /// The next param to read back ahead of the round-robin poll, because
+    /// the plugin reported changing it itself (CLAP's `PARAM_VALUE` output
+    /// events, VST3's output parameter changes), or `None` once nothing is
+    /// left (`plugin_readouts::DirtyParamCursor`). The poll then adopts it
+    /// the format's own way.
+    fn next_dirty_param(&mut self) -> Option<usize> {
+        None
+    }
     /// A size the plugin itself requested, once.
     fn take_pending_resize(&mut self) -> Option<(u32, u32)>;
     /// Whether the plugin reported its own GUI closed.

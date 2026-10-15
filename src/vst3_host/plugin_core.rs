@@ -90,6 +90,9 @@ pub(crate) struct Vst3Core {
     /// acknowledges from `process`, or without a call when it may not make
     /// one.
     pub(super) param_delivery: crate::param_mirror::ParamDeliveryGate,
+    /// What the processor reports through its output parameter changes,
+    /// written by the audio half, adopted by `Vst3Gui`.
+    pub(super) processor_out: ProcessorOutput,
     /// Kept alive for the instance's lifetime; never read after load.
     pub(super) _lib: Arc<LeakedLibrary>,
 }
@@ -112,6 +115,7 @@ impl Vst3Core {
         input: BusKind,
         sample_rate: u32,
         max_block: usize,
+        processor_out: ProcessorOutput,
         lib: Arc<LeakedLibrary>,
     ) -> Self {
         Vst3Core {
@@ -126,6 +130,7 @@ impl Vst3Core {
             midi_map: rt_handoff::Mailbox::new(),
             lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
             param_delivery: Default::default(),
+            processor_out,
             _lib: lib,
         }
     }
@@ -253,7 +258,10 @@ impl Vst3Core {
     /// `setProcessing(true)`. Output is discarded. VST3 has no `reset`;
     /// the spec's reset point is `setProcessing(false)` ("could be used to
     /// reset some buffers (like Delay line or Reverb)"), so the block is
-    /// followed by `setProcessing(false)` and `(true)` again.
+    /// followed by `setProcessing(false)` and `(true)` again. What the plugin reports
+    /// in its output parameter changes is kept like a real block's
+    /// (`ProcessorOutput::collect`): JUCE reports its parameters' values in
+    /// its first block.
     pub(super) fn warm_up(&self, sample_rate: u32, max_block: usize) {
         let mut buses = BusBuffers::new(&self.plan(), max_block);
         buses.begin_block(max_block);
@@ -264,11 +272,12 @@ impl Vst3Core {
         // Empty lists rather than null, as every real block passes them: u-he's plugins read
         // both without a null check and crash on this very first block otherwise.
         let mut param_changes = ParamChangesObj::new(0, 0);
+        let mut output_changes = self.processor_out.new_list();
         let mut events = EventListObj {
             vtbl: &EVENT_LIST_VTBL,
             notes: Vec::new(),
         };
-        struct Data(ProcessData, #[allow(dead_code)] BusBuffers);
+        struct Data(ProcessData, #[allow(dead_code)] BusBuffers, ParamChangesObj);
         // Only the helper thread touches it, while this thread waits.
         unsafe impl Send for Data {}
         let mut process_data = ProcessData {
@@ -280,17 +289,20 @@ impl Vst3Core {
             inputs: std::ptr::null_mut(),
             outputs: std::ptr::null_mut(),
             input_parameter_changes: &mut param_changes as *mut ParamChangesObj as *mut c_void,
-            output_parameter_changes: std::ptr::null_mut(),
+            output_parameter_changes: &mut output_changes as *mut ParamChangesObj as *mut c_void,
             input_events: &mut events as *mut EventListObj as *mut c_void,
             output_events: std::ptr::null_mut(),
             process_context: &mut ctx,
         };
         buses.attach(&mut process_data);
-        let mut data = Data(process_data, buses);
+        let mut data = Data(process_data, buses, output_changes);
+        // The list moved into `data`; point at it there.
+        data.0.output_parameter_changes = &mut data.2 as *mut ParamChangesObj as *mut c_void;
         crate::audio_role::run_as_audio_role(|| {
             let data = &mut data;
             unsafe {
                 self.process(&mut data.0);
+                self.processor_out.collect(&mut data.2);
                 ((*self.processor_vtbl).set_processing)(self.processor_obj, 0);
                 ((*self.processor_vtbl).set_processing)(self.processor_obj, 1);
             }

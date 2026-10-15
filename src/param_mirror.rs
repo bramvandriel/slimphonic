@@ -2,12 +2,12 @@
 //! VST3 audio halves: each param's host value and what the plugin last
 //! applied, and the per-block delivery between the two.
 //!
-//! Only delivery is shared. Reading a plugin's own changes back differs by
-//! format, so each host keeps its own adoption rule:
-//! `clap_host::adopt_plugin_param_value` compares the plugin's live value
-//! against `delivered` here, while `vst3_host::reconcile_with_controller`
-//! reads the controller, which never sees what the processor is sent, and
-//! compares against its own controller mirror instead.
+//! Delivery is shared, and so is the adoption rule for a value the plugin
+//! itself reports (`adopt_plugin_param_value`: CLAP's live value, VST3's
+//! processor output), compared against `delivered` here. A VST3
+//! controller's value has its own rule, `vst3_host::reconcile_with_
+//! controller`: the controller never sees what the processor is sent, so
+//! it is compared against the host's controller mirror instead.
 
 use crate::atomic_value::AtomicF32;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -28,8 +28,9 @@ use std::sync::Arc;
 ///
 /// A clone shares both: CLAP's audio half and `ClapMainThread` each hold
 /// one, and the main thread writes `delivered` only through adoption and a
-/// state load (`set_delivered`, `resync`). VST3's audio half keeps its
-/// mirror to itself.
+/// state load (`set_delivered`, `resync`). VST3's audio half and
+/// `Vst3Gui` share one the same way, the main thread writing `delivered`
+/// only when it adopts what the processor reported.
 #[derive(Clone)]
 pub(crate) struct ParamMirror {
     values: Vec<Arc<AtomicF32>>,
@@ -207,6 +208,83 @@ impl ParamMirror {
         self.values[index].set(value);
         self.delivered[index].set(value);
     }
+}
+
+/// The adoption rule for a value the plugin itself holds (CLAP's
+/// `params.get_value`, VST3's processor output parameter changes; never a
+/// VST3 controller's, `vst3_host::reconcile_with_controller`). Adopts
+/// `live` (read on the main thread by `read_live`) into the host's control if the plugin
+/// changed it on its own: `live` differs from what the plugin last applied
+/// (`ParamMirror::delivered`) by more than `epsilon`, and the host has no
+/// write of its own waiting for the next block (the atomic still equals
+/// `delivered`). The atomic takes `live` by compare-exchange from the
+/// value just checked, then `delivered` does, so the next block doesn't
+/// send the old value back. Returns the adopted value. `control` is the
+/// host control holding the atomic; its automation override is latched
+/// before the exchange (see `EffectControl::latched_for`), so automation
+/// can't overwrite the adopted value before the latch lands.
+///
+/// Races with the audio half, which reads the atomic every block and
+/// records `delivered` only after the plugin has processed what it sent
+/// (`ParamMirror::commit`), so a read while a host write is in flight
+/// sees the atomic differ from `delivered` and declines. `delivered` and
+/// the atomic are read before `live`: read after it, a whole block could
+/// run in between, sending and committing a host write, and the plugin's
+/// pre-block `live` would look like a change of its own.
+/// - It reads the new atomic before `delivered` is stored, and sends
+///   `live`, which the plugin already has. Harmless.
+/// - A knob or automation write between the check and the exchange makes
+///   the exchange fail, so nothing is adopted and the write wins.
+/// - An ABA case: the check sees `S`; the user moves to `X`; the audio
+///   thread sends `X`; the user moves back to `S`; the exchange `S -> L`
+///   succeeds. The plugin then holds `X` while the host shows `L`. The
+///   next poll sees `live = X != delivered = L` and adopts `X`, so it heals
+///   within a frame or two. Accepted rather than guarded against.
+pub(crate) fn adopt_plugin_param_value(
+    read_live: impl FnOnce() -> Option<f32>,
+    control: &crate::effects::EffectControl,
+    params: &ParamMirror,
+    index: usize,
+    epsilon: f32,
+) -> Option<f32> {
+    adopt_value(read_live, control, params, index, epsilon, true)
+}
+
+/// `adopt_plugin_param_value` without the override latch: for a
+/// `RESCAN_VALUES`, where the plugin re-reports values after a patch load
+/// rather than the user touching a control.
+pub(crate) fn adopt_rescanned_param_value(
+    read_live: impl FnOnce() -> Option<f32>,
+    control: &crate::effects::EffectControl,
+    params: &ParamMirror,
+    index: usize,
+    epsilon: f32,
+) -> Option<f32> {
+    adopt_value(read_live, control, params, index, epsilon, false)
+}
+
+fn adopt_value(
+    read_live: impl FnOnce() -> Option<f32>,
+    control: &crate::effects::EffectControl,
+    params: &ParamMirror,
+    index: usize,
+    epsilon: f32,
+    latch: bool,
+) -> Option<f32> {
+    let sent = params.delivered(index)?;
+    let current = control.value.get();
+    let live = read_live()?;
+    if (current - sent).abs() > epsilon || (live - sent).abs() <= epsilon {
+        return None;
+    }
+    let exchange = || control.value.compare_exchange(current, live).ok();
+    if latch {
+        control.latched_for(exchange)?;
+    } else {
+        exchange()?;
+    }
+    params.set_delivered(index, live);
+    Some(live)
 }
 
 #[cfg(test)]

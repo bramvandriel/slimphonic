@@ -1,8 +1,10 @@
 //! Hosts VST3 effects (`Vst3Effect`) and instruments (`Vst3Instrument`).
 //! Separate from `clap_host.rs` below the `Effect`/`Instrument` trait
 //! line: VST3's COM/vtable ABI (`crates/vst3_abi`) shares nothing with
-//! CLAP's C structs. The one shared piece is the per-block param delivery
-//! (`param_mirror::ParamMirror`); adoption stays per format.
+//! CLAP's C structs. The shared pieces are the per-block param delivery
+//! (`param_mirror::ParamMirror`), the adoption rule for a value the plugin
+//! itself reports, and the dirty-param read (`plugin_readouts::
+//! DirtyParamCursor`); the controller's own adoption rule is VST3's.
 //!
 //! Scope, as of `plans/20260920.Vst3Gui.md`:
 //! - Same-or-split processor/controller classes in one process
@@ -51,6 +53,14 @@
 //!   own offsets (at most `MAX_POINTS_PER_QUEUE`, one shared preallocated
 //!   pool); the GUI-thread mirror above is a separate path that never
 //!   touches `process()`.
+//! - Output parameter changes (`ParamChangesObj::for_output`, one queue
+//!   and one point per parameter, preallocated; an unknown id or a
+//!   non-finite value refused): the last value per parameter is kept for
+//!   the main thread (`ProcessorOutput`) and its id queued ahead of the
+//!   round-robin poll; `Vst3Gui` adopts it into the control and the
+//!   controller and records it as delivered, so it is never sent back.
+//!   The warm-up block's report is where the controls start. Event
+//!   output buses stay off.
 
 use crate::lock::LockIgnorePoison;
 use std::ffi::c_void;
@@ -152,6 +162,8 @@ mod host_object_tests;
 mod lifecycle_tests;
 #[cfg(test)]
 mod midi_tests;
+#[cfg(test)]
+mod output_param_tests;
 #[cfg(test)]
 mod transport_tests;
 
@@ -1021,5 +1033,73 @@ mod surge_xt_hosting_tests {
             drop(second_gui);
             drop(second);
         }
+    }
+
+    /// V7 live: Surge XT Effects' processor (JUCE) reports its parameters
+    /// through the output parameter changes. Its first block's report (the
+    /// warm-up) becomes where the controls start, the controller included,
+    /// which never got the processor's state. A new FX Type makes the
+    /// processor set the effect's own parameters: each is read ahead of the
+    /// round robin, adopted into its control and the controller, and not
+    /// sent back, so the next blocks report nothing more.
+    #[test]
+    #[ignore = "needs Surge XT VST3 installed"]
+    fn surge_xt_effects_vst3_reports_its_own_param_changes() {
+        use crate::plugin_gui::NativeGui;
+        let Some(info) = find_surge_effects() else {
+            eprintln!("skipping: no Surge XT Effects VST3 found");
+            return;
+        };
+        let (mut effect, controls) = instantiate(&info, 48_000, 512, None).expect("loads");
+        let mut gui = effect
+            .as_any_mut()
+            .downcast_mut::<Vst3Effect>()
+            .and_then(|e| e.take_gui_state())
+            .expect("a VST3 GUI half");
+        let in_step = |gui: &Vst3Gui| {
+            (0..controls.len()).all(|i| {
+                let controller = gui.live_param_value(i).unwrap() as f32;
+                (controls[i].value.get() - controller).abs() < 1e-4
+            })
+        };
+        let render = |effect: &mut Box<dyn Effect>, blocks: usize| {
+            for _ in 0..blocks {
+                let mut buffer = vec![0.25f32; 512 * 2];
+                effect.process(&mut buffer, 2, 48_000);
+            }
+        };
+        let poll = |gui: &mut Vst3Gui| {
+            let mut read = Vec::new();
+            while let Some(index) = gui.next_dirty_param() {
+                read.push((index, gui.adopt_plugin_param_value(index, 1e-4)));
+            }
+            read
+        };
+        assert!(
+            controls[0].value.get() > 0.0,
+            "FX Parameter 0 starts at the processor's value"
+        );
+        assert!(in_step(&gui), "the controller starts at it too");
+        render(&mut effect, 4);
+        assert_eq!(poll(&mut gui), [], "the start-up report is not news");
+
+        let fx_type = controls
+            .iter()
+            .position(|c| &*c.name() == "FX Type")
+            .expect("an FX Type parameter");
+        controls[fx_type].value.set(0.3);
+        render(&mut effect, 10);
+        let read = poll(&mut gui);
+        eprintln!("after a new FX Type: {read:?}");
+        let adopted = read.iter().filter(|(_, v)| v.is_some()).count();
+        assert!(adopted >= 3, "the effect's own parameters follow: {read:?}");
+        assert!(read.iter().all(|&(i, _)| i != fx_type), "no echo of ours");
+        // The round robin hands the controller our own FX Type write.
+        assert_eq!(gui.adopt_plugin_param_value(fx_type, 1e-4), None);
+        assert!(in_step(&gui), "the controller follows");
+        assert!(!gui.params.any_pending(), "nothing to send back");
+        render(&mut effect, 10);
+        assert_eq!(poll(&mut gui), [], "and no echo loop");
+        drop(gui);
     }
 }

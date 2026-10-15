@@ -43,12 +43,12 @@ pub struct Vst3Effect {
     buses: BusBuffers,
     param_ids: Vec<u32>,
     /// What each param last delivered to the processor; see
-    /// `push_param_changes`. Audio half only: `Vst3Gui` reads the
-    /// controller, which the host keeps in step on the main thread
-    /// (`reconcile_with_controller`).
+    /// `push_param_changes`. `Vst3Gui` shares it to adopt what the
+    /// processor reports (`Vst3Gui::adopt_processor_value`).
     params: ParamMirror,
     in_flight: InFlight,
-    param_changes: Box<ParamChangesObj>,
+    /// The host's changes in, the processor's out (`ProcessorOutput`).
+    lists: ParamLists,
     /// Always empty: an effect is sent no events, but the list is never
     /// null (StyleGuideAndTips section 12; u-he's plugins read it
     /// unchecked).
@@ -73,7 +73,6 @@ impl Vst3Effect {
         param_ids: Vec<u32>,
         params: ParamMirror,
     ) -> Self {
-        let param_count = param_ids.len();
         let buses = BusBuffers::new(&core.plan(), max_block);
         Vst3Effect {
             gui,
@@ -81,10 +80,10 @@ impl Vst3Effect {
             sample_rate: sample_rate as f64,
             max_block,
             buses,
+            lists: ParamLists::new(&param_ids, 0),
             param_ids,
             in_flight: params.in_flight(),
             params,
-            param_changes: Box::new(ParamChangesObj::new(param_count, 0)),
             no_events: Box::new(EventListObj {
                 vtbl: &EVENT_LIST_VTBL,
                 notes: Vec::new(),
@@ -113,7 +112,7 @@ impl Vst3Effect {
         }
         flush_params(
             &self.core,
-            &mut self.param_changes,
+            &mut self.lists,
             &mut self.no_events,
             &self.param_ids,
             &self.params,
@@ -208,7 +207,7 @@ impl Effect for Vst3Effect {
 
         // Block-granular parameter diffing (see the module doc).
         push_param_changes(
-            &mut self.param_changes,
+            &mut self.lists.input,
             &self.param_ids,
             &self.params,
             &mut self.in_flight,
@@ -224,8 +223,7 @@ impl Effect for Vst3Effect {
             num_outputs: 0,
             inputs: std::ptr::null_mut(),
             outputs: std::ptr::null_mut(),
-            input_parameter_changes: self.param_changes.as_mut() as *mut ParamChangesObj
-                as *mut c_void,
+            input_parameter_changes: std::ptr::null_mut(),
             output_parameter_changes: std::ptr::null_mut(),
             input_events: self.no_events.as_mut() as *mut EventListObj as *mut c_void,
             output_events: std::ptr::null_mut(),
@@ -233,9 +231,11 @@ impl Effect for Vst3Effect {
         };
 
         self.buses.attach(&mut data);
+        self.lists.attach(&mut data);
 
         unsafe { self.core.process(&mut data) };
         self.params.commit(&mut self.in_flight);
+        self.core.processor_out.collect(&mut self.lists.output);
         self.core.param_delivery.acknowledge(delivery_request);
 
         self.buses.finish_block(frame_count);

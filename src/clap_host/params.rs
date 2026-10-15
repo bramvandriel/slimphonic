@@ -93,80 +93,9 @@ pub(super) unsafe fn flush_pending_param_changes(
     params.commit(in_flight);
 }
 
-/// CLAP's adoption rule. Adopts `live` (the plugin's own value, read on
-/// the main thread by `read_live`) into the host's control if the plugin
-/// changed it on its own: `live` differs from what the plugin last applied
-/// (`ParamMirror::delivered`) by more than `epsilon`, and the host has no
-/// write of its own waiting for the next block (the atomic still equals
-/// `delivered`). The atomic takes `live` by compare-exchange from the
-/// value just checked, then `delivered` does, so the next block doesn't
-/// send the old value back. Returns the adopted value. `control` is the
-/// host control holding the atomic; its automation override is latched
-/// before the exchange (see `EffectControl::latched_for`), so automation
-/// can't overwrite the adopted value before the latch lands.
-///
-/// Races with the audio half, which reads the atomic every block and
-/// records `delivered` only after the plugin has processed what it sent
-/// (`ParamMirror::commit`), so a read while a host write is in flight
-/// sees the atomic differ from `delivered` and declines. `delivered` and
-/// the atomic are read before `live`: read after it, a whole block could
-/// run in between, sending and committing a host write, and the plugin's
-/// pre-block `live` would look like a change of its own.
-/// - It reads the new atomic before `delivered` is stored, and sends
-///   `live`, which the plugin already has. Harmless.
-/// - A knob or automation write between the check and the exchange makes
-///   the exchange fail, so nothing is adopted and the write wins.
-/// - An ABA case: the check sees `S`; the user moves to `X`; the audio
-///   thread sends `X`; the user moves back to `S`; the exchange `S -> L`
-///   succeeds. The plugin then holds `X` while the host shows `L`. The
-///   next poll sees `live = X != delivered = L` and adopts `X`, so it heals
-///   within a frame or two. Accepted rather than guarded against.
-pub(super) fn adopt_plugin_param_value(
-    read_live: impl FnOnce() -> Option<f32>,
-    control: &EffectControl,
-    params: &ParamMirror,
-    index: usize,
-    epsilon: f32,
-) -> Option<f32> {
-    adopt_value(read_live, control, params, index, epsilon, true)
-}
-
-/// `adopt_plugin_param_value` without the override latch: for a
-/// `RESCAN_VALUES`, where the plugin re-reports values after a patch load
-/// rather than the user touching a control.
-pub(super) fn adopt_rescanned_param_value(
-    read_live: impl FnOnce() -> Option<f32>,
-    control: &EffectControl,
-    params: &ParamMirror,
-    index: usize,
-    epsilon: f32,
-) -> Option<f32> {
-    adopt_value(read_live, control, params, index, epsilon, false)
-}
-
-fn adopt_value(
-    read_live: impl FnOnce() -> Option<f32>,
-    control: &EffectControl,
-    params: &ParamMirror,
-    index: usize,
-    epsilon: f32,
-    latch: bool,
-) -> Option<f32> {
-    let sent = params.delivered(index)?;
-    let current = control.value.get();
-    let live = read_live()?;
-    if (current - sent).abs() > epsilon || (live - sent).abs() <= epsilon {
-        return None;
-    }
-    let exchange = || control.value.compare_exchange(current, live).ok();
-    if latch {
-        control.latched_for(exchange)?;
-    } else {
-        exchange()?;
-    }
-    params.set_delivered(index, live);
-    Some(live)
-}
+// The adoption rule is shared with VST3's processor output; see
+// `param_mirror::adopt_plugin_param_value`.
+pub(super) use crate::param_mirror::{adopt_plugin_param_value, adopt_rescanned_param_value};
 
 /// Enumerates `core`'s params once, filling `core.param_ids`, and mirrors
 /// each into a shared atomic the GUI writes; the audio half turns changes

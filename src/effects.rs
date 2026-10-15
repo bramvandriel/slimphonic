@@ -263,7 +263,7 @@ pub(crate) fn find_control<'a>(
 /// What a plugin declares about a parameter beyond its range, as a small
 /// bitfield: the generic panel picks its widget from it and the
 /// automation target list leaves out what automation can't drive.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct ControlFlags(u8);
 
 impl ControlFlags {

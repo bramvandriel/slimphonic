@@ -22,14 +22,9 @@ pub struct ClapMainThread {
     /// The Recorder's output folder as last set, so an unchanged one
     /// isn't sent again every frame.
     last_recorder_dir: Option<PathBuf>,
-    /// Where the next dirty-param read starts, and how many reads the
-    /// current pass still has (0 = no pass running); see
-    /// `next_dirty_param`.
-    dirty_resume_index: usize,
-    dirty_pass_remaining: usize,
-    /// Param index by CLAP id, for the ids the plugin's own param events
-    /// name (`PluginReadouts::take_changed_param`).
-    param_index_by_id: std::collections::HashMap<u32, usize>,
+    /// The params the plugin's own param events named, read back first
+    /// (`NativeGui::next_dirty_param`), and the param index by CLAP id.
+    dirty_params: crate::plugin_readouts::DirtyParamCursor,
     /// When `latency.get` last ran; see `latency_if_due`.
     last_latency_query: Option<std::time::Instant>,
     /// `clap.voice-info`, read at load and again after the plugin's
@@ -82,21 +77,14 @@ impl ClapMainThread {
         let voice_info = core.read_voice_info();
         // SAFETY: main thread, as every constructor of this half.
         let mini_curve = unsafe { MiniCurve::lookup(core.plugin_ptr) };
-        let param_index_by_id = core
-            .param_ids
-            .iter()
-            .enumerate()
-            .map(|(index, &id)| (id, index))
-            .collect();
+        let dirty_params = crate::plugin_readouts::DirtyParamCursor::new(&core.param_ids);
         Self {
-            param_index_by_id,
+            dirty_params,
             core,
             gui,
             params,
             note_names: None,
             last_recorder_dir: None,
-            dirty_resume_index: 0,
-            dirty_pass_remaining: 0,
             last_latency_query: None,
             voice_info,
             sent_indications: std::collections::HashMap::new(),
@@ -416,7 +404,7 @@ impl ClapMainThread {
         // SAFETY: main thread.
         let ids = std::mem::take(&mut unsafe { self.core.gui_host() }.cleared_params);
         ids.iter()
-            .filter_map(|id| self.param_index_by_id.get(id).copied())
+            .filter_map(|&id| self.dirty_params.index_of(id))
             .collect()
     }
 
@@ -447,7 +435,7 @@ impl ClapMainThread {
                 if !(params.get_info)(self.core.plugin_ptr, i, &mut info) {
                     continue;
                 }
-                let Some(&index) = self.param_index_by_id.get(&info.id) else {
+                let Some(index) = self.dirty_params.index_of(info.id) else {
                     continue;
                 };
                 if let Some(control) = controls.get(index) {
@@ -464,39 +452,6 @@ impl ClapMainThread {
                 }
             }
         }
-    }
-
-    /// The next param to read back for a plugin that reported its own
-    /// param changes, or `None` once nothing is left. The params its events
-    /// named come first, one read each (`PluginReadouts::
-    /// take_changed_param`). A full pass (`take_params_dirty`, when more
-    /// changed than that queue holds) covers every param once, starting
-    /// where the last read left off, so a frame's read budget
-    /// (`SlimphonicApp::poll_plugin_params`) never leaves the high params
-    /// of a large plugin unread. The dirty bit is taken when a pass starts,
-    /// so a change reported mid-pass starts another pass after it.
-    pub fn next_dirty_param(&mut self) -> Option<usize> {
-        let count = self.core.param_ids.len();
-        if count == 0 {
-            return None;
-        }
-        if self.dirty_pass_remaining == 0 {
-            while let Some(id) = self.core.host_data.readouts.take_changed_param() {
-                if let Some(&index) = self.param_index_by_id.get(&id) {
-                    return Some(index);
-                }
-            }
-        }
-        if self.dirty_pass_remaining == 0 {
-            if !self.core.host_data.readouts.take_params_dirty() {
-                return None;
-            }
-            self.dirty_pass_remaining = count;
-        }
-        let index = self.dirty_resume_index % count;
-        self.dirty_resume_index = (index + 1) % count;
-        self.dirty_pass_remaining -= 1;
-        Some(index)
     }
 
     /// Asks the audio half to deliver every host-side param change made so
@@ -785,6 +740,9 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
         if curve_changed {
             self.mini_curve_changed();
         }
+    }
+    fn next_dirty_param(&mut self) -> Option<usize> {
+        self.dirty_params.next(&self.core.host_data.readouts)
     }
     fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
         self.gui_take_pending_resize()

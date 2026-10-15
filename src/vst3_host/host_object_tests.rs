@@ -591,12 +591,9 @@ fn synthetic_gui(
         host_app_ptr: new_host_application_raw(),
         host_handler_ptr: new_component_handler_raw(readouts.clone(), "Test VST3"),
         host_frame_ptr: new_host_frame_raw(Arc::default(), "Test VST3"),
-        param_index_by_id: param_ids
-            .iter()
-            .enumerate()
-            .map(|(i, &id)| (id, i))
-            .collect(),
+        dirty_params: crate::plugin_readouts::DirtyParamCursor::new(&param_ids),
         param_ids,
+        params: ParamMirror::new(controls.iter().map(|c| c.value.clone()).collect()),
         controls,
         last_synced,
         controller_seen,
@@ -1449,6 +1446,7 @@ fn fake_core() -> (Arc<Vst3Core>, &'static FakeProcessor) {
         BusKind::Audio,
         48_000,
         64,
+        ProcessorOutput::new(&[], Arc::default()),
         Arc::new(LeakedLibrary::new(lib)),
     ));
     (core, processor)

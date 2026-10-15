@@ -8,7 +8,7 @@
 //! host now polls the extension itself right after `process()`, on the
 //! audio thread, and stores the values here; the GUI reads plain atomics.
 //!
-//! One `Arc<PluginReadouts>` is created per hosted CLAP instance and
+//! One `Arc<PluginReadouts>` is created per hosted CLAP or VST3 instance and
 //! shared with the `EffectSlot`/`TrackHandle` that owns it.
 
 use crate::atomic_value::AtomicF32;
@@ -126,9 +126,10 @@ pub const RESCAN_CLEAR_PENDING: u32 = 1 << 31;
 /// moving more at once gets a full pass instead.
 const CHANGED_PARAMS_CAPACITY: u32 = 64;
 
-/// A wait-free single-producer, single-consumer ring of CLAP param ids:
-/// the producer is whoever calls the plugin's `process` or `flush` (never
-/// two at once), the consumer the GUI's parameter poll.
+/// A wait-free single-producer, single-consumer ring of param ids (CLAP
+/// ids, VST3 `ParamID`s): the producer is whoever calls the plugin's
+/// `process` or `flush` (never two at once), the consumer the GUI's
+/// parameter poll.
 struct ChangedParams {
     ids: [AtomicU32; CHANGED_PARAMS_CAPACITY as usize],
     /// Ids pushed so far (wrapping); written by the producer only.
@@ -325,8 +326,9 @@ impl PluginReadouts {
     }
 
     /// The plugin reported a new value for param `id` itself (audio
-    /// thread, from its output events): the poll reads that one param.
-    /// Wait-free; a full ring marks every param dirty instead.
+    /// thread, from its output events or output parameter changes): the
+    /// poll reads that one param. Wait-free; a full ring marks every param
+    /// dirty instead.
     pub fn param_changed(&self, id: u32) {
         if !self.changed_params.push(id) {
             self.mark_params_dirty();
@@ -609,6 +611,68 @@ impl PluginReadouts {
             }
             None => self.recorder_present.store(false, Ordering::Release),
         }
+    }
+}
+
+/// Which param the main thread reads back next for a plugin that reported
+/// its own param changes (`NativeGui::next_dirty_param`), CLAP and VST3
+/// alike: the ids `PluginReadouts::param_changed` queued come first, one
+/// read each; a full pass (`take_params_dirty`, when more changed than that
+/// queue holds) covers every param once, starting where the last read left
+/// off, so a frame's read budget (`SlimphonicApp::poll_plugin_params`) never
+/// leaves the high params of a large plugin unread. The dirty bit is taken
+/// when a pass starts, so a change reported mid-pass starts another pass
+/// after it. Also the instance's id-to-index lookup. Main thread only.
+pub(crate) struct DirtyParamCursor {
+    index_by_id: std::collections::HashMap<u32, usize>,
+    count: usize,
+    /// Where the next pass read starts.
+    resume_index: usize,
+    /// Reads the current pass still has (0 = no pass running).
+    pass_remaining: usize,
+}
+
+impl DirtyParamCursor {
+    /// A cursor over `param_ids` (the format's own ids, by param index).
+    pub(crate) fn new(param_ids: &[u32]) -> Self {
+        Self {
+            index_by_id: param_ids
+                .iter()
+                .enumerate()
+                .map(|(index, &id)| (id, index))
+                .collect(),
+            count: param_ids.len(),
+            resume_index: 0,
+            pass_remaining: 0,
+        }
+    }
+
+    /// The param index the plugin's id `id` names.
+    pub(crate) fn index_of(&self, id: u32) -> Option<usize> {
+        self.index_by_id.get(&id).copied()
+    }
+
+    /// The next param to read back, or `None` once nothing is left. An id
+    /// not in the list is skipped.
+    pub(crate) fn next(&mut self, readouts: &PluginReadouts) -> Option<usize> {
+        if self.count == 0 {
+            return None;
+        }
+        if self.pass_remaining == 0 {
+            while let Some(id) = readouts.take_changed_param() {
+                if let Some(index) = self.index_of(id) {
+                    return Some(index);
+                }
+            }
+            if !readouts.take_params_dirty() {
+                return None;
+            }
+            self.pass_remaining = self.count;
+        }
+        let index = self.resume_index % self.count;
+        self.resume_index = (index + 1) % self.count;
+        self.pass_remaining -= 1;
+        Some(index)
     }
 }
 

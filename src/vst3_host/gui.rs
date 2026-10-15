@@ -26,9 +26,15 @@ pub(crate) struct Vst3Gui {
     /// Parallel to `controls`: the controller's own `ParamID` for each,
     /// what `performEdit`/`getParamNormalized` address by.
     pub(super) param_ids: Vec<u32>,
-    /// `param_ids` reversed: an edit names its parameter by id.
-    pub(super) param_index_by_id: std::collections::HashMap<u32, usize>,
+    /// `param_ids` reversed (an edit names its parameter by id), and the
+    /// params the processor reported changing, read back first
+    /// (`NativeGui::next_dirty_param`).
+    pub(super) dirty_params: crate::plugin_readouts::DirtyParamCursor,
     pub(super) controls: Vec<EffectControl>,
+    /// The audio half's param mirror (the controls' atomics and what the
+    /// processor last applied), for adopting what the processor reports
+    /// without sending it back (`adopt_processor_value`).
+    pub(super) params: ParamMirror,
     /// Host -> editor mirror: the value each control held as of the
     /// last `setParamNormalized` push, so `pump` only pushes changes.
     pub(super) last_synced: Vec<f32>,
@@ -231,17 +237,17 @@ impl Vst3Gui {
             };
             match edit {
                 ComponentEdit::Begin(id) => {
-                    if let Some(&index) = self.param_index_by_id.get(&id) {
+                    if let Some(index) = self.dirty_params.index_of(id) {
                         self.controls[index].set_user_controlled(true);
                     }
                 }
                 ComponentEdit::End(id) => {
-                    if let Some(&index) = self.param_index_by_id.get(&id) {
+                    if let Some(index) = self.dirty_params.index_of(id) {
                         self.controls[index].set_user_controlled(false);
                     }
                 }
                 ComponentEdit::Perform(id, value) => {
-                    if let Some(&index) = self.param_index_by_id.get(&id) {
+                    if let Some(index) = self.dirty_params.index_of(id) {
                         let v = value as f32;
                         crate::parameters::apply_user_edit(&self.controls[index], v);
                         self.last_synced[index] = v;
@@ -326,11 +332,10 @@ impl Vst3Gui {
     /// thread processes; takes no audio lock. `None` when the plugin
     /// declines (or in a synthetic test GUI).
     pub(crate) fn await_param_delivery(&self, heartbeat: &std::sync::atomic::AtomicU64) -> bool {
-        // The audio half's mirror is the only judge of "pending" and it
-        // isn't reachable here, so always ask: one block's wait.
-        self.core
-            .as_ref()
-            .is_none_or(|core| core.param_delivery.await_delivery(true, heartbeat))
+        self.core.as_ref().is_none_or(|core| {
+            core.param_delivery
+                .await_delivery(self.params.any_pending(), heartbeat)
+        })
     }
 
     /// See `get_component_state`.
@@ -338,11 +343,15 @@ impl Vst3Gui {
         self.core.as_ref()?.get_component_state()
     }
 
-    /// Reads control `index` from the controller and adopts it if the
-    /// plugin changed it on its own, or else hands the controller a host
-    /// write it hasn't had yet; see `reconcile_with_controller`. Takes no
-    /// audio lock. Returns the adopted value.
+    /// Adopts control `index`'s value if the plugin changed it on its own:
+    /// first what the processor reported through its output parameter
+    /// changes (`adopt_processor_value`), else the controller's, which may
+    /// instead get a host write it hasn't had yet (`reconcile_with_
+    /// controller`). Takes no audio lock. Returns the adopted value.
     pub(crate) fn adopt_plugin_param_value(&mut self, index: usize, epsilon: f32) -> Option<f32> {
+        if let Some(value) = self.adopt_processor_value(index, epsilon) {
+            return Some(value);
+        }
         let live = self.live_param_value(index)? as f32;
         let control = self.controls.get(index)?;
         match reconcile_with_controller(
@@ -354,17 +363,73 @@ impl Vst3Gui {
         ) {
             ControllerSync::Adopted(value) => Some(value),
             ControllerSync::PushToController(value) => {
-                let controller = self.controller_obj?;
-                let id = self.param_ids[index];
-                unsafe {
-                    let vtbl = &*(*(controller as *const *const IEditControllerVtbl));
-                    (vtbl.set_param_normalized)(controller, id, value as f64);
-                    self.controller_seen[index] =
-                        (vtbl.get_param_normalized)(controller, id) as f32;
-                }
+                self.set_controller_value(index, value);
                 None
             }
             ControllerSync::InSync => None,
+        }
+    }
+
+    /// The value the processor last reported for `index`, if one is
+    /// waiting (`ProcessorOutput`), adopted by the rule a plugin's own value
+    /// takes (`param_mirror::adopt_plugin_param_value`: not over a host
+    /// write still on its way, the automation override latched). Adoption
+    /// records it as delivered, so the audio half doesn't send the
+    /// processor its own value back; the controller, which never saw it,
+    /// gets it with `setParamNormalized`, and the controller mirror follows
+    /// so `reconcile_with_controller` sees nothing to do.
+    fn adopt_processor_value(&mut self, index: usize, epsilon: f32) -> Option<f32> {
+        let processor_out = &self.core.as_ref()?.processor_out;
+        let control = self.controls.get(index)?;
+        let value = crate::param_mirror::adopt_plugin_param_value(
+            || processor_out.take(index),
+            control,
+            &self.params,
+            index,
+            epsilon,
+        )?;
+        self.last_synced[index] = value;
+        self.set_controller_value(index, value);
+        Some(value)
+    }
+
+    /// The values the processor reported while it was brought up (JUCE
+    /// reports them in its first block, the warm-up): where it starts, not
+    /// a change of its own, so they become the controls' values, delivered
+    /// and handed to the controller with no override latched and nothing
+    /// queued for the poll. Surge XT Effects' controller, which never gets
+    /// the processor's state, starts at its real values this way. At load,
+    /// before the instance is shared.
+    pub(super) fn settle_processor_values(&mut self) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        while self.readouts.take_changed_param().is_some() {}
+        self.readouts.take_params_dirty();
+        for index in 0..self.controls.len() {
+            if let Some(value) = core.processor_out.take(index) {
+                self.params.resync(index, value);
+                self.last_synced[index] = value;
+                self.set_controller_value(index, value);
+            }
+        }
+    }
+
+    /// Hands the controller `value` for `index`, and records what it then
+    /// reports (`controller_seen`; it may quantize). Main thread.
+    fn set_controller_value(&mut self, index: usize, value: f32) {
+        self.controller_seen[index] = value;
+        let Some(controller) = self.controller_obj else {
+            return;
+        };
+        let id = self.param_ids[index];
+        unsafe {
+            let vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+            (vtbl.set_param_normalized)(controller, id, value as f64);
+            let seen = (vtbl.get_param_normalized)(controller, id) as f32;
+            if seen.is_finite() {
+                self.controller_seen[index] = seen;
+            }
         }
     }
 
@@ -506,6 +571,10 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         self.restart(ctx)
     }
 
+    fn next_dirty_param(&mut self) -> Option<usize> {
+        self.dirty_params.next(&self.readouts)
+    }
+
     fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
         unsafe {
             (*(self.host_frame_ptr as *mut HostFrameObj))
@@ -574,6 +643,7 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
 /// objects `load_from_factory` already wired (handler, connections) and
 /// the editor-side host frame. `host_app_ptr` is the context both
 /// `initialize()` calls used; `Vst3Gui` becomes its one remaining owner.
+#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn build_vst3_gui(
     core: Arc<Vst3Core>,
     wired: WiredHost,
@@ -581,6 +651,7 @@ pub(super) unsafe fn build_vst3_gui(
     controller_is_separate_object: bool,
     param_ids: Vec<u32>,
     controls: Vec<EffectControl>,
+    params: ParamMirror,
     plugin_name: &str,
 ) -> Box<Vst3Gui> {
     let WiredHost {
@@ -604,13 +675,10 @@ pub(super) unsafe fn build_vst3_gui(
         host_app_ptr,
         host_handler_ptr,
         host_frame_ptr,
-        param_index_by_id: param_ids
-            .iter()
-            .enumerate()
-            .map(|(i, &id)| (id, i))
-            .collect(),
+        dirty_params: crate::plugin_readouts::DirtyParamCursor::new(&param_ids),
         param_ids,
         controls,
+        params,
         last_synced,
         controller_seen,
         view: None,

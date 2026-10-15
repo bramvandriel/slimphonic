@@ -500,7 +500,8 @@ impl LoadedVst3 {
     /// `Vst3Gui`, which takes over the controller and the host objects.
     pub(super) unsafe fn finish(self, sample_rate: u32, max_block: usize) -> Vst3Parts {
         // Built from the atomics as `load_from_factory` read them, so each
-        // value counts as delivered: the plugin already holds it.
+        // value counts as delivered: the plugin already holds it. The GUI
+        // half shares it, for adopting what the processor reports.
         let params = ParamMirror::new(self.param_atomics);
         let core = Arc::new(Vst3Core::new(
             self.component_obj,
@@ -510,6 +511,7 @@ impl LoadedVst3 {
             self.input,
             sample_rate,
             max_block,
+            ProcessorOutput::new(&self.param_ids, self.wired.readouts.clone()),
             self.lib,
         ));
         core.warm_up(sample_rate, max_block);
@@ -520,8 +522,10 @@ impl LoadedVst3 {
             self.controller_is_separate_object,
             self.param_ids.clone(),
             self.controls.clone(),
+            params.clone(),
             &self.name,
         );
+        gui.settle_processor_values();
         // Only an instrument has the event bus a table maps.
         let midi_map = if self.input == BusKind::Event {
             gui.query_midi_map()
