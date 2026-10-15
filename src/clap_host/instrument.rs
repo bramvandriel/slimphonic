@@ -93,10 +93,14 @@ impl ClapInstrument {
     fn may_call_plugin(&mut self) -> bool {
         let ports = &mut self.ports;
         let note_dialect = &mut self.note_dialect;
-        self.core.restart.audio_gate(&self.core, |handoff| {
-            std::mem::swap(ports, &mut handoff.ports);
-            *note_dialect = handoff.note_dialect;
-        }) && self.core.is_processing()
+        let core = &self.core;
+        core.restart.audio_gate(
+            || core.stop_processing_here(),
+            |handoff| {
+                std::mem::swap(ports, &mut handoff.ports);
+                *note_dialect = handoff.note_dialect;
+            },
+        ) && core.is_processing()
     }
 
     fn queue(&mut self, offset: u32, live: bool, kind: QueuedKind) {

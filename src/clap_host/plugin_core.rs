@@ -368,7 +368,7 @@ impl ClapPluginCore {
 
     /// `stop_processing`, if processing, on this thread, which is the
     /// audio thread: the audio half suspending for a restart
-    /// (`restart::RestartHandshake::audio_gate`).
+    /// (`plugin_restart::RestartHandshake::audio_gate`).
     pub(super) fn stop_processing_here(&self) {
         self.lifecycle
             .stop_here(|| unsafe { ((*self.plugin_ptr).stop_processing)(self.plugin_ptr) });

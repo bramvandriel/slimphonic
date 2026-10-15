@@ -140,7 +140,7 @@ pub(crate) enum RestartReport {
     /// It refused to activate or start, so it stays inactive: silent (an
     /// instrument) or dry (an effect) until reloaded or restarted again.
     Refused { has_sidechain: bool },
-    /// It asked too often (`clap_host::MAX_RESTARTS` in
+    /// It asked too often (`plugin_restart::MAX_RESTARTS` in
     /// `RESTART_WINDOW`): this and every later request is ignored until
     /// it goes `QUIET_TO_RECOVER` without asking. Reported once per such
     /// episode.

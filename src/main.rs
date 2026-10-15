@@ -60,6 +60,7 @@ mod plugin_lifecycle;
 mod plugin_log;
 mod plugin_prefs;
 mod plugin_readouts;
+mod plugin_restart;
 mod plugin_run_loop;
 mod presets;
 mod project;

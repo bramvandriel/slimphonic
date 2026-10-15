@@ -247,13 +247,15 @@ impl ClapEffect {
 
     /// Whether this half may call into the plugin now: the restart
     /// handshake's gate (which also installs a finished restart's ports,
-    /// `restart::RestartHandshake::audio_gate`), then `is_processing`.
+    /// `plugin_restart::RestartHandshake::audio_gate`), then `is_processing`.
     /// First thing on every path into the plugin.
     fn may_call_plugin(&mut self) -> bool {
         let ports = &mut self.ports;
-        self.core.restart.audio_gate(&self.core, |handoff| {
-            std::mem::swap(ports, &mut handoff.ports)
-        }) && self.core.is_processing()
+        let core = &self.core;
+        core.restart.audio_gate(
+            || core.stop_processing_here(),
+            |handoff| std::mem::swap(ports, &mut handoff.ports),
+        ) && core.is_processing()
     }
 
     /// Not read yet — see the field.
