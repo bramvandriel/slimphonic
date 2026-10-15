@@ -746,13 +746,18 @@ region — use them consistently in code comments, commit messages, and
 conversation, not ad hoc descriptions like "the left panel":
 
 - **Top menu** (`TopBottomPanel::top`, id `"top_bar"`, `ui/top_bar.rs`)
-  — full width. Global transport (play/stop/record), tempo, time
+  — full width. Global transport (Play/Pause, Stop, Record), tempo, time
   signature, project name, and the **Audio** settings popup (Sample
   Rate / Buffer — moved off the bar itself and into one button's popup
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
-  keyed off the project's sample rate).
+  keyed off the project's sample rate). Play/Pause (and Space) pauses
+  in place and plays on from there; Stop, always enabled, rewinds and
+  silences everything (`stop_all`: the clip preview, a MIDI device's held
+  notes, and `AudioEngine::panic`, which at the next block resets every
+  instrument with CC 120/123 on all 16 channels and resets every effect,
+  Master's too; LADSPA has no reset).
 - **Status bar** (`TopBottomPanel::top`, id `"feedback_row"`) — full
   width, 22px, directly below the Top menu. Transient feedback only:
   load/connect errors, live drag-and-drop status. Not a right-click

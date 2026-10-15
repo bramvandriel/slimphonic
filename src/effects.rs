@@ -167,6 +167,10 @@ pub trait Effect: Send {
     fn reactivate(&mut self, _sample_rate: u32) -> bool {
         true
     }
+    /// Audio thread: clears the plugin's state (delay lines, reverb
+    /// tails, envelopes) so it stops sounding at once; the top bar's Stop
+    /// (`EffectChain::apply_panic`). Default no-op (LADSPA has no reset).
+    fn reset(&mut self) {}
 }
 
 /// An `Effect` that does nothing: what a panel probe or a test builds an
@@ -1327,6 +1331,9 @@ pub struct EffectChain {
     /// The last sum `total_latency_samples` computed, for a block in which
     /// `slots` is busy.
     last_total_latency: AtomicU32,
+    /// The last `AudioEngine::panic` generation `apply_panic` reset the
+    /// whole chain for; audio thread.
+    panic_applied: AtomicU64,
 }
 
 impl EffectChain {
@@ -1335,6 +1342,7 @@ impl EffectChain {
             slots: AudioMutex::new(Vec::new()),
             gui_slots: Mutex::new(Vec::new()),
             last_total_latency: AtomicU32::new(0),
+            panic_applied: AtomicU64::new(0),
         }
     }
 
@@ -1417,6 +1425,29 @@ impl EffectChain {
             .fold(0, u32::saturating_add);
         self.last_total_latency.store(total, Ordering::Relaxed);
         total
+    }
+
+    /// Audio thread, once per block: resets every effect in the chain,
+    /// bypassed ones included, the first block after `AudioEngine::panic`
+    /// raised `generation`. A busy chain or slot is tried again next block
+    /// (the whole chain: a second reset is harmless).
+    pub fn apply_panic(&self, generation: u64) {
+        if self.panic_applied.load(Ordering::Relaxed) == generation {
+            return;
+        }
+        let Ok(slots) = self.slots.try_lock_audio() else {
+            return;
+        };
+        let mut all = true;
+        for slot in slots.iter() {
+            match slot.processor.try_lock_audio() {
+                Ok(mut processor) => processor.reset(),
+                Err(_) => all = false,
+            }
+        }
+        if all {
+            self.panic_applied.store(generation, Ordering::Relaxed);
+        }
     }
 
     /// Audio thread, for a chain that isn't processed this block (its

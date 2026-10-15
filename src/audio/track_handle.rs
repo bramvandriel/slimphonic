@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// MIDI channel-mode controllers `apply_panic` sends.
+const ALL_SOUND_OFF: u8 = 120;
+const ALL_NOTES_OFF: u8 = 123;
+
 /// Per-track state shared between the GUI and the audio callback. Live
 /// scalars are atomics; lists sit behind a `Mutex` the callback only
 /// ever `try_lock`s (a miss skips that data for one block).
@@ -50,6 +54,9 @@ pub struct TrackHandle {
     /// reset for (`apply_reset`). Written by whoever holds `instrument` for
     /// the reset: the audio thread, or `reset_offline` at shutdown.
     pub(super) reset_applied: AtomicU64,
+    /// The last `AudioEngine::panic` generation this track's instrument
+    /// got (`apply_panic`); audio thread.
+    pub(super) panic_applied: AtomicU64,
     /// Insert-effect chain, run on this track's signal plus anything
     /// routed in.
     pub effects: EffectChain,
@@ -240,6 +247,7 @@ impl TrackHandle {
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
             reset_applied: AtomicU64::new(0),
+            panic_applied: AtomicU64::new(0),
             effects: EffectChain::new(),
             staged_routes: Mutex::new(StagedRoutes::default()),
             // Stereo at `MAX_BLOCK_FRAMES`, so neither grows on the audio
@@ -708,6 +716,18 @@ impl TrackHandle {
         }
         for cell in &self.scheduled_off_sample {
             cell.store(i64::MAX, Ordering::Relaxed);
+        }
+    }
+
+    /// `apply_reset`, then CC 120 (All Sound Off) and CC 123 (All Notes
+    /// Off) on all 16 channels, for a plugin that keeps a voice or a
+    /// channel's notes the reset didn't reach: `AudioEngine::panic`. The
+    /// caller holds `instrument`.
+    pub(super) fn apply_panic(&self, instrument: &mut dyn Instrument) {
+        self.apply_reset(instrument);
+        for channel in 0..16 {
+            instrument.control_change_at(ALL_SOUND_OFF, 0, channel, 0, false);
+            instrument.control_change_at(ALL_NOTES_OFF, 0, channel, 0, false);
         }
     }
 

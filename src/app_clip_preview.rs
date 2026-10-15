@@ -153,7 +153,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// Space in a piano roll: stop the song if it plays (or counts in),
+    /// Space in a piano roll: pause the song if it plays (or counts in),
     /// else seek the song transport to this clip's first placement on its
     /// resolved track and play; falls back to `start_clip_preview` if that
     /// combination isn't placed.
@@ -197,7 +197,7 @@ impl SlimphonicApp {
         self.play_song_from(start_beat);
     }
 
-    /// The Space-in-an-editor stop half: stops the song if it plays or
+    /// The Space-in-an-editor pause half: pauses the song if it plays or
     /// counts in, and says whether it did.
     fn stop_song_if_playing(&mut self) -> bool {
         let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());

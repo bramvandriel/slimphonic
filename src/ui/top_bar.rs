@@ -114,28 +114,19 @@ impl SlimphonicApp {
 
                     ui.separator();
 
-                    // One play/stop toggle (there's no pause state). Space does the
-                    // same everywhere unless a widget wants the keyboard; the Samples
-                    // tab used to be an exception, which read as "the spacebar
-                    // sometimes doesn't control playback".
+                    // Play/Pause, then Stop. Space toggles Play/Pause everywhere
+                    // unless a widget wants the keyboard; the Samples tab used to
+                    // be an exception, which read as "the spacebar sometimes
+                    // doesn't control playback".
                     let space_toggled = !ctx.wants_keyboard_input()
                         && ctx.input(|i| i.key_pressed(egui::Key::Space));
-                    let icon = if self.playing {
-                        icons::STOP
-                    } else {
-                        icons::PLAY
-                    };
-                    let hover = if self.playing {
-                        "Stop (Space)"
-                    } else {
-                        "Play (Space)"
-                    };
-                    // One fixed width shared by Play/Record/Metronome: each
-                    // toggles between two glyphs of different natural width
-                    // ("⏹"/"▶", the record dot's fill color alone, "♩" on/
-                    // off), and without a shared size they'd each resize
-                    // slightly on every toggle and drift out of alignment
-                    // with each other.
+                    let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
+                    let (icon, hover) = play_button_face(self.playing || counting_in);
+                    // One fixed width shared by the transport buttons: Play/
+                    // Pause and Record each toggle between two looks of
+                    // different natural width, and without a shared size
+                    // they'd resize slightly on every toggle and drift out of
+                    // alignment with each other.
                     let transport_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
                     if ui
                         .add_sized(transport_button_size, egui::Button::new(icon))
@@ -144,6 +135,18 @@ impl SlimphonicApp {
                         || space_toggled
                     {
                         self.toggle_playback();
+                    }
+                    // Always enabled: also the way out of a hanging note or a
+                    // ringing tail while stopped.
+                    if ui
+                        .add_sized(transport_button_size, egui::Button::new(icons::STOP))
+                        .on_hover_text(
+                            "Stop: rewinds to the start and silences every instrument \
+                             and effect (all notes off)",
+                        )
+                        .clicked()
+                    {
+                        self.stop_all();
                     }
                     if daw_toggle_button(
                         ui,
@@ -960,6 +963,16 @@ impl SlimphonicApp {
 /// One clock mode's row in the sync menu: a radio that switches to the
 /// mode on its remembered port (disabled until one was picked), and a
 /// submenu listing the ports to pick from.
+/// The Play/Pause button's glyph and hover text: Pause while the song plays
+/// (or counts in), Play while it is stopped or paused.
+fn play_button_face(playing: bool) -> (&'static str, &'static str) {
+    if playing {
+        (icons::PAUSE, "Pause (Space)")
+    } else {
+        (icons::PLAY, "Play (Space)")
+    }
+}
+
 fn sync_port_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -1037,6 +1050,12 @@ mod sync_menu_tests {
 mod transport_button_glyph_tests {
     use eframe::egui;
 
+    #[test]
+    fn the_play_button_shows_pause_while_playing() {
+        assert_eq!(super::play_button_face(false).0, crate::ui::icons::PLAY);
+        assert_eq!(super::play_button_face(true).0, crate::ui::icons::PAUSE);
+    }
+
     /// Every glyph the Play/Record/Metronome row draws must actually be
     /// covered by egui's own bundled font -- an uncovered codepoint draws
     /// as a missing-glyph tofu box instead of an icon, which is exactly
@@ -1050,6 +1069,7 @@ mod transport_button_glyph_tests {
         let glyphs: Vec<char> = [
             crate::ui::icons::STOP,
             crate::ui::icons::PLAY,
+            crate::ui::icons::PAUSE,
             crate::ui::icons::RECORD,
             crate::ui::icons::WARNING,
         ]

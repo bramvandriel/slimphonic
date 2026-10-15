@@ -118,6 +118,10 @@ impl AudioEngine {
             self.shared.reset_generation.load(Ordering::Acquire),
             Ordering::Relaxed,
         );
+        handle.panic_applied.store(
+            self.shared.panic_generation.load(Ordering::Acquire),
+            Ordering::Relaxed,
+        );
         handle
     }
 

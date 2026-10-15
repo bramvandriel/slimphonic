@@ -1,4 +1,4 @@
-//! The main song transport: play/stop, the audio-callback watchdog,
+//! The main song transport: play/pause, stop, the audio-callback watchdog,
 //! song/loop-length helpers. (`app_clip_preview` is the separate
 //! clip-audition transport.)
 
@@ -122,14 +122,15 @@ impl SlimphonicApp {
         self.recompute_daw_mutes();
     }
 
-    /// The one Play/Stop toggle, shared by the top bar, Space in the main
-    /// window and Space in every pop-out window.
+    /// The one Play/Pause toggle, shared by the top bar, Space in the main
+    /// window and Space in every pop-out window: playing (or counting in),
+    /// it pauses where the playhead is; stopped, it plays on from there.
     pub(crate) fn toggle_playback(&mut self) {
         // The transport and a clip preview never run at once.
         self.stop_clip_preview();
         if let Some(audio) = &self.audio {
             if self.playing || audio.is_counting_in() {
-                self.stop_transport();
+                self.pause_transport();
             } else if self.metronome_enabled {
                 // One bar of audible click before the song (and any armed
                 // Recording track) actually starts -- see `AudioEngine::
@@ -140,6 +141,20 @@ impl SlimphonicApp {
                 audio.set_playing(true);
                 self.playing = true;
             }
+        }
+    }
+
+    /// The top bar's Stop, available playing or not: ends a clip preview,
+    /// releases every note a MIDI device still holds, stops and rewinds the
+    /// song, and silences the engine (`AudioEngine::panic`: every
+    /// instrument reset and sent All Sound Off / All Notes Off on all 16
+    /// channels, every effect reset, the Browser's preview stopped).
+    pub(crate) fn stop_all(&mut self) {
+        self.stop_clip_preview();
+        self.midi.release_held_notes();
+        self.stop_transport();
+        if let Some(audio) = &self.audio {
+            audio.panic();
         }
     }
 
@@ -178,9 +193,9 @@ impl SlimphonicApp {
         self.playing = true;
     }
 
-    /// Stops where the playhead is (an external clock's Stop, which a
-    /// Continue then resumes from), instead of rewinding like the Stop
-    /// button.
+    /// Stops where the playhead is (Pause, and an external clock's Stop,
+    /// which a Continue then resumes from), instead of rewinding like the
+    /// Stop button.
     pub(crate) fn pause_transport(&mut self) {
         let Some(audio) = &self.audio else { return };
         if !(self.playing || audio.is_counting_in()) {
@@ -407,5 +422,146 @@ mod realtime_status_message_tests {
         assert!(realtime_status_message(&status, &mut state)
             .unwrap()
             .starts_with("PipeWire's audio thread"));
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use crate::audio_backend::fake::FakeBackend;
+    use crate::effects::{Effect, EffectSlot, EffectSource};
+    use crate::instrument::{Instrument, TransportInfo};
+    use crate::{InstrumentKind, SlimphonicApp};
+    use eframe::egui;
+    use std::sync::{Arc, Mutex};
+
+    /// What the fakes below were sent, in order.
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    struct LoggingInstrument(Log);
+
+    impl Instrument for LoggingInstrument {
+        fn note_on(&mut self, note: u8, _velocity: u8) {
+            self.0.lock().unwrap().push(format!("on {note}"));
+        }
+        fn note_off(&mut self, note: u8) {
+            self.0.lock().unwrap().push(format!("off {note}"));
+        }
+        fn control_change_at(&mut self, cc: u8, value: u8, channel: u8, _offset: u32, _live: bool) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("cc {cc}={value} ch{channel}"));
+        }
+        fn render(&mut self, _: &mut [f32], _: usize, _: u32, _: f32, _: f32, _: &TransportInfo) {}
+        fn reset(&mut self) {
+            self.0.lock().unwrap().push("reset".to_string());
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    struct LoggingEffect(Log, &'static str);
+
+    impl Effect for LoggingEffect {
+        fn process(&mut self, _: &mut [f32], _: usize, _: u32) {}
+        fn reset(&mut self) {
+            self.0.lock().unwrap().push(format!("reset {}", self.1));
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    fn slot(log: &Log, name: &'static str) -> Arc<EffectSlot> {
+        EffectSlot::new(
+            name.to_string(),
+            EffectSource::Clap {
+                path: "/nowhere/logging.clap".into(),
+                plugin_id: "com.slimphonic.logging".to_string(),
+            },
+            Vec::new(),
+            Box::new(LoggingEffect(log.clone(), name)),
+            None,
+        )
+    }
+
+    fn count(log: &Log, entry: &str) -> usize {
+        log.lock().unwrap().iter().filter(|e| *e == entry).count()
+    }
+
+    /// Stop with the song already stopped still silences everything: the
+    /// instrument is reset, a held note ends and every channel gets All
+    /// Sound Off and All Notes Off; the track's effects (a bypassed one
+    /// too) and Master's are reset. Once: the next block sends nothing.
+    #[test]
+    fn stop_while_stopped_resets_and_ends_every_note() {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let master = engine.master_effects.clone();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let idx = app.add_track(InstrumentKind::Bus);
+        let log = Log::default();
+        let handle = app.tracks[idx].track.clone();
+        handle.set_instrument(Some(Box::new(LoggingInstrument(log.clone()))));
+        let bypassed = slot(&log, "bypassed");
+        bypassed
+            .bypassed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        handle
+            .effects
+            .edit(|slots| slots.extend([slot(&log, "insert"), bypassed]));
+        master.edit(|slots| slots.push(slot(&log, "master")));
+        handle.note_on(60, 100);
+        assert!(driver.pump(256));
+        assert!(!app.playing);
+        assert_eq!(count(&log, "on 60"), 1);
+        log.lock().unwrap().clear();
+
+        app.stop_all();
+        assert!(driver.pump(256));
+        let entries = log.lock().unwrap().clone();
+        assert!(count(&log, "reset") >= 1, "{entries:?}");
+        assert_eq!(count(&log, "off 60"), 1, "{entries:?}");
+        for channel in 0..16 {
+            for cc in [120, 123] {
+                let entry = format!("cc {cc}=0 ch{channel}");
+                assert_eq!(count(&log, &entry), 1, "{entries:?}");
+            }
+        }
+        for effect in ["insert", "bypassed", "master"] {
+            let entry = format!("reset {effect}");
+            assert_eq!(count(&log, &entry), 1, "{entries:?}");
+        }
+        log.lock().unwrap().clear();
+        assert!(driver.pump(256));
+        let after = log.lock().unwrap().clone();
+        assert!(after.is_empty(), "{after:?}");
+    }
+
+    /// Pause keeps the playhead (Play resumes from it); Stop rewinds.
+    #[test]
+    fn pause_keeps_the_playhead_and_stop_rewinds() {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        app.toggle_playback();
+        assert!(app.playing);
+        for _ in 0..20 {
+            assert!(driver.pump(512));
+        }
+        app.toggle_playback();
+        assert!(!app.playing);
+        assert!(driver.pump(512));
+        let paused_at = app.audio.as_ref().unwrap().playhead_beats();
+        assert!(paused_at > 0.0, "{paused_at}");
+        app.toggle_playback();
+        assert!(driver.pump(512));
+        let resumed = app.audio.as_ref().unwrap().playhead_beats();
+        assert!(resumed > paused_at, "{resumed} after {paused_at}");
+        app.stop_all();
+        assert!(!app.playing);
+        assert!(driver.pump(512));
+        assert_eq!(app.audio.as_ref().unwrap().playhead_beats(), 0.0);
     }
 }

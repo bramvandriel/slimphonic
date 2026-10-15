@@ -175,6 +175,11 @@ pub(crate) struct EngineShared {
     /// `TrackHandle::reset_applied` is behind, at its next block, on the
     /// audio thread (`apply_reset`).
     reset_generation: AtomicU64,
+    /// Bumped by `panic` (the top bar's Stop): every track's instrument
+    /// is reset and sent All Sound Off and All Notes Off, and every effect
+    /// chain, Master's included, reset, at the next block
+    /// (`TrackHandle::panic_applied`, `EffectChain::apply_panic`).
+    panic_generation: AtomicU64,
     /// The Browser's sample-audition voice.
     preview: PreviewPlayer,
     /// Whether the top bar's metronome toggle is on -- clicked on every
@@ -232,6 +237,7 @@ impl EngineShared {
             recording: AtomicBool::new(false),
             dropouts: DropoutCounters::default(),
             reset_generation: AtomicU64::new(0),
+            panic_generation: AtomicU64::new(0),
             preview: PreviewPlayer::new(),
             metronome_enabled: AtomicBool::new(false),
             count_in_target_samples: AtomicU32::new(0),
@@ -568,6 +574,17 @@ impl AudioEngine {
         // sees `playing == false`, so it never schedules new notes in the
         // block it resets in.
         self.shared.reset_generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Stops every sound the engine makes, whatever the transport does: the
+    /// Browser's preview ends, and at the next block every instrument is
+    /// reset (held notes released) and sent CC 120 (All Sound Off) and
+    /// CC 123 (All Notes Off) on all 16 channels, and every effect, Master's
+    /// included, reset so its tail stops (`panic_generation`). Doesn't
+    /// touch the transport: the top bar's Stop calls `stop` too.
+    pub fn panic(&self) {
+        self.shared.preview.replace_source(None);
+        self.shared.panic_generation.fetch_add(1, Ordering::Release);
     }
 
     /// Resets every instrument and waits until it happened, for shutdown,
@@ -1458,6 +1475,8 @@ struct BlockClock {
     /// deadline still has to be).
     tempo_rescale: Option<f64>,
     reset_generation: u64,
+    /// `EngineShared::panic_generation` as this block found it.
+    panic_generation: u64,
     is_playing: bool,
     /// The playhead as this block found it.
     base_sample: u64,
@@ -1494,6 +1513,7 @@ fn begin_block(
         master_volume,
         pending_seek,
         reset_generation,
+        panic_generation,
         recording,
         ..
     } = shared;
@@ -1510,6 +1530,7 @@ fn begin_block(
     // false` first, so a block that sees the new generation also sees the
     // transport stopped and never schedules notes in the block it resets.
     let reset_generation = reset_generation.load(Ordering::Acquire);
+    let panic_generation = panic_generation.load(Ordering::Acquire);
     let is_playing = playing.load(Ordering::Relaxed);
     let tempo = tempo_bpm.get().max(1.0);
     // `playhead_samples` has exactly one writer, this callback: a GUI
@@ -1582,6 +1603,7 @@ fn begin_block(
         seeked,
         tempo_rescale,
         reset_generation,
+        panic_generation,
         is_playing,
         base_sample,
         master,
@@ -2013,6 +2035,7 @@ fn render_tracks(
         frame_count,
         live_timing,
         reset_generation,
+        panic_generation,
         is_playing,
         tempo64,
         sr64,
@@ -2056,6 +2079,19 @@ fn render_tracks(
                     .store(reset_generation, Ordering::Release);
             }
         }
+        // A pending panic, likewise for every track, muted or not; a busy
+        // instrument or effect retries next block.
+        if track.panic_applied.load(Ordering::Relaxed) != panic_generation {
+            if let Ok(mut slot) = track.instrument.try_lock_audio() {
+                if let Some(instrument) = slot.as_mut() {
+                    track.apply_panic(instrument.as_mut());
+                }
+                track
+                    .panic_applied
+                    .store(panic_generation, Ordering::Release);
+            }
+        }
+        track.effects.apply_panic(panic_generation);
         if track.muted.load(Ordering::Relaxed) {
             // Not processed, but a save may be waiting on its plugins.
             track.deliver_requested_params();
@@ -2343,8 +2379,10 @@ fn render_master(
         frame_count,
         effective_base,
         transport,
+        panic_generation,
         ..
     } = *clock;
+    master_effects.apply_panic(panic_generation);
     // Master inserts, on the summed mix. No sidechain here: the per-track
     // taps live under the `tracks` lock already released above, and the
     // UI offers no sidechain picker on Master slots.

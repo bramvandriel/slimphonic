@@ -84,6 +84,17 @@ impl Effect for ClapEffect {
             .reactivate(sample_rate, self.max_block, &mut self.ports)
     }
 
+    fn reset(&mut self) {
+        // `[audio-thread & active]`: from the chain's panic pass on the
+        // audio thread, and only while processing.
+        if self.may_call_plugin() {
+            unsafe {
+                let plugin_ptr = self.core.plugin_ptr;
+                ((*plugin_ptr).reset)(plugin_ptr);
+            }
+        }
+    }
+
     fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
         self.process_with_sidechain(buffer, None, channels, sample_rate);
     }

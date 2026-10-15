@@ -170,6 +170,12 @@ impl Effect for Vst3Effect {
         self.flush_pending_params();
     }
 
+    fn reset(&mut self) {
+        if self.may_call_plugin() {
+            self.core.cycle_processing_here();
+        }
+    }
+
     fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
         self.process_with_sidechain(buffer, None, channels, sample_rate);
     }

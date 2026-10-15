@@ -85,6 +85,17 @@ impl Vst3Core {
         });
     }
 
+    /// `setProcessing(false)` then `setProcessing(true)` on this thread,
+    /// the audio thread, while processing: what the SDK names as the way to
+    /// clear a plugin's buffers ("like Delay line or Reverb") without a
+    /// deactivation. The lifecycle stays processing throughout.
+    pub(super) fn cycle_processing_here(&self) {
+        unsafe {
+            ((*self.processor_vtbl).set_processing)(self.processor_obj, 0);
+            ((*self.processor_vtbl).set_processing)(self.processor_obj, 1);
+        }
+    }
+
     /// `setProcessing(false)`, if processing, on an audio-role thread; the
     /// caller guarantees nothing processes the plugin.
     pub(super) fn stop_processing_as_role(&self) {

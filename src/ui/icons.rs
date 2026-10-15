@@ -19,8 +19,10 @@ pub(crate) const REDO: &str = "⟳";
 pub(crate) const KEYBOARD: &str = "⌨";
 /// The piano roll's ghost-notes toggle.
 pub(crate) const GHOST_NOTES: &str = "👻";
-/// The top bar's Play button.
+/// The top bar's Play/Pause button while stopped or paused.
 pub(crate) const PLAY: &str = "▶";
+/// The top bar's Play/Pause button while playing.
+pub(crate) const PAUSE: &str = "⏸";
 /// The top bar's Stop button.
 pub(crate) const STOP: &str = "⏹";
 /// The Record button and the "recording" labels.
@@ -138,7 +140,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 22] = [
+    const ALL: [&str; 23] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -147,6 +149,7 @@ mod tests {
         KEYBOARD,
         GHOST_NOTES,
         PLAY,
+        PAUSE,
         STOP,
         RECORD,
         FOLD_OPEN,
@@ -197,7 +200,7 @@ mod tests {
     /// lines and everything from a top-level `#[cfg(test)] mod` on are skipped.
     #[test]
     fn no_glyph_literal_outside_icons_rs() {
-        let glyphs: Vec<char> = "🎵🎹🎛🥁🔊🔇🔧↶↷⌨👻♩▶⏹⏺▼▲◀⚠✔⬆⬇⟲⟳★⏱◌◉▣⚙▾▸∿⊞▦"
+        let glyphs: Vec<char> = "🎵🎹🎛🥁🔊🔇🔧↶↷⌨👻♩▶⏸⏹⏺▼▲◀⚠✔⬆⬇⟲⟳★⏱◌◉▣⚙▾▸∿⊞▦"
             .chars()
             .collect();
         let mut offenders = Vec::new();

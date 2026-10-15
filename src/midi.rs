@@ -74,8 +74,9 @@ impl MidiManager {
         set_targets(&self.targets, tracks);
     }
 
-    /// Ends every note a device still holds, e.g. one unplugged mid-chord.
-    fn release_held_notes(&self) {
+    /// Ends every note a device still holds, e.g. one unplugged mid-chord,
+    /// or at the top bar's Stop.
+    pub(crate) fn release_held_notes(&self) {
         self.targets.lock_ignore_poison().release_held();
     }
 
