@@ -317,6 +317,11 @@ impl ControlFlags {
     pub fn hidden(self) -> bool {
         self.0 & Self::HIDDEN != 0
     }
+    /// These flags, hidden as well (a host decision the plugin didn't
+    /// declare, such as VST3 MIDI proxies).
+    pub fn with_hidden(self) -> Self {
+        Self(self.0 | Self::HIDDEN)
+    }
     pub fn read_only(self) -> bool {
         self.0 & Self::READ_ONLY != 0
     }

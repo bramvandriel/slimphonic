@@ -7,11 +7,45 @@ use super::*;
 // `release` are no-op stubs: these objects live only for one `process()`
 // call, owned by Rust, never retained by the plugin.
 
+/// Points one parameter's queue carries per block. Past it the queue's
+/// last point takes each later point's offset and value, so the block
+/// still ends on the latest value.
+pub(super) const MAX_POINTS_PER_QUEUE: usize = 64;
+
+/// MIDI-driven points (CC, pitch bend) one block carries in all; an
+/// instrument drops (and counts) the ones past it.
+pub(super) const MIDI_POINT_CAPACITY: usize = 1024;
+
+/// One point of a block's parameter changes: `index` into the instance's
+/// parameter list, `seq` the order it was pushed in (host values first),
+/// which keeps the sort total.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ParamPoint {
+    pub(super) index: u32,
+    pub(super) offset: i32,
+    pub(super) seq: u32,
+    pub(super) value: f64,
+}
+
+/// One parameter's points: a range of its `ParamChangesObj`'s pool.
 #[repr(C)]
 pub(super) struct ParamValueQueueObj {
     pub(super) vtbl: *const IParamValueQueueVtbl,
     pub(super) param_id: u32,
-    pub(super) value: f64,
+    points: *const ParamPoint,
+    len: usize,
+}
+
+impl ParamValueQueueObj {
+    /// This queue's points, in offset order.
+    pub(super) fn points(&self) -> &[ParamPoint] {
+        if self.len == 0 {
+            return &[];
+        }
+        // SAFETY: a range of the owning `ParamChangesObj`'s pool, which
+        // isn't touched again until the next block rebuilds the queues.
+        unsafe { std::slice::from_raw_parts(self.points, self.len) }
+    }
 }
 
 unsafe extern "C" fn pvq_query_interface(
@@ -41,8 +75,13 @@ unsafe extern "C" fn pvq_get_parameter_id(this: *mut c_void) -> u32 {
         (*(this as *mut ParamValueQueueObj)).param_id
     })
 }
-unsafe extern "C" fn pvq_get_point_count(_this: *mut c_void) -> i32 {
-    1
+unsafe extern "C" fn pvq_get_point_count(this: *mut c_void) -> i32 {
+    clap_abi::ffi_guard(0, || {
+        if this.is_null() {
+            return 0;
+        }
+        (*(this as *mut ParamValueQueueObj)).len as i32
+    })
 }
 unsafe extern "C" fn pvq_get_point(
     this: *mut c_void,
@@ -51,15 +90,18 @@ unsafe extern "C" fn pvq_get_point(
     value: *mut f64,
 ) -> TResult {
     clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
-        if index != 0 || this.is_null() {
+        if this.is_null() || index < 0 {
             return K_INVALID_ARGUMENT;
         }
         let q = &*(this as *mut ParamValueQueueObj);
+        let Some(point) = q.points().get(index as usize) else {
+            return K_INVALID_ARGUMENT;
+        };
         if !sample_offset.is_null() {
-            *sample_offset = 0;
+            *sample_offset = point.offset;
         }
         if !value.is_null() {
-            *value = q.value;
+            *value = point.value;
         }
         K_RESULT_OK
     })
@@ -89,10 +131,109 @@ pub(super) static PARAM_VALUE_QUEUE_VTBL: IParamValueQueueVtbl = IParamValueQueu
     add_point: pvq_add_point,
 };
 
+/// A block's `IParameterChanges`: one queue per changed parameter, every
+/// point in one shared pool (one parameter's points contiguous), both
+/// sized at construction so a block never grows them.
 #[repr(C)]
 pub(super) struct ParamChangesObj {
     pub(super) vtbl: *const IParameterChangesVtbl,
     pub(super) queues: Vec<ParamValueQueueObj>,
+    points: Vec<ParamPoint>,
+    /// Points that didn't fit (the pool full, or folded into a full
+    /// queue's last point), since construction.
+    overflowed: u64,
+}
+
+impl ParamChangesObj {
+    /// Room for one host value per parameter plus `midi_points`.
+    pub(super) fn new(param_count: usize, midi_points: usize) -> Self {
+        ParamChangesObj {
+            vtbl: &PARAM_CHANGES_VTBL,
+            queues: Vec::with_capacity(param_count),
+            points: Vec::with_capacity(param_count + midi_points),
+            overflowed: 0,
+        }
+    }
+
+    /// Starts a block: no queues, no points.
+    fn clear(&mut self) {
+        self.queues.clear();
+        self.points.clear();
+    }
+
+    /// Adds a point for parameter `index` at `offset`; at one offset the
+    /// one pushed last wins. `false` (counted) when the pool is full.
+    pub(super) fn push_point(&mut self, index: usize, offset: i32, value: f64) -> bool {
+        if self.points.len() == self.points.capacity() {
+            self.overflowed += 1;
+            return false;
+        }
+        self.points.push(ParamPoint {
+            index: index as u32,
+            offset,
+            seq: self.points.len() as u32,
+            value,
+        });
+        true
+    }
+
+    /// Points that didn't fit, since construction.
+    #[cfg(test)]
+    pub(super) fn overflowed(&self) -> u64 {
+        self.overflowed
+    }
+
+    /// Groups the points into queues: sorted by parameter, offset and push
+    /// order (`sort_unstable`, no allocation), one point per offset (the
+    /// last pushed), at most `MAX_POINTS_PER_QUEUE` per queue (the last
+    /// taking any later one), compacted in place; then one queue per
+    /// parameter, addressed by its `ParamID`.
+    fn finish(&mut self, param_ids: &[u32]) {
+        self.points
+            .sort_unstable_by_key(|p| (p.index, p.offset, p.seq));
+        let mut write = 0;
+        let mut queue_start = 0;
+        for read in 0..self.points.len() {
+            let point = self.points[read];
+            if write > queue_start && self.points[write - 1].index == point.index {
+                let last = &mut self.points[write - 1];
+                let full = write - queue_start == MAX_POINTS_PER_QUEUE;
+                if last.offset == point.offset || full {
+                    if last.offset != point.offset {
+                        self.overflowed += 1;
+                    }
+                    *last = point;
+                    continue;
+                }
+            } else {
+                queue_start = write;
+            }
+            self.points[write] = point;
+            write += 1;
+        }
+        self.points.truncate(write);
+        let base = self.points.as_ptr();
+        let mut start = 0;
+        while start < self.points.len() {
+            let index = self.points[start].index;
+            let len = self.points[start..]
+                .iter()
+                .take_while(|p| p.index == index)
+                .count();
+            if let Some(&param_id) = param_ids.get(index as usize) {
+                if self.queues.len() < self.queues.capacity() {
+                    self.queues.push(ParamValueQueueObj {
+                        vtbl: &PARAM_VALUE_QUEUE_VTBL,
+                        param_id,
+                        // SAFETY: `start < len()`, inside the pool.
+                        points: unsafe { base.add(start) },
+                        len,
+                    });
+                }
+            }
+            start += len;
+        }
+    }
 }
 
 unsafe extern "C" fn pc_query_interface(
@@ -290,14 +431,17 @@ pub(super) static MEM_BSTREAM_VTBL: IBStreamVtbl = IBStreamVtbl {
 // is built lazily in `el_get_event`.
 
 /// One queued note; `offset` is the intra-block sample offset and `seq`
-/// keeps same-offset events in queue order.
+/// keeps same-offset events in queue order; `velocity` is a note-off's
+/// release velocity too; `live` sets `kIsLive`.
 #[derive(Clone, Copy)]
 pub(super) struct QueuedNote {
     pub(super) offset: u32,
     pub(super) seq: u32,
+    pub(super) channel: u8,
     pub(super) note: u8,
     pub(super) velocity: u8,
     pub(super) is_on: bool,
+    pub(super) live: bool,
 }
 
 #[repr(C)]
@@ -343,46 +487,49 @@ unsafe fn el_get_event_body(this: *mut c_void, index: i32, out: *mut Event) -> T
     let obj = &*(this as *mut EventListObj);
     let Some(&QueuedNote {
         offset,
+        channel,
         note,
         velocity,
         is_on,
+        live,
         ..
     }) = obj.notes.get(index as usize)
     else {
         return K_INVALID_ARGUMENT;
     };
-    let sample_offset = offset as i32;
-    let event = if is_on {
-        Event {
-            bus_index: 0,
-            sample_offset,
-            ppq_position: 0.0,
-            flags: 0,
-            event_type: K_NOTE_ON_EVENT,
-            data: EventData::note_on(NoteOnEvent {
-                channel: 0,
+    let channel = (channel & 0x0F) as i16;
+    let velocity = velocity.min(127) as f32 / 127.0;
+    let (event_type, data) = if is_on {
+        (
+            K_NOTE_ON_EVENT,
+            EventData::note_on(NoteOnEvent {
+                channel,
                 pitch: note as i16,
                 tuning: 0.0,
-                velocity: velocity as f32 / 127.0,
+                velocity,
                 length: 0,
                 note_id: -1,
             }),
-        }
+        )
     } else {
-        Event {
-            bus_index: 0,
-            sample_offset,
-            ppq_position: 0.0,
-            flags: 0,
-            event_type: K_NOTE_OFF_EVENT,
-            data: EventData::note_off(NoteOffEvent {
-                channel: 0,
+        (
+            K_NOTE_OFF_EVENT,
+            EventData::note_off(NoteOffEvent {
+                channel,
                 pitch: note as i16,
-                velocity: 0.0,
+                velocity,
                 note_id: -1,
                 tuning: 0.0,
             }),
-        }
+        )
+    };
+    let event = Event {
+        bus_index: 0,
+        sample_offset: offset as i32,
+        ppq_position: 0.0,
+        flags: if live { EVENT_FLAG_IS_LIVE } else { 0 },
+        event_type,
+        data,
     };
     std::ptr::write(out, event);
     K_RESULT_OK
@@ -402,25 +549,36 @@ pub(super) static EVENT_LIST_VTBL: IEventListVtbl = IEventListVtbl {
 };
 
 /// Fills `changes` with every pending param (`ParamMirror::
-/// queue_pending`; block-granular, one point at offset 0 per changed
-/// param). The caller commits after `process` (`ParamMirror::commit`).
+/// queue_pending`; one point at offset 0 per changed param). The caller
+/// commits after `process` (`ParamMirror::commit`).
 pub(super) fn push_param_changes(
     changes: &mut ParamChangesObj,
     param_ids: &[u32],
     params: &ParamMirror,
     in_flight: &mut InFlight,
 ) {
-    changes.queues.clear();
+    push_param_changes_with(changes, param_ids, params, in_flight, |_| {});
+}
+
+/// `push_param_changes`, with `more` adding its own points (an
+/// instrument's MIDI) after the host values, so at one offset its point
+/// wins.
+pub(super) fn push_param_changes_with(
+    changes: &mut ParamChangesObj,
+    param_ids: &[u32],
+    params: &ParamMirror,
+    in_flight: &mut InFlight,
+    more: impl FnOnce(&mut ParamChangesObj),
+) {
+    changes.clear();
     // VST3 has no gesture events; the edges are ignored.
     params.queue_pending(in_flight, |event| {
         if let ParamEvent::Value(i, value) = event {
-            changes.queues.push(ParamValueQueueObj {
-                vtbl: &PARAM_VALUE_QUEUE_VTBL,
-                param_id: param_ids[i],
-                value: value as f64,
-            });
+            changes.push_point(i, 0, value as f64);
         }
     });
+    more(changes);
+    changes.finish(param_ids);
 }
 
 /// The `ProcessContext` a block carries, from the same `MusicalFields` the

@@ -51,6 +51,9 @@ pub(crate) struct Vst3Gui {
     pub(super) restart_limiter: crate::plugin_restart::RestartLimiter,
     /// The no-consumer restart flags already logged once (`restart.rs`).
     pub(super) acknowledged_restart_bits: i32,
+    /// The parameters (indices) the last `IMidiMapping` table targets, so
+    /// a `ParameterInfo` re-read can hide them again (`midi_map.rs`).
+    pub(super) midi_targets: Vec<usize>,
     /// The controller's `ChannelContext::IInfoListener`, if it has one
     /// (our own reference, released in `Drop`), and the track info last
     /// passed to it; see `set_track_info`.
@@ -433,6 +436,11 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         // `pump` only runs while the editor is open; edits can arrive at
         // any time, so drain the handler here too.
         unsafe { self.apply_pending_component_edits() };
+        // Frees a MIDI table the audio half replaced; until then it
+        // can't take a newer one (`Vst3Core::midi_map`).
+        if let Some(core) = &self.core {
+            core.midi_map.collect_retired();
+        }
         let due = self
             .last_latency_query
             .is_none_or(|at| at.elapsed() >= LATENCY_POLL_INTERVAL);
@@ -616,6 +624,7 @@ pub(super) unsafe fn build_vst3_gui(
         name: plugin_name.to_string(),
         restart_limiter: Default::default(),
         acknowledged_restart_bits: 0,
+        midi_targets: Vec::new(),
         readouts,
         core: Some(core),
     })

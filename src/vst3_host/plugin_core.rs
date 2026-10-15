@@ -76,10 +76,10 @@ pub(crate) struct Vst3Core {
     pub(super) max_block: usize,
     /// `restartComponent`'s handshake with the audio half (`restart.rs`).
     pub(super) restart: Vst3RestartHandshake,
-    /// The `ParamID` `IMidiMapping` names for pitch bend (`NO_PARAM` for
-    /// none): set on the main thread at load and on
-    /// `kMidiCCAssignmentChanged`, read by the instrument's audio half.
-    pitch_bend_param: std::sync::atomic::AtomicU64,
+    /// A new `IMidiMapping` table (`kMidiCCAssignmentChanged`) on its way
+    /// to the instrument's audio half, which retires the one it replaces;
+    /// the main thread frees that at its next offer (or the core's drop).
+    pub(super) midi_map: rt_handoff::Mailbox<MidiMap>,
     /// Whether `setActive(true)` / `setProcessing(true)` are in force: the
     /// audio half's gate (`may_call_plugin`), and what makes
     /// `shutdown_processing` idempotent (the GUI half runs it before it
@@ -100,9 +100,6 @@ pub(crate) struct Vst3Core {
 // main thread (teardown's `setProcessing` through `run_as_audio_role`).
 unsafe impl Send for Vst3Core {}
 unsafe impl Sync for Vst3Core {}
-
-/// `Vst3Core::pitch_bend_param`'s "nothing mapped".
-const NO_PARAM: u64 = u64::MAX;
 
 impl Vst3Core {
     /// A core around a brought-up instance (processing, `plan` negotiated).
@@ -126,7 +123,7 @@ impl Vst3Core {
             sample_rate: AtomicU32::new(sample_rate),
             max_block,
             restart: Default::default(),
-            pitch_bend_param: std::sync::atomic::AtomicU64::new(NO_PARAM),
+            midi_map: rt_handoff::Mailbox::new(),
             lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
             param_delivery: Default::default(),
             _lib: lib,
@@ -143,19 +140,12 @@ impl Vst3Core {
         self.sample_rate.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(super) fn set_pitch_bend_param(&self, id: Option<u32>) {
-        self.pitch_bend_param.store(
-            id.map_or(NO_PARAM, u64::from),
-            std::sync::atomic::Ordering::Release,
-        );
-    }
-
-    /// The parameter pitch bend drives, if any. Wait-free.
-    pub(super) fn pitch_bend_param(&self) -> Option<u32> {
-        let id = self
-            .pitch_bend_param
-            .load(std::sync::atomic::Ordering::Acquire);
-        (id != NO_PARAM).then_some(id as u32)
+    /// Hands a new `IMidiMapping` table to the audio half, first freeing
+    /// the one it retired last time (so its next `take` isn't refused).
+    /// Main thread.
+    pub(super) fn offer_midi_map(&self, map: Box<MidiMap>) {
+        self.midi_map.collect_retired();
+        self.midi_map.offer(map);
     }
 
     /// `IComponent::getState`, `[main-thread]`; the spec allows it while
@@ -273,10 +263,7 @@ impl Vst3Core {
         };
         // Empty lists rather than null, as every real block passes them: u-he's plugins read
         // both without a null check and crash on this very first block otherwise.
-        let mut param_changes = ParamChangesObj {
-            vtbl: &PARAM_CHANGES_VTBL,
-            queues: Vec::new(),
-        };
+        let mut param_changes = ParamChangesObj::new(0, 0);
         let mut events = EventListObj {
             vtbl: &EVENT_LIST_VTBL,
             notes: Vec::new(),

@@ -81,6 +81,21 @@ fn attribute_list_round_trips_all_four_value_kinds() {
         assert_eq!(got_len, data.len() as u32);
         assert_eq!(std::slice::from_raw_parts(got_ptr as *const u8, 5), &data);
 
+        // An empty value with a null pointer (a JUCE plugin's own message
+        // while it loads state) is an empty value, not a crash.
+        assert_eq!(
+            (vtbl.set_binary)(obj, c"empty".as_ptr() as *const u8, std::ptr::null(), 0),
+            K_RESULT_OK
+        );
+        let mut empty_len = 1u32;
+        (vtbl.get_binary)(
+            obj,
+            c"empty".as_ptr() as *const u8,
+            &mut got_ptr,
+            &mut empty_len,
+        );
+        assert_eq!(empty_len, 0);
+
         // An unset key reads back as "not found", not a crash or a
         // stale value from a different key.
         let mut unused = 0i64;
@@ -596,6 +611,7 @@ fn synthetic_gui(
         name: "Test VST3".to_string(),
         restart_limiter: Default::default(),
         acknowledged_restart_bits: 0,
+        midi_targets: Vec::new(),
         readouts,
         core: None,
     })
@@ -922,10 +938,7 @@ fn a_host_write_the_controller_has_not_seen_is_pushed_not_adopted() {
     let params = ParamMirror::new(vec![control.value.clone()]);
     let mut in_flight = params.in_flight();
     control.value.set(0.9);
-    let mut changes = ParamChangesObj {
-        vtbl: &PARAM_CHANGES_VTBL,
-        queues: Vec::new(),
-    };
+    let mut changes = ParamChangesObj::new(2, 0);
     push_param_changes(&mut changes, &[5], &params, &mut in_flight);
     params.commit(&mut in_flight);
     assert_eq!(gui.adopt_plugin_param_value(0, 1e-6), None);
@@ -947,14 +960,13 @@ fn push_param_changes_sends_only_moved_params_and_records_them() {
     let params = ParamMirror::new(atomics.clone());
     let mut in_flight = params.in_flight();
     atomics[1].set(0.4);
-    let mut changes = ParamChangesObj {
-        vtbl: &PARAM_CHANGES_VTBL,
-        queues: Vec::new(),
-    };
+    let mut changes = ParamChangesObj::new(2, 0);
     push_param_changes(&mut changes, &[10, 11], &params, &mut in_flight);
     assert_eq!(changes.queues.len(), 1);
     assert_eq!(changes.queues[0].param_id, 11);
-    assert_eq!(changes.queues[0].value, 0.4f32 as f64);
+    assert_eq!(changes.queues[0].points().len(), 1);
+    assert_eq!(changes.queues[0].points()[0].offset, 0);
+    assert_eq!(changes.queues[0].points()[0].value, 0.4f32 as f64);
     params.commit(&mut in_flight);
     assert_eq!(params.delivered(1), Some(0.4));
     push_param_changes(&mut changes, &[10, 11], &params, &mut in_flight);
@@ -1476,6 +1488,7 @@ fn a_vst3_instrument_block_carries_its_notes_or_an_empty_list() {
             Vec::new(),
             ParamMirror::new(Vec::new()),
             Vec::new(),
+            MidiMap::empty(),
         );
         instrument.note_on(60, 100);
         let mut buffer = vec![0.0f32; 64 * 2];

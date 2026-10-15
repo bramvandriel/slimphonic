@@ -142,7 +142,10 @@ instead of SDK crates) exist specifically to keep that true.
     with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
     trait line above it, the param delivery (`param_mirror.rs`) and the
     library opener (`plugin_library.rs`). Hosts both effects and instruments (note-on/
-    off, pitch bend via `IMidiMapping`), a `ProcessContext` every block
+    off with channel, release velocity and `kIsLive`; CC and pitch bend as
+    parameter points at their frame offsets through the `IMidiMapping`
+    table, `vst3_host/midi_map.rs`, handed to the audio half through a
+    `Mailbox`; JUCE's "MIDI CC" proxy params hidden), a `ProcessContext` every block
     (`process_objects::process_context`, from the same `TransportInfo::
     musical_fields` CLAP's transport event reads: tempo, signature, project
     time in samples and quarters, bar position, cycle, playing/recording/
@@ -191,7 +194,7 @@ instead of SDK crates) exist specifically to keep that true.
     the slot and its automation targets stay); `kParamValuesChanged`,
     `kParamTitlesChanged`/`kParamIDMappingChanged` (a changed count or id
     list is handled as a reload) and `kMidiCCAssignmentChanged` (the
-    pitch-bend mapping, `Vst3Core::pitch_bend_param`) on the main thread
+    whole MIDI table re-read) on the main thread
     with no cycle; note expression, I/O titles, routing info and key
     switches are logged once each (no consumer). Bits raised during a cycle
     or a load that a cycle covers are dropped (`CYCLE_RESTART_BITS`). JUCE
@@ -220,9 +223,8 @@ instead of SDK crates) exist specifically to keep that true.
     panels. Project save/load persists component and controller state
     (`getState`/`setState`, `Vst3SavedState`); `IComponentHandler2::
     setDirty(true)` bumps the same dirty epoch as CLAP's `mark_dirty`.
-    No MIDI CC passthrough —
-    see that file's own top-of-file doc comment for the full, current
-    scope list.
+    No channel pressure yet (nothing produces it) — see that file's own
+    top-of-file doc comment for the full, current scope list.
 - **Realtime scheduling:** `libc` (direct `SCHED_FIFO` attempt) + `zbus`
   (blocking D-Bus client for RealtimeKit) — the standard *unprivileged*
   way desktop Linux grants real-time thread priority (what PipeWire/

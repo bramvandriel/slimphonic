@@ -418,6 +418,8 @@ pub struct IParameterChangesVtbl {
 /// more.
 pub const K_NOTE_ON_EVENT: u16 = 0;
 pub const K_NOTE_OFF_EVENT: u16 = 1;
+/// `Event::EventFlags::kIsLive`: played live, not read from a sequence.
+pub const EVENT_FLAG_IS_LIVE: u16 = 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -503,6 +505,8 @@ pub const IID_IMIDI_MAPPING: TUid = tuid(0xDF0FF9F7, 0x49B74669, 0xB63AB732, 0x7
 /// `ControllerNumbers::kPitchBend`, one of the virtual controller
 /// numbers (128 and up) `getMidiControllerAssignment` accepts.
 pub const CTRL_NUMBER_PITCH_BEND: i16 = 129;
+/// `ControllerNumbers::kAfterTouch` (channel pressure).
+pub const CTRL_NUMBER_AFTER_TOUCH: i16 = 128;
 
 #[repr(C)]
 pub struct IMidiMappingVtbl {

@@ -59,6 +59,8 @@ pub(super) struct Vst3Parts {
     pub(super) param_ids: Vec<u32>,
     pub(super) params: ParamMirror,
     pub(super) controls: Vec<EffectControl>,
+    /// An instrument's `IMidiMapping` table (empty for an effect).
+    pub(super) midi_map: Box<MidiMap>,
 }
 
 /// Releases the controller `load_vst3` got on a failure path. A separate
@@ -324,6 +326,7 @@ pub(super) unsafe fn load_from_factory(
                 continue;
             }
             let name = char16_to_string(&info.title);
+            let flags = control_flags(info.flags, &name);
             let default = info.default_normalized_value as f32;
             let current = (controller_vtbl.get_param_normalized)(controller_obj, info.id) as f32;
             let current = if current.is_finite() {
@@ -344,7 +347,7 @@ pub(super) unsafe fn load_from_factory(
                     default,
                 )
                 .with_meta(crate::effects::ControlMeta {
-                    flags: crate::effects::ControlFlags::from_vst3(info.flags),
+                    flags,
                     ..Default::default()
                 }),
             );
@@ -509,11 +512,8 @@ impl LoadedVst3 {
             max_block,
             self.lib,
         ));
-        if let Some(controller) = self.controller {
-            core.set_pitch_bend_param(query_pitch_bend_param(controller));
-        }
         core.warm_up(sample_rate, max_block);
-        let gui = build_vst3_gui(
+        let mut gui = build_vst3_gui(
             core.clone(),
             self.wired,
             self.controller,
@@ -522,12 +522,19 @@ impl LoadedVst3 {
             self.controls.clone(),
             &self.name,
         );
+        // Only an instrument has the event bus a table maps.
+        let midi_map = if self.input == BusKind::Event {
+            gui.query_midi_map()
+        } else {
+            MidiMap::empty()
+        };
         Vst3Parts {
             core,
             gui,
             param_ids: self.param_ids,
             params,
             controls: self.controls,
+            midi_map,
         }
     }
 }

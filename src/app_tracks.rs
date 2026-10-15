@@ -1416,7 +1416,12 @@ impl SlimphonicApp {
         } else {
             PARAM_POLL_BUDGET_IDLE
         };
-        for _ in 0..budget.min(total) {
+        // Hidden controls (VST3 MIDI proxies: thousands on a JUCE synth)
+        // are passed over without spending the budget; a CLAP plugin's own
+        // dirty signal above still reaches its hidden ones.
+        let (mut swept, mut visited) = (0, 0);
+        while swept < budget && visited < total {
+            visited += 1;
             let cursor = self.param_poll_cursor % total;
             let mut offset = cursor;
             let (target, index) = targets
@@ -1430,15 +1435,34 @@ impl SlimphonicApp {
                     }
                 })
                 .expect("cursor is below the summed control count");
+            self.param_poll_cursor = (cursor + 1) % total;
+            if self.poll_target_control_hidden(target, index) {
+                continue;
+            }
+            swept += 1;
             if let Some(adopted) = self.poll_plugin_param(target, index) {
                 polled += 1;
                 if adopted.is_some() {
                     self.record_plugin_param_touch(target, index);
                 }
             }
-            self.param_poll_cursor = (cursor + 1) % total;
         }
         polled
+    }
+
+    /// Whether `target`'s control `index` is hidden.
+    fn poll_target_control_hidden(&self, target: &ParamPollTarget, index: usize) -> bool {
+        let controls = match &target.owner {
+            ParamPollOwner::Instrument { track_index } => match &self.tracks[*track_index].slot {
+                InstrumentSlot::Clap(handle) => &handle.controls,
+                InstrumentSlot::Vst3(handle) => &handle.controls,
+                InstrumentSlot::Empty => return false,
+            },
+            ParamPollOwner::TrackEffect { slot, .. } | ParamPollOwner::MasterEffect { slot } => {
+                &slot.controls
+            }
+        };
+        controls.get(index).is_some_and(|c| c.flags().hidden())
     }
 
     /// Acts on each CLAP instance's `clap_host_params` requests
@@ -2797,6 +2821,32 @@ mod track_kind_tests {
         }
         app.ui_time = 11.0;
         assert_eq!(app.poll_plugin_params(), PARAM_POLL_BUDGET_IDLE);
+    }
+
+    /// The round-robin sweep passes hidden controls over (VST3 MIDI
+    /// proxies) without spending its budget on them.
+    #[test]
+    pub(crate) fn the_round_robin_sweep_skips_hidden_controls() {
+        let Some((mut app, idx, slot)) = app_with_eq_on_a_synth_track() else {
+            return;
+        };
+        slot.readouts.take_params_dirty();
+        let track = &app.tracks[idx];
+        track.track.instrument_readouts().take_params_dirty();
+        let instrument_controls = match &track.slot {
+            InstrumentSlot::Clap(handle) => handle.controls.clone(),
+            _ => panic!("a CLAP synth"),
+        };
+        for control in instrument_controls.iter().chain(&slot.controls[1..]) {
+            let meta = control.meta();
+            control.set_meta(effects::ControlMeta {
+                flags: meta.flags.with_hidden(),
+                ..meta
+            });
+        }
+        app.playing = false;
+        app.ui_time = 10.0;
+        assert_eq!(app.poll_plugin_params(), 1, "the one visible control");
     }
 
     #[test]

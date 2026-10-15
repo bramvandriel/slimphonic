@@ -84,10 +84,7 @@ impl Vst3Effect {
             param_ids,
             in_flight: params.in_flight(),
             params,
-            param_changes: Box::new(ParamChangesObj {
-                vtbl: &PARAM_CHANGES_VTBL,
-                queues: Vec::with_capacity(param_count),
-            }),
+            param_changes: Box::new(ParamChangesObj::new(param_count, 0)),
             no_events: Box::new(EventListObj {
                 vtbl: &EVENT_LIST_VTBL,
                 notes: Vec::new(),

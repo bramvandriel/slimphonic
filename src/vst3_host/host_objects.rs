@@ -225,7 +225,12 @@ unsafe extern "C" fn al_set_binary(
             return K_INVALID_ARGUMENT;
         }
         let s = &mut *(this as *mut HostAttributeListObj);
-        let bytes = std::slice::from_raw_parts(data as *const u8, size_in_bytes as usize).to_vec();
+        // An empty value may come with a null pointer, which a slice can't.
+        let bytes = if size_in_bytes == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(data as *const u8, size_in_bytes as usize).to_vec()
+        };
         s.values.insert(read_c_string(id), AttrValue::Binary(bytes));
         K_RESULT_OK
     })

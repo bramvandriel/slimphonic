@@ -18,9 +18,8 @@ pub fn instantiate_instrument(
         let has_event_in = loaded.has_input;
         let param_cells: Vec<crate::effects::ParamCell> =
             loaded.controls.iter().map(|c| c.cell()).collect();
-        // Pitch bend: VST3 has no raw-MIDI event, so `finish` asks
-        // `IMidiMapping` which `ParamID` (if any) `kPitchBend` drives, kept
-        // on the core (`kMidiCCAssignmentChanged` asks again).
+        // CC and pitch bend: VST3 has no raw-MIDI event, so `finish` asks
+        // `IMidiMapping` for the table (`midi_map.rs`).
         let parts = loaded.finish(sample_rate, max_block);
         let instrument = Vst3Instrument::assemble(
             parts.core,
@@ -31,13 +30,38 @@ pub fn instantiate_instrument(
             parts.param_ids,
             parts.params,
             param_cells,
+            parts.midi_map,
         );
         Ok((Box::new(instrument) as Box<dyn Instrument>, parts.controls))
     }
 }
 
-/// Notes a `Vst3Instrument`'s queues hold per block before growing (once).
+/// Notes a `Vst3Instrument`'s queues hold per block; past it a note is
+/// dropped rather than growing them on the audio thread.
 const NOTE_HEADROOM: usize = 512;
+
+/// A CC or pitch bend waiting for the next block, still raw: the table is
+/// looked up when the block is built, after a new one is installed.
+#[derive(Clone, Copy)]
+struct QueuedMidi {
+    offset: u32,
+    channel: u8,
+    /// 0..=127 a CC, `CTRL_NUMBER_PITCH_BEND` pitch bend.
+    controller: u8,
+    /// Normalized, as the mapped parameter takes it.
+    value: f64,
+}
+
+/// Pushes `item` if `vec` has room, never growing it (audio thread);
+/// `false` when it is full.
+fn push_within_capacity<T>(vec: &mut Vec<T>, item: T) -> bool {
+    if vec.len() < vec.capacity() {
+        vec.push(item);
+        true
+    } else {
+        false
+    }
+}
 
 // Vst3Instrument: the audio-thread side of one instrument; fields, `Drop`
 // and `Send` mirror `Vst3Effect`.
@@ -62,13 +86,18 @@ pub struct Vst3Instrument {
     /// Notes queued since the last `render`; only reached under the outer
     /// instrument mutex.
     pending_notes: Vec<QueuedNote>,
-    /// Currently sounding notes, so `reset` can queue a real note-off for
-    /// each. VST3 has no choke event, so a release tail can still ring
-    /// briefly after `reset`.
-    held_notes: Vec<u8>,
-    /// The latest pitch-bend value (normalized, 0.5 = center) since the
-    /// last `render`; last write in a block wins.
-    pending_pitch_bend: Option<f64>,
+    /// Currently sounding notes as (channel, pitch), so `reset` can queue a
+    /// real note-off for each. VST3 has no choke event, so a release tail
+    /// can still ring briefly after `reset`.
+    held_notes: Vec<(u8, u8)>,
+    /// CCs and pitch bends since the last `render`, in arrival order.
+    pending_midi: Vec<QueuedMidi>,
+    /// Where each (channel, controller) goes (`midi_map.rs`); a newer one
+    /// arrives through `Vst3Core::midi_map`.
+    midi_map: Box<MidiMap>,
+    /// Notes and MIDI points dropped for want of room (the queues' fixed
+    /// capacity), since load.
+    dropped_events: u64,
 }
 
 unsafe impl Send for Vst3Instrument {}
@@ -85,6 +114,7 @@ impl Vst3Instrument {
         param_ids: Vec<u32>,
         params: ParamMirror,
         param_cells: Vec<crate::effects::ParamCell>,
+        midi_map: Box<MidiMap>,
     ) -> Self {
         let param_count = param_ids.len();
         let core_plan = core.plan();
@@ -100,19 +130,18 @@ impl Vst3Instrument {
             params,
             param_cells,
             // All sized so a block never grows them on the audio thread:
-            // every param changed plus pitch bend; up to `NOTE_HEADROOM`
-            // notes queued, delivered and held per block.
-            param_changes: Box::new(ParamChangesObj {
-                vtbl: &PARAM_CHANGES_VTBL,
-                queues: Vec::with_capacity(param_count + 1),
-            }),
+            // every param changed plus the MIDI points; up to
+            // `NOTE_HEADROOM` notes queued, delivered and held per block.
+            param_changes: Box::new(ParamChangesObj::new(param_count, MIDI_POINT_CAPACITY)),
             event_list: Box::new(EventListObj {
                 vtbl: &EVENT_LIST_VTBL,
                 notes: Vec::with_capacity(NOTE_HEADROOM),
             }),
             pending_notes: Vec::with_capacity(NOTE_HEADROOM),
             held_notes: Vec::with_capacity(NOTE_HEADROOM),
-            pending_pitch_bend: None,
+            pending_midi: Vec::with_capacity(MIDI_POINT_CAPACITY),
+            midi_map,
+            dropped_events: 0,
         }
     }
 
@@ -163,20 +192,62 @@ impl Vst3Instrument {
         ) && core.may_call_plugin()
     }
 
-    fn queue_note(&mut self, offset: u32, note: u8, velocity: u8, is_on: bool) {
-        let seq = self.pending_notes.len() as u32;
-        self.pending_notes.push(QueuedNote {
-            offset,
-            seq,
-            note,
-            velocity,
-            is_on,
-        });
-        if is_on {
-            self.held_notes.push(note);
-        } else {
-            self.held_notes.retain(|&n| n != note);
+    fn queue_note(&mut self, note: QueuedNote) {
+        let note = QueuedNote {
+            seq: self.pending_notes.len() as u32,
+            channel: note.channel & 0x0F,
+            ..note
+        };
+        if !push_within_capacity(&mut self.pending_notes, note) {
+            self.dropped_events += 1;
+            return;
         }
+        let key = (note.channel, note.note);
+        if !note.is_on {
+            self.held_notes.retain(|&held| held != key);
+        } else if !push_within_capacity(&mut self.held_notes, key) {
+            // `reset` won't release this one; the plugin's own release does.
+            self.dropped_events += 1;
+        }
+    }
+
+    /// A CC or pitch bend for the next block (normalized `value`).
+    fn queue_midi(&mut self, channel: u8, controller: u8, value: f64, offset: u32) {
+        let midi = QueuedMidi {
+            offset,
+            channel: channel & 0x0F,
+            controller,
+            value,
+        };
+        if !push_within_capacity(&mut self.pending_midi, midi) {
+            self.dropped_events += 1;
+        }
+    }
+
+    /// The parameter (index) the current table sends `controller` on
+    /// `channel` to.
+    #[cfg(test)]
+    pub(super) fn midi_target(&self, channel: u8, controller: u8) -> Option<usize> {
+        self.midi_map.target(channel, controller)
+    }
+
+    /// Notes and MIDI points dropped for want of room since load (the
+    /// queues' own, and points past a parameter queue's or the pool's).
+    #[cfg(test)]
+    pub(super) fn dropped_events(&self) -> u64 {
+        self.dropped_events + self.param_changes.overflowed()
+    }
+}
+
+fn note(offset: u32, channel: u8, note: u8, velocity: u8, is_on: bool, live: bool) -> QueuedNote {
+    QueuedNote {
+        offset,
+        seq: 0,
+        channel,
+        note,
+        velocity,
+        is_on,
+        live,
     }
 }
 
@@ -186,40 +257,41 @@ impl Instrument for Vst3Instrument {
         self.core.reactivate(sample_rate, self.max_block)
     }
 
-    fn note_on(&mut self, note: u8, velocity: u8) {
-        self.queue_note(0, note, velocity, true);
+    fn note_on(&mut self, pitch: u8, velocity: u8) {
+        self.note_on_at(pitch, velocity, 0, 0, false);
     }
 
-    fn note_off(&mut self, note: u8) {
-        self.queue_note(0, note, 0, false);
+    fn note_off(&mut self, pitch: u8) {
+        self.note_off_at(pitch, 0, 0, 0, false);
     }
 
-    fn note_on_at(
-        &mut self,
-        note: u8,
-        velocity: u8,
-        _channel: u8,
-        offset_frames: u32,
-        _live: bool,
-    ) {
-        self.queue_note(offset_frames, note, velocity, true);
+    fn note_on_at(&mut self, pitch: u8, velocity: u8, channel: u8, offset: u32, live: bool) {
+        self.queue_note(note(offset, channel, pitch, velocity, true, live));
     }
 
-    fn note_off_at(
-        &mut self,
-        note: u8,
-        _velocity: u8,
-        _channel: u8,
-        offset_frames: u32,
-        _live: bool,
-    ) {
-        self.queue_note(offset_frames, note, 0, false);
+    fn note_off_at(&mut self, pitch: u8, velocity: u8, channel: u8, offset: u32, live: bool) {
+        self.queue_note(note(offset, channel, pitch, velocity, false, live));
+    }
+
+    fn control_change(&mut self, cc: u8, value: u8) {
+        self.control_change_at(cc, value, 0, 0, false);
     }
 
     fn pitch_bend(&mut self, value_14bit: u16) {
-        if self.core.pitch_bend_param().is_some() {
-            self.pending_pitch_bend = Some(value_14bit.min(0x3FFF) as f64 / 0x3FFF as f64);
+        self.pitch_bend_at(value_14bit, 0, 0, false);
+    }
+
+    /// A parameter point on whatever the table maps the CC to (`live`
+    /// has nowhere to go: a parameter point carries no flags).
+    fn control_change_at(&mut self, cc: u8, value: u8, channel: u8, offset: u32, _live: bool) {
+        if cc < 128 {
+            self.queue_midi(channel, cc, value.min(127) as f64 / 127.0, offset);
         }
+    }
+
+    fn pitch_bend_at(&mut self, value_14bit: u16, channel: u8, offset: u32, _live: bool) {
+        let value = value_14bit.min(0x3FFF) as f64 / 0x3FFF as f64;
+        self.queue_midi(channel, CTRL_NUMBER_PITCH_BEND as u8, value, offset);
     }
 
     fn param_cells(&self) -> &[crate::effects::ParamCell] {
@@ -244,34 +316,42 @@ impl Instrument for Vst3Instrument {
         if !self.may_call_plugin() {
             self.core.param_delivery.acknowledge(delivery_request);
             self.pending_notes.clear();
-            self.pending_pitch_bend = None;
+            self.pending_midi.clear();
             return;
         }
         let frame_count = (output.len() / out_channels).min(self.max_block);
         if frame_count == 0 {
             return;
         }
+        let last_frame = frame_count as u32 - 1;
 
-        push_param_changes(
+        // A table the main thread re-read; the replaced one goes back to
+        // it to be freed.
+        if let Some(new) = self.core.midi_map.take() {
+            let old = std::mem::replace(&mut self.midi_map, new);
+            self.core.midi_map.retire(old);
+        }
+        // CC and pitch bend ride the parameter queues, at their offsets,
+        // after the host's own values.
+        let midi_map = &self.midi_map;
+        let pending_midi = &mut self.pending_midi;
+        push_param_changes_with(
             &mut self.param_changes,
             &self.param_ids,
             &self.params,
             &mut self.in_flight,
+            |changes| {
+                for midi in pending_midi.drain(..) {
+                    if let Some(index) = midi_map.target(midi.channel, midi.controller) {
+                        let offset = midi.offset.min(last_frame) as i32;
+                        changes.push_point(index, offset, midi.value);
+                    }
+                }
+            },
         );
-        // Pitch bend rides the same parameter queue on the mapped `ParamID`.
-        if let (Some(id), Some(value)) =
-            (self.core.pitch_bend_param(), self.pending_pitch_bend.take())
-        {
-            self.param_changes.queues.push(ParamValueQueueObj {
-                vtbl: &PARAM_VALUE_QUEUE_VTBL,
-                param_id: id,
-                value,
-            });
-        }
 
         // Time-ordered, offsets clamped into this block; `seq` keeps the
         // order total so `sort_unstable` (no allocation) is safe.
-        let last_frame = frame_count as u32 - 1;
         for n in self.pending_notes.iter_mut() {
             n.offset = n.offset.min(last_frame);
         }
@@ -344,17 +424,17 @@ impl Instrument for Vst3Instrument {
         if !self.may_call_plugin() {
             self.held_notes.clear();
             self.pending_notes.clear();
+            self.pending_midi.clear();
             return;
         }
-        // `held_notes` is rebuilt by `queue_note` itself, so it's taken
-        // (no new allocation) and reused as the loop source.
-        let mut held = std::mem::take(&mut self.held_notes);
-        for &note in held.iter() {
-            self.queue_note(0, note, 0, false);
-        }
-        held.clear();
-        if self.held_notes.capacity() < held.capacity() {
-            self.held_notes = held;
+        // Each one released, in place: a note-off only ever removes from
+        // `held_notes`, so walking it from the end sees each once.
+        while let Some(&(channel, pitch)) = self.held_notes.last() {
+            self.queue_note(note(0, channel, pitch, 0, false, false));
+            if self.held_notes.last() == Some(&(channel, pitch)) {
+                // The note-off didn't fit; this one stays unreleased.
+                self.held_notes.pop();
+            }
         }
     }
 

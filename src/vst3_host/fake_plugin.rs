@@ -83,6 +83,35 @@ pub(super) struct ProcessSeen {
     pub context: Option<ProcessContext>,
 }
 
+/// One event of a block, as `getEvent` gave it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct EventSeen {
+    pub offset: i32,
+    pub is_on: bool,
+    pub channel: i16,
+    pub pitch: i16,
+    pub velocity: f32,
+    pub flags: u16,
+}
+
+/// A block's parameter queues (id and its (offset, value) points, in the
+/// list's order) and its events.
+#[derive(Clone, Debug, Default)]
+pub(super) struct BlockSeen {
+    pub params: Vec<(u32, Vec<(i32, f64)>)>,
+    pub events: Vec<EventSeen>,
+}
+
+impl BlockSeen {
+    /// The points on `id`, if the block had a queue for it.
+    pub(super) fn points(&self, id: u32) -> Option<&[(i32, f64)]> {
+        self.params
+            .iter()
+            .find(|(queue_id, _)| *queue_id == id)
+            .map(|(_, points)| points.as_slice())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FakeState {
     /// `"<object>.<call>"` per call, in order. Objects: `factory`,
@@ -128,8 +157,17 @@ pub(super) struct FakeState {
     pub latency: AtomicU32,
     /// `restartComponent` flags the next `process` raises (once).
     pub restart_in_process: AtomicI32,
-    /// The parameter `IMidiMapping` names for pitch bend; `None`: unmapped.
-    pub pitch_bend_param: Mutex<Option<u32>>,
+    /// What `IMidiMapping` maps on event bus 0: ((channel, controller),
+    /// `ParamID`); anything else is unmapped.
+    pub midi_mapping: Mutex<Vec<((i16, i16), u32)>>,
+    /// `getMidiControllerAssignment` calls (not in the call log: a table
+    /// is 2080 of them).
+    pub midi_mapping_queries: AtomicUsize,
+    /// Every parameter's `ParameterInfo.flags`.
+    pub param_flags: AtomicI32,
+    /// Record each block's parameter points and events in `blocks_seen`.
+    pub record_midi: AtomicBool,
+    pub blocks_seen: Mutex<Vec<BlockSeen>>,
     /// Appended to every parameter title.
     pub title_suffix: Mutex<String>,
     /// A third parameter (id 300) appears in the list.
@@ -381,13 +419,17 @@ unsafe extern "C" fn mm_assignment(
     id: *mut u32,
 ) -> TResult {
     let state = &obj(this, MIDI_MAPPING_OFFSET).state;
-    state.note("controller.getMidiControllerAssignment");
-    match *state.pitch_bend_param.lock().unwrap() {
-        Some(param) if (bus, channel, controller) == (0, 0, CTRL_NUMBER_PITCH_BEND) => {
+    state.midi_mapping_queries.fetch_add(1, Ordering::SeqCst);
+    let mapping = state.midi_mapping.lock().unwrap();
+    match mapping
+        .iter()
+        .find(|(key, _)| bus == 0 && *key == (channel, controller))
+    {
+        Some(&(_, param)) => {
             *id = param;
             K_RESULT_TRUE
         }
-        _ => K_RESULT_FALSE,
+        None => K_RESULT_FALSE,
     }
 }
 static MIDI_MAPPING_VTBL: IMidiMappingVtbl = IMidiMappingVtbl {
@@ -665,6 +707,10 @@ unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> 
     if state.record_buses.load(Ordering::Relaxed) || state.out_fill.lock().unwrap().is_some() {
         record_and_write_buses(state, &*data);
     }
+    if state.record_midi.load(Ordering::Relaxed) {
+        let block = read_block(&*data);
+        state.blocks_seen.lock().unwrap().push(block);
+    }
     let changes = (*data).input_parameter_changes;
     if !changes.is_null() {
         let vtbl = &**(changes as *const *const IParameterChangesVtbl);
@@ -681,6 +727,57 @@ unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> 
     }
     state.call("processor.process")
 }
+/// Every parameter point and event of one block, through the host's own
+/// `IParameterChanges` and `IEventList` calls.
+unsafe fn read_block(d: &ProcessData) -> BlockSeen {
+    let mut block = BlockSeen::default();
+    let changes = d.input_parameter_changes;
+    if !changes.is_null() {
+        let vtbl = &**(changes as *const *const IParameterChangesVtbl);
+        for i in 0..(vtbl.get_parameter_count)(changes) {
+            let queue = (vtbl.get_parameter_data)(changes, i);
+            let queue_vtbl = &**(queue as *const *const IParamValueQueueVtbl);
+            let points = (0..(queue_vtbl.get_point_count)(queue))
+                .map(|p| {
+                    let (mut offset, mut value) = (0, 0.0);
+                    (queue_vtbl.get_point)(queue, p, &mut offset, &mut value);
+                    (offset, value)
+                })
+                .collect();
+            block
+                .params
+                .push(((queue_vtbl.get_parameter_id)(queue), points));
+        }
+    }
+    let events = d.input_events;
+    if !events.is_null() {
+        let vtbl = &**(events as *const *const IEventListVtbl);
+        for i in 0..(vtbl.get_event_count)(events) {
+            let mut event: Event = std::mem::zeroed();
+            if (vtbl.get_event)(events, i, &mut event) != K_RESULT_OK {
+                continue;
+            }
+            let is_on = event.event_type == K_NOTE_ON_EVENT;
+            let (channel, pitch, velocity) = if is_on {
+                let e = std::ptr::read_unaligned(event.data.bytes.as_ptr() as *const NoteOnEvent);
+                (e.channel, e.pitch, e.velocity)
+            } else {
+                let e = std::ptr::read_unaligned(event.data.bytes.as_ptr() as *const NoteOffEvent);
+                (e.channel, e.pitch, e.velocity)
+            };
+            block.events.push(EventSeen {
+                offset: event.sample_offset,
+                is_on,
+                channel,
+                pitch,
+                velocity,
+                flags: event.flags,
+            });
+        }
+    }
+    block
+}
+
 /// Reads every bus the host counted, then writes the configured output
 /// and scribbles over the inputs.
 unsafe fn record_and_write_buses(state: &FakeState, d: &ProcessData) {
@@ -805,6 +902,7 @@ unsafe extern "C" fn ctrl_param_info(
         *slot = c;
     }
     (*info).default_normalized_value = 0.5;
+    (*info).flags = state.param_flags.load(Ordering::SeqCst);
     K_RESULT_OK
 }
 unsafe extern "C" fn ctrl_string_by_value(

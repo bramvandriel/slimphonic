@@ -65,6 +65,7 @@ fn instrument_for(state: &Arc<FakeState>) -> Box<dyn Instrument> {
         parts.param_ids,
         parts.params,
         Vec::new(),
+        parts.midi_map,
     ))
 }
 
@@ -284,28 +285,42 @@ fn the_live_flags_run_no_cycle() {
     assert_eq!(cycles(), before, "no cycle");
 }
 
-/// `kMidiCCAssignmentChanged` asks `IMidiMapping` again; the instrument's
-/// audio half sends pitch bend to the newly mapped parameter.
+/// `kMidiCCAssignmentChanged` asks `IMidiMapping` for the whole table
+/// again; the instrument's audio half installs it at its next block and
+/// sends pitch bend to the newly mapped parameter, twice over (the second
+/// hand-over frees the table the first one replaced).
 #[test]
-fn a_midi_mapping_change_moves_pitch_bend() {
+fn a_midi_mapping_change_rebuilds_the_table() {
     let state = fake(false);
+    state.record_midi.store(true, Ordering::SeqCst);
     let track = crate::audio::TrackHandle::new(1);
     track.set_instrument(Some(instrument_for(&state)));
-    let pitch_bend_param = || {
-        track
-            .with_native_gui_mut(|gui| {
-                gui.as_vst3_gui_mut()
-                    .and_then(|gui| gui.core.as_ref())
-                    .and_then(|core| core.pitch_bend_param())
-            })
-            .flatten()
+    let bend_block = || {
+        crate::lock::as_audio_thread(|| {
+            let mut guard = track.instrument_mutex_for_test().try_lock_audio().unwrap();
+            let instrument = guard.as_mut().unwrap();
+            instrument.pitch_bend_at(0x3FFF, 0, 7, false);
+            let mut buffer = vec![0.0f32; BLOCK * 2];
+            let transport = TransportInfo::default();
+            instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
+        });
+        state.blocks_seen.lock().unwrap().pop().unwrap()
     };
-    assert_eq!(pitch_bend_param(), None);
-    *state.pitch_bend_param.lock().unwrap() = Some(PARAM_IDS[1]);
-    state.request_restart(RESTART_MIDI_CC_ASSIGNMENT_CHANGED);
-    track.instrument_readouts().take_attention();
-    assert_eq!(track.service_instrument_restart(None), None);
-    assert_eq!(pitch_bend_param(), Some(PARAM_IDS[1]));
+    let queries = state.midi_mapping_queries.load(Ordering::SeqCst);
+    assert_eq!(queries, 16 * 130, "the table at load");
+    assert!(bend_block().params.is_empty(), "unmapped");
+    for id in [PARAM_IDS[1], PARAM_IDS[0]] {
+        *state.midi_mapping.lock().unwrap() = vec![((0, CTRL_NUMBER_PITCH_BEND), id)];
+        state.request_restart(RESTART_MIDI_CC_ASSIGNMENT_CHANGED);
+        track.instrument_readouts().take_attention();
+        assert_eq!(track.service_instrument_restart(None), None);
+        assert_eq!(bend_block().points(id), Some(&[(7, 1.0)][..]), "{id}");
+    }
+    assert_eq!(
+        state.midi_mapping_queries.load(Ordering::SeqCst),
+        queries * 3,
+        "asked again, whole"
+    );
     assert_eq!(state.count("component.setActive(1)"), 1, "no cycle");
 }
 

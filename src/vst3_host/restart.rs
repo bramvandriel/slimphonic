@@ -32,8 +32,8 @@
 //!   `ParameterInfo` (name, flags, default); if the count or the ids moved,
 //!   that is logged and handled as a reload (the control list itself stays:
 //!   rebuilding it is a plugin swap); `kMidiCCAssignmentChanged` re-reads
-//!   the pitch-bend mapping (`IMidiMapping`), the one assignment this host
-//!   uses so far; `kNoteExpressionChanged`, `kIoTitlesChanged`,
+//!   the whole `IMidiMapping` table (`midi_map.rs`) and hands it to the
+//!   audio half; `kNoteExpressionChanged`, `kIoTitlesChanged`,
 //!   `kRoutingInfoChanged` and `kKeyswitchChanged` have no consumer yet and
 //!   are logged once per instance each.
 //!
@@ -255,10 +255,11 @@ impl Vst3Gui {
                 } else {
                     control.default()
                 };
+                let name = char16_to_string(&info.title);
                 control.set_info(
-                    &char16_to_string(&info.title),
+                    &name,
                     crate::effects::ControlMeta {
-                        flags: crate::effects::ControlFlags::from_vst3(info.flags),
+                        flags: control_flags(info.flags, &name),
                         ..control.meta()
                     },
                     0.0,
@@ -267,16 +268,17 @@ impl Vst3Gui {
                 );
             }
         }
+        self.hide_midi_targets();
         true
     }
 
-    /// Asks `IMidiMapping` again which parameter pitch bend drives and hands
-    /// the answer to the audio half (`Vst3Core::pitch_bend_param`).
+    /// Asks `IMidiMapping` for the whole table again and hands it to the
+    /// audio half (`Vst3Core::offer_midi_map`).
     fn refresh_midi_mapping(&mut self) {
-        let (Some(core), Some(controller)) = (&self.core, self.controller_obj) else {
-            return;
-        };
-        core.set_pitch_bend_param(unsafe { query_pitch_bend_param(controller) });
+        let map = self.query_midi_map();
+        if let Some(core) = &self.core {
+            core.offer_midi_map(map);
+        }
     }
 
     /// A reload's state round trip, while the plugin is inactive: the
@@ -375,19 +377,6 @@ impl Vst3Gui {
             }
         })
     }
-}
-
-/// The `ParamID` `IMidiMapping` names for pitch bend on event bus 0,
-/// channel 0, if the controller has the interface and maps it.
-pub(super) unsafe fn query_pitch_bend_param(controller: *mut c_void) -> Option<u32> {
-    let midi_mapping = qi(controller, &IID_IMIDI_MAPPING)?;
-    let vtbl = &*(*(midi_mapping as *const *const IMidiMappingVtbl));
-    let mut id: u32 = 0;
-    let mapped =
-        (vtbl.get_midi_controller_assignment)(midi_mapping, 0, 0, CTRL_NUMBER_PITCH_BEND, &mut id)
-            == K_RESULT_TRUE;
-    release(midi_mapping);
-    mapped.then_some(id)
 }
 
 #[cfg(test)]

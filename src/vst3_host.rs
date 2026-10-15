@@ -15,9 +15,14 @@
 //!   accepted and duplicated), main in/out, an aux second input (the
 //!   slot's sidechain) and event input 0 are activated, every other bus
 //!   is switched off; `process` gets a real buffer for every declared bus.
-//! - Notes via a host `IEventList`, pitch bend via `IMidiMapping`; no
-//!   MIDI CC passthrough. A class is offered as an instrument only if
-//!   `scan_plugins` found an event input bus.
+//! - Notes via a host `IEventList` (channel, release velocity, `kIsLive`;
+//!   `noteId` -1). CC and pitch bend via the `IMidiMapping` table
+//!   (`midi_map.rs`: 16 channels x 130 controllers on event bus 0, re-read
+//!   on `kMidiCCAssignmentChanged`), as parameter points at their frame
+//!   offsets; channel pressure not yet (nothing in the app produces it).
+//!   JUCE's "MIDI CC" proxy parameters, and any other table target that
+//!   can't be automated, are hidden. A class is offered as an instrument
+//!   only if `scan_plugins` found an event input bus.
 //! - GUI embedding (`IPlugView`, X11 XEmbed only) through `Vst3Gui` (see
 //!   its own doc comment) — the controller, view and every GUI-hosting
 //!   object live there, not on `Vst3Effect`/`Vst3Instrument` itself,
@@ -41,10 +46,11 @@
 //!   (`Vst3Effect`/`Vst3Instrument`) and `Vst3Gui`; main-thread calls
 //!   (`getState`, `getLatencySamples`, param adoption) never take an
 //!   audio lock.
-//! - Parameter changes reach the processor block-granular, one
-//!   `(sampleOffset: 0, value)` point per changed parameter per block,
-//!   same as before; the GUI-thread mirror above is a separate path
-//!   that never touches `process()`.
+//! - Parameter changes reach the processor as one queue per changed
+//!   parameter: a host value at offset 0, then any MIDI points at their
+//!   own offsets (at most `MAX_POINTS_PER_QUEUE`, one shared preallocated
+//!   pool); the GUI-thread mirror above is a separate path that never
+//!   touches `process()`.
 
 use crate::lock::LockIgnorePoison;
 use std::ffi::c_void;
@@ -65,6 +71,7 @@ mod gui;
 mod host_objects;
 mod instrument;
 mod load;
+mod midi_map;
 mod plugin_core;
 mod process_objects;
 mod restart;
@@ -76,6 +83,7 @@ pub(crate) use gui::*;
 use host_objects::*;
 pub use instrument::*;
 use load::*;
+use midi_map::*;
 pub(crate) use plugin_core::*;
 use process_objects::*;
 use restart::*;
@@ -142,6 +150,8 @@ mod fake_plugin;
 mod host_object_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod midi_tests;
 #[cfg(test)]
 mod transport_tests;
 
@@ -614,14 +624,25 @@ mod surge_xt_hosting_tests {
             ..Default::default()
         };
         instrument.note_on(69, 100);
+        let hz = held_note_hz(instrument.as_mut(), &transport);
+        eprintln!("measured fundamental: {hz:.2} Hz");
+        assert!(
+            (hz - 440.0).abs() < 4.4,
+            "A4 should read 440 Hz, read {hz:.2} Hz"
+        );
+    }
+
+    /// The fundamental of what `instrument` plays over about a second at
+    /// 48 kHz (a note already started): past the attack, the
+    /// autocorrelation peak between 200 and 1000 Hz, refined by parabolic
+    /// interpolation.
+    fn held_note_hz(instrument: &mut dyn Instrument, transport: &TransportInfo) -> f64 {
         let mut mono = Vec::new();
         for _ in 0..94 {
             let mut buffer = vec![0.0f32; 512 * 2];
-            instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
+            instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, transport);
             mono.extend(buffer.chunks(2).map(|f| f[0]));
         }
-        // Skip the attack, then take the autocorrelation peak between 200 and
-        // 1000 Hz, refined by parabolic interpolation.
         let x = &mono[12_000..];
         let n = x.len() - 1_000;
         let corr = |lag: usize| -> f64 { (0..n).map(|i| x[i] as f64 * x[i + lag] as f64).sum() };
@@ -633,11 +654,56 @@ mod surge_xt_hosting_tests {
             .expect("a correlation peak");
         let (a, b, c) = (values[best - 1], values[best], values[best + 1]);
         let lag = (lo - 1 + best) as f64 + 0.5 * (a - c) / (a - 2.0 * b + c);
-        let hz = 48_000.0 / lag;
-        eprintln!("measured fundamental: {hz:.2} Hz");
+        48_000.0 / lag
+    }
+
+    /// V6 live: Surge XT's VST3 (JUCE) maps the mod wheel and pitch bend to
+    /// its "MIDI CC c|n" proxy parameters through `IMidiMapping`; the
+    /// proxies (about 2000) are hidden, and a full pitch bend, sent as
+    /// points on its proxy, raises a held A4 by Surge's default range of
+    /// two semitones.
+    #[test]
+    #[ignore = "needs Surge XT VST3 installed"]
+    fn surge_xt_vst3_maps_mod_wheel_and_pitch_bend_and_hides_its_proxies() {
+        let Some(info) = find_surge_instrument() else {
+            eprintln!("skipping: no Surge XT instrument VST3 class found");
+            return;
+        };
+        let (mut instrument, controls) = instantiate_instrument(&info, 48_000, 512, None)
+            .expect("Surge XT instrument should instantiate cleanly");
+        let hidden = controls.iter().filter(|c| c.flags().hidden()).count();
+        eprintln!(
+            "Surge XT VST3: {} parameters, {hidden} hidden",
+            controls.len()
+        );
+        assert!(hidden >= 2000, "the MIDI proxies are hidden: {hidden}");
+        assert!(controls.len() - hidden > 500, "Surge's own stay visible");
+        let vst3 = instrument
+            .as_any_mut()
+            .downcast_mut::<Vst3Instrument>()
+            .unwrap();
+        for (controller, name) in [(1, "MIDI CC 0|1"), (129, "MIDI CC 0|129")] {
+            let index = vst3.midi_target(0, controller).expect("mapped");
+            assert_eq!(&*controls[index].name(), name);
+            assert!(controls[index].flags().hidden());
+        }
+        let transport = TransportInfo {
+            tempo_bpm: 120.0,
+            time_sig_num: 4,
+            time_sig_den: 4,
+            playing: true,
+            ..Default::default()
+        };
+        // The mod wheel, as points through its proxy: rendered, not refused.
+        instrument.control_change_at(1, 127, 0, 100, true);
+        instrument.pitch_bend_at(0x3FFF, 0, 0, true);
+        instrument.note_on(69, 100);
+        let hz = held_note_hz(instrument.as_mut(), &transport);
+        let expected = 440.0 * 2f64.powf(2.0 / 12.0);
+        eprintln!("bent A4: {hz:.2} Hz (expected {expected:.2})");
         assert!(
-            (hz - 440.0).abs() < 4.4,
-            "A4 should read 440 Hz, read {hz:.2} Hz"
+            (hz - expected).abs() < 5.0,
+            "a full bend should read {expected:.2} Hz, read {hz:.2} Hz"
         );
     }
 
