@@ -42,13 +42,9 @@ pub(crate) struct Vst3Gui {
     /// quantize what it is given): a later read that differs from this is
     /// a change of the plugin's own; see `reconcile_with_controller`.
     pub(super) controller_seen: Vec<f32>,
-    pub(super) view: Option<*mut c_void>,
-    pub(super) created: bool,
-    pub(super) platform_type_confirmed: bool,
-    pub(super) native_size: Option<(u32, u32)>,
-    pub(super) resize_confirmed_unsupported: bool,
-    pub(super) last_size: Option<(u32, u32)>,
-    pub(super) last_applied_size: Option<(u32, u32)>,
+    /// The editor view, once created; its size lives on the frame
+    /// (`ViewSizing`), where `resizeView` lands.
+    pub(super) editor: EditorView,
     /// When `getLatencySamples` last ran; see `latency_if_due`.
     pub(super) last_latency_query: Option<std::time::Instant>,
     /// The plugin's name, for log lines.
@@ -76,6 +72,38 @@ pub(crate) struct Vst3Gui {
     /// controller down before the component. `None` only in a synthetic
     /// test GUI.
     pub(super) core: Option<Arc<Vst3Core>>,
+}
+
+/// The host's side of the editor view, beside the frame's `ViewSizing`.
+#[derive(Default)]
+pub(super) struct EditorView {
+    view: Option<*mut c_void>,
+    /// `createView` was asked (whatever it answered).
+    created: bool,
+    /// The view exists and embeds as X11.
+    platform_type_confirmed: bool,
+    /// `canResize` answered true when the view was created.
+    resizable: bool,
+    /// The host doesn't resize it: not resizable, or it refused an `onSize`.
+    resize_refused: bool,
+    /// `set_size`'s last request and what it answered (see `set_size`).
+    last_request: Option<(u32, u32)>,
+    last_answer: Option<(u32, u32)>,
+    /// The display scale last passed with `setContentScaleFactor`.
+    content_scale: Option<f32>,
+    /// The host chose a size before `attached` (fitting the first open on
+    /// screen); `onSize` sends it once attached.
+    size_on_attach: bool,
+    /// What `onFocus` last told the view.
+    focused: bool,
+}
+
+/// A view rectangle's width and height, at least 1 each.
+pub(super) fn rect_size(rect: &ViewRect) -> (u32, u32) {
+    (
+        rect.right.saturating_sub(rect.left).max(1) as u32,
+        rect.bottom.saturating_sub(rect.top).max(1) as u32,
+    )
 }
 
 /// How often `Vst3Gui::latency_if_due` re-queries without a
@@ -144,38 +172,45 @@ impl Vst3Gui {
         self.readouts.clone()
     }
 
+    /// The view's size state, on the frame.
+    fn sizing(&self) -> &ViewSizing {
+        // SAFETY: the frame lives as long as this GUI (released in `Drop`).
+        unsafe { frame_sizing(self.host_frame_ptr) }
+    }
+
     unsafe fn destroy_view(&mut self) {
-        if let Some(view) = self.view.take() {
+        if let Some(view) = self.editor.view.take() {
             let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
-            (view_vtbl.removed)(view);
+            if self.editor.focused {
+                (view_vtbl.on_focus)(view, 0);
+            }
+            if self.sizing().attached.get() {
+                (view_vtbl.removed)(view);
+            }
+            // The spec's teardown: the frame is taken back before release.
+            (view_vtbl.set_frame)(view, std::ptr::null_mut());
             release(view);
         }
-        self.created = false;
-        self.native_size = None;
-        self.resize_confirmed_unsupported = false;
-        self.last_size = None;
-        self.last_applied_size = None;
+        self.sizing().clear();
+        self.editor = EditorView::default();
     }
 
     /// Creates the view if it doesn't exist yet and reports whether it
     /// supports X11 XEmbed -- the one operation that genuinely needs a
     /// live view to answer at all (unlike CLAP's `is_api_supported`,
     /// answerable on the plugin itself; see `NativeGui::supported`'s own
-    /// doc comment). Deliberately never queries `IPlugViewContentScale
-    /// Support` here -- see that interface's own doc comment in
-    /// `crates/vst3_abi` for why it has nothing to add on X11.
+    /// doc comment). Its size is read by `create`, after the display scale.
     unsafe fn ensure_view(&mut self) -> bool {
-        if self.created {
-            return self.platform_type_confirmed;
+        if self.editor.created {
+            return self.editor.platform_type_confirmed;
         }
+        self.editor.created = true;
         let Some(controller) = self.controller_obj else {
             return false;
         };
         let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
         let view_ptr = (controller_vtbl.create_view)(controller, VIEW_TYPE_EDITOR.as_ptr());
         if view_ptr.is_null() {
-            self.created = true;
-            self.platform_type_confirmed = false;
             return false;
         }
         let view_vtbl = &*(*(view_ptr as *const *const IPlugViewVtbl));
@@ -185,25 +220,107 @@ impl Vst3Gui {
         ) == K_RESULT_TRUE;
         if !supported {
             release(view_ptr);
-            self.created = true;
-            self.platform_type_confirmed = false;
             return false;
         }
+        self.sizing().view.set(view_ptr);
         (view_vtbl.set_frame)(view_ptr, self.host_frame_ptr);
-        let mut rect = ViewRect::default();
-        let size = if (view_vtbl.get_size)(view_ptr, &mut rect) == K_RESULT_OK {
-            (
-                (rect.right - rect.left).max(1) as u32,
-                (rect.bottom - rect.top).max(1) as u32,
-            )
-        } else {
-            (1, 1)
-        };
-        self.view = Some(view_ptr);
-        self.native_size = Some(size);
-        self.created = true;
-        self.platform_type_confirmed = true;
+        // As CLAP's `can_resize`: a fixed-size view is never sent `onSize`
+        // by the host, only for a size it asked for itself.
+        self.editor.resizable = (view_vtbl.can_resize)(view_ptr) == K_RESULT_TRUE;
+        self.editor.resize_refused = !self.editor.resizable;
+        self.editor.view = Some(view_ptr);
+        self.editor.platform_type_confirmed = true;
         true
+    }
+
+    /// `IPlugViewContentScaleSupport::setContentScaleFactor(scale)`, when
+    /// the view has it and `scale` is new, as CLAP gets `set_scale`: sizes
+    /// stay physical pixels, so a JUCE or VSTGUI editor draws larger on a
+    /// scaled display. Before `attached` its size is read again (a JUCE
+    /// editor resizes itself to the scale); after, the plugin asks with
+    /// `resizeView`.
+    unsafe fn apply_content_scale(&mut self, view: *mut c_void, scale: f32) {
+        if self.editor.content_scale == Some(scale) {
+            return;
+        }
+        self.editor.content_scale = Some(scale);
+        let Some(support) = qi(view, &IID_IPLUG_VIEW_CONTENT_SCALE_SUPPORT) else {
+            return;
+        };
+        let vtbl = &*(*(support as *const *const IPlugViewContentScaleSupportVtbl));
+        (vtbl.set_content_scale_factor)(support, scale);
+        release(support);
+        if !self.sizing().attached.get() {
+            self.read_view_size(view);
+        }
+    }
+
+    /// `getSize` into the frame's record of the view's size.
+    unsafe fn read_view_size(&self, view: *mut c_void) {
+        let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+        let mut rect = ViewRect::default();
+        if (view_vtbl.get_size)(view, &mut rect) == K_RESULT_OK {
+            self.sizing().size.set(Some(rect_size(&rect)));
+        } else if self.sizing().size.get().is_none() {
+            self.sizing().size.set(Some((1, 1)));
+        }
+    }
+
+    /// What `set_size` answers for `request` against the view's `current`
+    /// size, making the calls that needs.
+    fn size_for(
+        &mut self,
+        view: *mut c_void,
+        request: (u32, u32),
+        current: Option<(u32, u32)>,
+    ) -> Option<(u32, u32)> {
+        if current == Some(request) {
+            return current;
+        }
+        let mut rect = ViewRect {
+            left: 0,
+            top: 0,
+            right: request.0 as i32,
+            bottom: request.1 as i32,
+        };
+        let constrained = unsafe {
+            let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+            if (view_vtbl.check_size_constraint)(view, &mut rect) == K_RESULT_TRUE {
+                rect_size(&rect)
+            } else {
+                request
+            }
+        };
+        // Larger than the window it must fit in: it would be cropped.
+        if constrained.0 > request.0 || constrained.1 > request.1 || Some(constrained) == current {
+            return current;
+        }
+        if !self.sizing().attached.get() {
+            self.sizing().size.set(Some(constrained));
+            self.editor.size_on_attach = true;
+            return Some(constrained);
+        }
+        if unsafe { self.sizing().on_size(constrained) } {
+            Some(constrained)
+        } else {
+            self.editor.resize_refused = true;
+            None
+        }
+    }
+
+    /// `onFocus` when it changes; only an attached view is told.
+    fn set_view_focus(&mut self, focused: bool) {
+        let Some(view) = self.editor.view else {
+            return;
+        };
+        if focused == self.editor.focused || !self.sizing().attached.get() {
+            return;
+        }
+        self.editor.focused = focused;
+        unsafe {
+            let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+            (view_vtbl.on_focus)(view, TBool::from(focused));
+        }
     }
 
     /// Runs `load` (a host-initiated `setState`/`setComponentState` on this
@@ -469,33 +586,68 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         self.controller_param_value(index, text)
     }
 
-    fn create(&mut self, _pixels_per_point: f32) -> Option<(u32, u32)> {
-        if unsafe { self.ensure_view() } {
-            self.native_size
-        } else {
-            None
+    /// The view at the display's scale (`apply_content_scale`, also when
+    /// the scale changes later), and its size: `getSize` read once, then
+    /// whatever `onSize` and `resizeView` made it.
+    fn create(&mut self, pixels_per_point: f32) -> Option<(u32, u32)> {
+        if !unsafe { self.ensure_view() } {
+            return None;
         }
+        let view = self.editor.view?;
+        unsafe {
+            self.apply_content_scale(view, pixels_per_point);
+            if self.sizing().size.get().is_none() {
+                self.read_view_size(view);
+            }
+        }
+        self.sizing().size.get()
     }
 
+    /// `attached`, then the size the host chose before it, if any.
     fn embed(&mut self, x11_window: u64) -> bool {
-        let Some(view) = self.view else {
+        let Some(view) = self.editor.view else {
             return false;
         };
-        unsafe {
+        if self.sizing().attached.get() {
+            return true;
+        }
+        let attached = unsafe {
             let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
             (view_vtbl.attached)(
                 view,
                 x11_window as *mut c_void,
                 K_PLATFORM_TYPE_X11_EMBED_WINDOW_ID.as_ptr(),
             ) == K_RESULT_OK
+        };
+        if attached {
+            self.sizing().attached.set(true);
+            if std::mem::take(&mut self.editor.size_on_attach) {
+                if let Some(size) = self.sizing().size.get() {
+                    if !unsafe { self.sizing().on_size(size) } {
+                        self.editor.resize_refused = true;
+                    }
+                }
+            }
         }
+        attached
     }
 
-    // No VST3 equivalent for an attached view (`plans/20260920.
+    // No VST3 call shows or hides an attached view (`plans/20260920.
     // Vst3Gui.md`); the run loop keeps ticking regardless (see `pump`),
-    // and the companion window is what actually hides.
+    // and the companion window is what actually hides. A hidden view has
+    // no focus.
     fn show(&mut self) {}
-    fn hide(&mut self) {}
+    fn hide(&mut self) {
+        self.set_view_focus(false);
+    }
+
+    fn set_focus(&mut self, focused: bool) {
+        self.set_view_focus(focused);
+    }
+
+    fn can_resize(&mut self) -> bool {
+        self.editor.resizable
+    }
 
     fn query_latency(&mut self) -> u32 {
         self.last_latency_query = Some(std::time::Instant::now());
@@ -522,36 +674,26 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         due.then(|| self.query_latency())
     }
 
+    /// The CLAP rule (`clap_host::gui`'s `set_size`) with VST3's calls:
+    /// `checkSizeConstraint` first, and `onSize` only for a size that
+    /// differs from the view's (`ViewSizing::size`, which a `resizeView`
+    /// moves too). A constrained size larger than the request is not
+    /// applied. Before `attached` the size is kept for `embed` to send.
     fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
-        if self.resize_confirmed_unsupported {
+        if self.editor.resize_refused {
             return None;
         }
-        if self.last_size == Some((width, height)) {
-            return self.last_applied_size;
+        let view = self.editor.view?;
+        let current = self.sizing().size.get();
+        let request = (width.max(1), height.max(1));
+        // Asked and answered before, and the view hasn't moved since.
+        if self.editor.last_request == Some(request) && self.editor.last_answer == current {
+            return current;
         }
-        let view = self.view?;
-        unsafe {
-            let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
-            let mut rect = ViewRect {
-                left: 0,
-                top: 0,
-                right: width as i32,
-                bottom: height as i32,
-            };
-            let _ = (view_vtbl.check_size_constraint)(view, &mut rect);
-            let adjusted = (
-                (rect.right - rect.left).max(1) as u32,
-                (rect.bottom - rect.top).max(1) as u32,
-            );
-            if (view_vtbl.on_size)(view, &mut rect) == K_RESULT_OK {
-                self.last_size = Some((width, height));
-                self.last_applied_size = Some(adjusted);
-                Some(adjusted)
-            } else {
-                self.resize_confirmed_unsupported = true;
-                None
-            }
-        }
+        let answer = self.size_for(view, request, current);
+        self.editor.last_request = Some(request);
+        self.editor.last_answer = answer;
+        answer
     }
 
     fn pump(&mut self) -> Option<std::time::Duration> {
@@ -586,11 +728,7 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
     }
 
     fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
-        unsafe {
-            (*(self.host_frame_ptr as *mut HostFrameObj))
-                .pending_resize
-                .take()
-        }
+        self.sizing().pending_resize.take()
     }
 
     // An attached view has no close button of its own.
@@ -691,13 +829,7 @@ pub(super) unsafe fn build_vst3_gui(
         params,
         last_synced,
         controller_seen,
-        view: None,
-        created: false,
-        platform_type_confirmed: false,
-        native_size: None,
-        resize_confirmed_unsupported: false,
-        last_size: None,
-        last_applied_size: None,
+        editor: EditorView::default(),
         last_latency_query: None,
         name: plugin_name.to_string(),
         restart_limiter: Default::default(),

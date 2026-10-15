@@ -588,7 +588,7 @@ fn synthetic_gui(
         controller_is_separate_object: false,
         component_connection: None,
         controller_connection: None,
-        host_app_ptr: new_host_application_raw(),
+        host_app_ptr: new_host_application_raw("Test VST3"),
         host_handler_ptr: new_component_handler_raw(readouts.clone(), "Test VST3"),
         host_frame_ptr: new_host_frame_raw(Arc::default(), "Test VST3"),
         dirty_params: crate::plugin_readouts::DirtyParamCursor::new(&param_ids),
@@ -597,13 +597,7 @@ fn synthetic_gui(
         controls,
         last_synced,
         controller_seen,
-        view: None,
-        created: false,
-        platform_type_confirmed: false,
-        native_size: None,
-        resize_confirmed_unsupported: false,
-        last_size: None,
-        last_applied_size: None,
+        editor: Default::default(),
         last_latency_query: None,
         name: "Test VST3".to_string(),
         restart_limiter: Default::default(),
@@ -1167,7 +1161,7 @@ fn frame_with_own_log() -> (*mut c_void, &'static crate::plugin_log::LogQueue) {
     let queue: &'static crate::plugin_log::LogQueue =
         Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
     let frame = new_host_frame_raw(Arc::default(), "Test VST3");
-    unsafe { (*(frame as *mut HostFrameObj)).log_queue = queue };
+    unsafe { (*(frame as *mut HostFrameObj)).guard.log = queue };
     (frame, queue)
 }
 
@@ -1512,7 +1506,7 @@ fn handler_with_own_log() -> (
         Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
     let readouts: Arc<crate::plugin_readouts::PluginReadouts> = Arc::default();
     let handler = new_component_handler_raw(readouts.clone(), "Test VST3");
-    unsafe { (*(handler as *mut HostComponentHandlerObj)).log_queue = queue };
+    unsafe { (*(handler as *mut HostComponentHandlerObj)).guard.log = queue };
     (handler, readouts, queue)
 }
 
@@ -1637,7 +1631,7 @@ fn a_full_edit_queue_drops_warns_once_and_resyncs() {
     let log: &'static crate::plugin_log::LogQueue =
         Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
     let handler = gui.host_handler_ptr;
-    unsafe { (*(handler as *mut HostComponentHandlerObj)).log_queue = log };
+    unsafe { (*(handler as *mut HostComponentHandlerObj)).guard.log = log };
     let vtbl = handler_vtbl(handler);
     unsafe { (vtbl.begin_edit)(handler, 7) };
     for _ in 0..(EDIT_CAPACITY + 50) {
@@ -1687,7 +1681,11 @@ fn a_panic_inside_a_handler_or_frame_callback_is_caught() {
         let h = &*(handler as *const HostComponentHandlerObj);
         assert_eq!(h.edits.pop(), None);
         assert_eq!(h.restart_flags.load(Ordering::Relaxed), 0);
-        assert!((*(frame as *const HostFrameObj)).pending_resize.is_none());
+        assert!((*(frame as *const HostFrameObj))
+            .sizing
+            .pending_resize
+            .get()
+            .is_none());
 
         (vtbl2.release)(handler2);
         release(handler);
@@ -1723,7 +1721,7 @@ fn null_arguments_to_host_objects_are_refused() {
         );
         release(frame);
 
-        let app = new_host_application_raw();
+        let app = new_host_application_raw("Test VST3");
         let app_vtbl = &*(*(app as *const *const IHostApplicationVtbl));
         assert_eq!(
             (app_vtbl.get_name)(app, std::ptr::null_mut()),
@@ -1808,7 +1806,7 @@ fn a_restart_from_another_thread_sets_its_bits_and_is_served() {
 #[test]
 fn host_application_answers_interface_support_and_creates_objects() {
     unsafe {
-        let app = new_host_application_raw();
+        let app = new_host_application_raw("Test VST3");
         let support = qi(app, &IID_IPLUG_INTERFACE_SUPPORT).expect("IPlugInterfaceSupport");
         let vtbl = &*(*(support as *const *const IPlugInterfaceSupportVtbl));
         for yes in [IID_ICOMPONENT_HANDLER, IID_IPLUG_FRAME, IID_LINUX_IRUN_LOOP] {

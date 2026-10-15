@@ -872,6 +872,7 @@ trait PluginGuiAccess {
     fn gui_show(&self);
     fn gui_hide(&self);
     fn gui_set_size(&self, width: u32, height: u32) -> Option<(u32, u32)>;
+    fn gui_set_focus(&self, focused: bool);
     fn gui_pump(&self) -> Option<std::time::Duration>;
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)>;
     fn gui_was_closed(&self) -> bool;
@@ -946,6 +947,9 @@ impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
         self.0
             .with_native_gui(|gui| gui.set_size(width, height))
             .flatten()
+    }
+    fn gui_set_focus(&self, focused: bool) {
+        let _ = self.0.with_native_gui(|gui| gui.set_focus(focused));
     }
     fn gui_pump(&self) -> Option<std::time::Duration> {
         self.0.with_native_gui(|gui| gui.pump()).flatten()
@@ -1106,6 +1110,9 @@ fn draw_native_gui_or_fallback(
         // first; the lookup is by this viewport's unique app id.
         let ppp = ctx.pixels_per_point();
         let docked = win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id()));
+        // The wrapper, or the plugin's own window inside it, has the keys.
+        let focused = ctx.input(|i| i.focused) || win.has_input_focus();
+        gui.gui_set_focus(focused);
 
         // Drain a plugin-initiated resize before computing this frame's
         // target size, so `content_rect` reflects it next frame instead

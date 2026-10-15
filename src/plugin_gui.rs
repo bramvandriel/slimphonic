@@ -20,8 +20,9 @@ pub(crate) trait NativeGui: Send {
     /// `Vst3Gui`'s own impl has to create the view as a lazy, cached
     /// side effect the first time this is asked.
     fn supported(&mut self) -> bool;
-    /// Creates the GUI (idempotent; `pixels_per_point` only informs the plugin
-    /// of the display scale, the size stays physical) and returns its size in physical
+    /// Creates the GUI (idempotent; `pixels_per_point` informs the plugin
+    /// of the display scale: CLAP `set_scale`, VST3 `setContentScaleFactor`;
+    /// sizes stay physical) and returns its current size in physical
     /// pixels; must precede `embed`.
     fn create(&mut self, pixels_per_point: f32) -> Option<(u32, u32)>;
     /// `create`, then, when the reported size exceeds `max` (physical
@@ -53,11 +54,16 @@ pub(crate) trait NativeGui: Send {
     /// Tells the plugin its container size changed; returns the size
     /// actually applied (which may differ from the request).
     fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)>;
-    /// Whether the host may resize the GUI at all (CLAP `can_resize`);
-    /// a fixed-size one is left at what it reported.
+    /// Whether the host may resize the GUI at all (CLAP `can_resize`, VST3
+    /// `canResize`); a fixed-size one is left at what it reported.
     fn can_resize(&mut self) -> bool {
         false
     }
+    /// Whether the embedded GUI's wrapper window has the keyboard focus
+    /// (the wrapper itself or the plugin's window inside it). Called every
+    /// frame the GUI shows; VST3 tells the view on a change (`onFocus`),
+    /// CLAP has no such call. `hide` counts as losing it.
+    fn set_focus(&mut self, _focused: bool) {}
     /// Services whatever this GUI needs now (the plugin's run loop:
     /// timers and ready fds, `plugin_run_loop.rs`) and returns how soon it
     /// next needs servicing, `None` if no timer is scheduled. The wrapper

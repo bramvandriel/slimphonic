@@ -188,7 +188,44 @@ pub(super) struct FakeState {
     /// implemented. Calls of the first are counted.
     pub value_text: AtomicBool,
     pub text_queries: AtomicUsize,
+    /// The editor view (`createView`): see `FakeViewConfig`. `None`: no
+    /// view. Its calls go to the call log as `view.*`.
+    pub view: Mutex<Option<FakeViewConfig>>,
+    /// The view's size, as `getSize` answers it.
+    pub view_size: Mutex<(i32, i32)>,
+    /// The frame the view was handed (`setFrame`), and references held on
+    /// the view.
+    view_frame: AtomicUsize,
+    view_refs: AtomicI32,
     split: bool,
+}
+
+/// How the fake's editor view behaves.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FakeViewConfig {
+    /// `getSize` before any scale.
+    pub size: (i32, i32),
+    pub resizable: bool,
+    /// Offers `IPlugViewContentScaleSupport`, and grows by the factor (a
+    /// JUCE editor's way): `getSize` then answers `size` times it.
+    pub content_scale: bool,
+    /// `checkSizeConstraint` rounds each side down to a multiple of this.
+    pub step: i32,
+    /// From inside `onSize`, asks `resizeView` for 10 px more each way
+    /// (logged with the frame's answer).
+    pub resize_from_on_size: bool,
+}
+
+impl FakeViewConfig {
+    pub(super) fn resizable(size: (i32, i32)) -> Self {
+        Self {
+            size,
+            resizable: true,
+            content_scale: false,
+            step: 1,
+            resize_from_on_size: false,
+        }
+    }
 }
 
 fn arrangement_for(channels: i32) -> u64 {
@@ -244,6 +281,15 @@ impl FakeState {
     /// Both objects fully released.
     pub(super) fn all_released(&self) -> bool {
         self.refs.iter().all(|r| r.load(Ordering::SeqCst) == 0)
+            && self.view_refs.load(Ordering::SeqCst) == 0
+    }
+
+    /// The view asks the host's frame for `size` (`resizeView`), as a
+    /// plugin resizing its own editor would; the frame's answer.
+    pub(super) fn view_requests_resize(&self, size: (i32, i32)) -> TResult {
+        let frame = self.view_frame.load(Ordering::SeqCst) as *mut c_void;
+        assert!(!frame.is_null(), "no frame set on the view");
+        unsafe { request_resize(frame, size) }
     }
 
     /// What a noisy plugin does through the host's handler while loading.
@@ -1118,9 +1164,234 @@ unsafe extern "C" fn ctrl_set_handler(this: *mut c_void, handler: *mut c_void) -
         "controller.setComponentHandler"
     })
 }
-unsafe extern "C" fn ctrl_create_view(_: *mut c_void, _: *const u8) -> *mut c_void {
-    std::ptr::null_mut()
+unsafe extern "C" fn ctrl_create_view(this: *mut c_void, _: *const u8) -> *mut c_void {
+    let state = ctrl_state(this);
+    let Some(config) = *state.view.lock().unwrap() else {
+        return std::ptr::null_mut();
+    };
+    state.note("controller.createView");
+    *state.view_size.lock().unwrap() = config.size;
+    state.view_refs.store(1, Ordering::SeqCst);
+    Box::into_raw(Box::new(FakeView {
+        view: &VIEW_VTBL,
+        scale: &SCALE_VTBL,
+        config,
+        state: state.clone(),
+    })) as *mut c_void
 }
+
+// ---- IPlugView + IPlugViewContentScaleSupport ----------------------------
+
+#[repr(C)]
+struct FakeView {
+    view: *const IPlugViewVtbl,
+    scale: *const IPlugViewContentScaleSupportVtbl,
+    config: FakeViewConfig,
+    state: Arc<FakeState>,
+}
+
+const SCALE_OFFSET: usize = std::mem::offset_of!(FakeView, scale);
+
+unsafe fn view_at<'a>(this: *mut c_void, offset: usize) -> &'a FakeView {
+    &*((this as *mut u8).sub(offset) as *const FakeView)
+}
+
+/// `resizeView(size)` on `frame`, from the view.
+unsafe fn request_resize(frame: *mut c_void, size: (i32, i32)) -> TResult {
+    let mut rect = ViewRect {
+        left: 0,
+        top: 0,
+        right: size.0,
+        bottom: size.1,
+    };
+    let vtbl = &*(*(frame as *const *const IPlugFrameVtbl));
+    (vtbl.resize_view)(frame, std::ptr::null_mut(), &mut rect)
+}
+
+unsafe fn view_query(
+    this: *mut c_void,
+    offset: usize,
+    iid: *const TUid,
+    out: *mut *mut c_void,
+) -> TResult {
+    let v = view_at(this, offset);
+    let base = v as *const FakeView as *mut u8;
+    let want = *iid;
+    let found = if want == IID_FUNKNOWN || want == IID_IPLUG_VIEW {
+        Some(base as *mut c_void)
+    } else if want == IID_IPLUG_VIEW_CONTENT_SCALE_SUPPORT && v.config.content_scale {
+        Some(base.add(SCALE_OFFSET) as *mut c_void)
+    } else {
+        None
+    };
+    match found {
+        Some(p) => {
+            v.state.view_refs.fetch_add(1, Ordering::SeqCst);
+            *out = p;
+            K_RESULT_OK
+        }
+        None => {
+            *out = std::ptr::null_mut();
+            K_NO_INTERFACE
+        }
+    }
+}
+unsafe fn view_release_at(this: *mut c_void, offset: usize) -> u32 {
+    let base = (this as *mut u8).sub(offset) as *mut FakeView;
+    let state = view_at(this, offset).state.clone();
+    let left = state.view_refs.fetch_sub(1, Ordering::SeqCst) - 1;
+    assert!(left >= 0, "fake view released too often");
+    if left == 0 {
+        state.note("view.destroyed");
+        drop(Box::from_raw(base));
+    }
+    left as u32
+}
+unsafe extern "C" fn view_qi(
+    this: *mut c_void,
+    iid: *const TUid,
+    out: *mut *mut c_void,
+) -> TResult {
+    view_query(this, 0, iid, out)
+}
+unsafe extern "C" fn view_add_ref(this: *mut c_void) -> u32 {
+    (view_at(this, 0)
+        .state
+        .view_refs
+        .fetch_add(1, Ordering::SeqCst)
+        + 1) as u32
+}
+unsafe extern "C" fn view_release(this: *mut c_void) -> u32 {
+    view_release_at(this, 0)
+}
+unsafe extern "C" fn view_platform(_: *mut c_void, _: *const u8) -> TResult {
+    K_RESULT_TRUE
+}
+unsafe extern "C" fn view_attached(this: *mut c_void, _: *mut c_void, _: *const u8) -> TResult {
+    view_at(this, 0).state.call("view.attached")
+}
+unsafe extern "C" fn view_removed(this: *mut c_void) -> TResult {
+    view_at(this, 0).state.call("view.removed")
+}
+unsafe extern "C" fn view_unused_wheel(_: *mut c_void, _: f32) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn view_unused_key(_: *mut c_void, _: Char16, _: i16, _: i16) -> TResult {
+    K_NOT_IMPLEMENTED
+}
+unsafe extern "C" fn view_get_size(this: *mut c_void, rect: *mut ViewRect) -> TResult {
+    let state = &view_at(this, 0).state;
+    state.note("view.getSize");
+    let (w, h) = *state.view_size.lock().unwrap();
+    *rect = ViewRect {
+        left: 0,
+        top: 0,
+        right: w,
+        bottom: h,
+    };
+    K_RESULT_OK
+}
+unsafe extern "C" fn view_on_size(this: *mut c_void, rect: *mut ViewRect) -> TResult {
+    let v = view_at(this, 0);
+    let (w, h) = ((*rect).right - (*rect).left, (*rect).bottom - (*rect).top);
+    v.state.note(&format!("view.onSize({w}x{h})"));
+    *v.state.view_size.lock().unwrap() = (w, h);
+    if v.config.resize_from_on_size {
+        let frame = v.state.view_frame.load(Ordering::SeqCst) as *mut c_void;
+        let answer = request_resize(frame, (w + 10, h + 10));
+        v.state
+            .note(&format!("view.resizeView from onSize = {answer}"));
+    }
+    K_RESULT_OK
+}
+unsafe extern "C" fn view_on_focus(this: *mut c_void, focused: TBool) -> TResult {
+    view_at(this, 0)
+        .state
+        .call(&format!("view.onFocus({focused})"))
+}
+unsafe extern "C" fn view_set_frame(this: *mut c_void, frame: *mut c_void) -> TResult {
+    let state = &view_at(this, 0).state;
+    state.view_frame.store(frame as usize, Ordering::SeqCst);
+    state.call(if frame.is_null() {
+        "view.setFrame(null)"
+    } else {
+        "view.setFrame"
+    })
+}
+unsafe extern "C" fn view_can_resize(this: *mut c_void) -> TResult {
+    if view_at(this, 0).config.resizable {
+        K_RESULT_TRUE
+    } else {
+        K_RESULT_FALSE
+    }
+}
+unsafe extern "C" fn view_check_constraint(this: *mut c_void, rect: *mut ViewRect) -> TResult {
+    let v = view_at(this, 0);
+    let step = v.config.step.max(1);
+    let r = &mut *rect;
+    r.right = r.left + (r.right - r.left) / step * step;
+    r.bottom = r.top + (r.bottom - r.top) / step * step;
+    v.state.note(&format!(
+        "view.checkSizeConstraint -> {}x{}",
+        r.right - r.left,
+        r.bottom - r.top
+    ));
+    K_RESULT_TRUE
+}
+static VIEW_VTBL: IPlugViewVtbl = IPlugViewVtbl {
+    query_interface: view_qi,
+    add_ref: view_add_ref,
+    release: view_release,
+    is_platform_type_supported: view_platform,
+    attached: view_attached,
+    removed: view_removed,
+    on_wheel: view_unused_wheel,
+    on_key_down: view_unused_key,
+    on_key_up: view_unused_key,
+    get_size: view_get_size,
+    on_size: view_on_size,
+    on_focus: view_on_focus,
+    set_frame: view_set_frame,
+    can_resize: view_can_resize,
+    check_size_constraint: view_check_constraint,
+};
+
+unsafe extern "C" fn scale_qi(
+    this: *mut c_void,
+    iid: *const TUid,
+    out: *mut *mut c_void,
+) -> TResult {
+    view_query(this, SCALE_OFFSET, iid, out)
+}
+unsafe extern "C" fn scale_add_ref(this: *mut c_void) -> u32 {
+    (view_at(this, SCALE_OFFSET)
+        .state
+        .view_refs
+        .fetch_add(1, Ordering::SeqCst)
+        + 1) as u32
+}
+unsafe extern "C" fn scale_release(this: *mut c_void) -> u32 {
+    view_release_at(this, SCALE_OFFSET)
+}
+/// Grows the editor by `factor`, as a JUCE editor does: a scale only
+/// changes the size it reports.
+unsafe extern "C" fn scale_set(this: *mut c_void, factor: f32) -> TResult {
+    let v = view_at(this, SCALE_OFFSET);
+    v.state
+        .note(&format!("view.setContentScaleFactor({factor})"));
+    let (w, h) = v.config.size;
+    *v.state.view_size.lock().unwrap() = (
+        (w as f32 * factor).round() as i32,
+        (h as f32 * factor).round() as i32,
+    );
+    K_RESULT_TRUE
+}
+static SCALE_VTBL: IPlugViewContentScaleSupportVtbl = IPlugViewContentScaleSupportVtbl {
+    query_interface: scale_qi,
+    add_ref: scale_add_ref,
+    release: scale_release,
+    set_content_scale_factor: scale_set,
+};
 static CONTROLLER_VTBL: IEditControllerVtbl = IEditControllerVtbl {
     query_interface: ctrl_qi,
     add_ref: ctrl_add_ref,

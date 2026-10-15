@@ -1,0 +1,241 @@
+//! V9: the editor view's size, display scale and focus, against the fake
+//! VST3 plugin's view (`FakeViewConfig`), whose every call lands in the
+//! call log: nothing reaches it before `attached` but what creating it
+//! needs, `onSize` only for a size that changed, a `resizeView` granted
+//! with one `onSize` and never recursing, the content scale before the
+//! size is read, and `onFocus` on a change only.
+
+use super::fake_plugin::{load, FakeConfig, FakeState, FakeViewConfig};
+use super::*;
+use crate::plugin_gui::NativeGui;
+
+/// A fake effect with `view` as its editor, brought up; the GUI half.
+fn with_view(view: FakeViewConfig) -> (Arc<FakeState>, Arc<Vst3Core>, Box<Vst3Gui>) {
+    let state = FakeState::new(FakeConfig {
+        split: false,
+        audio_in: true,
+    });
+    *state.view.lock().unwrap() = Some(view);
+    let loaded = load(&state, None, BusKind::Audio).expect("the fake loads");
+    let parts = unsafe { loaded.finish(48_000, 256) };
+    (state, parts.core, parts.gui)
+}
+
+/// The view's calls, in order.
+fn view_calls(state: &FakeState) -> Vec<String> {
+    state
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("view.") || c == "controller.createView")
+        .collect()
+}
+
+fn on_sizes(state: &FakeState) -> Vec<String> {
+    view_calls(state)
+        .into_iter()
+        .filter(|c| c.starts_with("view.onSize"))
+        .collect()
+}
+
+/// Torn down the way a track does it, then every reference given back.
+fn drop_all(state: &FakeState, core: Arc<Vst3Core>, gui: Box<Vst3Gui>) {
+    drop(core);
+    drop(gui);
+    assert!(state.all_released(), "{:?}", state.calls());
+}
+
+/// Creating and fitting the view before `attached` sends it no `onSize`;
+/// the size the host chose goes out once, right after `attached`.
+#[test]
+fn nothing_but_creation_reaches_the_view_before_it_is_attached() {
+    let (state, core, mut gui) = with_view(FakeViewConfig::resizable((400, 300)));
+    assert!(gui.supported());
+    assert_eq!(gui.create(1.0), Some((400, 300)));
+    assert!(gui.can_resize());
+    // The first open, fitted into a 200x200 screen.
+    assert_eq!(gui.create_fitted(1.0, Some((200, 200))), Some((200, 150)));
+    gui.set_focus(true);
+    assert!(on_sizes(&state).is_empty(), "{:?}", view_calls(&state));
+    assert!(gui.embed(0));
+    assert_eq!(on_sizes(&state), ["view.onSize(200x150)"]);
+    let calls = view_calls(&state);
+    let attached = calls.iter().position(|c| c == "view.attached").unwrap();
+    assert!(
+        calls[..attached]
+            .iter()
+            .all(|c| !c.starts_with("view.onSize") && !c.starts_with("view.onFocus")),
+        "{calls:?}"
+    );
+    drop_all(&state, core, gui);
+}
+
+/// `set_size` asks `checkSizeConstraint` and sends its answer, and sends
+/// nothing for the size the view already has, however it got it.
+#[test]
+fn an_unchanged_size_sends_no_on_size() {
+    let mut view = FakeViewConfig::resizable((400, 300));
+    view.step = 7;
+    let (state, core, mut gui) = with_view(view);
+    gui.create(1.0);
+    assert!(gui.embed(0));
+    assert_eq!(gui.set_size(400, 300), Some((400, 300)));
+    assert!(on_sizes(&state).is_empty(), "the size it reported");
+    assert_eq!(gui.set_size(305, 205), Some((301, 203)), "constrained");
+    assert_eq!(gui.set_size(305, 205), Some((301, 203)));
+    assert_eq!(
+        gui.set_size(302, 204),
+        Some((301, 203)),
+        "constrains to the same"
+    );
+    assert_eq!(on_sizes(&state), ["view.onSize(301x203)"]);
+    drop_all(&state, core, gui);
+}
+
+/// A `resizeView` is granted and recorded for the wrapper, with one
+/// `onSize`; the plugin answering that `onSize` with another `resizeView`
+/// is refused rather than recursing, and the same size again sends
+/// nothing. Before `attached` it only records the size.
+#[test]
+fn resize_view_is_granted_once_and_never_recurses() {
+    let mut view = FakeViewConfig::resizable((400, 300));
+    view.resize_from_on_size = true;
+    let (state, core, mut gui) = with_view(view);
+    gui.create(1.0);
+    assert_eq!(state.view_requests_resize((420, 310)), K_RESULT_TRUE);
+    assert!(on_sizes(&state).is_empty(), "not attached yet");
+    assert_eq!(gui.create(1.0), Some((420, 310)), "the size it asked for");
+    assert_eq!(gui.take_pending_resize(), Some((420, 310)));
+    assert!(gui.embed(0));
+
+    assert_eq!(state.view_requests_resize((500, 400)), K_RESULT_TRUE);
+    assert_eq!(on_sizes(&state), ["view.onSize(500x400)"]);
+    assert!(
+        view_calls(&state).contains(&format!("view.resizeView from onSize = {K_RESULT_FALSE}")),
+        "{:?}",
+        view_calls(&state)
+    );
+    assert_eq!(gui.take_pending_resize(), Some((500, 400)));
+    assert_eq!(gui.take_pending_resize(), None, "taken once");
+    assert_eq!(state.view_requests_resize((500, 400)), K_RESULT_TRUE);
+    assert_eq!(gui.set_size(500, 400), Some((500, 400)));
+    assert_eq!(on_sizes(&state).len(), 1, "{:?}", view_calls(&state));
+    drop_all(&state, core, gui);
+}
+
+/// A view the host may not resize gets no `onSize` from the wrapper, but
+/// one for a size it asks for itself, which the wrapper then follows.
+#[test]
+fn a_fixed_size_view_is_only_resized_by_itself() {
+    let mut view = FakeViewConfig::resizable((400, 300));
+    view.resizable = false;
+    let (state, core, mut gui) = with_view(view);
+    gui.create(1.0);
+    assert!(!gui.can_resize());
+    assert!(gui.embed(0));
+    assert_eq!(gui.set_size(300, 200), None);
+    assert_eq!(state.view_requests_resize((450, 320)), K_RESULT_TRUE);
+    assert_eq!(on_sizes(&state), ["view.onSize(450x320)"]);
+    assert_eq!(
+        gui.create(1.0),
+        Some((450, 320)),
+        "what the wrapper sizes to"
+    );
+    drop_all(&state, core, gui);
+}
+
+/// The display scale goes out once, before the size is read and before
+/// `attached`, and the size read is the scaled one, not scaled again. A
+/// view without the interface is never asked.
+#[test]
+fn the_content_scale_goes_out_before_the_size_is_read() {
+    let mut view = FakeViewConfig::resizable((400, 300));
+    view.content_scale = true;
+    let (state, core, mut gui) = with_view(view);
+    assert_eq!(gui.create(1.5), Some((600, 450)));
+    assert_eq!(gui.create(1.5), Some((600, 450)));
+    assert!(gui.embed(0));
+    let calls = view_calls(&state);
+    let scale = calls
+        .iter()
+        .position(|c| c == "view.setContentScaleFactor(1.5)")
+        .expect("scaled");
+    let size = calls.iter().position(|c| c == "view.getSize").unwrap();
+    let attached = calls.iter().position(|c| c == "view.attached").unwrap();
+    assert!(scale < size && size < attached, "{calls:?}");
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("view.setContentScaleFactor"))
+            .count(),
+        1
+    );
+    drop_all(&state, core, gui);
+
+    let (state, core, mut gui) = with_view(FakeViewConfig::resizable((400, 300)));
+    assert_eq!(gui.create(1.5), Some((400, 300)));
+    assert!(!view_calls(&state)
+        .iter()
+        .any(|c| c.starts_with("view.setContentScaleFactor")));
+    drop_all(&state, core, gui);
+}
+
+/// `onFocus` follows the wrapper's focus on a change only, a hidden view
+/// loses it, and the teardown is `onFocus(0)`, `removed`, `setFrame(null)`.
+#[test]
+fn focus_changes_reach_an_attached_view_once_each() {
+    let (state, core, mut gui) = with_view(FakeViewConfig::resizable((400, 300)));
+    gui.create(1.0);
+    assert!(gui.embed(0));
+    gui.set_focus(true);
+    gui.set_focus(true);
+    gui.hide();
+    gui.hide();
+    gui.set_focus(true);
+    gui.destroy();
+    let calls: Vec<_> = view_calls(&state)
+        .into_iter()
+        .filter(|c| !c.starts_with("view.getSize") && c != "controller.createView")
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            "view.setFrame",
+            "view.attached",
+            "view.onFocus(1)",
+            "view.onFocus(0)",
+            "view.onFocus(1)",
+            "view.onFocus(0)",
+            "view.removed",
+            "view.setFrame(null)",
+            "view.destroyed",
+        ]
+    );
+    drop_all(&state, core, gui);
+}
+
+/// The frame and the host application report an interface a plugin asks
+/// for and does not get, once per interface, at debug level.
+#[test]
+fn the_frame_and_host_application_log_unoffered_interfaces_once() {
+    let queue: &'static crate::plugin_log::LogQueue =
+        Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
+    let frame = new_host_frame_raw(Arc::default(), "Test VST3");
+    let app = new_host_application_raw("Test VST3");
+    unsafe {
+        (*(frame as *mut HostFrameObj)).guard.log = queue;
+        (*(app as *mut HostApplicationObj)).guard.log = queue;
+        for object in [frame, app] {
+            for _ in 0..2 {
+                assert!(qi(object, &IID_IEDIT_CONTROLLER).is_none());
+            }
+        }
+        release(frame);
+        release(app);
+    }
+    let lines: Vec<_> = std::iter::from_fn(|| queue.pop()).collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        assert_eq!(line.severity, clap_abi::CLAP_LOG_DEBUG);
+        assert!(line.text.contains("does not offer"));
+    }
+}

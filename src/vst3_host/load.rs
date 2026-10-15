@@ -156,7 +156,7 @@ pub(super) unsafe fn load_from_factory(
     // `IMessage` it connects through by asking this. Released either
     // on an early failure below, or by `Vst3Gui::drop` once it's part
     // of one.
-    let host_app_ptr = new_host_application_raw();
+    let host_app_ptr = new_host_application_raw(class.name);
 
     let mut component_obj: *mut c_void = std::ptr::null_mut();
     let r = (factory_vtbl.create_instance)(

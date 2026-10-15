@@ -191,7 +191,7 @@ unsafe fn class_has_event_input(
     }
     let component_vtbl = &*(*(component_obj as *const *const IComponentVtbl));
     // A real context, as a load gives it: u-he's plugins dereference a null one and crash.
-    let host_app = super::host_objects::new_host_application_raw();
+    let host_app = super::host_objects::new_host_application_raw("VST3 scan");
     if (component_vtbl.initialize)(component_obj, host_app) != K_RESULT_OK {
         release(component_obj);
         release(host_app);

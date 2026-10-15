@@ -137,7 +137,7 @@ instead of SDK crates) exist specifically to keep that true.
     know which format backs a given slot.
   - **VST3** (`vst3_host.rs`, split into `vst3_host/`: `scan`, `load`,
     `plugin_core`, `process_objects`, `host_objects`, `gui`, `effect`,
-    `instrument`, `bus_layout`, `restart`, `midi_map`, `param_info`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses and latency, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, and value text both ways, loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
+    `instrument`, `bus_layout`, `restart`, `midi_map`, `param_info`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses and latency, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, value text both ways, and an editor view (`IPlugView` with content-scale support, resizable or not, size constraints, a `resizeView` from inside `onSize`), loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
     wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
     with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
     trait line above it, the param delivery (`param_mirror.rs`) and the
@@ -200,8 +200,10 @@ instead of SDK crates) exist specifically to keep that true.
     or a load that a cycle covers are dropped (`CYCLE_RESTART_BITS`). JUCE
     only re-queries on a latency change; the spec's cycle costs a few dry
     blocks per such preset change, limited like any restart. An off-thread call is accepted with one
-    warning per callback (`plugin_callback_guard`), except `resizeView`,
-    which is refused. The host application also answers
+    warning per callback (`plugin_callback_guard::guarded`, `OffMainThread::
+    Accept`), except `resizeView` and the run loop's, which are refused
+    (`Refuse`); the handler, frame and host application each log an
+    interface asked for and not offered once (debug level, stderr only). The host application also answers
     `IPlugInterfaceSupport`. Creating a component/controller and
     tearing one down (`Vst3Core`'s and `Vst3Gui`'s `Drop`) both run under
     `VST3_ENTRY_LOCK`, the spec's one-UI-thread rule made structural: a
@@ -214,8 +216,19 @@ instead of SDK crates) exist specifically to keep that true.
     woken by `fd_waker.rs`, with no fd poll interval, refusing a call
     from any thread but the loading one as CLAP's `[main-thread]`
     callbacks do, and released with the `Vst3Gui`, handlers and fd
-    watches included) through `Vst3Gui`,
-    the VST3 half of `plugin_gui::NativeGui`
+    watches included) through `Vst3Gui`, the editor sized like CLAP's
+    (`gui.rs`, `host_objects::ViewSizing`): `setContentScaleFactor(pixels_per_
+    point)` before `getSize` and on a change (sizes stay physical pixels; a
+    JUCE editor multiplies it with the desktop scale it reads itself, exactly
+    as its CLAP does with `set_scale`: Surge XT opens 2396x1493 at 1.5 on a
+    144-dpi display, 1597x995 at 1.0), `canResize` deciding whether the wrapper
+    resizes it (`checkSizeConstraint`, then `onSize` only for a changed size,
+    never before `attached`; a size chosen before it goes out right after), a
+    `resizeView` granted on the main thread with one `onSize` and recorded for
+    the wrapper, refused from inside the host's own `onSize`, and `onFocus` on a
+    change of the wrapper's focus (`NativeGui::set_focus`; hidden counts as
+    unfocused); the
+    VST3 half of `plugin_gui::NativeGui`
     — the same trait a CLAP plugin's `clap.gui` state now also
     implements, so the wrapper window/companion-window machinery above
     it is fully format-agnostic (`plans/20260920.Vst3Gui.md`).
@@ -1297,7 +1310,7 @@ the grid, loop, song length, bar snapping, clip and generator lengths,
 metronome, `.mid` export and both plugin transports all go through it),
 `transport_fields.rs` (`TransportInfo::musical_fields`: bar number/start, loop range, flags, playhead samples and frame clock for one block, the one source CLAP's transport event and VST3's process context read; allocation-free),
 `param_mirror.rs` (`ParamMirror`, the per-block param delivery both
-plugin hosts share; see "Automation" above), `plugin_callback_guard.rs` (`ThreadGate`: the main-thread check for a host callback, one static non-allocating warning per callback, `guarded` adding `ffi_guard`; `OnceSet`; used by the CLAP and VST3 run-loop callbacks), `plugin_library.rs` (every
+plugin hosts share; see "Automation" above), `plugin_callback_guard.rs` (`ThreadGate`: the main-thread check for a host callback, one static non-allocating warning per callback; `CallbackGuard`, the owned rule a VST3 host object carries, with `log_once`; `guarded` adding `ffi_guard`, accepting or refusing an off-thread call (`OffMainThread`); `OnceSet`; used by the CLAP and VST3 run-loop callbacks and every VST3 host object), `plugin_library.rs` (every
 plugin library is opened through it, bound eagerly; CLAP and VST3 never
 unload one; `bundle_binaries` is the one answer to "the binary inside a
 `*.clap`/`*.vst3` bundle directory", the bundle root then

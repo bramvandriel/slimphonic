@@ -641,16 +641,13 @@ pub struct IPlugFrame {
 }
 
 // IPlugViewContentScaleSupport (`pluginterfaces/gui/
-// iplugviewcontentscalesupport.h`): optional, and deliberately never
-// queried or called by `vst3_host.rs` -- not an oversight. The spec's
-// own doc comment for `IPlugView` says X11 view coordinates (unlike
-// macOS's `NSView`) are already expressed in physical pixels, which is
-// exactly the number this host already hands a view through `onSize`/
-// `attached` (via `ctx.pixels_per_point()`-adjusted math at the wrapper
-// level); there is no separate scale concept left for `setContentScale
-// Factor` to communicate on this platform. The interface is spec'd
-// mainly for Windows, where a view can't otherwise learn the display's
-// scale itself. The struct stays here for a Windows build to use later.
+// iplugviewcontentscalesupport.h`): optional on the plugin's view. The
+// host passes the display scale (`setContentScaleFactor`, before
+// `attached` and on a change), as a CLAP plugin gets `clap.gui`'s
+// `set_scale`; view sizes stay physical pixels on X11. The plugin then
+// reports its scaled size through `getSize` (before `attached`) or
+// `IPlugFrame::resizeView`. JUCE editors on Linux multiply it with the
+// desktop scale they read themselves, as they do CLAP's.
 
 pub const IID_IPLUG_VIEW_CONTENT_SCALE_SUPPORT: TUid =
     tuid(0x65ED9690, 0x8AC44525, 0x8AADEF7A, 0x72EA703F);

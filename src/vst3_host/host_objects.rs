@@ -2,6 +2,7 @@
 //! `IAttributeList`, `IComponentHandler(2)`, `IPlugFrame` + `IRunLoop`.
 
 use super::*;
+use std::cell::Cell;
 
 // ============================================================
 // Host objects for the GUI-hosting prerequisites (`plans/
@@ -372,12 +373,14 @@ static MESSAGE_VTBL: IMessageVtbl = IMessageVtbl {
 // ---- IHostApplication + IPlugInterfaceSupport -----------------------
 
 #[repr(C)]
-struct HostApplicationObj {
+pub(super) struct HostApplicationObj {
     vtbl: *const IHostApplicationVtbl,
     /// The second interface, `IPlugInterfaceSupport`: a pointer to this
     /// field is what `queryInterface` hands out for it.
     support_vtbl: *const IPlugInterfaceSupportVtbl,
     ref_count: AtomicU32,
+    /// Where an interface asked for and not offered is reported, once.
+    pub(super) guard: crate::plugin_callback_guard::CallbackGuard,
 }
 
 const SUPPORT_OFFSET: usize = std::mem::offset_of!(HostApplicationObj, support_vtbl);
@@ -386,11 +389,13 @@ unsafe fn support_outer(this: *mut c_void) -> *mut c_void {
     (this as *mut u8).sub(SUPPORT_OFFSET) as *mut c_void
 }
 
-pub(super) fn new_host_application_raw() -> *mut c_void {
+/// The host application a plugin named `plugin_name` is initialized with.
+pub(super) fn new_host_application_raw(plugin_name: &str) -> *mut c_void {
     let obj = Box::new(HostApplicationObj {
         vtbl: &HOST_APPLICATION_VTBL,
         support_vtbl: &PLUG_INTERFACE_SUPPORT_VTBL,
         ref_count: AtomicU32::new(1),
+        guard: crate::plugin_callback_guard::CallbackGuard::new(plugin_name),
     });
     Box::into_raw(obj) as *mut c_void
 }
@@ -416,6 +421,7 @@ unsafe extern "C" fn ha_query_interface(
                 as *mut c_void;
             return K_RESULT_OK;
         }
+        log_unoffered(&(*(this as *const HostApplicationObj)).guard, &want);
         *obj = std::ptr::null_mut();
         K_NO_INTERFACE
     })
@@ -582,12 +588,9 @@ pub(super) struct HostComponentHandlerObj {
     /// Owned, so a plugin that keeps the handler past `Vst3Gui` still
     /// has somewhere to land its signals.
     readouts: Arc<crate::plugin_readouts::PluginReadouts>,
-    /// The thread that built the handler (the app's GUI thread); the
-    /// callbacks are accepted from any thread but reported from others.
-    main_thread: std::thread::ThreadId,
-    pub(super) log_queue: &'static crate::plugin_log::LogQueue,
-    log_name: crate::plugin_log::LogName,
-    warned: crate::plugin_callback_guard::WarnedCallbacks,
+    /// Built on the app's GUI thread; the callbacks are accepted from any
+    /// thread but reported from others.
+    pub(super) guard: crate::plugin_callback_guard::CallbackGuard,
 }
 
 pub(super) fn new_component_handler_raw(
@@ -605,10 +608,7 @@ pub(super) fn new_component_handler_raw(
         edits: rt_handoff::BoundedMpsc::new(),
         restart_flags: std::sync::atomic::AtomicI32::new(0),
         readouts,
-        main_thread: std::thread::current().id(),
-        log_queue: &crate::plugin_log::GLOBAL_LOG,
-        log_name: crate::plugin_log::LogName::new(plugin_name),
-        warned: crate::plugin_callback_guard::WarnedCallbacks::new(),
+        guard: crate::plugin_callback_guard::CallbackGuard::new(plugin_name),
     });
     Box::into_raw(obj) as *mut c_void
 }
@@ -622,35 +622,36 @@ unsafe fn handler2_outer(this: *mut c_void) -> *mut HostComponentHandlerObj {
     (this as *mut u8).sub(HANDLER2_OFFSET) as *mut HostComponentHandlerObj
 }
 
-fn handler_gate(h: &HostComponentHandlerObj) -> crate::plugin_callback_guard::ThreadGate<'_> {
-    crate::plugin_callback_guard::ThreadGate {
-        main: h.main_thread,
-        log: h.log_queue,
-        name: &h.log_name,
-        warned: &h.warned,
-    }
-}
-
-/// Runs a handler callback `what` under `ffi_guard` (a panic must not
-/// cross the `extern "C"` boundary), returning `panicked` if it does. A
-/// call from another thread is accepted, since JUCE plugins send their
-/// edits from a message thread of their own, with one warning per
-/// callback (`ThreadGate`); the state it touches is all atomic.
+/// Runs a handler callback `what` through `plugin_callback_guard::
+/// guarded`. A call from another thread is accepted, since JUCE plugins
+/// send their edits from a message thread of their own, with one warning
+/// per callback; the state it touches is all atomic.
 unsafe fn handler_call<R>(
     h: *mut HostComponentHandlerObj,
     what: &'static str,
     panicked: R,
     f: impl FnOnce(&HostComponentHandlerObj) -> R,
 ) -> R {
-    clap_abi::ffi_guard(panicked, || {
-        #[cfg(test)]
-        if run_loop_test_hooks::PANIC_INSIDE.with(std::cell::Cell::get) {
-            panic!("a test's panic inside {what}");
-        }
-        let h = &*h;
-        handler_gate(h).check(what);
-        f(h)
-    })
+    let h = &*h;
+    crate::plugin_callback_guard::guarded(
+        &h.guard.gate(),
+        what,
+        crate::plugin_callback_guard::OffMainThread::Accept,
+        panicked,
+        || {
+            test_panic_hook(what);
+            f(h)
+        },
+    )
+}
+
+/// A test's injected panic (`run_loop_test_hooks`); nothing outside tests.
+#[inline(always)]
+fn test_panic_hook(_what: &str) {
+    #[cfg(test)]
+    if run_loop_test_hooks::PANIC_INSIDE.with(std::cell::Cell::get) {
+        panic!("a test's panic inside {_what}");
+    }
 }
 
 impl HostComponentHandlerObj {
@@ -660,10 +661,10 @@ impl HostComponentHandlerObj {
         if matches!(edit, ComponentEdit::Perform(..)) && self.readouts.host_is_loading_state() {
             return;
         }
-        if !self.edits.try_push(edit) && self.warned.first(b"edit queue full") {
-            self.log_queue.push(
+        if !self.edits.try_push(edit) {
+            self.guard.log_once(
                 clap_abi::CLAP_LOG_WARNING,
-                &self.log_name,
+                b"edit queue full",
                 b"parameter edits arrived faster than the host takes them; resyncing",
             );
         }
@@ -672,12 +673,11 @@ impl HostComponentHandlerObj {
     }
 }
 
-/// Logs, once per distinct `iid`, an interface a plugin asked this host
-/// object for and does not get; assembled on the stack (any thread).
-fn log_unoffered(h: &HostComponentHandlerObj, iid: &TUid) {
-    if !h.warned.first(iid) {
-        return;
-    }
+/// Logs, once per distinct `iid` per host object, an interface a plugin
+/// asked that object for and does not get; assembled on the stack (any
+/// thread). Debug level (stderr only), as CLAP's unoffered extensions:
+/// plugins probe for many optional interfaces, which is not a fault.
+fn log_unoffered(guard: &crate::plugin_callback_guard::CallbackGuard, iid: &TUid) {
     const HEAD: &[u8] = b"plugin asked the host for an interface it does not offer: ";
     let mut msg = [0u8; HEAD.len() + 32];
     msg[..HEAD.len()].copy_from_slice(HEAD);
@@ -685,8 +685,7 @@ fn log_unoffered(h: &HostComponentHandlerObj, iid: &TUid) {
         msg[HEAD.len() + 2 * i] = b"0123456789ABCDEF"[(byte >> 4) as usize];
         msg[HEAD.len() + 2 * i + 1] = b"0123456789ABCDEF"[(byte & 15) as usize];
     }
-    h.log_queue
-        .push(clap_abi::CLAP_LOG_WARNING, &h.log_name, &msg);
+    guard.log_once(clap_abi::CLAP_LOG_DEBUG, iid, &msg);
 }
 
 unsafe extern "C" fn ch_query_interface(
@@ -711,7 +710,7 @@ unsafe extern "C" fn ch_query_interface(
             *obj = ptr;
             return K_RESULT_OK;
         }
-        log_unoffered(h, &want);
+        log_unoffered(&h.guard, &want);
         *obj = std::ptr::null_mut();
         K_NO_INTERFACE
     })
@@ -864,20 +863,84 @@ pub(super) struct HostFrameObj {
     frame: FrameSub,
     run_loop: RunLoopSub,
     ref_count: AtomicU32,
-    pub(super) pending_resize: Option<(u32, u32)>,
+    /// The editor view's size, shared with `Vst3Gui`.
+    pub(super) sizing: ViewSizing,
     /// Timers and event handlers, shared code with CLAP's
     /// (`plugin_run_loop.rs`); the fd waker sets `ATTENTION_FD` on the
     /// readouts it was given.
     pub(super) services: Vst3RunLoop,
-    /// The thread that built the frame (the one that loaded the plugin,
-    /// the app's GUI thread), the only one the run loop's callbacks accept:
-    /// `services` is serviced there, without a lock.
-    main_thread: std::thread::ThreadId,
-    /// Where a refused off-thread callback is reported, under the plugin's
-    /// name; `plugin_log::GLOBAL_LOG` outside tests.
-    pub(super) log_queue: &'static crate::plugin_log::LogQueue,
-    log_name: crate::plugin_log::LogName,
-    warned: crate::plugin_callback_guard::WarnedCallbacks,
+    /// Built on the thread that loaded the plugin (the app's GUI thread),
+    /// the only one the frame's and run loop's callbacks accept: `services`
+    /// and `sizing` are used there, without a lock. Its log is
+    /// `plugin_log::GLOBAL_LOG` outside tests.
+    pub(super) guard: crate::plugin_callback_guard::CallbackGuard,
+}
+
+/// The editor view's size as the host knows it, written by the frame's
+/// `resizeView` and by `Vst3Gui` (`set_size`, `embed`). Main thread only;
+/// `Cell`s because the plugin re-enters the frame from inside a call the
+/// host makes on the view (`onSize`, `attached`, `setContentScaleFactor`).
+pub(super) struct ViewSizing {
+    /// The view; `Vst3Gui` holds the reference. Null with no view.
+    pub(super) view: Cell<*mut c_void>,
+    /// Between a successful `attached` and `removed`: no `onSize` before.
+    pub(super) attached: Cell<bool>,
+    /// The view's size: `getSize` at create, then every `onSize` the view
+    /// accepted and every `resizeView` granted.
+    pub(super) size: Cell<Option<(u32, u32)>>,
+    /// Inside an `onSize` the host makes: a `resizeView` now is refused.
+    in_on_size: Cell<bool>,
+    /// A size the plugin asked for, for the wrapper window to follow; taken once.
+    pub(super) pending_resize: Cell<Option<(u32, u32)>>,
+}
+
+impl ViewSizing {
+    fn new() -> Self {
+        Self {
+            view: Cell::new(std::ptr::null_mut()),
+            attached: Cell::new(false),
+            size: Cell::new(None),
+            in_on_size: Cell::new(false),
+            pending_resize: Cell::new(None),
+        }
+    }
+
+    /// Forgets the view (`removed`, or none created).
+    pub(super) fn clear(&self) {
+        self.view.set(std::ptr::null_mut());
+        self.attached.set(false);
+        self.size.set(None);
+        self.pending_resize.set(None);
+    }
+
+    /// `onSize(size)` on the attached view; a `resizeView` the plugin makes
+    /// from inside it is refused. `true` if the view accepted it, which
+    /// then is its size. Never before `attached`.
+    pub(super) unsafe fn on_size(&self, size: (u32, u32)) -> bool {
+        let view = self.view.get();
+        if view.is_null() || !self.attached.get() || self.in_on_size.get() {
+            return false;
+        }
+        let mut rect = ViewRect {
+            left: 0,
+            top: 0,
+            right: size.0 as i32,
+            bottom: size.1 as i32,
+        };
+        self.in_on_size.set(true);
+        let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+        let accepted = (view_vtbl.on_size)(view, &mut rect) == K_RESULT_OK;
+        self.in_on_size.set(false);
+        if accepted {
+            self.size.set(Some(size));
+        }
+        accepted
+    }
+}
+
+/// The sizing state of the frame at `frame_ptr`.
+pub(super) unsafe fn frame_sizing<'a>(frame_ptr: *mut c_void) -> &'a ViewSizing {
+    &(*frame_outer(frame_ptr)).sizing
 }
 
 /// A frame whose ready fds set `ATTENTION_FD` on `readouts`, so the GUI's
@@ -900,12 +963,9 @@ pub(super) fn new_host_frame_raw(
             vtbl: &RUN_LOOP_VTBL,
         },
         ref_count: AtomicU32::new(1),
-        pending_resize: None,
+        sizing: ViewSizing::new(),
         services,
-        main_thread: std::thread::current().id(),
-        log_queue: &crate::plugin_log::GLOBAL_LOG,
-        log_name: crate::plugin_log::LogName::new(plugin_name),
-        warned: crate::plugin_callback_guard::WarnedCallbacks::new(),
+        guard: crate::plugin_callback_guard::CallbackGuard::new(plugin_name),
     });
     Box::into_raw(obj) as *mut c_void
 }
@@ -946,6 +1006,7 @@ unsafe extern "C" fn frame_query_interface(
         *obj = ptr;
         return K_RESULT_OK;
     }
+    log_unoffered(&(*outer).guard, &want);
     *obj = std::ptr::null_mut();
     K_NO_INTERFACE
 }
@@ -987,26 +1048,46 @@ unsafe extern "C" fn frame_resize_view(
         return K_INVALID_ARGUMENT;
     }
     let outer = frame_outer(this);
-    // `pending_resize` is plain state the main thread owns, so another
-    // thread's request is refused (with one warning), not queued.
-    let gate = frame_gate(outer);
+    // `sizing` is the main thread's, so another thread's request is
+    // refused (with one warning), not queued.
     crate::plugin_callback_guard::guarded(
-        &gate,
+        &(*outer).guard.gate(),
         "resizeView",
-        K_NOT_IMPLEMENTED,
+        crate::plugin_callback_guard::OffMainThread::Refuse(K_NOT_IMPLEMENTED),
         K_INTERNAL_ERROR,
         || {
-            #[cfg(test)]
-            if run_loop_test_hooks::PANIC_INSIDE.with(std::cell::Cell::get) {
-                panic!("a test's panic inside resizeView");
-            }
-            let r = &*new_size;
-            let w = (r.right - r.left).max(0) as u32;
-            let h = (r.bottom - r.top).max(0) as u32;
-            (*outer).pending_resize = Some((w, h));
-            K_RESULT_OK
+            test_panic_hook("resizeView");
+            resize_view_on_main_thread(&(*outer).sizing, &(*outer).guard, &*new_size)
         },
     )
+}
+
+/// `resizeView` (spec: the host resizes its window, then calls `onSize`).
+/// Granted and recorded for the wrapper window to follow; an attached view
+/// gets `onSize` at once, unless that is its size already. A call from
+/// inside an `onSize` the host is making is refused: the plugin answering
+/// the host's size with a size of its own would otherwise recurse.
+fn resize_view_on_main_thread(
+    sizing: &ViewSizing,
+    guard: &crate::plugin_callback_guard::CallbackGuard,
+    rect: &ViewRect,
+) -> TResult {
+    if sizing.in_on_size.get() {
+        guard.log_once(
+            clap_abi::CLAP_LOG_DEBUG,
+            b"nested resizeView",
+            b"resizeView from inside the host's onSize refused",
+        );
+        return K_RESULT_FALSE;
+    }
+    let size = super::gui::rect_size(rect);
+    sizing.pending_resize.set(Some(size));
+    if sizing.size.get() != Some(size) && sizing.attached.get() {
+        // SAFETY: `view` is the live view while `attached` is set.
+        unsafe { sizing.on_size(size) };
+    }
+    sizing.size.set(Some(size));
+    K_RESULT_TRUE
 }
 
 static PLUG_FRAME_VTBL: IPlugFrameVtbl = IPlugFrameVtbl {
@@ -1029,39 +1110,26 @@ unsafe extern "C" fn rl_add_ref(this: *mut c_void) -> u32 {
 unsafe extern "C" fn rl_release(this: *mut c_void) -> u32 {
     frame_release(run_loop_outer(this) as *mut c_void)
 }
-/// The frame's main-thread rule, from the fields fixed at construction
-/// only (the main thread may hold the rest mutably right now).
-unsafe fn frame_gate<'a>(outer: *mut HostFrameObj) -> crate::plugin_callback_guard::ThreadGate<'a> {
-    crate::plugin_callback_guard::ThreadGate {
-        main: (*outer).main_thread,
-        log: (*outer).log_queue,
-        name: &(*outer).log_name,
-        warned: &(*outer).warned,
-    }
-}
-
-/// The frame behind a `Linux::IRunLoop` callback named `what`, or `None`
-/// when it comes from another thread than the one that built the frame
-/// (a warning is queued, without allocating). The run loop is serviced on
-/// that thread without a lock, so an off-thread registration would change
-/// it under an iteration; the VST3 counterpart of `clap_host`'s
-/// `main_thread_state`. Each callback derives its `&mut` for its own body
-/// only, never across a call into the plugin.
+/// The run loop behind a `Linux::IRunLoop` callback named `what`, or
+/// `None` when it comes from another thread than the one that built the
+/// frame (a warning is queued, without allocating). The run loop is
+/// serviced on that thread without a lock, so an off-thread registration
+/// would change it under an iteration; the VST3 counterpart of
+/// `clap_host`'s `main_thread_state`. Each callback derives its `&mut` for
+/// its own body only, never across a call into the plugin, and only to
+/// `services`: the view's `sizing` may be borrowed across such a call.
 unsafe fn run_loop_on_main_thread<'a>(
     this: *mut c_void,
     what: &'static str,
-) -> Option<&'a mut HostFrameObj> {
+) -> Option<&'a mut Vst3RunLoop> {
     let outer = run_loop_outer(this);
-    #[cfg(test)]
-    if run_loop_test_hooks::PANIC_INSIDE.with(std::cell::Cell::get) {
-        panic!("a test's panic inside {what}");
-    }
-    // Only fields fixed at construction are read before the check: the
-    // main thread may hold the frame mutably right now.
-    if !frame_gate(outer).check(what) {
+    test_panic_hook(what);
+    // Only the guard, fixed at construction, is read before the check:
+    // the main thread may be using the run loop right now.
+    if !(*outer).guard.gate().check(what) {
         return None;
     }
-    Some(&mut *outer)
+    Some(&mut *std::ptr::addr_of_mut!((*outer).services))
 }
 
 unsafe extern "C" fn rl_register_event_handler(
@@ -1073,11 +1141,10 @@ unsafe extern "C" fn rl_register_event_handler(
         if handler.is_null() || fd < 0 {
             return K_INVALID_ARGUMENT;
         }
-        let Some(outer) = run_loop_on_main_thread(this, "IRunLoop::registerEventHandler") else {
+        let Some(services) = run_loop_on_main_thread(this, "IRunLoop::registerEventHandler") else {
             return K_RESULT_FALSE;
         };
-        if outer
-            .services
+        if services
             .add_fd(handler, fd, crate::plugin_run_loop::FD_READ)
             .is_err()
         {
@@ -1093,10 +1160,11 @@ unsafe extern "C" fn rl_unregister_event_handler(
     handler: *mut c_void,
 ) -> TResult {
     clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
-        let Some(outer) = run_loop_on_main_thread(this, "IRunLoop::unregisterEventHandler") else {
+        let Some(services) = run_loop_on_main_thread(this, "IRunLoop::unregisterEventHandler")
+        else {
             return K_RESULT_FALSE;
         };
-        let removed = outer.services.remove_fds_of(handler);
+        let removed = services.remove_fds_of(handler);
         for _ in 0..removed {
             release(handler);
         }
@@ -1116,12 +1184,12 @@ unsafe extern "C" fn rl_register_timer(
         if handler.is_null() {
             return K_INVALID_ARGUMENT;
         }
-        let Some(outer) = run_loop_on_main_thread(this, "IRunLoop::registerTimer") else {
+        let Some(services) = run_loop_on_main_thread(this, "IRunLoop::registerTimer") else {
             return K_RESULT_FALSE;
         };
         // The run loop clamps the period (`plugin_run_loop::MIN_TIMER_PERIOD`).
         let interval = std::time::Duration::from_millis(milliseconds);
-        if outer.services.add_timer(handler, interval).is_err() {
+        if services.add_timer(handler, interval).is_err() {
             return K_RESULT_FALSE;
         }
         let vtbl = *(handler as *const *const FUnknownVtbl);
@@ -1131,10 +1199,10 @@ unsafe extern "C" fn rl_register_timer(
 }
 unsafe extern "C" fn rl_unregister_timer(this: *mut c_void, handler: *mut c_void) -> TResult {
     clap_abi::ffi_guard(K_INTERNAL_ERROR, || {
-        let Some(outer) = run_loop_on_main_thread(this, "IRunLoop::unregisterTimer") else {
+        let Some(services) = run_loop_on_main_thread(this, "IRunLoop::unregisterTimer") else {
             return K_RESULT_FALSE;
         };
-        let removed = outer.services.remove_timers(handler);
+        let removed = services.remove_timers(handler);
         for _ in 0..removed {
             release(handler);
         }

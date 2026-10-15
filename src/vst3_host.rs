@@ -33,10 +33,14 @@
 //!   plugin whose view doesn't support X11 XEmbed (or has none) falls
 //!   back to the generic slider panel exactly as before. Parameters
 //!   mirror both ways (`Vst3Gui::pump`); a manual edit inside the native
-//!   editor is never echoed back at itself mid-drag. No keyboard
-//!   forwarding into the view, no `IContextMenu`, no content-scale
-//!   handling beyond querying it (Linux/X11 view coordinates are
-//!   already physical pixels, unlike Windows).
+//!   editor is never echoed back at itself mid-drag. The editor (V9):
+//!   the display scale through `setContentScaleFactor` before its size is
+//!   read (sizes stay physical pixels, as CLAP's `set_scale`); `canResize`
+//!   decides whether the wrapper resizes it (`checkSizeConstraint` first,
+//!   `onSize` only for a changed size and never before `attached`); a
+//!   `resizeView` is granted on the main thread with one `onSize`, a nested
+//!   one refused (`ViewSizing`); `onFocus` follows the wrapper's focus. No
+//!   keyboard forwarding into the view, no `IContextMenu`.
 //! - `restartComponent`, every flag (`restart.rs`): latency, I/O,
 //!   prefetch and reload changes cycle the plugin on the suspend handshake
 //!   CLAP's restart uses (`plugin_restart`), a reload in place with a state
@@ -161,6 +165,8 @@ unsafe fn release(obj: *mut c_void) {
 
 #[cfg(test)]
 mod bus_tests;
+#[cfg(test)]
+mod editor_tests;
 #[cfg(test)]
 mod fake_plugin;
 #[cfg(test)]
@@ -511,6 +517,75 @@ mod surge_xt_hosting_tests {
             "recreating the view right after destroying it should succeed the same way"
         );
         gui.destroy();
+        drop(gui);
+        drop(instrument);
+    }
+
+    /// V9 live: Surge XT's editor (JUCE) at display scale 1.5 opens about
+    /// 1.5 times its 1.0 size, not that squared (the host applies the
+    /// scale once), then attaches, answers a host resize within the
+    /// request, and takes focus changes. Measured 2026-10-16 on a 144-dpi
+    /// X11 display: 1597x995 at 1.0, 2396x1493 at 1.5, the same as Surge
+    /// XT's CLAP through `set_scale`; JUCE multiplies the host's factor
+    /// with the desktop scale it reads itself (`Xft.dpi`), so at 1.0 it is
+    /// already 1.5 times its logical size. Needs a display; the companion
+    /// window stays unmapped.
+    #[test]
+    #[ignore = "needs Surge XT's VST3 and an X11 display"]
+    fn live_surge_xt_vst3_editor_scales_once_resizes_and_takes_focus() {
+        use crate::plugin_gui::NativeGui;
+        let _gui_test_guard = GUI_TEST_LOCK.lock_ignore_poison();
+        let Some(info) = find_surge_instrument() else {
+            eprintln!("skipping: no Surge XT VST3");
+            return;
+        };
+        let Some(win) = std::env::var_os("DISPLAY")
+            .and_then(|_| crate::embedded_gui::EmbeddedPluginGui::new().ok())
+        else {
+            eprintln!("skipping: no X11 display");
+            return;
+        };
+        let (mut instrument, _controls) =
+            instantiate_instrument(&info, 48_000, 512, None).expect("Surge XT loads");
+        let mut gui = instrument
+            .as_any_mut()
+            .downcast_mut::<Vst3Instrument>()
+            .and_then(Vst3Instrument::take_gui_state)
+            .expect("a Vst3Gui");
+        assert!(gui.supported());
+        let at_one = gui.create(1.0).expect("a size at 1.0");
+        gui.destroy();
+        let at_one_and_a_half = gui.create(1.5).expect("a size at 1.5");
+        let ratio = at_one_and_a_half.0 as f64 / at_one.0 as f64;
+        eprintln!(
+            "Surge XT: {at_one:?} at scale 1.0, {at_one_and_a_half:?} at 1.5 (x{ratio:.2}), \
+             resizable: {}",
+            gui.can_resize()
+        );
+        assert!(
+            (1.3..=1.7).contains(&ratio),
+            "the scale is applied once: x{ratio:.2}"
+        );
+        assert!(gui.embed(win.window_id()));
+        for _ in 0..10 {
+            gui.pump();
+        }
+        if gui.can_resize() {
+            let request = (at_one_and_a_half.0 * 4 / 5, at_one_and_a_half.1 * 4 / 5);
+            let answer = gui.set_size(request.0, request.1);
+            eprintln!("Surge XT: asked {request:?}, answered {answer:?}");
+            if let Some(answer) = answer {
+                assert!(answer.0 <= request.0 && answer.1 <= request.1);
+                assert_eq!(gui.set_size(request.0, request.1), Some(answer));
+            }
+        }
+        gui.set_focus(true);
+        gui.pump();
+        gui.hide();
+        gui.pump();
+        eprintln!("Surge XT: pending resize {:?}", gui.take_pending_resize());
+        gui.destroy();
+        drop(win);
         drop(gui);
         drop(instrument);
     }

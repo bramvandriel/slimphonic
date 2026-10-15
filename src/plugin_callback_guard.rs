@@ -77,17 +77,70 @@ impl ThreadGate<'_> {
     }
 }
 
+/// A host object's main-thread rule, owned: the thread it was built on,
+/// where its warnings go, under which name, and what was already
+/// reported. Fixed at construction, so a callback may read it while the
+/// main thread holds the rest of the object.
+pub(crate) struct CallbackGuard {
+    pub(crate) main: ThreadId,
+    pub(crate) log: &'static LogQueue,
+    pub(crate) name: LogName,
+    pub(crate) warned: WarnedCallbacks,
+}
+
+impl CallbackGuard {
+    /// Built on the calling thread, which becomes the main thread;
+    /// warnings go to `plugin_log::GLOBAL_LOG` under `name`.
+    pub(crate) fn new(name: &str) -> Self {
+        Self {
+            main: std::thread::current().id(),
+            log: &crate::plugin_log::GLOBAL_LOG,
+            name: LogName::new(name),
+            warned: WarnedCallbacks::new(),
+        }
+    }
+
+    pub(crate) fn gate(&self) -> ThreadGate<'_> {
+        ThreadGate {
+            main: self.main,
+            log: self.log,
+            name: &self.name,
+            warned: &self.warned,
+        }
+    }
+
+    /// Queues `msg` at `severity` (a `CLAP_LOG_*`) the first time `key` is
+    /// seen (any thread; nothing allocates).
+    pub(crate) fn log_once(&self, severity: i32, key: &[u8], msg: &[u8]) {
+        if self.warned.first(key) {
+            self.log.push(severity, &self.name, msg);
+        }
+    }
+}
+
+/// What a guarded callback does when it arrives off the main thread.
+pub(crate) enum OffMainThread<R> {
+    /// Runs it anyway (the state it touches is all atomic).
+    Accept,
+    /// Answers this instead of running it.
+    Refuse(R),
+}
+
 /// Runs `f` under `clap_abi::ffi_guard` (a panic would abort the process
-/// at the `extern "C"` boundary) when the gate passes: `refused` off the
-/// main thread, `panicked` if `f` panics.
+/// at the `extern "C"` boundary), warning the first time per `what` that
+/// it comes from another thread; `off_main` says whether such a call
+/// still runs. `panicked` if `f` panics.
 pub(crate) fn guarded<R>(
     gate: &ThreadGate,
     what: &'static str,
-    refused: R,
+    off_main: OffMainThread<R>,
     panicked: R,
     f: impl FnOnce() -> R,
 ) -> R {
-    clap_abi::ffi_guard(panicked, || if gate.check(what) { f() } else { refused })
+    clap_abi::ffi_guard(panicked, || match (gate.check(what), off_main) {
+        (true, _) | (false, OffMainThread::Accept) => f(),
+        (false, OffMainThread::Refuse(refused)) => refused,
+    })
 }
 
 #[cfg(test)]
@@ -123,7 +176,7 @@ mod tests {
     #[test]
     fn the_main_thread_passes_through_without_a_warning() {
         with_gate(|gate, queue| {
-            assert_eq!(guarded(gate, "cb", -1, -2, || 7), 7);
+            assert_eq!(guarded(gate, "cb", OffMainThread::Refuse(-1), -2, || 7), 7);
             assert_eq!(drain(queue), 0);
         });
     }
@@ -134,9 +187,9 @@ mod tests {
             let (allocs, refused) = std::thread::scope(|s| {
                 s.spawn(|| {
                     let before = alloc_counter::thread_alloc_count();
-                    let a = guarded(gate, "cb_a", -1, -2, || 7);
-                    let b = guarded(gate, "cb_a", -1, -2, || 7);
-                    let c = guarded(gate, "cb_b", -1, -2, || 7);
+                    let a = guarded(gate, "cb_a", OffMainThread::Refuse(-1), -2, || 7);
+                    let b = guarded(gate, "cb_a", OffMainThread::Refuse(-1), -2, || 7);
+                    let c = guarded(gate, "cb_b", OffMainThread::Refuse(-1), -2, || 7);
                     (alloc_counter::thread_alloc_count() - before, [a, b, c])
                 })
                 .join()
@@ -149,9 +202,24 @@ mod tests {
     }
 
     #[test]
+    fn an_accepting_callback_runs_on_another_thread_with_one_warning() {
+        with_gate(|gate, queue| {
+            let ran = std::thread::scope(|s| {
+                s.spawn(|| [0, 1].map(|_| guarded(gate, "cb", OffMainThread::Accept, -2, || 7)))
+                    .join()
+                    .unwrap()
+            });
+            assert_eq!(ran, [7, 7]);
+            assert_eq!(drain(queue), 1);
+        });
+    }
+
+    #[test]
     fn a_panic_is_caught_and_reported_as_the_panicked_value() {
         with_gate(|gate, _| {
-            let r = guarded(gate, "cb", -1, -2, || -> i32 { panic!("inside a plugin") });
+            let r = guarded(gate, "cb", OffMainThread::Refuse(-1), -2, || -> i32 {
+                panic!("inside a plugin")
+            });
             assert_eq!(r, -2);
         });
     }
