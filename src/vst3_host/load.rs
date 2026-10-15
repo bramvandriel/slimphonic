@@ -31,6 +31,7 @@ pub(super) struct LoadedVst3 {
     pub(super) has_input: bool,
     /// The negotiated buses; `finish` hands them to the core.
     plan: BusPlan,
+    input: BusKind,
     param_ids: Vec<u32>,
     param_atomics: Vec<Arc<AtomicF32>>,
     pub(super) controls: Vec<EffectControl>,
@@ -406,7 +407,7 @@ pub(super) unsafe fn load_from_factory(
     let kept = handler
         .restart_flags
         .swap(0, std::sync::atomic::Ordering::AcqRel)
-        & !CYCLE_COVERED_RESTART_BITS;
+        & !restart::CYCLE_RESTART_BITS;
     readouts.take_attention();
     if kept != 0 {
         handler
@@ -434,19 +435,13 @@ pub(super) unsafe fn load_from_factory(
         },
         has_input,
         plan,
+        input,
         param_ids,
         param_atomics,
         controls,
         name: class.name.to_string(),
     })
 }
-
-/// The `restartComponent` bits a deactivate/activate cycle (or an I/O
-/// re-query) already covers: dropped after bring-up.
-const CYCLE_COVERED_RESTART_BITS: i32 = RESTART_RELOAD_COMPONENT
-    | RESTART_IO_CHANGED
-    | RESTART_LATENCY_CHANGED
-    | RESTART_PREFETCHABLE_SUPPORT_CHANGED;
 
 /// What `load_from_factory` has built so far, so a failure at any step
 /// unwinds through one function, in the one valid order.
@@ -504,15 +499,19 @@ impl LoadedVst3 {
         // Built from the atomics as `load_from_factory` read them, so each
         // value counts as delivered: the plugin already holds it.
         let params = ParamMirror::new(self.param_atomics);
-        let core = Arc::new(Vst3Core {
-            component_obj: self.component_obj,
-            processor_obj: self.processor_obj,
-            processor_vtbl: self.processor_vtbl,
-            plan: self.plan,
-            lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
-            param_delivery: Default::default(),
-            _lib: self.lib,
-        });
+        let core = Arc::new(Vst3Core::new(
+            self.component_obj,
+            self.processor_obj,
+            self.processor_vtbl,
+            self.plan,
+            self.input,
+            sample_rate,
+            max_block,
+            self.lib,
+        ));
+        if let Some(controller) = self.controller {
+            core.set_pitch_bend_param(query_pitch_bend_param(controller));
+        }
         core.warm_up(sample_rate, max_block);
         let gui = build_vst3_gui(
             core.clone(),

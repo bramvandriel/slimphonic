@@ -137,7 +137,7 @@ instead of SDK crates) exist specifically to keep that true.
     know which format backs a given slot.
   - **VST3** (`vst3_host.rs`, split into `vst3_host/`: `scan`, `load`,
     `plugin_core`, `process_objects`, `host_objects`, `gui`, `effect`,
-    `instrument`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection and refcounts kept in its state, loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
+    `instrument`, `bus_layout`, `restart`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses and latency, restart requests from any thread or `process`, and `IMidiMapping`, loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
     wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
     with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
     trait line above it, the param delivery (`param_mirror.rs`) and the
@@ -178,7 +178,25 @@ instead of SDK crates) exist specifically to keep that true.
     enum (1024, overflow drops, warns once and resyncs), `restartComponent`
     ORs into an atomic mask plus `ATTENTION_RESTART`, `setDirty` honours
     the host-load suppression, and the GUI thread drains on
-    `ATTENTION_PARAM_EDIT`; an off-thread call is accepted with one
+    `ATTENTION_PARAM_EDIT`. Every restart flag is handled
+    (`vst3_host/restart.rs`, `Vst3Gui::service_restart`):
+    `kLatencyChanged`, `kIoChanged` (buses renegotiated, new `BusBuffers`
+    through the handshake's mailbox, the sidechain following) and
+    `kPrefetchableSupportChanged` run one cycle on the shared suspend
+    handshake (several requests coalesce into one; the latency is read
+    again, so delay compensation follows); `kReloadComponent` is that
+    cycle plus a state round trip while inactive (component `getState`,
+    `setState`, controller `setComponentState`, values re-read before the
+    audio half resumes; "<plugin> reloaded.", never a remove-and-add, so
+    the slot and its automation targets stay); `kParamValuesChanged`,
+    `kParamTitlesChanged`/`kParamIDMappingChanged` (a changed count or id
+    list is handled as a reload) and `kMidiCCAssignmentChanged` (the
+    pitch-bend mapping, `Vst3Core::pitch_bend_param`) on the main thread
+    with no cycle; note expression, I/O titles, routing info and key
+    switches are logged once each (no consumer). Bits raised during a cycle
+    or a load that a cycle covers are dropped (`CYCLE_RESTART_BITS`). JUCE
+    only re-queries on a latency change; the spec's cycle costs a few dry
+    blocks per such preset change, limited like any restart. An off-thread call is accepted with one
     warning per callback (`plugin_callback_guard`), except `resizeView`,
     which is refused. The host application also answers
     `IPlugInterfaceSupport`. Creating a component/controller and
@@ -297,18 +315,25 @@ Three layers, cleanly separated:
      into audio-thread-only state. That is deliberately not done: don't
      reopen it unless the counters show losses during plugin swaps or
      users hear a glitch while swapping plugins during playback.
-   - **A plugin's restart takes no lock** (`clap_host/restart.rs`, Bram:
-     right away, also while playing). CLAP `request_restart`, or an
-     audio-ports/note-ports rescan that needs the plugin inactive, only
-     sets `ATTENTION_RESTART`; the GUI's per-frame pass
-     (`service_plugin_callbacks`) runs a suspend handshake: it asks the
-     audio half to stop, the audio half calls `stop_processing` itself
-     at its next visit (`RestartHandshake::audio_gate`, first thing on
-     every path into the plugin: process, flush, reset) and acknowledges;
-     the main thread then deactivates, activates at the same rate and
-     block size, starts and warms the plugin up and re-reads its ports and
-     note dialect, with no lock held, and hands the new port buffers back
-     through a `Mailbox`. Meanwhile an effect passes dry and an instrument
+   - **A plugin's restart takes no lock** (`plugin_restart.rs`, both
+     formats; Bram: right away, also while playing). CLAP
+     `request_restart`, an audio-ports/note-ports rescan that needs the
+     plugin inactive, or a VST3 `restartComponent` (any thread, `process`
+     included) only sets `ATTENTION_RESTART`; the GUI's per-frame pass
+     (`service_plugin_callbacks`) runs a suspend handshake
+     (`RestartHandshake::run`, generic over what it hands back): it asks
+     the audio half to stop, the audio half stops processing itself
+     (CLAP `stop_processing`, VST3 `setProcessing(false)`) at its next
+     visit (`RestartHandshake::audio_gate`, first thing on every path into
+     the plugin: process, flush, reset) and acknowledges; the main thread
+     then runs the format's cycle with no lock held (CLAP,
+     `clap_host/restart.rs`: deactivate, activate at the same rate and
+     block size, start, warm up, re-read ports and note dialect; VST3,
+     `vst3_host/restart.rs`: `setActive(false)`, the bus negotiation again
+     for `kIoChanged`, `setupProcessing`, `activateBus`, `setActive(true)`
+     on the main thread, then `setProcessing(true)` and the warm-up on an
+     audio-role thread) and hands new port or bus buffers back through a
+     `Mailbox`. Meanwhile an effect passes dry and an instrument
      is silent (about 17-20 ms for Vital, Surge XT and Odin 2): the dropout
      counters' `plugin_restarts`, never a lost lock and not in the "⚠ N"
      total. With no stream (or none visiting the plugin) the main thread
@@ -321,8 +346,8 @@ Three layers, cleanly separated:
      successful restart says "<plugin> restarted." in the status bar, at
      most every 2 s (`RESTART_NOTICE_INTERVAL`); a refused activate
      leaves it inactive, never called from the audio thread, with a
-     status line. VST3 reaches the same `NativeGui::service_restart`
-     hook, a no-op until `restartComponent` gets a cycle of its own.
+     status line. The limiter (`RestartLimiter::admit_or_report`), the
+     notice and the counter are the same for both formats.
    - Events are sample-accurate: every scheduled note carries its frame
      offset into the block (`Instrument::note_on_at`, CLAP `header.time`,
      VST3 `sampleOffset`), and beat-to-sample arithmetic is `f64`.
@@ -1219,6 +1244,7 @@ row holds once its CLAP is listed), `plugin_category.rs` (`PluginCategory`, the
 Instruments tab's ten groups; `from_metadata` over CLAP features and VST3
 sub-categories; `resolve`: override, curated row, metadata, Other; pure, resolved per frame),
 `plugin_lifecycle.rs` (`PluginLifecycle`, the inactive/active/processing flags and the audio half's one gate `may_call_plugin`; CLAP and VST3 both ask it before `process`, a flush or `reset`, so a plugin a refused reactivation left inactive is passed dry or silent),
+`plugin_restart.rs` (`RestartHandshake<H>`, the suspend handshake both formats' restarts run on: `audio_gate` first on every audio-half path, `run` the main-thread driver with the stand-in take-over; `RestartLimiter` with `admit_or_report`; each format brings only its cycle, see "Audio engine"),
 `time_signature.rs` (the meter: engine beats are quarter notes everywhere,
 and `quarters_per_bar(num, den)` = `num * 4 / den` is the one rule for a
 bar's length, 6/8 = 3, 7/8 = 3.5, 2/2 = 4; `beat_unit_quarters` the beat
@@ -1914,7 +1940,9 @@ Letters are chronological. **Done** (`plans/done/`):
   deferring to Stop. Live-checked on Vital, Surge XT and Odin 2 while
   rendering (`live_host_ext_restart_while_rendering`). Left out: the
   plugin side of `audio-ports-config` (this host never selects a
-  configuration) and a VST3 restart cycle.
+  configuration). The handshake and its driver moved to
+  `plugin_restart.rs` (E3) when VST3's `restartComponent` got its own
+  cycle on it (V5, `plans/20261013.Vst3HostCompleteness.md`).
 - **20261012. Instrument categories** — Bram's ask: cluster synths like effects, reliably
   and scalably. CLAP features and VST3 sub-categories only tell the role (drums, sampler, a
   bare synth) and are sometimes wrong (Aeolus, an organ, says "virtual analog"), so the method
@@ -2145,10 +2173,8 @@ Letters are chronological. **Done** (`plans/done/`):
   instance itself is a shared `Vst3Core` (component, processor, library)
   held by both the audio half and `Vst3Gui`, so `getState` (project
   save) and `getLatencySamples` run on the main thread with no audio
-  lock; `restartComponent(kLatencyChanged)` triggers an immediate
-  latency re-query (no activation cycle yet, `TODO(restart)`; the
-  format-agnostic hook is `NativeGui::service_restart`, which CLAP
-  implements).
+  lock; `restartComponent` runs a real cycle on the suspend handshake
+  CLAP's restart uses (`vst3_host/restart.rs`, see "Plugin hosting").
 - **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
   catalogue of free plugins, installed into the user's own
   `~/.clap`/`~/.vst3` on their behalf (no root). **We link, never

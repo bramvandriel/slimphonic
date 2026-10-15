@@ -64,8 +64,22 @@ pub(crate) struct Vst3Core {
     pub(super) processor_obj: *mut c_void,
     pub(super) processor_vtbl: *const IAudioProcessorVtbl,
     /// The negotiated buses; the audio half and the warm-up block size
-    /// their `BusBuffers` from it.
-    pub(super) plan: BusPlan,
+    /// their `BusBuffers` from it. Main thread only (a lock the audio
+    /// thread never takes): a restart after `kIoChanged` renegotiates it,
+    /// and the audio half reads its own copy in its `BusBuffers`.
+    pub(super) plan: std::sync::Mutex<BusPlan>,
+    /// The input bus the class was brought up with, for a renegotiation.
+    pub(super) input: BusKind,
+    /// The rate of the last activation, so a restart activates at it.
+    sample_rate: AtomicU32,
+    /// The block size every activation promises.
+    pub(super) max_block: usize,
+    /// `restartComponent`'s handshake with the audio half (`restart.rs`).
+    pub(super) restart: Vst3RestartHandshake,
+    /// The `ParamID` `IMidiMapping` names for pitch bend (`NO_PARAM` for
+    /// none): set on the main thread at load and on
+    /// `kMidiCCAssignmentChanged`, read by the instrument's audio half.
+    pitch_bend_param: std::sync::atomic::AtomicU64,
     /// Whether `setActive(true)` / `setProcessing(true)` are in force: the
     /// audio half's gate (`may_call_plugin`), and what makes
     /// `shutdown_processing` idempotent (the GUI half runs it before it
@@ -87,7 +101,63 @@ pub(crate) struct Vst3Core {
 unsafe impl Send for Vst3Core {}
 unsafe impl Sync for Vst3Core {}
 
+/// `Vst3Core::pitch_bend_param`'s "nothing mapped".
+const NO_PARAM: u64 = u64::MAX;
+
 impl Vst3Core {
+    /// A core around a brought-up instance (processing, `plan` negotiated).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(
+        component_obj: *mut c_void,
+        processor_obj: *mut c_void,
+        processor_vtbl: *const IAudioProcessorVtbl,
+        plan: BusPlan,
+        input: BusKind,
+        sample_rate: u32,
+        max_block: usize,
+        lib: Arc<LeakedLibrary>,
+    ) -> Self {
+        Vst3Core {
+            component_obj,
+            processor_obj,
+            processor_vtbl,
+            plan: std::sync::Mutex::new(plan),
+            input,
+            sample_rate: AtomicU32::new(sample_rate),
+            max_block,
+            restart: Default::default(),
+            pitch_bend_param: std::sync::atomic::AtomicU64::new(NO_PARAM),
+            lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
+            param_delivery: Default::default(),
+            _lib: lib,
+        }
+    }
+
+    /// The negotiated buses as they are now. Main thread.
+    pub(super) fn plan(&self) -> BusPlan {
+        self.plan.lock_ignore_poison().clone()
+    }
+
+    /// The rate of the last activation.
+    pub(super) fn sample_rate(&self) -> u32 {
+        self.sample_rate.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(super) fn set_pitch_bend_param(&self, id: Option<u32>) {
+        self.pitch_bend_param.store(
+            id.map_or(NO_PARAM, u64::from),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// The parameter pitch bend drives, if any. Wait-free.
+    pub(super) fn pitch_bend_param(&self) -> Option<u32> {
+        let id = self
+            .pitch_bend_param
+            .load(std::sync::atomic::Ordering::Acquire);
+        (id != NO_PARAM).then_some(id as u32)
+    }
+
     /// `IComponent::getState`, `[main-thread]`; the spec allows it while
     /// the audio thread processes. `None` when the plugin declines.
     pub(super) fn get_component_state(&self) -> Option<Vec<u8>> {
@@ -119,6 +189,8 @@ impl Vst3Core {
     /// `setProcessing(true)` (audio role). Main thread, while nothing
     /// processes the plugin.
     pub(super) fn reactivate(&self, sample_rate: u32, max_block: usize) -> bool {
+        self.sample_rate
+            .store(sample_rate, std::sync::atomic::Ordering::Relaxed);
         let processor = ProcessorPtr(self.processor_obj, self.processor_vtbl);
         let component_vtbl = unsafe { &*(*(self.component_obj as *const *const IComponentVtbl)) };
         self.lifecycle.stop_as_role(move || unsafe {
@@ -193,7 +265,7 @@ impl Vst3Core {
     /// reset some buffers (like Delay line or Reverb)"), so the block is
     /// followed by `setProcessing(false)` and `(true)` again.
     pub(super) fn warm_up(&self, sample_rate: u32, max_block: usize) {
-        let mut buses = BusBuffers::new(&self.plan, max_block);
+        let mut buses = BusBuffers::new(&self.plan(), max_block);
         buses.begin_block(max_block);
         let mut ctx = ProcessContext {
             sample_rate: sample_rate as f64,
@@ -274,6 +346,9 @@ pub(super) unsafe fn set_processing_as_audio_role(
 
 /// The processor's raw pointers, for the audio-role helper thread.
 #[derive(Clone, Copy)]
-struct ProcessorPtr(*mut c_void, *const IAudioProcessorVtbl);
+pub(super) struct ProcessorPtr(
+    pub(super) *mut c_void,
+    pub(super) *const IAudioProcessorVtbl,
+);
 // Only the helper thread touches it, while the caller waits.
 unsafe impl Send for ProcessorPtr {}

@@ -109,8 +109,8 @@ pub(super) struct FakeState {
     pub edit_on_load: AtomicBool,
     /// Every `process` the plugin got, in order (a test reads them).
     pub processes: Mutex<Vec<ProcessSeen>>,
-    /// Makes `process` do nothing at all (no log, no record, no
-    /// allocation), so a test can count the host's own allocations.
+    /// Makes `process` do nothing at all (no record, no allocation) and
+    /// stops the call log, so a test can count the host's own allocations.
     pub quiet: AtomicBool,
     /// The declared buses (`new` derives them from the config).
     pub layout: Mutex<FakeLayout>,
@@ -124,6 +124,16 @@ pub(super) struct FakeState {
     pub out_fill: Mutex<Option<f32>>,
     /// The plugin writes 9.0 over every input channel after reading it.
     pub scribble_inputs: AtomicBool,
+    /// What `getLatencySamples` answers.
+    pub latency: AtomicU32,
+    /// `restartComponent` flags the next `process` raises (once).
+    pub restart_in_process: AtomicI32,
+    /// The parameter `IMidiMapping` names for pitch bend; `None`: unmapped.
+    pub pitch_bend_param: Mutex<Option<u32>>,
+    /// Appended to every parameter title.
+    pub title_suffix: Mutex<String>,
+    /// A third parameter (id 300) appears in the list.
+    pub extra_param: AtomicBool,
     split: bool,
 }
 
@@ -198,7 +208,21 @@ impl FakeState {
         }
     }
 
+    /// `restartComponent(flags)` through the host's handler, as the plugin
+    /// would call it (from whatever thread calls this).
+    pub(super) fn request_restart(&self, flags: i32) {
+        let handler = self.handler.load(Ordering::SeqCst) as *mut c_void;
+        assert!(!handler.is_null(), "no handler installed");
+        unsafe {
+            let vtbl = &*(*(handler as *const *const IComponentHandlerVtbl));
+            assert_eq!((vtbl.restart_component)(handler, flags), K_RESULT_OK);
+        }
+    }
+
     fn note(&self, call: &str) {
+        if self.quiet.load(Ordering::Relaxed) {
+            return;
+        }
         self.log.lock().unwrap().push(call.to_string());
     }
 
@@ -219,6 +243,7 @@ struct FakeObj {
     processor: *const IAudioProcessorVtbl,
     controller: *const IEditControllerVtbl,
     connection: *const IConnectionPointVtbl,
+    midi_mapping: *const IMidiMappingVtbl,
     role: Role,
     state: Arc<FakeState>,
 }
@@ -226,6 +251,7 @@ struct FakeObj {
 const PROCESSOR_OFFSET: usize = std::mem::offset_of!(FakeObj, processor);
 const CONTROLLER_OFFSET: usize = std::mem::offset_of!(FakeObj, controller);
 const CONNECTION_OFFSET: usize = std::mem::offset_of!(FakeObj, connection);
+const MIDI_MAPPING_OFFSET: usize = std::mem::offset_of!(FakeObj, midi_mapping);
 
 unsafe fn obj<'a>(this: *mut c_void, offset: usize) -> &'a FakeObj {
     &*((this as *mut u8).sub(offset) as *const FakeObj)
@@ -255,6 +281,7 @@ fn new_obj(state: &Arc<FakeState>, role: Role) -> *mut c_void {
         processor: &PROCESSOR_VTBL,
         controller: &CONTROLLER_VTBL,
         connection: &CONNECTION_VTBL,
+        midi_mapping: &MIDI_MAPPING_VTBL,
         role,
         state: state.clone(),
     });
@@ -303,6 +330,8 @@ unsafe fn query(
         Some(field(CONTROLLER_OFFSET))
     } else if want == IID_ICONNECTION_POINT && o.state.split {
         Some(field(CONNECTION_OFFSET))
+    } else if want == IID_IMIDI_MAPPING && o.has_controller() {
+        Some(field(MIDI_MAPPING_OFFSET))
     } else {
         None
     };
@@ -340,6 +369,33 @@ unknown_fns!(comp_qi, comp_add_ref, comp_release, 0);
 unknown_fns!(proc_qi, proc_add_ref, proc_release, PROCESSOR_OFFSET);
 unknown_fns!(ctrl_qi, ctrl_add_ref, ctrl_release, CONTROLLER_OFFSET);
 unknown_fns!(conn_qi, conn_add_ref, conn_release, CONNECTION_OFFSET);
+unknown_fns!(mm_qi, mm_add_ref, mm_release, MIDI_MAPPING_OFFSET);
+
+// ---- IMidiMapping -------------------------------------------------------
+
+unsafe extern "C" fn mm_assignment(
+    this: *mut c_void,
+    bus: i32,
+    channel: i16,
+    controller: i16,
+    id: *mut u32,
+) -> TResult {
+    let state = &obj(this, MIDI_MAPPING_OFFSET).state;
+    state.note("controller.getMidiControllerAssignment");
+    match *state.pitch_bend_param.lock().unwrap() {
+        Some(param) if (bus, channel, controller) == (0, 0, CTRL_NUMBER_PITCH_BEND) => {
+            *id = param;
+            K_RESULT_TRUE
+        }
+        _ => K_RESULT_FALSE,
+    }
+}
+static MIDI_MAPPING_VTBL: IMidiMappingVtbl = IMidiMappingVtbl {
+    query_interface: mm_qi,
+    add_ref: mm_add_ref,
+    release: mm_release,
+    get_midi_controller_assignment: mm_assignment,
+};
 
 /// Everything `stream` (a host `IBStream`) holds, from its start.
 unsafe fn read_stream(stream: *mut c_void) -> Vec<u8> {
@@ -546,8 +602,11 @@ unsafe extern "C" fn proc_can_process(this: *mut c_void, size: i32) -> TResult {
         K_RESULT_FALSE
     }
 }
-unsafe extern "C" fn proc_latency(_: *mut c_void) -> u32 {
-    0
+unsafe extern "C" fn proc_latency(this: *mut c_void) -> u32 {
+    obj(this, PROCESSOR_OFFSET)
+        .state
+        .latency
+        .load(Ordering::SeqCst)
 }
 unsafe extern "C" fn proc_setup(this: *mut c_void, setup: *mut ProcessSetup) -> TResult {
     let state = &obj(this, PROCESSOR_OFFSET).state;
@@ -562,9 +621,13 @@ unsafe extern "C" fn proc_setup(this: *mut c_void, setup: *mut ProcessSetup) -> 
     }
 }
 unsafe extern "C" fn proc_set_processing(this: *mut c_void, on: TBool) -> TResult {
-    obj(this, PROCESSOR_OFFSET)
-        .state
-        .call(&format!("processor.setProcessing({on})"))
+    // Static names: the audio thread makes this call (a suspend), and a
+    // quiet fake allocates nothing.
+    obj(this, PROCESSOR_OFFSET).state.call(if on != 0 {
+        "processor.setProcessing(1)"
+    } else {
+        "processor.setProcessing(0)"
+    })
 }
 /// Applies the block's parameter changes the way a plugin whose state is
 /// its parameters does: the last point of a queue becomes the state
@@ -573,6 +636,10 @@ unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> 
     let state = &obj(this, PROCESSOR_OFFSET).state;
     if state.quiet.load(Ordering::Relaxed) {
         return 0;
+    }
+    let flags = state.restart_in_process.swap(0, Ordering::SeqCst);
+    if flags != 0 {
+        state.request_restart(flags);
     }
     {
         let d = &*data;
@@ -718,23 +785,23 @@ unsafe extern "C" fn ctrl_get_state(this: *mut c_void, stream: *mut c_void) -> T
     write_stream(stream, &state.controller_state.lock().unwrap());
     r
 }
-unsafe extern "C" fn ctrl_param_count(_: *mut c_void) -> i32 {
-    PARAM_IDS.len() as i32
+unsafe extern "C" fn ctrl_param_count(this: *mut c_void) -> i32 {
+    PARAM_IDS.len() as i32 + ctrl_state(this).extra_param.load(Ordering::SeqCst) as i32
 }
 unsafe extern "C" fn ctrl_param_info(
-    _: *mut c_void,
+    this: *mut c_void,
     index: i32,
     info: *mut ParameterInfo,
 ) -> TResult {
-    let Some(&id) = PARAM_IDS.get(index as usize) else {
-        return K_INVALID_ARGUMENT;
+    let state = ctrl_state(this);
+    let id = match PARAM_IDS.get(index as usize) {
+        Some(&id) => id,
+        None if index == 2 && state.extra_param.load(Ordering::SeqCst) => 300,
+        None => return K_INVALID_ARGUMENT,
     };
     (*info).id = id;
-    for (slot, c) in (*info)
-        .title
-        .iter_mut()
-        .zip(format!("Param {index}").encode_utf16())
-    {
+    let title = format!("Param {index}{}", state.title_suffix.lock().unwrap());
+    for (slot, c) in (*info).title.iter_mut().zip(title.encode_utf16()) {
         *slot = c;
     }
     (*info).default_normalized_value = 0.5;

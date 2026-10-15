@@ -74,7 +74,7 @@ impl Vst3Effect {
         params: ParamMirror,
     ) -> Self {
         let param_count = param_ids.len();
-        let buses = BusBuffers::new(&core.plan, max_block);
+        let buses = BusBuffers::new(&core.plan(), max_block);
         Vst3Effect {
             gui,
             core,
@@ -107,6 +107,13 @@ impl Vst3Effect {
     }
 
     fn flush_pending_params(&mut self) {
+        if !self.may_call_plugin() {
+            // Suspended for a restart: nothing reaches the plugin; the values
+            // stay pending for the block after it resumes.
+            let request = self.core.param_delivery.requested();
+            self.core.param_delivery.acknowledge(request);
+            return;
+        }
         flush_params(
             &self.core,
             &mut self.param_changes,
@@ -118,9 +125,27 @@ impl Vst3Effect {
         );
     }
 
+    /// Whether this half may call into the plugin now: the restart
+    /// handshake's gate (which stops processing here for a suspend, and
+    /// installs a finished restart's buses, `plugin_restart::
+    /// RestartHandshake::audio_gate`), then the lifecycle. First thing on
+    /// every path into the plugin.
+    fn may_call_plugin(&mut self) -> bool {
+        let buses = &mut self.buses;
+        let core = &self.core;
+        core.restart.audio_gate(
+            || core.stop_processing_here(),
+            |handoff| {
+                if let Some(new) = handoff.buses.as_mut() {
+                    std::mem::swap(buses, new);
+                }
+            },
+        ) && core.may_call_plugin()
+    }
+
     /// Whether the plugin has a sidechain input the slot's source feeds.
     pub fn has_sidechain_port(&self) -> bool {
-        self.core.plan.sidechain > 0
+        self.buses.plan().sidechain > 0
     }
 
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
@@ -162,10 +187,10 @@ impl Effect for Vst3Effect {
         if channels == 0 {
             return;
         }
-        // Inactive after a refused reactivation: the input passes dry and
-        // nothing is queued, delivered or committed.
+        // Suspended for a restart, or inactive after a refused one: the
+        // input passes dry and nothing is queued, delivered or committed.
         let delivery_request = self.core.param_delivery.requested();
-        if !self.core.may_call_plugin() {
+        if !self.may_call_plugin() {
             self.core.param_delivery.acknowledge(delivery_request);
             return;
         }

@@ -578,7 +578,9 @@ impl TrackHandle {
         };
         let report = self.with_native_gui_mut(|gui| gui.service_restart(&ctx))??;
         let latency = match report {
-            RestartReport::Restarted { latency, .. } => latency,
+            RestartReport::Restarted { latency, .. } | RestartReport::Reloaded { latency, .. } => {
+                latency
+            }
             RestartReport::Refused { .. } => 0,
             RestartReport::GaveUp => return Some(report),
         };

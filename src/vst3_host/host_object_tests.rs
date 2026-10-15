@@ -593,7 +593,9 @@ fn synthetic_gui(
         last_size: None,
         last_applied_size: None,
         last_latency_query: None,
-        latency_dirty: false,
+        name: "Test VST3".to_string(),
+        restart_limiter: Default::default(),
+        acknowledged_restart_bits: 0,
         readouts,
         core: None,
     })
@@ -957,21 +959,6 @@ fn push_param_changes_sends_only_moved_params_and_records_them() {
     assert_eq!(params.delivered(1), Some(0.4));
     push_param_changes(&mut changes, &[10, 11], &params, &mut in_flight);
     assert!(changes.queues.is_empty(), "nothing moved since");
-}
-
-/// `restartComponent(kLatencyChanged)` makes the next `latency_if_due`
-/// re-query right away, even with the editor closed (no `pump`).
-#[test]
-fn latency_changed_restart_requeries_without_waiting_for_the_poll() {
-    let mut gui = synthetic_gui(vec![], vec![], None);
-    assert_eq!(gui.latency_if_due(), Some(0), "the first call queries");
-    assert_eq!(gui.latency_if_due(), None, "not due again yet");
-    unsafe {
-        let vtbl = &*(*(gui.host_handler_ptr as *const *const IComponentHandlerVtbl));
-        (vtbl.restart_component)(gui.host_handler_ptr, RESTART_LATENCY_CHANGED);
-    }
-    assert_eq!(gui.latency_if_due(), Some(0), "the restart forces a query");
-    assert_eq!(gui.latency_if_due(), None, "and clears once served");
 }
 
 /// `IComponentHandler2::setDirty(true)`, reached through the handler's
@@ -1442,15 +1429,16 @@ fn fake_core() -> (Arc<Vst3Core>, &'static FakeProcessor) {
         vtbl: &FAKE_COMPONENT_VTBL,
     }));
     let lib = libloading::os::unix::Library::this();
-    let core = Arc::new(Vst3Core {
-        component_obj: component as *mut FakeComponent as *mut c_void,
-        processor_obj: processor as *const FakeProcessor as *mut c_void,
-        processor_vtbl: &FAKE_PROCESSOR_VTBL,
-        plan: BusPlan::stereo_effect(),
-        lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
-        param_delivery: Default::default(),
-        _lib: Arc::new(LeakedLibrary::new(lib)),
-    });
+    let core = Arc::new(Vst3Core::new(
+        component as *mut FakeComponent as *mut c_void,
+        processor as *const FakeProcessor as *mut c_void,
+        &FAKE_PROCESSOR_VTBL,
+        BusPlan::stereo_effect(),
+        BusKind::Audio,
+        48_000,
+        64,
+        Arc::new(LeakedLibrary::new(lib)),
+    ));
     (core, processor)
 }
 
@@ -1488,7 +1476,6 @@ fn a_vst3_instrument_block_carries_its_notes_or_an_empty_list() {
             Vec::new(),
             ParamMirror::new(Vec::new()),
             Vec::new(),
-            None,
         );
         instrument.note_on(60, 100);
         let mut buffer = vec![0.0f32; 64 * 2];
@@ -1772,12 +1759,12 @@ fn null_arguments_to_host_objects_are_refused() {
 }
 
 /// `restartComponent` from another thread ORs its flags into the bitmask
-/// and asks for attention; `service_restart` then drains it and keeps
-/// today's behaviour (a latency re-query).
+/// and asks for attention; `service_restart` then drains it. With no
+/// plugin behind this GUI no cycle can run (the fake-plugin tests in
+/// `restart_tests.rs` cover the cycle itself).
 #[test]
 fn a_restart_from_another_thread_sets_its_bits_and_is_served() {
     let mut gui = synthetic_gui(vec![], vec![], None);
-    assert_eq!(gui.latency_if_due(), Some(0), "the first call queries");
     let handler = gui.host_handler_ptr as usize;
     std::thread::spawn(move || {
         let handler = handler as *mut c_void;
@@ -1801,7 +1788,6 @@ fn a_restart_from_another_thread_sets_its_bits_and_is_served() {
     };
     assert!(gui.service_restart(&ctx).is_none());
     assert_eq!(h.restart_flags.load(Ordering::Relaxed), 0, "drained");
-    assert_eq!(gui.latency_if_due(), Some(0), "the restart forces a query");
 }
 
 /// `IHostApplication` answers `IPlugInterfaceSupport` with exactly the

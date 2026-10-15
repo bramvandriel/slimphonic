@@ -10,8 +10,8 @@ use crate::audio_backend::fake::{FakeBackend, FakeDriver};
 use crate::effects::{EffectSlot, EffectSource};
 use crate::plugin_gui::RestartReport;
 use crate::plugin_readouts::ATTENTION_RESTART;
+use crate::plugin_restart::test_support::{assert_one_gap, Pump};
 use std::sync::atomic::AtomicUsize;
-use std::sync::Mutex;
 
 /// The engine's block in these tests; the fakes are activated for it.
 const BLOCK: usize = 256;
@@ -67,93 +67,6 @@ fn no_bad_calls(state: &FakeState) {
         0,
         "stop_processing is [audio-thread]"
     );
-}
-
-/// Pumps engine blocks on its own thread, standing in for the audio
-/// thread, recording each block's first left sample, until dropped.
-struct Pump {
-    levels: Arc<Mutex<Vec<f32>>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Pump {
-    fn start(driver: FakeDriver) -> Self {
-        let levels = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let (levels, stop) = (levels.clone(), stop.clone());
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    assert!(driver.pump(BLOCK));
-                    levels.lock_ignore_poison().push(driver.output()[0]);
-                    std::thread::sleep(std::time::Duration::from_micros(300));
-                }
-            })
-        };
-        Self {
-            levels,
-            stop,
-            thread: Some(thread),
-        }
-    }
-
-    fn blocks(&self) -> usize {
-        self.levels.lock_ignore_poison().len()
-    }
-
-    /// Waits until `n` more blocks have been rendered.
-    fn wait_blocks(&self, n: usize) {
-        let target = self.blocks() + n;
-        while self.blocks() < target {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-
-    fn finish(mut self) -> Vec<f32> {
-        self.stop.store(true, Ordering::Relaxed);
-        self.thread
-            .take()
-            .unwrap()
-            .join()
-            .expect("the pump ran clean");
-        self.levels.lock_ignore_poison().clone()
-    }
-}
-
-impl Drop for Pump {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-/// `levels` is `normal`, then (for at least one block) `during`, then
-/// `normal` again to the end, with nothing else anywhere.
-fn assert_one_gap(levels: &[f32], normal: f32, during: f32) {
-    let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
-    let shape: Vec<char> = levels
-        .iter()
-        .skip(2) // the faders' first-block ramps
-        .map(|&l| {
-            if close(l, normal) {
-                'n'
-            } else if close(l, during) {
-                'g'
-            } else {
-                panic!("level {l} is neither {normal} nor {during}: {levels:?}")
-            }
-        })
-        .collect();
-    let shape: String = shape.into_iter().collect();
-    let trimmed = shape.trim_start_matches('n').trim_end_matches('n');
-    assert!(
-        !trimmed.is_empty() && trimmed.chars().all(|c| c == 'g'),
-        "one gap, then back to normal: {shape}"
-    );
-    assert!(shape.ends_with('n'), "resumed: {shape}");
 }
 
 /// An app on the fake backend with one track: the fake instrument (no

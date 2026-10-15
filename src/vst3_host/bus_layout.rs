@@ -9,7 +9,8 @@
 //! second input when that is an aux bus, fed from the slot's sidechain
 //! source like CLAP's port; every other bus is switched off and gets
 //! silence (inputs, re-zeroed each block: a plugin may write into them) or
-//! scratch (outputs). Buffers are sized at load/reactivate on the main
+//! scratch (outputs). Buffers are sized at load, or by a restart after
+//! `kIoChanged` (`restart.rs`, handed over through its mailbox), on the main
 //! thread, never in `process`.
 
 use super::*;
@@ -39,9 +40,20 @@ pub(super) struct BusPlan {
     pub(super) event_out: u32,
     /// Whether the plugin accepted our `setBusArrangements`.
     pub(super) arrangement_accepted: bool,
+    /// Event input 0 is switched on (`activate_buses`).
+    pub(super) event_in_on: bool,
 }
 
 impl BusPlan {
+    /// Whether the input bus of `kind` gets fed: an effect's main audio
+    /// input, or an instrument's event input.
+    pub(super) fn has_input(&self, kind: BusKind) -> bool {
+        match kind {
+            BusKind::Audio => self.main_in > 0,
+            BusKind::Event => self.event_in_on,
+        }
+    }
+
     /// A stereo effect with no other buses: the plan hand-built cores in
     /// tests use.
     #[cfg(test)]
@@ -248,6 +260,7 @@ pub(super) unsafe fn negotiate(
         event_in: event_in as u32,
         event_out: event_out as u32,
         arrangement_accepted: accepted,
+        event_in_on: false,
     })
 }
 
@@ -255,7 +268,7 @@ pub(super) unsafe fn negotiate(
 /// has not): the main output, the main input and sidechain the host can
 /// feed, event input 0; everything else off. A refused main output fails
 /// the load; a refused input just stays unfed (it gets silence). Returns
-/// whether the event input is on.
+/// whether the event input is on (also kept in `plan.event_in_on`).
 pub(super) unsafe fn activate_buses(
     component_obj: *mut c_void,
     plan: &mut BusPlan,
@@ -288,6 +301,7 @@ pub(super) unsafe fn activate_buses(
             event_in_on = ok;
         }
     }
+    plan.event_in_on = event_in_on;
     for index in 0..plan.event_out as usize {
         set(MEDIA_TYPE_EVENT, BUS_DIRECTION_OUTPUT, index, false);
     }
@@ -363,6 +377,11 @@ impl BusBuffers {
             in_first,
             out_first,
         }
+    }
+
+    /// The plan these buffers were built for.
+    pub(super) fn plan(&self) -> &BusPlan {
+        &self.plan
     }
 
     /// Start of a block of `frames`: every input is silent again (a plugin

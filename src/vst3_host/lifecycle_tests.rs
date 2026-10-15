@@ -26,7 +26,6 @@ pub(super) fn fake_instrument(state: &Arc<FakeState>) -> (Vst3Instrument, Box<Vs
         parts.param_ids,
         parts.params,
         Vec::new(),
-        None,
     );
     (instrument, parts.gui)
 }

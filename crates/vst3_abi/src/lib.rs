@@ -676,17 +676,34 @@ pub struct IRunLoop {
 pub const IID_ICOMPONENT_HANDLER: TUid = tuid(0x93A0BEA3, 0x0BD045DB, 0x8E890B0C, 0xC1E46AC6);
 pub const IID_ICOMPONENT_HANDLER2: TUid = tuid(0xF040B4B3, 0xA36045EC, 0xABCDC045, 0xB4D5A2CC);
 
-/// `RestartFlags::kReloadComponent`.
+// `RestartFlags` (`ivsteditcontroller.h`), every one; see
+// `vst3_host/restart.rs` for what the host does with each.
+/// `kReloadComponent`: reload the plugin (this host: in place, a cycle
+/// plus a state round trip).
 pub const RESTART_RELOAD_COMPONENT: i32 = 1 << 0;
-/// `RestartFlags::kIoChanged`.
+/// `kIoChanged`: the bus configuration or count changed.
 pub const RESTART_IO_CHANGED: i32 = 1 << 1;
-/// `RestartFlags::kPrefetchableSupportChanged`.
-pub const RESTART_PREFETCHABLE_SUPPORT_CHANGED: i32 = 1 << 7;
-/// `RestartFlags::kParamValuesChanged`: re-read every parameter's value.
+/// `kParamValuesChanged`: re-read every parameter's value.
 pub const RESTART_PARAM_VALUES_CHANGED: i32 = 1 << 2;
-/// `RestartFlags::kLatencyChanged`: `IAudioProcessor::getLatencySamples`
-/// changed; `refresh_latency_caches` re-runs compensation for this.
+/// `kLatencyChanged`: `getLatencySamples` changes once reactivated.
 pub const RESTART_LATENCY_CHANGED: i32 = 1 << 3;
+/// `kParamTitlesChanged`: titles, defaults, step counts or flags.
+pub const RESTART_PARAM_TITLES_CHANGED: i32 = 1 << 4;
+/// `kMidiCCAssignmentChanged`: rebuild the MIDI-CC to parameter mapping.
+pub const RESTART_MIDI_CC_ASSIGNMENT_CHANGED: i32 = 1 << 5;
+/// `kNoteExpressionChanged`.
+pub const RESTART_NOTE_EXPRESSION_CHANGED: i32 = 1 << 6;
+/// `kIoTitlesChanged`: bus titles.
+pub const RESTART_IO_TITLES_CHANGED: i32 = 1 << 7;
+/// `kPrefetchableSupportChanged`: needs a deactivate/activate cycle.
+pub const RESTART_PREFETCHABLE_SUPPORT_CHANGED: i32 = 1 << 8;
+/// `kRoutingInfoChanged`.
+pub const RESTART_ROUTING_INFO_CHANGED: i32 = 1 << 9;
+/// `kKeyswitchChanged`.
+pub const RESTART_KEYSWITCH_CHANGED: i32 = 1 << 10;
+/// `kParamIDMappingChanged`: the parameter ids changed (raised from a
+/// state load).
+pub const RESTART_PARAM_ID_MAPPING_CHANGED: i32 = 1 << 11;
 
 #[repr(C)]
 pub struct IComponentHandlerVtbl {
@@ -911,6 +928,35 @@ mod plugin_factory2_tests {
         assert_eq!(std::mem::size_of::<Event>(), 48);
         assert_eq!(std::mem::size_of::<NoteOnEvent>(), 20);
         assert_eq!(std::mem::size_of::<NoteOffEvent>(), 16);
+    }
+}
+
+#[cfg(test)]
+mod restart_flag_tests {
+    use super::*;
+
+    /// `RestartFlags` in `ivsteditcontroller.h`'s order, one bit each
+    /// (`kPrefetchableSupportChanged` was once bound to `kIoTitlesChanged`'s
+    /// bit).
+    #[test]
+    fn restart_flags_match_the_header() {
+        let in_order = [
+            RESTART_RELOAD_COMPONENT,
+            RESTART_IO_CHANGED,
+            RESTART_PARAM_VALUES_CHANGED,
+            RESTART_LATENCY_CHANGED,
+            RESTART_PARAM_TITLES_CHANGED,
+            RESTART_MIDI_CC_ASSIGNMENT_CHANGED,
+            RESTART_NOTE_EXPRESSION_CHANGED,
+            RESTART_IO_TITLES_CHANGED,
+            RESTART_PREFETCHABLE_SUPPORT_CHANGED,
+            RESTART_ROUTING_INFO_CHANGED,
+            RESTART_KEYSWITCH_CHANGED,
+            RESTART_PARAM_ID_MAPPING_CHANGED,
+        ];
+        for (bit, flag) in in_order.into_iter().enumerate() {
+            assert_eq!(flag, 1 << bit);
+        }
     }
 }
 

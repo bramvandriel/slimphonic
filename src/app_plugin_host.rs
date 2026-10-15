@@ -53,7 +53,7 @@ fn service_slot(
 /// instrument (silent).
 fn restart_status(name: &str, report: RestartReport, effect: bool) -> Option<String> {
     match report {
-        RestartReport::Restarted { .. } => None,
+        RestartReport::Restarted { .. } | RestartReport::Reloaded { .. } => None,
         RestartReport::Refused { .. } => Some(format!(
             "{name} refused to restart and is {} until reloaded.",
             if effect { "bypassed" } else { "silent" }
@@ -68,12 +68,13 @@ fn restart_status(name: &str, report: RestartReport, effect: bool) -> Option<Str
 pub(crate) const RESTART_NOTICE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The status line for plugins that restarted fine this frame (`names`,
-/// in order), `None` for none.
-fn restarted_status(names: &[String]) -> Option<String> {
+/// in order, each with its verb: "restarted", or "reloaded" for a VST3
+/// `kReloadComponent`), `None` for none.
+fn restarted_status(names: &[(String, &str)]) -> Option<String> {
     match names {
         [] => None,
-        [name] => Some(format!("{name} restarted.")),
-        [name, rest @ ..] => Some(format!(
+        [(name, verb)] => Some(format!("{name} {verb}.")),
+        [(name, _), rest @ ..] => Some(format!(
             "{name} and {} other plugin{} restarted.",
             rest.len(),
             if rest.len() == 1 { "" } else { "s" }
@@ -185,9 +186,13 @@ impl SlimphonicApp {
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
+            let verb = match report {
+                RestartReport::Reloaded { .. } => "reloaded",
+                _ => "restarted",
+            };
             match restart_status(&name, report, effect) {
                 Some(status) => problem = Some(status),
-                None => restarted.push(name),
+                None => restarted.push((name, verb)),
             }
         }
         let now = std::time::Instant::now();

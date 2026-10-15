@@ -18,29 +18,9 @@ pub fn instantiate_instrument(
         let has_event_in = loaded.has_input;
         let param_cells: Vec<crate::effects::ParamCell> =
             loaded.controls.iter().map(|c| c.cell()).collect();
-
-        // Pitch bend: VST3 has no raw-MIDI event, so ask `IMidiMapping`
-        // which `ParamID` (if any) is driven by `kPitchBend`. `None` makes
-        // `pitch_bend` a no-op.
-        let mut pitch_bend_param_id: Option<u32> = None;
-        if let Some(controller_obj) = loaded.controller {
-            if let Some(midi_mapping) = qi(controller_obj, &IID_IMIDI_MAPPING) {
-                let midi_mapping_vtbl = &*(*(midi_mapping as *const *const IMidiMappingVtbl));
-                let mut id: u32 = 0;
-                if (midi_mapping_vtbl.get_midi_controller_assignment)(
-                    midi_mapping,
-                    0,
-                    0,
-                    CTRL_NUMBER_PITCH_BEND,
-                    &mut id,
-                ) == K_RESULT_TRUE
-                {
-                    pitch_bend_param_id = Some(id);
-                }
-                release(midi_mapping);
-            }
-        }
-
+        // Pitch bend: VST3 has no raw-MIDI event, so `finish` asks
+        // `IMidiMapping` which `ParamID` (if any) `kPitchBend` drives, kept
+        // on the core (`kMidiCCAssignmentChanged` asks again).
         let parts = loaded.finish(sample_rate, max_block);
         let instrument = Vst3Instrument::assemble(
             parts.core,
@@ -51,7 +31,6 @@ pub fn instantiate_instrument(
             parts.param_ids,
             parts.params,
             param_cells,
-            pitch_bend_param_id,
         );
         Ok((Box::new(instrument) as Box<dyn Instrument>, parts.controls))
     }
@@ -87,8 +66,6 @@ pub struct Vst3Instrument {
     /// each. VST3 has no choke event, so a release tail can still ring
     /// briefly after `reset`.
     held_notes: Vec<u8>,
-    /// The `ParamID` `IMidiMapping` named for `kPitchBend`, if any.
-    pitch_bend_param_id: Option<u32>,
     /// The latest pitch-bend value (normalized, 0.5 = center) since the
     /// last `render`; last write in a block wins.
     pending_pitch_bend: Option<f64>,
@@ -108,10 +85,9 @@ impl Vst3Instrument {
         param_ids: Vec<u32>,
         params: ParamMirror,
         param_cells: Vec<crate::effects::ParamCell>,
-        pitch_bend_param_id: Option<u32>,
     ) -> Self {
         let param_count = param_ids.len();
-        let core_plan = core.plan.clone();
+        let core_plan = core.plan();
         Vst3Instrument {
             gui,
             core,
@@ -136,7 +112,6 @@ impl Vst3Instrument {
             }),
             pending_notes: Vec::with_capacity(NOTE_HEADROOM),
             held_notes: Vec::with_capacity(NOTE_HEADROOM),
-            pitch_bend_param_id,
             pending_pitch_bend: None,
         }
     }
@@ -153,6 +128,13 @@ impl Vst3Instrument {
     }
 
     fn flush_pending_params(&mut self) {
+        if !self.may_call_plugin() {
+            // Suspended for a restart: nothing reaches the plugin; the values
+            // stay pending for the block after it resumes.
+            let request = self.core.param_delivery.requested();
+            self.core.param_delivery.acknowledge(request);
+            return;
+        }
         flush_params(
             &self.core,
             &mut self.param_changes,
@@ -162,6 +144,23 @@ impl Vst3Instrument {
             &mut self.in_flight,
             self.sample_rate,
         );
+    }
+
+    /// See `Vst3Effect::may_call_plugin`; a restart also says whether the
+    /// event input is on.
+    fn may_call_plugin(&mut self) -> bool {
+        let buses = &mut self.buses;
+        let has_event_in = &mut self.has_event_in;
+        let core = &self.core;
+        core.restart.audio_gate(
+            || core.stop_processing_here(),
+            |handoff| {
+                if let Some(new) = handoff.buses.as_mut() {
+                    std::mem::swap(buses, new);
+                }
+                *has_event_in = handoff.has_input;
+            },
+        ) && core.may_call_plugin()
     }
 
     fn queue_note(&mut self, offset: u32, note: u8, velocity: u8, is_on: bool) {
@@ -218,7 +217,7 @@ impl Instrument for Vst3Instrument {
     }
 
     fn pitch_bend(&mut self, value_14bit: u16) {
-        if self.pitch_bend_param_id.is_some() {
+        if self.core.pitch_bend_param().is_some() {
             self.pending_pitch_bend = Some(value_14bit.min(0x3FFF) as f64 / 0x3FFF as f64);
         }
     }
@@ -239,10 +238,10 @@ impl Instrument for Vst3Instrument {
         if out_channels == 0 {
             return;
         }
-        // Inactive after a refused reactivation: silent, and what was
-        // queued for it is dropped rather than piling up.
+        // Suspended for a restart, or inactive after a refused one: silent,
+        // and what was queued for it is dropped rather than piling up.
         let delivery_request = self.core.param_delivery.requested();
-        if !self.core.may_call_plugin() {
+        if !self.may_call_plugin() {
             self.core.param_delivery.acknowledge(delivery_request);
             self.pending_notes.clear();
             self.pending_pitch_bend = None;
@@ -260,7 +259,8 @@ impl Instrument for Vst3Instrument {
             &mut self.in_flight,
         );
         // Pitch bend rides the same parameter queue on the mapped `ParamID`.
-        if let (Some(id), Some(value)) = (self.pitch_bend_param_id, self.pending_pitch_bend.take())
+        if let (Some(id), Some(value)) =
+            (self.core.pitch_bend_param(), self.pending_pitch_bend.take())
         {
             self.param_changes.queues.push(ParamValueQueueObj {
                 vtbl: &PARAM_VALUE_QUEUE_VTBL,
@@ -341,7 +341,7 @@ impl Instrument for Vst3Instrument {
     fn reset(&mut self) {
         // No note-offs into a plugin that isn't processing; a later
         // activation starts clean anyway.
-        if !self.core.may_call_plugin() {
+        if !self.may_call_plugin() {
             self.held_notes.clear();
             self.pending_notes.clear();
             return;

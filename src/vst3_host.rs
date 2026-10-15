@@ -30,6 +30,11 @@
 //!   forwarding into the view, no `IContextMenu`, no content-scale
 //!   handling beyond querying it (Linux/X11 view coordinates are
 //!   already physical pixels, unlike Windows).
+//! - `restartComponent`, every flag (`restart.rs`): latency, I/O,
+//!   prefetch and reload changes cycle the plugin on the suspend handshake
+//!   CLAP's restart uses (`plugin_restart`), a reload in place with a state
+//!   round trip; the parameter, MIDI-mapping and title flags are handled on
+//!   the main thread with no cycle.
 //! - Project save/load persists component and controller state
 //!   (`Vst3SavedState`), read on the main thread through `Vst3Gui`.
 //! - The plugin instance itself is a `Vst3Core`, shared by the audio half
@@ -62,6 +67,7 @@ mod instrument;
 mod load;
 mod plugin_core;
 mod process_objects;
+mod restart;
 mod scan;
 
 use bus_layout::*;
@@ -72,6 +78,7 @@ pub use instrument::*;
 use load::*;
 pub(crate) use plugin_core::*;
 use process_objects::*;
+use restart::*;
 pub use scan::*;
 
 // Library loading is Linux-only (`libloading::os::unix`): `ModuleEntry`

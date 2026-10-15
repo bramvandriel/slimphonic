@@ -45,9 +45,12 @@ pub(crate) struct Vst3Gui {
     pub(super) last_applied_size: Option<(u32, u32)>,
     /// When `getLatencySamples` last ran; see `latency_if_due`.
     pub(super) last_latency_query: Option<std::time::Instant>,
-    /// `restartComponent(kLatencyChanged)` arrived; `latency_if_due`
-    /// re-queries on its next call instead of waiting for the poll.
-    pub(super) latency_dirty: bool,
+    /// The plugin's name, for log lines.
+    pub(super) name: String,
+    /// `restartComponent` cycles this instance has had (`plugin_restart`).
+    pub(super) restart_limiter: crate::plugin_restart::RestartLimiter,
+    /// The no-consumer restart flags already logged once (`restart.rs`).
+    pub(super) acknowledged_restart_bits: i32,
     /// The controller's `ChannelContext::IInfoListener`, if it has one
     /// (our own reference, released in `Drop`), and the track info last
     /// passed to it; see `set_track_info`.
@@ -196,9 +199,8 @@ impl Vst3Gui {
     /// plugin) with the plugin's own dirty signal ignored: the handler
     /// checks the flag when `setDirty` and `performEdit` arrive, so a
     /// signal the load raised never counts. Edits already queued are
-    /// drained before it clears. Nothing calls it yet (the state loads
-    /// today run in `load.rs` before the handler is installed); V2 does.
-    #[allow(dead_code)]
+    /// drained before it clears. A reload's state round trip runs in it
+    /// (`restart.rs`); a load's own state goes in before this GUI exists.
     pub(crate) fn while_host_loads_state<R>(&mut self, load: impl FnOnce(&mut Self) -> R) -> R {
         let readouts = self.readouts.clone();
         readouts.while_host_loads_state(|| {
@@ -210,24 +212,14 @@ impl Vst3Gui {
     }
 
     /// Editor -> host, the eager path: drains `HostComponentHandlerObj`'s
-    /// edit queue and restart flags (written from any thread), applying
-    /// each edit to the matching control (by `ParamID`) or, for
-    /// `restartComponent(kParamValuesChanged)` or a queue that overflowed,
-    /// re-reading every control fresh from the controller. See
+    /// edit queue (written from any thread), applying each edit to the
+    /// matching control (by `ParamID`) or, for a queue that overflowed,
+    /// re-reading every control fresh from the controller. The restart
+    /// flags are `service_restart`'s (`restart.rs`). See
     /// `plans/20260920.Vst3Gui.md`'s "Parameters, both directions".
-    unsafe fn apply_pending_component_edits(&mut self) {
+    pub(super) unsafe fn apply_pending_component_edits(&mut self) {
         let handler = &*(self.host_handler_ptr as *const HostComponentHandlerObj);
-        let flags = handler
-            .restart_flags
-            .swap(0, std::sync::atomic::Ordering::AcqRel);
-        let mut resync_all = flags & RESTART_PARAM_VALUES_CHANGED != 0;
-        // TODO(restart): the spec asks the host to deactivate and
-        // reactivate the component for a latency change; this only
-        // re-queries it (and so re-applies compensation). Full restart
-        // handling is its own piece of work.
-        if flags & RESTART_LATENCY_CHANGED != 0 {
-            self.latency_dirty = true;
-        }
+        let mut resync_all = false;
         // Bounded, so a plugin pushing as fast as it is drained cannot
         // hold the GUI thread here.
         for _ in 0..2 * EDIT_CAPACITY {
@@ -264,15 +256,26 @@ impl Vst3Gui {
             resync_all = true;
         }
         if resync_all {
-            if let Some(controller) = self.controller_obj {
-                let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
-                for (index, &id) in self.param_ids.iter().enumerate() {
-                    let v = (controller_vtbl.get_param_normalized)(controller, id) as f32;
-                    self.controls[index].value.set(v);
-                    self.last_synced[index] = v;
-                    self.controller_seen[index] = v;
-                }
+            self.resync_all_from_controller();
+        }
+    }
+
+    /// Every control re-read from the controller (`kParamValuesChanged`,
+    /// a reload, a lost edit). A non-finite answer keeps the control.
+    pub(super) unsafe fn resync_all_from_controller(&mut self) {
+        let Some(controller) = self.controller_obj else {
+            return;
+        };
+        let controller_vtbl = &*(*(controller as *const *const IEditControllerVtbl));
+        for (index, &id) in self.param_ids.iter().enumerate() {
+            let v = (controller_vtbl.get_param_normalized)(controller, id) as f32;
+            if !v.is_finite() {
+                continue;
             }
+            let v = v.clamp(0.0, 1.0);
+            self.controls[index].value.set(v);
+            self.last_synced[index] = v;
+            self.controller_seen[index] = v;
         }
     }
 
@@ -418,21 +421,22 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
 
     fn query_latency(&mut self) -> u32 {
         self.last_latency_query = Some(std::time::Instant::now());
-        self.latency_dirty = false;
         let Some(core) = &self.core else {
             return 0;
         };
         unsafe { ((*core.processor_vtbl).get_latency_samples)(core.processor_obj) }
     }
 
+    /// A `kLatencyChanged` goes through a restart cycle (`restart.rs`),
+    /// which re-queries; this is the poll for plugins that never say.
     fn latency_if_due(&mut self) -> Option<u32> {
-        // `pump` only runs while the editor is open; a `restartComponent`
-        // can arrive at any time, so drain the handler here too.
+        // `pump` only runs while the editor is open; edits can arrive at
+        // any time, so drain the handler here too.
         unsafe { self.apply_pending_component_edits() };
         let due = self
             .last_latency_query
             .is_none_or(|at| at.elapsed() >= LATENCY_POLL_INTERVAL);
-        (self.latency_dirty || due).then(|| self.query_latency())
+        due.then(|| self.query_latency())
     }
 
     fn set_size(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
@@ -485,16 +489,13 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         }
     }
 
-    /// The restart flags `restartComponent` raised (`ATTENTION_RESTART`):
-    /// until the deactivate/activate cycle exists, only the two things a
-    /// restart has always meant here, a re-read of the parameters and of
-    /// the latency, both done by the drain.
+    /// The flags `restartComponent` raised (`ATTENTION_RESTART`), each as
+    /// `restart.rs` says: a cycle on the suspend handshake, or handled here.
     fn service_restart(
         &mut self,
-        _ctx: &crate::plugin_gui::RestartContext,
+        ctx: &crate::plugin_gui::RestartContext,
     ) -> Option<crate::plugin_gui::RestartReport> {
-        unsafe { self.apply_pending_component_edits() };
-        None
+        self.restart(ctx)
     }
 
     fn take_pending_resize(&mut self) -> Option<(u32, u32)> {
@@ -612,7 +613,9 @@ pub(super) unsafe fn build_vst3_gui(
         last_size: None,
         last_applied_size: None,
         last_latency_query: None,
-        latency_dirty: false,
+        name: plugin_name.to_string(),
+        restart_limiter: Default::default(),
+        acknowledged_restart_bits: 0,
         readouts,
         core: Some(core),
     })

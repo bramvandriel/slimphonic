@@ -744,6 +744,10 @@ impl EffectSlot {
             RestartReport::Restarted {
                 latency,
                 has_sidechain,
+            }
+            | RestartReport::Reloaded {
+                latency,
+                has_sidechain,
             } => (latency, has_sidechain),
             RestartReport::Refused { has_sidechain } => (0, has_sidechain),
             RestartReport::GaveUp => return Some(report),

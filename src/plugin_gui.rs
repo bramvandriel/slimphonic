@@ -71,10 +71,10 @@ pub(crate) trait NativeGui: Send {
     fn service_attention(&mut self, _bits: u32) {}
     /// Runs the deactivate/activate cycle the plugin asked for
     /// (`plugin_readouts::ATTENTION_RESTART`: CLAP `request_restart` or a
-    /// port rescan), suspending the audio half without taking its lock
-    /// (`clap_host::restart`). `None` when nothing ran: this format doesn't
-    /// restart yet (VST3's `restartComponent` only re-reads latency), or
-    /// the audio lock was busy and the request stays pending.
+    /// port rescan, VST3 `restartComponent`), suspending the audio half
+    /// without taking its lock (`plugin_restart`). `None` when no cycle ran:
+    /// none was needed (a VST3 flag handled on the main thread), or the
+    /// audio lock was busy and the request stays pending.
     fn service_restart(&mut self, _ctx: &RestartContext) -> Option<RestartReport> {
         None
     }
@@ -137,6 +137,9 @@ pub(crate) enum RestartReport {
     /// Active and processing again with `latency` samples of latency;
     /// `has_sidechain`: its ports now include a sidechain input.
     Restarted { latency: u32, has_sidechain: bool },
+    /// As `Restarted`, after a VST3 `kReloadComponent`: the same cycle
+    /// with the plugin's own state handed back to it while inactive.
+    Reloaded { latency: u32, has_sidechain: bool },
     /// It refused to activate or start, so it stays inactive: silent (an
     /// instrument) or dry (an effect) until reloaded or restarted again.
     Refused { has_sidechain: bool },

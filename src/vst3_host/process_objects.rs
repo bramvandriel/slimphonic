@@ -479,7 +479,8 @@ pub(super) fn process_context(
 /// stream). Both bus lists point at real `AudioBusBuffers` with zero
 /// channels, and every list is non-null (StyleGuideAndTips section 12:
 /// u-he's plugins read `inputs[0]` whatever `numInputs` says). Does nothing
-/// while the plugin may not be called; commits and acknowledges the way a
+/// while the plugin may not be called (the audio half asks its restart gate
+/// before it calls this); commits and acknowledges the way a
 /// real block does. Audio role only.
 pub(super) fn flush_params(
     core: &Vst3Core,
