@@ -5,10 +5,40 @@ use eframe::egui;
 
 use crate::audio::TrackHandle;
 
+/// Where live input goes, and which notes it has started there. They share
+/// one lock so a note-on, a note-off and a retarget can't interleave and
+/// leave a note sounding on a track that no longer hears its release.
+struct LiveTargets {
+    tracks: Vec<Arc<TrackHandle>>,
+    held: [bool; 128],
+}
+
+impl Default for LiveTargets {
+    fn default() -> Self {
+        Self {
+            tracks: Vec::new(),
+            held: [false; 128],
+        }
+    }
+}
+
+impl LiveTargets {
+    /// Sends a note-off for every held note to the current tracks.
+    fn release_held(&mut self) {
+        for (note, held) in self.held.iter_mut().enumerate() {
+            if std::mem::take(held) {
+                for track in &self.tracks {
+                    track.note_off(note as u8);
+                }
+            }
+        }
+    }
+}
+
 /// Owns the live MIDI input connection and routes events to the active
 /// tracks: the focus track, or every instrument in a focused Group.
 pub struct MidiManager {
-    active_tracks: Arc<Mutex<Vec<Arc<TrackHandle>>>>,
+    targets: Arc<Mutex<LiveTargets>>,
     connection: Option<midir::MidiInputConnection<()>>,
     connected_port_name: Option<String>,
     /// The latest note event, for the top bar's activity readout.
@@ -27,7 +57,7 @@ pub struct MidiManager {
 impl MidiManager {
     pub fn new(ctx: egui::Context) -> Self {
         Self {
-            active_tracks: Arc::new(Mutex::new(Vec::new())),
+            targets: Arc::new(Mutex::new(LiveTargets::default())),
             connection: None,
             connected_port_name: None,
             last_event: Arc::new(Mutex::new(None)),
@@ -41,12 +71,12 @@ impl MidiManager {
     /// Replaces the tracks live input goes to; a no-op when they are the
     /// same, so the per-frame call costs the MIDI thread no lock churn.
     pub fn set_active_tracks(&self, tracks: Vec<Arc<TrackHandle>>) {
-        let mut guard = self.active_tracks.lock_ignore_poison();
-        let same = guard.len() == tracks.len()
-            && guard.iter().zip(&tracks).all(|(a, b)| Arc::ptr_eq(a, b));
-        if !same {
-            *guard = tracks;
-        }
+        set_targets(&self.targets, tracks);
+    }
+
+    /// Ends every note a device still holds, e.g. one unplugged mid-chord.
+    fn release_held_notes(&self) {
+        self.targets.lock_ignore_poison().release_held();
     }
 
     pub fn connected_port_name(&self) -> Option<&str> {
@@ -121,6 +151,7 @@ impl MidiManager {
     /// still-present entry.
     fn fall_back_from_disconnect(&mut self, current_ports: &[String]) {
         self.connection = None;
+        self.release_held_notes();
         self.connected_port_name = None;
         if let Some(candidate) = pop_to_available(&mut self.connect_stack, current_ports) {
             let _ = self.connect(&candidate);
@@ -132,8 +163,9 @@ impl MidiManager {
     pub fn last_event_text(&self) -> Option<String> {
         self.last_event.lock_ignore_poison().map(|(note, is_on)| {
             let overrides = self
-                .active_tracks
+                .targets
                 .lock_ignore_poison()
+                .tracks
                 .first()
                 .map(|t| t.note_names_cached())
                 .unwrap_or_default();
@@ -159,21 +191,22 @@ impl MidiManager {
             .ok_or_else(|| format!("MIDI port '{port_name}' not found"))?
             .clone();
 
-        let active_tracks = self.active_tracks.clone();
+        let targets = self.targets.clone();
         let last_event = self.last_event.clone();
         let ctx = self.ctx.clone();
         let connection = input
             .connect(
                 &port,
                 "slimphonic-input",
-                move |_stamp, message, _| {
-                    handle_midi_message(message, &active_tracks, &last_event, &ctx)
-                },
+                move |_stamp, message, _| handle_midi_message(message, &targets, &last_event, &ctx),
                 (),
             )
             .map_err(|e| e.to_string())?;
 
-        self.connection = Some(connection);
+        // The replaced connection is closed by now; whatever it still held
+        // would never get its note-off.
+        drop(self.connection.replace(connection));
+        self.release_held_notes();
         self.connected_port_name = Some(port_name.to_string());
         Ok(())
     }
@@ -235,11 +268,28 @@ fn pop_to_available(stack: &mut Vec<String>, current_ports: &[String]) -> Option
     None
 }
 
+/// Swaps in new live-input tracks. When they differ, the tracks about to
+/// stop being the target own whatever notes are still held, so they get
+/// their note-offs first; the same tracks again is a no-op.
+fn set_targets(targets: &Mutex<LiveTargets>, tracks: Vec<Arc<TrackHandle>>) {
+    let mut guard = targets.lock_ignore_poison();
+    let same = guard.tracks.len() == tracks.len()
+        && guard
+            .tracks
+            .iter()
+            .zip(&tracks)
+            .all(|(a, b)| Arc::ptr_eq(a, b));
+    if !same {
+        guard.release_held();
+        guard.tracks = tracks;
+    }
+}
+
 /// Parses a raw message and forwards note on/off, pitch bend and CC to
 /// every active track. Note-on with velocity 0 is a note-off.
 fn handle_midi_message(
     message: &[u8],
-    active_tracks: &Mutex<Vec<Arc<TrackHandle>>>,
+    targets: &Mutex<LiveTargets>,
     last_event: &Mutex<Option<(u8, bool)>>,
     ctx: &egui::Context,
 ) {
@@ -256,7 +306,13 @@ fn handle_midi_message(
         ctx.request_repaint();
     }
 
-    for track in active_tracks.lock_ignore_poison().iter() {
+    let mut targets = targets.lock_ignore_poison();
+    if status == 0x90 || status == 0x80 {
+        if let Some(held) = targets.held.get_mut(note as usize) {
+            *held = status == 0x90 && velocity > 0;
+        }
+    }
+    for track in targets.tracks.iter() {
         match status {
             0x90 if velocity > 0 => track.note_on(note, velocity),
             0x80 | 0x90 => track.note_off(note),
@@ -275,6 +331,119 @@ mod tests {
 
     fn s(names: &[&str]) -> Vec<String> {
         names.iter().map(|n| n.to_string()).collect()
+    }
+
+    fn targets_of(tracks: Vec<Arc<TrackHandle>>) -> LiveTargets {
+        LiveTargets {
+            tracks,
+            ..LiveTargets::default()
+        }
+    }
+
+    /// Records every note-off.
+    struct NoteOffRecordingInstrument {
+        offs: Arc<Mutex<Vec<u8>>>,
+    }
+    impl crate::instrument::Instrument for NoteOffRecordingInstrument {
+        fn note_on(&mut self, _note: u8, _velocity: u8) {}
+        fn note_off(&mut self, note: u8) {
+            self.offs.lock_ignore_poison().push(note);
+        }
+        fn render(
+            &mut self,
+            _output: &mut [f32],
+            _out_channels: usize,
+            _sample_rate: u32,
+            _gain_l: f32,
+            _gain_r: f32,
+            _transport: &crate::instrument::TransportInfo,
+        ) {
+        }
+        fn reset(&mut self) {}
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    fn recording_track() -> (Arc<TrackHandle>, Arc<Mutex<Vec<u8>>>) {
+        let offs = Arc::new(Mutex::new(Vec::new()));
+        let track = TrackHandle::new(1);
+        track.set_instrument(Some(Box::new(NoteOffRecordingInstrument {
+            offs: offs.clone(),
+        })));
+        (track, offs)
+    }
+
+    fn offs_after_render(track: &TrackHandle, offs: &Mutex<Vec<u8>>) -> Vec<u8> {
+        track.render_for_test(&mut [0.0; 64], 2, 48_000, 1.0, 1.0);
+        offs.lock_ignore_poison().clone()
+    }
+
+    fn send(targets: &Mutex<LiveTargets>, message: &[u8]) {
+        let last_event = Mutex::new(None);
+        handle_midi_message(message, targets, &last_event, &egui::Context::default());
+    }
+
+    /// A key held across a retarget is released on the track that started
+    /// it, and its later note-off goes to the new target only.
+    #[test]
+    fn a_held_note_is_released_on_the_old_track_when_the_target_changes() {
+        let ((a, offs_a), (b, offs_b)) = (recording_track(), recording_track());
+        let targets = Mutex::new(targets_of(vec![a.clone()]));
+        send(&targets, &[0x90, 60, 100]);
+        set_targets(&targets, vec![b.clone()]);
+        assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
+        assert!(offs_after_render(&b, &offs_b).is_empty());
+
+        send(&targets, &[0x80, 60, 0]);
+        assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
+        assert_eq!(offs_after_render(&b, &offs_b), vec![60]);
+    }
+
+    /// Every instrument of a focused Group is released on a switch.
+    #[test]
+    fn a_group_target_releases_on_every_track() {
+        let ((a, offs_a), (b, offs_b), (c, _)) =
+            (recording_track(), recording_track(), recording_track());
+        let targets = Mutex::new(targets_of(vec![a.clone(), b.clone()]));
+        send(&targets, &[0x90, 64, 90]);
+        set_targets(&targets, vec![c]);
+        assert_eq!(offs_after_render(&a, &offs_a), vec![64]);
+        assert_eq!(offs_after_render(&b, &offs_b), vec![64]);
+    }
+
+    /// A note-on with velocity 0 is a note-off, so nothing is left to
+    /// release.
+    #[test]
+    fn velocity_zero_note_on_clears_the_held_mark() {
+        let ((a, offs_a), (b, _)) = (recording_track(), recording_track());
+        let targets = Mutex::new(targets_of(vec![a.clone()]));
+        send(&targets, &[0x90, 60, 100]);
+        send(&targets, &[0x90, 60, 0]);
+        assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
+        set_targets(&targets, vec![b]);
+        assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
+    }
+
+    /// The per-frame call with unchanged tracks releases nothing.
+    #[test]
+    fn the_same_targets_release_nothing() {
+        let (a, offs_a) = recording_track();
+        let targets = Mutex::new(targets_of(vec![a.clone()]));
+        send(&targets, &[0x90, 60, 100]);
+        set_targets(&targets, vec![a.clone()]);
+        assert!(offs_after_render(&a, &offs_a).is_empty());
+    }
+
+    /// A lost connection ends the notes it held.
+    #[test]
+    fn releasing_held_notes_ends_them_once() {
+        let (a, offs_a) = recording_track();
+        let targets = Mutex::new(targets_of(vec![a.clone()]));
+        send(&targets, &[0x90, 60, 100]);
+        targets.lock_ignore_poison().release_held();
+        targets.lock_ignore_poison().release_held();
+        assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
     }
 
     /// Records every pitch-bend value.
@@ -312,7 +481,7 @@ mod tests {
         track.set_instrument(Some(Box::new(PitchBendRecordingInstrument {
             bends: bends.clone(),
         })));
-        let active_tracks = Mutex::new(vec![track]);
+        let active_tracks = Mutex::new(targets_of(vec![track]));
         let last_event = Mutex::new(None);
         let ctx = egui::Context::default();
 
@@ -324,7 +493,7 @@ mod tests {
 
         // Live events are queued for the audio thread, not applied
         // synchronously — a render drains them.
-        let track = active_tracks.lock_ignore_poison()[0].clone();
+        let track = active_tracks.lock_ignore_poison().tracks[0].clone();
         track.render_for_test(&mut [0.0; 64], 2, 48_000, 1.0, 1.0);
         assert_eq!(*bends.lock_ignore_poison(), vec![8192, 16383]);
     }
@@ -342,7 +511,7 @@ mod tests {
             (track, bends)
         };
         let ((a, bends_a), (b, bends_b)) = (make(), make());
-        let active_tracks = Mutex::new(vec![a.clone(), b.clone()]);
+        let active_tracks = Mutex::new(targets_of(vec![a.clone(), b.clone()]));
         let last_event = Mutex::new(None);
         handle_midi_message(
             &[0xE0, 0x00, 0x40],

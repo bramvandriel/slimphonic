@@ -319,4 +319,68 @@ mod tests {
         assert_eq!(seen, [per_producer, per_producer]);
         assert_eq!(q.dropped(), 0);
     }
+
+    /// Two threads each play one key 2000 times while the consumer drains:
+    /// every key's events come out strictly on, off, on, off, none lost.
+    #[test]
+    fn concurrent_note_pairs_come_out_alternating_with_nothing_lost() {
+        const PAIRS: usize = 2000;
+        let q = Arc::new(LiveEventQueue::new());
+        let producers: Vec<_> = (0..2u8)
+            .map(|note| {
+                let q = q.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..PAIRS {
+                        for event in [
+                            LiveEvent::NoteOn {
+                                note,
+                                velocity: 100,
+                            },
+                            LiveEvent::NoteOff { note },
+                        ] {
+                            // Stay clear of the full ring (two producers
+                            // can each pass the check) so nothing drops.
+                            while q
+                                .tail
+                                .load(Ordering::Relaxed)
+                                .wrapping_sub(q.head.load(Ordering::Acquire))
+                                > CAPACITY - 8
+                            {
+                                std::thread::yield_now();
+                            }
+                            q.push(event);
+                        }
+                    }
+                })
+            })
+            .collect();
+        let mut last_on = [false; 2];
+        let (mut ons, mut offs) = ([0usize; 2], [0usize; 2]);
+        let mut popped = 0;
+        while popped < PAIRS * 4 {
+            match q.pop() {
+                Some(LiveEvent::NoteOn { note, .. }) => {
+                    assert!(!last_on[note as usize], "two ons in a row");
+                    last_on[note as usize] = true;
+                    ons[note as usize] += 1;
+                    popped += 1;
+                }
+                Some(LiveEvent::NoteOff { note }) => {
+                    assert!(last_on[note as usize], "off without its on");
+                    last_on[note as usize] = false;
+                    offs[note as usize] += 1;
+                    popped += 1;
+                }
+                Some(_) => panic!("unexpected event"),
+                None => std::thread::yield_now(),
+            }
+        }
+        for p in producers {
+            p.join().unwrap();
+        }
+        assert_eq!(q.dropped(), 0);
+        assert_eq!(q.pop(), None);
+        assert_eq!(ons, [PAIRS, PAIRS]);
+        assert_eq!(offs, [PAIRS, PAIRS]);
+    }
 }
