@@ -7,6 +7,7 @@
 use eframe::egui;
 
 use crate::theme;
+use crate::time_signature::{grid_lines, GridLine, TimeSignature};
 
 /// Bars of headroom past the real content length, for scrolling room.
 pub(crate) const OVERSCROLL_BARS: f32 = 4.0;
@@ -225,7 +226,7 @@ pub(crate) fn draw_playhead(
 pub(crate) fn draw_ruler(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    time_sig_num: u32,
+    meter: TimeSignature,
     total_bars: u32,
     view: TimelineView,
     playhead_beats: f32,
@@ -242,10 +243,10 @@ pub(crate) fn draw_ruler(
     }
 
     let painter = ui.painter().with_clip_rect(rect);
-    let beats_per_bar = time_sig_num.max(1);
+    let bar_beats = meter.quarters_per_bar();
     painter.rect_filled(rect, 2.0, visuals.faint_bg_color);
     for bar in 0..=total_bars {
-        let beat = (bar * beats_per_bar) as f32;
+        let beat = (bar as f64 * bar_beats) as f32;
         let x = view.beat_to_x(rect, beat);
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
@@ -399,46 +400,29 @@ pub(crate) fn apply_snap_shortcut(ctx: &egui::Context, snap_enabled: &mut bool) 
     }
 }
 
-/// The vertical beat grid a clip editor's canvas shows: the snap grid's
-/// subdivisions faintest, beat lines above them, bar lines strongest.
-/// `total_lines` is the beats spanned; `painter` should already be
-/// clipped to `rect`.
+/// The vertical beat grid a timeline shows (the track lanes and every clip
+/// editor's canvas): the snap grid's subdivisions faintest, beat-unit lines
+/// above them, bar lines at true bar lengths strongest
+/// (`time_signature::grid_lines`). `bars` is the whole bars spanned;
+/// `painter` should already be clipped to `rect`.
 pub(crate) fn draw_beat_grid(
     painter: &egui::Painter,
     rect: egui::Rect,
     view: &TimelineView,
-    total_lines: u32,
-    beats_per_bar: u32,
+    bars: u32,
+    meter: TimeSignature,
     grid_division: u32,
     visuals: &egui::Visuals,
 ) {
-    if grid_division > 1 {
-        let sub_color = visuals
-            .widgets
-            .noninteractive
-            .bg_stroke
-            .color
-            .gamma_multiply(0.5);
-        for beat in 0..total_lines {
-            for sub in 1..grid_division {
-                let beat_frac = beat as f32 + sub as f32 / grid_division as f32;
-                let x = view.beat_to_x(rect, beat_frac);
-                painter.line_segment(
-                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                    egui::Stroke::new(0.5_f32, sub_color),
-                );
-            }
-        }
-    }
-    for beat in 0..=total_lines {
-        let x = view.beat_to_x(rect, beat as f32);
-        let is_bar = beat % beats_per_bar.max(1) == 0;
-        let color = if is_bar {
-            visuals.weak_text_color()
-        } else {
-            visuals.widgets.noninteractive.bg_stroke.color
+    let beat_color = visuals.widgets.noninteractive.bg_stroke.color;
+    let sub_color = beat_color.gamma_multiply(0.5);
+    for (beat, kind) in grid_lines(meter, grid_division, bars) {
+        let (width, color) = match kind {
+            GridLine::Bar => (1.0_f32, visuals.weak_text_color()),
+            GridLine::Beat => (0.5_f32, beat_color),
+            GridLine::Sub => (0.5_f32, sub_color),
         };
-        let width = if is_bar { 1.0_f32 } else { 0.5_f32 };
+        let x = view.beat_to_x(rect, beat);
         painter.line_segment(
             [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
             egui::Stroke::new(width, color),

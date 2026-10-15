@@ -424,8 +424,8 @@ pub(super) fn push_param_changes(
 }
 
 /// The `ProcessContext` a block carries, from the same `MusicalFields` the
-/// CLAP transport event reads (a bar is `time_sig_num` engine beats, which
-/// are the quarter notes the format counts in). `playhead_samples` is the
+/// CLAP transport event reads (engine beats are the quarter notes the format
+/// counts in, and a bar is the meter's true length in them). `playhead_samples` is the
 /// song position in samples; `continuousTimeSamples` is the engine's
 /// never-rewinding frame clock. `systemTime` is set only when the engine
 /// supplies one (`system_time_ns` != 0; it doesn't yet), with its valid

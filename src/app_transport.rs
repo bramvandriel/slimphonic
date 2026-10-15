@@ -2,20 +2,31 @@
 //! song/loop-length helpers. (`app_clip_preview` is the separate
 //! clip-audition transport.)
 
+use crate::time_signature::TimeSignature;
 use crate::{audio, timestamp_str, SlimphonicApp, TrackKind};
 
 impl SlimphonicApp {
+    /// The project's meter.
+    pub(crate) fn time_sig(&self) -> TimeSignature {
+        TimeSignature::new(self.time_sig_num, self.time_sig_den)
+    }
+
+    /// One bar in engine beats (quarters), `time_signature::quarters_per_bar`.
+    pub(crate) fn bar_beats(&self) -> f32 {
+        self.time_sig().bar_beats()
+    }
+
     /// Rounds `beat` down to the start of its bar, regardless of the snap
     /// grid; used when placing a new MIDI clip.
     pub(crate) fn floor_to_bar(&self, beat: f32) -> f32 {
-        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let beats_per_bar = self.bar_beats();
         (beat / beats_per_bar).floor() * beats_per_bar
     }
 
     /// The furthest beat any placed clip reaches, or 0.0 for an empty
     /// song; sizes both the loop and the Tracks pane's scroll range.
     pub(crate) fn song_length_beats(&self) -> f32 {
-        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let beats_per_bar = self.bar_beats();
         self.tracks
             .iter()
             .flat_map(|track| {
@@ -41,7 +52,7 @@ impl SlimphonicApp {
     /// `TIMELINE_BARS`, for the Tracks pane's scroll range. The loop uses
     /// `loop_length_bars` instead.
     pub(crate) fn song_length_bars(&self) -> f32 {
-        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let beats_per_bar = self.bar_beats();
         let bars = (self.song_length_beats() / beats_per_bar).ceil();
         bars.max(audio::TIMELINE_BARS as f32)
     }
@@ -49,9 +60,14 @@ impl SlimphonicApp {
     /// Where the transport loops: content length rounded up to a bar,
     /// floored at one bar.
     pub(crate) fn loop_length_bars(&self) -> f32 {
-        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let beats_per_bar = self.bar_beats();
         let bars = (self.song_length_beats() / beats_per_bar).ceil();
         bars.max(1.0)
+    }
+
+    /// `loop_length_bars` in engine beats: where the engine wraps.
+    pub(crate) fn loop_length_beats(&self) -> f32 {
+        self.loop_length_bars() * self.bar_beats()
     }
 
     /// Recomputes every track's `daw_muted` from the current solo set

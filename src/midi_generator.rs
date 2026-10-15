@@ -6,6 +6,7 @@
 pub(crate) mod schrittmacher;
 
 use crate::midi_clip::MidiNote;
+use crate::time_signature::TimeSignature;
 
 /// Time inside `render` is integer ticks at this resolution, so every `Rate`
 /// (1/32 up to a bar) is exact and a cycle is an integer lcm.
@@ -155,9 +156,9 @@ impl Generator {
 
     /// Same parameters, same (note, start, length, velocity) sequence; only the
     /// ids come from the caller's counter.
-    pub(crate) fn render(&self, beats_per_bar: u32, next_note_id: &mut u64) -> Rendered {
+    pub(crate) fn render(&self, ts: TimeSignature, next_note_id: &mut u64) -> Rendered {
         match self {
-            Generator::Schrittmacher(s) => s.render(beats_per_bar, next_note_id),
+            Generator::Schrittmacher(s) => s.render(ts, next_note_id),
         }
     }
 }
@@ -247,7 +248,7 @@ mod tests {
     fn ids_come_from_the_callers_counter() {
         let g = GeneratorKind::Schrittmacher.init();
         let mut id = 100;
-        let r = g.render(4, &mut id);
+        let r = g.render(TimeSignature::COMMON, &mut id);
         assert_eq!(r.notes.first().map(|n| n.id), Some(100));
         assert_eq!(id, 100 + r.notes.len() as u64);
     }

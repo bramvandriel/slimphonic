@@ -1,3 +1,4 @@
+use crate::time_signature::TimeSignature;
 use crate::ui::icons;
 use std::collections::HashSet;
 
@@ -877,8 +878,8 @@ struct NoteGridCtx<'a> {
     snap_enabled: &'a mut bool,
     content_width: f32,
     view: TimelineView,
-    total_lines: u32,
-    beats_per_bar: u32,
+    grid_bars: u32,
+    meter: TimeSignature,
     loop_color: egui::Color32,
     ghost_clips: &'a [GhostClip],
     playhead_beat: Option<f32>,
@@ -910,8 +911,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         snap_enabled,
         content_width,
         view,
-        total_lines,
-        beats_per_bar,
+        grid_bars,
+        meter,
         loop_color,
         ghost_clips,
         playhead_beat,
@@ -1039,8 +1040,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         &grid_painter,
         grid_rect,
         &view,
-        total_lines,
-        beats_per_bar,
+        grid_bars,
+        meter,
         *grid_division,
         &visuals,
     );
@@ -1579,8 +1580,8 @@ struct LowerLaneCtx<'a> {
     content_width: f32,
     lane_height: f32,
     view: TimelineView,
-    total_lines: u32,
-    beats_per_bar: u32,
+    grid_bars: u32,
+    meter: TimeSignature,
 }
 
 /// The fixed strip under the note grid: its Vel/automation mode picker,
@@ -1602,8 +1603,8 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         content_width,
         lane_height,
         view,
-        total_lines,
-        beats_per_bar,
+        grid_bars,
+        meter,
     } = ctx;
     // The velocity lane: same horizontal mapping, a fixed strip outside
     // the vertical scroll area.
@@ -1690,18 +1691,18 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
 
     let lane_painter = ui.painter().with_clip_rect(lane_grid_rect);
     lane_painter.rect_filled(lane_grid_rect, 0.0, visuals.extreme_bg_color);
-    for beat in 0..=total_lines {
-        let x = view.beat_to_x(lane_grid_rect, beat as f32);
-        let is_bar = beat % beats_per_bar == 0;
-        if is_bar {
-            lane_painter.line_segment(
-                [
-                    egui::pos2(x, lane_grid_rect.top()),
-                    egui::pos2(x, lane_grid_rect.bottom()),
-                ],
-                egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
-            );
-        }
+    for bar in 0..=grid_bars {
+        let x = view.beat_to_x(
+            lane_grid_rect,
+            (bar as f64 * meter.quarters_per_bar()) as f32,
+        );
+        lane_painter.line_segment(
+            [
+                egui::pos2(x, lane_grid_rect.top()),
+                egui::pos2(x, lane_grid_rect.bottom()),
+            ],
+            egui::Stroke::new(1.0_f32, visuals.weak_text_color()),
+        );
     }
     ui.painter().line_segment(
         [
@@ -2172,7 +2173,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
 pub fn draw_panel(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
-    time_sig_num: u32,
+    meter: TimeSignature,
     ghost_clips: &[GhostClip],
     playhead_beat: Option<f32>,
     automation_library: &[crate::automation::AutomationLibraryClip],
@@ -2204,7 +2205,7 @@ pub fn draw_panel(
         }
     }
     draw_toolbar(ui, clip, snap_enabled, &mut result);
-    let beats_per_bar_f = time_sig_num.max(1) as f32;
+    let beats_per_bar_f = meter.bar_beats();
     handle_edit_shortcuts(
         ui,
         clip,
@@ -2293,8 +2294,7 @@ pub fn draw_panel(
     let visible_beats_val = *visible_bars * beats_per_bar_f;
     *scroll_beats = (*scroll_beats).clamp(0.0, (total_beats_val - visible_beats_val).max(0.0));
     let view = TimelineView::new(*visible_bars, *scroll_beats, beats_per_bar_f);
-    let beats_per_bar = time_sig_num.max(1);
-    let total_lines = total_bars.ceil() as u32 * beats_per_bar;
+    let grid_bars = total_bars.ceil() as u32;
 
     let (ruler_grid_rect, loop_drag_started_from) = draw_loop_ruler(
         ui,
@@ -2390,8 +2390,8 @@ pub fn draw_panel(
                     snap_enabled: &mut *snap_enabled,
                     content_width,
                     view,
-                    total_lines,
-                    beats_per_bar,
+                    grid_bars,
+                    meter,
                     loop_color,
                     ghost_clips,
                     playhead_beat,
@@ -2423,8 +2423,8 @@ pub fn draw_panel(
             content_width,
             lane_height,
             view,
-            total_lines,
-            beats_per_bar,
+            grid_bars,
+            meter,
         },
     );
 
@@ -2657,7 +2657,7 @@ mod tests {
                     draw_panel(
                         ui,
                         clip,
-                        4,
+                        TimeSignature::COMMON,
                         &[],
                         None,
                         &[],
@@ -2708,7 +2708,7 @@ mod tests {
                         draw_panel(
                             ui,
                             clip,
-                            4,
+                            TimeSignature::COMMON,
                             &[],
                             Some(1.5),
                             &[],
@@ -2785,7 +2785,7 @@ mod tests {
                 draw_panel(
                     ui,
                     clip,
-                    4,
+                    TimeSignature::COMMON,
                     &[],
                     None,
                     &[],
@@ -2891,7 +2891,7 @@ mod pointer_and_key_tests {
                     result = draw_panel(
                         ui,
                         clip,
-                        4,
+                        TimeSignature::COMMON,
                         &[],
                         None,
                         &[],

@@ -1082,9 +1082,10 @@ unsafe extern "C" fn vec_ostream_write(
     size as i64
 }
 
-/// The transport event both hosts send with every block. A bar is
-/// `time_sig_num` beats whatever the denominator (`audio::total_beats`),
-/// so the bar fields follow that, not the musical meter. The loop runs
+/// The transport event both hosts send with every block. Beat time is in
+/// quarters and a bar is the meter's true length (`MusicalFields`, through
+/// `time_signature::quarters_per_bar`: 6/8 bars start every 3 quarters,
+/// 7/8 every 3.5). The loop runs
 /// from beat 0 to `loop_length_beats`; 0 means the engine isn't looping.
 pub(super) fn transport_event(transport: &crate::instrument::TransportInfo) -> ClapEventTransport {
     let m = transport.musical_fields();

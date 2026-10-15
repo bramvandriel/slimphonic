@@ -509,7 +509,7 @@ impl SlimphonicApp {
         let mut clip = midi_clip::MidiClip::new(id, name);
         clip.show_piano_roll = false;
         clip.generator = Some(generator);
-        clip.rerender_generator(self.time_sig_num);
+        clip.rerender_generator(self.time_sig());
         self.midi_library.push(clip);
         id
     }
@@ -518,7 +518,7 @@ impl SlimphonicApp {
     /// borrowed. `Instant` and `Begin` checkpoint the app undo and the clip's
     /// generator history; `Continue` folds into the checkpoint a `Begin` made.
     pub(crate) fn apply_generator_edits(&mut self, edits: Vec<GeneratorEdit>) {
-        let beats_per_bar = self.time_sig_num;
+        let meter = self.time_sig();
         for edit in edits {
             let Some(index) = self
                 .midi_library
@@ -530,7 +530,7 @@ impl SlimphonicApp {
             if edit.gesture == GestureEdge::Continue {
                 self.within_last_undo_step(|app| {
                     app.midi_library[index].generator = Some(edit.generator);
-                    app.midi_library[index].rerender_generator(beats_per_bar);
+                    app.midi_library[index].rerender_generator(meter);
                 });
                 continue;
             }
@@ -540,7 +540,7 @@ impl SlimphonicApp {
                 clip.generator_history.push(before);
             }
             clip.generator = Some(edit.generator);
-            clip.rerender_generator(beats_per_bar);
+            clip.rerender_generator(meter);
         }
     }
 
@@ -564,7 +564,7 @@ impl SlimphonicApp {
     /// re-renders with an app checkpoint, but leaves the clip's history alone
     /// (`EditHistory::undo`/`redo` already did its bookkeeping).
     pub(crate) fn set_generator(&mut self, clip_id: u64, generator: Generator) {
-        let beats_per_bar = self.time_sig_num;
+        let meter = self.time_sig();
         let Some(index) = self
             .midi_library
             .iter()
@@ -575,15 +575,15 @@ impl SlimphonicApp {
         self.push_app_undo();
         let clip = &mut self.midi_library[index];
         clip.generator = Some(generator);
-        clip.rerender_generator(beats_per_bar);
+        clip.rerender_generator(meter);
     }
 
     /// Re-renders every generator clip at the current time signature: a bar is
     /// baked into `Rate::Bar` rows, the cycle and the natural length.
     pub(crate) fn rerender_generators(&mut self) {
-        let beats_per_bar = self.time_sig_num;
+        let meter = self.time_sig();
         for clip in &mut self.midi_library {
-            clip.rerender_generator(beats_per_bar);
+            clip.rerender_generator(meter);
         }
     }
 
@@ -1117,6 +1117,65 @@ mod midi_default_naming_tests {
         assert_eq!(app.floor_to_bar(4.0), 4.0);
         assert_eq!(app.floor_to_bar(5.7), 4.0);
         assert_eq!(app.floor_to_bar(11.99), 8.0);
+    }
+
+    /// Bars are true bars: 6/8 is three quarters, 7/8 three and a half.
+    #[test]
+    pub(crate) fn floor_to_bar_counts_true_bars_in_eighth_meters() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        (app.time_sig_num, app.time_sig_den) = (6, 8);
+        assert_eq!(app.bar_beats(), 3.0);
+        assert_eq!(app.floor_to_bar(2.9), 0.0);
+        assert_eq!(app.floor_to_bar(3.0), 3.0);
+        assert_eq!(app.floor_to_bar(11.99), 9.0);
+        (app.time_sig_num, app.time_sig_den) = (7, 8);
+        assert_eq!(app.bar_beats(), 3.5);
+        assert_eq!(app.floor_to_bar(3.4), 0.0);
+        assert_eq!(app.floor_to_bar(3.5), 3.5);
+        assert_eq!(app.floor_to_bar(7.2), 7.0);
+        assert_eq!(app.floor_to_bar(11.99), 10.5);
+    }
+
+    /// The loop and the song's span round up to true bars in 6/8 and 7/8.
+    #[test]
+    pub(crate) fn loop_and_song_length_count_true_bars_in_eighth_meters() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let midi_id = app.create_midi_clip(Some(idx));
+        // A note ending at quarter 5.
+        if let Some(clip) = app.midi_library.iter_mut().find(|c| c.id == midi_id) {
+            clip.notes.push(midi_clip::MidiNote {
+                id: 1,
+                note: 60,
+                start_beat: 4.0,
+                length_beats: 1.0,
+                velocity: 100,
+            });
+        }
+        app.create_midi_instance(idx, midi_id, 0.0);
+        // 4/4: the clip is two bars, the loop eight quarters.
+        assert_eq!(app.song_length_beats(), 8.0);
+        assert_eq!(
+            (app.loop_length_bars(), app.loop_length_beats()),
+            (2.0, 8.0)
+        );
+        // 6/8: the clip rounds up to two 3-quarter bars.
+        (app.time_sig_num, app.time_sig_den) = (6, 8);
+        assert_eq!(app.song_length_beats(), 6.0);
+        assert_eq!(
+            (app.loop_length_bars(), app.loop_length_beats()),
+            (2.0, 6.0)
+        );
+        // 7/8: two bars of 3.5 quarters.
+        (app.time_sig_num, app.time_sig_den) = (7, 8);
+        assert_eq!(app.song_length_beats(), 7.0);
+        assert_eq!(
+            (app.loop_length_bars(), app.loop_length_beats()),
+            (2.0, 7.0)
+        );
+        assert_eq!(app.song_length_bars(), audio::TIMELINE_BARS as f32);
     }
 }
 

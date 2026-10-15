@@ -6,6 +6,7 @@ use crate::audio_backend::{
 use crate::lock::{AudioMutex, LockIgnorePoison};
 use crate::published::Published;
 use crate::take_timing::{TransportStampCell, TransportStamps};
+use crate::time_signature::TimeSignature;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,8 +35,9 @@ pub use track_handle::*;
 /// here still loops over a sensible span (see `set_loop_length_beats`).
 pub const TIMELINE_BARS: u32 = 8;
 
-pub fn total_beats(time_sig_num: u32) -> f32 {
-    (TIMELINE_BARS * time_sig_num.max(1)) as f32
+/// `TIMELINE_BARS` true bars of `meter`, in engine beats (quarters).
+pub fn total_beats(meter: TimeSignature) -> f32 {
+    TIMELINE_BARS as f32 * meter.bar_beats()
 }
 
 /// Every rate the Settings dialog can offer (filtered to the device's
@@ -208,7 +210,7 @@ impl EngineShared {
             tempo_bpm: AtomicF32::new(120.0),
             time_sig_num: AtomicU32::new(4),
             time_sig_den: AtomicU32::new(4),
-            loop_length_beats: AtomicF32::new(total_beats(4)),
+            loop_length_beats: AtomicF32::new(total_beats(TimeSignature::COMMON)),
             oversampling_factor: AtomicU32::new(oversampling_factor),
             cpu_load: AtomicF32::new(0.0),
             master_volume: AtomicF32::new(100.0),
@@ -245,6 +247,14 @@ impl EngineShared {
     fn post_seek(&self, beats: f64) {
         self.pending_seek
             .store(beats.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// The meter the GUI last pushed.
+    fn meter(&self) -> TimeSignature {
+        TimeSignature::new(
+            self.time_sig_num.load(Ordering::Relaxed),
+            self.time_sig_den.load(Ordering::Relaxed),
+        )
     }
 }
 
@@ -600,10 +610,8 @@ impl AudioEngine {
     /// after this point -- once started, a count-in always finishes on
     /// schedule rather than getting stuck if the toggle changes mid-way.
     pub fn start_count_in(&self) {
-        let time_sig_num = self.shared.time_sig_num.load(Ordering::Relaxed).max(1);
         let tempo = self.shared.tempo_bpm.get().max(1.0) as f64;
-        let bar_samples =
-            beats_to_sample(time_sig_num as f64, tempo, self.sample_rate as f64).max(1) as u32;
+        let bar_samples = count_in_samples(self.shared.meter(), tempo, self.sample_rate as f64);
         self.shared
             .count_in_elapsed_samples
             .store(0, Ordering::Relaxed);
@@ -1603,8 +1611,8 @@ fn render_metronome(
     sample_rate: u32,
     clock: &BlockClock,
 ) {
+    let meter = shared.meter();
     let EngineShared {
-        time_sig_num,
         metronome_enabled,
         count_in_target_samples,
         count_in_elapsed_samples,
@@ -1630,19 +1638,11 @@ fn render_metronome(
     let mut metronome_trigger: Option<(usize, bool)> = None;
     let count_in_left = count_in_target_samples.load(Ordering::Relaxed);
     if count_in_left > 0 {
-        let time_sig_num_val = time_sig_num.load(Ordering::Relaxed).max(1);
         let elapsed_before = count_in_elapsed_samples.load(Ordering::Relaxed);
         let elapsed_after = (elapsed_before + frame_count as u32).min(count_in_left);
-        // One bar, beats 0..time_sig_num counted from the count-in's own
-        // start (not the song's playhead) -- beat 0 is the accented
-        // "downbeat" of the count-in bar, same as any real bar's beat 1.
-        for beat in 0..time_sig_num_val {
-            let beat_sample = beats_to_sample(beat as f64, tempo64, sr64).max(0) as u32;
-            if beat_sample >= elapsed_before && beat_sample < elapsed_after {
-                metronome_trigger = Some(((beat_sample - elapsed_before) as usize, beat == 0));
-                break;
-            }
-        }
+        // One bar counted from the count-in's own start (not the song's
+        // playhead): its first unit is the accented downbeat.
+        metronome_trigger = count_in_click(meter, tempo64, sr64, elapsed_before, elapsed_after);
         if elapsed_after >= count_in_left {
             count_in_target_samples.store(0, Ordering::Relaxed);
             count_in_elapsed_samples.store(0, Ordering::Relaxed);
@@ -1651,23 +1651,14 @@ fn render_metronome(
             count_in_elapsed_samples.store(elapsed_after, Ordering::Relaxed);
         }
     } else if is_playing && metronome_enabled.load(Ordering::Relaxed) {
-        let time_sig_num_val = time_sig_num.load(Ordering::Relaxed).max(1) as i64;
-        let block_end = effective_base + frame_count as u64;
-        let mut beat = song_pos_beats.floor() as i64;
-        // Bounded: a block is always far shorter than one beat at any
-        // real tempo, so this finds at most one boundary in practice.
-        loop {
-            let beat_sample = beats_to_sample(beat as f64, tempo64, sr64).max(0) as u64;
-            if beat_sample >= block_end {
-                break;
-            }
-            if beat_sample >= effective_base {
-                let accent = beat.rem_euclid(time_sig_num_val) == 0;
-                metronome_trigger = Some(((beat_sample - effective_base) as usize, accent));
-                break;
-            }
-            beat += 1;
-        }
+        metronome_trigger = playing_click(
+            meter,
+            tempo64,
+            sr64,
+            song_pos_beats,
+            effective_base,
+            frame_count,
+        );
     }
     if metronome_trigger.is_some() || metronome.remaining > 0 {
         for frame in 0..frame_count {

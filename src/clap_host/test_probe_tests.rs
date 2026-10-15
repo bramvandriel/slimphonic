@@ -338,8 +338,11 @@ fn beats(raw: i64) -> f64 {
     raw as f64 / CLAP_BEATTIME_FACTOR
 }
 
+/// Bars are true bars in quarters (`time_signature::quarters_per_bar`;
+/// until 2026-10-15 a bar was `time_sig_num` quarters whatever the
+/// denominator, so 6/8 counted six quarters a bar).
 #[test]
-fn bar_fields_count_time_sig_num_beats_whatever_the_denominator() {
+fn bar_fields_count_true_bars_in_quarters() {
     let at = |num: u32, den: u32, pos: f64| {
         transport_record(crate::instrument::TransportInfo {
             time_sig_num: num,
@@ -352,10 +355,15 @@ fn bar_fields_count_time_sig_num_beats_whatever_the_denominator() {
     let r = at(3, 4, 7.5);
     assert_eq!((r.note_id, beats(r.value as i64)), (2, 6.0));
     assert_eq!(beats((r.velocity) as i64), 7.5, "song position unchanged");
-    // 6/8 counts six beats a bar, not three quarter notes.
+    // 6/8 is three quarters a bar: quarter 13 is in bar 4 (from 0), from 12.
     let r = at(6, 8, 13.0);
-    assert_eq!((r.note_id, beats(r.value as i64)), (2, 12.0));
+    assert_eq!((r.note_id, beats(r.value as i64)), (4, 12.0));
     let r = at(6, 8, 5.99);
+    assert_eq!((r.note_id, beats(r.value as i64)), (1, 3.0));
+    // 7/8 is three and a half: quarter 13.99 is in bar 3, from 10.5.
+    let r = at(7, 8, 13.99);
+    assert_eq!((r.note_id, beats(r.value as i64)), (3, 10.5));
+    let r = at(7, 8, 3.4);
     assert_eq!((r.note_id, beats(r.value as i64)), (0, 0.0));
 }
 

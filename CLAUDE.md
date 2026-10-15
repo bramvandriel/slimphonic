@@ -692,7 +692,11 @@ mechanism (see `plans/D.Automation.md` for the full design):
 
 A plain folder: `project.json` (everything except raw media) +
 `samples/` (WAVs the project uses, copied in on save if not already
-there) + `midi/` (one real `.mid` file per MIDI clip). The on-disk
+there) + `midi/` (one real `.mid` file per MIDI clip, with a tempo and a
+time-signature meta event). Positions are stored in engine beats
+(quarters), so a meter change never moves anything; the time signature is
+checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).
+The on-disk
 schema (`TrackData`, `MidiInstanceData`, `InstrumentData`, ...) is
 hand-written and explicitly field-mapped to/from the runtime session
 structs in `save_project`/`open_project` — not a `#[derive]` straight on
@@ -1095,7 +1099,8 @@ threads share), `track_graph.rs` (the track list and every connection,
 published to the audio thread as one value), `schedule.rs` (placed notes
 as the audio thread sees them, and the per-block note scheduling),
 `dropouts.rs` (the dropout counters), `metronome.rs` (the master bus's
-click) and `preview.rs` (the Browser's sample-audition voice and its
+click and where it falls: once per beat unit of the denominator, eighths
+in 6/8 and 7/8, the bar's first accented; the count-in is one true bar) and `preview.rs` (the Browser's sample-audition voice and its
 streamed preview). **The Tracks pane's** `ui/tracks.rs` is split into
 `ui/tracks/row.rs` (one row: background, header, lane, whole-row drop
 checks, over a `RowCtx`), `actions.rs` (the deferred actions the row
@@ -1214,6 +1219,13 @@ row holds once its CLAP is listed), `plugin_category.rs` (`PluginCategory`, the
 Instruments tab's ten groups; `from_metadata` over CLAP features and VST3
 sub-categories; `resolve`: override, curated row, metadata, Other; pure, resolved per frame),
 `plugin_lifecycle.rs` (`PluginLifecycle`, the inactive/active/processing flags and the audio half's one gate `may_call_plugin`; CLAP and VST3 both ask it before `process`, a flush or `reset`, so a plugin a refused reactivation left inactive is passed dry or silent),
+`time_signature.rs` (the meter: engine beats are quarter notes everywhere,
+and `quarters_per_bar(num, den)` = `num * 4 / den` is the one rule for a
+bar's length, 6/8 = 3, 7/8 = 3.5, 2/2 = 4; `beat_unit_quarters` the beat
+unit, `TimeSignature` both halves as one value (`SlimphonicApp::time_sig`/
+`bar_beats`), `grid_lines` every timeline's bar, beat-unit and snap lines;
+the grid, loop, song length, bar snapping, clip and generator lengths,
+metronome, `.mid` export and both plugin transports all go through it),
 `transport_fields.rs` (`TransportInfo::musical_fields`: bar number/start, loop range, flags, playhead samples and frame clock for one block, the one source CLAP's transport event and VST3's process context read; allocation-free),
 `param_mirror.rs` (`ParamMirror`, the per-block param delivery both
 plugin hosts share; see "Automation" above), `plugin_callback_guard.rs` (`ThreadGate`: the main-thread check for a host callback, one static non-allocating warning per callback, `guarded` adding `ffi_guard`; `OnceSet`; used by the CLAP and VST3 run-loop callbacks), `plugin_library.rs` (every
@@ -1924,6 +1936,22 @@ Letters are chronological. **Done** (`plans/done/`):
   (Other). The
   pickers stay flat. `web_try_again` and every other rescan go through `rescan_plugins`,
   which updates the Web tab's scanned ids.
+- **20261015. Musically correct time signatures** — Bram: "do a correct 6/8 and
+  7/8". Until then a bar was `time_sig_num` quarters whatever the denominator
+  (6/8 played as six quarters). Now `time_signature::quarters_per_bar` is the
+  single rule (`num * 4 / den`), routed through every bar: the Tracks grid and
+  ruler, the piano roll and the waveform tempo grids, loop and song length,
+  bar snapping, MIDI clip and Schrittmacher lengths (a `Bar` step is a true
+  bar; the natural length counts whole beat units of the meter it was rendered
+  in, `MidiClip::generator_meter`), the metronome and count-in, `.mid` export
+  (now with an `FF 58` time signature) and the CLAP/VST3 bar fields. Choices:
+  the metronome clicks every beat unit (eighths in 6/8 and 7/8, no
+  dotted-quarter grouping), accent on each bar's first; the grid draws bar
+  lines at true bars, beat lines at the beat unit, and the snap grid stays
+  "1/N of a quarter"; tempo stays quarters per minute. The Top menu offers 2/4,
+  3/4, 4/4, 5/4, 6/8, 7/8 and 12/8. MIDI clock and Song Position are quarter-
+  based by spec and unchanged; automation clips keep their own 4/4 editor
+  grid. 4/4 (and every /4 meter) is unchanged.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

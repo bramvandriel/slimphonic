@@ -236,7 +236,7 @@ impl SlimphonicApp {
             self.clip_preview = None;
             return;
         };
-        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let beats_per_bar = self.bar_beats();
         // Loop only with an explicit loop end; otherwise a single
         // play-through. A loop plays the intro before its start once,
         // like a placed instance (`midi_clip::content_beat_at`).

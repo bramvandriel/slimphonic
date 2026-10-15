@@ -75,6 +75,7 @@ mod take_writer;
 mod taper;
 mod theme;
 mod thread_pool;
+mod time_signature;
 mod track_hierarchy;
 mod track_layout;
 mod track_selection;
@@ -136,7 +137,9 @@ const VOLUME_MAX: f32 = 120.0;
 const DEFAULT_PAN: f32 = 50.0; // center
 
 /// Only these time signatures; nothing reasons about odd ones yet.
-const TIME_SIG_PRESETS: [(u32, u32); 3] = [(2, 4), (3, 4), (4, 4)];
+/// The Top menu's meters; a bar is `time_signature::quarters_per_bar`
+/// of each (6/8 = 3 quarters, 7/8 = 3.5).
+const TIME_SIG_PRESETS: [(u32, u32); 7] = [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (12, 8)];
 /// Snap-grid resolutions, "1/N" (binary for straight, others for
 /// triplets). Shared with the piano roll.
 pub(crate) const GRID_OPTIONS: [u32; 7] = [1, 2, 3, 4, 6, 8, 12];
@@ -1778,7 +1781,7 @@ impl eframe::App for SlimphonicApp {
             audio.set_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);
-            audio.set_loop_length_beats(self.loop_length_bars() * self.time_sig_num.max(1) as f32);
+            audio.set_loop_length_beats(self.loop_length_beats());
             audio.set_automation_tracks(self.resolve_automation_tracks());
             audio.set_midi_automation(self.resolve_midi_automation());
             audio.set_master_volume(self.master_volume);
@@ -2049,7 +2052,7 @@ impl eframe::App for SlimphonicApp {
         }
 
         // Push per-track state into the audio-shared handles once per frame.
-        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let beats_per_bar = self.bar_beats();
         self.sync_routes_to_engine();
         // A Group's Mute or Solo reaches its members the same frame.
         self.recompute_daw_mutes();

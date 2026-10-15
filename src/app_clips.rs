@@ -304,7 +304,7 @@ impl SlimphonicApp {
             midi: &self.midi_library,
             sample: &self.sample_library,
             automation: &self.automation_library,
-            beats_per_bar: self.time_sig_num.max(1) as f32,
+            beats_per_bar: self.bar_beats(),
         }
     }
 

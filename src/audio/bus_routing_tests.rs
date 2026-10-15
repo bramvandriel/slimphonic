@@ -3532,7 +3532,10 @@ fn a_block_s_transport_carries_the_loop_length_and_the_recording_flag() {
     let shared = EngineShared::new(1);
     let mut routing = RoutingScratch::new();
     let first = begin_block(&shared, &mut routing, 48_000, 256, 0).transport;
-    assert_eq!(first.loop_length_beats, total_beats(4) as f64);
+    assert_eq!(
+        first.loop_length_beats,
+        total_beats(crate::time_signature::TimeSignature::COMMON) as f64
+    );
     assert!(!first.recording);
 
     shared.loop_length_beats.set(64.0);

@@ -95,7 +95,7 @@ fn a_new_generator_clip_is_rendered_named_and_closed() {
 fn rerendering_a_plain_clip_changes_nothing_and_a_generator_keeps_its_view_state() {
     let mut plain = midi_clip::MidiClip::new(1, "Plain".into());
     plain.loop_end = 8.0;
-    plain.rerender_generator(4);
+    plain.rerender_generator(crate::time_signature::TimeSignature::COMMON);
     assert!(plain.notes.is_empty());
     assert_eq!(plain.loop_markers(), (0.0, 8.0));
 
@@ -104,7 +104,7 @@ fn rerendering_a_plain_clip_changes_nothing_and_a_generator_keeps_its_view_state
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     clip.scroll_beats = 12.0;
     clip.selected_notes.insert(99);
-    clip.rerender_generator(4);
+    clip.rerender_generator(crate::time_signature::TimeSignature::COMMON);
     assert_eq!(clip.scroll_beats, 12.0);
     assert!(clip.selected_notes.contains(&99));
 }
@@ -329,6 +329,60 @@ fn a_generator_clips_natural_length_is_whole_cycles_of_at_least_a_bar() {
     app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
     // Two 3-beat cycles: the first multiple that fills a bar.
     assert_eq!(clip_of(&app, id).length_beats(4.0), 6.0);
+}
+
+/// A `Bar` step and the natural length follow the true bar: 6/8 is three
+/// quarters, 7/8 three and a half (`time_signature::quarters_per_bar`).
+#[test]
+fn a_bar_step_and_the_natural_length_follow_the_true_bar_in_eighth_meters() {
+    let mut app = app();
+    (app.time_sig_num, app.time_sig_den) = (6, 8);
+    let id = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
+    let g = edited(&app, id, |s| {
+        for row in &mut s.rows[1..] {
+            row.mute = true;
+        }
+        let row = &mut s.rows[0];
+        row.rate = schrittmacher::Rate::Bar;
+        row.length = 2;
+        row.steps = [0; 16];
+        row.steps[1] = 100;
+    });
+    app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
+    assert_eq!(clip_of(&app, id).notes[0].start_beat, 3.0);
+    assert_eq!(clip_of(&app, id).loop_end, 6.0);
+    assert_eq!(clip_of(&app, id).length_beats(app.bar_beats()), 6.0);
+
+    (app.time_sig_num, app.time_sig_den) = (7, 8);
+    app.rerender_generators();
+    assert_eq!(clip_of(&app, id).notes[0].start_beat, 3.5);
+    assert_eq!(clip_of(&app, id).loop_end, 7.0);
+    assert_eq!(clip_of(&app, id).length_beats(app.bar_beats()), 7.0);
+
+    // A one-bar cycle of seven eighths is one bar long, not rounded up to a
+    // whole quarter (the length counts in the meter's beat units).
+    let g = edited(&app, id, |s| {
+        let row = &mut s.rows[0];
+        row.rate = schrittmacher::Rate::N8;
+        row.length = 7;
+    });
+    app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
+    assert_eq!(clip_of(&app, id).loop_end, 3.5);
+    assert_eq!(clip_of(&app, id).length_beats(app.bar_beats()), 3.5);
+    // Five sixteenths (1.25 quarters) in 6/8: four cycles, the first
+    // multiple that fills a bar and ends on an eighth.
+    let g = edited(&app, id, |s| {
+        s.rows[0].rate = schrittmacher::Rate::N16;
+        s.rows[0].length = 5;
+    });
+    (app.time_sig_num, app.time_sig_den) = (6, 8);
+    app.apply_generator_edits(vec![edit(id, g, GestureEdge::Instant)]);
+    assert_eq!(clip_of(&app, id).loop_end, 1.25);
+    assert_eq!(clip_of(&app, id).length_beats(app.bar_beats()), 5.0);
+    assert_eq!(
+        midi_clip::template_length_beats(GeneratorKind::Schrittmacher, app.time_sig()),
+        4.0
+    );
 }
 
 #[test]

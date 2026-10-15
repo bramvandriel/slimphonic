@@ -1382,7 +1382,7 @@ fn draw_instrument_panel(
     test_note_held: &mut bool,
     sampler_waveform_cache: &mut super::sampler_ui::WaveformCache,
     tempo_bpm: f32,
-    beats_per_bar: u32,
+    meter: crate::time_signature::TimeSignature,
     drumkit_drag: Option<AppDrag<'_>>,
     drumkit_drag_resolved: &mut bool,
     force_generic: bool,
@@ -1408,7 +1408,7 @@ fn draw_instrument_panel(
                 track,
                 sampler_waveform_cache,
                 tempo_bpm,
-                beats_per_bar,
+                meter,
             );
         }
         Some(BundledInstrumentKind::DrumKit) => {
@@ -1685,7 +1685,7 @@ fn draw_effect_editor_window(
     sample_rate: u32,
     project_dir: Option<&std::path::Path>,
     tempo_bpm: f32,
-    beats_per_bar: u32,
+    meter: crate::time_signature::TimeSignature,
     playhead_beats: f32,
     is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
@@ -1876,7 +1876,7 @@ fn draw_effect_editor_window(
                                         slot,
                                         project_dir,
                                         tempo_bpm,
-                                        beats_per_bar,
+                                        meter,
                                         playhead_beats,
                                         is_playing,
                                     );
@@ -2953,6 +2953,7 @@ impl SlimphonicApp {
         let mut undo_events = Vec::new();
         // The sidechain dropdowns' source list, built once.
         let track_picker = sidechain_picks(&self.tracks);
+        let meter = self.time_sig();
         // The GUI mirror, never the audio thread's lock, so every open editor
         // is shown every frame (egui tears down a viewport skipped for even
         // one frame: visible flicker).
@@ -2964,7 +2965,7 @@ impl SlimphonicApp {
                     sample_rate,
                     self.project_dir.as_deref(),
                     self.tempo_bpm,
-                    self.time_sig_num,
+                    meter,
                     self.playhead_beats,
                     self.playing,
                     any_gui_destroyed_at,
@@ -2992,7 +2993,7 @@ impl SlimphonicApp {
                     sample_rate,
                     self.project_dir.as_deref(),
                     self.tempo_bpm,
-                    self.time_sig_num,
+                    meter,
                     self.playhead_beats,
                     self.playing,
                     any_gui_destroyed_at,
@@ -3024,7 +3025,7 @@ impl SlimphonicApp {
         let any_gui_destroyed_at = self.any_gui_destroyed_at;
         // For the Sampler's tempo/bar grid.
         let tempo_bpm = self.tempo_bpm;
-        let beats_per_bar = self.time_sig_num;
+        let meter = self.time_sig();
         // For the wrapper's alphanumeric-keys-to-DAW passthrough.
         let keyboard_as_midi_enabled = self.keyboard_as_midi_enabled;
         let keyboard_root = self.keyboard_root;
@@ -3080,7 +3081,7 @@ impl SlimphonicApp {
         let frame = InstrumentWindowFrame {
             any_gui_destroyed_at,
             tempo_bpm,
-            beats_per_bar,
+            meter,
             keyboard_as_midi_enabled,
             keyboard_root,
             keyboard_scale,
@@ -3135,7 +3136,7 @@ impl SlimphonicApp {
 struct InstrumentWindowFrame<'a> {
     any_gui_destroyed_at: Option<f64>,
     tempo_bpm: f32,
-    beats_per_bar: u32,
+    meter: crate::time_signature::TimeSignature,
     keyboard_as_midi_enabled: bool,
     keyboard_root: u8,
     keyboard_scale: crate::computer_keyboard::KeyboardScale,
@@ -3178,7 +3179,7 @@ fn draw_instrument_window(
     let &InstrumentWindowFrame {
         any_gui_destroyed_at,
         tempo_bpm,
-        beats_per_bar,
+        meter,
         keyboard_as_midi_enabled,
         keyboard_root,
         keyboard_scale,
@@ -3600,7 +3601,7 @@ fn draw_instrument_window(
                                     test_note_held,
                                     sampler_waveform_cache,
                                     tempo_bpm,
-                                    beats_per_bar,
+                                    meter,
                                     drumkit_drag,
                                     &mut drumkit_drag_resolved,
                                     effective_tab == crate::WrapperTab::Generic,
@@ -4010,7 +4011,7 @@ mod sidechain_picker_tests {
                 48_000,
                 None,
                 120.0,
-                4,
+                crate::time_signature::TimeSignature::COMMON,
                 0.0,
                 false,
                 None,
@@ -5363,7 +5364,7 @@ mod wrapper_consistency_tests {
                     48_000,
                     None,
                     120.0,
-                    4,
+                    crate::time_signature::TimeSignature::COMMON,
                     0.0,
                     false,
                     None,

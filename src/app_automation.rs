@@ -59,7 +59,7 @@ impl SlimphonicApp {
     /// (`close_automation_editor`).
     pub(crate) fn add_automation_clip_at(&mut self, track_idx: usize, start_beat: f32) {
         self.push_app_undo();
-        let length_beats = self.time_sig_num.max(1) as f32;
+        let length_beats = self.bar_beats();
         let clip_id = self.create_automation_clip(length_beats);
         // A flat line at the track's first target's current value, so
         // placing the clip changes nothing until the curve is edited.
@@ -137,7 +137,7 @@ impl SlimphonicApp {
         midi_id: u64,
         target: midi_clip::MidiAutomationTarget,
     ) {
-        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let beats_per_bar = self.bar_beats();
         let Some(clip) = self.midi_library.iter().find(|c| c.id == midi_id) else {
             return;
         };

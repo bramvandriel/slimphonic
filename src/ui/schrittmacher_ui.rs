@@ -48,12 +48,7 @@ pub(super) fn draw_panel(
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
         let metrics = Metrics::new(ui);
         out.history_step = top_bars(ui, clip, &mut editor, ctx, &mut out.status);
-        let markers = playing_steps(
-            &editor.working,
-            ctx.marker_beat(),
-            clip.loop_end,
-            ctx.beats_per_bar,
-        );
+        let markers = playing_steps(&editor.working, ctx.marker_beat(), clip.loop_end, ctx.meter);
         titled_pane(ui, "Rows", 0.0, None, |ui| {
             for (i, marker) in markers.into_iter().enumerate() {
                 draw_row(ui, &mut editor, i, &metrics, ctx, marker);
@@ -227,7 +222,7 @@ fn top_bars(
         }
         ui.separator();
 
-        ui.label(cycle_label(clip.loop_end, ctx.beats_per_bar));
+        ui.label(cycle_label(clip.loop_end, ctx.meter));
         ui.separator();
 
         ui.label("Pattern follows");
@@ -286,9 +281,10 @@ fn top_bars(
     step
 }
 
-/// "cycle: 1 bar", "cycle: 7 bars", "cycle: 3 beats", "cycle: 7.5 beats".
-pub(super) fn cycle_label(cycle_beats: f32, beats_per_bar: u32) -> String {
-    let per_bar = beats_per_bar.max(1) as f32;
+/// "cycle: 1 bar", "cycle: 7 bars", "cycle: 3 beats", "cycle: 7.5 beats":
+/// whole true bars, else beat units of the meter (eighths in 6/8).
+pub(super) fn cycle_label(cycle_beats: f32, meter: crate::time_signature::TimeSignature) -> String {
+    let per_bar = meter.bar_beats();
     let bars = cycle_beats / per_bar;
     if bars >= 1.0 && (bars - bars.round()).abs() < 1e-3 {
         let n = bars.round() as u32;
@@ -298,7 +294,7 @@ pub(super) fn cycle_label(cycle_beats: f32, beats_per_bar: u32) -> String {
             format!("cycle: {n} bars")
         };
     }
-    let beats = (cycle_beats * 100.0).round() / 100.0;
+    let beats = (cycle_beats / meter.beat_unit() as f32 * 100.0).round() / 100.0;
     if (beats - 1.0).abs() < 1e-3 {
         "cycle: 1 beat".to_string()
     } else {
@@ -662,7 +658,7 @@ pub(super) fn playing_steps(
     s: &Schrittmacher,
     content_beat: Option<f32>,
     cycle_beats: f32,
-    beats_per_bar: u32,
+    meter: crate::time_signature::TimeSignature,
 ) -> [Option<u8>; ROWS] {
     let mut out = [None; ROWS];
     let Some(beat) = content_beat.filter(|b| b.is_finite()) else {
@@ -678,7 +674,7 @@ pub(super) fn playing_steps(
         if !s.row_is_audible(i) {
             continue;
         }
-        let step_ticks = i64::from(row.rate.ticks(beats_per_bar));
+        let step_ticks = i64::from(row.rate.ticks(meter));
         let length = i64::from(row.length.clamp(1, STEPS as u8));
         let offset = i64::from(row.offset_pct) * step_ticks / 100;
         // Step n lands at n * step + offset, so the step in progress is the one whose

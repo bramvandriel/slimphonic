@@ -201,7 +201,7 @@ impl SlimphonicApp {
                     self.draw_tempo_field(ui);
 
                     let time_sig_label = format!("{}/{}", self.time_sig_num, self.time_sig_den);
-                    let bar_length_before = self.time_sig_num;
+                    let meter_before = self.time_sig();
                     egui::ComboBox::from_id_salt("time_sig_combo")
                         .width(42.0)
                         .selected_text(time_sig_label)
@@ -219,7 +219,7 @@ impl SlimphonicApp {
                             }
                         });
                     // A generator bakes the bar length into its notes.
-                    if self.time_sig_num != bar_length_before {
+                    if self.time_sig() != meter_before {
                         self.rerender_generators();
                     }
 

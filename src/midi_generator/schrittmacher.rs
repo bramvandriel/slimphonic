@@ -6,6 +6,7 @@ use super::{
     into_midi_notes, ticks_to_beats, Phase, Rendered, TickNote, CYCLE_CAP_BARS, TICKS_PER_BEAT,
 };
 use crate::computer_keyboard::KeyboardScale;
+use crate::time_signature::TimeSignature;
 use xorshift::XorShift64Star;
 
 pub(crate) const STEPS: usize = 16;
@@ -58,8 +59,9 @@ impl Rate {
         }
     }
 
-    /// One step in ticks; `Bar` follows the time signature.
-    pub(crate) fn ticks(self, beats_per_bar: u32) -> u32 {
+    /// One step in ticks; `Bar` is one true bar of the time signature
+    /// (`TimeSignature::bar_ticks`: 72 ticks in 6/8, 84 in 7/8).
+    pub(crate) fn ticks(self, ts: TimeSignature) -> u32 {
         match self {
             Rate::N32 => 3,
             Rate::N16T => 4,
@@ -69,7 +71,7 @@ impl Rate {
             Rate::N4T => 16,
             Rate::N4 => 24,
             Rate::N2 => 48,
-            Rate::Bar => TICKS_PER_BEAT * beats_per_bar.max(1),
+            Rate::Bar => ts.bar_ticks(TICKS_PER_BEAT),
         }
     }
 }
@@ -104,14 +106,14 @@ impl Row {
         (self.length as usize).clamp(1, STEPS)
     }
 
-    fn row_cycle(&self, beats_per_bar: u32) -> u32 {
-        self.steps_in_use() as u32 * self.rate.ticks(beats_per_bar)
+    fn row_cycle(&self, ts: TimeSignature) -> u32 {
+        self.steps_in_use() as u32 * self.rate.ticks(ts)
     }
 
     /// The row's notes for one tile of `row_cycle` ticks, unsorted.
-    fn render_tile(&self, mode: Mode, beats_per_bar: u32) -> Vec<TickNote> {
-        let rt = self.rate.ticks(beats_per_bar);
-        let cycle = self.row_cycle(beats_per_bar);
+    fn render_tile(&self, mode: Mode, ts: TimeSignature) -> Vec<TickNote> {
+        let rt = self.rate.ticks(ts);
+        let cycle = self.row_cycle(ts);
         let offset = self.offset_pct.clamp(-100, 100) as i64 * rt as i64 / 100;
         // (landing tick, velocity) of each on-step; an offset can reorder them.
         let mut landings: Vec<(u32, u8)> = (0..self.steps_in_use())
@@ -238,8 +240,8 @@ impl Schrittmacher {
 
     /// The cycle in ticks: the lcm of the audible rows' lengths (a row with no
     /// on-step still counts), at most `CYCLE_CAP_BARS`; no audible row is one bar.
-    pub(crate) fn cycle_ticks(&self, beats_per_bar: u32) -> u32 {
-        let bar = TICKS_PER_BEAT * beats_per_bar.max(1);
+    pub(crate) fn cycle_ticks(&self, ts: TimeSignature) -> u32 {
+        let bar = ts.bar_ticks(TICKS_PER_BEAT);
         let cap = (CYCLE_CAP_BARS * bar) as u64;
         let rows = self.audible_rows();
         if rows.is_empty() {
@@ -247,7 +249,7 @@ impl Schrittmacher {
         }
         let mut cycle: u64 = 1;
         for row in rows {
-            let len = row.row_cycle(beats_per_bar) as u64;
+            let len = row.row_cycle(ts) as u64;
             cycle = cycle / gcd(cycle, len) * len;
             if cycle >= cap {
                 return cap as u32;
@@ -256,12 +258,12 @@ impl Schrittmacher {
         cycle as u32
     }
 
-    pub(crate) fn render(&self, beats_per_bar: u32, next_note_id: &mut u64) -> Rendered {
-        let cycle = self.cycle_ticks(beats_per_bar);
+    pub(crate) fn render(&self, ts: TimeSignature, next_note_id: &mut u64) -> Rendered {
+        let cycle = self.cycle_ticks(ts);
         let mut all = Vec::new();
         for row in self.audible_rows() {
-            let tile = row.render_tile(self.mode, beats_per_bar);
-            let row_cycle = row.row_cycle(beats_per_bar);
+            let tile = row.render_tile(self.mode, ts);
+            let row_cycle = row.row_cycle(ts);
             let mut base = 0;
             while base < cycle {
                 for n in &tile {
@@ -393,8 +395,13 @@ mod tests {
 
     /// Rendered notes as ticks, plus the cycle in ticks.
     fn tuples(s: &Schrittmacher, bpb: u32) -> (Vec<T>, u32) {
+        tuples_in(s, TimeSignature::new(bpb, 4))
+    }
+
+    /// `tuples` in any meter.
+    fn tuples_in(s: &Schrittmacher, ts: TimeSignature) -> (Vec<T>, u32) {
         let mut id = 0;
-        let r = s.render(bpb, &mut id);
+        let r = s.render(ts, &mut id);
         let t = TICKS_PER_BEAT as f32;
         let notes = r
             .notes
@@ -415,7 +422,10 @@ mod tests {
     fn same_parameters_twice_give_the_same_sequence() {
         let s = sw(vec![row(36, Rate::N16, 16, &[0, 3, 7])], Mode::Pulse);
         let (mut a, mut b) = (0, 1000);
-        let (ra, rb) = (s.render(4, &mut a), s.render(4, &mut b));
+        let (ra, rb) = (
+            s.render(TimeSignature::COMMON, &mut a),
+            s.render(TimeSignature::COMMON, &mut b),
+        );
         let strip = |r: &Rendered| {
             r.notes
                 .iter()
@@ -631,12 +641,40 @@ mod tests {
     }
 
     #[test]
+    fn rate_bar_and_the_empty_cycle_are_true_bars_in_eighth_meters() {
+        let s = sw(vec![row(36, Rate::Bar, 2, &[0, 1])], Mode::Gate);
+        // 6/8 is three quarters (72 ticks), 7/8 three and a half (84).
+        let six_eight = TimeSignature::new(6, 8);
+        let seven_eight = TimeSignature::new(7, 8);
+        assert_eq!(tuples_in(&s, six_eight), (vec![(36, 0, 144, 100)], 144));
+        assert_eq!(tuples_in(&s, seven_eight), (vec![(36, 0, 168, 100)], 168));
+        assert_eq!(Rate::Bar.ticks(six_eight), 72);
+        assert_eq!(Rate::Bar.ticks(seven_eight), 84);
+        // Fixed rates do not move with the meter.
+        assert_eq!(Rate::N8.ticks(six_eight), 12);
+        let mut silent = row(36, Rate::N16, 16, &[0]);
+        silent.mute = true;
+        let s = sw(vec![silent], Mode::Pulse);
+        assert_eq!(tuples_in(&s, six_eight), (vec![], 72));
+        assert_eq!(tuples_in(&s, seven_eight), (vec![], 84));
+        // The cap is sixteen true bars.
+        let long = sw(
+            vec![row(36, Rate::N4, 16, &[0]), row(37, Rate::N4, 15, &[0])],
+            Mode::Gate,
+        );
+        assert_eq!(tuples_in(&long, seven_eight).1, CYCLE_CAP_BARS * 84);
+    }
+
+    #[test]
     fn rate_ticks_are_exact_and_labelled() {
-        let ticks: Vec<u32> = Rate::ALL.iter().map(|r| r.ticks(4)).collect();
+        let ticks: Vec<u32> = Rate::ALL
+            .iter()
+            .map(|r| r.ticks(TimeSignature::new(4, 4)))
+            .collect();
         assert_eq!(ticks, [3, 4, 6, 8, 12, 16, 24, 48, 96]);
         assert_eq!(Rate::N16T.label(), "1/16T");
-        assert_eq!(Rate::Bar.ticks(7), 168);
-        assert_eq!(Rate::Bar.ticks(0), 24);
+        assert_eq!(Rate::Bar.ticks(TimeSignature::new(7, 4)), 168);
+        assert_eq!(Rate::Bar.ticks(TimeSignature::new(0, 4)), 24);
     }
 
     #[test]

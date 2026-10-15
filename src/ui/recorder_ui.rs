@@ -423,7 +423,7 @@ pub(crate) fn draw_panel(
     slot: &Arc<effects::EffectSlot>,
     project_dir: Option<&Path>,
     tempo_bpm: f32,
-    beats_per_bar: u32,
+    meter: crate::time_signature::TimeSignature,
     playhead_beats: f32,
     _is_playing: bool,
 ) -> Option<crate::RecorderPanelAction> {
@@ -486,7 +486,7 @@ pub(crate) fn draw_panel(
                 mut hitpoint_count,
                 has_undo,
                 is_dirty,
-            } = draw_take_view(ui, slot, guard.as_mut(), tempo_bpm, beats_per_bar, colors);
+            } = draw_take_view(ui, slot, guard.as_mut(), tempo_bpm, meter, colors);
 
             let has_take = last_take.is_some();
             let (sel_lo, sel_hi) = (
@@ -726,7 +726,7 @@ fn draw_take_view(
     slot: &Arc<effects::EffectSlot>,
     mut take: Option<&mut TakeView>,
     tempo_bpm: f32,
-    beats_per_bar: u32,
+    meter: crate::time_signature::TimeSignature,
     colors: &theme::Palette,
 ) -> TakeViewSummary {
     let mut current_selection = (0.0, 1.0);
@@ -790,7 +790,7 @@ fn draw_take_view(
                 draw_spectrogram(ui.painter(), plot_rect, spec, visible_lo, visible_hi);
             }
         } else {
-            view.tempo_grid(ui, tempo_bpm, beats_per_bar);
+            view.tempo_grid(ui, tempo_bpm, meter);
             // The whole take dimmed, the selection brighter on top.
             // Plain grey, not the plugin's accent, as in the
             // Sampler: `noninteractive.fg_stroke`, which the accent
@@ -1181,7 +1181,15 @@ mod take_toolbar_tests {
         };
         ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                draw_panel(ui, slot, None, 120.0, 4, 0.0, false);
+                draw_panel(
+                    ui,
+                    slot,
+                    None,
+                    120.0,
+                    crate::time_signature::TimeSignature::COMMON,
+                    0.0,
+                    false,
+                );
             });
         })
     }

@@ -134,7 +134,7 @@ pub(super) struct RowCtx<'a> {
     pub row_visuals: &'a std::collections::HashMap<u64, RowVisual>,
     pub effective_snap: bool,
     pub grid_division: u32,
-    pub time_sig_num: u32,
+    pub meter: TimeSignature,
     pub total_bars: f32,
     pub beats_per_bar: f32,
     pub playhead_beats: f32,
@@ -1838,7 +1838,7 @@ fn draw_lane_contents(
     draw_lane(
         ui.painter(),
         lane_rect,
-        row.time_sig_num,
+        row.meter,
         row.total_bars.ceil() as u32,
         row.grid_division,
         row.view,

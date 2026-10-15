@@ -25,7 +25,7 @@ fn app_with_clip(name: &str, start_beat: f32) -> (SlimphonicApp, FakeDriver, Tem
     let samples = test_signal::stereo(60 * RATE as usize);
     wav_writer::write_wav_f32(&path, 2, RATE, &samples).unwrap();
     app.create_sample_instance(idx, &path, start_beat);
-    let loop_beats = app.loop_length_bars() * app.time_sig_num as f32;
+    let loop_beats = app.loop_length_beats();
     app.audio
         .as_ref()
         .unwrap()

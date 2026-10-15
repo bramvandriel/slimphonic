@@ -2,6 +2,7 @@
 //! shared by the Sampler and the Recorder, and the AHDSR envelope overlay.
 
 use super::*;
+use crate::time_signature::TimeSignature;
 
 // Waveform view: a peaks-based plot with draggable markers, shared by
 // the Sampler and the Recorder.
@@ -248,15 +249,17 @@ pub(crate) fn draw_tempo_grid(
     ui: &mut egui::Ui,
     plot_rect: egui::Rect,
     tempo_bpm: f32,
-    beats_per_bar: u32,
+    meter: TimeSignature,
     scroll_secs: f32,
     visible_secs: f32,
 ) {
     if tempo_bpm <= 0.0 || visible_secs <= 0.0 {
         return;
     }
-    let beats_per_bar = beats_per_bar.max(1);
-    let secs_per_beat = 60.0 / tempo_bpm;
+    // A "beat" here is the meter's beat unit (an eighth in 6/8), the tempo
+    // being quarters per minute.
+    let beats_per_bar = meter.units_per_bar();
+    let secs_per_beat = 60.0 / tempo_bpm * meter.beat_unit() as f32;
     let secs_per_bar = secs_per_beat * beats_per_bar as f32;
     let visuals = ui.visuals();
     let painter = ui.painter().with_clip_rect(plot_rect);
@@ -847,12 +850,12 @@ impl WaveView {
     }
 
     /// The tempo grid behind the waveform, from the live tempo.
-    pub(crate) fn tempo_grid(&self, ui: &mut egui::Ui, tempo_bpm: f32, beats_per_bar: u32) {
+    pub(crate) fn tempo_grid(&self, ui: &mut egui::Ui, tempo_bpm: f32, meter: TimeSignature) {
         draw_tempo_grid(
             ui,
             self.rect,
             tempo_bpm,
-            beats_per_bar,
+            meter,
             self.scroll_secs,
             self.visible_secs,
         );

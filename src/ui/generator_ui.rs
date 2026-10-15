@@ -21,7 +21,7 @@ pub(crate) struct GeneratorPanelCtx {
     pub song_beat: Option<f32>,
     /// The clip audition's cursor, in the clip's own beats. Wins over `song_beat`.
     pub preview_beat: Option<f32>,
-    pub beats_per_bar: u32,
+    pub meter: crate::time_signature::TimeSignature,
     /// The colour the steps are drawn in: the placing track's.
     pub accent: egui::Color32,
 }
@@ -172,11 +172,11 @@ pub(crate) fn measured_window_size_in(ctx: egui::Context, kind: GeneratorKind) -
     let content = super::panel_probe::probe_frame_in(ctx, |ui| {
         let mut clip = MidiClip::new(0, "probe".to_string());
         clip.generator = Some(kind.init());
-        clip.rerender_generator(4);
+        clip.rerender_generator(crate::time_signature::TimeSignature::COMMON);
         let panel_ctx = GeneratorPanelCtx {
             song_beat: None,
             preview_beat: None,
-            beats_per_bar: 4,
+            meter: crate::time_signature::TimeSignature::COMMON,
             accent: ui.visuals().selection.bg_fill,
         };
         draw_panel(ui, &clip, &panel_ctx).size
@@ -220,7 +220,7 @@ mod tests {
         let ctx = GeneratorPanelCtx {
             song_beat: None,
             preview_beat: None,
-            beats_per_bar: 4,
+            meter: crate::time_signature::TimeSignature::COMMON,
             accent: egui::Color32::WHITE,
         };
         let egui_ctx = egui::Context::default();
@@ -236,7 +236,7 @@ mod tests {
         let ctx = GeneratorPanelCtx {
             song_beat: Some(3.0),
             preview_beat: Some(1.0),
-            beats_per_bar: 4,
+            meter: crate::time_signature::TimeSignature::COMMON,
             accent: egui::Color32::WHITE,
         };
         assert_eq!(ctx.marker_beat(), Some(1.0));

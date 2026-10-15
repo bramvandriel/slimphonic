@@ -200,7 +200,7 @@ pub(crate) fn draw_sampler_panel(
     track: &Arc<crate::audio::TrackHandle>,
     waveform_cache: &mut WaveformCache,
     tempo_bpm: f32,
-    beats_per_bar: u32,
+    meter: crate::time_signature::TimeSignature,
 ) {
     let sample_path = handle.sample_path.lock_ignore_poison().clone();
     ensure_waveform_cache(waveform_cache, handle, &sample_path);
@@ -286,7 +286,7 @@ pub(crate) fn draw_sampler_panel(
         ui.separator();
     }
 
-    draw_waveform_and_loop_section(ui, handle, track, waveform_cache, tempo_bpm, beats_per_bar);
+    draw_waveform_and_loop_section(ui, handle, track, waveform_cache, tempo_bpm, meter);
     ui.separator();
 
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -342,7 +342,7 @@ fn draw_waveform_and_loop_section(
     track: &Arc<crate::audio::TrackHandle>,
     cache: &mut WaveformCache,
     tempo_bpm: f32,
-    beats_per_bar: u32,
+    meter: crate::time_signature::TimeSignature,
 ) {
     let total_secs = cache_total_secs(cache);
     let view = WaveView::begin(
@@ -356,7 +356,7 @@ fn draw_waveform_and_loop_section(
     if cache.raw_peaks.is_empty() {
         view.empty_text(ui, "No sample loaded");
     } else {
-        view.tempo_grid(ui, tempo_bpm, beats_per_bar);
+        view.tempo_grid(ui, tempo_bpm, meter);
         waveform_peaks_ui(
             ui,
             plot_rect,

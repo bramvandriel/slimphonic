@@ -1,6 +1,7 @@
 use super::test_geometry::find;
 use super::*;
 use crate::edit_history::UndoStep;
+use crate::time_signature::TimeSignature;
 const OFF: u8 = 0;
 const NORMAL: u8 = 100;
 const ACCENT: u8 = 127;
@@ -37,7 +38,7 @@ impl Window {
             panel: GeneratorPanelCtx {
                 song_beat: None,
                 preview_beat: None,
-                beats_per_bar: 4,
+                meter: TimeSignature::COMMON,
                 accent: egui::Color32::from_rgb(200, 120, 40),
             },
             last: WindowOutput::default(),
@@ -447,7 +448,7 @@ fn the_panel_fits_its_measured_size_and_never_balloons() {
             let ctx = crate::fonts::context_at(scale);
             let mut clip = MidiClip::new(0, "probe".to_string());
             clip.generator = Some(GeneratorKind::Schrittmacher.init());
-            clip.rerender_generator(4);
+            clip.rerender_generator(TimeSignature::COMMON);
             let mut used = egui::Vec2::ZERO;
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
@@ -461,7 +462,7 @@ fn the_panel_fits_its_measured_size_and_never_balloons() {
                         &GeneratorPanelCtx {
                             song_beat: None,
                             preview_beat: None,
-                            beats_per_bar: 4,
+                            meter: TimeSignature::COMMON,
                             accent: ui.visuals().selection.bg_fill,
                         },
                     )
@@ -491,7 +492,7 @@ fn the_rows_set_the_width_and_the_preset_bar_has_room_for_a_name() {
         let ctx = crate::fonts::context_at(scale);
         let mut clip = MidiClip::new(0, "probe".to_string());
         clip.generator = Some(GeneratorKind::Schrittmacher.init());
-        clip.rerender_generator(4);
+        clip.rerender_generator(TimeSignature::COMMON);
         let mut found = None;
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -501,7 +502,7 @@ fn the_rows_set_the_width_and_the_preset_bar_has_room_for_a_name() {
                     &GeneratorPanelCtx {
                         song_beat: None,
                         preview_beat: None,
-                        beats_per_bar: 4,
+                        meter: TimeSignature::COMMON,
                         accent: egui::Color32::WHITE,
                     },
                 )
@@ -553,7 +554,7 @@ fn drift_pattern() -> Schrittmacher {
 #[test]
 fn the_marker_steps_each_row_at_its_own_rate_and_length() {
     let s = drift_pattern();
-    let at = |beat: f32| playing_steps(&s, Some(beat), 12.0, 4);
+    let at = |beat: f32| playing_steps(&s, Some(beat), 12.0, TimeSignature::COMMON);
     assert_eq!(at(0.0)[0], Some(0));
     assert_eq!(at(0.25)[0], Some(1), "a 1/16 step is a quarter beat");
     assert_eq!(at(1.0)[2], Some(2), "1/8 steps are half a beat");
@@ -565,7 +566,10 @@ fn the_marker_steps_each_row_at_its_own_rate_and_length() {
     // row is still on its last step.
     assert_eq!(at(0.0)[3], Some(15));
     assert_eq!(at(0.125)[3], Some(0));
-    assert_eq!(playing_steps(&s, None, 12.0, 4), [None; ROWS]);
+    assert_eq!(
+        playing_steps(&s, None, 12.0, TimeSignature::COMMON),
+        [None; ROWS]
+    );
 }
 
 #[test]
@@ -584,7 +588,7 @@ fn the_marker_follows_a_playing_song_through_the_first_placement_in_both_phases(
     let content = song_beat(&w.app, 9.5).unwrap();
     assert_eq!(content, 2.5);
     assert_eq!(
-        playing_steps(&w.generator(), Some(content), 4.0, 4)[0],
+        playing_steps(&w.generator(), Some(content), 4.0, TimeSignature::COMMON)[0],
         Some(10)
     );
 
@@ -599,7 +603,7 @@ fn the_marker_follows_a_playing_song_through_the_first_placement_in_both_phases(
     let content = song_beat(&w.app, 9.5).unwrap();
     assert_eq!(content, 9.5);
     assert_eq!(
-        playing_steps(&s, Some(content), 4.0, 4)[0],
+        playing_steps(&s, Some(content), 4.0, TimeSignature::COMMON)[0],
         Some(6),
         "9.5 mod 4 = 1.5"
     );
@@ -620,13 +624,20 @@ fn the_window_draws_the_marker_it_is_given() {
 
 #[test]
 fn the_cycle_label_reads_in_bars_or_beats() {
-    assert_eq!(cycle_label(4.0, 4), "cycle: 1 bar");
-    assert_eq!(cycle_label(28.0, 4), "cycle: 7 bars");
-    assert_eq!(cycle_label(3.0, 4), "cycle: 3 beats");
-    assert_eq!(cycle_label(7.5, 4), "cycle: 7.5 beats");
-    assert_eq!(cycle_label(1.0, 4), "cycle: 1 beat");
-    assert_eq!(cycle_label(3.0, 3), "cycle: 1 bar");
-    assert_eq!(cycle_label(0.0, 4), "cycle: 0 beats");
+    assert_eq!(cycle_label(4.0, TimeSignature::COMMON), "cycle: 1 bar");
+    assert_eq!(cycle_label(28.0, TimeSignature::COMMON), "cycle: 7 bars");
+    assert_eq!(cycle_label(3.0, TimeSignature::COMMON), "cycle: 3 beats");
+    assert_eq!(cycle_label(7.5, TimeSignature::COMMON), "cycle: 7.5 beats");
+    assert_eq!(cycle_label(1.0, TimeSignature::COMMON), "cycle: 1 beat");
+    assert_eq!(cycle_label(3.0, TimeSignature::new(3, 4)), "cycle: 1 bar");
+    assert_eq!(cycle_label(0.0, TimeSignature::COMMON), "cycle: 0 beats");
+    // Eighth meters: true bars, and beat units of an eighth.
+    let six_eight = TimeSignature::new(6, 8);
+    assert_eq!(cycle_label(3.0, six_eight), "cycle: 1 bar");
+    assert_eq!(cycle_label(6.0, six_eight), "cycle: 2 bars");
+    assert_eq!(cycle_label(1.5, six_eight), "cycle: 3 beats");
+    assert_eq!(cycle_label(3.5, TimeSignature::new(7, 8)), "cycle: 1 bar");
+    assert_eq!(cycle_label(4.0, TimeSignature::new(7, 8)), "cycle: 8 beats");
 }
 
 // -------------------------------------------------------------------- the row menu

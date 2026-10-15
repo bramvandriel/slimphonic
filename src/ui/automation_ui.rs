@@ -330,13 +330,12 @@ fn draw_automation_clip_editor(
         }
         // The same subdivision/beat/bar grid the piano roll draws, so the
         // snap grid is visible.
-        let total_lines = total_bars.ceil() as u32 * beats_per_bar as u32;
         draw_beat_grid(
             &painter.with_clip_rect(grid_rect),
             grid_rect,
             &view,
-            total_lines,
-            beats_per_bar as u32,
+            total_bars.ceil() as u32,
+            crate::time_signature::TimeSignature::COMMON,
             clip.grid_division,
             ui.visuals(),
         );

@@ -14,14 +14,15 @@ use super::audio_input_ui::{self, InputDialogAction};
 use super::generator_ui;
 use super::list_click::{list_click, long_pressed, ListClick};
 use super::timeline::{
-    apply_timeline_pan, apply_timeline_zoom, draw_horizontal_scrollbar, draw_playhead, draw_ruler,
-    TimelineView, OVERSCROLL_BARS,
+    apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
+    draw_playhead, draw_ruler, TimelineView, OVERSCROLL_BARS,
 };
 use super::widgets::{daw_toggle_button, picker_popup, InlineRename, RenameEvent};
 use super::window_placement::EditorWindow;
 use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_midi::tracks_placing;
 use crate::clip_placement::{apply_resize, InstanceDragKind, InstanceDragState, PlacedClip};
+use crate::time_signature::TimeSignature;
 use crate::track_layout::{HeightState, HeightStep};
 use crate::{
     automation, blend_color, instance_notes, metering, name_color, parameters, piano_roll,
@@ -1586,7 +1587,7 @@ pub(crate) fn draw_automation_instances(
 fn draw_lane(
     painter: &egui::Painter,
     rect: egui::Rect,
-    time_sig_num: u32,
+    meter: TimeSignature,
     total_bars: u32,
     grid_division: u32,
     view: TimelineView,
@@ -1624,52 +1625,25 @@ fn draw_lane(
     show_content: bool,
 ) {
     let painter = painter.with_clip_rect(rect);
-    let beats_per_bar = time_sig_num.max(1);
+    let bar_beats = meter.bar_beats();
     if !lane_background_transparent {
         painter.rect_filled(rect, 2.0, visuals.extreme_bg_color);
     }
-    let total_lines = total_bars * beats_per_bar;
-
-    // Fine snap-grid subdivisions, drawn first (and fainter) so the beat
-    // and bar lines drawn on top of them stay the visually dominant ones.
-    if grid_division > 1 {
-        let sub_color = visuals
-            .widgets
-            .noninteractive
-            .bg_stroke
-            .color
-            .gamma_multiply(0.5);
-        for beat in 0..total_lines {
-            for sub in 1..grid_division {
-                let beat_frac = beat as f32 + sub as f32 / grid_division as f32;
-                let x = view.beat_to_x(rect, beat_frac);
-                painter.line_segment(
-                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-                    egui::Stroke::new(0.5_f32, sub_color),
-                );
-            }
-        }
-    }
-
-    for beat in 0..=total_lines {
-        let x = view.beat_to_x(rect, beat as f32);
-        let is_bar = beat % beats_per_bar == 0;
-        let (width, color) = if is_bar {
-            (1.0_f32, visuals.weak_text_color())
-        } else {
-            (0.5_f32, visuals.widgets.noninteractive.bg_stroke.color)
-        };
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(width, color),
-        );
-    }
+    draw_beat_grid(
+        &painter,
+        rect,
+        &view,
+        total_bars,
+        meter,
+        grid_division,
+        visuals,
+    );
 
     for inst in midi_instances {
         let x0 = view.beat_to_x(rect, inst.start_beat);
         let x1 = view.beat_to_x(
             rect,
-            inst.start_beat + inst.effective_length(midi_library, beats_per_bar as f32),
+            inst.start_beat + inst.effective_length(midi_library, bar_beats),
         );
         if x1 <= rect.left() || x0 >= rect.right() {
             continue;
@@ -1689,7 +1663,7 @@ fn draw_lane(
         // so a left crop never moves them: the loop start darker, each
         // wrap back to it (a loop end) in full.
         if let Some(clip) = source_clip {
-            let window_len = inst.effective_length(midi_library, beats_per_bar as f32);
+            let window_len = inst.effective_length(midi_library, bar_beats);
             let markers = crate::midi_clip::loop_marker_offsets(
                 inst.trim_start,
                 window_len,
@@ -1717,7 +1691,7 @@ fn draw_lane(
         // in this window (loop-tiling included), pitch mapped to this
         // clip's own range so the contour reads. Skipped on slivers.
         if show_content && clip_rect.width() > 10.0 {
-            let notes = instance_notes(inst, midi_library, beats_per_bar as f32);
+            let notes = instance_notes(inst, midi_library, bar_beats);
             if let (Some(min_note), Some(max_note)) = (
                 notes.iter().map(|n| n.note).min(),
                 notes.iter().map(|n| n.note).max(),
@@ -1843,7 +1817,7 @@ fn draw_lane(
     // colour, on top of whatever its own kind drew.
     let selected_span = selected_instance.and_then(|(kind, id)| match kind {
         ClipKind::Midi => midi_instances.iter().find(|c| c.id == id).map(|c| {
-            let len = c.effective_length(midi_library, beats_per_bar as f32);
+            let len = c.effective_length(midi_library, bar_beats);
             (c.start_beat, len)
         }),
         ClipKind::Sample => sample_instances
@@ -1997,7 +1971,7 @@ impl SlimphonicApp {
     /// For every open piano roll, the ghost notes of the clips playing in
     /// parallel with it. See `app_midi::ghost_clips_for`.
     fn compute_ghost_clips(&self) -> std::collections::HashMap<u64, Vec<piano_roll::GhostClip>> {
-        let beats_per_bar = self.time_sig_num.max(1) as f32;
+        let beats_per_bar = self.bar_beats();
         self.midi_library
             .iter()
             .filter(|clip| clip.show_piano_roll)
@@ -2018,7 +1992,7 @@ impl SlimphonicApp {
     /// frame. A note lights up if any track placing this clip has it
     /// sounding.
     pub(crate) fn draw_piano_roll_windows(&mut self, ctx: &egui::Context) {
-        let time_sig_num = self.time_sig_num;
+        let meter = self.time_sig();
         // A clip's first open takes the main window's grid (see
         // `MidiClip::seed_grid_on_first_open`).
         let daw_grid = self.grid_division;
@@ -2080,7 +2054,7 @@ impl SlimphonicApp {
                         &self.midi_library,
                         c.id,
                         self.playhead_beats,
-                        time_sig_num.max(1) as f32,
+                        meter.bar_beats(),
                     )
                 });
                 let preview_beat = preview_beat_for
@@ -2091,7 +2065,7 @@ impl SlimphonicApp {
                     generator_ui::GeneratorPanelCtx {
                         song_beat: song_beat.flatten(),
                         preview_beat,
-                        beats_per_bar: time_sig_num.clamp(1, 16),
+                        meter,
                         accent,
                     },
                 )
@@ -2240,7 +2214,7 @@ impl SlimphonicApp {
                     let panel_result = piano_roll::draw_panel(
                         ui,
                         clip,
-                        time_sig_num,
+                        meter,
                         &ghosts,
                         playhead_beat,
                         automation_library,
@@ -2348,12 +2322,7 @@ impl SlimphonicApp {
             self.apply_generator_window_output(clip_id, output);
         }
         for (midi_id, target, beat) in place_new_midi_clip_automation {
-            self.add_midi_clip_automation_at(
-                midi_id,
-                target,
-                beat,
-                self.time_sig_num.max(1) as f32,
-            );
+            self.add_midi_clip_automation_at(midi_id, target, beat, self.bar_beats());
         }
         for (midi_id, target) in ensure_default_midi_clip_automation {
             self.ensure_default_midi_clip_automation(midi_id, target);
@@ -2423,7 +2392,7 @@ impl SlimphonicApp {
             // Ctrl+scroll zooms around the cursor, middle-drag pans; both
             // only while hovering this panel.
             let timeline_area = ui.available_rect_before_wrap();
-            let beats_per_bar = self.time_sig_num as f32;
+            let beats_per_bar = self.bar_beats();
             let total_bars = tracks_timeline_bars(self.loop_length_bars(), self.song_length_bars());
             apply_timeline_zoom(
                 ctx,
@@ -2466,7 +2435,8 @@ impl SlimphonicApp {
                     )
                 })
                 .collect();
-            let beats_per_bar_val = self.time_sig_num.max(1) as f32;
+            let beats_per_bar_val = self.bar_beats();
+            let meter = self.time_sig();
             // Field borrows (not `self.clip_libraries()`), so it can live
             // through the `self.tracks.iter_mut()` row loop below.
             let libs = ClipLibraries {
@@ -2495,7 +2465,7 @@ impl SlimphonicApp {
                     .find(|c| c.id == *midi_id)
                     .map(|c| c.length_beats(beats_per_bar_val)),
                 Some(DragPayload::NewGenerator(kind)) => Some(
-                    crate::midi_clip::template_length_beats(*kind, self.time_sig_num),
+                    crate::midi_clip::template_length_beats(*kind, self.time_sig()),
                 ),
                 Some(DragPayload::Instance {
                     kind: ClipKind::Sample,
@@ -2641,7 +2611,7 @@ impl SlimphonicApp {
                             actions.seek_to = draw_ruler(
                                 ui,
                                 ruler_rect,
-                                self.time_sig_num,
+                                meter,
                                 total_bars.ceil() as u32,
                                 view,
                                 self.playhead_beats,
@@ -2673,7 +2643,7 @@ impl SlimphonicApp {
                             row_visuals: &row_visuals,
                             effective_snap,
                             grid_division: self.grid_division,
-                            time_sig_num: self.time_sig_num,
+                            meter,
                             total_bars,
                             beats_per_bar: beats_per_bar_val,
                             playhead_beats: self.playhead_beats,
@@ -4215,7 +4185,7 @@ mod central_panel_smoke_tests {
     fn placement_spans(app: &mut SlimphonicApp, ctx: &egui::Context) -> Vec<(f32, f32, f32)> {
         let probe = layout_at(app, ctx, 1200.0);
         let view = view_of(app);
-        let beats_per_bar = app.time_sig_num as f32;
+        let beats_per_bar = app.bar_beats();
         let mut spans = Vec::new();
         for (track, (_, lane)) in app.tracks.iter().zip(&probe.rows) {
             let midi = track.midi_instances.iter().map(|c| {
@@ -4557,7 +4527,7 @@ mod central_panel_smoke_tests {
         let view = view_of(&app);
         let lane = probe.rows[0].1;
         let clip = &app.tracks[0].midi_instances[0];
-        let length = clip.effective_length(&app.midi_library, app.time_sig_num as f32);
+        let length = clip.effective_length(&app.midi_library, app.bar_beats());
         let (left, right) = (
             view.beat_to_x(lane, clip.start_beat),
             view.beat_to_x(lane, clip.start_beat + length),
@@ -4836,7 +4806,7 @@ mod central_panel_smoke_tests {
         TimelineView::new(
             app.tracks_visible_bars,
             app.tracks_scroll_beats,
-            app.time_sig_num as f32,
+            app.bar_beats(),
         )
     }
 
@@ -6432,7 +6402,7 @@ mod central_panel_smoke_tests {
             "the lane's dark background, 3 px high"
         );
         let clip = &track.midi_instances[0];
-        let len = clip.effective_length(&app.midi_library, app.time_sig_num as f32);
+        let len = clip.effective_length(&app.midi_library, app.bar_beats());
         let view = view_of(&app);
         let (x0, x1) = (
             view.beat_to_x(lane, clip.start_beat),
@@ -6492,7 +6462,7 @@ mod central_panel_smoke_tests {
         let probe = layout_at(&mut app, &ctx, 1200.0);
         let (row, lane) = probe.rows[0];
         let clip = &app.tracks[0].midi_instances[0];
-        let length = clip.effective_length(&app.midi_library, app.time_sig_num as f32);
+        let length = clip.effective_length(&app.midi_library, app.bar_beats());
         let x = view_of(&app).beat_to_x(lane, clip.start_beat + length / 2.0);
         // Off the line, inside the taller click band (and over the gap
         // into the next row's edge, which the band wins).

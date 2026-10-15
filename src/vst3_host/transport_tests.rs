@@ -53,13 +53,19 @@ fn the_context_carries_tempo_signature_positions_and_loop() {
     );
     assert_eq!((c.cycle_start_music, c.cycle_end_music), (0.0, 16.0));
     assert_eq!((c.bar_position_music, c.project_time_music), (6.0, 7.25));
-    // The app counts a bar as `time_sig_num` beats whatever the
-    // denominator, so 7/8 bars start every 7 beats and 6/8 every 6.
+    // Bars are true bars in quarters (`time_signature::quarters_per_bar`;
+    // until 2026-10-15 a bar was `time_sig_num` quarters whatever the
+    // denominator): 7/8 bars start every 3.5 quarters, 6/8 every 3.
     let c = process_context(&info(120.0, 7, 8, 15.0, 0.0), 0, 48_000.0);
     assert_eq!((c.time_sig_numerator, c.time_sig_denominator), (7, 8));
     assert_eq!(c.bar_position_music, 14.0);
+    let c = process_context(&info(120.0, 7, 8, 13.99, 0.0), 0, 48_000.0);
+    assert_eq!(c.bar_position_music, 10.5);
     let c = process_context(&info(120.0, 6, 8, 13.0, 0.0), 0, 48_000.0);
+    assert_eq!((c.time_sig_numerator, c.time_sig_denominator), (6, 8));
     assert_eq!(c.bar_position_music, 12.0);
+    let c = process_context(&info(120.0, 6, 8, 11.5, 0.0), 0, 48_000.0);
+    assert_eq!(c.bar_position_music, 9.0);
     // No system clock from the engine: no valid flag.
     assert_eq!(
         (c.system_time, c.state & PROCESS_CONTEXT_SYSTEM_TIME_VALID),

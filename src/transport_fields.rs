@@ -3,9 +3,11 @@
 //! `clap_event_transport` and (V3) VST3's `ProcessContext` read the same
 //! `MusicalFields`, so they agree on every meter.
 //!
-//! A bar is `time_sig_num` engine beats whatever the denominator
-//! (`audio::total_beats` counts bars that way), so the bar fields follow
-//! that, not the musical meter. The loop runs from beat 0 to
+//! Positions are in engine beats, which are quarter notes (what CLAP's
+//! beat time and VST3's `projectTimeMusic` count in), and a bar is the
+//! meter's true length, `time_signature::quarters_per_bar` (6/8 = 3
+//! quarters, 7/8 = 3.5), the same bars the grid, loop and metronome use.
+//! The loop runs from beat 0 to
 //! `loop_length_beats`; 0 means the engine isn't looping. A block that
 //! starts at or past the loop end already carries the wrapped position
 //! (`audio::begin_block`), so nothing here wraps.
@@ -13,6 +15,7 @@
 //! Pure arithmetic on `Copy` values: no allocation, safe on the audio thread.
 
 use crate::instrument::TransportInfo;
+use crate::time_signature::quarters_per_bar;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MusicalFields {
@@ -27,7 +30,7 @@ pub(crate) struct MusicalFields {
     pub song_pos_beats: f64,
     /// Song position at the block start, in samples at the engine's rate.
     pub playhead_samples: u64,
-    /// Beats in one bar (`time_sig_num`, at least 1).
+    /// Quarters in one bar (`time_signature::quarters_per_bar`).
     pub bar_beats: f64,
     /// Zero-based bar index containing the song position.
     pub bar_number: i64,
@@ -44,7 +47,7 @@ pub(crate) struct MusicalFields {
 
 impl TransportInfo {
     pub(crate) fn musical_fields(&self) -> MusicalFields {
-        let bar_beats = self.time_sig_num.max(1) as f64;
+        let bar_beats = quarters_per_bar(self.time_sig_num, self.time_sig_den);
         let bar = (self.song_pos_beats / bar_beats).floor();
         MusicalFields {
             tempo_bpm: self.tempo_bpm as f64,
@@ -82,19 +85,33 @@ mod tests {
         }
     }
 
+    /// Bars are true bars in quarters: 6/8 is 3 quarters, 7/8 3.5, 2/2 4.
     #[test]
-    fn bar_start_follows_the_numerator_in_every_meter() {
-        for (num, den) in [(4, 4), (3, 4), (6, 8), (7, 8)] {
-            for beats in [0.0, 0.5, num as f64 - 0.001, num as f64, 13.25, 100.75] {
+    fn bar_start_follows_the_true_bar_in_every_meter() {
+        for (num, den, bar_len) in [
+            (4, 4, 4.0),
+            (3, 4, 3.0),
+            (6, 8, 3.0),
+            (7, 8, 3.5),
+            (2, 2, 4.0),
+        ] {
+            for beats in [0.0, 0.5, bar_len - 0.001, bar_len, 13.25, 100.75] {
                 let m = info(num, den, beats, 0.0).musical_fields();
-                let bar = (beats / num as f64).floor();
+                let bar = (beats / bar_len).floor();
+                assert_eq!(m.bar_beats, bar_len);
                 assert_eq!(m.bar_number, bar as i64);
-                assert_eq!(m.bar_start_beats, bar * num as f64);
+                assert_eq!(m.bar_start_beats, bar * bar_len);
                 assert!(m.bar_start_beats <= beats && beats < m.bar_start_beats + m.bar_beats);
             }
         }
+        // 7/8 at quarter 15: bars start at 0, 3.5, 7, 10.5, 14.
         let m = info(7, 8, 15.0, 0.0).musical_fields();
-        assert_eq!((m.bar_number, m.bar_start_beats), (2, 14.0));
+        assert_eq!((m.bar_number, m.bar_start_beats), (4, 14.0));
+        // 6/8 at quarter 13: bars every 3 quarters, the fifth starts at 12.
+        let m = info(6, 8, 13.0, 0.0).musical_fields();
+        assert_eq!((m.bar_number, m.bar_start_beats), (4, 12.0));
+        let m = info(7, 8, 13.99, 0.0).musical_fields();
+        assert_eq!((m.bar_number, m.bar_start_beats), (3, 10.5));
     }
 
     #[test]
@@ -107,8 +124,9 @@ mod tests {
             (0.0, loop_len)
         );
         assert_eq!((at_wrap.bar_number, at_wrap.bar_start_beats), (0, 0.0));
+        // Four bars of 7/8.
         let last = info(7, 8, 13.99, loop_len).musical_fields();
-        assert_eq!((last.bar_number, last.bar_start_beats), (1, 7.0));
+        assert_eq!((last.bar_number, last.bar_start_beats), (3, 10.5));
         assert!(!info(4, 4, 3.0, 0.0).musical_fields().looping);
     }
 

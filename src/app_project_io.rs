@@ -3,6 +3,7 @@
 
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
+use crate::time_signature::TimeSignature;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -296,8 +297,18 @@ impl SlimphonicApp {
 
         self.project_name = project_file.project_name;
         self.tempo_bpm = project_file.tempo_bpm;
-        self.time_sig_num = project_file.time_sig_num;
-        self.time_sig_den = project_file.time_sig_den;
+        let meter = TimeSignature::new(project_file.time_sig_num, project_file.time_sig_den);
+        let meter = if meter.is_supported() {
+            meter
+        } else {
+            warnings.push(format!(
+                "Time signature {}/{} is not supported; using 4/4.",
+                meter.num, meter.den
+            ));
+            TimeSignature::COMMON
+        };
+        self.time_sig_num = meter.num;
+        self.time_sig_den = meter.den;
         self.grid_division = project_file.grid_division;
         self.snap_enabled = project_file.snap_enabled;
         self.master_volume = project_file.master_volume;
@@ -308,7 +319,7 @@ impl SlimphonicApp {
             max_clip_id = max_clip_id.max(mld.id + 1);
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
-            let beats_per_bar = self.time_sig_num;
+            let meter = self.time_sig();
             let smf = midi_file::read_smf(&abs);
             let mut clip = match (mld.generator, smf) {
                 // Built from its parameters first: the `.mid` is only an
@@ -323,7 +334,7 @@ impl SlimphonicApp {
                     let mut clip = midi_clip::MidiClip::new(mld.id, mld.name);
                     clip.show_piano_roll = false;
                     clip.generator = Some(project::generator_from_data(data, &mut warnings));
-                    clip.rerender_generator(beats_per_bar);
+                    clip.rerender_generator(meter);
                     clip
                 }
                 (None, Ok((contents, smf_warnings))) => {
@@ -904,7 +915,7 @@ impl SlimphonicApp {
                 &path,
                 &smf_notes,
                 self.tempo_bpm,
-                self.time_sig_num,
+                self.time_sig(),
                 loop_beats,
             )
             .map_err(|e| e.to_string())?;

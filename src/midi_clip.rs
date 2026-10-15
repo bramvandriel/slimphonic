@@ -3,6 +3,7 @@
 //! `MidiNote`, and note naming. The audio engine, automation, MIDI I/O and
 //! the project file build on it; the editor itself is `piano_roll.rs`.
 
+use crate::time_signature::TimeSignature;
 use std::collections::HashSet;
 
 /// One note within a `MidiClip`, in beats relative to the clip's start.
@@ -96,6 +97,9 @@ pub struct MidiClip {
     /// `loop_end` (the cycle) are then a cache `rerender_generator` rewrites, and
     /// nothing else may edit them.
     pub(crate) generator: Option<crate::midi_generator::Generator>,
+    /// The meter the generator was last rendered in, part of the same cache:
+    /// its natural length counts in that meter's bars and beat units.
+    pub(crate) generator_meter: TimeSignature,
     /// The generator editor's own undo, apart from the piano roll's `history`.
     pub(crate) generator_history:
         crate::edit_history::EditHistory<crate::midi_generator::Generator>,
@@ -170,6 +174,7 @@ impl MidiClip {
             automation_lanes: Vec::new(),
             active_automation_target: None,
             generator: None,
+            generator_meter: TimeSignature::COMMON,
             generator_history: crate::edit_history::EditHistory::new(),
         }
     }
@@ -177,12 +182,13 @@ impl MidiClip {
     /// Renders the generator into `notes` (ids from the clip's own counter),
     /// `loop_start = 0`, `loop_end = cycle`. A no-op on a plain clip; view state
     /// stays as it is.
-    pub(crate) fn rerender_generator(&mut self, beats_per_bar: u32) {
+    pub(crate) fn rerender_generator(&mut self, ts: TimeSignature) {
         let Some(generator) = &self.generator else {
             return;
         };
-        let beats_per_bar = beats_per_bar.clamp(1, 16);
-        let rendered = generator.render(beats_per_bar, &mut self.next_note_id);
+        let ts = generator_meter(ts);
+        let rendered = generator.render(ts, &mut self.next_note_id);
+        self.generator_meter = ts;
         self.notes = rendered.notes;
         self.loop_start = 0.0;
         self.loop_end = rendered.cycle_beats;
@@ -212,13 +218,15 @@ impl MidiClip {
     /// (the same rule its `.mid` file follows), at least one bar.
     ///
     /// A generator clip's is the smallest multiple of its cycle that is at least
-    /// one bar and a whole number of beats, so the loops it fills stay whole and
-    /// its end lands on a beat.
+    /// one bar and a whole number of beat units, so the loops it fills stay whole
+    /// and its end lands on a beat; both in the meter it was rendered in
+    /// (`generator_meter`, which `rerender_generator` keeps current), so
+    /// `beats_per_bar` is not read for it.
     pub fn length_beats(&self, beats_per_bar: f32) -> f32 {
-        let beats_per_bar = beats_per_bar.max(1.0);
         if self.generator.is_some() && self.loop_end > 0.0 {
-            return generator_length(self.loop_end, beats_per_bar);
+            return generator_length(self.loop_end, self.generator_meter);
         }
+        let beats_per_bar = beats_per_bar.max(0.25);
         let last_end = self
             .notes
             .iter()
@@ -238,13 +246,19 @@ impl MidiClip {
     }
 }
 
-/// See [`MidiClip::length_beats`]: worked in 24ths of a beat (the generators'
-/// tick), where a rendered cycle is an integer.
-fn generator_length(cycle_beats: f32, beats_per_bar: f32) -> f32 {
+/// The meter a generator renders in: the numerator held to 1..=16 so a bar
+/// (and the 16-bar cycle cap) stays bounded.
+fn generator_meter(ts: TimeSignature) -> TimeSignature {
+    TimeSignature::new(ts.num.clamp(1, 16), ts.den)
+}
+
+/// See [`MidiClip::length_beats`]: worked in 24ths of a quarter (the
+/// generators' tick), where a rendered cycle is an integer.
+fn generator_length(cycle_beats: f32, ts: TimeSignature) -> f32 {
     const TICKS: f32 = crate::midi_generator::TICKS_PER_BEAT as f32;
     let cycle = (cycle_beats * TICKS).round().max(1.0) as u64;
-    let bar = (beats_per_bar * TICKS).round().max(1.0) as u64;
-    let beat = TICKS as u64;
+    let bar = ts.bar_ticks(crate::midi_generator::TICKS_PER_BEAT) as u64;
+    let beat = ((ts.beat_unit() * TICKS as f64).round() as u64).max(1);
     // At most a bar's worth of cycles, times the beat's: far inside this bound.
     let multiple = (1..=bar * beat)
         .map(|m| m * cycle)
@@ -257,10 +271,11 @@ fn generator_length(cycle_beats: f32, beats_per_bar: f32) -> f32 {
 /// lane's landing preview before the clip exists.
 pub(crate) fn template_length_beats(
     kind: crate::midi_generator::GeneratorKind,
-    beats_per_bar: u32,
+    ts: TimeSignature,
 ) -> f32 {
-    let rendered = kind.init().render(beats_per_bar.clamp(1, 16), &mut 0);
-    generator_length(rendered.cycle_beats, beats_per_bar.max(1) as f32)
+    let ts = generator_meter(ts);
+    let rendered = kind.init().render(ts, &mut 0);
+    generator_length(rendered.cycle_beats, ts)
 }
 
 /// The shortest loop the markers allow, in beats: short enough that a
