@@ -857,10 +857,13 @@ conversation, not ad hoc descriptions like "the left panel":
   its copy). A middle-drag pans the row; it reads the scroll area's
   real persisted id (StyleGuideAndTips section 20). A slot whose plugin
   offers a `clap.mini-curve-display/3` curve gets a full-width strip
-  (`MINI_CURVE_STRIP_HEIGHT`, 24 pt) between its header and its knobs
-  (`widgets::effect_slot_curve_strip`, the one call in
+  (`MINI_CURVE_STRIP_HEIGHT`, 29 pt) and a separator between its header
+  and its knobs (`widgets::effect_slot_curve_strip`, the one call in
   `draw_effect_chain_ui`); the slot keeps its fixed height, the knob list
-  gives up the room. Without a curve the slot is unchanged.
+  gives up the room. Without a curve the slot is unchanged. An active
+  slot's header underline and curve are in the track's accent; a
+  bypassed slot's underline is plain and its curve, knob arcs and text
+  grey (`slot_look`).
 - **Plugin wrapper window** (`ui/effects_ui.rs`, instrument and effect
   editors alike): a bar of tabs at `TAB_STRIP_HEIGHT` (the selected tab
   drawn in front of its neighbours, no separator before the buttons,

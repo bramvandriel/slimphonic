@@ -2198,6 +2198,38 @@ fn slot_param_row_height(ui: &egui::Ui) -> f32 {
         .max(KnobSize::S.px())
 }
 
+/// How an effect slot in the Filters & Effects pane colours itself, so an active effect
+/// stands out from a bypassed one. Active: the header's underline and the mini curve in the
+/// track's accent (the colour of its selected name pill), the knobs as everywhere in the
+/// pane. Bypassed: the underline as plain as the slot's border, and the curve, the knobs'
+/// value arcs and every text grey.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SlotLook {
+    underline: egui::Color32,
+    curve: egui::Color32,
+    knob_accent: egui::Color32,
+    /// Overrides the slot's text colour (`None`: the pane's own).
+    text: Option<egui::Color32>,
+}
+
+fn slot_look(bypassed: bool, accent: egui::Color32, visuals: &egui::Visuals) -> SlotLook {
+    if bypassed {
+        SlotLook {
+            underline: visuals.widgets.noninteractive.bg_stroke.color,
+            curve: visuals.text_color(),
+            knob_accent: visuals.text_color(),
+            text: Some(visuals.weak_text_color()),
+        }
+    } else {
+        SlotLook {
+            underline: accent,
+            curve: accent,
+            knob_accent: visuals.selection.bg_fill,
+            text: None,
+        }
+    }
+}
+
 /// Draws one effect chain as a row of slot boxes plus a trailing
 /// add-effect zone (a drop target and a button opening a picker of
 /// `available_effects`). Bypass/remove/open act on the shared
@@ -2367,6 +2399,10 @@ fn draw_effect_chain_ui(
                             .show(ui, |ui| {
                                 ui.set_width(EFFECT_SLOT_WIDTH);
                                 ui.set_height(EFFECT_SLOT_HEIGHT);
+                                let look = slot_look(bypassed, accent, ui.visuals());
+                                // The knobs' value arcs read `selection.bg_fill`.
+                                ui.visuals_mut().selection.bg_fill = look.knob_accent;
+                                ui.visuals_mut().override_text_color = look.text;
                                 ui.vertical(|ui| {
                                     ui.horizontal(|ui| {
                                         let label = ui
@@ -2403,8 +2439,13 @@ fn draw_effect_chain_ui(
                                             },
                                         );
                                     });
-                                    ui.separator();
-                                    let curve_height = effect_slot_curve_strip(ui, slot, accent);
+                                    ui.scope(|ui| {
+                                        ui.visuals_mut().widgets.noninteractive.bg_stroke.color =
+                                            look.underline;
+                                        ui.separator();
+                                    });
+                                    let curve_height =
+                                        effect_slot_curve_strip(ui, slot, look.curve);
                                     draw_plugin_error(ui, &slot.readouts);
                                     // The generic parameter list, scrolling rather than
                                     // growing the box. Plain `ScrollArea`: a left-gutter
@@ -5812,6 +5853,75 @@ mod mini_curve_slot_tests {
             (strip.width() * ctx.pixels_per_point()).round() as u32,
             "one value per physical pixel"
         );
+    }
+
+    /// Every stroke colour one frame of `chain` paints, drawn with `accent`.
+    fn stroke_colors(
+        ctx: &egui::Context,
+        chain: &effects::EffectChain,
+        accent: egui::Color32,
+    ) -> Vec<egui::Color32> {
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_effect_chain_ui(ui, chain, &mut None, accent, None, None, false, &[]);
+            });
+        });
+        let solid = |stroke: &egui::epaint::PathStroke| match stroke.color {
+            egui::epaint::ColorMode::Solid(c) if stroke.width > 0.0 => Some(c),
+            _ => None,
+        };
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { stroke, .. } => solid(stroke),
+                egui::Shape::Path(path) => solid(&path.stroke),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An active slot draws its underline and curve in the track's accent and its knob arcs
+    /// in the pane's; a bypassed one paints neither colour anywhere.
+    #[test]
+    fn a_bypassed_slot_loses_its_colours() {
+        let ctx = crate::fonts::context();
+        let (_, slot) = fake_slot(Some(1));
+        let chain = effects::EffectChain::new();
+        chain.edit(|slots| slots.push(slot.clone()));
+        let accent = egui::Color32::from_rgb(250, 10, 200);
+        let knob_accent = ctx.style().visuals.selection.bg_fill;
+        draw(&ctx, &chain);
+        let active = stroke_colors(&ctx, &chain, accent);
+        assert!(
+            active.iter().filter(|&&c| c == accent).count() >= 2,
+            "underline and curve: {active:?}"
+        );
+        assert!(active.contains(&knob_accent), "a knob arc: {active:?}");
+        slot.bypassed.store(true, Ordering::Relaxed);
+        let bypassed = stroke_colors(&ctx, &chain, accent);
+        assert!(
+            !bypassed.contains(&accent) && !bypassed.contains(&knob_accent),
+            "{bypassed:?}"
+        );
+    }
+
+    #[test]
+    fn slot_look_is_the_accent_while_active_and_grey_while_bypassed() {
+        let visuals = egui::Visuals::dark();
+        let accent = egui::Color32::from_rgb(250, 10, 200);
+        let active = slot_look(false, accent, &visuals);
+        assert_eq!(active.underline, accent);
+        assert_eq!(active.curve, accent);
+        assert_eq!(active.knob_accent, visuals.selection.bg_fill);
+        assert_eq!(active.text, None);
+        let bypassed = slot_look(true, accent, &visuals);
+        assert_eq!(
+            bypassed.underline,
+            visuals.widgets.noninteractive.bg_stroke.color
+        );
+        for c in [bypassed.curve, bypassed.knob_accent, bypassed.text.unwrap()] {
+            assert!(c.r() == c.g() && c.g() == c.b(), "grey: {c:?}");
+        }
     }
 
     /// The app's per-frame service unobserves a curve no frame drew since

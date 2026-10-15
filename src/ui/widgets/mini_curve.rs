@@ -3,7 +3,8 @@
 //! `uint16` values (1 at the bottom, 65534 at the top, 0 and 65535 not
 //! drawn) into buffers the host owns (`clap_host::MiniCurveView`), one per
 //! physical pixel, and this paints them as polylines, each curve over the
-//! one before. A slot whose plugin offers no curve gets no strip.
+//! one before, with a separator under it, above the knobs. A slot whose
+//! plugin offers no curve gets no strip.
 
 use super::*;
 use clap_abi::{
@@ -14,8 +15,8 @@ use clap_abi::{
 };
 
 /// The strip's height: enough to read an EQ's shape, small enough that
-/// the slot's knobs keep most of the box.
-pub(crate) const MINI_CURVE_STRIP_HEIGHT: f32 = 24.0;
+/// the slot's knobs keep most of the box (Bram asked for 20 % over 24).
+pub(crate) const MINI_CURVE_STRIP_HEIGHT: f32 = 29.0;
 
 /// The values `u16` maps onto the strip: 1 at the bottom, 65534 at the
 /// top; 0 and 65535 aren't drawn.
@@ -23,9 +24,11 @@ const LOWEST: u16 = 1;
 const HIGHEST: u16 = u16::MAX - 1;
 
 /// Draws `slot`'s mini curve as a full-width strip if its plugin offers
-/// one, and returns the height it took (with the item spacing below it);
-/// 0, and nothing drawn, without a curve. The curve is asked for (and so
-/// kept observed and rendered) only while the strip is on screen.
+/// one, then a separator, and returns the height both took (with the item
+/// spacing below them); 0, and nothing drawn, without a curve. The curve
+/// is asked for (and so kept observed and rendered) only while the strip
+/// is on screen. `accent` is the main curve's colour: the caller passes a
+/// grey for a bypassed slot.
 pub(crate) fn effect_slot_curve_strip(
     ui: &mut egui::Ui,
     slot: &effects::EffectSlot,
@@ -37,13 +40,15 @@ pub(crate) fn effect_slot_curve_strip(
     {
         return 0.0;
     }
+    let top = ui.cursor().top();
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), MINI_CURVE_STRIP_HEIGHT),
         egui::Sense::hover(),
     );
+    ui.separator();
     #[cfg(test)]
     STRIPS_DRAWN.with(|strips| strips.borrow_mut().push((slot.id, rect)));
-    let used = MINI_CURVE_STRIP_HEIGHT + ui.spacing().item_spacing.y;
+    let used = ui.cursor().top() - top;
     if !ui.is_rect_visible(rect) {
         return used;
     }
