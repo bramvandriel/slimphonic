@@ -214,7 +214,10 @@ fn installs_a_clap_and_its_companion_and_the_scan_finds_it() {
         ]
     );
     assert_eq!(names_in(&rig.target), ["Fake.clap", "libcompanion.so"]);
-    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target), &[]);
+    let found = crate::clap_host::scan_dirs(
+        std::slice::from_ref(&rig.target),
+        &crate::plugin_library::ScanSafety::NONE,
+    );
     assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
 
     let steps = steps.into_inner().unwrap();
@@ -359,7 +362,10 @@ fn a_bundle_directory_is_exchanged_over_a_recorded_one_and_leaves_no_old_files()
         ["Fake.clap"],
         "the old tree and temp are gone"
     );
-    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target), &[]);
+    let found = crate::clap_host::scan_dirs(
+        std::slice::from_ref(&rig.target),
+        &crate::plugin_library::ScanSafety::NONE,
+    );
     assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
 }
 
@@ -809,7 +815,10 @@ fn a_data_folder_entry_places_its_folder_and_a_copied_library() {
     );
     // The vendor's script is never extracted, let alone run.
     assert!(!rig.cache.join("fake").join("pre").exists());
-    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target), &[]);
+    let found = crate::clap_host::scan_dirs(
+        std::slice::from_ref(&rig.target),
+        &crate::plugin_library::ScanSafety::NONE,
+    );
     assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
     assert_eq!(names_in(&rig.cache.join("fake")), ["fake.tar.gz"]);
 }
@@ -1536,7 +1545,10 @@ fn live_dragonfly_reverb_installs_from_the_embedded_catalogue() {
     .unwrap();
     eprintln!("{record:?}");
     assert_eq!(record.files.len(), 4);
-    let found = crate::clap_host::scan_dirs(&[tmp.path().join("clap")], &[]);
+    let found = crate::clap_host::scan_dirs(
+        &[tmp.path().join("clap")],
+        &crate::plugin_library::ScanSafety::NONE,
+    );
     assert!(found.len() >= 4, "{} plugins", found.len());
 }
 
@@ -1565,7 +1577,10 @@ fn live_firefly_synth_2_installs_and_plays_from_the_embedded_catalogue() {
         .path()
         .join("clap/FireflySynth2.clap/Contents/x86_64-linux/FireflySynth2.clap")
         .is_file());
-    let found = crate::clap_host::scan_dirs(&[tmp.path().join("clap")], &[]);
+    let found = crate::clap_host::scan_dirs(
+        &[tmp.path().join("clap")],
+        &crate::plugin_library::ScanSafety::NONE,
+    );
     let info = found
         .iter()
         .find(|p| p.plugin_id == "754068B351A04DB4813B58D562BDFC1F")
@@ -1658,7 +1673,10 @@ fn a_bundle_with_its_binary_under_contents_installs_and_scans() {
         .target
         .join("Fake.clap/Contents/x86_64-linux/Fake.clap")
         .is_file());
-    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target), &[]);
+    let found = crate::clap_host::scan_dirs(
+        std::slice::from_ref(&rig.target),
+        &crate::plugin_library::ScanSafety::NONE,
+    );
     assert_eq!(
         found.len(),
         1,
@@ -1692,6 +1710,9 @@ fn live_dpf_plugins_installs_from_the_embedded_catalogue() {
     .unwrap();
     eprintln!("{} files", record.files.len());
     assert!(tmp.path().join("clap/ProM.clap").is_dir());
-    let found = crate::clap_host::scan_dirs(&[tmp.path().join("clap")], &[]);
+    let found = crate::clap_host::scan_dirs(
+        &[tmp.path().join("clap")],
+        &crate::plugin_library::ScanSafety::NONE,
+    );
     assert!(found.len() >= 10, "{} plugins", found.len());
 }

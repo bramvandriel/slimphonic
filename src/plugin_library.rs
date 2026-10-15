@@ -63,13 +63,53 @@ pub(crate) fn is_kept_open(path: &std::path::Path) -> bool {
 
 /// Whether `path` is one of `skip` or lies inside one (a `.vst3` bundle's binary), compared
 /// canonicalised where the file exists. The scans use it to leave out a quarantined library.
-pub(crate) fn is_skipped(path: &std::path::Path, skip: &[std::path::PathBuf]) -> bool {
+fn is_skipped(path: &std::path::Path, skip: &[std::path::PathBuf]) -> bool {
     if skip.is_empty() {
         return false;
     }
     let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let path = canon(path);
     skip.iter().any(|s| path.starts_with(canon(s)))
+}
+
+/// What a plugin scan leaves out, and what it holds around each library it opens. The one
+/// rule for the CLAP and VST3 scans alike (LADSPA has no web-installed files).
+pub(crate) struct ScanSafety<'a> {
+    /// Libraries not opened at all: `skip` itself or anything inside it (`is_skipped`).
+    pub(crate) skip: &'a [std::path::PathBuf],
+    /// Runs right before a library is opened; what it returns is held until that one load
+    /// has returned. The web catalogue arms a quarantine marker here
+    /// (`web_catalog::probe::QuarantineWatch`), so a crash marks only the library it was in.
+    pub(crate) arm: &'a dyn Fn(&std::path::Path) -> Option<crate::web_catalog::probe::Guard>,
+}
+
+#[cfg(test)]
+fn arm_nothing(_: &std::path::Path) -> Option<crate::web_catalog::probe::Guard> {
+    None
+}
+
+#[cfg(test)]
+impl ScanSafety<'static> {
+    /// Skips nothing, arms nothing.
+    pub(crate) const NONE: ScanSafety<'static> = ScanSafety {
+        skip: &[],
+        arm: &arm_nothing,
+    };
+}
+
+impl ScanSafety<'_> {
+    /// `load(path)` with `arm`'s guard held around it, or `None` when `path` is skipped.
+    pub(crate) fn load<T>(
+        &self,
+        path: &std::path::Path,
+        load: impl FnOnce(&std::path::Path) -> T,
+    ) -> Option<T> {
+        if is_skipped(path, self.skip) {
+            return None;
+        }
+        let _guard = (self.arm)(path);
+        Some(load(path))
+    }
 }
 
 /// Where a Linux plugin bundle directory keeps its binary: every `.vst3`

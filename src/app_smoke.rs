@@ -49,11 +49,15 @@ pub(crate) enum SmokeRun {
 impl SmokeRun {
     /// `Some` when `SLIMPHONIC_SMOKE` is set (to anything but `0`).
     pub(crate) fn from_env() -> Option<Self> {
-        let on = std::env::var("SLIMPHONIC_SMOKE").is_ok_and(|v| v != "0" && !v.is_empty());
-        on.then(|| SmokeRun::Pending {
+        requested().then(|| SmokeRun::Pending {
             secs: parse_secs(std::env::var("SLIMPHONIC_SMOKE_SECS").ok().as_deref()),
         })
     }
+}
+
+/// Whether `SLIMPHONIC_SMOKE` is set (to anything but `0`): readable before the app exists.
+pub(crate) fn requested() -> bool {
+    std::env::var("SLIMPHONIC_SMOKE").is_ok_and(|v| v != "0" && !v.is_empty())
 }
 
 /// `SLIMPHONIC_SMOKE_SECS`, falling back to the default when unset or not

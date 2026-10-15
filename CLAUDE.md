@@ -1165,7 +1165,11 @@ checks it; no egui anywhere in it, each file one concern:
   `main`, like `SLIMPHONIC_SMOKE`: no window, no audio, no settings;
   loads the file with the format's own `plugins_in_file`, prints one
   JSON line) and `Quarantine`, a marker file around an in-process load
-  so a crash there is found at the next start-up.
+  so a crash there is found at the next start-up. The scans arm a
+  web-installed file's marker only around that file's own load
+  (`QuarantineWatch` as `plugin_library::ScanSafety::arm`, CLAP and VST3
+  alike), so a crash marks only the culprit; a smoke run arms none, and a
+  test only in a redirected settings folder.
 - `format` — `Format { Clap, Vst3 }`, the only place the catalogue
   branches on format: target dir, file shape, loaded this session,
   in use by a track. CLAP is installed whenever the entry has it.

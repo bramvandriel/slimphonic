@@ -338,17 +338,17 @@ enum AnyPluginInfo {
 
 /// Every plugin of the three formats, as the Browser lists them: the one
 /// scan chain (start-up and `SlimphonicApp::rescan_plugins` both use it).
-fn scan_all_plugins(skip: &[PathBuf]) -> Vec<AnyPluginInfo> {
+fn scan_all_plugins(safety: &plugin_library::ScanSafety) -> Vec<AnyPluginInfo> {
     ladspa::scan_plugins()
         .into_iter()
         .map(|p| AnyPluginInfo::Ladspa(Arc::new(p)))
         .chain(
-            clap_host::scan_plugins_skipping(skip)
+            clap_host::scan_plugins_safely(safety)
                 .into_iter()
                 .map(|p| AnyPluginInfo::Clap(Arc::new(p))),
         )
         .chain(
-            vst3_host::scan_plugins_skipping(skip)
+            vst3_host::scan_plugins_safely(safety)
                 .into_iter()
                 .map(|p| AnyPluginInfo::Vst3(Arc::new(p))),
         )

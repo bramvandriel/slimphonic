@@ -694,6 +694,16 @@ pub(crate) fn remember_recent_project(dir: &Path) -> Result<(), String> {
     write_settings_file(&file)
 }
 
+/// Whether a test has redirected `settings_dir()` (`with_temp_config_home`).
+#[cfg(test)]
+pub(crate) fn test_settings_dir_redirected() -> bool {
+    TEST_SETTINGS_DIR_OVERRIDE
+        .get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+}
+
 /// Serializes every test that touches the settings file and redirects it
 /// to a temp dir. Any test that saves or opens a project must use this:
 /// a test that skipped it once wiped the user's real settings.

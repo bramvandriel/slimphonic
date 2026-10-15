@@ -254,8 +254,14 @@ impl Quarantine {
         Quarantine { dir }
     }
 
-    /// `<settings dir>/quarantine`, or `None` without a home directory.
+    /// `<settings dir>/quarantine`, or `None` without a home directory. In a test, `None`
+    /// unless the test redirected the settings folder: the developer's own markers are
+    /// neither read nor written.
     pub(crate) fn in_settings() -> Option<Self> {
+        #[cfg(test)]
+        if !crate::settings::test_settings_dir_redirected() {
+            return None;
+        }
         crate::settings::settings_dir().map(|d| Quarantine::new(d.join("quarantine")))
     }
 
@@ -317,6 +323,51 @@ impl Quarantine {
     pub(crate) fn clear(&self, path: &Path) {
         let _ = std::fs::remove_file(self.marker_for(path));
     }
+}
+
+/// The files a scan watches (the web-installed ones) and the quarantine their markers go
+/// into: `arm` is a `plugin_library::ScanSafety::arm`, so a file's marker exists only while a
+/// library at or inside it loads, and a crash leaves the marker of that file alone.
+pub(crate) struct QuarantineWatch<'a> {
+    quarantine: &'a Quarantine,
+    /// (canonical path, the path as recorded): the marker names the recorded one, which is
+    /// what `pending` hands back and the scans skip.
+    watched: Vec<(PathBuf, PathBuf)>,
+}
+
+impl<'a> QuarantineWatch<'a> {
+    pub(crate) fn new(
+        quarantine: &'a Quarantine,
+        files: impl IntoIterator<Item = PathBuf>,
+    ) -> Self {
+        let watched = files.into_iter().map(|f| (canonical(&f), f)).collect();
+        QuarantineWatch {
+            quarantine,
+            watched,
+        }
+    }
+
+    /// Arms the marker of the watched file `library` is or lies in (a bundle's binary), or
+    /// `None` when it is not watched. A marker that cannot be written is logged and the load
+    /// goes ahead without the safety net: never block the app on a marker.
+    pub(crate) fn arm(&self, library: &Path) -> Option<Guard> {
+        if self.watched.is_empty() {
+            return None;
+        }
+        let library = canonical(library);
+        let (_, file) = self.watched.iter().find(|(c, _)| library.starts_with(c))?;
+        match self.quarantine.arm(file) {
+            Ok(guard) => Some(guard),
+            Err(why) => {
+                eprintln!("Web catalogue: no quarantine marker: {why}");
+                None
+            }
+        }
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)]

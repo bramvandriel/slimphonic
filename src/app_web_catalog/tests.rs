@@ -96,7 +96,10 @@ fn an_install_ends_installed_with_the_record_saved() {
             EntryStatus::Installed(r) if *r == rec
         ));
         // The app's scan reads fixed roots, so look at the plugin folder itself.
-        let found = crate::clap_host::scan_dirs(std::slice::from_ref(&rig.target), &[]);
+        let found = crate::clap_host::scan_dirs(
+            std::slice::from_ref(&rig.target),
+            &crate::plugin_library::ScanSafety::NONE,
+        );
         assert!(found.iter().any(|p| p.plugin_id == "com.slimphonic.delay"));
         assert_eq!(app.status_message.as_deref(), Some("Installed Fake."));
         // The rescan armed the new file and its guard went away with the scan.
@@ -467,7 +470,7 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
 #[test]
 #[ignore = "prints what this machine's scan finds"]
 fn print_scanned_plugin_ids() {
-    for plugin in crate::scan_all_plugins(&[]) {
+    for plugin in crate::scan_all_plugins(&crate::plugin_library::ScanSafety::NONE) {
         match &plugin {
             AnyPluginInfo::Clap(i) => println!("CLAP {:<28} {}", i.plugin_id, i.name),
             AnyPluginInfo::Vst3(i) => {
@@ -833,4 +836,33 @@ mod visibility_tests {
         assert_eq!(parsed.len(), 2);
         assert!(parsed.contains(&PluginKey::Ladspa(5)));
     }
+}
+
+/// A smoke run is a test `timeout` kills, often mid-scan: it never arms a marker.
+#[test]
+fn a_smoke_run_arms_no_quarantine() {
+    assert!(scan_quarantine(true).is_none());
+    settings::with_temp_config_home(|| assert!(scan_quarantine(false).is_some()));
+}
+
+/// The app's scan with a quarantine leaves no marker once it is done.
+#[test]
+fn a_finished_scan_leaves_no_marker() {
+    let dir = TempDir::new();
+    let q = Quarantine::new(dir.path().join("quarantine"));
+    let delay = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/slimphonic_delay/delay.clap");
+    let web = WebCatalog::with_parts(
+        Catalog::embedded(&mut LoadWarnings::default()),
+        vec![record("delay", "1", delay.to_str().unwrap())],
+        // A quarantined file the scan must skip, which also bypasses the scan cache, so this
+        // scan really loads the libraries.
+        vec![dir.path().join("Gone.clap")],
+        Vec::new(),
+        Box::new(|| Err(Refusal::UnknownEntry)),
+    );
+    let found = web.scan_plugins_into(Some(&q));
+    assert!(found
+        .iter()
+        .any(|p| matches!(p, AnyPluginInfo::Clap(i) if i.path == delay)));
+    assert!(q.pending().is_empty());
 }

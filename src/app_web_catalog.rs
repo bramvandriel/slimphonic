@@ -24,7 +24,7 @@ use crate::web_catalog::install::{
 use crate::web_catalog::manifest::{
     Catalog, Entry, FormatAliases, InstallKind, Snapshot, Validated,
 };
-use crate::web_catalog::probe::Quarantine;
+use crate::web_catalog::probe::{Quarantine, QuarantineWatch};
 use crate::web_catalog::tools::{self, Tool};
 use crate::web_catalog::worker::{Reply, Request, WebCatalogWorker};
 use crate::{settings, AnyPluginInfo, SlimphonicApp};
@@ -161,6 +161,16 @@ pub(crate) struct WebCatalog {
     plan_env: Box<dyn Fn() -> Result<PlanEnv, Refusal>>,
 }
 
+/// Where a scan arms its markers: nowhere in a smoke run, which is a test that `timeout`
+/// kills, often mid-scan, and must not quarantine the developer's plugins when it is.
+fn scan_quarantine(smoke: bool) -> Option<Quarantine> {
+    if smoke {
+        None
+    } else {
+        Quarantine::in_settings()
+    }
+}
+
 impl WebCatalog {
     /// The embedded catalogue, the saved records and the start-up housekeeping: leftovers of
     /// an install that died are swept, and the files whose load never finished are noted.
@@ -275,29 +285,31 @@ impl WebCatalog {
     }
 
     /// Every plugin of the three formats, the one scan chain (start-up and every rescan).
-    /// The web-installed files are armed in the quarantine while they load, so a crash inside
-    /// one is found at the next start; a file already quarantined is left out. Only these
-    /// files: a crash in a plugin the user brought themselves is not ours to quarantine.
+    /// A web-installed file has its quarantine marker armed only while that file itself
+    /// loads, so a crash marks the one file it happened in and the next start leaves only
+    /// that one out; a file already quarantined is not loaded at all. Only these files: a
+    /// crash in a plugin the user brought themselves is not ours to quarantine.
     pub(crate) fn scan_plugins(&self) -> Vec<AnyPluginInfo> {
-        let quarantine = Quarantine::in_settings();
-        let _guards: Vec<_> = quarantine
-            .iter()
-            .flat_map(|q| {
+        self.scan_plugins_into(scan_quarantine(crate::app_smoke::requested()).as_ref())
+    }
+
+    /// `scan_plugins` with its markers in `quarantine` (`None`: arms nothing).
+    pub(crate) fn scan_plugins_into(&self, quarantine: Option<&Quarantine>) -> Vec<AnyPluginInfo> {
+        let watch = quarantine.map(|q| {
+            QuarantineWatch::new(
+                q,
                 self.records
                     .iter()
                     .flat_map(|r| &r.files)
                     .filter(|(_, file)| !self.quarantined.contains(file))
-                    .filter_map(|(_, file)| match q.arm(file) {
-                        Ok(guard) => Some(guard),
-                        // Never block the app on a marker: load without the safety net.
-                        Err(why) => {
-                            eprintln!("Web catalogue: no quarantine marker: {why}");
-                            None
-                        }
-                    })
-            })
-            .collect();
-        crate::scan_all_plugins(&self.quarantined)
+                    .map(|(_, file)| file.clone()),
+            )
+        });
+        let arm = |library: &Path| watch.as_ref().and_then(|w| w.arm(library));
+        crate::scan_all_plugins(&crate::plugin_library::ScanSafety {
+            skip: &self.quarantined,
+            arm: &arm,
+        })
     }
 
     /// "Try again": forgets the quarantine of the files an entry installed. The caller

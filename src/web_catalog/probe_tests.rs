@@ -174,3 +174,101 @@ fn display_texts_are_status_bar_ready() {
     );
     assert!(ProbeResult::TimedOut.to_string().contains("20 seconds"));
 }
+
+/// A scan root with a plain web-installed `.clap`, a web-installed `.clap` bundle directory
+/// (Cardinal's layout) and a plugin the user brought: (root, watched files, the user's file).
+fn scan_rig(tag: &str) -> (PathBuf, Vec<PathBuf>, PathBuf) {
+    let root = temp_dir(tag).join("clap");
+    let plugin = |dir: &str, file: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins")
+            .join(dir)
+            .join(file)
+    };
+    std::fs::create_dir_all(root.join("Bundle.clap")).unwrap();
+    std::fs::copy(
+        plugin("slimphonic_gate", "gate.clap"),
+        root.join("Gate.clap"),
+    )
+    .unwrap();
+    std::fs::copy(
+        plugin("slimphonic_delay", "delay.clap"),
+        root.join("Bundle.clap").join("Delay.clap"),
+    )
+    .unwrap();
+    std::fs::copy(
+        plugin("slimphonic_reverb", "reverb.clap"),
+        root.join("Own.clap"),
+    )
+    .unwrap();
+    let watched = vec![root.join("Gate.clap"), root.join("Bundle.clap")];
+    let own = root.join("Own.clap");
+    (root, watched, own)
+}
+
+/// Each watched file's marker exists only while that file loads: when one is armed no other
+/// marker is on disk, a bundle's binary arms its bundle, and the user's own plugin arms
+/// nothing. A finished scan leaves no marker.
+#[test]
+fn a_scan_arms_each_web_installed_file_only_around_its_own_load() {
+    let (root, watched, own) = scan_rig("scan_arms");
+    let q = Quarantine::new(root.with_file_name("quarantine"));
+    let watch = QuarantineWatch::new(&q, watched.clone());
+    let armed = std::cell::RefCell::new(Vec::new());
+    let arm = |library: &Path| {
+        assert!(
+            q.pending().is_empty(),
+            "another marker is live at {library:?}"
+        );
+        let guard = watch.arm(library);
+        armed
+            .borrow_mut()
+            .push((library.to_path_buf(), q.pending()));
+        guard
+    };
+    let safety = crate::plugin_library::ScanSafety {
+        skip: &[],
+        arm: &arm,
+    };
+    let found = crate::clap_host::scan_dirs(std::slice::from_ref(&root), &safety);
+    assert_eq!(found.len(), 3);
+    assert!(q.pending().is_empty(), "the scan left a marker behind");
+    let mut armed = armed.into_inner();
+    armed.sort();
+    assert_eq!(
+        armed,
+        vec![
+            (
+                root.join("Bundle.clap").join("Delay.clap"),
+                vec![watched[1].clone()]
+            ),
+            (root.join("Gate.clap"), vec![watched[0].clone()]),
+            (own, Vec::new()),
+        ]
+    );
+}
+
+/// A load that never returns (simulated by leaking that one guard, as a crash would) leaves
+/// the marker of that file alone: the next start quarantines the culprit, not every
+/// web-installed plugin.
+#[test]
+fn a_crash_while_scanning_marks_only_the_file_it_happened_in() {
+    let (root, watched, _) = scan_rig("scan_crash");
+    let q = Quarantine::new(root.with_file_name("quarantine"));
+    let watch = QuarantineWatch::new(&q, watched.clone());
+    let culprit = root.join("Bundle.clap").join("Delay.clap");
+    let arm = |library: &Path| {
+        let guard = watch.arm(library);
+        if library == culprit {
+            std::mem::forget(guard);
+            return None;
+        }
+        guard
+    };
+    let safety = crate::plugin_library::ScanSafety {
+        skip: &[],
+        arm: &arm,
+    };
+    crate::clap_host::scan_dirs(std::slice::from_ref(&root), &safety);
+    assert_eq!(q.pending(), vec![watched[1].clone()]);
+}

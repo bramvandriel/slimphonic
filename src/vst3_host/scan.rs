@@ -1,6 +1,7 @@
 //! Bundle search paths, the scan and the instrument probe.
 
 use super::*;
+use crate::plugin_library::ScanSafety;
 
 /// `~/.vst3` then the system dirs; no `VST3_PATH` yet.
 pub fn scan_roots() -> Vec<PathBuf> {
@@ -35,19 +36,21 @@ pub struct Vst3PluginInfo {
 /// the test suite builds dozens of short-lived `SlimphonicApp`s.
 static SCAN_CACHE: std::sync::Mutex<Option<Vec<Vst3PluginInfo>>> = std::sync::Mutex::new(None);
 
+/// Every class under `scan_roots()`, cached; the tests' scan (see the CLAP twin).
+#[cfg(test)]
 pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
-    SCAN_CACHE
-        .lock_ignore_poison()
-        .get_or_insert_with(|| scan_dirs(&scan_roots(), &[]))
-        .clone()
+    scan_plugins_safely(&ScanSafety::NONE)
 }
 
-/// `scan_plugins` leaving out the `skip` libraries; never cached (see the CLAP twin).
-pub fn scan_plugins_skipping(skip: &[PathBuf]) -> Vec<Vst3PluginInfo> {
-    if skip.is_empty() {
-        scan_plugins()
+/// `scan_plugins` under `safety`; with a skip list never cached (see the CLAP twin).
+pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> Vec<Vst3PluginInfo> {
+    if safety.skip.is_empty() {
+        SCAN_CACHE
+            .lock_ignore_poison()
+            .get_or_insert_with(|| scan_dirs(&scan_roots(), safety))
+            .clone()
     } else {
-        scan_dirs(&scan_roots(), skip)
+        scan_dirs(&scan_roots(), safety)
     }
 }
 
@@ -58,7 +61,7 @@ pub fn invalidate_scan_cache() {
 
 /// Walks exactly `roots` (no cache, no environment). An unloadable
 /// bundle is skipped with one logged line.
-pub fn scan_dirs(roots: &[PathBuf], skip: &[PathBuf]) -> Vec<Vst3PluginInfo> {
+pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<Vst3PluginInfo> {
     let mut found = Vec::new();
     for root in roots {
         let Ok(entries) = std::fs::read_dir(root) else {
@@ -70,12 +73,10 @@ pub fn scan_dirs(roots: &[PathBuf], skip: &[PathBuf]) -> Vec<Vst3PluginInfo> {
                 continue;
             }
             for so_path in crate::plugin_library::bundle_binaries(&path, "so") {
-                if crate::plugin_library::is_skipped(&so_path, skip) {
-                    continue;
-                }
-                match plugins_in_file(&so_path) {
-                    Ok(plugins) => found.extend(plugins),
-                    Err(reason) => {
+                match safety.load(&so_path, plugins_in_file) {
+                    None => {}
+                    Some(Ok(plugins)) => found.extend(plugins),
+                    Some(Err(reason)) => {
                         eprintln!("VST3 scan: skipping {}: {reason}", so_path.display())
                     }
                 }
@@ -216,7 +217,7 @@ mod scan_dirs_tests {
         std::fs::write(&bad, b"not a library").unwrap();
         assert!(!plugins_in_file(&bad).err().expect("must fail").is_empty());
         assert!(!is_loaded(&bad));
-        assert!(scan_dirs(std::slice::from_ref(&dir), &[]).is_empty());
+        assert!(scan_dirs(std::slice::from_ref(&dir), &ScanSafety::NONE).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
