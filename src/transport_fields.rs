@@ -41,7 +41,7 @@ pub(crate) struct MusicalFields {
     /// The engine's monotonic output frame at the block start (never rewinds
     /// on seek or loop, unlike `playhead_samples`).
     pub frame_clock: u64,
-    /// Wall-clock nanoseconds of the block start; 0 when unknown.
+    /// `CLOCK_MONOTONIC` nanoseconds of the block start; 0 when unknown.
     pub system_time_ns: i64,
 }
 

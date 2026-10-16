@@ -790,7 +790,7 @@ pub(super) fn push_param_changes_with(
 /// counts in, and a bar is the meter's true length in them). `playhead_samples` is the
 /// song position in samples; `continuousTimeSamples` is the engine's
 /// never-rewinding frame clock. `systemTime` is set only when the engine
-/// supplies one (`system_time_ns` != 0; it doesn't yet), with its valid
+/// supplies one (`system_time_ns` != 0: every engine block), with its valid
 /// flag. Pure arithmetic, no allocation.
 pub(super) fn process_context(
     transport: &TransportInfo,

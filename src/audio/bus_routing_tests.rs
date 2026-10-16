@@ -3545,6 +3545,26 @@ fn a_block_s_transport_carries_the_loop_length_and_the_recording_flag() {
     assert!(second.recording);
 }
 
+/// Every block carries the monotonic clock at its start (VST3's
+/// `systemTime`): set, never going back, and the clock `now_ns` reads.
+#[test]
+fn a_block_s_transport_carries_the_monotonic_system_time() {
+    let shared = EngineShared::new(1);
+    let mut routing = RoutingScratch::new();
+    let before = crate::live_events::now_ns() as i64;
+    let first = begin_block(&shared, &mut routing, 48_000, 256, 0).transport;
+    let second = begin_block(&shared, &mut routing, 48_000, 256, 256).transport;
+    let after = crate::live_events::now_ns() as i64;
+    assert!(before > 0);
+    assert!(
+        before <= first.system_time_ns,
+        "{before} {}",
+        first.system_time_ns
+    );
+    assert!(first.system_time_ns <= second.system_time_ns);
+    assert!(second.system_time_ns <= after);
+}
+
 /// The audio thread's live drain flags its events, a scheduled one doesn't.
 #[test]
 fn the_live_event_drain_marks_events_live() {

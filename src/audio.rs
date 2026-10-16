@@ -1595,7 +1595,7 @@ fn begin_block(
         recording: recording.load(Ordering::Relaxed),
         playhead_samples: effective_base,
         frame_clock: out_frame,
-        system_time_ns: 0,
+        system_time_ns: block_start_ns.min(i64::MAX as u64) as i64,
     };
     BlockClock {
         frame_count,

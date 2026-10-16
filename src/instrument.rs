@@ -18,8 +18,9 @@ pub struct TransportInfo {
     /// The engine's monotonic output frame at the start of this block; never
     /// rewinds, so a plugin has a continuous clock across seeks and loops.
     pub frame_clock: u64,
-    /// Wall-clock nanoseconds when the block's first frame is heard; 0 when
-    /// unknown.
+    /// `CLOCK_MONOTONIC` nanoseconds when the engine started this block
+    /// (`live_events::now_ns`), VST3's `systemTime`; 0 when unknown (a
+    /// block rendered outside the engine: a warm-up, an offline flush).
     pub system_time_ns: i64,
 }
 

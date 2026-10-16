@@ -66,7 +66,7 @@ fn the_context_carries_tempo_signature_positions_and_loop() {
     assert_eq!(c.bar_position_music, 12.0);
     let c = process_context(&info(120.0, 6, 8, 11.5, 0.0), 0, 48_000.0);
     assert_eq!(c.bar_position_music, 9.0);
-    // No system clock from the engine: no valid flag.
+    // No system time (a block rendered outside the engine): no valid flag.
     assert_eq!(
         (c.system_time, c.state & PROCESS_CONTEXT_SYSTEM_TIME_VALID),
         (0, 0)
@@ -89,12 +89,18 @@ fn an_effect_and_an_instrument_hand_the_plugin_the_blocks_context() {
         info(93.5, 7, 8, 15.0, 28.0),
         info(60.0, 3, 4, 100.25, 0.0),
     ] {
+        // The engine's clock at the block start reaches the plugin.
+        let t = TransportInfo {
+            system_time_ns: 7_000_000_123,
+            ..t
+        };
         let expected = process_context(&t, t.playhead_samples, 48_000.0);
         let state = FakeState::new(config(true));
         let (mut effect, _gui) = fake_effect(&state);
         effect.set_transport(&t, t.playhead_samples);
         effect.process(&mut vec![0.1f32; 64 * 2], 2, 48_000);
         assert_eq!(last(&state).context, Some(expected));
+        assert_eq!(expected.system_time, 7_000_000_123);
 
         let state = FakeState::new(config(false));
         let (mut instrument, _gui) = fake_instrument(&state);
