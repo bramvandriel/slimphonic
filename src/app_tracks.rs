@@ -112,7 +112,9 @@ impl SlimphonicApp {
     pub(crate) fn rescan_plugins(&mut self) {
         clap_host::invalidate_scan_cache();
         vst3_host::invalidate_scan_cache();
-        self.available_plugins = self.web_catalog.scan_plugins();
+        let scan = self.web_catalog.scan_plugins();
+        self.available_plugins = scan.plugins;
+        self.unloadable_plugins = scan.unloadable;
         self.web_catalog.set_scanned(&self.available_plugins);
     }
 

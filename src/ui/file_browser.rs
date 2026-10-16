@@ -13,7 +13,7 @@ use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_web_catalog::WebCatalog;
 use crate::midi_generator::GeneratorKind;
 use crate::plugin_category::PluginCategory;
-use crate::plugin_format::PluginFormat;
+use crate::plugin_format::{PluginFormat, UnloadablePlugin};
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::HiddenBy;
 use crate::{name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp};
@@ -1713,32 +1713,67 @@ fn draw_plugin_list_section(
 }
 
 /// The "Hidden" section after "Native" and "Discovered": one flat list under a header that
-/// is collapsed by default. While a query is typed the header is a plain label instead (a
-/// collapsed one would hide matches) and its saved open/closed state is left alone, as the
-/// Samples tab does. Draws nothing when no hidden plugin matches. The caller supplies the
-/// scroll area.
+/// is collapsed by default, the hidden plugins and then the files the scan could not load.
+/// While a query is typed the header is a plain label instead (a collapsed one would hide
+/// matches) and its saved open/closed state is left alone, as the Samples tab does. Draws
+/// nothing when nothing matches. The caller supplies the scroll area.
 fn draw_hidden_section(
     ui: &mut egui::Ui,
     id_salt: &str,
-    hidden: &[AnyPluginInfo],
+    hidden: &HiddenRows<'_>,
     filter: &str,
     cx: &mut PluginListCtx<'_, '_>,
 ) {
-    let shown: Vec<AnyPluginInfo> = filter_and_rank(hidden, filter, |p| p.name())
+    let shown: Vec<AnyPluginInfo> = filter_and_rank(hidden.plugins, filter, |p| p.name())
         .into_iter()
         .cloned()
         .collect();
-    if shown.is_empty() {
+    let failed = filter_and_rank(hidden.unloadable, filter, |p| &p.name);
+    if shown.is_empty() && failed.is_empty() {
         return;
     }
+    let rows = |ui: &mut egui::Ui| {
+        draw_plugin_rows(ui, shown, cx);
+        draw_unloadable_rows(ui, &failed);
+    };
     if search_active(filter) {
         ui.label(egui::RichText::new("Hidden").weak());
-        draw_plugin_rows(ui, shown, cx);
+        rows(ui);
     } else {
         egui::CollapsingHeader::new("Hidden")
             .id_salt((id_salt, "hidden"))
             .default_open(false)
-            .show(ui, |ui| draw_plugin_rows(ui, shown, cx));
+            .show(ui, rows);
+    }
+}
+
+/// What a tab's "Hidden" section lists.
+struct HiddenRows<'a> {
+    /// The plugins the user or the Editor hid.
+    plugins: &'a [AnyPluginInfo],
+    /// The library files the scan could not load (both tabs list them all: whether a file
+    /// that failed held instruments or effects is unknown).
+    unloadable: &'a [UnloadablePlugin],
+}
+
+impl HiddenRows<'_> {
+    fn is_empty(&self) -> bool {
+        self.plugins.is_empty() && self.unloadable.is_empty()
+    }
+}
+
+/// A library file the scan could not load: greyed, not selectable, draggable or reachable by
+/// keyboard (there is nothing to load), why it failed on hover.
+fn draw_unloadable_rows(ui: &mut egui::Ui, unloadable: &[&UnloadablePlugin]) {
+    for plugin in unloadable {
+        ui.add_enabled_ui(false, |ui| {
+            truncating_label(
+                ui,
+                format!("{} {}", icons::WARNING, plugin.name),
+                egui::Sense::hover(),
+            )
+            .on_disabled_hover_text(plugin.hover_text());
+        });
     }
 }
 
@@ -1774,7 +1809,7 @@ fn draw_grouped_plugin_sections(
     tab_salt: &str,
     sections: &[PluginSection<'_>],
     grouping: &Grouping<'_>,
-    hidden: &[AnyPluginInfo],
+    hidden: &HiddenRows<'_>,
     cx: &mut PluginListCtx<'_, '_>,
 ) {
     egui::ScrollArea::vertical()
@@ -2272,6 +2307,10 @@ impl SlimphonicApp {
             select: &mut select,
             activate: &mut activate,
             env: &mut env,
+        };
+        let hidden = HiddenRows {
+            plugins: &hidden,
+            unloadable: &self.unloadable_plugins,
         };
         if !search_active(&filter) && !(native.is_empty() && discovered.is_empty()) {
             draw_grouped_plugin_sections(ui, salt, &sections, &grouping, &hidden, &mut cx);
@@ -4999,6 +5038,127 @@ mod plugin_visibility_tests {
                 "{open:?}"
             );
             assert!(y_of(&open, "User Hid Fx") > hidden && y_of(&open, "C* CabinetIII") > hidden);
+        });
+    }
+
+    /// The colour every text `needle` is painted in this frame.
+    fn colors_of(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) -> Vec<egui::Color32> {
+        fn walk(shape: &egui::Shape, needle: &str, out: &mut Vec<egui::Color32>) {
+            match shape {
+                egui::Shape::Text(t) if is_text(t.galley.text(), needle) => {
+                    out.push(t.override_text_color.unwrap_or(t.fallback_color))
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, out)),
+                _ => {}
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            time: Some(ctx.input(|i| i.time) + 0.1),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| app.draw_file_browser(ctx));
+        let mut out = Vec::new();
+        output
+            .shapes
+            .iter()
+            .for_each(|c| walk(&c.shape, needle, &mut out));
+        out
+    }
+
+    /// Presses on `needle`, drags it 40 pt right and lets go.
+    fn drag_text(app: &mut SlimphonicApp, ctx: &egui::Context, needle: &str) {
+        let at = rect_of(&frame(app, ctx, Vec::new()), needle).center();
+        let p = egui::PointerButton::Primary;
+        frame(app, ctx, vec![egui::Event::PointerMoved(at)]);
+        frame(app, ctx, vec![button(at, p, true)]);
+        for step in 1..=4 {
+            let to = at + egui::vec2(10.0 * step as f32, 0.0);
+            frame(app, ctx, vec![egui::Event::PointerMoved(to)]);
+        }
+    }
+
+    /// A library file the scan could not load is listed under "Hidden" in both tabs, greyed,
+    /// neither selectable nor draggable, its reason on hover.
+    #[test]
+    fn an_unloadable_file_is_listed_greyed_under_hidden_in_both_tabs() {
+        with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = app();
+            app.unloadable_plugins = vec![UnloadablePlugin::new(
+                PluginFormat::Clap,
+                "/home/u/.clap/Broken.clap".into(),
+                "no clap_entry symbol".into(),
+            )];
+            for tab in [LeftTab::Instruments, LeftTab::Effects] {
+                app.left_tab = tab;
+                let closed = frame(&mut app, &ctx, Vec::new());
+                assert!(!lists(&closed, "Broken.clap"), "collapsed: {closed:?}");
+                if !lists(&closed, "User Hid Synth") && !lists(&closed, "User Hid Fx") {
+                    click_text(&mut app, &ctx, "Hidden");
+                }
+                let open = frame(&mut app, &ctx, Vec::new());
+                assert!(
+                    y_of(&open, "Broken.clap") > y_of(&open, "Hidden"),
+                    "{tab:?}: {open:?}"
+                );
+                let hidden_plugin = if tab == LeftTab::Instruments {
+                    "User Hid Synth"
+                } else {
+                    "User Hid Fx"
+                };
+                assert_ne!(
+                    colors_of(&mut app, &ctx, "Broken.clap"),
+                    colors_of(&mut app, &ctx, hidden_plugin),
+                    "{tab:?}: greyed"
+                );
+
+                click_text(&mut app, &ctx, "Broken.clap");
+                assert!(
+                    app.browser_selection.instrument.is_none()
+                        && app.browser_selection.effect.is_none(),
+                    "{tab:?}: not selectable"
+                );
+                drag_text(&mut app, &ctx, "Broken.clap");
+                assert!(app.dragging.is_none(), "{tab:?}: not draggable");
+                frame(
+                    &mut app,
+                    &ctx,
+                    vec![button(
+                        egui::pos2(0.0, 0.0),
+                        egui::PointerButton::Primary,
+                        false,
+                    )],
+                );
+                // The same gesture on a hidden plugin does drag: the check above is real.
+                drag_text(&mut app, &ctx, hidden_plugin);
+                assert!(app.dragging.is_some(), "{tab:?}: {hidden_plugin} drags");
+                app.dragging = None;
+                frame(
+                    &mut app,
+                    &ctx,
+                    vec![button(
+                        egui::pos2(0.0, 0.0),
+                        egui::PointerButton::Primary,
+                        false,
+                    )],
+                );
+            }
+            let hover = app.unloadable_plugins[0].hover_text();
+            assert!(
+                hover.contains("CLAP")
+                    && hover.contains("no clap_entry symbol")
+                    && hover.contains("/home/u/.clap/Broken.clap"),
+                "{hover}"
+            );
+            // A query reaches it too.
+            app.browser_filters
+                .get_mut(LeftTab::Effects)
+                .push_str("broken");
+            assert!(lists(&frame(&mut app, &ctx, Vec::new()), "Broken.clap"));
         });
     }
 

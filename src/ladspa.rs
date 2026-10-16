@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::atomic_value::AtomicF32;
 use crate::effects::{ControlRange, Effect, EffectControl};
+use crate::plugin_library::LibraryScan;
 
 type LadspaHandle = *mut c_void;
 
@@ -146,45 +147,61 @@ impl crate::plugin_format::ScannedPlugin for LadspaPluginInfo {
     }
 }
 
-/// Cached for the process; see `scan_plugins`.
-static SCAN_CACHE: std::sync::OnceLock<Vec<LadspaPluginInfo>> = std::sync::OnceLock::new();
+/// Cached for the process; see `scan_libraries_cached`.
+static SCAN_CACHE: std::sync::OnceLock<LibraryScan<LadspaPluginInfo>> = std::sync::OnceLock::new();
 
-/// Every plugin in every search-path `.so`, scanned once per process and
-/// cloned from `SCAN_CACHE` afterwards: nothing rescans mid-session, and
-/// the test suite's many short-lived apps each paid for a scan.
+/// Every plugin `scan_libraries_cached` found: the tests' scan.
+#[cfg(test)]
 pub fn scan_plugins() -> Vec<LadspaPluginInfo> {
+    scan_libraries_cached().plugins
+}
+
+/// Every plugin in every search-path `.so`, and the `.so` files that are no LADSPA library,
+/// scanned once per process and cloned from `SCAN_CACHE` afterwards: nothing rescans
+/// mid-session, and the test suite's many short-lived apps each paid for a scan.
+pub(crate) fn scan_libraries_cached() -> LibraryScan<LadspaPluginInfo> {
     SCAN_CACHE
-        .get_or_init(|| {
-            let mut found = Vec::new();
-            for dir in search_paths() {
-                let Ok(entries) = std::fs::read_dir(&dir) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    found.extend(plugins_in_file(&entry.path()));
-                }
-            }
-            found.sort_by_key(|a| a.name.to_lowercase());
-            found
-        })
+        .get_or_init(|| scan_libraries(&search_paths()))
         .clone()
 }
 
-/// Every plugin exported by one `.so`; used by `scan_plugins` and the
+/// Every `.so` directly in `roots` (no cache, no environment); one that is no LADSPA
+/// library is listed as failed with why.
+pub(crate) fn scan_libraries(roots: &[PathBuf]) -> LibraryScan<LadspaPluginInfo> {
+    let mut scan = LibraryScan::default();
+    for dir in roots {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_so_name(&path) {
+                scan.record(&path, plugins_in_file(&path));
+            }
+        }
+    }
+    scan.plugins.sort_by_key(|a| a.name.to_lowercase());
+    scan
+}
+
+fn is_so_name(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("so")
+}
+
+/// Every plugin exported by one `.so`, or why it is no LADSPA library (the
+/// loader's error, or no `ladspa_descriptor`); used by the scan and the
 /// on-disk browser.
-pub fn plugins_in_file(path: &std::path::Path) -> Vec<LadspaPluginInfo> {
-    if path.extension().and_then(|e| e.to_str()) != Some("so") {
-        return Vec::new();
+pub fn plugins_in_file(path: &std::path::Path) -> Result<Vec<LadspaPluginInfo>, String> {
+    if !is_so_name(path) {
+        return Err("not a .so file".into());
     }
     let mut found = Vec::new();
     // Before the library, which closes inside it on return.
     let _entry = crate::plugin_library::lock_module_entry();
     unsafe {
-        let Ok(lib) = open_library_eager(path) else {
-            return found;
-        };
+        let lib = open_library_eager(path)?;
         let Ok(descriptor_fn) = lib.get::<DescriptorFn>(b"ladspa_descriptor") else {
-            return found;
+            return Err("no ladspa_descriptor entry point: not a LADSPA plugin".into());
         };
         let mut index: c_ulong = 0;
         loop {
@@ -223,7 +240,7 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<LadspaPluginInfo> {
             index += 1;
         }
     }
-    found
+    Ok(found)
 }
 
 /// LADSPA's port-range-hint default: a fixed value or a fraction of the

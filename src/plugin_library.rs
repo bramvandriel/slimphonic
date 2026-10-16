@@ -217,18 +217,67 @@ impl ScanSafety<'static> {
     };
 }
 
+/// Why a scan did not open a skipped (quarantined) library: the Browser's hover for it.
+pub(crate) const QUARANTINED_REASON: &str =
+    "it crashed the app while loading last time, so it was not loaded; right-click its entry \
+     in the Web tab and choose Try again to load it again";
+
 impl ScanSafety<'_> {
-    /// `load(path)` with `arm`'s guard held around it, or `None` when `path` is skipped.
+    /// `load(path)` with `arm`'s guard held around it; a skipped `path` is not loaded and
+    /// fails with `QUARANTINED_REASON`.
     pub(crate) fn load<T>(
         &self,
         path: &std::path::Path,
-        load: impl FnOnce(&std::path::Path) -> T,
-    ) -> Option<T> {
+        load: impl FnOnce(&std::path::Path) -> Result<T, String>,
+    ) -> Result<T, String> {
         if is_skipped(path, self.skip) {
-            return None;
+            return Err(QUARANTINED_REASON.to_string());
         }
         let _guard = (self.arm)(path);
-        Some(load(path))
+        load(path)
+    }
+}
+
+/// A library file a scan could not list plugins from, and why (the loader's or the format's
+/// own words).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FailedLibrary {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) reason: String,
+}
+
+/// What one format's scan of its folders found: its plugins, and the library files it could
+/// not load.
+#[derive(Clone, Debug)]
+pub(crate) struct LibraryScan<T> {
+    pub(crate) plugins: Vec<T>,
+    pub(crate) failed: Vec<FailedLibrary>,
+}
+
+impl<T> Default for LibraryScan<T> {
+    fn default() -> Self {
+        LibraryScan {
+            plugins: Vec::new(),
+            failed: Vec::new(),
+        }
+    }
+}
+
+impl<T> LibraryScan<T> {
+    /// Adds what listing `path` gave: its plugins, or the file as failed (once, however many
+    /// roots reach it).
+    pub(crate) fn record(&mut self, path: &std::path::Path, listed: Result<Vec<T>, String>) {
+        match listed {
+            Ok(plugins) => self.plugins.extend(plugins),
+            Err(reason) => {
+                if !self.failed.iter().any(|f| f.path == path) {
+                    self.failed.push(FailedLibrary {
+                        path: path.to_path_buf(),
+                        reason,
+                    });
+                }
+            }
+        }
     }
 }
 

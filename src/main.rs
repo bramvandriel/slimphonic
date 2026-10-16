@@ -1276,6 +1276,8 @@ struct SlimphonicApp {
 
     /// Plugins found at startup, listed in the Browser.
     available_plugins: Vec<AnyPluginInfo>,
+    /// Library files the scan could not load, listed greyed under the Browser's "Hidden".
+    unloadable_plugins: Vec<plugin_format::UnloadablePlugin>,
 
     /// A directory browser for finding plugins anywhere on disk.
     plugin_browser: ui::FileBrowser,
@@ -1321,7 +1323,8 @@ impl SlimphonicApp {
         };
         let mut web_warnings = load_safety::LoadWarnings::default();
         let mut web_catalog = app_web_catalog::WebCatalog::new(&mut web_warnings);
-        let available_plugins = web_catalog.scan_plugins();
+        let plugin_scan = web_catalog.scan_plugins();
+        let (available_plugins, unloadable_plugins) = (plugin_scan.plugins, plugin_scan.unloadable);
         web_catalog.set_scanned(&available_plugins);
         let start_up_message = [
             settings_warnings.into_status_message("Settings file"),
@@ -1469,6 +1472,7 @@ impl SlimphonicApp {
             audio_error,
             midi,
             available_plugins,
+            unloadable_plugins,
             plugin_browser: ui::FileBrowser::new(),
             plugin_browser_cache: (PathBuf::new(), Vec::new()),
             sample_dir_cache: ui::SampleDirCache::default(),

@@ -144,6 +144,7 @@ mod tests {
         let caps = std::path::Path::new("/usr/lib/ladspa/caps.so");
         if caps.exists() {
             let ids: Vec<u64> = crate::ladspa::plugins_in_file(caps)
+                .expect("caps loads")
                 .iter()
                 .map(|p| p.unique_id)
                 .collect();

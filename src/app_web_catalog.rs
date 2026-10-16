@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::load_safety::LoadWarnings;
-use crate::plugin_format::PluginFormat;
+use crate::plugin_format::{PluginFormat, PluginScan};
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::PluginPrefs;
 use crate::web_catalog::github::refresh_allowed;
@@ -283,17 +283,18 @@ impl WebCatalog {
         ))
     }
 
-    /// Every plugin of the three formats, the one scan chain (start-up and every rescan).
+    /// Every plugin of every format and the files that could not be loaded, the one scan
+    /// chain (start-up and every rescan).
     /// A web-installed file has its quarantine marker armed only while that file itself
     /// loads, so a crash marks the one file it happened in and the next start leaves only
     /// that one out; a file already quarantined is not loaded at all. Only these files: a
     /// crash in a plugin the user brought themselves is not ours to quarantine.
-    pub(crate) fn scan_plugins(&self) -> Vec<AnyPluginInfo> {
+    pub(crate) fn scan_plugins(&self) -> PluginScan {
         self.scan_plugins_into(scan_quarantine(crate::app_smoke::requested()).as_ref())
     }
 
     /// `scan_plugins` with its markers in `quarantine` (`None`: arms nothing).
-    pub(crate) fn scan_plugins_into(&self, quarantine: Option<&Quarantine>) -> Vec<AnyPluginInfo> {
+    pub(crate) fn scan_plugins_into(&self, quarantine: Option<&Quarantine>) -> PluginScan {
         let watch = quarantine.map(|q| {
             QuarantineWatch::new(
                 q,

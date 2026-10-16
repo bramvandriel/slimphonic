@@ -47,7 +47,10 @@ pub(crate) struct FormatSpec {
     /// The folders the scan reads, in order.
     pub scan_roots: fn() -> Vec<PathBuf>,
     /// Every plugin under `scan_roots`.
-    pub scan: fn(&ScanSafety) -> Vec<AnyPluginInfo>,
+    pub scan: fn(&ScanSafety) -> PluginScan,
+    /// `scan` over exactly these folders, uncached.
+    #[cfg(test)]
+    pub scan_dirs: fn(&[PathBuf], &ScanSafety) -> PluginScan,
     /// Every plugin one library file holds.
     pub plugins_in_file: fn(&Path) -> Result<Vec<AnyPluginInfo>, String>,
     /// The file extensions the Browser's "Browse for more" lists as this format's plugins.
@@ -129,10 +132,76 @@ impl PluginFormat {
     }
 }
 
-/// Every plugin of every format: the one scan chain (start-up and
-/// `SlimphonicApp::rescan_plugins` both use it).
-pub(crate) fn scan_all_plugins(safety: &ScanSafety) -> Vec<AnyPluginInfo> {
-    FORMATS.iter().flat_map(|s| (s.scan)(safety)).collect()
+/// Every plugin of every format, and every library file that could not be loaded: the one
+/// scan chain (start-up and `SlimphonicApp::rescan_plugins` both use it).
+pub(crate) fn scan_all_plugins(safety: &ScanSafety) -> PluginScan {
+    let mut all = PluginScan::default();
+    for spec in FORMATS {
+        let scan = (spec.scan)(safety);
+        all.plugins.extend(scan.plugins);
+        all.unloadable.extend(scan.unloadable);
+    }
+    all
+}
+
+/// What a scan found: the plugins, and the library files it could not list plugins from.
+#[derive(Clone, Default)]
+pub(crate) struct PluginScan {
+    pub plugins: Vec<AnyPluginInfo>,
+    pub unloadable: Vec<UnloadablePlugin>,
+}
+
+/// A library file in a format's scan folders that could not be loaded (no entry symbol, a
+/// refused init, another architecture, a quarantined web install): the Browser lists it
+/// greyed under "Hidden" with `reason` on hover. Whether it held instruments or effects is
+/// unknown, so both tabs list it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnloadablePlugin {
+    pub format: PluginFormat,
+    pub path: PathBuf,
+    /// The row's name: the file's (a bundle's) name.
+    pub name: String,
+    pub reason: String,
+}
+
+impl UnloadablePlugin {
+    pub(crate) fn new(format: PluginFormat, path: PathBuf, reason: String) -> Self {
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        UnloadablePlugin {
+            format,
+            path,
+            name,
+            reason,
+        }
+    }
+
+    /// The row's hover: the format, the path and why.
+    pub(crate) fn hover_text(&self) -> String {
+        format!(
+            "This {} plugin could not be loaded: {}.\n{}",
+            self.format.spec().label,
+            self.reason.trim_end_matches('.'),
+            self.path.display()
+        )
+    }
+}
+
+fn scanned_libraries<T: ScannedPlugin>(
+    format: PluginFormat,
+    scan: crate::plugin_library::LibraryScan<T>,
+) -> PluginScan {
+    PluginScan {
+        plugins: scanned(scan.plugins),
+        unloadable: scan
+            .failed
+            .into_iter()
+            .map(|f| UnloadablePlugin::new(format, f.path, f.reason))
+            .collect(),
+    }
 }
 
 /// What identifies a plugin inside its library file, borrowed from the scan.
@@ -248,8 +317,10 @@ static LADSPA: FormatSpec = FormatSpec {
     key_prefix: "ladspa",
     canonical_key_id: ladspa_key_id,
     scan_roots: ladspa::search_paths,
-    scan: |_| scanned(ladspa::scan_plugins()),
-    plugins_in_file: |path| Ok(scanned(ladspa::plugins_in_file(path))),
+    scan: |_| scanned_libraries(PluginFormat::Ladspa, ladspa::scan_libraries_cached()),
+    #[cfg(test)]
+    scan_dirs: |roots, _| scanned_libraries(PluginFormat::Ladspa, ladspa::scan_libraries(roots)),
+    plugins_in_file: |path| ladspa::plugins_in_file(path).map(scanned),
     browse_extensions: &["so"],
     bundle_binary_extension: None,
     facts_note: None,
@@ -273,7 +344,11 @@ static CLAP: FormatSpec = FormatSpec {
     key_prefix: "clap",
     canonical_key_id: clap_key_id,
     scan_roots: clap_host::scan_roots,
-    scan: |safety| scanned(clap_host::scan_plugins_safely(safety)),
+    scan: |safety| scanned_libraries(PluginFormat::Clap, clap_host::scan_plugins_safely(safety)),
+    #[cfg(test)]
+    scan_dirs: |roots, safety| {
+        scanned_libraries(PluginFormat::Clap, clap_host::scan_libraries(roots, safety))
+    },
     plugins_in_file: |path| clap_host::plugins_in_file(path).map(scanned),
     browse_extensions: &["clap"],
     bundle_binary_extension: Some("clap"),
@@ -322,7 +397,11 @@ static VST3: FormatSpec = FormatSpec {
     key_prefix: "vst3",
     canonical_key_id: vst3_key_id,
     scan_roots: vst3_host::scan_roots,
-    scan: |safety| scanned(vst3_host::scan_plugins_safely(safety)),
+    scan: |safety| scanned_libraries(PluginFormat::Vst3, vst3_host::scan_plugins_safely(safety)),
+    #[cfg(test)]
+    scan_dirs: |roots, safety| {
+        scanned_libraries(PluginFormat::Vst3, vst3_host::scan_libraries(roots, safety))
+    },
     plugins_in_file: |path| vst3_host::plugins_in_file(&vst3_binary(path)?).map(scanned),
     browse_extensions: &[],
     bundle_binary_extension: Some("so"),
@@ -393,6 +472,77 @@ mod tests {
         assert_eq!(format("/x/a.CLAP"), Some(PluginFormat::Clap));
         assert_eq!(format("/x/a.vst3"), None);
         assert_eq!(format("/x/a"), None);
+    }
+
+    /// Every format's scan of one folder: a `.clap` that is no library, a `.so` without
+    /// `ladspa_descriptor`, a `.vst3` bundle without a binary and a quarantined `.clap` are
+    /// each listed once, by the format that owns the extension, with why; a good plugin
+    /// beside them is not.
+    #[test]
+    fn every_format_lists_the_files_it_could_not_load_with_why() {
+        let root =
+            std::env::temp_dir().join(format!("slimphonic_unloadable_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Empty.vst3")).unwrap();
+        let bundled = |dir: &str, file: &str| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins")
+                .join(dir)
+                .join(file)
+        };
+        std::fs::write(root.join("Broken.clap"), b"this is not an ELF file").unwrap();
+        // A real shared library, but a CLAP one: no LADSPA entry point.
+        std::fs::copy(
+            bundled("slimphonic_gate", "gate.clap"),
+            root.join("NotLadspa.so"),
+        )
+        .unwrap();
+        std::fs::copy(
+            bundled("slimphonic_delay", "delay.clap"),
+            root.join("Delay.clap"),
+        )
+        .unwrap();
+        std::fs::copy(
+            bundled("slimphonic_limiter", "limiter.clap"),
+            root.join("Crashed.clap"),
+        )
+        .unwrap();
+        let skip = [root.join("Crashed.clap")];
+        let safety = ScanSafety {
+            skip: &skip,
+            arm: ScanSafety::NONE.arm,
+        };
+
+        let mut plugins = Vec::new();
+        let mut unloadable = Vec::new();
+        for spec in FORMATS {
+            let scan = (spec.scan_dirs)(std::slice::from_ref(&root), &safety);
+            plugins.extend(scan.plugins);
+            unloadable.extend(scan.unloadable);
+        }
+        let reason_of = |name: &str| -> (PluginFormat, String) {
+            let found: Vec<&UnloadablePlugin> =
+                unloadable.iter().filter(|u| u.name == name).collect();
+            assert_eq!(found.len(), 1, "{name} once: {unloadable:?}");
+            assert_eq!(found[0].path, root.join(name));
+            (found[0].format, found[0].reason.clone())
+        };
+        let (format, reason) = reason_of("Broken.clap");
+        assert_eq!(format, PluginFormat::Clap);
+        assert!(!reason.is_empty());
+        let (format, reason) = reason_of("NotLadspa.so");
+        assert_eq!(format, PluginFormat::Ladspa);
+        assert!(reason.contains("ladspa_descriptor"), "{reason}");
+        let (format, reason) = reason_of("Empty.vst3");
+        assert_eq!(format, PluginFormat::Vst3);
+        assert!(reason.contains("no Linux binary"), "{reason}");
+        let (format, reason) = reason_of("Crashed.clap");
+        assert_eq!(format, PluginFormat::Clap);
+        assert_eq!(reason, crate::plugin_library::QUARANTINED_REASON);
+        assert_eq!(unloadable.len(), 4, "{unloadable:?}");
+        assert_eq!(plugins.len(), 1);
+        assert_eq!(plugins[0].path(), root.join("Delay.clap"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

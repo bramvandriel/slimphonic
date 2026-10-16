@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::plugin_format::{InFileId, PluginFormat, ScannedPlugin};
-use crate::plugin_library::ScanSafety;
+use crate::plugin_library::{LibraryScan, ScanSafety};
 use crate::plugin_source::PluginSource;
 use std::borrow::Cow;
 
@@ -115,23 +115,24 @@ pub(super) const AUDIO_MODULE_CLASS: &str = "Audio Module Class";
 /// `invalidate_scan_cache` (in memory only, so a new classification rule needs no version):
 /// a bundle without a moduleinfo is loaded, the most expensive scan of the three formats,
 /// and the test suite builds dozens of short-lived `SlimphonicApp`s.
-static SCAN_CACHE: std::sync::Mutex<Option<Vec<Vst3PluginInfo>>> = std::sync::Mutex::new(None);
+static SCAN_CACHE: std::sync::Mutex<Option<LibraryScan<Vst3PluginInfo>>> =
+    std::sync::Mutex::new(None);
 
 /// Every class under `scan_roots()`, cached; the tests' scan (see the CLAP twin).
 #[cfg(test)]
 pub fn scan_plugins() -> Vec<Vst3PluginInfo> {
-    scan_plugins_safely(&ScanSafety::NONE)
+    scan_plugins_safely(&ScanSafety::NONE).plugins
 }
 
 /// `scan_plugins` under `safety`; with a skip list never cached (see the CLAP twin).
-pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> Vec<Vst3PluginInfo> {
+pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> LibraryScan<Vst3PluginInfo> {
     if safety.skip.is_empty() {
         SCAN_CACHE
             .lock_ignore_poison()
-            .get_or_insert_with(|| scan_dirs(&scan_roots(), safety))
+            .get_or_insert_with(|| scan_libraries(&scan_roots(), safety))
             .clone()
     } else {
-        scan_dirs(&scan_roots(), safety)
+        scan_libraries(&scan_roots(), safety)
     }
 }
 
@@ -142,11 +143,15 @@ pub fn invalidate_scan_cache() {
 
 /// Walks exactly `roots` (no cache, no environment). A bundle with a usable moduleinfo is
 /// listed from it without loading anything; any other is loaded (`plugins_in_file`). An
-/// unloadable bundle is skipped with one logged line, and an unusable moduleinfo is logged
-/// once per scan with the rest (`LoadWarnings`). A quarantined (`safety.skip`) binary is
-/// skipped either way.
-pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<Vst3PluginInfo> {
-    let mut found = Vec::new();
+/// unloadable bundle (or binary, in a bundle holding several) is listed as failed with its
+/// reason, as is a bundle without a Linux binary; an unusable moduleinfo is logged once per
+/// scan with the rest (`LoadWarnings`). A quarantined (`safety.skip`) binary is not loaded
+/// either way.
+pub(crate) fn scan_libraries(
+    roots: &[PathBuf],
+    safety: &ScanSafety,
+) -> LibraryScan<Vst3PluginInfo> {
+    let mut scan = LibraryScan::default();
     let mut warnings = crate::load_safety::LoadWarnings::default();
     for root in roots {
         let Ok(entries) = std::fs::read_dir(root) else {
@@ -158,6 +163,15 @@ pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<Vst3Plugi
                 continue;
             }
             let binaries = crate::plugin_library::bundle_binaries(&bundle, "so");
+            if binaries.is_empty() {
+                scan.record(
+                    &bundle,
+                    Err(format!(
+                        "no Linux binary (.so) in the bundle or its {}",
+                        crate::plugin_library::BUNDLE_BINARY_SUBDIR
+                    )),
+                );
+            }
             // A moduleinfo describes the module; with several binaries it is unclear whose.
             let described = binaries.len() == 1;
             for so_path in &binaries {
@@ -172,21 +186,22 @@ pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<Vst3Plugi
                     }
                     plugins_in_file(so)
                 });
-                match listed {
-                    None => {}
-                    Some(Ok(plugins)) => found.extend(plugins),
-                    Some(Err(reason)) => {
-                        eprintln!("VST3 scan: skipping {}: {reason}", so_path.display())
-                    }
-                }
+                // The bundle is what the user installed; a binary only where it holds several.
+                scan.record(if described { &bundle } else { so_path }, listed);
             }
         }
     }
     if let Some(message) = warnings.into_status_message("VST3 scan") {
         eprintln!("{message}");
     }
-    found.sort_by_key(|p| p.name.to_lowercase());
-    found
+    scan.plugins.sort_by_key(|p| p.name.to_lowercase());
+    scan
+}
+
+/// `scan_libraries`' plugins alone.
+#[cfg(test)]
+pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<Vst3PluginInfo> {
+    scan_libraries(roots, safety).plugins
 }
 
 /// Whether this process already has `so_path` open (never replace it).

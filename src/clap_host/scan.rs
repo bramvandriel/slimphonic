@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::plugin_format::{InFileId, PluginFormat, ScannedPlugin};
-use crate::plugin_library::ScanSafety;
+use crate::plugin_library::{LibraryScan, ScanSafety};
 use crate::plugin_source::PluginSource;
 use std::borrow::Cow;
 
@@ -286,26 +286,27 @@ unsafe fn descriptor_features(features: *const *const c_char) -> Vec<String> {
 
 /// Cached process-wide: many tests construct a `SlimphonicApp`, each of
 /// which would otherwise rescan. Clearable, so a rescan sees new files.
-static SCAN_CACHE: std::sync::Mutex<Option<Vec<ClapPluginInfo>>> = std::sync::Mutex::new(None);
+static SCAN_CACHE: std::sync::Mutex<Option<LibraryScan<ClapPluginInfo>>> =
+    std::sync::Mutex::new(None);
 
 /// Every plugin under `scan_roots()`, cached until `invalidate_scan_cache`: what a test
 /// that needs a real plugin looks through (the app scans through `scan_plugins_safely`).
 #[cfg(test)]
 pub fn scan_plugins() -> Vec<ClapPluginInfo> {
-    scan_plugins_safely(&ScanSafety::NONE)
+    scan_plugins_safely(&ScanSafety::NONE).plugins
 }
 
-/// `scan_plugins` under `safety`: its `skip` libraries left out (a quarantined file must not
-/// be loaded again), its `arm` held around each load. A scan with a skip list is never
-/// cached: it would hide them from later callers.
-pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> Vec<ClapPluginInfo> {
+/// `scan_plugins` under `safety`: its `skip` libraries not loaded (a quarantined file must
+/// not be loaded again; it is listed as failed), its `arm` held around each load. A scan with
+/// a skip list is never cached: it would hide them from later callers.
+pub(crate) fn scan_plugins_safely(safety: &ScanSafety) -> LibraryScan<ClapPluginInfo> {
     if safety.skip.is_empty() {
         SCAN_CACHE
             .lock_ignore_poison()
-            .get_or_insert_with(|| scan_dirs(&scan_roots(), safety))
+            .get_or_insert_with(|| scan_libraries(&scan_roots(), safety))
             .clone()
     } else {
-        scan_dirs(&scan_roots(), safety)
+        scan_libraries(&scan_roots(), safety)
     }
 }
 
@@ -342,27 +343,31 @@ fn clap_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
 }
 
 /// Walks exactly `roots` (no cache, no environment), one directory level.
-/// An unloadable file is skipped with one logged line. Deduped on the
+/// An unloadable file is listed as failed with its reason. Deduped on the
 /// spec-unique plugin id, first root wins (a bundled directory and
 /// `~/.clap`, symlinked by `tools/install_clap_plugins.sh`, can list the
 /// same plugin; a system copy hides a user copy).
-pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<ClapPluginInfo> {
-    let mut found = Vec::new();
+pub(crate) fn scan_libraries(
+    roots: &[PathBuf],
+    safety: &ScanSafety,
+) -> LibraryScan<ClapPluginInfo> {
+    let mut scan = LibraryScan::default();
     for dir in roots {
         for path in clap_files_in(dir) {
-            match safety.load(&path, plugins_in_file) {
-                None => {}
-                Some(Ok(plugins)) => found.extend(plugins),
-                Some(Err(reason)) => {
-                    eprintln!("CLAP scan: skipping {}: {reason}", path.display())
-                }
-            }
+            scan.record(&path, safety.load(&path, plugins_in_file));
         }
     }
     let mut seen_ids = std::collections::HashSet::new();
-    found.retain(|p| seen_ids.insert(p.plugin_id.clone()));
-    found.sort_by_key(|a| a.name.to_lowercase());
-    found
+    scan.plugins
+        .retain(|p| seen_ids.insert(p.plugin_id.clone()));
+    scan.plugins.sort_by_key(|a| a.name.to_lowercase());
+    scan
+}
+
+/// `scan_libraries`' plugins alone.
+#[cfg(test)]
+pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<ClapPluginInfo> {
+    scan_libraries(roots, safety).plugins
 }
 
 /// Every plugin exported by one `.clap` file, or why it could not be

@@ -471,7 +471,7 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
 #[test]
 #[ignore = "prints what this machine's scan finds"]
 fn print_scanned_plugin_ids() {
-    for plugin in crate::scan_all_plugins(&crate::plugin_library::ScanSafety::NONE) {
+    for plugin in crate::scan_all_plugins(&crate::plugin_library::ScanSafety::NONE).plugins {
         if plugin.format().spec().catalogue.is_some() {
             let label = plugin.format().spec().label;
             println!("{label} {:<28} {}", plugin.key_id(), plugin.name());
@@ -860,7 +860,7 @@ fn a_finished_scan_leaves_no_marker() {
         Vec::new(),
         Box::new(|| Err(Refusal::UnknownEntry)),
     );
-    let found = web.scan_plugins_into(Some(&q));
+    let found = web.scan_plugins_into(Some(&q)).plugins;
     assert!(found
         .iter()
         .any(|p| p.format() == PluginFormat::Clap && p.path() == delay));

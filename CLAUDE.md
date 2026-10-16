@@ -308,7 +308,13 @@ instead of SDK crates) exist specifically to keep that true.
     sub-categories, Effects-tab group). `PluginKey`, the scan, the Browser,
     `plugin_facts`, the instrument categories, the catalogue
     (`web_catalog/format.rs`), the archive's plugin names and the probe
-    child read these and never name a format. A new format adds a
+    child read these and never name a format. A scan returns a
+    `PluginScan`: the plugins plus every library file it could not load
+    (`UnloadablePlugin`: format, path, reason; each host's
+    `scan_libraries` gathers them as `plugin_library::LibraryScan`'s
+    `FailedLibrary`: the loader's error, no entry symbol, a refused init, a
+    `.vst3` bundle without a Linux binary, or a quarantined web install,
+    `ScanSafety::load`'s `QUARANTINED_REASON`). A new format adds a
     `PluginFormat` variant, its `FormatSpec`, a `ScannedPlugin` impl, its
     `plugin_source.rs` arms (above) and, for the catalogue, a manifest
     field. What still branches: `FormatAliases::alias` (the manifest pairs
@@ -888,7 +894,12 @@ conversation, not ad hoc descriptions like "the left panel":
   bundled plugin's own directory, `AnyPluginInfo::is_bundled`, never by its "Slim " name),
   "Discovered"
   and then a third header, **"Hidden"**, collapsed by default (a plain label while a query is
-  typed, so matches show): plugins the user hid or the Editor's list hides, still draggable.
+  typed, so matches show): plugins the user hid or the Editor's list hides, still draggable,
+  then the library files the scan could not load (`SlimphonicApp::unloadable_plugins`), in
+  both tabs since a file that failed says nothing of what it holds: greyed (a disabled ui),
+  "⚠ <file name>", never selectable, draggable or in the keyboard order, the format and
+  the reason on hover (`draw_unloadable_rows`; a quarantined web install too, beside its
+  Web-tab status).
   Every plugin row there has a right-click menu: Hide (Unhide on a hidden one), a Category
   submenu on a non-bundled instrument (every category, the current one checked, and "Use
   default (<label>)" while the user's own choice is set; a deferred `PluginRowActions`
@@ -2356,7 +2367,14 @@ Letters are chronological. **Done** (`plans/done/`):
   `PluginKey` became a struct of format and canonical id; the facts line
   takes name and vendor from the scan, then the catalogue (a VST3 now
   shows its class name); the probe child still picks the format by
-  extension.
+  extension. F4 shipped (2026-10-16): every format's scan also returns the
+  files it could not load, listed greyed under the Browser's "Hidden" with
+  the reason on hover (see "UI layout"). Choices: both tabs list them (a
+  failed file says nothing of what it holds); a quarantined web install is
+  listed there too, with the Web tab's Try again named in its reason; the
+  scans no longer log a skipped file (the Browser says it); a separate
+  list beside `available_plugins`, not an `AnyPluginInfo` variant, so no
+  picker, drop or key path has to filter it out.
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.
