@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::load_safety::LoadWarnings;
-use crate::plugin_key::vst3_class_id_hex;
+use crate::plugin_format::PluginFormat;
+use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::PluginPrefs;
-use crate::web_catalog::format::Format;
 use crate::web_catalog::github::refresh_allowed;
 use crate::web_catalog::install::{
     plan_install_in, InstallError, KeptFolder, PlanEnv, Record, Refusal, Step, CONFIRM_BYTES,
@@ -180,9 +180,8 @@ impl WebCatalog {
         // Dozens of tests build an app; none should sweep the developer's plugin folders.
         #[cfg(not(test))]
         crate::web_catalog::install::sweep_leftovers(
-            &[Format::Clap, Format::Vst3]
+            &PluginFormat::catalogue_formats()
                 .map(|f| f.target_dir())
-                .into_iter()
                 .chain([crate::web_catalog::install::data_root(
                     crate::web_catalog::manifest::InstallTo::UHeData,
                 )])
@@ -673,37 +672,29 @@ impl WebCatalog {
     }
 }
 
-/// The plugins to list: a VST3 whose alias names a scanned CLAP is left out (CLAP is the
-/// preferred format). Display only; the scan result itself stays whole.
+/// The plugins to list: one whose alias (its other format, `FormatAliases`) is scanned in a
+/// preferred format is left out (CLAP over VST3). Display only; the scan result itself stays
+/// whole.
 pub(crate) fn dedupe_formats(
     available: &[AnyPluginInfo],
     aliases: &FormatAliases,
 ) -> Vec<AnyPluginInfo> {
-    let clap_ids: std::collections::HashSet<&str> = available
-        .iter()
-        .filter_map(|p| match p {
-            AnyPluginInfo::Clap(info) => Some(info.plugin_id.as_str()),
-            _ => None,
-        })
-        .collect();
+    let keys: std::collections::HashSet<PluginKey> = available.iter().map(|p| p.key()).collect();
     available
         .iter()
-        .filter(|p| match p {
-            AnyPluginInfo::Vst3(info) => {
-                let id = vst3_class_id_hex(&info.class_id);
-                !aliases
-                    .clap_id_for(&id)
-                    .is_some_and(|c| clap_ids.contains(c))
-            }
-            _ => true,
+        .filter(|p| {
+            !aliases.alias(&p.key()).is_some_and(|other| {
+                other.format.rank() < p.format().rank() && keys.contains(&other)
+            })
         })
         .cloned()
         .collect()
 }
 
 /// The scanned plugins of an installed entry that may be dragged onto a track, in the
-/// entry's id order. A plugin present in both formats yields its CLAP (the manifest's two
-/// id lists are index-aligned); a restart-pending, busy or not-installed entry yields none.
+/// entry's id order. A plugin present in several formats yields the preferred one (the
+/// manifest's id lists are index-aligned); a restart-pending, busy or not-installed entry
+/// yields none.
 pub(crate) fn draggable_plugins(
     entry: &Entry,
     status: &EntryStatus,
@@ -718,70 +709,54 @@ pub(crate) fn draggable_plugins(
     ) {
         return Vec::new();
     }
-    let clap_ids = entry
-        .formats
-        .clap
-        .as_ref()
-        .map_or(&[][..], |c| &c.plugin_ids[..]);
-    let vst3_ids = entry
-        .formats
-        .vst3
-        .as_ref()
-        .map_or(&[][..], |v| &v.class_ids[..]);
-    let find_clap = |id: &str| {
+    let id_lists: Vec<(PluginFormat, &[String])> = PluginFormat::catalogue_formats()
+        .map(|format| (format, format.ids(entry)))
+        .collect();
+    let longest = id_lists.iter().map(|(_, ids)| ids.len()).max().unwrap_or(0);
+    let find = |format: PluginFormat, id: &str| {
         available
             .iter()
-            .find(|p| matches!(p, AnyPluginInfo::Clap(c) if c.plugin_id == id))
+            .find(|p| p.format() == format && p.key_id() == id)
     };
-    let find_vst3 = |id: &str| {
-        available
-            .iter()
-            .find(|p| matches!(p, AnyPluginInfo::Vst3(v) if vst3_class_id_hex(&v.class_id) == id))
-    };
-    (0..clap_ids.len().max(vst3_ids.len()))
+    (0..longest)
         .filter_map(|i| {
-            clap_ids
-                .get(i)
-                .and_then(|id| find_clap(id))
-                .or_else(|| vst3_ids.get(i).and_then(|id| find_vst3(id)))
+            id_lists
+                .iter()
+                .find_map(|(format, ids)| ids.get(i).and_then(|id| find(*format, id)))
                 .cloned()
         })
         .collect()
 }
 
-/// Each scanned CLAP plugin's declared version by id (VST3 descriptors carry none).
+/// Each scanned plugin's declared version by id, over the formats the catalogue names (a VST3
+/// descriptor carries none).
 pub(crate) fn scanned_versions_by_id(plugins: &[AnyPluginInfo]) -> HashMap<String, String> {
     let mut found = HashMap::new();
-    for plugin in plugins {
-        if let AnyPluginInfo::Clap(info) = plugin {
-            if !info.version.is_empty() {
-                found
-                    .entry(info.plugin_id.clone())
-                    .or_insert_with(|| info.version.clone());
-            }
+    for plugin in catalogue_scanned(plugins) {
+        if !plugin.version().is_empty() {
+            found
+                .entry(plugin.key_id().into_owned())
+                .or_insert_with(|| plugin.version().to_string());
         }
     }
     found
 }
 
-/// Plugin id to file, over the three formats' scans; only the two the catalogue names.
+/// Plugin id to file, over the formats the catalogue names.
 pub(crate) fn scanned_paths_by_id(plugins: &[AnyPluginInfo]) -> HashMap<String, PathBuf> {
     let mut found = HashMap::new();
-    for plugin in plugins {
-        match plugin {
-            AnyPluginInfo::Clap(info) => {
-                found
-                    .entry(info.plugin_id.clone())
-                    .or_insert_with(|| info.path.clone());
-            }
-            AnyPluginInfo::Vst3(info) => {
-                let id = vst3_class_id_hex(&info.class_id);
-                found.entry(id).or_insert_with(|| info.so_path.clone());
-            }
-            AnyPluginInfo::Ladspa(_) => {}
-        }
+    for plugin in catalogue_scanned(plugins) {
+        found
+            .entry(plugin.key_id().into_owned())
+            .or_insert_with(|| plugin.path().to_path_buf());
     }
     found
+}
+
+fn catalogue_scanned(plugins: &[AnyPluginInfo]) -> impl Iterator<Item = &AnyPluginInfo> {
+    plugins
+        .iter()
+        .filter(|p| p.format().spec().catalogue.is_some())
 }
 
 /// Everything `derive_status` looks at, so each rule is testable on its own.
@@ -793,7 +768,7 @@ pub(crate) struct StatusInputs<'a> {
     pub scanned_versions: &'a HashMap<String, String>,
     pub quarantined: &'a [PathBuf],
     pub missing_tools: &'a [Tool],
-    pub is_loaded: &'a dyn Fn(Format, &Path) -> bool,
+    pub is_loaded: &'a dyn Fn(PluginFormat, &Path) -> bool,
 }
 
 pub(crate) fn derive_status<'a>(input: &StatusInputs<'a>) -> EntryStatus<'a> {
@@ -805,8 +780,7 @@ pub(crate) fn derive_status<'a>(input: &StatusInputs<'a>) -> EntryStatus<'a> {
     if let Some(install) = install.filter(|i| i.kind == InstallKind::ManualLink) {
         // Installed by hand (Vital from its own page): the scan knows its id, so the
         // row reads as installed and the page button has nothing left to do.
-        let installed = [Format::Clap, Format::Vst3]
-            .iter()
+        let installed = PluginFormat::catalogue_formats()
             .flat_map(|format| format.ids(entry))
             .find_map(|id| {
                 input
@@ -850,7 +824,7 @@ pub(crate) fn derive_status<'a>(input: &StatusInputs<'a>) -> EntryStatus<'a> {
         }
         return EntryStatus::Installed(record);
     }
-    if let Some(format) = Format::chosen_for(entry) {
+    if let Some(format) = PluginFormat::chosen_for(entry) {
         if let Some(path) = format
             .ids(entry)
             .iter()

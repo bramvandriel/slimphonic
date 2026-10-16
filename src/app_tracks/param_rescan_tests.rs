@@ -25,7 +25,7 @@ fn probe_on_a_track() -> Probe {
     let chain_owner = app.tracks[idx].track.clone();
     app.add_effect_to_chain(
         &chain_owner.effects,
-        &AnyPluginInfo::Clap(Arc::new(probe_info())),
+        &AnyPluginInfo::from_arc(Arc::new(probe_info())),
     );
     let slot = chain_owner.effects.snapshot()[0].clone();
     Probe {

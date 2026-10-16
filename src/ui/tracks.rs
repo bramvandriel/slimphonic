@@ -2998,7 +2998,7 @@ mod row_drop_target_tests {
     ];
 
     fn effect() -> DragPayload {
-        DragPayload::Plugin(crate::AnyPluginInfo::Clap(std::sync::Arc::new(
+        DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
             crate::clap_host::ClapPluginInfo {
                 path: "x.clap".into(),
                 plugin_id: "x".into(),
@@ -5068,7 +5068,7 @@ mod central_panel_smoke_tests {
         let x = view.beat_to_x(probe.ruler, 4.3);
         let below = egui::pos2(x, probe.add_slot.bottom() + 100.0);
 
-        let effect = DragPayload::Plugin(crate::AnyPluginInfo::Clap(std::sync::Arc::new(
+        let effect = DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
             crate::clap_host::ClapPluginInfo {
                 path: "x.clap".into(),
                 plugin_id: "x".into(),
@@ -7303,7 +7303,7 @@ mod tracks_drop_zone_tests {
     }
 
     fn plugin(is_instrument: bool) -> DragPayload {
-        DragPayload::Plugin(crate::AnyPluginInfo::Clap(std::sync::Arc::new(
+        DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
             crate::clap_host::ClapPluginInfo {
                 path: "x.clap".into(),
                 plugin_id: "x".into(),

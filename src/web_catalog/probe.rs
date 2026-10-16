@@ -18,6 +18,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::tools::{self, Invocation, ToolError};
+use crate::plugin_format::{extensions_in_prose, PluginFormat};
+use crate::AnyPluginInfo;
 
 /// The environment variable that turns the process into a probe child.
 pub(crate) const PROBE_ENV: &str = "SLIMPHONIC_PROBE";
@@ -92,51 +94,42 @@ pub(crate) fn run_child(path: &Path) -> String {
     .to_string()
 }
 
+/// Loads `path` with the `plugins_in_file` of the catalogue format whose probe extensions
+/// name it.
 fn load_plugins(path: &Path) -> Result<Vec<Value>, String> {
-    let ext = path.extension().and_then(|e| e.to_str());
-    match ext {
-        Some("clap") => Ok(crate::clap_host::plugins_in_file(path)?
-            .into_iter()
-            .map(|p| {
-                json!({
-                    "id": p.plugin_id,
-                    "name": p.name,
-                    "vendor": p.vendor,
-                    "is_instrument": p.is_instrument(),
-                    "features": p.features,
-                })
-            })
-            .collect()),
-        Some("vst3") | Some("so") => {
-            let so = vst3_binary(path)?;
-            Ok(crate::vst3_host::plugins_in_file(&so)?
-                .into_iter()
-                .map(|p| {
-                    let id: String = p.class_id.iter().map(|b| format!("{b:02x}")).collect();
-                    json!({
-                        "id": id,
-                        "name": p.name,
-                        "vendor": "",
-                        "is_instrument": p.is_instrument,
-                        "features": Vec::<String>::new(),
-                        "sub_categories": p.sub_categories,
-                    })
-                })
-                .collect())
-        }
-        _ => Err("not a .clap, .vst3 or .so file".into()),
-    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let formats = || {
+        PluginFormat::catalogue_formats().filter_map(|f| {
+            let catalogue = f.spec().catalogue.as_ref()?;
+            Some((f, catalogue.probe_extensions))
+        })
+    };
+    let Some((format, _)) = formats().find(|(_, exts)| exts.contains(&ext)) else {
+        let known: Vec<&str> = formats()
+            .flat_map(|(_, exts)| exts.iter().copied())
+            .collect();
+        return Err(format!("not a {} file", extensions_in_prose(&known)));
+    };
+    Ok((format.spec().plugins_in_file)(path)?
+        .iter()
+        .map(probed_json)
+        .collect())
 }
 
-/// A `.vst3` bundle directory's binary, or the `.so` itself.
-fn vst3_binary(path: &Path) -> Result<PathBuf, String> {
-    if !path.is_dir() {
-        return Ok(path.to_path_buf());
+/// One plugin as the parent reads it (`ProbedPlugin`); `sub_categories` only where the format
+/// has them.
+fn probed_json(plugin: &AnyPluginInfo) -> Value {
+    let mut value = json!({
+        "id": plugin.key_id(),
+        "name": plugin.name(),
+        "vendor": plugin.vendor(),
+        "is_instrument": plugin.is_instrument(),
+        "features": plugin.features(),
+    });
+    if let Some(sub_categories) = plugin.sub_categories() {
+        value["sub_categories"] = json!(sub_categories);
     }
-    crate::plugin_library::bundle_binaries(path, "so")
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("no .so in {}", path.display()))
+    value
 }
 
 // ---- parent side ---------------------------------------------------------------------
@@ -368,6 +361,49 @@ impl<'a> QuarantineWatch<'a> {
 
 fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod probed_json_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn each_format_reports_what_the_parent_reads() {
+        let clap = AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
+            plugin_id: "org.a.b".into(),
+            name: "B".into(),
+            vendor: "A".into(),
+            features: vec!["instrument".into()],
+            ..Default::default()
+        }));
+        assert_eq!(
+            probed_json(&clap),
+            json!({"id": "org.a.b", "name": "B", "vendor": "A", "is_instrument": true,
+                   "features": ["instrument"]})
+        );
+        let mut class_id = [0u8; 16];
+        class_id[15] = 0x0f;
+        let vst3 = AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
+            so_path: "/x.so".into(),
+            class_id,
+            name: "V".into(),
+            is_instrument: false,
+            sub_categories: "Fx|Delay".into(),
+            replaces: Vec::new(),
+        }));
+        assert_eq!(
+            probed_json(&vst3),
+            json!({"id": "0000000000000000000000000000000f", "name": "V", "vendor": "",
+                   "is_instrument": false, "features": [], "sub_categories": "Fx|Delay"})
+        );
+    }
+
+    #[test]
+    fn an_unknown_extension_names_the_ones_it_knows() {
+        let why = load_plugins(Path::new("/x/plugin.lv2")).unwrap_err();
+        assert_eq!(why, "not a .clap, .vst3 or .so file");
+    }
 }
 
 #[cfg(test)]

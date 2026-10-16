@@ -62,7 +62,10 @@ fn add_effect(app: &mut SlimphonicApp, track: usize) -> Arc<crate::effects::Effe
         .next()
         .expect("the bundled Wummsgeber");
     let handle = app.tracks[track].track.clone();
-    app.add_effect_to_chain(&handle.effects, &crate::AnyPluginInfo::Clap(Arc::new(info)));
+    app.add_effect_to_chain(
+        &handle.effects,
+        &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+    );
     handle.effects.snapshot().last().unwrap().clone()
 }
 

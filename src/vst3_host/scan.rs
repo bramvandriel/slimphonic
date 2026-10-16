@@ -1,7 +1,10 @@
 //! Bundle search paths, the scan and the instrument rule.
 
 use super::*;
+use crate::plugin_format::{InFileId, PluginFormat, ScannedPlugin};
 use crate::plugin_library::ScanSafety;
+use crate::plugin_source::PluginSource;
+use std::borrow::Cow;
 
 /// The system folders after `~/.vst3`, the SDK's Linux list plus Debian's multiarch one.
 const SYSTEM_ROOTS: [&str; 3] = [
@@ -53,6 +56,39 @@ pub struct Vst3PluginInfo {
     /// remap of projects saved with an older id; nothing reads it yet.
     #[allow(dead_code)]
     pub replaces: Vec<TUid>,
+}
+
+impl ScannedPlugin for Vst3PluginInfo {
+    fn format(&self) -> PluginFormat {
+        PluginFormat::Vst3
+    }
+    fn path(&self) -> &std::path::Path {
+        &self.so_path
+    }
+    fn in_file_id(&self) -> InFileId<'_> {
+        InFileId::Bytes(&self.class_id)
+    }
+    fn key_id(&self) -> Cow<'_, str> {
+        Cow::Owned(crate::plugin_key::vst3_class_id_hex(&self.class_id))
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn is_instrument(&self) -> bool {
+        self.is_instrument
+    }
+    fn source(&self) -> PluginSource {
+        PluginSource::Vst3 {
+            so_path: self.so_path.clone(),
+            class_id: self.class_id,
+        }
+    }
+    fn hover_text(&self) -> String {
+        "(VST3, experimental)\nDrag onto a track or Master's chain.".to_string()
+    }
+    fn sub_categories(&self) -> Option<&str> {
+        Some(&self.sub_categories)
+    }
 }
 
 /// The rule for listing a class under Instruments (Bram, 2026-10-13): its sub-categories

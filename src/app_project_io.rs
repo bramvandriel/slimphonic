@@ -2584,7 +2584,7 @@ mod plugin_state_round_trip_tests {
             .expect("the bundled Gate scans")
             .remove(0);
             let chain = app.tracks[idx].track.clone();
-            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::Clap(Arc::new(gate)));
+            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::from_arc(Arc::new(gate)));
             chain.effects.snapshot()[0]
                 .controls
                 .iter()
@@ -2598,7 +2598,7 @@ mod plugin_state_round_trip_tests {
             if let Some(info) = &ladspa {
                 app.add_effect_to_chain(
                     &chain.effects,
-                    &AnyPluginInfo::Ladspa(Arc::new(info.clone())),
+                    &AnyPluginInfo::from_arc(Arc::new(info.clone())),
                 );
                 let slot = &chain.effects.snapshot()[1];
                 let control = &slot.controls[0];
@@ -2650,10 +2650,10 @@ mod plugin_state_round_trip_tests {
         };
         crate::settings::with_temp_config_home(|| {
             let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-            let instrument = AnyPluginInfo::Vst3(Arc::new(instrument));
+            let instrument = AnyPluginInfo::from_arc(Arc::new(instrument));
             let idx = app.add_track_with_plugin(&instrument.source(), instrument.name());
             let chain = app.tracks[idx].track.clone();
-            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::Vst3(Arc::new(effect)));
+            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::from_arc(Arc::new(effect)));
             assert_eq!(chain.effects.snapshot().len(), 1, "Surge XT Effects loaded");
 
             let synth_state = instrument_state(&app, idx).expect("Surge XT keeps a state");

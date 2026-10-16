@@ -4048,7 +4048,10 @@ mod sidechain_picker_tests {
         let hats = app.add_track_with_name("Hats".into());
         route(&mut app, kick, bass, 0.0);
         let handle = app.tracks[bass].track.clone();
-        app.add_effect_to_chain(&handle.effects, &crate::AnyPluginInfo::Clap(Arc::new(info)));
+        app.add_effect_to_chain(
+            &handle.effects,
+            &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+        );
         let slot = handle.effects.snapshot()[0].clone();
         assert!(slot.has_sidechain_port());
         slot.show_editor.store(true, Ordering::Relaxed);
@@ -4306,7 +4309,7 @@ mod knob_taper_tests {
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
         for info in effects {
-            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
+            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(info)));
         }
         let tapers = || -> Vec<(String, Taper)> {
             handle
@@ -4366,7 +4369,7 @@ mod knob_taper_tests {
         let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
-        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
+        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(info)));
         let slot = handle.effects.snapshot()[0].clone();
         let seeded: Vec<Taper> = slot.controls.iter().map(|c| c.range.taper()).collect();
         let freq = slot
@@ -4432,7 +4435,7 @@ mod knob_taper_tests {
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
         for info in effects {
-            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
+            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(info)));
         }
         let ctx = crate::fonts::context();
         let chain = &handle.effects;
@@ -5466,7 +5469,10 @@ mod wrapper_consistency_tests {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let track = app.add_track_with_name("Bass".into());
         let handle = app.tracks[track].track.clone();
-        app.add_effect_to_chain(&handle.effects, &crate::AnyPluginInfo::Clap(Arc::new(info)));
+        app.add_effect_to_chain(
+            &handle.effects,
+            &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+        );
         let slot = handle.effects.snapshot()[0].clone();
         assert!(slot.source.bundled_kind().is_some());
         slot.show_editor.store(true, Ordering::Relaxed);
@@ -6087,7 +6093,7 @@ mod mini_curve_slot_tests {
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
         let chain = &handle.effects;
-        app.add_effect_to_chain(chain, &AnyPluginInfo::Clap(Arc::new(info)));
+        app.add_effect_to_chain(chain, &AnyPluginInfo::from_arc(Arc::new(info)));
         let slot = chain.snapshot()[0].clone();
         // `add_effect_to_chain`'s rate with no stream running.
         let sample_rate = 44_100.0;

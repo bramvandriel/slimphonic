@@ -71,7 +71,7 @@ fn record(catalog_id: &str, version: &str, file: &str) -> Record {
     Record {
         catalog_id: catalog_id.into(),
         version: version.into(),
-        files: vec![(Format::Clap, PathBuf::from(file))],
+        files: vec![(PluginFormat::Clap, PathBuf::from(file))],
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
@@ -279,7 +279,7 @@ fn inputs<'a>(
     entry: &'a Entry,
     record: Option<&'a Record>,
     scanned: &'a HashMap<String, PathBuf>,
-    is_loaded: &'a dyn Fn(Format, &Path) -> bool,
+    is_loaded: &'a dyn Fn(PluginFormat, &Path) -> bool,
 ) -> StatusInputs<'a> {
     StatusInputs {
         entry,
@@ -301,7 +301,7 @@ fn a_link_only_entry_whose_id_is_scanned_reads_as_installed_by_the_user() {
     let catalog = crate::web_catalog::manifest::Catalog::embedded(&mut Default::default());
     let vital = catalog.entry("vital").unwrap();
     let id = vital.formats.clap.as_ref().unwrap().plugin_ids[0].clone();
-    let not_loaded = |_: Format, _: &Path| false;
+    let not_loaded = |_: PluginFormat, _: &Path| false;
     let none = HashMap::new();
     assert!(matches!(
         derive_status(&inputs(vital, None, &none, &not_loaded)),
@@ -368,7 +368,7 @@ fn a_recorded_version_that_differs_from_the_catalogue_is_an_update() {
     let old = record("fake", "0.9", "/p/Fake.clap");
     let current = record("fake", "1.0", "/p/Fake.clap");
     let scanned = HashMap::new();
-    let never = |_: Format, _: &Path| false;
+    let never = |_: PluginFormat, _: &Path| false;
     assert_eq!(
         derive_status(&inputs(entry, Some(&old), &scanned, &never)),
         EntryStatus::UpdateAvailable {
@@ -387,7 +387,7 @@ fn a_loaded_file_whose_ids_the_rescan_lacks_waits_for_a_restart() {
     let catalog = Rig::with_plugin().catalog(|_| {});
     let entry = catalog.entry("fake").unwrap();
     let rec = record("fake", "1.0", "/p/Fake.clap");
-    let loaded = |_: Format, _: &Path| true;
+    let loaded = |_: PluginFormat, _: &Path| true;
     let mut scanned = HashMap::new();
     assert_eq!(
         derive_status(&inputs(entry, Some(&rec), &scanned, &loaded)),
@@ -424,7 +424,8 @@ fn a_quarantine_marker_shows_at_start_up() {
 fn lists_plugin_from(app: &SlimphonicApp, file: &Path) -> bool {
     let file = std::fs::canonicalize(file).unwrap();
     app.available_plugins.iter().any(|p| {
-        matches!(p, AnyPluginInfo::Clap(i) if std::fs::canonicalize(&i.path).ok().as_ref() == Some(&file))
+        p.format() == PluginFormat::Clap
+            && std::fs::canonicalize(p.path()).ok().as_ref() == Some(&file)
     })
 }
 
@@ -471,12 +472,9 @@ fn a_quarantined_file_is_not_loaded_until_the_user_tries_again() {
 #[ignore = "prints what this machine's scan finds"]
 fn print_scanned_plugin_ids() {
     for plugin in crate::scan_all_plugins(&crate::plugin_library::ScanSafety::NONE) {
-        match &plugin {
-            AnyPluginInfo::Clap(i) => println!("CLAP {:<28} {}", i.plugin_id, i.name),
-            AnyPluginInfo::Vst3(i) => {
-                println!("VST3 {} {}", vst3_class_id_hex(&i.class_id), i.name)
-            }
-            AnyPluginInfo::Ladspa(_) => {}
+        if plugin.format().spec().catalogue.is_some() {
+            let label = plugin.format().spec().label;
+            println!("{label} {:<28} {}", plugin.key_id(), plugin.name());
         }
     }
 }
@@ -498,7 +496,7 @@ mod dedupe_tests {
     }
 
     fn clap(id: &str) -> AnyPluginInfo {
-        AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
             plugin_id: id.into(),
             name: id.into(),
             ..Default::default()
@@ -506,7 +504,7 @@ mod dedupe_tests {
     }
 
     fn vst3(class_id: [u8; 16], name: &str) -> AnyPluginInfo {
-        AnyPluginInfo::Vst3(Arc::new(crate::vst3_host::Vst3PluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
             so_path: PathBuf::from("/x.vst3"),
             class_id,
             name: name.into(),
@@ -591,7 +589,7 @@ mod draggable_tests {
     }
 
     fn clap(id: &str) -> AnyPluginInfo {
-        AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
             plugin_id: id.into(),
             name: id.into(),
             ..Default::default()
@@ -599,7 +597,7 @@ mod draggable_tests {
     }
 
     fn vst3(class_id: [u8; 16], name: &str) -> AnyPluginInfo {
-        AnyPluginInfo::Vst3(Arc::new(crate::vst3_host::Vst3PluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
             so_path: PathBuf::from("/x.vst3"),
             class_id,
             name: name.into(),
@@ -699,7 +697,7 @@ mod visibility_tests {
     use std::sync::Arc;
 
     fn clap(id: &str, path: &str) -> AnyPluginInfo {
-        AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
             path: path.into(),
             plugin_id: id.into(),
             name: id.into(),
@@ -708,7 +706,7 @@ mod visibility_tests {
     }
 
     fn ladspa(unique_id: u64) -> AnyPluginInfo {
-        AnyPluginInfo::Ladspa(Arc::new(crate::ladspa::LadspaPluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::ladspa::LadspaPluginInfo {
             path: "/usr/lib/ladspa/caps.so".into(),
             index: 0,
             unique_id,
@@ -815,8 +813,8 @@ mod visibility_tests {
         let web = WebCatalog::for_tests(
             &[],
             vec![
-                record("flat", Format::Clap, "/home/u/.clap/Flat.clap"),
-                record("bundle", Format::Vst3, "/home/u/.vst3/B.vst3"),
+                record("flat", PluginFormat::Clap, "/home/u/.clap/Flat.clap"),
+                record("bundle", PluginFormat::Vst3, "/home/u/.vst3/B.vst3"),
             ],
         );
         let id = |p: &str| {
@@ -836,7 +834,7 @@ mod visibility_tests {
     fn junk_keys_in_the_saved_lists_are_dropped() {
         let parsed = parse_keys(["ladspa:5", "nonsense", "clap:", "clap:a.b"]);
         assert_eq!(parsed.len(), 2);
-        assert!(parsed.contains(&PluginKey::Ladspa(5)));
+        assert!(parsed.contains(&PluginKey::new(PluginFormat::Ladspa, "5")));
     }
 }
 
@@ -865,6 +863,6 @@ fn a_finished_scan_leaves_no_marker() {
     let found = web.scan_plugins_into(Some(&q));
     assert!(found
         .iter()
-        .any(|p| matches!(p, AnyPluginInfo::Clap(i) if i.path == delay)));
+        .any(|p| p.format() == PluginFormat::Clap && p.path() == delay));
     assert!(q.pending().is_empty());
 }

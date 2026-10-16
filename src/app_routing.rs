@@ -768,7 +768,7 @@ mod tests {
         let handle = rig.app.tracks[idx(&rig.app, rig.y)].track.clone();
         rig.app.add_effect_to_chain(
             &handle.effects,
-            &crate::AnyPluginInfo::Clap(std::sync::Arc::new(info)),
+            &crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info)),
         );
         handle.effects.snapshot()[0].set_sidechain_source(Some(rig.b));
         assert!(rig.app.connection_edges().contains(&(rig.b, rig.y)));

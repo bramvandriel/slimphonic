@@ -118,7 +118,7 @@ impl SlimphonicApp {
             .next()
             .ok_or_else(|| format!("no plugin in {BUNDLED_REVERB_PATH}"))?;
         let handle = self.tracks[idx].track.clone();
-        self.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(reverb)));
+        self.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(reverb)));
         if handle.effects.snapshot().is_empty() {
             return Err(format!("Reverb didn't load: {:?}", self.status_message));
         }
@@ -129,7 +129,7 @@ impl SlimphonicApp {
             .into_iter()
             .next()
             .ok_or_else(|| format!("no plugin in {BUNDLED_TRANSIENT_SHAPER_PATH}"))?;
-        self.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(shaper)));
+        self.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(shaper)));
         let slots = handle.effects.snapshot();
         let attack = slots
             .iter()

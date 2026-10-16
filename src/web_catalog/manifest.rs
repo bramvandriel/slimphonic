@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use crate::load_safety::{load_guarded, LoadWarnings};
 use crate::plugin_category::PluginCategory;
+use crate::plugin_format::PluginFormat;
 use crate::plugin_key::PluginKey;
 
 /// The newest manifest schema this binary understands.
@@ -984,10 +985,16 @@ impl FormatAliases {
 
     /// The same plugin's key in its other format, if the catalogue pairs them.
     pub(crate) fn alias(&self, key: &PluginKey) -> Option<PluginKey> {
-        match key {
-            PluginKey::Vst3(hex) => self.clap_id_for(hex).map(|id| PluginKey::Clap(id.into())),
-            PluginKey::Clap(id) => self.to_vst3.get(id).map(|hex| PluginKey::Vst3(hex.clone())),
-            PluginKey::Ladspa(_) => None,
+        // The manifest pairs exactly these two formats (`formats.clap`, `formats.vst3`).
+        match key.format {
+            PluginFormat::Vst3 => self
+                .clap_id_for(&key.id)
+                .map(|id| PluginKey::new(PluginFormat::Clap, id)),
+            PluginFormat::Clap => self
+                .to_vst3
+                .get(&key.id)
+                .map(|hex| PluginKey::new(PluginFormat::Vst3, hex.as_str())),
+            _ => None,
         }
     }
 }
@@ -1151,16 +1158,22 @@ mod tests {
         b["formats"]["vst3"]["bundles"] = json!(["*/B.vst3", "*/C.vst3"]);
         let catalog = validate(&doc(vec![a, b]).to_string()).unwrap();
         let aliases = FormatAliases::from_catalog(&catalog);
-        let clap = PluginKey::Clap("org.a.b".into());
-        let vst3 = PluginKey::Vst3(CLASS_A.into());
+        let clap = PluginKey::new(PluginFormat::Clap, "org.a.b");
+        let vst3 = PluginKey::new(PluginFormat::Vst3, CLASS_A);
         assert_eq!(aliases.alias(&vst3), Some(clap.clone()));
         assert_eq!(aliases.alias(&clap), Some(vst3));
         assert_eq!(
-            aliases.alias(&PluginKey::Vst3(CLASS_B.into())),
-            Some(PluginKey::Clap("org.dup".into()))
+            aliases.alias(&PluginKey::new(PluginFormat::Vst3, CLASS_B)),
+            Some(PluginKey::new(PluginFormat::Clap, "org.dup"))
         );
-        assert_eq!(aliases.alias(&PluginKey::Clap("org.dup".into())), None);
-        assert_eq!(aliases.alias(&PluginKey::Ladspa(1)), None);
+        assert_eq!(
+            aliases.alias(&PluginKey::new(PluginFormat::Clap, "org.dup")),
+            None
+        );
+        assert_eq!(
+            aliases.alias(&PluginKey::new(PluginFormat::Ladspa, "1")),
+            None
+        );
     }
 
     #[test]

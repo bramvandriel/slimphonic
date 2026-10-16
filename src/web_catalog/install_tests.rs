@@ -15,11 +15,11 @@ use sha2::{Digest, Sha256};
 
 use super::data_folder::{read_marker, DataMarker, DATA_MARKER};
 use super::download::{self, Download};
-use super::format::Format;
 use super::install::*;
 use super::manifest::{self, Catalog, Validated, GITHUB_ASSET_HOSTS, VENDOR_ASSET_HOSTS};
 use super::tools::{self, Invocation, Tool, ToolCtx};
 use super::tools_tests::{FakeTools, TempDir};
+use crate::plugin_format::PluginFormat;
 
 const URL: &str = "https://github.com/a/b/releases/download/1/fake.tar.gz";
 
@@ -140,8 +140,9 @@ impl Rig {
 
     pub(crate) fn env(&self) -> PlanEnv {
         PlanEnv {
-            clap_dir: Ok(self.target.clone()),
-            vst3_dir: Ok(self.target.clone()),
+            target_dirs: PluginFormat::catalogue_formats()
+                .map(|f| (f, Ok(self.target.clone())))
+                .collect(),
             uhe_dir: Ok(self.data.clone()),
             cache_dir: self.cache.clone(),
             glibc: "2.39".into(),
@@ -209,8 +210,8 @@ fn installs_a_clap_and_its_companion_and_the_scan_finds_it() {
     assert_eq!(
         record.files,
         [
-            (Format::Clap, rig.target.join("Fake.clap")),
-            (Format::Clap, rig.target.join("libcompanion.so")),
+            (PluginFormat::Clap, rig.target.join("Fake.clap")),
+            (PluginFormat::Clap, rig.target.join("libcompanion.so")),
         ]
     );
     assert_eq!(names_in(&rig.target), ["Fake.clap", "libcompanion.so"]);
@@ -292,7 +293,7 @@ fn another_entrys_record_does_not_license_a_replacement_either() {
     let other = Record {
         catalog_id: "other".into(),
         version: "1".into(),
-        files: vec![(Format::Clap, rig.target.join("Fake.clap"))],
+        files: vec![(PluginFormat::Clap, rig.target.join("Fake.clap"))],
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
@@ -347,7 +348,7 @@ fn a_bundle_directory_is_exchanged_over_a_recorded_one_and_leaves_no_old_files()
     let previous = Record {
         catalog_id: "fake".into(),
         version: "0".into(),
-        files: vec![(Format::Clap, old_bundle.clone())],
+        files: vec![(PluginFormat::Clap, old_bundle.clone())],
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
@@ -355,7 +356,7 @@ fn a_bundle_directory_is_exchanged_over_a_recorded_one_and_leaves_no_old_files()
     let catalog = rig.catalog(|_| {});
     let record = rig.run(&rig.plan(&catalog, &[previous])).unwrap();
 
-    assert_eq!(record.files, [(Format::Clap, old_bundle.clone())]);
+    assert_eq!(record.files, [(PluginFormat::Clap, old_bundle.clone())]);
     assert_eq!(names_in(&old_bundle), ["Fake.clap", "new.txt"]);
     assert_eq!(
         names_in(&rig.target),
@@ -728,17 +729,17 @@ fn clap_is_chosen_when_both_formats_exist_and_vst3_only_for_vst3_only_entries() 
         e["formats"]["vst3"] = json!({"class_ids": [], "bundles": ["pre/Fake.vst3"]});
     });
     let plan = rig.plan(&both, &[]);
-    assert_eq!(plan.format, Format::Clap);
+    assert_eq!(plan.format, PluginFormat::Clap);
     assert_eq!(plan.target_dir, rig.target);
 
     let mut env = rig.env();
-    env.vst3_dir = Ok(rig.target.join("vst3"));
+    env.set_target_dir(PluginFormat::Vst3, Ok(rig.target.join("vst3")));
     let vst3_only = rig.catalog(|e| {
         e["formats"]["clap"] = Value::Null;
         e["formats"]["vst3"] = json!({"class_ids": [], "bundles": ["pre/Fake.vst3"]});
     });
     let plan = plan_install_in(&env, &vst3_only, "fake", &[], &HashMap::new()).unwrap();
-    assert_eq!(plan.format, Format::Vst3);
+    assert_eq!(plan.format, PluginFormat::Vst3);
     assert_eq!(plan.target_dir, rig.target.join("vst3"));
 }
 
@@ -746,7 +747,10 @@ fn clap_is_chosen_when_both_formats_exist_and_vst3_only_for_vst3_only_entries() 
 fn an_unusable_clap_path_refuses_with_the_reason() {
     let rig = Rig::with_plugin();
     let mut env = rig.env();
-    env.clap_dir = Err("$CLAP_PATH leaves no folder".into());
+    env.set_target_dir(
+        PluginFormat::Clap,
+        Err("$CLAP_PATH leaves no folder".into()),
+    );
     let err = plan_install_in(&env, &rig.catalog(|_| {}), "fake", &[], &HashMap::new());
     assert_eq!(
         err.unwrap_err(),
@@ -799,7 +803,10 @@ fn a_data_folder_entry_places_its_folder_and_a_copied_library() {
     assert_eq!(plan.data_dir.as_deref(), Some(rig.data.as_path()));
     let record = rig.run(&plan).unwrap();
 
-    assert_eq!(record.files, [(Format::Clap, rig.target.join("Z.clap"))]);
+    assert_eq!(
+        record.files,
+        [(PluginFormat::Clap, rig.target.join("Z.clap"))]
+    );
     assert_eq!(record.data_dirs, [rig.data.join("Z")]);
     assert_eq!(names_in(&rig.target), ["Z.clap"]);
     let library = std::fs::symlink_metadata(rig.target.join("Z.clap")).unwrap();
@@ -1388,17 +1395,20 @@ fn record_in(dir: &Path, names: &[&str]) -> Record {
     Record {
         catalog_id: "fake".into(),
         version: "1".into(),
-        files: names.iter().map(|n| (Format::Clap, dir.join(n))).collect(),
+        files: names
+            .iter()
+            .map(|n| (PluginFormat::Clap, dir.join(n)))
+            .collect(),
         installed_at: 0,
         data_dirs: Vec::new(),
         data_files: None,
     }
 }
 
-fn dirs_for(dir: &Path) -> Vec<(Format, Option<PathBuf>)> {
+fn dirs_for(dir: &Path) -> Vec<(PluginFormat, Option<PathBuf>)> {
     vec![
-        (Format::Clap, Some(dir.to_path_buf())),
-        (Format::Vst3, None),
+        (PluginFormat::Clap, Some(dir.to_path_buf())),
+        (PluginFormat::Vst3, None),
     ]
 }
 
@@ -1534,7 +1544,7 @@ fn live_dragonfly_reverb_installs_from_the_embedded_catalogue() {
     let catalog = Catalog::embedded(&mut warnings);
     let tmp = TempDir::new();
     let mut env = PlanEnv::real().unwrap();
-    env.clap_dir = Ok(tmp.path().join("clap"));
+    env.set_target_dir(PluginFormat::Clap, Ok(tmp.path().join("clap")));
     env.cache_dir = tmp.path().join("cache");
     let plan = plan_install_in(&env, &catalog, "dragonfly-reverb", &[], &HashMap::new()).unwrap();
     let record = install(&plan, &Arc::new(AtomicBool::new(false)), &|step| {
@@ -1563,7 +1573,7 @@ fn live_firefly_synth_2_installs_and_plays_from_the_embedded_catalogue() {
     let catalog = Catalog::embedded(&mut warnings);
     let tmp = TempDir::new();
     let mut env = PlanEnv::real().unwrap();
-    env.clap_dir = Ok(tmp.path().join("clap"));
+    env.set_target_dir(PluginFormat::Clap, Ok(tmp.path().join("clap")));
     env.cache_dir = tmp.path().join("cache");
     let plan = plan_install_in(&env, &catalog, "firefly-synth-2", &[], &HashMap::new()).unwrap();
     let record = install(&plan, &Arc::new(AtomicBool::new(false)), &|step| {
@@ -1697,7 +1707,7 @@ fn live_dpf_plugins_installs_from_the_embedded_catalogue() {
     let catalog = Catalog::embedded(&mut warnings);
     let tmp = TempDir::new();
     let mut env = PlanEnv::real().unwrap();
-    env.clap_dir = Ok(tmp.path().join("clap"));
+    env.set_target_dir(PluginFormat::Clap, Ok(tmp.path().join("clap")));
     env.cache_dir = tmp.path().join("cache");
     let plan = plan_install_in(&env, &catalog, "dpf-plugins", &[], &HashMap::new()).unwrap();
     std::fs::create_dir_all(&plan.work_dir).unwrap();
@@ -1787,9 +1797,9 @@ fn live_every_catalogue_archive_lists_safely() {
                     &backslashed[..backslashed.len().min(3)]
                 ));
             }
-            let chosen = Format::chosen_for(entry);
+            let chosen = PluginFormat::chosen_for(entry);
             let mut kept = Vec::new();
-            for format in [Format::Clap, Format::Vst3] {
+            for format in [PluginFormat::Clap, PluginFormat::Vst3] {
                 let globs = format.globs(entry);
                 if globs.is_empty() {
                     continue;

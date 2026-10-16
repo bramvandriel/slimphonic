@@ -140,11 +140,16 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// `[^/]+\.(clap|vst3|so)`
+/// `[^/]+\.(clap|vst3|so)`: a name with a catalogue format's probe extension.
 fn is_plugin_name(name: &str) -> bool {
-    [".clap", ".vst3", ".so"]
-        .iter()
-        .any(|ext| name.len() > ext.len() && name.ends_with(ext))
+    crate::plugin_format::PluginFormat::catalogue_formats()
+        .filter_map(|f| f.spec().catalogue.as_ref())
+        .flat_map(|c| c.probe_extensions)
+        .any(|ext| {
+            name.len() > ext.len() + 1
+                && name.ends_with(ext)
+                && name.as_bytes()[name.len() - ext.len() - 1] == b'.'
+        })
 }
 
 /// Which listed members to extract, or why the archive is refused. A plugin glob hits a regular

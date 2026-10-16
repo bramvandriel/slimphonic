@@ -3017,7 +3017,10 @@ fn automating_the_real_parametric_eq_freq_turns_its_knob() {
     let track_idx = app.add_track(crate::InstrumentKind::Bus);
     let track_id = app.tracks[track_idx].id;
     let handle = app.tracks[track_idx].track.clone();
-    app.add_effect_to_chain(&handle.effects, &crate::AnyPluginInfo::Clap(Arc::new(info)));
+    app.add_effect_to_chain(
+        &handle.effects,
+        &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+    );
     let slot = handle.effects.snapshot()[0].clone();
     let freq_index = slot
         .controls

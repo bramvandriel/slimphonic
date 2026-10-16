@@ -959,7 +959,7 @@ mod drag_tests {
     use std::sync::Arc;
 
     fn clap(id: &str, name: &str) -> crate::AnyPluginInfo {
-        crate::AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+        crate::AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
             plugin_id: id.into(),
             name: name.into(),
             ..Default::default()

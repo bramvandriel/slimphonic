@@ -146,12 +146,13 @@ fn archive_label(archive: Archive) -> Option<&'static str> {
 
 /// "CLAP · VST3", and which one gets installed when both exist.
 pub(super) fn formats_line(entry: &Entry) -> String {
-    let (clap, vst3) = (entry.formats.clap.is_some(), entry.formats.vst3.is_some());
-    match (clap, vst3) {
-        (true, true) => "CLAP · VST3 (installs the CLAP)".to_string(),
-        (true, false) => "CLAP".to_string(),
-        (false, true) => "VST3".to_string(),
-        (false, false) => String::new(),
+    let listed: Vec<&str> = crate::plugin_format::PluginFormat::catalogue_formats()
+        .filter(|f| f.in_entry(entry).is_some())
+        .map(|f| f.spec().label)
+        .collect();
+    match listed.as_slice() {
+        [first, _, ..] => format!("{} (installs the {first})", listed.join(" · ")),
+        _ => listed.join(" · "),
     }
 }
 
@@ -552,6 +553,24 @@ mod tests {
 
     fn first_entry() -> Entry {
         crate::web_catalog::manifest::Catalog::embedded(&mut Default::default()).plugins[0].clone()
+    }
+
+    #[test]
+    fn the_formats_line_names_each_listed_format_and_the_one_installed() {
+        let catalog = crate::web_catalog::manifest::Catalog::embedded(&mut Default::default());
+        let line_of = |clap: bool, vst3: bool| {
+            catalog
+                .plugins
+                .iter()
+                .find(|e| e.formats.clap.is_some() == clap && e.formats.vst3.is_some() == vst3)
+                .map(formats_line)
+        };
+        assert_eq!(
+            line_of(true, true).as_deref(),
+            Some("CLAP · VST3 (installs the CLAP)")
+        );
+        assert_eq!(line_of(true, false).as_deref(), Some("CLAP"));
+        assert_eq!(line_of(false, true).as_deref(), Some("VST3"));
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //! (u-he's), where the user's own files live too, is `data_folder.rs`'s.
 
 use std::collections::HashMap;
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -20,10 +20,10 @@ use std::sync::Arc;
 
 use super::archive::{self, ArchiveRef, Role, SafeMember, Wanted};
 use super::download::{self, Download};
-use super::format::Format;
 use super::manifest::{Catalog, Entry, Install, InstallKind, InstallTo, Validated};
 use super::probe::{self, ProbeResult};
 use super::tools::{self, Tool, ToolCtx};
+use crate::plugin_format::{PluginFormat, StagedLibrary};
 
 use super::data_folder::{
     data_file_path_ok, merge_previous_data_files, place_data, remove_data_files, write_marker,
@@ -133,8 +133,8 @@ impl fmt::Display for Refusal {
 /// Everything `plan_install_in` asks the machine, so tests can answer for it.
 #[derive(Clone)]
 pub(crate) struct PlanEnv {
-    pub clap_dir: Result<PathBuf, String>,
-    pub vst3_dir: Result<PathBuf, String>,
+    /// Each catalogue format's install folder (`PluginFormat::target_dir`).
+    pub target_dirs: Vec<(PluginFormat, Result<PathBuf, String>)>,
     /// `~/.u-he`, for `InstallTo::UHeData`.
     pub uhe_dir: Result<PathBuf, String>,
     /// `<data dir>/slimphonic/web`.
@@ -147,10 +147,24 @@ pub(crate) struct PlanEnv {
 }
 
 impl PlanEnv {
+    #[cfg(test)]
+    pub(crate) fn set_target_dir(&mut self, format: PluginFormat, dir: Result<PathBuf, String>) {
+        self.target_dirs.retain(|(f, _)| *f != format);
+        self.target_dirs.push((format, dir));
+    }
+
+    fn target_dir(&self, format: PluginFormat) -> Result<PathBuf, String> {
+        self.target_dirs
+            .iter()
+            .find(|(f, _)| *f == format)
+            .map_or_else(|| format.target_dir(), |(_, dir)| dir.clone())
+    }
+
     pub(crate) fn real() -> Result<Self, Refusal> {
         Ok(PlanEnv {
-            clap_dir: Format::Clap.target_dir(),
-            vst3_dir: Format::Vst3.target_dir(),
+            target_dirs: PluginFormat::catalogue_formats()
+                .map(|f| (f, f.target_dir()))
+                .collect(),
             uhe_dir: data_root(InstallTo::UHeData),
             cache_dir: dirs::data_dir()
                 .ok_or(Refusal::NoDataDir)?
@@ -197,7 +211,7 @@ pub(crate) fn glibc_older(have: &str, needs: &str) -> bool {
 #[derive(Debug, Clone)]
 pub(crate) struct PlannedInstall {
     pub entry: super::manifest::Entry,
-    pub format: Format,
+    pub format: PluginFormat,
     pub target_dir: PathBuf,
     /// Where this entry's archive, lock file and scratch directories live.
     pub work_dir: PathBuf,
@@ -224,7 +238,7 @@ pub(crate) fn plan_install_in(
             install.link_url.clone().unwrap_or_default(),
         ));
     }
-    let format = Format::chosen_for(entry).ok_or(Refusal::NoFormat)?;
+    let format = PluginFormat::chosen_for(entry).ok_or(Refusal::NoFormat)?;
     if let Some(needs) = &install.min_glibc {
         if glibc_older(&env.glibc, needs) {
             return Err(Refusal::GlibcTooOld {
@@ -237,11 +251,7 @@ pub(crate) fn plan_install_in(
     if let Some(missing) = needed.into_iter().find(|t| env.missing_tools.contains(t)) {
         return Err(Refusal::MissingTool(missing));
     }
-    let target_dir = match format {
-        Format::Clap => env.clap_dir.clone(),
-        Format::Vst3 => env.vst3_dir.clone(),
-    }
-    .map_err(Refusal::NoTargetDir)?;
+    let target_dir = env.target_dir(format).map_err(Refusal::NoTargetDir)?;
     let data_dir = match &install.data {
         Some(data) => Some(
             match data.install_to {
@@ -527,8 +537,8 @@ pub(crate) fn install(
 /// uninstall still removes them.
 fn merge_previous(
     plan: &PlannedInstall,
-    mut files: Vec<(Format, PathBuf)>,
-) -> Vec<(Format, PathBuf)> {
+    mut files: Vec<(PluginFormat, PathBuf)>,
+) -> Vec<(PluginFormat, PathBuf)> {
     if let Some(previous) = &plan.previous {
         for old in &previous.files {
             if !files.iter().any(|(_, p)| *p == old.1) {
@@ -587,28 +597,35 @@ struct DataLibrary<'a> {
 impl DataLibrary<'_> {
     /// Copies the extracted library `so` into its staged shape; the staged path and whether it
     /// is a folder.
-    fn stage(&self, format: Format, so: &Path) -> Result<(PathBuf, bool), String> {
-        let named = |ext: &str| {
-            let mut name = self.product.clone().into_os_string();
-            name.push(ext);
-            name
-        };
-        match format {
-            Format::Clap => {
-                let to = self.stage_dir.join(named(".clap"));
-                std::fs::create_dir_all(self.stage_dir).map_err(|e| e.to_string())?;
-                std::fs::copy(so, &to).map_err(|e| e.to_string())?;
-                Ok((to, false))
-            }
-            Format::Vst3 => {
-                let bundle = self.stage_dir.join(named(".vst3"));
-                let binary_dir = bundle.join("Contents").join("x86_64-linux");
-                std::fs::create_dir_all(&binary_dir).map_err(|e| e.to_string())?;
-                std::fs::copy(so, binary_dir.join(named(".so"))).map_err(|e| e.to_string())?;
-                Ok((bundle, true))
-            }
-        }
+    fn stage(&self, format: PluginFormat, so: &Path) -> StagedLibrary {
+        let catalogue = format.spec().catalogue.as_ref();
+        let stage = catalogue.ok_or("not a catalogue format")?.stage_library;
+        stage(self.stage_dir, self.product.as_os_str(), so)
     }
+}
+
+/// `product` plus `ext`, as a file name.
+fn product_named(product: &OsStr, ext: &str) -> OsString {
+    let mut name = product.to_os_string();
+    name.push(ext);
+    name
+}
+
+/// CLAP's `CatalogueSpec::stage_library`: the `.so` copied to `<product>.clap`.
+pub(crate) fn stage_clap_file(stage_dir: &Path, product: &OsStr, so: &Path) -> StagedLibrary {
+    let to = stage_dir.join(product_named(product, ".clap"));
+    std::fs::create_dir_all(stage_dir).map_err(|e| e.to_string())?;
+    std::fs::copy(so, &to).map_err(|e| e.to_string())?;
+    Ok((to, false))
+}
+
+/// VST3's `CatalogueSpec::stage_library`: a `<product>.vst3` bundle around the `.so`.
+pub(crate) fn stage_vst3_bundle(stage_dir: &Path, product: &OsStr, so: &Path) -> StagedLibrary {
+    let bundle = stage_dir.join(product_named(product, ".vst3"));
+    let binary_dir = bundle.join("Contents").join("x86_64-linux");
+    std::fs::create_dir_all(&binary_dir).map_err(|e| e.to_string())?;
+    std::fs::copy(so, binary_dir.join(product_named(product, ".so"))).map_err(|e| e.to_string())?;
+    Ok((bundle, true))
 }
 
 /// One file or directory to put in the target folder.
@@ -678,16 +695,9 @@ fn probe_and_plan(
     Ok(placements)
 }
 
-fn probe_hit(format: Format, from: &Path, is_dir: bool) -> Result<(), String> {
-    let libraries: Vec<PathBuf> = match (format, is_dir) {
-        (Format::Vst3, true) => vec![from.to_path_buf()],
-        (Format::Vst3, false) => return Err("a .vst3 must be a bundle folder".into()),
-        (Format::Clap, false) => vec![from.to_path_buf()],
-        (Format::Clap, true) => crate::plugin_library::bundle_binaries(from, "clap"),
-    };
-    if libraries.is_empty() {
-        return Err("no .clap file inside the folder".into());
-    }
+fn probe_hit(format: PluginFormat, from: &Path, is_dir: bool) -> Result<(), String> {
+    let catalogue = format.spec().catalogue.as_ref();
+    let libraries = (catalogue.ok_or("not a catalogue format")?.probe_libraries)(from, is_dir)?;
     for library in libraries {
         match probe::probe(&library) {
             ProbeResult::Ok(plugins) if !plugins.is_empty() => {}
@@ -704,7 +714,7 @@ fn probe_hit(format: Format, from: &Path, is_dir: bool) -> Result<(), String> {
 pub(crate) fn place_all(
     plan: &PlannedInstall,
     placements: &[Placement],
-) -> Result<Vec<(Format, PathBuf)>, InstallError> {
+) -> Result<Vec<(PluginFormat, PathBuf)>, InstallError> {
     let recorded = |path: &Path| {
         plan.previous
             .as_ref()
@@ -884,9 +894,11 @@ pub(crate) struct UninstallOutcome {
 pub(crate) fn uninstall(
     record: &Record,
     paths_in_use: &[PathBuf],
-    loaded: impl Fn(Format, &Path) -> bool,
+    loaded: impl Fn(PluginFormat, &Path) -> bool,
 ) -> Result<UninstallOutcome, String> {
-    let dirs = [Format::Clap, Format::Vst3].map(|f| (f, f.target_dir().ok()));
+    let dirs: Vec<_> = PluginFormat::catalogue_formats()
+        .map(|f| (f, f.target_dir().ok()))
+        .collect();
     let data_roots: Vec<PathBuf> = data_root(InstallTo::UHeData).into_iter().collect();
     uninstall_in(record, paths_in_use, loaded, &dirs, &data_roots)
 }
@@ -897,8 +909,8 @@ pub(crate) fn uninstall(
 pub(crate) fn uninstall_in(
     record: &Record,
     paths_in_use: &[PathBuf],
-    loaded: impl Fn(Format, &Path) -> bool,
-    target_dirs: &[(Format, Option<PathBuf>)],
+    loaded: impl Fn(PluginFormat, &Path) -> bool,
+    target_dirs: &[(PluginFormat, Option<PathBuf>)],
     data_roots: &[PathBuf],
 ) -> Result<UninstallOutcome, String> {
     for dir in &record.data_dirs {

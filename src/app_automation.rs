@@ -1018,7 +1018,7 @@ mod automation_persistence_tests {
             let vst3_instrument_available = vst3_instrument_info.is_some();
             let vst3_instrument_idx = if let Some(info) = &vst3_instrument_info {
                 app.add_track_with_plugin(
-                    &AnyPluginInfo::Vst3(Arc::new(info.clone())).source(),
+                    &AnyPluginInfo::from_arc(Arc::new(info.clone())).source(),
                     &info.name,
                 );
                 Some(app.tracks.len() - 1)
@@ -1051,7 +1051,7 @@ mod automation_persistence_tests {
             if let Some(info) = eq_info {
                 app.add_effect_to_chain(
                     &synth_handle.effects,
-                    &AnyPluginInfo::Clap(Arc::new(info)),
+                    &AnyPluginInfo::from_arc(Arc::new(info)),
                 );
                 let slots = synth_handle.effects.snapshot();
                 let slot = slots.first().expect("EQ should have loaded into a slot");
@@ -1071,7 +1071,7 @@ mod automation_persistence_tests {
             if let Some(info) = ladspa_info.clone() {
                 app.add_effect_to_chain(
                     &bus_handle.effects,
-                    &AnyPluginInfo::Ladspa(Arc::new(info)),
+                    &AnyPluginInfo::from_arc(Arc::new(info)),
                 );
             } else {
                 eprintln!(
@@ -1084,7 +1084,7 @@ mod automation_persistence_tests {
             if let Some(info) = vst3_info.clone() {
                 app.add_effect_to_chain(
                     &sample_handle.effects,
-                    &AnyPluginInfo::Vst3(Arc::new(info)),
+                    &AnyPluginInfo::from_arc(Arc::new(info)),
                 );
             } else {
                 eprintln!("skipping VST3 effect coverage: no VST3 plugins found on this system");

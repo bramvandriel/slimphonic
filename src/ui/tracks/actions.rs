@@ -819,7 +819,7 @@ mod drop_below_tracks_tests {
         let idx = drop_as_one_step(
             &mut app,
             NewTrackDrop::Instrument,
-            DragPayload::Plugin(crate::AnyPluginInfo::Clap(std::sync::Arc::new(info))),
+            DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info))),
             0.0,
             true,
         );

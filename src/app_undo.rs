@@ -1020,7 +1020,7 @@ mod unsaved_plugin_state_tests {
             .expect("the bundled Gate scans")
             .remove(0);
             let chain = app.tracks[idx].track.clone();
-            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::Clap(Arc::new(gate)));
+            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::from_arc(Arc::new(gate)));
             assert_eq!(chain.effects.snapshot().len(), 1, "the Gate loaded");
             chain.effects.snapshot()[0].controls[0].value.set(0.3);
 

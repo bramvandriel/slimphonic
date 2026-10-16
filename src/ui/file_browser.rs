@@ -13,11 +13,10 @@ use crate::app_clips::{ClipColor, ClipLibraries};
 use crate::app_web_catalog::WebCatalog;
 use crate::midi_generator::GeneratorKind;
 use crate::plugin_category::PluginCategory;
+use crate::plugin_format::PluginFormat;
 use crate::plugin_key::PluginKey;
 use crate::plugin_prefs::HiddenBy;
-use crate::{
-    clap_host, ladspa, name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp,
-};
+use crate::{name_color, settings, AnyPluginInfo, ClipRef, DragPayload, SlimphonicApp};
 
 /// A library clip's "Change color" entry, or `None` for a kind drawn in
 /// its track's colour (MIDI) and so without one.
@@ -1287,10 +1286,9 @@ pub(crate) fn draw_folder_browser(
     result
 }
 
-/// Whether `path`'s extension identifies it as a plugin file this DAW
-/// knows how to host — LADSPA's `.so` or CLAP's `.clap`.
+/// Whether `path`'s extension is one a format lists here (`FormatSpec::browse_extensions`).
 fn is_supported_plugin_file(path: &Path) -> bool {
-    matches!(path.extension().and_then(|e| e.to_str()), Some(ext) if ext.eq_ignore_ascii_case("so") || ext.eq_ignore_ascii_case("clap"))
+    PluginFormat::for_browse_file(path).is_some()
 }
 
 /// Whether `path`'s extension is a Standard MIDI File format `midi_file`
@@ -1299,21 +1297,12 @@ fn is_supported_midi_file(path: &Path) -> bool {
     matches!(path.extension().and_then(|e| e.to_str()), Some(ext) if ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi"))
 }
 
-/// Every plugin exported by one file, regardless of format — dispatches
-/// on extension to the right backend's own `plugins_in_file`.
+/// Every plugin exported by one file, through the `plugins_in_file` of the format its
+/// extension names.
 fn any_plugins_in_file(path: &Path) -> Vec<AnyPluginInfo> {
-    match path.extension().and_then(|e| e.to_str()) {
-        Some(ext) if ext.eq_ignore_ascii_case("so") => ladspa::plugins_in_file(path)
-            .into_iter()
-            .map(|p| AnyPluginInfo::Ladspa(std::sync::Arc::new(p)))
-            .collect(),
-        Some(ext) if ext.eq_ignore_ascii_case("clap") => clap_host::plugins_in_file(path)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| AnyPluginInfo::Clap(std::sync::Arc::new(p)))
-            .collect(),
-        _ => Vec::new(),
-    }
+    PluginFormat::for_browse_file(path)
+        .and_then(|format| (format.spec().plugins_in_file)(path).ok())
+        .unwrap_or_default()
 }
 
 /// The "Browser" heading, then the tab strip with its top level with the separator line the
@@ -1632,17 +1621,13 @@ struct Grouping<'a> {
     group_of: &'a dyn Fn(&AnyPluginInfo) -> usize,
 }
 
-/// The Effects tab's groups: the CLAP category of `CATEGORY_GROUPS`, "Other" last. Only CLAP
-/// descriptors name a category.
+/// The Effects tab's groups: each plugin's `effect_group` in `CATEGORY_GROUPS`, "Other" last.
+/// Only CLAP descriptors name a category.
 fn effect_group_of(plugin: &AnyPluginInfo) -> usize {
     let groups = crate::clap_host::CATEGORY_GROUPS;
-    let label = match plugin {
-        AnyPluginInfo::Clap(c) => crate::clap_host::category_group_label(c.category()),
-        _ => "Other",
-    };
     groups
         .iter()
-        .position(|g| *g == label)
+        .position(|g| *g == plugin.effect_group())
         .unwrap_or(groups.len() - 1)
 }
 
@@ -3862,7 +3847,7 @@ mod effects_grouping_tests {
 
     fn surge_pair() -> [AnyPluginInfo; 2] {
         [
-            AnyPluginInfo::Vst3(std::sync::Arc::new(crate::vst3_host::Vst3PluginInfo {
+            AnyPluginInfo::from_arc(std::sync::Arc::new(crate::vst3_host::Vst3PluginInfo {
                 so_path: "/usr/lib/vst3/Surge XT.vst3".into(),
                 class_id: [
                     0xab, 0xcd, 0xef, 0x01, 0x91, 0x82, 0xfa, 0xeb, 0x56, 0x6d, 0x62, 0x41, 0x53,
@@ -3873,7 +3858,7 @@ mod effects_grouping_tests {
                 sub_categories: String::new(),
                 replaces: Vec::new(),
             })),
-            AnyPluginInfo::Clap(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
+            AnyPluginInfo::from_arc(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
                 plugin_id: "org.surge-synth-team.surge-xt".into(),
                 name: "Surge XT".into(),
                 features: vec!["instrument".into()],
@@ -3975,7 +3960,7 @@ mod effects_grouping_tests {
     #[test]
     fn groups_follow_the_listed_order_and_unnamed_categories_are_other() {
         let clap = |name: &str, features: &[&str]| {
-            AnyPluginInfo::Clap(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
+            AnyPluginInfo::from_arc(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
                 name: name.into(),
                 features: features.iter().map(|f| f.to_string()).collect(),
                 ..Default::default()
@@ -4714,15 +4699,15 @@ mod heading_tests {
 #[cfg(test)]
 mod plugin_visibility_tests {
     use super::*;
+    use crate::plugin_format::PluginFormat;
     use crate::settings::with_temp_config_home;
-    use crate::web_catalog::format::Format;
     use crate::web_catalog::install::Record;
     use std::sync::Arc;
 
     pub(super) type Texts = Vec<(String, egui::Rect)>;
 
     pub(super) fn clap(name: &str, id: &str, features: &[&str], path: &str) -> AnyPluginInfo {
-        AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
             path: path.into(),
             plugin_id: id.into(),
             name: name.into(),
@@ -4758,7 +4743,7 @@ mod plugin_visibility_tests {
     }
 
     fn cabinet() -> AnyPluginInfo {
-        AnyPluginInfo::Ladspa(Arc::new(crate::ladspa::LadspaPluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::ladspa::LadspaPluginInfo {
             path: "/usr/lib/ladspa/caps.so".into(),
             index: 0,
             unique_id: 2601,
@@ -4796,7 +4781,7 @@ mod plugin_visibility_tests {
         let record = Record {
             catalog_id: "plain".into(),
             version: "1".into(),
-            files: vec![(Format::Clap, "/home/u/.clap/plain.clap".into())],
+            files: vec![(PluginFormat::Clap, "/home/u/.clap/plain.clap".into())],
             installed_at: 0,
             data_dirs: Vec::new(),
             data_files: None,
@@ -4806,7 +4791,7 @@ mod plugin_visibility_tests {
             vec![record],
         );
         for id in ["org.a.user", "org.b.user"] {
-            let key = crate::plugin_key::PluginKey::Clap(id.into());
+            let key = crate::plugin_key::PluginKey::new(PluginFormat::Clap, id);
             app.web_catalog.prefs.set_hidden(&key, true).unwrap();
         }
         app
@@ -5047,7 +5032,7 @@ mod plugin_visibility_tests {
             catalog_id: "x".into(),
             version: "1".into(),
             files: vec![(
-                crate::web_catalog::format::Format::Vst3,
+                crate::plugin_format::PluginFormat::Vst3,
                 PathBuf::from("/home/u/.vst3/X.vst3"),
             )],
             installed_at: 0,

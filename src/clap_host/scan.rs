@@ -1,7 +1,10 @@
 //! Plugin search paths, the scan and its descriptors.
 
 use super::*;
+use crate::plugin_format::{InFileId, PluginFormat, ScannedPlugin};
 use crate::plugin_library::ScanSafety;
+use crate::plugin_source::PluginSource;
+use std::borrow::Cow;
 
 /// The bundled plugins' directories (their `.clap` binaries are committed
 /// there, not installed in a system CLAP dir). `slimphonic_portable_gain`
@@ -137,6 +140,48 @@ impl ClapPluginInfo {
             .iter()
             .map(String::as_str)
             .find(|f| CATEGORY_FEATURES.contains(f))
+    }
+}
+
+impl ScannedPlugin for ClapPluginInfo {
+    fn format(&self) -> PluginFormat {
+        PluginFormat::Clap
+    }
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+    fn in_file_id(&self) -> InFileId<'_> {
+        InFileId::Text(&self.plugin_id)
+    }
+    fn key_id(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.plugin_id)
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn vendor(&self) -> &str {
+        &self.vendor
+    }
+    fn version(&self) -> &str {
+        &self.version
+    }
+    fn is_instrument(&self) -> bool {
+        ClapPluginInfo::is_instrument(self)
+    }
+    fn is_bundled(&self) -> bool {
+        is_bundled_plugin_path(&self.path)
+    }
+    fn source(&self) -> PluginSource {
+        PluginSource::clap(&self.path, &self.plugin_id)
+    }
+    fn hover_text(&self) -> String {
+        ClapPluginInfo::hover_text(self)
+    }
+    fn features(&self) -> &[String] {
+        &self.features
+    }
+    fn effect_group(&self) -> &'static str {
+        category_group_label(self.category())
     }
 }
 

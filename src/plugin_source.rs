@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use crate::audio::AudioBuffer;
 use crate::effects::{BundledEffectKind, Effect, EffectControl, MAX_BLOCK_FRAMES};
 use crate::instrument::Instrument;
+use crate::plugin_format::PluginFormat;
+use crate::plugin_key::PluginKey;
 use crate::{clap_host, ladspa, vst3_host};
 
 /// Where a plugin came from: dispatches a bundled plugin to its own panel
@@ -103,6 +105,29 @@ impl PluginSource {
     /// dispatch site (panel, window size, spectrum tap) matches on.
     pub fn bundled_kind(&self) -> Option<BundledEffectKind> {
         self.plugin_id().and_then(BundledEffectKind::from_plugin_id)
+    }
+
+    pub(crate) fn format(&self) -> PluginFormat {
+        match self {
+            PluginSource::Ladspa { .. } => PluginFormat::Ladspa,
+            PluginSource::Clap { .. } => PluginFormat::Clap,
+            PluginSource::Vst3 { .. } => PluginFormat::Vst3,
+        }
+    }
+
+    /// Its `PluginKey`; `None` for LADSPA, whose source names a plugin by its index in the
+    /// file, not its UniqueID.
+    pub(crate) fn key(&self) -> Option<PluginKey> {
+        match self {
+            PluginSource::Ladspa { .. } => None,
+            PluginSource::Clap { plugin_id, .. } => {
+                Some(PluginKey::new(PluginFormat::Clap, plugin_id.as_str()))
+            }
+            PluginSource::Vst3 { class_id, .. } => Some(PluginKey::new(
+                PluginFormat::Vst3,
+                crate::plugin_key::vst3_class_id_hex(class_id),
+            )),
+        }
     }
 
     /// The library file the plugin loads from.

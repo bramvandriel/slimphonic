@@ -75,7 +75,7 @@ unsafe fn c_str_to_string(ptr: *const c_char) -> String {
 }
 
 /// `$LADSPA_PATH` (colon-separated) if set, else the system directories.
-fn default_search_paths() -> Vec<PathBuf> {
+pub(crate) fn search_paths() -> Vec<PathBuf> {
     if let Ok(p) = std::env::var("LADSPA_PATH") {
         if !p.is_empty() {
             return std::env::split_paths(&p).collect();
@@ -104,6 +104,48 @@ pub struct LadspaPluginInfo {
     pub control_count: usize,
 }
 
+impl crate::plugin_format::ScannedPlugin for LadspaPluginInfo {
+    fn format(&self) -> crate::plugin_format::PluginFormat {
+        crate::plugin_format::PluginFormat::Ladspa
+    }
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+    fn in_file_id(&self) -> crate::plugin_format::InFileId<'_> {
+        crate::plugin_format::InFileId::Index(self.index)
+    }
+    fn key_id(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Owned(self.unique_id.to_string())
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn vendor(&self) -> &str {
+        &self.maker
+    }
+    /// LADSPA has no instruments.
+    fn is_instrument(&self) -> bool {
+        false
+    }
+    fn source(&self) -> crate::plugin_source::PluginSource {
+        crate::plugin_source::PluginSource::Ladspa {
+            path: self.path.clone(),
+            index: self.index,
+        }
+    }
+    fn hover_text(&self) -> String {
+        format!(
+            "{} (LADSPA {})\n{} in / {} out, {} control{}\nDrag onto a track or Master's chain.",
+            self.maker,
+            self.label,
+            self.audio_in_count,
+            self.audio_out_count,
+            self.control_count,
+            if self.control_count == 1 { "" } else { "s" }
+        )
+    }
+}
+
 /// Cached for the process; see `scan_plugins`.
 static SCAN_CACHE: std::sync::OnceLock<Vec<LadspaPluginInfo>> = std::sync::OnceLock::new();
 
@@ -114,7 +156,7 @@ pub fn scan_plugins() -> Vec<LadspaPluginInfo> {
     SCAN_CACHE
         .get_or_init(|| {
             let mut found = Vec::new();
-            for dir in default_search_paths() {
+            for dir in search_paths() {
                 let Ok(entries) = std::fs::read_dir(&dir) else {
                     continue;
                 };

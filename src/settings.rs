@@ -91,7 +91,7 @@ pub(crate) struct PluginPrefsState {
 pub(crate) struct Record {
     pub(crate) catalog_id: String,
     pub(crate) version: String,
-    pub(crate) files: Vec<(crate::web_catalog::format::Format, PathBuf)>,
+    pub(crate) files: Vec<(crate::plugin_format::PluginFormat, PathBuf)>,
     /// Seconds since the Unix epoch.
     pub(crate) installed_at: u64,
     /// Data folders placed beside the plugin (`~/.u-he/<Name>`). Uninstall removes only the

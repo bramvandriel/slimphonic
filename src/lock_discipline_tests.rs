@@ -61,7 +61,7 @@ fn session() -> Session {
         ("slimphonic_parametric_eq", "parametric_eq.clap"),
         ("slimphonic_recorder", "recorder.clap"),
     ] {
-        app.add_effect_to_chain(&synth.effects, &AnyPluginInfo::Clap(bundled(dir, file)));
+        app.add_effect_to_chain(&synth.effects, &AnyPluginInfo::from_arc(bundled(dir, file)));
     }
     let slots = synth.effects.snapshot();
     assert_eq!(slots.len(), 2, "EQ and Recorder load");
@@ -302,7 +302,7 @@ fn structural_edits_take_each_lock_once_and_never_around_plugin_code() {
 
         // An effect: the chain's `slots`, once.
         let taken = structural_locks(|| {
-            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(reverb.clone()))
+            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(reverb.clone()))
         });
         assert_eq!(taken, 1, "add an effect");
 

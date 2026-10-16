@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::plugin_key::vst3_class_id_hex;
+use crate::plugin_key::PluginKey;
 use crate::plugin_source::PluginSource;
 use crate::web_catalog::manifest::{Catalog, Entry};
 use crate::AnyPluginInfo;
@@ -24,77 +24,60 @@ pub(crate) struct PluginFacts {
     pub licence: Option<String>,
     pub vendor: Option<String>,
     pub path: PathBuf,
+    /// The format's `FormatSpec::facts_note`, for the hover.
+    pub note: Option<&'static str>,
 }
 
 fn non_empty(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
-fn entry_for_clap<'a>(catalog: &'a Catalog, plugin_id: &str) -> Option<&'a Entry> {
+/// The catalogue entry listing `key` under its format.
+fn catalogue_entry<'a>(catalog: &'a Catalog, key: &PluginKey) -> Option<&'a Entry> {
+    let in_entry = key.format.spec().catalogue.as_ref()?.in_entry;
     catalog.plugins.iter().find(|e| {
-        e.formats
-            .clap
-            .as_ref()
-            .is_some_and(|c| c.plugin_ids.iter().any(|id| id == plugin_id))
+        in_entry(e).is_some_and(|f| f.ids.iter().any(|id| id.eq_ignore_ascii_case(&key.id)))
     })
 }
 
-fn entry_for_vst3<'a>(catalog: &'a Catalog, hex: &str) -> Option<&'a Entry> {
-    catalog.plugins.iter().find(|e| {
-        e.formats
-            .vst3
-            .as_ref()
-            .is_some_and(|v| v.class_ids.iter().any(|id| id.eq_ignore_ascii_case(hex)))
-    })
-}
-
-/// The facts of the loaded plugin `source`. The VST3 scan keeps only a class name, so a VST3
-/// plugin has no version and takes its vendor from the catalogue entry, if it has one.
+/// The facts of the loaded plugin `source`: what the scan knows of it (a VST3 scan keeps no
+/// vendor or version), else what its catalogue entry says.
 pub(crate) fn plugin_facts(
     source: &PluginSource,
     plugins: &[AnyPluginInfo],
     catalog: &Catalog,
 ) -> PluginFacts {
-    match source {
-        PluginSource::Clap { path, plugin_id } => {
-            let scanned = plugins
-                .iter()
-                .filter_map(|p| match p {
-                    AnyPluginInfo::Clap(info) if info.plugin_id == *plugin_id => Some(info),
-                    _ => None,
-                })
-                // The same id can sit in two files: prefer the one that was loaded.
-                .min_by_key(|info| info.path != *path);
-            let licence = if plugin_id.starts_with(BUNDLED_ID_PREFIX) {
-                Some(BUNDLED_LICENCE.to_string())
-            } else {
-                entry_for_clap(catalog, plugin_id).and_then(|e| non_empty(&e.license.spdx))
-            };
-            PluginFacts {
-                name: scanned.and_then(|i| non_empty(&i.name)),
-                format: "CLAP",
-                version: scanned.and_then(|i| non_empty(&i.version)),
-                licence,
-                vendor: scanned.and_then(|i| non_empty(&i.vendor)),
-                path: path.clone(),
-            }
-        }
-        PluginSource::Vst3 { so_path, class_id } => {
-            let entry = entry_for_vst3(catalog, &vst3_class_id_hex(class_id));
-            PluginFacts {
-                name: entry.and_then(|e| non_empty(&e.name)),
-                format: "VST3",
-                version: None,
-                licence: entry.and_then(|e| non_empty(&e.license.spdx)),
-                vendor: entry.and_then(|e| non_empty(&e.vendor)),
-                path: so_path.clone(),
-            }
-        }
-        PluginSource::Ladspa { path, .. } => PluginFacts {
-            format: "LADSPA",
-            path: path.clone(),
-            ..PluginFacts::default()
-        },
+    let spec = source.format().spec();
+    let key = source.key();
+    let scanned = key.as_ref().and_then(|key| {
+        plugins
+            .iter()
+            .filter(|p| p.format() == key.format && p.key_id() == key.id)
+            // The same id can sit in two files: prefer the one that was loaded.
+            .min_by_key(|p| p.path() != source.path())
+    });
+    let entry = key.as_ref().and_then(|key| catalogue_entry(catalog, key));
+    let licence = if key
+        .as_ref()
+        .is_some_and(|k| k.id.starts_with(BUNDLED_ID_PREFIX))
+    {
+        Some(BUNDLED_LICENCE.to_string())
+    } else {
+        entry.and_then(|e| non_empty(&e.license.spdx))
+    };
+    let scanned_or_entry = |of_scan: fn(&AnyPluginInfo) -> &str, of_entry: fn(&Entry) -> &str| {
+        scanned
+            .and_then(|p| non_empty(of_scan(p)))
+            .or_else(|| entry.and_then(|e| non_empty(of_entry(e))))
+    };
+    PluginFacts {
+        name: scanned_or_entry(|p| p.name(), |e| &e.name),
+        format: spec.label,
+        version: scanned.and_then(|p| non_empty(p.version())),
+        licence,
+        vendor: scanned_or_entry(|p| p.vendor(), |e| &e.vendor),
+        path: source.path().to_path_buf(),
+        note: spec.facts_note,
     }
 }
 
@@ -115,9 +98,7 @@ impl PluginFacts {
         if let Some(vendor) = &self.vendor {
             lines.push(format!("Vendor: {vendor}"));
         }
-        if self.format == "VST3" {
-            lines.push("VST3 reports no version to the host.".to_string());
-        }
+        lines.extend(self.note.map(str::to_string));
         lines.push(format!("File: {}", self.path.display()));
         lines.join("\n")
     }
@@ -137,7 +118,7 @@ mod tests {
     use std::sync::Arc;
 
     fn clap_info(id: &str, path: &str, version: &str, vendor: &str) -> AnyPluginInfo {
-        AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
             path: PathBuf::from(path),
             plugin_id: id.to_string(),
             name: id.to_string(),

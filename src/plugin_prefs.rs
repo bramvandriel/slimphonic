@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn clap(id: &str, features: &[&str]) -> AnyPluginInfo {
-        AnyPluginInfo::Clap(Arc::new(crate::clap_host::ClapPluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {
             plugin_id: id.into(),
             name: id.into(),
             features: features.iter().map(|f| f.to_string()).collect(),
@@ -285,7 +285,7 @@ mod tests {
     }
 
     fn surge_vst3(sub_categories: &str) -> AnyPluginInfo {
-        AnyPluginInfo::Vst3(Arc::new(crate::vst3_host::Vst3PluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
             so_path: "/usr/lib/vst3/Surge XT.vst3".into(),
             class_id: SURGE_VST3,
             name: "Surge XT".into(),

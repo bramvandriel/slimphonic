@@ -153,13 +153,9 @@ pub(crate) fn from_metadata(clap_features: &[String], vst3_subcategories: &str) 
         .map_or(PluginCategory::Other, |(_, category)| *category)
 }
 
-/// `from_metadata` for a scanned plugin (LADSPA has neither and is never an instrument).
+/// `from_metadata` for a scanned plugin (a format with neither, LADSPA, is Other).
 pub(crate) fn metadata_category(plugin: &AnyPluginInfo) -> PluginCategory {
-    match plugin {
-        AnyPluginInfo::Clap(info) => from_metadata(&info.features, ""),
-        AnyPluginInfo::Vst3(info) => from_metadata(&[], &info.sub_categories),
-        AnyPluginInfo::Ladspa(_) => PluginCategory::Other,
-    }
+    from_metadata(plugin.features(), plugin.sub_categories().unwrap_or(""))
 }
 
 /// The resolution order: the user's override, the curated row, the metadata.

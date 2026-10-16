@@ -123,8 +123,8 @@ impl SlimphonicApp {
             chain
                 .snapshot()
                 .iter()
-                // LADSPA plugins come from the system, never the Web tab.
-                .filter(|slot| !matches!(slot.source, PluginSource::Ladspa { .. }))
+                // A format the catalogue does not install (LADSPA) comes from the system.
+                .filter(|slot| slot.source.format().spec().catalogue.is_some())
                 .map(|slot| slot.source.path().to_path_buf())
                 .collect()
         };
@@ -1317,7 +1317,7 @@ impl SlimphonicApp {
                 });
             }
             for slot in track.track.effects.snapshot() {
-                if !matches!(slot.source, PluginSource::Ladspa { .. }) {
+                if slot.source.format().spec().has_own_gui {
                     targets.push(ParamPollTarget {
                         control_count: slot.controls.len(),
                         owner: ParamPollOwner::TrackEffect { track_index, slot },
@@ -1327,7 +1327,7 @@ impl SlimphonicApp {
         }
         if let Some(audio) = &self.audio {
             for slot in audio.master_effects.snapshot() {
-                if !matches!(slot.source, PluginSource::Ladspa { .. }) {
+                if slot.source.format().spec().has_own_gui {
                     targets.push(ParamPollTarget {
                         control_count: slot.controls.len(),
                         owner: ParamPollOwner::MasterEffect { slot },
@@ -1559,7 +1559,10 @@ mod app_instrument_flow_tests {
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let chain_owner = app.tracks[idx].track.clone();
-        app.add_effect_to_chain(&chain_owner.effects, &AnyPluginInfo::Clap(Arc::new(info)));
+        app.add_effect_to_chain(
+            &chain_owner.effects,
+            &AnyPluginInfo::from_arc(Arc::new(info)),
+        );
         let slot = chain_owner.effects.snapshot()[0].clone();
 
         slot.with_clap_effect_mut(|e| e.simulate_callback_request());
@@ -2404,7 +2407,7 @@ mod track_kind_tests {
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let handle = app.tracks[idx].track.clone();
-        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(eq_info)));
+        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(eq_info)));
         let slots = handle.effects.snapshot();
         let slot = slots
             .first()
@@ -2427,7 +2430,7 @@ mod track_kind_tests {
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
         let handle = app.tracks[idx].track.clone();
-        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(eq_info)));
+        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(eq_info)));
         let slot = handle.effects.snapshot()[0].clone();
         // Drain the load's own touch so the poll's is the first one seen.
         let _ = parameters::take_pending_touch();

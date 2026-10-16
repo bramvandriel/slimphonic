@@ -1,97 +1,63 @@
-//! The two plugin formats and the only place the catalogue branches on them: where each is
-//! installed, what its files look like, whether this process has one loaded and whether a
-//! track uses it. Everything above (`install.rs`, `archive.rs`) stays format-agnostic.
+//! What the catalogue asks of a plugin format: whether an entry lists it, where it is
+//! installed, whether this process has one loaded and whether a track uses it. Each answer
+//! comes from the format's `plugin_format::CatalogueSpec`; everything above (`install.rs`,
+//! `archive.rs`) stays format-agnostic.
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
 use super::manifest::Entry;
+use crate::plugin_format::{CatalogueSpec, EntryFormat, PluginFormat};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) enum Format {
-    Clap,
-    Vst3,
-}
+impl PluginFormat {
+    fn catalogue(self) -> Option<&'static CatalogueSpec> {
+        self.spec().catalogue.as_ref()
+    }
 
-impl Format {
-    /// Which format an entry installs: CLAP whenever the entry has it (decision 5: never both
-    /// formats of one plugin), VST3 only for a VST3-only entry.
-    pub(crate) fn chosen_for(entry: &Entry) -> Option<Format> {
-        let clap = entry
-            .formats
-            .clap
-            .as_ref()
-            .is_some_and(|c| !c.paths.is_empty());
-        let vst3 = entry
-            .formats
-            .vst3
-            .as_ref()
-            .is_some_and(|v| !v.bundles.is_empty());
-        match (clap, vst3) {
-            (true, _) => Some(Format::Clap),
-            (false, true) => Some(Format::Vst3),
-            _ => None,
-        }
+    /// The entry's side of this format, `None` when it lists it not at all.
+    pub(crate) fn in_entry(self, entry: &Entry) -> Option<EntryFormat<'_>> {
+        self.catalogue().and_then(|c| (c.in_entry)(entry))
+    }
+
+    /// Which format an entry installs: the preferred one it has archive globs for (decision 5:
+    /// never both formats of one plugin), so CLAP whenever the entry has it.
+    pub(crate) fn chosen_for(entry: &Entry) -> Option<PluginFormat> {
+        PluginFormat::catalogue_formats().find(|f| !f.globs(entry).is_empty())
     }
 
     /// The entry's archive globs for this format.
     pub(crate) fn globs(self, entry: &Entry) -> &[String] {
-        match self {
-            Format::Clap => entry.formats.clap.as_ref().map_or(&[][..], |c| &c.paths),
-            Format::Vst3 => entry.formats.vst3.as_ref().map_or(&[][..], |v| &v.bundles),
-        }
+        self.in_entry(entry).map_or(&[][..], |f| f.globs)
     }
 
-    /// The ids the entry's scanned plugins carry in this format (CLAP plugin ids, VST3 class
-    /// ids as lowercase hex).
+    /// The ids the entry's scanned plugins carry in this format (`PluginKey` ids: CLAP plugin
+    /// ids, VST3 class ids as lowercase hex).
     pub(crate) fn ids(self, entry: &Entry) -> &[String] {
-        match self {
-            Format::Clap => entry
-                .formats
-                .clap
-                .as_ref()
-                .map_or(&[][..], |c| &c.plugin_ids),
-            Format::Vst3 => entry
-                .formats
-                .vst3
-                .as_ref()
-                .map_or(&[][..], |v| &v.class_ids),
-        }
+        self.in_entry(entry).map_or(&[][..], |f| f.ids)
     }
 
-    /// The folder installs go to. CLAP: the first scan root under the home directory, because
-    /// a set `$CLAP_PATH` makes the scan ignore `~/.clap`; a folder inside this checkout's
-    /// bundled plugins is skipped (the scan lists those before `~/.clap` in a source tree).
+    /// The folder installs go to.
     pub(crate) fn target_dir(self) -> Result<PathBuf, String> {
-        let home = dirs::home_dir().ok_or("no home directory found")?;
-        match self {
-            Format::Clap => clap_target_in(
-                &crate::clap_host::scan_roots(),
-                &home,
-                &bundled_plugins_root(),
-            ),
-            Format::Vst3 => Ok(home.join(".vst3")),
+        match self.catalogue() {
+            Some(c) => (c.target_dir)(),
+            None => Err(format!(
+                "{} plugins are not installed here",
+                self.spec().label
+            )),
         }
     }
 
     /// Has this process loaded the library at `path` (a file, or a bundle directory)? A loaded
     /// library is never unloaded, so a replaced or removed one takes effect at restart.
     pub(crate) fn is_loaded(self, path: &Path) -> bool {
-        match self {
-            Format::Clap => {
-                crate::clap_host::is_loaded(path)
-                    || crate::plugin_library::bundle_binaries(path, "clap")
-                        .iter()
-                        .any(|f| crate::clap_host::is_loaded(f))
-            }
-            Format::Vst3 => {
-                crate::vst3_host::is_loaded(path)
-                    || crate::plugin_library::bundle_binaries(path, "so")
-                        .iter()
-                        .any(|f| crate::vst3_host::is_loaded(f))
-            }
-        }
+        let Some(catalogue) = self.catalogue() else {
+            return false;
+        };
+        (catalogue.is_loaded)(path)
+            || self.spec().bundle_binary_extension.is_some_and(|ext| {
+                crate::plugin_library::bundle_binaries(path, ext)
+                    .iter()
+                    .any(|f| (catalogue.is_loaded)(f))
+            })
     }
 
     /// Does a track or chain use the library at `path`? `in_use` holds every loaded plugin's
@@ -99,6 +65,25 @@ impl Format {
     pub(crate) fn in_use(self, path: &Path, in_use: &[PathBuf]) -> bool {
         in_use.iter().any(|used| used.starts_with(path))
     }
+}
+
+/// CLAP's install folder: the first scan root under the home directory, because a set
+/// `$CLAP_PATH` makes the scan ignore `~/.clap`; a folder inside this checkout's bundled
+/// plugins is skipped (the scan lists those before `~/.clap` in a source tree).
+pub(crate) fn clap_target_dir() -> Result<PathBuf, String> {
+    let home = dirs::home_dir().ok_or("no home directory found")?;
+    clap_target_in(
+        &(PluginFormat::Clap.spec().scan_roots)(),
+        &home,
+        &bundled_plugins_root(),
+    )
+}
+
+/// VST3's install folder: `~/.vst3`, which the scan always reads.
+pub(crate) fn vst3_target_dir() -> Result<PathBuf, String> {
+    Ok(dirs::home_dir()
+        .ok_or("no home directory found")?
+        .join(".vst3"))
 }
 
 fn bundled_plugins_root() -> PathBuf {
@@ -150,9 +135,9 @@ mod tests {
     #[test]
     fn a_library_inside_a_used_bundle_counts_as_in_use() {
         let used = paths(&["/t/B.vst3/Contents/x86_64-linux/b.so", "/t/F.clap"]);
-        assert!(Format::Vst3.in_use(Path::new("/t/B.vst3"), &used));
-        assert!(Format::Clap.in_use(Path::new("/t/F.clap"), &used));
-        assert!(!Format::Clap.in_use(Path::new("/t/F.cla"), &used));
-        assert!(!Format::Clap.in_use(Path::new("/t/Other.clap"), &used));
+        assert!(PluginFormat::Vst3.in_use(Path::new("/t/B.vst3"), &used));
+        assert!(PluginFormat::Clap.in_use(Path::new("/t/F.clap"), &used));
+        assert!(!PluginFormat::Clap.in_use(Path::new("/t/F.cla"), &used));
+        assert!(!PluginFormat::Clap.in_use(Path::new("/t/Other.clap"), &used));
     }
 }

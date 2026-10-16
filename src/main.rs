@@ -53,6 +53,7 @@ mod parameters;
 mod piano_roll;
 mod plugin_callback_guard;
 mod plugin_category;
+mod plugin_format;
 mod plugin_gui;
 mod plugin_key;
 mod plugin_library;
@@ -316,6 +317,7 @@ impl AutomationClipInstance {
     }
 }
 
+pub(crate) use plugin_format::{scan_all_plugins, AnyPluginInfo};
 pub(crate) use track_selection::Selection;
 
 /// A library clip: what a placed instance's rename targets (renaming is
@@ -325,132 +327,6 @@ enum ClipRef {
     Midi(u64),
     Sample(u64),
     Automation(u64),
-}
-
-/// A discovered plugin from any backend, so the browser and drop logic
-/// treat them alike.
-#[derive(Clone)]
-enum AnyPluginInfo {
-    Ladspa(Arc<ladspa::LadspaPluginInfo>),
-    Clap(Arc<clap_host::ClapPluginInfo>),
-    /// See `vst3_host.rs` for the current scope.
-    Vst3(Arc<vst3_host::Vst3PluginInfo>),
-}
-
-/// Every plugin of the three formats, as the Browser lists them: the one
-/// scan chain (start-up and `SlimphonicApp::rescan_plugins` both use it).
-fn scan_all_plugins(safety: &plugin_library::ScanSafety) -> Vec<AnyPluginInfo> {
-    ladspa::scan_plugins()
-        .into_iter()
-        .map(|p| AnyPluginInfo::Ladspa(Arc::new(p)))
-        .chain(
-            clap_host::scan_plugins_safely(safety)
-                .into_iter()
-                .map(|p| AnyPluginInfo::Clap(Arc::new(p))),
-        )
-        .chain(
-            vst3_host::scan_plugins_safely(safety)
-                .into_iter()
-                .map(|p| AnyPluginInfo::Vst3(Arc::new(p))),
-        )
-        .collect()
-}
-
-/// Identity by path plus in-file id, so the Browser's selection
-/// highlight survives fresh scans.
-impl PartialEq for AnyPluginInfo {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (AnyPluginInfo::Ladspa(a), AnyPluginInfo::Ladspa(b)) => {
-                a.path == b.path && a.index == b.index
-            }
-            (AnyPluginInfo::Clap(a), AnyPluginInfo::Clap(b)) => {
-                a.path == b.path && a.plugin_id == b.plugin_id
-            }
-            (AnyPluginInfo::Vst3(a), AnyPluginInfo::Vst3(b)) => {
-                a.so_path == b.so_path && a.class_id == b.class_id
-            }
-            _ => false,
-        }
-    }
-}
-
-/// Hashes the same identity `eq` compares.
-impl std::hash::Hash for AnyPluginInfo {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(self).hash(state);
-        match self {
-            AnyPluginInfo::Ladspa(p) => (&p.path, p.index).hash(state),
-            AnyPluginInfo::Clap(p) => (&p.path, &p.plugin_id).hash(state),
-            AnyPluginInfo::Vst3(p) => (&p.so_path, &p.class_id).hash(state),
-        }
-    }
-}
-
-impl AnyPluginInfo {
-    /// Which plugin this is, as a loaded slot names it.
-    fn source(&self) -> plugin_source::PluginSource {
-        match self {
-            AnyPluginInfo::Ladspa(p) => plugin_source::PluginSource::Ladspa {
-                path: p.path.clone(),
-                index: p.index,
-            },
-            AnyPluginInfo::Clap(p) => plugin_source::PluginSource::Clap {
-                path: p.path.clone(),
-                plugin_id: p.plugin_id.clone(),
-            },
-            AnyPluginInfo::Vst3(p) => plugin_source::PluginSource::Vst3 {
-                so_path: p.so_path.clone(),
-                class_id: p.class_id,
-            },
-        }
-    }
-    /// The library file the plugin loads from.
-    fn path(&self) -> &std::path::Path {
-        match self {
-            AnyPluginInfo::Ladspa(p) => &p.path,
-            AnyPluginInfo::Clap(p) => &p.path,
-            AnyPluginInfo::Vst3(p) => &p.so_path,
-        }
-    }
-    fn name(&self) -> &str {
-        match self {
-            AnyPluginInfo::Ladspa(p) => &p.name,
-            AnyPluginInfo::Clap(p) => &p.name,
-            AnyPluginInfo::Vst3(p) => &p.name,
-        }
-    }
-    /// One of Slimphonic's own bundled CLAP plugins ("Slim <Name>"), known
-    /// by where its binary is (`clap_host::is_bundled_plugin_path`).
-    fn is_bundled(&self) -> bool {
-        matches!(self, AnyPluginInfo::Clap(p) if clap_host::is_bundled_plugin_path(&p.path))
-    }
-    /// Whether this is an instrument (droppable on a track) rather than an
-    /// effect. LADSPA has no instruments.
-    fn is_instrument(&self) -> bool {
-        match self {
-            AnyPluginInfo::Ladspa(_) => false,
-            AnyPluginInfo::Clap(p) => p.is_instrument(),
-            AnyPluginInfo::Vst3(p) => p.is_instrument,
-        }
-    }
-    fn hover_text(&self) -> String {
-        match self {
-            AnyPluginInfo::Ladspa(p) => format!(
-                "{} (LADSPA {})\n{} in / {} out, {} control{}\nDrag onto a track or Master's chain.",
-                p.maker,
-                p.label,
-                p.audio_in_count,
-                p.audio_out_count,
-                p.control_count,
-                if p.control_count == 1 { "" } else { "s" }
-            ),
-            AnyPluginInfo::Clap(p) => p.hover_text(),
-            AnyPluginInfo::Vst3(_) => {
-                "(VST3, experimental)\nDrag onto a track or Master's chain.".to_string()
-            }
-        }
-    }
 }
 
 /// Which instance list a dragged placement came from.

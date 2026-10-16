@@ -37,7 +37,7 @@ fn app() -> SlimphonicApp {
         synth("Bare Synth", "org.x.bare", &["synthesizer"]),
         synth("Mystery", "org.x.mystery", &[]),
         // Only the VST3 face: found through its CLAP's curated row.
-        AnyPluginInfo::Vst3(Arc::new(crate::vst3_host::Vst3PluginInfo {
+        AnyPluginInfo::from_arc(Arc::new(crate::vst3_host::Vst3PluginInfo {
             so_path: "/usr/lib/vst3/Surge XT.vst3".into(),
             class_id: SURGE_VST3,
             name: "Surge XT".into(),
@@ -130,7 +130,7 @@ fn a_hidden_instrument_leaves_its_group_for_the_hidden_section() {
     with_temp_config_home(|| {
         let ctx = crate::fonts::context();
         let mut app = app();
-        let key = crate::plugin_key::PluginKey::Clap("org.x.kick".into());
+        let key = crate::plugin_key::PluginKey::new(PluginFormat::Clap, "org.x.kick");
         app.web_catalog.prefs.set_hidden(&key, true).unwrap();
         let texts = frame(&mut app, &ctx, Vec::new());
         assert_eq!(
@@ -244,7 +244,7 @@ fn the_category_menu_is_offered_on_discovered_and_hidden_rows_not_native_ones() 
         );
         frame(&mut app, &ctx, vec![escape()]);
 
-        let key = crate::plugin_key::PluginKey::Clap("org.x.kick".into());
+        let key = crate::plugin_key::PluginKey::new(PluginFormat::Clap, "org.x.kick");
         app.web_catalog.prefs.set_hidden(&key, true).unwrap();
         click_text(&mut app, &ctx, "Hidden");
         pick_category(&mut app, &ctx, "Kick Thing", "Samplers");

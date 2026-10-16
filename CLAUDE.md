@@ -291,11 +291,29 @@ instead of SDK crates) exist specifically to keep that true.
     `SlotSnap::Plugin`) never branch on the format: a new format adds a
     variant to `PluginSource`/`SavedPluginState` with its arms in
     `plugin_source.rs`, its `NativeGui` impl and its `PluginSourceData`
-    mapping (`app_project_io::source_from_data`/`source_to_data`). What
-    still branches per format: `AnyPluginInfo` (scan, Browser, keys:
-    `AnyPluginInfo::source` maps a scanned plugin to its `PluginSource`),
-    `plugin_facts`, and the slot constructors that take the main-thread
-    half out of a fresh plugin (`EffectSlot::new`,
+    mapping (`app_project_io::source_from_data`/`source_to_data`).
+  - **One format registry below the session** (`plugin_format.rs`):
+    `FORMATS`, a static table of one `FormatSpec` per format (LADSPA, CLAP,
+    VST3: scan order, and preference order where a plugin comes in two),
+    holds what the format-neutral code differs on: the label, the
+    `PluginKey` prefix and id rule, scan roots and scan, `plugins_in_file`,
+    the Browser's "Browse for more" extensions, the bundle binary's
+    extension, the facts-line note, whether the plugin has its own GUI (the
+    param poll) and, for a catalogue format, a `CatalogueSpec` (the entry's
+    ids and globs, the install folder, "loaded", the probe's extensions and
+    libraries, staging a data folder's `.so`). A scanned plugin is
+    `AnyPluginInfo`, an `Arc<dyn ScannedPlugin>` each host module
+    implements for its scan record (path, in-file id, key id, name, vendor,
+    version, instrument, bundled, `PluginSource`, hover, features or
+    sub-categories, Effects-tab group). `PluginKey`, the scan, the Browser,
+    `plugin_facts`, the instrument categories, the catalogue
+    (`web_catalog/format.rs`), the archive's plugin names and the probe
+    child read these and never name a format. A new format adds a
+    `PluginFormat` variant, its `FormatSpec`, a `ScannedPlugin` impl, its
+    `plugin_source.rs` arms (above) and, for the catalogue, a manifest
+    field. What still branches: `FormatAliases::alias` (the manifest pairs
+    CLAP and VST3 by schema) and the slot constructors that take the
+    main-thread half out of a fresh plugin (`EffectSlot::new`,
     `TrackHandle::set_instrument`).
 - **Realtime scheduling:** `libc` (direct `SCHED_FIFO` attempt) + `zbus`
   (blocking D-Bus client for RealtimeKit) — the standard *unprivileged*
@@ -1272,9 +1290,10 @@ checks it; no egui anywhere in it, each file one concern:
   (`QuarantineWatch` as `plugin_library::ScanSafety::arm`, CLAP and VST3
   alike), so a crash marks only the culprit; a smoke run arms none, and a
   test only in a redirected settings folder.
-- `format` — `Format { Clap, Vst3 }`, the only place the catalogue
-  branches on format: target dir, file shape, loaded this session,
-  in use by a track. CLAP is installed whenever the entry has it.
+- `format` — what the catalogue asks of a `PluginFormat`, all through
+  its `CatalogueSpec` in `plugin_format.rs`: the entry's ids and globs,
+  target dir, loaded this session, in use by a track. The preferred
+  format with globs is installed, so CLAP whenever the entry has it.
 - `archive` — list, then `safe_members` (pure: regular files only, no
   `..`, no absolute paths, no `\` anywhere: `unzip` reads one as a
   separator in a Windows-made zip), extract only those, then `verify_extracted`
@@ -1344,9 +1363,12 @@ Smaller, single-purpose modules:
 which plugin a slot holds, its saved state, and loading it with that
 state, the one place the app's load/save/undo paths reach a format; see
 "Plugin hosting"),
-`plugin_key.rs` (`PluginKey`: `clap:<id>`, `vst3:<hex>` or `ladspa:<UniqueID>`, the one
-parser/printer and `AnyPluginInfo::key()`, what the visibility settings and the catalogue's
-hidden list name a plugin by; also the one VST3 class-id hex function),
+`plugin_format.rs` (`PluginFormat`, the `FORMATS` registry, `ScannedPlugin`/`AnyPluginInfo`,
+`scan_all_plugins`; see "Plugin hosting"),
+`plugin_key.rs` (`PluginKey { format, id }`: `clap:<id>`, `vst3:<hex>` or
+`ladspa:<UniqueID>`, the one parser/printer (each id rule a `FormatSpec`'s) and
+`AnyPluginInfo::key()`, what the visibility settings and the catalogue's hidden list name a
+plugin by; also the one VST3 class-id hex function),
 `plugin_prefs.rs` (`PluginPrefs`, the one per-plugin preference store `WebCatalog::prefs`
 holds: visibility, `hidden_by`/`partition_hidden`/`set_hidden`, and `category_of`/
 `set_category`, all saved through one `settings::save_plugin_prefs` (`hidden_plugins`,
@@ -2326,7 +2348,15 @@ Letters are chronological. **Done** (`plans/done/`):
   `NativeGui::restore_state`), since VST3 restores inside its bring-up; a
   state the plugin takes now wins over the saved params for VST3 as it
   did for CLAP (VST3 used to apply the params on top), and a refused
-  CLAP state is now reported as VST3's was.
+  CLAP state is now reported as VST3's was. F1 shipped (2026-10-16):
+  `plugin_format.rs` (see "Plugin hosting"); the catalogue's `Format`
+  became the registry's `PluginFormat` (records still say "Clap"/"Vst3").
+  Choices: `AnyPluginInfo` became a trait object rather than an enum
+  with one dispatch arm, so a format's scan record answers for itself;
+  `PluginKey` became a struct of format and canonical id; the facts line
+  takes name and vendor from the scan, then the catalogue (a VST3 now
+  shows its class name); the probe child still picks the format by
+  extension.
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.

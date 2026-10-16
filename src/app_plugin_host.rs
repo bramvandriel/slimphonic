@@ -463,7 +463,7 @@ mod tests {
             .into_iter()
             .find(|p| p.name == "Slim Gate");
         if let Some(gate) = gate {
-            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(gate)));
+            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::from_arc(Arc::new(gate)));
         }
         let slot: Option<Arc<effects::EffectSlot>> = handle.effects.snapshot().first().cloned();
         let seen = |app: &SlimphonicApp| {
