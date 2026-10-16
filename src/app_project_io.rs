@@ -260,6 +260,8 @@ impl SlimphonicApp {
         self.time_sig_den = 4;
         self.grid_division = 2;
         self.snap_enabled = true;
+        self.song_loop = crate::loop_range::SongLoop::default();
+        self.reset_transport_for_project();
         self.master_volume = DEFAULT_VOLUME;
         self.master_pan = 50.0;
         self.project_dir = Some(dir);
@@ -318,6 +320,11 @@ impl SlimphonicApp {
         self.time_sig_den = meter.den;
         self.grid_division = project_file.grid_division;
         self.snap_enabled = project_file.snap_enabled;
+        self.song_loop = crate::loop_range::SongLoop {
+            range: loop_range_from_data(project_file.loop_range, &mut warnings),
+            ..Default::default()
+        };
+        self.reset_transport_for_project();
         self.master_volume = project_file.master_volume;
         self.master_pan = project_file.master_pan;
 
@@ -1165,6 +1172,10 @@ impl SlimphonicApp {
             time_sig_den: self.time_sig_den,
             grid_division: self.grid_division,
             snap_enabled: self.snap_enabled,
+            loop_range: self.song_loop.range.map(|r| project::LoopRangeData {
+                start: r.start(),
+                end: r.end(),
+            }),
             master_volume: self.master_volume,
             master_pan: self.master_pan,
             midi_library: midi_library_data,
@@ -1468,6 +1479,24 @@ fn height_from_data(data: project::TrackHeightData) -> crate::track_layout::Trac
     }
 }
 
+/// A saved loop range, validated like one made on the ruler
+/// (`LoopRange::new`): one that isn't finite, starts before beat 0, ends
+/// at or before its start or is too short is dropped with a warning.
+fn loop_range_from_data(
+    data: Option<project::LoopRangeData>,
+    warnings: &mut LoadWarnings,
+) -> Option<crate::loop_range::LoopRange> {
+    let data = data?;
+    let range = crate::loop_range::LoopRange::new(data.start, data.end);
+    if range.is_none() {
+        warnings.push(format!(
+            "The loop range ({} to {} beats) isn't a usable range; dropped.",
+            data.start, data.end
+        ));
+    }
+    range
+}
+
 #[cfg(test)]
 mod stale_reference_tests {
     use super::*;
@@ -1723,6 +1752,60 @@ mod save_as_tests {
 
     /// A MIDI clip's loop travels in the clip's own .mid, as loopStart/
     /// loopEnd markers.
+    /// The loop range survives a save and an open, and the opened project
+    /// starts from its range start, stopped. A New project has none.
+    #[test]
+    fn the_loop_range_survives_save_and_reload() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            app.song_loop.range = crate::loop_range::LoopRange::new(4.0, 10.5);
+            let dir = empty_dir("loop_range");
+            app.save_project_as(dir.clone()).expect("save as");
+
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.click_ruler_at(7.0);
+            reopened.open_project(dir.clone()).expect("open");
+            let range = reopened.song_loop.range.expect("a range");
+            assert_eq!((range.start(), range.end()), (4.0, 10.5));
+            assert!(reopened.song_loop.enabled);
+            assert_eq!(reopened.transport_start.start_beat, 4.0);
+            assert!(reopened.transport_start.at_start_position);
+            assert!(!reopened.playing);
+
+            let new_dir = empty_dir("loop_range_new");
+            std::fs::remove_dir_all(&new_dir).ok();
+            reopened.start_new_project(new_dir.clone()).expect("new");
+            assert_eq!(reopened.song_loop.range, None);
+            assert_eq!(reopened.transport_start.start_beat, 0.0);
+            std::fs::remove_dir_all(&dir).ok();
+            std::fs::remove_dir_all(&new_dir).ok();
+        });
+    }
+
+    /// A hand-edited range that can't be one is dropped and reported; the
+    /// rest of the project loads.
+    #[test]
+    fn a_corrupt_loop_range_is_dropped_with_a_warning() {
+        crate::settings::with_temp_config_home(|| {
+            for (start, end) in [(8.0, 4.0), (-2.0, 4.0), (4.0, 4.0)] {
+                let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+                let dir = empty_dir("corrupt_loop_range");
+                app.save_project_as(dir.clone()).expect("save as");
+                let mut file = project::read(&dir).unwrap();
+                file.loop_range = Some(project::LoopRangeData { start, end });
+                project::write(&dir, &file).unwrap();
+
+                let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+                reopened.open_project(dir.clone()).expect("open");
+                assert_eq!(reopened.song_loop.range, None);
+                assert_eq!(reopened.transport_start.start_beat, 0.0);
+                let msg = reopened.status_message.clone().unwrap_or_default();
+                assert!(msg.contains("loop range"), "{start}..{end}: {msg:?}");
+                std::fs::remove_dir_all(&dir).ok();
+            }
+        });
+    }
+
     #[test]
     fn a_midi_clips_loop_markers_survive_save_and_reload() {
         crate::settings::with_temp_config_home(|| {

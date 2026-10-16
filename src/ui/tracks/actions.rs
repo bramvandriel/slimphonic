@@ -144,10 +144,7 @@ impl SlimphonicApp {
             self.toggle_group_fold(id);
         }
         if let Some(beats) = seek_to {
-            self.playhead_beats = beats;
-            if let Some(audio) = &self.audio {
-                audio.seek(beats);
-            }
+            self.click_ruler_at(beats);
         }
         if let Some((idx, drop_lane_rect)) = drop_target {
             if let Some(payload) = self.dragging.take() {

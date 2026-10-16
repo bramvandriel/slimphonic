@@ -134,50 +134,106 @@ impl SlimphonicApp {
     pub(crate) fn toggle_playback(&mut self) {
         // The transport and a clip preview never run at once.
         self.stop_clip_preview();
-        if let Some(audio) = &self.audio {
-            if self.playing || audio.is_counting_in() {
-                self.pause_transport();
-            } else if self.metronome_enabled {
-                // One bar of audible click before the song (and any armed
-                // Recording track) actually starts -- see `AudioEngine::
-                // start_count_in`; `update()`'s own `take_count_in_
-                // finished` poll is what flips `playing` once it's done.
-                audio.start_count_in();
-            } else {
-                audio.set_playing(true);
-                self.playing = true;
-            }
+        let Some(audio) = &self.audio else { return };
+        if self.playing || audio.is_counting_in() {
+            self.pause_transport();
+        } else if self.metronome_enabled {
+            // One bar of audible click before the song (and any armed
+            // Recording track) actually starts -- see `AudioEngine::
+            // start_count_in`; `update()`'s own `take_count_in_finished`
+            // poll calls `begin_playing` once it's done.
+            audio.start_count_in();
+            self.transport_start.play_or_pause();
+        } else {
+            self.begin_playing();
         }
     }
 
+    /// Starts the engine playing from the playhead. A take that starts on
+    /// this play raises the engine's recording flag first, so not even the
+    /// first block wraps at the loop range (`schedule::wrap_plan`'s no-wrap).
+    pub(crate) fn begin_playing(&mut self) {
+        self.raise_recording_if_takes_start(true);
+        let Some(audio) = &self.audio else { return };
+        audio.set_playing(true);
+        self.playing = true;
+        self.transport_start.play_or_pause();
+    }
+
+    /// Pushes the song end and the loop range to the engine; once a frame.
+    pub(crate) fn push_song_loop(&self, audio: &audio::AudioEngine) {
+        let song_end = self.loop_length_beats();
+        audio.set_song_end_beats(song_end);
+        let (start, end) = self.song_loop.engine_range(song_end);
+        audio.set_loop_range(start, end);
+    }
+
+    /// The Tracks pane's reach in bars beyond its fixed minimum: the
+    /// song's content, the loop range's end and, while a take runs (the
+    /// transport plays on past the song end then), the playhead.
+    pub(crate) fn timeline_reach_bars(&self) -> f32 {
+        let bar = self.bar_beats();
+        let mut reach = self.loop_length_bars();
+        if let Some(range) = self.song_loop.range {
+            reach = reach.max((range.end() / bar).ceil());
+        }
+        if self.take_running() {
+            reach = reach.max((self.playhead_beats / bar).ceil());
+        }
+        reach
+    }
+
     /// The top bar's Stop, available playing or not: ends a clip preview,
-    /// releases every note a MIDI device still holds, stops and rewinds the
-    /// song, and silences the engine (`AudioEngine::panic`: every
-    /// instrument reset and sent All Sound Off / All Notes Off on all 16
-    /// channels, every effect reset, the Browser's preview stopped).
+    /// releases every note a MIDI device still holds, stops the song and
+    /// silences the engine (`AudioEngine::panic`: every instrument reset
+    /// and sent All Sound Off / All Notes Off on all 16 channels, every
+    /// effect reset, the Browser's preview stopped). The first Stop returns
+    /// the playhead to the start position, a second one (already there)
+    /// takes both to the song start (`TransportStart::stop`).
     pub(crate) fn stop_all(&mut self) {
         self.stop_clip_preview();
         self.midi.release_held_notes();
-        self.stop_transport();
+        let at = self.transport_start.stop();
+        self.stop_transport_at(at);
         if let Some(audio) = &self.audio {
             audio.panic();
         }
     }
 
-    /// Stops and rewinds to the song start. Stop hard-resets every
+    /// Stops with the playhead on `beat`. Stop hard-resets every
     /// instrument, release tails included, and cancels a count-in in
-    /// progress too (see `AudioEngine::stop`).
-    fn stop_transport(&mut self) {
-        let Some(audio) = &self.audio else { return };
-        audio.stop();
+    /// progress too (see `AudioEngine::stop_at`). Holds no Stop rule of
+    /// its own: `stop_all` decides where.
+    fn stop_transport_at(&mut self, beat: f32) {
+        if let Some(audio) = &self.audio {
+            audio.stop_at(beat);
+        }
         self.playing = false;
-        self.playhead_beats = 0.0;
+        self.playhead_beats = beat;
         // Snap every VU meter dark immediately.
         for track in &mut self.tracks {
             track.vu_peak_hold_l.reset();
             track.vu_peak_hold_r.reset();
         }
         self.master_meters.reset_vu();
+    }
+
+    /// Stops a playing song for a clip preview: a Stop, so the playhead
+    /// returns to the start position.
+    pub(crate) fn stop_song_for_preview(&mut self) {
+        if self.playing {
+            let at = self.transport_start.stop();
+            self.stop_transport_at(at);
+        }
+    }
+
+    /// The transport after New or Open: stopped, the start position the
+    /// project's range start, else the song start.
+    pub(crate) fn reset_transport_for_project(&mut self) {
+        self.stop_clip_preview();
+        self.loop_range_edit_before = None;
+        self.transport_start = crate::loop_range::TransportStart::for_project(self.song_loop.range);
+        self.stop_transport_at(self.transport_start.start_beat);
     }
 
     /// Plays at once, with no count-in (an external clock's Start or
@@ -188,32 +244,26 @@ impl SlimphonicApp {
         let Some(audio) = &self.audio else { return };
         if audio.is_counting_in() {
             let at = from_beat.unwrap_or_else(|| audio.playhead_beats());
-            audio.stop();
-            audio.seek(at);
+            audio.stop_at(at);
             self.playhead_beats = at;
         } else if let Some(at) = from_beat {
             audio.seek(at);
             self.playhead_beats = at;
         }
-        audio.set_playing(true);
-        self.playing = true;
+        self.begin_playing();
     }
 
     /// Stops where the playhead is (Pause, and an external clock's Stop,
-    /// which a Continue then resumes from), instead of rewinding like the
-    /// Stop button.
+    /// which a Continue then resumes from), instead of returning to the
+    /// start position like the Stop button. The start position stays.
     pub(crate) fn pause_transport(&mut self) {
         let Some(audio) = &self.audio else { return };
         if !(self.playing || audio.is_counting_in()) {
             return;
         }
         let at = audio.playhead_beats();
-        self.stop_transport();
-        if let Some(audio) = &self.audio {
-            // Replaces the rewind `stop` posted: one pending position.
-            audio.seek(at);
-        }
-        self.playhead_beats = at;
+        self.stop_transport_at(at);
+        self.transport_start.play_or_pause();
     }
 
     /// Moves the playhead to `beat`, playing or not.
@@ -223,6 +273,66 @@ impl SlimphonicApp {
         self.playhead_beats = beat;
     }
 
+    /// A click on the Tracks pane's ruler at `beat` (unsnapped): the start
+    /// position and the playhead go there (`TransportStart::click`).
+    pub(crate) fn click_ruler_at(&mut self, beat: f32) {
+        let at = self.transport_start.click(beat, self.playing);
+        self.seek_transport(at);
+    }
+}
+
+/// Loop range edits, one undo step per gesture.
+// The ruler's gestures call these once they exist.
+#[allow(dead_code)]
+impl SlimphonicApp {
+    /// The start of a range gesture on the ruler (create, either edge,
+    /// move): one undo checkpoint, retracted by `end_loop_range_edit` when
+    /// the gesture changed nothing (a click).
+    pub(crate) fn begin_loop_range_edit(&mut self) {
+        self.push_app_undo();
+        self.loop_range_edit_before = Some(self.song_loop.range);
+    }
+
+    /// The range as the gesture has it this frame. The start position goes
+    /// to its start, and the playhead too while the song isn't playing,
+    /// seeking only when that moved something (`TransportStart::
+    /// range_changed`).
+    pub(crate) fn apply_loop_range_edit(&mut self, range: crate::loop_range::LoopRange) {
+        let prev_start = self.song_loop.range.map(|r| r.start());
+        self.song_loop.range = Some(range);
+        if let Some(at) = self
+            .transport_start
+            .range_changed(prev_start, range, self.playing)
+        {
+            self.seek_transport(at);
+        }
+    }
+
+    /// The end of a range gesture: a gesture that left the range as it
+    /// was takes its checkpoint back. Returns whether the range changed.
+    pub(crate) fn end_loop_range_edit(&mut self) -> bool {
+        let Some(before) = self.loop_range_edit_before.take() else {
+            return false;
+        };
+        let changed = before != self.song_loop.range;
+        if !changed {
+            self.cancel_pending_undo();
+        }
+        changed
+    }
+
+    /// Removes the range (right-click), one undo step. The start position
+    /// and the playhead stay where they are.
+    pub(crate) fn remove_loop_range(&mut self) {
+        if self.song_loop.range.is_none() {
+            return;
+        }
+        self.push_app_undo();
+        self.song_loop.range = None;
+    }
+}
+
+impl SlimphonicApp {
     /// Tells the user, via `status_message`, when the audio thread isn't
     /// real-time and when a real-time thread overran its `RLIMIT_RTTIME`
     /// (see `realtime_status_message`).
@@ -568,5 +678,120 @@ mod stop_tests {
         assert!(!app.playing);
         assert!(driver.pump(512));
         assert_eq!(app.audio.as_ref().unwrap().playhead_beats(), 0.0);
+    }
+
+    fn app_on_fake() -> (SlimphonicApp, crate::audio_backend::fake::FakeDriver) {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        (
+            SlimphonicApp::new(egui::Context::default(), Some(engine), None),
+            driver,
+        )
+    }
+
+    fn engine_playhead(app: &SlimphonicApp) -> f32 {
+        app.audio.as_ref().unwrap().playhead_beats()
+    }
+
+    /// Pause keeps the playhead and the start position; the first Stop
+    /// returns to the start position, the second to the song start.
+    #[test]
+    fn pause_then_stop_then_stop() {
+        let (mut app, driver) = app_on_fake();
+        app.click_ruler_at(2.0);
+        assert!(driver.pump(512));
+        assert_eq!(engine_playhead(&app), 2.0);
+        app.toggle_playback();
+        for _ in 0..10 {
+            assert!(driver.pump(512));
+        }
+        app.toggle_playback();
+        assert!(driver.pump(512));
+        let paused_at = engine_playhead(&app);
+        assert!(paused_at > 2.0, "{paused_at}");
+        assert_eq!(app.transport_start.start_beat, 2.0);
+        app.stop_all();
+        assert!(driver.pump(512));
+        assert_eq!(engine_playhead(&app), 2.0, "first Stop: the start position");
+        assert_eq!(app.playhead_beats, 2.0);
+        app.stop_all();
+        assert!(driver.pump(512));
+        assert_eq!(engine_playhead(&app), 0.0, "second Stop: the song start");
+        assert_eq!(app.transport_start.start_beat, 0.0);
+    }
+
+    /// Stop during a count-in cancels it at the start position; a second
+    /// Stop goes to the song start.
+    #[test]
+    fn stop_during_a_count_in() {
+        let (mut app, driver) = app_on_fake();
+        app.metronome_enabled = true;
+        app.click_ruler_at(3.0);
+        app.toggle_playback();
+        assert!(app.audio.as_ref().unwrap().is_counting_in());
+        for _ in 0..4 {
+            assert!(driver.pump(512));
+        }
+        app.stop_all();
+        assert!(!app.audio.as_ref().unwrap().is_counting_in());
+        assert!(!app.playing);
+        assert!(driver.pump(512));
+        assert_eq!(engine_playhead(&app), 3.0);
+        app.stop_all();
+        assert!(driver.pump(512));
+        assert_eq!(engine_playhead(&app), 0.0);
+    }
+
+    /// A clip preview started while the song plays stops it like Stop
+    /// does: back to the start position, so the next Stop goes to 0.
+    #[test]
+    fn a_clip_preview_started_while_playing_stops_at_the_start_position() {
+        let (mut app, driver) = app_on_fake();
+        app.click_ruler_at(1.5);
+        app.toggle_playback();
+        for _ in 0..10 {
+            assert!(driver.pump(512));
+        }
+        // No such clip: the song stops all the same, no preview starts.
+        app.start_clip_preview(u64::MAX);
+        assert!(!app.playing);
+        assert!(app.clip_preview.is_none());
+        assert!(driver.pump(512));
+        assert_eq!(engine_playhead(&app), 1.5);
+        assert_eq!(app.playhead_beats, 1.5);
+        app.stop_all();
+        assert!(driver.pump(512));
+        assert_eq!(engine_playhead(&app), 0.0);
+    }
+
+    /// A range edit while stopped moves the start position and the
+    /// playhead to its start; removing it leaves both.
+    #[test]
+    fn a_range_edit_moves_the_start_position_and_removal_keeps_it() {
+        let (mut app, driver) = app_on_fake();
+        let range = |s, e| crate::loop_range::LoopRange::new(s, e).unwrap();
+        app.begin_loop_range_edit();
+        app.apply_loop_range_edit(range(4.0, 8.0));
+        assert!(app.end_loop_range_edit());
+        assert!(driver.pump(512));
+        assert_eq!(engine_playhead(&app), 4.0);
+        assert_eq!(app.transport_start.start_beat, 4.0);
+        app.remove_loop_range();
+        assert_eq!(app.song_loop.range, None);
+        assert_eq!(app.transport_start.start_beat, 4.0);
+        assert!(driver.pump(512));
+        assert_eq!(engine_playhead(&app), 4.0);
+    }
+
+    /// The Tracks pane reaches the range end, and the playhead only while
+    /// a take runs.
+    #[test]
+    fn the_timeline_reaches_the_range_end() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        assert_eq!(app.timeline_reach_bars(), 1.0);
+        app.song_loop.range = crate::loop_range::LoopRange::new(8.0, 21.0);
+        assert_eq!(app.timeline_reach_bars(), 6.0);
+        app.playhead_beats = 100.0;
+        assert_eq!(app.timeline_reach_bars(), 6.0, "no take running");
     }
 }

@@ -21,6 +21,8 @@ pub(crate) struct DirtySnapshot {
     time_sig_den: u32,
     grid_division: u32,
     snap_enabled: bool,
+    /// The loop range's `(start, end)`; `enabled` isn't saved.
+    loop_range: Option<(f32, f32)>,
     master_volume: f32,
     master_pan: f32,
     midi_library: Vec<MidiClipSnapshot>,
@@ -77,6 +79,9 @@ pub(crate) struct AppSnapshot {
     /// Restored with the tracks, so undoing a multi-track edit brings
     /// back what was selected too.
     selection: crate::Selection,
+    /// The song's loop range. Restoring it leaves the start position
+    /// where it is (transport state).
+    loop_range: Option<crate::loop_range::LoopRange>,
 }
 
 struct TrackSnap {
@@ -210,6 +215,7 @@ impl SlimphonicApp {
             sample_library: self.sample_library.clone(),
             automation_library: self.automation_library.clone(),
             selection: self.selection.clone(),
+            loop_range: self.song_loop.range,
         }
     }
 
@@ -322,6 +328,7 @@ impl SlimphonicApp {
     /// their whole state on `outgoing` (the entry for the other stack), so
     /// the reverse step restores them fully.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
+        self.song_loop.range = snapshot.loop_range;
         let mut old_tracks: HashMap<u64, Track> =
             self.tracks.drain(..).map(|t| (t.id, t)).collect();
         let mut stash_outgoing = |id: u64, state: Option<SavedPluginState>| {
@@ -569,6 +576,7 @@ impl SlimphonicApp {
             time_sig_den: self.time_sig_den,
             grid_division: self.grid_division,
             snap_enabled: self.snap_enabled,
+            loop_range: self.song_loop.range.map(|r| (r.start(), r.end())),
             master_volume: self.master_volume,
             master_pan: self.master_pan,
             midi_library: self
@@ -817,6 +825,80 @@ mod height_undo_tests {
         assert_eq!(app.dirty_fingerprint(), clean);
         app.redo();
         assert_eq!(heights(&app), after);
+    }
+}
+
+#[cfg(test)]
+mod loop_range_undo_tests {
+    use crate::loop_range::LoopRange;
+    use crate::SlimphonicApp;
+    use eframe::egui;
+
+    fn range(start: f32, end: f32) -> Option<LoopRange> {
+        LoopRange::new(start, end)
+    }
+
+    /// One gesture: a checkpoint at its start, the range as it ends.
+    fn gesture(app: &mut SlimphonicApp, to: Option<LoopRange>) -> bool {
+        app.begin_loop_range_edit();
+        if let Some(r) = to {
+            app.apply_loop_range_edit(r);
+        }
+        app.end_loop_range_edit()
+    }
+
+    /// Create, resize, move and remove are one undo step each; undo and
+    /// redo walk them both ways and never move the start position.
+    #[test]
+    fn range_edits_undo_and_redo_one_gesture_at_a_time() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        assert!(gesture(&mut app, range(4.0, 8.0)), "create");
+        assert!(gesture(&mut app, range(4.0, 10.0)), "resize");
+        assert!(gesture(&mut app, range(6.0, 12.0)), "move");
+        app.remove_loop_range();
+        assert_eq!(app.app_undo_stack.len(), 4);
+        let start = app.transport_start.start_beat;
+        assert_eq!(start, 6.0);
+
+        let states = [range(6.0, 12.0), range(4.0, 10.0), range(4.0, 8.0), None];
+        for expected in states {
+            app.undo();
+            assert_eq!(app.song_loop.range, expected);
+            assert_eq!(app.transport_start.start_beat, start);
+        }
+        for expected in [range(4.0, 8.0), range(4.0, 10.0), range(6.0, 12.0), None] {
+            app.redo();
+            assert_eq!(app.song_loop.range, expected);
+        }
+        assert_eq!(app.transport_start.start_beat, start);
+    }
+
+    /// A gesture that changes nothing (a click) leaves no undo step, and a
+    /// removal with no range neither.
+    #[test]
+    fn a_gesture_that_changes_nothing_leaves_no_undo_step() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        assert!(!gesture(&mut app, None));
+        app.remove_loop_range();
+        assert!(app.app_undo_stack.is_empty());
+        assert!(gesture(&mut app, range(4.0, 8.0)));
+        assert!(!gesture(&mut app, range(4.0, 8.0)), "dragged back");
+        assert_eq!(app.app_undo_stack.len(), 1);
+    }
+
+    /// The range is saved work: moving it changes the fingerprint, and
+    /// moving it back restores it.
+    #[test]
+    fn moving_the_range_is_unsaved_work() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        gesture(&mut app, range(4.0, 8.0));
+        let before = app.dirty_fingerprint();
+        gesture(&mut app, range(5.0, 9.0));
+        assert_ne!(app.dirty_fingerprint(), before);
+        gesture(&mut app, range(4.0, 8.0));
+        assert_eq!(app.dirty_fingerprint(), before);
+        app.remove_loop_range();
+        assert_ne!(app.dirty_fingerprint(), before);
     }
 }
 

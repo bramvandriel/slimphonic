@@ -24,6 +24,9 @@ pub struct ProjectFile {
     pub time_sig_den: u32,
     pub grid_division: u32,
     pub snap_enabled: bool,
+    /// The song's loop range, `null` without one (`loop_range::LoopRange`;
+    /// validated on load). Whether it is on isn't saved.
+    pub loop_range: Option<LoopRangeData>,
     pub master_volume: f32,
     pub master_pan: f32,
     /// Every named MIDI clip in the project's shared library, independent
@@ -38,6 +41,13 @@ pub struct ProjectFile {
     /// `TrackData::effects` for the per-track equivalent.
     pub master_effects: Vec<EffectSlotData>,
     pub tracks: Vec<TrackData>,
+}
+
+/// The loop range `[start, end)` in song beats.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct LoopRangeData {
+    pub start: f32,
+    pub end: f32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -713,6 +723,10 @@ mod tests {
             time_sig_den: 4,
             grid_division: 16,
             snap_enabled: false,
+            loop_range: Some(LoopRangeData {
+                start: 4.0,
+                end: 12.0,
+            }),
             master_volume: 90.0,
             master_pan: 55.0,
             midi_library: vec![MidiLibraryData {
@@ -880,6 +894,13 @@ mod tests {
         let read_back = read(&dir).unwrap();
         assert_eq!(read_back.project_name, "Test Song");
         assert_eq!(read_back.time_sig_num, 3);
+        assert_eq!(
+            read_back.loop_range,
+            Some(LoopRangeData {
+                start: 4.0,
+                end: 12.0
+            })
+        );
         assert_eq!(read_back.midi_library.len(), 1);
         assert_eq!(read_back.midi_library[0].name, "Bass Loop");
         assert_eq!(read_back.midi_library[0].automation_lanes.len(), 1);

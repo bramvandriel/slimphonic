@@ -276,7 +276,7 @@ fn notes_and_resets(calls: &Mutex<Vec<Spied>>) -> Vec<Spied> {
         .collect()
 }
 
-/// A Stop (as `AudioEngine::stop` does it: transport stopped, playhead
+/// A Stop (as `AudioEngine::stop_at` does it: transport stopped, playhead
 /// back to 0, generation bumped) resets on the audio thread in the next
 /// block: one `reset`, a note-off for every sounding pitch (clip notes
 /// and a held live key), every deadline cleared. Playing again from 0

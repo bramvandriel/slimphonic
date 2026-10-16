@@ -562,11 +562,6 @@ impl AudioEngine {
         self.shared.playing.load(Ordering::Relaxed)
     }
 
-    /// Stops the transport with the playhead at the song start.
-    pub fn stop(&self) {
-        self.stop_at(0.0);
-    }
-
     /// Stops the transport and puts the playhead on `beats` (the start
     /// position), resetting every instrument.
     pub fn stop_at(&self, beats: f32) {
@@ -1579,7 +1574,7 @@ fn begin_block(
     };
     routing_scratch.prev_block_start_ns = block_start_ns;
     // Loaded before `playing`, with Acquire pairing with the Release
-    // `fetch_add` at the end of `AudioEngine::stop`: stop stores `playing =
+    // `fetch_add` at the end of `AudioEngine::stop_at`: stop stores `playing =
     // false` first, so a block that sees the new generation also sees the
     // transport stopped and never schedules notes in the block it resets.
     let reset_generation = reset_generation.load(Ordering::Acquire);

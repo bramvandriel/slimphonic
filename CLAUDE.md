@@ -494,7 +494,7 @@ Three layers, cleanly separated:
      tempo change rescales it (and every frozen note-off deadline) at
      the next block, keeping the beat position (`begin_block`).
      `AudioEngine::stop_at(beats)` stops with the playhead on a start
-     position (`stop()` is `stop_at(0.0)`).
+     position; every caller names where.
    - **The loop wraps to a range, at its exact frame.** The GUI pushes
      the song end (`set_song_end_beats`) and the loop range
      (`set_loop_range`: both ends packed in one `AtomicU64`,
@@ -591,8 +591,25 @@ Three layers, cleanly separated:
      below its parent, or a free last child of a Group): each worked out
      by `track_hierarchy`'s and `routing_graph::membership_routes`' pure
      functions first, then applied whole as one undo step.
-   - `app_transport.rs` — the main song transport: play/stop, the
-     audio-callback watchdog, song/loop-length helpers.
+   - `app_transport.rs` — the main song transport: play/pause/stop, the
+     audio-callback watchdog, song/loop-length helpers, and the song's
+     loop range (`SlimphonicApp::song_loop`, pushed every frame by
+     `push_song_loop`) with the start position (`transport_start`,
+     `loop_range::TransportStart`: transport state, not saved, not
+     undoable). Play always plays from the playhead (`begin_playing`,
+     which first raises the engine's recording flag when a take will
+     start, so not even the first block wraps; punch-ins raise it the
+     same way, `update_recording` lowers it once no take runs); Pause
+     keeps the playhead and the start position; the two-stage Stop lives
+     in `stop_all` alone (first to the start position, a second to the
+     song start), so Pause, an external clock's Stop and a clip preview's
+     stop (to the start position) never reset it. A ruler click is
+     `click_ruler_at`; range gestures go through `begin_loop_range_edit`
+     / `apply_loop_range_edit` / `end_loop_range_edit` (one undo step,
+     retracted if nothing changed; the start position, and the playhead
+     while not playing, follow the range start) and `remove_loop_range`.
+     New and Open leave the transport stopped at the loaded range's
+     start, else 0.
    - `app_midi_sync.rs` — external MIDI clock sync (the BPM field's
      right-click menu): switching mode/port, and applying a followed
      clock's tempo and Start/Continue/Stop/Song Position through the
@@ -617,8 +634,10 @@ Three layers, cleanly separated:
      tracks by id and keeps every surviving track's live instrument,
      effect chain and editor state; only an added, removed or swapped
      instrument is built or torn down (a swapped-out plugin's full state
-     is stashed on that undo entry). Neither undo nor project open ever
-     opens an editor: only a user's pick does (`open_editor_after_pick`).
+     is stashed on that undo entry). The loop range is part of a
+     snapshot; restoring it leaves the start position alone. Neither undo
+     nor project open ever opens an editor: only a user's pick does
+     (`open_editor_after_pick`).
      App undo never changes a kept plugin's parameters: those belong to
      each instrument/effect editor window's own undo (`param_undo.rs`,
      one `EditHistory` per window, one entry per gesture over the edits
@@ -867,6 +886,10 @@ The Sampler needs none (its file is the host's `sample_path`, sent as raw
 PCM), and VST3 has no such mechanism. Positions are stored in engine beats
 (quarters), so a meter change never moves anything; the time signature is
 checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).
+The loop range (`loop_range`, `null` without one; whether it is on isn't
+saved) is validated like one made on the ruler (`LoopRange::new`): one
+that isn't finite, starts before 0, ends at or before its start or is
+too short is dropped with a warning.
 The on-disk
 schema (`TrackData`, `MidiInstanceData`, `InstrumentData`, ...) is
 hand-written and explicitly field-mapped to/from the runtime session

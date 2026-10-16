@@ -141,8 +141,9 @@ impl SlimphonicApp {
                     if ui
                         .add_sized(transport_button_size, egui::Button::new(icons::STOP))
                         .on_hover_text(
-                            "Stop: rewinds to the start and silences every instrument \
-                             and effect (all notes off)",
+                            "Stop: back to the start position (a second Stop: to the \
+                             song start) and silences every instrument and effect \
+                             (all notes off)",
                         )
                         .clicked()
                     {
@@ -161,7 +162,7 @@ impl SlimphonicApp {
                     )
                     .clicked()
                     {
-                        self.recording = !self.recording;
+                        self.toggle_record_button();
                     }
                     // "♩" (a quarter note, the standard tempo-marking glyph
                     // — "♩ = 120" — rather than a generic music note): a

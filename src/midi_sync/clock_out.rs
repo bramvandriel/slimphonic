@@ -508,7 +508,7 @@ mod tests {
         t.playing = true;
         t.run(4, 256);
         t.playing = false;
-        // What `AudioEngine::stop` does: stop and rewind in one go.
+        // What `AudioEngine::stop_at` does: stop and rewind in one go.
         t.seek = Some(0);
         assert_eq!(t.block(256), vec![(1024, Stop), (1024, SongPosition(0))]);
         assert_eq!(t.block(256), vec![], "nothing while stopped");

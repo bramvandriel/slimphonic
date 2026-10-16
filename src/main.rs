@@ -1024,6 +1024,15 @@ struct SlimphonicApp {
     /// state.
     metronome_enabled: bool,
     playhead_beats: f32,
+    /// The song's loop range (`loop_range.rs`): saved, undoable, pushed
+    /// to the engine every frame.
+    song_loop: loop_range::SongLoop,
+    /// Where Play starts and Stop returns (transport state: not saved,
+    /// not undoable).
+    transport_start: loop_range::TransportStart,
+    /// The range as it was when the current range gesture began
+    /// (`begin_loop_range_edit`), `None` outside one.
+    loop_range_edit_before: Option<Option<loop_range::LoopRange>>,
 
     tracks: Vec<Track>,
     next_track_id: u64,
@@ -1370,6 +1379,9 @@ impl SlimphonicApp {
             recording: false,
             metronome_enabled: false,
             playhead_beats: 0.0,
+            song_loop: loop_range::SongLoop::default(),
+            transport_start: loop_range::TransportStart::default(),
+            loop_range_edit_before: None,
             tracks: Vec::new(),
             next_track_id: 0,
             next_automation_instance_id: 0,
@@ -1697,22 +1709,25 @@ impl eframe::App for SlimphonicApp {
             audio.set_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);
-            let song_end = self.loop_length_beats();
-            audio.set_song_end_beats(song_end);
-            // No loop range state yet: the whole song.
-            audio.set_loop_range(0.0, song_end);
+            self.push_song_loop(audio);
             audio.set_automation_tracks(self.resolve_automation_tracks());
             audio.set_midi_automation(self.resolve_midi_automation());
             audio.set_master_volume(self.master_volume);
             audio.set_master_pan(self.master_pan);
             audio.set_metronome_enabled(self.metronome_enabled);
-            // A count-in (see `toggle_playback`/`start_transport_for_
-            // recording`) just finished its one bar: start playback for
-            // real now, the same way either of those would have if the
-            // metronome hadn't gated them.
-            if audio.take_count_in_finished() {
-                audio.set_playing(true);
-            }
+        }
+        // A count-in (see `toggle_playback`/`start_transport_for_
+        // recording`) just finished its one bar: start playback for real
+        // now, the same way either of those would have if the metronome
+        // hadn't gated them.
+        if self
+            .audio
+            .as_ref()
+            .is_some_and(|a| a.take_count_in_finished())
+        {
+            self.begin_playing();
+        }
+        if let Some(audio) = &self.audio {
             self.playing = audio.is_playing();
             self.playhead_beats = audio.playhead_beats();
         }
@@ -1991,7 +2006,7 @@ impl eframe::App for SlimphonicApp {
     /// mid-voice segfaulted on exit (Vital).
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(audio) = &self.audio {
-            audio.stop();
+            audio.stop_at(self.transport_start.start_beat);
         }
         self.finish_takes_for_exit();
         self.graceful_shutdown_plugins();

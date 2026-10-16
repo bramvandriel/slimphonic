@@ -241,7 +241,8 @@ fn fold_triangle(centre: egui::Pos2, folded: bool) -> Vec<egui::Pos2> {
 const SCROLL_PAST_SONG_BARS: f32 = 9.0;
 
 /// The Tracks pane's whole scrollable span in bars: at least
-/// [`SCROLL_PAST_SONG_BARS`] past the song's content (`loop_bars`), and
+/// [`SCROLL_PAST_SONG_BARS`] past what the song reaches (`loop_bars`:
+/// `SlimphonicApp::timeline_reach_bars`), and
 /// never less than the fixed minimum span (`song_bars`) plus the usual
 /// overscroll.
 fn tracks_timeline_bars(loop_bars: f32, song_bars: f32) -> f32 {
@@ -2387,7 +2388,8 @@ impl SlimphonicApp {
             // only while hovering this panel.
             let timeline_area = ui.available_rect_before_wrap();
             let beats_per_bar = self.bar_beats();
-            let total_bars = tracks_timeline_bars(self.loop_length_bars(), self.song_length_bars());
+            let total_bars =
+                tracks_timeline_bars(self.timeline_reach_bars(), self.song_length_bars());
             apply_timeline_zoom(
                 ctx,
                 timeline_area,

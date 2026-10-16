@@ -87,3 +87,40 @@ impl SlimphonicApp {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::audio_backend::fake::FakeBackend;
+    use crate::loop_range::LoopRange;
+    use crate::midi_sync::FollowCommand;
+    use crate::SlimphonicApp;
+    use eframe::egui;
+
+    /// A followed clock's Start plays from the song start, as MIDI says,
+    /// then loops the range like any play: no special case. The start
+    /// position stays.
+    #[test]
+    fn a_follow_start_with_a_range_plays_from_0_then_loops_the_range() {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        app.begin_loop_range_edit();
+        app.apply_loop_range_edit(LoopRange::new(1.0, 2.0).unwrap());
+        app.end_loop_range_edit();
+        app.seek_transport(3.0);
+        app.push_song_loop(app.audio.as_ref().unwrap());
+
+        app.apply_follow_command(FollowCommand::Start);
+        assert!(app.playing);
+        assert!(driver.pump(256));
+        let audio = app.audio.as_ref().unwrap();
+        assert!(audio.playhead_beats() < 0.1, "{}", audio.playhead_beats());
+        // 120 BPM: 2 beats are 48 000 frames; 200 blocks are 51 200.
+        for _ in 0..200 {
+            assert!(driver.pump(256));
+        }
+        let at = audio.playhead_beats();
+        assert!((1.0..2.0).contains(&at), "looped in the range: {at}");
+        assert_eq!(app.transport_start.start_beat, 1.0);
+    }
+}

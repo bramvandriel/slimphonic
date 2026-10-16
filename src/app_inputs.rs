@@ -135,6 +135,16 @@ pub(crate) struct PendingFeedbackConfirm {
     message: String,
 }
 
+/// Whether a track armed `arm` records while the transport is `playing`
+/// with the Record button `recording_button`.
+fn wants_take(arm: ArmState, playing: bool, recording_button: bool) -> bool {
+    match arm {
+        ArmState::Off => false,
+        ArmState::WithDaw => playing && recording_button,
+        ArmState::ArmedForPlay | ArmState::RecordNow => playing,
+    }
+}
+
 /// Where a "Record now" arm goes once a frame's recording work is done:
 /// back to `Off` once the transport is stopped (no count-in either) and
 /// no take is running any more, so it records the take it asked for and
@@ -474,6 +484,10 @@ impl SlimphonicApp {
         {
             binding.arm = arm;
         }
+        // Armed while playing: a punch-in.
+        if self.playing {
+            self.raise_recording_if_takes_start(true);
+        }
     }
 
     /// "Record now": arms `track_idx` for one take and always starts the
@@ -501,10 +515,44 @@ impl SlimphonicApp {
             }
             if self.metronome_enabled {
                 audio.start_count_in();
+                self.transport_start.play_or_pause();
             } else {
-                audio.set_playing(true);
-                self.playing = true;
+                self.begin_playing();
             }
+        }
+    }
+
+    /// Whether a take runs (not yet stopping) on any track: the transport
+    /// doesn't loop then.
+    pub(crate) fn take_running(&self) -> bool {
+        self.active_takes.values().any(|take| take.stop.is_none())
+    }
+
+    /// Raises the engine's recording flag when a take will start with the
+    /// transport `playing`, before the block that starts it plays, so the
+    /// song can't wrap at the loop range first. `update_recording` lowers
+    /// it again once the last take stops (or none started after all).
+    pub(crate) fn raise_recording_if_takes_start(&self, playing: bool) {
+        let Some(audio) = &self.audio else { return };
+        let starts = self.tracks.iter().any(|track| {
+            track
+                .audio_input
+                .as_ref()
+                .is_some_and(|b| wants_take(b.arm, playing, self.recording))
+                && track.track.input_capture().is_some()
+                && !self.takes_held_off.contains(&track.id)
+        });
+        if starts {
+            audio.set_recording(true);
+        }
+    }
+
+    /// The top bar's Record button. Pressed while playing it is a
+    /// punch-in: the flag goes up before the take starts.
+    pub(crate) fn toggle_record_button(&mut self) {
+        self.recording = !self.recording;
+        if self.playing {
+            self.raise_recording_if_takes_start(true);
         }
     }
 
@@ -536,11 +584,7 @@ impl SlimphonicApp {
             let Some(binding) = &track.audio_input else {
                 continue;
             };
-            let wants = match binding.arm {
-                ArmState::Off => false,
-                ArmState::WithDaw => playing && recording_button,
-                ArmState::ArmedForPlay | ArmState::RecordNow => playing,
-            };
+            let wants = wants_take(binding.arm, playing, recording_button);
             // A stopping take finishes first: a new one on this track
             // starts on a later frame, once the old writer is done with
             // the ring.
@@ -599,7 +643,7 @@ impl SlimphonicApp {
         // Every way a take ends (Stop, disarm, a failed writer, a lost
         // device) leaves it stopping or gone, so one pass here covers them.
         if let Some(audio) = &self.audio {
-            audio.set_recording(self.active_takes.values().any(|take| take.stop.is_none()));
+            audio.set_recording(self.take_running());
         }
     }
 

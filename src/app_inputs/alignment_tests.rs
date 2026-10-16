@@ -639,3 +639,60 @@ fn the_engine_s_record_flag_is_set_during_a_take_and_clear_after() {
     rig.stop();
     assert!(!rig.engine().is_recording(), "the take ended");
 }
+
+/// Sets the loop range `[start, end)` beats as a ruler gesture would and
+/// pushes it to the engine, as `update()` does every frame.
+fn set_range(rig: &mut Rig, start: f32, end: f32) {
+    rig.app.begin_loop_range_edit();
+    rig.app
+        .apply_loop_range_edit(crate::loop_range::LoopRange::new(start, end).unwrap());
+    rig.app.end_loop_range_edit();
+    rig.app.push_song_loop(rig.app.audio.as_ref().unwrap());
+}
+
+/// An armed track and Play just before the range end: the recording
+/// flag is up before the first block, so even that block doesn't wrap,
+/// though the take itself starts only at the next GUI frame.
+#[test]
+fn a_take_started_just_before_the_range_end_does_not_wrap() {
+    let mut rig = Rig::new("range play", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    set_range(&mut rig, 1.0, 2.0);
+    // 200 frames before the range end (24 000 frames a beat): inside the
+    // first block.
+    rig.app.seek_transport(2.0 - 200.0 / 24_000.0);
+    rig.app.recording = true;
+    rig.app.toggle_playback();
+    assert!(rig.engine().is_recording(), "up before the first block");
+    rig.advance(4);
+    let at = rig.engine().playhead_beats();
+    assert!(at > 2.0, "played on past the range end: {at}");
+    assert_eq!(rig.app.active_takes.len(), 1);
+    rig.stop();
+    rig.take(track);
+}
+
+/// Disarmed while playing past the song end, the transport loops again:
+/// the next block jumps to the range start.
+#[test]
+fn a_disarm_past_the_song_end_jumps_to_the_range_start() {
+    let mut rig = Rig::new("range disarm", vec![m4()]);
+    let track = rig.add_track("m4", 1);
+    set_range(&mut rig, 1.0, 2.0);
+    // The song is one empty bar: it ends at beat 4.
+    rig.app.seek_transport(3.9);
+    rig.app.recording = true;
+    rig.app.toggle_playback();
+    rig.advance(20);
+    let at = rig.engine().playhead_beats();
+    assert!(at > 4.0, "past the song end while recording: {at}");
+    let idx = rig.app.tracks.iter().position(|t| t.id == track).unwrap();
+    rig.app.set_track_arm(idx, ArmState::Off);
+    rig.advance(1);
+    assert!(!rig.engine().is_recording(), "the take is stopping");
+    rig.advance(1);
+    let at = rig.engine().playhead_beats();
+    assert!((1.0..1.1).contains(&at), "back in the range: {at}");
+    rig.stop();
+    rig.take(track);
+}

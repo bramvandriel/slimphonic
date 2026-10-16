@@ -104,13 +104,7 @@ impl SlimphonicApp {
     /// direction).
     pub(crate) fn start_clip_preview(&mut self, clip_id: u64) {
         self.stop_clip_preview();
-        if self.playing {
-            if let Some(audio) = &self.audio {
-                audio.stop();
-            }
-            self.playing = false;
-            self.playhead_beats = 0.0;
-        }
+        self.stop_song_for_preview();
         let Some(track_id) = self.resolved_preview_track_id(clip_id) else {
             return;
         };
@@ -216,8 +210,7 @@ impl SlimphonicApp {
             audio.seek(start_beat);
             self.playhead_beats = start_beat;
             if !self.playing {
-                audio.set_playing(true);
-                self.playing = true;
+                self.begin_playing();
             }
         }
     }
