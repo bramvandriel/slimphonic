@@ -66,6 +66,8 @@ mod external_window_tests;
 #[cfg(test)]
 pub(crate) mod fake_plugin;
 #[cfg(test)]
+mod ildaeil_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod live_host_ext_tests;

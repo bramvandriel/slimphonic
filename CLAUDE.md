@@ -78,7 +78,15 @@ instead of SDK crates) exist specifically to keep that true.
     `effect`, `instrument`, `main_thread`, `gui`, `restart`) — the primary format;
     every bundled instrument (Sampler, Triadic Synth, Drum Kit, Luthier)
     is itself an ordinary CLAP plugin, not
-    special-cased Rust DSP. Implements notes, per-parameter automation,
+    special-cased Rust DSP. `clap_entry.init` gets the library's own
+    file, as the spec says for Linux, with one named exception
+    (`clap_host/library.rs`'s `init_path`, `INIT_WITH_BUNDLE_DIR`, used
+    by the scan, every load and the `SLIMPHONIC_PROBE` child through
+    `open_library`): Ildaeil's three binaries, lying directly in a
+    `*.clap` bundle directory that holds `carla-bridge-native`, get that
+    directory, since Ildaeil looks for its bundled Carla tools beside the
+    path `init` gets and otherwise falls back to the system's
+    `/usr/lib/carla`. Implements notes, per-parameter automation,
     raw MIDI CC/pitch-bend passthrough, `clap.gui` (a floating-only GUI as its own window, from the wrapper bar's "Plugin window" button; otherwise embedded via
     `embedded_gui.rs`'s own X11 companion window, reparented into the
     wrapper viewport's X11 window on its first frame, found by the
@@ -2527,7 +2535,16 @@ Letters are chronological. **Done** (`plans/done/`):
   system `carla` package (and always for instruments: 1.3 drops plugins
   without an audio input), Zyn's editor stays black and Yoshimi crashes the
   app on teardown. Decided (Bram, 2026-10-16): chapter 2 is not built; LV2
-  plugins are used inside Ildaeil ("no need to automate LV2 plugins"). E9 shipped (2026-10-16): `plugin_source.rs` (see "Plugin
+  plugins are used inside Ildaeil ("no need to automate LV2 plugins").
+  No system Carla needed (Bram chose this over installing `carla`): Ildaeil's
+  binaries get their bundle directory from `clap_entry.init` instead of their
+  own file (`clap_host/library.rs`'s `init_path`, a named exception to the
+  spec), so Ildaeil uses the Carla tools its `Ildaeil.clap/` folder ships,
+  which a Web-tab install places whole; `clap_host/ildaeil_tests.rs`'s
+  ignored `ildaeil_uses_its_own_carla_tools` checks it on the gate's
+  unpacked copy (its own binary path, 247 LV2 plugins listed by its
+  `carla-discovery-native`, no `/usr/lib/carla`). The instrument list stays
+  empty in 1.3 whatever the path. E9 shipped (2026-10-16): `plugin_source.rs` (see "Plugin
   hosting"); the project schema's per-format `InstrumentData`/
   `EffectSlotData` variants became one `PluginData` with a tagged
   `PluginSourceData`. Choices: restoring stays part of loading (not a

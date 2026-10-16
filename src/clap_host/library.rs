@@ -74,8 +74,8 @@ pub(super) fn open_library(path: &std::path::Path) -> Result<Arc<ClapLibrary>, O
         if (*entry).clap_version.major < 1 {
             return Err(OpenError::PreOneZero);
         }
-        let path_c =
-            CString::new(path.to_string_lossy().as_bytes()).map_err(|_| OpenError::PathHasNul)?;
+        let path_c = CString::new(init_path(path).to_string_lossy().as_bytes())
+            .map_err(|_| OpenError::PathHasNul)?;
         if !((*entry).init)(path_c.as_ptr()) {
             return Err(OpenError::InitFailed);
         }
@@ -88,6 +88,37 @@ pub(super) fn open_library(path: &std::path::Path) -> Result<Arc<ClapLibrary>, O
             factory,
         }))
     })
+}
+
+/// The plugins whose `clap_entry.init` gets their bundle directory rather than their own
+/// file, by binary file name. This breaks the CLAP spec on purpose (`entry.h`: on Linux the
+/// path is the DSO's), for Ildaeil alone: DPF keeps the path `init` gets as the bundle path,
+/// and Ildaeil looks there for the Carla tools it ships beside its binaries
+/// (`carla-bridge-native`, `carla-discovery-native`, the bridges). Given its own file it
+/// finds none and falls back to `/usr/lib/carla`, so without the distro's `carla` package
+/// its plugin list stays empty. Only plugins that need it go here; every other plugin,
+/// bundled or not, gets the spec's path.
+const INIT_WITH_BUNDLE_DIR: &[&str] =
+    &["Ildaeil-FX.clap", "Ildaeil-Synth.clap", "Ildaeil-MIDI.clap"];
+
+/// What `clap_entry.init` is given for the library at `path`: the file itself, except for a
+/// binary named in `INIT_WITH_BUNDLE_DIR` lying directly in a `*.clap` bundle directory that
+/// holds `carla-bridge-native` (Ildaeil's layout), which gets that directory. The one place
+/// that decides it: the scan, every load and the `SLIMPHONIC_PROBE` child all enter a
+/// library through `open_library`.
+pub(super) fn init_path(path: &std::path::Path) -> std::path::PathBuf {
+    let named = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| INIT_WITH_BUNDLE_DIR.contains(&n));
+    let bundle = path.parent().filter(|dir| {
+        dir.extension().and_then(|e| e.to_str()) == Some("clap")
+            && dir.join("carla-bridge-native").is_file()
+    });
+    match bundle {
+        Some(dir) if named => dir.to_path_buf(),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// Whether this process already has `path` open. Such a file must never
