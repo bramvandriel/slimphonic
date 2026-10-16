@@ -43,6 +43,11 @@ impl Map for StandardMap {
         self.theta = wrap(self.theta + self.p);
     }
 
+    fn nudge(&mut self, rng: &mut XorShift64Star) {
+        self.theta = wrap(self.theta + 1e-6 * (rng.next_f32() as f64 - 0.5));
+        self.p = wrap(self.p + 1e-6 * (rng.next_f32() as f64 - 0.5));
+    }
+
     fn diverged(&self) -> bool {
         !(self.theta.is_finite() && self.p.is_finite())
     }

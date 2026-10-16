@@ -52,9 +52,8 @@ fn main() {
         for (g, kind) in Kind::ALL.iter().enumerate() {
             for (n, f0) in NOTES.iter().enumerate() {
                 for (i, m) in FREEDOMS.iter().enumerate() {
-                    let mut osc = AnyChaos::new(*kind, FS, 3, cal);
+                    let mut osc = AnyChaos::new(*kind, FS, *m, 3, cal);
                     osc.set_note(*f0);
-                    osc.set_freedom(*m);
                     let ns = time(|| {
                         let (l, r) = osc.next();
                         l + r
@@ -84,7 +83,7 @@ fn main() {
             line += &format!(" {ns:>9.1}");
         }
         for f0 in [110.0, 440.0] {
-            let mut osc = AnyChaos::new(*kind, FS, 9, cal);
+            let mut osc = AnyChaos::new(*kind, FS, 0.0, 9, cal);
             osc.set_note(f0);
             let mono: Vec<f32> = (0..(4.0 * FS) as usize)
                 .map(|_| {

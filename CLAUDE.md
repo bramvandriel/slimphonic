@@ -1193,13 +1193,21 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   EQ panel's curve and the EQ plugin's mini curve both call it.
 - `chaos_osc` — the Triadic Synth's chaos oscillators (`AnyChaos`, by
   value, no allocation). Calibration is `prepare()`'s alone: it returns
-  the `&'static Calibrations` every `AnyChaos::new`/`unstarted` needs, so
-  no generator can calibrate where it is made (the Triadic Synth calls it
-  in `activate`; the panel's scope on first use). A note-on starts its
-  generators with `reset_all`, bit for bit `reset` one by one, but a
-  chord's Duffings settle eight side by side (their 1344-step RK4 settle
-  is latency-bound): 22 µs each, 77 alone (power-saver,
-  `examples/new_cost.rs`). Also the six basic waveforms with their
+  the `&'static Calibrations` every `AnyChaos::new` needs, so no
+  generator can calibrate where it is made (the Triadic Synth calls it in
+  `activate`; the panel's scope on first use; about 135 ms, power-saver).
+  It also stores each generator's starts on its attractor: 256 points
+  spread over a flow's 2000-orbit calibration run (7.38 orbits apart), 256
+  map states each with the 16-point table its iterates filled, and
+  Duffing's 32 per drive level at nine levels over the freedom range (four
+  runs from random points, each settled 48 cycles). A note starts from a
+  seed-chosen one (Duffing's at the level nearest its freedom, so
+  `AnyChaos::new` takes the freedom), nudged by 1e-6, a map at a random
+  point of its cycle: every note differs (Bram), is tuned from its first
+  cycle (the first three cycles read as any later three,
+  `every_generator_is_tuned_from_its_first_cycles`) and costs about
+  0.1 µs (`examples/new_cost.rs`; the per-note Duffing settle it replaced
+  cost 77 µs alone, 22 in a chord). Also the six basic waveforms with their
   skew (`basic.rs`, `waveform_sample`, `Skew` for an oscillator's block);
   their phase wraps use a truncating floor, not `%` (an `fmod` call),
   and give the same bits (tested against the `%` version). Noise's

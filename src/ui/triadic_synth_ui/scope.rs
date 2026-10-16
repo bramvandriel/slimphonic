@@ -105,9 +105,8 @@ pub(super) struct ChaosScope {
 
 impl ChaosScope {
     pub(super) fn new(kind: Kind, freedom: f32) -> Self {
-        let mut osc = AnyChaos::new(kind, FS, SEED, chaos_osc::prepare());
+        let mut osc = AnyChaos::new(kind, FS, freedom as f64, SEED, chaos_osc::prepare());
         osc.set_note(REFERENCE_HZ);
-        osc.set_freedom(freedom as f64);
         let mut scope = Self {
             osc,
             freedom,

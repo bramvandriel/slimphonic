@@ -22,8 +22,10 @@
 //! it as one signal for all its voices; FM into a chaos target (Osc 2)
 //! bends its pitch, +/-2 octaves at full Amount. Each generator is created
 //! on the voice's first render after its note (or a waveform change),
-//! seeded from its own generator (`CHAOS_SEED`), so a render is
-//! deterministic and `reset` restores it. For the basic waveforms Freedom
+//! starting from a seed-chosen point on its attractor that `activate`'s
+//! `chaos_osc::prepare` stored (so every note starts differently, tuned
+//! from its first cycle, for about 0.1 µs), seeded from its own generator
+//! (`CHAOS_SEED`), so a render is deterministic and `reset` restores it. For the basic waveforms Freedom
 //! is a skew (`chaos_osc::basic`); at 0 they are unskewed, bit for bit.
 //! For Noise it is the spectral slope, 1/f^(2·Freedom) in power (white,
 //! pink at 0.5, brown at 1, at one RMS; `chaos_osc::basic::NoiseSlope`),
@@ -661,41 +663,29 @@ impl AudioState {
             chaos[o].is_some()
                 && (osc_levels[o] > 0.0 || (o + 1 < NUM_OSC && mod_type_into[o + 1] != 0))
         });
-        // The generators this block's notes and waveform changes need, in
-        // voice order (the seeds' order), started together: a chord's
-        // Duffings settle side by side (`chaos_osc::reset_all`).
-        if let Some(calibrations) = self.calibrations {
-            let chaos_rng = &mut self.chaos_rng;
-            let fresh = self
-                .voices
-                .iter_mut()
-                .filter(|voice| !voice.env.is_idle())
-                .flat_map(|voice| voice.chaos.iter_mut().enumerate())
-                .filter_map(|(o, slot)| match chaos[o] {
-                    Some(kind)
-                        if chaos_needed[o] && slot.as_ref().map(AnyChaos::kind) != Some(kind) =>
-                    {
-                        let generator = slot.insert(AnyChaos::unstarted(kind, sr, calibrations));
-                        Some((generator, chaos_rng.next_u64()))
-                    }
-                    _ => None,
-                });
-            chaos_osc::reset_all(fresh);
-        }
-
         for voice in &mut self.voices {
             if voice.env.is_idle() {
                 continue;
             }
             let freq = 440.0 * pow2((voice.note as i32 - 69) as f64 / 12.0);
             let osc_dt: [f64; NUM_OSC] = std::array::from_fn(|o| freq * osc_ratio[o] / sr);
+            // A generator this note or a waveform change needs is made here,
+            // seeded in voice order: a copy of a stored start (a tenth of a
+            // microsecond), at its Freedom, which picks Duffing's start.
             for o in 0..NUM_OSC {
                 match chaos[o] {
-                    Some(_) if chaos_needed[o] => {
-                        if let Some(generator) = voice.chaos[o].as_mut() {
+                    Some(kind) if chaos_needed[o] => match &mut voice.chaos[o] {
+                        Some(generator) if generator.kind() == kind => {
                             generator.set_freedom(freedom[o]);
                         }
-                    }
+                        slot => {
+                            if let Some(calibrations) = self.calibrations {
+                                let seed = self.chaos_rng.next_u64();
+                                *slot =
+                                    Some(AnyChaos::new(kind, sr, freedom[o], seed, calibrations));
+                            }
+                        }
+                    },
                     Some(_) => {}
                     None => voice.chaos[o] = None,
                 }

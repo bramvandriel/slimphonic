@@ -5,10 +5,9 @@ use crate::basic::{skewed_sample, waveform_sample};
 const FS: f64 = 48_000.0;
 
 fn render(kind: Kind, f0: f64, m: f64, seed: u64, secs: f64) -> Vec<(f32, f32)> {
-    let mut osc = AnyChaos::new(kind, FS, seed, prepare());
+    let mut osc = AnyChaos::new(kind, FS, m, seed, prepare());
     assert_eq!(osc.kind(), kind);
     osc.set_note(f0);
-    osc.set_freedom(m);
     (0..(secs * FS) as usize).map(|_| osc.next()).collect()
 }
 
@@ -141,62 +140,98 @@ fn a_skewed_block_keeps_no_dc() {
     }
 }
 
-/// Calibration is `prepare`'s alone: making, starting and running every
-/// kind afterwards never calibrates (on the audio thread, that was a
-/// 15-22 ms block at the first Duffing note).
+/// Calibration is `prepare`'s alone: making, starting, restarting and
+/// running every kind afterwards never calibrates (on the audio thread,
+/// that was a 15-22 ms block at the first Duffing note).
 #[test]
 fn only_prepare_calibrates() {
     use std::sync::atomic::Ordering;
     let cal = prepare();
     assert_eq!(CALIBRATIONS_RUN.load(Ordering::Relaxed), 7);
     for kind in Kind::ALL {
-        let mut osc = AnyChaos::new(kind, FS, 4, cal);
-        for _ in 0..1000 {
-            osc.next();
-        }
-        let mut more = [AnyChaos::unstarted(kind, FS, cal); 3];
-        reset_all(more.iter_mut().zip(5..));
-        for o in &mut more {
-            o.next();
+        for m in [0.0, 0.6, 1.0] {
+            let mut osc = AnyChaos::new(kind, FS, m, 4, cal);
+            for seed in 5..8 {
+                for _ in 0..300 {
+                    osc.next();
+                }
+                osc.reset(seed);
+            }
         }
     }
     prepare();
     assert_eq!(CALIBRATIONS_RUN.load(Ordering::Relaxed), 7);
 }
 
-/// `reset_all` is `reset` one by one, bit for bit, also across more than
-/// one batch of side-by-side Duffings and with other kinds between them.
+/// A note starts on the attractor, so it is tuned from its first cycles:
+/// the pitch read over a note's first three cycles is as close to the note
+/// as over three cycles half a second in, across 64 notes (seeds) at two
+/// pitches. Three cycles' read wanders by itself (a chaotic orbit's shape
+/// changes from cycle to cycle, which moves a one-period autocorrelation's
+/// peak by 5-10 cents RMS), so the opening is held to the later windows'
+/// spread, not a fixed figure: no bias, and an RMS within a quarter of
+/// theirs (measured: Duffing 5.1 against 6.0 cents, Chua 9.0/9.3, Lorenz
+/// 10.5/10.1, 512 notes at 110 Hz; the per-note settle this replaced read
+/// 26.6 against 4.4 for Duffing). The long-run pitch is
+/// `every_generator_is_tuned_at_freedom_zero`'s.
 #[test]
-fn reset_all_matches_reset_one_by_one() {
-    let cal = prepare();
-    let kinds: Vec<Kind> = (0..23)
-        .map(|i| {
-            if i % 3 == 2 {
-                Kind::ALL[i % 7]
-            } else {
-                Kind::Duffing
+fn every_generator_is_tuned_from_its_first_cycles() {
+    let mut report = String::new();
+    let mut failed = false;
+    for kind in Kind::ALL {
+        for f0 in [110.0, 440.0] {
+            let window = (3.0 * FS / f0) as usize;
+            let (mut opening, mut later) = (Vec::new(), Vec::new());
+            for seed in 0..64 {
+                let out = render(kind, f0, 0.0, seed, 0.5 + 3.0 / f0);
+                let mono: Vec<f32> = out.iter().map(|&(l, r)| 0.5 * (l + r)).collect();
+                for (reads, from) in [(&mut opening, 0), (&mut later, mono.len() - window)] {
+                    let (period, _) = measure_period(&mono[from..from + window], FS / f0, 1);
+                    reads.push(cents(FS / period, f0));
+                }
             }
-        })
-        .collect();
-    let mut together: Vec<AnyChaos> = kinds
-        .iter()
-        .map(|&k| AnyChaos::unstarted(k, FS, cal))
-        .collect();
-    let seeds = 100u64..;
-    reset_all(together.iter_mut().zip(seeds.clone()));
-    for ((osc, &kind), seed) in together.iter_mut().zip(&kinds).zip(seeds) {
-        let mut alone = AnyChaos::new(kind, FS, seed, cal);
-        for f0 in [110.0, 880.0] {
-            osc.set_note(f0);
-            alone.set_note(f0);
-            for _ in 0..2000 {
-                let (a, b) = (osc.next(), alone.next());
-                assert_eq!(
-                    (a.0.to_bits(), a.1.to_bits()),
-                    (b.0.to_bits(), b.1.to_bits()),
-                    "{kind:?} seed {seed}"
-                );
-            }
+            let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+            let rms = |v: &[f64]| (v.iter().map(|c| c * c).sum::<f64>() / v.len() as f64).sqrt();
+            let (bias, spread) = (mean(&opening), rms(&opening));
+            let (later_bias, later_spread) = (mean(&later), rms(&later));
+            report += &format!(
+                "{kind:?} {f0} Hz: opening {bias:+.1} cents, RMS {spread:.1} \
+                 (later {later_bias:+.1}, RMS {later_spread:.1})\n"
+            );
+            // A bias beyond three standard errors of the mean would be the
+            // start's, not the read's.
+            let standard_error = spread / (opening.len() as f64).sqrt();
+            failed |= bias.abs() > later_bias.abs() + 3.0 * standard_error + 0.5;
+            failed |= spread > 1.25 * later_spread + 1.0;
+        }
+    }
+    println!("{report}");
+    assert!(!failed, "{report}");
+}
+
+/// Seeds start notes at different stored points: 64 seeds give 64
+/// different openings for every generator, and one seed always the same.
+#[test]
+fn seeds_start_notes_at_different_points() {
+    for kind in Kind::ALL {
+        for m in [0.0, 1.0] {
+            // The first millisecond, both channels (a single sample can sit
+            // on the soft clip's flat top for several seeds).
+            let mut openings: Vec<Vec<(u32, u32)>> = (0..64)
+                .map(|seed| {
+                    let out = render(kind, 220.0, m, seed, 0.001);
+                    out.iter()
+                        .map(|(l, r)| (l.to_bits(), r.to_bits()))
+                        .collect()
+                })
+                .collect();
+            assert_eq!(
+                render(kind, 220.0, m, 3, 0.01),
+                render(kind, 220.0, m, 3, 0.01)
+            );
+            openings.sort();
+            openings.dedup();
+            assert_eq!(openings.len(), 64, "{kind:?} at freedom {m}");
         }
     }
 }

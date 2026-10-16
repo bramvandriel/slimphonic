@@ -12,6 +12,10 @@
 //! wave); at 1, every breakpoint every cycle (the raw iterate stream, a
 //! noisy band around SLOTS·f0), and the cycle length then also wanders by
 //! up to ±6 %, driven by the map itself.
+//!
+//! A note starts from one of [`MAP_STARTS`] stored starts (a map state on
+//! the attractor and the full table its last iterates filled), nudged, at
+//! a random point of the cycle, so a reset iterates nothing.
 
 use crate::output::{OutputStage, Stats, StatsAcc};
 use crate::ChaosOsc;
@@ -21,29 +25,87 @@ pub const SLOTS: usize = 16;
 /// Breakpoints replaced per segment at freedom 0 (one per 4 cycles).
 const MIN_REPLACE: f64 = 1.0 / (4.0 * SLOTS as f64);
 const MAX_CYCLE_JITTER: f64 = 0.06;
+/// Stored starts per map.
+const MAP_STARTS: usize = 256;
+/// Iterates skipped between two stored starts, on top of the [`SLOTS`]
+/// each start's own table takes, so no two share an iterate.
+const START_SPACING: usize = 7;
 
-pub trait Map: Default + Copy + Send + 'static {
+pub trait Map: Default + Copy + Send + Sync + 'static {
     /// A fresh start in the attractor's basin.
     fn seed(&mut self, rng: &mut XorShift64Star);
     /// The next iterate's X/Y.
     fn step(&mut self) -> (f64, f64);
     /// True when the state has left the attractor's basin; must also hold
-    /// whenever `step`'s X/Y would not be finite, so the warm-up can skip
+    /// whenever `step`'s X/Y would not be finite, so `advance` can skip
     /// computing them.
     fn diverged(&self) -> bool;
-    /// One iterate whose X/Y is not wanted (the warm-up), for maps whose
-    /// output costs more than the iterate itself.
+    /// Moves the state by about 1e-6: two notes from one stored start then
+    /// part ways at the map's own rate.
+    fn nudge(&mut self, rng: &mut XorShift64Star);
+    /// One iterate whose X/Y is not wanted, for maps whose output costs
+    /// more than the iterate itself.
     #[inline]
     fn advance(&mut self) {
         self.step();
     }
 }
 
-/// The normalization for map `M`: mean and spread over 100 000 iterates.
-/// Only [`crate::prepare`] calls it.
-pub fn measure<M: Map>() -> Stats {
+/// One iterate of `map`, reseeded from `rng` (and the mean returned) if it
+/// left the basin.
+fn iterate<M: Map>(map: &mut M, rng: &mut XorShift64Star, stats: &Stats) -> (f64, f64) {
+    let (l, r) = map.step();
+    if map.diverged() || !l.is_finite() || !r.is_finite() {
+        map.seed(rng);
+        return (stats.mean[0], stats.mean[1]);
+    }
+    (l, r)
+}
+
+/// A stored start: the map's state and the table its last iterates filled.
+#[derive(Clone, Copy)]
+struct MapStart<M> {
+    map: M,
+    table: [[f64; SLOTS]; 2],
+}
+
+/// Map `M`'s one-time measurements: its output's normalization and the
+/// starts a reset picks from.
+pub struct MapCalib<M: Map> {
+    pub(crate) stats: Stats,
+    starts: Box<[MapStart<M>]>,
+}
+
+/// Measures map `M` (mean and spread over 100 000 iterates) and stores its
+/// starts, one run on from a warm-up. Only [`crate::prepare`] calls it.
+pub fn calibrate<M: Map>() -> MapCalib<M> {
     #[cfg(test)]
     crate::count_calibration();
+    let stats = measure::<M>();
+    let mut rng = XorShift64Star::new(11);
+    let mut map = M::default();
+    map.seed(&mut rng);
+    for _ in 0..1000 {
+        iterate(&mut map, &mut rng, &stats);
+    }
+    let starts = (0..MAP_STARTS)
+        .map(|_| {
+            for _ in 0..START_SPACING {
+                iterate(&mut map, &mut rng, &stats);
+            }
+            let mut table = [[0.0; SLOTS]; 2];
+            let [left, right] = &mut table;
+            for (l_slot, r_slot) in left.iter_mut().zip(right) {
+                let (l, r) = iterate(&mut map, &mut rng, &stats);
+                (*l_slot, *r_slot) = stats.norm(l, r);
+            }
+            MapStart { map, table }
+        })
+        .collect();
+    MapCalib { stats, starts }
+}
+
+fn measure<M: Map>() -> Stats {
     let mut m = M::default();
     m.seed(&mut XorShift64Star::new(7));
     let mut acc = StatsAcc::default();
@@ -62,7 +124,7 @@ pub fn measure<M: Map>() -> Stats {
 pub struct TableOsc<M: Map> {
     map: M,
     rng: XorShift64Star,
-    stats: &'static Stats,
+    calib: &'static MapCalib<M>,
     table: [[f64; SLOTS]; 2],
     fs: f64,
     f0: f64,
@@ -75,13 +137,12 @@ pub struct TableOsc<M: Map> {
 }
 
 impl<M: Map> TableOsc<M> {
-    /// Not started yet: [`ChaosOsc::reset`] seeds the map and fills the
-    /// table.
-    pub(crate) fn new(fs: f64, stats: &'static Stats) -> Self {
+    /// Not started yet: [`ChaosOsc::reset`] picks the start.
+    pub(crate) fn new(fs: f64, calib: &'static MapCalib<M>) -> Self {
         Self {
             map: M::default(),
             rng: XorShift64Star::new(1),
-            stats,
+            calib,
             table: [[0.0; SLOTS]; 2],
             fs,
             f0: 220.0,
@@ -94,18 +155,10 @@ impl<M: Map> TableOsc<M> {
         }
     }
 
-    fn iterate(&mut self) -> (f64, f64) {
-        let (l, r) = self.map.step();
-        if self.map.diverged() || !l.is_finite() || !r.is_finite() {
-            self.map.seed(&mut self.rng);
-            return (self.stats.mean[0], self.stats.mean[1]);
-        }
-        (l, r)
-    }
-
     fn write_slot(&mut self, slot: usize) {
-        let (l, r) = self.iterate();
-        let (l, r) = self.stats.norm(l, r);
+        let stats = &self.calib.stats;
+        let (l, r) = iterate(&mut self.map, &mut self.rng, stats);
+        let (l, r) = stats.norm(l, r);
         self.table[0][slot] = l;
         self.table[1][slot] = r;
     }
@@ -130,19 +183,15 @@ impl<M: Map> ChaosOsc for TableOsc<M> {
 
     fn reset(&mut self, seed: u64) {
         self.rng = XorShift64Star::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x7ab1e);
-        self.map.seed(&mut self.rng);
-        // `iterate` without its X/Y (see `Map::diverged`).
-        for _ in 0..200 {
-            self.map.advance();
-            if self.map.diverged() {
-                self.map.seed(&mut self.rng);
-            }
-        }
-        for slot in 0..SLOTS {
-            self.write_slot(slot);
-        }
-        self.phase = 0.0;
-        self.segment = 0;
+        let start = &self.calib.starts[self.rng.next_below(MAP_STARTS as u32) as usize];
+        self.map = start.map;
+        self.table = start.table;
+        self.map.nudge(&mut self.rng);
+        // Anywhere in the stored cycle: the nudge only shows once new
+        // iterates arrive, and two notes from one start should differ at
+        // once.
+        self.phase = self.rng.next_f32() as f64;
+        self.segment = ((self.phase * SLOTS as f64) as usize).min(SLOTS - 1);
         self.replace_acc = 0.0;
         self.cycle_mul = 1.0;
         self.out.reset();

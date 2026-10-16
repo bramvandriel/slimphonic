@@ -31,10 +31,10 @@ mod rossler;
 mod standard_map;
 mod table;
 
+use duffing::DuffingCalib;
 use flow::{Calib, FlowOsc};
-use output::Stats;
 use std::sync::OnceLock;
-use table::TableOsc;
+use table::{MapCalib, TableOsc};
 
 pub use output::TARGET_RMS;
 
@@ -44,7 +44,10 @@ pub trait ChaosOsc: Send {
     fn set_note(&mut self, f0: f64);
     /// Freedom, 0 (tuned) to 1 (free running).
     fn set_freedom(&mut self, m: f64);
-    /// A fresh start at a seed-dependent point on the attractor.
+    /// A fresh start from a seed-chosen point on the attractor, one of
+    /// those [`prepare`] stored (Duffing's at the current freedom's drive,
+    /// so set the freedom first), nudged by about 1e-6: a few loads, no
+    /// integration or iterates, tuned from its first cycle.
     fn reset(&mut self, seed: u64);
     /// One stereo sample, both channels within -1..1.
     fn next(&mut self) -> (f32, f32);
@@ -116,20 +119,19 @@ macro_rules! each {
 }
 
 impl AnyChaos {
-    /// A new voice of `kind` at sample rate `fs`, reset with `seed`,
-    /// playing 220 Hz at freedom 0 until told otherwise. Never calibrates:
+    /// A new voice of `kind` at sample rate `fs` and `freedom`, started
+    /// with `seed` ([`ChaosOsc::reset`]: a copy of a stored start, no
+    /// settling), playing 220 Hz until told otherwise. Never calibrates:
     /// that is [`prepare`]'s, which the `calibrations` come from.
-    pub fn new(kind: Kind, fs: f64, seed: u64, calibrations: &'static Calibrations) -> Self {
-        let mut osc = Self::unstarted(kind, fs, calibrations);
-        osc.reset(seed);
-        osc
-    }
-
-    /// A voice that [`ChaosOsc::reset`] or [`reset_all`] has yet to start:
-    /// nothing but a copy (no iterates, no settling).
-    pub fn unstarted(kind: Kind, fs: f64, calibrations: &'static Calibrations) -> Self {
+    pub fn new(
+        kind: Kind,
+        fs: f64,
+        freedom: f64,
+        seed: u64,
+        calibrations: &'static Calibrations,
+    ) -> Self {
         let c = calibrations;
-        match kind {
+        let mut osc = match kind {
             Kind::Lorenz => AnyChaos::Lorenz(FlowOsc::new(fs, &c.lorenz)),
             Kind::Rossler => AnyChaos::Rossler(FlowOsc::new(fs, &c.rossler)),
             Kind::Chua => AnyChaos::Chua(FlowOsc::new(fs, &c.chua)),
@@ -137,7 +139,10 @@ impl AnyChaos {
             Kind::Logistic => AnyChaos::Logistic(TableOsc::new(fs, &c.logistic)),
             Kind::StandardMap => AnyChaos::StandardMap(TableOsc::new(fs, &c.standard_map)),
             Kind::Duffing => AnyChaos::Duffing(duffing::DuffingOsc::new(fs, &c.duffing)),
-        }
+        };
+        osc.set_freedom(freedom);
+        osc.reset(seed);
+        osc
     }
 
     pub fn kind(&self) -> Kind {
@@ -174,60 +179,35 @@ impl ChaosOsc for AnyChaos {
     }
 }
 
-/// Resets each generator with its seed: the same as calling
-/// [`ChaosOsc::reset`] on each in turn, bit for bit, but the Duffing ones
-/// settle side by side, up to eight at once. One settling is a 1344-step
-/// RK4 chain, latency-bound, so several run in about the time of one: a
-/// chord's note-on block pays about a third as much. No allocation.
-pub fn reset_all<'a>(oscs: impl IntoIterator<Item = (&'a mut AnyChaos, u64)>) {
-    let mut lanes: [Option<&'a mut duffing::DuffingOsc>; duffing::SETTLE_LANES] =
-        Default::default();
-    let mut used = 0;
-    for (osc, seed) in oscs {
-        match osc {
-            AnyChaos::Duffing(d) => {
-                d.start(seed);
-                lanes[used] = Some(d);
-                used += 1;
-                if used == lanes.len() {
-                    duffing::settle(&mut lanes);
-                    lanes = Default::default();
-                    used = 0;
-                }
-            }
-            other => other.reset(seed),
-        }
-    }
-    duffing::settle(&mut lanes[..used]);
-}
-
-/// Every generator's one-time measurements: the flows' mean orbit time,
-/// output spread and start points, the maps' and Duffing's output spread.
-/// Only [`prepare`] makes them, so a generator, which needs them to be
-/// made, can never calibrate on the thread that makes it.
+/// Every generator's one-time measurements: each one's output spread and
+/// the starts its notes begin from (on the attractor: the flows' along
+/// their orbit, the maps' a state with its filled table, Duffing's per drive
+/// level), plus the flows' mean orbit time. Only [`prepare`] makes them,
+/// so a generator, which needs them to be made, can never calibrate on the
+/// thread that makes it.
 pub struct Calibrations {
     pub(crate) lorenz: Calib,
     pub(crate) rossler: Calib,
     pub(crate) chua: Calib,
-    pub(crate) henon: Stats,
-    pub(crate) logistic: Stats,
-    pub(crate) standard_map: Stats,
-    pub(crate) duffing: Stats,
+    pub(crate) henon: MapCalib<henon::Henon>,
+    pub(crate) logistic: MapCalib<logistic::Logistic>,
+    pub(crate) standard_map: MapCalib<standard_map::StandardMap>,
+    pub(crate) duffing: DuffingCalib,
 }
 
-/// Runs every generator's one-time calibration (tens of ms in all, once per
-/// process; later calls return at once): call it off the audio thread, at
-/// load or activation, and hand the result to [`AnyChaos::new`].
+/// Runs every generator's one-time calibration (about 0.1 s in all, once
+/// per process; later calls return at once): call it off the audio thread,
+/// at load or activation, and hand the result to [`AnyChaos::new`].
 pub fn prepare() -> &'static Calibrations {
     static CALIBRATIONS: OnceLock<Calibrations> = OnceLock::new();
     CALIBRATIONS.get_or_init(|| Calibrations {
         lorenz: flow::calibrate(&lorenz::Lorenz),
         rossler: flow::calibrate(&rossler::Rossler),
         chua: flow::calibrate(&chua::Chua),
-        henon: table::measure::<henon::Henon>(),
-        logistic: table::measure::<logistic::Logistic>(),
-        standard_map: table::measure::<standard_map::StandardMap>(),
-        duffing: duffing::measure_stats(),
+        henon: table::calibrate(),
+        logistic: table::calibrate(),
+        standard_map: table::calibrate(),
+        duffing: duffing::calibrate(),
     })
 }
 

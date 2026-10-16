@@ -33,6 +33,12 @@ impl Map for Henon {
         (self.x[0], self.x[1])
     }
 
+    fn nudge(&mut self, rng: &mut XorShift64Star) {
+        for x in &mut self.x {
+            *x += 1e-6 * (rng.next_f32() as f64 - 0.5);
+        }
+    }
+
     fn diverged(&self) -> bool {
         !(self.x[0].abs() < 10.0 && self.x[1].abs() < 10.0)
     }

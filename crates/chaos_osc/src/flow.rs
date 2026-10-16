@@ -22,7 +22,8 @@
 //!
 //! The model steps per sample are small (Δφ is 0.014 rad at 110 Hz), so the
 //! audio path integrates with the midpoint rule (two evaluations of F, one
-//! shared with the next sample); calibration and resets use RK4.
+//! shared with the next sample); calibration uses RK4. A reset integrates
+//! nothing: it starts from one of the calibration's stored points.
 
 use crate::output::{OutputStage, Stats, StatsAcc};
 use crate::ChaosOsc;
@@ -38,8 +39,17 @@ const MIN_OMEGA_SHARE: f64 = 0.25;
 /// Most substeps per sample (very high notes get coarser steps rather than
 /// unbounded CPU).
 const MAX_SUBSTEPS: f64 = 8.0;
-/// Start points kept from the calibration run, spread over the attractor.
-const START_POINTS: usize = 64;
+/// Start points kept from the calibration run, spread over the attractor:
+/// a note starts from one of them, with no integration of its own.
+const START_POINTS: usize = 256;
+/// Orbits between two kept start points, so they spread over the whole
+/// 2000-orbit calibration run (every region the attractor visits, in
+/// proportion), and with a fractional part of 1 − 1/φ, so they also fall
+/// all along the orbit's angle, never in step with it.
+const START_SPACING_ORBITS: f64 = 7.381_966;
+/// How far a start is moved off its stored point, per coordinate: two
+/// notes from one point part ways at the attractor's own rate.
+const START_NUDGE: f64 = 1e-6;
 /// How fast leftover lag is fed back: this many times per cycle.
 const LAG_RATE: f64 = 4.0;
 
@@ -147,7 +157,9 @@ pub fn calibrate<F: Flow>(f: &F) -> Calib {
     let (mut turned, mut t, mut steps, mut back) = (0.0f64, 0.0, 0usize, 0usize);
     let mut raw = StatsAcc::default();
     let mut plane = StatsAcc::default();
+    // The start points, kept as the run passes them.
     let mut points = [s; START_POINTS];
+    let mut kept = 0;
     while turned.abs() < 2000.0 * TAU && steps < 4_000_000 {
         let k1 = f.deriv(&s);
         rk4_step(f, &mut s, &k1, h);
@@ -164,8 +176,9 @@ pub fn calibrate<F: Flow>(f: &F) -> Calib {
         if d.signum() != turned.signum() {
             back += 1;
         }
-        if steps % 997 == 0 {
-            points[(steps / 997) % START_POINTS] = s;
+        if kept < START_POINTS && turned.abs() >= (kept + 1) as f64 * START_SPACING_ORBITS * TAU {
+            points[kept] = s;
+            kept += 1;
         }
     }
     Calib {
@@ -259,17 +272,7 @@ impl<F: Flow> ChaosOsc for FlowOsc<F> {
         let mut rng = XorShift64Star::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5eed);
         let mut s = self.calib.points[rng.next_below(START_POINTS as u32) as usize];
         for v in s.iter_mut() {
-            *v += 1e-6 * (rng.next_f32() as f64 - 0.5);
-        }
-        // Up to one more orbit: the start lands anywhere along it.
-        let h = self.flow.h_max();
-        let steps = (rng.next_f32() as f64 * self.calib.orbit_time / h) as usize;
-        for _ in 0..steps {
-            let k1 = self.flow.deriv(&s);
-            rk4_step(&self.flow, &mut s, &k1, h);
-        }
-        if !self.flow.in_bounds(&s) {
-            s = self.calib.points[0];
+            *v += START_NUDGE * (rng.next_f32() as f64 - 0.5);
         }
         self.s = s;
         self.settle();

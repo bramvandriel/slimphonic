@@ -4,6 +4,13 @@
 //! is locked to the note by construction. Freedom raises the drive from
 //! γ = 5.0 (periodic) to γ = 7.5 (Ueda's chaotic attractor; the drive's
 //! line at f0 stays in it). Output: X = x, Y = ẋ (near quadrature).
+//!
+//! δ is small, so a start off the attractor rings for many cycles before
+//! it settles (and is not tuned meanwhile). A note therefore starts from a
+//! stored point already on the attractor: [`calibrate`] keeps
+//! [`STARTS_PER_LEVEL`] of them for each of [`START_LEVELS`] drives across
+//! the freedom range, and a reset takes one, seed-chosen, at the drive
+//! nearest its own.
 
 use crate::output::{OutputStage, Stats, StatsAcc};
 use crate::ChaosOsc;
@@ -17,6 +24,23 @@ const GAMMA_FREE: f64 = 7.5;
 const CYCLE: f64 = TAU;
 const H_MAX: f64 = 0.06;
 const MAX_SUBSTEPS: f64 = 8.0;
+/// Drives the starts are stored at, evenly over the freedom range: the
+/// nearest is at most 1/16 of the range (0.16 in γ) from any freedom's.
+const START_LEVELS: usize = 9;
+/// Starts per drive: [`START_RUNS`] runs from random points (Duffing has
+/// coexisting attractors; each run settles on one), several points each.
+const STARTS_PER_LEVEL: usize = 32;
+const START_RUNS: usize = 4;
+/// Drive cycles a run settles for before its points are kept: the
+/// transient decays as e^(−δt/2), to 5e-4 of itself in 48 cycles.
+const SETTLE_CYCLES: usize = 48;
+/// RK4 steps per drive cycle in the calibration (h = 0.049 < `H_MAX`).
+const STEPS_PER_CYCLE: usize = 128;
+/// Steps between two kept points of a run: 1.38 cycles, so the points fall
+/// at drive phases all over the cycle.
+const START_SPACING_STEPS: usize = 177;
+/// How far a start is moved off its stored point in x and ẋ.
+const START_NUDGE: f64 = 1e-6;
 
 #[inline]
 fn deriv(x: f64, v: f64, drive: f64, gamma: f64) -> (f64, f64) {
@@ -35,11 +59,39 @@ fn step(x: &mut f64, v: &mut f64, gamma: f64, h: f64, (c0, cm, c1): (f64, f64, f
     *v += h / 6.0 * (k1v + 2.0 * k2v + 2.0 * k3v + k4v);
 }
 
-/// The normalization: x and ẋ over 2000 drive cycles mid-range. Only
+/// The drive at freedom `m`.
+fn gamma_at(m: f64) -> f64 {
+    GAMMA_TUNED + (GAMMA_FREE - GAMMA_TUNED) * m.clamp(0.0, 1.0)
+}
+
+/// A stored start: on the attractor, at drive phase `phase` (cycles).
+#[derive(Clone, Copy, Debug, Default)]
+struct Start {
+    x: f64,
+    v: f64,
+    phase: f64,
+}
+
+/// Duffing's one-time measurements: the output's normalization and the
+/// starts per drive level.
+pub struct DuffingCalib {
+    stats: Stats,
+    starts: Box<[[Start; STARTS_PER_LEVEL]; START_LEVELS]>,
+}
+
+/// Measures the normalization and stores the starts. Only
 /// [`crate::prepare`] calls it.
-pub(crate) fn measure_stats() -> Stats {
+pub(crate) fn calibrate() -> DuffingCalib {
     #[cfg(test)]
     crate::count_calibration();
+    DuffingCalib {
+        stats: measure_stats(),
+        starts: measure_starts(),
+    }
+}
+
+/// The normalization: x and ẋ over 2000 drive cycles mid-range.
+fn measure_stats() -> Stats {
     // Measured mid-range, so both ends sit near the target level.
     let gamma = 0.5 * (GAMMA_TUNED + GAMMA_FREE);
     let (mut x, mut v, mut p) = (1.0, 0.0, 0.0);
@@ -58,6 +110,46 @@ pub(crate) fn measure_stats() -> Stats {
     acc.finish()
 }
 
+/// Per drive level, runs from random points settled onto the attractor and
+/// sampled every [`START_SPACING_STEPS`]. The drive phase moves in steps of
+/// 1/[`STEPS_PER_CYCLE`] cycle, so its cosines come from one table.
+fn measure_starts() -> Box<[[Start; STARTS_PER_LEVEL]; START_LEVELS]> {
+    const HALF_STEPS: usize = 2 * STEPS_PER_CYCLE;
+    let cos: Vec<f64> = (0..HALF_STEPS)
+        .map(|i| (TAU * i as f64 / HALF_STEPS as f64).cos())
+        .collect();
+    let h = CYCLE / STEPS_PER_CYCLE as f64;
+    let mut rng = XorShift64Star::new(0xd0ff);
+    let mut starts = Box::new([[Start::default(); STARTS_PER_LEVEL]; START_LEVELS]);
+    for (level, level_starts) in starts.iter_mut().enumerate() {
+        let gamma = gamma_at(level as f64 / (START_LEVELS - 1) as f64);
+        for run in level_starts.chunks_mut(STARTS_PER_LEVEL / START_RUNS) {
+            let mut x = 2.0 * (rng.next_f32() as f64 - 0.5);
+            let mut v = 2.0 * (rng.next_f32() as f64 - 0.5);
+            // The drive phase, in steps.
+            let mut k = rng.next_below(STEPS_PER_CYCLE as u32) as usize;
+            let advance = |x: &mut f64, v: &mut f64, k: &mut usize, steps: usize| {
+                for _ in 0..steps {
+                    let j = 2 * *k;
+                    let stage = (cos[j], cos[j + 1], cos[(j + 2) % HALF_STEPS]);
+                    step(x, v, gamma, h, stage);
+                    *k = (*k + 1) % STEPS_PER_CYCLE;
+                }
+            };
+            advance(&mut x, &mut v, &mut k, SETTLE_CYCLES * STEPS_PER_CYCLE);
+            for start in run {
+                advance(&mut x, &mut v, &mut k, START_SPACING_STEPS);
+                *start = Start {
+                    x,
+                    v,
+                    phase: k as f64 / STEPS_PER_CYCLE as f64,
+                };
+            }
+        }
+    }
+    starts
+}
+
 #[derive(Clone, Copy)]
 pub struct DuffingOsc {
     fs: f64,
@@ -71,13 +163,13 @@ pub struct DuffingOsc {
     /// size, so the drive between stages is a complex multiply, not a cos.
     half_turn: (f64, f64),
     last_sub: f64,
-    stats: &'static Stats,
+    calib: &'static DuffingCalib,
     out: OutputStage,
 }
 
 impl DuffingOsc {
-    /// Not started yet: [`ChaosOsc::reset`] picks the start and settles.
-    pub(crate) fn new(fs: f64, stats: &'static Stats) -> Self {
+    /// Not started yet: [`ChaosOsc::reset`] picks the start.
+    pub(crate) fn new(fs: f64, calib: &'static DuffingCalib) -> Self {
         Self {
             fs,
             f0: 220.0,
@@ -87,18 +179,9 @@ impl DuffingOsc {
             phase: 0.0,
             half_turn: (1.0, 0.0),
             last_sub: 0.0,
-            stats,
+            calib,
             out: OutputStage::new(fs),
         }
-    }
-
-    /// A reset's seed-dependent start, before [`settle`].
-    pub(crate) fn start(&mut self, seed: u64) {
-        let mut rng = XorShift64Star::new(seed ^ 0xd0ff);
-        self.x = 2.0 * (rng.next_f32() as f64 - 0.5);
-        self.v = 2.0 * (rng.next_f32() as f64 - 0.5);
-        self.phase = rng.next_f32() as f64;
-        self.out.reset();
     }
 
     fn advance(&mut self, dp: f64) {
@@ -131,80 +214,32 @@ impl DuffingOsc {
     }
 }
 
-/// Most generators [`settle`] runs side by side.
-pub(crate) const SETTLE_LANES: usize = 8;
-
-/// Settles each of `oscs` onto the attractor from its start: 12 drive
-/// cycles in 16 steps each (δ is small, so the transient is long, but the
-/// start is already in its range). Exactly the arithmetic of `advance(1/16)`
-/// 192 times per generator, bit for bit, but up to [`SETTLE_LANES`]
-/// generators at once: one RK4 chain is latency-bound, so the CPU runs
-/// several side by side for about the time of one.
-pub(crate) fn settle(oscs: &mut [Option<&mut DuffingOsc>]) {
-    const DP: f64 = 1.0 / 16.0;
-    let h_total = CYCLE * DP;
-    let n = (h_total / H_MAX).ceil().clamp(1.0, MAX_SUBSTEPS);
-    let (h, sub) = (h_total / n, DP / n);
-    let (rs, rc) = (std::f64::consts::PI * sub).sin_cos();
-    let mut x = [0.0; SETTLE_LANES];
-    let mut v = [0.0; SETTLE_LANES];
-    let mut phase = [0.0; SETTLE_LANES];
-    let mut gamma = [0.0; SETTLE_LANES];
-    let mut k = 0;
-    for o in oscs.iter().flatten() {
-        (x[k], v[k], phase[k], gamma[k]) = (o.x, o.v, o.phase, o.gamma);
-        k += 1;
-    }
-    for _ in 0..12 * 16 {
-        let mut c = [0.0; SETTLE_LANES];
-        let mut s = [0.0; SETTLE_LANES];
-        for l in 0..k {
-            (s[l], c[l]) = (TAU * phase[l]).sin_cos();
-        }
-        for _ in 0..n as usize {
-            for l in 0..k {
-                let (cm, sm) = (c[l] * rc - s[l] * rs, s[l] * rc + c[l] * rs);
-                let (c1, s1) = (cm * rc - sm * rs, sm * rc + cm * rs);
-                step(&mut x[l], &mut v[l], gamma[l], h, (c[l], cm, c1));
-                (c[l], s[l]) = (c1, s1);
-            }
-        }
-        for l in 0..k {
-            phase[l] += DP;
-            if phase[l] >= 1.0 {
-                phase[l] -= 1.0;
-            }
-            if !(x[l].abs() < 20.0 && v[l].abs() < 50.0) {
-                x[l] = 1.0;
-                v[l] = 0.0;
-            }
-        }
-    }
-    for (l, o) in oscs.iter_mut().flatten().enumerate() {
-        (o.x, o.v, o.phase) = (x[l], v[l], phase[l]);
-        o.last_sub = sub;
-        o.half_turn = (rc, rs);
-    }
-}
-
 impl ChaosOsc for DuffingOsc {
     fn set_note(&mut self, f0: f64) {
         self.f0 = f0.max(1.0);
     }
 
     fn set_freedom(&mut self, m: f64) {
-        self.gamma = GAMMA_TUNED + (GAMMA_FREE - GAMMA_TUNED) * m.clamp(0.0, 1.0);
+        self.gamma = gamma_at(m);
     }
 
+    /// Starts at the stored drive level nearest the current freedom's.
     fn reset(&mut self, seed: u64) {
-        self.start(seed);
-        settle(&mut [Some(self)]);
+        let mut rng = XorShift64Star::new(seed ^ 0xd0ff);
+        let m = (self.gamma - GAMMA_TUNED) / (GAMMA_FREE - GAMMA_TUNED);
+        let level = (m * (START_LEVELS - 1) as f64).round() as usize;
+        let starts = &self.calib.starts[level.min(START_LEVELS - 1)];
+        let start = starts[rng.next_below(STARTS_PER_LEVEL as u32) as usize];
+        self.x = start.x + START_NUDGE * (rng.next_f32() as f64 - 0.5);
+        self.v = start.v + START_NUDGE * (rng.next_f32() as f64 - 0.5);
+        self.phase = start.phase;
+        self.out.reset();
     }
 
     #[inline]
     fn next(&mut self) -> (f32, f32) {
         self.advance(self.f0 / self.fs);
-        let (l, r) = self.stats.norm(self.x, self.v);
+        let (l, r) = self.calib.stats.norm(self.x, self.v);
         self.out.process(l, r)
     }
 }

@@ -27,6 +27,12 @@ impl Map for Logistic {
         (self.l, self.r)
     }
 
+    fn nudge(&mut self, rng: &mut XorShift64Star) {
+        // The attractor keeps well inside (0, 1) at r = 3.9 (0.097..0.975).
+        self.l += 1e-6 * (rng.next_f32() as f64 - 0.5);
+        self.r += 1e-6 * (rng.next_f32() as f64 - 0.5);
+    }
+
     fn diverged(&self) -> bool {
         // Exactly 0 or 1 would be a fixed point (silence), not chaos.
         !(self.l > 1e-9 && self.l < 1.0 && self.r > 1e-9 && self.r < 1.0)

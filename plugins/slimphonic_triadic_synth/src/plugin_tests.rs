@@ -651,12 +651,48 @@ fn chaos_cross_mod_into_a_stack_is_finite_and_allocation_free() {
     }
 }
 
+/// Every note of a chaos generator starts somewhere else on its attractor
+/// (Bram: some randomization per note), the same key struck twice included,
+/// while a fresh instance replays the same notes bit for bit.
+#[test]
+fn chaos_notes_start_somewhere_new_each_time() {
+    let play = |kind: usize| {
+        let synth = TestSynth::new();
+        let mut patch = chaos_patch(kind, 0.0);
+        patch.push(Ev::Param(PARAM_RELEASE, 1.0));
+        let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        synth.process(&mut l, &mut r, &EventList::new(&patch));
+        let mut openings = Vec::new();
+        for _ in 0..3 {
+            synth.process(&mut l, &mut r, &EventList::new(&[Ev::On(57, 1.0)]));
+            openings.push(l.clone());
+            synth.process(&mut l, &mut r, &EventList::new(&[Ev::Off(57)]));
+            for _ in 0..8 {
+                synth.process(&mut l, &mut r, &EventList::new(&[]));
+            }
+            assert!(l.iter().all(|&s| s == 0.0), "the note has ended");
+        }
+        openings
+    };
+    for kind in 0..Kind::ALL.len() {
+        let openings = play(kind);
+        assert!(
+            openings[0] != openings[1] && openings[1] != openings[2] && openings[0] != openings[2],
+            "{:?}: each note starts afresh",
+            Kind::ALL[kind]
+        );
+        assert_eq!(openings, play(kind), "{:?} replays", Kind::ALL[kind]);
+    }
+}
+
 /// A 16-note chord on Osc 1 and 2, for every chaos generator: the note-on
-/// block, which starts 32 generators, costs about what a later block does.
+/// block, which starts 32 generators, costs what a later block does: each
+/// start is a copy of a stored point on the attractor, about 0.1 µs
+/// (measured 0.98x a later block; Duffing's per-note settle made it 1.5x).
 /// Calibration is `activate`'s (before the first `process`), never the
 /// note-on block's: the first Duffing chord used to take 15-22 ms there, ten
-/// blocks' worth; starting the generators used to cost more than the block.
-/// Timing, so the best ratio of a few fresh instances, with a wide margin.
+/// blocks' worth. Timing, so the best ratio of a few fresh instances, with a
+/// margin.
 #[test]
 fn a_chaos_chord_note_on_block_costs_about_a_later_block() {
     use std::time::{Duration, Instant};
@@ -703,7 +739,7 @@ fn a_chaos_chord_note_on_block_costs_about_a_later_block() {
         );
         // The worst also catches a calibration in the first instance's
         // note-on block, which costs ten blocks or more.
-        failed |= best > 2.25 || worst > 6.0;
+        failed |= best > 1.25 || worst > 3.0;
     }
     println!("{report}");
     assert!(!failed, "{report}");
