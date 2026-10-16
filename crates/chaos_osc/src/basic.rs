@@ -1,9 +1,9 @@
 //! The Triadic Synth's six basic waveforms and the freedom control's
 //! meaning for them: a skew.
 //!
-//! [`waveform_sample`] and its PolyBLEP/BLAMP helpers moved here unchanged
-//! from the Triadic Synth's `dsp.rs`, which now calls them from here. The
-//! skew is a phase-distortion warp, Casio-CZ style: the half-cycle point
+//! [`waveform_sample`] is the Triadic Synth's oscillator (PolyBLEP/BLAMP
+//! band-limited); its phase wraps avoid `%` (an `fmod` call) but give the
+//! same bits (`tests::the_wraps_match_fmod_bit_for_bit`). The skew is a phase-distortion warp, Casio-CZ style: the half-cycle point
 //! moves from 0.5 toward 1 − [`MAX_SPLIT`] as m rises (linearly), so the
 //! first half of every waveform compresses and the second stretches: the
 //! peak comes early with a long tail to the right (skewed right). Sine
@@ -26,6 +26,55 @@ pub const WAVE_NOISE: i32 = 5;
 /// the way: that would turn one part into a step the BLEP corrections know
 /// nothing about.
 pub const MAX_SPLIT: f64 = 0.95;
+
+/// `x.floor()` without the libm call baseline x86-64 makes for it (SSE2
+/// has no rounding instruction): a truncating conversion, one less for a
+/// negative non-integer. Equal to `floor` for every input: from 2^52 up
+/// every `f64` is a whole number, and that range (with NaN and the
+/// infinities) goes to `floor` itself.
+#[inline(always)]
+fn floor(x: f64) -> f64 {
+    const EXACT: f64 = 4_503_599_627_370_496.0; // 2^52
+    if x.abs() < EXACT {
+        let t = x as i64 as f64;
+        if t > x {
+            t - 1.0
+        } else {
+            // The sign only matters for -0.0, which converts to 0.0.
+            t.copysign(x)
+        }
+    } else {
+        x.floor()
+    }
+}
+
+/// `x` wrapped into [0, 1] bit for bit as `x % 1.0`, plus 1 when
+/// negative, wraps it (that sum can round up to 1.0, and a negative whole
+/// number gives -0.0), without `%`'s `fmod` call, which costs more the
+/// larger the unwrapped phase grows. For a negative non-integer both
+/// compute x + n + 1 exactly before one rounding, so they round alike.
+#[inline(always)]
+fn wrap_phase(x: f64) -> f64 {
+    if (0.0..1.0).contains(&x) {
+        return x;
+    }
+    let p = x - floor(x);
+    if p == 0.0 {
+        0.0f64.copysign(x)
+    } else {
+        p
+    }
+}
+
+/// `v % 1.0` for `v` in [0, 2): exact either way.
+#[inline(always)]
+fn wrap_once(v: f64) -> f64 {
+    if v >= 1.0 {
+        v - 1.0
+    } else {
+        v
+    }
+}
 
 /// PolyBLEP: the standard band-limited correction for a unit-height step
 /// (Saw's wrap, Block's two edges). `t` is the phase distance from the
@@ -66,28 +115,26 @@ fn poly_blamp(t: f64, dt: f64) -> f64 {
 /// neutral point, so it is only band-limited.
 #[inline(always)]
 pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
-    let mut p = phase % 1.0;
-    if p < 0.0 {
-        p += 1.0;
-    }
+    // `p` is in [0, 1], so every `wrap_once` below gets a value in [0, 2).
+    let p = wrap_phase(phase);
     match waveform {
         WAVE_SINE => (p * 2.0 * PI).sin() as f32,
         WAVE_PYRAMID => {
             // Corners of the naive triangle sit at q = 0 (a valley) and
             // q = 0.5 (a peak) in this shifted coordinate.
-            let q = (p + 0.25) % 1.0;
+            let q = wrap_once(p + 0.25);
             let mut v = if q < 0.5 {
                 4.0 * q - 1.0
             } else {
                 3.0 - 4.0 * q
             };
-            v += 4.0 * dt * (poly_blamp(q, dt) - poly_blamp((q + 0.5) % 1.0, dt));
+            v += 4.0 * dt * (poly_blamp(q, dt) - poly_blamp(wrap_once(q + 0.5), dt));
             v as f32
         }
         WAVE_BLOCK => {
             let mut v = if p < 0.5 { 1.0 } else { -1.0 };
             v += poly_blep(p, dt);
-            v -= poly_blep((p + 0.5) % 1.0, dt);
+            v -= poly_blep(wrap_once(p + 0.5), dt);
             v as f32
         }
         WAVE_SAW_BLOCK => {
@@ -97,7 +144,7 @@ pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
             const RISE_END: f64 = 0.4;
             const PLATEAU_END: f64 = 0.5;
             const ZERO_CROSS: f64 = RISE_END * 0.5;
-            let q = (p + ZERO_CROSS) % 1.0;
+            let q = wrap_once(p + ZERO_CROSS);
             let mut v = if q < RISE_END {
                 -1.0 + 2.0 * (q / RISE_END)
             } else if q < PLATEAU_END {
@@ -105,7 +152,7 @@ pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
             } else {
                 -1.0
             };
-            v -= poly_blep((q - PLATEAU_END + 1.0) % 1.0, dt);
+            v -= poly_blep(wrap_once(q - PLATEAU_END + 1.0), dt);
             v as f32
         }
         WAVE_NOISE => {
@@ -123,7 +170,7 @@ pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
         }
         // Saw, and any out-of-range value.
         _ => {
-            let q = (p + 0.5) % 1.0;
+            let q = wrap_once(p + 0.5);
             let mut v = 2.0 * q - 1.0;
             v -= poly_blep(q, dt);
             v as f32
@@ -135,28 +182,54 @@ pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
 /// unchanged here; [`SkewOsc`] tilts it.
 #[inline]
 pub fn skewed_sample(waveform: i32, phase: f64, dt: f64, m: f64) -> f32 {
-    if m <= 0.0 || waveform == WAVE_NOISE {
-        return waveform_sample(waveform, phase, dt);
+    Skew::new(m).sample(waveform, phase, dt)
+}
+
+/// A skew `m` with the part of the warp only `m` sets worked out once,
+/// for an oscillator drawing many samples at one `m`: [`Self::sample`] is
+/// [`skewed_sample`] bit for bit.
+#[derive(Clone, Copy, Debug)]
+pub struct Skew {
+    m: f64,
+    /// The half-cycle point before the per-sample clamp to the edges
+    /// (which follow `dt`).
+    split: f64,
+}
+
+impl Skew {
+    #[inline]
+    pub fn new(m: f64) -> Self {
+        Self {
+            m,
+            split: 0.5 - (MAX_SPLIT - 0.5) * m.min(1.0),
+        }
     }
-    // Never closer to an end than two samples' worth, so neither part is
-    // shorter than the BLEP windows.
-    let edge = (1.0 - MAX_SPLIT).max(2.0 * dt).min(0.5);
-    let split = (0.5 - (MAX_SPLIT - 0.5) * m.min(1.0)).clamp(edge, 1.0 - edge);
-    let p = phase.rem_euclid(1.0);
-    // The warped phase moves 0.5/split per cycle in the first part and
-    // 0.5/(1 − split) in the second: the BLEP windows follow that speed.
-    let (warped, speed) = if p < split {
-        (0.5 * p / split, 0.5 / split)
-    } else {
-        (0.5 + 0.5 * (p - split) / (1.0 - split), 0.5 / (1.0 - split))
-    };
-    let v = waveform_sample(waveform, warped, (dt * speed).min(0.5));
-    if waveform == WAVE_BLOCK {
-        // Block becomes a pulse of duty `split`: take its DC (2·split − 1)
-        // back out.
-        v - (2.0 * split - 1.0) as f32
-    } else {
-        v
+
+    #[inline]
+    pub fn sample(&self, waveform: i32, phase: f64, dt: f64) -> f32 {
+        if self.m <= 0.0 || waveform == WAVE_NOISE {
+            return waveform_sample(waveform, phase, dt);
+        }
+        // Never closer to an end than two samples' worth, so neither part
+        // is shorter than the BLEP windows.
+        let edge = (1.0 - MAX_SPLIT).max(2.0 * dt).min(0.5);
+        let split = self.split.clamp(edge, 1.0 - edge);
+        let p = wrap_phase(phase);
+        // The warped phase moves 0.5/split per cycle in the first part and
+        // 0.5/(1 − split) in the second: the BLEP windows follow that speed.
+        let (warped, speed) = if p < split {
+            (0.5 * p / split, 0.5 / split)
+        } else {
+            (0.5 + 0.5 * (p - split) / (1.0 - split), 0.5 / (1.0 - split))
+        };
+        let v = waveform_sample(waveform, warped, (dt * speed).min(0.5));
+        if waveform == WAVE_BLOCK {
+            // Block becomes a pulse of duty `split`: take its DC
+            // (2·split − 1) back out.
+            v - (2.0 * split - 1.0) as f32
+        } else {
+            v
+        }
     }
 }
 
@@ -196,5 +269,158 @@ impl SkewOsc {
         // rescaled, the tilted noise stays at the white level.
         let dark = self.lp / (self.lp_a / (2.0 - self.lp_a)).sqrt();
         (v as f64 + self.m * (dark - v as f64)) as f32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xorshift::XorShift64Star;
+
+    /// `waveform_sample` as it was written with `%`: the reference the
+    /// wraps must match bit for bit.
+    fn fmod_waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
+        let mut p = phase % 1.0;
+        if p < 0.0 {
+            p += 1.0;
+        }
+        match waveform {
+            WAVE_SINE => (p * 2.0 * PI).sin() as f32,
+            WAVE_PYRAMID => {
+                let q = (p + 0.25) % 1.0;
+                let mut v = if q < 0.5 {
+                    4.0 * q - 1.0
+                } else {
+                    3.0 - 4.0 * q
+                };
+                v += 4.0 * dt * (poly_blamp(q, dt) - poly_blamp((q + 0.5) % 1.0, dt));
+                v as f32
+            }
+            WAVE_BLOCK => {
+                let mut v = if p < 0.5 { 1.0 } else { -1.0 };
+                v += poly_blep(p, dt);
+                v -= poly_blep((p + 0.5) % 1.0, dt);
+                v as f32
+            }
+            WAVE_SAW_BLOCK => {
+                let q = (p + 0.2) % 1.0;
+                let mut v = if q < 0.4 {
+                    -1.0 + 2.0 * (q / 0.4)
+                } else if q < 0.5 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                v -= poly_blep((q - 0.5 + 1.0) % 1.0, dt);
+                v as f32
+            }
+            WAVE_NOISE => waveform_sample(waveform, phase, dt),
+            _ => {
+                let q = (p + 0.5) % 1.0;
+                let mut v = 2.0 * q - 1.0;
+                v -= poly_blep(q, dt);
+                v as f32
+            }
+        }
+    }
+
+    /// `skewed_sample` as it was written with `rem_euclid`.
+    fn fmod_skewed_sample(waveform: i32, phase: f64, dt: f64, m: f64) -> f32 {
+        if m <= 0.0 || waveform == WAVE_NOISE {
+            return fmod_waveform_sample(waveform, phase, dt);
+        }
+        let edge = (1.0 - MAX_SPLIT).max(2.0 * dt).min(0.5);
+        let split = (0.5 - (MAX_SPLIT - 0.5) * m.min(1.0)).clamp(edge, 1.0 - edge);
+        let p = phase.rem_euclid(1.0);
+        let (warped, speed) = if p < split {
+            (0.5 * p / split, 0.5 / split)
+        } else {
+            (0.5 + 0.5 * (p - split) / (1.0 - split), 0.5 / (1.0 - split))
+        };
+        let v = fmod_waveform_sample(waveform, warped, (dt * speed).min(0.5));
+        if waveform == WAVE_BLOCK {
+            v - (2.0 * split - 1.0) as f32
+        } else {
+            v
+        }
+    }
+
+    fn same(a: f64, b: f64) -> bool {
+        a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+    }
+
+    /// Phases where a wrap could differ: whole and quarter numbers of both
+    /// signs and the zeros, one ulp either side of them, tiny negatives
+    /// (whose wrap rounds up to 1.0), huge magnitudes, the non-finite ones,
+    /// plus random phases at every scale from 1e-6 to 1e9 cycles, both
+    /// signs.
+    fn phases() -> Vec<f64> {
+        let mut out = vec![
+            0.0,
+            -0.0,
+            1e-300,
+            -1e-300,
+            -1e-17,
+            -5e-324,
+            f64::MIN_POSITIVE,
+            4_503_599_627_370_496.0,
+            -4_503_599_627_370_496.0,
+            4_503_599_627_370_495.5,
+            -4_503_599_627_370_495.5,
+            9.3e18,
+            -9.3e18,
+            1e300,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        for n in -40..=40 {
+            let x = n as f64 * 0.25;
+            out.extend([x, x.next_up(), x.next_down()]);
+        }
+        let mut rng = XorShift64Star::new(0x5EED_0FF0_0D15);
+        for _ in 0..400_000 {
+            let unit = (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+            let scale = 10f64.powi(rng.next_below(16) as i32 - 6);
+            let sign = if rng.next_below(2) == 0 { 1.0 } else { -1.0 };
+            out.push(sign * unit * scale);
+        }
+        out
+    }
+
+    #[test]
+    fn the_wraps_match_fmod_bit_for_bit() {
+        let phases = phases();
+        for &x in &phases {
+            assert!(same(floor(x), x.floor()), "floor({x:e})");
+            let mut old = x % 1.0;
+            if old < 0.0 {
+                old += 1.0;
+            }
+            assert!(same(wrap_phase(x), old), "wrap_phase({x:e})");
+            assert!(same(wrap_phase(x), x.rem_euclid(1.0)), "rem_euclid({x:e})");
+            let v = x.abs() % 2.0;
+            assert!(same(wrap_once(v), v % 1.0), "wrap_once({v:e})");
+        }
+        for (dt, m) in [
+            (0.0001, 0.0),
+            (0.004, 0.3),
+            (0.02, 0.9),
+            (0.3, 1.0),
+            (0.6, 1.4),
+            (0.01, -0.2),
+            (0.01, f64::NAN),
+        ] {
+            for w in 0..=WAVE_NOISE + 1 {
+                for &x in &phases {
+                    let new = skewed_sample(w, x, dt, m);
+                    let old = fmod_skewed_sample(w, x, dt, m);
+                    assert!(
+                        same(new as f64, old as f64),
+                        "wave {w} at {x:e}, dt {dt}, m {m}: {new} vs {old}"
+                    );
+                }
+            }
+        }
     }
 }

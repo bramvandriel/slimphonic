@@ -12,7 +12,7 @@ use std::f64::consts::PI;
 #[cfg(test)]
 pub use chaos_osc::basic::waveform_sample;
 pub use chaos_osc::basic::{
-    skewed_sample, WAVE_BLOCK, WAVE_NOISE, WAVE_PYRAMID, WAVE_SAW, WAVE_SAW_BLOCK, WAVE_SINE,
+    Skew, WAVE_BLOCK, WAVE_NOISE, WAVE_PYRAMID, WAVE_SAW, WAVE_SAW_BLOCK, WAVE_SINE,
 };
 
 pub const FILTER_OFF: i32 = 0;
@@ -80,25 +80,35 @@ pub struct Svf {
     ic2eq: f64,
 }
 
-impl Svf {
-    /// Filters one sample. Coefficients are computed per sample, so an
-    /// envelope- or LFO-swept cutoff has no block-rate steps.
-    pub fn process(
-        &mut self,
-        filter_type: i32,
-        input: f32,
-        cutoff_hz: f64,
-        q: f64,
-        sample_rate: f64,
-    ) -> f32 {
-        if filter_type == FILTER_OFF {
-            return input;
-        }
+/// One sample's [`Svf`] coefficients, shared by both channels. Computed
+/// per sample, so an envelope- or LFO-swept cutoff has no block-rate
+/// steps.
+#[derive(Clone, Copy)]
+pub struct SvfCoefs {
+    k: f64,
+    a1: f64,
+    a2: f64,
+    a3: f64,
+}
+
+impl SvfCoefs {
+    pub fn new(cutoff_hz: f64, q: f64, sample_rate: f64) -> Self {
         let g = (PI * cutoff_hz / sample_rate).tan();
         let k = 1.0 / q;
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;
+        Self { k, a1, a2, a3 }
+    }
+}
+
+impl Svf {
+    /// Filters one sample.
+    pub fn process(&mut self, filter_type: i32, input: f32, c: &SvfCoefs) -> f32 {
+        if filter_type == FILTER_OFF {
+            return input;
+        }
+        let SvfCoefs { k, a1, a2, a3 } = *c;
         let v0 = input as f64;
         let v1 = a1 * self.ic1eq + a2 * (v0 - self.ic2eq);
         let v2 = self.ic2eq + a2 * self.ic1eq + a3 * (v0 - self.ic2eq);
@@ -164,6 +174,12 @@ impl CutoffFade {
     }
 
     pub fn current_hz(&self, s: &FadeSettings) -> f64 {
+        let (to, progress) = self.target_and_progress(s);
+        self.from_hz * (to / self.from_hz).powf(progress)
+    }
+
+    /// Where the fade heads, and how far along it is (0..1).
+    fn target_and_progress(&self, s: &FadeSettings) -> (f64, f64) {
         let (to, ms) = if self.releasing {
             (
                 fade_target_hz(s.cutoff, s.fade_out_semitones),
@@ -180,7 +196,7 @@ impl CutoffFade {
         if progress > 1.0 {
             progress = 1.0;
         }
-        self.from_hz * (to / self.from_hz).powf(progress)
+        (to, progress)
     }
 
     /// [`Self::current_hz`], then advances by `dt` seconds.
@@ -188,6 +204,20 @@ impl CutoffFade {
         let hz = self.current_hz(s);
         self.elapsed += dt;
         hz
+    }
+
+    /// While `s` holds and the fade only advances, the Hz every
+    /// [`Self::next_hz`] returns, if the fade has landed: progress only
+    /// grows, so it stays at 1 and the `powf` gives the same bits each
+    /// time. A caller then just [`Self::advance`]s.
+    pub fn landed_hz(&self, s: &FadeSettings) -> Option<f64> {
+        let (_, progress) = self.target_and_progress(s);
+        (progress == 1.0).then(|| self.current_hz(s))
+    }
+
+    /// [`Self::next_hz`] without its return value.
+    pub fn advance(&mut self, dt: f32) {
+        self.elapsed += dt;
     }
 }
 

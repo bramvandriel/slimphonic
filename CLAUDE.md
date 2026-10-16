@@ -1200,7 +1200,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   chord's Duffings settle eight side by side (their 1344-step RK4 settle
   is latency-bound): 22 µs each, 77 alone (power-saver,
   `examples/new_cost.rs`). Also the six basic waveforms with their
-  skew (`basic.rs`, `waveform_sample`). Duffing is driven at the note;
+  skew (`basic.rs`, `waveform_sample`, `Skew` for an oscillator's block);
+  their phase wraps use a truncating floor, not `%` (an `fmod` call),
+  and give the same bits (tested against the `%` version). Duffing is driven at the note;
   flows (Rössler, Chua, Lorenz) by phase-time integration: the model
   advanced each sample by the time its rotation plane needs to turn
   2π·f0/fs, the leftover angle fed back, so every orbit lasts one period;
@@ -1736,6 +1738,13 @@ Letters are chronological. **Done** (`plans/done/`):
   is one still cycle with its skew, Noise a still stretch tilted by it.
   Measured (release, power-saver): the open panel 0.63 ms a frame with
   two chaos displays, 0.58 with none (`bench_triadic_panel_frame`).
+  Per-frame work is done per frame, not per voice-frame: the vibrato and
+  filter-LFO ratios fill buffers beside the LFO's, both SVF channels
+  share one coefficient set, and a landed cutoff fade is evaluated once a
+  block; bit-identical to before. `bench_triadic_synth_voices` prices 16
+  voices from C3 and C6 (and note-on bursts) against a baseline: the
+  heaviest basic patch (Osc 3 unison 7 fed by stacked FM, all skewed)
+  is about 36 % of a 256-frame block in power-saver.
 - **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
   copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
 - **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient

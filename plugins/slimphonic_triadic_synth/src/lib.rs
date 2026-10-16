@@ -53,7 +53,7 @@ use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
-use dsp::{pan_gains, pow2, skewed_sample, CutoffFade, FadeSettings};
+use dsp::{pan_gains, pow2, CutoffFade, FadeSettings, Skew};
 use envelope::{AdsrParams, Envelope};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -344,6 +344,11 @@ struct AudioState {
     lfo_phase: f64,
     /// The LFO's value per frame of the current block.
     lfo_buf: Box<[f64]>,
+    /// Per frame of the current block, the pitch ratio of the LFO's
+    /// vibrato and the pitch bend, and the LFO's cutoff ratio (filled only
+    /// while a voice sounds, the second only with the filter on).
+    vibrato_buf: Box<[f64]>,
+    filter_lfo_buf: Box<[f64]>,
     /// -1..+1, from MIDI pitch bend; channel-wide, not a param.
     pitch_bend: f64,
     /// 0..1, from MIDI CC 1; channel-wide, not a param.
@@ -366,6 +371,8 @@ impl AudioState {
             voices: [Voice::default(); MAX_VOICES],
             lfo_phase: 0.0,
             lfo_buf: vec![0.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
+            vibrato_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
+            filter_lfo_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             pitch_bend: 0.0,
             mod_wheel: 0.0,
             rng: XorShift64Star::new(UNISON_PHASE_SEED),
@@ -510,12 +517,51 @@ impl AudioState {
         }
         let lfo_buf = &self.lfo_buf[..lfo_frames];
 
+        let filter_type = p[PARAM_FILTER_TYPE] as i32;
+        let filter_q = 0.5 + (p[PARAM_FILTER_RESONANCE] / 100.0) * (8.0 - 0.5);
+        let filter_keytrack_amt = p[PARAM_FILTER_KEYTRACK] / 100.0;
+        // 100 % is ±2 octaves of cutoff, ±50 cents of pitch.
+        let lfo_filter_octaves_at_full = (p[PARAM_LFO_FILTER_DEPTH] / 100.0) * 2.0;
+        let lfo_pitch_semitones_at_full = (p[PARAM_LFO_PITCH_DEPTH] / 100.0) * (50.0 / 100.0);
+        let lfo_amp_depth_frac = p[PARAM_LFO_AMP_DEPTH] / 100.0;
+        let bend_semitones = self.pitch_bend * PITCH_BEND_RANGE_SEMITONES;
+
+        // The pitch ratio of vibrato and pitch bend (one for every
+        // oscillator and unison voice, summed in semitones before one pow)
+        // and the LFO's cutoff ratio, once per frame rather than per
+        // voice-frame: they depend on the frame alone. Frames past the
+        // LFO buffer take the LFO at 0 (`_rest`).
+        let vibrato_at = |lfo_value: f64| {
+            pow2((lfo_value * lfo_pitch_semitones_at_full + bend_semitones) / 12.0)
+        };
+        let filter_lfo_at = |lfo_value: f64| pow2(lfo_value * lfo_filter_octaves_at_full);
+        let (vibrato_rest, filter_lfo_rest) = (vibrato_at(0.0), filter_lfo_at(0.0));
+        if self.voices.iter().any(|v| !v.env.is_idle()) {
+            fill_lfo_ratios(
+                &mut self.vibrato_buf[..lfo_frames],
+                lfo_buf,
+                lfo_pitch_semitones_at_full,
+                vibrato_at,
+            );
+            if filter_type != dsp::FILTER_OFF {
+                fill_lfo_ratios(
+                    &mut self.filter_lfo_buf[..lfo_frames],
+                    lfo_buf,
+                    lfo_filter_octaves_at_full,
+                    filter_lfo_at,
+                );
+            }
+        }
+        let vibrato_buf = &self.vibrato_buf[..lfo_frames];
+        let filter_lfo_buf = &self.filter_lfo_buf[..lfo_frames];
+
         // Everything that only a param changes, once per block. Unison
         // voice k of n takes its detune and side from `dsp::unison_voice`.
         // One voice is exactly the oscillator's own tune and pan, with no
         // loudness penalty.
         let mut waveform = [0i32; NUM_OSC];
         let freedom: [f64; NUM_OSC] = std::array::from_fn(|o| p[osc_freedom(o)]);
+        let skew: [Skew; NUM_OSC] = std::array::from_fn(|o| Skew::new(freedom[o]));
         let wave: [OscWave; NUM_OSC] = std::array::from_fn(|o| osc_waveform(o, p[osc_wave(o)]));
         let chaos: [Option<Kind>; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
             OscWave::Chaos(kind) => Some(kind),
@@ -615,15 +661,6 @@ impl AudioState {
             chaos_osc::reset_all(fresh);
         }
 
-        let filter_type = p[PARAM_FILTER_TYPE] as i32;
-        let filter_q = 0.5 + (p[PARAM_FILTER_RESONANCE] / 100.0) * (8.0 - 0.5);
-        let filter_keytrack_amt = p[PARAM_FILTER_KEYTRACK] / 100.0;
-        // 100 % is ±2 octaves of cutoff, ±50 cents of pitch.
-        let lfo_filter_octaves_at_full = (p[PARAM_LFO_FILTER_DEPTH] / 100.0) * 2.0;
-        let lfo_pitch_semitones_at_full = (p[PARAM_LFO_PITCH_DEPTH] / 100.0) * (50.0 / 100.0);
-        let lfo_amp_depth_frac = p[PARAM_LFO_AMP_DEPTH] / 100.0;
-        let bend_semitones = self.pitch_bend * PITCH_BEND_RANGE_SEMITONES;
-
         for voice in &mut self.voices {
             if voice.env.is_idle() {
                 continue;
@@ -643,12 +680,18 @@ impl AudioState {
             }
             let chain = ModChain {
                 waveform,
-                freedom,
+                skew,
                 osc_dt,
                 kind: mod_type_into,
                 amount: mod_amount_into,
             };
             let keytrack_ratio = pow2((voice.note as f64 - 60.0) / 12.0 * filter_keytrack_amt);
+            // A landed fade gives the same cutoff every frame of this block.
+            let landed_hz = if filter_type != dsp::FILTER_OFF {
+                voice.fade.landed_hz(&fade)
+            } else {
+                None
+            };
 
             for f in 0..frame_count {
                 if voice.env.is_idle() {
@@ -656,11 +699,7 @@ impl AudioState {
                 }
                 let level = voice.env.advance(dt, &adsr);
                 let lfo_value = lfo_buf.get(f).copied().unwrap_or(0.0);
-
-                // Vibrato and pitch bend: one ratio for every oscillator
-                // and unison voice, summed in semitones before one pow.
-                let vibrato_ratio =
-                    pow2((lfo_value * lfo_pitch_semitones_at_full + bend_semitones) / 12.0);
+                let vibrato_ratio = vibrato_buf.get(f).copied().unwrap_or(vibrato_rest);
 
                 let mut sample_l = 0.0f32;
                 let mut sample_r = 0.0f32;
@@ -708,12 +747,9 @@ impl AudioState {
                             (phase_mod, am_rm_scale) = chain.terms(o, m);
                         }
                         let voice_dt = osc_dt[o] * unison_ratio[o][k] * vibrato_ratio;
-                        let raw = skewed_sample(
-                            waveform[o],
-                            voice.phases[o][k] + phase_mod,
-                            voice_dt,
-                            freedom[o],
-                        ) * am_rm_scale as f32;
+                        let raw =
+                            skew[o].sample(waveform[o], voice.phases[o][k] + phase_mod, voice_dt)
+                                * am_rm_scale as f32;
                         mono_sum += raw * gain_scale;
                         if lvl > 0.0 {
                             let g = lvl as f32 * gain_scale;
@@ -726,18 +762,25 @@ impl AudioState {
                 }
 
                 if filter_type != dsp::FILTER_OFF {
-                    let mut cutoff_hz = voice.fade.next_hz(&fade, dt)
-                        * keytrack_ratio
-                        * pow2(lfo_value * lfo_filter_octaves_at_full);
+                    let fade_hz = match landed_hz {
+                        Some(hz) => {
+                            voice.fade.advance(dt);
+                            hz
+                        }
+                        None => voice.fade.next_hz(&fade, dt),
+                    };
+                    let filter_lfo = filter_lfo_buf.get(f).copied().unwrap_or(filter_lfo_rest);
+                    let mut cutoff_hz = fade_hz * keytrack_ratio * filter_lfo;
                     if cutoff_hz < 20.0 {
                         cutoff_hz = 20.0;
                     }
                     if cutoff_hz > sr * 0.49 {
                         cutoff_hz = sr * 0.49;
                     }
+                    let coefs = dsp::SvfCoefs::new(cutoff_hz, filter_q, sr);
                     let [filter_l, filter_r] = &mut voice.filter;
-                    sample_l = filter_l.process(filter_type, sample_l, cutoff_hz, filter_q, sr);
-                    sample_r = filter_r.process(filter_type, sample_r, cutoff_hz, filter_q, sr);
+                    sample_l = filter_l.process(filter_type, sample_l, &coefs);
+                    sample_r = filter_r.process(filter_type, sample_r, &coefs);
                 }
 
                 // Tremolo: 1 at the LFO's peak, 1 - depth at its trough.
@@ -755,10 +798,23 @@ impl AudioState {
     }
 }
 
+/// `at(lfo_value)` for every frame's LFO value into `ratios`. At `depth`
+/// 0 the LFO term is ±0 whatever the LFO does, so every frame gets
+/// `at(0.0)`'s bits and one call does.
+fn fill_lfo_ratios(ratios: &mut [f64], lfo: &[f64], depth: f64, at: impl Fn(f64) -> f64) {
+    if depth == 0.0 {
+        ratios.fill(at(0.0));
+    } else {
+        for (ratio, &lfo_value) in ratios.iter_mut().zip(lfo) {
+            *ratio = at(lfo_value);
+        }
+    }
+}
+
 /// One voice's cross-mod settings for a block, for `render`.
 struct ModChain {
     waveform: [i32; NUM_OSC],
-    freedom: [f64; NUM_OSC],
+    skew: [Skew; NUM_OSC],
     osc_dt: [f64; NUM_OSC],
     /// Per target oscillator (Osc 1's is always 0).
     kind: [i32; NUM_OSC],
@@ -785,19 +841,14 @@ impl ModChain {
         let src = o - 1;
         let (phase_mod, am_rm_scale) = if src > 0 && self.kind[src] != 0 {
             let dt = self.osc_dt[0] * rate;
-            let m = skewed_sample(self.waveform[0], phases[0], dt, self.freedom[0]);
+            let m = self.skew[0].sample(self.waveform[0], phases[0], dt);
             phases[0] += dt;
             self.terms(src, m)
         } else {
             (0.0, 1.0)
         };
         let dt = self.osc_dt[src] * rate;
-        let m = skewed_sample(
-            self.waveform[src],
-            phases[src] + phase_mod,
-            dt,
-            self.freedom[src],
-        );
+        let m = self.skew[src].sample(self.waveform[src], phases[src] + phase_mod, dt);
         phases[src] += dt;
         m * am_rm_scale as f32
     }

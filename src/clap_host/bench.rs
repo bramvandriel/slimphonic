@@ -264,6 +264,25 @@ const SYNTH_FULL_PATCH: [(&str, f32); 20] = [
     ("Release", 50.0),
 ];
 
+/// Three saws, Osc 3 a 7-voice stack fed FM by Osc 2, itself FM'd by
+/// Osc 1, every oscillator skewed: each voice-frame draws about 23
+/// basic-waveform samples, the synth's heaviest basic patch.
+const SYNTH_STACKED_FM_SKEW: [(&str, f32); 13] = [
+    ("Osc 2 Waveform", 3.0),
+    ("Osc 3 Waveform", 3.0),
+    ("Osc 2 Level", 0.7),
+    ("Osc 3 Level", 0.5),
+    ("Osc 3 Unison Voices", 7.0),
+    ("Mod Osc 1 -> Osc 2 Type", 1.0),
+    ("Mod Osc 1 -> Osc 2 Amount", 0.5),
+    ("Mod Osc 2 -> Osc 3 Type", 1.0),
+    ("Mod Osc 2 -> Osc 3 Amount", 0.5),
+    ("Osc 1 Freedom", 0.4),
+    ("Osc 2 Freedom", 0.4),
+    ("Osc 3 Freedom", 0.4),
+    ("Osc 3 Coarse", 12.0),
+];
+
 /// The TriadicSynth: a four-note chord retriggered every 64 blocks.
 /// `preset` sets named controls once, up front.
 fn synth_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<'static> {
@@ -728,6 +747,132 @@ fn render_synth(
     out
 }
 
+/// The TriadicSynth with 16 voices from `lowest` up in semitones, struck
+/// at block 0 and held, or struck every `restrike` blocks and released
+/// halfway (each strike a note-on burst into 16 idle voices, once the
+/// default 200 ms release has run out: its block is the worst one).
+fn synth16_subject(
+    path: &Path,
+    preset: &[(&str, f32)],
+    lowest: u8,
+    restrike: Option<usize>,
+) -> Subject<'static> {
+    let info = plugin_info(path);
+    let (mut synth, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("synth loads");
+    for &(name, value) in preset {
+        set_control(&controls, name, value);
+    }
+    let transport = transport();
+    Box::new(move |block, out| {
+        if block == 0 || restrike.is_some_and(|n| block.is_multiple_of(n)) {
+            for key in lowest..lowest + 16 {
+                synth.note_on_at(key, 100, 0, 0, false);
+            }
+        }
+        if restrike.is_some_and(|n| block % n == n / 2) {
+            for key in lowest..lowest + 16 {
+                synth.note_off(key);
+            }
+        }
+        out.fill(0.0);
+        synth.render(out, 2, 48_000, 1.0, 1.0, &transport);
+    })
+}
+
+/// A `bench_triadic_synth_voices` line: its label, the controls it sets
+/// and its restrike period, if a burst.
+type VoicesPatch = (&'static str, Vec<(&'static str, f32)>, Option<usize>);
+
+/// The TriadicSynth at 16 voices, from C3 and from C6, over the patches
+/// the 2026-10-17 review priced, plus note-on bursts, as µs per block and
+/// share of the block's 5333 µs. Against a baseline build when
+/// `SLIMPHONIC_BENCH_BASELINE` names one (interleaved, as `measure` does;
+/// `SLIMPHONIC_BENCH_COMPARE=1` bit-compares too):
+/// `cargo test --release bench_triadic_synth_voices -- --ignored --nocapture`.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_triadic_synth_voices() {
+    let baseline_dir = std::env::var_os("SLIMPHONIC_BENCH_BASELINE").map(PathBuf::from);
+    let compare = std::env::var_os("SLIMPHONIC_BENCH_COMPARE").is_some();
+    let (dir, file) = ("slimphonic_triadic_synth", "triadic_synth.clap");
+    let current = plugin_path(dir, file, None).expect("the current .clap");
+    let old = baseline_dir
+        .as_deref()
+        .and_then(|b| plugin_path(dir, file, Some(b)));
+    let lfo_lp: Vec<(&str, f32)> = vec![
+        ("LFO Pitch Depth", 50.0),
+        ("LFO Filter Depth", 50.0),
+        ("LFO Rate", 5.0),
+        ("Filter Type", 1.0),
+        ("Filter Cutoff", 2000.0),
+    ];
+    let unison7: Vec<(&str, f32)> = SYNTH_STACKED_FM_SKEW[..5].to_vec();
+    // Lorenz is Kind::ALL[3]; Duffing [0]. The chaos waveforms start at 5.
+    let chaos = |wave: f32| -> Vec<(&str, f32)> {
+        vec![
+            ("Osc 1 Waveform", wave),
+            ("Osc 2 Waveform", wave),
+            ("Osc 2 Level", 0.7),
+            ("Osc 1 Freedom", 0.5),
+            ("Osc 2 Freedom", 0.5),
+        ]
+    };
+    let skewed: Vec<(&str, f32)> = vec![
+        ("Osc 1 Waveform", 1.0),
+        ("Osc 1 Freedom", 0.5),
+        ("Osc 2 Waveform", 2.0),
+        ("Osc 2 Level", 0.7),
+    ];
+    let patches: Vec<VoicesPatch> = vec![
+        ("default saw", Vec::new(), None),
+        ("saw + LFO + LP", lfo_lp, None),
+        ("3 saws, uni 7", unison7, None),
+        ("+ FM 1>2>3, skew", SYNTH_STACKED_FM_SKEW.to_vec(), None),
+        ("Lorenz 1+2", chaos(8.0), None),
+        ("Pyramid sk + Block", skewed, None),
+        ("burst: saw", Vec::new(), Some(96)),
+        ("burst: Duffing 1+2", chaos(5.0), Some(96)),
+    ];
+    let budget = FRAMES as f64 / 48_000.0 * 1e6;
+    println!(
+        "[bench] triadic 16 voices, µs per {FRAMES}-frame block (median of 5 x 400){}",
+        old.as_ref()
+            .map_or(String::new(), |p| format!(", baseline {}", p.display()))
+    );
+    for (lowest, from) in [(48u8, "C3"), (84, "C6")] {
+        for (label, preset, restrike) in &patches {
+            let make = |p: &Path| synth16_subject(p, preset, lowest, *restrike);
+            let m = measure_sized(
+                FRAMES,
+                5,
+                400,
+                make(&current),
+                old.as_deref().map(make),
+                compare,
+            );
+            let mut line = format!(
+                "[bench] {label:<20} {from} {:>8.1} µs {:>5.1} % (worst {:>6.0})",
+                m.current.median,
+                m.current.median / budget * 100.0,
+                m.current.worst
+            );
+            if let Some(b) = m.baseline {
+                line += &format!(
+                    " | baseline {:>8.1} µs {:>5.1} % (worst {:>6.0}) | {:.2}x",
+                    b.median,
+                    b.median / budget * 100.0,
+                    b.worst,
+                    b.median / m.current.median
+                );
+            }
+            if let Some(d) = m.diffs {
+                line += &format!(" | {d} differing samples");
+            }
+            println!("{line}");
+        }
+    }
+}
+
 /// Old vs new TriadicSynth, bit for bit, over scenarios covering every
 /// waveform, unison, each cross-mod and filter type, both fade
 /// directions, the LFO, envelope tension and hold, velocity, pitch bend,
@@ -860,6 +1005,49 @@ fn ab_triadic_synth() {
         "chaos Duffing, stealing".into(),
         [chaos(0.0), steal_patch].concat(),
         steal,
+    ));
+    // The skew on every basic waveform, unison and stacked cross-mod (FM
+    // phases go negative), with the LFO on pitch and cutoff.
+    let skew: Vec<(&'static str, f32)> = vec![
+        ("Osc 1 Freedom", 0.4),
+        ("Osc 2 Freedom", 0.7),
+        ("Osc 3 Freedom", 0.25),
+    ];
+    for wave in 0..5 {
+        scenarios.push((
+            format!("skew, waveform {wave} + unison"),
+            [unison(wave as f32), skew.clone()].concat(),
+            chords,
+        ));
+    }
+    scenarios.push((
+        "skew, stacked FM, LFO".into(),
+        [
+            SYNTH_STACKED_FM_SKEW.to_vec(),
+            vec![
+                ("Filter Type", 1.0),
+                ("Filter Cutoff", 1500.0),
+                ("LFO Pitch Depth", 60.0),
+                ("LFO Filter Depth", 40.0),
+                ("LFO Rate", 4.0),
+            ],
+        ]
+        .concat(),
+        chords_bend_wheel,
+    ));
+    scenarios.push((
+        "chaos Lorenz, LFO, BP".into(),
+        [
+            chaos(3.0),
+            vec![
+                ("Filter Type", 3.0),
+                ("LFO Pitch Depth", 80.0),
+                ("LFO Filter Depth", 50.0),
+                ("LFO Rate", 6.0),
+            ],
+        ]
+        .concat(),
+        chords_bend_wheel,
     ));
     scenarios.push((
         "full patch, all moving".into(),
