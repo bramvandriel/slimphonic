@@ -11,8 +11,8 @@ use crate::app_clips::ClipInstanceCopy;
 use crate::audio_input::{InputChannels, InputSource};
 use crate::ui::TimelineView;
 use crate::{
-    AnyPluginInfo, ArmState, ClipKind, ClipRef, DragPayload, InstrumentKind, InstrumentSlot,
-    SampleClipInstance, SlimphonicApp,
+    ArmState, ClipKind, ClipRef, DragPayload, InstrumentKind, InstrumentSlot, SampleClipInstance,
+    SlimphonicApp,
 };
 
 #[derive(Default)]
@@ -177,19 +177,8 @@ impl SlimphonicApp {
                 PickedInstrument::Automation => {
                     self.add_automation_track();
                 }
-                PickedInstrument::Clap {
-                    path,
-                    plugin_id,
-                    name,
-                } => {
-                    self.add_track_with_clap_plugin(&path, &plugin_id, &name);
-                }
-                PickedInstrument::Vst3 {
-                    so_path,
-                    class_id,
-                    name,
-                } => {
-                    self.add_track_with_vst3_plugin(&so_path, class_id, &name);
+                PickedInstrument::Plugin { source, name } => {
+                    self.add_track_with_plugin(&source, &name);
                 }
             }
         }
@@ -214,19 +203,8 @@ impl SlimphonicApp {
                 PickedInstrument::EmptyInstrument
                 | PickedInstrument::Automation
                 | PickedInstrument::Group => {}
-                PickedInstrument::Clap {
-                    path,
-                    plugin_id,
-                    name,
-                } => {
-                    self.change_instrument_to_clap_plugin(idx, &path, &plugin_id, &name);
-                }
-                PickedInstrument::Vst3 {
-                    so_path,
-                    class_id,
-                    name,
-                } => {
-                    self.change_instrument_to_vst3_plugin(idx, &so_path, class_id, &name);
+                PickedInstrument::Plugin { source, name } => {
+                    self.change_instrument_to_plugin(idx, &source, &name);
                 }
             }
         }
@@ -539,26 +517,13 @@ impl SlimphonicApp {
             // An instrument plugin becomes the track's instrument; an
             // effect selects the track and appends to its chain.
             DragPayload::Plugin(plugin) => match &plugin {
-                AnyPluginInfo::Clap(info) if info.is_instrument() => {
-                    self.change_instrument_to_clap_plugin(
-                        idx,
-                        &info.path,
-                        &info.plugin_id,
-                        &info.name,
-                    );
-                }
-                AnyPluginInfo::Vst3(info) if info.is_instrument => {
-                    self.change_instrument_to_vst3_plugin(
-                        idx,
-                        &info.so_path,
-                        info.class_id,
-                        &info.name,
-                    );
+                plugin if plugin.is_instrument() => {
+                    self.change_instrument_to_plugin(idx, &plugin.source(), plugin.name());
                 }
                 _ => {
                     self.select_track(idx);
                     if let Some(track) = self.tracks.get(idx).map(|c| c.track.clone()) {
-                        self.add_effect_to_chain(&track.effects, &plugin, None);
+                        self.add_effect_to_chain(&track.effects, &plugin);
                     }
                 }
             },
@@ -603,12 +568,10 @@ impl SlimphonicApp {
         let undo_depth = self.app_undo_stack.len();
         let create_and_drop = |app: &mut Self| {
             let idx = match (drop, &payload) {
-                (NewTrackDrop::Instrument, DragPayload::Plugin(AnyPluginInfo::Clap(info))) => {
-                    app.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
-                    return true;
-                }
-                (NewTrackDrop::Instrument, DragPayload::Plugin(AnyPluginInfo::Vst3(info))) => {
-                    app.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
+                (NewTrackDrop::Instrument, DragPayload::Plugin(plugin))
+                    if plugin.is_instrument() =>
+                {
+                    app.add_track_with_plugin(&plugin.source(), plugin.name());
                     return true;
                 }
                 (NewTrackDrop::SamplerWithSample, DragPayload::Wav(path)) => {
@@ -735,7 +698,7 @@ mod drop_below_tracks_tests {
         );
         let track = &app.tracks[idx];
         assert_eq!(track.kind, TrackKind::Instrument);
-        assert!(matches!(track.slot, InstrumentSlot::Clap(_)));
+        assert!(matches!(track.slot, InstrumentSlot::Plugin(_)));
         assert!(track.sample_instances.is_empty(), "nothing on the lane");
         undo_removes_it(&mut app, idx);
         std::fs::remove_file(&path).ok();
@@ -856,13 +819,13 @@ mod drop_below_tracks_tests {
         let idx = drop_as_one_step(
             &mut app,
             NewTrackDrop::Instrument,
-            DragPayload::Plugin(AnyPluginInfo::Clap(std::sync::Arc::new(info))),
+            DragPayload::Plugin(crate::AnyPluginInfo::Clap(std::sync::Arc::new(info))),
             0.0,
             true,
         );
         let track = &app.tracks[idx];
         assert_eq!(track.kind, TrackKind::Instrument);
-        assert!(matches!(track.slot, InstrumentSlot::Clap(_)));
+        assert!(matches!(track.slot, InstrumentSlot::Plugin(_)));
         undo_removes_it(&mut app, idx);
     }
 

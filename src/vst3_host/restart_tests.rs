@@ -6,10 +6,11 @@ use super::super::fake_plugin::{load, FakeConfig, FakeState, COMPONENT_CID, PARA
 use super::*;
 use crate::audio::AudioEngine;
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
-use crate::effects::{EffectSlot, EffectSource};
+use crate::effects::EffectSlot;
 use crate::plugin_readouts::ATTENTION_RESTART;
 use crate::plugin_restart::test_support::{assert_one_gap, Pump};
 use crate::plugin_restart::{MAX_RESTARTS, QUIET_TO_RECOVER, RESUME, SUSPENDED, SUSPEND_REQUESTED};
+use crate::plugin_source::PluginSource;
 use std::sync::atomic::Ordering;
 
 /// The block every fake is activated for (`fake_plugin::load`) and the
@@ -37,7 +38,7 @@ fn slot_for_saved(state: &Arc<FakeState>, saved: Option<&Vst3SavedState>) -> Arc
     );
     EffectSlot::new(
         "Fake VST3".to_string(),
-        EffectSource::Vst3 {
+        PluginSource::Vst3 {
             so_path: "/nowhere/fake.vst3".into(),
             class_id: COMPONENT_CID,
         },

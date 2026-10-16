@@ -24,7 +24,7 @@ use super::widgets::{
 use super::widgets::{
     control_checkbox, control_combo, control_toggle_button, waveform_scrollbar, WaveView,
 };
-use crate::{effects, name_color, theme, ClapInstrumentHandle};
+use crate::{effects, name_color, theme, InstrumentHandle};
 
 /// GUI-side decoded copy of `handle.sample_path`, for drawing only;
 /// re-decoded when the path changes, effective peaks recomputed when the
@@ -92,7 +92,7 @@ struct EditsSnapshot {
     normalize_mode: i32,
 }
 
-fn current_edits_snapshot(handle: &ClapInstrumentHandle) -> EditsSnapshot {
+fn current_edits_snapshot(handle: &InstrumentHandle) -> EditsSnapshot {
     let flag =
         |name: &str| find_control(&handle.controls, name).is_some_and(|c| c.value.get() >= 0.5);
     EditsSnapshot {
@@ -126,7 +126,7 @@ fn cache_total_secs(cache: &WaveformCache) -> f32 {
 
 fn ensure_waveform_cache(
     cache: &mut WaveformCache,
-    handle: &ClapInstrumentHandle,
+    handle: &InstrumentHandle,
     sample_path: &Option<PathBuf>,
 ) {
     if &cache.path != sample_path {
@@ -196,7 +196,7 @@ fn ensure_waveform_cache(
 
 pub(crate) fn draw_sampler_panel(
     ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
     waveform_cache: &mut WaveformCache,
     tempo_bpm: f32,
@@ -338,7 +338,7 @@ fn snap_frac_to_grid(whole_frac: f32, total_secs: f32, tempo_bpm: f32) -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn draw_waveform_and_loop_section(
     ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
     cache: &mut WaveformCache,
     tempo_bpm: f32,
@@ -575,7 +575,7 @@ fn envelope_visible_points(
 /// The live AHDSR control values as `resampling::AdsrParams`, ms
 /// converted to seconds exactly as the plugin does. `None` if any of the
 /// 8 controls is missing.
-fn read_adsr_params(handle: &ClapInstrumentHandle) -> Option<resampling::AdsrParams> {
+fn read_adsr_params(handle: &InstrumentHandle) -> Option<resampling::AdsrParams> {
     let get = |name: &str| find_control(&handle.controls, name).map(|c| c.value.get());
     Some(resampling::AdsrParams {
         attack_secs: get("Attack")? / 1000.0,
@@ -589,7 +589,7 @@ fn read_adsr_params(handle: &ClapInstrumentHandle) -> Option<resampling::AdsrPar
     })
 }
 
-fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
+fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>) {
     // Coarse/Fine Tune on their own row above Root Key, via
     // `auto_width_knob` (labels wider than an `M` knob's column).
     ui.horizontal(|ui| {

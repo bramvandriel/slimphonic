@@ -61,11 +61,7 @@ fn session() -> Session {
         ("slimphonic_parametric_eq", "parametric_eq.clap"),
         ("slimphonic_recorder", "recorder.clap"),
     ] {
-        app.add_effect_to_chain(
-            &synth.effects,
-            &AnyPluginInfo::Clap(bundled(dir, file)),
-            None,
-        );
+        app.add_effect_to_chain(&synth.effects, &AnyPluginInfo::Clap(bundled(dir, file)));
     }
     let slots = synth.effects.snapshot();
     assert_eq!(slots.len(), 2, "EQ and Recorder load");
@@ -306,7 +302,7 @@ fn structural_edits_take_each_lock_once_and_never_around_plugin_code() {
 
         // An effect: the chain's `slots`, once.
         let taken = structural_locks(|| {
-            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(reverb.clone()), None)
+            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(reverb.clone()))
         });
         assert_eq!(taken, 1, "add an effect");
 
@@ -324,7 +320,7 @@ fn structural_edits_take_each_lock_once_and_never_around_plugin_code() {
         // Replacing the instrument: its slot, once.
         let taken = structural_locks(|| app.change_instrument(idx, InstrumentKind::Sampler));
         assert_eq!(taken, 1, "replace the instrument");
-        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Clap(_)));
+        assert!(matches!(app.tracks[idx].slot, InstrumentSlot::Plugin(_)));
 
         // Removing the track: no more than one per lock it owns.
         let taken = structural_locks(|| app.finish_remove_track(idx));

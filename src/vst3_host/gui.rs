@@ -574,6 +574,30 @@ impl Vst3Gui {
 }
 
 impl crate::plugin_gui::NativeGui for Vst3Gui {
+    fn adopt_param_value(
+        &mut self,
+        index: usize,
+        epsilon: f32,
+        _control: &crate::effects::EffectControl,
+    ) -> Option<f32> {
+        // The controller's own mirror of the control (`controls`) is the one
+        // `reconcile_with_controller` compares against.
+        Vst3Gui::adopt_plugin_param_value(self, index, epsilon)
+    }
+
+    fn await_param_delivery(&mut self, heartbeat: &std::sync::atomic::AtomicU64) -> bool {
+        Vst3Gui::await_param_delivery(self, heartbeat)
+    }
+
+    fn save_state(&mut self) -> Option<crate::plugin_source::SavedPluginState> {
+        Some(crate::plugin_source::SavedPluginState::Vst3(
+            Vst3SavedState {
+                component: self.get_component_state()?,
+                controller: self.get_controller_state(),
+            },
+        ))
+    }
+
     fn supported(&mut self) -> bool {
         unsafe { self.ensure_view() }
     }
@@ -782,6 +806,7 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         }
     }
 
+    #[cfg(test)]
     fn as_vst3_gui_mut(&mut self) -> Option<&mut Vst3Gui> {
         Some(self)
     }

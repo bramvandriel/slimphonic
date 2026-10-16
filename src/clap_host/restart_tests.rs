@@ -7,10 +7,11 @@ use super::super::fake_plugin::{fake_effect_sized, fake_instrument, FakeState};
 use super::*;
 use crate::audio::AudioEngine;
 use crate::audio_backend::fake::{FakeBackend, FakeDriver};
-use crate::effects::{EffectSlot, EffectSource};
+use crate::effects::EffectSlot;
 use crate::plugin_gui::RestartReport;
 use crate::plugin_readouts::ATTENTION_RESTART;
 use crate::plugin_restart::test_support::{assert_one_gap, Pump};
+use crate::plugin_source::PluginSource;
 use std::sync::atomic::AtomicUsize;
 
 /// The engine's block in these tests; the fakes are activated for it.
@@ -36,7 +37,7 @@ fn slot_for(state: &Arc<FakeState>) -> Arc<EffectSlot> {
     let (processor, controls) = fake_effect_sized(state.clone(), "Fake FX", BLOCK);
     EffectSlot::new(
         "Fake FX".to_string(),
-        EffectSource::Clap {
+        PluginSource::Clap {
             path: "/nowhere/fake.clap".into(),
             plugin_id: "com.slimphonic.fake".to_string(),
         },

@@ -1831,7 +1831,7 @@ pub(crate) const ADSR_KNOB_SPACING: f32 = 3.0;
 /// `handle.controls` in `ADSR_PARAM_NAMES` order.
 pub(crate) fn draw_adsr_knob_cluster(
     ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     indices: &[usize],
     salt: usize,
     labels: AdsrLabels,
@@ -2115,11 +2115,11 @@ fn nested_knob_control(
 #[cfg(test)]
 mod width_ballooning_regression_probe {
     use super::*;
-    use crate::ClapInstrumentHandle;
+    use crate::InstrumentHandle;
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    fn synthetic_adsr_handle() -> Arc<ClapInstrumentHandle> {
+    fn synthetic_adsr_handle() -> Arc<InstrumentHandle> {
         let controls = ADSR_PARAM_NAMES
             .iter()
             .map(|name| {
@@ -2132,9 +2132,11 @@ mod width_ballooning_regression_probe {
                 )
             })
             .collect();
-        Arc::new(ClapInstrumentHandle {
-            plugin_path: PathBuf::new(),
-            plugin_id: "probe".to_string(),
+        Arc::new(InstrumentHandle {
+            source: crate::plugin_source::PluginSource::Clap {
+                path: PathBuf::new(),
+                plugin_id: "probe".to_string(),
+            },
             display_name: "probe".to_string(),
             controls,
             sample_path: Mutex::new(None),

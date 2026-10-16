@@ -127,6 +127,37 @@ pub(crate) trait NativeGui: Send {
     /// what it last passed on. A plugin without the extension ignores it.
     fn set_track_info(&mut self, _info: &PluginTrackInfo) {}
 
+    /// Reads the control at `index` back from the plugin and adopts a
+    /// change the plugin made itself (its own GUI) into `control`, the
+    /// format's own way (`clap_host::adopt_plugin_param_value`, `vst3_host::
+    /// reconcile_with_controller`): `Some(value)` when it adopted one.
+    /// `epsilon` is the smallest difference that counts as a change.
+    fn adopt_param_value(
+        &mut self,
+        _index: usize,
+        _epsilon: f32,
+        _control: &crate::effects::EffectControl,
+    ) -> Option<f32> {
+        None
+    }
+
+    /// Asks the audio half to deliver every host-side param change made so
+    /// far and waits until a block did (at most the delivery timeout, and
+    /// only while `heartbeat`, the callback's, advances), so `save_state`
+    /// holds what the host's controls show. `false` if it gave up.
+    fn await_param_delivery(&mut self, _heartbeat: &std::sync::atomic::AtomicU64) -> bool {
+        true
+    }
+
+    /// The plugin's whole state (CLAP `clap.state`, VST3 component and
+    /// controller `getState`), for a project save or an undo step; `None`
+    /// if it keeps none or declined. Restoring one is part of loading the
+    /// plugin (`plugin_source::PluginSource::instantiate_effect`): VST3's
+    /// spec places it inside the bring-up, before processing is set up.
+    fn save_state(&mut self) -> Option<crate::plugin_source::SavedPluginState> {
+        None
+    }
+
     /// Downcast to the CLAP main-thread half, for what this trait
     /// deliberately doesn't generalize: CLAP's `clap.undo`/
     /// `clap.preset-load` queues and state saves. VST3 has no equivalent
@@ -135,12 +166,9 @@ pub(crate) trait NativeGui: Send {
         None
     }
 
-    /// The mirror image of `as_clap_main_mut`: `poll_plugin_params`'
-    /// catch-all needs `Vst3Gui::live_param_value` (a read straight off
-    /// the controller, independent of whether a view is even open --
-    /// CLAP's own catch-all reaches this through `ClapInstrument`/
-    /// `ClapEffect` directly instead, since it has no separate GUI
-    /// object at all). Only `Vst3Gui` overrides it.
+    /// Tests only: the mirror image of `as_clap_main_mut`, for checking a
+    /// VST3 controller directly.
+    #[cfg(test)]
     fn as_vst3_gui_mut(&mut self) -> Option<&mut crate::vst3_host::Vst3Gui> {
         None
     }

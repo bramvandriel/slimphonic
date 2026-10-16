@@ -95,6 +95,8 @@ pub trait Instrument: Send {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     /// See `effects::Effect::deliver_pending_params`.
     fn deliver_pending_params(&mut self) {}
+    /// See `effects::Effect::flush_params_offline`.
+    fn flush_params_offline(&mut self) {}
     /// See `effects::Effect::reactivate`; a refused instrument renders
     /// silence.
     fn reactivate(&mut self, _sample_rate: u32) -> bool {

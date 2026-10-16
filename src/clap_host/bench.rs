@@ -20,8 +20,9 @@
 //! compares every output sample bit for bit and reports the differences.
 
 use super::*;
-use crate::effects::{EffectChain, EffectSlot, EffectSource};
+use crate::effects::{EffectChain, EffectSlot};
 use crate::instrument::TransportInfo;
+use crate::plugin_source::PluginSource;
 use std::path::Path;
 use std::time::Instant;
 
@@ -201,7 +202,7 @@ fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<
             .expect("preset control exists");
         c.value.set(value);
     }
-    let source = EffectSource::Clap {
+    let source = PluginSource::Clap {
         path: info.path.clone(),
         plugin_id: info.plugin_id.clone(),
     };

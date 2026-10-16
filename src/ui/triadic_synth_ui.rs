@@ -31,7 +31,7 @@ use super::widgets::{
     AdsrLabels, KnobFormat, KnobSize, PaneHeading, KNOB_SPACING, PILL_HEIGHT, PILL_SPACING,
     PILL_WIDTH, STEP_FORMAT,
 };
-use crate::{effects, parameters, ClapInstrumentHandle};
+use crate::{effects, parameters, InstrumentHandle};
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
@@ -110,7 +110,7 @@ fn mod_content_width(ui: &egui::Ui) -> f32 {
 /// `measure_panel_size` uses to size the wrapper window.
 pub(crate) fn draw_triadic_synth_panel(
     ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     _track: &Arc<crate::audio::TrackHandle>,
     _test_note_held: &mut bool,
     preset_host: Option<&dyn PresetHost>,
@@ -121,7 +121,7 @@ pub(crate) fn draw_triadic_synth_panel(
     ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
 
     let target = PresetTarget {
-        plugin_id: &handle.plugin_id,
+        plugin_id: handle.plugin_id(),
         controls: c,
         host: preset_host,
     };
@@ -225,7 +225,7 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
 /// This panel's real content size, laid out once headlessly and cached;
 /// the layout depends only on which named controls exist.
 pub(crate) fn measure_panel_size(
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
 ) -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
@@ -586,7 +586,7 @@ fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usi
 /// `ui`'s own remaining height, not a second nested budget.
 fn draw_output_box(
     ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     c: &[effects::EffectControl],
     salt: usize,
     min_height: f32,
@@ -626,7 +626,7 @@ fn draw_output_box(
 /// probe; its heading's rule is the pane's to finish.
 fn envelope_contents(
     ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     title: &str,
     salt: usize,
 ) -> PaneHeading {
@@ -1060,10 +1060,12 @@ mod output_pane_regression_probe {
         amp_env.chain(filter).collect()
     }
 
-    fn synthetic_handle(controls: Vec<effects::EffectControl>) -> Arc<ClapInstrumentHandle> {
-        Arc::new(ClapInstrumentHandle {
-            plugin_path: std::path::PathBuf::new(),
-            plugin_id: "probe".to_string(),
+    fn synthetic_handle(controls: Vec<effects::EffectControl>) -> Arc<InstrumentHandle> {
+        Arc::new(InstrumentHandle {
+            source: crate::plugin_source::PluginSource::Clap {
+                path: std::path::PathBuf::new(),
+                plugin_id: "probe".to_string(),
+            },
             display_name: "probe".to_string(),
             controls,
             sample_path: std::sync::Mutex::new(None),
@@ -1155,7 +1157,7 @@ mod measure_panel_size_regression {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
-        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
         let track = app.tracks[idx].track.clone();
@@ -1172,7 +1174,7 @@ mod measure_panel_size_regression {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
-        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
         let track = app.tracks[idx].track.clone();
@@ -1187,7 +1189,7 @@ mod measure_panel_size_regression {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
-        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
         let handle = handle.clone();
@@ -1216,7 +1218,7 @@ mod measure_panel_size_regression {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
-        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
         let handle = handle.clone();
@@ -1233,7 +1235,7 @@ mod measure_panel_size_regression {
                         ui,
                         &anchor,
                         &crate::ui::preset_ui::PresetTarget {
-                            plugin_id: &handle.plugin_id,
+                            plugin_id: handle.plugin_id(),
                             controls: &handle.controls,
                             host: None,
                         },
@@ -1264,12 +1266,12 @@ mod measure_panel_size_regression {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::TriadicSynth);
-        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
         let handle = handle.clone();
         let control = &handle.controls[0];
-        let ext = crate::presets::preset_extension(&handle.plugin_id);
+        let ext = crate::presets::preset_extension(handle.plugin_id());
 
         let dir = std::env::temp_dir().join(format!(
             "slimphonic_preset_browse_test_{}",
@@ -1280,7 +1282,7 @@ mod measure_panel_size_regression {
             let value = control.min() + t * (control.max() - control.min());
             let params = [(control.name().to_string(), value)].into_iter().collect();
             let preset = crate::presets::PresetFile::new(
-                handle.plugin_id.clone(),
+                handle.plugin_id().to_string(),
                 String::new(),
                 String::new(),
                 String::new(),
@@ -1308,7 +1310,7 @@ mod measure_panel_size_regression {
                         ui,
                         &anchor,
                         &crate::ui::preset_ui::PresetTarget {
-                            plugin_id: &handle.plugin_id,
+                            plugin_id: handle.plugin_id(),
                             controls: &handle.controls,
                             host: None,
                         },

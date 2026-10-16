@@ -12,7 +12,7 @@ use crate::name_color;
 use crate::parameters;
 use crate::taper::Taper;
 use crate::theme;
-use crate::ClapInstrumentHandle;
+use crate::InstrumentHandle;
 use dynamics_core::{GainComputer, GainMode};
 
 mod inline_rename;

@@ -148,6 +148,14 @@ impl Vst3Instrument {
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
     }
+
+    /// Whether the bring-up refused the saved state it was given (`load`
+    /// notes it on the readouts), taken once; asked before `take_gui_state`.
+    pub(crate) fn take_saved_state_refused(&self) -> bool {
+        self.gui
+            .as_ref()
+            .is_some_and(|gui| gui.readouts().take_saved_state_refused())
+    }
 }
 
 impl Vst3Instrument {
@@ -252,6 +260,10 @@ fn note(offset: u32, channel: u8, note: u8, velocity: u8, is_on: bool, live: boo
 }
 
 impl Instrument for Vst3Instrument {
+    fn flush_params_offline(&mut self) {
+        Vst3Instrument::flush_pending_params_offline(self);
+    }
+
     fn reactivate(&mut self, sample_rate: u32) -> bool {
         self.sample_rate = sample_rate as f64;
         self.core.reactivate(sample_rate, self.max_block)

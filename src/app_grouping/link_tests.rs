@@ -153,7 +153,7 @@ fn a_linked_track_offers_and_takes_only_its_parents_parameters() {
             )
         })
         .count();
-    if matches!(track(&app, synth).slot, crate::InstrumentSlot::Clap(_)) {
+    if matches!(track(&app, synth).slot, crate::InstrumentSlot::Plugin(_)) {
         assert!(instrument_params > 0, "the synth's own parameters");
     }
     // A Bus parent: its Volume and Pan only (no input knobs, nothing else).

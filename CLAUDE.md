@@ -263,10 +263,40 @@ instead of SDK crates) exist specifically to keep that true.
     `param_value_from_text`, the same calls CLAP's `value_to_text`/
     `text_to_value` answer; one `plugin_gui::ParamTextCache` per instance
     for both). Project save/load persists component and controller state
-    (`getState`/`setState`, `Vst3SavedState`); `IComponentHandler2::
+    (`getState`/`setState`, `Vst3SavedState` inside `SavedPluginState`,
+    below); `IComponentHandler2::
     setDirty(true)` bumps the same dirty epoch as CLAP's `mark_dirty`.
     No channel pressure yet (nothing produces it) — see that file's own
     top-of-file doc comment for the full, current scope list.
+  - **One format-neutral layer above all three** (`plugin_source.rs`):
+    `PluginSource` names a loaded plugin (library plus in-file id) for an
+    effect slot (`EffectSlot::source`), an instrument slot (`Track::slot`,
+    `InstrumentSlot::{Empty, Plugin}` over one `InstrumentHandle`), the
+    undo snapshots and the project file alike; `SavedPluginState` (`Clap`:
+    the `clap.state` blob; `Vst3`: `Vst3SavedState`; LADSPA keeps none) is
+    a plugin's whole state. Saving reads it on the main-thread half,
+    `NativeGui::save_state` after `NativeGui::await_param_delivery` (or
+    `Effect`/`Instrument::flush_params_offline` with no stream:
+    `EffectSlot::save_state`, `TrackHandle::save_instrument_state`).
+    Restoring is part of loading (`PluginSource::instantiate_effect`/
+    `instantiate_instrument`): VST3's spec puts it inside the bring-up,
+    CLAP loads it on the main-thread half before the audio half is handed
+    over. A state the plugin took wins over the saved parameter values; a
+    refused one falls back to them and is reported (`Instantiated::
+    state_refused`: a project open's `LoadWarnings`, an undo's status
+    line). Adoption of a plugin's own param change is `NativeGui::
+    adopt_param_value` too. So the app's load, save and undo paths
+    (`app_tracks::load_instrument_onto_track`/`load_effect`,
+    `app_project_io::plugin_to_data`/`read_saved_state`, `app_undo`'s
+    `SlotSnap::Plugin`) never branch on the format: a new format adds a
+    variant to `PluginSource`/`SavedPluginState` with its arms in
+    `plugin_source.rs`, its `NativeGui` impl and its `PluginSourceData`
+    mapping (`app_project_io::source_from_data`/`source_to_data`). What
+    still branches per format: `AnyPluginInfo` (scan, Browser, keys:
+    `AnyPluginInfo::source` maps a scanned plugin to its `PluginSource`),
+    `plugin_facts`, and the slot constructors that take the main-thread
+    half out of a fresh plugin (`EffectSlot::new`,
+    `TrackHandle::set_instrument`).
 - **Realtime scheduling:** `libc` (direct `SCHED_FIFO` attempt) + `zbus`
   (blocking D-Bus client for RealtimeKit) — the standard *unprivileged*
   way desktop Linux grants real-time thread priority (what PipeWire/
@@ -784,7 +814,12 @@ sidechain sources) names a track by id; an effect slot is still saved
 by its position in the chain. On load a track keeps its saved id unless
 this session already used it or another track in the file took it
 first (then it gets a fresh one and references follow through a map);
-a broken hierarchy or a routing loop is reported and repaired.
+a broken hierarchy or a routing loop is reported and repaired. A plugin,
+effect or instrument, is one `PluginData` (its `PluginSourceData`,
+tagged by `format`, the display name, the parameter values and a
+`state_path`): its `SavedPluginState` goes in `plugins/` as
+`track_<id>.clapstate`/`.vst3state` or `effect_<slot id>.…`, and on load a
+state the plugin takes wins over `params`, a refused one is a warning.
 
 ## UI layout
 
@@ -1305,6 +1340,10 @@ declared by the panel that draws the knob and seeded at plugin load, so
 automation moves the *knob* (0-100 % of its travel, several tracks
 summing in travel), never the raw value.
 Smaller, single-purpose modules:
+`plugin_source.rs` (`PluginSource`, `SavedPluginState`, `Instantiated`:
+which plugin a slot holds, its saved state, and loading it with that
+state, the one place the app's load/save/undo paths reach a format; see
+"Plugin hosting"),
 `plugin_key.rs` (`PluginKey`: `clap:<id>`, `vst3:<hex>` or `ladspa:<UniqueID>`, the one
 parser/printer and `AnyPluginInfo::key()`, what the visibility settings and the catalogue's
 hidden list name a plugin by; also the one VST3 class-id hex function),
@@ -2273,6 +2312,21 @@ Letters are chronological. **Done** (`plans/done/`):
   edit, so a track dropped in or out folds or unfolds); Ctrl+0 unfolds
   everything and puts every track at Standard. All of it saved and
   undoable, one step per action.
+- **20261013. Format-neutral plumbing, then LV2** (`plans/20261013.Lv2Host.md`
+  plus its binding adversarial review) — chapter 1, making a new plugin
+  format cheap: E9, then F1 (one format registry: `PluginKey`, scan roots,
+  the catalogue `Format`, the probe, the Browser), F2 (a format-neutral
+  entry lock), F3 (external-window editors), F4 (unloadable plugins
+  greyed), F5 (plugin files copied into the project). Chapter 2 (LV2
+  itself, L0-L9) waits for a gate: Ildaeil hosting the finish-line plugins
+  first. E9 shipped (2026-10-16): `plugin_source.rs` (see "Plugin
+  hosting"); the project schema's per-format `InstrumentData`/
+  `EffectSlotData` variants became one `PluginData` with a tagged
+  `PluginSourceData`. Choices: restoring stays part of loading (not a
+  `NativeGui::restore_state`), since VST3 restores inside its bring-up; a
+  state the plugin takes now wins over the saved params for VST3 as it
+  did for CLAP (VST3 used to apply the params on top), and a refused
+  CLAP state is now reported as VST3's was.
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.

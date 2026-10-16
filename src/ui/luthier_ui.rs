@@ -3245,7 +3245,7 @@ mod tests {
         let mut app = crate::SlimphonicApp::new(ctx, None, None);
         let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
         let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
-        let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
         // The panes and the canvas's.
@@ -3302,7 +3302,7 @@ mod tests {
         let mut app = crate::SlimphonicApp::new(ctx, None, None);
         let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
         let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
-        let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
         for name in names() {
@@ -3477,7 +3477,7 @@ mod tests {
         let mut app = crate::SlimphonicApp::new(ctx, None, None);
         let path = std::path::Path::new(crate::BUNDLED_LUTHIER_PATH);
         let idx = app.add_track_with_clap_plugin(path, crate::BUNDLED_LUTHIER_ID, "Slim Luthier");
-        let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
         for (workshop, name) in [(false, "off"), (true, "on")] {

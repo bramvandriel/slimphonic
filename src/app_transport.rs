@@ -428,8 +428,9 @@ mod realtime_status_message_tests {
 #[cfg(test)]
 mod stop_tests {
     use crate::audio_backend::fake::FakeBackend;
-    use crate::effects::{Effect, EffectSlot, EffectSource};
+    use crate::effects::{Effect, EffectSlot};
     use crate::instrument::{Instrument, TransportInfo};
+    use crate::plugin_source::PluginSource;
     use crate::{InstrumentKind, SlimphonicApp};
     use eframe::egui;
     use std::sync::{Arc, Mutex};
@@ -476,7 +477,7 @@ mod stop_tests {
     fn slot(log: &Log, name: &'static str) -> Arc<EffectSlot> {
         EffectSlot::new(
             name.to_string(),
-            EffectSource::Clap {
+            PluginSource::Clap {
                 path: "/nowhere/logging.clap".into(),
                 plugin_id: "com.slimphonic.logging".to_string(),
             },

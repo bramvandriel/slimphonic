@@ -840,7 +840,7 @@ mod automation_persistence_tests {
             let mut app = SlimphonicApp::new(ctx, None, None);
             let synth_idx = app.add_track(InstrumentKind::TriadicSynth);
             let synth_id = app.tracks[synth_idx].id;
-            let InstrumentSlot::Clap(handle) = &app.tracks[synth_idx].slot else {
+            let InstrumentSlot::Plugin(handle) = &app.tracks[synth_idx].slot else {
                 panic!("TriadicSynth should load as a CLAP instrument")
             };
             assert!(
@@ -874,7 +874,7 @@ mod automation_persistence_tests {
                 .iter()
                 .find(|t| t.kind == TrackKind::Instrument)
                 .expect("instrument track should survive reload");
-            let InstrumentSlot::Clap(reloaded_handle) = &reloaded_synth.slot else {
+            let InstrumentSlot::Plugin(reloaded_handle) = &reloaded_synth.slot else {
                 panic!("TriadicSynth should reload as a CLAP instrument")
             };
             assert_eq!(
@@ -991,7 +991,7 @@ mod automation_persistence_tests {
             let sampler_id = app.tracks[sampler_idx].id;
             let instrument_wav = temp_wav("full_demo_instrument", 44100, 4410);
             app.load_wav_as_sampler(sampler_idx, &instrument_wav);
-            if let InstrumentSlot::Clap(handle) = &app.tracks[sampler_idx].slot {
+            if let InstrumentSlot::Plugin(handle) = &app.tracks[sampler_idx].slot {
                 handle
                     .controls
                     .iter()
@@ -1017,7 +1017,10 @@ mod automation_persistence_tests {
                 .find(|p| p.is_instrument);
             let vst3_instrument_available = vst3_instrument_info.is_some();
             let vst3_instrument_idx = if let Some(info) = &vst3_instrument_info {
-                app.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
+                app.add_track_with_plugin(
+                    &AnyPluginInfo::Vst3(Arc::new(info.clone())).source(),
+                    &info.name,
+                );
                 Some(app.tracks.len() - 1)
             } else {
                 eprintln!("skipping VST3 instrument coverage: no instrument-capable VST3 plugin found on this system");
@@ -1049,7 +1052,6 @@ mod automation_persistence_tests {
                 app.add_effect_to_chain(
                     &synth_handle.effects,
                     &AnyPluginInfo::Clap(Arc::new(info)),
-                    None,
                 );
                 let slots = synth_handle.effects.snapshot();
                 let slot = slots.first().expect("EQ should have loaded into a slot");
@@ -1070,7 +1072,6 @@ mod automation_persistence_tests {
                 app.add_effect_to_chain(
                     &bus_handle.effects,
                     &AnyPluginInfo::Ladspa(Arc::new(info)),
-                    None,
                 );
             } else {
                 eprintln!(
@@ -1084,7 +1085,6 @@ mod automation_persistence_tests {
                 app.add_effect_to_chain(
                     &sample_handle.effects,
                     &AnyPluginInfo::Vst3(Arc::new(info)),
-                    None,
                 );
             } else {
                 eprintln!("skipping VST3 effect coverage: no VST3 plugins found on this system");
@@ -1131,9 +1131,9 @@ mod automation_persistence_tests {
                 5 + usize::from(vst3_instrument_available),
                 "every track should survive reload"
             );
-            let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("triwave"))).expect("Triadic Synth track should survive reload");
+            let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Plugin(h) if h.plugin_id().contains("triwave"))).expect("Triadic Synth track should survive reload");
             let r_sampler =
-                reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Clap(h) if h.plugin_id.contains("sampler"))).expect("Sampler track should survive reload");
+                reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Plugin(h) if h.plugin_id().contains("sampler"))).expect("Sampler track should survive reload");
             let r_bus = reloaded
                 .tracks
                 .iter()
@@ -1185,7 +1185,7 @@ mod automation_persistence_tests {
             assert_eq!(r_clip_auto.points[0].tension, 0.5);
 
             // Sampler + ADSR param.
-            if let InstrumentSlot::Clap(handle) = &r_sampler.slot {
+            if let InstrumentSlot::Plugin(handle) = &r_sampler.slot {
                 let attack = handle
                     .controls
                     .iter()
@@ -1300,7 +1300,11 @@ mod automation_persistence_tests {
                 let r_vst3_instrument = reloaded
                     .tracks
                     .iter()
-                    .find(|t| matches!(&t.slot, InstrumentSlot::Vst3(_)))
+                    .find(|t| {
+                        t.slot.handle().is_some_and(|h| {
+                            matches!(h.source, crate::plugin_source::PluginSource::Vst3 { .. })
+                        })
+                    })
                     .expect("the VST3 instrument track should survive reload");
                 assert_eq!(
                     r_vst3_instrument.kind,

@@ -3,7 +3,6 @@
 //! VST3 slots share one shape.
 
 use crate::lock::{AudioMutex, LockIgnorePoison, WouldBlock};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -12,43 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub const NO_SIDECHAIN_SOURCE: u64 = u64::MAX;
 
 use crate::atomic_value::AtomicF32;
+use crate::plugin_source::PluginSource;
 use crate::taper::Taper;
-
-/// Where a slot's plugin came from: dispatches a bundled plugin to its
-/// own panel and reconstructs the plugin on project reload.
-#[derive(Clone, Hash)]
-pub enum EffectSource {
-    Ladspa {
-        path: PathBuf,
-        index: u64,
-    },
-    Clap {
-        path: PathBuf,
-        plugin_id: String,
-    },
-    /// The raw 16-byte VST3 `TUID`.
-    Vst3 {
-        so_path: PathBuf,
-        class_id: [u8; 16],
-    },
-}
-
-impl EffectSource {
-    /// The CLAP plugin id (`None` for LADSPA/VST3), for panel dispatch.
-    pub fn plugin_id(&self) -> Option<&str> {
-        match self {
-            EffectSource::Ladspa { .. } => None,
-            EffectSource::Clap { plugin_id, .. } => Some(plugin_id),
-            EffectSource::Vst3 { .. } => None,
-        }
-    }
-
-    /// Which bundled effect this is, if any -- the one mapping every
-    /// dispatch site (panel, window size, spectrum tap) matches on.
-    pub fn bundled_kind(&self) -> Option<BundledEffectKind> {
-        self.plugin_id().and_then(BundledEffectKind::from_plugin_id)
-    }
-}
 
 /// A bundled effect with its own dedicated panel. Adding one means a new
 /// variant here plus its arms in `ui/effects_ui.rs`'s exhaustive matches.
@@ -163,6 +127,11 @@ pub trait Effect: Send {
     /// acknowledges a save waiting on them (see `clap_host::
     /// ClapMainThread::await_param_delivery`).
     fn deliver_pending_params(&mut self) {}
+    /// Main thread standing in for the audio thread (`audio_role`), while
+    /// no stream renders the plugin: delivers every pending param change
+    /// the way `deliver_pending_params` does, so a save with no stream
+    /// running reads the state the host's controls show.
+    fn flush_params_offline(&mut self) {}
     /// Main thread, while no stream renders anything (a sample-rate
     /// change): re-activates the plugin at `sample_rate`. `false` if it
     /// refused; it then processes as a pass-through until the next
@@ -616,8 +585,8 @@ impl ParamCell {
 pub struct EffectSlot {
     pub id: u64,
     pub display_name: String,
-    /// See `EffectSource`.
-    pub source: EffectSource,
+    /// See `PluginSource`.
+    pub source: PluginSource,
     /// The slot's own (dry) bypass, for a plugin without a bypass param of
     /// its own; see `is_bypassed`.
     bypassed: AtomicBool,
@@ -709,7 +678,7 @@ impl Drop for EffectSlot {
 impl EffectSlot {
     pub fn new(
         display_name: String,
-        source: EffectSource,
+        source: PluginSource,
         controls: Vec<EffectControl>,
         mut processor: Box<dyn Effect>,
         spectrum_tap: Option<Arc<SpectrumTap>>,
@@ -851,43 +820,28 @@ impl EffectSlot {
             .flatten()
     }
 
-    /// See `audio::TrackHandle::save_clap_instrument_state`.
-    pub fn save_clap_state(&self, heartbeat: Option<&AtomicU64>) -> Option<Vec<u8>> {
+    /// The plugin's whole saved state for a project save or an undo step,
+    /// with every host-side param change delivered first: by the callback
+    /// while the stream runs (`heartbeat` is its counter), else directly.
+    /// `None` for a plugin that keeps no state (LADSPA) or declined to give
+    /// it. Read on the main-thread half; a busy processor (something
+    /// renders it after all) doesn't stop the save.
+    pub fn save_state(
+        &self,
+        heartbeat: Option<&AtomicU64>,
+    ) -> Option<crate::plugin_source::SavedPluginState> {
         match heartbeat {
             Some(heartbeat) => {
-                self.with_clap_main_thread(|main| main.await_param_delivery(heartbeat))?;
+                self.with_native_gui_mut(|gui| gui.await_param_delivery(heartbeat))?;
             }
             None => {
-                // As `TrackHandle::save_clap_instrument_state`: standing in
-                // for the audio thread, and a busy processor (something
-                // renders it after all) doesn't stop the save.
                 let _ = crate::audio_role::run_as_audio_role(|| {
-                    let mut guard = self.processor.try_lock_audio().ok()?;
-                    let clap = guard
-                        .as_any_mut()
-                        .downcast_mut::<crate::clap_host::ClapEffect>()?;
-                    clap.flush_pending_params_offline();
+                    self.processor.try_lock_audio().ok()?.flush_params_offline();
                     Some(())
                 });
             }
         }
-        self.with_clap_main_thread(|main| main.save_state())
-            .flatten()
-    }
-
-    /// A VST3 effect's pending host-side param changes, delivered by a
-    /// zero-sample flush for a save with no stream running (what
-    /// `save_clap_state`'s `None` branch does for CLAP). A busy processor
-    /// (something renders it after all) skips it.
-    pub fn flush_vst3_params_offline(&self) {
-        let _ = crate::audio_role::run_as_audio_role(|| {
-            let mut guard = self.processor.try_lock_audio().ok()?;
-            guard
-                .as_any_mut()
-                .downcast_mut::<crate::vst3_host::Vst3Effect>()?
-                .flush_pending_params_offline();
-            Some(())
-        });
+        self.with_native_gui_mut(|gui| gui.save_state()).flatten()
     }
 
     /// Main thread, once per frame: see `NativeGui::latency_if_due`.
@@ -1728,7 +1682,7 @@ mod sidechain_tests {
         let chain = EffectChain::new();
         let slot = EffectSlot::new(
             "Test".to_string(),
-            EffectSource::Ladspa {
+            PluginSource::Ladspa {
                 path: std::path::PathBuf::new(),
                 index: 0,
             },
@@ -1865,7 +1819,7 @@ mod sidechain_tests {
         let chain = EffectChain::new();
         let slot = EffectSlot::new(
             "Test".to_string(),
-            EffectSource::Ladspa {
+            PluginSource::Ladspa {
                 path: std::path::PathBuf::new(),
                 index: 0,
             },
@@ -1969,7 +1923,7 @@ mod sidechain_tests {
         let chain = EffectChain::new();
         let slot = EffectSlot::new(
             "Test".to_string(),
-            EffectSource::Ladspa {
+            PluginSource::Ladspa {
                 path: std::path::PathBuf::new(),
                 index: 0,
             },
@@ -2145,6 +2099,7 @@ mod user_edit_tests {
 #[cfg(test)]
 mod bundled_effect_kind_tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn every_kind_round_trips_through_its_own_plugin_id() {
@@ -2162,12 +2117,12 @@ mod bundled_effect_kind_tests {
 
     #[test]
     fn only_clap_sources_resolve_to_a_bundled_kind() {
-        let clap = EffectSource::Clap {
+        let clap = PluginSource::Clap {
             path: PathBuf::new(),
             plugin_id: crate::BUNDLED_GATE_ID.to_string(),
         };
         assert_eq!(clap.bundled_kind(), Some(BundledEffectKind::Gate));
-        let ladspa = EffectSource::Ladspa {
+        let ladspa = PluginSource::Ladspa {
             path: PathBuf::new(),
             index: 0,
         };
@@ -2178,6 +2133,7 @@ mod bundled_effect_kind_tests {
 #[cfg(test)]
 mod chain_mirror_tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::atomic::AtomicUsize;
 
     /// Does nothing; `id` tells slots apart.
@@ -2211,7 +2167,7 @@ mod chain_mirror_tests {
     fn slot(processor: Box<dyn Effect>) -> Arc<EffectSlot> {
         EffectSlot::new(
             "Test".to_string(),
-            EffectSource::Ladspa {
+            PluginSource::Ladspa {
                 path: PathBuf::new(),
                 index: 0,
             },

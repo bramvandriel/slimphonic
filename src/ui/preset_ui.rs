@@ -945,7 +945,7 @@ mod tests {
 
     type Loaded = (
         crate::SlimphonicApp,
-        Arc<crate::ClapInstrumentHandle>,
+        Arc<crate::InstrumentHandle>,
         Arc<crate::audio::TrackHandle>,
     );
 
@@ -954,7 +954,7 @@ mod tests {
     fn track_with(plugin_path: &str, plugin_id: &str) -> Loaded {
         let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
         let idx = app.add_track_with_clap_plugin(Path::new(plugin_path), plugin_id, "Probe");
-        let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Clap slot");
         };
         let handle = handle.clone();
@@ -998,7 +998,7 @@ mod tests {
         let (_app, handle, track) = luthier();
         let host = InstrumentPresetHost::new(&track, None);
         let target = PresetTarget {
-            plugin_id: &handle.plugin_id,
+            plugin_id: handle.plugin_id(),
             controls: &handle.controls,
             host: Some(&host),
         };
@@ -1021,9 +1021,9 @@ mod tests {
         perform_save(&draft, &target).expect("saves");
         let path = dir.join(format!(
             "Detached.{}",
-            presets::preset_extension(&handle.plugin_id)
+            presets::preset_extension(handle.plugin_id())
         ));
-        let preset = presets::read_preset(&path, &handle.plugin_id).unwrap();
+        let preset = presets::read_preset(&path, handle.plugin_id()).unwrap();
         let state = preset
             .decoded_state()
             .unwrap()
@@ -1072,18 +1072,18 @@ mod tests {
         let (_app, handle, track) = luthier();
         let host = InstrumentPresetHost::new(&track, None);
         let target = PresetTarget {
-            plugin_id: &handle.plugin_id,
+            plugin_id: handle.plugin_id(),
             controls: &handle.controls,
             host: Some(&host),
         };
-        let dir = presets::factory_preset_dir(&handle.plugin_id).expect("factory presets");
-        let files = presets::listed_presets(&handle.plugin_id, &dir);
+        let dir = presets::factory_preset_dir(handle.plugin_id()).expect("factory presets");
+        let files = presets::listed_presets(handle.plugin_id(), &dir);
         assert!(files.len() >= 6, "{files:?}");
         let slider = find_control(target.controls, "Protrusion key").unwrap();
         let mut detaching = 0;
         for path in files {
             parameters::apply_user_edit(slider, -0.77);
-            let designed = presets::read_preset(&path, &handle.plugin_id)
+            let designed = presets::read_preset(&path, handle.plugin_id())
                 .unwrap()
                 .decoded_state()
                 .unwrap()
@@ -1107,18 +1107,18 @@ mod tests {
         let (_app, handle, track) = luthier();
         let host = InstrumentPresetHost::new(&track, None);
         let target = PresetTarget {
-            plugin_id: &handle.plugin_id,
+            plugin_id: handle.plugin_id(),
             controls: &handle.controls,
             host: Some(&host),
         };
         let slider = find_control(target.controls, "Protrusion key").unwrap();
         let dir = temp_dir("corrupt");
-        let ext = presets::preset_extension(&handle.plugin_id);
+        let ext = presets::preset_extension(handle.plugin_id());
         let rejected = presets::encode_state(b"not a Luthier state");
         for (state, expect) in [("%%%", "base64"), (rejected.as_str(), "rejected")] {
             parameters::apply_user_edit(slider, 0.9);
             let mut preset = presets::PresetFile::new(
-                handle.plugin_id.clone(),
+                handle.plugin_id().to_string(),
                 String::new(),
                 String::new(),
                 String::new(),
@@ -1168,17 +1168,17 @@ mod tests {
         );
         let host = InstrumentPresetHost::new(&track, None);
         let target = PresetTarget {
-            plugin_id: &handle.plugin_id,
+            plugin_id: handle.plugin_id(),
             controls: &handle.controls,
             host: Some(&host),
         };
         let control = &handle.controls[0];
         let at = |t: f32| control.min() + t * (control.max() - control.min());
         let dir = temp_dir("arrows");
-        let ext = presets::preset_extension(&handle.plugin_id);
+        let ext = presets::preset_extension(handle.plugin_id());
         for (name, t) in [("B", 0.75), ("A", 0.25)] {
             let preset = presets::PresetFile::new(
-                handle.plugin_id.clone(),
+                handle.plugin_id().to_string(),
                 String::new(),
                 String::new(),
                 String::new(),
@@ -1242,7 +1242,7 @@ mod tests {
         let (_app, handle, track) = track_with(path, crate::BUNDLED_DRUMKIT_ID);
         let host = InstrumentPresetHost::new(&track, None);
         let target = PresetTarget {
-            plugin_id: &handle.plugin_id,
+            plugin_id: handle.plugin_id(),
             controls: &handle.controls,
             host: Some(&host),
         };
@@ -1269,7 +1269,7 @@ mod tests {
         perform_save(&draft, &target).expect("saves");
         let preset_path = dir.join(format!(
             "Kit.{}",
-            presets::preset_extension(&handle.plugin_id)
+            presets::preset_extension(handle.plugin_id())
         ));
         assert_eq!(preset_path.extension().unwrap(), "drumkit");
 
@@ -1308,14 +1308,14 @@ mod tests {
         );
         let host = InstrumentPresetHost::new(&track, None);
         let target = PresetTarget {
-            plugin_id: &handle.plugin_id,
+            plugin_id: handle.plugin_id(),
             controls: &handle.controls,
             host: Some(&host),
         };
         let control = &handle.controls[0];
         let value = control.min() + 0.3 * (control.max() - control.min());
         let preset = presets::PresetFile::new(
-            handle.plugin_id.clone(),
+            handle.plugin_id().to_string(),
             String::new(),
             String::new(),
             String::new(),
@@ -1324,7 +1324,7 @@ mod tests {
         let dir = temp_dir("triadic");
         let path = dir.join(format!(
             "Plain.{}",
-            presets::preset_extension(&handle.plugin_id)
+            presets::preset_extension(handle.plugin_id())
         ));
         presets::save_preset(&path, &preset).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("state"));

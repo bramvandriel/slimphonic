@@ -106,7 +106,7 @@ impl SlimphonicApp {
     /// what failed to load.
     pub(crate) fn build_smoke_song(&mut self) -> Result<(), String> {
         let idx = self.add_track(InstrumentKind::TriadicSynth);
-        if !matches!(self.tracks[idx].slot, crate::InstrumentSlot::Clap(_)) {
+        if !matches!(self.tracks[idx].slot, crate::InstrumentSlot::Plugin(_)) {
             return Err(format!(
                 "TriadicSynth didn't load: {:?}",
                 self.status_message
@@ -118,11 +118,7 @@ impl SlimphonicApp {
             .next()
             .ok_or_else(|| format!("no plugin in {BUNDLED_REVERB_PATH}"))?;
         let handle = self.tracks[idx].track.clone();
-        self.add_effect_to_chain(
-            &handle.effects,
-            &AnyPluginInfo::Clap(Arc::new(reverb)),
-            None,
-        );
+        self.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(reverb)));
         if handle.effects.snapshot().is_empty() {
             return Err(format!("Reverb didn't load: {:?}", self.status_message));
         }
@@ -133,11 +129,7 @@ impl SlimphonicApp {
             .into_iter()
             .next()
             .ok_or_else(|| format!("no plugin in {BUNDLED_TRANSIENT_SHAPER_PATH}"))?;
-        self.add_effect_to_chain(
-            &handle.effects,
-            &AnyPluginInfo::Clap(Arc::new(shaper)),
-            None,
-        );
+        self.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(shaper)));
         let slots = handle.effects.snapshot();
         let attack = slots
             .iter()
@@ -277,10 +269,10 @@ mod tests {
         app.build_smoke_song().expect("smoke song builds");
         assert_eq!(app.tracks.len(), 1);
         let track = &app.tracks[0];
-        let crate::InstrumentSlot::Clap(handle) = &track.slot else {
+        let crate::InstrumentSlot::Plugin(handle) = &track.slot else {
             panic!("a CLAP instrument");
         };
-        assert_eq!(handle.plugin_id, crate::BUNDLED_TRIADIC_SYNTH_ID);
+        assert_eq!(handle.plugin_id(), crate::BUNDLED_TRIADIC_SYNTH_ID);
         let effects = track.track.effects.snapshot();
         assert_eq!(effects.len(), 2);
         assert_eq!(effects[0].display_name, "Reverb");

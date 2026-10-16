@@ -787,37 +787,30 @@ impl TrackHandle {
         loaded
     }
 
-    /// The CLAP instrument's `clap.state` for a project save, with every
-    /// host-side param change delivered first: by the callback while the
-    /// stream runs (`heartbeat` is its counter), or directly with no
-    /// stream. `None` for a non-CLAP instrument or a plugin without state.
-    pub fn save_clap_instrument_state(&self, heartbeat: Option<&AtomicU64>) -> Option<Vec<u8>> {
+    /// The instrument's whole saved state for a project save or an undo
+    /// step: `effects::EffectSlot::save_state` for a track's instrument.
+    pub fn save_instrument_state(
+        &self,
+        heartbeat: Option<&AtomicU64>,
+    ) -> Option<crate::plugin_source::SavedPluginState> {
         match heartbeat {
             Some(heartbeat) => {
-                self.with_clap_main_thread(|main| main.await_param_delivery(heartbeat))?;
+                self.with_native_gui_mut(|gui| gui.await_param_delivery(heartbeat))?;
             }
             None => {
                 // Busy only if something renders it after all; the save
                 // goes ahead either way.
-                let _ = self.with_clap_instrument_offline(|i| i.flush_pending_params_offline());
+                let _ = crate::audio_role::run_as_audio_role(|| {
+                    self.instrument
+                        .try_lock_audio()
+                        .ok()?
+                        .as_mut()?
+                        .flush_params_offline();
+                    Some(())
+                });
             }
         }
-        self.with_clap_main_thread(|main| main.save_state())
-            .flatten()
-    }
-
-    /// A VST3 instrument's pending host-side param changes, delivered by a
-    /// zero-sample flush for a save with no stream running.
-    pub fn flush_vst3_instrument_offline(&self) {
-        let _ = crate::audio_role::run_as_audio_role(|| {
-            let mut guard = self.instrument.try_lock_audio().ok()?;
-            guard
-                .as_mut()?
-                .as_any_mut()
-                .downcast_mut::<crate::vst3_host::Vst3Instrument>()?
-                .flush_pending_params_offline();
-            Some(())
-        });
+        self.with_native_gui_mut(|gui| gui.save_state()).flatten()
     }
 
     /// Runs `f` on the CLAP instrument's main-thread half, if there is one.
@@ -828,24 +821,6 @@ impl TrackHandle {
     ) -> Option<R> {
         self.with_native_gui_mut(|gui| gui.as_clap_main_mut().map(f))
             .flatten()
-    }
-
-    /// Runs `f` on the CLAP instrument from an audio-role helper thread,
-    /// standing in for the audio thread while no stream renders it (a save
-    /// with no audio device). `None` if it isn't CLAP, or if something is
-    /// rendering it right now (which then delivers the change itself).
-    pub(super) fn with_clap_instrument_offline<R: Send>(
-        &self,
-        f: impl FnOnce(&mut crate::clap_host::ClapInstrument) -> R + Send,
-    ) -> Option<R> {
-        crate::audio_role::run_as_audio_role(|| {
-            let mut guard = self.instrument.try_lock_audio().ok()?;
-            let clap_instrument = guard
-                .as_mut()?
-                .as_any_mut()
-                .downcast_mut::<crate::clap_host::ClapInstrument>()?;
-            Some(f(clap_instrument))
-        })
     }
 
     /// Tests only: the instrument's lock, for holding it the way a busy

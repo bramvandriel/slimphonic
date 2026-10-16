@@ -97,78 +97,46 @@ pub struct TrackData {
     pub audio_input: AudioInputData,
 }
 
-/// One loaded effect plugin in a chain. `plugin_path` is absolute: a
-/// plugin is part of the installation, not project media.
+/// Which plugin, as `plugin_source::PluginSource` names it. Library paths
+/// are absolute: a plugin is part of the installation, not project media.
 #[derive(Serialize, Deserialize)]
-#[serde(tag = "kind")]
-pub enum EffectSlotData {
+#[serde(tag = "format")]
+pub enum PluginSourceData {
     Ladspa {
         plugin_path: String,
         /// Which plugin inside `plugin_path` — one `.so` can export
         /// several (see `ladspa::LadspaPluginInfo::index`).
         index: u64,
-        display_name: String,
-        params: Vec<(String, f32)>,
-        bypassed: bool,
-        /// The sidechain source's track id. On every variant for
-        /// uniformity.
-        sidechain_source_track_id: Option<u64>,
     },
     Clap {
         plugin_path: String,
         plugin_id: String,
-        display_name: String,
-        params: Vec<(String, f32)>,
-        bypassed: bool,
-        sidechain_source_track_id: Option<u64>,
-        /// Relative path into `<project>/plugins/` to this instance's
-        /// `clap.state` blob, or `None` if the plugin has none. When
-        /// present it wins over `params` on load.
-        state_path: Option<String>,
     },
-    /// A VST3 effect; `class_id` is the raw 16-byte `TUID`.
-    Vst3 {
-        so_path: String,
-        class_id: [u8; 16],
-        display_name: String,
-        params: Vec<(String, f32)>,
-        bypassed: bool,
-        sidechain_source_track_id: Option<u64>,
-        /// Relative path into `<project>/plugins/` to this instance's
-        /// `getState`/`setState` blob (`vst3_host::Vst3SavedState`), or
-        /// `None` if the plugin never returned one (`getState` declined,
-        /// or it has no controller at all).
-        state_path: Option<String>,
-    },
+    /// `class_id` is the raw 16-byte `TUID`.
+    Vst3 { so_path: String, class_id: [u8; 16] },
 }
 
-impl EffectSlotData {
-    /// The saved plugin-state file under `plugins/`, if any.
-    pub fn state_path(&self) -> Option<&str> {
-        match self {
-            EffectSlotData::Ladspa { .. } => None,
-            EffectSlotData::Clap { state_path, .. } | EffectSlotData::Vst3 { state_path, .. } => {
-                state_path.as_deref()
-            }
-        }
-    }
+/// One loaded plugin, effect or instrument.
+#[derive(Serialize, Deserialize)]
+pub struct PluginData {
+    pub source: PluginSourceData,
+    pub display_name: String,
+    pub params: Vec<(String, f32)>,
+    /// Relative path into `<project>/plugins/` to the plugin's saved state
+    /// (`plugin_source::SavedPluginState::encode`: a `clap.state` blob, a
+    /// VST3 component and controller pair), or `None` if it keeps none or
+    /// declined to give it. When present and accepted it wins over `params`
+    /// on load.
+    pub state_path: Option<String>,
+}
 
-    pub fn sidechain_source_track_id(&self) -> Option<u64> {
-        match self {
-            EffectSlotData::Ladspa {
-                sidechain_source_track_id,
-                ..
-            }
-            | EffectSlotData::Clap {
-                sidechain_source_track_id,
-                ..
-            }
-            | EffectSlotData::Vst3 {
-                sidechain_source_track_id,
-                ..
-            } => *sidechain_source_track_id,
-        }
-    }
+/// One effect in a chain.
+#[derive(Serialize, Deserialize)]
+pub struct EffectSlotData {
+    pub plugin: PluginData,
+    pub bypassed: bool,
+    /// The sidechain source's track id.
+    pub sidechain_source_track_id: Option<u64>,
 }
 
 /// A route's destination, by track id.
@@ -398,32 +366,16 @@ pub enum ParameterOwnerData {
     },
 }
 
-/// A track's loaded instrument. `plugin_path` is absolute: a plugin is
-/// part of the installation, not project media.
+/// A track's loaded instrument.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum InstrumentData {
     Empty,
-    Clap {
-        plugin_path: String,
-        plugin_id: String,
-        display_name: String,
-        params: Vec<(String, f32)>,
-        /// Relative path into the project folder, for a `clap.state`-backed
-        /// sample (the Sampler).
+    Plugin {
+        plugin: PluginData,
+        /// Relative path into the project folder, for a sample loaded
+        /// through the plugin's state (the Sampler).
         sample_path: Option<String>,
-        /// See `EffectSlotData::Clap::state_path`: the full `clap.state`
-        /// blob (a synth's patch, the Drum Kit's pads).
-        state_path: Option<String>,
-    },
-    /// A VST3 instrument; no `sample_path` counterpart. See
-    /// `EffectSlotData::Vst3::state_path`.
-    Vst3 {
-        so_path: String,
-        class_id: [u8; 16],
-        display_name: String,
-        params: Vec<(String, f32)>,
-        state_path: Option<String>,
     },
 }
 
@@ -432,9 +384,7 @@ impl InstrumentData {
     pub fn state_path(&self) -> Option<&str> {
         match self {
             InstrumentData::Empty => None,
-            InstrumentData::Clap { state_path, .. } | InstrumentData::Vst3 { state_path, .. } => {
-                state_path.as_deref()
-            }
+            InstrumentData::Plugin { plugin, .. } => plugin.state_path.as_deref(),
         }
     }
 }
@@ -849,13 +799,17 @@ mod tests {
                     automation_targets: Vec::new(),
                     lost_targets: Vec::new(),
                     automation_instances: Vec::new(),
-                    instrument: InstrumentData::Clap {
-                        plugin_path: "/opt/plugins/sampler.clap".to_string(),
-                        plugin_id: "com.slimphonic.sampler".to_string(),
-                        display_name: "Sampler".to_string(),
-                        params: vec![("Decay Tension".to_string(), 0.2)],
+                    instrument: InstrumentData::Plugin {
+                        plugin: PluginData {
+                            source: PluginSourceData::Clap {
+                                plugin_path: "/opt/plugins/sampler.clap".to_string(),
+                                plugin_id: "com.slimphonic.sampler".to_string(),
+                            },
+                            display_name: "Sampler".to_string(),
+                            params: vec![("Decay Tension".to_string(), 0.2)],
+                            state_path: Some("plugins/track_1.clapstate".to_string()),
+                        },
                         sample_path: Some("samples/kick.wav".to_string()),
-                        state_path: Some("plugins/track_1.clapstate".to_string()),
                     },
                     effects: Vec::new(),
                     route_targets: vec![RouteEdgeData {
@@ -1009,17 +963,20 @@ mod tests {
             }
         }
         match &read_back.tracks[0].instrument {
-            InstrumentData::Clap {
+            InstrumentData::Plugin {
+                plugin:
+                    PluginData {
+                        source: PluginSourceData::Clap { plugin_id, .. },
+                        params,
+                        ..
+                    },
                 sample_path,
-                params,
-                plugin_id,
-                ..
             } => {
                 assert_eq!(sample_path.as_deref(), Some("samples/kick.wav"));
                 assert_eq!(plugin_id, "com.slimphonic.sampler");
                 assert!((params[0].1 - 0.2).abs() < 0.001);
             }
-            _ => panic!("expected Clap instrument data"),
+            _ => panic!("expected CLAP instrument data"),
         }
 
         std::fs::remove_dir_all(&dir).ok();
@@ -1073,49 +1030,43 @@ mod tests {
     /// A raw 16-byte `TUid` must round-trip through JSON exactly.
     #[test]
     fn effect_slot_data_vst3_round_trips() {
-        let slot = EffectSlotData::Vst3 {
-            so_path:
-                "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so"
-                    .to_string(),
-            class_id: [
-                171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84,
-            ],
-            display_name: "Surge XT Effects".to_string(),
-            params: vec![("Mix".to_string(), 0.75)],
+        let slot = EffectSlotData {
+            plugin: PluginData {
+                source: PluginSourceData::Vst3 {
+                    so_path:
+                        "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so"
+                            .to_string(),
+                    class_id: [
+                        171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84,
+                    ],
+                },
+                display_name: "Surge XT Effects".to_string(),
+                params: vec![("Mix".to_string(), 0.75)],
+                state_path: Some("plugins/1_2.vst3state".to_string()),
+            },
             bypassed: true,
             sidechain_source_track_id: Some(2),
-            state_path: Some("plugins/1_2.vst3state".to_string()),
         };
         let json = serde_json::to_string(&slot).unwrap();
         let read_back: EffectSlotData = serde_json::from_str(&json).unwrap();
-        match read_back {
-            EffectSlotData::Vst3 {
-                so_path,
-                class_id,
-                display_name,
-                params,
-                bypassed,
-                sidechain_source_track_id,
-                state_path,
-            } => {
-                assert_eq!(
-                    so_path,
-                    "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so"
-                );
-                assert_eq!(
-                    class_id,
-                    [171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84]
-                );
-                assert_eq!(display_name, "Surge XT Effects");
-                assert_eq!(params, vec![("Mix".to_string(), 0.75)]);
-                assert!(bypassed);
-                assert_eq!(sidechain_source_track_id, Some(2));
-                assert_eq!(state_path.as_deref(), Some("plugins/1_2.vst3state"));
-            }
-            other => panic!(
-                "expected Vst3 slot data, got a differently-tagged variant: {}",
-                serde_json::to_string(&other).unwrap()
-            ),
-        }
+        let PluginSourceData::Vst3 { so_path, class_id } = read_back.plugin.source else {
+            panic!("expected Vst3 slot data, got {json}");
+        };
+        assert_eq!(
+            so_path,
+            "/usr/lib/vst3/Surge XT Effects.vst3/Contents/x86_64-linux/Surge XT Effects.so"
+        );
+        assert_eq!(
+            class_id,
+            [171, 205, 239, 1, 18, 52, 171, 205, 86, 109, 98, 65, 83, 103, 88, 84]
+        );
+        assert_eq!(read_back.plugin.display_name, "Surge XT Effects");
+        assert_eq!(read_back.plugin.params, vec![("Mix".to_string(), 0.75)]);
+        assert!(read_back.bypassed);
+        assert_eq!(read_back.sidechain_source_track_id, Some(2));
+        assert_eq!(
+            read_back.plugin.state_path.as_deref(),
+            Some("plugins/1_2.vst3state")
+        );
     }
 }

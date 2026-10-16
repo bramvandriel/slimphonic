@@ -62,6 +62,7 @@ mod plugin_prefs;
 mod plugin_readouts;
 mod plugin_restart;
 mod plugin_run_loop;
+mod plugin_source;
 mod presets;
 mod project;
 mod published;
@@ -387,6 +388,23 @@ impl std::hash::Hash for AnyPluginInfo {
 }
 
 impl AnyPluginInfo {
+    /// Which plugin this is, as a loaded slot names it.
+    fn source(&self) -> plugin_source::PluginSource {
+        match self {
+            AnyPluginInfo::Ladspa(p) => plugin_source::PluginSource::Ladspa {
+                path: p.path.clone(),
+                index: p.index,
+            },
+            AnyPluginInfo::Clap(p) => plugin_source::PluginSource::Clap {
+                path: p.path.clone(),
+                plugin_id: p.plugin_id.clone(),
+            },
+            AnyPluginInfo::Vst3(p) => plugin_source::PluginSource::Vst3 {
+                so_path: p.so_path.clone(),
+                class_id: p.class_id,
+            },
+        }
+    }
     /// The library file the plugin loads from.
     fn path(&self) -> &std::path::Path {
         match self {
@@ -533,7 +551,7 @@ const BUNDLED_TRANSIENT_SHAPER_ID: &str = "com.slimphonic.transient_shaper";
 
 /// The "Basic" entries quick-added from the Instruments tab. Sampler/
 /// TriadicSynth are real bundled CLAP plugins; `Bus`/`Sample` load no
-/// plugin and every caller special-cases them before `bundled_path_and_id`.
+/// plugin and every caller special-cases them before `bundled_source`.
 #[derive(Clone, Copy, PartialEq)]
 enum InstrumentKind {
     Sampler,
@@ -551,8 +569,8 @@ enum InstrumentKind {
 }
 
 impl InstrumentKind {
-    fn bundled_path_and_id(self) -> (&'static str, &'static str) {
-        match self {
+    fn bundled_source(self) -> plugin_source::PluginSource {
+        let (path, id) = match self {
             InstrumentKind::Sampler => (BUNDLED_SAMPLER_PATH, BUNDLED_SAMPLER_ID),
             InstrumentKind::TriadicSynth => (BUNDLED_TRIADIC_SYNTH_PATH, BUNDLED_TRIADIC_SYNTH_ID),
             InstrumentKind::Bus => unreachable!(
@@ -564,7 +582,8 @@ impl InstrumentKind {
             InstrumentKind::Recording => unreachable!(
                 "Recording has no bundled plugin -- callers must special-case it before calling this"
             ),
-        }
+        };
+        plugin_source::PluginSource::clap(std::path::Path::new(path), id)
     }
     fn label(self) -> &'static str {
         match self {
@@ -589,30 +608,38 @@ impl InstrumentKind {
     }
 }
 
-/// A hosted CLAP instrument's GUI-facing state: its controls (atomics
-/// shared with the audio-side instance) and, for the Sampler, the loaded
+/// A hosted instrument's GUI-facing state, whatever its format: which
+/// plugin it is, its controls (atomics shared with the audio-side
+/// instance) and, for one that loads a sample (the Sampler), that
 /// sample's path.
-struct ClapInstrumentHandle {
-    plugin_path: PathBuf,
-    plugin_id: String,
+struct InstrumentHandle {
+    source: plugin_source::PluginSource,
     display_name: String,
     controls: Vec<effects::EffectControl>,
     sample_path: Mutex<Option<PathBuf>>,
 }
 
-/// Same for a hosted VST3 instrument (no sample loading there).
-struct Vst3InstrumentHandle {
-    so_path: PathBuf,
-    class_id: [u8; 16],
-    display_name: String,
-    controls: Vec<effects::EffectControl>,
+impl InstrumentHandle {
+    /// The CLAP plugin id, empty for another format: what the bundled
+    /// instruments' panels and presets key on, all of them CLAP.
+    fn plugin_id(&self) -> &str {
+        self.source.plugin_id().unwrap_or_default()
+    }
 }
 
 /// What, if anything, is plugged into a track's instrument slot.
 enum InstrumentSlot {
     Empty,
-    Clap(Arc<ClapInstrumentHandle>),
-    Vst3(Arc<Vst3InstrumentHandle>),
+    Plugin(Arc<InstrumentHandle>),
+}
+
+impl InstrumentSlot {
+    fn handle(&self) -> Option<&Arc<InstrumentHandle>> {
+        match self {
+            InstrumentSlot::Empty => None,
+            InstrumentSlot::Plugin(handle) => Some(handle),
+        }
+    }
 }
 
 /// A track's instrument editor viewport; `editor_generation` changes with
@@ -2323,7 +2350,7 @@ mod desired_sample_for_track_tests {
     }
 }
 
-/// Needs private `Track`/`ClapInstrumentHandle` fixtures, hence here.
+/// Needs private `Track`/`InstrumentHandle` fixtures, hence here.
 #[cfg(test)]
 mod last_touched_parameter_tests {
     use super::*;
@@ -2344,9 +2371,11 @@ mod last_touched_parameter_tests {
     ) -> (Track, effects::EffectControl, effects::EffectControl) {
         let mut track = Track::new("Synth", audio::TrackHandle::new(track_id), track_id);
         let instrument_control = control("Cutoff");
-        track.slot = InstrumentSlot::Clap(Arc::new(ClapInstrumentHandle {
-            plugin_path: PathBuf::new(),
-            plugin_id: "test.instrument".to_string(),
+        track.slot = InstrumentSlot::Plugin(Arc::new(InstrumentHandle {
+            source: crate::plugin_source::PluginSource::Clap {
+                path: PathBuf::new(),
+                plugin_id: "test.instrument".to_string(),
+            },
             display_name: "Test Synth".to_string(),
             controls: vec![instrument_control.clone()],
             sample_path: Mutex::new(None),
@@ -2354,7 +2383,7 @@ mod last_touched_parameter_tests {
         let effect_control = control("Threshold");
         let slot = effects::EffectSlot::new(
             "Test Gate".to_string(),
-            effects::EffectSource::Ladspa {
+            crate::plugin_source::PluginSource::Ladspa {
                 path: PathBuf::new(),
                 index: 0,
             },
@@ -2445,7 +2474,7 @@ mod last_touched_parameter_tests {
         let master_control = control("Ceiling");
         let slot = effects::EffectSlot::new(
             "Test Limiter".to_string(),
-            effects::EffectSource::Ladspa {
+            crate::plugin_source::PluginSource::Ladspa {
                 path: PathBuf::new(),
                 index: 0,
             },

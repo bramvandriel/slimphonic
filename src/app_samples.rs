@@ -219,7 +219,7 @@ impl SlimphonicApp {
                     track.loaded_sample_id = Some(sample_id);
                     // Same bookkeeping as `load_wav_as_sampler`: without it the
                     // Sampler panel said "No sample loaded".
-                    if let InstrumentSlot::Clap(handle) = &track.slot {
+                    if let InstrumentSlot::Plugin(handle) = &track.slot {
                         *handle.sample_path.lock_ignore_poison() = Some(path);
                     }
                     true
@@ -602,11 +602,9 @@ impl SlimphonicApp {
         self.push_app_undo();
 
         if is_empty {
-            let (bundled_path, bundled_id) = InstrumentKind::Sampler.bundled_path_and_id();
-            self.load_clap_instrument_onto_track(
+            self.load_instrument_onto_track(
                 idx,
-                Path::new(bundled_path),
-                bundled_id,
+                &InstrumentKind::Sampler.bundled_source(),
                 InstrumentKind::Sampler.label(),
                 &[],
                 None,
@@ -627,7 +625,7 @@ impl SlimphonicApp {
             return;
         }
 
-        if let Some(InstrumentSlot::Clap(handle)) = self.tracks.get(idx).map(|c| &c.slot) {
+        if let Some(InstrumentSlot::Plugin(handle)) = self.tracks.get(idx).map(|c| &c.slot) {
             *handle.sample_path.lock_ignore_poison() = Some(path.to_path_buf());
         }
 
@@ -790,7 +788,7 @@ pub(crate) mod sample_clip_instance_tests {
 
         app.set_sample_editor_target(idx, sample_id);
 
-        let InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a Sample track to have its own hidden Sampler loaded")
         };
         let loaded_path = handle.sample_path.lock_ignore_poison().clone();

@@ -706,6 +706,23 @@ impl ClapMainThread {
 }
 
 impl crate::plugin_gui::NativeGui for ClapMainThread {
+    fn adopt_param_value(
+        &mut self,
+        index: usize,
+        epsilon: f32,
+        control: &EffectControl,
+    ) -> Option<f32> {
+        ClapMainThread::adopt_plugin_param_value(self, index, epsilon, control)
+    }
+
+    fn await_param_delivery(&mut self, heartbeat: &AtomicU64) -> bool {
+        ClapMainThread::await_param_delivery(self, heartbeat)
+    }
+
+    fn save_state(&mut self) -> Option<crate::plugin_source::SavedPluginState> {
+        ClapMainThread::save_state(self).map(crate::plugin_source::SavedPluginState::Clap)
+    }
+
     fn supported(&mut self) -> bool {
         self.gui_supported()
     }

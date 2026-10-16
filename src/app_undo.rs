@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::{
     audio, automation, midi_clip, parameters, AudioInputBinding, AutomationClipInstance, ClipRef,
     InstrumentSlot, MidiClipInstance, RouteEdge, SampleClipInstance, SampleLibraryClip,
@@ -54,18 +55,12 @@ struct TrackSnapshot {
     instrument: InstrumentSnapshot,
 }
 
-/// The instrument's identity; its params and dirty epoch are hashed
-/// straight into the fingerprint (`hash_plugin_state`).
+/// Whether a plugin is loaded and its sample; its identity, params and
+/// dirty epoch are hashed straight into the fingerprint (`dirty_fingerprint`).
 #[derive(Serialize)]
 enum InstrumentSnapshot {
     Empty,
-    Clap {
-        plugin_id: String,
-        sample_path: Option<String>,
-    },
-    Vst3 {
-        class_id: [u8; 16],
-    },
+    Plugin { sample_path: Option<String> },
 }
 
 // App-level undo/redo, coarser than the piano roll's: the whole track
@@ -112,31 +107,16 @@ struct TrackSnap {
     /// instrument is about to be replaced or removed
     /// (`stash_outgoing_instrument_state`, `restore_snapshot`), never on
     /// every checkpoint: a synth's state can be large.
-    instrument_state: Option<SavedInstrumentState>,
-}
-
-/// A replaced instrument's whole plugin state (a synth's patch and
-/// wavetables, the Drum Kit's pads), which its parameter values alone
-/// don't cover.
-enum SavedInstrumentState {
-    Clap(Vec<u8>),
-    Vst3(crate::vst3_host::Vst3SavedState),
+    instrument_state: Option<SavedPluginState>,
 }
 
 enum SlotSnap {
     Empty,
-    Clap {
-        plugin_path: PathBuf,
-        plugin_id: String,
+    Plugin {
+        source: PluginSource,
         display_name: String,
         params: Vec<(String, f32)>,
         sample_path: Option<PathBuf>,
-    },
-    Vst3 {
-        so_path: PathBuf,
-        class_id: [u8; 16],
-        display_name: String,
-        params: Vec<(String, f32)>,
     },
 }
 
@@ -204,11 +184,10 @@ impl SlimphonicApp {
                     solo: c.solo,
                     kind: c.kind,
                     route_targets: c.route_targets.clone(),
-                    slot: match &c.slot {
-                        InstrumentSlot::Empty => SlotSnap::Empty,
-                        InstrumentSlot::Clap(handle) => SlotSnap::Clap {
-                            plugin_path: handle.plugin_path.clone(),
-                            plugin_id: handle.plugin_id.clone(),
+                    slot: match c.slot.handle() {
+                        None => SlotSnap::Empty,
+                        Some(handle) => SlotSnap::Plugin {
+                            source: handle.source.clone(),
                             display_name: handle.display_name.clone(),
                             params: handle
                                 .controls
@@ -216,16 +195,6 @@ impl SlimphonicApp {
                                 .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
                                 .collect(),
                             sample_path: handle.sample_path.lock_ignore_poison().clone(),
-                        },
-                        InstrumentSlot::Vst3(handle) => SlotSnap::Vst3 {
-                            so_path: handle.so_path.clone(),
-                            class_id: handle.class_id,
-                            display_name: handle.display_name.clone(),
-                            params: handle
-                                .controls
-                                .iter()
-                                .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
-                                .collect(),
                         },
                     },
                     midi_instances: c.midi_instances.clone(),
@@ -313,22 +282,12 @@ impl SlimphonicApp {
     /// The instrument's whole plugin state, for bringing it back after a
     /// replacement or removal is undone. Waits for pending parameter
     /// changes to reach the plugin first, like a project save.
-    fn capture_instrument_state(&self, track: &Track) -> Option<SavedInstrumentState> {
-        match &track.slot {
-            InstrumentSlot::Empty => None,
-            InstrumentSlot::Clap(_) => {
-                let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
-                track
-                    .track
-                    .save_clap_instrument_state(heartbeat)
-                    .map(SavedInstrumentState::Clap)
-            }
-            InstrumentSlot::Vst3(_) => {
-                let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
-                crate::app_project_io::vst3_instrument_saved_state(&track.track, heartbeat)
-                    .map(SavedInstrumentState::Vst3)
-            }
+    fn capture_instrument_state(&self, track: &Track) -> Option<SavedPluginState> {
+        if matches!(track.slot, InstrumentSlot::Empty) {
+            return None;
         }
+        let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
+        track.track.save_instrument_state(heartbeat)
     }
 
     /// Call right after `push_app_undo` when track `idx`'s instrument is
@@ -365,7 +324,7 @@ impl SlimphonicApp {
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
         let mut old_tracks: HashMap<u64, Track> =
             self.tracks.drain(..).map(|t| (t.id, t)).collect();
-        let mut stash_outgoing = |id: u64, state: Option<SavedInstrumentState>| {
+        let mut stash_outgoing = |id: u64, state: Option<SavedPluginState>| {
             if let Some(entry) = outgoing.tracks.iter_mut().find(|t| t.id == id) {
                 entry.instrument_state = state;
             }
@@ -376,7 +335,7 @@ impl SlimphonicApp {
         let mut pending_input_reconnects: Vec<usize> = Vec::new();
         // (track index, slot to instantiate, its saved state), loaded once
         // `self.tracks` is back in place.
-        let mut pending_loads: Vec<(usize, SlotSnap, Option<SavedInstrumentState>)> = Vec::new();
+        let mut pending_loads: Vec<(usize, SlotSnap, Option<SavedPluginState>)> = Vec::new();
         let mut tracks: Vec<Track> = Vec::with_capacity(snapshot.tracks.len());
         for cs in snapshot.tracks {
             max_id = max_id.max(cs.id + 1);
@@ -484,61 +443,31 @@ impl SlimphonicApp {
         }
 
         for (idx, slot, state) in pending_loads {
+            let SlotSnap::Plugin {
+                source,
+                display_name,
+                params,
+                sample_path,
+            } = slot
+            else {
+                continue;
+            };
             let force_instrument_kind = !self.tracks[idx].kind.supports_sample_clips();
-            match slot {
-                SlotSnap::Empty => {}
-                SlotSnap::Clap {
-                    plugin_path,
-                    plugin_id,
-                    display_name,
-                    params,
-                    sample_path,
-                } => {
-                    let bytes = match &state {
-                        Some(SavedInstrumentState::Clap(bytes)) => Some(bytes.as_slice()),
-                        _ => None,
-                    };
-                    // Its first load already reported the sample's warnings.
-                    let mut ignored = crate::load_safety::LoadWarnings::default();
-                    self.load_clap_instrument_onto_track(
-                        idx,
-                        &plugin_path,
-                        &plugin_id,
-                        &display_name,
-                        &params,
-                        sample_path.as_deref().map(|p| (p, &mut ignored)),
-                        bytes,
-                        force_instrument_kind,
-                    );
-                }
-                SlotSnap::Vst3 {
-                    so_path,
-                    class_id,
-                    display_name,
-                    params,
-                } => {
-                    let vst3_state = match &state {
-                        Some(SavedInstrumentState::Vst3(state)) => Some(state),
-                        _ => None,
-                    };
-                    let loaded = self.load_vst3_instrument_onto_track(
-                        idx,
-                        &so_path,
-                        class_id,
-                        &display_name,
-                        &params,
-                        vst3_state,
-                    );
-                    if loaded
-                        && self.tracks.get(idx).is_some_and(|t| {
-                            t.track.instrument_readouts().take_saved_state_refused()
-                        })
-                    {
-                        self.status_message = Some(format!(
-                            "{display_name} refused its saved state; loaded with defaults."
-                        ));
-                    }
-                }
+            // Its first load already reported the sample's warnings.
+            let mut ignored = crate::load_safety::LoadWarnings::default();
+            let state_refused = self.load_instrument_onto_track(
+                idx,
+                &source,
+                &display_name,
+                &params,
+                sample_path.as_deref().map(|p| (p, &mut ignored)),
+                state.as_ref(),
+                force_instrument_kind,
+            );
+            if state_refused == Some(true) {
+                self.status_message = Some(format!(
+                    "{display_name} refused its saved state; loaded its saved parameter values."
+                ));
             }
         }
 
@@ -681,18 +610,14 @@ impl SlimphonicApp {
                             (inst.midi_id, inst.start_beat, inst.trim_start, pinned)
                         })
                         .collect(),
-                    instrument: match &c.slot {
-                        InstrumentSlot::Empty => InstrumentSnapshot::Empty,
-                        InstrumentSlot::Clap(handle) => InstrumentSnapshot::Clap {
-                            plugin_id: handle.plugin_id.clone(),
+                    instrument: match c.slot.handle() {
+                        None => InstrumentSnapshot::Empty,
+                        Some(handle) => InstrumentSnapshot::Plugin {
                             sample_path: handle
                                 .sample_path
                                 .lock_ignore_poison()
                                 .as_ref()
                                 .map(|p| p.display().to_string()),
-                        },
-                        InstrumentSlot::Vst3(handle) => InstrumentSnapshot::Vst3 {
-                            class_id: handle.class_id,
                         },
                     },
                 })
@@ -739,10 +664,12 @@ impl SlimphonicApp {
         let _ = serde_json::to_writer(&mut w, &self.build_dirty_snapshot());
         let hasher = &mut w.0;
         for track in &self.tracks {
-            let controls: &[crate::effects::EffectControl] = match &track.slot {
-                InstrumentSlot::Empty => &[],
-                InstrumentSlot::Clap(handle) => &handle.controls,
-                InstrumentSlot::Vst3(handle) => &handle.controls,
+            let controls: &[crate::effects::EffectControl] = match track.slot.handle() {
+                None => &[],
+                Some(handle) => {
+                    std::hash::Hash::hash(&handle.source, hasher);
+                    &handle.controls
+                }
             };
             hash_plugin_state(hasher, controls, track.track.instrument_state_dirty_epoch());
             chain_fingerprint(hasher, &track.track.effects);
@@ -801,26 +728,18 @@ fn keeps_instrument(track: &Track, slot: &SlotSnap, kind: TrackKind) -> bool {
     match (slot, &track.slot) {
         (SlotSnap::Empty, InstrumentSlot::Empty) => true,
         (
-            SlotSnap::Clap {
-                plugin_path,
-                plugin_id,
+            SlotSnap::Plugin {
+                source,
                 sample_path,
                 ..
             },
-            InstrumentSlot::Clap(handle),
+            InstrumentSlot::Plugin(handle),
         ) => {
-            plugin_path == &handle.plugin_path
-                && plugin_id == &handle.plugin_id
+            *source == handle.source
                 && (kind.supports_sample_clips()
                     || sample_path.is_some()
                     || handle.sample_path.lock_ignore_poison().is_none())
         }
-        (
-            SlotSnap::Vst3 {
-                so_path, class_id, ..
-            },
-            InstrumentSlot::Vst3(handle),
-        ) => so_path == &handle.so_path && class_id == &handle.class_id,
         _ => false,
     }
 }
@@ -835,11 +754,11 @@ fn reload_changed_sample(track: &Track, slot: &SlotSnap, kind: TrackKind, sample
         return;
     }
     if let (
-        SlotSnap::Clap {
+        SlotSnap::Plugin {
             sample_path: Some(path),
             ..
         },
-        InstrumentSlot::Clap(handle),
+        InstrumentSlot::Plugin(handle),
     ) = (slot, &track.slot)
     {
         if handle.sample_path.lock_ignore_poison().as_deref() != Some(path.as_path()) {
@@ -848,12 +767,7 @@ fn reload_changed_sample(track: &Track, slot: &SlotSnap, kind: TrackKind, sample
     }
 }
 
-fn reload_sample(
-    track: &Track,
-    handle: &crate::ClapInstrumentHandle,
-    path: &Path,
-    sample_rate: u32,
-) {
+fn reload_sample(track: &Track, handle: &crate::InstrumentHandle, path: &Path, sample_rate: u32) {
     if let Ok(buffer) = audio::load_audio_file_resampled(path, sample_rate) {
         if track.track.instrument_load_sample(buffer) {
             *handle.sample_path.lock_ignore_poison() = Some(path.to_path_buf());
@@ -910,8 +824,9 @@ mod height_undo_tests {
 mod unsaved_plugin_state_tests {
     use crate::atomic_value::AtomicF32;
     use crate::clap_host::fake_plugin::{fake_effect, FakeState};
-    use crate::effects::{EffectControl, EffectSlot, EffectSource, NoopEffect};
+    use crate::effects::{EffectControl, EffectSlot, NoopEffect};
     use crate::lock::LockIgnorePoison;
+    use crate::plugin_source::PluginSource;
     use crate::{AnyPluginInfo, InstrumentKind, SlimphonicApp};
     use eframe::egui;
     use std::sync::atomic::Ordering;
@@ -937,7 +852,7 @@ mod unsaved_plugin_state_tests {
         );
         EffectSlot::new(
             name.to_string(),
-            EffectSource::Clap {
+            PluginSource::Clap {
                 path: format!("/nowhere/{name}.clap").into(),
                 plugin_id: format!("com.example.{name}"),
             },
@@ -951,7 +866,7 @@ mod unsaved_plugin_state_tests {
         let (processor, controls) = fake_effect(state, "Fake");
         EffectSlot::new(
             "Fake".to_string(),
-            EffectSource::Clap {
+            PluginSource::Clap {
                 path: "/nowhere/fake.clap".into(),
                 plugin_id: "com.slimphonic.fake".to_string(),
             },
@@ -1105,7 +1020,7 @@ mod unsaved_plugin_state_tests {
             .expect("the bundled Gate scans")
             .remove(0);
             let chain = app.tracks[idx].track.clone();
-            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::Clap(Arc::new(gate)), None);
+            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::Clap(Arc::new(gate)));
             assert_eq!(chain.effects.snapshot().len(), 1, "the Gate loaded");
             chain.effects.snapshot()[0].controls[0].value.set(0.3);
 
@@ -1126,8 +1041,9 @@ mod unsaved_plugin_state_tests {
 #[cfg(test)]
 mod dirty_fingerprint_bench {
     use crate::atomic_value::AtomicF32;
-    use crate::effects::{EffectControl, EffectSlot, EffectSource, NoopEffect};
-    use crate::{ClapInstrumentHandle, InstrumentKind, InstrumentSlot, SlimphonicApp};
+    use crate::effects::{EffectControl, EffectSlot, NoopEffect};
+    use crate::plugin_source::PluginSource;
+    use crate::{InstrumentHandle, InstrumentKind, InstrumentSlot, SlimphonicApp};
     use eframe::egui;
     use std::sync::{Arc, Mutex};
 
@@ -1151,9 +1067,11 @@ mod dirty_fingerprint_bench {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         for t in 0..32 {
             let idx = app.add_track(InstrumentKind::Bus);
-            app.tracks[idx].slot = InstrumentSlot::Clap(Arc::new(ClapInstrumentHandle {
-                plugin_path: format!("/usr/lib/clap/synth{t}.clap").into(),
-                plugin_id: format!("com.example.synth{t}"),
+            app.tracks[idx].slot = InstrumentSlot::Plugin(Arc::new(InstrumentHandle {
+                source: crate::plugin_source::PluginSource::Clap {
+                    path: format!("/usr/lib/clap/synth{t}.clap").into(),
+                    plugin_id: format!("com.example.synth{t}"),
+                },
                 display_name: "Synth".to_string(),
                 controls: controls(300),
                 sample_path: Mutex::new(None),
@@ -1161,7 +1079,7 @@ mod dirty_fingerprint_bench {
             for e in 0..4 {
                 let slot = EffectSlot::new(
                     format!("Effect {e}"),
-                    EffectSource::Clap {
+                    PluginSource::Clap {
                         path: format!("/usr/lib/clap/fx{e}.clap").into(),
                         plugin_id: format!("com.example.fx{e}"),
                     },

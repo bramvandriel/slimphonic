@@ -347,7 +347,8 @@ mod parametric_eq_hosting_tests {
     /// the per-frame attention service re-renders it, once.
     #[test]
     fn a_bypassed_eqs_curve_follows_a_band_edit() {
-        use crate::effects::{EffectChain, EffectSlot, EffectSource};
+        use crate::effects::{EffectChain, EffectSlot};
+        use crate::plugin_source::PluginSource;
         let info = find_parametric_eq();
         let (effect, controls) = instantiate(&info, 48_000, 512).expect("hosts");
         let gain = controls
@@ -357,7 +358,7 @@ mod parametric_eq_hosting_tests {
             .clone();
         let slot = EffectSlot::new(
             "EQ".to_string(),
-            EffectSource::Ladspa {
+            PluginSource::Ladspa {
                 path: std::path::PathBuf::new(),
                 index: 0,
             },
@@ -1332,12 +1333,13 @@ mod wummsgeber_hosting_tests {
     /// panel can place every tapped frame on the cycle.
     #[test]
     fn the_phase_is_stamped_with_the_taps_frame_count() {
-        use crate::effects::{EffectChain, EffectSlot, EffectSource, SpectrumTap};
+        use crate::effects::{EffectChain, EffectSlot, SpectrumTap};
+        use crate::plugin_source::PluginSource;
         let (effect, controls) = hosted();
         let tap = SpectrumTap::with_sidechain();
         let slot = EffectSlot::new(
             "Wummsgeber".to_string(),
-            EffectSource::Ladspa {
+            PluginSource::Ladspa {
                 path: std::path::PathBuf::new(),
                 index: 0,
             },

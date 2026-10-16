@@ -42,7 +42,7 @@ pub(crate) fn probe_effect_slot(
 ) -> Arc<effects::EffectSlot> {
     effects::EffectSlot::new(
         name.to_string(),
-        effects::EffectSource::Ladspa {
+        crate::plugin_source::PluginSource::Ladspa {
             path: std::path::PathBuf::new(),
             index: 0,
         },

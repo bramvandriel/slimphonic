@@ -2860,14 +2860,10 @@ impl SlimphonicApp {
         // Instruments only (Bus/Sample quick-adds live in the
         // track menus). A click selects; double-click or Enter adds
         // a track. Up/Down walk "Discovered" + "Browse for more".
-        match self.draw_plugin_tab(ui, true) {
-            Some(AnyPluginInfo::Clap(info)) => {
-                self.add_track_with_clap_plugin(&info.path, &info.plugin_id, &info.name);
+        if let Some(plugin) = self.draw_plugin_tab(ui, true) {
+            if plugin.is_instrument() {
+                self.add_track_with_plugin(&plugin.source(), plugin.name());
             }
-            Some(AnyPluginInfo::Vst3(info)) => {
-                self.add_track_with_vst3_plugin(&info.so_path, info.class_id, &info.name);
-            }
-            _ => {}
         }
     }
 

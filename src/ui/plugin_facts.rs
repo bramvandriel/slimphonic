@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::effects::EffectSource;
 use crate::plugin_key::vst3_class_id_hex;
+use crate::plugin_source::PluginSource;
 use crate::web_catalog::manifest::{Catalog, Entry};
 use crate::AnyPluginInfo;
 
@@ -51,12 +51,12 @@ fn entry_for_vst3<'a>(catalog: &'a Catalog, hex: &str) -> Option<&'a Entry> {
 /// The facts of the loaded plugin `source`. The VST3 scan keeps only a class name, so a VST3
 /// plugin has no version and takes its vendor from the catalogue entry, if it has one.
 pub(crate) fn plugin_facts(
-    source: &EffectSource,
+    source: &PluginSource,
     plugins: &[AnyPluginInfo],
     catalog: &Catalog,
 ) -> PluginFacts {
     match source {
-        EffectSource::Clap { path, plugin_id } => {
+        PluginSource::Clap { path, plugin_id } => {
             let scanned = plugins
                 .iter()
                 .filter_map(|p| match p {
@@ -79,7 +79,7 @@ pub(crate) fn plugin_facts(
                 path: path.clone(),
             }
         }
-        EffectSource::Vst3 { so_path, class_id } => {
+        PluginSource::Vst3 { so_path, class_id } => {
             let entry = entry_for_vst3(catalog, &vst3_class_id_hex(class_id));
             PluginFacts {
                 name: entry.and_then(|e| non_empty(&e.name)),
@@ -90,7 +90,7 @@ pub(crate) fn plugin_facts(
                 path: so_path.clone(),
             }
         }
-        EffectSource::Ladspa { path, .. } => PluginFacts {
+        PluginSource::Ladspa { path, .. } => PluginFacts {
             format: "LADSPA",
             path: path.clone(),
             ..PluginFacts::default()
@@ -152,8 +152,8 @@ mod tests {
         Catalog::embedded(&mut LoadWarnings::default())
     }
 
-    fn clap_source(id: &str, path: &str) -> EffectSource {
-        EffectSource::Clap {
+    fn clap_source(id: &str, path: &str) -> PluginSource {
+        PluginSource::Clap {
             path: PathBuf::from(path),
             plugin_id: id.to_string(),
         }
@@ -210,7 +210,7 @@ mod tests {
         for (i, b) in class_id.iter_mut().enumerate() {
             *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap();
         }
-        let source = EffectSource::Vst3 {
+        let source = PluginSource::Vst3 {
             so_path: PathBuf::from("/p/Dexed.vst3/x.so"),
             class_id,
         };
@@ -223,7 +223,7 @@ mod tests {
     fn an_unknown_plugin_is_just_its_format() {
         let f = plugin_facts(&clap_source("nobody.knows", "/q.clap"), &[], &catalog());
         assert_eq!(f.line(), "CLAP");
-        let ladspa = EffectSource::Ladspa {
+        let ladspa = PluginSource::Ladspa {
             path: PathBuf::from("/l.so"),
             index: 0,
         };

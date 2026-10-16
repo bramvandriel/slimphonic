@@ -734,14 +734,9 @@ enum PickedInstrument {
     /// A bare Instrument track named "(empty)"; the user picks a plugin
     /// from its name button afterwards.
     EmptyInstrument,
-    Clap {
-        path: std::path::PathBuf,
-        plugin_id: String,
-        name: String,
-    },
-    Vst3 {
-        so_path: std::path::PathBuf,
-        class_id: [u8; 16],
+    /// A discovered instrument plugin.
+    Plugin {
+        source: crate::plugin_source::PluginSource,
         name: String,
     },
 }
@@ -774,28 +769,12 @@ fn instrument_picker_ui(
         ui.separator();
     }
     for plugin in available_plugins.iter().filter(|p| p.is_instrument()) {
-        match plugin {
-            AnyPluginInfo::Clap(info) => {
-                if ui.button(&info.name).clicked() {
-                    on_pick(PickedInstrument::Clap {
-                        path: info.path.clone(),
-                        plugin_id: info.plugin_id.clone(),
-                        name: info.name.clone(),
-                    });
-                    ui.close_menu();
-                }
-            }
-            AnyPluginInfo::Vst3(info) => {
-                if ui.button(&info.name).clicked() {
-                    on_pick(PickedInstrument::Vst3 {
-                        so_path: info.so_path.clone(),
-                        class_id: info.class_id,
-                        name: info.name.clone(),
-                    });
-                    ui.close_menu();
-                }
-            }
-            AnyPluginInfo::Ladspa(_) => {}
+        if ui.button(plugin.name()).clicked() {
+            on_pick(PickedInstrument::Plugin {
+                source: plugin.source(),
+                name: plugin.name().to_string(),
+            });
+            ui.close_menu();
         }
     }
 }
@@ -5161,7 +5140,7 @@ mod central_panel_smoke_tests {
         assert_eq!(app.tracks.len(), 2);
         let track = &app.tracks[1];
         assert_eq!(track.kind, crate::TrackKind::Instrument);
-        assert!(matches!(track.slot, crate::InstrumentSlot::Clap(_)));
+        assert!(matches!(track.slot, crate::InstrumentSlot::Plugin(_)));
         assert!(track.sample_instances.is_empty(), "nothing on the lane");
         let _ = std::fs::remove_file(path);
     }

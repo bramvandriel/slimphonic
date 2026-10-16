@@ -21,11 +21,10 @@ use super::widgets::{
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
-use crate::effects::EffectSource;
 use crate::param_undo::{GestureInput, ParamUndo};
 use crate::{
     blend_color, effects, name_color, parameters, theme, truncate_label, AnyPluginInfo,
-    ClapInstrumentHandle, DragPayload, InstrumentSlot, RouteTarget, SlimphonicApp,
+    DragPayload, InstrumentHandle, InstrumentSlot, RouteTarget, SlimphonicApp,
 };
 
 fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
@@ -88,7 +87,12 @@ impl<'a> InstrumentPresetHost<'a> {
 
 impl crate::param_undo::StateAccess for InstrumentPresetHost<'_> {
     fn save_state(&self) -> Option<Vec<u8>> {
-        self.track.save_clap_instrument_state(self.heartbeat)
+        // Presets and editor undo carry a `clap.state` (`presets::
+        // preset_carries_state`), CLAP's alone.
+        match self.track.save_instrument_state(self.heartbeat)? {
+            crate::plugin_source::SavedPluginState::Clap(bytes) => Some(bytes),
+            _ => None,
+        }
     }
 
     fn load_state(&self, bytes: &[u8]) -> bool {
@@ -1431,7 +1435,7 @@ pub(crate) fn seed_control_tapers(
 #[allow(clippy::too_many_arguments)]
 fn draw_instrument_panel(
     ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
     preset_host: &dyn super::preset_ui::PresetHost,
     test_note_held: &mut bool,
@@ -1444,7 +1448,7 @@ fn draw_instrument_panel(
     facts: &PluginFacts,
 ) {
     let kind = (!force_generic)
-        .then(|| BundledInstrumentKind::from_plugin_id(&handle.plugin_id))
+        .then(|| BundledInstrumentKind::from_plugin_id(handle.plugin_id()))
         .flatten();
     match kind {
         Some(BundledInstrumentKind::TriadicSynth) => {
@@ -2763,10 +2767,10 @@ pub(crate) fn instrument_editor_view(track: &crate::Track) -> InstrumentEditorVi
     // dedicated panel: either way the wrapper offers a real two-tab choice
     // (`BundledInstrumentKind`). Only `gui_supported` governs sizing and
     // embedding; a dedicated panel is drawn in-process, never embedded.
-    let bundled_kind = match &track.slot {
-        InstrumentSlot::Clap(handle) => BundledInstrumentKind::from_plugin_id(&handle.plugin_id),
-        InstrumentSlot::Vst3(_) | InstrumentSlot::Empty => None,
-    };
+    let bundled_kind = track
+        .slot
+        .handle()
+        .and_then(|handle| BundledInstrumentKind::from_plugin_id(handle.plugin_id()));
     let first_tab = wrapper_first_tab(gui_supported, bundled_kind.is_some());
     let effective_tab = track.wrapper_tab.unwrap_or(default_wrapper_tab(first_tab));
     InstrumentEditorView {
@@ -3022,11 +3026,11 @@ impl SlimphonicApp {
             match &chain_owner {
                 Some(ChainOwner::Master) => {
                     if let Some(chain) = &master_chain {
-                        self.add_effect_to_chain(chain, &plugin, None);
+                        self.add_effect_to_chain(chain, &plugin);
                     }
                 }
                 Some(ChainOwner::Track(track)) => {
-                    self.add_effect_to_chain(&track.effects, &plugin, None);
+                    self.add_effect_to_chain(&track.effects, &plugin);
                 }
                 None => {}
             }
@@ -3324,8 +3328,7 @@ fn draw_instrument_window(
     let accent = track_color(track);
     let slot_label = match &track.slot {
         InstrumentSlot::Empty => "Empty".to_string(),
-        InstrumentSlot::Clap(handle) => handle.display_name.clone(),
-        InstrumentSlot::Vst3(handle) => handle.display_name.clone(),
+        InstrumentSlot::Plugin(handle) => handle.display_name.clone(),
     };
     // Checked up front (cached) so the default size and tab strip
     // can be decided before the viewport opens.
@@ -3360,7 +3363,7 @@ fn draw_instrument_window(
         // No size reported: a reasonable guess, corrected by
         // the per-frame sync later.
         [900.0, 650.0 + WRAPPER_BAR_HEIGHT]
-    } else if let InstrumentSlot::Clap(handle) = &track.slot {
+    } else if let InstrumentSlot::Plugin(handle) = &track.slot {
         match bundled_kind {
             Some(BundledInstrumentKind::TriadicSynth) => {
                 // Sized from `measure_panel_size`'s real layout pass.
@@ -3407,8 +3410,7 @@ fn draw_instrument_window(
     // The editor window's own parameter undo, over the panel it
     // draws (never a plugin's own native GUI: that has its own).
     let controls: &[effects::EffectControl] = match &track.slot {
-        InstrumentSlot::Clap(h) => &h.controls,
-        InstrumentSlot::Vst3(h) => &h.controls,
+        InstrumentSlot::Plugin(h) => &h.controls,
         InstrumentSlot::Empty => &[],
     };
     track.param_undo.bind(controls);
@@ -3417,19 +3419,10 @@ fn draw_instrument_window(
         !(effective_tab == crate::WrapperTab::Native && gui_supported) && !controls.is_empty();
     let mut undo_step = None;
     let slot = &track.slot;
-    let facts = match slot {
-        InstrumentSlot::Clap(h) => Some(EffectSource::Clap {
-            path: h.plugin_path.clone(),
-            plugin_id: h.plugin_id.clone(),
-        }),
-        InstrumentSlot::Vst3(h) => Some(EffectSource::Vst3 {
-            so_path: h.so_path.clone(),
-            class_id: h.class_id,
-        }),
-        InstrumentSlot::Empty => None,
-    }
-    .map(|source| plugin_facts(&source, plugins, catalog))
-    .unwrap_or_default();
+    let facts = slot
+        .handle()
+        .map(|h| plugin_facts(&h.source, plugins, catalog))
+        .unwrap_or_default();
     let test_note_held = &mut track.test_note_held;
     let sampler_waveform_cache = &mut track.sampler_waveform_cache;
     let wrapper_tab = &mut track.wrapper_tab;
@@ -3677,7 +3670,7 @@ fn draw_instrument_window(
                 *ui.visuals_mut() = theme::plugin_visuals(accent);
                 draw_plugin_error(ui, &track_handle.instrument_readouts());
                 match slot {
-                    InstrumentSlot::Clap(handle) => {
+                    InstrumentSlot::Plugin(handle) => {
                         let access = NativeGuiAccess(&**track_handle);
                         draw_native_gui_or_fallback(
                             ctx,
@@ -3703,36 +3696,6 @@ fn draw_instrument_window(
                                     effective_tab == crate::WrapperTab::Generic,
                                     &facts,
                                 )
-                            },
-                        );
-                    }
-                    InstrumentSlot::Vst3(handle) => {
-                        // The same shape as the `Clap` arm:
-                        // `NativeGuiAccess` is format-agnostic.
-                        let access = NativeGuiAccess(&**track_handle);
-                        draw_native_gui_or_fallback(
-                            ctx,
-                            ui,
-                            effective_tab == crate::WrapperTab::Native && gui_supported,
-                            &access,
-                            embedded_gui,
-                            any_gui_destroyed_at,
-                            viewport_id,
-                            &slot_label,
-                            |ui| {
-                                let call_main =
-                                    |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
-                                        track_handle.with_native_gui_mut(|g| f(g));
-                                    };
-                                draw_generic_panel(
-                                    ui,
-                                    &handle.controls,
-                                    None,
-                                    &facts,
-                                    Some((track_handle, test_note_held)),
-                                    Some(&call_main),
-                                    false,
-                                );
                             },
                         );
                     }
@@ -4085,11 +4048,7 @@ mod sidechain_picker_tests {
         let hats = app.add_track_with_name("Hats".into());
         route(&mut app, kick, bass, 0.0);
         let handle = app.tracks[bass].track.clone();
-        app.add_effect_to_chain(
-            &handle.effects,
-            &crate::AnyPluginInfo::Clap(Arc::new(info)),
-            None,
-        );
+        app.add_effect_to_chain(&handle.effects, &crate::AnyPluginInfo::Clap(Arc::new(info)));
         let slot = handle.effects.snapshot()[0].clone();
         assert!(slot.has_sidechain_port());
         slot.show_editor.store(true, Ordering::Relaxed);
@@ -4347,7 +4306,7 @@ mod knob_taper_tests {
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
         for info in effects {
-            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)), None);
+            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
         }
         let tapers = || -> Vec<(String, Taper)> {
             handle
@@ -4407,7 +4366,7 @@ mod knob_taper_tests {
         let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
-        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)), None);
+        app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
         let slot = handle.effects.snapshot()[0].clone();
         let seeded: Vec<Taper> = slot.controls.iter().map(|c| c.range.taper()).collect();
         let freq = slot
@@ -4473,7 +4432,7 @@ mod knob_taper_tests {
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
         for info in effects {
-            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)), None);
+            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(info)));
         }
         let ctx = crate::fonts::context();
         let chain = &handle.effects;
@@ -5507,11 +5466,7 @@ mod wrapper_consistency_tests {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let track = app.add_track_with_name("Bass".into());
         let handle = app.tracks[track].track.clone();
-        app.add_effect_to_chain(
-            &handle.effects,
-            &crate::AnyPluginInfo::Clap(Arc::new(info)),
-            None,
-        );
+        app.add_effect_to_chain(&handle.effects, &crate::AnyPluginInfo::Clap(Arc::new(info)));
         let slot = handle.effects.snapshot()[0].clone();
         assert!(slot.source.bundled_kind().is_some());
         slot.show_editor.store(true, Ordering::Relaxed);
@@ -5891,7 +5846,7 @@ mod mini_curve_slot_tests {
         let (processor, controls) = fake_effect(state.clone(), "Fake");
         let slot = effects::EffectSlot::new(
             "Fake".to_string(),
-            EffectSource::Clap {
+            crate::plugin_source::PluginSource::Clap {
                 path: "/nowhere/fake.clap".into(),
                 plugin_id: "com.slimphonic.fake".to_string(),
             },
@@ -6132,7 +6087,7 @@ mod mini_curve_slot_tests {
         let idx = app.add_track(crate::InstrumentKind::Bus);
         let handle = app.tracks[idx].track.clone();
         let chain = &handle.effects;
-        app.add_effect_to_chain(chain, &AnyPluginInfo::Clap(Arc::new(info)), None);
+        app.add_effect_to_chain(chain, &AnyPluginInfo::Clap(Arc::new(info)));
         let slot = chain.snapshot()[0].clone();
         // `add_effect_to_chain`'s rate with no stream running.
         let sample_rate = 44_100.0;

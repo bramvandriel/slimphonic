@@ -155,10 +155,9 @@ impl SlimphonicApp {
             }
             if bits & ATTENTION_RESTART != 0 {
                 if let Some(report) = track.track.service_instrument_restart(heartbeat) {
-                    let name = match &track.slot {
-                        InstrumentSlot::Clap(handle) => handle.display_name.clone(),
-                        InstrumentSlot::Vst3(handle) => handle.display_name.clone(),
-                        InstrumentSlot::Empty => track.name.clone(),
+                    let name = match track.slot.handle() {
+                        Some(handle) => handle.display_name.clone(),
+                        None => track.name.clone(),
                     };
                     restarts.push((name, report, false));
                 }
@@ -291,7 +290,7 @@ impl SlimphonicApp {
             wanted_indications(&automated, owner, controls, self.playing)
         };
         for track in &self.tracks {
-            if let InstrumentSlot::Clap(handle) = &track.slot {
+            if let InstrumentSlot::Plugin(handle) = &track.slot {
                 let wanted = sync(ParameterOwner::Instrument(track.id), &handle.controls);
                 track
                     .track
@@ -351,7 +350,7 @@ mod tests {
         let mut app = SlimphonicApp::new(ctx, None, None);
         let synth = app.add_track(InstrumentKind::TriadicSynth);
         let synth_id = app.tracks[synth].id;
-        let InstrumentSlot::Clap(handle) = &app.tracks[synth].slot else {
+        let InstrumentSlot::Plugin(handle) = &app.tracks[synth].slot else {
             panic!("the synth is a CLAP instrument");
         };
         let controls = handle.controls.clone();
@@ -464,7 +463,7 @@ mod tests {
             .into_iter()
             .find(|p| p.name == "Slim Gate");
         if let Some(gate) = gate {
-            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(gate)), None);
+            app.add_effect_to_chain(&handle.effects, &AnyPluginInfo::Clap(Arc::new(gate)));
         }
         let slot: Option<Arc<effects::EffectSlot>> = handle.effects.snapshot().first().cloned();
         let seen = |app: &SlimphonicApp| {

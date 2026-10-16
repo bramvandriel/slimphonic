@@ -1253,7 +1253,7 @@ mod surge_xt_hosting_tests {
         let (effect, controls) = instantiate(&info, 48_000, 512, None).expect("loads");
         let slot = crate::effects::EffectSlot::new(
             info.name.clone(),
-            crate::effects::EffectSource::Vst3 {
+            crate::plugin_source::PluginSource::Vst3 {
                 so_path: info.so_path.clone(),
                 class_id: info.class_id,
             },

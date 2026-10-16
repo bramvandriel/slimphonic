@@ -3,6 +3,7 @@
 
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
+use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::time_signature::TimeSignature;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -58,94 +59,95 @@ fn audio_input_to_data(binding: Option<&AudioInputBinding>) -> project::AudioInp
     }
 }
 
-/// Reads and decodes a VST3 instance's saved state blob, if `state_path`
-/// names one -- shared by the instrument and effect-slot load paths. A
-/// missing or corrupt file is silently `None`, the same best-effort
-/// spirit as a plugin declining `getState` in the first place.
-fn load_vst3_saved_state(
+/// Which plugin a saved slot names, as the session model names it: the
+/// one place the project file's plugin formats are mapped.
+pub(crate) fn source_from_data(data: &project::PluginSourceData) -> PluginSource {
+    match data {
+        project::PluginSourceData::Ladspa { plugin_path, index } => PluginSource::Ladspa {
+            path: PathBuf::from(plugin_path),
+            index: *index,
+        },
+        project::PluginSourceData::Clap {
+            plugin_path,
+            plugin_id,
+        } => PluginSource::Clap {
+            path: PathBuf::from(plugin_path),
+            plugin_id: plugin_id.clone(),
+        },
+        project::PluginSourceData::Vst3 { so_path, class_id } => PluginSource::Vst3 {
+            so_path: PathBuf::from(so_path),
+            class_id: *class_id,
+        },
+    }
+}
+
+/// `source_from_data`'s inverse, for a save.
+fn source_to_data(source: &PluginSource) -> project::PluginSourceData {
+    match source {
+        PluginSource::Ladspa { path, index } => project::PluginSourceData::Ladspa {
+            plugin_path: path.display().to_string(),
+            index: *index,
+        },
+        PluginSource::Clap { path, plugin_id } => project::PluginSourceData::Clap {
+            plugin_path: path.display().to_string(),
+            plugin_id: plugin_id.clone(),
+        },
+        PluginSource::Vst3 { so_path, class_id } => project::PluginSourceData::Vst3 {
+            so_path: so_path.display().to_string(),
+            class_id: *class_id,
+        },
+    }
+}
+
+/// A plugin's saved state, if `state_path` names one. A missing or corrupt
+/// file is silently `None` (the plugin then loads from its saved `params`),
+/// the same best-effort spirit as a plugin declining to give its state in
+/// the first place.
+pub(crate) fn read_saved_state(
     dir: &Path,
+    source: &PluginSource,
     state_path: Option<&str>,
-) -> Option<crate::vst3_host::Vst3SavedState> {
-    let rel = state_path?;
-    let bytes = std::fs::read(dir.join(rel)).ok()?;
-    crate::vst3_host::Vst3SavedState::decode(&bytes)
+) -> Option<SavedPluginState> {
+    let bytes = std::fs::read(dir.join(state_path?)).ok()?;
+    source.decode_state(bytes)
 }
 
-/// A live VST3 instance's full save-time state (component + controller,
-/// if any), read through its `Vst3Gui` alone: no audio lock is held, so
-/// the callback keeps processing while the plugin serializes. `None` when
-/// the plugin declined `getState` outright (no component state to save).
-fn vst3_saved_state(
-    gui: &crate::vst3_host::Vst3Gui,
-    heartbeat: Option<&std::sync::atomic::AtomicU64>,
-) -> Option<crate::vst3_host::Vst3SavedState> {
-    // Pending host param changes reach the processor first, as for CLAP;
-    // with no stream there is no audio thread to deliver them.
-    if let Some(heartbeat) = heartbeat {
-        gui.await_param_delivery(heartbeat);
+/// One loaded plugin's record, its saved state (if any) written to
+/// `<project>/plugins/<file_stem>.<extension>`. A failed write leaves
+/// `state_path` empty, like a plugin that keeps none: the plugin then
+/// reloads from its parameter values.
+fn plugin_to_data(
+    dir: &Path,
+    source: &PluginSource,
+    display_name: &str,
+    controls: &[effects::EffectControl],
+    state: Option<SavedPluginState>,
+    file_stem: &str,
+) -> project::PluginData {
+    let state_path = state.and_then(|state| {
+        let file_name = format!("{file_stem}.{}", state.file_extension());
+        write_plugin_state_file(dir, &file_name, &state.encode())
+    });
+    project::PluginData {
+        source: source_to_data(source),
+        display_name: display_name.to_string(),
+        params: controls
+            .iter()
+            .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
+            .collect(),
+        state_path,
     }
-    Some(crate::vst3_host::Vst3SavedState {
-        component: gui.get_component_state()?,
-        controller: gui.get_controller_state(),
-    })
-}
-
-/// `vst3_saved_state` for a track's VST3 instrument.
-pub(crate) fn vst3_instrument_saved_state(
-    handle: &crate::audio::TrackHandle,
-    heartbeat: Option<&std::sync::atomic::AtomicU64>,
-) -> Option<crate::vst3_host::Vst3SavedState> {
-    if heartbeat.is_none() {
-        handle.flush_vst3_instrument_offline();
-    }
-    handle
-        .with_native_gui_mut(|gui| {
-            gui.as_vst3_gui_mut()
-                .and_then(|g| vst3_saved_state(g, heartbeat))
-        })
-        .flatten()
-}
-
-/// `vst3_saved_state` for a VST3 effect slot.
-fn vst3_effect_saved_state(
-    slot: &effects::EffectSlot,
-    heartbeat: Option<&std::sync::atomic::AtomicU64>,
-) -> Option<crate::vst3_host::Vst3SavedState> {
-    if heartbeat.is_none() {
-        slot.flush_vst3_params_offline();
-    }
-    slot.with_native_gui_mut(|gui| {
-        gui.as_vst3_gui_mut()
-            .and_then(|g| vst3_saved_state(g, heartbeat))
-    })
-    .flatten()
 }
 
 /// Writes a plugin's saved state to `<project>/plugins/<file_name>`,
-/// returning the path relative to `dir` for `InstrumentData`/
-/// `EffectSlotData`'s own `state_path`. `None` on a write failure --
-/// becomes a status message the same way a failed sample copy would, not
-/// a failed save (see the call sites).
+/// returning the path relative to `dir` for `PluginData::state_path`.
+/// `None` on a write failure.
 fn write_plugin_state_file(dir: &Path, file_name: &str, bytes: &[u8]) -> Option<String> {
     let plugins_dir = dir.join("plugins");
     std::fs::create_dir_all(&plugins_dir).ok()?;
     let path = plugins_dir.join(file_name);
     std::fs::write(&path, bytes).ok()?;
     Some(project::relative_to(dir, &path))
-}
-
-fn write_vst3_saved_state(
-    dir: &Path,
-    file_name: &str,
-    state: &crate::vst3_host::Vst3SavedState,
-) -> Option<String> {
-    write_plugin_state_file(dir, file_name, &state.encode())
-}
-
-/// A saved `clap.state` blob; `None` if there's no file or it can't be
-/// read (the plugin then loads from its saved `params` instead).
-fn load_clap_saved_state(dir: &Path, state_path: Option<&str>) -> Option<Vec<u8>> {
-    std::fs::read(dir.join(state_path?)).ok()
 }
 
 /// A saved "Change color" pick back to a colour; a malformed one falls
@@ -501,69 +503,41 @@ impl SlimphonicApp {
             };
             track_ids.entry(td.id).or_insert(self.tracks[idx].id);
             pending_hierarchy.push((idx, td.parent_id, td.linked_to));
-            match td.instrument {
-                project::InstrumentData::Empty => {}
-                project::InstrumentData::Clap {
-                    plugin_path,
-                    plugin_id,
-                    display_name,
-                    params,
-                    sample_path,
-                    state_path,
-                } => {
-                    let params: Vec<(String, f32)> = params.into_iter().collect();
-                    let sample_path_abs = sample_path.map(|rel| dir.join(rel));
-                    let saved_state = load_clap_saved_state(&dir, state_path.as_deref());
-                    let mut sample_warnings = LoadWarnings::default();
-                    self.load_clap_instrument_onto_track(
-                        idx,
-                        Path::new(&plugin_path),
-                        &plugin_id,
-                        &display_name,
-                        &params,
-                        sample_path_abs
-                            .as_deref()
-                            .map(|p| (p, &mut sample_warnings)),
-                        saved_state.as_deref(),
-                        !TrackKind::from_project_str(&td.kind)
-                            .unwrap_or(TrackKind::Instrument)
-                            .supports_sample_clips(),
-                    );
-                    if let Some(path) = &sample_path_abs {
-                        let prefix = format!("track {}: {}", idx + 1, path.display());
-                        warnings.extend_from(sample_warnings, &prefix);
-                    }
-                    if saved_state.is_some() {
-                        self.report_unloaded_drum_pads(idx, &mut warnings);
-                    }
+            if let project::InstrumentData::Plugin {
+                plugin,
+                sample_path,
+            } = td.instrument
+            {
+                let source = source_from_data(&plugin.source);
+                let sample_path_abs = sample_path.map(|rel| dir.join(rel));
+                let saved_state = read_saved_state(&dir, &source, plugin.state_path.as_deref());
+                let mut sample_warnings = LoadWarnings::default();
+                let state_refused = self.load_instrument_onto_track(
+                    idx,
+                    &source,
+                    &plugin.display_name,
+                    &plugin.params,
+                    sample_path_abs
+                        .as_deref()
+                        .map(|p| (p, &mut sample_warnings)),
+                    saved_state.as_ref(),
+                    !TrackKind::from_project_str(&td.kind)
+                        .unwrap_or(TrackKind::Instrument)
+                        .supports_sample_clips(),
+                );
+                if let Some(path) = &sample_path_abs {
+                    let prefix = format!("track {}: {}", idx + 1, path.display());
+                    warnings.extend_from(sample_warnings, &prefix);
                 }
-                project::InstrumentData::Vst3 {
-                    so_path,
-                    class_id,
-                    display_name,
-                    params,
-                    state_path,
-                } => {
-                    let saved_state = load_vst3_saved_state(&dir, state_path.as_deref());
-                    let loaded = self.load_vst3_instrument_onto_track(
-                        idx,
-                        Path::new(&so_path),
-                        class_id,
-                        &display_name,
-                        &params,
-                        saved_state.as_ref(),
-                    );
-                    if loaded
-                        && self.tracks.get(idx).is_some_and(|t| {
-                            t.track.instrument_readouts().take_saved_state_refused()
-                        })
-                    {
-                        warnings.push(format!(
-                            "track {}: {display_name} refused its saved state; loaded with \
-                             defaults",
-                            idx + 1
-                        ));
-                    }
+                if state_refused == Some(true) {
+                    warnings.push(format!(
+                        "track {}: {} refused its saved state; loaded its saved parameter values",
+                        idx + 1,
+                        plugin.display_name
+                    ));
+                }
+                if saved_state.is_some() {
+                    self.report_unloaded_drum_pads(idx, &mut warnings);
                 }
             }
             let Some(track) = self.tracks.get_mut(idx) else {
@@ -685,7 +659,7 @@ impl SlimphonicApp {
                         &dir,
                         &mut warnings,
                     ) {
-                        if let Some(source) = effect_data.sidechain_source_track_id() {
+                        if let Some(source) = effect_data.sidechain_source_track_id {
                             pending_sidechain_sources.push((slot, source));
                         }
                     }
@@ -885,7 +859,7 @@ impl SlimphonicApp {
         };
 
         for track in &mut self.tracks {
-            if let InstrumentSlot::Clap(handle) = &track.slot {
+            if let InstrumentSlot::Plugin(handle) = &track.slot {
                 let current = handle.sample_path.lock_ignore_poison().clone();
                 if let Some(path) = current {
                     if !project::is_in_samples_dir(&dir, &path) {
@@ -1061,64 +1035,23 @@ impl SlimphonicApp {
         };
 
         // Plugin states wait for the callback to deliver pending param
-        // changes while it runs (`TrackHandle::save_clap_instrument_state`).
+        // changes while it runs (`TrackHandle::save_instrument_state`).
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         let effect_chain_data = |chain: &effects::EffectChain| -> Vec<project::EffectSlotData> {
             chain
                 .snapshot()
                 .iter()
-                .map(|slot| {
-                    let params: Vec<(String, f32)> = slot
-                        .controls
-                        .iter()
-                        .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
-                        .collect();
-                    let bypassed = slot.is_bypassed();
-                    let sidechain_source_track_id =
-                        slot.sidechain_source().filter(|&id| has_track(id));
-                    match &slot.source {
-                        effects::EffectSource::Ladspa { path, index } => {
-                            project::EffectSlotData::Ladspa {
-                                plugin_path: path.display().to_string(),
-                                index: *index,
-                                display_name: slot.display_name.clone(),
-                                params,
-                                bypassed,
-                                sidechain_source_track_id,
-                            }
-                        }
-                        effects::EffectSource::Clap { path, plugin_id } => {
-                            let state_path = slot.save_clap_state(heartbeat).and_then(|bytes| {
-                                let file_name = format!("effect_{}.clapstate", slot.id);
-                                write_plugin_state_file(&dir, &file_name, &bytes)
-                            });
-                            project::EffectSlotData::Clap {
-                                plugin_path: path.display().to_string(),
-                                plugin_id: plugin_id.clone(),
-                                display_name: slot.display_name.clone(),
-                                params,
-                                bypassed,
-                                sidechain_source_track_id,
-                                state_path,
-                            }
-                        }
-                        effects::EffectSource::Vst3 { so_path, class_id } => {
-                            let state_path =
-                                vst3_effect_saved_state(slot, heartbeat).and_then(|state| {
-                                    let file_name = format!("effect_{}.vst3state", slot.id);
-                                    write_vst3_saved_state(&dir, &file_name, &state)
-                                });
-                            project::EffectSlotData::Vst3 {
-                                so_path: so_path.display().to_string(),
-                                class_id: *class_id,
-                                display_name: slot.display_name.clone(),
-                                params,
-                                bypassed,
-                                sidechain_source_track_id,
-                                state_path,
-                            }
-                        }
-                    }
+                .map(|slot| project::EffectSlotData {
+                    plugin: plugin_to_data(
+                        &dir,
+                        &slot.source,
+                        &slot.display_name,
+                        &slot.controls,
+                        slot.save_state(heartbeat),
+                        &format!("effect_{}", slot.id),
+                    ),
+                    bypassed: slot.is_bypassed(),
+                    sidechain_source_track_id: slot.sidechain_source().filter(|&id| has_track(id)),
                 })
                 .collect()
         };
@@ -1155,47 +1088,23 @@ impl SlimphonicApp {
                 })
                 .collect();
 
-            let instrument = match &track.slot {
-                InstrumentSlot::Empty => project::InstrumentData::Empty,
-                InstrumentSlot::Clap(handle) => project::InstrumentData::Clap {
-                    plugin_path: handle.plugin_path.display().to_string(),
-                    plugin_id: handle.plugin_id.clone(),
-                    display_name: handle.display_name.clone(),
-                    params: handle
-                        .controls
-                        .iter()
-                        .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
-                        .collect(),
+            let instrument = match track.slot.handle() {
+                None => project::InstrumentData::Empty,
+                Some(handle) => project::InstrumentData::Plugin {
+                    plugin: plugin_to_data(
+                        &dir,
+                        &handle.source,
+                        &handle.display_name,
+                        &handle.controls,
+                        track.track.save_instrument_state(heartbeat),
+                        &format!("track_{}", track.id),
+                    ),
                     sample_path: handle
                         .sample_path
                         .lock_ignore_poison()
                         .as_ref()
                         .map(|p| project::relative_to(&dir, p)),
-                    state_path: track.track.save_clap_instrument_state(heartbeat).and_then(
-                        |bytes| {
-                            let file_name = format!("track_{}.clapstate", track.id);
-                            write_plugin_state_file(&dir, &file_name, &bytes)
-                        },
-                    ),
                 },
-                InstrumentSlot::Vst3(handle) => {
-                    let state_path =
-                        vst3_instrument_saved_state(&track.track, heartbeat).and_then(|state| {
-                            let file_name = format!("track_{}.vst3state", track.id);
-                            write_vst3_saved_state(&dir, &file_name, &state)
-                        });
-                    project::InstrumentData::Vst3 {
-                        so_path: handle.so_path.display().to_string(),
-                        class_id: handle.class_id,
-                        display_name: handle.display_name.clone(),
-                        params: handle
-                            .controls
-                            .iter()
-                            .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
-                            .collect(),
-                        state_path,
-                    }
-                }
             };
 
             track_data.push(project::TrackData {
@@ -1254,12 +1163,13 @@ impl SlimphonicApp {
         let kept_plugin_state_paths: std::collections::HashSet<PathBuf> = project_file
             .master_effects
             .iter()
-            .filter_map(|s| s.state_path())
+            .filter_map(|s| s.plugin.state_path.as_deref())
             .chain(project_file.tracks.iter().flat_map(|td| {
-                td.instrument
-                    .state_path()
-                    .into_iter()
-                    .chain(td.effects.iter().filter_map(|s| s.state_path()))
+                td.instrument.state_path().into_iter().chain(
+                    td.effects
+                        .iter()
+                        .filter_map(|s| s.plugin.state_path.as_deref()),
+                )
             }))
             .map(|rel| {
                 let p = dir.join(rel);
@@ -1282,7 +1192,7 @@ impl SlimphonicApp {
         };
         let mut keep = std::collections::HashSet::new();
         for track in &self.tracks {
-            if let InstrumentSlot::Clap(handle) = &track.slot {
+            if let InstrumentSlot::Plugin(handle) = &track.slot {
                 if let Some(p) = handle.sample_path.lock_ignore_poison().as_ref() {
                     if let Ok(c) = p.canonicalize() {
                         keep.insert(c);
@@ -1328,7 +1238,7 @@ impl SlimphonicApp {
         }
         std::fs::rename(old_path, &new_path).map_err(|e| e.to_string())?;
         for track in &mut self.tracks {
-            if let InstrumentSlot::Clap(handle) = &track.slot {
+            if let InstrumentSlot::Plugin(handle) = &track.slot {
                 let mut sample_path = handle.sample_path.lock_ignore_poison();
                 if sample_path.as_deref() == Some(old_path) {
                     *sample_path = Some(new_path.clone());
@@ -1390,7 +1300,7 @@ impl SlimphonicApp {
         std::fs::rename(old_dir, &new_dir).map_err(|e| e.to_string())?;
         let remap = |p: &Path| crate::ui::remap_path(p, old_dir, &new_dir);
         for track in &mut self.tracks {
-            if let InstrumentSlot::Clap(handle) = &track.slot {
+            if let InstrumentSlot::Plugin(handle) = &track.slot {
                 let mut sample_path = handle.sample_path.lock_ignore_poison();
                 if let Some(moved) = sample_path.as_deref().and_then(remap) {
                     *sample_path = Some(moved);
@@ -1848,7 +1758,7 @@ mod clap_state_project_tests {
     }
 
     fn control_value(app: &SlimphonicApp, idx: usize, name: &str) -> f32 {
-        let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+        let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
             panic!("expected a CLAP instrument");
         };
         handle
@@ -1881,7 +1791,7 @@ mod clap_state_project_tests {
                 note_energy(&app, idx) > 0.01,
                 "a fresh Vital must be audible"
             );
-            let crate::InstrumentSlot::Clap(handle) = &app.tracks[idx].slot else {
+            let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
                 unreachable!()
             };
             let volume = handle
@@ -1894,7 +1804,8 @@ mod clap_state_project_tests {
             note_energy(&app, idx);
             let saved = app.tracks[idx]
                 .track
-                .save_clap_instrument_state(None)
+                .save_instrument_state(None)
+                .and_then(crate::plugin_source::SavedPluginState::into_clap)
                 .expect("Vital implements clap.state");
 
             let dir = empty_dir("vital");
@@ -1904,7 +1815,10 @@ mod clap_state_project_tests {
                 .iter()
                 .position(|t| t.name.starts_with("Vital"))
                 .expect("the Vital track");
-            let restored = reopened.tracks[ridx].track.save_clap_instrument_state(None);
+            let restored = reopened.tracks[ridx]
+                .track
+                .save_instrument_state(None)
+                .and_then(crate::plugin_source::SavedPluginState::into_clap);
             // Vital regenerates its built-in "White Noise" sample per
             // instance, so its embedded sample data is masked out; every
             // other byte of the patch must match.
@@ -2605,5 +2519,164 @@ mod input_knob_tests {
             parameters::track_input_pan(&app.tracks[synth]).name,
             "Input pan"
         );
+    }
+}
+
+/// Every format's saved state through one project file: what
+/// `plugin_source::SavedPluginState` and `NativeGui::save_state` are for.
+#[cfg(test)]
+mod plugin_state_round_trip_tests {
+    use super::*;
+    use crate::plugin_source::SavedPluginState;
+    use crate::AnyPluginInfo;
+    use eframe::egui;
+
+    fn empty_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_plugin_state_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn save_and_reopen(app: &mut SlimphonicApp, dir: &Path) -> SlimphonicApp {
+        app.save_project_as(dir.to_path_buf()).expect("save");
+        let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+        reopened.open_project(dir.to_path_buf()).expect("open");
+        reopened
+    }
+
+    fn encoded(state: Option<SavedPluginState>) -> Option<Vec<u8>> {
+        state.map(|state| state.encode())
+    }
+
+    fn instrument_state(app: &SlimphonicApp, idx: usize) -> Option<Vec<u8>> {
+        encoded(app.tracks[idx].track.save_instrument_state(None))
+    }
+
+    fn effect_state(app: &SlimphonicApp, idx: usize, slot: usize) -> Option<Vec<u8>> {
+        encoded(app.tracks[idx].track.effects.snapshot()[slot].save_state(None))
+    }
+
+    fn first_value(controls: &[effects::EffectControl]) -> f32 {
+        controls[0].value.get()
+    }
+
+    /// A CLAP instrument and a CLAP effect come back with their whole
+    /// state byte for byte; a LADSPA effect, which keeps none, with its
+    /// parameter values.
+    #[test]
+    fn clap_and_ladspa_state_round_trips_through_a_project() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins/slimphonic_drumkit/drumkit.clap");
+            let idx =
+                app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+            let handle = app.tracks[idx].slot.handle().unwrap().clone();
+            handle.controls[0].value.set(handle.controls[0].min());
+            let gate = crate::clap_host::plugins_in_file(
+                &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("plugins/slimphonic_gate/gate.clap"),
+            )
+            .expect("the bundled Gate scans")
+            .remove(0);
+            let chain = app.tracks[idx].track.clone();
+            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::Clap(Arc::new(gate)));
+            chain.effects.snapshot()[0]
+                .controls
+                .iter()
+                .find(|c| c.has_name("Threshold"))
+                .expect("the Gate's Threshold")
+                .value
+                .set(-20.0);
+            let ladspa = crate::ladspa::scan_plugins()
+                .into_iter()
+                .find(|p| p.control_count > 0 && p.audio_in_count > 0);
+            if let Some(info) = &ladspa {
+                app.add_effect_to_chain(
+                    &chain.effects,
+                    &AnyPluginInfo::Ladspa(Arc::new(info.clone())),
+                );
+                let slot = &chain.effects.snapshot()[1];
+                let control = &slot.controls[0];
+                control.value.set((control.min() + control.max()) / 2.0);
+            } else {
+                eprintln!("no LADSPA effect installed: only the CLAP half is checked");
+            }
+
+            let synth_state = instrument_state(&app, idx).expect("the Drum Kit keeps a state");
+            let gate_state = effect_state(&app, idx, 0).expect("the Gate keeps a state");
+            let ladspa_value = ladspa
+                .as_ref()
+                .map(|_| first_value(&chain.effects.snapshot()[1].controls));
+
+            let dir = empty_dir("clap_ladspa");
+            let reopened = save_and_reopen(&mut app, &dir);
+            assert_eq!(instrument_state(&reopened, 0), Some(synth_state));
+            assert_eq!(effect_state(&reopened, 0, 0), Some(gate_state));
+            let slots = reopened.tracks[0].track.effects.snapshot();
+            if let Some(value) = ladspa_value {
+                assert_eq!(slots.len(), 2);
+                assert!(slots[1].save_state(None).is_none(), "LADSPA keeps no state");
+                assert_eq!(first_value(&slots[1].controls), value);
+            }
+            let msg = reopened.status_message.as_deref().unwrap_or_default();
+            assert!(!msg.contains("refused"), "got: {msg:?}");
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// The same for VST3: Surge XT as the instrument, Surge XT Effects on
+    /// its chain, each coming back with its component and controller
+    /// state.
+    #[test]
+    #[ignore = "needs Surge XT VST3 installed"]
+    fn live_surge_xt_vst3_state_round_trips_through_a_project() {
+        let plugins = crate::vst3_host::scan_plugins();
+        let instrument = plugins
+            .iter()
+            .find(|p| p.is_instrument && p.name == "Surge XT")
+            .cloned();
+        let effect = plugins
+            .iter()
+            .find(|p| p.name == "Surge XT Effects")
+            .cloned();
+        let (Some(instrument), Some(effect)) = (instrument, effect) else {
+            eprintln!("skipping: Surge XT VST3 not installed");
+            return;
+        };
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let instrument = AnyPluginInfo::Vst3(Arc::new(instrument));
+            let idx = app.add_track_with_plugin(&instrument.source(), instrument.name());
+            let chain = app.tracks[idx].track.clone();
+            app.add_effect_to_chain(&chain.effects, &AnyPluginInfo::Vst3(Arc::new(effect)));
+            assert_eq!(chain.effects.snapshot().len(), 1, "Surge XT Effects loaded");
+
+            let synth_state = instrument_state(&app, idx).expect("Surge XT keeps a state");
+            let effect_state_before =
+                effect_state(&app, idx, 0).expect("Surge XT Effects keeps a state");
+            assert!(matches!(
+                app.tracks[idx].track.save_instrument_state(None),
+                Some(SavedPluginState::Vst3(_))
+            ));
+
+            let dir = empty_dir("vst3");
+            let reopened = save_and_reopen(&mut app, &dir);
+            let ridx = reopened.tracks.len() - 1;
+            assert_eq!(instrument_state(&reopened, ridx), Some(synth_state));
+            assert_eq!(effect_state(&reopened, ridx, 0), Some(effect_state_before));
+            let msg = reopened.status_message.as_deref().unwrap_or_default();
+            assert!(!msg.contains("refused"), "got: {msg:?}");
+            reopened
+                .tracks
+                .iter()
+                .for_each(|t| t.track.set_instrument(None));
+            app.graceful_shutdown_plugins();
+            std::fs::remove_dir_all(&dir).ok();
+        });
     }
 }

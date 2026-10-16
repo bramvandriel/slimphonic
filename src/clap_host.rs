@@ -933,7 +933,8 @@ mod gui_host_callback_tests {
 #[cfg(test)]
 mod save_flush_tests {
     use super::*;
-    use crate::effects::{EffectChain, EffectSlot, EffectSource};
+    use crate::effects::{EffectChain, EffectSlot};
+    use crate::plugin_source::PluginSource;
     use std::sync::atomic::AtomicBool;
 
     fn gate() -> ClapPluginInfo {
@@ -955,7 +956,7 @@ mod save_flush_tests {
             .iter()
             .position(|c| c.has_name("Threshold"))
             .expect("a Threshold param");
-        let source = EffectSource::Clap {
+        let source = PluginSource::Clap {
             path: info.path.clone(),
             plugin_id: info.plugin_id.clone(),
         };
@@ -985,7 +986,10 @@ mod save_flush_tests {
         assert!((control.value.get() - wanted).abs() > 1e-3, "a real change");
         let Some(bypassed) = callback else {
             control.value.set(wanted);
-            let state = slot.save_clap_state(None).expect("Gate has clap.state");
+            let state = slot
+                .save_state(None)
+                .and_then(crate::plugin_source::SavedPluginState::into_clap)
+                .expect("Gate has clap.state");
             return (threshold_in(&state, threshold), wanted);
         };
         slot.set_bypassed(bypassed);
@@ -1023,7 +1027,9 @@ mod save_flush_tests {
                 std::thread::yield_now();
             }
             control.value.set(wanted);
-            let state = slot.save_clap_state(Some(&heartbeat));
+            let state = slot
+                .save_state(Some(&heartbeat))
+                .and_then(crate::plugin_source::SavedPluginState::into_clap);
             stop.store(true, Ordering::Relaxed);
             state
         });
@@ -1132,7 +1138,8 @@ mod save_flush_tests {
 #[cfg(test)]
 mod latency_refresh_tests {
     use super::*;
-    use crate::effects::{EffectSlot, EffectSource};
+    use crate::effects::EffectSlot;
+    use crate::plugin_source::PluginSource;
 
     /// The Saturation changes latency with its Oversampling param without
     /// calling `latency.changed`, so the slot's atomic follows through the
@@ -1158,7 +1165,7 @@ mod latency_refresh_tests {
             effect.process(&mut block, 2, 48_000);
         };
         heavy(&mut effect, 0.0);
-        let source = EffectSource::Clap {
+        let source = PluginSource::Clap {
             path: info.path.clone(),
             plugin_id: info.plugin_id.clone(),
         };

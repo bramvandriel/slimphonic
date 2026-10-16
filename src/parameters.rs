@@ -214,8 +214,7 @@ pub(crate) fn list_parameters(
             params.push(track_input_pan(track));
         }
         let instrument: Option<(&str, &[effects::EffectControl])> = match &track.slot {
-            InstrumentSlot::Clap(handle) => Some((&handle.display_name, &handle.controls)),
-            InstrumentSlot::Vst3(handle) => Some((&handle.display_name, &handle.controls)),
+            InstrumentSlot::Plugin(handle) => Some((&handle.display_name, &handle.controls)),
             InstrumentSlot::Empty => None,
         };
         if let Some((plugin, controls)) = instrument {
@@ -333,8 +332,7 @@ pub(crate) fn resolve_control_touch(
     };
     for track in tracks {
         let instrument_controls: Option<&[effects::EffectControl]> = match &track.slot {
-            InstrumentSlot::Clap(handle) => Some(&handle.controls),
-            InstrumentSlot::Vst3(handle) => Some(&handle.controls),
+            InstrumentSlot::Plugin(handle) => Some(&handle.controls),
             InstrumentSlot::Empty => None,
         };
         if let Some(controls) = instrument_controls {

@@ -2015,7 +2015,7 @@ fn plugin_param_automation_writes_into_the_targeted_effect_control() {
     );
     let slot = crate::effects::EffectSlot::new(
         "Test".to_string(),
-        crate::effects::EffectSource::Ladspa {
+        crate::plugin_source::PluginSource::Ladspa {
             path: std::path::PathBuf::new(),
             index: 0,
         },
@@ -2106,7 +2106,7 @@ fn automation_sums_in_knob_travel_and_follows_a_log_taper() {
     let amount = control("Amount", 0.0, 200.0);
     let slot = crate::effects::EffectSlot::new(
         "Test".to_string(),
-        crate::effects::EffectSource::Ladspa {
+        crate::plugin_source::PluginSource::Ladspa {
             path: std::path::PathBuf::new(),
             index: 0,
         },
@@ -2675,7 +2675,8 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
 /// Reverb.
 fn bench_song_tracks(new_track: impl Fn(u64) -> Arc<TrackHandle>) -> Vec<Arc<TrackHandle>> {
     use crate::clap_host;
-    use crate::effects::{EffectSlot, EffectSource};
+    use crate::effects::EffectSlot;
+    use crate::plugin_source::PluginSource;
     let bundled = |dir: &str, file: &str| {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins")
@@ -2710,7 +2711,7 @@ fn bench_song_tracks(new_track: impl Fn(u64) -> Arc<TrackHandle>) -> Vec<Arc<Tra
         .collect();
     let reverb = bundled("slimphonic_reverb", "reverb.clap");
     let (effect, controls) = clap_host::instantiate(&reverb, 48_000, 256).expect("reverb loads");
-    let source = EffectSource::Clap {
+    let source = PluginSource::Clap {
         path: reverb.path.clone(),
         plugin_id: reverb.plugin_id.clone(),
     };
@@ -3016,11 +3017,7 @@ fn automating_the_real_parametric_eq_freq_turns_its_knob() {
     let track_idx = app.add_track(crate::InstrumentKind::Bus);
     let track_id = app.tracks[track_idx].id;
     let handle = app.tracks[track_idx].track.clone();
-    app.add_effect_to_chain(
-        &handle.effects,
-        &crate::AnyPluginInfo::Clap(Arc::new(info)),
-        None,
-    );
+    app.add_effect_to_chain(&handle.effects, &crate::AnyPluginInfo::Clap(Arc::new(info)));
     let slot = handle.effects.snapshot()[0].clone();
     let freq_index = slot
         .controls
@@ -3080,7 +3077,7 @@ fn automating_the_real_triadic_synth_turns_its_knobs() {
     let track_idx = app.add_track(crate::InstrumentKind::TriadicSynth);
     let track_id = app.tracks[track_idx].id;
     let controls = match &app.tracks[track_idx].slot {
-        crate::InstrumentSlot::Clap(handle) => handle.controls.clone(),
+        crate::InstrumentSlot::Plugin(handle) => handle.controls.clone(),
         _ => {
             eprintln!("skipping: the Triadic Synth didn't load");
             return;
@@ -3440,7 +3437,7 @@ fn impulse_track(id: u64, latency: u32) -> Arc<TrackHandle> {
     if latency > 0 {
         let slot = crate::effects::EffectSlot::new(
             "Latency".to_string(),
-            crate::effects::EffectSource::Ladspa {
+            crate::plugin_source::PluginSource::Ladspa {
                 path: std::path::PathBuf::new(),
                 index: 0,
             },

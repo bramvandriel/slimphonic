@@ -125,6 +125,10 @@ impl Drop for ClapInstrument {
 }
 
 impl crate::instrument::Instrument for ClapInstrument {
+    fn flush_params_offline(&mut self) {
+        ClapInstrument::flush_pending_params_offline(self);
+    }
+
     fn note_on(&mut self, note: u8, velocity: u8) {
         self.note_on_at(note, velocity, 0, 0, false);
     }

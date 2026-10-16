@@ -667,8 +667,7 @@ impl SlimphonicApp {
         for track in &self.tracks {
             let instrument_label = match &track.slot {
                 InstrumentSlot::Empty => None,
-                InstrumentSlot::Clap(handle) => Some(handle.display_name.clone()),
-                InstrumentSlot::Vst3(handle) => Some(handle.display_name.clone()),
+                InstrumentSlot::Plugin(handle) => Some(handle.display_name.clone()),
             };
             if let Some(label) = instrument_label {
                 readings.push(PluginCpuReading {

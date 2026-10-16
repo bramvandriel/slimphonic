@@ -602,7 +602,7 @@ fn the_slot_bypass_drives_the_probe_s_own_bypass_param() {
     let (effect, controls) = instantiate(&info, 48_000, 512).expect("loads");
     let slot = crate::effects::EffectSlot::new(
         "Probe".to_string(),
-        crate::effects::EffectSource::Clap {
+        crate::plugin_source::PluginSource::Clap {
             path: info.path.clone(),
             plugin_id: PROBE_ID.to_string(),
         },
@@ -634,7 +634,10 @@ fn the_slot_bypass_drives_the_probe_s_own_bypass_param() {
     slot.toggle_bypass_by_user();
     assert!(slot.is_bypassed() && !slot.passes_dry());
     block();
-    let state = slot.save_clap_state(None).expect("clap.state");
+    let state = slot
+        .save_state(None)
+        .and_then(crate::plugin_source::SavedPluginState::into_clap)
+        .expect("clap.state");
     let (_, records) = decode_probe_log(&state);
     let on = slot.controls[3].on_value(true) as f64;
     let at = records
@@ -683,7 +686,7 @@ fn the_probe_restarts_through_the_host_while_the_engine_renders() {
         .clone();
     let slot = crate::effects::EffectSlot::new(
         "Probe".to_string(),
-        crate::effects::EffectSource::Clap {
+        crate::plugin_source::PluginSource::Clap {
             path: info.path.clone(),
             plugin_id: PROBE_ID.to_string(),
         },
@@ -697,7 +700,14 @@ fn the_probe_restarts_through_the_host_while_the_engine_renders() {
         let snapshot = audio.dropouts().snapshot();
         snapshot.iter().find(|(n, _)| *n == name).unwrap().1
     };
-    let calls = || decode_probe_calls(&slot.save_clap_state(None).expect("clap.state"));
+    let calls = || {
+        decode_probe_calls(
+            &slot
+                .save_state(None)
+                .and_then(crate::plugin_source::SavedPluginState::into_clap)
+                .expect("clap.state"),
+        )
+    };
 
     let pump = Pump::start(driver.clone());
     pump.wait_blocks(4);

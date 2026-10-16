@@ -26,7 +26,7 @@ use super::widgets::{
     PILL_HEIGHT,
 };
 use crate::load_safety::LoadWarnings;
-use crate::{name_color, truncate_label, ClapInstrumentHandle};
+use crate::{name_color, truncate_label, InstrumentHandle};
 
 const PAD_COUNT: usize = 16;
 /// Must match `plugins/slimphonic_drumkit/src/lib.rs`'s own
@@ -113,7 +113,7 @@ pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
     super::panel_probe::probe_controls_from(specs)
 }
 
-fn choke_group_of(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> u8 {
+fn choke_group_of(handle: &Arc<InstrumentHandle>, pad: usize) -> u8 {
     handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP]
         .value
         .get()
@@ -469,7 +469,7 @@ impl DragState {
 /// ending.
 pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
     app_drag: Option<AppDrag<'_>>,
     preset_host: Option<&dyn super::preset_ui::PresetHost>,
@@ -484,7 +484,7 @@ pub(crate) fn draw_panel(
         .unwrap_or(0);
 
     let target = super::preset_ui::PresetTarget {
-        plugin_id: &handle.plugin_id,
+        plugin_id: handle.plugin_id(),
         controls: &handle.controls,
         host: preset_host,
     };
@@ -606,11 +606,7 @@ fn choke_group_button(
 /// swapping places rather than a new group actually being created.
 /// Always selectable when nothing is in use yet (`used` empty) — there's
 /// no prior group to be abandoning then.
-fn next_choke_group_selectable(
-    handle: &Arc<ClapInstrumentHandle>,
-    pad: usize,
-    used: &[u8],
-) -> bool {
+fn next_choke_group_selectable(handle: &Arc<InstrumentHandle>, pad: usize, used: &[u8]) -> bool {
     match used.last() {
         None => true,
         Some(&last) => (0..PAD_COUNT).any(|p| p != pad && choke_group_of(handle, p) == last),
@@ -619,7 +615,7 @@ fn next_choke_group_selectable(
 
 /// The middle pane: the selected pad's Volume/Pan/Tune (one row of
 /// knobs), Choke Group, note-off behaviour and envelope with its switch.
-fn draw_pad_settings_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, pad: usize) {
+fn draw_pad_settings_pane(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize) {
     titled_pane(
         ui,
         &pad_settings_title(pad),
@@ -634,7 +630,7 @@ fn pad_settings_title(pad: usize) -> String {
 }
 
 /// Split out so the height probe measures this exact content.
-fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, pad: usize) {
+fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize) {
     draw_pad_mix_knobs(ui, handle, pad);
     ui.separator();
 
@@ -741,14 +737,14 @@ fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, 
 }
 
 /// Whether `pad`'s Envelope switch is on.
-fn envelope_on(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> bool {
+fn envelope_on(handle: &Arc<InstrumentHandle>, pad: usize) -> bool {
     handle.controls[ENVELOPE_ON_BASE_ID + pad].value.get() >= 0.5
 }
 
 /// Volume, pan and tune side by side, each label over its knob, as the
 /// envelope's knobs below them: three stacked rows no longer left room
 /// for the envelope beside the grid.
-fn draw_pad_mix_knobs(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>, pad: usize) {
+fn draw_pad_mix_knobs(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize) {
     // "volume", the widest label, measures 42 px; the knob is 28.
     const WIDTH: f32 = KnobSize::L.px() * 1.6;
     let control = |slot: usize| &handle.controls[pad * SLOTS_PER_PAD + slot];
@@ -793,10 +789,12 @@ fn pick_sample(
 }
 
 /// A handle around `probe_controls`, for measuring and testing the panel.
-fn probe_handle() -> Arc<ClapInstrumentHandle> {
-    Arc::new(ClapInstrumentHandle {
-        plugin_path: PathBuf::new(),
-        plugin_id: crate::BUNDLED_DRUMKIT_ID.to_string(),
+fn probe_handle() -> Arc<InstrumentHandle> {
+    Arc::new(InstrumentHandle {
+        source: crate::plugin_source::PluginSource::clap(
+            std::path::Path::new(""),
+            crate::BUNDLED_DRUMKIT_ID,
+        ),
         display_name: "Drum Kit".to_string(),
         controls: probe_controls(),
         sample_path: std::sync::Mutex::new(None),
@@ -959,20 +957,16 @@ fn pad_grid_label(pad: usize, names: &[crate::clap_host::ClapNoteNameEntry]) -> 
 /// function here), and deliberately *not* salted by `pad`: only one pad
 /// can be renamed at a time. Keyed by the kit, not a `Ui` id, so the
 /// panel (F2 / Ctrl+R) and the grid's pads reach the same slot.
-fn renaming_pad_id(handle: &Arc<ClapInstrumentHandle>) -> egui::Id {
+fn renaming_pad_id(handle: &Arc<InstrumentHandle>) -> egui::Id {
     egui::Id::new(("drumkit_renaming_pad", Arc::as_ptr(handle) as usize))
 }
 
-fn pad_rename(ui: &egui::Ui, handle: &Arc<ClapInstrumentHandle>) -> InlineRename<usize> {
+fn pad_rename(ui: &egui::Ui, handle: &Arc<InstrumentHandle>) -> InlineRename<usize> {
     ui.memory(|m| m.data.get_temp(renaming_pad_id(handle)))
         .unwrap_or_default()
 }
 
-fn store_pad_rename(
-    ui: &egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
-    rename: InlineRename<usize>,
-) {
+fn store_pad_rename(ui: &egui::Ui, handle: &Arc<InstrumentHandle>, rename: InlineRename<usize>) {
     ui.memory_mut(|m| m.data.insert_temp(renaming_pad_id(handle), rename));
 }
 
@@ -981,7 +975,7 @@ fn store_pad_rename(
 /// delete first.
 fn start_pad_rename(
     ui: &egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     pad: usize,
     names: &[crate::clap_host::ClapNoteNameEntry],
 ) {
@@ -995,7 +989,7 @@ fn start_pad_rename(
 /// clicked.
 fn draw_pad(
     ui: &mut egui::Ui,
-    handle: &Arc<ClapInstrumentHandle>,
+    handle: &Arc<InstrumentHandle>,
     track: &Arc<crate::audio::TrackHandle>,
     pad: usize,
     drag: &DragState,
@@ -1155,7 +1149,7 @@ const TRANSIENTS_FORMAT: KnobFormat = KnobFormat::Pan {
 /// (`right_aligned_knob`), Transients (a centred knob, `TRANSIENTS_FORMAT`)
 /// and the shared `warmth_knob`. A double-click returns Transients to its
 /// default, the neutral centre.
-fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<ClapInstrumentHandle>) {
+fn draw_output_pane(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>) {
     titled_pane(
         ui,
         "Output",
@@ -1352,7 +1346,7 @@ mod layout_tests {
 
     /// `probe_handle` with four choke groups in use, so the picker shows
     /// its most squares on one row (None, A-D, and the next new group).
-    fn handle_with_groups() -> Arc<ClapInstrumentHandle> {
+    fn handle_with_groups() -> Arc<InstrumentHandle> {
         let handle = probe_handle();
         let group = |pad: usize, g: f32| {
             handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP]
@@ -1579,7 +1573,7 @@ mod next_choke_group_selectable_tests {
 
     /// `assignments`: `(pad, choke_group)` pairs; every other pad stays
     /// unassigned (group 0, "None").
-    fn handle_with_choke_groups(assignments: &[(usize, u8)]) -> Arc<ClapInstrumentHandle> {
+    fn handle_with_choke_groups(assignments: &[(usize, u8)]) -> Arc<InstrumentHandle> {
         let handle = probe_handle();
         for &(pad, group) in assignments {
             handle.controls[pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP]
@@ -1876,7 +1870,7 @@ mod pad_settings_tests {
     }
 
     /// The panel drawn with pad `pad` selected; what it paints as text.
-    fn texts_with_pad_selected(handle: &Arc<ClapInstrumentHandle>, pad: usize) -> Vec<String> {
+    fn texts_with_pad_selected(handle: &Arc<InstrumentHandle>, pad: usize) -> Vec<String> {
         let track = crate::audio::TrackHandle::new(1);
         crate::ui::preset_ui::painted_texts(|ui| {
             let selected_id = ui.id().with("drumkit_selected_pad");
@@ -1913,7 +1907,7 @@ mod pad_settings_tests {
     /// each frame's events fed in: the switch's rect, the hold knob's
     /// response and whether its typed-value editor is open, after the last.
     fn pad_settings_frames(
-        handle: &Arc<ClapInstrumentHandle>,
+        handle: &Arc<InstrumentHandle>,
         pad: usize,
         frames: impl IntoIterator<Item = Vec<egui::Event>>,
     ) -> (egui::Rect, egui::Response, bool) {

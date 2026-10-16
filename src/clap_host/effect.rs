@@ -49,6 +49,10 @@ impl Drop for ClapEffect {
 }
 
 impl Effect for ClapEffect {
+    fn flush_params_offline(&mut self) {
+        ClapEffect::flush_pending_params_offline(self);
+    }
+
     fn set_transport(
         &mut self,
         transport: &crate::instrument::TransportInfo,
@@ -337,8 +341,8 @@ impl ClapEffect {
     }
 
     /// The main-thread half while it is still here, before `EffectSlot::new`
-    /// takes it (tests that host an effect directly).
-    #[cfg(test)]
+    /// takes it: a saved state restored at load, tests that host an effect
+    /// directly.
     pub fn main_thread_mut(&mut self) -> Option<&mut ClapMainThread> {
         self.main_thread.as_deref_mut()
     }
