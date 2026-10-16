@@ -2412,8 +2412,8 @@ Letters are chronological. **Done** (`plans/done/`):
   parameters (no automation), its plugin list is empty here without the
   system `carla` package (and always for instruments: 1.3 drops plugins
   without an audio input), Zyn's editor stays black and Yoshimi crashes the
-  app on teardown. Proposed: effects-first subset of chapter 2 if
-  automating these plugins matters, else skip it; Bram decides. E9 shipped (2026-10-16): `plugin_source.rs` (see "Plugin
+  app on teardown. Decided (Bram, 2026-10-16): chapter 2 is not built; LV2
+  plugins are used inside Ildaeil ("no need to automate LV2 plugins"). E9 shipped (2026-10-16): `plugin_source.rs` (see "Plugin
   hosting"); the project schema's per-format `InstrumentData`/
   `EffectSlotData` variants became one `PluginData` with a tagged
   `PluginSourceData`. Choices: restoring stays part of loading (not a
