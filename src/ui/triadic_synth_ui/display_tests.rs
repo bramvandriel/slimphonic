@@ -302,6 +302,43 @@ fn the_waveform_bar_sets_every_entry_and_snaps() {
     }
 }
 
+/// A double-click on the Waveform bar resets it to Saw (Bram), like a
+/// knob or the Freedom bar: on Osc 1 from a chaos generator, on Osc 3
+/// from Sine; two quick clicks at different entries are two picks.
+#[test]
+fn a_double_click_on_the_waveform_bar_resets_it_to_saw() {
+    let mut h = Harness::new();
+    let saw = waveform::DEFAULT_WAVE.index() as f32;
+    for (osc, entries, from) in [
+        (1, waveform::waveforms(true).len(), 7),
+        (3, waveform::waveforms(false).len(), 0),
+    ] {
+        let name = format!("Osc {osc} Waveform");
+        let bar = h.settled().waveform_bars[osc - 1];
+        let x = |k: usize| {
+            bar.left() + pill_centre(bar.width(), Some(entries), k as f32 / (entries - 1) as f32)
+        };
+        h.time += 1.0;
+        h.click(egui::pos2(x(from), bar.center().y));
+        assert_eq!(h.control(&name).value.get(), from as f32, "{name} picked");
+        // Well after the last click, or egui counts a triple.
+        h.time += 1.0;
+        let at = egui::pos2(x(from), bar.center().y);
+        h.click(at);
+        h.click(at);
+        assert_eq!(h.control(&name).value.get(), saw, "{name} reset to Saw");
+        // Two quick clicks on two entries pick the second.
+        h.time += 1.0;
+        h.click(egui::pos2(x(1), bar.center().y));
+        h.click(egui::pos2(x(entries - 1), bar.center().y));
+        assert_eq!(
+            h.control(&name).value.get(),
+            (entries - 1) as f32,
+            "{name}: two places, two picks"
+        );
+    }
+}
+
 #[test]
 fn the_freedom_bar_runs_from_0_at_the_bottom_to_1_at_the_top() {
     let mut h = Harness::new();

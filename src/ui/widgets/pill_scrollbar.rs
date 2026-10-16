@@ -2,7 +2,8 @@
 //! border, horizontal or vertical. Stepped (one pill position per entry,
 //! a click or drag snaps to an entry, the wheel steps one entry per
 //! notch) or continuous (the pill runs over the whole range, 0 at the
-//! left or bottom, a double-click resets to the default like a knob).
+//! left or bottom). Either way a double-click resets to the default, like
+//! a knob.
 //!
 //! Every edit goes the way a knob's does (`commit_control_edit`): a drag
 //! marks the control user-controlled on both edges, each change goes
@@ -217,9 +218,10 @@ pub(crate) fn control_pill_scrollbar(
         }
         claim_wheel(ui);
     }
-    // A double-click on one spot resets, like a knob's; two quick clicks
-    // at different places in the gutter are two jumps.
-    if entries.is_none() && response.double_clicked() {
+    // A double-click on one spot resets, like a knob's (a stepped bar's
+    // first click picks the entry under it, the second puts the default
+    // back); two quick clicks at different places are two jumps.
+    if response.double_clicked() {
         let presses: Option<[egui::Pos2; 2]> = ui.memory(|m| m.data.get_temp(presses_id));
         if presses.is_some_and(|[a, b]| a.distance(b) <= DOUBLE_CLICK_SLOP) {
             after = ctrl.default();
