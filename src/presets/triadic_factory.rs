@@ -1,0 +1,724 @@
+//! The Triadic Synth's factory presets: each one's parameter set, by
+//! parameter name, written as a `.triadic` preset file into
+//! `assets/presets/triwave_synth/` (every parameter explicit: the plugin's
+//! own defaults, then the preset's settings over them), and a check that
+//! every committed preset renders a short phrase at a sane level through
+//! the real `.clap`. Regenerate rather than hand-edit:
+//!
+//! `SLIMPHONIC_PRESETS_OUT=assets/presets/triwave_synth cargo test
+//! write_triadic_factory_presets -- --ignored --nocapture`
+//!
+//! `SLIMPHONIC_PRESETS_WAV=<dir>` also writes each preset's phrase as a
+//! WAV to listen to. A preset Bram saves over a factory file by ear is the
+//! file that ships; the check below reads the files, not this list.
+
+use std::path::{Path, PathBuf};
+
+use chaos_osc::basic::BasicWave;
+use chaos_osc::waveform::OscWave;
+use chaos_osc::Kind;
+
+use crate::effects::EffectControl;
+use crate::instrument::{Instrument, TransportInfo};
+use crate::presets::{self, PresetFile};
+
+const ID: &str = crate::BUNDLED_TRIADIC_SYNTH_ID;
+const RATE: u32 = 48_000;
+const FRAMES: usize = 256;
+
+/// The Waveform value that plays `wave` (its index in
+/// `chaos_osc::waveform::WAVEFORMS`, never a number written here).
+const fn wave(wave: OscWave) -> f32 {
+    wave.index() as f32
+}
+const SINE: f32 = wave(OscWave::Basic(BasicWave::Sine));
+const TRIANGLE: f32 = wave(OscWave::Basic(BasicWave::Triangle));
+const BLOCK: f32 = wave(OscWave::Basic(BasicWave::Block));
+const SAW: f32 = wave(OscWave::Basic(BasicWave::Saw));
+const NOISE: f32 = wave(OscWave::Basic(BasicWave::Noise));
+const ROSSLER: f32 = wave(OscWave::Chaos(Kind::Rossler));
+const DUFFING: f32 = wave(OscWave::Chaos(Kind::Duffing));
+const LORENZ: f32 = wave(OscWave::Chaos(Kind::Lorenz));
+const HENON: f32 = wave(OscWave::Chaos(Kind::Henon));
+const LOGISTIC: f32 = wave(OscWave::Chaos(Kind::Logistic));
+
+// Filter Type and Mod Type values (`params.rs`).
+const LP: f32 = 1.0;
+const BP: f32 = 3.0;
+const C1: f32 = 4.0;
+const C1_TWICE: f32 = 5.0;
+const C2: f32 = 6.0;
+const C2_TWICE: f32 = 7.0;
+const FM: f32 = 1.0;
+
+struct Preset {
+    name: &'static str,
+    category: &'static str,
+    comment: &'static str,
+    /// Settings over the plugin's defaults.
+    set: &'static [(&'static str, f32)],
+}
+
+const PRESETS: &[Preset] = &[
+    Preset {
+        name: "Init",
+        category: "Template",
+        comment: "The plugin's defaults: one saw, the filter off.",
+        set: &[],
+    },
+    Preset {
+        name: "Warm Pad",
+        category: "Pad",
+        comment: "A saw and a five-voice Osc 3 stack under a slow low-pass that opens as \
+                  the note swells. Play chords; the mod wheel does nothing here.",
+        set: &[
+            ("Osc 1 Waveform", SAW),
+            ("Osc 1 Level", 0.2),
+            ("Osc 1 Fine", -6.0),
+            ("Osc 1 Pan", -0.3),
+            ("Osc 2 Waveform", TRIANGLE),
+            ("Osc 2 Level", 0.15),
+            ("Osc 2 Coarse", -12.0),
+            ("Osc 2 Pan", 0.3),
+            ("Osc 3 Waveform", SAW),
+            ("Osc 3 Level", 0.25),
+            ("Osc 3 Unison Voices", 5.0),
+            ("Osc 3 Unison Detune", 22.0),
+            ("Osc 3 Unison Width", 80.0),
+            ("Attack", 600.0),
+            ("Decay", 1500.0),
+            ("Sustain", 0.8),
+            ("Release", 1400.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 1600.0),
+            ("Filter Resonance", 15.0),
+            ("Filter Keytrack", 30.0),
+            ("Filter Fade In Time", 1200.0),
+            ("Filter Fade In Semitones", -18.0),
+            ("Filter Fade Out Time", 1400.0),
+            ("Filter Fade Out Semitones", -12.0),
+            ("LFO Rate", 0.3),
+            ("LFO Filter Depth", 8.0),
+        ],
+    },
+    Preset {
+        name: "Saw Lead",
+        category: "Lead",
+        comment: "Two saws a few cents apart and a block an octave down, one voice at a \
+                  time, a resonant low-pass and a light vibrato.",
+        set: &[
+            ("Osc 1 Waveform", SAW),
+            ("Osc 1 Level", 0.45),
+            ("Osc 1 Fine", -5.0),
+            ("Osc 2 Waveform", SAW),
+            ("Osc 2 Level", 0.45),
+            ("Osc 2 Fine", 5.0),
+            ("Osc 3 Waveform", BLOCK),
+            ("Osc 3 Level", 0.22),
+            ("Osc 3 Coarse", -12.0),
+            ("Attack", 4.0),
+            ("Decay", 400.0),
+            ("Sustain", 0.8),
+            ("Release", 150.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 3200.0),
+            ("Filter Resonance", 25.0),
+            ("Filter Keytrack", 50.0),
+            ("Filter Fade In Time", 120.0),
+            ("Filter Fade In Semitones", 12.0),
+            ("LFO Rate", 5.5),
+            ("LFO Pitch Depth", 12.0),
+            ("Voices", 1.0),
+        ],
+    },
+    Preset {
+        name: "Sub Bass",
+        category: "Bass",
+        comment: "A sine an octave down with a little triangle for definition on small \
+                  speakers. One voice.",
+        set: &[
+            ("Osc 1 Waveform", SINE),
+            ("Osc 1 Level", 0.62),
+            ("Osc 1 Coarse", -12.0),
+            ("Osc 2 Waveform", TRIANGLE),
+            ("Osc 2 Level", 0.1),
+            ("Osc 2 Coarse", -12.0),
+            ("Attack", 3.0),
+            ("Decay", 200.0),
+            ("Sustain", 0.9),
+            ("Release", 80.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 700.0),
+            ("Voices", 1.0),
+        ],
+    },
+    Preset {
+        name: "Bright Pluck",
+        category: "Pluck",
+        comment: "A saw and a three-voice stack; the low-pass starts three octaves up and \
+                  closes over 350 ms while the note dies away.",
+        set: &[
+            ("Osc 1 Waveform", SAW),
+            ("Osc 1 Level", 0.42),
+            ("Osc 3 Waveform", SAW),
+            ("Osc 3 Level", 0.42),
+            ("Osc 3 Unison Voices", 3.0),
+            ("Osc 3 Unison Detune", 12.0),
+            ("Osc 3 Unison Width", 60.0),
+            ("Attack", 1.0),
+            ("Decay", 700.0),
+            ("Decay Tension", -0.4),
+            ("Sustain", 0.0),
+            ("Release", 300.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 450.0),
+            ("Filter Resonance", 20.0),
+            ("Filter Keytrack", 60.0),
+            ("Filter Fade In Time", 350.0),
+            ("Filter Fade In Semitones", 36.0),
+        ],
+    },
+    Preset {
+        name: "FM Bell",
+        category: "Keys",
+        comment: "Osc 1, silent, frequency-modulates a sine at a 7:2 ratio; the low-pass \
+                  starts open and darkens as the bell rings out.",
+        set: &[
+            ("Osc 1 Waveform", SINE),
+            ("Osc 1 Level", 0.0),
+            // 3.5 times the note: 21.69 semitones.
+            ("Osc 1 Coarse", 22.0),
+            ("Osc 1 Fine", -31.0),
+            ("Osc 2 Waveform", SINE),
+            ("Osc 2 Level", 0.4),
+            ("Osc 3 Waveform", SINE),
+            ("Osc 3 Level", 0.1),
+            ("Osc 3 Coarse", 12.0),
+            ("Osc 3 Fine", 3.0),
+            ("Mod Osc 1 -> Osc 2 Type", FM),
+            ("Mod Osc 1 -> Osc 2 Amount", 0.18),
+            ("Attack", 1.0),
+            ("Decay", 2500.0),
+            ("Decay Tension", -0.5),
+            ("Sustain", 0.0),
+            ("Release", 1800.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 2500.0),
+            ("Filter Keytrack", 100.0),
+            ("Filter Fade In Time", 1500.0),
+            ("Filter Fade In Semitones", 30.0),
+        ],
+    },
+    Preset {
+        name: "Skewed Triangle Bass",
+        category: "Bass",
+        comment: "A triangle skewed most of the way to a saw (Skew 70 %), an octave down, \
+                  with a short filter blip on each note. One voice.",
+        set: &[
+            ("Osc 1 Waveform", TRIANGLE),
+            ("Osc 1 Level", 0.76),
+            ("Osc 1 Coarse", -12.0),
+            ("Osc 1 Freedom", 0.7),
+            ("Osc 2 Waveform", SINE),
+            ("Osc 2 Level", 0.25),
+            ("Osc 2 Coarse", -12.0),
+            ("Attack", 2.0),
+            ("Decay", 400.0),
+            ("Sustain", 0.6),
+            ("Release", 100.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 1100.0),
+            ("Filter Resonance", 30.0),
+            ("Filter Keytrack", 40.0),
+            ("Filter Fade In Time", 180.0),
+            ("Filter Fade In Semitones", 24.0),
+            ("Voices", 1.0),
+        ],
+    },
+    Preset {
+        name: "Pulse Keys",
+        category: "Keys",
+        comment: "Blocks skewed into narrow pulses: Osc 1 at Skew 55 %, Osc 3 a detuned \
+                  three-voice stack at 75 %, whose beating moves like pulse-width modulation.",
+        set: &[
+            ("Osc 1 Waveform", BLOCK),
+            ("Osc 1 Level", 0.22),
+            ("Osc 1 Freedom", 0.55),
+            ("Osc 3 Waveform", BLOCK),
+            ("Osc 3 Level", 0.22),
+            ("Osc 3 Freedom", 0.75),
+            ("Osc 3 Unison Voices", 3.0),
+            ("Osc 3 Unison Detune", 10.0),
+            ("Osc 3 Unison Width", 70.0),
+            ("Attack", 4.0),
+            ("Decay", 900.0),
+            ("Sustain", 0.5),
+            ("Release", 300.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 2600.0),
+            ("Filter Resonance", 10.0),
+            ("Filter Keytrack", 50.0),
+        ],
+    },
+    Preset {
+        name: "Rössler Pad",
+        category: "Pad",
+        comment: "The Rössler generator at Freedom 20 %: tuned, with a slowly shifting \
+                  edge, X left and Y right; a soft saw stack beneath.",
+        set: &[
+            ("Osc 1 Waveform", ROSSLER),
+            ("Osc 1 Level", 0.35),
+            ("Osc 1 Freedom", 0.2),
+            ("Osc 3 Waveform", SAW),
+            ("Osc 3 Level", 0.1),
+            ("Osc 3 Coarse", -12.0),
+            ("Osc 3 Unison Voices", 3.0),
+            ("Osc 3 Unison Detune", 15.0),
+            ("Attack", 700.0),
+            ("Decay", 1500.0),
+            ("Sustain", 0.85),
+            ("Release", 1500.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 2800.0),
+            ("Filter Keytrack", 30.0),
+            ("LFO Rate", 0.2),
+            ("LFO Filter Depth", 10.0),
+        ],
+    },
+    Preset {
+        name: "Duffing Bass",
+        category: "Bass",
+        comment: "The Duffing oscillator driven at the note (Freedom 35 %): a gritty, \
+                  slightly unstable bass, with a sine under it to hold the root. \
+                  One voice.",
+        set: &[
+            ("Osc 1 Waveform", DUFFING),
+            ("Osc 1 Level", 0.57),
+            ("Osc 1 Coarse", -12.0),
+            ("Osc 1 Freedom", 0.35),
+            ("Osc 3 Waveform", SINE),
+            ("Osc 3 Level", 0.3),
+            ("Osc 3 Coarse", -12.0),
+            ("Attack", 2.0),
+            ("Decay", 350.0),
+            ("Sustain", 0.75),
+            ("Release", 90.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 900.0),
+            ("Filter Resonance", 20.0),
+            ("Filter Keytrack", 30.0),
+            ("Filter Fade In Time", 120.0),
+            ("Filter Fade In Semitones", 24.0),
+            ("Voices", 1.0),
+        ],
+    },
+    Preset {
+        name: "Lorenz Growl",
+        category: "Bass",
+        comment: "The Lorenz generator half freed (Freedom 50 %), its noise pulled back \
+                  into a pitch by the C1 comb at Resonance 70, a quiet sine under it for \
+                  the root. One voice.",
+        set: &[
+            ("Osc 1 Waveform", LORENZ),
+            ("Osc 1 Level", 1.0),
+            ("Osc 1 Coarse", -12.0),
+            ("Osc 1 Freedom", 0.5),
+            ("Osc 3 Waveform", SINE),
+            ("Osc 3 Level", 0.25),
+            ("Osc 3 Coarse", -12.0),
+            ("Attack", 3.0),
+            ("Decay", 500.0),
+            ("Sustain", 0.8),
+            ("Release", 120.0),
+            ("Filter Type", C1),
+            ("Filter Resonance", 70.0),
+            ("Filter Cutoff", 5000.0),
+            ("Filter Keytrack", 30.0),
+            ("Filter Mix", 100.0),
+            ("Voices", 1.0),
+        ],
+    },
+    Preset {
+        name: "Tamed Hénon",
+        category: "Texture",
+        comment: "The Hénon map well freed (Freedom 60 %) with the Logistic map an octave \
+                  up, through C2 twice: the hollow, odd-harmonic comb keeps a pitch in the \
+                  chatter. Filter Mix 85 % lets some of the raw maps through.",
+        set: &[
+            ("Osc 1 Waveform", HENON),
+            ("Osc 1 Level", 1.0),
+            ("Osc 1 Freedom", 0.6),
+            ("Osc 2 Waveform", LOGISTIC),
+            ("Osc 2 Level", 0.34),
+            ("Osc 2 Coarse", 12.0),
+            ("Osc 2 Freedom", 0.4),
+            ("Attack", 250.0),
+            ("Decay", 1000.0),
+            ("Sustain", 0.8),
+            ("Release", 1500.0),
+            ("Filter Type", C2_TWICE),
+            ("Filter Resonance", 60.0),
+            ("Filter Mix", 85.0),
+            ("Filter Cutoff", 5000.0),
+            ("Filter Keytrack", 30.0),
+            ("LFO Rate", 0.25),
+            ("LFO Amp Depth", 15.0),
+        ],
+    },
+    Preset {
+        name: "Cleaned Chaos",
+        category: "Texture",
+        comment: "The Logistic and Hénon maps well freed (Freedom 80 %), mostly noise on \
+                  their own, run through C1 twice at Resonance 55: a pitched, breathing tone \
+                  out of chaos.",
+        set: &[
+            ("Osc 1 Waveform", LOGISTIC),
+            ("Osc 1 Level", 1.0),
+            ("Osc 1 Freedom", 0.8),
+            ("Osc 2 Waveform", HENON),
+            ("Osc 2 Level", 0.6),
+            ("Osc 2 Freedom", 0.8),
+            ("Attack", 80.0),
+            ("Decay", 800.0),
+            ("Sustain", 0.85),
+            ("Release", 600.0),
+            ("Filter Type", C1_TWICE),
+            ("Filter Resonance", 55.0),
+            ("Filter Mix", 100.0),
+            ("Filter Cutoff", 4500.0),
+            ("Filter Keytrack", 40.0),
+        ],
+    },
+    Preset {
+        name: "Chaos FM Lead",
+        category: "Lead",
+        comment: "A silent sine frequency-modulates the Rössler generator (Freedom 10 %): \
+                  FM into a chaos generator keeps the note's pitch and roughens its tone. \
+                  A saw an octave down for body; one voice, vibrato.",
+        set: &[
+            ("Osc 1 Waveform", SINE),
+            ("Osc 1 Level", 0.0),
+            ("Osc 2 Waveform", ROSSLER),
+            ("Osc 2 Level", 0.68),
+            ("Osc 2 Freedom", 0.1),
+            ("Osc 3 Waveform", SAW),
+            ("Osc 3 Level", 0.2),
+            ("Osc 3 Coarse", -12.0),
+            ("Mod Osc 1 -> Osc 2 Type", FM),
+            ("Mod Osc 1 -> Osc 2 Amount", 0.3),
+            ("Attack", 6.0),
+            ("Decay", 400.0),
+            ("Sustain", 0.85),
+            ("Release", 180.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 4000.0),
+            ("Filter Resonance", 20.0),
+            ("Filter Keytrack", 40.0),
+            ("LFO Rate", 5.0),
+            ("LFO Pitch Depth", 15.0),
+            ("Voices", 1.0),
+        ],
+    },
+    Preset {
+        name: "Wind",
+        category: "SFX",
+        comment: "Pink and brown noise through a resonant band-pass that follows the key: \
+                  it rises as the gust builds and falls away on release, with a slow sway.",
+        set: &[
+            ("Osc 1 Waveform", NOISE),
+            ("Osc 1 Level", 0.155),
+            ("Osc 1 Freedom", 0.5),
+            ("Osc 1 Pan", -0.4),
+            ("Osc 2 Waveform", NOISE),
+            ("Osc 2 Level", 0.155),
+            ("Osc 2 Freedom", 1.0),
+            ("Osc 2 Pan", 0.4),
+            ("Attack", 1200.0),
+            ("Decay", 2000.0),
+            ("Sustain", 0.8),
+            ("Release", 2500.0),
+            ("Filter Type", BP),
+            ("Filter Cutoff", 700.0),
+            ("Filter Resonance", 60.0),
+            ("Filter Keytrack", 100.0),
+            ("Filter Fade In Time", 1500.0),
+            ("Filter Fade In Semitones", -24.0),
+            ("Filter Fade Out Time", 2500.0),
+            ("Filter Fade Out Semitones", -12.0),
+            ("LFO Rate", 0.15),
+            ("LFO Filter Depth", 35.0),
+        ],
+    },
+    Preset {
+        name: "Comb String",
+        category: "Pluck",
+        comment: "A saw rung through the C1 comb at Resonance 75; Fade In -48 starts each \
+                  note dry, so it has a crisp attack while the comb builds into a string.",
+        set: &[
+            ("Osc 1 Waveform", SAW),
+            ("Osc 1 Level", 0.69),
+            ("Attack", 1.0),
+            ("Decay", 1400.0),
+            ("Decay Tension", -0.3),
+            ("Sustain", 0.0),
+            ("Release", 500.0),
+            ("Filter Type", C1),
+            ("Filter Resonance", 75.0),
+            ("Filter Mix", 100.0),
+            ("Filter Cutoff", 5000.0),
+            ("Filter Keytrack", 50.0),
+            ("Filter Fade In Time", 150.0),
+            ("Filter Fade In Semitones", -48.0),
+        ],
+    },
+    Preset {
+        name: "Hollow Reed",
+        category: "Wind",
+        comment: "A saw through the C2 comb (odd harmonics only), clarinet-like, a soft \
+                  low-pass after it and a gentle vibrato.",
+        set: &[
+            ("Osc 1 Waveform", SAW),
+            ("Osc 1 Level", 0.51),
+            ("Attack", 40.0),
+            ("Decay", 300.0),
+            ("Sustain", 0.9),
+            ("Release", 120.0),
+            ("Filter Type", C2),
+            ("Filter Resonance", 55.0),
+            ("Filter Mix", 90.0),
+            ("Filter Cutoff", 2500.0),
+            ("Filter Keytrack", 60.0),
+            ("LFO Rate", 5.0),
+            ("LFO Pitch Depth", 10.0),
+        ],
+    },
+];
+
+/// The bundled Triadic Synth, loaded and activated, with its controls.
+fn synth() -> (Box<dyn Instrument>, Vec<EffectControl>) {
+    let path = Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH);
+    let info = crate::clap_host::plugins_in_file(path)
+        .expect("the bundled synth scans")
+        .into_iter()
+        .next()
+        .expect("one plugin");
+    crate::clap_host::instantiate_instrument(&info, RATE, FRAMES).expect("the synth loads")
+}
+
+fn factory_dir() -> PathBuf {
+    presets::factory_preset_dir(ID).expect("assets/presets/triwave_synth")
+}
+
+/// `p` as a preset file: every control at the plugin's default, then the
+/// preset's settings. A name the plugin doesn't have is a bug here.
+fn preset_file(p: &Preset, controls: &[EffectControl]) -> PresetFile {
+    let mut params: std::collections::HashMap<String, f32> = controls
+        .iter()
+        .map(|c| (c.name().to_string(), c.default()))
+        .collect();
+    for &(name, value) in p.set {
+        let control = crate::effects::find_control(controls, name)
+            .unwrap_or_else(|| panic!("{}: no param {name:?}", p.name));
+        assert!(
+            (control.min()..=control.max()).contains(&value),
+            "{}: {name} = {value} outside {}..{}",
+            p.name,
+            control.min(),
+            control.max()
+        );
+        params.insert(name.to_string(), value);
+    }
+    PresetFile::new(
+        ID,
+        "Slimphonic".to_string(),
+        p.category.to_string(),
+        p.comment.to_string(),
+        params,
+    )
+}
+
+/// Seconds: four notes one after another, then the four as a chord.
+const NOTE_SECS: f64 = 0.5;
+const NOTE_HOLD_SECS: f64 = 0.4;
+const CHORD_AT_SECS: f64 = 2.0;
+const CHORD_HOLD_SECS: f64 = 1.5;
+const PHRASE_SECS: f64 = 5.5;
+const KEYS: [u8; 4] = [48, 52, 55, 60];
+const VELOCITY: u8 = 100;
+
+/// The phrase on a synth set to `controls`' values: C3, E3, G3, C4 one at
+/// a time, then together, interleaved stereo. One silent block first, so
+/// every param (Voices among them) has reached the plugin before a note.
+fn render_phrase(synth: &mut dyn Instrument) -> Vec<f32> {
+    let transport = TransportInfo {
+        tempo_bpm: 120.0,
+        time_sig_num: 4,
+        time_sig_den: 4,
+        playing: true,
+        ..Default::default()
+    };
+    let mut scratch = vec![0.0f32; FRAMES * 2];
+    synth.render(&mut scratch, 2, RATE, 1.0, 1.0, &transport);
+    let frame = |secs: f64| (secs * RATE as f64).round() as usize;
+    let mut events: Vec<(usize, u8, bool)> = Vec::new();
+    for (i, &key) in KEYS.iter().enumerate() {
+        let start = i as f64 * NOTE_SECS;
+        events.push((frame(start), key, true));
+        events.push((frame(start + NOTE_HOLD_SECS), key, false));
+        events.push((frame(CHORD_AT_SECS), key, true));
+        events.push((frame(CHORD_AT_SECS + CHORD_HOLD_SECS), key, false));
+    }
+    events.sort_by_key(|&(at, _, on)| (at, on));
+    let total = frame(PHRASE_SECS).div_ceil(FRAMES) * FRAMES;
+    let mut out = vec![0.0f32; total * 2];
+    for (b, chunk) in out.chunks_mut(FRAMES * 2).enumerate() {
+        let first = b * FRAMES;
+        for &(at, key, on) in events
+            .iter()
+            .filter(|e| (first..first + FRAMES).contains(&e.0))
+        {
+            let offset = (at - first) as u32;
+            if on {
+                synth.note_on_at(key, VELOCITY, 0, offset, false);
+            } else {
+                synth.note_off_at(key, 0, 0, offset, false);
+            }
+        }
+        synth.render(chunk, 2, RATE, 1.0, 1.0, &transport);
+    }
+    out
+}
+
+/// A phrase's level: its sample peak, and its loudest 400 ms window's RMS
+/// (both channels), in dBFS.
+#[derive(Debug, Clone, Copy)]
+struct Level {
+    peak_db: f64,
+    rms_db: f64,
+}
+
+fn db(x: f64) -> f64 {
+    20.0 * x.max(1e-12).log10()
+}
+
+fn level(out: &[f32]) -> Level {
+    let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs())) as f64;
+    let window = (0.4 * RATE as f64) as usize * 2;
+    let hop = FRAMES * 2;
+    let mut loudest = 0.0f64;
+    let mut start = 0;
+    while start + window <= out.len() {
+        let sum: f64 = out[start..start + window]
+            .iter()
+            .map(|&s| (s as f64) * (s as f64))
+            .sum();
+        loudest = loudest.max(sum / window as f64);
+        start += hop;
+    }
+    Level {
+        peak_db: db(peak),
+        rms_db: db(loudest.sqrt()),
+    }
+}
+
+/// A committed preset file, applied the way the app's Load applies one, on
+/// a fresh synth; its phrase.
+fn render_file(path: &Path) -> Vec<f32> {
+    let file = presets::read_preset(path, ID).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    let (mut synth, controls) = synth();
+    presets::apply_preset(&file, &controls);
+    render_phrase(synth.as_mut())
+}
+
+/// Every factory preset file, Init included.
+fn factory_files() -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(factory_dir())
+        .expect("the factory folder reads")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| presets::is_preset_file(ID, p))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Writes every preset in `PRESETS` to `SLIMPHONIC_PRESETS_OUT` (and its
+/// phrase to `SLIMPHONIC_PRESETS_WAV`), printing each one's level.
+#[test]
+#[ignore = "writes the factory presets; run by hand"]
+fn write_triadic_factory_presets() {
+    let json_dir = std::env::var_os("SLIMPHONIC_PRESETS_OUT").map(PathBuf::from);
+    let wav_dir = std::env::var_os("SLIMPHONIC_PRESETS_WAV").map(PathBuf::from);
+    for p in PRESETS {
+        let (mut synth, controls) = synth();
+        let file = preset_file(p, &controls);
+        presets::apply_preset(&file, &controls);
+        let out = render_phrase(synth.as_mut());
+        let l = level(&out);
+        println!(
+            "[preset] {:<22} peak {:6.1} dBFS, loudest 400 ms {:6.1} dBFS",
+            p.name, l.peak_db, l.rms_db
+        );
+        if let Some(dir) = &json_dir {
+            // The app's own Save writes the same way.
+            let ext = presets::preset_extension(ID);
+            presets::save_preset(&dir.join(format!("{}.{ext}", p.name)), &file).unwrap();
+        }
+        if let Some(dir) = &wav_dir {
+            std::fs::create_dir_all(dir).unwrap();
+            let path = dir.join(format!("{}.wav", p.name));
+            wav_writer::write_wav_f32(&path, 2, RATE, &out).unwrap();
+        }
+    }
+}
+
+/// The committed Init is the plugin's defaults, which the Init button
+/// resets to without reading it.
+#[test]
+fn the_factory_init_is_the_plugin_s_defaults() {
+    let (_synth, controls) = synth();
+    let path = factory_dir().join(format!("Init.{}", presets::preset_extension(ID)));
+    let file = presets::read_preset(&path, ID).expect("Init.triadic");
+    for c in &controls {
+        assert_eq!(
+            file.params.get(&*c.name()),
+            Some(&c.default()),
+            "{}",
+            c.name()
+        );
+    }
+}
+
+/// Every committed preset names every parameter, renders the phrase with
+/// no NaN, peaks at most -1 dBFS and has its loudest 400 ms between 12 dB
+/// under Init's and Init's own (a plain saw at full level): not silent,
+/// not blasting. Measured at generation: Init -13.1 dBFS, the rest
+/// -17.6..-20.3.
+#[test]
+fn triadic_factory_presets_render_at_sane_levels() {
+    let files = factory_files();
+    assert!(files.len() >= 14, "{files:?}");
+    let (_synth, controls) = synth();
+    let init = factory_dir().join(format!("Init.{}", presets::preset_extension(ID)));
+    let init_level = level(&render_file(&init));
+    for path in &files {
+        let file = presets::read_preset(path, ID).unwrap();
+        for c in &controls {
+            assert!(
+                file.params.contains_key(&*c.name()),
+                "{path:?} leaves out {}",
+                c.name()
+            );
+        }
+        let out = render_file(path);
+        assert!(out.iter().all(|s| s.is_finite()), "{path:?}: not finite");
+        let l = level(&out);
+        assert!(l.peak_db <= -1.0, "{path:?}: peak {:.2} dBFS", l.peak_db);
+        let relative = l.rms_db - init_level.rms_db;
+        assert!(
+            (-12.0..=0.0).contains(&relative),
+            "{path:?}: loudest 400 ms {:.1} dB from Init's",
+            relative
+        );
+    }
+}

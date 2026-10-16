@@ -83,12 +83,25 @@ pub(crate) struct PresetFile {
     pub(crate) category: String,
     #[serde(default)]
     pub(crate) comment: String,
+    /// Written sorted by name, so saving a preset again changes only the
+    /// lines whose values did.
+    #[serde(serialize_with = "serialize_sorted")]
     pub(crate) params: HashMap<String, f32>,
     /// The plugin's `clap.state` blob, base64 (`encode_state`), for a
     /// plugin whose state carries more than its params
     /// (`preset_carries_state`); absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) state: Option<String>,
+}
+
+fn serialize_sorted<S: serde::Serializer>(
+    params: &HashMap<String, f32>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    params
+        .iter()
+        .collect::<std::collections::BTreeMap<_, _>>()
+        .serialize(serializer)
 }
 
 impl PresetFile {
@@ -464,6 +477,9 @@ pub(crate) fn save_target_dir(plugin_id: &str, loaded_from: Option<&Path>) -> Pa
 }
 
 #[cfg(test)]
+mod triadic_factory;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::atomic_value::AtomicF32;
@@ -561,6 +577,25 @@ mod tests {
         apply_preset(&preset, &controls);
         assert_eq!(controls[0].value.get(), 0.25);
         assert_eq!(controls[1].value.get(), -0.5);
+    }
+
+    /// A preset's params are written in name order, whatever order the map
+    /// holds them in, so saving one again diffs only the changed values.
+    #[test]
+    fn params_are_written_sorted_by_name() {
+        let params: HashMap<String, f32> = ["Zeta", "Alpha", "Mu", "Beta"]
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.to_string(), i as f32 * 0.25))
+            .collect();
+        let preset = PresetFile::new("id", String::new(), String::new(), String::new(), params);
+        let json = serde_json::to_string(&preset).unwrap();
+        let at = |name: &str| json.find(&format!("\"{name}\"")).unwrap();
+        assert!(at("Alpha") < at("Beta") && at("Beta") < at("Mu") && at("Mu") < at("Zeta"));
+        assert!(
+            json.contains("\"Alpha\":0.25"),
+            "f32 values stay short: {json}"
+        );
     }
 
     #[test]

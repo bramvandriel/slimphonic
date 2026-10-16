@@ -1100,6 +1100,40 @@ mod tests {
         assert!(detaching >= 2, "the bowed presets shape their velocity");
     }
 
+    /// Every Triadic Synth factory preset loads through Load with nothing
+    /// to report and sets every control to the value its file holds (each
+    /// file names every param, so none keeps what the last one left).
+    #[test]
+    fn triadic_factory_presets_load_without_warnings() {
+        let (_app, handle, track) = track_with(
+            crate::BUNDLED_TRIADIC_SYNTH_PATH,
+            crate::BUNDLED_TRIADIC_SYNTH_ID,
+        );
+        let host = InstrumentPresetHost::new(&track, None);
+        let target = PresetTarget {
+            plugin_id: handle.plugin_id(),
+            controls: &handle.controls,
+            host: Some(&host),
+        };
+        let dir = presets::factory_preset_dir(handle.plugin_id()).expect("factory presets");
+        let files = presets::listed_presets(handle.plugin_id(), &dir);
+        assert!(files.len() >= 14, "{files:?}");
+        for path in files {
+            let preset = presets::read_preset(&path, handle.plugin_id()).unwrap();
+            assert!(load(&path, &target), "{path:?}");
+            assert!(host.status.take().is_none(), "{path:?}: nothing to report");
+            for control in target.controls {
+                let value = preset.params.get(&*control.name());
+                assert_eq!(
+                    value,
+                    Some(&control.value.get()),
+                    "{path:?}: {}",
+                    control.name()
+                );
+            }
+        }
+    }
+
     /// A preset file the user (or a bug) broke: its params still load,
     /// the state starts from Init, and the status bar says why.
     #[test]
