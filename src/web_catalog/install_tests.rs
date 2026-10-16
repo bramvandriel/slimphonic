@@ -1716,3 +1716,112 @@ fn live_dpf_plugins_installs_from_the_embedded_catalogue() {
     );
     assert!(found.len() >= 10, "{} plugins", found.len());
 }
+
+/// Every archive the embedded catalogue installs from, downloaded and read the way an install
+/// reads it, never extracted: the sha256 checked, the members listed by the same tool and
+/// flags, then `safe_members` with the entry's globs for the format it installs (and for its
+/// other format too, if it lists one). Prints one line per entry, naming any member with a `\`
+/// (refused outright, `unzip` reads it as a separator) and any refusal; fails if an entry
+/// cannot be fetched or its installed format is refused (the other format's refusal is only
+/// printed: nothing installs it). Each download goes into a new, empty
+/// `$SLIMPHONIC_CATALOG_CHECK_DIR/<catalog_id>/`, removed once read (about 2.4 GB in all,
+/// one at a time). Needs network access, `curl`, `tar`, `unzip`, `ar` and `7z`:
+/// `SLIMPHONIC_CATALOG_CHECK_DIR=<dir> cargo test live_every_catalogue_archive -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore]
+fn live_every_catalogue_archive_lists_safely() {
+    let Some(root) = std::env::var_os("SLIMPHONIC_CATALOG_CHECK_DIR").map(PathBuf::from) else {
+        panic!("set SLIMPHONIC_CATALOG_CHECK_DIR to a folder for the downloads");
+    };
+    let mut warnings = crate::load_safety::LoadWarnings::default();
+    let catalog = Catalog::embedded(&mut warnings);
+    let ctx = ToolCtx::new(Arc::new(AtomicBool::new(false)));
+    let mut problems = Vec::new();
+    for entry in &catalog.plugins {
+        let Some(install) = entry.linux_install() else {
+            continue;
+        };
+        let (Some(url), Some(sha256), Some(size)) =
+            (&install.url, &install.sha256, install.size_bytes)
+        else {
+            continue;
+        };
+        if install.archive == manifest::Archive::None {
+            continue;
+        }
+        let id = &entry.catalog_id;
+        let dir = root.join(id);
+        assert!(!dir.exists(), "{} exists already", dir.display());
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive_path = dir.join(asset_name(url));
+        let result = (|| -> Result<String, String> {
+            download::download(
+                &ctx,
+                &Download {
+                    url,
+                    dest: &archive_path,
+                    size_bytes: size,
+                    hosts: install.kind.asset_hosts(),
+                },
+                &|_| {},
+            )
+            .map_err(|e| format!("download: {e:?}"))?;
+            download::verify_sha256(&archive_path, sha256, entry.rolling_tag)?;
+            let scratch = dir.join("deb");
+            let archive_ref = super::archive::ArchiveRef {
+                path: &archive_path,
+                kind: install.archive,
+                scratch: &scratch,
+            };
+            let members = super::archive::list_members(&ctx, &archive_ref)?;
+            let backslashed: Vec<&str> = members
+                .iter()
+                .filter(|m| m.path.contains('\\'))
+                .map(|m| m.path.as_str())
+                .collect();
+            if !backslashed.is_empty() {
+                return Err(format!(
+                    "{} member(s) with a backslash, e.g. {:?}",
+                    backslashed.len(),
+                    &backslashed[..backslashed.len().min(3)]
+                ));
+            }
+            let chosen = Format::chosen_for(entry);
+            let mut kept = Vec::new();
+            for format in [Format::Clap, Format::Vst3] {
+                let globs = format.globs(entry);
+                if globs.is_empty() {
+                    continue;
+                }
+                let safe = super::archive::safe_members(
+                    &members,
+                    &super::archive::Wanted {
+                        plugins: globs,
+                        companions: &install.companions,
+                        data: install.data.as_ref().map(|d| d.path.as_str()),
+                        archive_size: size,
+                    },
+                );
+                kept.push(match (safe, Some(format) == chosen) {
+                    (Ok(safe), true) => format!("{format:?} keeps {}", safe.len()),
+                    (Ok(safe), false) => {
+                        format!("{format:?} keeps {} (not installed)", safe.len())
+                    }
+                    (Err(e), true) => return Err(format!("{format:?}: {e}")),
+                    (Err(e), false) => format!("{format:?} refused (not installed): {e}"),
+                });
+            }
+            Ok(format!("{} members; {}", members.len(), kept.join(", ")))
+        })();
+        let _ = std::fs::remove_dir_all(&dir);
+        match result {
+            Ok(line) => eprintln!("[catalogue] {id}: ok, {line}"),
+            Err(why) => {
+                eprintln!("[catalogue] {id}: PROBLEM: {why}");
+                problems.push(format!("{id}: {why}"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
