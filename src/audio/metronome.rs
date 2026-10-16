@@ -78,6 +78,12 @@ impl Metronome {
     }
 }
 
+/// The most clicks one segment may hold: one beat unit is never shorter
+/// than an eighth, so this is far beyond any real tempo and block size (an
+/// eighth at 300 BPM is 4800 samples at 48 kHz, two per 8192-frame block),
+/// and it bounds the scan at an absurd tempo the MIDI clock follow can set.
+const MAX_CLICKS_PER_SEGMENT: usize = 64;
+
 /// Where the metronome clicks: once per beat unit of the denominator
 /// (quarters in 4/4, eighths in 6/8 and 7/8, halves in 2/2), accented on
 /// the first unit of each bar. Every unit, not a grouping (6/8 is not
@@ -85,33 +91,73 @@ impl Metronome {
 /// meters like 7/8 need no grouping rule, and the accent still marks each
 /// bar. Click `k` lies at `k * beat_unit` quarters from song start.
 ///
-/// The first click in `[block_start, block_start + frame_count)` samples,
-/// as (frame offset into the block, accent), for a block whose song
-/// position is `song_pos_beats` quarters.
-pub(super) fn playing_click(
+/// Every click in the song-time samples `[seg_start, seg_start + len)`, in
+/// order, as (frame offset into the block, accent), delivered at
+/// `offset_base + (click - seg_start)`. A segment may hold several (a long
+/// block at a fast tempo).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn clicks_in_segment(
     meter: TimeSignature,
     tempo_bpm: f64,
     sample_rate: f64,
-    song_pos_beats: f64,
-    block_start: u64,
-    frame_count: usize,
-) -> Option<(usize, bool)> {
+    seg_start: u64,
+    len: usize,
+    offset_base: usize,
+    on_click: &mut impl FnMut(usize, bool),
+) {
     let unit = meter.beat_unit();
     let units_per_bar = meter.units_per_bar() as i64;
-    let block_end = block_start + frame_count as u64;
-    let mut k = (song_pos_beats / unit).floor() as i64;
-    // Bounded: a block is always far shorter than one beat unit at any
-    // real tempo, so this finds at most one boundary in practice.
-    loop {
+    let seg_end = seg_start + len as u64;
+    let start_beats = seg_start as f64 / sample_rate / 60.0 * tempo_bpm;
+    // One unit early, so a click that rounds onto `seg_start` is never
+    // missed; the samples before it are skipped below.
+    let mut k = (start_beats / unit).floor() as i64 - 1;
+    let mut found = 0;
+    while found < MAX_CLICKS_PER_SEGMENT {
         let click_sample = beats_to_sample(k as f64 * unit, tempo_bpm, sample_rate).max(0) as u64;
-        if click_sample >= block_end {
-            return None;
+        if click_sample >= seg_end {
+            return;
         }
-        if click_sample >= block_start {
+        if click_sample >= seg_start && k >= 0 {
             let accent = k.rem_euclid(units_per_bar) == 0;
-            return Some(((click_sample - block_start) as usize, accent));
+            on_click(offset_base + (click_sample - seg_start) as usize, accent);
+            found += 1;
         }
         k += 1;
+    }
+}
+
+/// Every click of a playing block of `frames` from `base` (samples), in
+/// order: up to the wrap at `wrap_at` the song time from `base`, after it
+/// the song time from `loop_start` (the loop range's start), each
+/// clicking its own beat units. A range start off the beat clicks at the
+/// next beat unit, not at the wrap; a wrap at frame 0 plays the block from
+/// `loop_start` (see `audio::begin_block`).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn block_clicks(
+    meter: TimeSignature,
+    tempo_bpm: f64,
+    sample_rate: f64,
+    base: u64,
+    frames: usize,
+    wrap_at: Option<u32>,
+    loop_start: u64,
+    on_click: &mut impl FnMut(usize, bool),
+) {
+    let mut segment = |start: u64, len: usize, offset: usize| {
+        clicks_in_segment(meter, tempo_bpm, sample_rate, start, len, offset, on_click)
+    };
+    match wrap_at {
+        None => segment(base, frames, 0),
+        Some(w) => {
+            let w = (w as usize).min(frames);
+            if w > 0 {
+                segment(base, w, 0);
+            }
+            if frames > w {
+                segment(loop_start, frames - w, w);
+            }
+        }
     }
 }
 
@@ -120,22 +166,24 @@ pub(super) fn count_in_samples(meter: TimeSignature, tempo_bpm: f64, sample_rate
     beats_to_sample(meter.quarters_per_bar(), tempo_bpm, sample_rate).max(1) as u32
 }
 
-/// The count-in's click in `[elapsed_before, elapsed_after)` samples from
-/// its own start, clicked like `playing_click` (one per beat unit, the
-/// first accented).
-pub(super) fn count_in_click(
+/// The count-in's clicks in `[elapsed_before, elapsed_after)` samples from
+/// its own start, clicked like `clicks_in_segment` (one per beat unit, the
+/// first accented), as (frame offset into the block, accent).
+pub(super) fn count_in_clicks(
     meter: TimeSignature,
     tempo_bpm: f64,
     sample_rate: f64,
     elapsed_before: u32,
     elapsed_after: u32,
-) -> Option<(usize, bool)> {
+    on_click: &mut impl FnMut(usize, bool),
+) {
     let unit = meter.beat_unit();
-    (0..meter.units_per_bar()).find_map(|k| {
+    for k in 0..meter.units_per_bar() {
         let click_sample = beats_to_sample(k as f64 * unit, tempo_bpm, sample_rate).max(0) as u32;
-        (click_sample >= elapsed_before && click_sample < elapsed_after)
-            .then(|| ((click_sample - elapsed_before) as usize, k == 0))
-    })
+        if click_sample >= elapsed_before && click_sample < elapsed_after {
+            on_click((click_sample - elapsed_before) as usize, k == 0);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -148,14 +196,120 @@ mod tests {
     /// Every click over `blocks` blocks from song start, as (song sample,
     /// accent): the schedule `render_metronome` follows.
     fn clicks(meter: TimeSignature, tempo: f64, blocks: u64) -> Vec<(u64, bool)> {
-        (0..blocks)
-            .filter_map(|b| {
-                let start = b * BLOCK as u64;
-                let pos = start as f64 / SR / 60.0 * tempo;
-                playing_click(meter, tempo, SR, pos, start, BLOCK)
-                    .map(|(off, accent)| (start + off as u64, accent))
-            })
-            .collect()
+        let mut out = Vec::new();
+        for b in 0..blocks {
+            let start = b * BLOCK as u64;
+            block_clicks(
+                meter,
+                tempo,
+                SR,
+                start,
+                BLOCK,
+                None,
+                0,
+                &mut |off, accent| out.push((start + off as u64, accent)),
+            );
+        }
+        out
+    }
+
+    /// One block's clicks, as (frame offset, accent).
+    fn one_block(base: u64, frames: usize, wrap_at: Option<u32>, rs: u64) -> Vec<(usize, bool)> {
+        let mut out = Vec::new();
+        block_clicks(
+            TimeSignature::COMMON,
+            120.0,
+            SR,
+            base,
+            frames,
+            wrap_at,
+            rs,
+            &mut |off, accent| out.push((off, accent)),
+        );
+        out
+    }
+
+    const BEAT: u64 = 24_000;
+
+    /// A wrap block clicks the beat before the wrap and the range start's
+    /// beat right on the wrap frame.
+    #[test]
+    fn a_wrap_block_clicks_on_both_sides_of_the_wrap() {
+        // Range 1..2.1 beats; the block runs 4096 frames up to its end
+        // (beat 2 at 1696) and 4096 from its start (beat 1 at the wrap).
+        let re = 50_400;
+        let got = one_block(re - 4096, 8192, Some(4096), BEAT);
+        assert_eq!(
+            got,
+            vec![
+                (BEAT as usize * 2 - (re as usize - 4096), false),
+                (4096, false)
+            ]
+        );
+        assert_eq!(got[0].0, 1696);
+    }
+
+    /// A range start between beats clicks at the next beat, not the wrap.
+    #[test]
+    fn an_off_beat_wrap_clicks_at_the_next_beat() {
+        // Range from beat 1.5 (36 000): the next beat, 2, is 12 000 samples on.
+        assert_eq!(one_block(BEAT * 4 - 100, 256, Some(100), 36_000), vec![]);
+        assert_eq!(
+            one_block(BEAT * 4 - 100, 16_384, Some(100), 36_000),
+            vec![(100 + 12_000, false)]
+        );
+        // A wrap at frame 0 to the same start: no click either.
+        assert_eq!(one_block(BEAT * 4, 256, Some(0), 36_000), vec![]);
+    }
+
+    /// A range starting on a bar line gets its accented downbeat on the
+    /// wrap frame, mid-block and at a block's first frame.
+    #[test]
+    fn a_bar_aligned_range_start_clicks_the_downbeat_on_the_wrap() {
+        assert_eq!(
+            one_block(BEAT * 8 - 50, 256, Some(50), BEAT * 4),
+            vec![(50, true)]
+        );
+        assert_eq!(one_block(BEAT * 8, 256, Some(0), BEAT * 4), vec![(0, true)]);
+    }
+
+    /// A long block at a fast tempo holds several clicks, every one heard:
+    /// an eighth at 300 BPM is 4800 samples, so an 8192-frame block holds
+    /// two.
+    #[test]
+    fn a_long_block_clicks_every_unit_in_it() {
+        let meter = TimeSignature::new(6, 8);
+        let mut got = Vec::new();
+        block_clicks(meter, 300.0, SR, 0, 8192, None, 0, &mut |off, accent| {
+            got.push((off, accent))
+        });
+        assert_eq!(got, vec![(0, true), (4800, false)]);
+    }
+
+    #[test]
+    fn finding_the_clicks_does_not_allocate() {
+        let counts = || {
+            (
+                alloc_counter::thread_alloc_count(),
+                alloc_counter::thread_free_count(),
+            )
+        };
+        let before = counts();
+        let mut n = 0;
+        for i in 0..1000u64 {
+            block_clicks(
+                TimeSignature::new(7, 8),
+                173.0,
+                SR,
+                i * 8192,
+                8192,
+                (i % 3 == 0).then_some(1000),
+                BEAT,
+                &mut |_, _| n += 1,
+            );
+        }
+        assert!(n > 0);
+        assert_eq!(counts(), before);
     }
 
     /// Two bars' clicks: (position in quarters, accent).
@@ -208,9 +362,9 @@ mod tests {
             let mut elapsed = 0;
             while elapsed < total {
                 let after = (elapsed + BLOCK as u32).min(total);
-                if let Some((off, accent)) = count_in_click(meter, tempo, SR, elapsed, after) {
-                    got.push((elapsed + off as u32, accent));
-                }
+                count_in_clicks(meter, tempo, SR, elapsed, after, &mut |off, accent| {
+                    got.push((elapsed + off as u32, accent))
+                });
                 elapsed = after;
             }
             let unit_samples = meter.beat_unit() * SR / 2.0;

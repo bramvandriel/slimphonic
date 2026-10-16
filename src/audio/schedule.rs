@@ -539,18 +539,18 @@ impl LoopSamples {
 
 /// What one playing block does at the loop (see `wrap_plan`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct WrapPlan {
+pub(crate) struct WrapPlan {
     /// See `loop_wrap_offset`.
-    pub(super) wrap_at: Option<u32>,
+    pub(crate) wrap_at: Option<u32>,
     /// Where song time continues after a wrap: the range start.
-    pub(super) loop_start: u64,
+    pub(crate) loop_start: u64,
     /// The block's starting position (after a wrap at offset 0, the range
     /// start) plays toward the range end; else toward the song end.
-    pub(super) cycle_to_range: bool,
+    pub(crate) cycle_to_range: bool,
     /// The playhead the next block starts at.
-    pub(super) next_playhead: u64,
+    pub(crate) next_playhead: u64,
     /// `RoutingScratch::wrap_to_range` for the next block.
-    pub(super) latch: bool,
+    pub(crate) latch: bool,
 }
 
 /// Where a playing block of `frames` from `base` wraps, with the loop range
@@ -562,7 +562,7 @@ pub(super) struct WrapPlan {
 /// block: a block ending exactly on `re` (or a tempo rescale rounding onto
 /// it) would otherwise read as "past the range" and play on to the song
 /// end. With `no_wrap` (a take is running) the playhead runs on past both.
-pub(super) fn wrap_plan(
+pub(crate) fn wrap_plan(
     base: u64,
     frames: usize,
     rs: u64,

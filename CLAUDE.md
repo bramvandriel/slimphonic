@@ -512,6 +512,12 @@ Three layers, cleanly separated:
      the scheduler chases notes and sample clips that span the range
      start (`schedule_block`). While a take runs (`set_recording`) the
      transport never wraps; it plays on past the range and the song end.
+     Plugins get the cycle this block plays (`TransportInfo::
+     loop_start_beats`/`loop_end_beats`: the range, or its start to the
+     song end past it), reported inactive while a take runs (CLAP
+     `IS_LOOP_ACTIVE` off; VST3 `kCycleValid` without `kCycleActive`).
+     MIDI clock out relocates to the range start at a wrap, and the
+     metronome clicks the song's beat units on each side of a wrap.
    - Owns the master mix, per-track routing graph (any track can route
      to any other, 1-to-N fan-out — resolved as a topological sort each
      block, see `plan_routing`'s own comment on why; plugin delay
@@ -1297,7 +1303,10 @@ published to the audio thread as one value), `schedule.rs` (placed notes
 as the audio thread sees them, and the per-block note scheduling),
 `dropouts.rs` (the dropout counters), `metronome.rs` (the master bus's
 click and where it falls: once per beat unit of the denominator, eighths
-in 6/8 and 7/8, the bar's first accented; the count-in is one true bar) and `preview.rs` (the Browser's sample-audition voice and its
+in 6/8 and 7/8, the bar's first accented; every click of a block, before
+and after a loop wrap, each side in its own song time, so a range starting
+between beats clicks at its next beat, not at the wrap; the count-in is
+one true bar) and `preview.rs` (the Browser's sample-audition voice and its
 streamed preview). **The Tracks pane's** `ui/tracks.rs` is split into
 `ui/tracks/row.rs` (one row: background, header, lane, whole-row drop
 checks, over a `RowCtx`), `actions.rs` (the deferred actions the row
@@ -1533,7 +1542,10 @@ ring), `plugin_readouts.rs` (lock-free per-plugin meter readouts),
 this process's own ports), `midi_sync.rs` + `midi_sync/` (MIDI clock
 follow and send: the least-squares tempo estimator and display
 hysteresis, the follow connection, the audio-thread `ClockGenerator`
-that puts each 24-ppqn tick on its exact frame into a wait-free ring,
+that puts each 24-ppqn tick on its exact frame into a wait-free ring (at
+a loop wrap a Song Position Pointer for the range start and a Continue;
+SPP counts sixteenths, so a range start off that grid resumes at the next
+sixteenth),
 and the sender thread that sends it when that frame is heard; Ableton
 Link deliberately not offered, it needs the C++ library), `name_color.rs` (track/
 clip color-coding), `settings.rs` (the on-disk app-settings file —

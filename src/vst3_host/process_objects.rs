@@ -804,10 +804,13 @@ pub(super) fn process_context(
     for (on, flag) in [
         (m.playing, PROCESS_CONTEXT_PLAYING),
         (m.recording, PROCESS_CONTEXT_RECORDING),
+        // The cycle's bounds are valid whenever there is one; it is
+        // active only while the engine wraps (not while a take records).
         (
-            m.looping,
-            PROCESS_CONTEXT_CYCLE_ACTIVE | PROCESS_CONTEXT_CYCLE_VALID,
+            m.loop_end_beats > m.loop_start_beats,
+            PROCESS_CONTEXT_CYCLE_VALID,
         ),
+        (m.looping, PROCESS_CONTEXT_CYCLE_ACTIVE),
         (m.tempo_bpm > 0.0, PROCESS_CONTEXT_TEMPO_VALID),
         (
             m.time_sig_num > 0 && m.time_sig_den > 0,

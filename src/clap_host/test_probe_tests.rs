@@ -400,6 +400,54 @@ fn the_loop_flag_and_range_follow_the_engine_and_the_record_flag_follows_a_take(
     assert_ne!(r.flags & CLAP_TRANSPORT_IS_PLAYING, 0);
 }
 
+/// With a loop range the probe gets the cycle the engine performs from
+/// the block's position: the range while before its end, the range start
+/// to the song end once seeked past it, and no active loop while a take
+/// records (the engine plays on then), its range still carried.
+#[test]
+fn the_probe_sees_the_engines_cycle_and_no_active_loop_while_recording() {
+    let in_range = transport_record(crate::audio::test_block_transport(
+        32.0,
+        (4.0, 8.0),
+        5.0,
+        false,
+    ));
+    assert_ne!(in_range.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0);
+    assert_eq!(
+        (beats(in_range.loop_range[0]), beats(in_range.loop_range[1])),
+        (4.0, 8.0)
+    );
+
+    let past = transport_record(crate::audio::test_block_transport(
+        32.0,
+        (4.0, 8.0),
+        12.0,
+        false,
+    ));
+    assert_ne!(past.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0);
+    assert_eq!(
+        (beats(past.loop_range[0]), beats(past.loop_range[1])),
+        (4.0, 32.0),
+        "past the range: from its start to the song end"
+    );
+
+    let recording = transport_record(crate::audio::test_block_transport(
+        32.0,
+        (4.0, 8.0),
+        5.0,
+        true,
+    ));
+    assert_eq!(recording.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0);
+    assert_ne!(recording.flags & CLAP_TRANSPORT_IS_RECORDING, 0);
+    assert_eq!(
+        (
+            beats(recording.loop_range[0]),
+            beats(recording.loop_range[1])
+        ),
+        (4.0, 8.0)
+    );
+}
+
 #[test]
 fn an_effect_gets_the_same_transport_fields_as_an_instrument() {
     let (mut effect, controls) = instantiate(&probe_info(), 48_000, 512).expect("loads");
@@ -431,8 +479,10 @@ fn an_effect_gets_the_same_transport_fields_as_an_instrument() {
         .find(|r| r.event_type == RECORD_TRANSPORT)
         .expect("a transport record");
     assert_eq!((r.note_id, beats(r.value as i64)), (2, 6.0));
-    let all = CLAP_TRANSPORT_IS_LOOP_ACTIVE | CLAP_TRANSPORT_IS_RECORDING;
-    assert_eq!(r.flags & all, all);
+    // Recording: the loop is reported, but inactive (the engine never
+    // wraps while a take runs).
+    assert_ne!(r.flags & CLAP_TRANSPORT_IS_RECORDING, 0);
+    assert_eq!(r.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0);
     assert_eq!(beats(r.loop_range[1]), 24.0);
 }
 

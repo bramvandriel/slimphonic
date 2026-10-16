@@ -9,9 +9,10 @@
 //! quarters, 7/8 = 3.5), the same bars the grid, loop and metronome use.
 //! The loop runs from `loop_start_beats` to `loop_end_beats` (the cycle
 //! the engine performs from this block's position, `audio::begin_block`);
-//! an empty one means the engine isn't looping. A block that starts at or
-//! past the loop end already carries the wrapped position, so nothing
-//! here wraps.
+//! an empty one means the engine isn't looping, and while a take records
+//! the engine never wraps, so the loop is reported inactive then (its
+//! range still carried). A block that starts at or past the loop end
+//! already carries the wrapped position, so nothing here wraps.
 //!
 //! Pure arithmetic on `Copy` values: no allocation, safe on the audio thread.
 
@@ -25,7 +26,8 @@ pub(crate) struct MusicalFields {
     pub time_sig_den: u32,
     pub playing: bool,
     pub recording: bool,
-    /// The loop is active (`loop_start_beats..loop_end_beats`).
+    /// The loop is active: a non-empty `loop_start_beats..loop_end_beats`
+    /// and no take recording (the engine plays on past it then).
     pub looping: bool,
     /// Song position at the block start, in beats.
     pub song_pos_beats: f64,
@@ -56,7 +58,7 @@ impl TransportInfo {
             time_sig_den: self.time_sig_den,
             playing: self.playing,
             recording: self.recording,
-            looping: self.loop_end_beats > self.loop_start_beats,
+            looping: self.loop_end_beats > self.loop_start_beats && !self.recording,
             song_pos_beats: self.song_pos_beats,
             playhead_samples: self.playhead_samples,
             bar_beats,
@@ -129,6 +131,26 @@ mod tests {
         let last = info(7, 8, 13.99, loop_len).musical_fields();
         assert_eq!((last.bar_number, last.bar_start_beats), (3, 10.5));
         assert!(!info(4, 4, 3.0, 0.0).musical_fields().looping);
+    }
+
+    /// While a take records the engine never wraps: the loop is inactive,
+    /// its range still carried.
+    #[test]
+    fn the_loop_is_inactive_while_recording() {
+        let t = TransportInfo {
+            loop_start_beats: 4.0,
+            recording: true,
+            ..info(4, 4, 6.0, 8.0)
+        };
+        let m = t.musical_fields();
+        assert!(!m.looping && m.recording);
+        assert_eq!((m.loop_start_beats, m.loop_end_beats), (4.0, 8.0));
+        let m = TransportInfo {
+            recording: false,
+            ..t
+        }
+        .musical_fields();
+        assert!(m.looping);
     }
 
     #[test]

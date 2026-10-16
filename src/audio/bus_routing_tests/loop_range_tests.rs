@@ -391,3 +391,95 @@ fn a_range_wrap_with_a_chase_does_not_allocate() {
     assert_eq!(playhead(&harness), BEAT + 156, "the measured block wrapped");
     assert!(track.is_note_active(60), "and chased the note");
 }
+
+/// Frames where sound starts after at least 100 silent frames (left
+/// channel): a click starts at phase 0, so its first sounding frame is the
+/// one after its trigger.
+fn onsets(output: &[f32]) -> Vec<usize> {
+    let mut silent = 100;
+    let mut found = Vec::new();
+    for (frame, s) in output.chunks(2).map(|f| f[0]).enumerate() {
+        if s == 0.0 {
+            silent += 1;
+        } else {
+            if silent >= 100 {
+                found.push(frame);
+            }
+            silent = 0;
+        }
+    }
+    found
+}
+
+/// The metronome clicks song-time beats on both sides of a wrap: the beat
+/// before the range end, then the range start's beat on the wrap frame.
+#[test]
+fn the_metronome_clicks_both_sides_of_a_range_wrap() {
+    // Range 1..2.125 beats; the 8192-frame block reaches its end after
+    // 4096 frames, beat 2 at frame 1096, beat 1 on the wrap at 4096.
+    let re = 51_000;
+    let harness = playing(8.0, 1.0, 2.125, 0.0);
+    harness.playhead_samples.store(re - 4096, Ordering::Relaxed);
+    harness.metronome_enabled.store(true, Ordering::Relaxed);
+    let output = harness.render_frames(8192);
+    assert_eq!(playhead(&harness), BEAT + 4096, "the block wrapped");
+    assert_eq!(onsets(&output), vec![1097, 4097]);
+}
+
+/// A range starting between beats clicks at its next beat, not on the
+/// wrap; one starting on a bar line clicks there (accented: the
+/// metronome's own `a_bar_aligned_range_start_clicks_the_downbeat_on_the_wrap`).
+#[test]
+fn the_metronome_waits_for_the_beat_after_an_off_beat_range_start() {
+    let harness = playing(16.0, 1.5, 4.0, 0.0);
+    harness
+        .playhead_samples
+        .store(4 * BEAT - 100, Ordering::Relaxed);
+    harness.metronome_enabled.store(true, Ordering::Relaxed);
+    let output = harness.render_frames(8192);
+    assert_eq!(playhead(&harness), 36_000 + 8092);
+    assert!(onsets(&output).is_empty(), "no click on the wrap at 1.5");
+    let output = harness.render_frames(8192);
+    // Beat 2 (48 000) is 12 000 samples after the range start: frame
+    // 12 000 - 8092 of this block.
+    assert_eq!(onsets(&output), vec![12_000 - 8092 + 1]);
+
+    let harness = playing(16.0, 4.0, 8.0, 0.0);
+    harness
+        .playhead_samples
+        .store(8 * BEAT - 50, Ordering::Relaxed);
+    harness.metronome_enabled.store(true, Ordering::Relaxed);
+    let output = harness.render_frames(256);
+    assert_eq!(onsets(&output), vec![51]);
+}
+
+/// A range wrap with the metronome on allocates nothing.
+#[test]
+fn a_range_wrap_with_the_metronome_does_not_allocate() {
+    let harness = playing(8.0, 1.0, 2.125, 0.0);
+    harness.metronome_enabled.store(true, Ordering::Relaxed);
+    let mut scratch = BlockScratch::new(8192);
+    harness
+        .playhead_samples
+        .store(51_000 - 4096, Ordering::Relaxed);
+    harness.render_into(&mut scratch); // warm-up
+    harness
+        .playhead_samples
+        .store(51_000 - 4096, Ordering::Relaxed);
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    harness.render_into(&mut scratch);
+    let after = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    assert_eq!(before, after);
+    assert_eq!(
+        playhead(&harness),
+        BEAT + 4096,
+        "the measured block wrapped"
+    );
+    assert_eq!(onsets(&scratch.output), vec![1097, 4097]);
+}

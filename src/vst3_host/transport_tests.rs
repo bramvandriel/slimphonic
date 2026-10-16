@@ -39,8 +39,21 @@ fn the_context_carries_tempo_signature_positions_and_loop() {
         (77, 1_000_000)
     );
     assert_eq!((c.project_time_music, c.bar_position_music), (5.5, 4.0));
-    // Playing, looping, recording.
+    // Playing and looping a range that starts past the song start.
     let mut t = info(140.0, 3, 4, 7.25, 16.0);
+    t.loop_start_beats = 6.0;
+    let c = process_context(&t, 5, 48_000.0);
+    assert_eq!(
+        c.state,
+        flags_always
+            | PROCESS_CONTEXT_PLAYING
+            | PROCESS_CONTEXT_CYCLE_ACTIVE
+            | PROCESS_CONTEXT_CYCLE_VALID
+    );
+    assert_eq!((c.cycle_start_music, c.cycle_end_music), (6.0, 16.0));
+    assert_eq!((c.bar_position_music, c.project_time_music), (6.0, 7.25));
+    // Recording: the engine never wraps, so the cycle is valid but not
+    // active.
     t.recording = true;
     let c = process_context(&t, 5, 48_000.0);
     assert_eq!(
@@ -48,11 +61,9 @@ fn the_context_carries_tempo_signature_positions_and_loop() {
         flags_always
             | PROCESS_CONTEXT_PLAYING
             | PROCESS_CONTEXT_RECORDING
-            | PROCESS_CONTEXT_CYCLE_ACTIVE
             | PROCESS_CONTEXT_CYCLE_VALID
     );
-    assert_eq!((c.cycle_start_music, c.cycle_end_music), (0.0, 16.0));
-    assert_eq!((c.bar_position_music, c.project_time_music), (6.0, 7.25));
+    assert_eq!((c.cycle_start_music, c.cycle_end_music), (6.0, 16.0));
     // Bars are true bars in quarters (`time_signature::quarters_per_bar`;
     // until 2026-10-15 a bar was `time_sig_num` quarters whatever the
     // denominator): 7/8 bars start every 3.5 quarters, 6/8 every 3.

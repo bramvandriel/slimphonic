@@ -47,6 +47,9 @@ pub(crate) struct ClockBlock {
     pub(crate) frame_count: usize,
     /// See `audio::loop_wrap_offset`.
     pub(crate) wrap_at: Option<u32>,
+    /// Where song time continues after a wrap (the loop range's start, 0
+    /// without a range), in samples (`audio::WrapPlan::loop_start`).
+    pub(crate) loop_start: u64,
     pub(crate) tempo: f64,
     pub(crate) sample_rate: f64,
 }
@@ -81,10 +84,13 @@ pub(crate) fn sixteenths_at_or_before(beats: f64) -> i64 {
 ///   is an integer sample);
 /// - Start before the first tick when playing starts at the song start;
 ///   when it starts anywhere else, or the position jumps (a seek, a loop
-///   wrap), a Song Position Pointer to the next sixteenth at once and a
-///   Continue right before that sixteenth's tick, the ticks in between
-///   skipped, so the receiver's next tick is exactly the position it was
-///   told;
+///   wrap to the loop range's start), a Song Position Pointer to the next
+///   sixteenth at once and a Continue right before that sixteenth's tick,
+///   the ticks in between skipped, so the receiver's next tick is exactly
+///   the position it was told. A Song Position Pointer counts sixteenths,
+///   so a range start off the sixteenth grid continues from the next
+///   sixteenth: the receiver is silent from the wrap until then and in
+///   step after it;
 /// - Stop when playing stops, and a Song Position Pointer for a seek
 ///   while stopped.
 #[derive(Default)]
@@ -124,8 +130,9 @@ impl ClockGenerator {
             return;
         }
         let frames = b.frame_count;
+        let loop_start = b.loop_start as i64;
         let start = if b.wrap_at == Some(0) {
-            0
+            loop_start
         } else {
             b.base_sample as i64
         };
@@ -146,9 +153,9 @@ impl ClockGenerator {
             Some(w) if w > 0 => {
                 let w = w as usize;
                 self.ticks(b, start, w, 0, emit);
-                self.relocate(0.0, false, w as u32, emit);
-                self.ticks(b, 0, frames - w, w as u32, emit);
-                (frames - w) as i64
+                self.relocate(b.beats(loop_start), false, w as u32, emit);
+                self.ticks(b, loop_start, frames - w, w as u32, emit);
+                loop_start + (frames - w) as i64
             }
             _ => {
                 self.ticks(b, start, frames, 0, emit);
@@ -375,14 +382,21 @@ mod tests {
     const SR: f64 = 48_000.0;
 
     /// Drives a generator like consecutive audio blocks do: `frames` per
-    /// block from `playhead`, wrapping at `loop_samples` exactly like
-    /// `audio::begin_block`/`mix_callback`.
+    /// block from `playhead`, wrapping through `audio::wrap_plan` with the
+    /// latch re-decided where `audio::begin_block` re-decides it (a seek, a
+    /// fresh Play, a range change).
     struct Transport {
         generator: ClockGenerator,
         playhead: u64,
         playing: bool,
+        was_playing: bool,
         tempo: f64,
-        loop_samples: u64,
+        /// The song end in samples (`u64::MAX`: never wraps).
+        song_end: u64,
+        /// The loop range in samples; `None` is the whole song.
+        range: Option<(u64, u64)>,
+        last_range: Option<(u64, u64)>,
+        latch: bool,
         /// Absolute frame count since the test started, for readable
         /// assertions.
         elapsed: u64,
@@ -395,8 +409,12 @@ mod tests {
                 generator: ClockGenerator::default(),
                 playhead: 0,
                 playing: false,
+                was_playing: false,
                 tempo,
-                loop_samples: u64::MAX,
+                song_end: u64::MAX,
+                range: None,
+                last_range: None,
+                latch: false,
                 elapsed: 0,
                 seek: None,
             }
@@ -409,21 +427,23 @@ mod tests {
                 self.playhead = target;
             }
             let base = self.playhead;
-            let wrap_at = if !self.playing {
-                None
-            } else if base >= self.loop_samples {
-                Some(0)
-            } else if base + frames as u64 > self.loop_samples {
-                Some((self.loop_samples - base) as u32)
-            } else {
-                None
-            };
+            let (rs, re) = self.range.unwrap_or((0, self.song_end));
+            let started = self.playing && !self.was_playing;
+            if seeked || started || self.last_range != self.range {
+                self.latch = base < re;
+            }
+            self.was_playing = self.playing;
+            self.last_range = self.range;
+            let plan =
+                crate::audio::wrap_plan(base, frames, rs, re, self.song_end, false, self.latch);
+            let wrap_at = if self.playing { plan.wrap_at } else { None };
             let b = ClockBlock {
                 is_playing: self.playing,
                 seeked,
                 base_sample: base,
                 frame_count: frames,
                 wrap_at,
+                loop_start: rs,
                 tempo: self.tempo,
                 sample_rate: SR,
             };
@@ -432,10 +452,8 @@ mod tests {
             self.generator
                 .process(&b, &mut |f, m| out.push((elapsed + f as u64, m)));
             if self.playing {
-                self.playhead = match wrap_at {
-                    None => base + frames as u64,
-                    Some(w) => (frames - w as usize) as u64,
-                };
+                self.playhead = plan.next_playhead;
+                self.latch = plan.latch;
             }
             self.elapsed += frames as u64;
             out
@@ -535,7 +553,7 @@ mod tests {
     fn a_loop_wrap_sends_song_position_zero_and_continue_on_the_wrap_frame() {
         let mut t = Transport::new(120.0);
         // A 2-beat loop: 48_000 samples, ticks 0..47 then back to 0.
-        t.loop_samples = 48_000;
+        t.song_end = 48_000;
         t.playing = true;
         let events = t.run(100, 700);
         // The first wrap is inside the block starting at 47_600.
@@ -554,7 +572,7 @@ mod tests {
         assert_eq!(got[49], 49_000);
         // A block that starts exactly on the loop end wraps at frame 0.
         let mut t = Transport::new(120.0);
-        t.loop_samples = 48_000;
+        t.song_end = 48_000;
         t.playing = true;
         let events = t.run(96, 500);
         assert_eq!(t.playhead, 48_000);
@@ -568,6 +586,77 @@ mod tests {
             ]
         );
         assert_eq!(ticks(&events).len(), 48);
+    }
+
+    /// A wrap to a loop range's start sends a Song Position Pointer for
+    /// the range start and a Continue on the wrap frame, mid-block and at a
+    /// block's first frame alike.
+    #[test]
+    fn a_range_wrap_sends_song_position_for_the_range_start_and_continue_on_the_wrap_frame() {
+        // Range beats 2..4 (samples 48_000..96_000) in an 8-beat song;
+        // 120 BPM: one tick every 1000 samples, sixteenth 8 at beat 2.
+        let mut t = Transport::new(120.0);
+        t.song_end = 192_000;
+        t.range = Some((48_000, 96_000));
+        t.playing = true;
+        let events = t.run(150, 700);
+        let wraps: Vec<usize> = events
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, m))| *m == SongPosition(8))
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(wraps.len(), 1, "{events:?}");
+        let w = wraps[0];
+        // The first pass ends at the range end: absolute frame 96_000.
+        assert_eq!(events[w].0, 96_000);
+        assert_eq!(events[w + 1], (96_000, Continue));
+        assert_eq!(events[w + 2], (96_000, Tick));
+        // Ticks before it 0..95 at 1000 each, then from tick 48 on the
+        // range's own frames, one every 1000 frames: no tick lost.
+        let got = ticks(&events);
+        assert_eq!(got[..96], (0..96).map(|k| k * 1000).collect::<Vec<_>>()[..]);
+        assert_eq!(got[96..99], [96_000, 97_000, 98_000]);
+        assert!(!events.iter().any(|(_, m)| *m == SongPosition(0)));
+
+        // A block starting exactly on the range end wraps at frame 0.
+        let mut t = Transport::new(120.0);
+        t.song_end = 192_000;
+        t.range = Some((48_000, 96_000));
+        t.playing = true;
+        t.run(192, 500);
+        assert_eq!(t.playhead, 96_000);
+        assert_eq!(
+            t.block(500),
+            vec![
+                (96_000, SongPosition(8)),
+                (96_000, Continue),
+                (96_000, Tick)
+            ]
+        );
+        assert_eq!(t.playhead, 48_500);
+    }
+
+    /// A Song Position Pointer counts sixteenths: a range start off the
+    /// sixteenth grid continues from the next sixteenth, its Continue and
+    /// first tick on that sixteenth's own frame.
+    #[test]
+    fn an_off_grid_range_start_continues_from_the_next_sixteenth() {
+        // Range from beat 2.1 (sample 50_400); the next sixteenth is 9
+        // (beat 2.25, sample 54_000, tick 54), 3600 samples after the wrap.
+        let mut t = Transport::new(120.0);
+        t.song_end = 192_000;
+        t.range = Some((50_400, 96_000));
+        t.playing = true;
+        let events = t.run(150, 700);
+        let w = events
+            .iter()
+            .position(|(_, m)| *m == SongPosition(9))
+            .expect("a range wrap");
+        assert_eq!(events[w].0, 96_000);
+        assert_eq!(events[w + 1], (96_000 + 3600, Continue));
+        assert_eq!(events[w + 2], (96_000 + 3600, Tick));
+        assert_eq!(events[w + 3], (96_000 + 4600, Tick));
     }
 
     #[test]
@@ -637,6 +726,7 @@ mod tests {
             base_sample: base,
             frame_count: 1000,
             wrap_at: None,
+            loop_start: 0,
             tempo: 120.0,
             sample_rate: SR,
         };

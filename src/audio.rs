@@ -939,6 +939,28 @@ fn render_in_blocks(
     panicked
 }
 
+/// The transport a plugin is handed in the block after a playing engine
+/// (120 BPM, 48 kHz, 256 frames) with a `song_end`-beat song and the loop
+/// range `(rs, re)` was seeked to `seek_beats`, with a take `recording`:
+/// for tests outside the engine that check what a plugin sees.
+#[cfg(test)]
+pub(crate) fn test_block_transport(
+    song_end: f32,
+    range: (f32, f32),
+    seek_beats: f64,
+    recording: bool,
+) -> crate::instrument::TransportInfo {
+    let shared = EngineShared::new(1);
+    let mut routing = RoutingScratch::new();
+    shared.song_end_beats.set(song_end);
+    shared.loop_range.store(range.0, range.1);
+    shared.recording.store(recording, Ordering::Relaxed);
+    shared.playing.store(true, Ordering::Relaxed);
+    begin_block(&shared, &mut routing, 48_000, 256, 0);
+    shared.post_seek(seek_beats);
+    begin_block(&shared, &mut routing, 48_000, 256, 256).transport
+}
+
 /// Plugin-delay-compensation arithmetic, pure so it has a direct unit
 /// test. `own_latency[i]` is track `i`'s instrument + chain latency,
 /// `order` a topological order of the routing graph, `out_edges[i]` the
@@ -1427,6 +1449,7 @@ fn mix_callback(
             base_sample: clock.base_sample,
             frame_count,
             wrap_at: clock.wrap_at,
+            loop_start: clock.loop_start,
             tempo: clock.tempo64,
             sample_rate: clock.sr64,
         },
@@ -1724,25 +1747,43 @@ fn render_metronome(
         is_playing,
         tempo64,
         sr64,
-        effective_base,
-        song_pos_beats,
+        base_sample,
+        wrap_at,
+        loop_start,
         ..
     } = *clock;
-    // The metronome: find at most one beat trigger for this block (a
-    // count-in bar takes priority over ordinary per-beat clicking while
-    // playing -- `playing` stays false throughout a count-in, so the two
-    // never actually overlap), then render one continuous pass over the
-    // whole block so a click still ringing from a previous block (with
-    // or without a new trigger landing in this one) carries through
-    // cleanly instead of getting silently dropped.
-    let mut metronome_trigger: Option<(usize, bool)> = None;
+    // Rendered in one pass from frame 0: up to each click (in block order),
+    // then the click is (re)started, then on to the block's end, so a click
+    // still ringing from a previous block carries through. A count-in bar
+    // takes priority over clicking while playing (`playing` stays false
+    // throughout a count-in, so the two never actually overlap).
+    let mut rendered = 0;
+    let mut on_click = |offset: usize, accent: bool| {
+        render_click(
+            metronome,
+            output,
+            out_channels,
+            sample_rate,
+            rendered,
+            offset,
+        );
+        rendered = offset;
+        metronome.trigger(accent, sample_rate);
+    };
     let count_in_left = count_in_target_samples.load(Ordering::Relaxed);
     if count_in_left > 0 {
         let elapsed_before = count_in_elapsed_samples.load(Ordering::Relaxed);
         let elapsed_after = (elapsed_before + frame_count as u32).min(count_in_left);
         // One bar counted from the count-in's own start (not the song's
         // playhead): its first unit is the accented downbeat.
-        metronome_trigger = count_in_click(meter, tempo64, sr64, elapsed_before, elapsed_after);
+        count_in_clicks(
+            meter,
+            tempo64,
+            sr64,
+            elapsed_before,
+            elapsed_after,
+            &mut on_click,
+        );
         if elapsed_after >= count_in_left {
             count_in_target_samples.store(0, Ordering::Relaxed);
             count_in_elapsed_samples.store(0, Ordering::Relaxed);
@@ -1751,25 +1792,43 @@ fn render_metronome(
             count_in_elapsed_samples.store(elapsed_after, Ordering::Relaxed);
         }
     } else if is_playing && metronome_enabled.load(Ordering::Relaxed) {
-        metronome_trigger = playing_click(
+        // Song-time beat units on each side of a loop wrap.
+        block_clicks(
             meter,
             tempo64,
             sr64,
-            song_pos_beats,
-            effective_base,
+            base_sample,
             frame_count,
+            wrap_at,
+            loop_start,
+            &mut on_click,
         );
     }
-    if metronome_trigger.is_some() || metronome.remaining > 0 {
-        for frame in 0..frame_count {
-            if let Some((offset, accent)) = metronome_trigger {
-                if frame == offset {
-                    metronome.trigger(accent, sample_rate);
-                }
-            }
-            let s = metronome.next_sample(sample_rate);
-            mix_preview_frame(output, out_channels, frame, s, s);
+    render_click(
+        metronome,
+        output,
+        out_channels,
+        sample_rate,
+        rendered,
+        frame_count,
+    );
+}
+
+/// Mixes whatever click is ringing into frames `from..to` of `output`.
+fn render_click(
+    metronome: &mut Metronome,
+    output: &mut [f32],
+    out_channels: usize,
+    sample_rate: u32,
+    from: usize,
+    to: usize,
+) {
+    for frame in from..to {
+        if metronome.remaining == 0 {
+            return;
         }
+        let s = metronome.next_sample(sample_rate);
+        mix_preview_frame(output, out_channels, frame, s, s);
     }
 }
 
