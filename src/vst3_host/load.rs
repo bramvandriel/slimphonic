@@ -91,32 +91,10 @@ pub(super) unsafe fn load_vst3(
     saved_state: Option<&Vst3SavedState>,
     input: BusKind,
 ) -> Result<LoadedVst3, String> {
-    let lib = Arc::new(LeakedLibrary::new(
-        open_library_eager(&info.so_path).map_err(|e| e.to_string())?,
-    ));
-    crate::plugin_library::note_kept_open(&info.so_path);
-    let module_entry: libloading::os::unix::Symbol<ModuleEntryFn> =
-        lib.get(b"ModuleEntry\0").map_err(|e| e.to_string())?;
-    let get_factory: libloading::os::unix::Symbol<GetPluginFactoryFn> =
-        lib.get(b"GetPluginFactory\0").map_err(|e| e.to_string())?;
-    // `ModuleEntry` needs a raw handle for this module; `dlopen` on an
-    // already-open path is refcounted, so a second short-lived `Library`
-    // supplies one without consuming `lib`.
-    let handle_probe = open_library_eager(&info.so_path).map_err(|e| e.to_string())?;
-    let raw = handle_probe.into_raw();
-    if !(module_entry)(raw) {
-        let _ = libloading::os::unix::Library::from_raw(raw);
-        return Err("ModuleEntry failed".to_string());
-    }
-    let _ = libloading::os::unix::Library::from_raw(raw); // balance the refcount
-
-    let factory_ptr = (get_factory)();
-    if factory_ptr.is_null() {
-        return Err("GetPluginFactory returned null".to_string());
-    }
+    let module = super::module::open_module(&info.so_path)?;
     load_from_factory(
-        lib,
-        factory_ptr as *mut c_void,
+        Arc::new(module.lib),
+        module.factory,
         FactoryClass {
             name: &info.name,
             class_id: &info.class_id,

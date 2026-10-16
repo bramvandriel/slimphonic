@@ -467,6 +467,7 @@ impl SlimphonicApp {
             name: display_name.to_string(),
             is_instrument: true,
             sub_categories: String::new(),
+            replaces: Vec::new(),
         };
         match vst3_host::instantiate_instrument(
             &info,
@@ -804,6 +805,7 @@ impl SlimphonicApp {
                 name: display_name.clone(),
                 is_instrument: false,
                 sub_categories: String::new(),
+                replaces: Vec::new(),
             })),
         };
         let saved_state = match data {

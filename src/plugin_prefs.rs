@@ -291,6 +291,7 @@ mod tests {
             name: "Surge XT".into(),
             is_instrument: true,
             sub_categories: sub_categories.into(),
+            replaces: Vec::new(),
         }))
     }
 

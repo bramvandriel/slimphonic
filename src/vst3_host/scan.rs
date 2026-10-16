@@ -1,18 +1,39 @@
-//! Bundle search paths, the scan and the instrument probe.
+//! Bundle search paths, the scan and the instrument rule.
 
 use super::*;
 use crate::plugin_library::ScanSafety;
 
-/// `~/.vst3` then the system dirs; no `VST3_PATH` yet.
+/// The system folders after `~/.vst3`, the SDK's Linux list plus Debian's multiarch one.
+const SYSTEM_ROOTS: [&str; 3] = [
+    "/usr/lib/vst3",
+    "/usr/local/lib/vst3",
+    "/usr/lib/x86_64-linux-gnu/vst3",
+];
+
+/// `$VST3_PATH` (colon-separated) first, then `~/.vst3` and the system folders; each folder
+/// once. Unlike `$CLAP_PATH`, it adds folders and replaces none: installs go to `~/.vst3`.
 pub fn scan_roots() -> Vec<PathBuf> {
-    let mut paths = vec![
-        PathBuf::from("/usr/lib/vst3"),
-        PathBuf::from("/usr/lib/x86_64-linux-gnu/vst3"),
-    ];
-    if let Some(home) = std::env::var_os("HOME") {
-        paths.insert(0, PathBuf::from(home).join(".vst3"));
-    }
-    paths
+    roots_for(
+        std::env::var_os("VST3_PATH").as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+    )
+}
+
+/// `scan_roots` with its environment passed in. A relative `$VST3_PATH` entry is skipped
+/// (it would depend on the working directory).
+fn roots_for(vst3_path: Option<&std::ffi::OsStr>, home: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = vst3_path
+        .map(|p| {
+            std::env::split_paths(p)
+                .filter(|p| p.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default();
+    roots.extend(home.map(|h| h.join(".vst3")));
+    roots.extend(SYSTEM_ROOTS.iter().map(PathBuf::from));
+    let mut seen = std::collections::HashSet::new();
+    roots.retain(|r| seen.insert(r.clone()));
+    roots
 }
 
 /// One discovered VST3 class, enough to list and instantiate it.
@@ -21,19 +42,43 @@ pub struct Vst3PluginInfo {
     pub so_path: PathBuf,
     pub class_id: TUid,
     pub name: String,
-    /// Whether the class has an event input bus (VST3's "wants notes"
-    /// signal). Probed at scan time by briefly instantiating the
-    /// component; `SCAN_CACHE` keeps that affordable.
+    /// `is_instrument_class`: "Instrument" among the sub-categories, or, with none, an
+    /// event input bus.
     pub is_instrument: bool,
-    /// `PClassInfo2::subCategories` ("Instrument|Synth"): empty when the factory has no
-    /// `IPluginFactory2`. Read by `plugin_category::from_metadata`.
+    /// The `|`-separated sub-categories ("Instrument|Synth"), from `PClassInfo2`/`W` or a
+    /// moduleinfo's array; empty when the factory has no `IPluginFactory2`. Read by
+    /// `plugin_category::from_metadata`.
     pub sub_categories: String,
+    /// The class ids this class replaces (a moduleinfo's Compatibility), kept for a later
+    /// remap of projects saved with an older id; nothing reads it yet.
+    #[allow(dead_code)]
+    pub replaces: Vec<TUid>,
 }
 
-/// Every audio-module class under `scan_roots()`, cached for the process
-/// until `invalidate_scan_cache`: the `is_instrument` probe instantiates
-/// every class, by far the most expensive scan of the three formats, and
-/// the test suite builds dozens of short-lived `SlimphonicApp`s.
+/// The rule for listing a class under Instruments (Bram, 2026-10-13): its sub-categories
+/// name "Instrument"; only a class with none at all falls back to `has_event_input`. An
+/// effect with a MIDI input ("Fx|Pitch Shift" with an event bus, Graillon 3's VST3) stays an
+/// effect.
+pub(super) fn is_instrument_class(
+    sub_categories: &str,
+    has_event_input: impl FnOnce() -> bool,
+) -> bool {
+    if sub_categories.trim().is_empty() {
+        return has_event_input();
+    }
+    sub_categories
+        .split('|')
+        .any(|token| token.trim().eq_ignore_ascii_case("Instrument"))
+}
+
+/// `kVstAudioEffectClass`: the processor's class, effects and instruments alike; a
+/// controller class ("Component Controller Class") is never listed.
+pub(super) const AUDIO_MODULE_CLASS: &str = "Audio Module Class";
+
+/// Every audio-module class under `scan_roots()`, cached for the process until
+/// `invalidate_scan_cache` (in memory only, so a new classification rule needs no version):
+/// a bundle without a moduleinfo is loaded, the most expensive scan of the three formats,
+/// and the test suite builds dozens of short-lived `SlimphonicApp`s.
 static SCAN_CACHE: std::sync::Mutex<Option<Vec<Vst3PluginInfo>>> = std::sync::Mutex::new(None);
 
 /// Every class under `scan_roots()`, cached; the tests' scan (see the CLAP twin).
@@ -59,21 +104,39 @@ pub fn invalidate_scan_cache() {
     *SCAN_CACHE.lock_ignore_poison() = None;
 }
 
-/// Walks exactly `roots` (no cache, no environment). An unloadable
-/// bundle is skipped with one logged line.
+/// Walks exactly `roots` (no cache, no environment). A bundle with a usable moduleinfo is
+/// listed from it without loading anything; any other is loaded (`plugins_in_file`). An
+/// unloadable bundle is skipped with one logged line, and an unusable moduleinfo is logged
+/// once per scan with the rest (`LoadWarnings`). A quarantined (`safety.skip`) binary is
+/// skipped either way.
 pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<Vst3PluginInfo> {
     let mut found = Vec::new();
+    let mut warnings = crate::load_safety::LoadWarnings::default();
     for root in roots {
         let Ok(entries) = std::fs::read_dir(root) else {
             continue;
         };
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("vst3") {
+            let bundle = entry.path();
+            if bundle.extension().and_then(|e| e.to_str()) != Some("vst3") {
                 continue;
             }
-            for so_path in crate::plugin_library::bundle_binaries(&path, "so") {
-                match safety.load(&so_path, plugins_in_file) {
+            let binaries = crate::plugin_library::bundle_binaries(&bundle, "so");
+            // A moduleinfo describes the module; with several binaries it is unclear whose.
+            let described = binaries.len() == 1;
+            for so_path in &binaries {
+                let listed = safety.load(so_path, |so| {
+                    if described {
+                        match module_info::plugins_in_bundle(&bundle, so) {
+                            Ok(Some(plugins)) => return Ok(plugins),
+                            Ok(None) => {}
+                            Err(reason) => warnings
+                                .push(format!("{}: {reason}, loaded instead", bundle.display())),
+                        }
+                    }
+                    plugins_in_file(so)
+                });
+                match listed {
                     None => {}
                     Some(Ok(plugins)) => found.extend(plugins),
                     Some(Err(reason)) => {
@@ -82,6 +145,9 @@ pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<Vst3Plugi
                 }
             }
         }
+    }
+    if let Some(message) = warnings.into_status_message("VST3 scan") {
+        eprintln!("{message}");
     }
     found.sort_by_key(|p| p.name.to_lowercase());
     found
@@ -92,77 +158,77 @@ pub fn is_loaded(so_path: &std::path::Path) -> bool {
     crate::plugin_library::is_kept_open(so_path)
 }
 
-/// Every VST3 class exported by one bundle `.so`. Deliberately never
-/// closes the library afterwards (same policy as `LeakedLibrary`): an
-/// un-leaked load-then-close here produced intermittent test-suite
-/// segfaults inside third-party plugin code, exactly as
-/// `clap_host::plugins_in_file` did before its fix.
+/// Every audio-module class one bundle `.so` exports, by loading it (`module::open_module`;
+/// never closed again: an un-leaked load-then-close here produced intermittent test-suite
+/// segfaults inside third-party plugin code, as `clap_host::plugins_in_file` did before its
+/// fix). The web catalogue's probe runs this in its child, so it always loads.
 pub fn plugins_in_file(so_path: &std::path::Path) -> Result<Vec<Vst3PluginInfo>, String> {
-    let mut found = Vec::new();
     // Held for the whole scan; see `VST3_ENTRY_LOCK`.
     let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
     unsafe {
-        let lib = open_library_eager(so_path).map_err(|e| e.to_string())?;
-        let module_entry = lib
-            .get::<ModuleEntryFn>(b"ModuleEntry\0")
-            .map_err(|e| e.to_string())?;
-        // Must exist in a well-formed module, even though never called.
-        if lib.get::<ModuleExitFn>(b"ModuleExit\0").is_err() {
-            return Err("no ModuleExit symbol".into());
-        }
-        let get_factory = lib
-            .get::<GetPluginFactoryFn>(b"GetPluginFactory\0")
-            .map_err(|e| e.to_string())?;
-        let raw = lib.into_raw();
-        if !(module_entry)(raw) {
-            // Init failed: nothing was activated, so closing is safe.
-            let _ = libloading::os::unix::Library::from_raw(raw);
-            return Err("ModuleEntry failed".into());
-        }
-        crate::plugin_library::note_kept_open(so_path);
-        let factory_ptr = (get_factory)();
-        if !factory_ptr.is_null() {
-            let factory_obj = factory_ptr as *mut c_void;
-            let vtbl = &*(*(factory_ptr as *const *const IPluginFactoryVtbl));
-            let factory2 = query_factory2(vtbl, factory_obj);
-            let count = (vtbl.count_classes)(factory_obj);
-            for i in 0..count {
-                let mut info: PClassInfo = std::mem::zeroed();
-                if (vtbl.get_class_info)(factory_obj, i, &mut info) != K_RESULT_OK {
-                    continue;
-                }
-                let category = c_str_from_bytes(&info.category);
-                // "Audio Module Class" covers both effects and instruments.
-                if category == "Audio Module Class" {
-                    let is_instrument = class_has_event_input(vtbl, factory_obj, &info.cid);
-                    found.push(Vst3PluginInfo {
-                        so_path: so_path.to_path_buf(),
-                        class_id: info.cid,
-                        name: c_str_from_bytes(&info.name),
-                        is_instrument,
-                        sub_categories: factory2.map(|f| sub_categories(f, i)).unwrap_or_default(),
-                    });
-                }
-            }
-            if let Some(f) = factory2 {
-                release(f);
-            }
-        }
-        std::mem::forget(libloading::os::unix::Library::from_raw(raw));
+        let module = module::open_module(so_path)?;
+        Ok(classes_in_factory(so_path, module.factory))
     }
-    Ok(found)
 }
 
-/// The factory's `IPluginFactory2` face (a counted reference the caller releases), or `None`
-/// for a plain `IPluginFactory`.
-unsafe fn query_factory2(
-    vtbl: &IPluginFactoryVtbl,
+/// Upper bound on a factory's `countClasses`, a plugin-supplied count.
+const MAX_CLASSES: i32 = 1024;
+
+/// The factory's audio-module classes. Names and sub-categories from `PClassInfoW` when the
+/// factory has `IPluginFactory3`, else `PClassInfo2`, else the plain `PClassInfo` name.
+pub(super) unsafe fn classes_in_factory(
+    so_path: &std::path::Path,
     factory_obj: *mut c_void,
-) -> Option<*mut c_void> {
-    let mut obj: *mut c_void = std::ptr::null_mut();
-    ((vtbl.query_interface)(factory_obj, &IID_IPLUGIN_FACTORY2, &mut obj) == K_RESULT_OK
-        && !obj.is_null())
-    .then_some(obj)
+) -> Vec<Vst3PluginInfo> {
+    let vtbl = &*(*(factory_obj as *const *const IPluginFactoryVtbl));
+    let factory2 = qi(factory_obj, &IID_IPLUGIN_FACTORY2);
+    let factory3 = qi(factory_obj, &IID_IPLUGIN_FACTORY3);
+    let count = (vtbl.count_classes)(factory_obj).clamp(0, MAX_CLASSES);
+    let mut found = Vec::new();
+    for i in 0..count {
+        let mut info: PClassInfo = std::mem::zeroed();
+        if (vtbl.get_class_info)(factory_obj, i, &mut info) != K_RESULT_OK
+            || c_str_from_bytes(&info.category) != AUDIO_MODULE_CLASS
+        {
+            continue;
+        }
+        let ascii_name = c_str_from_bytes(&info.name);
+        let (name, sub_categories) = match factory3.and_then(|f| unicode_info(f, i)) {
+            Some((name, subs)) => (if name.is_empty() { ascii_name } else { name }, subs),
+            None => (
+                ascii_name,
+                factory2.map(|f| sub_categories(f, i)).unwrap_or_default(),
+            ),
+        };
+        let is_instrument = is_instrument_class(&sub_categories, || {
+            class_has_event_input(vtbl, factory_obj, &info.cid)
+        });
+        found.push(Vst3PluginInfo {
+            so_path: so_path.to_path_buf(),
+            class_id: info.cid,
+            name,
+            is_instrument,
+            sub_categories,
+            replaces: Vec::new(),
+        });
+    }
+    for face in [factory2, factory3].into_iter().flatten() {
+        release(face);
+    }
+    found
+}
+
+/// Class `index`'s name and sub-categories through `IPluginFactory3`; `None` when the call
+/// fails.
+unsafe fn unicode_info(factory3: *mut c_void, index: i32) -> Option<(String, String)> {
+    let vtbl = &*(*(factory3 as *const *const IPluginFactory3Vtbl));
+    let mut info: PClassInfoW = std::mem::zeroed();
+    ((vtbl.get_class_info_unicode)(factory3, index, &mut info) == K_RESULT_OK).then(|| {
+        (
+            char16_to_string(&info.name),
+            c_str_from_bytes(&info.sub_categories),
+        )
+    })
 }
 
 /// Class `index`'s sub-categories through `IPluginFactory2`; empty when the call fails.
@@ -221,24 +287,136 @@ mod scan_dirs_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `IPluginFactory2` on a real plugin: every installed VST3 instrument reports its
-    /// sub-categories (Surge XT: "Instrument|Synth"). Needs installed VST3 instruments.
+    /// Answer 6: the sub-categories decide; the event-bus probe only when there are none.
     #[test]
-    #[ignore = "needs installed VST3 instruments"]
-    fn installed_vst3_instruments_report_sub_categories() {
-        let instruments: Vec<_> = scan_plugins()
-            .into_iter()
-            .filter(|p| p.is_instrument)
-            .collect();
-        assert!(!instruments.is_empty(), "no VST3 instrument installed");
-        for p in &instruments {
-            eprintln!("{}: {:?}", p.name, p.sub_categories);
-            assert!(
-                p.sub_categories.split('|').any(|t| t == "Instrument"),
-                "{}: {:?}",
-                p.name,
-                p.sub_categories
-            );
+    fn classification_follows_the_sub_categories() {
+        let never = || -> bool { panic!("probed although the sub-categories decide") };
+        assert!(is_instrument_class("Instrument|Synth", never));
+        assert!(is_instrument_class("Fx|Instrument", never));
+        assert!(
+            !is_instrument_class("Fx|Pitch Shift", never),
+            "an effect with an event input"
+        );
+        assert!(
+            !is_instrument_class("Instrument Rack", never),
+            "a whole token only"
+        );
+        assert!(is_instrument_class("", || true));
+        assert!(!is_instrument_class("", || false));
+    }
+
+    /// `PClassInfoW`'s name and sub-categories when the factory has `IPluginFactory3`; the
+    /// controller class (which says "Instrument") is not listed.
+    #[test]
+    fn a_factory3_lists_its_audio_module_by_unicode_info() {
+        let factory = module::test_factory::new();
+        let so = std::path::Path::new("/x/Fake.so");
+        let found = unsafe { classes_in_factory(so, factory) };
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Wide Ünïcode");
+        assert_eq!(found[0].class_id, module::test_factory::EFFECT_CID);
+        assert_eq!(found[0].sub_categories, "Fx|Pitch Shift");
+        assert!(!found[0].is_instrument);
+    }
+
+    /// `$VST3_PATH` comes first, in its own order, then the defaults; nothing twice, no
+    /// relative entry.
+    #[test]
+    fn vst3_path_comes_before_the_defaults() {
+        let home = std::path::Path::new("/home/u");
+        let env = std::ffi::OsStr::new("/opt/b:relative:/opt/a:/home/u/.vst3:/opt/b");
+        let roots = roots_for(Some(env), Some(home));
+        let expected: Vec<PathBuf> = [
+            "/opt/b",
+            "/opt/a",
+            "/home/u/.vst3",
+            "/usr/lib/vst3",
+            "/usr/local/lib/vst3",
+            "/usr/lib/x86_64-linux-gnu/vst3",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(roots, expected);
+        assert_eq!(roots_for(None, Some(home)), expected[2..]);
+        assert_eq!(roots_for(None, None), expected[3..]);
+    }
+
+    /// Every installed bundle (Surge XT, ZL Equalizer 2, MT Power DrumKit 2; RipplerX,
+    /// Geonkick and Graillon 3 when installed): listed on the right side, and where a
+    /// moduleinfo exists, its listing equals what loading the module reports (class ids,
+    /// names, sub-categories, the instrument rule), which checks the CID byte order against
+    /// the factory's own.
+    #[test]
+    #[ignore = "needs installed VST3 plugins"]
+    fn live_installed_bundles_scan_and_classify() {
+        let expected: [(&str, bool); 7] = [
+            ("surge xt effects", false),
+            ("surge xt", true),
+            ("zl equalizer", false),
+            ("mt-powerdrumkit", true),
+            ("rippler", true),
+            ("geonkick", true),
+            ("graillon", false),
+        ];
+        let mut seen = Vec::new();
+        for root in scan_roots() {
+            let Ok(entries) = std::fs::read_dir(&root) else {
+                continue;
+            };
+            for bundle in entries.flatten().map(|e| e.path()) {
+                if bundle.extension().and_then(|e| e.to_str()) != Some("vst3") {
+                    continue;
+                }
+                let so = crate::plugin_library::bundle_binaries(&bundle, "so");
+                let [so] = &so[..] else { continue };
+                let described = module_info::plugins_in_bundle(&bundle, so).unwrap();
+                let loaded = plugins_in_file(so).unwrap();
+                let file = bundle.file_name().unwrap().to_string_lossy().to_lowercase();
+                let has_factory3 = unsafe {
+                    let _guard = VST3_ENTRY_LOCK.lock_ignore_poison();
+                    let module = module::open_module(so).unwrap();
+                    qi(module.factory, &IID_IPLUGIN_FACTORY3)
+                        .map(|f| release(f))
+                        .is_some()
+                };
+                eprintln!(
+                    "{file}: moduleinfo {}, IPluginFactory3 {has_factory3}; {:?}",
+                    if described.is_some() { "yes" } else { "no" },
+                    loaded
+                        .iter()
+                        .map(|p| (&p.name, &p.sub_categories, p.is_instrument))
+                        .collect::<Vec<_>>()
+                );
+                if let Some(described) = described {
+                    let key = |p: &Vst3PluginInfo| {
+                        (
+                            p.class_id,
+                            p.name.clone(),
+                            p.sub_categories.clone(),
+                            p.is_instrument,
+                        )
+                    };
+                    let mut a: Vec<_> = described.iter().map(key).collect();
+                    let mut b: Vec<_> = loaded.iter().map(key).collect();
+                    a.sort();
+                    b.sort();
+                    assert_eq!(a, b, "{file}: moduleinfo vs the factory");
+                }
+                if let Some((_, instrument)) = expected.iter().find(|(n, _)| file.starts_with(n)) {
+                    assert!(!loaded.is_empty(), "{file}: no class");
+                    for p in &loaded {
+                        assert_eq!(p.is_instrument, *instrument, "{file}: {}", p.name);
+                    }
+                    seen.push(file);
+                }
+            }
         }
+        assert!(
+            seen.iter().any(|f| f.starts_with("surge xt")),
+            "Surge XT not installed"
+        );
+        // The cached scan agrees with the per-bundle walk.
+        assert!(scan_plugins().iter().any(|p| p.is_instrument));
     }
 }

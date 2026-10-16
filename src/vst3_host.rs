@@ -24,7 +24,11 @@
 //!   offsets; channel pressure not yet (nothing in the app produces it).
 //!   JUCE's "MIDI CC" proxy parameters, and any other table target that
 //!   can't be automated, are hidden. A class is offered as an instrument
-//!   only if `scan_plugins` found an event input bus.
+//!   when its sub-categories say "Instrument" (`scan::is_instrument_class`;
+//!   an event input bus decides only for a class with none).
+//! - Scan and module (`scan.rs`, `module.rs`, `module_info.rs`): a bundle's
+//!   `moduleinfo.json` lists it without a load; `ModuleEntry` once per module,
+//!   `IPluginFactory3::setHostContext`, never `ModuleExit`.
 //! - GUI embedding (`IPlugView`, X11 XEmbed only) through `Vst3Gui` (see
 //!   its own doc comment) — the controller, view and every GUI-hosting
 //!   object live there, not on `Vst3Effect`/`Vst3Instrument` itself,
@@ -91,6 +95,8 @@ mod host_objects;
 mod instrument;
 mod load;
 mod midi_map;
+mod module;
+mod module_info;
 mod param_info;
 mod plugin_core;
 mod process_objects;

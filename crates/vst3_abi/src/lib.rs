@@ -81,7 +81,7 @@ pub struct FUnknownVtbl {
     pub release: unsafe extern "C" fn(this: *mut c_void) -> u32,
 }
 
-// IPluginFactory (`ipluginbase.h`); `2` follows below, `3` is not used.
+// IPluginFactory (`ipluginbase.h`); `2` and `3` follow below.
 
 pub const PFACTORY_VENDOR_SIZE: usize = 64;
 pub const PFACTORY_URL_SIZE: usize = 256;
@@ -153,6 +153,33 @@ pub struct PClassInfo2 {
 pub struct IPluginFactory2Vtbl {
     pub base: IPluginFactoryVtbl,
     pub get_class_info2: unsafe extern "C" fn(*mut c_void, i32, *mut PClassInfo2) -> TResult,
+}
+
+// IPluginFactory3 (`ipluginbase.h`): `IPluginFactory2` plus `getClassInfoUnicode` (the
+// UTF-16 `PClassInfoW`) and `setHostContext`.
+
+pub const IID_IPLUGIN_FACTORY3: TUid = tuid(0x4555A2AB, 0xC1234E57, 0x9B122910, 0x36878931);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PClassInfoW {
+    pub cid: TUid,
+    pub cardinality: i32,
+    pub category: [u8; PCLASS_CATEGORY_SIZE],
+    pub name: [Char16; PCLASS_NAME_SIZE],
+    pub class_flags: u32,
+    pub sub_categories: [u8; PCLASS_SUB_CATEGORIES_SIZE],
+    pub vendor: [Char16; PCLASS_VENDOR_SIZE],
+    pub version: [Char16; PCLASS_VERSION_SIZE],
+    pub sdk_version: [Char16; PCLASS_VERSION_SIZE],
+}
+
+/// `IPluginFactory2Vtbl`'s slots, then `getClassInfoUnicode` and `setHostContext`.
+#[repr(C)]
+pub struct IPluginFactory3Vtbl {
+    pub base: IPluginFactory2Vtbl,
+    pub get_class_info_unicode: unsafe extern "C" fn(*mut c_void, i32, *mut PClassInfoW) -> TResult,
+    pub set_host_context: unsafe extern "C" fn(*mut c_void, *mut c_void) -> TResult,
 }
 
 // IComponent (`ivstcomponent.h`): inherits `IPluginBase`
@@ -948,7 +975,8 @@ pub struct IInfoListener {
 // Module entry points (Linux-specific): a `.vst3` bundle's `.so` must
 // export these beside `GetPluginFactory`; the host calls `ModuleEntry`
 // right after `dlopen` and `ModuleExit` before `dlclose`, since Linux has
-// no DllMain-style hook.
+// no DllMain-style hook. (Slimphonic never `dlclose`s a module, so it
+// calls `ModuleEntry` once per module and `ModuleExit` never.)
 
 pub type ModuleEntryFn = unsafe extern "C" fn(shared_library_handle: *mut c_void) -> bool;
 pub type ModuleExitFn = unsafe extern "C" fn() -> bool;
@@ -975,6 +1003,22 @@ mod plugin_factory2_tests {
         assert_eq!(std::mem::offset_of!(PClassInfo2, sub_categories), 120);
         // FUnknown's three, the factory's four, then `getClassInfo2`.
         assert_eq!(std::mem::size_of::<IPluginFactory2Vtbl>(), 8 * 8);
+    }
+
+    #[test]
+    fn factory3_matches_the_header() {
+        // `DECLARE_CLASS_IID (IPluginFactory3, 0x4555A2AB, 0xC1234E57, 0x9B122910, 0x36878931)`.
+        assert_eq!(IID_IPLUGIN_FACTORY3[..4], [0x45, 0x55, 0xA2, 0xAB]);
+        assert_eq!(IID_IPLUGIN_FACTORY3[12..], [0x36, 0x87, 0x89, 0x31]);
+        // cid 16, cardinality 4, category 32, name 64 char16, classFlags 4, subCategories 128,
+        // then vendor, version and sdkVersion at 64 char16 each.
+        assert_eq!(std::mem::offset_of!(PClassInfoW, name), 52);
+        assert_eq!(std::mem::offset_of!(PClassInfoW, class_flags), 180);
+        assert_eq!(std::mem::offset_of!(PClassInfoW, sub_categories), 184);
+        assert_eq!(std::mem::offset_of!(PClassInfoW, vendor), 312);
+        assert_eq!(std::mem::size_of::<PClassInfoW>(), 696);
+        // `IPluginFactory2`'s eight, then the two.
+        assert_eq!(std::mem::size_of::<IPluginFactory3Vtbl>(), 10 * 8);
     }
 
     #[test]

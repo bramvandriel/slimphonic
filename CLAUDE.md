@@ -137,7 +137,8 @@ instead of SDK crates) exist specifically to keep that true.
     know which format backs a given slot.
   - **VST3** (`vst3_host.rs`, split into `vst3_host/`: `scan`, `load`,
     `plugin_core`, `process_objects`, `host_objects`, `gui`, `effect`,
-    `instrument`, `bus_layout`, `restart`, `midi_map`, `param_info`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses and latency, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, value text both ways, and an editor view (`IPlugView` with content-scale support, resizable or not, size constraints, a `resizeView` from inside `onSize`), loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
+    `instrument`, `bus_layout`, `restart`, `midi_map`, `param_info`, `module`,
+    `module_info`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses and latency, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, value text both ways, and an editor view (`IPlugView` with content-scale support, resizable or not, size constraints, a `resizeView` from inside `onSize`), loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
     wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
     with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
     trait line above it, the param delivery (`param_mirror.rs`) and the
@@ -158,7 +159,22 @@ instead of SDK crates) exist specifically to keep that true.
     sidechain source like CLAP's port) and event input 0 are activated,
     the rest switched off, and `process` gets a preallocated real buffer
     for every declared bus (inactive inputs silent and flagged, outputs
-    scratch). Bring-up
+    scratch). Scan (`vst3_host/scan.rs`): `$VST3_PATH` (colon-separated) before
+    `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` and the multiarch folder; a
+    bundle with a `moduleinfo.json` is listed from it without loading anything
+    (`module_info.rs`: JSON5 trailing commas and comments stripped outside strings,
+    1 MB cap, sub-categories as an array, Compatibility kept in `Vst3PluginInfo::
+    replaces` for a later remap; an unusable file is a `LoadWarnings` line on stderr and
+    the module is loaded instead), any other is loaded, names and sub-categories from
+    `PClassInfoW` (`IPluginFactory3`) else `PClassInfo2`. Only "Audio Module Class"
+    classes are listed (a controller class may also say "Instrument"), and a class is an
+    instrument when its sub-categories hold the "Instrument" token
+    (`is_instrument_class`; Bram 2026-10-13), the event-input probe only for a class with
+    none, so an effect with a MIDI input lists under Effects. Modules (`module.rs`, the
+    one opener for scan, probe and load): `ModuleEntry` once per module per process
+    (`plugin_library::enter_module_once`), then `IPluginFactory3::setHostContext` with a
+    host application kept for the process; `ModuleExit` never (a module is never
+    unloaded). The web catalogue's probe always loads (`plugins_in_file`). Bring-up
     (`load_from_factory`) follows the spec's order: component and
     controller `initialize`, the component handler installed and a split
     pair connected, then state (inside `PluginReadouts::
@@ -1315,7 +1331,7 @@ plugin library is opened through it, bound eagerly; CLAP and VST3 never
 unload one; `bundle_binaries` is the one answer to "the binary inside a
 `*.clap`/`*.vst3` bundle directory", the bundle root then
 `Contents/x86_64-linux/`, for both scans, the install probe and "is it
-loaded"), `plugin_run_loop.rs` (`RunLoop`, the timers and fds a hosted
+loaded"; `enter_module_once`, the set of VST3 modules whose `ModuleEntry` ran), `plugin_run_loop.rs` (`RunLoop`, the timers and fds a hosted
 plugin hooks into, both formats; see "Plugin hosting" above), `fd_waker.rs`
 (the process-wide thread that wakes the GUI for a ready fd),
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention
@@ -2016,8 +2032,8 @@ Letters are chronological. **Done** (`plans/done/`):
   VST3 sub-categories through `IPluginFactory2`, `Vst3PluginInfo::sub_categories`), Other.
   The user's override (K-C3): the row menu's Category submenu, saved as settings
   `plugin_categories` under the key of the row it was made on; "Use default" clears both of
-  the plugin's keys. Known limit: a VST3 effect with an event input lists as an instrument
-  (Other). The
+  the plugin's keys. A VST3 class is an instrument by its "Instrument" sub-category (V10,
+  2026-10-16), not by having an event input. The
   pickers stay flat. `web_try_again` and every other rescan go through `rescan_plugins`,
   which updates the Web tab's scanned ids.
 - **20261015. Musically correct time signatures** — Bram: "do a correct 6/8 and
@@ -2317,8 +2333,8 @@ Added the same evening: a `manual-link` entry
   active by default, and reads only an index of its 100 MB `d.bin` at load); not yet heard
   in the app. Graillon 3 (Auburn Sounds' free edition, 2026-10-12, not a pick): a direct,
   versioned zip from `www.auburnsounds.com`; its CLAP is an effect (`audio-effect`,
-  `pitch-correction`), but its VST3 has an event input, so the scan files that one under
-  Instruments; its MIDI-driven correction waits for MIDI into effects.
+  `pitch-correction`); its VST3 has an event input but, since V10 classifies by
+  sub-category, should list under Effects too (not installed here to check); its MIDI-driven correction waits for MIDI into effects.
 
 ## Established conventions
 

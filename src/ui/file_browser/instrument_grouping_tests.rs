@@ -43,6 +43,7 @@ fn app() -> SlimphonicApp {
             name: "Surge XT".into(),
             is_instrument: true,
             sub_categories: "Instrument|Synth".into(),
+            replaces: Vec::new(),
         })),
         clap(
             "Plain Fx",

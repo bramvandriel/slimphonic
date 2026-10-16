@@ -143,6 +143,7 @@ mod tests {
             name: "V".into(),
             is_instrument: false,
             sub_categories: String::new(),
+            replaces: Vec::new(),
         }));
         assert_eq!(
             vst3.key().to_string(),

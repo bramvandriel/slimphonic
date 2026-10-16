@@ -61,6 +61,32 @@ pub(crate) fn is_kept_open(path: &std::path::Path) -> bool {
     KEPT_OPEN.lock_ignore_poison().iter().any(|p| p == path)
 }
 
+/// Modules whose init entry point has run in this process (canonical paths). A VST3 module
+/// is entered once and never exited: it is never unloaded, and `ModuleEntry`/`ModuleExit`
+/// are a refcounted pair in the SDK's own Linux module, so a second entry would only raise a
+/// count no exit ever lowers. The same file under another path (a link) is one module, as
+/// `dlopen` sees it.
+static ENTERED_MODULES: std::sync::Mutex<Vec<std::path::PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Runs `entry` the first time `path`'s module is asked for and records it when it returns
+/// `true`; later calls return `true` without running it. A failed entry is not recorded, so
+/// the next open tries again. `entry` runs under the set's lock: one module is never entered
+/// twice at once.
+pub(crate) fn enter_module_once(path: &std::path::Path, entry: impl FnOnce() -> bool) -> bool {
+    use crate::lock::LockIgnorePoison;
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut entered = ENTERED_MODULES.lock_ignore_poison();
+    if entered.contains(&key) {
+        return true;
+    }
+    let ok = entry();
+    if ok {
+        entered.push(key);
+    }
+    ok
+}
+
 /// Whether `path` is one of `skip` or lies inside one (a `.vst3` bundle's binary), compared
 /// canonicalised where the file exists. The scans use it to leave out a quarantined library.
 fn is_skipped(path: &std::path::Path, skip: &[std::path::PathBuf]) -> bool {
@@ -145,6 +171,29 @@ pub(crate) fn bundle_binaries(bundle: &std::path::Path, ext: &str) -> Vec<std::p
 #[cfg(test)]
 mod bundle_tests {
     use super::*;
+
+    /// One entry per module however often it is opened; a failure is retried; a link to an
+    /// entered file is the same module.
+    #[test]
+    fn a_module_is_entered_once() {
+        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let file = tmp.path().join("m.so");
+        std::fs::write(&file, b"").unwrap();
+        let link = tmp.path().join("link.so");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let mut calls = 0;
+        assert!(!enter_module_once(&file, || {
+            calls += 1;
+            false
+        }));
+        for path in [&file, &file, &link] {
+            assert!(enter_module_once(path, || {
+                calls += 1;
+                true
+            }));
+        }
+        assert_eq!(calls, 2, "one failed entry, then one that held");
+    }
 
     fn touch(path: &std::path::Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

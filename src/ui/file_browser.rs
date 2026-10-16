@@ -3875,6 +3875,7 @@ mod effects_grouping_tests {
                 name: "Surge XT".into(),
                 is_instrument: true,
                 sub_categories: String::new(),
+                replaces: Vec::new(),
             })),
             AnyPluginInfo::Clap(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
                 plugin_id: "org.surge-synth-team.surge-xt".into(),

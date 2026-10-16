@@ -512,6 +512,7 @@ mod dedupe_tests {
             name: name.into(),
             is_instrument: true,
             sub_categories: String::new(),
+            replaces: Vec::new(),
         }))
     }
 
@@ -604,6 +605,7 @@ mod draggable_tests {
             name: name.into(),
             is_instrument: true,
             sub_categories: String::new(),
+            replaces: Vec::new(),
         }))
     }
 

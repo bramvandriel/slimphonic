@@ -1,0 +1,258 @@
+//! Opening a VST3 module, the one way the scan, the web catalogue's probe and every load
+//! reach a factory.
+//!
+//! The module rule: `ModuleEntry` runs once per module per process, right after the first
+//! `dlopen` (`plugin_library::enter_module_once`), and the factory's `IPluginFactory3`, when
+//! it has one, then gets `setHostContext` with a host application this process keeps, so the
+//! context lives as long as the module. `ModuleExit` is never called: a module is never
+//! unloaded (`LeakedLibrary`), and the SDK pairs the two around `dlclose`.
+
+use super::*;
+use libloading::os::unix::Library;
+
+/// An opened module: its library (never closed) and its factory.
+pub(super) struct Vst3Module {
+    pub(super) lib: LeakedLibrary,
+    pub(super) factory: *mut c_void,
+}
+
+/// Opens `so_path` (bound eagerly, never closed), enters it if this process hasn't yet, and
+/// returns its factory. The caller holds `VST3_ENTRY_LOCK`.
+pub(super) unsafe fn open_module(so_path: &std::path::Path) -> Result<Vst3Module, String> {
+    let lib = open_library_eager(so_path).map_err(|e| e.to_string())?;
+    let module_entry: ModuleEntryFn = *lib
+        .get::<ModuleEntryFn>(b"ModuleEntry\0")
+        .map_err(|e| e.to_string())?;
+    // Must exist in a well-formed module, even though never called.
+    if lib.get::<ModuleExitFn>(b"ModuleExit\0").is_err() {
+        return Err("no ModuleExit symbol".into());
+    }
+    let get_factory: GetPluginFactoryFn = *lib
+        .get::<GetPluginFactoryFn>(b"GetPluginFactory\0")
+        .map_err(|e| e.to_string())?;
+    let raw = lib.into_raw();
+    if !enter_module(so_path, raw, module_entry, get_factory) {
+        // Never entered: nothing was activated, so closing is safe.
+        drop(Library::from_raw(raw));
+        return Err("ModuleEntry failed".into());
+    }
+    let lib = LeakedLibrary::new(Library::from_raw(raw));
+    crate::plugin_library::note_kept_open(so_path);
+    let factory = get_factory() as *mut c_void;
+    if factory.is_null() {
+        return Err("GetPluginFactory returned null".into());
+    }
+    Ok(Vst3Module { lib, factory })
+}
+
+/// `ModuleEntry(handle)` the first time `so_path`'s module is opened, then the host context
+/// on its factory; `true` without a call when it was entered before.
+pub(super) unsafe fn enter_module(
+    so_path: &std::path::Path,
+    handle: *mut c_void,
+    module_entry: ModuleEntryFn,
+    get_factory: GetPluginFactoryFn,
+) -> bool {
+    crate::plugin_library::enter_module_once(so_path, || {
+        if !module_entry(handle) {
+            return false;
+        }
+        // This factory reference is the module's own, kept with the context it holds.
+        let factory = get_factory() as *mut c_void;
+        if !factory.is_null() {
+            set_host_context(factory, so_path);
+        }
+        true
+    })
+}
+
+/// `IPluginFactory3::setHostContext` with a new host application, both references kept for
+/// the rest of the process. A factory without `IPluginFactory3` gets none (the spec's
+/// fallback: each component's `initialize` still gets its own).
+unsafe fn set_host_context(factory: *mut c_void, so_path: &std::path::Path) {
+    let Some(factory3) = qi(factory, &IID_IPLUGIN_FACTORY3) else {
+        return;
+    };
+    let vtbl = &*(*(factory3 as *const *const IPluginFactory3Vtbl));
+    let name = so_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let host_app = super::host_objects::new_host_application_raw(&name);
+    if (vtbl.set_host_context)(factory3, host_app) != K_RESULT_OK {
+        eprintln!("VST3: {name} refused the factory's host context");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static ENTRIES: AtomicUsize = AtomicUsize::new(0);
+    static CONTEXTS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn counting_entry(_: *mut c_void) -> bool {
+        ENTRIES.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
+    unsafe extern "C" fn context_factory() -> *mut IPluginFactory {
+        test_factory::new_with_context_hook(|context| {
+            // The context is a real host application: it answers `IHostApplication`.
+            let host = qi(context, &IID_IHOST_APPLICATION).expect("a host application");
+            release(host);
+            CONTEXTS.fetch_add(1, Ordering::SeqCst);
+        }) as *mut IPluginFactory
+    }
+
+    /// Two instantiations of one module (scan, then load): one `ModuleEntry`, one context.
+    #[test]
+    fn module_entry_runs_once_per_module() {
+        let tmp = crate::web_catalog::tools_tests::TempDir::new();
+        let so = tmp.path().join("fake.so");
+        std::fs::write(&so, b"").unwrap();
+        for _ in 0..2 {
+            assert!(unsafe {
+                enter_module(&so, std::ptr::null_mut(), counting_entry, context_factory)
+            });
+        }
+        assert_eq!(ENTRIES.load(Ordering::SeqCst), 1);
+        assert_eq!(CONTEXTS.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// A fake `IPluginFactory3` with two classes for the module and scan tests: an effect whose
+/// sub-categories say "Fx" and whose controller class says "Instrument" (as RipplerX's
+/// does), with ASCII names that differ from the Unicode ones.
+#[cfg(test)]
+pub(super) mod test_factory {
+    use super::*;
+
+    #[repr(C)]
+    struct Fake {
+        vtbl: *const IPluginFactory3Vtbl,
+        on_context: fn(*mut c_void),
+    }
+
+    /// Leaked, like a module's factory.
+    pub(in crate::vst3_host) fn new_with_context_hook(on_context: fn(*mut c_void)) -> *mut c_void {
+        Box::into_raw(Box::new(Fake {
+            vtbl: &VTBL,
+            on_context,
+        })) as *mut c_void
+    }
+
+    pub(in crate::vst3_host) fn new() -> *mut c_void {
+        new_with_context_hook(|_| {})
+    }
+
+    pub(in crate::vst3_host) const EFFECT_CID: TUid = [7; 16];
+
+    unsafe extern "C" fn query(this: *mut c_void, iid: *const TUid, obj: *mut *mut c_void) -> i32 {
+        let iid = *iid;
+        if [
+            IID_FUNKNOWN,
+            IID_IPLUGIN_FACTORY,
+            IID_IPLUGIN_FACTORY2,
+            IID_IPLUGIN_FACTORY3,
+        ]
+        .contains(&iid)
+        {
+            *obj = this;
+            K_RESULT_OK
+        } else {
+            *obj = std::ptr::null_mut();
+            K_NO_INTERFACE
+        }
+    }
+    unsafe extern "C" fn refcount(_: *mut c_void) -> u32 {
+        1
+    }
+    unsafe extern "C" fn info(_: *mut c_void, _: *mut PFactoryInfo) -> TResult {
+        K_RESULT_OK
+    }
+    unsafe extern "C" fn count(_: *mut c_void) -> i32 {
+        2
+    }
+    fn fill(index: i32, cid: &mut TUid, category: &mut [u8]) -> bool {
+        let name: &[u8] = match index {
+            0 => b"Audio Module Class",
+            1 => b"Component Controller Class",
+            _ => return false,
+        };
+        *cid = if index == 0 { EFFECT_CID } else { [8; 16] };
+        category[..name.len()].copy_from_slice(name);
+        true
+    }
+    fn sub_categories(index: i32) -> &'static [u8] {
+        if index == 0 {
+            b"Fx|Pitch Shift"
+        } else {
+            b"Instrument"
+        }
+    }
+    unsafe extern "C" fn class_info(_: *mut c_void, index: i32, out: *mut PClassInfo) -> TResult {
+        let out = &mut *out;
+        if !fill(index, &mut out.cid, &mut out.category) {
+            return K_INVALID_ARGUMENT;
+        }
+        out.name[..5].copy_from_slice(b"Ascii");
+        K_RESULT_OK
+    }
+    unsafe extern "C" fn class_info2(_: *mut c_void, index: i32, out: *mut PClassInfo2) -> TResult {
+        let out = &mut *out;
+        if !fill(index, &mut out.cid, &mut out.category) {
+            return K_INVALID_ARGUMENT;
+        }
+        let sub = sub_categories(index);
+        out.sub_categories[..sub.len()].copy_from_slice(sub);
+        K_RESULT_OK
+    }
+    unsafe extern "C" fn class_info_w(
+        _: *mut c_void,
+        index: i32,
+        out: *mut PClassInfoW,
+    ) -> TResult {
+        let out = &mut *out;
+        if !fill(index, &mut out.cid, &mut out.category) {
+            return K_INVALID_ARGUMENT;
+        }
+        for (slot, unit) in out.name.iter_mut().zip("Wide Ünïcode".encode_utf16()) {
+            *slot = unit;
+        }
+        let sub = sub_categories(index);
+        out.sub_categories[..sub.len()].copy_from_slice(sub);
+        K_RESULT_OK
+    }
+    unsafe extern "C" fn create(
+        _: *mut c_void,
+        _: *const TUid,
+        _: *const TUid,
+        obj: *mut *mut c_void,
+    ) -> TResult {
+        *obj = std::ptr::null_mut();
+        K_NO_INTERFACE
+    }
+    unsafe extern "C" fn set_context(this: *mut c_void, context: *mut c_void) -> TResult {
+        ((*(this as *const Fake)).on_context)(context);
+        K_RESULT_OK
+    }
+
+    static VTBL: IPluginFactory3Vtbl = IPluginFactory3Vtbl {
+        base: IPluginFactory2Vtbl {
+            base: IPluginFactoryVtbl {
+                query_interface: query,
+                add_ref: refcount,
+                release: refcount,
+                get_factory_info: info,
+                count_classes: count,
+                get_class_info: class_info,
+                create_instance: create,
+            },
+            get_class_info2: class_info2,
+        },
+        get_class_info_unicode: class_info_w,
+        set_host_context: set_context,
+    };
+}
