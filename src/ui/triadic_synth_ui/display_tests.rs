@@ -74,6 +74,8 @@ struct Harness {
     ctx: egui::Context,
     time: f64,
     undo: ParamUndo,
+    /// Whether the editor window has the focus, as the host reports it.
+    focused: bool,
 }
 
 impl Harness {
@@ -94,6 +96,7 @@ impl Harness {
             ctx: crate::fonts::context(),
             time: 0.0,
             undo,
+            focused: true,
         }
     }
 
@@ -103,8 +106,13 @@ impl Harness {
 
     fn input(&mut self, events: Vec<egui::Event>) -> egui::RawInput {
         self.time += FRAME_SECS;
+        let viewport = egui::ViewportInfo {
+            focused: Some(self.focused),
+            ..Default::default()
+        };
         egui::RawInput {
             events,
+            viewports: std::iter::once((egui::ViewportId::ROOT, viewport)).collect(),
             time: Some(self.time),
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -430,6 +438,116 @@ fn the_scope_advances_only_while_drawn_and_asks_for_frames_only_then() {
         still_delay > std::time::Duration::from_secs(1),
         "{still_delay:?}"
     );
+}
+
+/// The scope animates only while the editor window has the focus (Bram):
+/// focused it asks for frames at about 30 fps and advances; unfocused it
+/// asks for none (an immediate viewport would repaint the whole app with
+/// it) and its ring stays as it was, point for point; focused again it
+/// resumes with a frame's step, not the time it was away.
+#[test]
+fn the_scope_animates_only_while_the_editor_has_focus() {
+    let mut h = Harness::new();
+    h.control("Osc 1 Waveform").value.set(5.0 + 3.0); // Lorenz
+    let delay = |out: &egui::FullOutput| out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    for _ in 0..3 {
+        let out = h.frame(vec![]);
+        assert!(delay(&out) <= SCOPE_FRAME * 2, "focused: {:?}", delay(&out));
+    }
+    let snapshot = |h: &Harness| {
+        let cell = h.scope_cell(1);
+        let guard = cell.lock().unwrap();
+        let scope = guard.as_ref().expect("a chaos scope");
+        let ring: Vec<(u32, u32)> = scope
+            .ring
+            .iter()
+            .map(|(x, y)| (x.to_bits(), y.to_bits()))
+            .collect();
+        (scope.points_made(), ring)
+    };
+    h.focused = false;
+    let held = {
+        let out = h.frame(vec![]);
+        assert!(
+            delay(&out) > std::time::Duration::from_secs(1),
+            "{:?}",
+            delay(&out)
+        );
+        snapshot(&h)
+    };
+    for _ in 0..60 {
+        let out = h.frame(vec![]);
+        assert!(
+            delay(&out) > std::time::Duration::from_secs(1),
+            "unfocused, no frame asked for: {:?}",
+            delay(&out)
+        );
+    }
+    assert_eq!(snapshot(&h), held, "the ring moved while unfocused");
+    // A Freedom change while unfocused still draws the last frame.
+    h.control("Osc 1 Freedom").value.set(0.8);
+    h.frame(vec![]);
+    assert_eq!(snapshot(&h), held);
+
+    h.focused = true;
+    let out = h.frame(vec![]);
+    assert!(delay(&out) <= SCOPE_FRAME * 2, "{:?}", delay(&out));
+    h.frame(vec![]);
+    let per_frame = FRAME_SECS * scope::CYCLES_PER_SECOND * 48_000.0 / scope::REFERENCE_HZ / 3.0;
+    let resumed = snapshot(&h).0 - held.0;
+    assert!(
+        resumed > 0 && resumed as f64 <= per_frame + 1.0,
+        "one frame's step after two seconds away: {resumed}, a frame {per_frame:.1}"
+    );
+}
+
+/// The panes' shared sizes are measured on the panel's first frame and
+/// never again, and a fresh measurement in a smaller window with other
+/// values (chaos waveforms, a unison stack, FM, the wheel) gives the same
+/// sizes: they depend on which controls exist, not on values or room.
+#[test]
+fn the_layout_is_measured_once_and_never_depends_on_values_or_room() {
+    let mut h = Harness::new();
+    let measures = || LAYOUT_MEASURES.with(|n| n.get());
+    let before = measures();
+    for _ in 0..5 {
+        h.frame(vec![]);
+    }
+    assert_eq!(measures() - before, 1, "measured once");
+    let salt = Arc::as_ptr(&h.handle) as usize;
+    let id = egui::Id::new((salt, "triadic_layout", h.ctx.pixels_per_point().to_bits()));
+    let cached = h
+        .ctx
+        .data(|d| d.get_temp::<PanelLayout>(id))
+        .expect("cached in memory");
+
+    for (name, value) in [
+        ("Osc 1 Waveform", 5.0),
+        ("Osc 2 Waveform", 11.0),
+        ("Osc 3 Unison Voices", 7.0),
+        ("Mod Osc 1 -> Osc 2 Type", 1.0),
+        ("Mod Osc 1 -> Osc 2 Mod Wheel", 1.0),
+        ("Osc 1 Freedom", 1.0),
+    ] {
+        h.control(name).value.set(value);
+    }
+    let ctx = crate::fonts::context();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(300.0, 200.0),
+        )),
+        ..Default::default()
+    };
+    let mut fresh = None;
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            // The panel's own spacing, as it measures in.
+            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+            fresh = Some(measure_layout(ui, &h.handle, salt));
+        });
+    });
+    assert_eq!(fresh, Some(cached));
 }
 
 #[test]

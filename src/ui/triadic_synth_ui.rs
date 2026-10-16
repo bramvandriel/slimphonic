@@ -4,15 +4,13 @@
 //! scrollbar under it, the Freedom/skew scrollbar beside it), the
 //! Lvl/Pan/Step/Fine 2x2 knob matrix, a vertical separator,
 //! then that row's own "extra" section inline in the same pane: Osc 1
-//! and 2 get "Mod -> Osc 2"/"Mod -> Osc 3", Osc 3 gets Unison. This used
-//! to be a second column of its own (one Mod/Unison pane per row,
-//! `MOD_COLUMN_WIDTH` wide); merged into the Osc pane on request, since
-//! the two-column shape read as more separate concepts than it actually
-//! was. Right column, untouched by that merge: the Amp Envelope beside
-//! row 1 and one Filter pane spanning rows 2 and 3 (type pills, Cut/Res/
-//! Key, the cutoff Fade in/out rows, the LFO row, then the Voices cap
-//! set apart at the bottom, `voices_row`). Every pane uses
-//! `widgets::styled_pane`.
+//! and 2 get "Mod -> Osc 2"/"Mod -> Osc 3", Osc 3 gets Unison, in the
+//! same pane, since they belong to that oscillator. Right column: one
+//! Output pane with the Amp Envelope beside row 1 and the Filter under it
+//! (type pills, Cut/Res/Key, the cutoff Fade in/out rows, the LFO row,
+//! then the Voices cap set apart at the bottom, `voices_row`). Every pane
+//! uses `widgets::styled_pane`; their shared sizes are measured once per
+//! panel (`panel_layout`).
 
 use std::sync::Arc;
 
@@ -136,53 +134,12 @@ pub(crate) fn draw_triadic_synth_panel(
     let bar_rect = preset_bar(ui, &target, salt);
     ui.add_space(ROW_GAP);
 
-    // Every pane is forced to one shared height and one shared width,
-    // measured up front (invisible layout, zero paint). The Osc rows'
-    // own height/width both come from whichever of the two distinct
-    // "extra" sections (Mod, on rows 1-2; Unison, on row 3) makes for
-    // the taller/wider combined row — they must share one size even
-    // though their extra content differs in shape.
-    let block_side = osc_block_side(ui, c, salt.wrapping_add(BLOCK_PROBE_SALT));
-    let (osc_row_width, pane_height) = {
-        let mut mod_probe = invisible_probe(ui, "mod_probe");
-        let (mod_rect, ()) = styled_pane(&mut mod_probe, 0.0, None, |ui| {
-            osc_row_contents(ui, c, 1, salt.wrapping_add(OSC_MOD_PROBE_SALT), block_side);
-        });
-        let mut unison_probe = invisible_probe(ui, "unison_probe");
-        let (unison_rect, ()) = styled_pane(&mut unison_probe, 0.0, None, |ui| {
-            osc_row_contents(
-                ui,
-                c,
-                3,
-                salt.wrapping_add(OSC_UNISON_PROBE_SALT),
-                block_side,
-            );
-        });
-        let width = mod_rect.width().max(unison_rect.width());
-        // Unison's own height alone, not the taller of the two --
-        // requested live once the Mod/Unison merge and the name-strip
-        // move made the rows noticeably more compact and Unison stayed
-        // the taller of the two. `styled_pane` only ever treats its own
-        // `min_height` as a floor, never a clip, so if Mod's content
-        // ever needed more room than this on some future change, that
-        // row would just grow a little taller rather than losing
-        // anything.
-        let height = unison_rect.height();
-        (width, height)
-    };
-    let envelope_width = {
-        let mut probe = invisible_probe(ui, "probe");
-        let (rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
-            envelope_contents(
-                ui,
-                handle,
-                "Amp Envelope",
-                salt.wrapping_add(WIDTH_PROBE_SALT),
-            );
-        });
-        // The Amp Envelope's knob row sets the column's width.
-        rect.width()
-    };
+    let PanelLayout {
+        block_side,
+        osc_row_width,
+        pane_height,
+        envelope_width,
+    } = panel_layout(ui, handle, salt);
 
     let scroll_size = egui::ScrollArea::both()
         .show(ui, |ui| {
@@ -198,9 +155,8 @@ pub(crate) fn draw_triadic_synth_panel(
                 // gaps between the three Osc rows themselves -- this pane
                 // works on their combined output, not just another row.
                 ui.add_space(ROW_GAP);
-                // One merged pane now (used to be Envelope and Filter as
-                // two separate panes): same total height as the three Osc
-                // rows combined, including the two gaps between them.
+                // As tall as the three Osc rows combined, including the
+                // two gaps between them.
                 draw_output_box(
                     ui,
                     handle,
@@ -223,6 +179,88 @@ pub(crate) fn draw_triadic_synth_panel(
         scroll_size.x.max(bar_rect.width()),
         scroll_size.y + bar_rect.height() + ROW_GAP,
     )
+}
+
+/// The sizes every pane is forced to, measured in invisible passes of the
+/// real content (layout, zero paint): the display block's side, one
+/// shared width and height for the three Osc rows, and the Output
+/// column's width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PanelLayout {
+    block_side: f32,
+    osc_row_width: f32,
+    pane_height: f32,
+    envelope_width: f32,
+}
+
+/// The panel's `PanelLayout`, measured on its first frame and kept in
+/// egui's memory per instrument and display scale: it depends only on
+/// which controls exist and on the fonts, never on their values or the
+/// window's size (`the_layout_is_measured_once_and_never_depends_on_
+/// values_or_room`), so measuring it every frame was four invisible
+/// layout passes for nothing.
+fn panel_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize) -> PanelLayout {
+    let id = egui::Id::new((
+        salt,
+        "triadic_layout",
+        ui.ctx().pixels_per_point().to_bits(),
+    ));
+    if let Some(layout) = ui.ctx().data(|d| d.get_temp::<PanelLayout>(id)) {
+        return layout;
+    }
+    let layout = measure_layout(ui, handle, salt);
+    ui.ctx().data_mut(|d| d.insert_temp(id, layout));
+    layout
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `measure_layout` calls on this thread, for the caching test.
+    static LAYOUT_MEASURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Measures `PanelLayout`. The Osc rows' height and width both come from
+/// whichever of the two distinct "extra" sections (Mod, on rows 1-2;
+/// Unison, on row 3) makes for the taller/wider combined row: they share
+/// one size although their extra content differs in shape.
+fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize) -> PanelLayout {
+    #[cfg(test)]
+    LAYOUT_MEASURES.with(|n| n.set(n.get() + 1));
+    let c = &handle.controls;
+    let block_side = osc_block_side(ui, c, salt.wrapping_add(BLOCK_PROBE_SALT));
+    let mut mod_probe = invisible_probe(ui, "mod_probe");
+    let (mod_rect, ()) = styled_pane(&mut mod_probe, 0.0, None, |ui| {
+        osc_row_contents(ui, c, 1, salt.wrapping_add(OSC_MOD_PROBE_SALT), block_side);
+    });
+    let mut unison_probe = invisible_probe(ui, "unison_probe");
+    let (unison_rect, ()) = styled_pane(&mut unison_probe, 0.0, None, |ui| {
+        osc_row_contents(
+            ui,
+            c,
+            3,
+            salt.wrapping_add(OSC_UNISON_PROBE_SALT),
+            block_side,
+        );
+    });
+    let mut probe = invisible_probe(ui, "probe");
+    let (envelope_rect, ()) = styled_pane(&mut probe, 0.0, None, |ui| {
+        envelope_contents(
+            ui,
+            handle,
+            "Amp Envelope",
+            salt.wrapping_add(WIDTH_PROBE_SALT),
+        );
+    });
+    PanelLayout {
+        block_side,
+        osc_row_width: mod_rect.width().max(unison_rect.width()),
+        // Unison's own height, the taller of the two. `styled_pane` treats
+        // `min_height` as a floor, never a clip, so a taller Mod would
+        // only grow its row, never lose anything.
+        pane_height: unison_rect.height(),
+        // The Amp Envelope's knob row sets the column's width.
+        envelope_width: envelope_rect.width(),
+    }
 }
 
 /// The panel's non-linear knobs outside the amp envelope (which follows
@@ -254,9 +292,8 @@ pub(crate) fn measure_panel_size(
 /// The oscillator's own name, stacked one letter per line ("O"/"S"/"C"/
 /// its number) in the current font and the instrument's own accent
 /// color, in a narrow strip to the left of the row's waveform/knob/mod
-/// content -- replaces the old horizontal "Osc N" heading that used to
-/// sit above the whole row (moved on request, so the row reads as one
-/// wide strip rather than a heading-topped card).
+/// content, so the row reads as one wide strip rather than a
+/// heading-topped card.
 fn osc_name_chars(osc_num: usize) -> [char; 4] {
     [
         'O',
@@ -365,8 +402,8 @@ fn waveform_labels(waveform: &effects::EffectControl) -> &'static [&'static str]
 /// scrollbar under it (one step per waveform), the Freedom scrollbar on
 /// its right (0 at the bottom), which also sets the block off from the
 /// knobs. A chaos generator animates (`scope::ChaosScope`) and asks for
-/// frames at about 30 fps while drawn; a basic waveform is one static
-/// cycle. Returns the block's rect.
+/// frames at about 30 fps while drawn in the focused editor window, and
+/// holds its last frame otherwise; a basic waveform is one static cycle. Returns the block's rect.
 fn osc_display_block(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -430,12 +467,19 @@ fn osc_display_block(
         }
         OscShape::Chaos(kind) => {
             let cell = scope::scope_cell(ui.ctx(), egui::Id::new((salt, "scope", osc_num)));
-            let (now, predicted_dt) = ui.input(|i| (i.time, i.predicted_dt));
-            scope::with_chaos_scope(&cell, kind, skew, now, |scope| {
+            // Animated only while the editor window has the focus (Bram):
+            // an immediate viewport repaints its parent too, so a running
+            // scope would keep the whole app drawing at 30 fps. Unfocused,
+            // the last frame stays up and no frame is asked for.
+            let (now, predicted_dt, focused) =
+                ui.input(|i| (i.time, i.predicted_dt, i.viewport().focused == Some(true)));
+            scope::with_chaos_scope(&cell, kind, skew, focused.then_some(now), |scope| {
                 paint_phosphor_xy(&painter, rects.screen, &scope.ring, scope.gain, accent);
             });
-            ui.ctx()
-                .request_repaint_after(repaint_delay_for(SCOPE_FRAME, predicted_dt));
+            if focused {
+                ui.ctx()
+                    .request_repaint_after(repaint_delay_for(SCOPE_FRAME, predicted_dt));
+            }
         }
     }
     block
@@ -648,8 +692,8 @@ fn mod_type_grid(ui: &mut egui::Ui, control: &effects::EffectControl, cell: f32)
 }
 
 /// Osc 3's Unison (Voices/Detune/Width), the only place unison is
-/// user-adjustable -- inline inside oscillator 3's own row now (used to
-/// be a separate pane of its own, like Mod on rows 1-2).
+/// user-adjustable, inline in oscillator 3's own row (as Mod is in rows
+/// 1-2).
 fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
     ui.vertical(|ui| {
         ui.set_width(mod_unison_column_width(ui));
@@ -691,19 +735,18 @@ fn unison_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usi
 }
 
 /// The merged Output pane: Amp Envelope and Filter as two subsections of
-/// one card (used to be two separate panes) so the card itself reads as
-/// "this works on the combined output of all three Osc rows," per its
-/// own doubled left-hand gap from the Osc column (`draw_triadic_synth_
-/// panel`). `envelope_height` bounds the Envelope subsection to its own
-/// budget (an `allocate_ui_with_layout` child, same technique `styled_
-/// pane` itself uses to bound a whole pane) so its own `push_to_floor`
-/// lands at the Envelope subsection's own floor, not the merged card's
-/// -- without that bound, the Envelope's cluster would push almost all
-/// the way to the bottom of the whole (now much taller) card, leaving
-/// Filter almost no room. Filter gets whatever's left after the
-/// separator, unbounded like it always was, since it already ends in
-/// its own `push_to_floor` calls (`fade_row`'s knobs) that only need
-/// `ui`'s own remaining height, not a second nested budget.
+/// one card, so the card itself reads as "this works on the combined
+/// output of all three Osc rows," per its own doubled left-hand gap from
+/// the Osc column (`draw_triadic_synth_panel`). `envelope_height` bounds
+/// the Envelope subsection to its own budget (an `allocate_ui_with_
+/// layout` child, same technique `styled_pane` itself uses to bound a
+/// whole pane) so its own `push_to_floor` lands at the Envelope
+/// subsection's own floor, not the card's -- without that bound, the
+/// Envelope's cluster would push almost all the way to the bottom of the
+/// whole card, leaving Filter almost no room. Filter gets whatever's left
+/// after the separator, unbounded, since it already ends in its own
+/// `push_to_floor` calls (`fade_row`'s knobs) that only need `ui`'s own
+/// remaining height, not a second nested budget.
 fn draw_output_box(
     ui: &mut egui::Ui,
     handle: &Arc<InstrumentHandle>,
@@ -755,12 +798,8 @@ fn envelope_contents(
     ui.vertical(|ui| {
         let heading = pane_heading(ui, title);
         if let Some(indices) = adsr_indices(&handle.controls) {
-            // No more floor-push: that anchored the knobs to the bottom
-            // of a short, standalone Envelope pane so they lined up with
-            // an Osc row's own bottom-aligned knobs beside it. Now that
-            // Envelope sits above Filter in one taller merged pane
-            // instead, the knobs read more naturally right under the
-            // title, with the ordinary pane spacing between them.
+            // Right under the title, not pushed to a floor: the Envelope
+            // sits above the Filter in one tall pane.
             draw_adsr_knob_cluster(ui, handle, &indices, salt, AdsrLabels::Short, 1.0);
         }
         heading

@@ -158,6 +158,13 @@ impl ChaosScope {
         added
     }
 
+    /// Leaves the trace as it is, its last frame drawn still; the next
+    /// `advance` starts from its own time, so the trace resumes where it
+    /// stopped rather than catching up.
+    pub(super) fn hold(&mut self) {
+        self.last_time = None;
+    }
+
     fn run(&mut self, samples: usize) -> usize {
         let mut added = 0;
         for _ in 0..samples {
@@ -188,13 +195,14 @@ pub(super) fn scope_cell(ctx: &egui::Context, id: egui::Id) -> ScopeCell {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<ScopeCell>(id).clone())
 }
 
-/// Brings `cell`'s scope to `kind` (a new generator if it changed) and
-/// `now`, then hands it to `draw`.
+/// Brings `cell`'s scope to `kind` (a new generator if it changed) and,
+/// when `now` is given, to that time; `None` holds the trace still (see
+/// [`ChaosScope::hold`]). Then hands it to `draw`.
 pub(super) fn with_chaos_scope<R>(
     cell: &ScopeCell,
     kind: Kind,
     freedom: f32,
-    now: f64,
+    now: Option<f64>,
     draw: impl FnOnce(&ChaosScope) -> R,
 ) -> R {
     let mut guard = cell.lock_ignore_poison();
@@ -202,7 +210,12 @@ pub(super) fn with_chaos_scope<R>(
         *guard = Some(ChaosScope::new(kind, freedom));
     }
     let scope = guard.as_mut().expect("just made");
-    scope.advance(now, freedom);
+    match now {
+        Some(now) => {
+            scope.advance(now, freedom);
+        }
+        None => scope.hold(),
+    }
     draw(scope)
 }
 
