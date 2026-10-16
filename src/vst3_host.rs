@@ -1027,10 +1027,33 @@ mod surge_xt_hosting_tests {
         }
     }
 
+    /// Params whose value the plugin itself owns in a way a round trip
+    /// can't reproduce from what the host set, by plugin name; left out of
+    /// both the edit and the comparison in
+    /// `live_vst3_state_round_trip_reproduces_the_parameters`.
+    ///
+    /// Surge XT: an FX slot's "FX Type" resets that slot's "Param N" to the
+    /// type's defaults, and an empty slot's params are not saved at all, so
+    /// "FX ..." reads back whatever the type made of it. "Active Scene",
+    /// "Scene Mode" and "Polyphony Limit" are discrete but declare no
+    /// `stepCount`: the processor snaps them (0.81 -> 0.995 for scene B)
+    /// and saves the snapped value, while the controller keeps the host's.
+    /// Surge reports none of these back through output parameter changes.
+    fn plugin_owned_param(plugin: &str, param: &str) -> bool {
+        plugin.to_lowercase().contains("surge")
+            && (param.starts_with("FX ")
+                || matches!(param, "Active Scene" | "Scene Mode" | "Polyphony Limit"))
+    }
+
     /// V2b live: a plugin's saved state, loaded into a fresh instance,
     /// reproduces its parameters, and the controls start at those values
     /// with no override latched (the spec's lifecycle order: handler and
-    /// connection before the state, parameters read after it).
+    /// connection before the state, parameters read after it). The first
+    /// instance is synced the way the app's poll syncs it (host writes
+    /// pushed to the controller, processor reports adopted) before its
+    /// values are read: its controller never sees what the processor is
+    /// sent otherwise. Every param then round-trips exactly, apart from
+    /// `plugin_owned_param`'s.
     #[test]
     #[ignore = "needs RipplerX and/or Surge XT as VST3 instruments; run with --ignored"]
     fn live_vst3_state_round_trip_reproduces_the_parameters() {
@@ -1046,12 +1069,15 @@ mod surge_xt_hosting_tests {
             return;
         }
         for info in candidates {
+            let owned = |control: &EffectControl| plugin_owned_param(&info.name, &control.name());
             let (mut first, controls) =
                 instantiate_instrument(&info, 48_000, 512, None).expect("the first instance loads");
             // Move parameters to distinct values and let a rendered block
             // deliver them to the processor, so its state holds them.
             for (i, control) in controls.iter().enumerate().take(64) {
-                control.value.set(((i * 37) % 100) as f32 / 100.0);
+                if !owned(control) {
+                    control.value.set(((i * 37) % 100) as f32 / 100.0);
+                }
             }
             let transport = TransportInfo {
                 tempo_bpm: 120.0,
@@ -1065,12 +1091,18 @@ mod surge_xt_hosting_tests {
                 first.note_on(60, 100);
                 first.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
             }
-            let gui = first
+            let mut gui = first
                 .as_any_mut()
                 .downcast_mut::<Vst3Instrument>()
                 .expect("a VST3 instrument")
                 .take_gui_state()
                 .expect("a GUI half");
+            for _ in 0..2 {
+                for i in 0..controls.len() {
+                    gui.adopt_plugin_param_value(i, 1e-6);
+                }
+                first.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
+            }
             let saved = Vst3SavedState {
                 component: gui.get_component_state().expect("component state"),
                 controller: gui.get_controller_state(),
@@ -1087,7 +1119,7 @@ mod surge_xt_hosting_tests {
                 .expect("a VST3 instrument")
                 .take_gui_state()
                 .expect("a GUI half");
-            let (mut moved, mut equal) = (0usize, 0usize);
+            let (mut moved, mut differ) = (0usize, Vec::new());
             for i in 0..restored.len() {
                 let live = second_gui
                     .live_param_value(i)
@@ -1104,18 +1136,30 @@ mod surge_xt_hosting_tests {
                     "{}: control {i} latched",
                     info.name
                 );
-                if expected[i].is_finite() && (expected[i] - 0.5).abs() > 0.01 {
+                if !owned(&restored[i])
+                    && expected[i].is_finite()
+                    && (expected[i] - 0.5).abs() > 0.01
+                {
                     moved += 1;
-                    if (expected[i] - live).abs() < 1e-3 {
-                        equal += 1;
+                    if (expected[i] - live).abs() >= 1e-3 {
+                        differ.push(format!(
+                            "{i} {:?}: {} -> {live}",
+                            restored[i].name(),
+                            expected[i]
+                        ));
                     }
                 }
             }
-            eprintln!("{}: {equal} of {moved} moved params reproduced", info.name);
+            eprintln!(
+                "{}: {} of {moved} moved params differ",
+                info.name,
+                differ.len()
+            );
             assert!(moved > 0, "{}: nothing moved to check", info.name);
             assert!(
-                equal * 100 >= moved * 95,
-                "{}: only {equal} of {moved} params reproduced",
+                differ.is_empty(),
+                "{}: params not reproduced (if the plugin owns them, list them in \
+                 plugin_owned_param): {differ:#?}",
                 info.name
             );
             drop(gui);
