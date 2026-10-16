@@ -1,0 +1,585 @@
+//! Rendering a block: what its params set, worked out once
+//! ([`BlockSettings`]), the LFO and its per-frame ratios, then each
+//! sounding voice frame by frame: its oscillators (a basic waveform,
+//! unison and cross-mod included, or a chaos generator), the filter, the
+//! envelope and tremolo, and a steal's fade-out.
+
+use chaos_osc::{ChaosOsc, Kind};
+use envelope::{AdsrParams, Envelope};
+
+use crate::dsp::{self, pan_gains, pow2, FadeSettings, NoiseState, Shape, Skew};
+use crate::params::*;
+use crate::voice::Voice;
+use crate::{AudioState, MAX_BLOCK_FRAMES};
+
+/// The MIDI default absent an RPN range message, which every keyboard
+/// assumes.
+const PITCH_BEND_RANGE_SEMITONES: f64 = 2.0;
+/// Cycles of extra phase an FM Amount of 100 % adds: picked to span
+/// barely-there to clangorous.
+pub(crate) const FM_MOD_INDEX: f64 = 4.0;
+/// -6 dB on the finished mix: several unison voices or oscillators at
+/// once otherwise clip the master bus far too easily.
+#[allow(clippy::excessive_precision)]
+pub(crate) const OUTPUT_TRIM: f32 = 0.501_187_233_627_272_2; // 10^(-6/20)
+/// A chaos generator leaves at about `chaos_osc::TARGET_RMS` per channel;
+/// this lifts it to a full-scale sine's RMS, so it sounds as loud.
+const CHAOS_GAIN: f64 = std::f64::consts::FRAC_1_SQRT_2 / chaos_osc::TARGET_RMS;
+/// FM into a chaos target: octaves of pitch bend per cycle of the phase
+/// offset a basic target would get (4 cycles at full Amount: +/-2 octaves).
+pub(crate) const CHAOS_FM_OCTAVES_PER_CYCLE: f64 = 0.5;
+
+/// Everything only a param changes, once per block, for every voice.
+/// Unison voice k of n takes its detune and side from
+/// `dsp::unison_voice`; one voice is exactly the oscillator's own tune and
+/// pan, with no loudness penalty.
+pub(crate) struct BlockSettings {
+    adsr: AdsrParams,
+    fade: FadeSettings,
+    sr: f64,
+    dt: f32,
+    steal_frames: f32,
+    filter_type: i32,
+    filter_q: f64,
+    filter_keytrack_amt: f64,
+    lfo_amp_depth_frac: f64,
+    /// The vibrato and cutoff ratios for frames past the LFO buffer.
+    vibrato_rest: f64,
+    filter_lfo_rest: f64,
+    /// Per oscillator, its `dsp` waveform; a chaos oscillator's entry is
+    /// never read.
+    waveform: [i32; NUM_OSC],
+    shape: [Shape; NUM_OSC],
+    pub(crate) freedom: [f64; NUM_OSC],
+    pub(crate) chaos: [Option<Kind>; NUM_OSC],
+    chaos_pan: [(f64, f64); NUM_OSC],
+    osc_ratio: [f64; NUM_OSC],
+    unison_n: [usize; NUM_OSC],
+    unison_gain_scale: [f64; NUM_OSC],
+    unison_ratio: [[f64; MAX_UNISON]; NUM_OSC],
+    unison_gain_l: [[f64; MAX_UNISON]; NUM_OSC],
+    unison_gain_r: [[f64; MAX_UNISON]; NUM_OSC],
+    /// Cross-mod into each oscillator: Osc 1 is never a target, Osc 3
+    /// never a source.
+    mod_type_into: [i32; NUM_OSC],
+    mod_amount_into: [f64; NUM_OSC],
+    osc_levels: [f64; NUM_OSC],
+    /// The target's unison voices each get their own detuned modulators
+    /// (see `AudioState::block_settings`).
+    stacked_mod: [bool; NUM_OSC],
+    /// A chaos oscillator is only run while it is heard or modulates.
+    pub(crate) chaos_needed: [bool; NUM_OSC],
+}
+
+impl BlockSettings {
+    /// The rate the block renders at (the default before `activate`).
+    pub(crate) fn sample_rate(&self) -> f64 {
+        self.sr
+    }
+}
+
+/// The current block's per-frame values: the LFO, and the ratios
+/// `AudioState::fill_frame_ratios` made of it.
+struct Frames<'a> {
+    lfo: &'a [f64],
+    vibrato: &'a [f64],
+    filter_lfo: &'a [f64],
+}
+
+impl AudioState {
+    /// Renders every sounding voice into `out_l`/`out_r` (overwritten).
+    pub(crate) fn render(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        let frame_count = out_l.len().min(out_r.len());
+        let (out_l, out_r) = (&mut out_l[..frame_count], &mut out_r[..frame_count]);
+        out_l.fill(0.0);
+        out_r.fill(0.0);
+        let lfo_frames = frame_count.min(MAX_BLOCK_FRAMES);
+        self.advance_lfo(lfo_frames);
+        let block = self.block_settings();
+        self.fill_frame_ratios(lfo_frames, &block);
+
+        let AudioState {
+            voices,
+            chaos_rng,
+            calibrations,
+            lfo_buf,
+            vibrato_buf,
+            filter_lfo_buf,
+            ..
+        } = self;
+        let frames = Frames {
+            lfo: &lfo_buf[..lfo_frames],
+            vibrato: &vibrato_buf[..lfo_frames],
+            filter_lfo: &filter_lfo_buf[..lfo_frames],
+        };
+        for voice in voices.iter_mut() {
+            if voice.env.is_idle() {
+                continue;
+            }
+            voice.ensure_generators(&block, chaos_rng, *calibrations);
+            voice.render(&block, &frames, out_l, out_r);
+        }
+
+        for s in out_l.iter_mut().chain(out_r.iter_mut()) {
+            *s *= OUTPUT_TRIM;
+        }
+    }
+
+    /// The LFO's value for each of the block's first `frames` frames.
+    /// Advanced once per output frame here, not per voice, or it would run
+    /// faster with every voice sounding.
+    fn advance_lfo(&mut self, frames: usize) {
+        let sr = self.sample_rate_or_default();
+        let lfo_rate = self.p[PARAM_LFO_RATE];
+        for value in &mut self.lfo_buf[..frames] {
+            *value = (self.lfo_phase * 2.0 * std::f64::consts::PI).sin();
+            self.lfo_phase += lfo_rate / sr;
+            if self.lfo_phase >= 1.0 {
+                self.lfo_phase -= 1.0;
+            }
+        }
+    }
+
+    /// The pitch ratio of vibrato and pitch bend (one for every
+    /// oscillator and unison voice, summed in semitones before one pow)
+    /// and the LFO's cutoff ratio, per frame rather than per voice-frame:
+    /// they depend on the frame alone. Filled only while a voice sounds,
+    /// the cutoff only with the filter on.
+    fn fill_frame_ratios(&mut self, frames: usize, block: &BlockSettings) {
+        if !self.voices.iter().any(|v| !v.env.is_idle()) {
+            return;
+        }
+        let depths = LfoDepths::new(self);
+        let lfo = &self.lfo_buf[..frames];
+        fill_lfo_ratios(
+            &mut self.vibrato_buf[..frames],
+            lfo,
+            depths.pitch_semitones,
+            |v| depths.vibrato_at(v),
+        );
+        if block.filter_type != dsp::FILTER_OFF {
+            fill_lfo_ratios(
+                &mut self.filter_lfo_buf[..frames],
+                lfo,
+                depths.filter_octaves,
+                |v| depths.filter_lfo_at(v),
+            );
+        }
+    }
+
+    /// This block's [`BlockSettings`]; remakes Noise's slope for an
+    /// oscillator whose Freedom moved.
+    fn block_settings(&mut self) -> BlockSettings {
+        let sr = self.sample_rate_or_default();
+        let p = &self.p;
+        // Read live every block, so a knob moved during a held note is
+        // heard at once.
+        let secs = |ms: f64| (ms / 1000.0) as f32;
+        let adsr = AdsrParams {
+            attack_secs: secs(p[PARAM_ATTACK]),
+            attack_tension: p[PARAM_ATTACK_TENSION] as f32,
+            hold_secs: secs(p[PARAM_HOLD]),
+            decay_secs: secs(p[PARAM_DECAY]),
+            decay_tension: p[PARAM_DECAY_TENSION] as f32,
+            sustain_level: p[PARAM_SUSTAIN] as f32,
+            release_secs: secs(p[PARAM_RELEASE]),
+            release_tension: p[PARAM_RELEASE_TENSION] as f32,
+        };
+        let depths = LfoDepths::new(self);
+
+        let freedom: [f64; NUM_OSC] = std::array::from_fn(|o| p[osc_freedom(o)]);
+        let wave: [OscWave; NUM_OSC] = std::array::from_fn(|o| osc_waveform(o, p[osc_wave(o)]));
+        for (o, slope) in self.noise_slope.iter_mut().enumerate() {
+            if wave[o] == OscWave::Basic(dsp::WAVE_NOISE) {
+                slope.update(freedom[o], sr);
+            }
+        }
+        let shape: [Shape; NUM_OSC] = std::array::from_fn(|o| Shape {
+            skew: Skew::new(freedom[o]),
+            slope: self.noise_slope[o],
+        });
+        let chaos: [Option<Kind>; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
+            OscWave::Chaos(kind) => Some(kind),
+            OscWave::Basic(_) => None,
+        });
+        let waveform: [i32; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
+            OscWave::Basic(w) => w,
+            OscWave::Chaos(_) => dsp::WAVE_SAW,
+        });
+        let unison_n: [usize; NUM_OSC] = std::array::from_fn(|o| self.unison_count(o));
+        let mut unison_ratio = [[0.0f64; MAX_UNISON]; NUM_OSC];
+        let mut unison_gain_l = [[0.0f64; MAX_UNISON]; NUM_OSC];
+        let mut unison_gain_r = [[0.0f64; MAX_UNISON]; NUM_OSC];
+        for o in 0..NUM_OSC {
+            let n = unison_n[o];
+            let detune = p[PARAM_UNISON_DETUNE];
+            let width = p[PARAM_UNISON_WIDTH];
+            for k in 0..n {
+                let (position, side) = dsp::unison_voice(n, k);
+                let voice_pan = if n > 1 {
+                    width / 100.0 * side
+                } else {
+                    p[osc_pan(o)]
+                };
+                unison_ratio[o][k] = pow2(detune * position / 1200.0);
+                (unison_gain_l[o][k], unison_gain_r[o][k]) = pan_gains(voice_pan);
+            }
+        }
+
+        // With its Mod Wheel switch on, a slot's Amount is scaled by the
+        // wheel (down mutes it).
+        let mod_type_into = [0, p[mod_type(0)] as i32, p[mod_type(1)] as i32];
+        let amount = |slot: usize| {
+            if p[mod_wheel_enabled(slot)] >= 0.5 {
+                p[mod_amount(slot)] * self.mod_wheel
+            } else {
+                p[mod_amount(slot)]
+            }
+        };
+        let mod_amount_into = [0.0, amount(0), amount(1)];
+        let osc_levels = [p[osc_level(0)], p[osc_level(1)], p[osc_level(2)]];
+        // A target reads its source's one-voice signal (`osc_raw`) while it
+        // and everything feeding it are single voices; once any of them is
+        // a stack, each target voice gets its own detuned modulators.
+        // A chaos generator has no detuned copies to hand a stack, so a
+        // target fed by one (directly or through Osc 2) reads the
+        // one-voice signal too.
+        let mut single_chain = [false; NUM_OSC];
+        let mut stacked_mod = [false; NUM_OSC];
+        let mut chaos_in_chain = [false; NUM_OSC];
+        for o in 0..NUM_OSC {
+            let fed_by_single = o > 0 && single_chain[o - 1];
+            let fed_by_chaos = o > 0 && mod_type_into[o] != 0 && chaos_in_chain[o - 1];
+            chaos_in_chain[o] = chaos[o].is_some() || fed_by_chaos;
+            single_chain[o] = unison_n[o] == 1 && (mod_type_into[o] == 0 || fed_by_single);
+            stacked_mod[o] = mod_type_into[o] != 0
+                && !(unison_n[o] == 1 && fed_by_single)
+                && !fed_by_chaos
+                && chaos[o].is_none();
+        }
+        let chaos_needed: [bool; NUM_OSC] = std::array::from_fn(|o| {
+            chaos[o].is_some()
+                && (osc_levels[o] > 0.0 || (o + 1 < NUM_OSC && mod_type_into[o + 1] != 0))
+        });
+
+        BlockSettings {
+            adsr,
+            fade: self.fade_settings(),
+            sr,
+            dt: 1.0f32 / sr as f32,
+            steal_frames: self.steal_frames() as f32,
+            filter_type: p[PARAM_FILTER_TYPE] as i32,
+            filter_q: 0.5 + (p[PARAM_FILTER_RESONANCE] / 100.0) * (8.0 - 0.5),
+            filter_keytrack_amt: p[PARAM_FILTER_KEYTRACK] / 100.0,
+            lfo_amp_depth_frac: p[PARAM_LFO_AMP_DEPTH] / 100.0,
+            vibrato_rest: depths.vibrato_at(0.0),
+            filter_lfo_rest: depths.filter_lfo_at(0.0),
+            waveform,
+            shape,
+            freedom,
+            chaos,
+            chaos_pan: std::array::from_fn(|o| pan_gains(p[osc_pan(o)])),
+            osc_ratio: std::array::from_fn(|o| self.osc_ratio(o)),
+            unison_n,
+            unison_gain_scale: std::array::from_fn(|o| 1.0 / (unison_n[o] as f64).sqrt()),
+            unison_ratio,
+            unison_gain_l,
+            unison_gain_r,
+            mod_type_into,
+            mod_amount_into,
+            osc_levels,
+            stacked_mod,
+            chaos_needed,
+        }
+    }
+}
+
+/// The LFO's depths on pitch and cutoff (100 % is ±50 cents of pitch, ±2
+/// octaves of cutoff), with the pitch bend that shares the pitch ratio.
+struct LfoDepths {
+    pitch_semitones: f64,
+    filter_octaves: f64,
+    bend_semitones: f64,
+}
+
+impl LfoDepths {
+    fn new(state: &AudioState) -> Self {
+        let p = &state.p;
+        Self {
+            pitch_semitones: (p[PARAM_LFO_PITCH_DEPTH] / 100.0) * (50.0 / 100.0),
+            filter_octaves: (p[PARAM_LFO_FILTER_DEPTH] / 100.0) * 2.0,
+            bend_semitones: state.pitch_bend * PITCH_BEND_RANGE_SEMITONES,
+        }
+    }
+
+    fn vibrato_at(&self, lfo_value: f64) -> f64 {
+        pow2((lfo_value * self.pitch_semitones + self.bend_semitones) / 12.0)
+    }
+
+    fn filter_lfo_at(&self, lfo_value: f64) -> f64 {
+        pow2(lfo_value * self.filter_octaves)
+    }
+}
+
+/// `at(lfo_value)` for every frame's LFO value into `ratios`. At `depth`
+/// 0 the LFO term is ±0 whatever the LFO does, so every frame gets
+/// `at(0.0)`'s bits and one call does.
+fn fill_lfo_ratios(ratios: &mut [f64], lfo: &[f64], depth: f64, at: impl Fn(f64) -> f64) {
+    if depth == 0.0 {
+        ratios.fill(at(0.0));
+    } else {
+        for (ratio, &lfo_value) in ratios.iter_mut().zip(lfo) {
+            *ratio = at(lfo_value);
+        }
+    }
+}
+
+impl Voice {
+    /// Renders this voice (sounding) into `out_l`/`out_r`, added in.
+    fn render(
+        &mut self,
+        block: &BlockSettings,
+        frames: &Frames,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        let freq = 440.0 * pow2((self.note as i32 - 69) as f64 / 12.0);
+        let chain = ModChain {
+            waveform: block.waveform,
+            shape: block.shape,
+            osc_dt: std::array::from_fn(|o| freq * block.osc_ratio[o] / block.sr),
+            kind: block.mod_type_into,
+            amount: block.mod_amount_into,
+        };
+        let keytrack_ratio = pow2((self.note as f64 - 60.0) / 12.0 * block.filter_keytrack_amt);
+        // A landed fade gives the same cutoff every frame of this block.
+        let landed_hz = if block.filter_type != dsp::FILTER_OFF {
+            self.fade.landed_hz(&block.fade)
+        } else {
+            None
+        };
+
+        for f in 0..out_l.len() {
+            if self.env.is_idle() {
+                break;
+            }
+            let level = self.env.advance(block.dt, &block.adsr);
+            let lfo_value = frames.lfo.get(f).copied().unwrap_or(0.0);
+            let vibrato_ratio = frames.vibrato.get(f).copied().unwrap_or(block.vibrato_rest);
+
+            let (mut sample_l, mut sample_r) = self.oscillators(block, &chain, freq, vibrato_ratio);
+
+            if block.filter_type != dsp::FILTER_OFF {
+                let fade_hz = match landed_hz {
+                    Some(hz) => {
+                        self.fade.advance(block.dt);
+                        hz
+                    }
+                    None => self.fade.next_hz(&block.fade, block.dt),
+                };
+                let filter_lfo = frames
+                    .filter_lfo
+                    .get(f)
+                    .copied()
+                    .unwrap_or(block.filter_lfo_rest);
+                let mut cutoff_hz = fade_hz * keytrack_ratio * filter_lfo;
+                if cutoff_hz < 20.0 {
+                    cutoff_hz = 20.0;
+                }
+                if cutoff_hz > block.sr * 0.49 {
+                    cutoff_hz = block.sr * 0.49;
+                }
+                let coefs = dsp::SvfCoefs::new(cutoff_hz, block.filter_q, block.sr);
+                let [filter_l, filter_r] = &mut self.filter;
+                sample_l = filter_l.process(block.filter_type, sample_l, &coefs);
+                sample_r = filter_r.process(block.filter_type, sample_r, &coefs);
+            }
+
+            // Tremolo: 1 at the LFO's peak, 1 - depth at its trough.
+            let lfo_unipolar = lfo_value * 0.5 + 0.5;
+            let amp_mod = (1.0 - block.lfo_amp_depth_frac * (1.0 - lfo_unipolar)) as f32;
+
+            let mut voice_l = sample_l * level * self.velocity * amp_mod;
+            let mut voice_r = sample_r * level * self.velocity * amp_mod;
+            if self.steal_left > 0 {
+                // Linear to silence; the last frame is 1/n, then idle.
+                let fade = (self.steal_left as f32 / block.steal_frames).min(1.0);
+                voice_l *= fade;
+                voice_r *= fade;
+                self.steal_left -= 1;
+                if self.steal_left == 0 {
+                    self.env = Envelope::default();
+                }
+            }
+            out_l[f] += voice_l;
+            out_r[f] += voice_r;
+        }
+        if self.env.is_idle() {
+            self.steal_left = 0;
+        }
+    }
+
+    /// One frame of the three oscillators, each at its Level and pan,
+    /// summed: (left, right), pre-filter.
+    fn oscillators(
+        &mut self,
+        block: &BlockSettings,
+        chain: &ModChain,
+        freq: f64,
+        vibrato_ratio: f64,
+    ) -> (f32, f32) {
+        let mut out = (0.0f32, 0.0f32);
+        // Each oscillator's mono, pre-Level, pre-pan signal: what the next
+        // oscillator's cross-mod reads while the chain is all single
+        // voices (`stacked_mod` otherwise).
+        let mut osc_raw = [0.0f32; NUM_OSC];
+        for o in 0..NUM_OSC {
+            let modulator = if o > 0 { osc_raw[o - 1] } else { 0.0 };
+            osc_raw[o] = if block.chaos[o].is_some() {
+                self.chaos_osc_sample(o, block, chain, modulator, freq, vibrato_ratio, &mut out)
+            } else {
+                self.basic_osc_sample(o, block, chain, modulator, vibrato_ratio, &mut out)
+            };
+        }
+        out
+    }
+
+    /// Chaos oscillator `o`'s frame, added to `out` at its Level and pan
+    /// (X left, Y right); returns its mid, (X + Y)/2, for the next
+    /// oscillator's cross-mod. 0 while its generator isn't run.
+    #[allow(clippy::too_many_arguments)]
+    fn chaos_osc_sample(
+        &mut self,
+        o: usize,
+        block: &BlockSettings,
+        chain: &ModChain,
+        modulator: f32,
+        freq: f64,
+        vibrato_ratio: f64,
+        out: &mut (f32, f32),
+    ) -> f32 {
+        let generator = match self.chaos.get_mut(o).and_then(Option::as_mut) {
+            Some(g) if block.chaos_needed[o] => g,
+            _ => return 0.0,
+        };
+        let (mut bend, mut am_rm_scale) = (0.0, 1.0);
+        if block.mod_type_into[o] != 0 {
+            (bend, am_rm_scale) = chain.terms(o, modulator);
+        }
+        let mut f0 = freq * block.osc_ratio[o] * vibrato_ratio;
+        if bend != 0.0 {
+            f0 *= (bend * CHAOS_FM_OCTAVES_PER_CYCLE).exp2();
+        }
+        generator.set_note(f0);
+        let (x, y) = generator.next();
+        let g = CHAOS_GAIN * am_rm_scale;
+        let (x, y) = (x as f64 * g, y as f64 * g);
+        let lvl = block.osc_levels[o];
+        if lvl > 0.0 {
+            out.0 += (x * lvl * block.chaos_pan[o].0) as f32;
+            out.1 += (y * lvl * block.chaos_pan[o].1) as f32;
+        }
+        (0.5 * (x + y)) as f32
+    }
+
+    /// Basic oscillator `o`'s frame, every unison voice of it, added to
+    /// `out` at its Level and each voice's pan; returns its mono sum for
+    /// the next oscillator's cross-mod.
+    fn basic_osc_sample(
+        &mut self,
+        o: usize,
+        block: &BlockSettings,
+        chain: &ModChain,
+        modulator: f32,
+        vibrato_ratio: f64,
+        out: &mut (f32, f32),
+    ) -> f32 {
+        let (mut phase_mod, mut am_rm_scale) = (0.0, 1.0);
+        let stacked = block.stacked_mod[o];
+        if block.mod_type_into[o] != 0 && !stacked {
+            (phase_mod, am_rm_scale) = chain.terms(o, modulator);
+        }
+        let lvl = block.osc_levels[o];
+        let gain_scale = block.unison_gain_scale[o] as f32;
+        let mut mono_sum = 0.0f32;
+        for k in 0..block.unison_n[o] {
+            if stacked {
+                let rate = block.unison_ratio[o][k] * vibrato_ratio;
+                let m = chain.stacked(o, &mut self.mod_phases[o][k], &mut self.mod_noise[k], rate);
+                (phase_mod, am_rm_scale) = chain.terms(o, m);
+            }
+            let voice_dt = chain.osc_dt[o] * block.unison_ratio[o][k] * vibrato_ratio;
+            // Noise is never stacked (Osc 3 has no Noise), so one slope
+            // state per oscillator serves.
+            let raw = chain.shape[o].sample(
+                chain.waveform[o],
+                self.phases[o][k] + phase_mod,
+                voice_dt,
+                &mut self.noise[o],
+            ) * am_rm_scale as f32;
+            mono_sum += raw * gain_scale;
+            if lvl > 0.0 {
+                let g = lvl as f32 * gain_scale;
+                out.0 += raw * g * block.unison_gain_l[o][k] as f32;
+                out.1 += raw * g * block.unison_gain_r[o][k] as f32;
+            }
+            self.phases[o][k] += voice_dt;
+        }
+        mono_sum
+    }
+}
+
+/// One voice's cross-mod settings for a block.
+struct ModChain {
+    waveform: [i32; NUM_OSC],
+    shape: [Shape; NUM_OSC],
+    osc_dt: [f64; NUM_OSC],
+    /// Per target oscillator (Osc 1's is always 0).
+    kind: [i32; NUM_OSC],
+    amount: [f64; NUM_OSC],
+}
+
+impl ModChain {
+    /// What modulator value `m` does to target `o`: (phase offset in
+    /// cycles, amplitude scale).
+    fn terms(&self, o: usize, m: f32) -> (f64, f64) {
+        match self.kind[o] {
+            MOD_FM => (FM_MOD_INDEX * self.amount[o] * m as f64, 1.0),
+            MOD_AM => (0.0, 1.0 + m as f64 * self.amount[o]),
+            MOD_RM => (0.0, m as f64 * self.amount[o]),
+            _ => (0.0, 1.0),
+        }
+    }
+
+    /// Target `o`'s modulator for one of its unison voices: its source
+    /// oscillator, itself modulated by Osc 1 when Osc 2 is the source,
+    /// both at the voice's `rate` (detune times vibrato), from that
+    /// voice's own `phases` (Osc 1, Osc 2), which it advances, and Noise
+    /// slope states.
+    fn stacked(
+        &self,
+        o: usize,
+        phases: &mut [f64; 2],
+        noise: &mut [NoiseState; 2],
+        rate: f64,
+    ) -> f32 {
+        let src = o - 1;
+        let (phase_mod, am_rm_scale) = if src > 0 && self.kind[src] != 0 {
+            let dt = self.osc_dt[0] * rate;
+            let m = self.shape[0].sample(self.waveform[0], phases[0], dt, &mut noise[0]);
+            phases[0] += dt;
+            self.terms(src, m)
+        } else {
+            (0.0, 1.0)
+        };
+        let dt = self.osc_dt[src] * rate;
+        let m = self.shape[src].sample(
+            self.waveform[src],
+            phases[src] + phase_mod,
+            dt,
+            &mut noise[src],
+        );
+        phases[src] += dt;
+        m * am_rm_scale as f32
+    }
+}

@@ -1,0 +1,219 @@
+//! The Triadic Synth's parameters: their ids, the one spec table every
+//! `params_*` function and the initial values read, and what a Waveform
+//! value plays.
+
+use chaos_osc::Kind;
+use clap_plugin_support::ParamSpec;
+
+use crate::dsp;
+
+/// The Voices param's maximum: what `clap.voice-info` calls the capacity.
+pub(crate) const MAX_VOICES: usize = 16;
+pub(crate) const NUM_OSC: usize = 3;
+/// Oscillators that can play a chaos generator: Osc 1 and 2.
+pub(crate) const NUM_CHAOS_OSC: usize = 2;
+/// Matches Unison Voices' max, so no param value can index past it.
+pub(crate) const MAX_UNISON: usize = 7;
+
+/// The Waveform param, tamest sound first: the five basic waveforms in
+/// this order on every oscillator, then on Osc 1 and 2 the chaos
+/// generators (`chaos_osc::Kind::ALL`, measured tamest first) and Noise
+/// last. Osc 3 (the unison oscillator) has the five only: unison on noise
+/// is no use.
+pub(crate) const BASIC_WAVES: [i32; 5] = [
+    dsp::WAVE_SINE,
+    dsp::WAVE_PYRAMID,
+    dsp::WAVE_BLOCK,
+    dsp::WAVE_SAW,
+    dsp::WAVE_SAW_BLOCK,
+];
+pub(crate) const FIRST_CHAOS_WAVE: usize = BASIC_WAVES.len();
+pub(crate) const NOISE_WAVE: usize = FIRST_CHAOS_WAVE + Kind::ALL.len();
+/// The Waveform values of Sine and Saw, for the tests.
+#[cfg(test)]
+pub(crate) const SINE_WAVE: f64 = 0.0;
+#[cfg(test)]
+pub(crate) const SAW_WAVE: f64 = DEFAULT_WAVE;
+/// The default, Saw: what a fresh instance always played.
+pub(crate) const DEFAULT_WAVE: f64 = 3.0;
+/// The one oscillator with unison (Osc 3); the others are single voices.
+pub(crate) const UNISON_OSC: usize = 2;
+
+/// What oscillator `o`'s Waveform `value` plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OscWave {
+    /// A `dsp` waveform id.
+    Basic(i32),
+    Chaos(Kind),
+}
+
+pub(crate) fn osc_waveform(o: usize, value: f64) -> OscWave {
+    let v = value.round().max(0.0) as usize;
+    if let Some(&w) = BASIC_WAVES.get(v) {
+        return OscWave::Basic(w);
+    }
+    if o == UNISON_OSC {
+        return OscWave::Basic(BASIC_WAVES[BASIC_WAVES.len() - 1]);
+    }
+    match Kind::ALL.get(v - FIRST_CHAOS_WAVE) {
+        Some(&kind) => OscWave::Chaos(kind),
+        None => OscWave::Basic(dsp::WAVE_NOISE),
+    }
+}
+
+pub(crate) const MOD_FM: i32 = 1;
+pub(crate) const MOD_AM: i32 = 2;
+pub(crate) const MOD_RM: i32 = 3;
+
+// Parameters. Ids are dense, in this order; a saved project stores them
+// by id. Only Osc 3 has unison params.
+
+pub(crate) const PARAM_OSC1_WAVE: usize = 0;
+pub(crate) const PARAM_OSC1_LEVEL: usize = 1;
+pub(crate) const PARAM_ATTACK: usize = 6;
+pub(crate) const PARAM_ATTACK_TENSION: usize = 7;
+pub(crate) const PARAM_HOLD: usize = 8;
+pub(crate) const PARAM_DECAY: usize = 9;
+pub(crate) const PARAM_DECAY_TENSION: usize = 10;
+pub(crate) const PARAM_SUSTAIN: usize = 11;
+pub(crate) const PARAM_RELEASE: usize = 12;
+pub(crate) const PARAM_RELEASE_TENSION: usize = 13;
+/// Coarse, Fine, Pan per oscillator.
+pub(crate) const PARAM_OSC1_COARSE: usize = 14;
+/// Osc 3's Unison Voices, Detune, Width.
+pub(crate) const PARAM_UNISON_VOICES: usize = 23;
+pub(crate) const PARAM_UNISON_DETUNE: usize = 24;
+pub(crate) const PARAM_UNISON_WIDTH: usize = 25;
+/// Type, Amount, Mod Wheel per slot (1 -> 2, then 2 -> 3).
+pub(crate) const PARAM_MOD1_TYPE: usize = 26;
+pub(crate) const PARAM_FILTER_TYPE: usize = 32;
+pub(crate) const PARAM_FILTER_CUTOFF: usize = 33;
+pub(crate) const PARAM_FILTER_RESONANCE: usize = 34;
+pub(crate) const PARAM_FILTER_KEYTRACK: usize = 35;
+pub(crate) const PARAM_FILTER_FADE_IN_TIME: usize = 36;
+pub(crate) const PARAM_FILTER_FADE_IN_SEMITONES: usize = 37;
+pub(crate) const PARAM_FILTER_FADE_OUT_TIME: usize = 38;
+pub(crate) const PARAM_FILTER_FADE_OUT_SEMITONES: usize = 39;
+pub(crate) const PARAM_LFO_RATE: usize = 40;
+pub(crate) const PARAM_LFO_PITCH_DEPTH: usize = 41;
+pub(crate) const PARAM_LFO_FILTER_DEPTH: usize = 42;
+pub(crate) const PARAM_LFO_AMP_DEPTH: usize = 43;
+/// Freedom per oscillator: the chaos generators' tuning, the basic five's
+/// skew, Noise's spectral slope (white, pink at 0.5, brown at 1).
+pub(crate) const PARAM_OSC1_FREEDOM: usize = 44;
+/// How many voices may sound at once (see the top of this file).
+pub(crate) const PARAM_VOICES: usize = 47;
+pub(crate) const PARAM_COUNT: usize = 48;
+
+pub(crate) const fn osc_wave(o: usize) -> usize {
+    PARAM_OSC1_WAVE + 2 * o
+}
+pub(crate) const fn osc_level(o: usize) -> usize {
+    PARAM_OSC1_LEVEL + 2 * o
+}
+pub(crate) const fn osc_coarse(o: usize) -> usize {
+    PARAM_OSC1_COARSE + 3 * o
+}
+pub(crate) const fn osc_fine(o: usize) -> usize {
+    PARAM_OSC1_COARSE + 3 * o + 1
+}
+pub(crate) const fn osc_pan(o: usize) -> usize {
+    PARAM_OSC1_COARSE + 3 * o + 2
+}
+pub(crate) const fn osc_freedom(o: usize) -> usize {
+    PARAM_OSC1_FREEDOM + o
+}
+pub(crate) const fn mod_type(slot: usize) -> usize {
+    PARAM_MOD1_TYPE + 3 * slot
+}
+pub(crate) const fn mod_amount(slot: usize) -> usize {
+    PARAM_MOD1_TYPE + 3 * slot + 1
+}
+pub(crate) const fn mod_wheel_enabled(slot: usize) -> usize {
+    PARAM_MOD1_TYPE + 3 * slot + 2
+}
+
+/// Attack/Decay/Release (and the fades) top out at 32 s and Hold at 4 s:
+/// the host's AHDSR knob drag curve is tuned against these maxima.
+pub(crate) const MAX_STAGE_MS: f64 = 32_000.0;
+/// Unison Detune is the outer voices' offset in cents. The default is
+/// Vital's (2 semitones x 20 % = 40 cents), its Width (100) Vital's Stereo
+/// Spread, so the two compare like for like at their defaults. A semitone
+/// at most: the JP-8000 reaches about +/-190 cents at full Detune, but the
+/// knob's useful range is well under 50.
+pub(crate) const MAX_DETUNE_CENTS: f64 = 100.0;
+pub(crate) const DEFAULT_DETUNE_CENTS: f64 = 40.0;
+
+/// One entry per parameter in id order, the single table every
+/// `params_*` function and the initial values read.
+pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
+    ParamSpec::new("Osc 1 Waveform", 0.0, NOISE_WAVE as f64, DEFAULT_WAVE).stepped(),
+    ParamSpec::new("Osc 1 Level", 0.0, 1.0, 1.0),
+    ParamSpec::new("Osc 2 Waveform", 0.0, NOISE_WAVE as f64, DEFAULT_WAVE).stepped(),
+    ParamSpec::new("Osc 2 Level", 0.0, 1.0, 0.0),
+    ParamSpec::new(
+        "Osc 3 Waveform",
+        0.0,
+        (BASIC_WAVES.len() - 1) as f64,
+        DEFAULT_WAVE,
+    )
+    .stepped(),
+    ParamSpec::new("Osc 3 Level", 0.0, 1.0, 0.0),
+    ParamSpec::new("Attack", 0.0, MAX_STAGE_MS, 5.0),
+    ParamSpec::new("Attack Tension", -1.0, 1.0, 0.0),
+    ParamSpec::new("Hold", 0.0, 4000.0, 0.0),
+    ParamSpec::new("Decay", 0.0, MAX_STAGE_MS, 150.0),
+    ParamSpec::new("Decay Tension", -1.0, 1.0, 0.0),
+    ParamSpec::new("Sustain", 0.0, 1.0, 0.7),
+    ParamSpec::new("Release", 0.0, MAX_STAGE_MS, 200.0),
+    ParamSpec::new("Release Tension", -1.0, 1.0, 0.0),
+    ParamSpec::new("Osc 1 Coarse", -24.0, 24.0, 0.0).stepped(),
+    ParamSpec::new("Osc 1 Fine", -100.0, 100.0, 0.0),
+    ParamSpec::new("Osc 1 Pan", -1.0, 1.0, 0.0),
+    ParamSpec::new("Osc 2 Coarse", -24.0, 24.0, 0.0).stepped(),
+    ParamSpec::new("Osc 2 Fine", -100.0, 100.0, 0.0),
+    ParamSpec::new("Osc 2 Pan", -1.0, 1.0, 0.0),
+    ParamSpec::new("Osc 3 Coarse", -24.0, 24.0, 0.0).stepped(),
+    ParamSpec::new("Osc 3 Fine", -100.0, 100.0, 0.0),
+    ParamSpec::new("Osc 3 Pan", -1.0, 1.0, 0.0),
+    // Unison defaults to one voice (off), with a detune and width ready
+    // so turning voices up sounds right at once.
+    ParamSpec::new("Osc 3 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),
+    ParamSpec::new(
+        "Osc 3 Unison Detune",
+        0.0,
+        MAX_DETUNE_CENTS,
+        DEFAULT_DETUNE_CENTS,
+    ),
+    ParamSpec::new("Osc 3 Unison Width", 0.0, 100.0, 100.0),
+    ParamSpec::new("Mod Osc 1 -> Osc 2 Type", 0.0, 3.0, 0.0).stepped(),
+    ParamSpec::new("Mod Osc 1 -> Osc 2 Amount", 0.0, 1.0, 0.0),
+    ParamSpec::new("Mod Osc 1 -> Osc 2 Mod Wheel", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Mod Osc 2 -> Osc 3 Type", 0.0, 3.0, 0.0).stepped(),
+    ParamSpec::new("Mod Osc 2 -> Osc 3 Amount", 0.0, 1.0, 0.0),
+    ParamSpec::new("Mod Osc 2 -> Osc 3 Mod Wheel", 0.0, 1.0, 0.0).stepped(),
+    // Off and fully open by default.
+    ParamSpec::new("Filter Type", 0.0, 3.0, 0.0).stepped(),
+    ParamSpec::new("Filter Cutoff", 20.0, 20_000.0, 20_000.0),
+    ParamSpec::new("Filter Resonance", 0.0, 100.0, 0.0),
+    ParamSpec::new("Filter Keytrack", 0.0, 100.0, 0.0),
+    // Fade semitones of 0 are no sweep; the times are nonzero so turning a
+    // distance is audible without also dialing a time.
+    ParamSpec::new("Filter Fade In Time", 0.0, MAX_STAGE_MS, 200.0),
+    ParamSpec::new("Filter Fade In Semitones", -48.0, 48.0, 0.0).stepped(),
+    ParamSpec::new("Filter Fade Out Time", 0.0, MAX_STAGE_MS, 200.0),
+    ParamSpec::new("Filter Fade Out Semitones", -48.0, 48.0, 0.0).stepped(),
+    ParamSpec::new("LFO Rate", 0.05, 20.0, 2.0),
+    ParamSpec::new("LFO Pitch Depth", 0.0, 100.0, 0.0),
+    ParamSpec::new("LFO Filter Depth", 0.0, 100.0, 0.0),
+    ParamSpec::new("LFO Amp Depth", 0.0, 100.0, 0.0),
+    ParamSpec::new("Osc 1 Freedom", 0.0, 1.0, 0.0),
+    ParamSpec::new("Osc 2 Freedom", 0.0, 1.0, 0.0),
+    ParamSpec::new("Osc 3 Freedom", 0.0, 1.0, 0.0),
+    ParamSpec::new("Voices", 1.0, MAX_VOICES as f64, MAX_VOICES as f64).stepped(),
+];
+
+/// The Voices param's value as a voice count, 1..=`MAX_VOICES`.
+pub(crate) fn voice_limit(value: f64) -> usize {
+    (value.round() as i64).clamp(1, MAX_VOICES as i64) as usize
+}

@@ -1,5 +1,6 @@
 use super::test_support::{Ev, EventList, TestSynth};
 use super::*;
+use chaos_osc::Kind;
 
 const FRAMES: usize = 256;
 

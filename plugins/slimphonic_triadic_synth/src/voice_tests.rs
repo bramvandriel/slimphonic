@@ -2,6 +2,7 @@
 
 use super::test_support::{Ev, EventList, TestSynth};
 use super::*;
+use envelope::Stage;
 
 const FRAMES: usize = 256;
 
