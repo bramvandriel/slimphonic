@@ -1202,7 +1202,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   maps (Hénon, logistic, standard map as 16-point per-cycle breakpoint
   waves, fresh iterates replacing points faster as freedom rises). All
   tuned within a cent at freedom 0 (tests); `examples/cpu.rs` and
-  `examples/wildness.rs` measure cost and wildness.
+  `examples/wildness.rs` measure cost and wildness. The app links it too
+  (built optimized in dev): the Triadic Synth panel's scopes animate the
+  same generators.
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct
@@ -1371,7 +1373,9 @@ top-view `canvas.rs`, its gestures in `top_view.rs`, the string
 Bands, Out; the scope is `widgets::dynamics::dynamics_scroll_scope`, which
 draws the audio tap's pre/post peaks over two seconds and the plugin's own
 applied gain from the gain-trace ring on `PluginReadouts`, 256 blocks of one
-packed atomic each), `triadic_synth_ui.rs`, `wummsgeber_ui.rs` — each dispatched by plugin
+packed atomic each), `triadic_synth_ui.rs` (with `triadic_synth_ui/scope.rs`: what
+an oscillator's display shows, `OscShape` per Waveform value and the live
+`ChaosScope`), `wummsgeber_ui.rs` — each dispatched by plugin
 id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
 and `effects_ui::BundledInstrumentKind` (a hosted third-party plugin,
 or `slimphonic_portable_gain`, falls back to a generic slider panel
@@ -1389,8 +1393,15 @@ above the main window while the app has the focus, `editor_window_level`,
 and stacks normally while another application does or a `confirm_modal`
 dialog shows), `widgets/` (the shared
 widgets, by kind: `knob`, `panes`, `popups`, `buttons`, `waveform`,
-`dynamics`, and `inline_rename`, the one in-place rename field every
-renamable thing uses), `icons.rs` (every glyph the UI draws as a named
+`dynamics`, `pill_scrollbar` (`control_pill_scrollbar`: a param-bound
+scrollbar, a pill in a black gutter, horizontal or vertical, stepped or
+continuous, editing through `commit_control_edit` like a knob, so it
+latches automation and is one param-undo step per gesture; not
+`timeline::draw_span_scrollbar`, which pans a view), `xy_scope` (the
+flat, rounded black scope screen, `PhosphorRing`'s fixed ring of points
+drawn as an XY trace fading with age, and a plain one-cycle trace), and
+`inline_rename`, the one in-place rename field every renamable thing
+uses), `icons.rs` (every glyph the UI draws as a named
 `&str` constant; two tests: each renders under `fonts::font_definitions()`,
 and no other file in `src/ui` spells one as a literal; plus
 `paint_metronome`, the top bar's painted click toggle, pendulum in the
@@ -1703,9 +1714,22 @@ Letters are chronological. **Done** (`plans/done/`):
   Rössler, Chua, Lorenz, Hénon, Logistic, Standard map) and Noise last.
   A chaos generator is one per voice, X left and Y right, Pan a balance,
   feeding cross-mod with its mid; Freedom is its tuned-to-free blend, and
-  a basic waveform's skew (0 bit-identical). The panel: a Freedom ("skew"
-  on Osc 3) knob per row and, on Osc 1 and 2, a waveform combo under the
-  icons, until the planned XY display.
+  a basic waveform's skew (0 bit-identical). The panel (C3): per
+  oscillator a display block as tall as the Unison column, the same
+  geometry in all three panes (`osc_block_side`, measured): a flat black
+  scope screen, the Waveform as a stepped pill scrollbar under it (13
+  entries on Osc 1 and 2, five on Osc 3; hover names the entry under the
+  pointer) and Freedom/skew as a continuous one on its right (0 at the
+  bottom); the waveform buttons, the combo and the Freedom knob are gone.
+  A chaos generator is drawn live (`triadic_synth_ui/scope.rs`'s
+  `ChaosScope`): the panel runs its own `chaos_osc` generator at A3 and
+  48 kHz, slowed to 3 cycles a second, every third sample into a
+  288-point phosphor ring (about four cycles) drawn as segments that fade
+  with age; it advances only while drawn (by wall time, at most 0.1 s a
+  step) and asks for frames at about 30 fps only then. A basic waveform
+  is one still cycle with its skew, Noise a still stretch tilted by it.
+  Measured (release, power-saver): the open panel 0.63 ms a frame with
+  two chaos displays, 0.58 with none (`bench_triadic_panel_frame`).
 - **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
   copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
 - **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient

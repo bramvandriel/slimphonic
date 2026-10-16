@@ -604,7 +604,7 @@ pub(crate) fn pill_button_look(
 
 /// [`pill_button_look`] with its label at `font_size` (the Triadic
 /// Synth's small "wheel" toggle). Selected: the accent fill with white
-/// text, as a selected waveform icon; hovered: the accent muted the way a
+/// text; hovered: the accent muted the way a
 /// track row is ([`crate::theme::muted_accent`]).
 pub(crate) fn pill_button_look_font(
     ui: &mut egui::Ui,

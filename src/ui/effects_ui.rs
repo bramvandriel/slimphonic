@@ -17,7 +17,7 @@ use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     adsr_cluster_format, adsr_indices, commit_control_edit, effect_slot_curve_strip,
     knob_control_ui, picker_popup, right_aligned_knob, tab_strip_styled, KnobFormat, KnobSize,
-    TabStyle, PILL_HEIGHT, TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
+    TabStyle, TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
@@ -1643,131 +1643,6 @@ fn plain_fold_icon(ui: &mut egui::Ui, openness: f32, response: &egui::Response) 
     }
     egui::collapsing_header::paint_default_icon(ui, openness, response);
     ui.visuals_mut().widgets = saved;
-}
-
-/// The bundled TriadicSynth's oscillator waveforms, in its own
-/// numbering.
-pub(crate) const WAVEFORM_ICONS: [(&str, u8); 6] = [
-    ("Saw", 0),
-    ("Sine", 1),
-    ("Pyramid", 2),
-    ("Block", 3),
-    ("SawBlk", 4),
-    ("Noise", 5),
-];
-
-/// One cycle of `waveform` at `phase` (0..1), just enough for an icon.
-fn waveform_shape(waveform: u8, phase: f32) -> f32 {
-    match waveform {
-        0 => 2.0 * phase - 1.0,
-        1 => (phase * std::f32::consts::TAU).sin(),
-        2 => {
-            if phase < 0.5 {
-                4.0 * phase - 1.0
-            } else {
-                3.0 - 4.0 * phase
-            }
-        }
-        3 => {
-            if phase < 0.5 {
-                1.0
-            } else {
-                -1.0
-            }
-        }
-        4 => {
-            // Ramp up, brief flat top, sharp drop, flat bottom -- the
-            // Saw/Block hybrid (`WAVE_SAW_BLOCK` in the plugin).
-            if phase < 0.4 {
-                -1.0 + 2.0 * (phase / 0.4)
-            } else if phase < 0.5 {
-                1.0
-            } else {
-                -1.0
-            }
-        }
-        _ => {
-            // A deterministic zigzag that only needs to look noisy.
-            let h = phase.to_bits().wrapping_mul(2654435761).rotate_left(13) ^ phase.to_bits();
-            ((h >> 8) & 0xFF) as f32 / 255.0 * 2.0 - 1.0
-        }
-    }
-}
-
-/// One waveform-shape icon button: a small hand-drawn plot of the shape,
-/// highlighted when it's the currently selected one. Click to select.
-pub(crate) fn waveform_icon_button(
-    ui: &mut egui::Ui,
-    waveform: u8,
-    selected: bool,
-) -> egui::Response {
-    // Height matches PILL_HEIGHT exactly (checked live: 20.0 == 20.0
-    // today) -- referencing the constant directly rather than a
-    // duplicated literal, so a future PILL_HEIGHT change can't silently
-    // put the two out of step again.
-    let size = egui::vec2(24.0, PILL_HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    let visuals = ui.visuals().clone();
-    // No border at all any more -- requested live once the panel
-    // background itself got noticeably lighter ("the slightly brighter
-    // panels enable us to remove the lines around the individual
-    // waveform buttons"): unselected is a black "display" (like the
-    // knob face's own solid-black fill), selected is a solid accent
-    // fill, and that contrast alone reads the button state without
-    // needing an outline.
-    let bg = if selected {
-        visuals.selection.bg_fill
-    } else {
-        egui::Color32::BLACK
-    };
-    // Selected: the fill itself is already the accent, so the trace
-    // reads white on top of it. Unselected: the trace stays accent-
-    // colored against the black display -- the "old oscilloscope
-    // screen" look.
-    let trace_color = if selected {
-        egui::Color32::WHITE
-    } else {
-        visuals.selection.bg_fill
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, 2.0, bg);
-    if waveform == 5 {
-        // Noise: independent vertical bars at erratic heights (a bar-
-        // chart/level-meter look), not one connected polyline -- the
-        // single-line version read as a drawn, smooth wave rather than
-        // noise once seen running. Reuses `waveform_shape`'s own
-        // deterministic noise arm for each bar's height, same vertical
-        // scale as every other waveform's plot.
-        const BARS: usize = 10;
-        for i in 0..BARS {
-            let phase = (i as f32 + 0.5) / BARS as f32;
-            let x = rect.left() + 3.0 + phase * (rect.width() - 6.0);
-            let y = waveform_shape(waveform, phase);
-            let y_center = rect.center().y;
-            let y_top = y_center - y * (rect.height() * 0.35);
-            painter.line_segment(
-                [egui::pos2(x, y_center), egui::pos2(x, y_top)],
-                egui::Stroke::new(1.3_f32, trace_color),
-            );
-        }
-    } else {
-        let n = 20;
-        let pts: Vec<egui::Pos2> = (0..=n)
-            .map(|i| {
-                let x = i as f32 / n as f32;
-                let y = waveform_shape(waveform, x);
-                egui::pos2(
-                    rect.left() + 3.0 + x * (rect.width() - 6.0),
-                    rect.center().y - y * (rect.height() * 0.35),
-                )
-            })
-            .collect();
-        painter.add(egui::Shape::line(
-            pts,
-            egui::Stroke::new(1.3_f32, trace_color),
-        ));
-    }
-    response
 }
 
 /// A bundled effect's default editor-window size, wrapper bar included.

@@ -1,6 +1,8 @@
 //! TriadicSynth's dedicated editor panel. Left column: one wider pane per
-//! oscillator (`draw_osc_row`/`osc_row_contents`) — the 2x3 waveform
-//! grid, the Lvl/Pan/Step/Fine 2x2 knob matrix, a vertical separator,
+//! oscillator (`draw_osc_row`/`osc_row_contents`) — the display block
+//! (`osc_display_block`: an XY scope of the waveform, the Waveform
+//! scrollbar under it, the Freedom/skew scrollbar beside it), the
+//! Lvl/Pan/Step/Fine 2x2 knob matrix, a vertical separator,
 //! then that row's own "extra" section inline in the same pane: Osc 1
 //! and 2 get "Mod -> Osc 2"/"Mod -> Osc 3", Osc 3 gets Unison. This used
 //! to be a second column of its own (one Mod/Unison pane per row,
@@ -17,12 +19,13 @@ use eframe::egui;
 
 use crate::effects::find_control as find;
 
-use super::effects_ui::WAVEFORM_ICONS;
+use super::effects_ui::repaint_delay_for;
 use super::panel_probe::{invisible_probe, measure_once, MEASURED_SIZE_SAFETY_MARGIN};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
-    adsr_indices, control_choice_pill, control_combo, control_pill_row, indexed_pills,
-    label_and_right_knobs, PillLook,
+    adsr_indices, control_choice_pill, control_pill_row, control_pill_scrollbar, indexed_pills,
+    label_and_right_knobs, paint_phosphor_xy, paint_trace, scope_screen, PillLook, ScrollAxis,
+    ScrollSteps, SCROLLBAR_THICKNESS,
 };
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
@@ -33,29 +36,10 @@ use super::widgets::{
 };
 use crate::{effects, parameters, InstrumentHandle};
 
-const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
-/// The Waveform param runs tamest first: these five (as their
-/// `waveform_icon_button` icons: Sine, Pyramid, Block, Saw, Saw-Block) on
-/// every oscillator, then on Osc 1 and 2 the chaos generators and Noise.
-const BASIC_WAVE_ICONS: [u8; 5] = [1, 2, 3, 0, 4];
-const NOISE_ICON: u8 = 5;
-/// The plugin's chaos generators, tamest first (`chaos_osc::Kind::ALL`).
-const CHAOS_WAVE_NAMES: [&str; 7] = [
-    "Duffing",
-    "Rössler",
-    "Chua",
-    "Lorenz",
-    "Hénon",
-    "Logistic",
-    "Standard map",
-];
+mod scope;
+use scope::{osc_shape, OscShape, StaticTrace, BASIC_LABELS, FULL_LABELS, STATIC_POINTS};
 
-fn icon_name(icon: u8) -> &'static str {
-    WAVEFORM_ICONS
-        .iter()
-        .find(|(_, id)| *id == icon)
-        .map_or("?", |(name, _)| name)
-}
+const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
 const ROW_GAP: f32 = 4.0;
 /// `PILL_SPACING` (`widgets/panes.rs`, shared by every plugin's pill rows)
@@ -65,22 +49,23 @@ const ROW_GAP: f32 = 4.0;
 /// spacing is untouched.
 const WIDE_PILL_SPACING: f32 = PILL_SPACING + 2.0;
 
-/// Extra room between the name strip and the waveform grid in an Osc
+/// Extra room between the name strip and the display block in an Osc
 /// row; `KNOB_SPACING` alone read as cramped.
 const OSC_COLUMN_GAP: f32 = 10.0;
-/// Extra room between the waveform grid and the knob grid specifically
-/// — wider than `OSC_COLUMN_GAP` on request, once the knob labels below
-/// spelled out ("level" rather than "lvl") needed the extra clearance
-/// to read as their own column rather than crowding the waveform icons.
+/// Extra room between the display block and the knob grid: the knob
+/// labels need the clearance to read as their own column.
 const OSC_KNOB_GAP: f32 = 16.0;
-/// The waveform-icon grid's own spacing (horizontal, vertical) — shared
-/// with `mod_type_grid`'s 2x2 layout so both grids' gaps match exactly
-/// (requested live), rather than each keeping its own independent
-/// spacing constant.
-const OSC_GRID_SPACING: egui::Vec2 = egui::vec2(2.0, 3.0);
+/// The gap between the display and its two scrollbars.
+const SCOPE_BAR_GAP: f32 = 3.0;
+/// The display block's side when nothing measured it (a row without
+/// Unison controls, in tests): never smaller than this.
+const MIN_BLOCK_SIDE: f32 = 48.0;
+/// How often an animated display asks for a frame: about 30 fps.
+const SCOPE_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
 /// Salts for the invisible measurement passes, so their widget ids never
 /// collide with the real draws of the same content.
 const WIDTH_PROBE_SALT: usize = 0x8542_79C1;
+const BLOCK_PROBE_SALT: usize = 0x2545_F491;
 const OSC_MOD_PROBE_SALT: usize = 0xC2B2_AE35;
 const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
 /// The room either side of a label in Mod's type pills and its wheel
@@ -156,14 +141,21 @@ pub(crate) fn draw_triadic_synth_panel(
     // "extra" sections (Mod, on rows 1-2; Unison, on row 3) makes for
     // the taller/wider combined row — they must share one size even
     // though their extra content differs in shape.
+    let block_side = osc_block_side(ui, c, salt.wrapping_add(BLOCK_PROBE_SALT));
     let (osc_row_width, pane_height) = {
         let mut mod_probe = invisible_probe(ui, "mod_probe");
         let (mod_rect, ()) = styled_pane(&mut mod_probe, 0.0, None, |ui| {
-            osc_row_contents(ui, c, 1, salt.wrapping_add(OSC_MOD_PROBE_SALT));
+            osc_row_contents(ui, c, 1, salt.wrapping_add(OSC_MOD_PROBE_SALT), block_side);
         });
         let mut unison_probe = invisible_probe(ui, "unison_probe");
         let (unison_rect, ()) = styled_pane(&mut unison_probe, 0.0, None, |ui| {
-            osc_row_contents(ui, c, 3, salt.wrapping_add(OSC_UNISON_PROBE_SALT));
+            osc_row_contents(
+                ui,
+                c,
+                3,
+                salt.wrapping_add(OSC_UNISON_PROBE_SALT),
+                block_side,
+            );
         });
         let width = mod_rect.width().max(unison_rect.width());
         // Unison's own height alone, not the taller of the two --
@@ -196,9 +188,9 @@ pub(crate) fn draw_triadic_synth_panel(
             ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    draw_osc_row(ui, c, 1, salt, pane_height, Some(osc_row_width));
-                    draw_osc_row(ui, c, 2, salt, pane_height, Some(osc_row_width));
-                    draw_osc_row(ui, c, 3, salt, pane_height, Some(osc_row_width));
+                    draw_osc_row(ui, c, 1, salt, pane_height, Some(osc_row_width), block_side);
+                    draw_osc_row(ui, c, 2, salt, pane_height, Some(osc_row_width), block_side);
+                    draw_osc_row(ui, c, 3, salt, pane_height, Some(osc_row_width), block_side);
                 });
                 // Doubled from the ambient `ROW_GAP` `item_spacing` alone,
                 // so the gap to the Output pane reads as wider than the
@@ -277,11 +269,12 @@ fn osc_name_font() -> egui::FontId {
     egui::FontId::proportional(crate::UI_FONT_SIZE)
 }
 
-/// Reserves the strip's width (its widest glyph) in the row; nothing is
-/// painted yet: [`paint_osc_name`] does, once the waveform grid's top is
-/// known. A horizontal row centres each item on the height it has so far,
-/// so the strip, placed first, can't find the grid's top by layout.
-fn reserve_osc_name(ui: &mut egui::Ui, osc_num: usize) -> egui::Rect {
+/// Reserves the strip's width (its widest glyph) in the row, as tall as
+/// the display block beside it; nothing is painted yet: [`paint_osc_name`]
+/// does, once the block's top is known. A horizontal row centres each
+/// item on the height it has so far, so the strip, placed first, can't
+/// find the block's top by layout.
+fn reserve_osc_name(ui: &mut egui::Ui, osc_num: usize, height: f32) -> egui::Rect {
     let width = osc_name_chars(osc_num)
         .iter()
         .map(|ch| {
@@ -291,10 +284,7 @@ fn reserve_osc_name(ui: &mut egui::Ui, osc_num: usize) -> egui::Rect {
                 .x
         })
         .fold(0.0_f32, f32::max);
-    // As tall as the waveform grid beside it: a zero-height item placed
-    // first made the centred row 16 pt taller.
-    let grid_height = 3.0 * PILL_HEIGHT + 2.0 * OSC_GRID_SPACING.y;
-    ui.allocate_exact_size(egui::vec2(width, grid_height), egui::Sense::hover())
+    ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover())
         .0
 }
 
@@ -320,14 +310,141 @@ fn paint_osc_name(ui: &egui::Ui, strip: egui::Rect, top: f32, osc_num: usize) {
     }
 }
 
-/// One oscillator's row: the 2x3 waveform-icon grid, a 2x2 grid of
-/// mid-sized knobs (Lvl/Pan, Step/Fine) bottom-aligned, a vertical
-/// separator, then that row's own "extra" section inline in the same
-/// pane -- Mod for oscillators 1 and 2, Unison for oscillator 3 (see
-/// `osc_row_contents`). `fixed_width`: forced to `osc_row_width`
-/// (measured + widened 10%, see `draw_triadic_synth_panel`) at every
-/// real call site; `None` only from the width-measuring probe itself,
-/// which needs the row's own natural (unforced) width.
+/// The display block's side: as tall as the Unison column (heading and
+/// three knob rows), the tallest thing in an Osc row, so the block runs
+/// from the pane's top content edge to its floor. Measured in an
+/// invisible pass of the real column.
+fn osc_block_side(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> f32 {
+    let mut probe = invisible_probe(ui, ("block_probe", salt));
+    let height = probe
+        .vertical(|ui| unison_contents(ui, c, 3, salt))
+        .response
+        .rect
+        .height();
+    height.max(MIN_BLOCK_SIDE)
+}
+
+/// The display block's parts, inside its `side` x `side` square: the
+/// screen, the Freedom bar on its right, the Waveform bar under it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BlockRects {
+    screen: egui::Rect,
+    waveform_bar: egui::Rect,
+    freedom_bar: egui::Rect,
+}
+
+fn block_rects(block: egui::Rect) -> BlockRects {
+    let screen_side = (block.width() - SCOPE_BAR_GAP - SCROLLBAR_THICKNESS).max(0.0);
+    let screen = egui::Rect::from_min_size(block.min, egui::vec2(screen_side, screen_side));
+    BlockRects {
+        screen,
+        waveform_bar: egui::Rect::from_min_size(
+            egui::pos2(screen.left(), screen.bottom() + SCOPE_BAR_GAP),
+            egui::vec2(screen_side, SCROLLBAR_THICKNESS),
+        ),
+        freedom_bar: egui::Rect::from_min_size(
+            egui::pos2(screen.right() + SCOPE_BAR_GAP, screen.top()),
+            egui::vec2(SCROLLBAR_THICKNESS, screen_side),
+        ),
+    }
+}
+
+/// The oscillator's waveform list: Osc 1 and 2 reach the chaos
+/// generators and Noise, Osc 3 has the five basic waveforms only.
+fn waveform_labels(waveform: &effects::EffectControl) -> &'static [&'static str] {
+    if waveform.max() > (BASIC_LABELS.len() - 1) as f32 + 0.5 {
+        &FULL_LABELS
+    } else {
+        &BASIC_LABELS
+    }
+}
+
+/// One oscillator's display block, `side` square: the scope of what the
+/// Waveform param plays at the Freedom param's setting, the Waveform
+/// scrollbar under it (one step per waveform), the Freedom scrollbar on
+/// its right (0 at the bottom), which also sets the block off from the
+/// knobs. A chaos generator animates (`scope::ChaosScope`) and asks for
+/// frames at about 30 fps while drawn; a basic waveform is one static
+/// cycle. Returns the block's rect.
+fn osc_display_block(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    osc_num: usize,
+    salt: usize,
+    side: f32,
+) -> egui::Rect {
+    let (block, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+    let rects = block_rects(block);
+    let waveform = find(c, &format!("Osc {osc_num} Waveform"));
+    let freedom = find(c, &format!("Osc {osc_num} Freedom"));
+    let labels = waveform.map_or(&BASIC_LABELS[..], waveform_labels);
+    let shape_of =
+        |w: Option<&effects::EffectControl>| osc_shape(w.map_or(3.0, |w| w.value.get()), labels);
+    if let Some(wf) = waveform {
+        control_pill_scrollbar(
+            ui,
+            egui::Id::new((salt, "wfbar", osc_num)),
+            rects.waveform_bar,
+            wf,
+            ScrollAxis::Horizontal,
+            ScrollSteps::Stepped(labels),
+            |_| String::new(),
+        );
+    }
+    if let Some(fr) = freedom {
+        let word = match shape_of(waveform) {
+            OscShape::Chaos(_) => "Freedom",
+            _ => "Skew",
+        };
+        control_pill_scrollbar(
+            ui,
+            egui::Id::new((salt, "freebar", osc_num)),
+            rects.freedom_bar,
+            fr,
+            ScrollAxis::Vertical,
+            ScrollSteps::Continuous,
+            |v| format!("{word} {:.0} %", v * 100.0),
+        );
+    }
+    if !ui.is_visible() {
+        return block;
+    }
+    let accent = ui.visuals().selection.bg_fill;
+    let painter = scope_screen(ui, rects.screen, accent);
+    let skew = freedom.map_or(0.0, |f| f.value.get());
+    match shape_of(waveform) {
+        OscShape::Basic(id) => {
+            let trace = StaticTrace::basic(id, skew);
+            let gain = trace.gain();
+            let value = |i: usize| trace.values[i] * gain;
+            paint_trace(&painter, rects.screen, STATIC_POINTS, value, accent, 1.0);
+        }
+        OscShape::Noise => {
+            let trace = StaticTrace::noise(skew);
+            let gain = trace.gain();
+            let value = |i: usize| trace.values[i] * gain;
+            paint_trace(&painter, rects.screen, STATIC_POINTS, value, accent, 0.7);
+        }
+        OscShape::Chaos(kind) => {
+            let cell = scope::scope_cell(ui.ctx(), egui::Id::new((salt, "scope", osc_num)));
+            let (now, predicted_dt) = ui.input(|i| (i.time, i.predicted_dt));
+            scope::with_chaos_scope(&cell, kind, skew, now, |scope| {
+                paint_phosphor_xy(&painter, rects.screen, &scope.ring, scope.gain, accent);
+            });
+            ui.ctx()
+                .request_repaint_after(repaint_delay_for(SCOPE_FRAME, predicted_dt));
+        }
+    }
+    block
+}
+
+/// One oscillator's row: the display block, a 2x2 grid of mid-sized
+/// knobs (Lvl/Pan, Step/Fine) bottom-aligned, a vertical separator, then
+/// that row's own "extra" section inline in the same pane -- Mod for
+/// oscillators 1 and 2, Unison for oscillator 3 (see `osc_row_contents`).
+/// `fixed_width`: forced to `osc_row_width` at every real call site;
+/// `None` only from the width-measuring probe itself, which needs the
+/// row's own natural (unforced) width. `block_side`: `osc_block_side`.
 fn draw_osc_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -335,89 +452,37 @@ fn draw_osc_row(
     salt: usize,
     min_height: f32,
     fixed_width: Option<f32>,
+    block_side: f32,
 ) {
     styled_pane(ui, min_height, fixed_width, |ui| {
-        osc_row_contents(ui, c, osc_num, salt);
+        osc_row_contents(ui, c, osc_num, salt, block_side);
     });
 }
 
-/// Split out so the width/height probes measure this exact content, same
-/// reasoning as `unison_contents`. Oscillators 1 and 2 get "Mod -> Osc
-/// {osc_num + 1}" as their own extra section; oscillator 3 gets Unison
-/// instead -- this used to be a second pane of its own next to the Osc
-/// card, merged into one pane on request (a vertical separator, not a
-/// second `styled_pane`, marks the boundary between the two sections
-/// now).
-fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: usize, salt: usize) {
+/// Split out so the width/height probes measure this exact content.
+/// Oscillators 1 and 2 get "Mod -> Osc {osc_num + 1}" as their own extra
+/// section; oscillator 3 gets Unison instead, past a vertical separator.
+/// The display block sits on the row's floor, like the knobs.
+fn osc_row_contents(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    osc_num: usize,
+    salt: usize,
+    block_side: f32,
+) {
     ui.horizontal(|ui| {
-        let strip = reserve_osc_name(ui, osc_num);
-        let mut name_top = strip.top();
+        let strip = reserve_osc_name(ui, osc_num, block_side);
         ui.add_space((OSC_COLUMN_GAP - KNOB_SPACING).max(0.0));
-        if let Some(wf) = find(c, &format!("Osc {osc_num} Waveform")) {
-            let current = wf.value.get().round();
-            // Osc 1 and 2 also reach the chaos generators and Noise: their
-            // icons are the five plus Noise, and a plain combo under them
-            // (for now) lists every value, so the current one always shows
-            // by name. Osc 3 has the five only.
-            let full = wf.max() > (BASIC_WAVE_ICONS.len() - 1) as f32 + 0.5;
-            let mut icons: Vec<(f32, u8)> = BASIC_WAVE_ICONS
-                .iter()
-                .enumerate()
-                .map(|(v, &icon)| (v as f32, icon))
-                .collect();
-            if full {
-                icons.push((wf.max(), NOISE_ICON));
-            }
-            ui.vertical(|ui| {
-                // Deliberately accent-colored, even unselected: an old
-                // oscilloscope-screen look (a dark "screen" behind an
-                // accent-colored trace), requested live after trying
-                // the neutral-gray version. The selected icon's own
-                // solid accent fill (`selection.bg_fill`, read by
-                // `waveform_icon_button` itself) is what still marks
-                // the current waveform.
-                // `Grid` defaults `min_col_width` to `interact_size.x`
-                // (~40px), which padded the 24px icon columns apart.
-                name_top = egui::Grid::new((salt, "wfgrid", osc_num))
-                    .min_col_width(24.0)
-                    .spacing(OSC_GRID_SPACING)
-                    .show(ui, |ui| {
-                        for chunk in icons.chunks(2) {
-                            for &(value, icon) in chunk {
-                                if super::effects_ui::waveform_icon_button(
-                                    ui,
-                                    icon,
-                                    current == value,
-                                )
-                                .on_hover_text(icon_name(icon))
-                                .clicked()
-                                {
-                                    crate::parameters::apply_user_edit(wf, value);
-                                }
-                            }
-                            ui.end_row();
-                        }
-                    })
-                    .response
-                    .rect
-                    .top();
-                if full {
-                    let names: Vec<&str> = BASIC_WAVE_ICONS
-                        .iter()
-                        .map(|&icon| icon_name(icon))
-                        .chain(CHAOS_WAVE_NAMES)
-                        .chain([icon_name(NOISE_ICON)])
-                        .collect();
-                    let width = 2.0 * 24.0 + OSC_GRID_SPACING.x;
-                    control_combo(ui, (salt, "chaos", osc_num), wf, &names, Some(width))
-                        .on_hover_text("Waveform, the chaos generators included");
-                }
+        let mut block = egui::Rect::NOTHING;
+        ui.vertical(|ui| {
+            push_to_floor(ui, block_side, |ui| {
+                block = osc_display_block(ui, c, osc_num, salt, block_side);
             });
-        }
-        // The name starts level with the waveform grid's top.
-        paint_osc_name(ui, strip, name_top, osc_num);
+        });
+        // The name starts level with the display's top.
+        paint_osc_name(ui, strip, block.top(), osc_num);
         // Top the ambient 4px spacing up to `OSC_KNOB_GAP` -- wider than
-        // the name-strip/waveform gap, so the knob column (spelled-out
+        // the name-strip/display gap, so the knob column (spelled-out
         // labels now) reads as clearly its own column.
         ui.add_space((OSC_KNOB_GAP - KNOB_SPACING).max(0.0));
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -433,18 +498,6 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
                 );
             });
             ui.horizontal(|ui| {
-                // Freedom: a chaos generator's tuned-to-free blend, a basic
-                // waveform's skew (Osc 3 has the basic six only).
-                if let Some(ctrl) = find(c, &format!("Osc {osc_num} Freedom")) {
-                    labeled_knob(
-                        ui,
-                        if osc_num < 3 { "freedom" } else { "skew" },
-                        (salt, "free", osc_num),
-                        ctrl,
-                        percent_of_control(ctrl),
-                        false,
-                    );
-                }
                 if let Some(ctrl) = find(c, &format!("Osc {osc_num} Level")) {
                     labeled_knob(
                         ui,
@@ -902,7 +955,7 @@ mod osc_row_width_regression_probe {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(3000.0);
                 width = ui
-                    .horizontal(|ui| draw_osc_row(ui, &controls, 1, 1, 0.0, None))
+                    .horizontal(|ui| draw_osc_row(ui, &controls, 1, 1, 0.0, None, 90.0))
                     .response
                     .rect
                     .width();
@@ -914,15 +967,15 @@ mod osc_row_width_regression_probe {
         );
     }
 
-    /// The OSC name strip starts at the waveform grid's top, in a row as
-    /// tall as a real one (the Unison row's height).
+    /// The OSC name strip starts at the display's top, in a row as tall
+    /// as a real one (the Unison row's height).
     #[test]
-    fn the_osc_name_starts_at_the_waveform_grids_top() {
+    fn the_osc_name_starts_at_the_displays_top() {
         let controls = osc1_controls();
         let ctx = crate::fonts::context();
         let output = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                draw_osc_row(ui, &controls, 1, 1, 130.0, None);
+                draw_osc_row(ui, &controls, 1, 1, 130.0, None, 90.0);
             });
         });
         let mut name_top = None;
@@ -936,8 +989,7 @@ mod osc_row_width_regression_probe {
                 egui::Shape::Vec(v) => walk.extend(v),
                 egui::Shape::Text(t) if t.galley.text() == "O" => name_top = Some(t.pos.y),
                 egui::Shape::Rect(r)
-                    if (r.rect.width() - 24.0).abs() < 0.01
-                        && (r.rect.height() - PILL_HEIGHT).abs() < 0.01 =>
+                    if (r.rounding.nw - crate::ui::widgets::SCOPE_ROUNDING).abs() < 0.01 =>
                 {
                     grid_top = grid_top.min(r.rect.top());
                 }
@@ -945,10 +997,10 @@ mod osc_row_width_regression_probe {
             }
         }
         let name_top = name_top.expect("the strip's O");
-        assert!(grid_top.is_finite(), "the waveform icons");
+        assert!(grid_top.is_finite(), "the display");
         assert!(
             (name_top - grid_top).abs() <= 1.0,
-            "OSC starts at {name_top}, the grid at {grid_top}"
+            "OSC starts at {name_top}, the display at {grid_top}"
         );
     }
 
@@ -1401,3 +1453,6 @@ mod measure_panel_size_regression {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod display_tests;

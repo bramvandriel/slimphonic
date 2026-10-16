@@ -51,6 +51,9 @@ xorshift = { path = "crates/xorshift" }
 # canvas draws and edits the same outlines, mic zones and ids the plugin
 # computes with, instead of a copy.
 physmod_core = { path = "crates/physmod_core" }
+# The Triadic Synth's chaos generators: the panel's XY scopes animate the
+# same generators the plugin plays, at a reference note.
+chaos_osc = { path = "crates/chaos_osc" }
 
 # Linux only: x11rb embeds a CLAP plugin's native GUI (src/embedded_gui.rs);
 # libc (direct SCHED_FIFO) and zbus (RealtimeKit over D-Bus) raise the
@@ -90,3 +93,8 @@ codegen-units = 1
 # measurable test-time win.)
 [profile.dev.package.fft]
 opt-level = 3
+
+# The Triadic Synth panel's scopes step the chaos generators every frame;
+# unoptimized, an integration step costs tens of times more.
+[profile.dev.package.chaos_osc]
+opt-level = 2

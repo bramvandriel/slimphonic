@@ -1,0 +1,253 @@
+//! What an oscillator pane's display shows: the Waveform param's value as
+//! a shape (`OscShape`, the plugin's own order), and for a chaos generator
+//! a live phosphor trace (`ChaosScope`) from the same `chaos_osc`
+//! generator the plugin plays, at a reference note, slowed down so the
+//! orbit is seen being drawn. No audio-thread tap: the panel runs its own
+//! copy. It only advances while drawn, by the wall time since its last
+//! draw (capped), so a hidden or closed editor costs nothing.
+
+use std::sync::{Arc, Mutex};
+
+use chaos_osc::{basic, AnyChaos, ChaosOsc, Kind};
+use eframe::egui;
+
+use crate::lock::LockIgnorePoison;
+use crate::ui::widgets::PhosphorRing;
+
+/// The five basic waveforms every oscillator has, tamest first, with the
+/// plugin's `basic` ids (`osc_waveform` in the plugin: values 0-4).
+pub(super) const BASIC_WAVES: [(i32, &str); 5] = [
+    (basic::WAVE_SINE, "Sine"),
+    (basic::WAVE_PYRAMID, "Pyramid"),
+    (basic::WAVE_BLOCK, "Block"),
+    (basic::WAVE_SAW, "Saw"),
+    (basic::WAVE_SAW_BLOCK, "Saw-Block"),
+];
+/// Osc 1 and 2's whole list: the five, the chaos generators in
+/// `Kind::ALL`'s order, then Noise (`waveform_labels_follow_the_plugin`
+/// checks it against the crate and the plugin's range).
+pub(super) const FULL_LABELS: [&str; 13] = [
+    "Sine",
+    "Pyramid",
+    "Block",
+    "Saw",
+    "Saw-Block",
+    "Duffing",
+    "Rössler",
+    "Chua",
+    "Lorenz",
+    "Hénon",
+    "Logistic",
+    "Standard map",
+    "Noise",
+];
+/// Osc 3's list: the five alone.
+pub(super) const BASIC_LABELS: [&str; 5] = ["Sine", "Pyramid", "Block", "Saw", "Saw-Block"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum OscShape {
+    /// A `chaos_osc::basic` waveform id.
+    Basic(i32),
+    Chaos(Kind),
+    Noise,
+}
+
+/// What Waveform `value` plays on an oscillator whose list is `labels`.
+pub(super) fn osc_shape(value: f32, labels: &[&str]) -> OscShape {
+    let v = (value.round().max(0.0) as usize).min(labels.len().saturating_sub(1));
+    if let Some(&(id, _)) = BASIC_WAVES.get(v) {
+        return OscShape::Basic(id);
+    }
+    match Kind::ALL.get(v - BASIC_WAVES.len()) {
+        Some(&kind) if labels.len() > BASIC_WAVES.len() => OscShape::Chaos(kind),
+        _ => OscShape::Noise,
+    }
+}
+
+/// The note the display plays: A3.
+pub(super) const REFERENCE_HZ: f64 = 220.0;
+/// The generator's sample rate: the plugin's usual one, so the
+/// generator behaves as it does in the synth.
+const FS: f64 = 48_000.0;
+/// One point kept per this many samples: about 73 points per cycle.
+const DECIMATE: u32 = 3;
+/// How fast the display plays, in cycles of the reference note per
+/// second: slow enough to see the beam draw the orbit.
+pub(super) const CYCLES_PER_SECOND: f64 = 3.0;
+/// The phosphor's length: about four cycles.
+pub(super) const RING_POINTS: usize = 288;
+/// The longest step one draw advances: after a pause (the window hidden,
+/// or frames slow) the trace resumes instead of racing to catch up.
+pub(super) const MAX_STEP_SECS: f64 = 0.1;
+/// A fresh generator runs this long before its first points are kept,
+/// so its AGC has settled and the trace starts whole.
+const WARM_UP_SAMPLES: usize = 4_800;
+const SEED: u64 = 0x5C0E_0F7A_11CE_0001;
+/// The display gain's rise per draw toward its target (a fall is
+/// immediate, so the trace never leaves the screen).
+const GAIN_RISE: f32 = 0.05;
+/// The share of the screen's half-height the trace's peak fills.
+const GAIN_FILL: f32 = 0.95;
+
+/// A chaos generator running for the display, and its phosphor.
+pub(super) struct ChaosScope {
+    osc: AnyChaos,
+    freedom: f32,
+    pub(super) ring: PhosphorRing<RING_POINTS>,
+    last_time: Option<f64>,
+    /// Samples owed, fractional.
+    owed: f64,
+    since_kept: u32,
+    /// Points made since `new`, warm-up and first fill included.
+    points_made: u64,
+    pub(super) gain: f32,
+}
+
+impl ChaosScope {
+    pub(super) fn new(kind: Kind, freedom: f32) -> Self {
+        let mut osc = AnyChaos::new(kind, FS, SEED);
+        osc.set_note(REFERENCE_HZ);
+        osc.set_freedom(freedom as f64);
+        let mut scope = Self {
+            osc,
+            freedom,
+            ring: PhosphorRing::default(),
+            last_time: None,
+            owed: 0.0,
+            since_kept: 0,
+            points_made: 0,
+            gain: 1.0,
+        };
+        for _ in 0..WARM_UP_SAMPLES {
+            scope.osc.next();
+        }
+        scope.run(RING_POINTS * DECIMATE as usize);
+        scope.gain = scope.target_gain();
+        scope
+    }
+
+    pub(super) fn kind(&self) -> Kind {
+        self.osc.kind()
+    }
+
+    #[cfg(test)]
+    pub(super) fn points_made(&self) -> u64 {
+        self.points_made
+    }
+
+    /// Brings the trace up to `now` (seconds, the input clock) at
+    /// `freedom`; returns how many points were added.
+    pub(super) fn advance(&mut self, now: f64, freedom: f32) -> usize {
+        if freedom != self.freedom {
+            self.freedom = freedom;
+            self.osc.set_freedom(freedom as f64);
+        }
+        let elapsed = self
+            .last_time
+            .map_or(0.0, |then| (now - then).clamp(0.0, MAX_STEP_SECS));
+        self.last_time = Some(now);
+        self.owed += elapsed * CYCLES_PER_SECOND * FS / REFERENCE_HZ;
+        let samples = self.owed.floor();
+        self.owed -= samples;
+        let added = self.run(samples as usize);
+        let target = self.target_gain();
+        self.gain = if target < self.gain {
+            target
+        } else {
+            self.gain + (target - self.gain) * GAIN_RISE
+        };
+        added
+    }
+
+    fn run(&mut self, samples: usize) -> usize {
+        let mut added = 0;
+        for _ in 0..samples {
+            let point = self.osc.next();
+            self.since_kept += 1;
+            if self.since_kept == DECIMATE {
+                self.since_kept = 0;
+                self.ring.push(point);
+                added += 1;
+                self.points_made += 1;
+            }
+        }
+        added
+    }
+
+    fn target_gain(&self) -> f32 {
+        GAIN_FILL / self.ring.peak().max(0.2)
+    }
+}
+
+/// One pane's scope, kept in egui's memory under the pane's id: `None`
+/// until a chaos waveform is shown.
+pub(super) type ScopeCell = Arc<Mutex<Option<ChaosScope>>>;
+
+/// The pane's scope cell, made on first use (one allocation per pane).
+/// Never call it inside another `ctx.memory` closure.
+pub(super) fn scope_cell(ctx: &egui::Context, id: egui::Id) -> ScopeCell {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<ScopeCell>(id).clone())
+}
+
+/// Brings `cell`'s scope to `kind` (a new generator if it changed) and
+/// `now`, then hands it to `draw`.
+pub(super) fn with_chaos_scope<R>(
+    cell: &ScopeCell,
+    kind: Kind,
+    freedom: f32,
+    now: f64,
+    draw: impl FnOnce(&ChaosScope) -> R,
+) -> R {
+    let mut guard = cell.lock_ignore_poison();
+    if guard.as_ref().map(ChaosScope::kind) != Some(kind) {
+        *guard = Some(ChaosScope::new(kind, freedom));
+    }
+    let scope = guard.as_mut().expect("just made");
+    scope.advance(now, freedom);
+    draw(scope)
+}
+
+/// One cycle of a basic waveform at `skew`, `points` long: what the
+/// display draws for it. Noise is drawn darker as the skew tilts it, as
+/// the plugin's `SkewOsc` does.
+pub(super) struct StaticTrace {
+    pub(super) values: [f32; STATIC_POINTS],
+}
+
+impl StaticTrace {
+    /// The gain that fits the trace's peak to `GAIN_FILL` of the screen
+    /// (a skewed Block's pulse reaches 1.9 once its DC is out).
+    pub(super) fn gain(&self) -> f32 {
+        let peak = self.values.iter().fold(0.0_f32, |p, v| p.max(v.abs()));
+        GAIN_FILL / peak.max(0.2)
+    }
+}
+
+/// Points across one cycle of a basic waveform.
+pub(super) const STATIC_POINTS: usize = 128;
+
+impl StaticTrace {
+    pub(super) fn basic(waveform: i32, skew: f32) -> Self {
+        // A tiny phase step keeps the BLEP corrections to the edges.
+        const DT: f64 = 1e-4;
+        let mut values = [0.0; STATIC_POINTS];
+        for (i, v) in values.iter_mut().enumerate() {
+            let phase = i as f64 / (STATIC_POINTS - 1) as f64;
+            *v = basic::skewed_sample(waveform, phase.min(1.0 - 1e-9), DT, skew as f64);
+        }
+        Self { values }
+    }
+
+    /// A stretch of noise, tilted darker with `skew`, at a rate that puts
+    /// the tilt's corner in view.
+    pub(super) fn noise(skew: f32) -> Self {
+        let fs = REFERENCE_HZ * STATIC_POINTS as f64;
+        let mut osc = basic::SkewOsc::new(basic::WAVE_NOISE, skew as f64, fs);
+        let dt = REFERENCE_HZ / fs;
+        let mut values = [0.0; STATIC_POINTS];
+        for v in values.iter_mut() {
+            *v = osc.next(dt).clamp(-1.0, 1.0);
+        }
+        Self { values }
+    }
+}

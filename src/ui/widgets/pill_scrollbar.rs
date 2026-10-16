@@ -1,0 +1,299 @@
+//! A scrollbar bound to one plugin param: a pill in a dark gutter, no
+//! border, horizontal or vertical. Stepped (one pill position per entry,
+//! a click or drag snaps to an entry, the wheel steps one entry per
+//! notch) or continuous (the pill runs over the whole range, 0 at the
+//! left or bottom, a double-click resets to the default like a knob).
+//!
+//! Every edit goes the way a knob's does (`commit_control_edit`): a drag
+//! marks the control user-controlled on both edges, each change goes
+//! through `parameters::apply_user_edit`, so automation is latched and the
+//! editor window's param undo sees one gesture from press to release.
+//! Not `timeline::draw_span_scrollbar`, which pans a view by its own
+//! state rather than setting a param.
+
+use eframe::egui;
+
+use super::{claim_wheel, commit_control_edit};
+use crate::effects::EffectControl;
+
+/// The gutter's thickness: the pill's too.
+pub(crate) const SCROLLBAR_THICKNESS: f32 = 8.0;
+/// The shortest a pill gets, so a long list still leaves something to
+/// grab.
+const MIN_PILL_LENGTH: f32 = 2.0 * SCROLLBAR_THICKNESS;
+/// How much a continuous bar moves per point of wheel delta, as a share
+/// of its range: the knob's rate (`knob_at_rect`).
+const WHEEL_SHARE_PER_POINT: f32 = 0.1 / 100.0;
+/// The gutter's fill: the scope screen's and the knob face's black, so
+/// the display and its two bars read as one instrument.
+pub(crate) const GUTTER_FILL: egui::Color32 = egui::Color32::BLACK;
+/// How far apart a double-click's two presses may land to reset.
+const DOUBLE_CLICK_SLOP: f32 = 4.0;
+/// The pill at rest, as a share of the accent's brightness.
+const PILL_REST_DIM: f32 = 0.55;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScrollAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// What the bar sets: one of `labels` (the param's whole steps from its
+/// minimum), or any value in the range.
+#[derive(Clone, Copy)]
+pub(crate) enum ScrollSteps<'a> {
+    Stepped(&'a [&'a str]),
+    Continuous,
+}
+
+/// The pill's place in a gutter, along the bar's axis (0 = the left or
+/// bottom end, in points from that end).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PillGeometry {
+    pub(crate) length: f32,
+    pub(crate) start: f32,
+}
+
+/// Where the pill sits for `t` (0..1) in a gutter `track` long holding
+/// `entries` steps (`None`: continuous).
+pub(crate) fn pill_geometry(track: f32, entries: Option<usize>, t: f32) -> PillGeometry {
+    let length = match entries {
+        Some(n) if n > 0 => track / n as f32,
+        _ => 0.0,
+    }
+    .max(MIN_PILL_LENGTH)
+    .min(track);
+    PillGeometry {
+        length,
+        start: t.clamp(0.0, 1.0) * (track - length),
+    }
+}
+
+/// The `t` (0..1) that puts the pill's start at `pill_start` (from the
+/// gutter's left or bottom end).
+fn t_at(track: f32, length: f32, pill_start: f32) -> f32 {
+    let travel = track - length;
+    if travel <= 0.0 {
+        0.0
+    } else {
+        (pill_start / travel).clamp(0.0, 1.0)
+    }
+}
+
+/// `ctrl`'s value as a pill position, 0..1.
+fn t_of(ctrl: &EffectControl, entries: Option<usize>) -> f32 {
+    let (min, max) = (ctrl.min(), ctrl.max());
+    let v = ctrl.value.get();
+    match entries {
+        Some(n) if n > 1 => ((v - min).round() / (n - 1) as f32).clamp(0.0, 1.0),
+        Some(_) => 0.0,
+        None if max > min => ((v - min) / (max - min)).clamp(0.0, 1.0),
+        None => 0.0,
+    }
+}
+
+/// The value at pill position `t`: a whole step for a stepped bar.
+fn value_at(ctrl: &EffectControl, entries: Option<usize>, t: f32) -> f32 {
+    let (min, max) = (ctrl.min(), ctrl.max());
+    match entries {
+        Some(n) if n > 1 => (min + (t * (n - 1) as f32).round()).min(max),
+        Some(_) => min,
+        None => min + t * (max - min),
+    }
+}
+
+/// A position's distance along the bar from its left or bottom end.
+fn along(axis: ScrollAxis, rect: egui::Rect, pos: egui::Pos2) -> f32 {
+    match axis {
+        ScrollAxis::Horizontal => pos.x - rect.left(),
+        ScrollAxis::Vertical => rect.bottom() - pos.y,
+    }
+}
+
+fn track_length(axis: ScrollAxis, rect: egui::Rect) -> f32 {
+    match axis {
+        ScrollAxis::Horizontal => rect.width(),
+        ScrollAxis::Vertical => rect.height(),
+    }
+}
+
+/// The pill's rect in `rect`.
+fn pill_rect(axis: ScrollAxis, rect: egui::Rect, pill: PillGeometry) -> egui::Rect {
+    match axis {
+        ScrollAxis::Horizontal => egui::Rect::from_min_size(
+            egui::pos2(rect.left() + pill.start, rect.top()),
+            egui::vec2(pill.length, rect.height()),
+        ),
+        ScrollAxis::Vertical => egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.bottom() - pill.start - pill.length),
+            egui::vec2(rect.width(), pill.length),
+        ),
+    }
+}
+
+/// The entry index a click at `pos` would pick, for the hover text.
+fn entry_at(axis: ScrollAxis, rect: egui::Rect, entries: usize, pos: egui::Pos2) -> usize {
+    let track = track_length(axis, rect);
+    let pill = pill_geometry(track, Some(entries), 0.0);
+    let t = t_at(
+        track,
+        pill.length,
+        along(axis, rect, pos) - pill.length / 2.0,
+    );
+    ((t * (entries.max(1) - 1) as f32).round() as usize).min(entries.saturating_sub(1))
+}
+
+/// Draws the bar over `rect` (allocated by the caller) and lands its
+/// edits on `ctrl`. `describe` names a continuous value for the hover
+/// text; a stepped bar shows the label under the pointer.
+pub(crate) fn control_pill_scrollbar(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    rect: egui::Rect,
+    ctrl: &EffectControl,
+    axis: ScrollAxis,
+    steps: ScrollSteps<'_>,
+    describe: impl Fn(f32) -> String,
+) -> egui::Response {
+    let entries = match steps {
+        ScrollSteps::Stepped(labels) => Some(labels.len()),
+        ScrollSteps::Continuous => None,
+    };
+    let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let track = track_length(axis, rect);
+    let before = ctrl.value.get();
+    let mut after = before;
+    let pill = pill_geometry(track, entries, t_of(ctrl, entries));
+    let grab_id = id.with("grab");
+
+    let pointer = response.interact_pointer_pos();
+    let pressed_here = response.is_pointer_button_down_on()
+        && ui.input(|i| i.pointer.primary_pressed())
+        && pointer.is_some_and(|p| rect.contains(p));
+    let presses_id = id.with("presses");
+    if let (true, Some(pos)) = (pressed_here, pointer) {
+        // A stepped bar picks the entry under the pointer (what its hover
+        // text names), wherever the press lands. A continuous one drags
+        // its pill from where it was grabbed, or jumps there, centred,
+        // from a press in the gutter.
+        let at = along(axis, rect, pos);
+        let on_pill = entries.is_none() && at >= pill.start && at <= pill.start + pill.length;
+        let grab = if on_pill {
+            at - pill.start
+        } else {
+            pill.length / 2.0
+        };
+        let last: Option<egui::Pos2> =
+            ui.memory(|m| m.data.get_temp::<[egui::Pos2; 2]>(presses_id).map(|p| p[1]));
+        ui.memory_mut(|m| {
+            m.data.insert_temp(grab_id, grab);
+            m.data.insert_temp(presses_id, [last.unwrap_or(pos), pos]);
+        });
+        if !on_pill {
+            after = value_at(ctrl, entries, t_at(track, pill.length, at - grab));
+        }
+    }
+    if response.dragged_by(egui::PointerButton::Primary) {
+        if let Some(pos) = pointer {
+            let grab: f32 = ui
+                .memory(|m| m.data.get_temp(grab_id))
+                .unwrap_or(pill.length / 2.0);
+            let at = along(axis, rect, pos);
+            after = value_at(ctrl, entries, t_at(track, pill.length, at - grab));
+        }
+    }
+    if response.hovered() {
+        let scroll = ui.input(|i| i.raw_scroll_delta.y + i.raw_scroll_delta.x);
+        if scroll != 0.0 {
+            after = match entries {
+                // One entry per wheel event, like the note selector.
+                Some(n) => {
+                    let index = (after - ctrl.min()).round() + scroll.signum();
+                    ctrl.min() + index.clamp(0.0, n.saturating_sub(1) as f32)
+                }
+                None => (after + scroll * WHEEL_SHARE_PER_POINT * (ctrl.max() - ctrl.min()))
+                    .clamp(ctrl.min(), ctrl.max()),
+            };
+        }
+        claim_wheel(ui);
+    }
+    // A double-click on one spot resets, like a knob's; two quick clicks
+    // at different places in the gutter are two jumps.
+    if entries.is_none() && response.double_clicked() {
+        let presses: Option<[egui::Pos2; 2]> = ui.memory(|m| m.data.get_temp(presses_id));
+        if presses.is_some_and(|[a, b]| a.distance(b) <= DOUBLE_CLICK_SLOP) {
+            after = ctrl.default();
+        }
+    }
+    if after != before {
+        response.mark_changed();
+    }
+    commit_control_edit(ctrl, &response, before, after);
+
+    let accent = ui.visuals().selection.bg_fill;
+    let lit = response.hovered() || response.dragged() || response.is_pointer_button_down_on();
+    let pill_color = if lit {
+        accent
+    } else {
+        accent.gamma_multiply(PILL_REST_DIM)
+    };
+    let shown = pill_geometry(track, entries, t_of(ctrl, entries));
+    let rounding = SCROLLBAR_THICKNESS / 2.0;
+    let painter = ui.painter();
+    painter.rect_filled(rect, rounding, GUTTER_FILL);
+    painter.rect_filled(pill_rect(axis, rect, shown), rounding, pill_color);
+
+    if response.hovered() || response.dragged() {
+        // A stepped bar names the entry a click would pick (the current
+        // one while dragging); a continuous one its value.
+        let text = match steps {
+            ScrollSteps::Stepped(labels) => {
+                let index = match response.hover_pos() {
+                    Some(pos) if !response.dragged() => entry_at(axis, rect, labels.len(), pos),
+                    _ => (ctrl.value.get() - ctrl.min()).round().max(0.0) as usize,
+                };
+                labels.get(index).copied().unwrap_or("?").to_string()
+            }
+            ScrollSteps::Continuous => describe(ctrl.value.get()),
+        };
+        response = response.on_hover_text(text);
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stepped_pill_is_one_entry_long_and_lands_at_both_ends() {
+        let pill = pill_geometry(100.0, Some(5), 0.0);
+        assert_eq!(pill.length, 20.0);
+        assert_eq!(pill.start, 0.0);
+        assert_eq!(pill_geometry(100.0, Some(5), 1.0).start, 80.0);
+        // Thirteen entries would make a 7.7 pt sliver: kept grabbable.
+        assert_eq!(pill_geometry(100.0, Some(13), 0.5).length, MIN_PILL_LENGTH);
+    }
+
+    #[test]
+    fn a_click_picks_the_entry_under_the_pointer() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 8.0));
+        for (x, entry) in [(1.0, 0), (19.0, 0), (21.0, 1), (50.0, 2), (99.0, 4)] {
+            assert_eq!(
+                entry_at(ScrollAxis::Horizontal, rect, 5, egui::pos2(x, 4.0)),
+                entry,
+                "x {x}"
+            );
+        }
+        // Vertical: the bottom is the first entry.
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(8.0, 100.0));
+        assert_eq!(
+            entry_at(ScrollAxis::Vertical, rect, 5, egui::pos2(4.0, 99.0)),
+            0
+        );
+        assert_eq!(
+            entry_at(ScrollAxis::Vertical, rect, 5, egui::pos2(4.0, 1.0)),
+            4
+        );
+    }
+}

@@ -1,0 +1,509 @@
+//! The oscillator display blocks: their geometry in the real panel, the
+//! scrollbars' edits through real pointer input, and the scope's ring.
+
+use std::sync::Arc;
+
+use chaos_osc::Kind;
+use eframe::egui;
+
+use super::scope::{self, ChaosScope, MAX_STEP_SECS, RING_POINTS};
+use super::*;
+use crate::param_undo::{GestureInput, ParamUndo};
+use crate::ui::widgets::{pill_geometry, SCOPE_ROUNDING, SCOPE_SCREEN};
+use crate::{InstrumentKind, InstrumentSlot, SlimphonicApp};
+
+/// Pane headings, as painted (`pane_heading` upper-cases them).
+const HEADINGS: [&str; 3] = ["MOD -> OSC 2", "MOD -> OSC 3", "UNISON"];
+const FRAME_SECS: f64 = 1.0 / 30.0;
+
+/// What one frame drew of the three display blocks, top to bottom.
+#[derive(Debug, Default)]
+struct Drawn {
+    screens: Vec<egui::Rect>,
+    /// Horizontal gutters (the Waveform bars).
+    waveform_bars: Vec<egui::Rect>,
+    /// Vertical gutters (the Freedom bars).
+    freedom_bars: Vec<egui::Rect>,
+    /// Knob faces, as their allocated `KnobSize::M` squares.
+    knobs: Vec<egui::Rect>,
+    /// Each Osc pane's heading label's top-left.
+    headings: Vec<egui::Pos2>,
+}
+
+fn drawn(out: &egui::FullOutput) -> Drawn {
+    let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+    let mut d = Drawn::default();
+    while let Some(shape) = walk.pop() {
+        match shape {
+            egui::Shape::Vec(v) => walk.extend(v),
+            egui::Shape::Rect(r) if r.fill == SCOPE_SCREEN => {
+                if (r.rounding.nw - SCOPE_ROUNDING).abs() < 0.01 {
+                    d.screens.push(r.rect);
+                } else if (r.rounding.nw - SCROLLBAR_THICKNESS / 2.0).abs() < 0.01 {
+                    if r.rect.width() > r.rect.height() {
+                        d.waveform_bars.push(r.rect);
+                    } else {
+                        d.freedom_bars.push(r.rect);
+                    }
+                }
+            }
+            egui::Shape::Circle(c) if c.fill == egui::Color32::BLACK && c.radius > 5.0 => {
+                d.knobs.push(egui::Rect::from_center_size(
+                    c.center,
+                    egui::Vec2::splat(KnobSize::M.px()),
+                ));
+            }
+            egui::Shape::Text(t) if HEADINGS.contains(&t.galley.text()) => d.headings.push(t.pos),
+            _ => {}
+        }
+    }
+    let by_top = |a: &egui::Rect, b: &egui::Rect| a.top().total_cmp(&b.top());
+    d.screens.sort_by(by_top);
+    d.waveform_bars.sort_by(by_top);
+    d.freedom_bars.sort_by(by_top);
+    d.headings.sort_by(|a, b| a.y.total_cmp(&b.y));
+    d
+}
+
+/// A real Triadic Synth's panel in one context, its clock and its editor
+/// window's param undo.
+struct Harness {
+    _app: SlimphonicApp,
+    handle: Arc<InstrumentHandle>,
+    track: Arc<crate::audio::TrackHandle>,
+    ctx: egui::Context,
+    time: f64,
+    undo: ParamUndo,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        let handle = handle.clone();
+        let track = app.tracks[idx].track.clone();
+        let mut undo = ParamUndo::default();
+        undo.bind(&handle.controls);
+        Self {
+            _app: app,
+            handle,
+            track,
+            ctx: crate::fonts::context(),
+            time: 0.0,
+            undo,
+        }
+    }
+
+    fn control(&self, name: &str) -> &effects::EffectControl {
+        find(&self.handle.controls, name).unwrap_or_else(|| panic!("{name}"))
+    }
+
+    fn input(&mut self, events: Vec<egui::Event>) -> egui::RawInput {
+        self.time += FRAME_SECS;
+        egui::RawInput {
+            events,
+            time: Some(self.time),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1_400.0, 1_000.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    /// One frame of the panel; the param undo observes it as the editor
+    /// window does.
+    fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+        let before = ParamUndo::snapshot(&self.handle.controls);
+        let input = self.input(events);
+        let (handle, track) = (&self.handle, &self.track);
+        let out = self.ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_triadic_synth_panel(ui, handle, track, &mut false, None);
+            });
+        });
+        self.undo.observe(
+            &before,
+            &self.handle.controls,
+            GestureInput::from_ctx(&self.ctx),
+        );
+        out
+    }
+
+    /// A frame that draws nothing of the panel (its window hidden).
+    fn frame_without_panel(&mut self) {
+        let input = self.input(vec![]);
+        let _ = self.ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |_| {});
+        });
+    }
+
+    fn settled(&mut self) -> Drawn {
+        self.frame(vec![]);
+        drawn(&self.frame(vec![]))
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Somewhere off the panel, to hover nothing.
+    const AWAY: egui::Pos2 = egui::pos2(5.0, 990.0);
+
+    /// A click at `pos`: press and release on frames of their own.
+    fn click(&mut self, pos: egui::Pos2) {
+        self.frame(vec![egui::Event::PointerMoved(pos)]);
+        self.frame(vec![Self::button(pos, true)]);
+        self.frame(vec![Self::button(pos, false)]);
+        self.frame(vec![egui::Event::PointerMoved(Self::AWAY)]);
+    }
+
+    /// A drag from `from` to `to` in a few moves.
+    fn drag(&mut self, from: egui::Pos2, to: egui::Pos2) {
+        self.frame(vec![egui::Event::PointerMoved(from)]);
+        self.frame(vec![Self::button(from, true)]);
+        for step in 1..=4 {
+            let pos = from + (to - from) * (step as f32 / 4.0);
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+        }
+        self.frame(vec![Self::button(to, false)]);
+        self.frame(vec![egui::Event::PointerMoved(Self::AWAY)]);
+    }
+
+    fn scope_cell(&self, osc_num: usize) -> scope::ScopeCell {
+        let salt = Arc::as_ptr(&self.handle) as usize;
+        scope::scope_cell(&self.ctx, egui::Id::new((salt, "scope", osc_num)))
+    }
+}
+
+/// Where along a bar `track` long the pill of `entries` entries (None:
+/// continuous) is centred at `t`.
+fn pill_centre(track: f32, entries: Option<usize>, t: f32) -> f32 {
+    let pill = pill_geometry(track, entries, t);
+    pill.start + pill.length / 2.0
+}
+
+#[test]
+fn the_three_display_blocks_share_one_geometry_and_line_up_with_the_pane() {
+    let mut h = Harness::new();
+    let d = h.settled();
+    assert_eq!(d.screens.len(), 3, "{d:#?}");
+    assert_eq!(d.waveform_bars.len(), 3);
+    assert_eq!(d.freedom_bars.len(), 3);
+    assert_eq!(d.headings.len(), 3);
+    let first = d.screens[0];
+    assert!(first.width() > 60.0, "a usable screen: {first:?}");
+    assert_eq!(first.width(), first.height(), "square");
+    let mut knob_columns = Vec::new();
+    for row in 0..3 {
+        let screen = d.screens[row];
+        let (wf, fr) = (d.waveform_bars[row], d.freedom_bars[row]);
+        assert_eq!(screen.size(), first.size(), "row {row}");
+        assert_eq!(screen.left(), first.left(), "row {row}");
+        // The bars hug the screen: Waveform under it, as wide; Freedom on
+        // its right, as tall.
+        assert_eq!((wf.left(), wf.width()), (screen.left(), screen.width()));
+        assert_eq!(wf.top(), screen.bottom() + SCOPE_BAR_GAP);
+        assert_eq!((fr.top(), fr.height()), (screen.top(), screen.height()));
+        assert_eq!(fr.left(), screen.right() + SCOPE_BAR_GAP);
+        // The block runs from the heading's top to the knobs' floor.
+        assert!(
+            (screen.top() - d.headings[row].y).abs() <= 1.0,
+            "row {row}: screen at {}, heading at {}",
+            screen.top(),
+            d.headings[row].y
+        );
+        let column: Vec<egui::Rect> = d
+            .knobs
+            .iter()
+            .copied()
+            .filter(|k| {
+                k.left() > fr.right()
+                    && k.right() < d.headings[row].x
+                    && k.top() >= screen.top()
+                    && k.bottom() <= wf.bottom() + 2.0
+            })
+            .collect();
+        assert_eq!(column.len(), 4, "row {row}: level, pan, step, fine");
+        let floor = column.iter().map(|k| k.bottom()).fold(f32::MIN, f32::max);
+        assert!(
+            (floor - wf.bottom()).abs() <= 1.0,
+            "row {row}: knobs end at {floor}, the block at {}",
+            wf.bottom()
+        );
+        knob_columns.push(column.iter().map(|k| k.left()).fold(f32::MAX, f32::min));
+    }
+    assert!(
+        knob_columns.iter().all(|&x| x == knob_columns[0]),
+        "the knob columns line up: {knob_columns:?}"
+    );
+}
+
+#[test]
+fn everything_drawn_fits_the_measured_panel_size() {
+    let mut h = Harness::new();
+    let size = measure_panel_size(&h.handle, &h.track);
+    let d = h.settled();
+    // The panel starts at the central panel's margin; `size` is net of it.
+    let panel = egui::Rect::from_min_size(egui::Pos2::ZERO, size + egui::Vec2::splat(8.0));
+    for rect in d
+        .screens
+        .iter()
+        .chain(&d.waveform_bars)
+        .chain(&d.freedom_bars)
+        .chain(&d.knobs)
+    {
+        assert!(panel.contains_rect(*rect), "{rect:?} outside {panel:?}");
+    }
+    assert!(size.x < 1000.0 && size.y < 1000.0, "{size:?}");
+}
+
+#[test]
+fn the_waveform_bar_sets_every_entry_and_snaps() {
+    let mut h = Harness::new();
+    for (osc, entries) in [(1, FULL_LABELS.len()), (3, BASIC_LABELS.len())] {
+        let name = format!("Osc {osc} Waveform");
+        assert_eq!(h.control(&name).max() as usize + 1, entries, "{name}");
+        let bar = h.settled().waveform_bars[osc - 1];
+        for k in (0..entries).rev() {
+            let t = k as f32 / (entries - 1) as f32;
+            let x = bar.left() + pill_centre(bar.width(), Some(entries), t);
+            h.click(egui::pos2(x, bar.center().y));
+            assert_eq!(h.control(&name).value.get(), k as f32, "{name} entry {k}");
+        }
+        // A drag ends on a whole entry wherever it stops.
+        let from = egui::pos2(bar.left() + 2.0, bar.center().y);
+        h.drag(
+            from,
+            egui::pos2(bar.left() + bar.width() * 0.37, bar.center().y),
+        );
+        let v = h.control(&name).value.get();
+        assert_eq!(v.fract(), 0.0, "{name} after a drag: {v}");
+        assert!(v > 0.0, "{name} moved");
+    }
+}
+
+#[test]
+fn the_freedom_bar_runs_from_0_at_the_bottom_to_1_at_the_top() {
+    let mut h = Harness::new();
+    let bar = h.settled().freedom_bars[1];
+    for t in [1.0, 0.25, 0.0, 0.6] {
+        let y = bar.bottom() - pill_centre(bar.height(), None, t);
+        h.click(egui::pos2(bar.center().x, y));
+        let v = h.control("Osc 2 Freedom").value.get();
+        assert!((v - t).abs() < 1e-3, "clicked at {t}: {v}");
+    }
+    // Dragging the pill moves it by the drag, not by where it was grabbed.
+    let start = h.control("Osc 2 Freedom").value.get();
+    let pill_y = bar.bottom() - pill_centre(bar.height(), None, start) + 3.0;
+    let travel = bar.height() - pill_geometry(bar.height(), None, 0.0).length;
+    h.drag(
+        egui::pos2(bar.center().x, pill_y),
+        egui::pos2(bar.center().x, pill_y + 0.25 * travel),
+    );
+    let v = h.control("Osc 2 Freedom").value.get();
+    assert!(
+        (v - (start - 0.25)).abs() < 1e-3,
+        "{start} dragged down a quarter: {v}"
+    );
+    // A double-click on one spot resets it, like a knob (well after the
+    // last click, or egui counts a triple).
+    h.time += 1.0;
+    let at = egui::pos2(bar.center().x, bar.top() + 3.0);
+    h.click(at);
+    h.click(at);
+    assert_eq!(h.control("Osc 2 Freedom").value.get(), 0.0, "reset");
+}
+
+#[test]
+fn each_bar_gesture_latches_automation_and_is_one_undo_step() {
+    let mut h = Harness::new();
+    let d = h.settled();
+    let (wf_bar, fr_bar) = (d.waveform_bars[0], d.freedom_bars[0]);
+    let wf_before = h.control("Osc 1 Waveform").value.get();
+    let fr_before = h.control("Osc 1 Freedom").value.get();
+
+    // A click on the Waveform bar's far end, then a drag on the Freedom
+    // bar from its bottom to its middle: two gestures.
+    h.click(egui::pos2(wf_bar.right() - 2.0, wf_bar.center().y));
+    let wf_after = h.control("Osc 1 Waveform").value.get();
+    assert_ne!(wf_after, wf_before);
+    assert!(h.control("Osc 1 Waveform").is_automation_overridden());
+    h.drag(
+        egui::pos2(fr_bar.center().x, fr_bar.bottom() - 2.0),
+        egui::pos2(fr_bar.center().x, fr_bar.center().y),
+    );
+    let fr_after = h.control("Osc 1 Freedom").value.get();
+    assert!(fr_after > 0.3, "{fr_after}");
+    assert!(h.control("Osc 1 Freedom").is_automation_overridden());
+
+    let controls = &h.handle.controls;
+    assert!(h.undo.undo(controls, None));
+    assert_eq!(
+        h.control("Osc 1 Freedom").value.get(),
+        fr_before,
+        "the drag, whole"
+    );
+    assert_eq!(h.control("Osc 1 Waveform").value.get(), wf_after, "not yet");
+    assert!(h.undo.undo(controls, None));
+    assert_eq!(h.control("Osc 1 Waveform").value.get(), wf_before);
+    assert!(!h.undo.undo(controls, None), "two gestures, two steps");
+}
+
+#[test]
+fn the_scope_ring_is_fixed_and_advancing_never_allocates() {
+    let mut scope = ChaosScope::new(Kind::Lorenz, 0.3);
+    assert_eq!(scope.ring.len(), RING_POINTS, "full from the start");
+    scope.advance(10.0, 0.3);
+    let allocs = alloc_counter::thread_alloc_count();
+    let frees = alloc_counter::thread_free_count();
+    let mut added = 0;
+    for frame in 1..=60 {
+        added += scope.advance(10.0 + frame as f64 * FRAME_SECS, 0.3 + frame as f32 * 0.01);
+    }
+    assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocated");
+    assert_eq!(alloc_counter::thread_free_count(), frees, "freed");
+    assert!(added > RING_POINTS / 2, "two seconds of trace: {added}");
+    assert_eq!(scope.ring.len(), RING_POINTS);
+    assert!(scope
+        .ring
+        .iter()
+        .all(|(x, y)| x.is_finite() && y.is_finite()));
+    assert!(scope.gain.is_finite() && scope.gain > 0.0);
+}
+
+#[test]
+fn the_scope_advances_only_while_drawn_and_asks_for_frames_only_then() {
+    let mut h = Harness::new();
+    h.control("Osc 1 Waveform").value.set(5.0 + 3.0); // Lorenz
+    let out = h.frame(vec![]);
+    let animated_delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(
+        animated_delay <= SCOPE_FRAME * 2,
+        "a chaos display asks for its next frame: {animated_delay:?}"
+    );
+    let made = |h: &Harness| {
+        let cell = h.scope_cell(1);
+        let guard = cell.lock().unwrap();
+        guard.as_ref().map_or(0, ChaosScope::points_made)
+    };
+    let start = made(&h);
+    assert!(start > 0);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let drawn_3 = made(&h) - start;
+    let per_frame = FRAME_SECS * scope::CYCLES_PER_SECOND * 48_000.0 / scope::REFERENCE_HZ / 3.0;
+    assert!(
+        (drawn_3 as f64 - 3.0 * per_frame).abs() <= 2.0,
+        "three frames: {drawn_3} points, about {per_frame:.1} each"
+    );
+    // Hidden for five seconds: nothing runs, and drawn again it takes one
+    // capped step, not five seconds' worth.
+    let hidden_from = made(&h);
+    for _ in 0..150 {
+        h.frame_without_panel();
+    }
+    assert_eq!(made(&h), hidden_from, "advanced while hidden");
+    h.frame(vec![]);
+    let cap = MAX_STEP_SECS * scope::CYCLES_PER_SECOND * 48_000.0 / scope::REFERENCE_HZ / 3.0;
+    assert!(
+        (made(&h) - hidden_from) as f64 <= cap + 1.0,
+        "one capped step after the pause"
+    );
+
+    // Basic waveforms everywhere: a still display, no frames asked for.
+    h.control("Osc 1 Waveform").value.set(0.0);
+    h.control("Osc 2 Waveform").value.set(3.0);
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let still_delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(
+        still_delay > std::time::Duration::from_secs(1),
+        "{still_delay:?}"
+    );
+}
+
+#[test]
+fn waveform_labels_follow_the_plugin() {
+    let names: Vec<&str> = Kind::ALL.iter().map(|k| k.name()).collect();
+    let first_chaos = scope::BASIC_WAVES.len();
+    assert_eq!(
+        &FULL_LABELS[first_chaos..first_chaos + names.len()],
+        &names[..]
+    );
+    assert_eq!(FULL_LABELS.last(), Some(&"Noise"));
+    assert_eq!(FULL_LABELS[..first_chaos], BASIC_LABELS);
+    let basic: Vec<&str> = scope::BASIC_WAVES.iter().map(|(_, name)| *name).collect();
+    assert_eq!(basic, BASIC_LABELS);
+    use chaos_osc::basic::{WAVE_SAW, WAVE_SAW_BLOCK, WAVE_SINE};
+    assert_eq!(osc_shape(0.0, &FULL_LABELS), OscShape::Basic(WAVE_SINE));
+    assert_eq!(osc_shape(3.0, &FULL_LABELS), OscShape::Basic(WAVE_SAW));
+    assert_eq!(osc_shape(5.0, &FULL_LABELS), OscShape::Chaos(Kind::ALL[0]));
+    assert_eq!(osc_shape(11.0, &FULL_LABELS), OscShape::Chaos(Kind::ALL[6]));
+    assert_eq!(osc_shape(12.0, &FULL_LABELS), OscShape::Noise);
+    assert_eq!(
+        osc_shape(4.0, &BASIC_LABELS),
+        OscShape::Basic(WAVE_SAW_BLOCK)
+    );
+    // The real plugin's ranges.
+    let h = Harness::new();
+    for osc in 1..=2 {
+        let wf = h.control(&format!("Osc {osc} Waveform"));
+        assert_eq!(waveform_labels(wf), &FULL_LABELS[..]);
+        assert_eq!(wf.max() as usize + 1, FULL_LABELS.len());
+    }
+    let wf3 = h.control("Osc 3 Waveform");
+    assert_eq!(waveform_labels(wf3), &BASIC_LABELS[..]);
+    assert_eq!(wf3.max() as usize + 1, BASIC_LABELS.len());
+}
+
+/// The GUI cost of the open panel, two chaos displays animating (Osc 1
+/// and 2; Osc 3 has none) against all three still, per frame: layout and
+/// paint (`ctx.run`) plus tessellation. `cargo test --release
+/// bench_triadic_panel_frame -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_triadic_panel_frame() {
+    let mut h = Harness::new();
+    let measure = |h: &mut Harness, label: &str| {
+        for _ in 0..30 {
+            h.frame(vec![]);
+        }
+        let frames = 300;
+        let mut run = std::time::Duration::ZERO;
+        let mut tessellate = std::time::Duration::ZERO;
+        for _ in 0..frames {
+            let t0 = std::time::Instant::now();
+            let out = h.frame(vec![]);
+            let t1 = std::time::Instant::now();
+            let _ = h.ctx.tessellate(out.shapes, out.pixels_per_point);
+            tessellate += t1.elapsed();
+            run += t1 - t0;
+        }
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3 / frames as f64;
+        eprintln!(
+            "{label}: {:.3} ms per frame (run {:.3}, tessellate {:.3})",
+            ms(run + tessellate),
+            ms(run),
+            ms(tessellate)
+        );
+    };
+    h.control("Osc 1 Waveform").value.set(3.0);
+    h.control("Osc 2 Waveform").value.set(3.0);
+    measure(&mut h, "still (Saw, Saw, Saw)");
+    h.control("Osc 1 Waveform").value.set(8.0);
+    h.control("Osc 2 Waveform").value.set(6.0);
+    measure(&mut h, "animated (Lorenz, Rössler, Saw)");
+    h.control("Osc 1 Waveform").value.set(5.0);
+    h.control("Osc 2 Waveform").value.set(7.0);
+    measure(&mut h, "animated (Duffing, Chua, Saw)");
+}

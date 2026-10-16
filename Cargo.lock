@@ -706,6 +706,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "chaos_osc"
+version = "0.1.0"
+dependencies = [
+ "xorshift",
+]
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3331,6 +3338,7 @@ dependencies = [
  "alloc_counter",
  "audio_decode",
  "biquad",
+ "chaos_osc",
  "clap_abi",
  "clap_test_host",
  "cpal",

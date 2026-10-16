@@ -1,6 +1,7 @@
 //! Cross-panel widgets: the hand-drawn knob primitives (all funneling
 //! into `knob_at_rect`), `KnobSize`/`KnobFormat`, the AHDSR knob cluster,
-//! panes and pill buttons, waveform plots, and the dynamics graph.
+//! panes and pill buttons, waveform plots, the dynamics graph, the
+//! param-bound pill scrollbar and the XY scope screen.
 
 use std::sync::Arc;
 
@@ -28,10 +29,12 @@ mod mini_curve;
 mod note_selector;
 mod panes;
 mod param_curve;
+mod pill_scrollbar;
 mod popups;
 mod step_row;
 mod tabs;
 mod waveform;
+mod xy_scope;
 
 pub(crate) use buttons::*;
 pub(crate) use control_widgets::*;
@@ -41,7 +44,9 @@ pub(crate) use mini_curve::*;
 pub(crate) use note_selector::*;
 pub(crate) use panes::*;
 pub(crate) use param_curve::*;
+pub(crate) use pill_scrollbar::*;
 pub(crate) use popups::*;
 pub(crate) use step_row::*;
 pub(crate) use tabs::*;
 pub(crate) use waveform::*;
+pub(crate) use xy_scope::*;
