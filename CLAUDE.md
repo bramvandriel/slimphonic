@@ -1202,7 +1202,17 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `examples/new_cost.rs`). Also the six basic waveforms with their
   skew (`basic.rs`, `waveform_sample`, `Skew` for an oscillator's block);
   their phase wraps use a truncating floor, not `%` (an `fmod` call),
-  and give the same bits (tested against the `%` version). Duffing is driven at the note;
+  and give the same bits (tested against the `%` version). Noise's
+  freedom is its spectral slope, 1/f^(2m) in power (`NoiseSlope`: white
+  at 0, bit for bit the old noise; pink at 0.5; brown at 1): first-order
+  shelves two octaves apart from 20 Hz up to the sample rate (six at
+  48 kHz), each zero at its pole times 4^m, behind a 5 Hz DC block,
+  normalized to the white RMS by integrating the response when m or the
+  rate changes; measured within 0.06 dB/octave of the target and 0.3 dB
+  of the white level (44.1-96 kHz), about 1.3 skewed saws' CPU (nothing
+  at m = 0). It needs a `NoiseState` per stream, so an oscillator's block
+  settings are a `Shape` (skew plus slope), the one code the synth and
+  the panel's noise display both play. Duffing is driven at the note;
   flows (Rössler, Chua, Lorenz) by phase-time integration: the model
   advanced each sample by the time its rotation plane needs to turn
   2π·f0/fs, the leftover angle fed back, so every orbit lasts one period;
@@ -1735,7 +1745,9 @@ Letters are chronological. **Done** (`plans/done/`):
   288-point phosphor ring (about four cycles) drawn as segments that fade
   with age; it advances only while drawn (by wall time, at most 0.1 s a
   step) and asks for frames at about 30 fps only then. A basic waveform
-  is one still cycle with its skew, Noise a still stretch tilted by it.
+  is one still cycle with its skew, Noise a still stretch with its slope
+  (the bar reads "Slope" for Noise: white, pink at 50 %, brown at 100 %,
+  in the synth as on the screen).
   Measured (release, power-saver): the open panel 0.63 ms a frame with
   two chaos displays, 0.58 with none (`bench_triadic_panel_frame`).
   Per-frame work is done per frame, not per voice-frame: the vibrato and

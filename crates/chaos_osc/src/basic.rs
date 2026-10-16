@@ -1,17 +1,23 @@
 //! The Triadic Synth's six basic waveforms and the freedom control's
-//! meaning for them: a skew.
+//! meaning for them: a skew, and for Noise a spectral slope.
 //!
 //! [`waveform_sample`] is the Triadic Synth's oscillator (PolyBLEP/BLAMP
 //! band-limited); its phase wraps avoid `%` (an `fmod` call) but give the
-//! same bits (`tests::the_wraps_match_fmod_bit_for_bit`). The skew is a phase-distortion warp, Casio-CZ style: the half-cycle point
+//! same bits (`tests::the_wraps_match_fmod_bit_for_bit`). The skew is a
+//! phase-distortion warp, Casio-CZ style: the half-cycle point
 //! moves from 0.5 toward 1 − [`MAX_SPLIT`] as m rises (linearly), so the
 //! first half of every waveform compresses and the second stretches: the
 //! peak comes early with a long tail to the right (skewed right). Sine
 //! becomes a CZ-like ramp, Pyramid leans toward a saw, Block becomes a
 //! pulse (its DC removed), Saw and Saw-Block get two slopes. At m = 0 the
-//! warp is skipped and the sample is the unskewed one, bit for bit. Noise
-//! has no cycle to skew: [`skewed_sample`] leaves it white and [`SkewOsc`]
-//! tilts it darker.
+//! warp is skipped and the sample is the unskewed one, bit for bit.
+//!
+//! Noise has no cycle to skew: for it freedom is the spectral slope,
+//! 1/f^(2m) in power ([`NoiseSlope`]: white at 0, pink at 0.5, brown at 1),
+//! which needs filter state, so it lives in [`Shape`] (an oscillator's
+//! block settings) with a [`NoiseState`] per noise stream; the stateless
+//! [`skewed_sample`] leaves noise white. The plugin and the panel both
+//! play noise through [`Shape`].
 
 use std::f64::consts::{PI, TAU};
 
@@ -179,7 +185,7 @@ pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
 }
 
 /// [`waveform_sample`] skewed by `m` (0..1). Noise passes through
-/// unchanged here; [`SkewOsc`] tilts it.
+/// unchanged here; [`Shape`] gives it its slope.
 #[inline]
 pub fn skewed_sample(waveform: i32, phase: f64, dt: f64, m: f64) -> f32 {
     Skew::new(m).sample(waveform, phase, dt)
@@ -233,42 +239,217 @@ impl Skew {
     }
 }
 
-/// A free-running basic oscillator with the skew, for demos and tests.
-pub struct SkewOsc {
-    pub waveform: i32,
-    pub m: f64,
-    phase: f64,
-    /// Noise tilt: a one-pole low-pass the dark side blends toward.
-    lp: f64,
-    lp_a: f64,
+/// The noise slope filter's most sections: poles [`SLOPE_SPACING`] apart
+/// from [`SLOPE_LOWEST_HZ`] up, as many as sit below the sample rate (six
+/// at 44.1 and 48 kHz, seven at 96 and 192 kHz; one above it would be all
+/// but a no-op).
+const SLOPE_SECTIONS: usize = 7;
+/// Below the lowest pole even brown noise stays flat, so its level is not
+/// all sub-bass.
+const SLOPE_LOWEST_HZ: f64 = 20.0;
+/// Two octaves between poles: from 100 Hz to 10 kHz at 48 kHz the slope
+/// ripples under 0.2 dB at pink and 0.4 dB at brown, most of it the
+/// matched-z sections' bend toward Nyquist (one octave apart is no better).
+const SLOPE_SPACING: f64 = 4.0;
+/// The DC block in front of the sections: the brown end's integrator would
+/// otherwise turn any DC into a wandering offset.
+const NOISE_DC_HZ: f64 = 5.0;
+/// Log-spaced points the RMS normalization integrates the response over:
+/// within 0.05 dB of a dense integral.
+const GAIN_POINTS: usize = 32;
+
+/// Noise's spectral slope for one oscillator's block: 1/f^(2m) in power,
+/// white at m = 0, pink (−3 dB/octave) at 0.5, brown (−6 dB/octave) at 1,
+/// continuous in between, at the white noise's RMS throughout.
+///
+/// Why this filter: a fixed pink filter (Paul Kellet's, Voss-McCartney)
+/// has one slope, and blending white, pink and brown signals gives a
+/// spectrum that bends rather than a slope. A cascade of first-order
+/// shelves whose poles sit a fixed ratio R apart, each zero at its pole
+/// times R^m, falls by 20·log10(R^m) dB per factor R: an average slope of
+/// exactly −6.02·m dB/octave, for any m. At m = 0 every zero sits on its
+/// pole (white); at m = 1 each on the next pole up, which leaves one leaky
+/// integrator (brown). Per sample: a DC block and six or seven sections,
+/// each in transposed direct form II (one add on the sample's path, the
+/// state update beside it). At m = 0 nothing runs and the white sample
+/// passes as it is; a move off 0 starts the filter from rest, as a note
+/// does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoiseSlope {
+    m: f64,
+    fs: f64,
+    /// How many of `pole`/`zero` are in use (the poles below `fs`).
+    sections: usize,
+    pole: [f64; SLOPE_SECTIONS],
+    zero: [f64; SLOPE_SECTIONS],
+    dc: f64,
+    /// Brings the output back to the white input's RMS.
+    gain: f64,
 }
 
-/// The noise tilt's corner.
-const TILT_HZ: f64 = 800.0;
+/// One noise stream's slope-filter states (the DC block's first, then one
+/// per section). The default is a fresh start.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NoiseState {
+    s: [f64; SLOPE_SECTIONS + 1],
+}
+
+/// Freedom as the slope uses it: 0..1, NaN taken as 0.
+fn slope_freedom(m: f64) -> f64 {
+    if m > 0.0 {
+        m.min(1.0)
+    } else {
+        0.0
+    }
+}
+
+impl NoiseSlope {
+    /// The slope for freedom `m` at sample rate `fs`. It integrates the
+    /// response for the gain (a microsecond or two): make it when `m` or
+    /// `fs` changes (see [`Self::update`]), not per sample.
+    pub fn new(m: f64, fs: f64) -> Self {
+        let m = slope_freedom(m);
+        let mut pole = [0.0; SLOPE_SECTIONS];
+        let mut zero = [0.0; SLOPE_SECTIONS];
+        let zero_ratio = SLOPE_SPACING.powf(m);
+        let mut sections = 0;
+        let mut hz = SLOPE_LOWEST_HZ;
+        while sections < SLOPE_SECTIONS && hz < fs {
+            pole[sections] = (-TAU * hz / fs).exp();
+            zero[sections] = (-TAU * hz * zero_ratio / fs).exp();
+            sections += 1;
+            hz *= SLOPE_SPACING;
+        }
+        let mut slope = Self {
+            m,
+            fs,
+            sections,
+            pole,
+            zero,
+            dc: (-TAU * NOISE_DC_HZ / fs).exp(),
+            gain: 1.0,
+        };
+        if m > 0.0 {
+            slope.gain = 1.0 / slope.power_gain().sqrt();
+        }
+        slope
+    }
+
+    /// Remade only if `m` or `fs` changed.
+    pub fn update(&mut self, m: f64, fs: f64) {
+        if slope_freedom(m) != self.m || fs != self.fs {
+            *self = Self::new(m, fs);
+        }
+    }
+
+    /// |H|² at `hz`, without the gain.
+    fn response_power(&self, hz: f64) -> f64 {
+        let c = (TAU * hz / self.fs).cos();
+        let section = |zero: f64, pole: f64| {
+            (1.0 - 2.0 * zero * c + zero * zero) / (1.0 - 2.0 * pole * c + pole * pole)
+        };
+        let mut h = section(1.0, self.dc);
+        for i in 0..self.sections {
+            h *= section(self.zero[i], self.pole[i]);
+        }
+        h
+    }
+
+    /// The output's variance over a white input's: |H|² averaged from 0 to
+    /// Nyquist, by the trapezoid rule over log-spaced points from 1 Hz
+    /// (below that the DC block leaves next to nothing).
+    fn power_gain(&self) -> f64 {
+        let (lo, hi) = (1.0f64, 0.5 * self.fs);
+        let step = (hi / lo).ln() / (GAIN_POINTS - 1) as f64;
+        // ∫ |H|² df = ∫ |H|²·f d(ln f).
+        let at = |i: usize| {
+            let f = lo * (step * i as f64).exp();
+            self.response_power(f) * f
+        };
+        let mut sum = 0.5 * (at(0) + at(GAIN_POINTS - 1));
+        for i in 1..GAIN_POINTS - 1 {
+            sum += at(i);
+        }
+        sum * step / hi
+    }
+
+    /// One white sample through the slope; at m = 0 the sample itself, bit
+    /// for bit, with the states left alone.
+    #[inline]
+    pub fn process(&self, state: &mut NoiseState, white: f32) -> f32 {
+        if self.m <= 0.0 {
+            return white;
+        }
+        // Each stage is (1 − z·q)/(1 − p·q), q the unit delay: y = v + s,
+        // then s = p·y − z·v. The DC block is the stage with z = 1.
+        let s = &mut state.s;
+        let v = white as f64;
+        let mut y = v + s[0];
+        s[0] = self.dc * y - v;
+        for i in 0..self.sections {
+            let v = y;
+            y = v + s[i + 1];
+            s[i + 1] = self.pole[i] * y - self.zero[i] * v;
+        }
+        (y * self.gain) as f32
+    }
+}
+
+/// One basic oscillator's settings for a block, from its freedom: the
+/// skew, and Noise's slope. [`Self::sample`] is [`Skew::sample`] for every
+/// waveform but Noise, which also goes through the slope.
+#[derive(Clone, Copy, Debug)]
+pub struct Shape {
+    pub skew: Skew,
+    pub slope: NoiseSlope,
+}
+
+impl Shape {
+    pub fn new(m: f64, fs: f64) -> Self {
+        Self {
+            skew: Skew::new(m),
+            slope: NoiseSlope::new(m, fs),
+        }
+    }
+
+    /// `noise` is this stream's slope state, touched only by Noise.
+    #[inline]
+    pub fn sample(&self, waveform: i32, phase: f64, dt: f64, noise: &mut NoiseState) -> f32 {
+        let v = self.skew.sample(waveform, phase, dt);
+        if waveform == WAVE_NOISE {
+            self.slope.process(noise, v)
+        } else {
+            v
+        }
+    }
+}
+
+/// A free-running basic oscillator at one freedom, as the synth plays it
+/// for a single voice: for the panel's display, demos and tests.
+pub struct SkewOsc {
+    pub waveform: i32,
+    shape: Shape,
+    phase: f64,
+    noise: NoiseState,
+}
 
 impl SkewOsc {
     pub fn new(waveform: i32, m: f64, fs: f64) -> Self {
         Self {
             waveform,
-            m,
+            shape: Shape::new(m, fs),
             phase: 0.0,
-            lp: 0.0,
-            lp_a: 1.0 - (-TAU * TILT_HZ / fs).exp(),
+            noise: NoiseState::default(),
         }
     }
 
     #[inline]
     pub fn next(&mut self, dt: f64) -> f32 {
-        let v = skewed_sample(self.waveform, self.phase, dt, self.m);
+        let v = self
+            .shape
+            .sample(self.waveform, self.phase, dt, &mut self.noise);
         self.phase += dt;
-        if self.waveform != WAVE_NOISE || self.m <= 0.0 {
-            return v;
-        }
-        self.lp += self.lp_a * (v as f64 - self.lp);
-        // A one-pole low-pass leaves white noise a/(2 − a) of its variance;
-        // rescaled, the tilted noise stays at the white level.
-        let dark = self.lp / (self.lp_a / (2.0 - self.lp_a)).sqrt();
-        (v as f64 + self.m * (dark - v as f64)) as f32
+        v
     }
 }
 
@@ -422,5 +603,120 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `n` samples of Noise at freedom `m` and rate `fs`, as one voice of
+    /// the synth plays it, after a second's warm-up.
+    fn noise(m: f64, fs: f64, n: usize) -> Vec<f32> {
+        let mut osc = SkewOsc::new(WAVE_NOISE, m, fs);
+        let dt = 220.0 / fs;
+        (0..fs as usize).for_each(|_| {
+            osc.next(dt);
+        });
+        (0..n).map(|_| osc.next(dt)).collect()
+    }
+
+    fn rms_db(x: &[f32]) -> f64 {
+        let ms = x.iter().map(|&v| v as f64 * v as f64).sum::<f64>() / x.len() as f64;
+        10.0 * ms.log10()
+    }
+
+    /// The power spectral density's slope over 100 Hz-10 kHz, dB/octave:
+    /// Welch-averaged Hann spectra summed into third-octave bands, each
+    /// band's power per Hz, a least-squares line through them over log2 f.
+    fn slope_db_per_octave(x: &[f32], fs: f64) -> f64 {
+        const N: usize = 8192;
+        let twiddles = fft::precompute_twiddles(N);
+        let window = fft::hann_window(N);
+        let mut psd = vec![0.0f64; N / 2 + 1];
+        for seg in x.windows(N).step_by(N / 2) {
+            let p = fft::power_spectrum_with_twiddles(seg, &window, &twiddles);
+            for (a, b) in psd.iter_mut().zip(p) {
+                *a += b as f64;
+            }
+        }
+        let bin_hz = fs / N as f64;
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        let mut centre = 100.0f64;
+        while centre <= 10_000.0 * 1.001 {
+            let (lo, hi) = (
+                centre * 2f64.powf(-1.0 / 6.0),
+                centre * 2f64.powf(1.0 / 6.0),
+            );
+            let (a, b) = (
+                (lo / bin_hz).ceil() as usize,
+                (hi / bin_hz).floor() as usize,
+            );
+            let density = psd[a..=b].iter().sum::<f64>() / (b + 1 - a) as f64;
+            xs.push(centre.log2());
+            ys.push(10.0 * density.log10());
+            centre *= 2f64.powf(1.0 / 3.0);
+        }
+        let n = xs.len() as f64;
+        let (mx, my) = (xs.iter().sum::<f64>() / n, ys.iter().sum::<f64>() / n);
+        let sxy: f64 = xs.iter().zip(&ys).map(|(x, y)| (x - mx) * (y - my)).sum();
+        let sxx: f64 = xs.iter().map(|x| (x - mx) * (x - mx)).sum();
+        sxy / sxx
+    }
+
+    /// Freedom sweeps Noise from white through pink to brown: the measured
+    /// slope within 0.5 dB/octave of −6·m (0, −3, −6 at 0, 0.5, 1), at one
+    /// RMS within 1 dB of the white noise's, with no DC, at three rates.
+    #[test]
+    fn noise_freedom_slopes_white_to_pink_to_brown_at_one_level() {
+        let mut report = String::new();
+        let mut failed = false;
+        for fs in [44_100.0, 48_000.0, 96_000.0] {
+            let n = 1 << 19;
+            let white_db = rms_db(&noise(0.0, fs, n));
+            for m in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let x = noise(m, fs, n);
+                let slope = slope_db_per_octave(&x, fs);
+                let level = rms_db(&x) - white_db;
+                let mean = x.iter().map(|&v| v as f64).sum::<f64>() / n as f64;
+                let rms = 10f64.powf(rms_db(&x) / 20.0);
+                report += &format!(
+                    "{fs} Hz, m {m}: {slope:+.2} dB/oct, {level:+.2} dB, mean {:.4} of rms\n",
+                    mean / rms
+                );
+                failed |= (slope + 6.0 * m).abs() > 0.5;
+                failed |= level.abs() > 1.0;
+                failed |= (mean / rms).abs() > 0.02;
+            }
+        }
+        println!("{report}");
+        assert!(!failed, "{report}");
+    }
+
+    /// At freedom 0 (and below, and NaN) Noise is the white noise it always
+    /// was, bit for bit, through `Shape` as through `waveform_sample`.
+    #[test]
+    fn noise_at_freedom_zero_is_white_bit_for_bit() {
+        for m in [0.0, -0.4, f64::NAN] {
+            let mut osc = SkewOsc::new(WAVE_NOISE, m, 48_000.0);
+            let dt = 0.004_7;
+            let mut phase = 0.0;
+            for i in 0..20_000 {
+                let want = waveform_sample(WAVE_NOISE, phase, dt);
+                phase += dt;
+                assert_eq!(osc.next(dt).to_bits(), want.to_bits(), "m {m}, sample {i}");
+            }
+        }
+    }
+
+    /// A slope's coefficients are remade only when freedom or the rate
+    /// changes, and the same inputs give the same output (no hidden state
+    /// outside `NoiseState`).
+    #[test]
+    fn noise_slope_updates_only_on_change_and_is_deterministic() {
+        let mut slope = NoiseSlope::new(0.3, 48_000.0);
+        let before = slope;
+        slope.update(0.3, 48_000.0);
+        assert_eq!(slope, before);
+        slope.update(0.6, 48_000.0);
+        assert_eq!(slope, NoiseSlope::new(0.6, 48_000.0));
+        slope.update(1.7, 48_000.0);
+        assert_eq!(slope, NoiseSlope::new(1.0, 48_000.0));
+        assert_eq!(noise(0.6, 48_000.0, 4096), noise(0.6, 48_000.0, 4096));
     }
 }

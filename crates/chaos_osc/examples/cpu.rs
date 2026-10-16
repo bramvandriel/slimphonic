@@ -6,7 +6,7 @@
 //! measured the same way as a yardstick.
 
 use chaos_osc::analysis::{cents, measure_period};
-use chaos_osc::basic::{skewed_sample, WAVE_SAW};
+use chaos_osc::basic::{skewed_sample, waveform_sample, SkewOsc, WAVE_NOISE, WAVE_SAW};
 use chaos_osc::{AnyChaos, ChaosOsc, Kind};
 use std::hint::black_box;
 use std::time::Instant;
@@ -32,7 +32,18 @@ fn main() {
     let cells = NOTES.len() * FREEDOMS.len();
     let mut best = vec![vec![f64::MAX; cells]; Kind::ALL.len()];
     let mut saw_best = f64::MAX;
+    // Noise: as it was (the bare hash), and through its slope at 0 and 0.5.
+    let mut noise_best = [f64::MAX; 3];
     for _ in 0..ROUNDS {
+        let mut phase = 0.0f64;
+        noise_best[0] = noise_best[0].min(time(|| {
+            phase += 440.0 / FS;
+            waveform_sample(WAVE_NOISE, phase, 440.0 / FS)
+        }));
+        for (best, m) in noise_best[1..].iter_mut().zip([0.0, 0.5]) {
+            let mut osc = SkewOsc::new(WAVE_NOISE, m, FS);
+            *best = best.min(time(|| osc.next(440.0 / FS)));
+        }
         let mut phase = 0.0f64;
         saw_best = saw_best.min(time(|| {
             phase += 440.0 / FS;
@@ -56,6 +67,10 @@ fn main() {
     }
     println!("ns per stereo sample, one voice, fastest of {ROUNDS} rounds");
     println!("yardstick: a skewed basic saw at 440 Hz, {saw_best:.1} ns");
+    println!(
+        "noise: bare hash {:.1} ns, with its slope at freedom 0 {:.1} ns, 0.5 {:.1} ns",
+        noise_best[0], noise_best[1], noise_best[2]
+    );
     let mut header = format!("{:<14}", "");
     for f0 in NOTES {
         for m in FREEDOMS {

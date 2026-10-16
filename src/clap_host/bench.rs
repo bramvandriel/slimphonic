@@ -1049,6 +1049,23 @@ fn ab_triadic_synth() {
         .concat(),
         chords_bend_wheel,
     ));
+    // Noise at Freedom 0 (white, which must stay as it was), on Osc 1 and
+    // 2, and stacked into a unison Osc 3 by FM and RM.
+    scenarios.push((
+        "noise, Freedom 0, stacked".into(),
+        vec![
+            ("Osc 1 Waveform", 12.0),
+            ("Osc 2 Waveform", 12.0),
+            ("Osc 2 Level", 0.5),
+            ("Osc 3 Level", 0.5),
+            ("Osc 3 Unison Voices", 5.0),
+            ("Mod Osc 1 -> Osc 2 Type", 1.0),
+            ("Mod Osc 1 -> Osc 2 Amount", 0.3),
+            ("Mod Osc 2 -> Osc 3 Type", 3.0),
+            ("Mod Osc 2 -> Osc 3 Amount", 0.8),
+        ],
+        chords,
+    ));
     scenarios.push((
         "full patch, all moving".into(),
         SYNTH_FULL_PATCH.to_vec(),

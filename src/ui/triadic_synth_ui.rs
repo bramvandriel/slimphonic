@@ -394,7 +394,9 @@ fn osc_display_block(
     if let Some(fr) = freedom {
         let word = match shape_of(waveform) {
             OscShape::Chaos(_) => "Freedom",
-            _ => "Skew",
+            // White at 0, pink at 50 %, brown at 100 %.
+            OscShape::Noise => "Slope",
+            OscShape::Basic(_) => "Skew",
         };
         control_pill_scrollbar(
             ui,

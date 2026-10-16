@@ -415,6 +415,53 @@ fn a_modulated_stack_stays_harmonic() {
     );
 }
 
+/// Noise's Freedom is its slope in the synth too (it used to do nothing
+/// there while the panel drew it darker): four octaves from 300 Hz to
+/// 4.8 kHz fall about 0, 12 and 24 dB at Freedom 0, 0.5 and 1 (white,
+/// pink, brown), at one RMS. (Freedom 0 being the old white noise bit for
+/// bit is `chaos_osc`'s test and `ab_triadic_synth`'s.)
+#[test]
+fn noise_freedom_slopes_the_noise_in_the_synth_at_one_level() {
+    let play = |freedom: f64| {
+        let patch = [
+            Ev::Param(osc_wave(0), NOISE_WAVE as f64),
+            Ev::Param(osc_freedom(0), freedom),
+            Ev::Param(PARAM_SUSTAIN, 1.0),
+        ];
+        let (l, r) = hold_c3(&TestSynth::new(), &patch, 200);
+        assert_eq!(l, r, "Osc 1 at the centre is mono");
+        l[9600..].to_vec()
+    };
+    const N: usize = 4096;
+    let twiddles = fft::precompute_twiddles(N);
+    let window = fft::hann_window(N);
+    let band_density_db = |x: &[f32], lo: f64, hi: f64| {
+        let bin_hz = 48_000.0 / N as f64;
+        let (a, b) = (
+            (lo / bin_hz).ceil() as usize,
+            (hi / bin_hz).floor() as usize,
+        );
+        let mut sum = 0.0;
+        for seg in x.windows(N).step_by(N / 2) {
+            let p = fft::power_spectrum_with_twiddles(seg, &window, &twiddles);
+            sum += p[a..=b].iter().map(|&v| v as f64).sum::<f64>();
+        }
+        10.0 * (sum / (b + 1 - a) as f64).log10()
+    };
+    let white = play(0.0);
+    let mut report = String::new();
+    let mut failed = false;
+    for (freedom, want_drop) in [(0.0, 0.0), (0.5, -12.0), (1.0, -24.0)] {
+        let x = play(freedom);
+        let drop = band_density_db(&x, 4000.0, 5657.0) - band_density_db(&x, 250.0, 354.0);
+        let level = power_db(&x) - power_db(&white);
+        report += &format!("Freedom {freedom}: {drop:+.1} dB over 4 octaves, {level:+.2} dB\n");
+        failed |= (drop - want_drop).abs() > 1.5 || level.abs() > 1.0;
+    }
+    println!("{report}");
+    assert!(!failed, "{report}");
+}
+
 /// Osc 1 alone on chaos generator `kind` (its index in `Kind::ALL`), at
 /// `freedom`.
 fn chaos_patch(kind: usize, freedom: f64) -> Vec<Ev> {

@@ -25,6 +25,9 @@
 //! seeded from its own generator (`CHAOS_SEED`), so a render is
 //! deterministic and `reset` restores it. For the basic waveforms Freedom
 //! is a skew (`chaos_osc::basic`); at 0 they are unskewed, bit for bit.
+//! For Noise it is the spectral slope, 1/f^(2·Freedom) in power (white,
+//! pink at 0.5, brown at 1, at one RMS; `chaos_osc::basic::NoiseSlope`),
+//! one filter state per voice-oscillator; white at 0, bit for bit.
 //!
 //! Unison (Szabo, "How to Emulate the Super Saw", KTH 2010; Vital's
 //! `synth_oscillator.cpp`): every voice of a stack starts at a random
@@ -53,7 +56,7 @@ use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
-use dsp::{pan_gains, pow2, CutoffFade, FadeSettings, Skew};
+use dsp::{pan_gains, pow2, CutoffFade, FadeSettings, NoiseSlope, NoiseState, Shape, Skew};
 use envelope::{AdsrParams, Envelope};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -174,8 +177,8 @@ const PARAM_LFO_RATE: usize = 40;
 const PARAM_LFO_PITCH_DEPTH: usize = 41;
 const PARAM_LFO_FILTER_DEPTH: usize = 42;
 const PARAM_LFO_AMP_DEPTH: usize = 43;
-/// Freedom per oscillator: the chaos generators' tuning, the basic six's
-/// skew.
+/// Freedom per oscillator: the chaos generators' tuning, the basic five's
+/// skew, Noise's spectral slope (white, pink at 0.5, brown at 1).
 const PARAM_OSC1_FREEDOM: usize = 44;
 const PARAM_COUNT: usize = 47;
 
@@ -327,6 +330,11 @@ struct Voice {
     /// Per oscillator playing a chaos waveform, its generator (see the top
     /// of this file).
     chaos: [Option<AnyChaos>; NUM_OSC],
+    /// Per oscillator, Noise's slope-filter state.
+    noise: [NoiseState; NUM_OSC],
+    /// Per unison voice of the one oscillator that stacks (Osc 3), the
+    /// slope states of its own copies of Osc 1 and Osc 2 (`mod_phases`).
+    mod_noise: [[NoiseState; 2]; MAX_UNISON],
     env: Envelope,
     fade: CutoffFade,
     /// Left, right.
@@ -361,6 +369,9 @@ struct AudioState {
     /// The chaos generators' calibrations, from `activate` (until then no
     /// chaos generator is made, so none ever calibrates on this thread).
     calibrations: Option<&'static Calibrations>,
+    /// Per oscillator, Noise's slope for its Freedom, remade only when
+    /// that (or the rate) changes, and only while the oscillator is Noise.
+    noise_slope: [NoiseSlope; NUM_OSC],
 }
 
 impl AudioState {
@@ -378,6 +389,7 @@ impl AudioState {
             rng: XorShift64Star::new(UNISON_PHASE_SEED),
             chaos_rng: XorShift64Star::new(CHAOS_SEED),
             calibrations: None,
+            noise_slope: [NoiseSlope::new(0.0, 44_100.0); NUM_OSC],
         }
     }
 
@@ -433,6 +445,8 @@ impl AudioState {
             }
         }
         voice.filter = Default::default();
+        voice.noise = Default::default();
+        voice.mod_noise = Default::default();
         // A fresh generator per note, made at the voice's next render.
         voice.chaos = [None; NUM_OSC];
         voice.env.trigger();
@@ -561,8 +575,16 @@ impl AudioState {
         // loudness penalty.
         let mut waveform = [0i32; NUM_OSC];
         let freedom: [f64; NUM_OSC] = std::array::from_fn(|o| p[osc_freedom(o)]);
-        let skew: [Skew; NUM_OSC] = std::array::from_fn(|o| Skew::new(freedom[o]));
         let wave: [OscWave; NUM_OSC] = std::array::from_fn(|o| osc_waveform(o, p[osc_wave(o)]));
+        for (o, slope) in self.noise_slope.iter_mut().enumerate() {
+            if wave[o] == OscWave::Basic(dsp::WAVE_NOISE) {
+                slope.update(freedom[o], sr);
+            }
+        }
+        let shape: [Shape; NUM_OSC] = std::array::from_fn(|o| Shape {
+            skew: Skew::new(freedom[o]),
+            slope: self.noise_slope[o],
+        });
         let chaos: [Option<Kind>; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
             OscWave::Chaos(kind) => Some(kind),
             OscWave::Basic(_) => None,
@@ -680,7 +702,7 @@ impl AudioState {
             }
             let chain = ModChain {
                 waveform,
-                skew,
+                shape,
                 osc_dt,
                 kind: mod_type_into,
                 amount: mod_amount_into,
@@ -743,13 +765,23 @@ impl AudioState {
                     for k in 0..unison_n[o] {
                         if stacked_mod[o] {
                             let rate = unison_ratio[o][k] * vibrato_ratio;
-                            let m = chain.stacked(o, &mut voice.mod_phases[o][k], rate);
+                            let m = chain.stacked(
+                                o,
+                                &mut voice.mod_phases[o][k],
+                                &mut voice.mod_noise[k],
+                                rate,
+                            );
                             (phase_mod, am_rm_scale) = chain.terms(o, m);
                         }
                         let voice_dt = osc_dt[o] * unison_ratio[o][k] * vibrato_ratio;
-                        let raw =
-                            skew[o].sample(waveform[o], voice.phases[o][k] + phase_mod, voice_dt)
-                                * am_rm_scale as f32;
+                        // Noise is never stacked (Osc 3 has no Noise), so
+                        // one slope state per oscillator serves.
+                        let raw = shape[o].sample(
+                            waveform[o],
+                            voice.phases[o][k] + phase_mod,
+                            voice_dt,
+                            &mut voice.noise[o],
+                        ) * am_rm_scale as f32;
                         mono_sum += raw * gain_scale;
                         if lvl > 0.0 {
                             let g = lvl as f32 * gain_scale;
@@ -814,7 +846,7 @@ fn fill_lfo_ratios(ratios: &mut [f64], lfo: &[f64], depth: f64, at: impl Fn(f64)
 /// One voice's cross-mod settings for a block, for `render`.
 struct ModChain {
     waveform: [i32; NUM_OSC],
-    skew: [Skew; NUM_OSC],
+    shape: [Shape; NUM_OSC],
     osc_dt: [f64; NUM_OSC],
     /// Per target oscillator (Osc 1's is always 0).
     kind: [i32; NUM_OSC],
@@ -836,19 +868,31 @@ impl ModChain {
     /// Target `o`'s modulator for one of its unison voices: its source
     /// oscillator, itself modulated by Osc 1 when Osc 2 is the source,
     /// both at the voice's `rate` (detune times vibrato), from that
-    /// voice's own `phases` (Osc 1, Osc 2), which it advances.
-    fn stacked(&self, o: usize, phases: &mut [f64; 2], rate: f64) -> f32 {
+    /// voice's own `phases` (Osc 1, Osc 2), which it advances, and Noise
+    /// slope states.
+    fn stacked(
+        &self,
+        o: usize,
+        phases: &mut [f64; 2],
+        noise: &mut [NoiseState; 2],
+        rate: f64,
+    ) -> f32 {
         let src = o - 1;
         let (phase_mod, am_rm_scale) = if src > 0 && self.kind[src] != 0 {
             let dt = self.osc_dt[0] * rate;
-            let m = self.skew[0].sample(self.waveform[0], phases[0], dt);
+            let m = self.shape[0].sample(self.waveform[0], phases[0], dt, &mut noise[0]);
             phases[0] += dt;
             self.terms(src, m)
         } else {
             (0.0, 1.0)
         };
         let dt = self.osc_dt[src] * rate;
-        let m = self.skew[src].sample(self.waveform[src], phases[src] + phase_mod, dt);
+        let m = self.shape[src].sample(
+            self.waveform[src],
+            phases[src] + phase_mod,
+            dt,
+            &mut noise[src],
+        );
         phases[src] += dt;
         m * am_rm_scale as f32
     }

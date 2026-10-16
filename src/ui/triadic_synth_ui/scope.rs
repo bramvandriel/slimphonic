@@ -208,8 +208,7 @@ pub(super) fn with_chaos_scope<R>(
 }
 
 /// One cycle of a basic waveform at `skew`, `points` long: what the
-/// display draws for it. Noise is drawn darker as the skew tilts it, as
-/// the plugin's `SkewOsc` does.
+/// display draws for it; for Noise a stretch with its slope.
 pub(super) struct StaticTrace {
     pub(super) values: [f32; STATIC_POINTS],
 }
@@ -238,15 +237,23 @@ impl StaticTrace {
         Self { values }
     }
 
-    /// A stretch of noise, tilted darker with `skew`, at a rate that puts
-    /// the tilt's corner in view.
-    pub(super) fn noise(skew: f32) -> Self {
-        let fs = REFERENCE_HZ * STATIC_POINTS as f64;
-        let mut osc = basic::SkewOsc::new(basic::WAVE_NOISE, skew as f64, fs);
-        let dt = REFERENCE_HZ / fs;
+    /// A stretch of noise with `freedom`'s slope (white, pink, brown), made
+    /// by the plugin's own code (`basic::SkewOsc`, the synth's `Shape`) at
+    /// 48 kHz once its filter has settled, every `NOISE_STRIDE`th sample:
+    /// about 11 ms, long enough for the brown end to wander visibly.
+    pub(super) fn noise(freedom: f32) -> Self {
+        const NOISE_STRIDE: usize = 4;
+        let mut osc = basic::SkewOsc::new(basic::WAVE_NOISE, freedom as f64, FS);
+        let dt = REFERENCE_HZ / FS;
+        for _ in 0..FS as usize / 20 {
+            osc.next(dt);
+        }
         let mut values = [0.0; STATIC_POINTS];
         for v in values.iter_mut() {
-            *v = osc.next(dt).clamp(-1.0, 1.0);
+            *v = osc.next(dt);
+            for _ in 1..NOISE_STRIDE {
+                osc.next(dt);
+            }
         }
         Self { values }
     }

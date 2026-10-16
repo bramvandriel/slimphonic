@@ -8,11 +8,13 @@
 
 use std::f64::consts::PI;
 
-// The six basic waveforms live in `crates/chaos_osc` (with their skew).
+// The six basic waveforms live in `crates/chaos_osc` (with their skew and
+// Noise's slope).
 #[cfg(test)]
 pub use chaos_osc::basic::waveform_sample;
 pub use chaos_osc::basic::{
-    Skew, WAVE_BLOCK, WAVE_NOISE, WAVE_PYRAMID, WAVE_SAW, WAVE_SAW_BLOCK, WAVE_SINE,
+    NoiseSlope, NoiseState, Shape, Skew, WAVE_BLOCK, WAVE_NOISE, WAVE_PYRAMID, WAVE_SAW,
+    WAVE_SAW_BLOCK, WAVE_SINE,
 };
 
 pub const FILTER_OFF: i32 = 0;
