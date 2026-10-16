@@ -133,6 +133,15 @@ const MIX_SMOOTH_MS: f32 = 10.0;
 /// high pitched harmonics" while turning Sync). `2.0` bounds the worst
 /// case to a quick pitch bend.
 const MAX_TIME_SLEW_PER_SAMPLE: f32 = 2.0;
+/// Ping-Pong's input gain on `L + R`: `(L + R) / 2` times `√2`. A centred
+/// source used to echo on both sides at once (energy `2x²`); now its first
+/// echo is on one side only, and `√2` keeps that echo's energy at `2x²`, so
+/// it is as loud as before.
+const PING_PONG_INPUT_GAIN: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// How long Ping-Pong's input takes to move to the other line when the
+/// start side changes (the Feedback knobs crossing): a ramp, not a jump,
+/// so a running input doesn't click.
+const PING_PONG_SIDE_RAMP_MS: f32 = 10.0;
 
 /// One channel's delay line, tone filters and diffuser; L and R each own
 /// a full instance so independent time/feedback has independent state.
@@ -279,6 +288,9 @@ struct AudioState {
     left: Channel,
     right: Channel,
     mix_smoother: OnePoleSmoother,
+    /// Which line Ping-Pong feeds the input into: 0 left, 1 right, in
+    /// between while ramping (`PING_PONG_SIDE_RAMP_MS`).
+    ping_pong_side: f32,
 }
 
 impl AudioState {
@@ -304,6 +316,7 @@ impl AudioState {
         self.right
             .feedback_smoother
             .snap((shared.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
+        self.ping_pong_side = ping_pong_start_side(shared);
     }
 
     fn deactivate(&mut self) {
@@ -349,6 +362,12 @@ impl AudioState {
     ) {
         let sr = self.sample_rate as f32;
         let ping_pong = shared.ping_pong.get() >= 0.5;
+        let side_target = ping_pong_start_side(shared);
+        if !ping_pong {
+            // Ready for the moment Ping-Pong turns on.
+            self.ping_pong_side = side_target;
+        }
+        let side_step = 1.0 / (PING_PONG_SIDE_RAMP_MS / 1000.0 * sr).max(1.0);
 
         self.left
             .time_smoother
@@ -444,13 +463,24 @@ impl AudioState {
 
             let fb_l = self.left.feedback_smoother.tick();
             let fb_r = self.right.feedback_smoother.tick();
-            // Ping-Pong crosses which tap feeds which write (the dual-line
-            // implementation Waves H-Delay/Valhalla use). Left enabled with
-            // independent times: an evolving polyrhythm.
-            let feed_into_l = if ping_pong { tap_r } else { tap_l };
-            let feed_into_r = if ping_pong { tap_l } else { tap_r };
-            self.left.delay.write(in_l[i] + feed_into_l * fb_l);
-            self.right.delay.write(in_r[i] + feed_into_r * fb_r);
+            if ping_pong {
+                // The input, summed to mono, goes into one line only (the
+                // side with more feedback) and each line is fed the other's
+                // tap, so even a centred source bounces: echo 1 on the start
+                // side, echo 2 on the other, and so on, always full width.
+                // Unequal times keep alternating, with uneven gaps (L, R, L
+                // at T_start, T_L + T_R, 2 T_start + T_other).
+                self.ping_pong_side +=
+                    (side_target - self.ping_pong_side).clamp(-side_step, side_step);
+                let mono = (in_l[i] + in_r[i]) * PING_PONG_INPUT_GAIN;
+                let into_r = mono * self.ping_pong_side;
+                let into_l = mono - into_r;
+                self.left.delay.write(into_l + tap_r * fb_l);
+                self.right.delay.write(into_r + tap_l * fb_r);
+            } else {
+                self.left.delay.write(in_l[i] + tap_l * fb_l);
+                self.right.delay.write(in_r[i] + tap_r * fb_r);
+            }
 
             // `mix_law::dry_wet_gains`, the spillover blend: a plain crossfade
             // dips both signals to half at 50%.
@@ -496,8 +526,21 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             left: Channel::new(sample_rate, 0.0),
             right: Channel::new(sample_rate, std::f32::consts::FRAC_PI_2),
             mix_smoother: OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
+            ping_pong_side: 0.0,
         },
     )
+}
+
+/// Ping-Pong's start side from the Feedback knobs: 1.0 (right) when Feedback
+/// R is higher, else 0.0 (left, also on a tie).
+fn ping_pong_start_side(shared: &Shared) -> f32 {
+    let fb_l = shared.feedback_l_pct.get().clamp(0.0, 100.0);
+    let fb_r = shared.feedback_r_pct.get().clamp(0.0, 100.0);
+    if fb_r > fb_l {
+        1.0
+    } else {
+        0.0
+    }
 }
 
 /// Test conveniences over the split state: the tests drive the DSP
@@ -914,33 +957,147 @@ mod tests {
         );
     }
 
+    /// An impulse of `amp_l`/`amp_r` through the delay at Mix 100, Sync
+    /// off, with `params` on top; returns both outputs.
+    fn impulse_response(
+        amp_l: f32,
+        amp_r: f32,
+        params: &[(u32, f64)],
+        frames: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let mut all = vec![(PARAM_SYNC, 0.0), (PARAM_MIX, 100.0)];
+        all.extend_from_slice(params);
+        let mut inst = instance_with_params(48_000.0, &all);
+        let mut in_l = vec![0.0f32; frames];
+        let mut in_r = vec![0.0f32; frames];
+        in_l[0] = amp_l;
+        in_r[0] = amp_r;
+        let mut out_l = vec![0.0f32; frames];
+        let mut out_r = vec![0.0f32; frames];
+        for start in (0..frames).step_by(MAX_BLOCK_FRAMES) {
+            let end = (start + MAX_BLOCK_FRAMES).min(frames);
+            let (ol, or) = (&mut out_l[start..end], &mut out_r[start..end]);
+            inst.process_block(&in_l[start..end], &in_r[start..end], ol, or);
+        }
+        (out_l, out_r)
+    }
+
+    /// The energy of the echo arriving at `at` samples (a window around it:
+    /// the tone filters smear an impulse over a few dozen samples).
+    fn echo_energy(out: &[f32], at: usize) -> f32 {
+        out[at - 50..at + 150].iter().map(|s| s * s).sum()
+    }
+
+    fn db(energy_ratio: f32) -> f32 {
+        10.0 * energy_ratio.log10()
+    }
+
+    /// 100 ms (4800 samples): long enough that the 20 Hz Low Cut's tail
+    /// has died before the next echo.
+    const ECHO: usize = 4800;
+
+    fn ping_pong(fb_l: f64, fb_r: f64, time_l: f64, time_r: f64) -> Vec<(u32, f64)> {
+        vec![
+            (PARAM_PING_PONG, 1.0),
+            (PARAM_FEEDBACK_L, fb_l),
+            (PARAM_FEEDBACK_R, fb_r),
+            (PARAM_TIME_L_MS, time_l),
+            (PARAM_TIME_R_MS, time_r),
+        ]
+    }
+
+    /// Echoes 1..=6 alternate sides, the first on the left if
+    /// `first_left`, the other side at least 60 dB down each time.
+    fn assert_alternates(out_l: &[f32], out_r: &[f32], first_left: bool, what: &str) {
+        for k in 1..=6 {
+            let (l, r) = (echo_energy(out_l, k * ECHO), echo_energy(out_r, k * ECHO));
+            let on_left = (k % 2 == 1) == first_left;
+            let (on, off) = if on_left { (l, r) } else { (r, l) };
+            assert!(on > 1e-6, "{what}: echo {k} missing ({l} L, {r} R)");
+            assert!(
+                db(off / on) <= -60.0,
+                "{what}: echo {k} should be on the {} side only, off side {:.1} dB",
+                if on_left { "left" } else { "right" },
+                db(off / on)
+            );
+        }
+    }
+
     #[test]
-    fn ping_pong_crosses_the_feedback_path_between_channels() {
-        let mut inst = instance_with_params(
-            48_000.0,
-            &[
-                (PARAM_SYNC, 0.0),
-                (PARAM_MIX, 100.0),
-                (PARAM_PING_PONG, 1.0),
-                (PARAM_FEEDBACK_L, 90.0),
-                (PARAM_FEEDBACK_R, 90.0),
-                (PARAM_TIME_L_MS, 5.0),
-                (PARAM_TIME_R_MS, 5.0),
-            ],
+    fn a_centred_source_bounces_starting_on_the_left_when_feedback_is_equal() {
+        let params = ping_pong(50.0, 50.0, 100.0, 100.0);
+        let (out_l, out_r) = impulse_response(1.0, 1.0, &params, 7 * ECHO);
+        assert_alternates(&out_l, &out_r, true, "centred, equal feedback");
+    }
+
+    #[test]
+    fn ping_pong_starts_on_the_side_with_more_feedback() {
+        let params = ping_pong(40.0, 60.0, 100.0, 100.0);
+        let (out_l, out_r) = impulse_response(1.0, 1.0, &params, 7 * ECHO);
+        assert_alternates(&out_l, &out_r, false, "Feedback R higher");
+        let params = ping_pong(60.0, 40.0, 100.0, 100.0);
+        let (out_l, out_r) = impulse_response(1.0, 1.0, &params, 7 * ECHO);
+        assert_alternates(&out_l, &out_r, true, "Feedback L higher");
+    }
+
+    #[test]
+    fn one_sided_sources_bounce_from_the_start_side_too() {
+        let params = ping_pong(50.0, 50.0, 100.0, 100.0);
+        let (out_l, out_r) = impulse_response(1.0, 0.0, &params, 7 * ECHO);
+        assert_alternates(&out_l, &out_r, true, "left-only impulse");
+        // The input is summed to mono, so a right-only source starts on the
+        // start side (left on equal feedback) too.
+        let (out_l, out_r) = impulse_response(0.0, 1.0, &params, 7 * ECHO);
+        assert_alternates(&out_l, &out_r, true, "right-only impulse");
+    }
+
+    #[test]
+    fn a_centred_source_s_first_echo_is_as_loud_with_ping_pong_as_without() {
+        // Without Ping-Pong a centred source's first echo is on both sides;
+        // with it, on one side at √2: the same energy over the pair.
+        let times = [(PARAM_TIME_L_MS, 100.0), (PARAM_TIME_R_MS, 100.0)];
+        let (off_l, off_r) = impulse_response(1.0, 1.0, &times, 2 * ECHO);
+        let params = ping_pong(35.0, 35.0, 100.0, 100.0);
+        let (on_l, on_r) = impulse_response(1.0, 1.0, &params, 2 * ECHO);
+        let off = echo_energy(&off_l, ECHO) + echo_energy(&off_r, ECHO);
+        let on = echo_energy(&on_l, ECHO) + echo_energy(&on_r, ECHO);
+        let difference = db(on / off);
+        assert!(
+            difference.abs() <= 0.5,
+            "echo 1: {:.2} dB with Ping-Pong vs {:.2} dB without ({difference:.2} dB apart)",
+            db(on),
+            db(off)
         );
+    }
 
-        // An impulse on the left channel only.
-        let mut in_l = vec![0.0f32; 4096];
-        let in_r = vec![0.0f32; 4096];
-        in_l[0] = 1.0;
-        let mut out_l = vec![0.0f32; 4096];
-        let mut out_r = vec![0.0f32; 4096];
-        inst.process_block(&in_l, &in_r, &mut out_l, &mut out_r);
-
-        // With Ping-Pong on, the right channel (no direct input) shows
-        // energy bouncing across from the left impulse.
-        let right_energy: f32 = out_r.iter().map(|s| s.abs()).sum();
-        assert!(right_energy > 0.01, "expected the right channel to carry energy bounced over from the left-only impulse via Ping-Pong, got total energy {right_energy}");
+    #[test]
+    fn unequal_times_alternate_with_uneven_gaps() {
+        // Start left (equal feedback), L 100 ms, R 150 ms: echoes at 100 ms
+        // (L), 250 (R), 350 (L), 500 (R), each pass adding its line's time.
+        let params = ping_pong(50.0, 50.0, 100.0, 150.0);
+        let (out_l, out_r) = impulse_response(1.0, 1.0, &params, 11 * ECHO);
+        let at_ms = |ms: usize| ms * 48;
+        for (ms, left) in [(100, true), (250, false), (350, true), (500, false)] {
+            let (l, r) = (
+                echo_energy(&out_l, at_ms(ms)),
+                echo_energy(&out_r, at_ms(ms)),
+            );
+            let (on, off) = if left { (l, r) } else { (r, l) };
+            assert!(
+                on > 1e-6 && db(off / on) <= -60.0,
+                "echo at {ms} ms: {l} L, {r} R"
+            );
+        }
+        // Nothing where equal times would have put echoes 2 and 3 (only the
+        // Low Cut's tail of an earlier echo, 60 dB under echo 1).
+        let first = echo_energy(&out_l, at_ms(100));
+        for ms in [200, 300] {
+            let e = echo_energy(&out_l, at_ms(ms)) + echo_energy(&out_r, at_ms(ms));
+            assert!(
+                db(e / first) <= -60.0,
+                "no echo expected at {ms} ms, got {e}"
+            );
+        }
     }
 }
 

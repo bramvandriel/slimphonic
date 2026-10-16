@@ -199,6 +199,8 @@ fn time_knob(
 /// `pill_button_sized` at its own wider width, since "Ping-Pong" doesn't
 /// fit `PILL_WIDTH`.
 const PING_PONG_PILL_WIDTH: f32 = 64.0;
+const PING_PONG_HOVER: &str =
+    "Echoes bounce left and right, starting on the side with more feedback";
 
 /// `min_height`: forced to the Time pane's height.
 fn draw_feedback_pane(
@@ -209,7 +211,8 @@ fn draw_feedback_pane(
 ) -> egui::Rect {
     titled_pane(ui, "Feedback", min_height, None, |ui| {
         if let Some(ctrl) = find(c, "Ping-Pong") {
-            control_toggle_pill(ui, ctrl, "Ping-Pong", PING_PONG_PILL_WIDTH);
+            control_toggle_pill(ui, ctrl, "Ping-Pong", PING_PONG_PILL_WIDTH)
+                .on_hover_text(PING_PONG_HOVER);
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Feedback L") {
