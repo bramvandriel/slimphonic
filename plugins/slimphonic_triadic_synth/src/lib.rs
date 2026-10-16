@@ -48,7 +48,7 @@
 
 mod dsp;
 
-use chaos_osc::{AnyChaos, ChaosOsc, Kind};
+use chaos_osc::{AnyChaos, Calibrations, ChaosOsc, Kind};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
@@ -353,6 +353,9 @@ struct AudioState {
     /// Seeds each chaos generator (its own, so the unison draws above stay
     /// as they were).
     chaos_rng: XorShift64Star,
+    /// The chaos generators' calibrations, from `activate` (until then no
+    /// chaos generator is made, so none ever calibrates on this thread).
+    calibrations: Option<&'static Calibrations>,
 }
 
 impl AudioState {
@@ -367,6 +370,7 @@ impl AudioState {
             mod_wheel: 0.0,
             rng: XorShift64Star::new(UNISON_PHASE_SEED),
             chaos_rng: XorShift64Star::new(CHAOS_SEED),
+            calibrations: None,
         }
     }
 
@@ -589,7 +593,27 @@ impl AudioState {
             chaos[o].is_some()
                 && (osc_levels[o] > 0.0 || (o + 1 < NUM_OSC && mod_type_into[o + 1] != 0))
         });
-        let chaos_rng = &mut self.chaos_rng;
+        // The generators this block's notes and waveform changes need, in
+        // voice order (the seeds' order), started together: a chord's
+        // Duffings settle side by side (`chaos_osc::reset_all`).
+        if let Some(calibrations) = self.calibrations {
+            let chaos_rng = &mut self.chaos_rng;
+            let fresh = self
+                .voices
+                .iter_mut()
+                .filter(|voice| !voice.env.is_idle())
+                .flat_map(|voice| voice.chaos.iter_mut().enumerate())
+                .filter_map(|(o, slot)| match chaos[o] {
+                    Some(kind)
+                        if chaos_needed[o] && slot.as_ref().map(AnyChaos::kind) != Some(kind) =>
+                    {
+                        let generator = slot.insert(AnyChaos::unstarted(kind, sr, calibrations));
+                        Some((generator, chaos_rng.next_u64()))
+                    }
+                    _ => None,
+                });
+            chaos_osc::reset_all(fresh);
+        }
 
         let filter_type = p[PARAM_FILTER_TYPE] as i32;
         let filter_q = 0.5 + (p[PARAM_FILTER_RESONANCE] / 100.0) * (8.0 - 0.5);
@@ -608,10 +632,7 @@ impl AudioState {
             let osc_dt: [f64; NUM_OSC] = std::array::from_fn(|o| freq * osc_ratio[o] / sr);
             for o in 0..NUM_OSC {
                 match chaos[o] {
-                    Some(kind) if chaos_needed[o] => {
-                        if voice.chaos[o].as_ref().map(AnyChaos::kind) != Some(kind) {
-                            voice.chaos[o] = Some(AnyChaos::new(kind, sr, chaos_rng.next_u64()));
-                        }
+                    Some(_) if chaos_needed[o] => {
                         if let Some(generator) = voice.chaos[o].as_mut() {
                             generator.set_freedom(freedom[o]);
                         }
@@ -819,8 +840,9 @@ unsafe extern "C" fn plugin_activate(
     clap_abi::ffi_guard(false, || {
         // The chaos generators' one-time calibration, here rather than on
         // the audio thread at the first chaos note.
-        chaos_osc::prepare();
+        let calibrations = chaos_osc::prepare();
         let audio = Plugin::audio_of(plugin);
+        audio.calibrations = Some(calibrations);
         audio.sample_rate = sample_rate;
         // Generators run at the rate they were made at: remake them.
         for voice in &mut audio.voices {

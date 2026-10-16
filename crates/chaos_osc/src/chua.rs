@@ -6,8 +6,7 @@
 //! is the tuning plane and the tuned output; x carries the scroll switches
 //! and comes in with freedom (raw output x, y).
 
-use crate::flow::{calibrate, Calib, Flow, State};
-use std::sync::OnceLock;
+use crate::flow::{Flow, State};
 
 const ALPHA: f64 = 15.6;
 const BETA: f64 = 28.0;
@@ -51,10 +50,5 @@ impl Flow for Chua {
 
     fn in_bounds(&self, s: &State) -> bool {
         s[0].abs() < 20.0 && s[1].abs() < 20.0 && s[2].abs() < 40.0
-    }
-
-    fn calib() -> &'static Calib {
-        static C: OnceLock<Calib> = OnceLock::new();
-        C.get_or_init(|| calibrate(&Chua))
     }
 }

@@ -2,9 +2,7 @@
 //! left, 3.9 + Δr on the right (Δr = 0.004), started apart, so the two
 //! channels run the same law but never the same sequence.
 
-use crate::output::Stats;
-use crate::table::{measure, Map};
-use std::sync::OnceLock;
+use crate::table::Map;
 use xorshift::XorShift64Star;
 
 const R: f64 = 3.9;
@@ -32,10 +30,5 @@ impl Map for Logistic {
     fn diverged(&self) -> bool {
         // Exactly 0 or 1 would be a fixed point (silence), not chaos.
         !(self.l > 1e-9 && self.l < 1.0 && self.r > 1e-9 && self.r < 1.0)
-    }
-
-    fn stats() -> &'static Stats {
-        static S: OnceLock<Stats> = OnceLock::new();
-        S.get_or_init(measure::<Logistic>)
     }
 }

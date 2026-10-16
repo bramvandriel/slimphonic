@@ -5,7 +5,7 @@ use crate::basic::{skewed_sample, waveform_sample};
 const FS: f64 = 48_000.0;
 
 fn render(kind: Kind, f0: f64, m: f64, seed: u64, secs: f64) -> Vec<(f32, f32)> {
-    let mut osc = AnyChaos::new(kind, FS, seed);
+    let mut osc = AnyChaos::new(kind, FS, seed, prepare());
     assert_eq!(osc.kind(), kind);
     osc.set_note(f0);
     osc.set_freedom(m);
@@ -75,18 +75,18 @@ fn every_generator_is_tuned_at_freedom_zero() {
 /// (≈ 6.07): the occasional small loop near the centre counts as a turn.
 #[test]
 fn rossler_orbit_time_matches_the_literature() {
-    let c = <rossler::Rossler as flow::Flow>::calib();
+    let c = &prepare().rossler;
     assert!((5.7..6.2).contains(&c.orbit_time), "{}", c.orbit_time);
 }
 
 #[test]
 #[ignore]
 fn diag_calibrations() {
-    use flow::Flow;
+    let cal = prepare();
     for (n, c) in [
-        ("lorenz", lorenz::Lorenz::calib()),
-        ("rossler", rossler::Rossler::calib()),
-        ("chua", chua::Chua::calib()),
+        ("lorenz", &cal.lorenz),
+        ("rossler", &cal.rossler),
+        ("chua", &cal.chua),
     ] {
         println!(
             "{n}: T {:.3} omega {:.3} backward {:.3}",
@@ -138,5 +138,65 @@ fn a_skewed_block_keeps_no_dc() {
             .sum::<f64>()
             / n as f64;
         assert!(dc.abs() < 0.01, "m {m}: dc {dc}");
+    }
+}
+
+/// Calibration is `prepare`'s alone: making, starting and running every
+/// kind afterwards never calibrates (on the audio thread, that was a
+/// 15-22 ms block at the first Duffing note).
+#[test]
+fn only_prepare_calibrates() {
+    use std::sync::atomic::Ordering;
+    let cal = prepare();
+    assert_eq!(CALIBRATIONS_RUN.load(Ordering::Relaxed), 7);
+    for kind in Kind::ALL {
+        let mut osc = AnyChaos::new(kind, FS, 4, cal);
+        for _ in 0..1000 {
+            osc.next();
+        }
+        let mut more = [AnyChaos::unstarted(kind, FS, cal); 3];
+        reset_all(more.iter_mut().zip(5..));
+        for o in &mut more {
+            o.next();
+        }
+    }
+    prepare();
+    assert_eq!(CALIBRATIONS_RUN.load(Ordering::Relaxed), 7);
+}
+
+/// `reset_all` is `reset` one by one, bit for bit, also across more than
+/// one batch of side-by-side Duffings and with other kinds between them.
+#[test]
+fn reset_all_matches_reset_one_by_one() {
+    let cal = prepare();
+    let kinds: Vec<Kind> = (0..23)
+        .map(|i| {
+            if i % 3 == 2 {
+                Kind::ALL[i % 7]
+            } else {
+                Kind::Duffing
+            }
+        })
+        .collect();
+    let mut together: Vec<AnyChaos> = kinds
+        .iter()
+        .map(|&k| AnyChaos::unstarted(k, FS, cal))
+        .collect();
+    let seeds = 100u64..;
+    reset_all(together.iter_mut().zip(seeds.clone()));
+    for ((osc, &kind), seed) in together.iter_mut().zip(&kinds).zip(seeds) {
+        let mut alone = AnyChaos::new(kind, FS, seed, cal);
+        for f0 in [110.0, 880.0] {
+            osc.set_note(f0);
+            alone.set_note(f0);
+            for _ in 0..2000 {
+                let (a, b) = (osc.next(), alone.next());
+                assert_eq!(
+                    (a.0.to_bits(), a.1.to_bits()),
+                    (b.0.to_bits(), b.1.to_bits()),
+                    "{kind:?} seed {seed}"
+                );
+            }
+        }
     }
 }

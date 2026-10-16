@@ -603,3 +603,61 @@ fn chaos_cross_mod_into_a_stack_is_finite_and_allocation_free() {
         assert!(power_db(&l) > -40.0);
     }
 }
+
+/// A 16-note chord on Osc 1 and 2, for every chaos generator: the note-on
+/// block, which starts 32 generators, costs about what a later block does.
+/// Calibration is `activate`'s (before the first `process`), never the
+/// note-on block's: the first Duffing chord used to take 15-22 ms there, ten
+/// blocks' worth; starting the generators used to cost more than the block.
+/// Timing, so the best ratio of a few fresh instances, with a wide margin.
+#[test]
+fn a_chaos_chord_note_on_block_costs_about_a_later_block() {
+    use std::time::{Duration, Instant};
+    let chord: Vec<Ev> = (0..16).map(|i| Ev::On(48 + 2 * i, 0.8)).collect();
+    let chord = EventList::new(&chord);
+    let empty = EventList::new(&[]);
+    let mut report = String::new();
+    let mut failed = false;
+    for kind in 0..Kind::ALL.len() {
+        let mut patch = chaos_patch(kind, 0.5);
+        patch.extend([
+            Ev::Param(osc_wave(1), (FIRST_CHAOS_WAVE + kind) as f64),
+            Ev::Param(osc_freedom(1), 0.5),
+            Ev::Param(osc_level(1), 0.7),
+        ]);
+        let setup = EventList::new(&patch);
+        let (mut best, mut worst, mut at_best) = (f64::MAX, 0.0f64, (0.0, 0.0));
+        for _ in 0..5 {
+            let synth = TestSynth::new();
+            let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+            synth.process(&mut l, &mut r, &setup);
+            let start = Instant::now();
+            synth.process(&mut l, &mut r, &chord);
+            let note_on = start.elapsed();
+            let mut later: Vec<Duration> = (0..9)
+                .map(|_| {
+                    let start = Instant::now();
+                    synth.process(&mut l, &mut r, &empty);
+                    start.elapsed()
+                })
+                .collect();
+            later.sort();
+            let (on, typical) = (note_on.as_secs_f64(), later[4].as_secs_f64());
+            if on / typical < best {
+                (best, at_best) = (on / typical, (on * 1e6, typical * 1e6));
+            }
+            worst = worst.max(on / typical);
+        }
+        report += &format!(
+            "{:?}: note-on block {best:.2}x a later one ({:.0} against {:.0} µs), worst {worst:.2}x\n",
+            Kind::ALL[kind],
+            at_best.0,
+            at_best.1
+        );
+        // The worst also catches a calibration in the first instance's
+        // note-on block, which costs ten blocks or more.
+        failed |= best > 2.25 || worst > 6.0;
+    }
+    println!("{report}");
+    assert!(!failed, "{report}");
+}

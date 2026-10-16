@@ -664,6 +664,22 @@ fn chords_bend_wheel(
     synth.control_change(1, (block % 256).abs_diff(128).min(127) as u8);
 }
 
+/// A 16-note chord every 48 blocks, its notes spread over the first half
+/// of the block, released after 32: every voice starts at once.
+fn chords16(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
+    let root = 30 + ((block / 48) * 5 % 12) as u8;
+    if block.is_multiple_of(48) {
+        for i in 0..16u8 {
+            synth.note_on_at(root + 3 * i, 60 + 4 * i, 0, i as u32 * 8, false);
+        }
+    }
+    if block % 48 == 32 {
+        for i in 0..16u8 {
+            synth.note_off_at(root + 3 * i, 0, 0, 0, false);
+        }
+    }
+}
+
 /// Twenty overlapping notes, never released until block 300: voices are
 /// stolen, then everything releases.
 fn steal(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[EffectControl]) {
@@ -796,6 +812,18 @@ fn ab_triadic_synth() {
         ("LFO Amp Depth", 80.0),
     ];
     let steal_patch: Vec<(&'static str, f32)> = vec![("Release", 2000.0), ("Sustain", 1.0)];
+    // Chaos generator `kind` (its place in `chaos_osc::Kind::ALL`) on Osc 1
+    // and 2, at two Freedoms.
+    let chaos = |kind: f32| -> Vec<(&'static str, f32)> {
+        vec![
+            ("Osc 1 Waveform", 5.0 + kind),
+            ("Osc 1 Freedom", 0.3),
+            ("Osc 2 Waveform", 5.0 + kind),
+            ("Osc 2 Freedom", 0.8),
+            ("Osc 2 Level", 0.6),
+            ("Osc 2 Coarse", 7.0),
+        ]
+    };
 
     let mut scenarios: Vec<SynthScenario> = Vec::new();
     scenarios.push(("default patch".into(), Vec::new(), chords));
@@ -820,7 +848,19 @@ fn ab_triadic_synth() {
     scenarios.push(("fade -in/+out".into(), fade(-24.0, 12.0), chords));
     scenarios.push(("envelope + LFO".into(), envelope_lfo, chords_bend_wheel));
     scenarios.push(("pitch bend + wheel".into(), Vec::new(), chords_bend_wheel));
-    scenarios.push(("voice stealing".into(), steal_patch, steal));
+    scenarios.push(("voice stealing".into(), steal_patch.clone(), steal));
+    for (kind, name) in chaos_osc::Kind::ALL.iter().enumerate() {
+        scenarios.push((
+            format!("chaos {} chords", name.name()),
+            chaos(kind as f32),
+            chords16,
+        ));
+    }
+    scenarios.push((
+        "chaos Duffing, stealing".into(),
+        [chaos(0.0), steal_patch].concat(),
+        steal,
+    ));
     scenarios.push((
         "full patch, all moving".into(),
         SYNTH_FULL_PATCH.to_vec(),

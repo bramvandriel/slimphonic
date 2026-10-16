@@ -2,9 +2,7 @@
 //! one iterate late (comb-filter stereo), so the two channels are two
 //! copies of the map, started apart: X of the first, X of the second.
 
-use crate::output::Stats;
-use crate::table::{measure, Map};
-use std::sync::OnceLock;
+use crate::table::Map;
 use xorshift::XorShift64Star;
 
 const A: f64 = 1.4;
@@ -37,10 +35,5 @@ impl Map for Henon {
 
     fn diverged(&self) -> bool {
         !(self.x[0].abs() < 10.0 && self.x[1].abs() < 10.0)
-    }
-
-    fn stats() -> &'static Stats {
-        static S: OnceLock<Stats> = OnceLock::new();
-        S.get_or_init(measure::<Henon>)
     }
 }

@@ -56,7 +56,6 @@ pub trait Flow: Default + Copy + Send + 'static {
     fn in_bounds(&self, s: &State) -> bool;
     /// Called after each step, for flows that keep angles wrapped.
     fn tidy(&self, _s: &mut State) {}
-    fn calib() -> &'static Calib;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -130,8 +129,10 @@ fn turned_between(p0: f64, q0: f64, p1: f64, q1: f64) -> f64 {
 }
 
 /// Integrates `f` for about 2000 orbits from its start (after a warm-up)
-/// and measures what [`Calib`] holds.
+/// and measures what [`Calib`] holds. Only [`crate::prepare`] calls it.
 pub fn calibrate<F: Flow>(f: &F) -> Calib {
+    #[cfg(test)]
+    crate::count_calibration();
     let h = f.h_max() * 0.5;
     let mut s = f.start();
     for _ in 0..(200.0 / h) as usize {
@@ -196,9 +197,9 @@ pub struct FlowOsc<F: Flow> {
 }
 
 impl<F: Flow> FlowOsc<F> {
-    pub fn new(fs: f64) -> Self {
-        let calib = F::calib();
-        let mut osc = Self {
+    /// Not started yet: [`ChaosOsc::reset`] picks the start point.
+    pub(crate) fn new(fs: f64, calib: &'static Calib) -> Self {
+        Self {
             flow: F::default(),
             calib,
             s: calib.points[0],
@@ -210,9 +211,7 @@ impl<F: Flow> FlowOsc<F> {
             mean_pow: 1.0,
             lag: 0.0,
             out: OutputStage::new(fs),
-        };
-        osc.reset(1);
-        osc
+        }
     }
 
     pub fn calib(&self) -> &'static Calib {

@@ -3,8 +3,7 @@
 //! the output (x and y about 90° apart, mono-safe). The z spikes are left
 //! out of the output, so no oversampling is needed.
 
-use crate::flow::{calibrate, Calib, Flow, State};
-use std::sync::OnceLock;
+use crate::flow::{Flow, State};
 
 const A: f64 = 0.2;
 const B: f64 = 0.2;
@@ -40,10 +39,5 @@ impl Flow for Rossler {
 
     fn in_bounds(&self, s: &State) -> bool {
         s[0].abs() < 60.0 && s[1].abs() < 60.0 && s[2].abs() < 120.0
-    }
-
-    fn calib() -> &'static Calib {
-        static CAL: OnceLock<Calib> = OnceLock::new();
-        CAL.get_or_init(|| calibrate(&Rossler))
     }
 }

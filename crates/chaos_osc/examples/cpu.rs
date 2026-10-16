@@ -28,7 +28,7 @@ fn time(mut f: impl FnMut() -> f32) -> f64 {
 }
 
 fn main() {
-    chaos_osc::prepare();
+    let cal = chaos_osc::prepare();
     let cells = NOTES.len() * FREEDOMS.len();
     let mut best = vec![vec![f64::MAX; cells]; Kind::ALL.len()];
     let mut saw_best = f64::MAX;
@@ -41,7 +41,7 @@ fn main() {
         for (g, kind) in Kind::ALL.iter().enumerate() {
             for (n, f0) in NOTES.iter().enumerate() {
                 for (i, m) in FREEDOMS.iter().enumerate() {
-                    let mut osc = AnyChaos::new(*kind, FS, 3);
+                    let mut osc = AnyChaos::new(*kind, FS, 3, cal);
                     osc.set_note(*f0);
                     osc.set_freedom(*m);
                     let ns = time(|| {
@@ -69,7 +69,7 @@ fn main() {
             line += &format!(" {ns:>9.1}");
         }
         for f0 in [110.0, 440.0] {
-            let mut osc = AnyChaos::new(*kind, FS, 9);
+            let mut osc = AnyChaos::new(*kind, FS, 9, cal);
             osc.set_note(f0);
             let mono: Vec<f32> = (0..(4.0 * FS) as usize)
                 .map(|_| {

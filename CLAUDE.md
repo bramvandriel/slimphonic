@@ -1192,14 +1192,20 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   per point; equal bit for bit to summing `eq_band_response_db`): the
   EQ panel's curve and the EQ plugin's mini curve both call it.
 - `chaos_osc` — the Triadic Synth's chaos oscillators (`AnyChaos`, by
-  value, no allocation; `prepare()` runs the one-time calibrations off
-  the audio thread) and its six basic waveforms with their skew
-  (`basic.rs`, `waveform_sample` moved here). Flows (Duffing driven at
-  the note; Rössler, Chua, Lorenz by phase-time integration: the model
+  value, no allocation). Calibration is `prepare()`'s alone: it returns
+  the `&'static Calibrations` every `AnyChaos::new`/`unstarted` needs, so
+  no generator can calibrate where it is made (the Triadic Synth calls it
+  in `activate`; the panel's scope on first use). A note-on starts its
+  generators with `reset_all`, bit for bit `reset` one by one, but a
+  chord's Duffings settle eight side by side (their 1344-step RK4 settle
+  is latency-bound): 22 µs each, 77 alone (power-saver,
+  `examples/new_cost.rs`). Also the six basic waveforms with their
+  skew (`basic.rs`, `waveform_sample`). Duffing is driven at the note;
+  flows (Rössler, Chua, Lorenz) by phase-time integration: the model
   advanced each sample by the time its rotation plane needs to turn
   2π·f0/fs, the leftover angle fed back, so every orbit lasts one period;
-  freedom blends toward plain time scaling at the calibrated mean) and
-  maps (Hénon, logistic, standard map as 16-point per-cycle breakpoint
+  freedom blends toward plain time scaling at the calibrated mean; maps
+  (Hénon, logistic, standard map as 16-point per-cycle breakpoint
   waves, fresh iterates replacing points faster as freedom rises). All
   tuned within a cent at freedom 0 (tests); `examples/cpu.rs` and
   `examples/wildness.rs` measure cost and wildness. The app links it too

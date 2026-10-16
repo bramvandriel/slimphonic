@@ -27,12 +27,23 @@ pub trait Map: Default + Copy + Send + 'static {
     fn seed(&mut self, rng: &mut XorShift64Star);
     /// The next iterate's X/Y.
     fn step(&mut self) -> (f64, f64);
+    /// True when the state has left the attractor's basin; must also hold
+    /// whenever `step`'s X/Y would not be finite, so the warm-up can skip
+    /// computing them.
     fn diverged(&self) -> bool;
-    fn stats() -> &'static Stats;
+    /// One iterate whose X/Y is not wanted (the warm-up), for maps whose
+    /// output costs more than the iterate itself.
+    #[inline]
+    fn advance(&mut self) {
+        self.step();
+    }
 }
 
 /// The normalization for map `M`: mean and spread over 100 000 iterates.
+/// Only [`crate::prepare`] calls it.
 pub fn measure<M: Map>() -> Stats {
+    #[cfg(test)]
+    crate::count_calibration();
     let mut m = M::default();
     m.seed(&mut XorShift64Star::new(7));
     let mut acc = StatsAcc::default();
@@ -64,11 +75,13 @@ pub struct TableOsc<M: Map> {
 }
 
 impl<M: Map> TableOsc<M> {
-    pub fn new(fs: f64) -> Self {
-        let mut t = Self {
+    /// Not started yet: [`ChaosOsc::reset`] seeds the map and fills the
+    /// table.
+    pub(crate) fn new(fs: f64, stats: &'static Stats) -> Self {
+        Self {
             map: M::default(),
             rng: XorShift64Star::new(1),
-            stats: M::stats(),
+            stats,
             table: [[0.0; SLOTS]; 2],
             fs,
             f0: 220.0,
@@ -78,9 +91,7 @@ impl<M: Map> TableOsc<M> {
             replace_acc: 0.0,
             cycle_mul: 1.0,
             out: OutputStage::new(fs),
-        };
-        t.reset(1);
-        t
+        }
     }
 
     fn iterate(&mut self) -> (f64, f64) {
@@ -120,8 +131,12 @@ impl<M: Map> ChaosOsc for TableOsc<M> {
     fn reset(&mut self, seed: u64) {
         self.rng = XorShift64Star::new(seed.wrapping_mul(0x2545_F491_4F6C_DD1D) ^ 0x7ab1e);
         self.map.seed(&mut self.rng);
+        // `iterate` without its X/Y (see `Map::diverged`).
         for _ in 0..200 {
-            self.iterate();
+            self.map.advance();
+            if self.map.diverged() {
+                self.map.seed(&mut self.rng);
+            }
         }
         for slot in 0..SLOTS {
             self.write_slot(slot);

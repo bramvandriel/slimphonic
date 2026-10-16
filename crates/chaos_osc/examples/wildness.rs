@@ -34,7 +34,7 @@ fn measure(kind: Kind) -> Wildness {
     let (mut share, mut flat, mut corr, mut cents_sum) = (0.0, 0.0, 0.0, 0.0);
     let seeds = [1u64, 2, 3, 4];
     for seed in seeds {
-        let mut osc = AnyChaos::new(kind, FS, seed);
+        let mut osc = AnyChaos::new(kind, FS, seed, chaos_osc::prepare());
         osc.set_note(F0);
         osc.set_freedom(FREEDOM);
         let mono: Vec<f32> = (0..(4.0 * FS) as usize)

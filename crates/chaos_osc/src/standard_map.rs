@@ -8,10 +8,8 @@
 //! scale's degrees with sin θ as the index), but rendered as an oscillator
 //! here to compare.
 
-use crate::output::Stats;
-use crate::table::{measure, Map};
+use crate::table::Map;
 use std::f64::consts::{PI, TAU};
-use std::sync::OnceLock;
 use xorshift::XorShift64Star;
 
 const K: f64 = 1.5;
@@ -35,17 +33,17 @@ impl Map for StandardMap {
 
     #[inline]
     fn step(&mut self) -> (f64, f64) {
+        self.advance();
+        (self.theta.sin(), self.p.sin())
+    }
+
+    #[inline]
+    fn advance(&mut self) {
         self.p = wrap(self.p + K * self.theta.sin());
         self.theta = wrap(self.theta + self.p);
-        (self.theta.sin(), self.p.sin())
     }
 
     fn diverged(&self) -> bool {
         !(self.theta.is_finite() && self.p.is_finite())
-    }
-
-    fn stats() -> &'static Stats {
-        static S: OnceLock<Stats> = OnceLock::new();
-        S.get_or_init(measure::<StandardMap>)
     }
 }

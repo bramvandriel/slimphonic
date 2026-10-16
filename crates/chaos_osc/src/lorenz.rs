@@ -6,8 +6,7 @@
 //! z − 27) with u = √(x² + y²), in which every loop of either wing turns
 //! once around (√(2β(ρ−1)), ρ−1). Freedom crossfades to raw x/y.
 
-use crate::flow::{calibrate, Calib, Flow, State};
-use std::sync::OnceLock;
+use crate::flow::{Flow, State};
 
 const SIGMA: f64 = 10.0;
 const RHO: f64 = 28.0;
@@ -46,10 +45,5 @@ impl Flow for Lorenz {
 
     fn in_bounds(&self, s: &State) -> bool {
         s[0].abs() < 100.0 && s[1].abs() < 100.0 && s[2].abs() < 150.0
-    }
-
-    fn calib() -> &'static Calib {
-        static C: OnceLock<Calib> = OnceLock::new();
-        C.get_or_init(|| calibrate(&Lorenz))
     }
 }
