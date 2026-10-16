@@ -7,11 +7,13 @@
 //! beat time and VST3's `projectTimeMusic` count in), and a bar is the
 //! meter's true length, `time_signature::quarters_per_bar` (6/8 = 3
 //! quarters, 7/8 = 3.5), the same bars the grid, loop and metronome use.
-//! The loop runs from `loop_start_beats` to `loop_end_beats` (the cycle
-//! the engine performs from this block's position, `audio::begin_block`);
-//! an empty one means the engine isn't looping, and while a take records
-//! the engine never wraps, so the loop is reported inactive then (its
-//! range still carried). A block that starts at or past the loop end
+//! The loop runs from `loop_start_beats` to `loop_end_beats`: the cycle
+//! the engine performs from this block's position (`audio::begin_block`,
+//! `schedule::wrap_plan`), the song's loop range while this pass ends at
+//! its end, else the range start to the song end (no range: 0 to the song
+//! end); an empty one means the engine isn't looping, and while a take
+//! records the engine never wraps, so the loop is reported inactive then
+//! (its range still carried). A block that starts at or past the loop end
 //! already carries the wrapped position, so nothing here wraps.
 //!
 //! Pure arithmetic on `Copy` values: no allocation, safe on the audio thread.

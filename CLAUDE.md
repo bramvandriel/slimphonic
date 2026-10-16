@@ -797,8 +797,8 @@ mechanism (see `plans/D.Automation.md` for the full design):
   it go too (`SlimphonicApp::plugin_removed`).
 - **The user's input wins over automation for the rest of the pass**
   (`automation_override.rs`): once the user moves a parameter,
-  automation leaves it alone until the song loops, Stop is pressed or
-  playback starts again, even after they let go. Three input sources
+  automation leaves it alone until the song wraps (at the loop range's
+  end, or the song end), Stop is pressed or playback starts again, even after they let go. Three input sources
   latch it: (a) a DAW knob/slider edit — drag, scroll or typed value,
   in the Mixer, a bundled plugin panel or the generic slider panel —
   plus a VST3 editor's begin/performEdit (`EffectControl::
@@ -949,7 +949,8 @@ conversation, not ad hoc descriptions like "the left panel":
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
   keyed off the project's sample rate). Play/Pause (and Space) pauses
-  in place and plays on from there; Stop, always enabled, rewinds and
+  in place and plays on from there; Stop, always enabled, returns the
+  playhead to the start position (a second Stop, to the song start) and
   silences everything (`stop_all`: the clip preview, a MIDI device's held
   notes, and `AudioEngine::panic`, which at the next block resets every
   instrument with CC 120/123 on all 16 channels and resets every effect,
@@ -1574,7 +1575,9 @@ drift measured between start and stop, and the writer then resamples
 the file onto the output's clock, a Kaiser-windowed sinc, about -100 dB
 to 20 kHz; a device not clearly drifting, at least 8 frames and a
 significant rate the same way, is cut exactly as before),
-`clip_placement.rs` (the shared `Placement`/
+`loop_range.rs` (the song's loop range, a `PlacedClip` with no content,
+`has_content_bounds` false, plus `RangeCreate` and the start position's
+pure rules, `TransportStart`), `clip_placement.rs` (the shared `Placement`/
 `PlacedClip` every placed clip embeds, plus the pure trim/extend math),
 `edit_history.rs` (the per-editor undo/redo history the piano roll,
 automation editor and plugin editor windows share; `param_undo.rs` is
@@ -2313,6 +2316,37 @@ Letters are chronological. **Done** (`plans/done/`):
   scale (Surge 2.25x at 1.5; CLAP's `set_scale` the same); live checks of
   RipplerX, Geonkick and Graillon 3 once installed (the round trip test
   is now strict for every plugin it finds).
+- **20261016. Loop range on the timeline** — Bram's ask: select a part of
+  the Tracks timeline that snaps to the grid and repeats, and have Space in
+  the piano roll play that piece rather than seek to the clip. His answers:
+  a drag on the ruler creates the range, its edges resize and its body
+  moves it, a right-click removes it (no context menu, no Loop button, no
+  Ctrl+L; `enabled` stays in the model, always on); every gesture is one
+  app undo step and the range is saved, the start position is neither. A
+  ruler click sets the **start position** (unsnapped) and moves the
+  playhead; a range edit sets it to the range start (and the playhead
+  while not playing); Play plays from the playhead, Pause keeps both, the
+  first Stop returns to the start position and a second to 0
+  (`loop_range::TransportStart`). Where it wraps: before the range end the
+  song plays into it and jumps to its start; at or past it, on to the song
+  end, then to the range start. A review made that a latch
+  (`RoutingScratch::wrap_to_range`, set on every wrap, re-decided only on a
+  seek, Play, a range change or when recording stops; `schedule::
+  wrap_plan`), since a block ending exactly on the range end otherwise
+  played on to the song end. Notes and sample clips spanning the range
+  start are chased each pass. While a take runs the song never wraps (the
+  recording flag raised before Play), and plugins see the loop inactive.
+  Snapping: the bar lines are always in the grid (`span_edit::SnapGrid`),
+  for every site, so a 7/8 range snaps to 3.5 on a quarter grid. Built on
+  the clip primitive (Bram): the range is a `PlacedClip` the lanes' hit
+  testing, press classification, resize and move run on, generalised by
+  `has_content_bounds`; only creation is its own. The editors' Space
+  (piano roll, generator, automation clip editor) plays from the range
+  start when there is one, the start position untouched; the piano roll
+  draws the song playhead mapped into the clip (`app_midi::
+  song_to_content_beat`). Colour: derived from the palette's `playhead`
+  (`theme::loop_range_colors`: edges in it, band 30 %, lane tint 7 %).
+  Left out: a Loop on/off button and loop recording (takes per pass).
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
