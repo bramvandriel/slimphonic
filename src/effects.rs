@@ -748,6 +748,16 @@ impl EffectSlot {
         })
     }
 
+    /// Gives a slot fresh from `new` the id of the one it replaces, as
+    /// undo bringing a removed slot back does, so everything naming that
+    /// slot by id finds it again. Ids come from one counter that never
+    /// goes back, so a reused one is never another live slot's.
+    pub fn reuse_id(slot: &mut Arc<Self>, id: u64) {
+        Arc::get_mut(slot)
+            .expect("a slot fresh from `EffectSlot::new`, held nowhere else")
+            .id = id;
+    }
+
     /// Whether the plugin has a sidechain input now.
     pub fn has_sidechain_port(&self) -> bool {
         self.has_sidechain_port.load(Ordering::Relaxed)

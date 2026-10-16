@@ -59,6 +59,24 @@ enum ParamPollOwner {
     },
 }
 
+/// An effect chain, held through its owner's `Arc` (`effect_chain`), so
+/// it can be edited while `self` is borrowed mutably.
+pub(crate) enum EffectChainRef {
+    Track(Arc<audio::TrackHandle>),
+    Master(Arc<effects::EffectChain>),
+}
+
+impl std::ops::Deref for EffectChainRef {
+    type Target = effects::EffectChain;
+
+    fn deref(&self) -> &effects::EffectChain {
+        match self {
+            EffectChainRef::Track(track) => &track.effects,
+            EffectChainRef::Master(chain) => chain,
+        }
+    }
+}
+
 /// Saved parameter values back onto a loaded plugin's controls, by name:
 /// what a plugin gets when no saved state restored it.
 fn apply_saved_params(controls: &[effects::EffectControl], params: &[(String, f32)]) {
@@ -667,18 +685,26 @@ impl SlimphonicApp {
     }
 
     /// `add_effect_to_chain`, inserting the new slot before position `at`
-    /// (clamped to the chain's length; `None` appends). Every reference to
-    /// a slot (automation targets, the selection, editor windows, sidechain
-    /// sources) names it by its stable `EffectSlot::id`, so the slots after
-    /// it moving up one position retargets nothing; only the project file
-    /// stores positions, and it computes them at save time.
+    /// (clamped to the chain's length; `None` appends), as one app undo
+    /// step: the checkpoint is pushed only once it loaded, so a plugin that
+    /// fails leaves the undo and redo stacks alone. Every reference to a slot (automation
+    /// targets, the selection, editor windows, sidechain sources) names it
+    /// by its stable `EffectSlot::id`, so the slots after it moving up one
+    /// position retargets nothing; only the project file stores positions,
+    /// and it computes them at save time.
     pub(crate) fn add_effect_to_chain_at(
         &mut self,
         chain: &effects::EffectChain,
         plugin: &AnyPluginInfo,
         at: Option<usize>,
     ) {
-        self.load_effect(chain, &plugin.source(), plugin.name(), None, at);
+        let checkpoint = self.snapshot_tracks();
+        if self
+            .load_effect(chain, &plugin.source(), plugin.name(), None, at)
+            .is_some()
+        {
+            self.push_app_undo_snapshot(checkpoint);
+        }
     }
 
     /// `add_effect_to_chain_at` by source, restoring `saved_state` if given
@@ -693,7 +719,6 @@ impl SlimphonicApp {
         saved_state: Option<&SavedPluginState>,
         at: Option<usize>,
     ) -> Option<(Arc<effects::EffectSlot>, bool)> {
-        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         if chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
             self.status_message = Some(format!(
                 "Effect chain is full (max {}).",
@@ -701,6 +726,25 @@ impl SlimphonicApp {
             ));
             return None;
         }
+        let (slot, state_refused) =
+            self.instantiate_effect_slot(source, display_name, saved_state)?;
+        chain.edit(|slots| {
+            let at = at.map_or(slots.len(), |at| at.min(slots.len()));
+            slots.insert(at, slot.clone());
+        });
+        Some((slot, state_refused))
+    }
+
+    /// A new slot for `source`, in no chain yet, restoring `saved_state` if
+    /// given: the slot and whether that state was refused, or `None` (a
+    /// status message) if the plugin failed to load.
+    pub(crate) fn instantiate_effect_slot(
+        &mut self,
+        source: &PluginSource,
+        display_name: &str,
+        saved_state: Option<&SavedPluginState>,
+    ) -> Option<(Arc<effects::EffectSlot>, bool)> {
+        let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         let loaded = match source.instantiate_effect(display_name, sample_rate, saved_state) {
             Ok(loaded) => loaded,
             Err(e) => {
@@ -717,7 +761,7 @@ impl SlimphonicApp {
         } else {
             None
         };
-        // Instantiated above, outside any lock; `edit` only swaps.
+        // Instantiated here, outside any lock; a chain's `edit` only swaps.
         let slot = effects::EffectSlot::new(
             Self::strip_slim_prefix(display_name).to_string(),
             source.clone(),
@@ -725,11 +769,88 @@ impl SlimphonicApp {
             loaded.plugin,
             spectrum_tap,
         );
-        chain.edit(|slots| {
-            let at = at.map_or(slots.len(), |at| at.min(slots.len()));
-            slots.insert(at, slot.clone());
-        });
         Some((slot, loaded.state_refused))
+    }
+
+    /// The effect chain `id` names, if that track (or, for Master, a
+    /// stream) exists.
+    pub(crate) fn effect_chain(&self, id: crate::EffectChainId) -> Option<EffectChainRef> {
+        match id {
+            crate::EffectChainId::Master => self
+                .audio
+                .as_ref()
+                .map(|a| EffectChainRef::Master(a.master_effects.clone())),
+            crate::EffectChainId::Track(track) => self
+                .tracks
+                .iter()
+                .find(|t| t.id == track)
+                .map(|t| EffectChainRef::Track(t.track.clone())),
+        }
+    }
+
+    /// Removes slot `slot_id` from chain `chain` as one app undo step: its
+    /// whole plugin state goes on that step (`stash_outgoing_effect`), so
+    /// undo brings the same slot back as it was. Its editor closes first,
+    /// and the Automation tracks' targets on it go (`plugin_removed`).
+    pub(crate) fn remove_effect(&mut self, chain_id: crate::EffectChainId, slot_id: u64) {
+        let Some(chain) = self.effect_chain(chain_id) else {
+            return;
+        };
+        let Some(slot) = chain.snapshot().into_iter().find(|s| s.id == slot_id) else {
+            return;
+        };
+        self.push_app_undo();
+        self.stash_outgoing_effect(chain_id, &slot);
+        // Torn down explicitly before the last `Arc` drops, so the drop and
+        // the viewport loop's teardown don't land in the same tick.
+        if slot.embedded_gui.lock_ignore_poison().is_some() {
+            self.any_gui_destroyed_at = Some(self.ui_time);
+        }
+        slot.close_editor();
+        // Dropped here, after `edit` released every lock: the plugin's
+        // teardown never runs under the audio thread's.
+        let removed = chain.edit(|slots| {
+            let at = slots.iter().position(|s| s.id == slot_id)?;
+            Some(slots.remove(at))
+        });
+        drop(removed);
+        drop(slot);
+        let owner = match chain_id {
+            crate::EffectChainId::Master => parameters::ParameterOwner::MasterEffect(slot_id),
+            crate::EffectChainId::Track(track) => {
+                parameters::ParameterOwner::TrackEffect(track, slot_id)
+            }
+        };
+        self.plugin_removed(owner);
+    }
+
+    /// Brings back an effect slot an undo or redo restores: the same
+    /// plugin under the same `EffectSlot::id` (so automation targets,
+    /// editor windows and their placements find it), with its whole saved
+    /// state (else its saved parameter values), bypass and sidechain
+    /// source. `None` (a status message) if the plugin no longer loads.
+    pub(crate) fn rebuild_effect_slot(
+        &mut self,
+        restored: crate::app_undo::RestoredEffect,
+    ) -> Option<Arc<effects::EffectSlot>> {
+        let state = restored.state.as_ref();
+        let (mut slot, state_refused) =
+            self.instantiate_effect_slot(&restored.source, &restored.display_name, state)?;
+        effects::EffectSlot::reuse_id(&mut slot, restored.id);
+        if state.is_none() || state_refused {
+            apply_saved_params(&slot.controls, &restored.params);
+        }
+        if state_refused {
+            self.status_message = Some(format!(
+                "{} refused its saved state; loaded its saved parameter values.",
+                restored.display_name
+            ));
+        }
+        // After the state, which may hold the plugin's own bypass param:
+        // both were saved together, so they agree.
+        slot.set_bypassed(restored.bypassed);
+        slot.set_sidechain_source(restored.sidechain_source);
+        Some(slot)
     }
 
     /// `add_effect_to_chain` on the current selection (Master or the
@@ -1066,6 +1187,11 @@ impl SlimphonicApp {
         }
         self.push_app_undo();
         self.stash_outgoing_instrument_state(idx);
+        // Its effects too: undoing the removal brings its chain back whole.
+        let id = self.tracks[idx].id;
+        for slot in self.tracks[idx].track.effects.snapshot() {
+            self.stash_outgoing_effect(crate::EffectChainId::Track(id), &slot);
+        }
         if self.tracks[idx].show_editor {
             self.tracks[idx].close_editor();
             self.any_gui_destroyed_at = Some(self.ui_time);

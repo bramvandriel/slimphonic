@@ -532,6 +532,13 @@ fn piano_roll_viewport_id(clip_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("piano_roll", clip_id))
 }
 
+/// Which effect chain: a track's, by its stable id, or Master's.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum EffectChainId {
+    Track(u64),
+    Master,
+}
+
 /// One destination of a track's mixer output; `Track` names a stable id
 /// so it survives reorders.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

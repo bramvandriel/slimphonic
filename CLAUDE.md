@@ -658,9 +658,23 @@ Three layers, cleanly separated:
    - `app_undo.rs` — undo/redo: the snapshot types and the
      snapshot/push/restore/undo/redo machinery itself. A restore matches
      tracks by id and keeps every surviving track's live instrument,
-     effect chain and editor state; only an added, removed or swapped
+     effect slots and editor state; only an added, removed or swapped
      instrument is built or torn down (a swapped-out plugin's full state
-     is stashed on that undo entry). The loop range is part of a
+     is stashed on that undo entry). Effect chains (every track's and
+     Master's) are in the snapshot too, as slot ids and sources in order,
+     no plugin state: adding (`add_effect_to_chain_at`, every entry point;
+     a plugin that fails to load leaves no step), removing (`remove_effect`)
+     and reordering (the pane's drag, `effect_chain_reordered` once it ends
+     in a new order) are one step each; bypass is not a step. A restore
+     (`restore_chain`) keeps a slot whose id survives as it is, only
+     reordered; a slot leaving its chain (a removal, or undoing an add)
+     has its whole state and param values stashed on the checkpoint
+     (`stash_outgoing_effect`; a deleted track's slots too), and a slot
+     coming back is rebuilt under the same `EffectSlot::id`
+     (`rebuild_effect_slot`, `EffectSlot::reuse_id`) with that state, its
+     bypass (applied after the state) and sidechain source; the Automation
+     tracks' targets on it come back with the snapshot's targets, so
+     editor windows, placements and targets find it. The loop range is part of a
      snapshot; restoring it leaves the start position alone. Neither undo
      nor project open ever opens an editor: only a user's pick does
      (`open_editor_after_pick`).
@@ -1084,7 +1098,8 @@ conversation, not ad hoc descriptions like "the left panel":
   last slot, appended (`add_effect_to_chain_at`; the "+" picker appends).
   Every reference to a slot names its `EffectSlot::id`, so an insert or
   reorder retargets nothing; only the project file stores positions,
-  taken at save time. A
+  taken at save time. The pane returns its adds, removals and finished
+  reorder drags (`ChainEdits`) for the app to apply as undo steps. A
   slot's header promotes a control named "Mix" (else "Output") to a
   small unlabelled knob at its top right with Bypass (egui's radio
   button, filled while active) left of it

@@ -191,3 +191,75 @@ fn a_dropped_effect_lands_where_the_line_shows() {
         assert_eq!(names(&app, idx), ["Delay", "Gate", "Delay", "Reverb"]);
     });
 }
+
+fn press(pos: egui::Pos2) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// A slot's grab point: its header, left of the Bypass and Mix controls
+/// (the parameter list below scrolls on a drag).
+fn grab(slot: egui::Rect) -> egui::Pos2 {
+    slot.left_top() + egui::vec2(24.0, 10.0)
+}
+
+/// Presses at `from`, moves through `path` and releases at its end.
+fn drag_through(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    from: egui::Pos2,
+    path: &[egui::Pos2],
+) {
+    frame(app, ctx, vec![egui::Event::PointerMoved(from), press(from)]);
+    let mut at = from;
+    for &to in path {
+        for step in 1..=6 {
+            let pos = at.lerp(to, step as f32 / 6.0);
+            frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+        }
+        at = to;
+    }
+    frame(app, ctx, vec![release(at)]);
+    frame(app, ctx, Vec::new());
+}
+
+/// Reordering by dragging a slot in the pane is one app undo step per
+/// drag that changes the order (the live reflow in between adds none); a
+/// drag that ends where it started leaves no step. Undo puts the order
+/// back.
+#[test]
+fn a_reorder_drag_is_one_undo_step() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_empty_instrument_track();
+        let chain = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
+        app.select_track(idx);
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let rects = slot_rects(&ctx);
+        assert_eq!(rects.len(), 2);
+        let (first, second) = (grab(rects[0]), grab(rects[1]));
+
+        let steps = app.app_undo_stack.len();
+        drag_through(&mut app, &ctx, first, &[second]);
+        assert_eq!(names(&app, idx), ["Reverb", "Gate"]);
+        assert_eq!(app.app_undo_stack.len(), steps + 1, "one step");
+
+        drag_through(&mut app, &ctx, first, &[second, first]);
+        assert_eq!(names(&app, idx), ["Reverb", "Gate"]);
+        assert_eq!(app.app_undo_stack.len(), steps + 1, "there and back: none");
+
+        app.undo();
+        assert_eq!(names(&app, idx), ["Gate", "Reverb"]);
+        app.redo();
+        assert_eq!(names(&app, idx), ["Reverb", "Gate"]);
+    });
+}

@@ -2391,17 +2391,31 @@ fn effect_drop_line_x(index: usize, slots: &[egui::Rangef], spacing: f32, fallba
 /// to insert before that position, `None` to append.
 type PickedEffect = (AnyPluginInfo, Option<usize>);
 
+/// What the user did to one chain this frame, applied by the app once the
+/// pane is drawn, each as one app undo step.
+#[derive(Default)]
+struct ChainEdits {
+    /// The effect to add, if any, with where it goes.
+    picked: Option<PickedEffect>,
+    /// A slot to remove, by `EffectSlot::id`.
+    removed: Option<u64>,
+    /// A reorder drag ended with the chain in a new order: the slot ids as
+    /// they were when it started. The drag reorders live, frame by frame.
+    reordered_from: Option<Vec<u64>>,
+}
+
 /// Tests only: every slot box the last frame drew, left to right.
 #[cfg(test)]
 const EFFECT_SLOT_RECTS_PROBE_ID: &str = "effect_slot_rects_probe";
 
 /// Draws one effect chain as a row of slot boxes plus a trailing
 /// add-effect zone (a drop target and a button opening a picker of
-/// `available_effects`). Bypass/remove/open act on the shared
-/// `Arc<EffectSlot>`s directly, so this is a free function. Returns the
-/// effect to add, if any, with where it goes (`Some(index)` for a drop,
-/// `effect_drop_index`; `None`, the picker, appends), and whether a slot's
-/// native GUI was torn down (the caller updates `any_gui_destroyed_at`).
+/// `available_effects`). Bypass and open act on the shared
+/// `Arc<EffectSlot>`s directly, so this is a free function; an add, a
+/// removal and the end of a reorder drag are returned (`ChainEdits`) for
+/// the app to apply as undo steps. The effect to add goes before
+/// `Some(index)` for a drop (`effect_drop_index`); `None`, the picker,
+/// appends.
 #[allow(clippy::too_many_arguments)]
 fn draw_effect_chain_ui(
     ui: &mut egui::Ui,
@@ -2412,14 +2426,14 @@ fn draw_effect_chain_ui(
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     available_effects: &[AnyPluginInfo],
-) -> (Option<PickedEffect>, bool, Option<u64>) {
+) -> ChainEdits {
     let mut result = None;
-    let mut gui_destroyed = false;
     // Each slot box's horizontal span as drawn, for placing a drop.
     let mut slot_spans: Vec<egui::Rangef> = Vec::new();
     // Their common vertical span (every slot box is the same height).
     let mut slot_rows: Option<egui::Rangef> = None;
     let mut removed_slot = None;
+    let mut reordered_from = None;
     // Counted from the snapshot drawn below, so the "+" square always
     // matches what the row shows.
     let mut slot_count = 0usize;
@@ -2434,6 +2448,8 @@ fn draw_effect_chain_ui(
     let dragging_slot: Option<usize> = ui
         .memory(|m| m.data.get_temp::<Option<usize>>(reorder_drag_id))
         .flatten();
+    // The chain's order when the reorder drag started, for its undo step.
+    let reorder_start_id = reorder_drag_id.with("start_order");
     let mut reorder: Option<(usize, usize)> = None;
 
     // Middle-drag panning, as on the timeline -- but written straight
@@ -2535,7 +2551,11 @@ fn draw_effect_chain_ui(
                             SelectOpen::None => {}
                         }
                         if drag_response.drag_started_by(egui::PointerButton::Primary) {
-                            ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(i)));
+                            let order: Vec<u64> = slots.iter().map(|s| s.id).collect();
+                            ui.memory_mut(|m| {
+                                m.data.insert_temp(reorder_drag_id, Some(i));
+                                m.data.insert_temp(reorder_start_id, order);
+                            });
                         }
                         drag_response.context_menu(|ui| {
                             // Right-click for destructive actions, as elsewhere.
@@ -2726,9 +2746,6 @@ fn draw_effect_chain_ui(
                         }
                     }
                 }
-                if pointer_released && dragging_slot.is_some() {
-                    ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, None::<usize>));
-                }
                 if let Some((from, to)) = reorder {
                     chain.edit(|slots| {
                         let moved = slots.remove(from);
@@ -2739,20 +2756,18 @@ fn draw_effect_chain_ui(
                         ui.memory_mut(|m| m.data.insert_temp(reorder_drag_id, Some(to)));
                     }
                 }
+                if pointer_released && dragging_slot.is_some() {
+                    let start = ui.memory_mut(|m| {
+                        m.data.insert_temp(reorder_drag_id, None::<usize>);
+                        m.data.get_temp::<Vec<u64>>(reorder_start_id)
+                    });
+                    let now: Vec<u64> = chain.snapshot().iter().map(|s| s.id).collect();
+                    reordered_from = start.filter(|start| *start != now);
+                }
                 if let Some(idx) = remove_idx {
-                    if let Some(slot) = chain.snapshot().get(idx) {
-                        // Torn down explicitly before the last `Arc` drops, so the drop
-                        // and the viewport loop's teardown don't land in the same tick.
-                        if slot.embedded_gui.lock_ignore_poison().is_some() {
-                            gui_destroyed = true;
-                        }
-                        slot.close_editor();
-                    }
-                    // Dropped here, after `edit` released every lock: the
-                    // plugin's teardown never runs under the audio thread's.
-                    let removed = chain.edit(|slots| (idx < slots.len()).then(|| slots.remove(idx)));
-                    removed_slot = removed.as_ref().map(|slot| slot.id);
-                    drop(removed);
+                    // The app removes it after this pass (an undo step); its
+                    // box was drawn this one last time and takes no drop.
+                    removed_slot = chain.snapshot().get(idx).map(|slot| slot.id);
                     slot_count = slot_count.saturating_sub(1);
                 }
 
@@ -2841,7 +2856,11 @@ fn draw_effect_chain_ui(
             }
         }
     }
-    (result, gui_destroyed, removed_slot)
+    ChainEdits {
+        picked: result,
+        removed: removed_slot,
+        reordered_from,
+    }
 }
 
 impl SlimphonicApp {
@@ -2970,8 +2989,7 @@ impl SlimphonicApp {
             .filter(|p| !p.is_instrument())
             .cloned()
             .collect();
-        let mut picked_effect: Option<PickedEffect> = None;
-        let mut removed_effect: Option<crate::parameters::ParameterOwner> = None;
+        let mut edits = ChainEdits::default();
 
         // Matches the selected track row's highlight; Master gets no tint
         // (it has no name-derived color). Painted behind the header only.
@@ -3110,29 +3128,26 @@ impl SlimphonicApp {
                 // No separator under the title: the tinted header band
                 // already sets it apart from the slots.
                 ui.add_space(HEADER_TO_SLOTS_GAP);
-                let mut effect_gui_destroyed = false;
-                let mut removed_slot = None;
                 match &chain_owner {
                     Some(ChainOwner::Master) => match &master_chain {
                         Some(chain) => {
-                            (picked_effect, effect_gui_destroyed, removed_slot) =
-                                draw_effect_chain_ui(
-                                    ui,
-                                    chain,
-                                    &mut self.selected_effect_slot,
-                                    slot_selection_accent,
-                                    dragging_effect.as_ref(),
-                                    pointer_pos,
-                                    pointer_released,
-                                    &available_effects,
-                                );
+                            edits = draw_effect_chain_ui(
+                                ui,
+                                chain,
+                                &mut self.selected_effect_slot,
+                                slot_selection_accent,
+                                dragging_effect.as_ref(),
+                                pointer_pos,
+                                pointer_released,
+                                &available_effects,
+                            );
                         }
                         None => {
                             ui.weak("No audio device — effects unavailable.");
                         }
                     },
                     Some(ChainOwner::Track(track)) => {
-                        (picked_effect, effect_gui_destroyed, removed_slot) = draw_effect_chain_ui(
+                        edits = draw_effect_chain_ui(
                             ui,
                             &track.effects,
                             &mut self.selected_effect_slot,
@@ -3145,22 +3160,22 @@ impl SlimphonicApp {
                     }
                     None => {}
                 }
-                if effect_gui_destroyed {
-                    self.any_gui_destroyed_at = Some(self.ui_time);
-                }
-                removed_effect = removed_slot.and_then(|slot| match &chain_owner {
-                    Some(ChainOwner::Master) => {
-                        Some(crate::parameters::ParameterOwner::MasterEffect(slot))
-                    }
-                    Some(ChainOwner::Track(_)) => shown_track_id
-                        .map(|track| crate::parameters::ParameterOwner::TrackEffect(track, slot)),
-                    None => None,
-                });
             });
-        if let Some(owner) = removed_effect {
-            self.plugin_removed(owner);
+        let chain_id = match &chain_owner {
+            Some(ChainOwner::Master) => Some(crate::EffectChainId::Master),
+            Some(ChainOwner::Track(_)) => shown_track_id.map(crate::EffectChainId::Track),
+            None => None,
+        };
+        let Some(chain_id) = chain_id else {
+            return;
+        };
+        if let Some(before) = edits.reordered_from {
+            self.effect_chain_reordered(chain_id, &before);
         }
-        if let Some((plugin, at)) = picked_effect {
+        if let Some(slot) = edits.removed {
+            self.remove_effect(chain_id, slot);
+        }
+        if let Some((plugin, at)) = edits.picked {
             match &chain_owner {
                 Some(ChainOwner::Master) => {
                     if let Some(chain) = &master_chain {

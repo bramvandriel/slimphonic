@@ -5,6 +5,10 @@ use crate::lock::LockIgnorePoison;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[cfg(test)]
+mod effect_chain_undo_tests;
 
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::{
@@ -66,11 +70,13 @@ enum InstrumentSnapshot {
 }
 
 // App-level undo/redo, coarser than the piano roll's: the whole track
-// list is checkpointed before any structural action (add/remove a track,
-// change an instrument, create or move a clip), never per-frame knob
-// changes. Restoring matches tracks by their stable id and keeps every
-// live plugin whose identity is unchanged (`restore_snapshot`); only an
-// added, removed or swapped instrument is built or torn down.
+// list, every effect chain's slots included, is checkpointed before any
+// structural action (add/remove a track, change an instrument, add, remove
+// or reorder an effect, create or move a clip), never per-frame knob or
+// bypass changes. Restoring matches tracks and effect slots by their
+// stable ids and keeps every live plugin whose identity is unchanged
+// (`restore_snapshot`); only an added, removed or swapped plugin is built
+// or torn down.
 pub(crate) struct AppSnapshot {
     tracks: Vec<TrackSnap>,
     midi_library: Vec<midi_clip::MidiClip>,
@@ -82,6 +88,8 @@ pub(crate) struct AppSnapshot {
     /// The song's loop range. Restoring it leaves the start position
     /// where it is (transport state).
     loop_range: Option<crate::loop_range::LoopRange>,
+    /// Master's effect chain, in order; empty with no stream.
+    master_effects: Vec<EffectSnap>,
 }
 
 struct TrackSnap {
@@ -113,6 +121,76 @@ struct TrackSnap {
     /// (`stash_outgoing_instrument_state`, `restore_snapshot`), never on
     /// every checkpoint: a synth's state can be large.
     instrument_state: Option<SavedPluginState>,
+    /// Its effect chain, in order.
+    effects: Vec<EffectSnap>,
+}
+
+/// One effect slot at a checkpoint: which plugin, and the settings that
+/// ride on the slot. A slot whose id survives a restore is kept as it is
+/// (only its position follows the checkpoint); these fields only rebuild
+/// one that is gone.
+struct EffectSnap {
+    id: u64,
+    source: PluginSource,
+    display_name: String,
+    bypassed: bool,
+    sidechain_source: Option<u64>,
+    /// Captured only when the slot leaves its chain (`stash_outgoing_effect`,
+    /// `restore_chain`), never on every checkpoint: a plugin's state can be
+    /// large.
+    removed: Option<RemovedEffect>,
+}
+
+/// What brings a removed slot's plugin back as it was.
+struct RemovedEffect {
+    /// Its parameter values, for a plugin without a state (LADSPA) or one
+    /// that refuses it.
+    params: Vec<(String, f32)>,
+    state: Option<SavedPluginState>,
+}
+
+/// A slot to bring back (`SlimphonicApp::rebuild_effect_slot`).
+pub(crate) struct RestoredEffect {
+    pub id: u64,
+    pub source: PluginSource,
+    pub display_name: String,
+    pub bypassed: bool,
+    pub sidechain_source: Option<u64>,
+    pub params: Vec<(String, f32)>,
+    pub state: Option<SavedPluginState>,
+}
+
+impl EffectSnap {
+    fn of(slot: &crate::effects::EffectSlot) -> Self {
+        EffectSnap {
+            id: slot.id,
+            source: slot.source.clone(),
+            display_name: slot.display_name.clone(),
+            bypassed: slot.is_bypassed(),
+            sidechain_source: slot.sidechain_source(),
+            removed: None,
+        }
+    }
+
+    fn into_restored(self) -> RestoredEffect {
+        let (params, state) = match self.removed {
+            Some(removed) => (removed.params, removed.state),
+            None => (Vec::new(), None),
+        };
+        RestoredEffect {
+            id: self.id,
+            source: self.source,
+            display_name: self.display_name,
+            bypassed: self.bypassed,
+            sidechain_source: self.sidechain_source,
+            params,
+            state,
+        }
+    }
+}
+
+fn snapshot_chain(chain: &crate::effects::EffectChain) -> Vec<EffectSnap> {
+    chain.with_slots(|slots| slots.iter().map(|slot| EffectSnap::of(slot)).collect())
 }
 
 enum SlotSnap {
@@ -126,6 +204,18 @@ enum SlotSnap {
 }
 
 impl AppSnapshot {
+    /// Chain `id` as this checkpoint has it.
+    fn chain_mut(&mut self, id: crate::EffectChainId) -> Option<&mut Vec<EffectSnap>> {
+        match id {
+            crate::EffectChainId::Master => Some(&mut self.master_effects),
+            crate::EffectChainId::Track(track) => self
+                .tracks
+                .iter_mut()
+                .find(|t| t.id == track)
+                .map(|t| &mut t.effects),
+        }
+    }
+
     /// Whether the library clip `clip` existed at this checkpoint.
     fn has_clip(&self, clip: ClipRef) -> bool {
         match clip {
@@ -209,6 +299,7 @@ impl SlimphonicApp {
                     automation_instances: c.automation_instances.clone(),
                     audio_input: c.audio_input.clone(),
                     instrument_state: None,
+                    effects: snapshot_chain(&c.track.effects),
                 })
                 .collect(),
             midi_library: self.midi_library.clone(),
@@ -216,21 +307,129 @@ impl SlimphonicApp {
             automation_library: self.automation_library.clone(),
             selection: self.selection.clone(),
             loop_range: self.song_loop.range,
+            master_effects: self
+                .audio
+                .as_ref()
+                .map(|a| snapshot_chain(&a.master_effects))
+                .unwrap_or_default(),
         }
     }
 
     /// Pushes the current state (capped) and clears the redo stack; call
     /// right before a structural mutation.
     pub(crate) fn push_app_undo(&mut self) {
+        let snapshot = self.snapshot_tracks();
+        self.push_app_undo_snapshot(snapshot);
+    }
+
+    /// `push_app_undo` with a checkpoint already taken.
+    pub(crate) fn push_app_undo_snapshot(&mut self, snapshot: AppSnapshot) {
         // Inside `as_one_undo_step`, its own checkpoint already covers it.
         if self.app_undo_group_depth > 0 {
             return;
         }
-        self.app_undo_stack.push(self.snapshot_tracks());
+        self.app_undo_stack.push(snapshot);
         if self.app_undo_stack.len() > 50 {
             self.app_undo_stack.remove(0);
         }
         self.app_redo_stack.clear();
+    }
+
+    /// A reorder drag on chain `chain` ended with the slots in a new order:
+    /// one undo step back to `before` (their ids as the drag started). The
+    /// drag reorders live, frame by frame, so the checkpoint is the
+    /// current state with that chain's order put back.
+    pub(crate) fn effect_chain_reordered(&mut self, chain: crate::EffectChainId, before: &[u64]) {
+        if self.app_undo_group_depth > 0 {
+            return;
+        }
+        let mut snapshot = self.snapshot_tracks();
+        if let Some(slots) = snapshot.chain_mut(chain) {
+            slots.sort_by_key(|e| before.iter().position(|id| *id == e.id));
+        }
+        self.push_app_undo_snapshot(snapshot);
+    }
+
+    /// What brings `slot` back once it has left its chain: its whole plugin
+    /// state, with pending parameter changes delivered first like a
+    /// project save, and its parameter values.
+    fn capture_effect(&self, slot: &crate::effects::EffectSlot) -> RemovedEffect {
+        let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
+        RemovedEffect {
+            params: slot
+                .controls
+                .iter()
+                .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
+                .collect(),
+            state: slot.save_state(heartbeat),
+        }
+    }
+
+    /// Call right after `push_app_undo` when `slot` is about to leave chain
+    /// `chain`: stores what brings it back on that checkpoint, so undoing
+    /// restores the plugin as it was, not just its parameter values.
+    pub(crate) fn stash_outgoing_effect(
+        &mut self,
+        chain: crate::EffectChainId,
+        slot: &crate::effects::EffectSlot,
+    ) {
+        let has_entry = self
+            .app_undo_stack
+            .last_mut()
+            .and_then(|s| s.chain_mut(chain))
+            .is_some_and(|slots| slots.iter().any(|e| e.id == slot.id));
+        if !has_entry {
+            return;
+        }
+        let removed = self.capture_effect(slot);
+        if let Some(entry) = self
+            .app_undo_stack
+            .last_mut()
+            .and_then(|s| s.chain_mut(chain))
+            .and_then(|slots| slots.iter_mut().find(|e| e.id == slot.id))
+        {
+            entry.removed = Some(removed);
+        }
+    }
+
+    /// Makes `chain` match `target`: a slot whose id is in both stays
+    /// itself (its parameters, bypass and editor untouched); a slot
+    /// `target` lacks leaves, what brings it back stashed on its `outgoing`
+    /// entry; a slot only `target` has is rebuilt with the same id; then
+    /// the order follows `target`, in one swap.
+    fn restore_chain(
+        &mut self,
+        chain: &crate::effects::EffectChain,
+        target: Vec<EffectSnap>,
+        mut outgoing: Option<&mut Vec<EffectSnap>>,
+    ) {
+        let live = chain.snapshot();
+        for slot in live.iter().filter(|s| !target.iter().any(|e| e.id == s.id)) {
+            let removed = self.capture_effect(slot);
+            if let Some(entry) = outgoing
+                .as_deref_mut()
+                .and_then(|o| o.iter_mut().find(|e| e.id == slot.id))
+            {
+                entry.removed = Some(removed);
+            }
+            if slot.embedded_gui.lock_ignore_poison().is_some() {
+                self.any_gui_destroyed_at = Some(self.ui_time);
+            }
+            slot.close_editor();
+        }
+        let mut slots = Vec::with_capacity(target.len());
+        for entry in target {
+            match live.iter().find(|s| s.id == entry.id) {
+                Some(slot) => slots.push(slot.clone()),
+                None => slots.extend(self.rebuild_effect_slot(entry.into_restored())),
+            }
+        }
+        let unchanged =
+            slots.len() == live.len() && slots.iter().zip(&live).all(|(a, b)| Arc::ptr_eq(a, b));
+        if !unchanged {
+            // The old list drops here, outside the chain's locks.
+            drop(chain.edit(|current| std::mem::replace(current, slots)));
+        }
     }
 
     /// Pops the most recent `push_app_undo`, for a plugin's `begin_change`
@@ -317,16 +516,18 @@ impl SlimphonicApp {
         }
     }
 
-    /// Makes the track list match `snapshot`. A track whose id survives
-    /// keeps its live `TrackHandle` (effect chain included), editor window
+    /// Makes the track list and the effect chains match `snapshot`. A
+    /// track whose id survives keeps its live `TrackHandle`, editor window
     /// and, if its instrument's identity is unchanged, that instrument
     /// instance with its current parameters: only the snapshot's own
     /// fields are re-applied (parameter values are only used to rebuild a
-    /// replaced or removed instrument). Rebuilding every plugin instead
-    /// lost whatever state isn't a parameter, reopened the last one's
-    /// editor and was slow. Instruments replaced or removed here leave
-    /// their whole state on `outgoing` (the entry for the other stack), so
-    /// the reverse step restores them fully.
+    /// replaced or removed instrument). Effect slots likewise: one whose id
+    /// survives stays as it is and only moves into the snapshot's order
+    /// (`restore_chain`). Rebuilding every plugin instead lost whatever
+    /// state isn't a parameter, reopened the last one's editor and was
+    /// slow. Plugins replaced or removed here leave their whole state on
+    /// `outgoing` (the entry for the other stack), so the reverse step
+    /// restores them fully.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
         self.song_loop.range = snapshot.loop_range;
         let mut old_tracks: HashMap<u64, Track> =
@@ -343,6 +544,8 @@ impl SlimphonicApp {
         // (track index, slot to instantiate, its saved state), loaded once
         // `self.tracks` is back in place.
         let mut pending_loads: Vec<(usize, SlotSnap, Option<SavedPluginState>)> = Vec::new();
+        // (track index, its chain), restored once the instruments are.
+        let mut pending_chains: Vec<(usize, Vec<EffectSnap>)> = Vec::new();
         let mut tracks: Vec<Track> = Vec::with_capacity(snapshot.tracks.len());
         for cs in snapshot.tracks {
             max_id = max_id.max(cs.id + 1);
@@ -421,6 +624,7 @@ impl SlimphonicApp {
             track.lost_targets = cs.lost_targets;
             track.automation_instances = cs.automation_instances;
             track.audio_input = cs.audio_input;
+            pending_chains.push((idx, cs.effects));
             tracks.push(track);
         }
         self.tracks = tracks;
@@ -431,6 +635,9 @@ impl SlimphonicApp {
         // frame later, as `remove_track` does for an open editor.
         let mut removed: Vec<Track> = old_tracks.into_values().collect();
         removed.sort_by_key(|t| t.id);
+        // (track id, slot id, what brings it back) for the removed tracks'
+        // effects, stashed on `outgoing` too.
+        let mut removed_effects = Vec::new();
         for mut track in removed {
             stash_outgoing(track.id, self.capture_instrument_state(&track));
             if track.embedded_gui.is_some() {
@@ -438,6 +645,10 @@ impl SlimphonicApp {
             }
             track.close_editor();
             for slot in track.track.effects.snapshot().iter() {
+                removed_effects.push((track.id, slot.id, self.capture_effect(slot)));
+                if slot.embedded_gui.lock_ignore_poison().is_some() {
+                    self.any_gui_destroyed_at = Some(self.ui_time);
+                }
                 slot.close_editor();
             }
             track.track.set_input(None);
@@ -447,6 +658,14 @@ impl SlimphonicApp {
                 ));
             }
             self.retired_tracks.push(track);
+        }
+        for (track, slot, removed) in removed_effects {
+            if let Some(entry) = outgoing
+                .chain_mut(crate::EffectChainId::Track(track))
+                .and_then(|slots| slots.iter_mut().find(|e| e.id == slot))
+            {
+                entry.removed = Some(removed);
+            }
         }
 
         for (idx, slot, state) in pending_loads {
@@ -476,6 +695,19 @@ impl SlimphonicApp {
                     "{display_name} refused its saved state; loaded its saved parameter values."
                 ));
             }
+        }
+
+        for (idx, effects) in pending_chains {
+            let (id, handle) = (self.tracks[idx].id, self.tracks[idx].track.clone());
+            let outgoing = outgoing.chain_mut(crate::EffectChainId::Track(id));
+            self.restore_chain(&handle.effects, effects, outgoing);
+        }
+        if let Some(master) = self.audio.as_ref().map(|a| a.master_effects.clone()) {
+            self.restore_chain(
+                &master,
+                snapshot.master_effects,
+                Some(&mut outgoing.master_effects),
+            );
         }
 
         // Same list, same order as building every track afresh would give,
