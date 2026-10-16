@@ -70,7 +70,8 @@ fn nothing_but_creation_reaches_the_view_before_it_is_attached() {
 }
 
 /// `set_size` asks `checkSizeConstraint` and sends its answer, and sends
-/// nothing for the size the view already has, however it got it.
+/// nothing for the size the view already has, however it got it; the one
+/// `onSize` after `attached` tells it the size it reported.
 #[test]
 fn an_unchanged_size_sends_no_on_size() {
     let mut view = FakeViewConfig::resizable((400, 300));
@@ -78,8 +79,9 @@ fn an_unchanged_size_sends_no_on_size() {
     let (state, core, mut gui) = with_view(view);
     gui.create(1.0);
     assert!(gui.embed(0));
+    assert_eq!(on_sizes(&state), ["view.onSize(400x300)"], "once attached");
     assert_eq!(gui.set_size(400, 300), Some((400, 300)));
-    assert!(on_sizes(&state).is_empty(), "the size it reported");
+    assert_eq!(on_sizes(&state).len(), 1, "the size it reported");
     assert_eq!(gui.set_size(305, 205), Some((301, 203)), "constrained");
     assert_eq!(gui.set_size(305, 205), Some((301, 203)));
     assert_eq!(
@@ -87,14 +89,17 @@ fn an_unchanged_size_sends_no_on_size() {
         Some((301, 203)),
         "constrains to the same"
     );
-    assert_eq!(on_sizes(&state), ["view.onSize(301x203)"]);
+    assert_eq!(
+        on_sizes(&state),
+        ["view.onSize(400x300)", "view.onSize(301x203)"]
+    );
     drop_all(&state, core, gui);
 }
 
 /// A `resizeView` is granted and recorded for the wrapper, with one
 /// `onSize`; the plugin answering that `onSize` with another `resizeView`
 /// is refused rather than recursing, and the same size again sends
-/// nothing. Before `attached` it only records the size.
+/// nothing. Before `attached` it only records the size, sent once attached.
 #[test]
 fn resize_view_is_granted_once_and_never_recurses() {
     let mut view = FakeViewConfig::resizable((400, 300));
@@ -106,9 +111,13 @@ fn resize_view_is_granted_once_and_never_recurses() {
     assert_eq!(gui.create(1.0), Some((420, 310)), "the size it asked for");
     assert_eq!(gui.take_pending_resize(), Some((420, 310)));
     assert!(gui.embed(0));
+    assert_eq!(on_sizes(&state), ["view.onSize(420x310)"]);
 
     assert_eq!(state.view_requests_resize((500, 400)), K_RESULT_TRUE);
-    assert_eq!(on_sizes(&state), ["view.onSize(500x400)"]);
+    assert_eq!(
+        on_sizes(&state),
+        ["view.onSize(420x310)", "view.onSize(500x400)"]
+    );
     assert!(
         view_calls(&state).contains(&format!("view.resizeView from onSize = {K_RESULT_FALSE}")),
         "{:?}",
@@ -118,7 +127,7 @@ fn resize_view_is_granted_once_and_never_recurses() {
     assert_eq!(gui.take_pending_resize(), None, "taken once");
     assert_eq!(state.view_requests_resize((500, 400)), K_RESULT_TRUE);
     assert_eq!(gui.set_size(500, 400), Some((500, 400)));
-    assert_eq!(on_sizes(&state).len(), 1, "{:?}", view_calls(&state));
+    assert_eq!(on_sizes(&state).len(), 2, "{:?}", view_calls(&state));
     drop_all(&state, core, gui);
 }
 
@@ -201,6 +210,7 @@ fn focus_changes_reach_an_attached_view_once_each() {
         [
             "view.setFrame",
             "view.attached",
+            "view.onSize(400x300)",
             "view.onFocus(1)",
             "view.onFocus(0)",
             "view.onFocus(1)",

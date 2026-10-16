@@ -351,8 +351,10 @@ impl ClapMainThread {
             return;
         }
         self.gui.destroy(self.core.plugin_ptr);
-        // Fds stay: they are the plugin's, not its GUI's.
-        unsafe { self.core.gui_host() }.run_loop.take_timers();
+        // Timers and fds stay: they are the plugin's, not its GUI's. Vital
+        // and Surge XT register their timer once per instance; dropped
+        // here, a recreated GUI came back deaf to input (Vital) or black
+        // (Surge XT).
         self.core
             .host_data
             .pending_resize

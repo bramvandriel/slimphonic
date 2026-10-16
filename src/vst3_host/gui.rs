@@ -644,7 +644,12 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         };
         if attached {
             self.sizing().attached.set(true);
-            if std::mem::take(&mut self.editor.size_on_attach) {
+            // A resizable view always hears its size once attached, even one
+            // it asked for itself before: a JUCE editor sizes its window only
+            // on `onSize`, and a recreated Surge XT view, whose `resizeView`
+            // already matched, otherwise drew 1/1.5 of itself at 1.5x.
+            let resizable = self.editor.resizable;
+            if std::mem::take(&mut self.editor.size_on_attach) || resizable {
                 if let Some(size) = self.sizing().size.get() {
                     if !unsafe { self.sizing().on_size(size) } {
                         self.editor.resize_refused = true;

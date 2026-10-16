@@ -336,7 +336,7 @@ impl ClapGui {
     }
 
     /// Frees the GUI resources; safe if never created. The caller clears
-    /// the host-side timers and pending resize afterwards.
+    /// the pending resize afterwards.
     pub(super) fn destroy(&mut self, plugin_ptr: *const ClapPlugin) {
         if !self.created {
             return;
