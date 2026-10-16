@@ -37,13 +37,12 @@ pub(crate) const GITHUB_ASSET_HOSTS: [&str; 3] = [
     "release-assets.githubusercontent.com",
 ];
 /// - Free closed-source vendors with a direct download (`vendor-download`): TAL,
-///   MeldaProduction's CDN (MT Power DrumKit), and u-he, whose `dl.u-he.com` links redirect
+///   u-he, whose `dl.u-he.com` links redirect
 ///   through its CDN pull zone (`uhe-dl.b-cdn.net`) and, for some files, on to
 ///   `u-he.com/downloads/`; Auburn Sounds (Graillon), only under `www.` (the bare name
 ///   redirects there).
-pub(crate) const VENDOR_ASSET_HOSTS: [&str; 6] = [
+pub(crate) const VENDOR_ASSET_HOSTS: [&str; 5] = [
     "tal-software.com",
-    "cdn1.resources.manda-audio.com",
     "dl.u-he.com",
     "uhe-dl.b-cdn.net",
     "u-he.com",
@@ -1187,7 +1186,7 @@ mod tests {
         let catalog = Catalog::embedded(&mut warnings);
         assert_eq!(warnings.into_status_message("catalogue"), None);
         assert_eq!(catalog.schema_version, SCHEMA_VERSION);
-        assert_eq!(catalog.plugins.len(), 58);
+        assert_eq!(catalog.plugins.len(), 57);
         assert_eq!(catalog.hidden.len(), 32);
         let picks = catalog
             .plugins
@@ -1253,7 +1252,6 @@ mod tests {
                 "tal-chorus-lx",
                 "tal-vocoder",
                 "tal-bitcrusher",
-                "mt-power-drumkit",
                 "triplecheese",
                 "zebralette3",
                 "podolski",
@@ -1417,7 +1415,6 @@ mod tests {
     fn the_vendor_hosts_are_allowed_exactly() {
         for url in [
             "https://tal-software.com/downloads/plugins/x.zip",
-            "https://cdn1.resources.manda-audio.com/DOWNLOADS/x.zip",
             "https://dl.u-he.com/releases/x.tar.xz",
             "https://www.auburnsounds.com/downloads/x.zip",
         ] {
