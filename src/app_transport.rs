@@ -281,9 +281,7 @@ impl SlimphonicApp {
     }
 }
 
-/// Loop range edits, one undo step per gesture.
-// The ruler's gestures call these once they exist.
-#[allow(dead_code)]
+/// Loop range edits, one undo step per gesture (the Tracks ruler's).
 impl SlimphonicApp {
     /// The start of a range gesture on the ruler (create, either edge,
     /// move): one undo checkpoint, retracted by `end_loop_range_edit` when
@@ -305,6 +303,15 @@ impl SlimphonicApp {
             .range_changed(prev_start, range, self.playing)
         {
             self.seek_transport(at);
+        }
+    }
+
+    /// A create drag back under the minimum: the range as it was before
+    /// the gesture (the start position stays; a release there is a click,
+    /// which sets it).
+    pub(crate) fn revert_loop_range_edit(&mut self) {
+        if let Some(before) = self.loop_range_edit_before {
+            self.song_loop.range = before;
         }
     }
 

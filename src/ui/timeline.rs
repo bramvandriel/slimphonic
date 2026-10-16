@@ -6,8 +6,12 @@
 
 use eframe::egui;
 
+use crate::clip_placement::{apply_resize, InstanceDragState};
+use crate::loop_range::{LoopRange, RangeCreate};
+use crate::span_edit::SnapGrid;
 use crate::theme;
 use crate::time_signature::{grid_lines, GridLine, TimeSignature};
+use crate::ui::tracks::{classify_press, hit_test_body, hit_test_edges, InstanceHit, PressAction};
 
 /// Bars of headroom past the real content length, for scrolling room.
 pub(crate) const OVERSCROLL_BARS: f32 = 4.0;
@@ -220,31 +224,245 @@ pub(crate) fn draw_playhead(
     );
 }
 
-/// The ruler: bar numbers plus the playhead; click or drag to seek.
-/// `total_bars` is the caller's current span, not a constant.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_ruler(
-    ui: &mut egui::Ui,
+/// A round handle for an edge at `x` on a strip `rect`, centred at height
+/// `y`: kept inside the strip, so an edge scrolled off either side stays
+/// reachable, with the side it went off (`-1.0` left, `1.0` right). The
+/// piano roll's loop handles and the Tracks ruler's loop range share it.
+pub(crate) fn pinned_handle(
     rect: egui::Rect,
-    meter: TimeSignature,
-    total_bars: u32,
+    x: f32,
+    y: f32,
+    radius: f32,
+) -> (egui::Pos2, Option<f32>) {
+    let off = if x < rect.left() {
+        Some(-1.0)
+    } else if x > rect.right() {
+        Some(1.0)
+    } else {
+        None
+    };
+    let clamped = x.clamp(rect.left() + radius, rect.right() - radius);
+    (egui::pos2(clamped, y), off)
+}
+
+/// Paints a [`pinned_handle`]: a filled circle, plus an arrow pointing to
+/// the side its edge went off.
+pub(crate) fn paint_pinned_handle(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    fill: egui::Color32,
+    off: Option<f32>,
+) {
+    painter.circle_filled(center, radius, fill);
+    painter.circle_stroke(
+        center,
+        radius,
+        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)),
+    );
+    if let Some(dir) = off {
+        let tip = center + egui::vec2(dir * (radius + 3.0), 0.0);
+        let base_x = center.x + dir * (radius - 1.0);
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                tip,
+                egui::pos2(base_x, center.y - 3.0),
+                egui::pos2(base_x, center.y + 3.0),
+            ],
+            fill,
+            egui::Stroke::NONE,
+        ));
+    }
+}
+
+/// What the ruler's gestures asked for this frame; the Tracks pane
+/// applies it after its row loop (`StyleGuideAndTips.md` section 16).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct RulerOutput {
+    /// A click (or a create drag that ended under the minimum): the start
+    /// position and the playhead go here, unsnapped.
+    pub click_at: Option<f32>,
+    /// This frame's part of a loop range gesture.
+    pub range: Option<RangeGesture>,
+    /// A right-click on the range.
+    pub remove_range: bool,
+}
+
+/// One frame of a range gesture (create, either edge, move), applied in
+/// order: `begin` (the undo checkpoint), the range, then `end`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RangeGesture {
+    pub begin: bool,
+    /// The range as the gesture has it; `None` while a create drag is
+    /// under the minimum (the range stays as it was before the gesture).
+    pub range: Option<LoopRange>,
+    pub end: bool,
+}
+
+/// What a primary press on the ruler started, kept across the drag.
+#[derive(Clone, Copy, Debug)]
+enum RulerDrag {
+    /// On an empty spot: a new range from the press.
+    Create(RangeCreate),
+    /// On an edge: the clips' own resize.
+    Resize(InstanceDragState),
+    /// On the body: the clips' own move, the grab point under the pointer.
+    Move { grab_offset_beats: f32 },
+}
+
+/// The range a ruler drag gives with the pointer at `pointer_x`, pressed
+/// at `press_x`: the lanes' clip snapping and minimum.
+#[allow(clippy::too_many_arguments)]
+fn ruler_drag_range(
+    drag: RulerDrag,
+    current: Option<LoopRange>,
+    press_x: f32,
+    pointer_x: f32,
+    rect: egui::Rect,
     view: TimelineView,
-    playhead_beats: f32,
-    playing: bool,
-    visuals: &egui::Visuals,
-) -> Option<f32> {
+    grid: SnapGrid,
+    snap: bool,
+) -> Option<LoopRange> {
+    match drag {
+        RulerDrag::Create(create) => create.apply(view.x_to_beat(rect, pointer_x), grid, snap),
+        RulerDrag::Resize(state) => {
+            let mut range = [current?];
+            let delta_beats = (pointer_x - press_x) / rect.width().max(1.0) * view.visible_beats();
+            apply_resize(&mut range, &state, delta_beats, grid, snap);
+            Some(range[0])
+        }
+        RulerDrag::Move { grab_offset_beats } => {
+            let raw = view.x_to_beat(rect, pointer_x) - grab_offset_beats;
+            Some(current?.moved_to(raw, grid, snap))
+        }
+    }
+}
+
+/// Everything the Tracks ruler reads besides its rect.
+pub(crate) struct RulerCtx<'a> {
+    pub meter: TimeSignature,
+    /// The caller's current span, not a constant.
+    pub total_bars: u32,
+    pub view: TimelineView,
+    pub playhead_beats: f32,
+    pub playing: bool,
+    pub visuals: &'a egui::Visuals,
+    /// The song's loop range, drawn as a band and edited here.
+    pub loop_range: Option<LoopRange>,
+    pub grid: SnapGrid,
+    /// Snap on and Alt not held.
+    pub snap: bool,
+}
+
+/// The range's edge handles' radius: small, sitting on the ruler's floor
+/// so the bar numbers above stay readable.
+const RANGE_HANDLE_RADIUS: f32 = 4.0;
+
+/// The ruler: bar numbers, the song's loop range and the playhead. A
+/// click sets the start position (and moves the playhead there); a drag
+/// on an empty spot creates a range, on the range's edge resizes it and
+/// on its body moves it, through the lanes' own clip code
+/// (`classify_press`, `apply_resize`, `LoopRange::moved_to`); a
+/// right-click on it removes it. A middle-drag is the pane's pan.
+pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>) -> RulerOutput {
+    let RulerCtx {
+        meter,
+        total_bars,
+        view,
+        playhead_beats,
+        playing,
+        visuals,
+        loop_range,
+        grid,
+        snap,
+    } = ctx;
     let response = ui.interact(rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
-    let mut seek_to = None;
+    let drag_id = response.id.with("range_drag");
+    let ranges: Vec<LoopRange> = loop_range.into_iter().collect();
+    let mut out = RulerOutput::default();
+
     // Primary only: a middle-drag starting on the ruler is a pan.
-    if response.clicked() || response.dragged_by(egui::PointerButton::Primary) {
-        if let Some(pos) = response.interact_pointer_pos() {
-            seek_to = Some(view.x_to_beat(rect, pos.x));
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        if let Some(press) = ui.input(|i| i.pointer.press_origin()) {
+            let drag = match classify_press(&ranges, |r| r.length(), view, rect, Some(press)) {
+                Some(PressAction::Body {
+                    grab_offset_beats, ..
+                }) => RulerDrag::Move { grab_offset_beats },
+                Some(PressAction::Resize(state)) => RulerDrag::Resize(state),
+                None => RulerDrag::Create(RangeCreate {
+                    anchor: view.x_to_beat(rect, press.x),
+                }),
+            };
+            ui.memory_mut(|m| m.data.insert_temp(drag_id, Some((drag, press.x))));
+            out.range = Some(RangeGesture {
+                begin: true,
+                range: loop_range,
+                end: false,
+            });
+        }
+    }
+    let held = response.dragged_by(egui::PointerButton::Primary);
+    let released = response.drag_stopped_by(egui::PointerButton::Primary);
+    if held || released {
+        let state = ui
+            .memory(|m| m.data.get_temp::<Option<(RulerDrag, f32)>>(drag_id))
+            .flatten();
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        if let (Some((drag, press_x)), Some(pointer)) = (state, pointer) {
+            let range =
+                ruler_drag_range(drag, loop_range, press_x, pointer.x, rect, view, grid, snap);
+            let gesture = out.range.get_or_insert(RangeGesture {
+                begin: false,
+                range: None,
+                end: false,
+            });
+            gesture.range = range;
+            if released {
+                gesture.end = true;
+                if let (RulerDrag::Create(create), None) = (drag, range) {
+                    out.click_at = Some(create.anchor);
+                }
+            }
+            if matches!(drag, RulerDrag::Resize(_)) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+        }
+        if released {
+            ui.memory_mut(|m| m.data.remove::<Option<(RulerDrag, f32)>>(drag_id));
+        }
+    } else if response.clicked() {
+        out.click_at = response
+            .interact_pointer_pos()
+            .map(|pos| view.x_to_beat(rect, pos.x));
+    } else if response.secondary_clicked() {
+        // On the range itself, as a clip's right-click is on its body.
+        out.remove_range = response
+            .interact_pointer_pos()
+            .and_then(|pos| hit_test_body(&ranges, view.x_to_beat(rect, pos.x), |r| r.length()))
+            .is_some();
+    } else if let Some(pos) = response.hover_pos() {
+        if matches!(
+            hit_test_edges(&ranges, |r| r.length(), view, rect, pos),
+            Some(InstanceHit::LeftEdge(_) | InstanceHit::RightEdge(_))
+        ) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
     }
 
     let painter = ui.painter().with_clip_rect(rect);
     let bar_beats = meter.quarters_per_bar();
     painter.rect_filled(rect, 2.0, visuals.faint_bg_color);
+    let colors = theme::loop_range_colors();
+    let range_x = loop_range.map(|r| {
+        (
+            view.beat_to_x(rect, r.start()),
+            view.beat_to_x(rect, r.end()),
+        )
+    });
+    if let Some((x0, x1)) = range_x {
+        let band = egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range());
+        painter.rect_filled(band, 0.0, colors.band);
+    }
     for bar in 0..=total_bars {
         let beat = (bar as f64 * bar_beats) as f32;
         let x = view.beat_to_x(rect, beat);
@@ -262,8 +480,20 @@ pub(crate) fn draw_ruler(
             );
         }
     }
+    if let Some((x0, x1)) = range_x {
+        let y = rect.bottom() - RANGE_HANDLE_RADIUS - 1.0;
+        for x in [x0, x1] {
+            painter.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.5_f32, colors.edge),
+            );
+            let (center, off) = pinned_handle(rect, x, y, RANGE_HANDLE_RADIUS);
+            // Unclipped, so the arrow of a pinned handle shows whole.
+            paint_pinned_handle(ui.painter(), center, RANGE_HANDLE_RADIUS, colors.edge, off);
+        }
+    }
     draw_playhead(&painter, rect, playhead_beats, view, playing);
-    seek_to
+    out
 }
 
 /// A thin hand-drawn horizontal scrollbar over `scroll`/`visible` in

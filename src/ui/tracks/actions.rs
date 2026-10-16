@@ -17,7 +17,8 @@ use crate::{
 
 #[derive(Default)]
 pub(super) struct TracksPaneActions {
-    pub seek_to: Option<f32>,
+    /// The ruler's click, loop range gesture or range removal.
+    pub ruler: crate::ui::timeline::RulerOutput,
     /// A drop released over a row: `(track_idx, lane rect)`.
     pub drop_target: Option<(usize, egui::Rect)>,
     pub new_track_slot: Option<PickedInstrument>,
@@ -84,6 +85,35 @@ pub(super) struct TracksPaneActions {
 }
 
 impl SlimphonicApp {
+    /// Applies the ruler's frame: a range gesture's checkpoint, range and
+    /// end in that order, then a click (also a create drag that ended under
+    /// the minimum, its range reverted first), then a removal.
+    fn apply_ruler_output(&mut self, ruler: crate::ui::timeline::RulerOutput) {
+        if let Some(gesture) = ruler.range {
+            if gesture.begin {
+                self.begin_loop_range_edit();
+            }
+            // Only a change moves the start position: a grab that hasn't
+            // moved the range yet leaves it where a click put it.
+            match gesture.range {
+                Some(range) if self.song_loop.range != Some(range) => {
+                    self.apply_loop_range_edit(range)
+                }
+                Some(_) => {}
+                None => self.revert_loop_range_edit(),
+            }
+            if gesture.end {
+                self.end_loop_range_edit();
+            }
+        }
+        if let Some(beat) = ruler.click_at {
+            self.click_ruler_at(beat);
+        }
+        if ruler.remove_range {
+            self.remove_loop_range();
+        }
+    }
+
     /// Applies what the row loop recorded. Returns the instrument viewport
     /// to focus this frame, if any.
     pub(super) fn apply_tracks_pane_actions(
@@ -95,7 +125,7 @@ impl SlimphonicApp {
         effective_snap: bool,
     ) -> Option<egui::ViewportId> {
         let TracksPaneActions {
-            seek_to,
+            ruler,
             drop_target,
             new_track_slot,
             drop_below_tracks,
@@ -143,9 +173,7 @@ impl SlimphonicApp {
         if let Some(id) = toggle_fold {
             self.toggle_group_fold(id);
         }
-        if let Some(beats) = seek_to {
-            self.click_ruler_at(beats);
-        }
+        self.apply_ruler_output(ruler);
         if let Some((idx, drop_lane_rect)) = drop_target {
             if let Some(payload) = self.dragging.take() {
                 let beat = pointer_pos

@@ -9,13 +9,15 @@ mod actions;
 mod indent;
 mod reorder;
 mod row;
+#[cfg(test)]
+mod ruler_tests;
 
 use super::audio_input_ui::{self, InputDialogAction};
 use super::generator_ui;
 use super::list_click::{list_click, long_pressed, ListClick};
 use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
-    draw_playhead, draw_ruler, TimelineView, OVERSCROLL_BARS,
+    draw_playhead, draw_ruler, RulerCtx, TimelineView, OVERSCROLL_BARS,
 };
 use super::widgets::{daw_toggle_button, picker_popup, InlineRename, RenameEvent};
 use super::window_placement::EditorWindow;
@@ -1586,6 +1588,8 @@ fn draw_lane(
     total_bars: u32,
     grid_division: u32,
     view: TimelineView,
+    // The song's loop range `(start, end)`: a faint tint over the grid.
+    loop_range: Option<(f32, f32)>,
     playhead_beats: f32,
     playing: bool,
     midi_instances: &[MidiClipInstance],
@@ -1633,6 +1637,16 @@ fn draw_lane(
         grid_division,
         visuals,
     );
+    // After the grid, before the clips: the range lives in the ruler, the
+    // lanes only show where it is.
+    if let Some((start, end)) = loop_range {
+        let span = view.beat_to_x(rect, start)..=view.beat_to_x(rect, end);
+        painter.rect_filled(
+            egui::Rect::from_x_y_ranges(span, rect.y_range()),
+            0.0,
+            theme::loop_range_colors().tint,
+        );
+    }
 
     for inst in midi_instances {
         let x0 = view.beat_to_x(rect, inst.start_beat);
@@ -2383,6 +2397,7 @@ impl SlimphonicApp {
                 self.delete_selected_clip_instance();
             }
             let effective_snap = self.snap_enabled && !alt_held;
+            let snap_grid = self.snap_grid();
 
             // Ctrl+scroll zooms around the cursor, middle-drag pans; both
             // only while hovering this panel.
@@ -2604,15 +2619,20 @@ impl SlimphonicApp {
                                 egui::vec2(ui.available_width(), RULER_HEIGHT),
                                 egui::Sense::hover(),
                             );
-                            actions.seek_to = draw_ruler(
+                            actions.ruler = draw_ruler(
                                 ui,
                                 ruler_rect,
-                                meter,
-                                total_bars.ceil() as u32,
-                                view,
-                                self.playhead_beats,
-                                self.playing,
-                                &visuals,
+                                RulerCtx {
+                                    meter,
+                                    total_bars: total_bars.ceil() as u32,
+                                    view,
+                                    playhead_beats: self.playhead_beats,
+                                    playing: self.playing,
+                                    visuals: &visuals,
+                                    loop_range: self.song_loop.active(),
+                                    grid: snap_grid,
+                                    snap: effective_snap,
+                                },
                             );
                             ruler = ruler_rect;
                         });
@@ -2638,6 +2658,7 @@ impl SlimphonicApp {
                             selection: &self.selection,
                             row_visuals: &row_visuals,
                             effective_snap,
+                            loop_range: self.song_loop.active().map(|r| (r.start(), r.end())),
                             grid_division: self.grid_division,
                             meter,
                             total_bars,

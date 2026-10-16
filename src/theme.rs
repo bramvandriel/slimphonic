@@ -212,3 +212,28 @@ pub fn plugin_visuals(accent: Color32) -> egui::Visuals {
 pub fn muted_accent(accent: Color32) -> Color32 {
     crate::blend_color(palette().daw_panel_fill, accent, 0.15)
 }
+
+/// The song's loop range's colours, all from the playhead's (the two
+/// belong together, so changing the playhead colour changes these too):
+/// the edges and handles in full, the ruler's band and the lanes' tint as
+/// faint washes of it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct LoopRangeColors {
+    pub edge: Color32,
+    pub band: Color32,
+    pub tint: Color32,
+}
+
+impl LoopRangeColors {
+    pub fn from_playhead(playhead: Color32) -> Self {
+        Self {
+            edge: playhead,
+            band: playhead.gamma_multiply(0.30),
+            tint: playhead.gamma_multiply(0.07),
+        }
+    }
+}
+
+pub fn loop_range_colors() -> LoopRangeColors {
+    LoopRangeColors::from_playhead(palette().playhead)
+}

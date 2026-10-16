@@ -702,13 +702,8 @@ fn loop_handle(
 ) -> (egui::Response, Option<f32>, bool) {
     let handle_radius = 6.0_f32;
     let x = view.beat_to_x(ruler_grid_rect, beat);
-    let off_screen_left = x < ruler_grid_rect.left();
-    let off_screen_right = x > ruler_grid_rect.right();
-    let clamped_x = x.clamp(
-        ruler_grid_rect.left() + handle_radius,
-        ruler_grid_rect.right() - handle_radius,
-    );
-    let center = egui::pos2(clamped_x, ruler_rect.center().y);
+    let (center, off) =
+        crate::ui::pinned_handle(ruler_grid_rect, x, ruler_rect.center().y, handle_radius);
     let hit_rect =
         egui::Rect::from_center_size(center, egui::vec2(handle_radius * 2.5, ruler_rect.height()));
     let response = ui.interact(hit_rect, ui.id().with(id), egui::Sense::click_and_drag());
@@ -722,28 +717,8 @@ fn loop_handle(
     } else {
         color.gamma_multiply(0.75)
     };
-    let painter = ui.painter();
-    painter.circle_filled(center, handle_radius, fill);
-    painter.circle_stroke(
-        center,
-        handle_radius,
-        egui::Stroke::new(1.0_f32, egui::Color32::from_gray(20)),
-    );
-    if off_screen_left || off_screen_right {
-        let dir = if off_screen_left { -1.0 } else { 1.0 };
-        let tip = center + egui::vec2(dir * (handle_radius + 3.0), 0.0);
-        let base_x = center.x + dir * (handle_radius - 1.0);
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                tip,
-                egui::pos2(base_x, center.y - 3.0),
-                egui::pos2(base_x, center.y + 3.0),
-            ],
-            fill,
-            egui::Stroke::NONE,
-        ));
-    }
-    (response, pointer_beat, off_screen_left || off_screen_right)
+    crate::ui::paint_pinned_handle(ui.painter(), center, handle_radius, fill, off);
+    (response, pointer_beat, off.is_some())
 }
 
 /// The strip above the note grid holding the loop handles: fixed, so

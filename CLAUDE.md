@@ -614,7 +614,8 @@ Three layers, cleanly separated:
      song start), so Pause, an external clock's Stop and a clip preview's
      stop (to the start position) never reset it. A ruler click is
      `click_ruler_at`; range gestures go through `begin_loop_range_edit`
-     / `apply_loop_range_edit` / `end_loop_range_edit` (one undo step,
+     / `apply_loop_range_edit` (`revert_loop_range_edit` while a create
+     drag is under the minimum) / `end_loop_range_edit` (one undo step,
      retracted if nothing changed; the start position, and the playhead
      while not playing, follow the range start) and `remove_loop_range`.
      New and Open leave the transport stopped at the loaded range's
@@ -1000,6 +1001,20 @@ conversation, not ad hoc descriptions like "the left panel":
   clicking opens whatever picker/editor/rename that kind's name button
   means, per `draw_track_name_button`), mute/solo (not on Automation),
   then the timeline lane. Deliberately not called "Sequencer."
+  Above the rows, the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
+  `RulerOutput` the pane applies after its row loop): a click sets the
+  start position and moves the playhead there, unsnapped (no drag-scrub);
+  a drag on an empty spot creates the song's loop range (`RangeCreate`,
+  snapped, Alt free; a drag that ends under the clips' minimum is a
+  click), on its edge resizes it and on its body moves it, through the
+  lanes' own clip code (`classify_press`, `apply_resize`,
+  `LoopRange::moved_to`, the edge grab zones and resize cursor); a
+  right-click on it removes it; a middle-drag pans. Each gesture is one
+  undo step. The range is a band in the ruler with edge lines and handles
+  (pinned with an arrow off-screen, `pinned_handle`, shared with the
+  piano roll's loop handles) and a faint tint across every lane, after
+  the grid and before the clips, all in `theme::loop_range_colors()`,
+  derived from the palette's `playhead`.
   A row has one of three visuals, `track_selection::row_visual`:
   Default, Highlighted (dimmed background, name pill unlit) and Selected
   (dimmed background, pill in the bright accent). A Group is Highlighted
