@@ -416,18 +416,18 @@ fn a_take_started_while_playing_starts_at_the_latest_block() {
     );
 }
 
-/// A take runs on through a loop wrap: the input keeps its own clock,
-/// the song jumps back, the take neither stops nor skips.
+/// While a take runs the song doesn't loop: the transport plays on past
+/// the song end, and the take neither stops nor skips.
 #[test]
-fn a_take_never_stops_or_skips_at_a_loop_wrap() {
+fn a_take_runs_on_past_the_song_end() {
     let mut rig = Rig::new("loop", vec![m4()]);
     let track = rig.add_track("m4", 2);
-    rig.engine().set_loop_length_beats(1.0); // 24000 frames at 120 bpm
+    rig.engine().set_song_end_beats(1.0); // 24000 frames at 120 bpm
     rig.record_from_stopped();
-    rig.advance(150); // 38400 frames: past the wrap
+    rig.advance(150); // 38400 frames: past the song end
     assert!(
-        rig.stamps().latest_song_sample < 24_000,
-        "the song wrapped meanwhile"
+        rig.stamps().latest_song_sample > 24_000,
+        "the song ran on past its end"
     );
     assert_eq!(rig.app.active_takes.len(), 1, "still recording");
     rig.stop();

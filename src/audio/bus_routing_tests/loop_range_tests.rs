@@ -1,0 +1,393 @@
+//! The loop range: where a playing block wraps (`schedule::wrap_plan` and
+//! its latch), what plays after the wrap, and the handover of the range
+//! itself (`AtomicLoopRange`, `LoopSamples::resolve`). 120 BPM at 48 kHz
+//! throughout: one beat is 24 000 samples.
+
+use super::*;
+
+const BEAT: u64 = 24_000;
+
+/// A playing harness with no tracks, the song `song_end` beats long and
+/// the range `[rs, re)` beats, starting (a fresh Play) at `start` beats.
+fn playing(song_end: f32, rs: f32, re: f32, start: f32) -> MixHarness {
+    let harness = MixHarness::new(vec![]);
+    harness.song_end_beats.set(song_end);
+    harness.loop_range.store(rs, re);
+    harness
+        .playhead_samples
+        .store((start as f64 * BEAT as f64) as u64, Ordering::Relaxed);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness
+}
+
+fn playhead(harness: &MixHarness) -> u64 {
+    harness.playhead_samples.load(Ordering::Relaxed)
+}
+
+/// Renders `frames`-frame blocks until the playhead goes back (at most
+/// `max_blocks`) and returns where song time wrapped from and where the
+/// next block starts, given the wrap lands on `rs` (samples).
+fn first_wrap(harness: &MixHarness, frames: usize, rs: u64, max_blocks: usize) -> (u64, u64) {
+    for _ in 0..max_blocks {
+        let before = playhead(harness);
+        harness.render_frames(frames);
+        let after = playhead(harness);
+        if after < before + frames as u64 {
+            // `after = rs + (frames - w)`, the wrap at `before + w`.
+            let w = rs + frames as u64 - after;
+            return (before + w, after);
+        }
+    }
+    panic!("no wrap in {max_blocks} blocks");
+}
+
+/// B1: a range a whole number of blocks long ends a block exactly on its
+/// end every pass; the next block must still wrap to the range start, not
+/// read the playhead as past the range and play on to the song end.
+#[test]
+fn an_exact_multiple_range_wraps_on_every_pass() {
+    // 4 beats = 96 000 samples = 375 blocks of 256.
+    let harness = playing(16.0, 4.0, 8.0, 4.0);
+    let (rs, re) = (4 * BEAT, 8 * BEAT);
+    let mut wraps = 0;
+    for _ in 0..375 * 5 {
+        let before = playhead(&harness);
+        harness.render_frames(256);
+        let after = playhead(&harness);
+        assert!(
+            rs < after && after <= re,
+            "the playhead left the range: {after}"
+        );
+        if after < before {
+            assert_eq!(before, re, "a block ended exactly on the range end");
+            assert_eq!(after, rs + 256, "wrapped at its first frame");
+            wraps += 1;
+        }
+    }
+    assert_eq!(wraps, 4);
+}
+
+/// A tempo change that rescales the playhead exactly onto the range end
+/// (one sample before it at the old tempo) still wraps to the range start.
+#[test]
+fn a_tempo_change_one_sample_before_the_range_end_still_wraps() {
+    let harness = playing(16.0, 4.0, 8.0, 4.0);
+    let re = 8 * BEAT;
+    while playhead(&harness) + 256 < re - 1 {
+        harness.render_frames(256);
+    }
+    let rest = (re - 1 - playhead(&harness)) as usize;
+    harness.render_frames(rest);
+    assert_eq!(playhead(&harness), re - 1);
+    // At 190 BPM, 191 999 rescales to round(121 262.5) = 121 263, which is
+    // also where 8 beats fall (floor(121 263.16)): onto the range end.
+    let tempo = 190.0;
+    harness.tempo_bpm.set(tempo);
+    let at = |beats: f64| (beats / tempo as f64 * 60.0 * 48_000.0) as u64;
+    assert_eq!(
+        ((re - 1) as f64 * 120.0 / tempo as f64).round() as u64,
+        at(8.0)
+    );
+    harness.render_frames(256);
+    assert_eq!(
+        playhead(&harness),
+        at(4.0) + 256,
+        "wrapped to the range start"
+    );
+}
+
+/// A seek exactly to the range end is "at or past the range": it plays on
+/// to the song end, then wraps to the range start, and from there loops
+/// the range.
+#[test]
+fn a_seek_to_the_range_end_plays_to_the_song_end_then_loops_the_range() {
+    let harness = playing(16.0, 4.0, 8.0, 0.0);
+    harness.render_frames(256);
+    harness.post_seek(8.0);
+    let (from, landed) = first_wrap(&harness, 4096, 4 * BEAT, 200);
+    assert_eq!(from, 16 * BEAT, "wrapped at the song end");
+    assert!(landed > 4 * BEAT);
+    let (from, _) = first_wrap(&harness, 4096, 4 * BEAT, 200);
+    assert_eq!(from, 8 * BEAT, "the next pass ends at the range end");
+}
+
+/// Shrinking the range's end to before a playing playhead: it plays on to
+/// the song end, then loops the new range.
+#[test]
+fn shrinking_the_range_end_past_the_playhead_plays_to_the_song_end() {
+    let harness = playing(16.0, 4.0, 12.0, 10.0);
+    harness.render_frames(256);
+    harness.loop_range.store(4.0, 8.0);
+    let (from, _) = first_wrap(&harness, 4096, 4 * BEAT, 200);
+    assert_eq!(from, 16 * BEAT);
+    let (from, _) = first_wrap(&harness, 4096, 4 * BEAT, 200);
+    assert_eq!(from, 8 * BEAT);
+}
+
+/// Moving the range ahead of the playhead: the pass now ends at its end.
+#[test]
+fn moving_the_range_ahead_of_the_playhead_ends_the_pass_there() {
+    let harness = playing(16.0, 2.0, 4.0, 6.0);
+    harness.render_frames(256);
+    harness.loop_range.store(8.0, 10.0);
+    let (from, landed) = first_wrap(&harness, 4096, 8 * BEAT, 200);
+    assert_eq!((from, landed > 8 * BEAT), (10 * BEAT, true));
+}
+
+#[test]
+fn before_the_range_plays_into_its_end_then_wraps_to_its_start() {
+    let harness = playing(16.0, 8.0, 12.0, 0.0);
+    let (from, landed) = first_wrap(&harness, 512, 8 * BEAT, 2_000);
+    assert_eq!(from, 12 * BEAT);
+    assert!(8 * BEAT < landed && landed <= 8 * BEAT + 512);
+}
+
+#[test]
+fn after_the_range_plays_to_the_song_end_then_wraps_to_its_start() {
+    let harness = playing(16.0, 4.0, 8.0, 10.0);
+    let (from, _) = first_wrap(&harness, 512, 4 * BEAT, 2_000);
+    assert_eq!(from, 16 * BEAT);
+}
+
+/// A track playing note A (60) at the range start, B (64) from inside the
+/// range to past its end, and C (67) from before the range start into it;
+/// the range is `[1, 2)` beats of a 4-beat song.
+fn range_notes_setup(playhead: u64) -> (MixHarness, NoteEvents) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let track = TrackHandle::new(1);
+    track.set_instrument(Some(Box::new(OffsetTrackingInstrument {
+        events: events.clone(),
+    })));
+    let note = |note, start_beat, length_beats| PlacedMidiNote {
+        note,
+        start_beat,
+        length_beats,
+        velocity: 100,
+    };
+    track.set_midi_notes(vec![
+        note(60, 1.0, 0.25),
+        note(64, 1.75, 1.0),
+        note(67, 0.5, 1.0),
+    ]);
+    let harness = MixHarness::new(vec![track]);
+    harness.song_end_beats.set(4.0);
+    harness.loop_range.store(1.0, 2.0);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness.playhead_samples.store(playhead, Ordering::Relaxed);
+    (harness, events)
+}
+
+/// The note crossing the range end ends at the wrap's frame, the note at
+/// the range start fires there, and the one spanning the range start is
+/// chased there, on every pass.
+#[test]
+fn a_wrap_ends_notes_at_its_frame_and_starts_and_chases_the_range_start() {
+    // The first block [47 288, 47 800) catches B up; the next wraps at 200.
+    let (harness, events) = range_notes_setup(2 * BEAT - 200 - 512);
+    harness.render_frames(512);
+    assert_eq!(*events.lock_ignore_poison(), vec![(64, true, 0)]);
+    events.lock_ignore_poison().clear();
+    harness.render_frames(512);
+    {
+        let events = events.lock_ignore_poison();
+        assert_eq!(events[0], (64, false, 200), "B ends at the wrap");
+        let mut ons = events[1..].to_vec();
+        ons.sort();
+        assert_eq!(ons, vec![(60, true, 200), (67, true, 200)]);
+    }
+    assert_eq!(playhead(&harness), BEAT + 312);
+    // A whole further pass and its wrap: each of A, C (chased) and B once.
+    events.lock_ignore_poison().clear();
+    for _ in 0..BEAT / 512 + 1 {
+        harness.render_frames(512);
+    }
+    let events = events.lock_ignore_poison();
+    for pitch in [60, 64, 67] {
+        let ons = events.iter().filter(|e| e.0 == pitch && e.1).count();
+        assert_eq!(ons, 1, "pitch {pitch} once per pass: {events:?}");
+    }
+    let c_on = events.iter().find(|e| e.0 == 67 && e.1).unwrap();
+    let a_on = events.iter().find(|e| e.0 == 60 && e.1).unwrap();
+    assert_eq!(c_on.2, a_on.2, "C chased on A's frame, the range start");
+}
+
+/// While a take runs the transport never wraps, past the range end and the
+/// song end; once it stops past the song end, the next block plays from
+/// the range start.
+#[test]
+fn recording_plays_past_the_range_and_the_song_end_until_it_stops() {
+    let harness = playing(16.0, 4.0, 8.0, 6.0);
+    harness.recording.store(true, Ordering::Relaxed);
+    let mut last = playhead(&harness);
+    while playhead(&harness) < 20 * BEAT {
+        harness.render_frames(4096);
+        assert_eq!(playhead(&harness), last + 4096, "no wrap while recording");
+        last = playhead(&harness);
+    }
+    harness.recording.store(false, Ordering::Relaxed);
+    harness.render_frames(4096);
+    assert_eq!(playhead(&harness), 4 * BEAT + 4096);
+}
+
+/// A take stopping between the range end and the song end: on to the song
+/// end, then the range.
+#[test]
+fn a_take_stopping_past_the_range_end_plays_on_to_the_song_end() {
+    let harness = playing(16.0, 4.0, 8.0, 6.0);
+    harness.recording.store(true, Ordering::Relaxed);
+    while playhead(&harness) < 10 * BEAT {
+        harness.render_frames(4096);
+    }
+    harness.recording.store(false, Ordering::Relaxed);
+    let (from, _) = first_wrap(&harness, 4096, 4 * BEAT, 200);
+    assert_eq!(from, 16 * BEAT);
+}
+
+/// Without a range the GUI pushes `(0, song_end)`: the same blocks, events
+/// and playheads as an engine that never got a range, through a loop
+/// shortened in front of and behind the playhead.
+#[test]
+fn the_whole_song_as_a_range_is_no_range() {
+    for playhead_start in [48_000 - 200 - 512, 48_000 - 1024, 50_000 - 512] {
+        let run = |push_range: bool| {
+            let (harness, events) = loop_wrap_setup(playhead_start);
+            let mut seen = Vec::new();
+            for _ in 0..200 {
+                if push_range {
+                    harness.loop_range.store(0.0, harness.song_end_beats.get());
+                }
+                harness.render_frames(512);
+                seen.push(playhead(&harness));
+            }
+            let heard = events.lock_ignore_poison().clone();
+            (seen, heard)
+        };
+        assert_eq!(run(false), run(true));
+    }
+}
+
+#[test]
+fn a_packed_range_round_trips_bit_for_bit() {
+    for (start, end) in [
+        (0.0f32, 0.0f32),
+        (4.0, 8.0),
+        (0.1, 1e9),
+        (-3.5, f32::INFINITY),
+        (f32::NAN, 2.0),
+        (f32::MIN_POSITIVE, f32::MAX),
+    ] {
+        let (s, e) = AtomicLoopRange::unpack(AtomicLoopRange::pack(start, end));
+        assert_eq!((s.to_bits(), e.to_bits()), (start.to_bits(), end.to_bits()));
+        let atomic = AtomicLoopRange::new();
+        atomic.store(start, end);
+        assert_eq!(atomic.load_bits(), AtomicLoopRange::pack(start, end));
+    }
+}
+
+/// An unusable range plays the whole song: NaN or infinite ends, a negative
+/// start, an end not past the start, fewer samples than a block.
+#[test]
+fn an_unusable_range_is_no_range() {
+    let resolve = |rs: f32, re: f32, frames| {
+        LoopSamples::resolve(AtomicLoopRange::pack(rs, re), 16.0, 120.0, 48_000.0, frames)
+    };
+    for (rs, re) in [
+        (f32::NAN, 8.0),
+        (4.0, f32::NAN),
+        (4.0, f32::INFINITY),
+        (-1.0, 8.0),
+        (8.0, 8.0),
+        (8.0, 4.0),
+        (0.0, 0.0),
+    ] {
+        let l = resolve(rs, re, 256);
+        assert!(!l.valid, "({rs}, {re})");
+        assert_eq!((l.start, l.end, l.song_end), (0, 16 * BEAT, 16 * BEAT));
+        assert_eq!((l.start_beats, l.end_beats), (0.0, 16.0));
+    }
+    // 1/64 beat is 375 samples: shorter than a 376-frame block, not a 375.
+    let short = 1.0 / 64.0;
+    assert!(!resolve(4.0, 4.0 + short, 376).valid);
+    let l = resolve(4.0, 4.0 + short, 375);
+    assert!(l.valid);
+    assert_eq!((l.start, l.end), (4 * BEAT, 4 * BEAT + 375));
+}
+
+/// End to end: a range shorter than a block loops the whole song.
+#[test]
+fn a_range_shorter_than_a_block_loops_the_whole_song() {
+    let harness = playing(4.0, 1.0, 1.0 + 1.0 / 64.0, 0.0);
+    let (from, landed) = first_wrap(&harness, 512, 0, 500);
+    assert_eq!(from, 4 * BEAT);
+    assert!(landed <= 512);
+}
+
+#[test]
+fn wrap_plan_covers_every_case() {
+    let (rs, re, end) = (1_000, 5_000, 9_000);
+    let plan = |base, no_wrap, latch| wrap_plan(base, 512, rs, re, end, no_wrap, latch);
+    // Inside the pass: no wrap, the latch kept.
+    let p = plan(2_000, false, true);
+    assert_eq!(
+        (p.wrap_at, p.next_playhead, p.latch, p.cycle_to_range),
+        (None, 2_512, true, true)
+    );
+    // Ending exactly on the range end, then starting on it.
+    assert_eq!(plan(4_488, false, true).wrap_at, None);
+    let p = plan(5_000, false, true);
+    assert_eq!(
+        (p.wrap_at, p.loop_start, p.next_playhead, p.latch),
+        (Some(0), rs, rs + 512, true)
+    );
+    // A wrap inside the block.
+    let p = plan(4_800, false, true);
+    assert_eq!((p.wrap_at, p.next_playhead), (Some(200), rs + 312));
+    // Past the range: to the song end, then the latch is set.
+    let p = plan(5_000, false, false);
+    assert_eq!((p.wrap_at, p.latch, p.cycle_to_range), (None, false, false));
+    let p = plan(8_800, false, false);
+    assert_eq!(
+        (p.wrap_at, p.next_playhead, p.latch, p.cycle_to_range),
+        (Some(200), rs + 312, true, false)
+    );
+    let p = plan(9_000, false, false);
+    assert_eq!((p.wrap_at, p.cycle_to_range), (Some(0), true));
+    // No wrap while recording, whatever the latch.
+    for latch in [false, true] {
+        let p = plan(9_500, true, latch);
+        assert_eq!((p.wrap_at, p.next_playhead, p.latch), (None, 10_012, latch));
+    }
+}
+
+/// A wrap to a range start that chases a note allocates nothing.
+#[test]
+fn a_range_wrap_with_a_chase_does_not_allocate() {
+    let track = TrackHandle::new(0);
+    track.set_instrument(Some(Box::new(ConstantInstrument)));
+    track.set_routes_to_master(true);
+    track.set_midi_notes(vec![PlacedMidiNote {
+        note: 60,
+        start_beat: 0.5,
+        length_beats: 1.0,
+        velocity: 100,
+    }]);
+    let harness = MixHarness::new(vec![track.clone()]);
+    harness.song_end_beats.set(4.0);
+    harness.loop_range.store(1.0, 2.0);
+    harness.playing.store(true, Ordering::Relaxed);
+    let before_end = 2 * BEAT - 100;
+    harness
+        .playhead_samples
+        .store(before_end, Ordering::Relaxed);
+    let mut scratch = BlockScratch::new(256);
+    harness.render_into(&mut scratch); // warm-up
+    harness
+        .playhead_samples
+        .store(before_end, Ordering::Relaxed);
+    let before = alloc_counter::thread_alloc_count();
+    harness.render_into(&mut scratch);
+    let after = alloc_counter::thread_alloc_count();
+    assert_eq!(before, after);
+    assert_eq!(playhead(&harness), BEAT + 156, "the measured block wrapped");
+    assert!(track.is_note_active(60), "and chased the note");
+}

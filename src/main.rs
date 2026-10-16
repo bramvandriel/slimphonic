@@ -1697,7 +1697,10 @@ impl eframe::App for SlimphonicApp {
             audio.set_tempo(self.tempo_bpm);
             audio.set_time_sig_num(self.time_sig_num);
             audio.set_time_sig_den(self.time_sig_den);
-            audio.set_loop_length_beats(self.loop_length_beats());
+            let song_end = self.loop_length_beats();
+            audio.set_song_end_beats(song_end);
+            // No loop range state yet: the whole song.
+            audio.set_loop_range(0.0, song_end);
             audio.set_automation_tracks(self.resolve_automation_tracks());
             audio.set_midi_automation(self.resolve_midi_automation());
             audio.set_master_volume(self.master_volume);

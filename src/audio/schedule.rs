@@ -162,9 +162,10 @@ pub(super) fn queue_onset(
 /// 2. every note still sounding from clip playback (a scheduled deadline)
 ///    cut at `w`. Live keys have no deadline, so a held key keeps sounding
 ///    across the wrap;
-/// 3. the segment from the loop start, `[0, frames - w)`, delivered at
-///    offsets `w..`, with no catch-up onsets (nothing before sample 0 can
-///    be owed).
+/// 3. the segment from the loop start, `[loop_start, loop_start + frames -
+///    w)`, delivered at offsets `w..`, with catch-up onsets: a note or
+///    sample clip that started before the range start and still sounds at
+///    it is chased on every pass (from its offset, for a sample clip).
 ///
 /// With `rechase` (a seek, or a new sample under the track's Sampler),
 /// every clip note still sounding ends at frame 0 first, so the catch-up
@@ -179,6 +180,7 @@ pub(super) fn schedule_block(
     base: i64,
     frames: usize,
     wrap_at: Option<u32>,
+    loop_start: i64,
     rechase: bool,
     tempo64: f64,
     sr64: f64,
@@ -204,9 +206,9 @@ pub(super) fn schedule_block(
     let rest = frames - w_frames;
     if rest > 0 {
         schedule_segment(
-            track, instrument, note_offs, note_ons, 0, rest, w, false, tempo64, sr64,
+            track, instrument, note_offs, note_ons, loop_start, rest, w, true, tempo64, sr64,
         );
-        sweep_note_offs(track, instrument, 0, rest, w);
+        sweep_note_offs(track, instrument, loop_start, rest, w);
     }
 }
 
@@ -438,5 +440,157 @@ pub(super) fn loop_wrap_offset(base: u64, frames: usize, total: u64) -> Option<u
         Some((total - base) as u32)
     } else {
         None
+    }
+}
+
+/// The loop range `[start, end)` in beats, as the GUI pushes it: both ends
+/// packed in one `AtomicU64` (start's `f32` bits low, end's high), so the
+/// audio thread never reads one end of an old range with the other of a
+/// new one. No range is `(0, song_end)`, which loops as the whole song
+/// always did; an unusable pair (NaN, negative, empty, shorter than a
+/// block) is ignored by `LoopSamples::resolve`.
+pub(crate) struct AtomicLoopRange(AtomicU64);
+
+impl AtomicLoopRange {
+    /// `(0, 0)`: no usable range until the GUI pushes one, so the engine
+    /// loops over the song's end.
+    pub(crate) fn new() -> Self {
+        Self(AtomicU64::new(Self::pack(0.0, 0.0)))
+    }
+
+    pub(crate) fn pack(start: f32, end: f32) -> u64 {
+        start.to_bits() as u64 | (end.to_bits() as u64) << 32
+    }
+
+    pub(crate) fn unpack(bits: u64) -> (f32, f32) {
+        (
+            f32::from_bits(bits as u32),
+            f32::from_bits((bits >> 32) as u32),
+        )
+    }
+
+    pub(crate) fn store(&self, start: f32, end: f32) {
+        self.0.store(Self::pack(start, end), Ordering::Relaxed);
+    }
+
+    pub(crate) fn load_bits(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+/// One block's loop range and song end in samples at its tempo, plus the
+/// same in beats for the plugins' transport.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LoopSamples {
+    pub(super) start: u64,
+    pub(super) end: u64,
+    pub(super) song_end: u64,
+    pub(super) start_beats: f64,
+    pub(super) end_beats: f64,
+    pub(super) song_end_beats: f64,
+    /// The packed range was usable; else `start`/`end` are `0`/`song_end`.
+    pub(super) valid: bool,
+}
+
+impl LoopSamples {
+    /// `bits` (an `AtomicLoopRange`) and `song_end_beats` at `tempo`/`sr`.
+    /// The range is ignored (no range: the whole song) when either end is
+    /// not finite, the start is negative, the end isn't past the start, or
+    /// it spans fewer samples than one block of `frames`: a wrap's second
+    /// segment must fit inside the range, and the minimum range length is
+    /// a grid division, which a tempo the MIDI clock follow doesn't clamp
+    /// can shrink below a block.
+    pub(super) fn resolve(
+        bits: u64,
+        song_end_beats: f64,
+        tempo: f64,
+        sr: f64,
+        frames: usize,
+    ) -> Self {
+        let song_end = beats_to_sample(song_end_beats, tempo, sr).max(0) as u64;
+        let whole_song = Self {
+            start: 0,
+            end: song_end,
+            song_end,
+            start_beats: 0.0,
+            end_beats: song_end_beats,
+            song_end_beats,
+            valid: false,
+        };
+        let (rs, re) = AtomicLoopRange::unpack(bits);
+        if !(rs.is_finite() && re.is_finite() && rs >= 0.0 && re > rs) {
+            return whole_song;
+        }
+        let start = beats_to_sample(rs as f64, tempo, sr).max(0) as u64;
+        let end = beats_to_sample(re as f64, tempo, sr).max(0) as u64;
+        if end < start + frames as u64 {
+            return whole_song;
+        }
+        Self {
+            start,
+            end,
+            start_beats: rs as f64,
+            end_beats: re as f64,
+            valid: true,
+            ..whole_song
+        }
+    }
+}
+
+/// What one playing block does at the loop (see `wrap_plan`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WrapPlan {
+    /// See `loop_wrap_offset`.
+    pub(super) wrap_at: Option<u32>,
+    /// Where song time continues after a wrap: the range start.
+    pub(super) loop_start: u64,
+    /// The block's starting position (after a wrap at offset 0, the range
+    /// start) plays toward the range end; else toward the song end.
+    pub(super) cycle_to_range: bool,
+    /// The playhead the next block starts at.
+    pub(super) next_playhead: u64,
+    /// `RoutingScratch::wrap_to_range` for the next block.
+    pub(super) latch: bool,
+}
+
+/// Where a playing block of `frames` from `base` wraps, with the loop range
+/// `[rs, re)` and the song end (samples), and where the next block starts.
+/// `latch` ("this pass ends at `re`") picks the end: `re`, else the song
+/// end. Every wrap lands on `rs` and sets the latch, so the next pass ends
+/// at `re`. The caller re-decides the latch from the position only on a
+/// seek, a fresh Play, a range change and when `no_wrap` clears, never per
+/// block: a block ending exactly on `re` (or a tempo rescale rounding onto
+/// it) would otherwise read as "past the range" and play on to the song
+/// end. With `no_wrap` (a take is running) the playhead runs on past both.
+pub(super) fn wrap_plan(
+    base: u64,
+    frames: usize,
+    rs: u64,
+    re: u64,
+    song_end: u64,
+    no_wrap: bool,
+    latch: bool,
+) -> WrapPlan {
+    let end = if latch { re } else { song_end };
+    let wrap_at = if no_wrap {
+        None
+    } else {
+        loop_wrap_offset(base, frames, end)
+    };
+    match wrap_at {
+        None => WrapPlan {
+            wrap_at,
+            loop_start: rs,
+            cycle_to_range: latch,
+            next_playhead: base + frames as u64,
+            latch,
+        },
+        Some(w) => WrapPlan {
+            wrap_at,
+            loop_start: rs,
+            cycle_to_range: w == 0 || latch,
+            next_playhead: rs + (frames - w as usize) as u64,
+            latch: true,
+        },
     }
 }

@@ -7,9 +7,12 @@ pub struct TransportInfo {
     pub playing: bool,
     /// Song position, in beats, at the start of this block.
     pub song_pos_beats: f64,
-    /// Where playback wraps, in beats, from 0; 0 when the engine does
-    /// not loop.
-    pub loop_length_beats: f64,
+    /// The cycle this block's position plays, in beats: playback wraps
+    /// from `loop_end_beats` (the loop range's end, or the song end once
+    /// the playhead is past the range) to `loop_start_beats`. Both 0 when
+    /// the engine does not loop.
+    pub loop_start_beats: f64,
+    pub loop_end_beats: f64,
     /// A take is being recorded.
     pub recording: bool,
     /// Song position in samples at the start of this block (what

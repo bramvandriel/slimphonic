@@ -381,7 +381,7 @@ fn bar_fields_count_true_bars_in_quarters() {
 #[test]
 fn the_loop_flag_and_range_follow_the_engine_and_the_record_flag_follows_a_take() {
     let r = transport_record(crate::instrument::TransportInfo {
-        loop_length_beats: 32.0,
+        loop_end_beats: 32.0,
         ..transport()
     });
     assert_ne!(r.flags & CLAP_TRANSPORT_IS_LOOP_ACTIVE, 0);
@@ -411,7 +411,7 @@ fn an_effect_gets_the_same_transport_fields_as_an_instrument() {
     let t = crate::instrument::TransportInfo {
         time_sig_num: 3,
         song_pos_beats: 7.5,
-        loop_length_beats: 24.0,
+        loop_end_beats: 24.0,
         recording: true,
         ..transport()
     };

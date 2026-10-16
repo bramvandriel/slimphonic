@@ -386,7 +386,7 @@ fn clip_bound_automation_sends_only_on_change_seek_wrap_reset_or_new_instrument(
     use crate::midi_clip::MidiAutomationTarget;
     let (track, calls) = spy_track(1);
     let harness = MixHarness::new(vec![track.clone()]);
-    harness.loop_length_beats.set(4.0f32);
+    harness.song_end_beats.set(4.0f32);
     harness.midi_automation.publish(vec![
         midi_lane(MidiAutomationTarget::Cc(74), &[(0.0, 100.0), (4.0, 100.0)]),
         midi_lane(MidiAutomationTarget::PitchBend, &[(0.0, 50.0), (4.0, 50.0)]),
@@ -466,7 +466,7 @@ fn a_live_controller_silences_its_clip_lane_until_the_wrap() {
     use crate::midi_clip::MidiAutomationTarget;
     let (track, calls) = spy_track(1);
     let harness = MixHarness::new(vec![track.clone()]);
-    harness.loop_length_beats.set(4.0f32);
+    harness.song_end_beats.set(4.0f32);
     harness.midi_automation.publish(vec![
         midi_lane(
             MidiAutomationTarget::ModWheel,
@@ -537,7 +537,7 @@ fn clip_bound_automation_sends_every_change_of_a_ramp() {
     use crate::midi_clip::MidiAutomationTarget;
     let (track, calls) = spy_track(1);
     let harness = MixHarness::new(vec![track]);
-    harness.loop_length_beats.set(8.0f32);
+    harness.song_end_beats.set(8.0f32);
     harness.midi_automation.publish(vec![midi_lane(
         MidiAutomationTarget::ModWheel,
         &[(0.0, 0.0), (4.0, 100.0)],
@@ -688,7 +688,7 @@ fn loop_wrap_setup(playhead: u64) -> (MixHarness, NoteEvents) {
         },
     ]);
     let harness = MixHarness::new(vec![track]);
-    harness.loop_length_beats.set(4.0f32);
+    harness.song_end_beats.set(4.0f32);
     harness.playing.store(true, Ordering::Relaxed);
     harness.playhead_samples.store(playhead, Ordering::Relaxed);
     harness.render_frames(512);
@@ -698,7 +698,7 @@ fn loop_wrap_setup(playhead: u64) -> (MixHarness, NoteEvents) {
         "setup: B is caught up and sounding"
     );
     events.lock_ignore_poison().clear();
-    harness.loop_length_beats.set(2.0f32);
+    harness.song_end_beats.set(2.0f32);
     (harness, events)
 }
 
@@ -1429,7 +1429,7 @@ fn playback_wraps_at_the_custom_loop_length() {
     // 120 BPM: a 2-beat loop is 48000 samples.
     let harness = MixHarness::new(vec![]);
     harness.tempo_bpm.set(120f32);
-    harness.loop_length_beats.set(2.0f32);
+    harness.song_end_beats.set(2.0f32);
     harness.playing.store(true, Ordering::Relaxed);
     // 200 samples before the loop point, so this one 256-frame
     // block crosses it.
@@ -1476,7 +1476,7 @@ const FOUR_BEAT_LOOP_SAMPLES: u64 = 96_000;
 fn volume_automated_harness() -> (Arc<TrackHandle>, MixHarness) {
     let track = TrackHandle::new(1);
     let harness = MixHarness::new(vec![track.clone()]);
-    harness.loop_length_beats.set(4.0f32);
+    harness.song_end_beats.set(4.0f32);
     harness
         .automation_tracks
         .publish(vec![volume_automation(1, 80.0)]);
@@ -1788,7 +1788,7 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
 
     let harness = MixHarness::new(vec![source, bus]);
     harness.playing.store(true, Ordering::Relaxed);
-    harness.loop_length_beats.set(2.0f32);
+    harness.song_end_beats.set(2.0f32);
     // Automation on the source's Volume and a clip-bound mod-wheel lane,
     // both overridden by the user below, so the measured wrap ends
     // live overrides.
@@ -1856,7 +1856,7 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
 #[test]
 fn a_seek_alongside_a_tempo_change_lands_on_its_beat() {
     let harness = MixHarness::new(vec![]);
-    harness.loop_length_beats.set(256f32);
+    harness.song_end_beats.set(256f32);
     harness.playing.store(true, Ordering::Relaxed);
     for _ in 0..10 {
         harness.render_block();
@@ -1943,7 +1943,7 @@ fn a_tempo_change_keeps_the_beat_position_and_note_ends() {
 fn midi_clock_out_is_queued_by_the_callback_without_allocating() {
     use crate::midi_sync::clock_out::ClockMessage::*;
     let harness = MixHarness::new(vec![]);
-    harness.loop_length_beats.set(2.0f32);
+    harness.song_end_beats.set(2.0f32);
     harness
         .midi_clock_out_enabled
         .store(true, Ordering::Relaxed);
@@ -2460,7 +2460,7 @@ fn a_callback_longer_than_max_block_frames_renders_in_blocks() {
     track.set_routes_to_master(true);
     let harness = MixHarness::new(vec![track]);
     harness.playing.store(true, Ordering::Relaxed);
-    harness.loop_length_beats.set(1000.0f32);
+    harness.song_end_beats.set(1000.0f32);
     let max = crate::effects::MAX_BLOCK_FRAMES;
     let frames = max * 2 + 1000;
     let mut output = vec![0.0f32; frames * 2];
@@ -2579,7 +2579,7 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
     let capture: Arc<dyn crate::audio_input::InputCapture> = Arc::new(ToneCapture { level: 0.1 });
     let harness = MixHarness::new(vec![source.clone(), bus.clone()]);
     harness.playing.store(true, Ordering::Relaxed);
-    harness.loop_length_beats.set(8.0f32);
+    harness.song_end_beats.set(8.0f32);
 
     // Warm-up, with every published shape present, so every scratch
     // buffer the real callback keeps has grown.
@@ -2725,7 +2725,7 @@ fn bench_song_tracks(new_track: impl Fn(u64) -> Arc<TrackHandle>) -> Vec<Arc<Tra
 fn bench_mix_callback() {
     let tracks = bench_song_tracks(TrackHandle::new);
     let harness = MixHarness::new(tracks);
-    harness.loop_length_beats.set(8.0f32);
+    harness.song_end_beats.set(8.0f32);
     harness.playing.store(true, Ordering::Relaxed);
     let mut scratch = BlockScratch::new(256);
     for _ in 0..200 {
@@ -2784,7 +2784,7 @@ fn bench_mix_callback_overhead() {
     harness
         .automation_tracks
         .publish((0..8).map(|id| volume_automation(id, 50.0)).collect());
-    harness.loop_length_beats.set(8.0f32);
+    harness.song_end_beats.set(8.0f32);
     harness.playing.store(true, Ordering::Relaxed);
     let mut scratch = BlockScratch::new(256);
     for _ in 0..500 {
@@ -2936,6 +2936,7 @@ fn bench_note_scan() {
                     *base,
                     FRAMES,
                     None,
+                    0,
                     false,
                     120.0,
                     48_000.0,
@@ -3173,6 +3174,7 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
 }
 
 mod engine_backend_tests;
+mod loop_range_tests;
 mod sample_clip_tests;
 
 /// A stereo signal that changes every frame (`left`/`right` of the frame
@@ -3526,23 +3528,34 @@ fn an_absurd_reported_latency_is_clamped_with_a_warning() {
 }
 
 /// The transport every plugin sees carries the engine's loop (always on,
-/// over the song's length) and the recording flag the GUI sets.
+/// over the song's length without a range) and the recording flag the GUI
+/// sets.
 #[test]
-fn a_block_s_transport_carries_the_loop_length_and_the_recording_flag() {
+fn a_block_s_transport_carries_the_loop_and_the_recording_flag() {
     let shared = EngineShared::new(1);
     let mut routing = RoutingScratch::new();
     let first = begin_block(&shared, &mut routing, 48_000, 256, 0).transport;
     assert_eq!(
-        first.loop_length_beats,
-        total_beats(crate::time_signature::TimeSignature::COMMON) as f64
+        (first.loop_start_beats, first.loop_end_beats),
+        (
+            0.0,
+            total_beats(crate::time_signature::TimeSignature::COMMON) as f64
+        )
     );
     assert!(!first.recording);
 
-    shared.loop_length_beats.set(64.0);
+    shared.song_end_beats.set(64.0);
     shared.recording.store(true, Ordering::Relaxed);
     let second = begin_block(&shared, &mut routing, 48_000, 256, 0).transport;
-    assert_eq!(second.loop_length_beats, 64.0);
+    assert_eq!(
+        (second.loop_start_beats, second.loop_end_beats),
+        (0.0, 64.0)
+    );
     assert!(second.recording);
+
+    shared.loop_range.store(8.0, 16.0);
+    let third = begin_block(&shared, &mut routing, 48_000, 256, 0).transport;
+    assert_eq!((third.loop_start_beats, third.loop_end_beats), (8.0, 16.0));
 }
 
 /// Every block carries the monotonic clock at its start (VST3's

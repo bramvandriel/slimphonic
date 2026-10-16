@@ -57,7 +57,7 @@ fn place(track: &TrackHandle, start_beat: f32, length_beats: f32, trim_start_bea
 
 fn harness(track: Arc<TrackHandle>, loop_beats: f32) -> MixHarness {
     let harness = MixHarness::new(vec![track]);
-    harness.loop_length_beats.set(loop_beats);
+    harness.song_end_beats.set(loop_beats);
     harness.playing.store(true, Ordering::Relaxed);
     harness
 }
@@ -206,6 +206,38 @@ fn a_loop_wrap_restarts_a_sounding_clip_from_its_start() {
         &left,
         SETTLE + before_wrap + RELEASED,
         trim + RELEASED,
+        0,
+        "after the wrap",
+    );
+}
+
+/// A loop range starting inside a clip: every wrap chases the clip, which
+/// sounds from the range start's frame of its sample.
+#[test]
+fn a_wrap_to_a_range_start_inside_a_clip_plays_it_from_there() {
+    let track = sampler_track();
+    place(&track, 4.0, 12.0, 0.5);
+    let harness = harness(track, 32.0);
+    harness.loop_range.store(6.0, 8.0);
+    let before_wrap = 2_000;
+    harness.playhead_samples.store(
+        (8 * FRAMES_PER_BEAT - SETTLE - before_wrap) as u64,
+        Ordering::Relaxed,
+    );
+    let left = render_left(&harness, SETTLE + before_wrap + RELEASED + SETTLE);
+    let trim = FRAMES_PER_BEAT / 2;
+    assert_plays(
+        &left,
+        SETTLE,
+        trim + 4 * FRAMES_PER_BEAT - before_wrap,
+        0,
+        "before the wrap",
+    );
+    // The range starts two beats into the clip.
+    assert_plays(
+        &left,
+        SETTLE + before_wrap + RELEASED,
+        trim + 2 * FRAMES_PER_BEAT + RELEASED,
         0,
         "after the wrap",
     );

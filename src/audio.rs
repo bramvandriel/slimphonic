@@ -32,7 +32,7 @@ pub use track_graph::{GraphRoutes, TrackGraph};
 pub use track_handle::*;
 
 /// Default/minimum loop length in bars; a song with nothing placed past
-/// here still loops over a sensible span (see `set_loop_length_beats`).
+/// here still loops over a sensible span (see `set_song_end_beats`).
 pub const TIMELINE_BARS: u32 = 8;
 
 /// `TIMELINE_BARS` true bars of `meter`, in engine beats (quarters).
@@ -112,9 +112,13 @@ pub(crate) struct EngineShared {
     tempo_bpm: AtomicF32,
     time_sig_num: AtomicU32,
     time_sig_den: AtomicU32,
-    /// Where playback wraps, in beats — the GUI pushes the song's length
-    /// here every frame.
-    loop_length_beats: AtomicF32,
+    /// The song's end in beats (its content rounded up to a bar), pushed
+    /// by the GUI every frame: where playback wraps when the playhead is
+    /// at or past the loop range's end (see `schedule::wrap_plan`).
+    song_end_beats: AtomicF32,
+    /// The loop range the GUI pushes every frame, `(0, song_end)` without
+    /// one: playback wraps to its start.
+    loop_range: AtomicLoopRange,
     /// Master hard-clip oversampling factor (1/2/4/8, see `oversampling`).
     oversampling_factor: AtomicU32,
     /// The highest per-block share of the real-time budget since the GUI
@@ -167,7 +171,9 @@ pub(crate) struct EngineShared {
     /// transport: the start a take armed with it waits for.
     play_request_base: AtomicU64,
     /// A take is running (written by the GUI's `update_recording`, read
-    /// once per block into the plugins' transport as `IS_RECORDING`).
+    /// once per block into the plugins' transport as `IS_RECORDING`). The
+    /// transport never wraps while it is set: it plays on past the loop
+    /// range and the song end until Stop.
     recording: AtomicBool,
     dropouts: DropoutCounters,
     /// Bumped by `stop` (and `reset_all_and_wait`) to ask for every
@@ -215,7 +221,8 @@ impl EngineShared {
             tempo_bpm: AtomicF32::new(120.0),
             time_sig_num: AtomicU32::new(4),
             time_sig_den: AtomicU32::new(4),
-            loop_length_beats: AtomicF32::new(total_beats(TimeSignature::COMMON)),
+            song_end_beats: AtomicF32::new(total_beats(TimeSignature::COMMON)),
+            loop_range: AtomicLoopRange::new(),
             oversampling_factor: AtomicU32::new(oversampling_factor),
             cpu_load: AtomicF32::new(0.0),
             master_volume: AtomicF32::new(100.0),
@@ -555,7 +562,14 @@ impl AudioEngine {
         self.shared.playing.load(Ordering::Relaxed)
     }
 
+    /// Stops the transport with the playhead at the song start.
     pub fn stop(&self) {
+        self.stop_at(0.0);
+    }
+
+    /// Stops the transport and puts the playhead on `beats` (the start
+    /// position), resetting every instrument.
+    pub fn stop_at(&self, beats: f32) {
         self.shared.playing.store(false, Ordering::Relaxed);
         // A count-in in progress (metronome-on Play, not yet actually
         // playing) is cancelled the same way -- see `start_count_in`.
@@ -569,7 +583,7 @@ impl AudioEngine {
             .count_in_finished
             .store(false, Ordering::Relaxed);
         // Posted for the callback to apply — see `pending_seek`.
-        self.shared.post_seek(0.0);
+        self.shared.post_seek(beats as f64);
         // Last, with Release: a callback that sees the new generation also
         // sees `playing == false`, so it never schedules new notes in the
         // block it resets in.
@@ -681,9 +695,16 @@ impl AudioEngine {
         self.shared.time_sig_den.store(d, Ordering::Relaxed);
     }
 
-    /// Loop length in beats, pushed every frame from the song's length.
-    pub fn set_loop_length_beats(&self, beats: f32) {
-        self.shared.loop_length_beats.set(beats.max(1.0));
+    /// The song's end in beats, pushed every frame (at least one beat).
+    pub fn set_song_end_beats(&self, beats: f32) {
+        self.shared.song_end_beats.set(beats.max(1.0));
+    }
+
+    /// The loop range `[start, end)` in beats, pushed every frame; without
+    /// a range, `(0, song_end)`. An unusable pair loops the whole song
+    /// (`LoopSamples::resolve`).
+    pub fn set_loop_range(&self, start: f32, end: f32) {
+        self.shared.loop_range.store(start, end);
     }
 
     /// Anything other than 1/2/4/8 acts as 1 (see `oversampling`).
@@ -1201,6 +1222,16 @@ struct RoutingScratch {
     /// The tempo the previous block ran at (NaN before the first), so a
     /// change can rescale the playhead (see `begin_block`).
     last_tempo: f32,
+    /// "This pass ends at the loop range's end", else at the song end
+    /// (`schedule::wrap_plan`). Set by every wrap; re-decided from the
+    /// playhead only on a seek, a fresh Play, a range change and when
+    /// recording stops.
+    wrap_to_range: bool,
+    /// The loop range the previous block saw (its packed bits, `None` when
+    /// unusable or before the first block), to spot a change.
+    last_loop_range: Option<Option<u64>>,
+    /// The previous block ran with a take (no wrap).
+    was_no_wrap: bool,
 }
 
 impl RoutingScratch {
@@ -1238,6 +1269,9 @@ impl RoutingScratch {
             last_reset_generation: 0,
             was_playing: false,
             last_tempo: f32::NAN,
+            wrap_to_range: true,
+            last_loop_range: None,
+            was_no_wrap: false,
         }
     }
 
@@ -1441,21 +1475,12 @@ fn mix_callback(
 
     render_master(shared, scratch, output, out_channels, sample_rate, &clock);
 
-    let BlockClock {
-        is_playing,
-        wrap_at,
-        base_sample,
-        ..
-    } = clock;
-    let playhead_samples = &shared.playhead_samples;
-    if is_playing {
+    if clock.is_playing {
         // Without a wrap the playhead may land exactly on the loop end;
-        // the next block then wraps at offset 0 (`loop_wrap_offset`).
-        let next = match wrap_at {
-            None => base_sample + frame_count as u64,
-            Some(w) => (frame_count - w as usize) as u64,
-        };
-        playhead_samples.store(next, Ordering::Relaxed);
+        // the next block then wraps at offset 0 (`schedule::wrap_plan`).
+        shared
+            .playhead_samples
+            .store(clock.next_playhead, Ordering::Relaxed);
     }
 
     report_load(frame_count);
@@ -1486,6 +1511,10 @@ struct BlockClock {
     sr64: f64,
     /// See `loop_wrap_offset`.
     wrap_at: Option<u32>,
+    /// Where song time continues after a wrap (the loop range start).
+    loop_start: u64,
+    /// Where the next block starts (`WrapPlan::next_playhead`).
+    next_playhead: u64,
     /// Where this block's song time starts (see `begin_block`).
     effective_base: u64,
     song_pos_beats: f64,
@@ -1509,7 +1538,8 @@ fn begin_block(
         tempo_bpm,
         time_sig_num,
         time_sig_den,
-        loop_length_beats,
+        song_end_beats,
+        loop_range,
         master_volume,
         pending_seek,
         reset_generation,
@@ -1557,20 +1587,56 @@ fn begin_block(
     let master = master_volume.get() / 100.0;
     let sr64 = sample_rate as f64;
     let tempo64 = tempo as f64;
-    // The loop wraps inside this callback, at its exact frame (see
-    // `loop_wrap_offset`, `schedule_block`). The loop is always on: its
-    // length is pushed every frame from the song's length.
-    let loop_total_samples = if is_playing {
-        let loop_length_beats = loop_length_beats.get().max(1.0);
-        beats_to_sample(loop_length_beats as f64, tempo64, sr64).max(0) as u64
+    // The loop wraps inside this callback, at its exact frame, to the loop
+    // range's start (see `schedule::wrap_plan`, `schedule_block`). The
+    // loop is always on: without a range it is the whole song, `(0,
+    // song_end)`, and both are pushed every frame.
+    let loop_samples = LoopSamples::resolve(
+        loop_range.load_bits(),
+        song_end_beats.get().max(1.0) as f64,
+        tempo64,
+        sr64,
+        frame_count,
+    );
+    let no_wrap = recording.load(Ordering::Relaxed);
+    let started = is_playing && !routing_scratch.was_playing;
+    // Where this pass ends is latched (`wrap_to_range`), and re-decided
+    // from the playhead only when the playhead or the range moved for
+    // another reason than playing on.
+    let range_key = loop_samples.valid.then(|| loop_range.load_bits());
+    if seeked
+        || started
+        || routing_scratch.last_loop_range != Some(range_key)
+        || (routing_scratch.was_no_wrap && !no_wrap)
+    {
+        routing_scratch.wrap_to_range = base_sample < loop_samples.end;
+    }
+    routing_scratch.last_loop_range = Some(range_key);
+    routing_scratch.was_no_wrap = no_wrap;
+    let plan = if is_playing {
+        wrap_plan(
+            base_sample,
+            frame_count,
+            loop_samples.start,
+            loop_samples.end,
+            loop_samples.song_end,
+            no_wrap,
+            routing_scratch.wrap_to_range,
+        )
     } else {
-        0
+        WrapPlan {
+            wrap_at: None,
+            loop_start: loop_samples.start,
+            cycle_to_range: base_sample < loop_samples.end,
+            next_playhead: base_sample,
+            latch: routing_scratch.wrap_to_range,
+        }
     };
-    let wrap_at = loop_wrap_offset(base_sample, frame_count, loop_total_samples);
+    routing_scratch.wrap_to_range = plan.latch;
+    let wrap_at = plan.wrap_at;
     // A new pass through the song (a loop wrap, a Stop reset, a fresh Play)
     // hands every parameter the user took over back to automation: one
     // counter bump, no control visited.
-    let started = is_playing && !routing_scratch.was_playing;
     let stop_reset = reset_generation != routing_scratch.last_reset_generation;
     routing_scratch.was_playing = is_playing;
     routing_scratch.last_reset_generation = reset_generation;
@@ -1582,7 +1648,11 @@ fn begin_block(
     // (automation, transport, metronome, effect playheads): a block that
     // starts at or past the loop end plays from the loop start, so nothing
     // ever runs at a position past the loop.
-    let effective_base = if wrap_at == Some(0) { 0 } else { base_sample };
+    let effective_base = if wrap_at == Some(0) {
+        plan.loop_start
+    } else {
+        base_sample
+    };
     let song_pos_beats = effective_base as f64 / sr64 / 60.0 * tempo64;
     let transport = crate::instrument::TransportInfo {
         tempo_bpm: tempo,
@@ -1590,9 +1660,15 @@ fn begin_block(
         time_sig_den: time_sig_den.load(Ordering::Relaxed),
         playing: is_playing,
         song_pos_beats,
-        // The engine always loops over the song's length.
-        loop_length_beats: loop_length_beats.get().max(1.0) as f64,
-        recording: recording.load(Ordering::Relaxed),
+        // The cycle this block's position plays: from the range start to
+        // the range end, or to the song end past it.
+        loop_start_beats: loop_samples.start_beats,
+        loop_end_beats: if plan.cycle_to_range {
+            loop_samples.end_beats
+        } else {
+            loop_samples.song_end_beats
+        },
+        recording: no_wrap,
         playhead_samples: effective_base,
         frame_clock: out_frame,
         system_time_ns: block_start_ns.min(i64::MAX as u64) as i64,
@@ -1610,6 +1686,8 @@ fn begin_block(
         tempo64,
         sr64,
         wrap_at,
+        loop_start: plan.loop_start,
+        next_playhead: plan.next_playhead,
         effective_base,
         song_pos_beats,
         override_epoch,
@@ -2040,6 +2118,7 @@ fn render_tracks(
         tempo64,
         sr64,
         wrap_at,
+        loop_start,
         effective_base,
         transport,
         seeked,
@@ -2128,6 +2207,7 @@ fn render_tracks(
                         effective_base as i64,
                         frame_count,
                         wrap_at,
+                        loop_start as i64,
                         rechase,
                         tempo64,
                         sr64,

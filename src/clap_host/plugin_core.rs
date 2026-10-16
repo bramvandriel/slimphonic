@@ -1075,8 +1075,8 @@ unsafe extern "C" fn vec_ostream_write(
 /// The transport event both hosts send with every block. Beat time is in
 /// quarters and a bar is the meter's true length (`MusicalFields`, through
 /// `time_signature::quarters_per_bar`: 6/8 bars start every 3 quarters,
-/// 7/8 every 3.5). The loop runs
-/// from beat 0 to `loop_length_beats`; 0 means the engine isn't looping.
+/// 7/8 every 3.5). The loop runs from `loop_start_beats` to
+/// `loop_end_beats`; an empty one means the engine isn't looping.
 pub(super) fn transport_event(transport: &crate::instrument::TransportInfo) -> ClapEventTransport {
     let m = transport.musical_fields();
     let mut flags = CLAP_TRANSPORT_HAS_TEMPO
@@ -1104,7 +1104,7 @@ pub(super) fn transport_event(transport: &crate::instrument::TransportInfo) -> C
         song_pos_seconds: 0,
         tempo: m.tempo_bpm,
         tempo_inc: 0.0,
-        loop_start_beats: 0,
+        loop_start_beats: (m.loop_start_beats * CLAP_BEATTIME_FACTOR) as i64,
         loop_end_beats: (m.loop_end_beats * CLAP_BEATTIME_FACTOR) as i64,
         loop_start_seconds: 0,
         loop_end_seconds: 0,

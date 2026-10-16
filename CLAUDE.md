@@ -493,6 +493,25 @@ Three layers, cleanly separated:
      write physically landed last. The playhead is in samples, so a
      tempo change rescales it (and every frozen note-off deadline) at
      the next block, keeping the beat position (`begin_block`).
+     `AudioEngine::stop_at(beats)` stops with the playhead on a start
+     position (`stop()` is `stop_at(0.0)`).
+   - **The loop wraps to a range, at its exact frame.** The GUI pushes
+     the song end (`set_song_end_beats`) and the loop range
+     (`set_loop_range`: both ends packed in one `AtomicU64`,
+     `schedule::AtomicLoopRange`, so no torn pair; `(0, song_end)`
+     without a range) every frame. One pure function, `schedule::
+     wrap_plan`, decides each block: a pass ends at the range end while
+     the audio-thread latch `RoutingScratch::wrap_to_range` is set, else
+     at the song end, and every wrap lands on the range start and sets
+     the latch. The latch is re-decided from the playhead (`pos < end`)
+     only on a seek, a fresh Play, a range change and when recording
+     stops, never per block: a block ending exactly on the range end (or
+     a tempo rescale rounding onto it) would otherwise play on to the
+     song end. A range that is NaN, negative, empty or shorter than the
+     block in samples is ignored (`LoopSamples::resolve`). After a wrap
+     the scheduler chases notes and sample clips that span the range
+     start (`schedule_block`). While a take runs (`set_recording`) the
+     transport never wraps; it plays on past the range and the song end.
    - Owns the master mix, per-track routing graph (any track can route
      to any other, 1-to-N fan-out — resolved as a topological sort each
      block, see `plan_routing`'s own comment on why; plugin delay
@@ -1699,8 +1718,8 @@ Letters are chronological. **Done** (`plans/done/`):
   written by `take_writer.rs` and placed as an ordinary sample clip on
   Stop, at the song position its first frame was heard at (frame-
   stamped since 2026-10-02, see the JACK entry). Default name "Record";
-  "Record now" always starts the transport; a take never stops on a
-  song loop. Desktop/application audio (a step 6 the plan documents but
+  "Record now" always starts the transport; while a take runs the song
+  doesn't loop. Desktop/application audio (a step 6 the plan documents but
   doesn't build) is still open; the live waveform and loss reporting
   shipped since (see the JACK entry under Open).
 - **20260919.RecordingTrackSplit** — `TrackKind::Recording` split out

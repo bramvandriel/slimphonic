@@ -26,10 +26,7 @@ fn app_with_clip(name: &str, start_beat: f32) -> (SlimphonicApp, FakeDriver, Tem
     wav_writer::write_wav_f32(&path, 2, RATE, &samples).unwrap();
     app.create_sample_instance(idx, &path, start_beat);
     let loop_beats = app.loop_length_beats();
-    app.audio
-        .as_ref()
-        .unwrap()
-        .set_loop_length_beats(loop_beats);
+    app.audio.as_ref().unwrap().set_song_end_beats(loop_beats);
     (app, driver, TempFile(path))
 }
 

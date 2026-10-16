@@ -7,10 +7,11 @@
 //! beat time and VST3's `projectTimeMusic` count in), and a bar is the
 //! meter's true length, `time_signature::quarters_per_bar` (6/8 = 3
 //! quarters, 7/8 = 3.5), the same bars the grid, loop and metronome use.
-//! The loop runs from beat 0 to
-//! `loop_length_beats`; 0 means the engine isn't looping. A block that
-//! starts at or past the loop end already carries the wrapped position
-//! (`audio::begin_block`), so nothing here wraps.
+//! The loop runs from `loop_start_beats` to `loop_end_beats` (the cycle
+//! the engine performs from this block's position, `audio::begin_block`);
+//! an empty one means the engine isn't looping. A block that starts at or
+//! past the loop end already carries the wrapped position, so nothing
+//! here wraps.
 //!
 //! Pure arithmetic on `Copy` values: no allocation, safe on the audio thread.
 
@@ -55,14 +56,14 @@ impl TransportInfo {
             time_sig_den: self.time_sig_den,
             playing: self.playing,
             recording: self.recording,
-            looping: self.loop_length_beats > 0.0,
+            looping: self.loop_end_beats > self.loop_start_beats,
             song_pos_beats: self.song_pos_beats,
             playhead_samples: self.playhead_samples,
             bar_beats,
             bar_number: bar as i64,
             bar_start_beats: bar * bar_beats,
-            loop_start_beats: 0.0,
-            loop_end_beats: self.loop_length_beats,
+            loop_start_beats: self.loop_start_beats,
+            loop_end_beats: self.loop_end_beats,
             frame_clock: self.frame_clock,
             system_time_ns: self.system_time_ns,
         }
@@ -80,7 +81,7 @@ mod tests {
             time_sig_den: den,
             playing: true,
             song_pos_beats: beats,
-            loop_length_beats: loop_len,
+            loop_end_beats: loop_len,
             ..Default::default()
         }
     }

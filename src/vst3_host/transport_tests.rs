@@ -13,7 +13,7 @@ fn info(tempo: f32, num: u32, den: u32, beats: f64, loop_len: f64) -> TransportI
         time_sig_den: den,
         playing: true,
         song_pos_beats: beats,
-        loop_length_beats: loop_len,
+        loop_end_beats: loop_len,
         playhead_samples: (beats * 60.0 / tempo as f64 * 48_000.0) as u64,
         frame_clock: 1_000_000,
         ..Default::default()

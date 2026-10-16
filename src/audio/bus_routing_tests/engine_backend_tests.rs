@@ -129,7 +129,7 @@ fn a_backend_block_neither_allocates_nor_frees_once_warmed_up() {
         length_beats: 0.5,
         velocity: 100,
     }]);
-    engine.set_loop_length_beats(1.0);
+    engine.set_song_end_beats(1.0);
     engine.set_playing(true);
     // Warm-up: installs the published track list and grows every scratch
     // buffer, past a loop wrap (1 beat at 120 BPM = 24 000 frames).
@@ -162,12 +162,12 @@ fn a_backend_block_neither_allocates_nor_frees_once_warmed_up() {
 #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
 fn bench_mix_callback_through_backend() {
     let harness = MixHarness::new(bench_song_tracks(TrackHandle::new));
-    harness.loop_length_beats.set(8.0f32);
+    harness.song_end_beats.set(8.0f32);
     harness.playing.store(true, Ordering::Relaxed);
     let (engine, driver) = fake_engine((48_000, 48_000));
     engine.set_oversampling_factor(1);
     bench_song_tracks(|id| engine.add_track(id));
-    engine.set_loop_length_beats(8.0);
+    engine.set_song_end_beats(8.0);
     engine.set_playing(true);
     let mut scratch = BlockScratch::new(256);
     for _ in 0..200 {
