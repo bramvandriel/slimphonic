@@ -1372,4 +1372,162 @@ mod surge_xt_hosting_tests {
         assert_eq!(poll(&mut gui), [], "and no echo loop");
         drop(gui);
     }
+
+    /// Surge XT Effects' state with its Delay's two times tempo-synced: the
+    /// `fxp_param_features_<n>` bit 0 in its XML (SurgeFXProcessor's
+    /// `kTempoSync`), which no parameter exposes. Same length, so the
+    /// blob's own size fields hold.
+    fn surge_delay_synced(state: &[u8]) -> Vec<u8> {
+        let mut out = state.to_vec();
+        for param in [1, 2] {
+            let from = format!("fxp_param_features_{param}=\"0\"");
+            let to = format!("fxp_param_features_{param}=\"1\"");
+            let at = out
+                .windows(from.len())
+                .position(|w| w == from.as_bytes())
+                .unwrap_or_else(|| panic!("{from} in Surge XT Effects' state"));
+            out[at..at + from.len()].copy_from_slice(to.as_bytes());
+        }
+        out
+    }
+
+    /// An impulse through `effect` at `tempo` (playing, from bar 1), after a
+    /// second of silence (Surge glides a delay time to a new value, and
+    /// starts from its own default tempo), then two seconds, in 512-frame
+    /// blocks: the first echo's time after the impulse and the spacing to
+    /// the second, in seconds, read off the left channel's peaks (the
+    /// strongest after 5 ms, then the strongest between 1.5 and 2.5 times
+    /// that).
+    fn echo_times(effect: &mut dyn crate::effects::Effect, tempo: f32) -> (f64, f64) {
+        const RATE: u32 = 48_000;
+        const BLOCK: usize = 512;
+        const IMPULSE_BLOCK: usize = RATE as usize / BLOCK;
+        let mut left = Vec::new();
+        for block in 0..IMPULSE_BLOCK + (2 * RATE as usize).div_ceil(BLOCK) {
+            let at = (block * BLOCK) as u64;
+            let transport = TransportInfo {
+                tempo_bpm: tempo,
+                time_sig_num: 4,
+                time_sig_den: 4,
+                playing: true,
+                song_pos_beats: at as f64 / RATE as f64 * tempo as f64 / 60.0,
+                playhead_samples: at,
+                frame_clock: at,
+                ..Default::default()
+            };
+            effect.set_transport(&transport, at);
+            let mut buffer = vec![0.0f32; BLOCK * 2];
+            if block == IMPULSE_BLOCK {
+                buffer[0] = 1.0;
+                buffer[1] = 1.0;
+            }
+            crate::lock::as_audio_thread(|| effect.process(&mut buffer, 2, RATE));
+            assert!(buffer.iter().all(|s| s.is_finite()));
+            if block >= IMPULSE_BLOCK {
+                left.extend(buffer.chunks(2).map(|frame| frame[0].abs()));
+            }
+        }
+        let peak_in = |from: usize, to: usize| {
+            (from..to.min(left.len()))
+                .max_by(|&a, &b| left[a].total_cmp(&left[b]))
+                .unwrap()
+        };
+        let first = peak_in(RATE as usize / 200, left.len());
+        let second = peak_in(first * 3 / 2, first * 5 / 2);
+        (
+            first as f64 / RATE as f64,
+            (second - first) as f64 / RATE as f64,
+        )
+    }
+
+    /// A tempo-synced delay in a real plugin follows the tempo this host
+    /// sends, CLAP (the transport event) and VST3 (the `ProcessContext`)
+    /// alike: Surge XT Effects' Delay (250 ms by default, an eighth at
+    /// 120 BPM) with both times synced through its state echoes an impulse
+    /// every eighth note, 333 ms at 90 BPM and 200 ms at 150. Unsynced, it
+    /// stays at 250 ms whatever the tempo (the control).
+    #[test]
+    #[ignore = "needs Surge XT Effects (CLAP and VST3) installed"]
+    fn live_tempo_synced_delay_follows_the_transport_tempo() {
+        const TOLERANCE_SECS: f64 = 0.002;
+        let check = |format: &str, tempo: f32, synced: bool, (first, spacing): (f64, f64)| {
+            let expected = if synced { 30.0 / tempo as f64 } else { 0.25 };
+            eprintln!(
+                "{format} at {tempo} BPM, synced {synced}: first echo {:.2} ms, spacing \
+                 {:.2} ms, expected {:.2} ms",
+                first * 1e3,
+                spacing * 1e3,
+                expected * 1e3
+            );
+            for measured in [first, spacing] {
+                assert!(
+                    (measured - expected).abs() < TOLERANCE_SECS,
+                    "{format} at {tempo} BPM (synced {synced}): {measured} s, not {expected} s"
+                );
+            }
+        };
+
+        let clap_path = std::path::Path::new("/usr/lib/clap/Surge XT Effects.clap");
+        match crate::clap_host::plugins_in_file(clap_path)
+            .ok()
+            .and_then(|p| p.into_iter().next())
+        {
+            None => eprintln!("skipping CLAP: {} not installed", clap_path.display()),
+            Some(info) => {
+                let (mut first, _) = crate::clap_host::instantiate(&info, 48_000, 512).unwrap();
+                let state = first
+                    .as_any_mut()
+                    .downcast_mut::<crate::clap_host::ClapEffect>()
+                    .unwrap()
+                    .main_thread_mut()
+                    .unwrap()
+                    .save_state()
+                    .expect("Surge XT Effects saves its state");
+                drop(first);
+                for (tempo, synced) in [(90.0, false), (90.0, true), (150.0, true)] {
+                    let (mut effect, controls) =
+                        crate::clap_host::instantiate(&info, 48_000, 512).unwrap();
+                    if synced {
+                        let main = effect
+                            .as_any_mut()
+                            .downcast_mut::<crate::clap_host::ClapEffect>()
+                            .unwrap()
+                            .main_thread_mut()
+                            .unwrap();
+                        assert!(main.load_state(&surge_delay_synced(&state)));
+                        eprintln!(
+                            "CLAP Delay Time Left reads {:?}",
+                            main.param_text(1, controls[1].value.get())
+                        );
+                    }
+                    check("CLAP", tempo, synced, echo_times(&mut *effect, tempo));
+                }
+            }
+        }
+
+        let Some(info) = find_surge_effects() else {
+            eprintln!("skipping VST3: no Surge XT Effects VST3 found");
+            return;
+        };
+        let (mut first, _) = instantiate(&info, 48_000, 512, None).unwrap();
+        let gui = first
+            .as_any_mut()
+            .downcast_mut::<Vst3Effect>()
+            .unwrap()
+            .take_gui_state()
+            .expect("a GUI half");
+        let component = gui.get_component_state().expect("component state");
+        let controller = gui.get_controller_state();
+        drop(first);
+        drop(gui);
+        let saved = Vst3SavedState {
+            component: surge_delay_synced(&component),
+            controller,
+        };
+        for (tempo, synced) in [(90.0, false), (90.0, true), (150.0, true)] {
+            let (mut effect, _) =
+                instantiate(&info, 48_000, 512, synced.then_some(&saved)).unwrap();
+            check("VST3", tempo, synced, echo_times(&mut *effect, tempo));
+        }
+    }
 }
