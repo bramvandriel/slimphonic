@@ -12,8 +12,7 @@ fn busy_patch() -> Vec<Ev> {
         Ev::Param(osc_level(2), 0.6),
         Ev::Param(osc_wave(1), 2.0),
         Ev::Param(osc_wave(2), 4.0),
-        Ev::Param(unison_voices(0), 5.0),
-        Ev::Param(unison_voices(1), 3.0),
+        Ev::Param(PARAM_UNISON_VOICES, 5.0),
         Ev::Param(osc_coarse(2), 7.0),
         Ev::Param(osc_fine(1), -12.0),
         Ev::Param(mod_type(0), MOD_FM as f64),
@@ -31,6 +30,8 @@ fn busy_patch() -> Vec<Ev> {
         Ev::Param(PARAM_LFO_FILTER_DEPTH, 30.0),
         Ev::Param(PARAM_LFO_AMP_DEPTH, 50.0),
         Ev::Param(PARAM_RELEASE, 20.0),
+        Ev::Param(osc_freedom(0), 0.5),
+        Ev::Param(osc_freedom(1), 0.3),
     ]
 }
 
@@ -53,7 +54,8 @@ fn busy_blocks() -> Vec<EventList> {
                 events.push(Ev::Off(40 + (block % 40) as i16));
             }
             if block % 10 == 0 {
-                let wave = (block / 10 % 6) as f64;
+                // Every waveform Osc 1 has, the chaos generators included.
+                let wave = (block / 10) as f64 % (NOISE_WAVE as f64 + 1.0);
                 events.push(Ev::Param(osc_wave(0), wave));
                 events.push(Ev::Param(PARAM_FILTER_TYPE, (block / 10 % 4) as f64));
             }
@@ -291,7 +293,7 @@ fn unison_patch(voices: f64, extra: &[Ev]) -> Vec<Ev> {
     let mut patch = vec![
         Ev::Param(osc_level(0), 0.0),
         Ev::Param(osc_level(2), 1.0),
-        Ev::Param(unison_voices(2), voices),
+        Ev::Param(PARAM_UNISON_VOICES, voices),
         Ev::Param(PARAM_SUSTAIN, 1.0),
     ];
     patch.extend_from_slice(extra);
@@ -377,8 +379,8 @@ fn unison_power_is_steady_across_voice_counts() {
 fn a_modulated_stack_stays_harmonic() {
     let between_db = |amount: f64| {
         let extra = [
-            Ev::Param(unison_detune(2), 7.0),
-            Ev::Param(osc_wave(1), dsp::WAVE_SINE as f64),
+            Ev::Param(PARAM_UNISON_DETUNE, 7.0),
+            Ev::Param(osc_wave(1), SINE_WAVE),
             Ev::Param(mod_type(1), MOD_FM as f64),
             Ev::Param(mod_amount(1), amount),
         ];
@@ -413,20 +415,191 @@ fn a_modulated_stack_stays_harmonic() {
     );
 }
 
-/// A stacked source modulates as its one-voice self: its unison sum
-/// beat between sqrt(n) times the depth and nothing.
+/// Osc 1 alone on chaos generator `kind` (its index in `Kind::ALL`), at
+/// `freedom`.
+fn chaos_patch(kind: usize, freedom: f64) -> Vec<Ev> {
+    vec![
+        Ev::Param(osc_wave(0), (FIRST_CHAOS_WAVE + kind) as f64),
+        Ev::Param(osc_freedom(0), freedom),
+        Ev::Param(PARAM_SUSTAIN, 1.0),
+    ]
+}
+
 #[test]
-fn a_unison_source_modulates_like_one_voice() {
-    let render = |source_voices: f64| {
-        let patch = [
+fn the_waveforms_run_tamest_first_and_osc_3_has_five() {
+    use OscWave::{Basic, Chaos};
+    let basic = [
+        dsp::WAVE_SINE,
+        dsp::WAVE_PYRAMID,
+        dsp::WAVE_BLOCK,
+        dsp::WAVE_SAW,
+        dsp::WAVE_SAW_BLOCK,
+    ];
+    for o in 0..NUM_OSC {
+        for (v, w) in basic.iter().enumerate() {
+            assert_eq!(osc_waveform(o, v as f64), Basic(*w));
+        }
+    }
+    for o in 0..2 {
+        assert_eq!(PARAM_SPECS[osc_wave(o)].max, 12.0);
+        for (i, kind) in Kind::ALL.iter().enumerate() {
+            assert_eq!(osc_waveform(o, 5.0 + i as f64), Chaos(*kind));
+        }
+        assert_eq!(osc_waveform(o, 12.0), Basic(dsp::WAVE_NOISE));
+    }
+    assert_eq!(PARAM_SPECS[osc_wave(2)].max, 4.0);
+    assert_eq!(osc_waveform(2, 3.0), Basic(dsp::WAVE_SAW));
+    assert_eq!(PARAM_SPECS[osc_wave(0)].default, SAW_WAVE);
+    assert_eq!(Kind::ALL[0], Kind::Duffing);
+    assert_eq!(Kind::ALL[6], Kind::StandardMap);
+    let names: Vec<&str> = PARAM_SPECS.iter().map(|s| s.name.as_ref()).collect();
+    assert!(names
+        .iter()
+        .all(|n| !n.starts_with("Osc 1 Unison") && !n.starts_with("Osc 2 Unison")));
+    assert!(names.contains(&"Osc 3 Unison Voices"));
+}
+
+/// Every chaos generator sounds, stays finite and bounded, is stereo (X
+/// and Y differ) and follows the note: at Freedom 0 an A3 has its
+/// fundamental at 220 Hz, an octave above the A2.
+#[test]
+fn every_chaos_generator_plays_tuned_and_stereo() {
+    for kind in 0..Kind::ALL.len() {
+        let (l, r) = hold_c3(&TestSynth::new(), &chaos_patch(kind, 0.0), 80);
+        assert!(l.iter().chain(&r).all(|s| s.is_finite() && s.abs() < 2.0));
+        assert!(power_db(&l[4800..]) > -30.0, "{:?} sounds", Kind::ALL[kind]);
+        assert!(l != r, "{:?} is stereo", Kind::ALL[kind]);
+        let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
+        let (period, corr) =
+            chaos_osc::analysis::measure_period(&mid[9600..], 48_000.0 / 130.81, 8);
+        let cents = chaos_osc::analysis::cents(48_000.0 / period, 130.8128);
+        assert!(
+            cents.abs() < 5.0 && corr > 0.3,
+            "{:?}: {cents:+.2} cents, r {corr:.2}",
+            Kind::ALL[kind]
+        );
+    }
+}
+
+/// A chaos note at frame 100 is silent before it and sounds from there on.
+#[test]
+fn a_chaos_note_starts_on_its_own_frame() {
+    for kind in 0..Kind::ALL.len() {
+        let synth = TestSynth::new();
+        let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        synth.process(&mut l, &mut r, &EventList::new(&chaos_patch(kind, 0.4)));
+        synth.process(&mut l, &mut r, &EventList::timed(&[(100, Ev::On(60, 1.0))]));
+        assert!(l[..100].iter().chain(&r[..100]).all(|&s| s == 0.0));
+        assert!(
+            l[100..].iter().chain(&r[100..]).any(|s| s.abs() > 0.0001),
+            "{:?} sounds from frame 100",
+            Kind::ALL[kind]
+        );
+    }
+}
+
+/// A chaos voice's release, a Freedom change and a waveform change
+/// mid-block render exactly as if the block had been split at their frames.
+#[test]
+fn mid_block_chaos_events_match_a_block_split_at_their_frames() {
+    let mut setup = chaos_patch(0, 0.0);
+    setup.extend([
+        Ev::Param(osc_level(1), 0.7),
+        Ev::Param(osc_wave(1), (FIRST_CHAOS_WAVE + 3) as f64),
+        Ev::Param(mod_type(0), MOD_FM as f64),
+        Ev::Param(mod_amount(0), 0.3),
+        Ev::On(57, 0.8),
+    ]);
+    let setup = EventList::new(&setup);
+    let events = [
+        (40, Ev::Param(osc_freedom(0), 0.7)),
+        (110, Ev::Param(osc_wave(1), (FIRST_CHAOS_WAVE + 1) as f64)),
+        (170, Ev::Off(57)),
+    ];
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+
+    let whole = TestSynth::new();
+    whole.process(&mut l, &mut r, &setup);
+    whole.process(&mut l, &mut r, &EventList::timed(&events));
+    let whole_out = (l.clone(), r.clone());
+
+    let split = TestSynth::new();
+    split.process(&mut l, &mut r, &setup);
+    let mut from = 0;
+    let mut pending: Option<Ev> = None;
+    for (at, ev) in events
+        .iter()
+        .map(|&(t, e)| (t as usize, Some(e)))
+        .chain([(FRAMES, None)])
+    {
+        let list: Vec<Ev> = pending.into_iter().collect();
+        split.process(&mut l[from..at], &mut r[from..at], &EventList::new(&list));
+        from = at;
+        pending = ev;
+    }
+    assert_eq!(whole_out, (l, r));
+}
+
+/// After a reset, a chaos patch sounds exactly as on a fresh instance: the
+/// generators reseed from the start.
+#[test]
+fn reset_returns_chaos_to_the_start_up_state() {
+    let play = |synth: &TestSynth| {
+        let mut events = chaos_patch(1, 0.5);
+        events.extend([
+            Ev::Param(osc_level(1), 0.5),
+            Ev::Param(osc_wave(1), (FIRST_CHAOS_WAVE + 2) as f64),
+            Ev::On(60, 0.9),
+            Ev::On(64, 0.9),
+        ]);
+        let mut blocks = vec![EventList::new(&events)];
+        blocks.extend((0..20).map(|_| EventList::new(&[])));
+        let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        let mut out = Vec::new();
+        for events in &blocks {
+            synth.process(&mut l, &mut r, events);
+            out.extend_from_slice(&l);
+            out.extend_from_slice(&r);
+        }
+        out
+    };
+    let fresh = play(&TestSynth::new());
+    let used = TestSynth::new();
+    play(&used);
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    used.process(&mut l, &mut r, &EventList::new(&[Ev::Off(60), Ev::Off(64)]));
+    used.plugin().reset();
+    assert_eq!(play(&used), fresh);
+}
+
+/// Chaos into a stacked Osc 3, every cross-mod type: finite, and no
+/// allocation in `process`.
+#[test]
+fn chaos_cross_mod_into_a_stack_is_finite_and_allocation_free() {
+    for kind in [MOD_FM, MOD_AM, MOD_RM] {
+        let mut patch = chaos_patch(2, 0.2);
+        patch.extend([
             Ev::Param(osc_level(0), 0.0),
             Ev::Param(osc_level(2), 1.0),
-            Ev::Param(osc_wave(1), dsp::WAVE_SINE as f64),
-            Ev::Param(unison_voices(1), source_voices),
-            Ev::Param(mod_type(1), MOD_FM as f64),
-            Ev::Param(mod_amount(1), 0.2),
-        ];
-        hold_c3(&TestSynth::new(), &patch, 40)
-    };
-    assert_eq!(render(5.0), render(1.0));
+            Ev::Param(PARAM_UNISON_VOICES, 5.0),
+            Ev::Param(mod_type(0), MOD_FM as f64),
+            Ev::Param(mod_amount(0), 0.5),
+            Ev::Param(osc_wave(1), (FIRST_CHAOS_WAVE + 4) as f64),
+            Ev::Param(mod_type(1), kind as f64),
+            Ev::Param(mod_amount(1), 0.6),
+        ]);
+        let synth = TestSynth::new();
+        let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        let mut first = patch.clone();
+        first.push(Ev::On(48, 1.0));
+        synth.process(&mut l, &mut r, &EventList::new(&first));
+        let empty = EventList::new(&[]);
+        let allocs = alloc_counter::thread_alloc_count();
+        for _ in 0..40 {
+            synth.process(&mut l, &mut r, &empty);
+            assert!(l.iter().chain(&r).all(|s| s.is_finite()));
+        }
+        assert_eq!(alloc_counter::thread_alloc_count(), allocs);
+        assert!(power_db(&l) > -40.0);
+    }
 }

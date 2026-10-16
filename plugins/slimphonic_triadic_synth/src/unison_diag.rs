@@ -151,7 +151,7 @@ fn osc3_unison(n: f64, wave: f64) -> Vec<Ev> {
         Ev::Param(osc_level(0), 0.0),
         Ev::Param(osc_level(2), 1.0),
         Ev::Param(osc_wave(2), wave),
-        Ev::Param(unison_voices(2), n),
+        Ev::Param(PARAM_UNISON_VOICES, n),
         Ev::Param(PARAM_SUSTAIN, 1.0),
     ]
 }
@@ -166,15 +166,15 @@ fn diag_unison_saw() {
         (
             "detune 20 width 70",
             vec![
-                Ev::Param(unison_detune(2), 20.0),
-                Ev::Param(unison_width(2), 70.0),
+                Ev::Param(PARAM_UNISON_DETUNE, 20.0),
+                Ev::Param(PARAM_UNISON_WIDTH, 70.0),
             ],
         ),
     ];
     for (label, extra) in settings {
         println!("[diag] Osc 3 saw at C3, {label}, steady 0.5..3.2 s");
         for n in [1.0, 3.0, 5.0, 7.0] {
-            let mut patch = osc3_unison(n, 0.0);
+            let mut patch = osc3_unison(n, SAW_WAVE);
             patch.extend(extra.iter().copied());
             let (l, r) = render(&patch, &[C3], 3.5);
             if extra.is_empty() {
@@ -198,7 +198,7 @@ fn diag_unison_saw() {
             );
         }
     }
-    let (l, r) = render(&osc3_unison(5.0, 0.0), &[C3, C3 + 4, C3 + 7], 3.5);
+    let (l, r) = render(&osc3_unison(5.0, SAW_WAVE), &[C3, C3 + 4, C3 + 7], 3.5);
     save("saw-c3-chord-unison5", &l, &r);
     let st = stereo(steady(&l), steady(&r));
     println!(
@@ -215,7 +215,7 @@ fn diag_unison_repeat() {
     let (mut l, mut r) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
     let mut starts = Vec::new();
     for _ in 0..2 {
-        let mut ev = osc3_unison(5.0, 0.0);
+        let mut ev = osc3_unison(5.0, SAW_WAVE);
         ev.push(Ev::On(C3, 1.0));
         let mut first = Vec::new();
         for b in 0..20 {
@@ -244,7 +244,7 @@ fn diag_unison_repeat() {
     let synth = TestSynth::new();
     let mut bumps = Vec::new();
     for _ in 0..16 {
-        let mut ev = osc3_unison(5.0, 0.0);
+        let mut ev = osc3_unison(5.0, SAW_WAVE);
         ev.push(Ev::On(C3, 1.0));
         let mut mid = Vec::new();
         for b in 0..(3.3 * SR) as usize / BLOCK {
@@ -271,9 +271,9 @@ fn diag_unison_repeat() {
     );
 }
 
-/// The Osc 2 -> Osc 3 cross-mod with Osc 3 at 1 and at 5 voices (and
-/// Osc 2, the source, at 1 and 5). Sine target: the share of the energy
-/// the modulation moved off the carrier. Saw target: the energy between
+/// The Osc 2 -> Osc 3 cross-mod with Osc 3 at 1 and at 5 voices. Sine
+/// target: the share of the energy the modulation moved off the carrier.
+/// Saw target: the energy between
 /// the harmonics (inharmonic products, dB of the total) and how far each
 /// harmonic's level is from the one-voice render of the same patch (mean
 /// |dB| over harmonics 1..40): a stack that keeps the modulated timbre
@@ -282,17 +282,16 @@ fn diag_unison_repeat() {
 #[ignore = "diagnostic: run by hand"]
 fn diag_cross_mod_unison() {
     let fund = f0(C3);
-    let base = |n: f64, wave: f64, kind: i32, amount: f64, src_n: f64| {
+    let base = |n: f64, wave: f64, kind: i32, amount: f64| {
         let mut p = osc3_unison(n, wave);
         p.extend([
             Ev::Param(osc_level(1), 0.0),
-            Ev::Param(osc_wave(1), dsp::WAVE_SINE as f64),
-            Ev::Param(unison_voices(1), src_n),
+            Ev::Param(osc_wave(1), SINE_WAVE),
             Ev::Param(mod_type(1), kind as f64),
             Ev::Param(mod_amount(1), amount),
             // The old defaults, fixed so both builds compare like for like.
-            Ev::Param(unison_detune(2), 7.0),
-            Ev::Param(unison_width(2), 70.0),
+            Ev::Param(PARAM_UNISON_DETUNE, 7.0),
+            Ev::Param(PARAM_UNISON_WIDTH, 70.0),
         ]);
         p
     };
@@ -319,21 +318,17 @@ fn diag_cross_mod_unison() {
         (MOD_FM, "FM", 0.15),
         (MOD_AM, "AM", 0.8),
     ] {
-        for src_n in [1.0, 5.0] {
+        {
             let mut mono = Vec::new();
             for n in [1.0, 5.0] {
-                let (l, r) = render(
-                    &base(n, dsp::WAVE_SINE as f64, kind, amount, src_n),
-                    &[C3],
-                    3.5,
-                );
+                let (l, r) = render(&base(n, SINE_WAVE, kind, amount), &[C3], 3.5);
                 let mid = mid_of(&l, &r);
                 let (p, bin_hz) = spectrum(steady(&mid));
                 let moved = 1.0
                     - band(&p, bin_hz, fund * 0.75, fund * 1.25) / band(&p, bin_hz, 20.0, 20_000.0);
-                let (sl, sr) = render(&base(n, 0.0, kind, amount, src_n), &[C3], 3.5);
+                let (sl, sr) = render(&base(n, SAW_WAVE, kind, amount), &[C3], 3.5);
                 let (per_harmonic, between_db) = harmonics(steady(&mid_of(&sl, &sr)));
-                let (ul, ur) = render(&base(n, 0.0, kind, 0.0, src_n), &[C3], 3.5);
+                let (ul, ur) = render(&base(n, SAW_WAVE, kind, 0.0), &[C3], 3.5);
                 let added_db = between_db - harmonics(steady(&mid_of(&ul, &ur))).1;
                 if n == 1.0 {
                     mono = per_harmonic.clone();
@@ -344,7 +339,7 @@ fn diag_cross_mod_unison() {
                     .map(|(a, b)| (db(*a) - db(*b)).abs())
                     .sum::<f64>()
                     / mono.len() as f64;
-                if src_n == 1.0 {
+                {
                     save(
                         &format!("{label}{amount}-osc2-to-osc3-sine-unison{n}"),
                         &l,
@@ -357,7 +352,7 @@ fn diag_cross_mod_unison() {
                     );
                 }
                 println!(
-                    "[diag] {label} {amount:4.2} Osc 2 voices {src_n} -> Osc 3 voices {n}: \
+                    "[diag] {label} {amount:4.2} Osc 2 -> Osc 3 voices {n}: \
                      sine moved {moved:5.3} | saw: between harmonics {between_db:6.1} dB \
                      ({added_db:+5.1} dB by the mod), harmonics vs 1 voice {vs_mono:5.2} dB"
                 );

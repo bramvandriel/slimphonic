@@ -1,7 +1,9 @@
 //! The bundled Triadic Synth, a CLAP instrument: three oscillators (Saw,
-//! Sine, Pyramid, Block, Saw-Block, Noise; PolyBLEP/BLAMP band-limited),
-//! each with coarse/fine tune, pan and up to 7 unison voices; a serial
-//! cross-mod chain (Osc 1 -> Osc 2 -> Osc 3, FM/AM/RM); one 2-pole SVF
+//! Sine, Pyramid, Block, Saw-Block, Noise, PolyBLEP/BLAMP band-limited; or
+//! on Osc 1 and 2, one of seven chaos generators from `crates/chaos_osc`),
+//! each with coarse/fine tune, pan and a Freedom control, Osc 3 with up to
+//! 7 unison voices; a serial cross-mod chain (Osc 1 -> Osc 2 -> Osc 3,
+//! FM/AM/RM); one 2-pole SVF
 //! per voice (LP/HP/BP) with keytracking and a per-voice cutoff fade
 //! in/out; one free-running LFO (vibrato, filter, tremolo); an AHDSR
 //! with tension; 16 voices, stealing voice 0 when all are busy. Raw MIDI
@@ -11,6 +13,18 @@
 //! the panel.
 //!
 //! Events land on their own frame: `process` renders up to each one.
+//!
+//! Waveforms run tamest first (`BASIC_WAVES`, then the chaos generators,
+//! then Noise; Osc 3 the first five only). Chaos (Osc 1 and 2): one generator per voice and oscillator, stereo, its X on the
+//! left and Y on the right, Pan as a balance (equal-power, as for a basic
+//! waveform). Freedom: 0 tuned to the note, 1 free running. A chaos source
+//! feeds cross-mod with its mid, (L + R)/2, and a stacked Osc 3 then reads
+//! it as one signal for all its voices; FM into a chaos target (Osc 2)
+//! bends its pitch, +/-2 octaves at full Amount. Each generator is created
+//! on the voice's first render after its note (or a waveform change),
+//! seeded from its own generator (`CHAOS_SEED`), so a render is
+//! deterministic and `reset` restores it. For the basic waveforms Freedom
+//! is a skew (`chaos_osc::basic`); at 0 they are unskewed, bit for bit.
 //!
 //! Unison (Szabo, "How to Emulate the Super Saw", KTH 2010; Vital's
 //! `synth_oscillator.cpp`): every voice of a stack starts at a random
@@ -34,11 +48,12 @@
 
 mod dsp;
 
+use chaos_osc::{AnyChaos, ChaosOsc, Kind};
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
-use dsp::{pan_gains, pow2, waveform_sample, CutoffFade, FadeSettings};
+use dsp::{pan_gains, pow2, skewed_sample, CutoffFade, FadeSettings};
 use envelope::{AdsrParams, Envelope};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -67,12 +82,67 @@ const FM_MOD_INDEX: f64 = 4.0;
 #[allow(clippy::excessive_precision)]
 const OUTPUT_TRIM: f32 = 0.501_187_233_627_272_2; // 10^(-6/20)
 
+/// The Waveform param, tamest sound first: the five basic waveforms in
+/// this order on every oscillator, then on Osc 1 and 2 the chaos
+/// generators (`chaos_osc::Kind::ALL`, measured tamest first) and Noise
+/// last. Osc 3 (the unison oscillator) has the five only: unison on noise
+/// is no use.
+const BASIC_WAVES: [i32; 5] = [
+    dsp::WAVE_SINE,
+    dsp::WAVE_PYRAMID,
+    dsp::WAVE_BLOCK,
+    dsp::WAVE_SAW,
+    dsp::WAVE_SAW_BLOCK,
+];
+const FIRST_CHAOS_WAVE: usize = BASIC_WAVES.len();
+const NOISE_WAVE: usize = FIRST_CHAOS_WAVE + Kind::ALL.len();
+/// The Waveform values of Sine and Saw, for the tests.
+#[cfg(test)]
+const SINE_WAVE: f64 = 0.0;
+#[cfg(test)]
+const SAW_WAVE: f64 = DEFAULT_WAVE;
+/// The default, Saw: what a fresh instance always played.
+const DEFAULT_WAVE: f64 = 3.0;
+/// The one oscillator with unison (Osc 3); the others are single voices.
+const UNISON_OSC: usize = 2;
+/// A chaos generator leaves at about `chaos_osc::TARGET_RMS` per channel;
+/// this lifts it to a full-scale sine's RMS, so it sounds as loud.
+const CHAOS_GAIN: f64 = std::f64::consts::FRAC_1_SQRT_2 / chaos_osc::TARGET_RMS;
+/// FM into a chaos target: octaves of pitch bend per cycle of the phase
+/// offset a basic target would get (4 cycles at full Amount: +/-2 octaves).
+const CHAOS_FM_OCTAVES_PER_CYCLE: f64 = 0.5;
+/// The chaos generators' seed source, restored by `reset`.
+const CHAOS_SEED: u64 = 0xC4A0_5EED_0000_0001;
+
+/// What oscillator `o`'s Waveform `value` plays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OscWave {
+    /// A `dsp` waveform id.
+    Basic(i32),
+    Chaos(Kind),
+}
+
+fn osc_waveform(o: usize, value: f64) -> OscWave {
+    let v = value.round().max(0.0) as usize;
+    if let Some(&w) = BASIC_WAVES.get(v) {
+        return OscWave::Basic(w);
+    }
+    if o == UNISON_OSC {
+        return OscWave::Basic(BASIC_WAVES[BASIC_WAVES.len() - 1]);
+    }
+    match Kind::ALL.get(v - FIRST_CHAOS_WAVE) {
+        Some(&kind) => OscWave::Chaos(kind),
+        None => OscWave::Basic(dsp::WAVE_NOISE),
+    }
+}
+
 const MOD_FM: i32 = 1;
 const MOD_AM: i32 = 2;
 const MOD_RM: i32 = 3;
 
 // Parameters. Ids are dense, in this order; a saved project stores them
-// by id, so never reorder.
+// by id. Osc 1 and 2's unison params went in 2026-10 (pre-1.0: an older
+// project's values from Osc 1 Unison Voices on land a few ids off).
 
 const PARAM_OSC1_WAVE: usize = 0;
 const PARAM_OSC1_LEVEL: usize = 1;
@@ -86,23 +156,28 @@ const PARAM_RELEASE: usize = 12;
 const PARAM_RELEASE_TENSION: usize = 13;
 /// Coarse, Fine, Pan per oscillator.
 const PARAM_OSC1_COARSE: usize = 14;
-/// Unison Voices, Detune, Width per oscillator.
-const PARAM_OSC1_UNISON_VOICES: usize = 23;
+/// Osc 3's Unison Voices, Detune, Width.
+const PARAM_UNISON_VOICES: usize = 23;
+const PARAM_UNISON_DETUNE: usize = 24;
+const PARAM_UNISON_WIDTH: usize = 25;
 /// Type, Amount, Mod Wheel per slot (1 -> 2, then 2 -> 3).
-const PARAM_MOD1_TYPE: usize = 32;
-const PARAM_FILTER_TYPE: usize = 38;
-const PARAM_FILTER_CUTOFF: usize = 39;
-const PARAM_FILTER_RESONANCE: usize = 40;
-const PARAM_FILTER_KEYTRACK: usize = 41;
-const PARAM_FILTER_FADE_IN_TIME: usize = 42;
-const PARAM_FILTER_FADE_IN_SEMITONES: usize = 43;
-const PARAM_FILTER_FADE_OUT_TIME: usize = 44;
-const PARAM_FILTER_FADE_OUT_SEMITONES: usize = 45;
-const PARAM_LFO_RATE: usize = 46;
-const PARAM_LFO_PITCH_DEPTH: usize = 47;
-const PARAM_LFO_FILTER_DEPTH: usize = 48;
-const PARAM_LFO_AMP_DEPTH: usize = 49;
-const PARAM_COUNT: usize = 50;
+const PARAM_MOD1_TYPE: usize = 26;
+const PARAM_FILTER_TYPE: usize = 32;
+const PARAM_FILTER_CUTOFF: usize = 33;
+const PARAM_FILTER_RESONANCE: usize = 34;
+const PARAM_FILTER_KEYTRACK: usize = 35;
+const PARAM_FILTER_FADE_IN_TIME: usize = 36;
+const PARAM_FILTER_FADE_IN_SEMITONES: usize = 37;
+const PARAM_FILTER_FADE_OUT_TIME: usize = 38;
+const PARAM_FILTER_FADE_OUT_SEMITONES: usize = 39;
+const PARAM_LFO_RATE: usize = 40;
+const PARAM_LFO_PITCH_DEPTH: usize = 41;
+const PARAM_LFO_FILTER_DEPTH: usize = 42;
+const PARAM_LFO_AMP_DEPTH: usize = 43;
+/// Freedom per oscillator: the chaos generators' tuning, the basic six's
+/// skew.
+const PARAM_OSC1_FREEDOM: usize = 44;
+const PARAM_COUNT: usize = 47;
 
 const fn osc_wave(o: usize) -> usize {
     PARAM_OSC1_WAVE + 2 * o
@@ -119,14 +194,8 @@ const fn osc_fine(o: usize) -> usize {
 const fn osc_pan(o: usize) -> usize {
     PARAM_OSC1_COARSE + 3 * o + 2
 }
-const fn unison_voices(o: usize) -> usize {
-    PARAM_OSC1_UNISON_VOICES + 3 * o
-}
-const fn unison_detune(o: usize) -> usize {
-    PARAM_OSC1_UNISON_VOICES + 3 * o + 1
-}
-const fn unison_width(o: usize) -> usize {
-    PARAM_OSC1_UNISON_VOICES + 3 * o + 2
+const fn osc_freedom(o: usize) -> usize {
+    PARAM_OSC1_FREEDOM + o
 }
 const fn mod_type(slot: usize) -> usize {
     PARAM_MOD1_TYPE + 3 * slot
@@ -155,11 +224,17 @@ const UNISON_PHASE_SEED: u64 = 0x7121_AD1C_5EED_0001;
 /// One entry per parameter in id order, the single table every
 /// `params_*` function and the initial values read.
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
-    ParamSpec::new("Osc 1 Waveform", 0.0, 5.0, 0.0).stepped(),
+    ParamSpec::new("Osc 1 Waveform", 0.0, NOISE_WAVE as f64, DEFAULT_WAVE).stepped(),
     ParamSpec::new("Osc 1 Level", 0.0, 1.0, 1.0),
-    ParamSpec::new("Osc 2 Waveform", 0.0, 5.0, 0.0).stepped(),
+    ParamSpec::new("Osc 2 Waveform", 0.0, NOISE_WAVE as f64, DEFAULT_WAVE).stepped(),
     ParamSpec::new("Osc 2 Level", 0.0, 1.0, 0.0),
-    ParamSpec::new("Osc 3 Waveform", 0.0, 5.0, 0.0).stepped(),
+    ParamSpec::new(
+        "Osc 3 Waveform",
+        0.0,
+        (BASIC_WAVES.len() - 1) as f64,
+        DEFAULT_WAVE,
+    )
+    .stepped(),
     ParamSpec::new("Osc 3 Level", 0.0, 1.0, 0.0),
     ParamSpec::new("Attack", 0.0, MAX_STAGE_MS, 5.0),
     ParamSpec::new("Attack Tension", -1.0, 1.0, 0.0),
@@ -180,22 +255,6 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Osc 3 Pan", -1.0, 1.0, 0.0),
     // Unison defaults to one voice (off), with a detune and width ready
     // so turning voices up sounds right at once.
-    ParamSpec::new("Osc 1 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),
-    ParamSpec::new(
-        "Osc 1 Unison Detune",
-        0.0,
-        MAX_DETUNE_CENTS,
-        DEFAULT_DETUNE_CENTS,
-    ),
-    ParamSpec::new("Osc 1 Unison Width", 0.0, 100.0, 100.0),
-    ParamSpec::new("Osc 2 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),
-    ParamSpec::new(
-        "Osc 2 Unison Detune",
-        0.0,
-        MAX_DETUNE_CENTS,
-        DEFAULT_DETUNE_CENTS,
-    ),
-    ParamSpec::new("Osc 2 Unison Width", 0.0, 100.0, 100.0),
     ParamSpec::new("Osc 3 Unison Voices", 1.0, MAX_UNISON as f64, 1.0).stepped(),
     ParamSpec::new(
         "Osc 3 Unison Detune",
@@ -225,6 +284,9 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("LFO Pitch Depth", 0.0, 100.0, 0.0),
     ParamSpec::new("LFO Filter Depth", 0.0, 100.0, 0.0),
     ParamSpec::new("LFO Amp Depth", 0.0, 100.0, 0.0),
+    ParamSpec::new("Osc 1 Freedom", 0.0, 1.0, 0.0),
+    ParamSpec::new("Osc 2 Freedom", 0.0, 1.0, 0.0),
+    ParamSpec::new("Osc 3 Freedom", 0.0, 1.0, 0.0),
 ];
 
 /// What every thread touches: each param's `f64` bits.
@@ -262,6 +324,9 @@ struct Voice {
     /// detuned copies of Osc 1 and Osc 2 (index 0, 1), for cross-mod into
     /// a stack (see the top of this file).
     mod_phases: [[[f64; 2]; MAX_UNISON]; NUM_OSC],
+    /// Per oscillator playing a chaos waveform, its generator (see the top
+    /// of this file).
+    chaos: [Option<AnyChaos>; NUM_OSC],
     env: Envelope,
     fade: CutoffFade,
     /// Left, right.
@@ -285,6 +350,9 @@ struct AudioState {
     mod_wheel: f64,
     /// Draws each note's unison start phases.
     rng: XorShift64Star,
+    /// Seeds each chaos generator (its own, so the unison draws above stay
+    /// as they were).
+    chaos_rng: XorShift64Star,
 }
 
 impl AudioState {
@@ -298,6 +366,7 @@ impl AudioState {
             pitch_bend: 0.0,
             mod_wheel: 0.0,
             rng: XorShift64Star::new(UNISON_PHASE_SEED),
+            chaos_rng: XorShift64Star::new(CHAOS_SEED),
         }
     }
 
@@ -307,7 +376,11 @@ impl AudioState {
     }
 
     fn unison_count(&self, o: usize) -> usize {
-        (self.p[unison_voices(o)] as i32).clamp(1, MAX_UNISON as i32) as usize
+        if o == UNISON_OSC {
+            (self.p[PARAM_UNISON_VOICES] as i32).clamp(1, MAX_UNISON as i32) as usize
+        } else {
+            1
+        }
     }
 
     fn fade_settings(&self) -> FadeSettings {
@@ -349,6 +422,8 @@ impl AudioState {
             }
         }
         voice.filter = Default::default();
+        // A fresh generator per note, made at the voice's next render.
+        voice.chaos = [None; NUM_OSC];
         voice.env.trigger();
         voice.fade.start(fade_from);
     }
@@ -386,6 +461,7 @@ impl AudioState {
         self.pitch_bend = 0.0;
         self.mod_wheel = 0.0;
         self.rng = XorShift64Star::new(UNISON_PHASE_SEED);
+        self.chaos_rng = XorShift64Star::new(CHAOS_SEED);
     }
 
     /// Renders every sounding voice into `out_l`/`out_r` (overwritten).
@@ -435,6 +511,13 @@ impl AudioState {
         // One voice is exactly the oscillator's own tune and pan, with no
         // loudness penalty.
         let mut waveform = [0i32; NUM_OSC];
+        let freedom: [f64; NUM_OSC] = std::array::from_fn(|o| p[osc_freedom(o)]);
+        let wave: [OscWave; NUM_OSC] = std::array::from_fn(|o| osc_waveform(o, p[osc_wave(o)]));
+        let chaos: [Option<Kind>; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
+            OscWave::Chaos(kind) => Some(kind),
+            OscWave::Basic(_) => None,
+        });
+        let chaos_pan: [(f64, f64); NUM_OSC] = std::array::from_fn(|o| pan_gains(p[osc_pan(o)]));
         let mut osc_ratio = [0.0f64; NUM_OSC];
         let mut unison_n = [0usize; NUM_OSC];
         let mut unison_gain_scale = [0.0f64; NUM_OSC];
@@ -442,13 +525,21 @@ impl AudioState {
         let mut unison_gain_l = [[0.0f64; MAX_UNISON]; NUM_OSC];
         let mut unison_gain_r = [[0.0f64; MAX_UNISON]; NUM_OSC];
         for o in 0..NUM_OSC {
-            waveform[o] = p[osc_wave(o)] as i32;
+            // A chaos oscillator's entry is never read.
+            waveform[o] = match wave[o] {
+                OscWave::Basic(w) => w,
+                OscWave::Chaos(_) => dsp::WAVE_SAW,
+            };
             osc_ratio[o] = pow2((p[osc_coarse(o)] + p[osc_fine(o)] / 100.0) / 12.0);
-            let n = (p[unison_voices(o)] as i32).clamp(1, MAX_UNISON as i32) as usize;
+            let n = if o == UNISON_OSC {
+                (p[PARAM_UNISON_VOICES] as i32).clamp(1, MAX_UNISON as i32) as usize
+            } else {
+                1
+            };
             unison_n[o] = n;
             unison_gain_scale[o] = 1.0 / (n as f64).sqrt();
-            let detune = p[unison_detune(o)];
-            let width = p[unison_width(o)];
+            let detune = p[PARAM_UNISON_DETUNE];
+            let width = p[PARAM_UNISON_WIDTH];
             for k in 0..n {
                 let (position, side) = dsp::unison_voice(n, k);
                 let voice_pan = if n > 1 {
@@ -477,13 +568,28 @@ impl AudioState {
         // A target reads its source's one-voice signal (`osc_raw`) while it
         // and everything feeding it are single voices; once any of them is
         // a stack, each target voice gets its own detuned modulators.
+        // A chaos generator has no detuned copies to hand a stack, so a
+        // target fed by one (directly or through Osc 2) reads the
+        // one-voice signal too.
         let mut single_chain = [false; NUM_OSC];
         let mut stacked_mod = [false; NUM_OSC];
+        let mut chaos_in_chain = [false; NUM_OSC];
         for o in 0..NUM_OSC {
             let fed_by_single = o > 0 && single_chain[o - 1];
+            let fed_by_chaos = o > 0 && mod_type_into[o] != 0 && chaos_in_chain[o - 1];
+            chaos_in_chain[o] = chaos[o].is_some() || fed_by_chaos;
             single_chain[o] = unison_n[o] == 1 && (mod_type_into[o] == 0 || fed_by_single);
-            stacked_mod[o] = mod_type_into[o] != 0 && !(unison_n[o] == 1 && fed_by_single);
+            stacked_mod[o] = mod_type_into[o] != 0
+                && !(unison_n[o] == 1 && fed_by_single)
+                && !fed_by_chaos
+                && chaos[o].is_none();
         }
+        // A chaos oscillator is only run while it is heard or modulates.
+        let chaos_needed: [bool; NUM_OSC] = std::array::from_fn(|o| {
+            chaos[o].is_some()
+                && (osc_levels[o] > 0.0 || (o + 1 < NUM_OSC && mod_type_into[o + 1] != 0))
+        });
+        let chaos_rng = &mut self.chaos_rng;
 
         let filter_type = p[PARAM_FILTER_TYPE] as i32;
         let filter_q = 0.5 + (p[PARAM_FILTER_RESONANCE] / 100.0) * (8.0 - 0.5);
@@ -500,8 +606,23 @@ impl AudioState {
             }
             let freq = 440.0 * pow2((voice.note as i32 - 69) as f64 / 12.0);
             let osc_dt: [f64; NUM_OSC] = std::array::from_fn(|o| freq * osc_ratio[o] / sr);
+            for o in 0..NUM_OSC {
+                match chaos[o] {
+                    Some(kind) if chaos_needed[o] => {
+                        if voice.chaos[o].as_ref().map(AnyChaos::kind) != Some(kind) {
+                            voice.chaos[o] = Some(AnyChaos::new(kind, sr, chaos_rng.next_u64()));
+                        }
+                        if let Some(generator) = voice.chaos[o].as_mut() {
+                            generator.set_freedom(freedom[o]);
+                        }
+                    }
+                    Some(_) => {}
+                    None => voice.chaos[o] = None,
+                }
+            }
             let chain = ModChain {
                 waveform,
+                freedom,
                 osc_dt,
                 kind: mod_type_into,
                 amount: mod_amount_into,
@@ -528,6 +649,30 @@ impl AudioState {
                 let mut osc_raw = [0.0f32; NUM_OSC];
                 for o in 0..NUM_OSC {
                     let lvl = osc_levels[o];
+                    if chaos[o].is_some() {
+                        let generator = match voice.chaos[o].as_mut() {
+                            Some(g) if chaos_needed[o] => g,
+                            _ => continue,
+                        };
+                        let (mut bend, mut am_rm_scale) = (0.0, 1.0);
+                        if mod_type_into[o] != 0 {
+                            (bend, am_rm_scale) = chain.terms(o, osc_raw[o - 1]);
+                        }
+                        let mut f0 = freq * osc_ratio[o] * vibrato_ratio;
+                        if bend != 0.0 {
+                            f0 *= (bend * CHAOS_FM_OCTAVES_PER_CYCLE).exp2();
+                        }
+                        generator.set_note(f0);
+                        let (x, y) = generator.next();
+                        let g = CHAOS_GAIN * am_rm_scale;
+                        let (x, y) = (x as f64 * g, y as f64 * g);
+                        osc_raw[o] = (0.5 * (x + y)) as f32;
+                        if lvl > 0.0 {
+                            sample_l += (x * lvl * chaos_pan[o].0) as f32;
+                            sample_r += (y * lvl * chaos_pan[o].1) as f32;
+                        }
+                        continue;
+                    }
                     let (mut phase_mod, mut am_rm_scale) = (0.0, 1.0);
                     if mod_type_into[o] != 0 && !stacked_mod[o] {
                         (phase_mod, am_rm_scale) = chain.terms(o, osc_raw[o - 1]);
@@ -542,9 +687,12 @@ impl AudioState {
                             (phase_mod, am_rm_scale) = chain.terms(o, m);
                         }
                         let voice_dt = osc_dt[o] * unison_ratio[o][k] * vibrato_ratio;
-                        let raw =
-                            waveform_sample(waveform[o], voice.phases[o][k] + phase_mod, voice_dt)
-                                * am_rm_scale as f32;
+                        let raw = skewed_sample(
+                            waveform[o],
+                            voice.phases[o][k] + phase_mod,
+                            voice_dt,
+                            freedom[o],
+                        ) * am_rm_scale as f32;
                         mono_sum += raw * gain_scale;
                         if lvl > 0.0 {
                             let g = lvl as f32 * gain_scale;
@@ -589,6 +737,7 @@ impl AudioState {
 /// One voice's cross-mod settings for a block, for `render`.
 struct ModChain {
     waveform: [i32; NUM_OSC],
+    freedom: [f64; NUM_OSC],
     osc_dt: [f64; NUM_OSC],
     /// Per target oscillator (Osc 1's is always 0).
     kind: [i32; NUM_OSC],
@@ -615,14 +764,19 @@ impl ModChain {
         let src = o - 1;
         let (phase_mod, am_rm_scale) = if src > 0 && self.kind[src] != 0 {
             let dt = self.osc_dt[0] * rate;
-            let m = waveform_sample(self.waveform[0], phases[0], dt);
+            let m = skewed_sample(self.waveform[0], phases[0], dt, self.freedom[0]);
             phases[0] += dt;
             self.terms(src, m)
         } else {
             (0.0, 1.0)
         };
         let dt = self.osc_dt[src] * rate;
-        let m = waveform_sample(self.waveform[src], phases[src] + phase_mod, dt);
+        let m = skewed_sample(
+            self.waveform[src],
+            phases[src] + phase_mod,
+            dt,
+            self.freedom[src],
+        );
         phases[src] += dt;
         m * am_rm_scale as f32
     }
@@ -663,7 +817,15 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        Plugin::audio_of(plugin).sample_rate = sample_rate;
+        // The chaos generators' one-time calibration, here rather than on
+        // the audio thread at the first chaos note.
+        chaos_osc::prepare();
+        let audio = Plugin::audio_of(plugin);
+        audio.sample_rate = sample_rate;
+        // Generators run at the rate they were made at: remake them.
+        for voice in &mut audio.voices {
+            voice.chaos = [None; NUM_OSC];
+        }
         true
     })
 }

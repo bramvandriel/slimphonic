@@ -1,38 +1,75 @@
 //! CPU per voice and pitch survey: `cargo run --release --example cpu`.
-//! Prints, per generator, ns per stereo sample at 110/440/1760 Hz and
-//! freedom 0/0.5/1, and the measured pitch at freedom 0.
+//! Prints, per generator, ns per stereo sample at 110/440/1760 Hz (substeps
+//! included) and freedom 0/0.5/1, and the measured pitch at freedom 0.
+//! This laptop's clock swings with its power profile, so every cell is the
+//! fastest of several interleaved rounds, next to a skewed basic saw
+//! measured the same way as a yardstick.
 
 use chaos_osc::analysis::{cents, measure_period};
+use chaos_osc::basic::{skewed_sample, WAVE_SAW};
 use chaos_osc::{AnyChaos, ChaosOsc, Kind};
 use std::hint::black_box;
 use std::time::Instant;
 
 const FS: f64 = 48_000.0;
+const NOTES: [f64; 3] = [110.0, 440.0, 1760.0];
+const FREEDOMS: [f64; 3] = [0.0, 0.5, 1.0];
+const ROUNDS: usize = 7;
+const SAMPLES: usize = 96_000;
+
+fn time(mut f: impl FnMut() -> f32) -> f64 {
+    let start = Instant::now();
+    let mut acc = 0.0f32;
+    for _ in 0..SAMPLES {
+        acc += f();
+    }
+    black_box(acc);
+    start.elapsed().as_nanos() as f64 / SAMPLES as f64
+}
 
 fn main() {
     chaos_osc::prepare();
-    println!("ns per stereo sample (one voice), and pitch at freedom 0");
-    for kind in Kind::ALL {
-        let mut line = format!("{:<16}", kind.name());
-        for f0 in [110.0, 440.0, 1760.0] {
-            for m in [0.0, 0.5, 1.0] {
-                let mut osc = AnyChaos::new(kind, FS, 3);
-                osc.set_note(f0);
-                osc.set_freedom(m);
-                let n = 480_000;
-                let start = Instant::now();
-                let mut acc = 0.0f32;
-                for _ in 0..n {
-                    let (l, r) = osc.next();
-                    acc += l + r;
+    let cells = NOTES.len() * FREEDOMS.len();
+    let mut best = vec![vec![f64::MAX; cells]; Kind::ALL.len()];
+    let mut saw_best = f64::MAX;
+    for _ in 0..ROUNDS {
+        let mut phase = 0.0f64;
+        saw_best = saw_best.min(time(|| {
+            phase += 440.0 / FS;
+            skewed_sample(WAVE_SAW, phase, 440.0 / FS, 0.5)
+        }));
+        for (g, kind) in Kind::ALL.iter().enumerate() {
+            for (n, f0) in NOTES.iter().enumerate() {
+                for (i, m) in FREEDOMS.iter().enumerate() {
+                    let mut osc = AnyChaos::new(*kind, FS, 3);
+                    osc.set_note(*f0);
+                    osc.set_freedom(*m);
+                    let ns = time(|| {
+                        let (l, r) = osc.next();
+                        l + r
+                    });
+                    let cell = &mut best[g][n * FREEDOMS.len() + i];
+                    *cell = cell.min(ns);
                 }
-                black_box(acc);
-                let ns = start.elapsed().as_nanos() as f64 / n as f64;
-                line += &format!(" {f0:>4}/{m:.1}:{ns:>6.1}");
             }
         }
+    }
+    println!("ns per stereo sample, one voice, fastest of {ROUNDS} rounds");
+    println!("yardstick: a skewed basic saw at 440 Hz, {saw_best:.1} ns");
+    let mut header = format!("{:<14}", "");
+    for f0 in NOTES {
+        for m in FREEDOMS {
+            header += &format!(" {:>9}", format!("{f0}/{m:.1}"));
+        }
+    }
+    println!("{header}   pitch at freedom 0");
+    for (g, kind) in Kind::ALL.iter().enumerate() {
+        let mut line = format!("{:<14}", kind.name());
+        for ns in &best[g] {
+            line += &format!(" {ns:>9.1}");
+        }
         for f0 in [110.0, 440.0] {
-            let mut osc = AnyChaos::new(kind, FS, 9);
+            let mut osc = AnyChaos::new(*kind, FS, 9);
             osc.set_note(f0);
             let mono: Vec<f32> = (0..(4.0 * FS) as usize)
                 .map(|_| {
@@ -41,7 +78,7 @@ fn main() {
                 })
                 .collect();
             let (period, r) = measure_period(&mono[24_000..], FS / f0, 8);
-            line += &format!("  {f0}Hz {:+.2}c r{r:.2}", cents(FS / period, f0));
+            line += &format!("  {f0}: {:+.2}c r{r:.2}", cents(FS / period, f0));
         }
         println!("{line}");
     }

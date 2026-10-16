@@ -1,11 +1,11 @@
-//! Chaos oscillators: eight chaotic systems played as stereo oscillators
+//! Chaos oscillators: seven chaotic systems played as stereo oscillators
 //! (normalized X to the left channel, Y to the right), plus the
 //! phase-distortion skew the same "freedom" control applies to the basic six
 //! waveforms.
 //!
 //! Freedom `m` (0..1): at 0 every generator is tuned to the note; at 1 it
 //! runs freely. How each family gets there:
-//! - continuous flows (Lorenz, Rössler, double pendulum, Chua; `flow.rs`):
+//! - continuous flows (Lorenz, Rössler, Chua; `flow.rs`):
 //!   phase-time integration, the model advanced each sample by however much
 //!   time its rotation plane needs to turn 2π·f0/fs, so every orbit lasts
 //!   one note period; the tuned output is that plane. `m` blends toward
@@ -27,12 +27,12 @@ mod henon;
 mod logistic;
 mod lorenz;
 mod output;
-mod pendulum;
 mod rossler;
 mod standard_map;
 mod table;
 
 pub use flow::FlowOsc;
+pub use output::TARGET_RMS;
 pub use table::TableOsc;
 
 /// One chaos oscillator voice.
@@ -51,7 +51,6 @@ pub trait ChaosOsc: Send {
 pub enum Kind {
     Lorenz,
     Rossler,
-    DoublePendulum,
     Henon,
     Chua,
     Logistic,
@@ -60,14 +59,16 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
-        Kind::Lorenz,
-        Kind::Rossler,
-        Kind::DoublePendulum,
-        Kind::Henon,
-        Kind::Chua,
-        Kind::Logistic,
+    /// Tamest first, as measured (`examples/wildness.rs`: the mean rank of
+    /// harmonic share, spectral flatness and periodicity at A3, freedom
+    /// 0.5).
+    pub const ALL: [Kind; 7] = [
         Kind::Duffing,
+        Kind::Rossler,
+        Kind::Chua,
+        Kind::Lorenz,
+        Kind::Henon,
+        Kind::Logistic,
         Kind::StandardMap,
     ];
 
@@ -75,7 +76,6 @@ impl Kind {
         match self {
             Kind::Lorenz => "Lorenz",
             Kind::Rossler => "Rössler",
-            Kind::DoublePendulum => "Double pendulum",
             Kind::Henon => "Hénon",
             Kind::Chua => "Chua",
             Kind::Logistic => "Logistic",
@@ -89,7 +89,6 @@ impl Kind {
         match self {
             Kind::Lorenz => "lorenz",
             Kind::Rossler => "rossler",
-            Kind::DoublePendulum => "pendulum",
             Kind::Henon => "henon",
             Kind::Chua => "chua",
             Kind::Logistic => "logistic",
@@ -105,7 +104,6 @@ impl Kind {
 pub enum AnyChaos {
     Lorenz(FlowOsc<lorenz::Lorenz>),
     Rossler(FlowOsc<rossler::Rossler>),
-    DoublePendulum(FlowOsc<pendulum::DoublePendulum>),
     Chua(FlowOsc<chua::Chua>),
     Henon(TableOsc<henon::Henon>),
     Logistic(TableOsc<logistic::Logistic>),
@@ -118,7 +116,6 @@ macro_rules! each {
         match $self {
             AnyChaos::Lorenz($o) => $body,
             AnyChaos::Rossler($o) => $body,
-            AnyChaos::DoublePendulum($o) => $body,
             AnyChaos::Chua($o) => $body,
             AnyChaos::Henon($o) => $body,
             AnyChaos::Logistic($o) => $body,
@@ -137,7 +134,6 @@ impl AnyChaos {
         let mut osc = match kind {
             Kind::Lorenz => AnyChaos::Lorenz(FlowOsc::new(fs)),
             Kind::Rossler => AnyChaos::Rossler(FlowOsc::new(fs)),
-            Kind::DoublePendulum => AnyChaos::DoublePendulum(FlowOsc::new(fs)),
             Kind::Chua => AnyChaos::Chua(FlowOsc::new(fs)),
             Kind::Henon => AnyChaos::Henon(TableOsc::new(fs)),
             Kind::Logistic => AnyChaos::Logistic(TableOsc::new(fs)),
@@ -152,7 +148,6 @@ impl AnyChaos {
         match self {
             AnyChaos::Lorenz(_) => Kind::Lorenz,
             AnyChaos::Rossler(_) => Kind::Rossler,
-            AnyChaos::DoublePendulum(_) => Kind::DoublePendulum,
             AnyChaos::Chua(_) => Kind::Chua,
             AnyChaos::Henon(_) => Kind::Henon,
             AnyChaos::Logistic(_) => Kind::Logistic,

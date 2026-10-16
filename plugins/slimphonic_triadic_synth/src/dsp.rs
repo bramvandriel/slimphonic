@@ -8,11 +8,12 @@
 
 use std::f64::consts::PI;
 
-pub const WAVE_SINE: i32 = 1;
-pub const WAVE_PYRAMID: i32 = 2;
-pub const WAVE_BLOCK: i32 = 3;
-pub const WAVE_SAW_BLOCK: i32 = 4;
-pub const WAVE_NOISE: i32 = 5;
+// The six basic waveforms live in `crates/chaos_osc` (with their skew).
+#[cfg(test)]
+pub use chaos_osc::basic::waveform_sample;
+pub use chaos_osc::basic::{
+    skewed_sample, WAVE_BLOCK, WAVE_NOISE, WAVE_PYRAMID, WAVE_SAW, WAVE_SAW_BLOCK, WAVE_SINE,
+};
 
 pub const FILTER_OFF: i32 = 0;
 pub const FILTER_HP: i32 = 2;
@@ -24,110 +25,6 @@ pub const FILTER_BP: i32 = 3;
 #[inline(always)]
 pub fn pow2(x: f64) -> f64 {
     std::hint::black_box(2.0f64).powf(x)
-}
-
-/// PolyBLEP: the standard band-limited correction for a unit-height step
-/// (Saw's wrap, Block's two edges). `t` is the phase distance from the
-/// step (wrapped to [0,1)), `dt` the phase increment per sample, which
-/// sizes the correction window. Valimaki & Huovilainen, "Antialiasing
-/// Oscillators in Subtractive Synthesis" (2007).
-fn poly_blep(t: f64, dt: f64) -> f64 {
-    if t < dt {
-        let t = t / dt;
-        t + t - t * t - 1.0
-    } else if t > 1.0 - dt {
-        let t = (t - 1.0) / dt;
-        t * t + t + t + 1.0
-    } else {
-        0.0
-    }
-}
-
-/// PolyBLAMP: [`poly_blep`]'s integral, correcting a corner (a jump in
-/// slope) rather than a step; used for Pyramid's two corners.
-fn poly_blamp(t: f64, dt: f64) -> f64 {
-    if t < dt {
-        let t = t / dt - 1.0;
-        -1.0 / 3.0 * t * t * t
-    } else if t > 1.0 - dt {
-        let t = (t - 1.0) / dt + 1.0;
-        1.0 / 3.0 * t * t * t
-    } else {
-        0.0
-    }
-}
-
-/// One oscillator sample at `phase` (cycles, unwrapped). `dt` is the
-/// phase increment per sample, for the PolyBLEP/BLAMP corrections. Saw,
-/// Pyramid and Saw-Block are shifted so a rising zero crossing sits at
-/// phase 0: a fresh voice starts silent instead of jumping to the
-/// waveform's extreme, which would click on a zero attack. Block has no
-/// neutral point, so it is only band-limited.
-#[inline(always)]
-pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
-    let mut p = phase % 1.0;
-    if p < 0.0 {
-        p += 1.0;
-    }
-    match waveform {
-        WAVE_SINE => (p * 2.0 * PI).sin() as f32,
-        WAVE_PYRAMID => {
-            // Corners of the naive triangle sit at q = 0 (a valley) and
-            // q = 0.5 (a peak) in this shifted coordinate.
-            let q = (p + 0.25) % 1.0;
-            let mut v = if q < 0.5 {
-                4.0 * q - 1.0
-            } else {
-                3.0 - 4.0 * q
-            };
-            v += 4.0 * dt * (poly_blamp(q, dt) - poly_blamp((q + 0.5) % 1.0, dt));
-            v as f32
-        }
-        WAVE_BLOCK => {
-            let mut v = if p < 0.5 { 1.0 } else { -1.0 };
-            v += poly_blep(p, dt);
-            v -= poly_blep((p + 0.5) % 1.0, dt);
-            v as f32
-        }
-        WAVE_SAW_BLOCK => {
-            // A ramp up to a short flat top, then a drop to a flat bottom.
-            // Only the drop is a real step; the rise-to-plateau corner is
-            // a gentle slope change and left uncorrected.
-            const RISE_END: f64 = 0.4;
-            const PLATEAU_END: f64 = 0.5;
-            const ZERO_CROSS: f64 = RISE_END * 0.5;
-            let q = (p + ZERO_CROSS) % 1.0;
-            let mut v = if q < RISE_END {
-                -1.0 + 2.0 * (q / RISE_END)
-            } else if q < PLATEAU_END {
-                1.0
-            } else {
-                -1.0
-            };
-            v -= poly_blep((q - PLATEAU_END + 1.0) % 1.0, dt);
-            v as f32
-        }
-        WAVE_NOISE => {
-            // White noise hashed from the phase accumulator's bits
-            // (splitmix64's finalizer): no RNG state, and every detuned
-            // unison voice decorrelates on its own.
-            let mut bits = phase.to_bits();
-            bits ^= bits >> 33;
-            bits = bits.wrapping_mul(0xff51_afd7_ed55_8ccd);
-            bits ^= bits >> 33;
-            bits = bits.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-            bits ^= bits >> 33;
-            let unit = (bits >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0); // [0, 1)
-            (unit * 2.0 - 1.0) as f32
-        }
-        // Saw, and any out-of-range value.
-        _ => {
-            let q = (p + 0.5) % 1.0;
-            let mut v = 2.0 * q - 1.0;
-            v -= poly_blep(q, dt);
-            v as f32
-        }
-    }
 }
 
 /// How tightly the inner unison voices bunch toward the centre: voice

@@ -238,17 +238,15 @@ fn set_control(controls: &[EffectControl], name: &str, value: f32) {
         .set(value);
 }
 
-/// A TriadicSynth patch with every oscillator, 5/3/2 unison voices, FM
-/// then RM cross-mod, a resonant keytracked low-pass with both fades and
-/// the LFO on pitch, filter and amp: its most expensive settings.
-const SYNTH_FULL_PATCH: [(&str, f32); 22] = [
+/// A TriadicSynth patch with every oscillator, 5 unison voices on Osc 3,
+/// FM then RM cross-mod, a resonant keytracked low-pass with both fades
+/// and the LFO on pitch, filter and amp: its most expensive settings.
+const SYNTH_FULL_PATCH: [(&str, f32); 20] = [
     ("Osc 2 Level", 0.8),
     ("Osc 3 Level", 0.6),
     ("Osc 2 Waveform", 2.0),
     ("Osc 3 Waveform", 4.0),
-    ("Osc 1 Unison Voices", 5.0),
-    ("Osc 2 Unison Voices", 3.0),
-    ("Osc 3 Unison Voices", 2.0),
+    ("Osc 3 Unison Voices", 5.0),
     ("Osc 3 Coarse", 7.0),
     ("Mod Osc 1 -> Osc 2 Type", 1.0),
     ("Mod Osc 1 -> Osc 2 Amount", 0.4),
@@ -573,6 +571,19 @@ fn bench_clap_host() {
     }
     let m = pair(dir, file, &|p| synth_subject(p, false, &SYNTH_FULL_PATCH));
     report("triadic_synth", "full", &m);
+    // Each chaos generator on Osc 1 and 2 at once (four notes, so eight
+    // generators); no baseline, an older synth has none.
+    let synth = plugin_path(dir, file, None).expect("the current .clap");
+    for wave in 5..12 {
+        let preset = [
+            ("Osc 1 Waveform", wave as f32),
+            ("Osc 2 Waveform", wave as f32),
+            ("Osc 2 Level", 0.7),
+            ("Osc 1 Freedom", 0.3),
+        ];
+        let m = measure(synth_subject(&synth, false, &preset), None, false);
+        report("triadic_synth", &format!("chaos{wave}"), &m);
+    }
     let m = pair("slimphonic_sampler", "sampler.clap", &sampler_subject);
     report("sampler", "arpegg", &m);
     for (label, warmth) in [("dry", 0.0), ("warmth", 70.0)] {
@@ -720,17 +731,16 @@ fn ab_triadic_synth() {
     let unison = |wave: f32| -> Vec<(&'static str, f32)> {
         vec![
             ("Osc 1 Waveform", wave),
-            ("Osc 1 Unison Voices", 5.0),
-            ("Osc 1 Unison Detune", 20.0),
-            ("Osc 1 Unison Width", 100.0),
+            ("Osc 3 Unison Detune", 20.0),
+            ("Osc 3 Unison Width", 100.0),
             ("Osc 2 Waveform", wave),
             ("Osc 2 Level", 0.5),
             ("Osc 2 Coarse", -12.0),
             ("Osc 2 Fine", 13.0),
             ("Osc 2 Pan", -0.6),
-            ("Osc 3 Waveform", (wave + 1.0) % 6.0),
+            ("Osc 3 Waveform", (wave + 1.0) % 5.0),
             ("Osc 3 Level", 0.3),
-            ("Osc 3 Unison Voices", 2.0),
+            ("Osc 3 Unison Voices", 5.0),
             ("Osc 3 Pan", 0.8),
         ]
     };
@@ -750,7 +760,8 @@ fn ab_triadic_synth() {
     };
     let filter = |kind: f32| -> Vec<(&'static str, f32)> {
         vec![
-            ("Osc 1 Unison Voices", 3.0),
+            ("Osc 3 Level", 0.5),
+            ("Osc 3 Unison Voices", 3.0),
             ("Filter Type", kind),
             ("Filter Cutoff", 900.0),
             ("Filter Resonance", 80.0),
@@ -788,7 +799,7 @@ fn ab_triadic_synth() {
 
     let mut scenarios: Vec<SynthScenario> = Vec::new();
     scenarios.push(("default patch".into(), Vec::new(), chords));
-    for wave in 0..6 {
+    for wave in 0..5 {
         scenarios.push((
             format!("waveform {wave} + unison"),
             unison(wave as f32),

@@ -13,6 +13,9 @@ publish = false
 [dependencies]
 xorshift = { path = "../xorshift" }
 
+[dev-dependencies]
+fft = { path = "../fft" }
+
 # The tests render seconds of audio per generator.
 [profile.dev]
 opt-level = 2

@@ -1859,11 +1859,13 @@ mod app_instrument_flow_tests {
                 .value
                 .set(v)
         };
-        set("Osc 1 Unison Voices", 4.0);
+        set("Osc 1 Level", 0.0);
+        set("Osc 3 Level", 1.0);
+        set("Osc 3 Unison Voices", 4.0);
         app.tracks[idx].track.note_on(60, 127);
 
         let side_channel_energy = |width: f32| -> f32 {
-            set("Osc 1 Unison Width", width);
+            set("Osc 3 Unison Width", width);
             let mut side_energy = 0.0f32;
             let mut block = vec![0.0f32; 512 * 2];
             // Block-sized calls, matching real callback usage.
@@ -1906,7 +1908,7 @@ mod app_instrument_flow_tests {
                 .value
                 .set(v);
         };
-        set(&app, "Osc 1 Waveform", 1.0); // WAVE_SINE, for a clean crossing count
+        set(&app, "Osc 1 Waveform", 0.0); // Sine, for a clean crossing count
         set(&app, "Attack", 0.0);
         set(&app, "Sustain", 1.0);
         app.tracks[idx].track.note_on(60, 127);
@@ -1960,7 +1962,7 @@ mod app_instrument_flow_tests {
                     panic!("expected Clap slot")
                 };
                 for (name, v) in [
-                    ("Osc 1 Waveform", 1.0), // WAVE_SINE
+                    ("Osc 1 Waveform", 0.0), // Sine
                     ("Attack", 0.0),
                     ("Sustain", 1.0),
                     ("Osc 2 Level", 1.0),
@@ -2020,7 +2022,7 @@ mod app_instrument_flow_tests {
                     panic!("expected Clap slot")
                 };
                 for (name, v) in [
-                    ("Osc 1 Waveform", 1.0), // WAVE_SINE
+                    ("Osc 1 Waveform", 0.0), // Sine
                     ("Attack", 0.0),
                     ("Sustain", 1.0),
                     ("Osc 2 Level", 1.0),
@@ -2741,7 +2743,7 @@ mod track_kind_tests {
             .controls
             .iter()
             .enumerate()
-            .find(|(_, c)| c.has_name("Osc 1 Unison Voices"))
+            .find(|(_, c)| c.has_name("Osc 3 Unison Voices"))
             .expect("the synth exposes its unison voice count");
         let target = if ctl.value.get() > 2.5 { 1.0 } else { 4.0 };
         track.with_clap_instrument_mut(|i| i.inject_param_value_for_test(index, target));
@@ -2768,7 +2770,7 @@ mod track_kind_tests {
                     )
                 );
                 assert!(
-                    name.ends_with("— Osc 1 Unison Voices"),
+                    name.ends_with("— Osc 3 Unison Voices"),
                     "unexpected touch name {name:?}"
                 );
             }

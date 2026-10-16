@@ -21,8 +21,8 @@ use super::effects_ui::WAVEFORM_ICONS;
 use super::panel_probe::{invisible_probe, measure_once, MEASURED_SIZE_SAFETY_MARGIN};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
-    adsr_indices, control_choice_pill, control_pill_row, indexed_pills, label_and_right_knobs,
-    PillLook,
+    adsr_indices, control_choice_pill, control_combo, control_pill_row, indexed_pills,
+    label_and_right_knobs, PillLook,
 };
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
@@ -34,6 +34,28 @@ use super::widgets::{
 use crate::{effects, parameters, InstrumentHandle};
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
+/// The Waveform param runs tamest first: these five (as their
+/// `waveform_icon_button` icons: Sine, Pyramid, Block, Saw, Saw-Block) on
+/// every oscillator, then on Osc 1 and 2 the chaos generators and Noise.
+const BASIC_WAVE_ICONS: [u8; 5] = [1, 2, 3, 0, 4];
+const NOISE_ICON: u8 = 5;
+/// The plugin's chaos generators, tamest first (`chaos_osc::Kind::ALL`).
+const CHAOS_WAVE_NAMES: [&str; 7] = [
+    "Duffing",
+    "Rössler",
+    "Chua",
+    "Lorenz",
+    "Hénon",
+    "Logistic",
+    "Standard map",
+];
+
+fn icon_name(icon: u8) -> &'static str {
+    WAVEFORM_ICONS
+        .iter()
+        .find(|(_, id)| *id == icon)
+        .map_or("?", |(name, _)| name)
+}
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
 const ROW_GAP: f32 = 4.0;
 /// `PILL_SPACING` (`widgets/panes.rs`, shared by every plugin's pill rows)
@@ -332,35 +354,65 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
         let mut name_top = strip.top();
         ui.add_space((OSC_COLUMN_GAP - KNOB_SPACING).max(0.0));
         if let Some(wf) = find(c, &format!("Osc {osc_num} Waveform")) {
-            let current = wf.value.get().round() as u8;
-            // Deliberately accent-colored, even unselected: an old
-            // oscilloscope-screen look (a dark "screen" behind an
-            // accent-colored trace), requested live after trying
-            // the neutral-gray version. The selected icon's own
-            // solid accent fill (`selection.bg_fill`, read by
-            // `waveform_icon_button` itself) is what still marks
-            // the current waveform.
-            // `Grid` defaults `min_col_width` to `interact_size.x`
-            // (~40px), which padded the 24px icon columns apart.
-            name_top = egui::Grid::new((salt, "wfgrid", osc_num))
-                .min_col_width(24.0)
-                .spacing(OSC_GRID_SPACING)
-                .show(ui, |ui| {
-                    for chunk in WAVEFORM_ICONS.chunks(2) {
-                        for (name, val) in chunk {
-                            if super::effects_ui::waveform_icon_button(ui, *val, current == *val)
-                                .on_hover_text(*name)
+            let current = wf.value.get().round();
+            // Osc 1 and 2 also reach the chaos generators and Noise: their
+            // icons are the five plus Noise, and a plain combo under them
+            // (for now) lists every value, so the current one always shows
+            // by name. Osc 3 has the five only.
+            let full = wf.max() > (BASIC_WAVE_ICONS.len() - 1) as f32 + 0.5;
+            let mut icons: Vec<(f32, u8)> = BASIC_WAVE_ICONS
+                .iter()
+                .enumerate()
+                .map(|(v, &icon)| (v as f32, icon))
+                .collect();
+            if full {
+                icons.push((wf.max(), NOISE_ICON));
+            }
+            ui.vertical(|ui| {
+                // Deliberately accent-colored, even unselected: an old
+                // oscilloscope-screen look (a dark "screen" behind an
+                // accent-colored trace), requested live after trying
+                // the neutral-gray version. The selected icon's own
+                // solid accent fill (`selection.bg_fill`, read by
+                // `waveform_icon_button` itself) is what still marks
+                // the current waveform.
+                // `Grid` defaults `min_col_width` to `interact_size.x`
+                // (~40px), which padded the 24px icon columns apart.
+                name_top = egui::Grid::new((salt, "wfgrid", osc_num))
+                    .min_col_width(24.0)
+                    .spacing(OSC_GRID_SPACING)
+                    .show(ui, |ui| {
+                        for chunk in icons.chunks(2) {
+                            for &(value, icon) in chunk {
+                                if super::effects_ui::waveform_icon_button(
+                                    ui,
+                                    icon,
+                                    current == value,
+                                )
+                                .on_hover_text(icon_name(icon))
                                 .clicked()
-                            {
-                                crate::parameters::apply_user_edit(wf, *val as f32);
+                                {
+                                    crate::parameters::apply_user_edit(wf, value);
+                                }
                             }
+                            ui.end_row();
                         }
-                        ui.end_row();
-                    }
-                })
-                .response
-                .rect
-                .top();
+                    })
+                    .response
+                    .rect
+                    .top();
+                if full {
+                    let names: Vec<&str> = BASIC_WAVE_ICONS
+                        .iter()
+                        .map(|&icon| icon_name(icon))
+                        .chain(CHAOS_WAVE_NAMES)
+                        .chain([icon_name(NOISE_ICON)])
+                        .collect();
+                    let width = 2.0 * 24.0 + OSC_GRID_SPACING.x;
+                    control_combo(ui, (salt, "chaos", osc_num), wf, &names, Some(width))
+                        .on_hover_text("Waveform, the chaos generators included");
+                }
+            });
         }
         // The name starts level with the waveform grid's top.
         paint_osc_name(ui, strip, name_top, osc_num);
@@ -381,6 +433,18 @@ fn osc_row_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], osc_num: us
                 );
             });
             ui.horizontal(|ui| {
+                // Freedom: a chaos generator's tuned-to-free blend, a basic
+                // waveform's skew (Osc 3 has the basic six only).
+                if let Some(ctrl) = find(c, &format!("Osc {osc_num} Freedom")) {
+                    labeled_knob(
+                        ui,
+                        if osc_num < 3 { "freedom" } else { "skew" },
+                        (salt, "free", osc_num),
+                        ctrl,
+                        percent_of_control(ctrl),
+                        false,
+                    );
+                }
                 if let Some(ctrl) = find(c, &format!("Osc {osc_num} Level")) {
                     labeled_knob(
                         ui,
@@ -804,7 +868,7 @@ mod osc_row_width_regression_probe {
 
     fn osc1_controls() -> Vec<effects::EffectControl> {
         [
-            ("Osc 1 Waveform", 0.0, 5.0, 0.0),
+            ("Osc 1 Waveform", 0.0, 12.0, 3.0),
             ("Osc 1 Coarse", -24.0, 24.0, 0.0),
             ("Osc 1 Fine", -100.0, 100.0, 0.0),
             ("Osc 1 Level", 0.0, 1.0, 1.0),

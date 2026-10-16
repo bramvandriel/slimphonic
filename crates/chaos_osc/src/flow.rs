@@ -22,8 +22,7 @@
 //!
 //! The model steps per sample are small (Δφ is 0.014 rad at 110 Hz), so the
 //! audio path integrates with the midpoint rule (two evaluations of F, one
-//! shared with the next sample); a flow that conserves energy (the
-//! pendulum) asks for RK4 to keep its energy from drifting.
+//! shared with the next sample); calibration and resets use RK4.
 
 use crate::output::{OutputStage, Stats, StatsAcc};
 use crate::ChaosOsc;
@@ -45,8 +44,6 @@ const START_POINTS: usize = 64;
 const LAG_RATE: f64 = 4.0;
 
 pub trait Flow: Default + Copy + Send + 'static {
-    /// Integrate with RK4 rather than the midpoint rule.
-    const RK4: bool = false;
     fn deriv(&self, s: &State) -> State;
     /// The rotation plane at `s`, given `ds` = `deriv(s)`: (p, q, ṗ, q̇).
     fn plane(&self, s: &State, ds: &State) -> (f64, f64, f64, f64);
@@ -296,11 +293,7 @@ impl<F: Flow> ChaosOsc for FlowOsc<F> {
         let h = dt / n;
         for i in 0..n as usize {
             let k1 = if i == 0 { self.ds } else { f.deriv(&self.s) };
-            if F::RK4 {
-                rk4_step(&f, &mut self.s, &k1, h);
-            } else {
-                midpoint_step(&f, &mut self.s, &k1, h);
-            }
+            midpoint_step(&f, &mut self.s, &k1, h);
         }
         if !f.in_bounds(&self.s) || !self.s.iter().all(|v| v.is_finite()) {
             self.s = self.calib.points[0];

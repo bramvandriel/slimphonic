@@ -1168,7 +1168,7 @@ enters an exact value.
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 28 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 29 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -1191,6 +1191,18 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   summed EQ response (each band's sections built once, then evaluated
   per point; equal bit for bit to summing `eq_band_response_db`): the
   EQ panel's curve and the EQ plugin's mini curve both call it.
+- `chaos_osc` — the Triadic Synth's chaos oscillators (`AnyChaos`, by
+  value, no allocation; `prepare()` runs the one-time calibrations off
+  the audio thread) and its six basic waveforms with their skew
+  (`basic.rs`, `waveform_sample` moved here). Flows (Duffing driven at
+  the note; Rössler, Chua, Lorenz by phase-time integration: the model
+  advanced each sample by the time its rotation plane needs to turn
+  2π·f0/fs, the leftover angle fed back, so every orbit lasts one period;
+  freedom blends toward plain time scaling at the calibrated mean) and
+  maps (Hénon, logistic, standard map as 16-point per-cycle breakpoint
+  waves, fresh iterates replacing points faster as freedom rises). All
+  tuned within a cent at freedom 0 (tests); `examples/cpu.rs` and
+  `examples/wildness.rs` measure cost and wildness.
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct
@@ -1681,7 +1693,19 @@ Letters are chronological. **Done** (`plans/done/`):
   40 cents and Width 100 (Vital's); a modulated stack gives every voice
   its own detuned modulator(s), so FM/AM stay harmonic, and a stacked
   source modulates as its one-voice self. One voice is bit-identical to
-  before; `unison_diag.rs` holds the by-hand measurements.
+  before; `unison_diag.rs` holds the by-hand measurements. Since
+  2026-10-16 (Bram, a listening build; no backward compatibility, the
+  factory presets to be regenerated): unison is Osc 3's alone (Osc 1 and
+  2's unison params are gone, ids renumbered), every oscillator has a
+  Freedom param, and the Waveform values run tamest first: Sine, Pyramid,
+  Block, Saw (the default), Saw-Block on all three, then on Osc 1 and 2
+  the seven `crates/chaos_osc` generators (measured order: Duffing,
+  Rössler, Chua, Lorenz, Hénon, Logistic, Standard map) and Noise last.
+  A chaos generator is one per voice, X left and Y right, Pan a balance,
+  feeding cross-mod with its mid; Freedom is its tuned-to-free blend, and
+  a basic waveform's skew (0 bit-identical). The panel: a Freedom ("skew"
+  on Osc 3) knob per row and, on Osc 1 and 2, a waveform combo under the
+  icons, until the planned XY display.
 - **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
   copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
 - **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient

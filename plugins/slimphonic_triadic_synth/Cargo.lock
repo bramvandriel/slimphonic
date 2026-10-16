@@ -7,6 +7,13 @@ name = "alloc_counter"
 version = "0.1.0"
 
 [[package]]
+name = "chaos_osc"
+version = "0.1.0"
+dependencies = [
+ "xorshift",
+]
+
+[[package]]
 name = "clap_abi"
 version = "0.1.0"
 
@@ -38,6 +45,7 @@ name = "slimphonic_triadic_synth"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
+ "chaos_osc",
  "clap_abi",
  "clap_plugin_support",
  "clap_test_host",

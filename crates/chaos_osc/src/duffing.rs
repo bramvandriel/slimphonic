@@ -24,13 +24,10 @@ fn deriv(x: f64, v: f64, drive: f64, gamma: f64) -> (f64, f64) {
     (v, gamma * drive - DELTA * v - x * x * x)
 }
 
-/// One RK4 step of model time `h`, the drive's phase going from `p0` to
-/// `p0 + dp` cycles across it.
+/// One RK4 step of model time `h`, the drive cos(2πp) being `c0`, `cm` and
+/// `c1` at its start, middle and end.
 #[inline]
-fn step(x: &mut f64, v: &mut f64, gamma: f64, h: f64, p0: f64, dp: f64) {
-    let c0 = (TAU * p0).cos();
-    let cm = (TAU * (p0 + 0.5 * dp)).cos();
-    let c1 = (TAU * (p0 + dp)).cos();
+fn step(x: &mut f64, v: &mut f64, gamma: f64, h: f64, (c0, cm, c1): (f64, f64, f64)) {
     let (k1x, k1v) = deriv(*x, *v, c0, gamma);
     let (k2x, k2v) = deriv(*x + 0.5 * h * k1x, *v + 0.5 * h * k1v, cm, gamma);
     let (k3x, k3v) = deriv(*x + 0.5 * h * k2x, *v + 0.5 * h * k2v, cm, gamma);
@@ -49,7 +46,9 @@ fn stats() -> &'static Stats {
         let dp = 1.0 / per_cycle as f64;
         let mut acc = StatsAcc::default();
         for i in 0..per_cycle * 2000 {
-            step(&mut x, &mut v, gamma, CYCLE * dp, p, dp);
+            let drive = |q: f64| (TAU * q).cos();
+            let stage = (drive(p), drive(p + 0.5 * dp), drive(p + dp));
+            step(&mut x, &mut v, gamma, CYCLE * dp, stage);
             p = (p + dp).fract();
             if i > per_cycle * 100 {
                 acc.add(x, v);
@@ -68,6 +67,10 @@ pub struct DuffingOsc {
     v: f64,
     /// The drive's phase, cycles in [0, 1).
     phase: f64,
+    /// The half-substep rotation (cos, sin of π·sub) for the last substep
+    /// size, so the drive between stages is a complex multiply, not a cos.
+    half_turn: (f64, f64),
+    last_sub: f64,
     out: OutputStage,
 }
 
@@ -80,6 +83,8 @@ impl DuffingOsc {
             x: 1.0,
             v: 0.0,
             phase: 0.0,
+            half_turn: (1.0, 0.0),
+            last_sub: 0.0,
             out: OutputStage::new(fs),
         };
         d.reset(1);
@@ -90,12 +95,24 @@ impl DuffingOsc {
         let h_total = CYCLE * dp;
         let n = (h_total / H_MAX).ceil().clamp(1.0, MAX_SUBSTEPS);
         let (h, sub) = (h_total / n, dp / n);
+        if sub != self.last_sub {
+            self.last_sub = sub;
+            let (s, c) = (std::f64::consts::PI * sub).sin_cos();
+            self.half_turn = (c, s);
+        }
+        let (rc, rs) = self.half_turn;
+        // The drive as a phasor, from the exact phase once per sample (so
+        // no rounding accumulates), turned half a substep per RK stage.
+        let (mut s, mut c) = (TAU * self.phase).sin_cos();
         for _ in 0..n as usize {
-            step(&mut self.x, &mut self.v, self.gamma, h, self.phase, sub);
-            self.phase += sub;
-            if self.phase >= 1.0 {
-                self.phase -= 1.0;
-            }
+            let (cm, sm) = (c * rc - s * rs, s * rc + c * rs);
+            let (c1, s1) = (cm * rc - sm * rs, sm * rc + cm * rs);
+            step(&mut self.x, &mut self.v, self.gamma, h, (c, cm, c1));
+            (c, s) = (c1, s1);
+        }
+        self.phase += dp;
+        if self.phase >= 1.0 {
+            self.phase -= 1.0;
         }
         if !(self.x.abs() < 20.0 && self.v.abs() < 50.0) {
             self.x = 1.0;

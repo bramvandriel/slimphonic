@@ -86,7 +86,6 @@ fn diag_calibrations() {
     for (n, c) in [
         ("lorenz", lorenz::Lorenz::calib()),
         ("rossler", rossler::Rossler::calib()),
-        ("pendulum", pendulum::DoublePendulum::calib()),
         ("chua", chua::Chua::calib()),
     ] {
         println!(
