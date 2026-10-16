@@ -733,6 +733,11 @@ struct Track {
     wrapper_tab: Option<WrapperTab>,
     /// The plugin's embedded native GUI, live while the Native tab shows.
     embedded_gui: Option<embedded_gui::EmbeddedPluginGui>,
+    /// `ui_time` since when that GUI has been hidden (window closed, or the
+    /// Generic tab showing); `None` while it shows or once it is gone.
+    /// `SlimphonicApp::destroy_long_hidden_editors` tears it down after
+    /// `GUI_DESTROY_AFTER_HIDDEN_SECS` with the window closed.
+    gui_hidden_since: Option<f64>,
     /// While the plugin's own native GUI has X11 focus, do plain
     /// alphanumeric keystrokes reach the DAW (computer-keyboard-as-MIDI
     /// on this track) instead of the plugin's own GUI? Defaults on --
@@ -856,6 +861,7 @@ impl Track {
             sampler_waveform_cache: ui::sampler_ui::WaveformCache::default(),
             wrapper_tab: None,
             embedded_gui: None,
+            gui_hidden_since: None,
             wrapper_keys_to_daw: true,
             wrapper_keyboard_held_notes: Default::default(),
             param_undo: Default::default(),
@@ -887,13 +893,17 @@ impl Track {
         self.muted || self.daw_muted
     }
 
-    /// Destroys the native GUI for good; only when it isn't coming back
-    /// (track removal, exit). Everything else uses `hide_editor`.
+    /// Destroys the native GUI and closes the window: track removal, exit,
+    /// and a GUI hidden for `GUI_DESTROY_AFTER_HIDDEN_SECS`
+    /// (`SlimphonicApp::destroy_long_hidden_editors`), which the next open
+    /// rebuilds through the fresh embed. Closing the window otherwise uses
+    /// `hide_editor`. The plugin's GUI goes before its companion window
+    /// (`reset_editor_for_new_instrument`); `destroy` is safe on a GUI that
+    /// was never created.
     fn close_editor(&mut self) {
-        if self.embedded_gui.is_some() {
-            self.track.with_native_gui_mut(|gui| gui.destroy());
-        }
+        self.track.with_native_gui_mut(|gui| gui.destroy());
         self.embedded_gui = None;
+        self.gui_hidden_since = None;
         self.show_editor = false;
     }
 
@@ -910,6 +920,7 @@ impl Track {
     fn reset_editor_for_new_instrument(&mut self) -> bool {
         self.track.with_native_gui_mut(|gui| gui.destroy());
         let destroyed = self.embedded_gui.take().is_some();
+        self.gui_hidden_since = None;
         self.wrapper_tab = None;
         self.wrapper_keys_to_daw = true;
         self.wrapper_keyboard_held_notes = Default::default();
@@ -928,12 +939,13 @@ impl Track {
     }
 
     /// Closes the editor window without destroying the native GUI, so
-    /// reopening is a re-show, however long it stayed hidden: a GUI torn
-    /// down while hidden and rebuilt on reopen came back dead (Vital) or
-    /// black (Surge XT).
-    fn hide_editor(&mut self) {
+    /// reopening within `GUI_DESTROY_AFTER_HIDDEN_SECS` is a re-show; later
+    /// `destroy_long_hidden_editors` has torn it down. `now` (`ui_time`)
+    /// starts that clock, unless the Generic tab already hid the GUI.
+    fn hide_editor(&mut self, now: f64) {
         if let Some(win) = self.embedded_gui.as_mut() {
             win.hide();
+            self.gui_hidden_since.get_or_insert(now);
         }
         self.track.with_native_gui_mut(|gui| gui.hide());
         self.show_editor = false;
@@ -1697,6 +1709,7 @@ impl eframe::App for SlimphonicApp {
         self.service_plugin_callbacks();
         self.retire_unseen_mini_curves(ctx.cumulative_pass_nr());
         self.poll_plugin_params();
+        self.destroy_long_hidden_editors(self.ui_time);
         self.drain_plugin_log();
         self.sync_plugin_track_info();
         if self.hosts_any_plugin() {

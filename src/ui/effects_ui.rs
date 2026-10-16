@@ -1082,9 +1082,9 @@ fn plugin_wrapper_builder(
 
 /// Draws a plugin's embedded native GUI (Native tab) or falls back to
 /// `draw_fallback`: the create/embed/resize-follow/destroy-cooldown
-/// dance shared by the instrument and effect wrappers. `embedded_gui` is
-/// the caller's per-slot storage. Must run inside
-/// a viewport built by `plugin_wrapper_builder`.
+/// dance shared by the instrument and effect wrappers. `embedded_gui` and
+/// `gui_hidden_since` (`Track::gui_hidden_since`) are the caller's per-slot
+/// storage. Must run inside a viewport built by `plugin_wrapper_builder`.
 ///
 /// Once docked (`EmbeddedPluginGui::try_dock`), the GUI is shown exactly
 /// while its wrapper is: the X server maps and unmaps it with the
@@ -1100,6 +1100,7 @@ fn draw_native_gui_or_fallback(
     active_tab_is_native: bool,
     gui: &dyn PluginGuiAccess,
     embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
+    gui_hidden_since: &mut Option<f64>,
     any_gui_destroyed_at: Option<f64>,
     overflow_hint_salt: impl std::hash::Hash,
     slot_label: &str,
@@ -1107,10 +1108,12 @@ fn draw_native_gui_or_fallback(
 ) {
     if !active_tab_is_native {
         // Switched away from the Native tab while embedded: hide, don't
-        // destroy.
+        // destroy; the hidden clock starts (once: this runs every frame
+        // the Generic tab shows).
         if let Some(win) = embedded_gui.as_mut() {
             win.hide();
             gui.gui_hide();
+            gui_hidden_since.get_or_insert(ctx.input(|i| i.time));
             // Keep servicing the plugin's own event loop while merely
             // hidden: a VST3 view's `Linux::IRunLoop` fds are its own X11
             // connection, and going unserviced while this tab shows would
@@ -1169,6 +1172,7 @@ fn draw_native_gui_or_fallback(
         // Actively shown this frame: tell the plugin (a no-op unless it
         // was hidden).
         gui.gui_show();
+        *gui_hidden_since = None;
 
         // Docked before the first map, so the GUI never shows floating
         // first; the lookup is by this viewport's unique app id.
@@ -1968,12 +1972,14 @@ fn draw_effect_editor_window(
                 *ui.visuals_mut() = theme::plugin_visuals(effect_accent(&slot.display_name));
                 draw_plugin_error(ui, &slot.readouts);
                 let mut embedded_gui = slot.embedded_gui.lock_ignore_poison();
+                let mut gui_hidden_since = slot.gui_hidden_since.lock_ignore_poison();
                 draw_native_gui_or_fallback(
                     ctx,
                     ui,
                     effective_tab == crate::WrapperTab::Native && gui_supported,
                     &access,
                     &mut embedded_gui,
+                    &mut gui_hidden_since,
                     any_gui_destroyed_at,
                     viewport_id,
                     &slot.display_name,
@@ -2067,7 +2073,7 @@ fn draw_effect_editor_window(
     crate::app_tracks::EditorEscape::report_if_pressed(ctx);
     if close_requested {
         // A hide, not a destroy; see `EffectSlot::hide_editor`.
-        slot.hide_editor();
+        slot.hide_editor(ctx.input(|i| i.time));
     }
     // Re-send Focus for a short window after (re)opening: a single
     // request on the opening frame isn't reliable.
@@ -3488,6 +3494,7 @@ fn draw_instrument_window(
     let sampler_waveform_cache = &mut track.sampler_waveform_cache;
     let wrapper_tab = &mut track.wrapper_tab;
     let embedded_gui = &mut track.embedded_gui;
+    let gui_hidden_since = &mut track.gui_hidden_since;
     let wrapper_keys_to_daw = &mut track.wrapper_keys_to_daw;
     let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
     // The engine's handle, named apart from the GUI-side `track`.
@@ -3740,6 +3747,7 @@ fn draw_instrument_window(
                             effective_tab == crate::WrapperTab::Native && gui_supported,
                             &access,
                             embedded_gui,
+                            gui_hidden_since,
                             any_gui_destroyed_at,
                             viewport_id,
                             &slot_label,
@@ -3867,7 +3875,7 @@ fn draw_instrument_window(
     crate::app_tracks::EditorEscape::report_if_pressed(ctx);
     if close_requested {
         // The window's [X]: a hide, see `Track::hide_editor`.
-        track.hide_editor();
+        track.hide_editor(ctx.input(|i| i.time));
     }
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
     outcome.generic_drop = generic_drag_resolved;

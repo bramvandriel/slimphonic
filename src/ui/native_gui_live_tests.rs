@@ -292,6 +292,7 @@ impl eframe::App for LiveApp {
                     true,
                     &access,
                     embedded,
+                    &mut None,
                     None,
                     "live",
                     "Vital",
@@ -700,13 +701,14 @@ fn instrument_swap_live_gives_each_plugin_its_own_view() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// A hidden editor stays alive however long it is hidden: Vital, then
-/// Surge XT, each opened through the real instrument editor
+/// A hidden editor stays alive until `GUI_DESTROY_AFTER_HIDDEN_SECS`: Vital,
+/// then Surge XT, each opened through the real instrument editor
 /// (`SlimphonicApp::draw_instrument_windows`), hidden for a few seconds
-/// with the app clock pushed an hour ahead, then reopened: the same
-/// companion window and the same plugin window come back, docked and
-/// viewable (a GUI torn down while hidden and rebuilt on reopen came back
-/// dead or black). Run alone (one event loop per process):
+/// with the app clock pushed to just short of the destroy, the destroy
+/// check run every frame, then reopened: the same companion window and the
+/// same plugin window come back, docked and viewable
+/// (`destroyed_editor_live_recreates` covers the destroy itself). Run alone
+/// (one event loop per process):
 /// `cargo test hidden_editor_live -- --ignored --nocapture`.
 #[test]
 #[ignore]
@@ -739,7 +741,8 @@ fn hidden_editor_live_reopens_the_same_gui() {
     enum Step {
         /// Waiting for the freshly loaded plugin's GUI to dock and show.
         Open,
-        /// Hidden; the app clock jumps an hour ahead early in this step.
+        /// Hidden; the app clock jumps to just short of the destroy early
+        /// in this step.
         Hidden,
         /// Reopened: must be the same windows, docked and viewable.
         Reopened,
@@ -809,8 +812,10 @@ fn hidden_editor_live_reopens_the_same_gui() {
     const SHOW_FRAMES: u32 = 150;
     /// Real seconds the editor stays hidden.
     const HIDDEN_SECS: f64 = 5.0;
-    /// How far the app clock jumps while hidden: an hour.
-    const LONG_ABSENCE_SECS: f64 = 3600.0;
+    /// How far the app clock jumps while hidden: to 5 s before the destroy
+    /// (the real hidden time adds the rest of `HIDDEN_SECS`, minus a margin).
+    const LONG_ABSENCE_SECS: f64 =
+        crate::app_tracks::GUI_DESTROY_AFTER_HIDDEN_SECS - HIDDEN_SECS - 5.0;
 
     impl eframe::App for HideApp {
         fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -834,6 +839,7 @@ fn hidden_editor_live_reopens_the_same_gui() {
             {
                 let app = self.app.as_mut().unwrap();
                 app.ui_time = ctx.input(|i| i.time) + self.clock_offset;
+                app.destroy_long_hidden_editors(app.ui_time);
                 app.draw_instrument_windows(ctx);
             }
             let since = self.frame - self.step_start;
@@ -875,7 +881,7 @@ fn hidden_editor_live_reopens_the_same_gui() {
                     } else if seen.is_some_and(|s| s.viewable) {
                         self.fail(format!("Hidden frame +{since}: still viewable"));
                     } else if since == 10 {
-                        // Far past any idle teardown a clock could trigger.
+                        // Close to the destroy, never past it.
                         self.clock_offset += LONG_ABSENCE_SECS;
                     } else if ctx.input(|i| i.time) - self.hidden_at >= HIDDEN_SECS {
                         self.app.as_mut().unwrap().open_editor_exclusively(0);
@@ -1146,6 +1152,7 @@ fn wrapper_sizes_live() {
                         true,
                         &access,
                         embedded,
+                        &mut None,
                         None,
                         "sizes",
                         &label,
@@ -2137,13 +2144,27 @@ fn destroyed_editor_live_recreates() {
                 Step::Hidden => {
                     repaint = Duration::from_millis(100);
                     if elapsed >= Duration::from_secs(self.phase_secs) {
+                        // The app's own destroy, its clock run out.
                         let app = self.app.as_mut().unwrap();
+                        let stamped = app.tracks[0].gui_hidden_since.is_some();
                         let start = Instant::now();
-                        app.tracks[0].close_editor();
-                        app.any_gui_destroyed_at = Some(app.ui_time);
+                        // Backdated, so the recreate cooldown starts now.
+                        if let Some(since) = app.tracks[0].gui_hidden_since.as_mut() {
+                            *since -= crate::app_tracks::GUI_DESTROY_AFTER_HIDDEN_SECS;
+                        }
+                        app.destroy_long_hidden_editors(app.ui_time);
                         let ms = start.elapsed().as_secs_f64() * 1e3;
+                        let destroyed = app.tracks[0].embedded_gui.is_none()
+                            && app.tracks[0].gui_hidden_since.is_none();
                         let line = format!("{}: destroy took {ms:.1} ms", self.label());
                         self.report(line);
+                        if !stamped || !destroyed {
+                            let msg = format!(
+                                "{}: hidden clock stamped {stamped}, destroyed {destroyed}",
+                                self.label()
+                            );
+                            self.fail(msg);
+                        }
                         self.go(Step::Destroyed);
                     }
                 }

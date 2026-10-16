@@ -16,6 +16,8 @@ use crate::{
 #[cfg(test)]
 mod editor_policy_tests;
 #[cfg(test)]
+mod hidden_editor_tests;
+#[cfg(test)]
 mod param_rescan_tests;
 #[cfg(test)]
 use crate::{ui, ArmState, AudioInputBinding, ClipRef, RouteEdge};
@@ -101,6 +103,28 @@ impl EditorEscape {
             ctx.data_mut(|d| d.insert_temp(Self::id(), true));
         }
     }
+}
+
+/// How long a plugin GUI stays alive hidden (its editor closed) before
+/// `SlimphonicApp::destroy_long_hidden_editors` destroys it: reopening
+/// within this is an instant re-show, later a fresh GUI (0.2-1 s for Vital
+/// and Surge XT, `destroyed_editor_live_recreates`).
+pub(crate) const GUI_DESTROY_AFTER_HIDDEN_SECS: f64 = 60.0;
+
+/// Plugins whose hidden GUI is never destroyed, as `PluginKey` strings
+/// (`clap:<id>`, `vst3:<class id hex>`). Add one only for a plugin whose
+/// GUI comes back broken after `destroy` and a fresh `create` (dead, black,
+/// a crash), checked with `destroyed_editor_live_recreates`
+/// (`SLIMPHONIC_LIVE_CLAP=<path>` for a CLAP), and say why beside it.
+const KEEP_HIDDEN_EDITORS_ALIVE: &[&str] = &[];
+
+/// Whether `source` is on the `keep_alive` list.
+fn keeps_hidden_editor_alive(source: Option<&PluginSource>, keep_alive: &[&str]) -> bool {
+    let Some(key) = source.and_then(|s| s.key()) else {
+        return false;
+    };
+    let key = key.to_string();
+    keep_alive.contains(&key.as_str())
 }
 
 impl SlimphonicApp {
@@ -476,18 +500,19 @@ impl SlimphonicApp {
     /// The one way a plugin editor opens (Browser pick, track name button,
     /// Filters & Effects slot, ...): every other editor, instrument or
     /// effect, is hidden first, and the one open stays open until
-    /// `editor_close_requests` fires or another opens. A hide, never a
-    /// destroy, so a closed editor reopens as it was.
+    /// `editor_close_requests` fires or another opens. A hide, so a closed
+    /// editor reopens as it was until `destroy_long_hidden_editors` frees it.
     pub(crate) fn open_editor(&mut self, which: EditorWindow) {
+        let now = self.ui_time;
         for track in &mut self.tracks {
             if track.show_editor && which != EditorWindow::Instrument(track.id) {
-                track.hide_editor();
+                track.hide_editor(now);
             }
         }
         let slots = self.all_effect_slots();
         for slot in &slots {
             if slot.show_editor.load(Ordering::Relaxed) && which != EditorWindow::Effect(slot.id) {
-                slot.hide_editor();
+                slot.hide_editor(now);
             }
         }
         match which {
@@ -512,14 +537,15 @@ impl SlimphonicApp {
 
     /// Hides whatever plugin editor is open (a hide, not a destroy).
     pub(crate) fn close_editor(&mut self) {
+        let now = self.ui_time;
         for track in &mut self.tracks {
             if track.show_editor {
-                track.hide_editor();
+                track.hide_editor(now);
             }
         }
         for slot in self.all_effect_slots() {
             if slot.show_editor.load(Ordering::Relaxed) {
-                slot.hide_editor();
+                slot.hide_editor(now);
             }
         }
     }
@@ -554,13 +580,77 @@ impl SlimphonicApp {
         }
     }
 
+    /// Once a frame: destroys one plugin GUI that has been hidden, its
+    /// window closed, for `GUI_DESTROY_AFTER_HIDDEN_SECS`, so a plugin
+    /// nobody looks at stops drawing (Vital keeps about a fifth of a core
+    /// busy behind a hidden editor). Through the real teardown
+    /// (`Track::close_editor`, `EffectSlot::close_editor`); the next open
+    /// rebuilds it through the fresh embed, after the recreate cooldown
+    /// this starts (`any_gui_destroyed_at`). At most one per call, so
+    /// several clocks running out together don't tear down back to back.
+    /// Main thread only, so a playing instrument plays on. Waits (does not
+    /// destroy) while an app drag is in flight, while the plugin's own
+    /// window is open, and for a plugin in `KEEP_HIDDEN_EDITORS_ALIVE`.
+    pub(crate) fn destroy_long_hidden_editors(&mut self, now: f64) {
+        self.destroy_long_hidden_editors_except(now, KEEP_HIDDEN_EDITORS_ALIVE);
+    }
+
+    /// `destroy_long_hidden_editors` with the opt-out list as an argument.
+    fn destroy_long_hidden_editors_except(&mut self, now: f64, keep_alive: &[&str]) {
+        // A drag may end on an editor (a sample onto a Drum Kit pad, any
+        // instrument's window): leave every window as it is meanwhile.
+        if self.dragging.is_some() {
+            return;
+        }
+        let overdue = |since: Option<f64>| {
+            since.is_some_and(|hidden_at| now - hidden_at >= GUI_DESTROY_AFTER_HIDDEN_SECS)
+        };
+        let may_destroy = |source: Option<&PluginSource>,
+                           gui: &mut dyn crate::plugin_gui::NativeGui| {
+            !gui.external_window_visible() && !keeps_hidden_editor_alive(source, keep_alive)
+        };
+        for track in &mut self.tracks {
+            // The Generic tab hides the GUI too, but the open wrapper still
+            // asks it for its size every frame, which would recreate it.
+            if track.show_editor || !overdue(track.gui_hidden_since) {
+                continue;
+            }
+            let source = track.slot.handle().map(|h| &h.source);
+            let allowed = track
+                .track
+                .with_native_gui_mut(|gui| may_destroy(source, gui))
+                .unwrap_or(true);
+            if allowed {
+                track.close_editor();
+                self.any_gui_destroyed_at = Some(now);
+                return;
+            }
+        }
+        for slot in self.all_effect_slots() {
+            if slot.show_editor.load(Ordering::Relaxed)
+                || !overdue(*slot.gui_hidden_since.lock_ignore_poison())
+            {
+                continue;
+            }
+            let allowed = slot
+                .with_native_gui_mut(|gui| may_destroy(Some(&slot.source), gui))
+                .unwrap_or(true);
+            if allowed {
+                slot.close_editor();
+                self.any_gui_destroyed_at = Some(now);
+                return;
+            }
+        }
+    }
+
     /// Hides every open instrument editor. An editor stays open across a
     /// click back to the main window; only opening another editor or
     /// leaving the Tracks pane for an edit screen hides it.
     pub(crate) fn hide_all_instrument_editors(&mut self) {
+        let now = self.ui_time;
         for track in &mut self.tracks {
             if track.show_editor {
-                track.hide_editor();
+                track.hide_editor(now);
             }
         }
     }
@@ -2916,13 +3006,18 @@ mod instrument_editor_lifecycle_tests {
 
     #[test]
     pub(crate) fn hide_editor_is_a_no_op_when_there_was_never_a_native_gui_to_hide() {
-        // The Sampler has no `clap.gui`: hiding must not panic.
+        // The Sampler has no `clap.gui`: hiding must not panic or start the
+        // destroy clock.
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Sampler);
-        app.tracks[idx].hide_editor();
+        app.tracks[idx].hide_editor(42.0);
         assert!(app.tracks[idx].embedded_gui.is_none());
         assert!(!app.tracks[idx].show_editor);
+        assert!(
+            app.tracks[idx].gui_hidden_since.is_none(),
+            "nothing hidden, no clock"
+        );
     }
 }
 
@@ -3254,11 +3349,13 @@ mod instrument_swap_editor_tests {
         track.wrapper_keys_to_daw = false;
         track.test_note_held = true;
         track.loaded_sample_id = Some(7);
+        track.gui_hidden_since = Some(1.0);
         let old_viewport = track.editor_viewport_id();
 
         swap_to_clap(&mut app, idx, &drumkit());
         let track = &app.tracks[idx];
         assert_eq!(track.wrapper_tab, None);
+        assert_eq!(track.gui_hidden_since, None);
         assert!(track.wrapper_keys_to_daw);
         assert!(!track.test_note_held);
         assert_eq!(track.loaded_sample_id, None);

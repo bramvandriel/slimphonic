@@ -612,6 +612,9 @@ pub struct EffectSlot {
     pub wrapper_tab: Mutex<Option<crate::WrapperTab>>,
     /// The Native tab's embedded companion window, if open. GUI-thread only.
     pub embedded_gui: Mutex<Option<crate::embedded_gui::EmbeddedPluginGui>>,
+    /// `ui_time` since when that GUI has been hidden; see
+    /// `Track::gui_hidden_since`. GUI-thread only.
+    pub gui_hidden_since: Mutex<Option<f64>>,
     /// The editor window's own undo of this slot's parameters. GUI-thread
     /// only.
     pub param_undo: Mutex<crate::param_undo::ParamUndo>,
@@ -730,6 +733,7 @@ impl EffectSlot {
             spectrum_tap,
             wrapper_tab: Mutex::new(None),
             embedded_gui: Mutex::new(None),
+            gui_hidden_since: Mutex::new(None),
             param_undo: Mutex::default(),
             cpu_load: AtomicF32::new(0.0),
             sidechain_source: AtomicU64::new(NO_SIDECHAIN_SOURCE),
@@ -951,22 +955,24 @@ impl EffectSlot {
         Some(f(clap_effect))
     }
 
-    /// Destroys the native GUI for good (slot removal, exit); the caller
-    /// updates the app-level recreate cooldown. Mirrors
-    /// `Track::close_editor`.
+    /// Destroys the native GUI and closes the window (slot removal, exit, a
+    /// GUI hidden too long); the caller updates the app-level recreate
+    /// cooldown. Mirrors `Track::close_editor`.
     pub fn close_editor(&self) {
-        if self.embedded_gui.lock_ignore_poison().is_some() {
-            self.with_native_gui_mut(|gui| gui.destroy());
-        }
+        self.with_native_gui_mut(|gui| gui.destroy());
         *self.embedded_gui.lock_ignore_poison() = None;
+        *self.gui_hidden_since.lock_ignore_poison() = None;
         self.show_editor.store(false, Ordering::Relaxed);
     }
 
-    /// Closes the editor window without destroying the native GUI (mirrors
-    /// `Track::hide_editor`).
-    pub fn hide_editor(&self) {
+    /// Closes the editor window without destroying the native GUI; `now`
+    /// starts the hidden clock (mirrors `Track::hide_editor`).
+    pub fn hide_editor(&self, now: f64) {
         if let Some(win) = self.embedded_gui.lock_ignore_poison().as_mut() {
             win.hide();
+            self.gui_hidden_since
+                .lock_ignore_poison()
+                .get_or_insert(now);
         }
         self.with_native_gui_mut(|gui| gui.hide());
         self.show_editor.store(false, Ordering::Relaxed);

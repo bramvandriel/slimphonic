@@ -101,6 +101,10 @@ pub(crate) struct FakeState {
     /// that only floats on X11 (its own window, never embedded). Logged as
     /// "create floating", "scale", "title <t>", "show", "hide", "destroy".
     pub gui_calls: std::sync::Mutex<Vec<String>>,
+    /// The GUI embeds too (`create(x11, false)`, a 400x300 `get_size`,
+    /// `set_parent` logged as "set_parent"), like a plugin docked in the
+    /// wrapper.
+    pub gui_embeddable: AtomicBool,
     host: std::sync::atomic::AtomicPtr<ClapHost>,
 }
 
@@ -624,12 +628,15 @@ fn log_gui(plugin: *const ClapPlugin, call: impl Into<String>) {
         .lock_ignore_poison()
         .push(call.into());
 }
+fn embeddable(plugin: *const ClapPlugin) -> bool {
+    state(plugin).gui_embeddable.load(Ordering::Relaxed)
+}
 unsafe extern "C" fn gui_is_api_supported(
-    _: *const ClapPlugin,
+    plugin: *const ClapPlugin,
     api: *const c_char,
     floating: bool,
 ) -> bool {
-    CStr::from_ptr(api).to_bytes() == b"x11" && floating
+    CStr::from_ptr(api).to_bytes() == b"x11" && (floating || embeddable(plugin))
 }
 unsafe extern "C" fn gui_preferred_api(
     _: *const ClapPlugin,
@@ -651,7 +658,7 @@ unsafe extern "C" fn gui_create(
             "create embedded"
         },
     );
-    floating
+    floating || embeddable(plugin)
 }
 unsafe extern "C" fn gui_destroy(plugin: *const ClapPlugin) {
     log_gui(plugin, "destroy");
@@ -660,8 +667,17 @@ unsafe extern "C" fn gui_set_scale(plugin: *const ClapPlugin, _: f64) -> bool {
     log_gui(plugin, "scale");
     true
 }
-unsafe extern "C" fn gui_size(_: *const ClapPlugin, _: *mut u32, _: *mut u32) -> bool {
-    false
+unsafe extern "C" fn gui_size(
+    plugin: *const ClapPlugin,
+    width: *mut u32,
+    height: *mut u32,
+) -> bool {
+    if !embeddable(plugin) {
+        return false;
+    }
+    *width = 400;
+    *height = 300;
+    true
 }
 unsafe extern "C" fn gui_no(_: *const ClapPlugin) -> bool {
     false
@@ -674,6 +690,13 @@ unsafe extern "C" fn gui_set_size(_: *const ClapPlugin, _: u32, _: u32) -> bool 
 }
 unsafe extern "C" fn gui_window(_: *const ClapPlugin, _: *const ClapWindow) -> bool {
     false
+}
+unsafe extern "C" fn gui_set_parent(plugin: *const ClapPlugin, _: *const ClapWindow) -> bool {
+    if !embeddable(plugin) {
+        return false;
+    }
+    log_gui(plugin, "set_parent");
+    true
 }
 unsafe extern "C" fn gui_title(plugin: *const ClapPlugin, title: *const c_char) {
     log_gui(
@@ -700,7 +723,7 @@ static GUI: ClapPluginGui = ClapPluginGui {
     get_resize_hints: gui_hints,
     adjust_size: gui_size,
     set_size: gui_set_size,
-    set_parent: gui_window,
+    set_parent: gui_set_parent,
     set_transient: gui_window,
     suggest_title: gui_title,
     show: gui_show,

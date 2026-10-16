@@ -101,7 +101,7 @@ fn a_click_in_the_tracks_pane_closes_the_editor_but_only_hides_it() {
     app.editor_opened_this_frame = false;
     app.apply_editor_close_policy(&ctx, asked);
     assert!(app.open_editors().is_empty());
-    // Hidden, never destroyed: the same track and the same editor generation.
+    // Hidden, not destroyed: the same track and the same editor generation.
     assert!(Arc::ptr_eq(&app.tracks[idx].track, &handle));
     assert_eq!(app.tracks[idx].editor_generation, generation);
 }

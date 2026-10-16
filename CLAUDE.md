@@ -102,9 +102,17 @@ instead of SDK crates) exist specifically to keep that true.
     closed and reused number reads as closed; timers clamp to 16 ms for
     both formats (`plugin_run_loop::MIN_TIMER_PERIOD`): never at the
     display's rate just because a GUI is open; a closed
-    editor is only hidden, never destroyed, so it reopens as the same
-    GUI however long it was away, `hidden_editor_live` checking that
-    with Vital and Surge XT), `clap.timer-support` and
+    editor is hidden, and reopens as the same GUI within 60 s
+    (`hidden_editor_live`); a GUI hidden that long (its window closed) is
+    destroyed, one per frame, through the real teardown
+    (`destroy_long_hidden_editors`, `GUI_DESTROY_AFTER_HIDDEN_SECS`), so a
+    plugin nobody sees stops drawing (Vital's hidden render threads cost
+    about a fifth of a core), and the next open builds it fresh on the
+    Native tab; it waits while an app drag is in flight, while the
+    plugin's own window is open, and for a plugin on
+    `KEEP_HIDDEN_EDITORS_ALIVE` (by `PluginKey`, empty);
+    `destroyed_editor_live_recreates` checks Vital and Surge XT CLAP and
+    VST3 come back alive), `clap.timer-support` and
     `clap.posix-fd-support` (both on `plugin_run_loop.rs`'s `RunLoop`, the
     one run loop CLAP and VST3 share: timers and fds per instance, capped
     at 256 and 64, serviced with no reference held across a plugin call
@@ -540,8 +548,9 @@ Three layers, cleanly separated:
    - `app_tracks.rs` — track/instrument/effect lifecycle: add/remove/
      reorder a track, load a CLAP/VST3 instrument or effect onto one,
      change an existing track's instrument, and the instrument-editor
-     GUI lifecycle (exclusive-open, a closed editor only hidden,
-     never destroyed, so it reopens as it was; latency-cache refresh).
+     GUI lifecycle (exclusive-open, a closed editor hidden, so it
+     reopens as it was, and its GUI destroyed after 60 s hidden,
+     `destroy_long_hidden_editors`; latency-cache refresh).
      One policy for every plugin editor, instrument or effect
      (`EditorWindow`, `open_editor`, `close_editor`,
      `editor_close_requests`): at most one is open, it stays open, and it

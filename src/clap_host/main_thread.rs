@@ -303,8 +303,9 @@ impl ClapMainThread {
     }
 
     /// Opens (`create(x11, floating)` the first time, then `show`) or hides
-    /// the plugin's own window and returns whether it is open now. Hidden,
-    /// never destroyed, like an embedded GUI.
+    /// the plugin's own window and returns whether it is open now. Closing
+    /// hides it; it is destroyed only with the plugin (an open one is never
+    /// timed out, `destroy_long_hidden_editors`).
     pub fn gui_set_external_window_visible(
         &mut self,
         visible: bool,

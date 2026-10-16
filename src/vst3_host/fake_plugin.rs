@@ -1553,6 +1553,46 @@ pub(super) fn bring_up_and_drop(
     controls
 }
 
+/// The fake's call log, for a test above this module.
+pub(crate) struct FakeVst3Log(Arc<FakeState>);
+
+impl FakeVst3Log {
+    /// Its editor view's calls, in order (`controller.createView` and
+    /// `view.*`).
+    pub(crate) fn view_calls(&self) -> Vec<String> {
+        self.0
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("view.") || c == "controller.createView")
+            .collect()
+    }
+}
+
+/// The fake as an effect with a resizable `size` editor view, brought up
+/// the way `instantiate_effect` does it, for a test above this module (an
+/// `EffectSlot` in the app): the processor, holding its GUI half for
+/// `EffectSlot::new` to take, its controls and its call log.
+pub(crate) fn fake_effect_with_view(
+    size: (i32, i32),
+) -> (Box<dyn Effect>, Vec<EffectControl>, FakeVst3Log) {
+    let state = FakeState::new(FakeConfig {
+        split: false,
+        audio_in: true,
+    });
+    *state.view.lock().unwrap() = Some(FakeViewConfig::resizable(size));
+    let loaded = load(&state, None, BusKind::Audio).expect("the fake loads");
+    let parts = unsafe { loaded.finish(48_000, 256) };
+    let effect = Vst3Effect::assemble(
+        parts.core,
+        Some(parts.gui),
+        48_000,
+        256,
+        parts.param_ids,
+        parts.params,
+    );
+    (Box::new(effect), parts.controls, FakeVst3Log(state))
+}
+
 // ---- Tests ----------------------------------------------------------------
 
 fn before(state: &FakeState, first: &str, second: &str) {
