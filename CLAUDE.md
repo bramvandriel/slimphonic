@@ -150,7 +150,8 @@ instead of SDK crates) exist specifically to keep that true.
     (`process_objects::process_context`, from the same `TransportInfo::
     musical_fields` CLAP's transport event reads: tempo, signature, project
     time in samples and quarters, bar position, cycle, playing/recording/
-    cycle flags; no `systemTime` yet), a zero-sample param flush (zero-
+    cycle flags; `systemTime`, the monotonic clock at each engine block's
+    start), a zero-sample param flush (zero-
     channel, never-null buses) for a bypassed or muted slot and for a save
     with no stream, same-or-split processor/
     controller classes. Buses (`bus_layout.rs`): `setBusArrangements`
@@ -1545,7 +1546,8 @@ Letters are chronological. **Done** (`plans/done/`):
   "Sidechain:" dropdown in the effect editor's bar (no Routing tab),
   listing only the tracks routed into that track at any gain (the Mixer's
   "Sidechain to this track" is a gain-0 route); a source whose cable is
-  removed stays selected, marked "(not routed)". Deferred: VST3 and
+  removed stays selected, marked "(not routed)". A VST3 effect's aux
+  input takes it too since 2026-10-13 (`bus_layout.rs`). Deferred:
   Master-chain sidechain (no dropdown on Master).
 - **Q. Wummsgeber** — single band, Sync and Audio trigger. The shape is
   a free-drawn level curve (2-16 points), stored as plain params ("Shape
@@ -1578,7 +1580,7 @@ Letters are chronological. **Done** (`plans/done/`):
   main-thread poll plus dirty-flag priority path described under
   "Automation" above (X's Strategy 3 folded into W; Strategy 1 — acting
   on the event payload itself on the audio thread — and 2 rejected).
-  Deferred with it: VST3 polling, which needs a VST3 GUI path first.
+  VST3 polling followed with the VST3 GUI, its priority path with V7.
 - **20260919. Recording track (audio input)** — a track can bind one
   external input (`audio_input.rs`'s `AudioInputBackend`/`InputCapture`
   traits, a libpulse backend — introspection + `Simple` record streams,
@@ -2052,6 +2054,62 @@ Letters are chronological. **Done** (`plans/done/`):
   3/4, 4/4, 5/4, 6/8, 7/8 and 12/8. MIDI clock and Song Position are quarter-
   based by spec and unchanged; automation clips keep their own 4/4 editor
   grid. 4/4 (and every /4 meter) is unchanged.
+- **20260920. VST3 GUI** — native `IPlugView` embedding (X11 XEmbed only):
+  `Vst3Gui` owns the controller, the view and every GUI-hosting host
+  object (`IHostApplication`, `IMessage`/`IAttributeList`,
+  `IComponentHandler`+`IComponentHandler2`, a combined `IPlugFrame`+
+  `Linux::IRunLoop`), with real reference counting; a split pair is
+  connected through `IConnectionPoint`. `plugin_gui::NativeGui` makes the
+  wrapper/companion-window machinery format-agnostic (CLAP's
+  `ClapMainThread` implements it too; `ui/effects_ui.rs`'s
+  `NativeGuiAccess` reaches either). Parameters mirror both ways
+  (`Vst3Gui::pump`), `poll_plugin_params` covers VST3 off the controller
+  with no audio lock, and component and controller state round-trip
+  through `Vst3SavedState`. Everything it left open shipped with the
+  VST3 host-completeness plan below; still not built: keyboard forwarding
+  into the view and `IContextMenu`.
+- **20261013. VST3 host completeness** (`plans/20261013.Vst3HostCompleteness.md`
+  plus its adversarial review, binding) — the VST3 host brought to the
+  spec and to what JUCE, VSTGUI and u-he plugins expect, in 19 merged
+  units. V0 (hotfix): `setupProcessing` before `setActive` (JUCE prepares
+  inside `setActive`, so Surge ran at 44.1 kHz; A4 479 -> 440 Hz).
+  Extractions shared with CLAP: E1 the callback guard
+  (`plugin_callback_guard.rs`, `CallbackGuard`; CLAP's `host_ext` on it
+  since 2026-10-16), E2 `rt_handoff::BoundedMpsc`, E3 the restart
+  handshake (`plugin_restart.rs`), E4 the lifecycle gate
+  (`plugin_lifecycle.rs`), E5 the dirty-param cursor, E6 state-load
+  suppression on `PluginReadouts`, E7 the param-delivery gate, E8
+  `transport_fields.rs`. V1 thread-safe, guarded host callbacks; V2 the
+  fake VST3 plugin, the spec's bring-up order with checked results
+  (`Bringup::fail`), teardown order, controls starting at real values;
+  V3 `ProcessContext` every block and the zero-sample flush; V4 bus
+  layout (`bus_layout.rs`, sidechain on the aux input); V5 every
+  `restartComponent` flag on the suspend handshake; V6 MIDI through the
+  `IMidiMapping` table, channels, release velocity, `kIsLive`; V7 output
+  parameter changes on the priority path; V8 parameter presentation (step
+  counts, lists, units, value text) and the plugin's own bypass; V9 the
+  editor (content scale, resize rules, focus); V10 scan by sub-category,
+  `moduleinfo.json`, `ModuleEntry` once, `$VST3_PATH`. Bram's answers:
+  a `kIsBypass` param is the slot's Bypass (dry bypass only without
+  one); `kReloadComponent` reloads in place with its state through the
+  restart path; `performEdit` off the main thread is accepted with one
+  warning; JUCE's "MIDI CC" proxy params are hidden; editors get the
+  display scale; instrument vs effect by the `Instrument` sub-category.
+  Follow-ups of 2026-10-16: the live state round trip is exact for Surge
+  XT (the 1-2 % that "differed" were the test reading a controller the
+  host had never synced; what remains are params Surge owns itself, its
+  FX slots and three discrete params with no `stepCount`, listed in
+  `plugin_owned_param`), a refused saved state is a project open's
+  `LoadWarnings` line, `systemTime` is filled. Left: event output buses
+  off; an instrument's extra outputs not mixed; sidechain only on bus 1
+  `kAux`; `activateBus(false)` results ignored; channel aftertouch (no
+  source); the MIDI-map drop and refused-id counters not shown; a
+  restart's warm-up report latches like a plugin edit; an instrument's
+  bypass param unused; `Compatibility` (`Vst3PluginInfo::replaces`)
+  unused; JUCE editors open at the display scale times their own Xft.dpi
+  scale (Surge 2.25x at 1.5; CLAP's `set_scale` the same); live checks of
+  RipplerX, Geonkick and Graillon 3 once installed (the round trip test
+  is now strict for every plugin it finds).
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**
@@ -2214,41 +2272,6 @@ Letters are chronological. **Done** (`plans/done/`):
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.
-- **20260920. VST3 GUI** — native `IPlugView` embedding (X11 XEmbed only)
-  shipped: `Vst3Gui` (`vst3_host.rs`) owns the controller (moved out of
-  `Vst3Effect`/`Vst3Instrument`), the view, and every new GUI-hosting
-  host object (`IHostApplication`, `IMessage`/`IAttributeList`,
-  `IComponentHandler`+`IComponentHandler2`, a combined `IPlugFrame`+
-  `Linux::IRunLoop`) — real, non-transient reference counting throughout,
-  unlike this file's earlier per-`process()`-call host objects. A split
-  controller/processor is connected through `IConnectionPoint`; every
-  `initialize()` gets a real context instead of `null`. One new
-  `plugin_gui::NativeGui` trait unifies the wrapper/companion-window
-  machinery across formats — CLAP's `ClapMainThread` implements it too,
-  and `ui/effects_ui.rs`'s one `NativeGuiAccess` reaches either format
-  through `TrackHandle::native_gui`/`EffectSlot::native_gui`. Parameters
-  mirror both ways (`Vst3Gui::pump`, skipping a control mid-drag).
-  Verified against real Surge XT Effects/Surge XT (`vst3_host.rs`'s own
-  `surge_xt_*_gui_*` tests): view
-  create → destroy → recreate → destroy, then drop while the processor
-  is still alive, all clean. `poll_plugin_params` now also covers VST3
-  instruments/effects (`Vst3Gui::live_param_value` off the controller,
-  independent of whether a view is open, adopted by `Vst3Gui::adopt_
-  plugin_param_value` with no audio lock); since V7
-  (`plans/20261013.Vst3HostCompleteness.md`) the processor's output
-  parameter changes put a VST3 param on the priority path CLAP's events
-  use (see "Automation"); since V8 parameters show their step counts,
-  lists, units and value texts, and a `kIsBypass` param is the effect
-  slot's Bypass (see "Plugin hosting" and "Filters & Effects"). State
-  save/load (the plan's own step 4) has landed since: component and
-  controller state round-trip through `Vst3SavedState` on project
-  save/load. `plans/20260920.Vst3Gui.md` has the full design. Since
-  `plans/20260924.AudioRealtimeHardening.md` step 2.15 the plugin
-  instance itself is a shared `Vst3Core` (component, processor, library)
-  held by both the audio half and `Vst3Gui`, so `getState` (project
-  save) and `getLatencySamples` run on the main thread with no audio
-  lock; `restartComponent` runs a real cycle on the suspend handshake
-  CLAP's restart uses (`vst3_host/restart.rs`, see "Plugin hosting").
 - **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
   catalogue of free plugins, installed into the user's own
   `~/.clap`/`~/.vst3` on their behalf (no root). **We link, never
