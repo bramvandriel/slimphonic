@@ -1,3 +1,4 @@
+use crate::span_edit::SnapGrid;
 use crate::time_signature::TimeSignature;
 use crate::ui::icons;
 use std::collections::HashSet;
@@ -456,7 +457,7 @@ fn draw_toolbar(
 fn handle_edit_shortcuts(
     ui: &mut egui::Ui,
     clip: &mut MidiClip,
-    beats_per_bar_f: f32,
+    meter: TimeSignature,
     now: f64,
     sounding: &mut Vec<u8>,
     release_at: &mut f64,
@@ -583,11 +584,11 @@ fn handle_edit_shortcuts(
     }
     if duplicate_pressed && !selected_notes.is_empty() {
         push_undo(notes, selected_notes, history);
-        duplicate_notes(notes, selected_notes, next_note_id, beats_per_bar_f);
+        duplicate_notes(notes, selected_notes, next_note_id, meter.bar_beats());
     }
     if quantize_pressed && !selected_notes.is_empty() {
         push_undo(notes, selected_notes, history);
-        quantize_notes(notes, selected_notes, *grid_division);
+        quantize_notes(notes, selected_notes, SnapGrid::new(*grid_division, meter));
     }
     if glue_pressed && !selected_notes.is_empty() {
         push_undo(notes, selected_notes, history);
@@ -681,6 +682,7 @@ struct LoopRulerCtx<'a> {
     loop_start: &'a mut f32,
     loop_end: &'a mut f32,
     grid_division: u32,
+    meter: TimeSignature,
     snap_enabled: bool,
 }
 
@@ -762,6 +764,7 @@ fn draw_loop_ruler(
         loop_start,
         loop_end,
         grid_division,
+        meter,
         snap_enabled,
     } = ctx;
     let ruler_height = 14.0_f32;
@@ -778,7 +781,8 @@ fn draw_loop_ruler(
     let loop_color = crate::theme::palette().loop_point;
     let start_color = loop_start_color(loop_color);
     let effective_snap = snap_enabled && !ui.input(|i| i.modifiers.alt);
-    let snapped = |beat: f32| crate::span_edit::snap(beat, grid_division, effective_snap).max(0.0);
+    let grid = SnapGrid::new(grid_division, meter);
+    let snapped = |beat: f32| crate::span_edit::snap(beat, grid, effective_snap).max(0.0);
     let before = (*loop_start, *loop_end);
     let mut drag_started = false;
 
@@ -1325,7 +1329,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 let effective_snap = *snap_enabled && !ui.input(|i| i.modifiers.alt);
                 let snap_or_raw = |beat: f32| {
                     if effective_snap {
-                        snap(beat, *grid_division)
+                        snap(beat, SnapGrid::new(*grid_division, meter))
                     } else {
                         beat
                     }
@@ -1342,7 +1346,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                             anchor_id,
                             edge,
                             delta_beats,
-                            *grid_division,
+                            SnapGrid::new(*grid_division, meter),
                             effective_snap,
                         );
                         for (id, new_start, new_length) in resolved {
@@ -1514,7 +1518,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     // (with the last-used length and velocity). The undo snapshot is taken
     // first, so one Undo restores the selection too.
     if let Some(pos) = empty_space_click {
-        let beat = snap(view.x_to_beat(grid_rect, pos.x), *grid_division);
+        let beat = snap(
+            view.x_to_beat(grid_rect, pos.x),
+            SnapGrid::new(*grid_division, meter),
+        );
         let note = y_to_note(pos.y);
         push_undo(notes, selected_notes, history);
         selected_notes.clear();
@@ -1823,7 +1830,8 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             let empty_instances = Vec::new();
             let instances = lane.map(|l| &l.instances).unwrap_or(&empty_instances);
             let effective_snap = *snap_enabled && !ui.input(|i| i.modifiers.alt);
-            let snap_step = effective_snap.then(|| (*grid_division).max(1));
+            // Points snap in clip content beats, bars from content 0.
+            let lane_grid = SnapGrid::new(*grid_division, meter);
 
             crate::ui::tracks::draw_automation_instances(
                 &lane_painter,
@@ -1970,7 +1978,14 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                         pos,
                     ) {
                         match crate::ui::tracks::classify_automation_double_click(
-                            clip, &map, pos, snap_step,
+                            clip,
+                            &map,
+                            pos,
+                            crate::ui::tracks::automation_point_snap(
+                                lane_grid,
+                                effective_snap,
+                                inst,
+                            ),
                         ) {
                             crate::ui::tracks::AutomationDoubleClickOutcome::AddPoint {
                                 time_beats,
@@ -2070,7 +2085,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                                 );
                                 let value = crate::ui::automation_ui::snap_value(
                                     map.y_to_value(pos.y),
-                                    snap_step.is_some(),
+                                    effective_snap,
                                 );
                                 result.automation_point_edit = Some(if value_only {
                                     crate::ui::tracks::AutomationPointEdit::MoveValueOnly {
@@ -2083,7 +2098,11 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                                 } else {
                                     let time_beats = crate::ui::automation_ui::snap_time(
                                         map.x_to_beat(pos.x),
-                                        snap_step,
+                                        crate::ui::tracks::automation_point_snap(
+                                            lane_grid,
+                                            effective_snap,
+                                            inst,
+                                        ),
                                     );
                                     crate::ui::tracks::AutomationPointEdit::Move {
                                         clip_id: inst.clip_id,
@@ -2209,7 +2228,7 @@ pub fn draw_panel(
     handle_edit_shortcuts(
         ui,
         clip,
-        beats_per_bar_f,
+        meter,
         now,
         &mut sounding,
         &mut release_at,
@@ -2304,6 +2323,7 @@ pub fn draw_panel(
             loop_start,
             loop_end,
             grid_division: *grid_division,
+            meter,
             snap_enabled: *snap_enabled,
         },
     );

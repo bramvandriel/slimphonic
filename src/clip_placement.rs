@@ -117,14 +117,14 @@ impl InstanceDragState {
 pub(crate) fn resize_left_result(
     state: &InstanceDragState,
     delta_beats: f32,
-    grid_division: u32,
+    grid: crate::span_edit::SnapGrid,
     snap_enabled: bool,
 ) -> (f32, f32, f32) {
     let (new_start, _) = crate::span_edit::resize_left(
         state.orig_start_beat,
         state.orig_length,
         delta_beats,
-        grid_division,
+        grid,
         snap_enabled,
     );
     // The trim can't go below zero: a clip can't uncover audio before its
@@ -143,7 +143,7 @@ pub(crate) fn resize_left_result(
 pub(crate) fn resize_right_result(
     state: &InstanceDragState,
     delta_beats: f32,
-    grid_division: u32,
+    grid: crate::span_edit::SnapGrid,
     snap_enabled: bool,
     max_length: f32,
 ) -> f32 {
@@ -151,7 +151,7 @@ pub(crate) fn resize_right_result(
         state.orig_start_beat,
         state.orig_length,
         delta_beats,
-        grid_division,
+        grid,
         snap_enabled,
         max_length,
     )
@@ -165,7 +165,7 @@ pub(crate) fn apply_resize<T: PlacedClip>(
     instances: &mut [T],
     state: &InstanceDragState,
     delta_beats: f32,
-    grid_division: u32,
+    grid: crate::span_edit::SnapGrid,
     snap_enabled: bool,
 ) {
     let Some(inst) = instances.iter_mut().find(|c| c.id() == state.instance_id) else {
@@ -174,15 +174,13 @@ pub(crate) fn apply_resize<T: PlacedClip>(
     let p = inst.placement_mut();
     match state.kind {
         InstanceDragKind::ResizeLeft => {
-            let (start, trim, length) =
-                resize_left_result(state, delta_beats, grid_division, snap_enabled);
+            let (start, trim, length) = resize_left_result(state, delta_beats, grid, snap_enabled);
             p.start_beat = start;
             p.trim_start = trim;
             p.length = PlacementLength::Pinned(length);
         }
         InstanceDragKind::ResizeRight => {
-            let length =
-                resize_right_result(state, delta_beats, grid_division, snap_enabled, f32::MAX);
+            let length = resize_right_result(state, delta_beats, grid, snap_enabled, f32::MAX);
             p.length = PlacementLength::Pinned(length);
         }
     }
@@ -215,6 +213,25 @@ mod placement_tests {
 
     // resize_left_result / resize_right_result: the pure arithmetic.
 
+    /// A 4/4 grid of `division` steps per quarter.
+    fn g(division: u32) -> crate::span_edit::SnapGrid {
+        crate::span_edit::SnapGrid::new(division, crate::time_signature::TimeSignature::COMMON)
+    }
+
+    /// Trims snap in song beats to the meter's bars too: in 7/8 on a
+    /// quarter grid both edges reach the 3.5 bar line, unclamped.
+    #[test]
+    fn clip_edges_reach_a_seven_eight_bar_line() {
+        let grid =
+            crate::span_edit::SnapGrid::new(1, crate::time_signature::TimeSignature::new(7, 8));
+        let s = state(InstanceDragKind::ResizeRight, 3.0, 0.0, 2.0);
+        assert_eq!(resize_right_result(&s, -1.4, grid, true, f32::MAX), 0.5);
+        let s = state(InstanceDragKind::ResizeLeft, 2.0, 1.0, 2.0);
+        assert_eq!(resize_left_result(&s, 1.6, grid, true), (3.5, 2.5, 0.5));
+        let s = state(InstanceDragKind::ResizeLeft, 2.0, 1.0, 2.0);
+        assert_eq!(resize_left_result(&s, 1.4, grid, true), (3.5, 2.5, 0.5));
+    }
+
     fn state(kind: InstanceDragKind, start: f32, trim: f32, length: f32) -> InstanceDragState {
         InstanceDragState {
             instance_id: 1,
@@ -230,41 +247,41 @@ mod placement_tests {
     #[test]
     fn alt_lets_a_clip_go_below_one_grid_division() {
         let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 1.0);
-        let len = resize_right_result(&s, -0.9, 4, false, f32::MAX);
+        let len = resize_right_result(&s, -0.9, g(4), false, f32::MAX);
         assert!((len - 0.1).abs() < 1e-6, "right edge: {len}");
         let s = state(InstanceDragKind::ResizeLeft, 0.0, 0.0, 1.0);
-        let (start, _, len) = resize_left_result(&s, 0.9, 4, false);
+        let (start, _, len) = resize_left_result(&s, 0.9, g(4), false);
         assert!(
             (start - 0.9).abs() < 1e-6 && (len - 0.1).abs() < 1e-6,
             "left edge: {start}, {len}"
         );
         // Snapping on, one grid division is still the floor.
         let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 1.0);
-        assert_eq!(resize_right_result(&s, -0.9, 4, true, f32::MAX), 0.25);
+        assert_eq!(resize_right_result(&s, -0.9, g(4), true, f32::MAX), 0.25);
     }
 
     #[test]
     fn resize_right_extends_length_by_the_dragged_delta() {
         let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 4.0);
-        assert_eq!(resize_right_result(&s, 3.0, 2, true, f32::MAX), 7.0);
+        assert_eq!(resize_right_result(&s, 3.0, g(2), true, f32::MAX), 7.0);
     }
 
     #[test]
     fn resize_right_extend_is_capped_at_max_length_without_a_loop() {
         let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 4.0);
-        assert_eq!(resize_right_result(&s, 100.0, 2, true, 4.0), 4.0);
+        assert_eq!(resize_right_result(&s, 100.0, g(2), true, 4.0), 4.0);
     }
 
     #[test]
     fn resize_right_shrink_is_not_capped_by_max_length() {
         let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 4.0);
-        assert_eq!(resize_right_result(&s, -2.0, 2, true, 4.0), 2.0);
+        assert_eq!(resize_right_result(&s, -2.0, g(2), true, 4.0), 2.0);
     }
 
     #[test]
     fn resize_left_moves_start_and_trim_together_and_shrinks_length() {
         let s = state(InstanceDragKind::ResizeLeft, 2.0, 0.0, 4.0);
-        let (start, trim, length) = resize_left_result(&s, 1.0, 2, true);
+        let (start, trim, length) = resize_left_result(&s, 1.0, g(2), true);
         assert_eq!((start, trim, length), (3.0, 1.0, 3.0));
     }
 
@@ -273,7 +290,7 @@ mod placement_tests {
         // A sample shorter than one grid division: `min_len` must cap at
         // `max_length`, not sit above it.
         let s = state(InstanceDragKind::ResizeRight, 0.0, 0.0, 0.4);
-        let len = resize_right_result(&s, 5.0, 2, true, 0.4027_9168);
+        let len = resize_right_result(&s, 5.0, g(2), true, 0.4027_9168);
         assert!(len <= 0.41 && len > 0.0);
     }
 
@@ -302,10 +319,10 @@ mod placement_tests {
             placement: Placement::at(2.0),
         }];
         let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeRight, 4.0);
-        apply_resize(&mut list, &s, 2.0, 2, true);
+        apply_resize(&mut list, &s, 2.0, g(2), true);
         assert_eq!(list[0].placement.length, PlacementLength::Pinned(6.0));
         let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeLeft, 4.0);
-        apply_resize(&mut list, &s, 1.0, 2, true);
+        apply_resize(&mut list, &s, 1.0, g(2), true);
         assert_eq!(list[0].placement.start_beat, 3.0);
         assert_eq!(list[0].placement.trim_start, 1.0);
         assert_eq!(list[0].placement.length, PlacementLength::Pinned(5.0));

@@ -239,8 +239,8 @@ fn draw_automation_clip_editor(
     });
     ui.separator();
     // Alt bypasses snapping for one drag, as in the piano roll.
-    let snap_step =
-        (*snap_enabled && !ui.input(|i| i.modifiers.alt)).then(|| clip.grid_division.max(1));
+    let snap = (*snap_enabled && !ui.input(|i| i.modifiers.alt))
+        .then(|| editor_snap_grid(clip.grid_division));
 
     let total_bars = (clip.length_beats / 4.0).max(1.0) + OVERSCROLL_BARS;
     let beats_per_bar = 4.0; // an automation clip has no time signature of its own to snap to
@@ -358,7 +358,7 @@ fn draw_automation_clip_editor(
         paint_curve(painter, &clip.points, &beat_to_x, &value_to_y);
 
         handle_point_and_curve_interaction(
-            ui, grid_rect, &view, clip, snap_step, value_to_y, y_to_value,
+            ui, grid_rect, &view, clip, snap, value_to_y, y_to_value,
         );
     });
     renamed
@@ -390,9 +390,19 @@ pub(crate) fn paint_curve(
     }
 }
 
+/// What the automation editor snaps to: its own grid division, with
+/// 4/4 bars from the clip's start, since an automation clip has no meter
+/// of its own (its editor draws a 4/4 grid whatever the project's is).
+fn editor_snap_grid(division: u32) -> crate::span_edit::SnapGrid {
+    crate::span_edit::SnapGrid::new(
+        division.max(1),
+        crate::time_signature::TimeSignature::COMMON,
+    )
+}
+
 /// The automation editor's grid gestures: `edit_curve_points` under the
-/// clip's own rules. `snap_step` is the grid division to snap a point's
-/// time to, `None` with snapping off (or Alt held). Every edit snapshots
+/// clip's own rules. `snap` is the grid to snap a point's time to,
+/// `None` with snapping off (or Alt held). Every edit snapshots
 /// the point list onto `clip.history` first: a click or double-click
 /// before it acts, a drag on its first frame.
 fn handle_point_and_curve_interaction(
@@ -400,7 +410,7 @@ fn handle_point_and_curve_interaction(
     grid_rect: egui::Rect,
     view: &TimelineView,
     clip: &mut AutomationLibraryClip,
-    snap_step: Option<u32>,
+    snap: Option<crate::span_edit::SnapGrid>,
     value_to_y: impl Fn(f32) -> f32,
     y_to_value: impl Fn(f32) -> f32,
 ) {
@@ -417,7 +427,7 @@ fn handle_point_and_curve_interaction(
         time_range: (0.0, clip.length_beats),
         end_times: EndPointTimes::LastFree,
         max_points: None,
-        snap_step,
+        snap,
         min_time_gap: 0.01,
         linked_end_values: false,
         new_point_id: clip.next_point_id,
@@ -471,9 +481,9 @@ pub(crate) struct CurveEditRules {
     pub(crate) end_times: EndPointTimes,
     /// A double-click add is refused once the curve holds this many.
     pub(crate) max_points: Option<usize>,
-    /// The grid division a time snaps to (values then snap to the value
-    /// grid too); `None` for no snapping.
-    pub(crate) snap_step: Option<u32>,
+    /// The grid a time snaps to, in curve time (values then snap to the
+    /// value grid too); `None` for no snapping.
+    pub(crate) snap: Option<crate::span_edit::SnapGrid>,
     /// The closest a dragged point may come to a neighbor, in curve time.
     pub(crate) min_time_gap: f32,
     /// Dragging either end point moves the other end's value with it: a
@@ -576,7 +586,7 @@ fn edit_curve_points_with(
         let click = response
             .interact_pointer_pos()
             .filter(|_| response.clicked())
-            .map(|pos| curve_click_target(points, mapping, rules.snap_step, pos))
+            .map(|pos| curve_click_target(points, mapping, rules.snap, pos))
             .map_or(ListClick::None, |target| {
                 list_click(ui, id.with(target), response)
             });
@@ -589,9 +599,9 @@ fn edit_curve_points_with(
                     curve_distance(points, &time_to_x, &value_to_y, pos) <= LINE_HIT_DISTANCE;
                 if near_line && !near_point {
                     before_edit(points);
-                    let time = snap_time((mapping.x_to_time)(pos.x), rules.snap_step)
+                    let time = snap_time((mapping.x_to_time)(pos.x), rules.snap)
                         .clamp(rules.time_range.0, rules.time_range.1);
-                    let value = snap_value((mapping.y_to_value)(pos.y), rules.snap_step.is_some());
+                    let value = snap_value((mapping.y_to_value)(pos.y), rules.snap.is_some());
                     insert_curve_point(points, rules.new_point_id, time, value);
                     return index_of(points, rules.new_point_id)
                         .map(|index| CurveEdit::Inserted { index });
@@ -620,8 +630,8 @@ fn edit_curve_points_with(
     if let Some(point_id) = grabbed_point {
         if response.dragged_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
-                let time = snap_time((mapping.x_to_time)(pos.x), rules.snap_step);
-                let value = snap_value((mapping.y_to_value)(pos.y), rules.snap_step.is_some());
+                let time = snap_time((mapping.x_to_time)(pos.x), rules.snap);
+                let value = snap_value((mapping.y_to_value)(pos.y), rules.snap.is_some());
                 let pin_last = rules.end_times == EndPointTimes::Pinned;
                 move_curve_point(points, point_id, time, value, rules.min_time_gap, pin_last);
                 let index = index_of(points, point_id)?;
@@ -673,7 +683,7 @@ fn edit_curve_points_with(
 enum CurveClickTarget {
     /// The point under the click, by index.
     Point(usize),
-    /// A grid cell in time (`snap_step` divisions per beat).
+    /// A grid cell in time (the snap grid's divisions per beat).
     Cell(i64),
     /// With no grid, a screen cell twice the point hit radius wide.
     ScreenCell(i64),
@@ -682,7 +692,7 @@ enum CurveClickTarget {
 fn curve_click_target(
     points: &[AutomationPoint],
     mapping: &CurveMapping,
-    snap_step: Option<u32>,
+    snap: Option<crate::span_edit::SnapGrid>,
     pos: egui::Pos2,
 ) -> CurveClickTarget {
     let (time_to_x, value_to_y) = (mapping.time_to_x, mapping.value_to_y);
@@ -691,10 +701,10 @@ fn curve_click_target(
             return CurveClickTarget::Point(index);
         }
     }
-    match snap_step {
-        Some(division) => {
+    match snap {
+        Some(grid) => {
             let time = (mapping.x_to_time)(pos.x);
-            CurveClickTarget::Cell((time * division.max(1) as f32).floor() as i64)
+            CurveClickTarget::Cell((time * grid.division.max(1) as f32).floor() as i64)
         }
         None => CurveClickTarget::ScreenCell((pos.x / (2.0 * POINT_HIT_RADIUS)).floor() as i64),
     }
@@ -851,12 +861,13 @@ pub(crate) fn snap_value(value: f32, snapping: bool) -> f32 {
     ((value / step).round() * step).clamp(0.0, 100.0)
 }
 
-/// A point's time on the snap grid, if there is one. Shared with the
-/// lane's own time snap (against `SlimphonicApp::grid_division` instead
-/// of the editor's own).
-pub(crate) fn snap_time(time_beats: f32, snap_step: Option<u32>) -> f32 {
-    match snap_step {
-        Some(division) => crate::span_edit::snap(time_beats, division, true),
+/// A point's time on the snap grid (grid and bar lines), if there is
+/// one. Shared with the lanes' own time snap (the main grid and meter
+/// seen from the placed clip, `ui::tracks::automation_point_snap`,
+/// instead of the editor's own 4/4 grid).
+pub(crate) fn snap_time(time_beats: f32, snap: Option<crate::span_edit::SnapGrid>) -> f32 {
+    match snap {
+        Some(grid) => crate::span_edit::snap(time_beats, grid, true),
         None => time_beats,
     }
 }
@@ -1110,6 +1121,23 @@ mod tests {
             value,
             tension: 0.0,
         }
+    }
+
+    /// The editor snaps on its own 4/4 grid: with a quarter grid a point
+    /// near 3.5 goes to 3 or 4 whatever the project's meter, exactly as
+    /// the plain grid always did.
+    #[test]
+    fn the_editor_snaps_on_a_four_four_grid() {
+        for division in [1, 2, 3, 4, 8, 16] {
+            let grid = editor_snap_grid(division);
+            assert_eq!(grid.meter, crate::time_signature::TimeSignature::COMMON);
+            for i in 0..2000 {
+                let t = i as f32 * 0.0173;
+                let step = 1.0 / division as f32;
+                assert_eq!(snap_time(t, Some(grid)), (t / step).round() * step);
+            }
+        }
+        assert_eq!(snap_time(3.45, Some(editor_snap_grid(1))), 3.0);
     }
 
     fn grid() -> (TimelineView, egui::Rect) {
@@ -1596,7 +1624,7 @@ mod tests {
                             rect,
                             &view,
                             &mut clip,
-                            Some(4),
+                            Some(editor_snap_grid(4)),
                             value_to_y,
                             y_to_value,
                         );

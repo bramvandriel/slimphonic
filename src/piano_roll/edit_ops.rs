@@ -5,15 +5,16 @@ use std::collections::HashSet;
 
 use super::{HIGH_NOTE, LOW_NOTE};
 use crate::midi_clip::MidiNote;
-use crate::span_edit;
+use crate::span_edit::{self, SnapGrid};
 
 /// `beat` on the grid, never before the clip's start.
-pub(super) fn snap(beat: f32, grid_division: u32) -> f32 {
-    span_edit::snap(beat, grid_division, true).max(0.0)
+pub(super) fn snap(beat: f32, grid: SnapGrid) -> f32 {
+    span_edit::snap(beat, grid, true).max(0.0)
 }
 
 /// Pure resize math for a note's left edge: the start moves, the end
-/// stays fixed. Floored at one grid division while snapped, else at
+/// stays fixed. Floored at one grid division (or the nearer snap point,
+/// `span_edit::min_length_to`) while snapped, else at
 /// `span_edit::MIN_UNSNAPPED_SPAN` ("Alt should let me drag without
 /// grid lock"). Returns `(start_beat, length_beats)`; testable without
 /// a pointer.
@@ -21,14 +22,14 @@ pub(super) fn resize_note_left_result(
     orig_start_beat: f32,
     orig_length_beats: f32,
     delta_beats: f32,
-    grid_division: u32,
+    grid: SnapGrid,
     snap_enabled: bool,
 ) -> (f32, f32) {
     span_edit::resize_left(
         orig_start_beat,
         orig_length_beats,
         delta_beats,
-        grid_division,
+        grid,
         snap_enabled,
     )
 }
@@ -42,14 +43,21 @@ pub(super) fn resize_selection_result(
     anchor_id: u64,
     edge: ResizeEdge,
     delta_beats: f32,
-    grid_division: u32,
+    grid: SnapGrid,
     snap_enabled: bool,
 ) -> Vec<(u64, f32, f32)> {
     let Some(&(_, anchor_start, anchor_length)) = notes.iter().find(|&&(id, _, _)| id == anchor_id)
     else {
         return notes.to_vec();
     };
-    let floor = span_edit::min_span(grid_division, snap_enabled);
+    // One division, or less where the anchor's moving edge reaches a bar
+    // line that falls between grid lines (7/8 on a quarter grid).
+    let floor = match edge {
+        ResizeEdge::Right => span_edit::min_length_from(anchor_start, grid, snap_enabled),
+        ResizeEdge::Left => {
+            span_edit::min_length_to(anchor_start + anchor_length, grid, snap_enabled)
+        }
+    };
     let min_orig_length = notes
         .iter()
         .map(|&(_, _, len)| len)
@@ -62,7 +70,7 @@ pub(super) fn resize_selection_result(
             // The end snaps to the grid, as a clip's does.
             let anchor_end = anchor_start + anchor_length + delta_beats;
             let anchor_desired_length =
-                span_edit::snap(anchor_end, grid_division, snap_enabled) - anchor_start;
+                span_edit::snap(anchor_end, grid, snap_enabled) - anchor_start;
             let resolved_delta =
                 (anchor_desired_length - anchor_length).max(floor - min_orig_length);
             notes
@@ -76,7 +84,7 @@ pub(super) fn resize_selection_result(
                 anchor_start,
                 anchor_length,
                 delta_beats,
-                grid_division,
+                grid,
                 snap_enabled,
             );
             let resolved_delta = (anchor_new_start - anchor_start).min(min_orig_length - floor);
@@ -102,10 +110,10 @@ pub(super) enum ResizeEdge {
 
 /// Alt+Q: snaps every selected note's start to the nearest grid line,
 /// leaving its length and pitch alone.
-pub(super) fn quantize_notes(notes: &mut [MidiNote], selected: &HashSet<u64>, grid_division: u32) {
+pub(super) fn quantize_notes(notes: &mut [MidiNote], selected: &HashSet<u64>, grid: SnapGrid) {
     for n in notes.iter_mut() {
         if selected.contains(&n.id) {
-            n.start_beat = snap(n.start_beat, grid_division);
+            n.start_beat = snap(n.start_beat, grid);
         }
     }
 }
@@ -320,6 +328,37 @@ pub(super) fn duplicate_notes(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::time_signature::TimeSignature;
+
+    /// A 4/4 grid of `division` steps per quarter.
+    fn g(division: u32) -> SnapGrid {
+        SnapGrid::new(division, TimeSignature::COMMON)
+    }
+
+    /// Notes snap in clip content beats with the clip's meter: in a 7/8
+    /// clip on a quarter grid the 3.5 bar line catches a moved start, a
+    /// quantize and both resize edges, unclamped by the one-division floor.
+    #[test]
+    fn notes_in_a_seven_eight_clip_snap_to_its_bars() {
+        let grid = SnapGrid::new(1, TimeSignature::new(7, 8));
+        assert_eq!(snap(3.4, grid), 3.5);
+        assert_eq!(snap(6.8, grid), 7.0);
+        assert_eq!(snap(10.4, grid), 10.5);
+        let mut notes = vec![MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 3.6,
+            length_beats: 1.0,
+            velocity: 100,
+        }];
+        quantize_notes(&mut notes, &HashSet::from([1]), grid);
+        assert_eq!(notes[0].start_beat, 3.5);
+        let right =
+            resize_selection_result(&[(1, 3.0, 1.0)], 1, ResizeEdge::Right, -0.4, grid, true);
+        assert_eq!(right, [(1, 3.0, 0.5)]);
+        let left = resize_selection_result(&[(1, 3.0, 1.0)], 1, ResizeEdge::Left, 0.4, grid, true);
+        assert_eq!(left, [(1, 3.5, 0.5)]);
+    }
 
     /// A note's right edge snaps its end to the grid, like a clip's: an
     /// off-grid note dragged longer ends on a grid line, not a grid
@@ -327,7 +366,7 @@ pub(super) mod tests {
     #[test]
     fn a_note_right_edge_snaps_its_end_to_the_grid() {
         let notes = [(1, 0.1, 1.0)];
-        let out = resize_selection_result(&notes, 1, ResizeEdge::Right, 0.5, 4, true);
+        let out = resize_selection_result(&notes, 1, ResizeEdge::Right, 0.5, g(4), true);
         let (_, start, length) = out[0];
         assert!(
             ((start + length) - 1.5).abs() < 1e-6,
@@ -335,7 +374,7 @@ pub(super) mod tests {
             start + length
         );
         // Snapping off, the end follows the pointer.
-        let out = resize_selection_result(&notes, 1, ResizeEdge::Right, 0.53, 4, false);
+        let out = resize_selection_result(&notes, 1, ResizeEdge::Right, 0.53, g(4), false);
         assert!((out[0].2 - 1.53).abs() < 1e-6);
     }
 
@@ -383,7 +422,7 @@ pub(super) mod tests {
 
     #[test]
     fn resize_left_moves_start_later_and_shrinks_length_keeping_the_end_fixed() {
-        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, 1.0, 2, true);
+        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, 1.0, g(2), true);
         assert_eq!(new_start, 3.0, "dragging right should move the start later");
         assert_eq!(
             new_length, 3.0,
@@ -393,14 +432,14 @@ pub(super) mod tests {
 
     #[test]
     fn resize_left_dragging_left_extends_the_note_earlier() {
-        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, -1.0, 2, true);
+        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, -1.0, g(2), true);
         assert_eq!(new_start, 1.0);
         assert_eq!(new_length, 5.0);
     }
 
     #[test]
     fn resize_left_cannot_push_the_start_before_zero() {
-        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, -10.0, 2, true);
+        let (new_start, new_length) = resize_note_left_result(2.0, 4.0, -10.0, g(2), true);
         assert_eq!(
             new_start, 0.0,
             "a note can't start before the clip's own beat 0"
@@ -414,7 +453,7 @@ pub(super) mod tests {
     #[test]
     fn resize_left_cannot_shrink_the_note_below_one_grid_division() {
         // 1/2-beat grid (division 2) -> minimum length 0.5 beats.
-        let (new_start, new_length) = resize_note_left_result(0.0, 4.0, 100.0, 2, true);
+        let (new_start, new_length) = resize_note_left_result(0.0, 4.0, 100.0, g(2), true);
         assert_eq!(new_length, 0.5);
         assert_eq!(new_start, 3.5);
     }
@@ -423,7 +462,7 @@ pub(super) mod tests {
     fn resize_left_does_not_panic_when_orig_length_is_already_below_a_grid_division() {
         // `clamp` with max below min panics; a note has no ceiling on the
         // grow side, so just confirm no panic and a fixed end.
-        let (new_start, new_length) = resize_note_left_result(2.0, 0.3, -5.0, 2, true);
+        let (new_start, new_length) = resize_note_left_result(2.0, 0.3, -5.0, g(2), true);
         assert_eq!(
             new_start + new_length,
             2.3,
@@ -433,7 +472,7 @@ pub(super) mod tests {
 
     #[test]
     fn resize_left_ignores_snapping_when_disabled() {
-        let (new_start, _) = resize_note_left_result(2.0, 4.0, 1.13, 2, false);
+        let (new_start, _) = resize_note_left_result(2.0, 4.0, 1.13, g(2), false);
         assert_eq!(
             new_start, 3.13,
             "raw, unsnapped delta when snap_enabled is false (Alt held)"
@@ -444,7 +483,7 @@ pub(super) mod tests {
     /// floor used to stay at the grid division.
     #[test]
     fn resize_left_can_shrink_well_below_one_grid_division_when_snapping_is_disabled() {
-        let (_, new_length) = resize_note_left_result(0.0, 4.0, 3.99, 2, false);
+        let (_, new_length) = resize_note_left_result(0.0, 4.0, 3.99, g(2), false);
         assert!(new_length < 0.02, "expected Alt-held resize to shrink far below the 0.5-beat grid floor, got length {new_length}");
         assert!(
             new_length >= span_edit::MIN_UNSNAPPED_SPAN,
@@ -459,7 +498,7 @@ pub(super) mod tests {
     fn resize_selection_right_edge_shortens_every_selected_note_by_the_same_amount() {
         // The anchor shortened by 1.0 shortens the other note by 1.0.
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 6.0)];
-        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, 1, true);
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, g(1), true);
         let get = |id: u64| {
             result
                 .iter()
@@ -484,7 +523,7 @@ pub(super) mod tests {
         // The shortest note (0.5) already sits at the floor, so nothing
         // may shrink.
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
-        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -3.9, 2, true);
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -3.9, g(2), true);
         let get = |id: u64| {
             result
                 .iter()
@@ -504,7 +543,7 @@ pub(super) mod tests {
     fn resize_selection_right_edge_lengthening_is_never_clamped() {
         // Growing has no floor.
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
-        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, 2.0, 1, true);
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, 2.0, g(1), true);
         let get = |id: u64| {
             result
                 .iter()
@@ -520,7 +559,7 @@ pub(super) mod tests {
     fn resize_selection_left_edge_shifts_every_selected_notes_start_by_the_same_amount_keeping_each_ends_fixed(
     ) {
         let notes = [(1u64, 2.0f32, 4.0f32), (2u64, 10.0, 6.0)];
-        let result = resize_selection_result(&notes, 1, ResizeEdge::Left, 1.0, 1, true);
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Left, 1.0, g(1), true);
         let get = |id: u64| {
             result
                 .iter()
@@ -543,7 +582,7 @@ pub(super) mod tests {
     #[test]
     fn resize_selection_left_edge_clamps_the_shared_delta_to_the_shortest_notes_own_floor() {
         let notes = [(1u64, 0.0f32, 4.0f32), (2u64, 10.0, 0.5)];
-        let result = resize_selection_result(&notes, 1, ResizeEdge::Left, 3.9, 2, true);
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Left, 3.9, g(2), true);
         let get = |id: u64| {
             result
                 .iter()
@@ -562,7 +601,7 @@ pub(super) mod tests {
     fn resize_selection_a_lone_note_not_part_of_a_bigger_selection_behaves_exactly_as_before() {
         // A single note must match plain single-note resize.
         let notes = [(1u64, 0.0f32, 4.0f32)];
-        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, 1, true);
+        let result = resize_selection_result(&notes, 1, ResizeEdge::Right, -1.0, g(1), true);
         assert_eq!(result, vec![(1, 0.0, 3.0)]);
     }
 
@@ -570,7 +609,7 @@ pub(super) mod tests {
     fn quantize_snaps_only_selected_notes() {
         let mut notes = vec![note(1, 60, 0.37, 1.0), note(2, 62, 1.4, 1.0)];
         let selected: HashSet<u64> = [1].into_iter().collect();
-        quantize_notes(&mut notes, &selected, 2); // 1/2-beat grid
+        quantize_notes(&mut notes, &selected, g(2)); // 1/2-beat grid
         assert_eq!(notes[0].start_beat, 0.5);
         assert_eq!(notes[1].start_beat, 1.4); // untouched — not selected
     }

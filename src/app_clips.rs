@@ -311,7 +311,7 @@ impl SlimphonicApp {
     /// Stamps another placement of `clip` on a track's lane at `beat`
     /// (snapped unless `snap` is false); the clip stays loaded.
     pub(crate) fn place_clip(&mut self, track_idx: usize, clip: ClipRef, beat: f32, snap: bool) {
-        let start = crate::span_edit::snap(beat.max(0.0), self.grid_division, snap);
+        let start = crate::span_edit::snap(beat.max(0.0), self.snap_grid(), snap);
         match clip {
             ClipRef::Midi(id) => self.create_midi_instance(track_idx, id, start),
             ClipRef::Sample(id) => {
@@ -444,7 +444,7 @@ impl SlimphonicApp {
     ) {
         self.push_app_undo();
         let new_start_beat =
-            crate::span_edit::snap(new_start_beat.max(0.0), self.grid_division, snap);
+            crate::span_edit::snap(new_start_beat.max(0.0), self.snap_grid(), snap);
         if source_idx == target_idx {
             if let Some(track) = self.tracks.get_mut(source_idx) {
                 if let Some(inst) = list(track).iter_mut().find(|c| c.id() == instance_id) {
@@ -560,6 +560,32 @@ mod clip_kind_dispatch_tests {
             assert!(libs.name(expected).is_some_and(|n| !n.is_empty()));
         }
         let _ = std::fs::remove_file(path);
+    }
+
+    /// The Tracks pane snaps in song beats with the project's meter: in
+    /// 7/8 on a quarter grid a placed or moved clip catches the 3.5-beat
+    /// bar lines, and in 4/4 it is the plain grid.
+    #[test]
+    fn placing_and_moving_a_clip_snaps_to_seven_eight_bars() {
+        let mut app = app();
+        app.time_sig_num = 7;
+        app.time_sig_den = 8;
+        app.grid_division = 1;
+        let track = app.add_track_with_name("Keys".into());
+        let midi_id = app.create_midi_clip(Some(track));
+        app.place_clip(track, ClipRef::Midi(midi_id), 3.4, true);
+        let inst = &app.tracks[track].midi_instances[0];
+        assert_eq!(inst.start_beat, 3.5);
+        let inst_id = inst.id;
+        app.move_midi_instance(track, inst_id, track, 10.6, true);
+        assert_eq!(app.tracks[track].midi_instances[0].start_beat, 10.5);
+        app.move_midi_instance(track, inst_id, track, 9.2, true);
+        assert_eq!(app.tracks[track].midi_instances[0].start_beat, 9.0);
+        // 4/4: the bar candidate never applies, the old grid result stands.
+        app.time_sig_num = 4;
+        app.time_sig_den = 4;
+        app.move_midi_instance(track, inst_id, track, 3.4, true);
+        assert_eq!(app.tracks[track].midi_instances[0].start_beat, 3.0);
     }
 
     /// Stamp, Ctrl+drag duplicate and remove each go through one

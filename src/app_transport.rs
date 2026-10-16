@@ -16,6 +16,12 @@ impl SlimphonicApp {
         self.time_sig().bar_beats()
     }
 
+    /// What the Tracks pane snaps to: the main grid plus the meter's
+    /// bars, in song beats (`span_edit::SnapGrid`).
+    pub(crate) fn snap_grid(&self) -> crate::span_edit::SnapGrid {
+        crate::span_edit::SnapGrid::new(self.grid_division, self.time_sig())
+    }
+
     /// Rounds `beat` down to the start of its bar, regardless of the snap
     /// grid; used when placing a new MIDI clip.
     pub(crate) fn floor_to_bar(&self, beat: f32) -> f32 {

@@ -1150,6 +1150,19 @@ fn group_menu_entries(
     picked
 }
 
+/// How a placed automation clip's points snap, `None` while not snapping:
+/// `grid` (the lane's own frame: song beats on the Tracks pane, clip
+/// content beats in the piano roll) seen from where the clip's content
+/// time 0 sits, so a point lands on the lane's grid and bars rather than
+/// on lines counted from the clip's own start.
+pub(crate) fn automation_point_snap(
+    grid: crate::span_edit::SnapGrid,
+    enabled: bool,
+    inst: &crate::AutomationClipInstance,
+) -> Option<crate::span_edit::SnapGrid> {
+    enabled.then(|| grid.with_offset(inst.start_beat - inst.trim_start))
+}
+
 /// A placed automation instance's clip-local coordinate mapping: clip-
 /// relative time from `trim_start` over the effective length across the
 /// instance's own on-screen box, value 0..100 from the box's bottom to
@@ -1304,7 +1317,7 @@ pub(crate) fn classify_automation_double_click(
     clip: &automation::AutomationLibraryClip,
     map: &AutomationLaneMap,
     pos: egui::Pos2,
-    snap_step: Option<u32>,
+    snap: Option<crate::span_edit::SnapGrid>,
 ) -> AutomationDoubleClickOutcome {
     let beat_to_x = |t: f32| map.beat_to_x(t);
     let value_to_y = |v: f32| map.value_to_y(v);
@@ -1314,8 +1327,8 @@ pub(crate) fn classify_automation_double_click(
         &value_to_y,
         pos,
     ) {
-        let time_beats = super::automation_ui::snap_time(map.x_to_beat(pos.x), snap_step);
-        let value = super::automation_ui::snap_value(map.y_to_value(pos.y), snap_step.is_some());
+        let time_beats = super::automation_ui::snap_time(map.x_to_beat(pos.x), snap);
+        let value = super::automation_ui::snap_value(map.y_to_value(pos.y), snap.is_some());
         AutomationDoubleClickOutcome::AddPoint { time_beats, value }
     } else {
         AutomationDoubleClickOutcome::OpenEditor
@@ -3815,9 +3828,13 @@ mod automation_lane_tests {
         let clip_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(80.0, 40.0));
         let lane_map = AutomationLaneMap::new(clip_rect, 0.0, 8.0);
 
-        // Midway along the curve, snapped to a whole beat under `Some(1)`.
+        // Midway along the curve, snapped to a whole beat on a 4/4 grid of 1.
+        let whole_beats = Some(crate::span_edit::SnapGrid::new(
+            1,
+            crate::time_signature::TimeSignature::COMMON,
+        ));
         let mid = egui::pos2(lane_map.beat_to_x(4.1), lane_map.value_to_y(50.0));
-        match classify_automation_double_click(&clip, &lane_map, mid, Some(1)) {
+        match classify_automation_double_click(&clip, &lane_map, mid, whole_beats) {
             AutomationDoubleClickOutcome::AddPoint { time_beats, .. } => {
                 assert!(
                     (time_beats - 4.0).abs() < 1e-3,
@@ -3829,9 +3846,36 @@ mod automation_lane_tests {
 
         let on_first_point = egui::pos2(lane_map.beat_to_x(0.0), lane_map.value_to_y(0.0));
         assert!(matches!(
-            classify_automation_double_click(&clip, &lane_map, on_first_point, Some(1)),
+            classify_automation_double_click(&clip, &lane_map, on_first_point, whole_beats),
             AutomationDoubleClickOutcome::OpenEditor
         ));
+    }
+
+    /// A placed automation clip's points snap in song time: content time
+    /// `t` sits at song beat `start - trim + t`, so a clip placed off the
+    /// grid (Alt) still puts its points on the song's beats and bars.
+    #[test]
+    fn lane_points_snap_in_song_time_for_a_clip_starting_off_bar() {
+        use crate::span_edit::SnapGrid;
+        use crate::time_signature::TimeSignature;
+        let mut placement = crate::clip_placement::Placement::at(1.25);
+        placement.trim_start = 0.5;
+        let inst = AutomationClipInstance {
+            id: 1,
+            clip_id: 1,
+            placement,
+        };
+        // Content 0 is song 0.75. Content 2.3 = song 3.05 -> 3.0 = content 2.25.
+        let four = automation_point_snap(SnapGrid::new(1, TimeSignature::COMMON), true, &inst);
+        let t = crate::ui::automation_ui::snap_time(2.3, four);
+        assert!((t - 2.25).abs() < 1e-6, "{t}");
+        // In 7/8 the song's bar line at 3.5 is content 2.75.
+        let seven = automation_point_snap(SnapGrid::new(1, TimeSignature::new(7, 8)), true, &inst);
+        let t = crate::ui::automation_ui::snap_time(2.7, seven);
+        assert!((t - 2.75).abs() < 1e-6, "{t}");
+        // Snap off (or Alt): the time is left alone.
+        let off = automation_point_snap(SnapGrid::new(1, TimeSignature::COMMON), false, &inst);
+        assert_eq!(crate::ui::automation_ui::snap_time(2.3, off), 2.3);
     }
 
     /// Segment-bend gesture priority (`plans/20260919.

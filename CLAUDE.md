@@ -1290,7 +1290,17 @@ buttons, a combo, a checkbox) and `param_curve.rs` (a free-drawn curve
 stored as plugin params, the Saturation's Custom curve and the
 Wummsgeber's shape). `span_edit.rs` is the time-span editing clips and
 piano-roll notes share (snap a beat to the grid, the shortest span,
-moving one edge with the other fixed); `computer_keyboard.rs` the
+moving one edge with the other fixed). Its `SnapGrid` (division, meter,
+offset) is the one snap rule: the nearest of the grid lines and the bar
+lines (beat-unit lines only where they are grid lines), so in 7/8 on a
+division of 1 or 3 the 3.5 bar line catches, while every meter whose bars
+are grid lines (all /4, 6/8, 12/8) snaps bit for bit as a plain grid; an
+edge may stop on such a bar line closer than one division
+(`min_length_from`/`min_length_to`). Frames: song beats on the Tracks
+pane (`SlimphonicApp::snap_grid`), clip content beats in the piano roll
+(notes, quantize, loop markers), a placed automation clip's points in its
+lane's frame seen from its content 0 (`ui::tracks::automation_point_snap`),
+4/4 in the automation clip editor. `computer_keyboard.rs` the
 scale-locked computer-keyboard-as-MIDI mapping (pure lookup, driven
 from `main.rs::update()`).
 
@@ -1418,7 +1428,8 @@ and `quarters_per_bar(num, den)` = `num * 4 / den` is the one rule for a
 bar's length, 6/8 = 3, 7/8 = 3.5, 2/2 = 4; `beat_unit_quarters` the beat
 unit, `TimeSignature` both halves as one value (`SlimphonicApp::time_sig`/
 `bar_beats`), `grid_lines` every timeline's bar, beat-unit and snap lines;
-the grid, loop, song length, bar snapping, clip and generator lengths,
+the grid, snapping (`span_edit::SnapGrid`, bars always in it), loop, song
+length, bar snapping, clip and generator lengths,
 metronome, `.mid` export and both plugin transports all go through it),
 `transport_fields.rs` (`TransportInfo::musical_fields`: bar number/start, loop range, flags, playhead samples and frame clock for one block, the one source CLAP's transport event and VST3's process context read; allocation-free),
 `param_mirror.rs` (`ParamMirror`, the per-block param delivery both
@@ -2149,7 +2160,8 @@ Letters are chronological. **Done** (`plans/done/`):
   the metronome clicks every beat unit (eighths in 6/8 and 7/8, no
   dotted-quarter grouping), accent on each bar's first; the grid draws bar
   lines at true bars, beat lines at the beat unit, and the snap grid stays
-  "1/N of a quarter"; tempo stays quarters per minute. The Top menu offers 2/4,
+  "1/N of a quarter", with the bar lines always part of it since 2026-10-16
+  (`span_edit::SnapGrid`); tempo stays quarters per minute. The Top menu offers 2/4,
   3/4, 4/4, 5/4, 6/8, 7/8 and 12/8. MIDI clock and Song Position are quarter-
   based by spec and unchanged; automation clips keep their own 4/4 editor
   grid. 4/4 (and every /4 meter) is unchanged.

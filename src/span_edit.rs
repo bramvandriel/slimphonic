@@ -4,62 +4,184 @@
 //! top (`clip_placement`), notes their multi-selection fan-out
 //! (`piano_roll::edit_ops`); identity, pitch, loops and the gesture state
 //! machines stay with each kind.
+//!
+//! The one snap rule: a position snaps to the nearest of the grid lines
+//! (`1/division` of a quarter) and the bar lines of the meter. Bars are
+//! always part of the grid; beat-unit lines catch only where they are
+//! grid lines too. In every meter whose bar lines are already grid lines
+//! (all of `/4`, 6/8 and 12/8 with any division) the bar candidate is
+//! never even computed, so those snap exactly as a plain grid does; in
+//! 7/8 with a division of 1 or 3 the 3.5-quarter bar line now catches.
+
+use crate::time_signature::TimeSignature;
 
 /// The shortest a span may get with snapping off (Alt).
 pub(crate) const MIN_UNSNAPPED_SPAN: f32 = 1.0 / 128.0;
 
-/// `beat` rounded to the nearest of `grid_division` steps per beat when
-/// `enabled`, else unchanged.
-pub(crate) fn snap(beat: f32, grid_division: u32, enabled: bool) -> f32 {
+/// What a position snaps to: `division` grid lines per quarter plus the
+/// bar lines of `meter`, counted from the frame's own beat 0 shifted by
+/// `offset` (the frame position of local beat 0). The Tracks pane works
+/// in song beats (offset 0), the piano roll in clip content beats (offset
+/// 0, bars from the content start), and a placed automation clip's lane
+/// in its content time with `offset` the song beat of content 0, so its
+/// points land on the song's bars.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SnapGrid {
+    pub division: u32,
+    pub meter: TimeSignature,
+    pub offset: f32,
+}
+
+impl SnapGrid {
+    pub(crate) const fn new(division: u32, meter: TimeSignature) -> Self {
+        Self {
+            division,
+            meter,
+            offset: 0.0,
+        }
+    }
+
+    /// The same grid seen from a frame whose beat 0 sits at `offset`.
+    pub(crate) const fn with_offset(self, offset: f32) -> Self {
+        Self { offset, ..self }
+    }
+
+    /// One grid step in quarters.
+    pub(crate) fn step(self) -> f32 {
+        1.0 / self.division.max(1) as f32
+    }
+
+    /// Whether every bar line is a grid line: a bar of `num * 4 / den`
+    /// quarters is a whole number of `1/division` steps. Integer maths,
+    /// so no rounding decides it.
+    fn bars_on_grid(self) -> bool {
+        let num = self.meter.num.max(1) as u64;
+        let den = self.meter.den.max(1) as u64;
+        (num * 4 * self.division.max(1) as u64).is_multiple_of(den)
+    }
+
+    fn bar(self) -> f64 {
+        self.meter.quarters_per_bar()
+    }
+
+    /// `beat` on the nearest grid or bar line.
+    fn snap(self, beat: f32) -> f32 {
+        let step = self.step();
+        if self.bars_on_grid() && self.offset == 0.0 {
+            return (beat / step).round() * step;
+        }
+        let pos = beat + self.offset;
+        let grid = (pos / step).round() * step;
+        if self.bars_on_grid() {
+            return grid - self.offset;
+        }
+        let bar = self.bar();
+        let bar_line = ((pos as f64 / bar).round() * bar) as f32;
+        // The bar only when strictly nearer, so a tie keeps the grid line.
+        let nearest = if (pos - bar_line).abs() < (pos - grid).abs() {
+            bar_line
+        } else {
+            grid
+        };
+        nearest - self.offset
+    }
+
+    /// The first snap point strictly after `beat` (more than
+    /// `MIN_UNSNAPPED_SPAN` later, so float noise on a line isn't "after").
+    fn next_point_after(self, beat: f32) -> f32 {
+        let pos = (beat + self.offset) as f64 + MIN_UNSNAPPED_SPAN as f64;
+        let step = self.step() as f64;
+        let grid = ((pos / step).floor() + 1.0) * step;
+        let bar = self.bar();
+        let bar_line = ((pos / bar).floor() + 1.0) * bar;
+        grid.min(bar_line) as f32 - self.offset
+    }
+
+    /// The last snap point strictly before `beat`.
+    fn prev_point_before(self, beat: f32) -> f32 {
+        let pos = (beat + self.offset) as f64 - MIN_UNSNAPPED_SPAN as f64;
+        let step = self.step() as f64;
+        let grid = ((pos / step).ceil() - 1.0) * step;
+        let bar = self.bar();
+        let bar_line = ((pos / bar).ceil() - 1.0) * bar;
+        grid.max(bar_line) as f32 - self.offset
+    }
+}
+
+/// `beat` on the nearest grid or bar line of `grid` when `enabled`, else
+/// unchanged.
+pub(crate) fn snap(beat: f32, grid: SnapGrid, enabled: bool) -> f32 {
     if !enabled {
         return beat;
     }
-    let step = 1.0 / grid_division.max(1) as f32;
-    (beat / step).round() * step
+    grid.snap(beat)
 }
 
-/// The shortest a span may get: one grid division while snapping, else
-/// `MIN_UNSNAPPED_SPAN`.
-pub(crate) fn min_span(grid_division: u32, snap_enabled: bool) -> f32 {
+/// The shortest a span may get anywhere: one grid division while
+/// snapping, else `MIN_UNSNAPPED_SPAN`. A span next to a bar line that
+/// falls between grid lines may get shorter (`min_length_from`).
+pub(crate) fn min_span(grid: SnapGrid, snap_enabled: bool) -> f32 {
     if snap_enabled {
-        1.0 / grid_division.max(1) as f32
+        grid.step()
     } else {
         MIN_UNSNAPPED_SPAN
     }
 }
 
+/// The shortest a span starting at `start` may get when its end moves:
+/// `min_span`, or, while snapping in a meter whose bar lines fall between
+/// grid lines, the distance to the next snap point if that is nearer (so
+/// an end snapped onto the 3.5 bar line of 7/8 on a quarter grid stays
+/// there instead of being pushed out to a whole division).
+pub(crate) fn min_length_from(start: f32, grid: SnapGrid, snap_enabled: bool) -> f32 {
+    let floor = min_span(grid, snap_enabled);
+    if !snap_enabled || grid.bars_on_grid() {
+        return floor;
+    }
+    floor.min(grid.next_point_after(start) - start)
+}
+
+/// `min_length_from`'s mirror for a span ending at `end` whose start moves.
+pub(crate) fn min_length_to(end: f32, grid: SnapGrid, snap_enabled: bool) -> f32 {
+    let floor = min_span(grid, snap_enabled);
+    if !snap_enabled || grid.bars_on_grid() {
+        return floor;
+    }
+    floor.min(end - grid.prev_point_before(end))
+}
+
 /// Moves a span's left edge by `delta` beats with its end fixed: the new
 /// start snapped, never below beat 0, and never closer to the end than
-/// `min_span` (or the span's own length, if already shorter). Returns
-/// `(start, length)`.
+/// `min_length_to` (or the span's own length, if already shorter).
+/// Returns `(start, length)`.
 pub(crate) fn resize_left(
     start: f32,
     length: f32,
     delta: f32,
-    grid_division: u32,
+    grid: SnapGrid,
     snap_enabled: bool,
 ) -> (f32, f32) {
     let end = start + length;
-    let min_len = min_span(grid_division, snap_enabled).min(length.max(0.0));
-    let new_start = snap(start + delta, grid_division, snap_enabled)
+    let min_len = min_length_to(end, grid, snap_enabled).min(length.max(0.0));
+    let new_start = snap(start + delta, grid, snap_enabled)
         .max(0.0)
         .min((end - min_len).max(0.0));
     (new_start, end - new_start)
 }
 
 /// Moves a span's right edge by `delta` beats with its start fixed: the
-/// new end snapped, the length kept between `min_span` (or `max_length`,
-/// if smaller) and `max_length`. Returns the new length.
+/// new end snapped, the length kept between `min_length_from` (or
+/// `max_length`, if smaller) and `max_length`. Returns the new length.
 pub(crate) fn resize_right(
     start: f32,
     length: f32,
     delta: f32,
-    grid_division: u32,
+    grid: SnapGrid,
     snap_enabled: bool,
     max_length: f32,
 ) -> f32 {
-    let min_len = min_span(grid_division, snap_enabled).min(max_length.max(0.0));
-    let end = snap(start + length + delta, grid_division, snap_enabled);
+    let min_len = min_length_from(start, grid, snap_enabled).min(max_length.max(0.0));
+    let end = snap(start + length + delta, grid, snap_enabled);
     (end - start).clamp(min_len, max_length)
 }
 
@@ -67,29 +189,113 @@ pub(crate) fn resize_right(
 mod tests {
     use super::*;
 
+    const FOUR: SnapGrid = SnapGrid::new(4, TimeSignature::COMMON);
+
+    fn grid(division: u32, num: u32, den: u32) -> SnapGrid {
+        SnapGrid::new(division, TimeSignature::new(num, den))
+    }
+
+    /// The pre-meter rule, kept to prove the meters it can't change.
+    fn plain_grid_snap(beat: f32, division: u32) -> f32 {
+        let step = 1.0 / division.max(1) as f32;
+        (beat / step).round() * step
+    }
+
     #[test]
     fn snap_rounds_to_the_grid_only_when_enabled() {
-        assert_eq!(snap(1.13, 4, true), 1.25);
-        assert_eq!(snap(1.13, 4, false), 1.13);
-        assert_eq!(snap(1.13, 0, true), 1.0, "a zero division is one per beat");
+        assert_eq!(snap(1.13, FOUR, true), 1.25);
+        assert_eq!(snap(1.13, FOUR, false), 1.13);
+        assert_eq!(
+            snap(1.13, SnapGrid::new(0, TimeSignature::COMMON), true),
+            1.0,
+            "a zero division is one per beat"
+        );
+    }
+
+    #[test]
+    fn seven_eight_bar_lines_catch_on_a_grid_that_misses_them() {
+        for division in [1, 3] {
+            let g = grid(division, 7, 8);
+            assert_eq!(snap(3.45, g, true), 3.5, "division {division}");
+            assert_eq!(snap(3.55, g, true), 3.5, "division {division}");
+            assert_eq!(snap(10.54, g, true), 10.5, "division {division}");
+        }
+        // Away from a bar line the grid still wins.
+        assert_eq!(snap(3.36, grid(3, 7, 8), true), plain_grid_snap(3.36, 3));
+        assert_eq!(snap(2.2, grid(1, 7, 8), true), 2.0);
+        // Beat-unit lines (eighths) don't catch unless they are grid lines.
+        assert_eq!(snap(1.45, grid(1, 7, 8), true), 1.0);
+        // On a grid that holds its bar lines (division 2) 7/8 is a plain grid.
+        assert_eq!(snap(3.45, grid(2, 7, 8), true), 3.5);
+        assert_eq!(snap(3.3, grid(2, 7, 8), true), 3.5);
+    }
+
+    #[test]
+    fn meters_whose_bars_are_grid_lines_snap_bit_for_bit_as_before() {
+        let meters = [(4, 4), (3, 4), (5, 4), (2, 4), (2, 2), (6, 8), (12, 8)];
+        for (num, den) in meters {
+            for division in [0, 1, 2, 3, 4, 6, 8, 12, 16, 32] {
+                let g = grid(division, num, den);
+                for i in -100..20_000 {
+                    // An irregular walk, so values fall between and on lines.
+                    let beat = i as f32 * 0.013_7 + (i % 7) as f32 * 0.001;
+                    let new = snap(beat, g, true);
+                    let old = plain_grid_snap(beat, division);
+                    assert_eq!(
+                        new.to_bits(),
+                        old.to_bits(),
+                        "{num}/{den} /{division} @ {beat}"
+                    );
+                    assert_eq!(min_length_from(beat, g, true), min_span(g, true));
+                    assert_eq!(min_length_to(beat, g, true), min_span(g, true));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_offset_frame_snaps_to_the_song_grid() {
+        // Local 0 at song beat 0.3: local 0.8 is song 1.1, on beat 1.
+        let g = SnapGrid::new(1, TimeSignature::COMMON).with_offset(0.3);
+        assert!((snap(0.8, g, true) - 0.7).abs() < 1e-6);
+        // In 7/8 the song's bar line at 3.5 is local 3.2.
+        let g = grid(1, 7, 8).with_offset(0.3);
+        assert!((snap(3.25, g, true) - 3.2).abs() < 1e-6);
     }
 
     #[test]
     fn the_left_edge_keeps_the_end_and_the_floor() {
-        assert_eq!(resize_left(1.0, 2.0, 0.6, 4, true), (1.5, 1.5));
+        assert_eq!(resize_left(1.0, 2.0, 0.6, FOUR, true), (1.5, 1.5));
         // Never past the end minus one division, nor below beat 0.
-        assert_eq!(resize_left(1.0, 2.0, 5.0, 4, true), (2.75, 0.25));
-        assert_eq!(resize_left(1.0, 2.0, -5.0, 4, true), (0.0, 3.0));
+        assert_eq!(resize_left(1.0, 2.0, 5.0, FOUR, true), (2.75, 0.25));
+        assert_eq!(resize_left(1.0, 2.0, -5.0, FOUR, true), (0.0, 3.0));
         // A span already shorter than the floor can't grow negative.
-        let (start, len) = resize_left(1.0, 0.1, 1.0, 4, true);
+        let (start, len) = resize_left(1.0, 0.1, 1.0, FOUR, true);
         assert!(start == 1.0 && (len - 0.1).abs() < 1e-6, "{start}, {len}");
     }
 
     #[test]
     fn the_right_edge_snaps_the_end() {
-        let len = resize_right(0.1, 1.0, 0.5, 4, true, f32::MAX);
+        let len = resize_right(0.1, 1.0, 0.5, FOUR, true, f32::MAX);
         assert!((0.1 + len - 1.5).abs() < 1e-6);
-        assert_eq!(resize_right(0.0, 1.0, -5.0, 4, true, f32::MAX), 0.25);
-        assert_eq!(resize_right(0.0, 1.0, 5.0, 4, true, 2.0), 2.0);
+        assert_eq!(resize_right(0.0, 1.0, -5.0, FOUR, true, f32::MAX), 0.25);
+        assert_eq!(resize_right(0.0, 1.0, 5.0, FOUR, true, 2.0), 2.0);
+    }
+
+    #[test]
+    fn a_seven_eight_bar_line_is_a_reachable_edge_on_a_quarter_grid() {
+        let g = grid(1, 7, 8);
+        // From 3..4, the end dragged onto the 3.5 bar line stays there.
+        assert_eq!(resize_right(3.0, 1.0, -0.45, g, true, f32::MAX), 0.5);
+        // Further left it stops at the bar line, the nearest snap point.
+        assert_eq!(resize_right(3.0, 1.0, -0.9, g, true, f32::MAX), 0.5);
+        // The start dragged onto it from 3..4 likewise.
+        assert_eq!(resize_left(3.0, 1.0, 0.45, g, true), (3.5, 0.5));
+        assert_eq!(resize_left(3.0, 1.0, 0.9, g, true), (3.5, 0.5));
+        // From the bar line itself the next point is the grid's 4.0.
+        assert_eq!(min_length_from(3.5, g, true), 0.5);
+        assert_eq!(min_length_from(0.0, g, true), 1.0);
+        assert_eq!(min_length_to(4.0, g, true), 0.5);
+        assert_eq!(min_length_from(3.0, g, false), MIN_UNSNAPPED_SPAN);
     }
 }

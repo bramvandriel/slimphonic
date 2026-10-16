@@ -268,7 +268,7 @@ fn draw_custom_curve(
         time_range: (-1.0, 1.0),
         end_times: EndPointTimes::Pinned,
         max_points: Some(CUSTOM_CURVE_MAX_POINTS),
-        snap_step: None,
+        snap: None,
         min_time_gap: MIN_POINT_GAP,
         linked_end_values: false,
         // Ids are slots, `0..len`.

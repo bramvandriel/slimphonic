@@ -433,11 +433,8 @@ impl SlimphonicApp {
                     ) {
                         self.replace_sample_instance_content(idx, instance_id, &path);
                     } else {
-                        let snapped = crate::span_edit::snap(
-                            beat.max(0.0),
-                            self.grid_division,
-                            effective_snap,
-                        );
+                        let snapped =
+                            crate::span_edit::snap(beat.max(0.0), self.snap_grid(), effective_snap);
                         // A dropped clip loads the cursor, same as clicking one.
                         if let Some(sample_id) = self.create_sample_instance(idx, &path, snapped) {
                             self.loaded_clip = Some(ClipRef::Sample(sample_id));
@@ -491,7 +488,7 @@ impl SlimphonicApp {
             }
             DragPayload::MidiFromLibrary(midi_id) => {
                 let snapped =
-                    crate::span_edit::snap(beat.max(0.0), self.grid_division, effective_snap);
+                    crate::span_edit::snap(beat.max(0.0), self.snap_grid(), effective_snap);
                 self.create_midi_instance(idx, midi_id, snapped);
                 // Same "loads the cursor" convenience as a fresh
                 // sample drop above — see `loaded_clip`.
@@ -500,7 +497,7 @@ impl SlimphonicApp {
             // The editor stays closed: a drop only places, a double-click opens.
             DragPayload::NewGenerator(kind) => {
                 let snapped =
-                    crate::span_edit::snap(beat.max(0.0), self.grid_division, effective_snap);
+                    crate::span_edit::snap(beat.max(0.0), self.snap_grid(), effective_snap);
                 let midi_id = self.as_one_undo_step(|app| {
                     let id = app.create_generator_clip(kind, app.generator_init());
                     app.create_midi_instance(idx, id, snapped);
@@ -510,7 +507,7 @@ impl SlimphonicApp {
             }
             DragPayload::AutomationFromLibrary(clip_id) => {
                 let snapped =
-                    crate::span_edit::snap(beat.max(0.0), self.grid_division, effective_snap);
+                    crate::span_edit::snap(beat.max(0.0), self.snap_grid(), effective_snap);
                 self.create_automation_instance(idx, clip_id, snapped);
                 self.loaded_clip = Some(ClipRef::Automation(clip_id));
             }

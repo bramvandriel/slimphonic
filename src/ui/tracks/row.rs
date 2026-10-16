@@ -118,6 +118,11 @@ impl RowCtx<'_> {
     pub(super) fn visual(&self, id: u64) -> RowVisual {
         self.row_visuals.get(&id).copied().unwrap_or_default()
     }
+
+    /// The lane's snap: the main grid plus the meter's bars, in song beats.
+    pub(super) fn snap_grid(&self) -> crate::span_edit::SnapGrid {
+        crate::span_edit::SnapGrid::new(self.grid_division, self.meter)
+    }
 }
 
 /// Everything one row reads or writes outside its own `Track`.
@@ -1284,8 +1289,8 @@ fn lane_clicks(
                         row.libs.automation,
                         pos,
                     ) {
-                        let snap_step = row.effective_snap.then(|| row.grid_division.max(1));
-                        match classify_automation_double_click(clip, &map, pos, snap_step) {
+                        let snap = automation_point_snap(row.snap_grid(), row.effective_snap, inst);
+                        match classify_automation_double_click(clip, &map, pos, snap) {
                             AutomationDoubleClickOutcome::AddPoint { time_beats, value } => {
                                 row.actions.automation_point_edit =
                                     Some(AutomationPointEdit::Insert {
@@ -1660,10 +1665,10 @@ fn lane_drag_continue(
                             inst.trim_start,
                             inst.effective_length(row.libs.automation),
                         );
-                        let snap_step = row.effective_snap.then(|| row.grid_division.max(1));
+                        let snap = automation_point_snap(row.snap_grid(), row.effective_snap, inst);
                         let value = crate::ui::automation_ui::snap_value(
                             map.y_to_value(pos.y),
-                            snap_step.is_some(),
+                            snap.is_some(),
                         );
                         row.actions.automation_point_edit = Some(if value_only {
                             AutomationPointEdit::MoveValueOnly {
@@ -1674,10 +1679,8 @@ fn lane_drag_continue(
                                     .drag_started_by(egui::PointerButton::Primary),
                             }
                         } else {
-                            let time_beats = crate::ui::automation_ui::snap_time(
-                                map.x_to_beat(pos.x),
-                                snap_step,
-                            );
+                            let time_beats =
+                                crate::ui::automation_ui::snap_time(map.x_to_beat(pos.x), snap);
                             AutomationPointEdit::Move {
                                 clip_id: inst.clip_id,
                                 point_id,
@@ -1738,7 +1741,7 @@ fn lane_drag_continue(
                         &mut track.automation_instances,
                         &state,
                         delta_beats,
-                        row.grid_division,
+                        row.snap_grid(),
                         row.effective_snap,
                     );
                 } else if is_sample_track {
@@ -1746,7 +1749,7 @@ fn lane_drag_continue(
                         &mut track.sample_instances,
                         &state,
                         delta_beats,
-                        row.grid_division,
+                        row.snap_grid(),
                         row.effective_snap,
                     );
                 } else {
@@ -1754,7 +1757,7 @@ fn lane_drag_continue(
                         &mut track.midi_instances,
                         &state,
                         delta_beats,
-                        row.grid_division,
+                        row.snap_grid(),
                         row.effective_snap,
                     );
                 }
@@ -1979,11 +1982,8 @@ pub(super) fn draw_row_drop_targets(
             if let Some(len) = row.dragging_clip_len {
                 // Keep the grab point under the cursor.
                 let raw_beat = lane_beat - row.dragging_grab_offset_beats;
-                let snapped = crate::span_edit::snap(
-                    raw_beat.max(0.0),
-                    row.grid_division,
-                    row.effective_snap,
-                );
+                let snapped =
+                    crate::span_edit::snap(raw_beat.max(0.0), row.snap_grid(), row.effective_snap);
                 let x0 = row.view.beat_to_x(lane_rect, snapped);
                 let x1 = row.view.beat_to_x(lane_rect, snapped + len);
                 let preview_rect = egui::Rect::from_min_max(
