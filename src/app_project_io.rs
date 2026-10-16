@@ -2877,6 +2877,65 @@ mod plugin_state_round_trip_tests {
         });
     }
 
+    /// An effect inserted before an automated one moves it up a position;
+    /// the project stores the target by the position it has at save time,
+    /// so it comes back on the same plugin, not on the newcomer.
+    #[test]
+    fn an_effect_inserted_before_an_automated_one_keeps_the_target_on_it() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let bundled = |dir: &str, file: &str| {
+                let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("plugins")
+                    .join(dir)
+                    .join(file);
+                let info = crate::clap_host::plugins_in_file(&path)
+                    .expect("the bundled plugin scans")
+                    .remove(0);
+                AnyPluginInfo::from_arc(Arc::new(info))
+            };
+            let idx = app.add_empty_instrument_track();
+            let chain = app.tracks[idx].track.clone();
+            app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
+            let reverb = chain.effects.snapshot()[0].id;
+            let auto = app.add_automation_track();
+            let target = parameters::ParameterId::PluginParam(
+                parameters::ParameterOwner::TrackEffect(app.tracks[idx].id, reverb),
+                0,
+            );
+            assert!(app.tracks[auto].add_automation_target(target));
+            app.add_effect_to_chain_at(
+                &chain.effects,
+                &bundled("slimphonic_gate", "gate.clap"),
+                Some(0),
+            );
+
+            let dir = empty_dir("insert_before_automated");
+            let reopened = save_and_reopen(&mut app, &dir);
+            let ridx = reopened
+                .tracks
+                .iter()
+                .position(|t| t.id == app.tracks[idx].id)
+                .unwrap();
+            let slots = reopened.tracks[ridx].track.effects.snapshot();
+            let names: Vec<&str> = slots.iter().map(|s| s.display_name.as_str()).collect();
+            assert_eq!(names, ["Gate", "Reverb"]);
+            let rauto = reopened
+                .tracks
+                .iter()
+                .position(|t| t.id == app.tracks[auto].id)
+                .unwrap();
+            assert_eq!(
+                reopened.tracks[rauto].automation_targets,
+                vec![parameters::ParameterId::PluginParam(
+                    parameters::ParameterOwner::TrackEffect(reopened.tracks[ridx].id, slots[1].id),
+                    0,
+                )]
+            );
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
     /// The same for VST3: Surge XT as the instrument, Surge XT Effects on
     /// its chain, each coming back with its component and controller
     /// state.

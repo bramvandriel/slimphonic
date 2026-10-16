@@ -663,10 +663,25 @@ impl SlimphonicApp {
         chain: &effects::EffectChain,
         plugin: &AnyPluginInfo,
     ) {
-        self.load_effect(chain, &plugin.source(), plugin.name(), None);
+        self.add_effect_to_chain_at(chain, plugin, None);
     }
 
-    /// `add_effect_to_chain` by source, restoring `saved_state` if given
+    /// `add_effect_to_chain`, inserting the new slot before position `at`
+    /// (clamped to the chain's length; `None` appends). Every reference to
+    /// a slot (automation targets, the selection, editor windows, sidechain
+    /// sources) names it by its stable `EffectSlot::id`, so the slots after
+    /// it moving up one position retargets nothing; only the project file
+    /// stores positions, and it computes them at save time.
+    pub(crate) fn add_effect_to_chain_at(
+        &mut self,
+        chain: &effects::EffectChain,
+        plugin: &AnyPluginInfo,
+        at: Option<usize>,
+    ) {
+        self.load_effect(chain, &plugin.source(), plugin.name(), None, at);
+    }
+
+    /// `add_effect_to_chain_at` by source, restoring `saved_state` if given
     /// (`instantiate_effect`): the new slot and whether that state was
     /// refused, or `None` if the chain is full or the plugin failed to load
     /// (both a status message).
@@ -676,6 +691,7 @@ impl SlimphonicApp {
         source: &PluginSource,
         display_name: &str,
         saved_state: Option<&SavedPluginState>,
+        at: Option<usize>,
     ) -> Option<(Arc<effects::EffectSlot>, bool)> {
         let sample_rate = self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(44100);
         if chain.snapshot().len() >= effects::MAX_CHAIN_LEN {
@@ -709,7 +725,10 @@ impl SlimphonicApp {
             loaded.plugin,
             spectrum_tap,
         );
-        chain.edit(|slots| slots.push(slot.clone()));
+        chain.edit(|slots| {
+            let at = at.map_or(slots.len(), |at| at.min(slots.len()));
+            slots.insert(at, slot.clone());
+        });
         Some((slot, loaded.state_refused))
     }
 
@@ -753,8 +772,13 @@ impl SlimphonicApp {
             &source,
             plugin.state_path.as_deref(),
         );
-        let (slot, state_refused) =
-            self.load_effect(chain, &source, &plugin.display_name, saved_state.as_ref())?;
+        let (slot, state_refused) = self.load_effect(
+            chain,
+            &source,
+            &plugin.display_name,
+            saved_state.as_ref(),
+            None,
+        )?;
         if saved_state.is_none() || state_refused {
             apply_saved_params(&slot.controls, &plugin.params);
         }

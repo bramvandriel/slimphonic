@@ -2356,12 +2356,52 @@ fn slot_look(bypassed: bool, accent: egui::Color32, visuals: &egui::Visuals) -> 
     }
 }
 
+/// The share of a slot's width, from its left edge, where a dropped effect
+/// lands before it; over the rest it lands after it. Not half: adding after
+/// is the default.
+const DROP_BEFORE_SHARE: f32 = 0.4;
+
+/// Where an effect dropped at `x` lands in a chain whose slots span `slots`
+/// (left to right): the index it is inserted at. In a gap or the left
+/// `DROP_BEFORE_SHARE` of a slot, before that slot; over the rest of a slot,
+/// right after it; past the last slot (or on an empty chain), appended.
+pub(crate) fn effect_drop_index(x: f32, slots: &[egui::Rangef]) -> usize {
+    slots
+        .iter()
+        .position(|span| x < span.min + span.span() * DROP_BEFORE_SHARE)
+        .unwrap_or(slots.len())
+}
+
+/// The x of the insertion line for a drop at `index` among `slots`: the
+/// middle of the gap it lands in, half a `spacing` outside the chain's
+/// ends, `fallback` on an empty chain.
+fn effect_drop_line_x(index: usize, slots: &[egui::Rangef], spacing: f32, fallback: f32) -> f32 {
+    match (
+        index.checked_sub(1).and_then(|i| slots.get(i)),
+        slots.get(index),
+    ) {
+        (Some(before), Some(after)) => (before.max + after.min) / 2.0,
+        (None, Some(after)) => after.min - spacing / 2.0,
+        (Some(before), None) => before.max + spacing / 2.0,
+        (None, None) => fallback,
+    }
+}
+
+/// An effect the user chose for a chain, and where it goes: `Some(index)`
+/// to insert before that position, `None` to append.
+type PickedEffect = (AnyPluginInfo, Option<usize>);
+
+/// Tests only: every slot box the last frame drew, left to right.
+#[cfg(test)]
+const EFFECT_SLOT_RECTS_PROBE_ID: &str = "effect_slot_rects_probe";
+
 /// Draws one effect chain as a row of slot boxes plus a trailing
 /// add-effect zone (a drop target and a button opening a picker of
 /// `available_effects`). Bypass/remove/open act on the shared
 /// `Arc<EffectSlot>`s directly, so this is a free function. Returns the
-/// effect to add, if any, and whether a slot's native GUI was torn down
-/// (the caller updates `any_gui_destroyed_at`).
+/// effect to add, if any, with where it goes (`Some(index)` for a drop,
+/// `effect_drop_index`; `None`, the picker, appends), and whether a slot's
+/// native GUI was torn down (the caller updates `any_gui_destroyed_at`).
 #[allow(clippy::too_many_arguments)]
 fn draw_effect_chain_ui(
     ui: &mut egui::Ui,
@@ -2372,9 +2412,13 @@ fn draw_effect_chain_ui(
     pointer_pos: Option<egui::Pos2>,
     pointer_released: bool,
     available_effects: &[AnyPluginInfo],
-) -> (Option<AnyPluginInfo>, bool, Option<u64>) {
+) -> (Option<PickedEffect>, bool, Option<u64>) {
     let mut result = None;
     let mut gui_destroyed = false;
+    // Each slot box's horizontal span as drawn, for placing a drop.
+    let mut slot_spans: Vec<egui::Rangef> = Vec::new();
+    // Their common vertical span (every slot box is the same height).
+    let mut slot_rows: Option<egui::Rangef> = None;
     let mut removed_slot = None;
     // Counted from the snapshot drawn below, so the "+" square always
     // matches what the row shows.
@@ -2645,6 +2689,8 @@ fn draw_effect_chain_ui(
                                 });
                             })
                             .response;
+                        slot_spans.push(slot_response.rect.x_range());
+                        slot_rows.get_or_insert(slot_response.rect.y_range());
                         if let Some(from) = dragging_slot {
                             if from != i {
                                 if let Some(pos) = pointer_pos {
@@ -2744,7 +2790,7 @@ fn draw_effect_chain_ui(
                         } else {
                             for plugin in available_effects {
                                 if ui.button(plugin.name()).clicked() {
-                                    result = Some(plugin.clone());
+                                    result = Some((plugin.clone(), None));
                                 }
                             }
                         }
@@ -2753,18 +2799,43 @@ fn draw_effect_chain_ui(
             });
         });
 
-    let can_add_drop = slot_count < effects::MAX_CHAIN_LEN;
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(EFFECT_SLOT_RECTS_PROBE_ID),
+            slot_spans
+                .iter()
+                .map(|x| {
+                    egui::Rect::from_x_y_ranges(*x, slot_rows.unwrap_or(egui::Rangef::NOTHING))
+                })
+                .collect::<Vec<_>>(),
+        )
+    });
+    // A slot removed this frame leaves its span behind: no drop then.
+    let can_add_drop = slot_count < effects::MAX_CHAIN_LEN && slot_spans.len() == slot_count;
     if can_add_drop {
         if let Some(dragged) = dragging_effect {
             if let Some(pos) = pointer_pos {
                 if row_rect.contains(pos) {
-                    ui.painter().rect_stroke(
-                        row_rect.shrink(2.0),
-                        4.0,
+                    // A vertical line in the gap where the effect will land.
+                    let index = effect_drop_index(pos.x, &slot_spans);
+                    let x = effect_drop_line_x(
+                        index,
+                        &slot_spans,
+                        ui.spacing().item_spacing.x,
+                        row_rect.left() + 2.0,
+                    );
+                    let rows = slot_rows.unwrap_or(egui::Rangef::new(
+                        row_rect.top(),
+                        row_rect.top() + EFFECT_SLOT_HEIGHT,
+                    ));
+                    ui.painter().with_clip_rect(row_rect).vline(
+                        x,
+                        rows,
                         egui::Stroke::new(2.0_f32, theme::palette().drag_drop_highlight),
                     );
                     if pointer_released {
-                        result = Some(dragged.clone());
+                        result = Some((dragged.clone(), Some(index)));
                     }
                 }
             }
@@ -2899,7 +2970,7 @@ impl SlimphonicApp {
             .filter(|p| !p.is_instrument())
             .cloned()
             .collect();
-        let mut picked_effect: Option<AnyPluginInfo> = None;
+        let mut picked_effect: Option<PickedEffect> = None;
         let mut removed_effect: Option<crate::parameters::ParameterOwner> = None;
 
         // Matches the selected track row's highlight; Master gets no tint
@@ -3089,15 +3160,15 @@ impl SlimphonicApp {
         if let Some(owner) = removed_effect {
             self.plugin_removed(owner);
         }
-        if let Some(plugin) = picked_effect {
+        if let Some((plugin, at)) = picked_effect {
             match &chain_owner {
                 Some(ChainOwner::Master) => {
                     if let Some(chain) = &master_chain {
-                        self.add_effect_to_chain(chain, &plugin);
+                        self.add_effect_to_chain_at(chain, &plugin, at);
                     }
                 }
                 Some(ChainOwner::Track(track)) => {
-                    self.add_effect_to_chain(&track.effects, &plugin);
+                    self.add_effect_to_chain_at(&track.effects, &plugin, at);
                 }
                 None => {}
             }
@@ -3885,6 +3956,10 @@ fn draw_instrument_window(
 #[cfg(all(test, target_os = "linux"))]
 #[path = "native_gui_live_tests.rs"]
 mod native_gui_live_tests;
+
+#[cfg(test)]
+#[path = "effect_drop_tests.rs"]
+mod effect_drop_tests;
 
 #[cfg(test)]
 mod native_gui_service_tests {

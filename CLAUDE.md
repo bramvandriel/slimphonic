@@ -1069,7 +1069,14 @@ conversation, not ad hoc descriptions like "the left panel":
   selected, shows its effect chain (LADSPA/CLAP slots, either format
   through the same `EffectChain`) plus a read-only summary of its
   current routing. Routing *management* (pulling/dropping cables) lives
-  entirely in the Mixer pane; this pane only displays the result. A
+  entirely in the Mixer pane; this pane only displays the result. An
+  effect dragged onto the row lands where a vertical line in the
+  drop-highlight colour shows (`effect_drop_index`): in a gap or the left
+  40 % of a slot, before it; over the rest of a slot, after it; past the
+  last slot, appended (`add_effect_to_chain_at`; the "+" picker appends).
+  Every reference to a slot names its `EffectSlot::id`, so an insert or
+  reorder retargets nothing; only the project file stores positions,
+  taken at save time. A
   slot's header promotes a control named "Mix" (else "Output") to a
   small unlabelled knob at its top right with Bypass (egui's radio
   button, filled while active) left of it

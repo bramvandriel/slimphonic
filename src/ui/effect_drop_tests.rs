@@ -1,0 +1,193 @@
+//! Where an effect dropped on the Filters & Effects pane lands: the pure
+//! landing rule, and a drop through the real pane.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use eframe::egui;
+
+use super::{effect_drop_index, effect_drop_line_x, EFFECT_SLOT_RECTS_PROBE_ID};
+use crate::parameters::{ParameterId, ParameterOwner};
+use crate::theme;
+use crate::{AnyPluginInfo, DragPayload, SlimphonicApp};
+
+/// Two 100-wide slots with a 10-wide gap between them.
+fn spans() -> Vec<egui::Rangef> {
+    vec![
+        egui::Rangef::new(0.0, 100.0),
+        egui::Rangef::new(110.0, 210.0),
+    ]
+}
+
+#[test]
+fn a_drop_between_two_slots_lands_between_them() {
+    assert_eq!(effect_drop_index(105.0, &spans()), 1);
+}
+
+/// The left 40 % of a slot inserts before it, the right 60 % after it.
+#[test]
+fn the_left_forty_percent_inserts_before_and_the_rest_after() {
+    let spans = spans();
+    assert_eq!(effect_drop_index(1.0, &spans), 0);
+    assert_eq!(effect_drop_index(39.9, &spans), 0);
+    assert_eq!(effect_drop_index(40.1, &spans), 1);
+    assert_eq!(effect_drop_index(99.0, &spans), 1);
+    assert_eq!(effect_drop_index(149.9, &spans), 1);
+    assert_eq!(effect_drop_index(150.1, &spans), 2);
+    assert_eq!(effect_drop_index(209.0, &spans), 2);
+}
+
+#[test]
+fn past_the_last_slot_or_on_an_empty_chain_appends() {
+    assert_eq!(effect_drop_index(500.0, &spans()), 2);
+    assert_eq!(effect_drop_index(-5.0, &spans()), 0);
+    assert_eq!(effect_drop_index(42.0, &[]), 0);
+}
+
+/// The line sits in the middle of the gap it lands in, half a spacing
+/// outside the chain's ends.
+#[test]
+fn the_insertion_line_sits_in_the_landing_gap() {
+    let spans = spans();
+    assert_eq!(effect_drop_line_x(0, &spans, 8.0, -1.0), -4.0);
+    assert_eq!(effect_drop_line_x(1, &spans, 8.0, -1.0), 105.0);
+    assert_eq!(effect_drop_line_x(2, &spans, 8.0, -1.0), 214.0);
+    assert_eq!(effect_drop_line_x(0, &[], 8.0, -1.0), -1.0);
+}
+
+const SCREEN: egui::Vec2 = egui::vec2(1200.0, 700.0);
+
+fn bundled(dir: &str, file: &str) -> AnyPluginInfo {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("plugins")
+        .join(dir)
+        .join(file);
+    let info = crate::clap_host::plugins_in_file(&path)
+        .expect("the bundled plugin scans")
+        .remove(0);
+    AnyPluginInfo::from_arc(Arc::new(info))
+}
+
+fn frame(
+    app: &mut SlimphonicApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let time = ctx.input(|i| i.time) + 0.01;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    ctx.run(input, |ctx| app.draw_bottom_panel(ctx))
+}
+
+fn slot_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
+    ctx.data(|d| d.get_temp::<Vec<egui::Rect>>(egui::Id::new(EFFECT_SLOT_RECTS_PROBE_ID)))
+        .unwrap_or_default()
+}
+
+/// Every vertical line painted in the drop-highlight colour, by x.
+fn drop_lines(output: &egui::FullOutput) -> Vec<f32> {
+    let color = theme::palette().drag_drop_highlight;
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, stroke }
+                if points[0].x == points[1].x
+                    && stroke.color == egui::epaint::ColorMode::Solid(color) =>
+            {
+                Some(points[0].x)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn release(pos: egui::Pos2) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+fn names(app: &SlimphonicApp, idx: usize) -> Vec<String> {
+    app.tracks[idx]
+        .track
+        .effects
+        .snapshot()
+        .iter()
+        .map(|s| s.display_name.clone())
+        .collect()
+}
+
+/// A Delay dragged from the Browser onto the right part of the first of a
+/// track's two effects (a Gate, then a Reverb) shows the insertion line in
+/// the gap between them while hovering and lands there on release; the
+/// Reverb's automation target and sidechain source, which name it by slot
+/// id, stay on it at its new position. A second drop on the left part of
+/// the Gate lands first.
+#[test]
+fn a_dropped_effect_lands_where_the_line_shows() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_empty_instrument_track();
+        let chain = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
+        let reverb = chain.effects.snapshot()[1].clone();
+        reverb.sidechain_source.store(77, Ordering::Relaxed);
+        let auto = app.add_automation_track();
+        let target = ParameterId::PluginParam(
+            ParameterOwner::TrackEffect(app.tracks[idx].id, reverb.id),
+            0,
+        );
+        assert!(app.tracks[auto].add_automation_target(target));
+        app.select_track(idx);
+        let delay = bundled("slimphonic_delay", "delay.clap");
+
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let rects = slot_rects(&ctx);
+        assert_eq!(rects.len(), 2, "two slots drawn");
+        // 70 % across the Gate: after it, so between the two.
+        let pos = egui::pos2(
+            rects[0].left() + rects[0].width() * 0.7,
+            rects[0].center().y,
+        );
+        let gap = (rects[0].right() + rects[1].left()) / 2.0;
+
+        app.dragging = Some(DragPayload::Plugin(delay.clone()));
+        let hover = frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        assert_eq!(drop_lines(&hover), vec![gap], "the line in the landing gap");
+        assert_eq!(
+            names(&app, idx),
+            ["Gate", "Reverb"],
+            "nothing added while hovering"
+        );
+
+        frame(&mut app, &ctx, vec![release(pos)]);
+        assert_eq!(names(&app, idx), ["Gate", "Delay", "Reverb"]);
+        let moved = chain.effects.snapshot()[2].clone();
+        assert_eq!(moved.id, reverb.id, "the Reverb is the same slot");
+        assert_eq!(moved.sidechain_source.load(Ordering::Relaxed), 77);
+        assert_eq!(app.tracks[auto].automation_targets, vec![target]);
+
+        // 30 % across the Gate: before it.
+        app.dragging = Some(DragPayload::Plugin(delay));
+        let rects = slot_rects(&ctx);
+        let pos = egui::pos2(
+            rects[0].left() + rects[0].width() * 0.3,
+            rects[0].center().y,
+        );
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        frame(&mut app, &ctx, vec![release(pos)]);
+        assert_eq!(names(&app, idx), ["Delay", "Gate", "Delay", "Reverb"]);
+    });
+}
