@@ -173,6 +173,40 @@ impl Probe {
     }
 }
 
+/// Every thread of this process: its id, name and CPU time in clock
+/// ticks (`/proc/self/task/*/stat`, utime + stime).
+fn thread_ticks() -> std::collections::HashMap<u32, (String, u64)> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+        return out;
+    };
+    for task in tasks.flatten() {
+        let Ok(stat) = std::fs::read_to_string(task.path().join("stat")) else {
+            continue;
+        };
+        // "tid (comm) state ...": the name may hold spaces, so split at
+        // its closing parenthesis; utime and stime are fields 14 and 15.
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
+        let fields: Vec<&str> = stat[close + 2..].split(' ').collect();
+        let ticks = |i: usize| fields.get(i).and_then(|f| f.parse::<u64>().ok());
+        if let (Ok(tid), Some(utime), Some(stime)) =
+            (stat[..open].trim().parse::<u32>(), ticks(11), ticks(12))
+        {
+            out.insert(tid, (stat[open + 1..close].to_string(), utime + stime));
+        }
+    }
+    out
+}
+
+/// The calling thread's own CPU time.
+fn thread_cpu_seconds() -> f64 {
+    let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
     WaitDock,
@@ -1250,40 +1284,6 @@ fn native_gui_idle_cost_live() {
         let secs = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 * 1e-6;
         secs(usage.ru_utime) + secs(usage.ru_stime)
     }
-    /// Every thread of this process: its id, name and CPU time in clock
-    /// ticks (`/proc/self/task/*/stat`, utime + stime).
-    fn thread_ticks() -> std::collections::HashMap<u32, (String, u64)> {
-        let mut out = std::collections::HashMap::new();
-        let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
-            return out;
-        };
-        for task in tasks.flatten() {
-            let Ok(stat) = std::fs::read_to_string(task.path().join("stat")) else {
-                continue;
-            };
-            // "tid (comm) state ...": the name may hold spaces, so split at
-            // its closing parenthesis; utime and stime are fields 14 and 15.
-            let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
-                continue;
-            };
-            let fields: Vec<&str> = stat[close + 2..].split(' ').collect();
-            let ticks = |i: usize| fields.get(i).and_then(|f| f.parse::<u64>().ok());
-            if let (Ok(tid), Some(utime), Some(stime)) =
-                (stat[..open].trim().parse::<u32>(), ticks(11), ticks(12))
-            {
-                out.insert(tid, (stat[open + 1..close].to_string(), utime + stime));
-            }
-        }
-        out
-    }
-
-    /// The calling thread's own CPU time.
-    fn thread_cpu_seconds() -> f64 {
-        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
-        ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9
-    }
-
     /// What the stand-in audio thread has done: its CPU time (ns), blocks,
     /// the summed and worst block time (ns), read and reset per phase.
     #[derive(Default)]
@@ -1577,4 +1577,645 @@ fn native_gui_idle_cost_live() {
     let results = results.lock_ignore_poison();
     eprintln!("[cost] {}: {results:#?}", path.display());
     assert!(!results.iter().any(|r| r == "never docked"));
+}
+
+/// A window's pixels (32-bit BGRX rows) as a second X connection reads
+/// them, or `None` while it isn't viewable.
+fn window_image(
+    conn: &x11rb::rust_connection::RustConnection,
+    window: u32,
+) -> Option<(u16, u16, Vec<u8>)> {
+    use x11rb::protocol::xproto::ImageFormat;
+    let geometry = conn.get_geometry(window).ok()?.reply().ok()?;
+    let image = conn
+        .get_image(
+            ImageFormat::Z_PIXMAP,
+            window,
+            0,
+            0,
+            geometry.width,
+            geometry.height,
+            !0,
+        )
+        .ok()?
+        .reply()
+        .ok()?;
+    Some((geometry.width, geometry.height, image.data))
+}
+
+/// The share of pixels that differ from the first one: 0 for a blank
+/// (black, or any single colour) window.
+fn drawn_share(image: &(u16, u16, Vec<u8>)) -> f64 {
+    let px = image.2.as_chunks::<4>().0;
+    let Some(first) = px.first() else { return 0.0 };
+    px.iter().filter(|p| p[..3] != first[..3]).count() as f64 / px.len() as f64
+}
+
+/// Pixels that differ between two same-sized images.
+fn changed_pixels(a: &(u16, u16, Vec<u8>), b: &(u16, u16, Vec<u8>)) -> Option<usize> {
+    ((a.0, a.1) == (b.0, b.1)).then(|| {
+        a.2.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.2.as_chunks::<4>().0)
+            .filter(|(p, q)| p[..3] != q[..3])
+            .count()
+    })
+}
+
+/// Writes `image` as a binary PPM under `target/live/`.
+fn save_ppm(image: &(u16, u16, Vec<u8>), name: &str) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/live");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut out = format!("P6\n{} {}\n255\n", image.0, image.1).into_bytes();
+    for p in image.2.as_chunks::<4>().0 {
+        out.extend_from_slice(&[p[2], p[1], p[0]]);
+    }
+    let _ = std::fs::write(dir.join(format!("{name}.ppm")), out);
+}
+
+/// A cycle number from the environment variable `name`, 0 without one.
+fn env_cycle(name: &str) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0)
+}
+
+/// A click at (`x`, `y`) inside `top` (physical pixels): a synthetic
+/// press and release sent to the deepest viewable window there, as a
+/// user's click would arrive (no XTest).
+fn click_in(conn: &x11rb::rust_connection::RustConnection, top: u32, x: i16, y: i16) {
+    use x11rb::protocol::xproto::{ButtonPressEvent, BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT};
+    let (mut window, mut lx, mut ly) = (top, x, y);
+    'descend: while let Some(tree) = conn.query_tree(window).ok().and_then(|c| c.reply().ok()) {
+        for child in tree.children.into_iter().rev() {
+            let viewable = conn
+                .get_window_attributes(child)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|a| a.map_state == MapState::VIEWABLE);
+            let Some(g) = conn.get_geometry(child).ok().and_then(|c| c.reply().ok()) else {
+                continue;
+            };
+            if viewable
+                && lx >= g.x
+                && ly >= g.y
+                && (lx - g.x) < g.width as i16
+                && (ly - g.y) < g.height as i16
+            {
+                window = child;
+                lx -= g.x;
+                ly -= g.y;
+                continue 'descend;
+            }
+        }
+        break;
+    }
+    let root = conn.setup().roots[0].root;
+    let (rx, ry) = conn
+        .translate_coordinates(window, root, lx, ly)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map_or((0, 0), |t| (t.dst_x, t.dst_y));
+    let _ = conn.warp_pointer(x11rb::NONE, window, 0, 0, 0, 0, lx, ly);
+    for (response_type, state, mask) in [
+        (BUTTON_PRESS_EVENT, 0u16, EventMask::BUTTON_PRESS),
+        (BUTTON_RELEASE_EVENT, 0x100, EventMask::BUTTON_RELEASE),
+    ] {
+        let event = ButtonPressEvent {
+            response_type,
+            detail: 1,
+            sequence: 0,
+            time: x11rb::CURRENT_TIME,
+            root,
+            event: window,
+            child: x11rb::NONE,
+            root_x: rx,
+            root_y: ry,
+            event_x: lx,
+            event_y: ly,
+            state: state.into(),
+            same_screen: true,
+        };
+        let _ = conn.send_event(true, window, mask, event);
+        let _ = conn.flush();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    eprintln!("[destroy] clicked ({x}, {y}) in {top:#x}: window {window:#x} at ({lx}, {ly})");
+}
+
+/// Destroying a hidden editor's GUI (CLAP `gui.destroy`, a VST3 view's
+/// `removed` and release) and building it again, while a held note keeps
+/// the plugin rendering on a stand-in audio thread: Vital (CLAP), Surge XT
+/// (CLAP) and Surge XT (VST3), three cycles each. Per cycle it reports
+/// how long the recreated GUI took to draw, whether it draws (not one
+/// colour), lives (its pixels change with the note held) and follows a
+/// host-side parameter change, the plugin's threads' CPU while hidden and
+/// once destroyed, and any silent audio block or lost lock. Snapshots go
+/// to `target/live/*.ppm`. Needs `DISPLAY`; a plugin not installed is
+/// skipped. `cargo test destroyed_editor_live -- --ignored --nocapture`
+/// (`SLIMPHONIC_LIVE_ONLY=Vital`, `SLIMPHONIC_LIVE_CYCLES`,
+/// `SLIMPHONIC_LIVE_PHASE_SECS` narrow it).
+#[test]
+#[ignore]
+fn destroyed_editor_live_recreates() {
+    use crate::plugin_format::ScannedPlugin as _;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
+    if std::env::var_os("DISPLAY").is_none() {
+        eprintln!("skipping: no DISPLAY");
+        return;
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let clap = |path: std::path::PathBuf| {
+        plugins_in_file(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|i| i.is_instrument())
+            .map(|i| (i.source(), format!("{} (CLAP)", i.name)))
+    };
+    let mut plugins = Vec::new();
+    plugins.extend(clap(home.join(".clap/Vital.clap")));
+    plugins.extend(clap("/usr/lib/clap/Surge XT.clap".into()));
+    plugins.extend(
+        crate::vst3_host::scan_plugins()
+            .into_iter()
+            .find(|p| p.is_instrument && p.so_path.starts_with("/usr/lib/vst3/Surge XT.vst3"))
+            .map(|i| (i.source(), format!("{} (VST3)", i.name))),
+    );
+    if let Ok(only) = std::env::var("SLIMPHONIC_LIVE_ONLY") {
+        // "Surge_XT_CLAP" picks "Surge XT (CLAP)".
+        plugins.retain(|p| {
+            p.1.replace(['(', ')'], "")
+                .replace(' ', "_")
+                .contains(&only)
+        });
+    }
+    if plugins.is_empty() {
+        eprintln!("skipping: none of the plugins installed");
+        return;
+    }
+    let env_number = |name: &str, default: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(default)
+    };
+    let cycles = env_number("SLIMPHONIC_LIVE_CYCLES", 3) as u32;
+    let phase_secs = env_number("SLIMPHONIC_LIVE_PHASE_SECS", 5);
+    // "x,y/x,y": clicks (physical pixels in the companion) made once the
+    // first GUI drew, to see which UI state a recreate keeps.
+    let clicks: Vec<(i16, i16)> = std::env::var("SLIMPHONIC_LIVE_CLICKS")
+        .unwrap_or_default()
+        .split('/')
+        .filter_map(|c| {
+            let (x, y) = c.split_once(',')?;
+            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+        })
+        .collect();
+    let (conn, screen) = x11rb::connect(None).expect("X server");
+    let root = conn.setup().roots[screen].root;
+
+    /// The stand-in audio thread's view per phase: blocks, silent blocks
+    /// once the note has sounded, and the worst block time (ns).
+    #[derive(Default)]
+    struct AudioWatch {
+        blocks: AtomicU64,
+        silent: AtomicU64,
+        worst_ns: AtomicU64,
+        /// The note has sounded since the last load.
+        sounding: AtomicBool,
+        /// Silence counts (not during a load).
+        armed: AtomicBool,
+    }
+    const BLOCK: usize = 256;
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).expect("fake device");
+    let watch = std::sync::Arc::new(AudioWatch::default());
+    let audio_stop = std::sync::Arc::new(AtomicBool::new(false));
+    let audio_thread = {
+        let (watch, stop) = (watch.clone(), audio_stop.clone());
+        std::thread::Builder::new()
+            .name("audio stand-in".into())
+            .spawn(move || {
+                let period = Duration::from_secs_f64(BLOCK as f64 / 48_000.0);
+                let mut next = Instant::now();
+                while !stop.load(Relaxed) {
+                    let start = Instant::now();
+                    if !driver.pump(BLOCK) {
+                        // No stream yet, or shut down.
+                        std::thread::sleep(period);
+                        next = Instant::now();
+                        continue;
+                    }
+                    watch
+                        .worst_ns
+                        .fetch_max(start.elapsed().as_nanos() as u64, Relaxed);
+                    let peak = driver.output().iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                    watch.blocks.fetch_add(1, Relaxed);
+                    if peak > 1e-5 {
+                        watch.sounding.store(true, Relaxed);
+                    } else if watch.sounding.load(Relaxed) && watch.armed.load(Relaxed) {
+                        watch.silent.fetch_add(1, Relaxed);
+                    }
+                    next += period;
+                    if let Some(wait) = next.checked_duration_since(Instant::now()) {
+                        std::thread::sleep(wait);
+                    }
+                }
+            })
+            .expect("spawns")
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Step {
+        /// Waiting for the GUI to dock, map and draw.
+        Showing,
+        /// Drawn; a moment to settle before the checks.
+        Settle,
+        /// Two snapshots apart in time, then a parameter change.
+        Alive,
+        /// After the parameter change.
+        Param,
+        /// Hidden (the app's ordinary close).
+        Hidden,
+        /// Its GUI destroyed.
+        Destroyed,
+        Done,
+    }
+
+    type Image = (u16, u16, Vec<u8>);
+
+    struct DestroyApp {
+        app: Option<SlimphonicApp>,
+        engine: Option<crate::audio::AudioEngine>,
+        plugins: Vec<(crate::plugin_source::PluginSource, String)>,
+        current: usize,
+        cycle: u32,
+        cycles: u32,
+        phase_secs: u64,
+        clicks: Vec<(i16, i16)>,
+        probe: Probe,
+        step: Step,
+        step_at: Instant,
+        /// When the editor was asked to open, for the time to first draw.
+        opened_at: Instant,
+        snapshot: Option<Image>,
+        threads_at: std::collections::HashMap<u32, (String, u64)>,
+        dropouts_at: Option<crate::audio::DropoutSnapshot>,
+        watch: std::sync::Arc<AudioWatch>,
+        results: std::sync::Arc<Mutex<Vec<String>>>,
+        failures: std::sync::Arc<Mutex<Vec<String>>>,
+    }
+
+    impl DestroyApp {
+        fn label(&self) -> String {
+            let name = self.plugins.get(self.current).map_or("-", |p| p.1.as_str());
+            format!("{name} cycle {}", self.cycle)
+        }
+        fn report(&self, line: String) {
+            eprintln!("[destroy] {line}");
+            self.results.lock_ignore_poison().push(line);
+        }
+        fn fail(&mut self, msg: String) {
+            eprintln!("[destroy] FAIL {msg}");
+            self.failures.lock_ignore_poison().push(msg);
+        }
+        fn companion(&self) -> Option<u32> {
+            self.app.as_ref()?.tracks[0]
+                .embedded_gui
+                .as_ref()
+                .map(|w| w.window_id() as u32)
+        }
+        fn image(&self) -> Option<Image> {
+            window_image(&self.probe.conn, self.companion()?)
+        }
+        fn dropouts(&self) -> Option<crate::audio::DropoutSnapshot> {
+            Some(self.app.as_ref()?.audio.as_ref()?.dropouts().snapshot())
+        }
+        /// The plugin's own threads (neither this test's GUI thread nor
+        /// its audio thread) over the phase just ending, as a share of one
+        /// core, and the busiest of them.
+        fn plugin_thread_cpu(&self, secs: f64) -> (f64, String) {
+            let ticks_per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+            let gui_tid = unsafe { libc::gettid() } as u32;
+            let mut busy: Vec<(String, f64)> = thread_ticks()
+                .into_iter()
+                .filter(|(tid, (name, _))| *tid != gui_tid && name != "audio stand-in")
+                .map(|(tid, (name, now))| {
+                    let before = self.threads_at.get(&tid).map_or(0, |t| t.1);
+                    let share = 100.0 * (now - before.min(now)) as f64 / ticks_per_sec / secs;
+                    (name, share)
+                })
+                .filter(|(_, share)| *share > 0.0)
+                .collect();
+            busy.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let total = busy.iter().map(|b| b.1).sum();
+            let top = busy
+                .iter()
+                .take(4)
+                .map(|(n, s)| format!("{n} {s:.1}%"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            (total, top)
+        }
+        fn go(&mut self, step: Step) {
+            let secs = self.step_at.elapsed().as_secs_f64();
+            if matches!(self.step, Step::Hidden | Step::Destroyed) {
+                let (total, top) = self.plugin_thread_cpu(secs);
+                let line = format!(
+                    "{}: {:?} {secs:.1} s: plugin threads {total:.1} % of a core [{top}]",
+                    self.label(),
+                    self.step
+                );
+                self.report(line);
+            }
+            // Every phase but a load's own opening, where the swap is
+            // allowed its silence.
+            let loading = self.step == Step::Showing && self.cycle == 0;
+            let silent = self.watch.silent.swap(0, Relaxed);
+            let worst = self.watch.worst_ns.swap(0, Relaxed);
+            let blocks = self.watch.blocks.swap(0, Relaxed);
+            let (mut overruns, mut lost) = (0, Vec::new());
+            if let (Some(now), Some(at)) = (self.dropouts(), self.dropouts_at) {
+                for ((name, n), (_, before)) in now.iter().zip(at.iter()) {
+                    match (*name, n - before) {
+                        (_, 0) => {}
+                        ("overrun_blocks", d) => overruns = d,
+                        (name, d) => lost.push(format!("{name} {d}")),
+                    }
+                }
+            }
+            if !loading && self.step != Step::Done && blocks > 0 {
+                let line = format!(
+                    "{}: audio during {:?}: {blocks} blocks, {silent} silent, {overruns} \
+                     overruns, lost {lost:?}, worst block {:.0} us",
+                    self.label(),
+                    self.step,
+                    worst as f64 * 1e-3
+                );
+                self.report(line);
+                if silent > 0 || !lost.is_empty() {
+                    let msg = format!("{}: audio gap during {:?}", self.label(), self.step);
+                    self.fail(msg);
+                }
+            }
+            self.dropouts_at = self.dropouts();
+            self.threads_at = thread_ticks();
+            self.step = step;
+            self.step_at = Instant::now();
+        }
+        /// Loads the current plugin (a fresh track, or a swap), holds a
+        /// note and opens its editor.
+        fn load_current(&mut self) {
+            let (source, name) = self.plugins[self.current].clone();
+            eprintln!("[destroy] load {name}");
+            self.watch.armed.store(false, Relaxed);
+            self.watch.sounding.store(false, Relaxed);
+            let app = self.app.as_mut().unwrap();
+            if app.tracks.is_empty() {
+                app.add_track_with_plugin(&source, &name);
+            } else {
+                app.change_instrument_to_plugin(0, &source, &name);
+            }
+            app.open_editor_exclusively(0);
+            app.tracks[0].track.note_on(48, 100);
+            self.cycle = 0;
+            self.opened_at = Instant::now();
+            self.go(Step::Showing);
+        }
+        /// A control the GUI shows, moved a good way along its range but
+        /// never to silence.
+        fn move_a_param(&mut self) -> Option<String> {
+            let app = self.app.as_ref()?;
+            let handle = app.tracks[0].slot.handle()?;
+            let wanted = [
+                "volume",
+                "global volume",
+                "osc 1 level",
+                "oscillator 1 level",
+            ];
+            let control = wanted
+                .iter()
+                .find_map(|w| {
+                    handle
+                        .controls
+                        .iter()
+                        .find(|c| c.name().to_lowercase() == *w)
+                })
+                .or_else(|| handle.controls.first())?;
+            let (min, max) = (control.range.min(), control.range.max());
+            let now = control.value.get();
+            let target = if now - min > max - now {
+                min + 0.4 * (max - min)
+            } else {
+                max
+            };
+            control.value.set(target);
+            Some(format!("{} {now:.3} -> {target:.3}", control.name()))
+        }
+        /// On to the next plugin, or done.
+        fn next_plugin(&mut self) {
+            if self.current + 1 < self.plugins.len() {
+                // Reported under the outgoing plugin's name.
+                self.go(Step::Showing);
+                self.current += 1;
+                self.load_current();
+            } else {
+                self.go(Step::Done);
+                self.app.as_mut().unwrap().graceful_shutdown_plugins();
+            }
+        }
+    }
+
+    impl eframe::App for DestroyApp {
+        fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+            if self.step == Step::Done {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            if self.app.is_none() {
+                self.app = Some(SlimphonicApp::new(ctx.clone(), self.engine.take(), None));
+                self.load_current();
+            }
+            eframe::App::update(self.app.as_mut().unwrap(), ctx, frame);
+            let elapsed = self.step_at.elapsed();
+            let mut repaint = Duration::from_millis(16);
+            match self.step {
+                Step::Showing => {
+                    let seen = self.companion().map(|c| self.probe.seen(c));
+                    let image = (seen == Some(DOCKED_AND_VIEWABLE))
+                        .then(|| self.image())
+                        .flatten();
+                    let share = image.as_ref().map_or(0.0, drawn_share);
+                    if share > 0.05 {
+                        let image = image.unwrap();
+                        let ms = self.opened_at.elapsed().as_secs_f64() * 1e3;
+                        let line = format!(
+                            "{}: drawn {ms:.0} ms after opening ({:.0} % of {}x{} not \
+                             background)",
+                            self.label(),
+                            share * 100.0,
+                            image.0,
+                            image.1
+                        );
+                        self.report(line);
+                        self.go(Step::Settle);
+                    } else if elapsed >= Duration::from_secs(15) {
+                        if let Some(image) = self.image() {
+                            save_ppm(&image, &format!("destroy-fail-{}", self.current));
+                        }
+                        let msg = format!(
+                            "{}: not drawn 15 s after opening: {seen:?}, {:.1} % drawn",
+                            self.label(),
+                            share * 100.0
+                        );
+                        self.fail(msg);
+                        self.next_plugin();
+                    }
+                }
+                Step::Settle
+                    if self.cycle == env_cycle("SLIMPHONIC_LIVE_CLICK_CYCLE")
+                        && elapsed >= Duration::from_millis(1500)
+                        && !self.clicks.is_empty() =>
+                {
+                    let (x, y) = self.clicks.remove(0);
+                    if let Some(companion) = self.companion() {
+                        click_in(&self.probe.conn, companion, x, y);
+                    }
+                    self.step_at = Instant::now() - Duration::from_millis(500);
+                }
+                Step::Settle if elapsed >= Duration::from_millis(1500) => {
+                    self.watch.armed.store(true, Relaxed);
+                    self.snapshot = self.image();
+                    self.go(Step::Alive);
+                }
+                Step::Alive if elapsed >= Duration::from_millis(700) => {
+                    let now = self.image();
+                    let alive = match (&self.snapshot, &now) {
+                        (Some(a), Some(b)) => changed_pixels(a, b),
+                        _ => None,
+                    };
+                    let moved = self.move_a_param();
+                    let line = format!(
+                        "{}: change over 0.7 s, nothing moved: {alive:?} px; then {moved:?}",
+                        self.label()
+                    );
+                    self.report(line);
+                    self.snapshot = now;
+                    self.go(Step::Param);
+                }
+                Step::Param if elapsed >= Duration::from_millis(700) => {
+                    let now = self.image();
+                    let changed = match (&self.snapshot, &now) {
+                        (Some(a), Some(b)) => changed_pixels(a, b),
+                        _ => None,
+                    };
+                    if let Some(image) = &now {
+                        let name = self.plugins[self.current].1.replace([' ', '(', ')'], "_");
+                        save_ppm(image, &format!("destroy-{name}-{}", self.cycle));
+                    }
+                    let line = format!(
+                        "{}: change over 0.7 s after the param move: {changed:?} px",
+                        self.label()
+                    );
+                    self.report(line);
+                    // Its volume control is on screen: a GUI that doesn't
+                    // follow it is frozen or drawn at the wrong size.
+                    if changed.unwrap_or(0) == 0 {
+                        let msg = format!("{}: the param move changed nothing", self.label());
+                        self.fail(msg);
+                    }
+                    if self.cycle >= self.cycles {
+                        self.next_plugin();
+                    } else {
+                        self.app.as_mut().unwrap().close_editor();
+                        self.go(Step::Hidden);
+                    }
+                }
+                Step::Hidden => {
+                    repaint = Duration::from_millis(100);
+                    if elapsed >= Duration::from_secs(self.phase_secs) {
+                        let app = self.app.as_mut().unwrap();
+                        let start = Instant::now();
+                        app.tracks[0].close_editor();
+                        app.any_gui_destroyed_at = Some(app.ui_time);
+                        let ms = start.elapsed().as_secs_f64() * 1e3;
+                        let line = format!("{}: destroy took {ms:.1} ms", self.label());
+                        self.report(line);
+                        self.go(Step::Destroyed);
+                    }
+                }
+                Step::Destroyed => {
+                    repaint = Duration::from_millis(100);
+                    if elapsed >= Duration::from_secs(self.phase_secs) {
+                        self.cycle += 1;
+                        self.app.as_mut().unwrap().open_editor_exclusively(0);
+                        self.opened_at = Instant::now();
+                        self.go(Step::Showing);
+                    }
+                }
+                _ => {}
+            }
+            ctx.request_repaint_after(repaint);
+        }
+    }
+
+    let results = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let failures = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let app = DestroyApp {
+        app: None,
+        engine: Some(engine),
+        plugins,
+        current: 0,
+        cycle: 0,
+        cycles,
+        phase_secs,
+        clicks,
+        probe: Probe {
+            conn,
+            root,
+            watched: None,
+            unmaps: 0,
+            maps: 0,
+        },
+        step: Step::Showing,
+        step_at: Instant::now(),
+        opened_at: Instant::now(),
+        snapshot: None,
+        threads_at: Default::default(),
+        dropouts_at: None,
+        watch: watch.clone(),
+        results: results.clone(),
+        failures: failures.clone(),
+    };
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Slimphonic destroyed editor live test")
+            .with_inner_size([900.0, 600.0])
+            .with_position([50.0, 50.0]),
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::x11::EventLoopBuilderExtX11 as _;
+            builder.with_any_thread(true);
+        })),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "slimphonic-destroyed-editor-live-test",
+        options,
+        Box::new(|cc| {
+            crate::embedded_gui::keep_foreign_x_errors_from_winit(cc);
+            Ok(Box::new(app))
+        }),
+    )
+    .expect("eframe runs");
+    audio_stop.store(true, Relaxed);
+    audio_thread.join().expect("the audio stand-in ran clean");
+    eprintln!("[destroy] summary:");
+    for line in results.lock_ignore_poison().iter() {
+        eprintln!("[destroy]   {line}");
+    }
+    let failures = failures.lock_ignore_poison();
+    assert!(failures.is_empty(), "{failures:#?}");
 }
