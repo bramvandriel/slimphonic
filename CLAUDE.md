@@ -2375,7 +2375,14 @@ Letters are chronological. **Done** (`plans/done/`):
   entry lock), F3 (external-window editors), F4 (unloadable plugins
   greyed), F5 (plugin files copied into the project). Chapter 2 (LV2
   itself, L0-L9) waits for a gate: Ildaeil hosting the finish-line plugins
-  first. E9 shipped (2026-10-16): `plugin_source.rs` (see "Plugin
+  first. Gate result (2026-10-16, `plans/20261016.IldaeilGate.md`):
+  partly. Inside Ildaeil 1.3 the Guitarix, GxPlugins, x42 and AVLDrums
+  plugins sound, keep state and dock their editors, but Ildaeil exposes no
+  parameters (no automation), its plugin list is empty here without the
+  system `carla` package (and always for instruments: 1.3 drops plugins
+  without an audio input), Zyn's editor stays black and Yoshimi crashes the
+  app on teardown. Proposed: effects-first subset of chapter 2 if
+  automating these plugins matters, else skip it; Bram decides. E9 shipped (2026-10-16): `plugin_source.rs` (see "Plugin
   hosting"); the project schema's per-format `InstrumentData`/
   `EffectSlotData` variants became one `PluginData` with a tagged
   `PluginSourceData`. Choices: restoring stays part of loading (not a
