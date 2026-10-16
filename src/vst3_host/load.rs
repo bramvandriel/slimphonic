@@ -281,12 +281,10 @@ pub(super) unsafe fn load_from_factory(
         }
         refused
     });
+    // Reported by whoever loaded it: a project open into its
+    // `LoadWarnings`, an undo in the status bar.
     if saved_refused {
-        crate::plugin_log::GLOBAL_LOG.push(
-            clap_abi::CLAP_LOG_WARNING,
-            &crate::plugin_log::LogName::new(class.name),
-            b"refused its saved state; loaded with defaults",
-        );
+        readouts.note_saved_state_refused();
     }
 
     // Parameters, read as the plugin now holds them: a control starts at

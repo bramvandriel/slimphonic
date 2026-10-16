@@ -521,7 +521,7 @@ impl SlimphonicApp {
                         Some(SavedInstrumentState::Vst3(state)) => Some(state),
                         _ => None,
                     };
-                    self.load_vst3_instrument_onto_track(
+                    let loaded = self.load_vst3_instrument_onto_track(
                         idx,
                         &so_path,
                         class_id,
@@ -529,6 +529,15 @@ impl SlimphonicApp {
                         &params,
                         vst3_state,
                     );
+                    if loaded
+                        && self.tracks.get(idx).is_some_and(|t| {
+                            t.track.instrument_readouts().take_saved_state_refused()
+                        })
+                    {
+                        self.status_message = Some(format!(
+                            "{display_name} refused its saved state; loaded with defaults."
+                        ));
+                    }
                 }
             }
         }

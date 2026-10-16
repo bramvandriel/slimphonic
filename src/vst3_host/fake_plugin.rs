@@ -1823,7 +1823,9 @@ fn a_split_controller_is_connected_before_state_sync_and_activation() {
 }
 
 /// A refused step of a state restore or sync is not a failed load: the
-/// plugin comes up (with whatever it kept), a warning goes to the log.
+/// plugin comes up (with whatever it kept), and a refused saved state is
+/// on its readouts for the loader to report (a project open's
+/// `LoadWarnings`); a refused sync of a fresh plugin is nothing to report.
 #[test]
 fn a_refused_state_load_still_brings_the_plugin_up() {
     for fail in [
@@ -1843,16 +1845,35 @@ fn a_refused_state_load_still_brings_the_plugin_up() {
         let loaded = load(&state, Some(&saved), BusKind::Audio)
             .unwrap_or_else(|e| panic!("{fail} must not fail the load: {e}"));
         assert_eq!(state.count("processor.setProcessing(1)"), 1, "{fail}");
-        drop(unsafe { loaded.finish(48_000, 256) });
+        let parts = unsafe { loaded.finish(48_000, 256) };
+        let readouts = parts.gui.readouts();
+        assert!(readouts.take_saved_state_refused(), "{fail} is reported");
+        assert!(!readouts.take_saved_state_refused(), "{fail}: once");
+        drop(parts);
         assert!(state.all_released(), "{fail}");
     }
-    // A fresh plugin whose sync is refused likewise.
+    // An accepted saved state reports nothing.
+    let state = FakeState::new(FakeConfig {
+        split: true,
+        audio_in: true,
+    });
+    let saved = Vst3SavedState {
+        component: vec![51, 204],
+        controller: Some(vec![9]),
+    };
+    let loaded = load(&state, Some(&saved), BusKind::Audio).expect("loads");
+    let parts = unsafe { loaded.finish(48_000, 256) };
+    assert!(!parts.gui.readouts().take_saved_state_refused());
+    drop(parts);
+    // A fresh plugin whose sync is refused likewise loads, unreported.
     let state = FakeState::new(FakeConfig {
         split: true,
         audio_in: true,
     });
     state.set_fail("controller.setComponentState");
-    drop(load(&state, None, BusKind::Audio).expect("loads"));
+    let loaded = load(&state, None, BusKind::Audio).expect("loads");
+    let parts = unsafe { loaded.finish(48_000, 256) };
+    assert!(!parts.gui.readouts().take_saved_state_refused());
 }
 
 /// An empty saved component state is accepted without calling the

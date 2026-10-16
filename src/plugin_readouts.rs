@@ -80,6 +80,10 @@ pub struct PluginReadouts {
     /// raises then is the host's own doing (`mark_state_dirty_from_plugin`
     /// ignores it). Main thread only; atomic for `Sync`.
     host_loading_state: AtomicBool,
+    /// The plugin refused the saved state the host loaded it with (a
+    /// project open, an undo), so it runs with its defaults; the loader
+    /// takes it to report (`take_saved_state_refused`).
+    saved_state_refused: AtomicBool,
     /// `clap_host_params.rescan` flags (and `RESCAN_CLEAR_PENDING` after a
     /// `clear`) since the poll last looked; see `request_param_rescan`.
     rescan_flags: AtomicU32,
@@ -403,6 +407,17 @@ impl PluginReadouts {
         let result = load();
         self.host_loading_state.store(outer, Ordering::Relaxed);
         result
+    }
+
+    /// Records that the plugin refused its saved state (see
+    /// `saved_state_refused`). Main thread.
+    pub fn note_saved_state_refused(&self) {
+        self.saved_state_refused.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the plugin refused its saved state since the last call.
+    pub fn take_saved_state_refused(&self) -> bool {
+        self.saved_state_refused.swap(false, Ordering::Relaxed)
     }
 
     /// Whether the host is inside `while_host_loads_state`. Any thread.

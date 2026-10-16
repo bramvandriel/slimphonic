@@ -756,12 +756,14 @@ impl SlimphonicApp {
     /// both paths share the chain-length guard, tap opt-in and
     /// `EffectSource` tagging. A missing plugin is a status message, not a
     /// failed project load. `project_dir` resolves a VST3 slot's own
-    /// `state_path`, if any; unused for every other plugin kind.
+    /// `state_path`, if any; unused for every other plugin kind. A VST3
+    /// state the plugin refuses is one of the load's `warnings`.
     pub(crate) fn load_effect_onto_chain(
         &mut self,
         chain: &effects::EffectChain,
         data: &project::EffectSlotData,
         project_dir: &Path,
+        warnings: &mut crate::load_safety::LoadWarnings,
     ) -> Option<Arc<effects::EffectSlot>> {
         let plugin = match data {
             project::EffectSlotData::Ladspa {
@@ -850,6 +852,12 @@ impl SlimphonicApp {
                         control.value.set(*value);
                     }
                 }
+            }
+            if slot.readouts.take_saved_state_refused() {
+                warnings.push(format!(
+                    "effect {}: refused its saved state; loaded with defaults",
+                    plugin.name()
+                ));
             }
             slot.set_bypassed(bypassed);
         }

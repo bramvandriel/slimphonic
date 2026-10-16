@@ -545,7 +545,7 @@ impl SlimphonicApp {
                     state_path,
                 } => {
                     let saved_state = load_vst3_saved_state(&dir, state_path.as_deref());
-                    self.load_vst3_instrument_onto_track(
+                    let loaded = self.load_vst3_instrument_onto_track(
                         idx,
                         Path::new(&so_path),
                         class_id,
@@ -553,6 +553,17 @@ impl SlimphonicApp {
                         &params,
                         saved_state.as_ref(),
                     );
+                    if loaded
+                        && self.tracks.get(idx).is_some_and(|t| {
+                            t.track.instrument_readouts().take_saved_state_refused()
+                        })
+                    {
+                        warnings.push(format!(
+                            "track {}: {display_name} refused its saved state; loaded with \
+                             defaults",
+                            idx + 1
+                        ));
+                    }
                 }
             }
             let Some(track) = self.tracks.get_mut(idx) else {
@@ -668,9 +679,12 @@ impl SlimphonicApp {
 
             if let Some(handle) = self.tracks.get(idx).map(|t| t.track.clone()) {
                 for effect_data in &td.effects {
-                    if let Some(slot) =
-                        self.load_effect_onto_chain(&handle.effects, effect_data, &dir)
-                    {
+                    if let Some(slot) = self.load_effect_onto_chain(
+                        &handle.effects,
+                        effect_data,
+                        &dir,
+                        &mut warnings,
+                    ) {
                         if let Some(source) = effect_data.sidechain_source_track_id() {
                             pending_sidechain_sources.push((slot, source));
                         }
@@ -741,7 +755,7 @@ impl SlimphonicApp {
             for effect_data in &project_file.master_effects {
                 // Master's chain never offers a sidechain; a source here has
                 // nothing to resolve onto.
-                self.load_effect_onto_chain(&master_effects, effect_data, &dir);
+                self.load_effect_onto_chain(&master_effects, effect_data, &dir, &mut warnings);
             }
         }
 
