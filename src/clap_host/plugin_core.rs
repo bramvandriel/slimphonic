@@ -616,10 +616,12 @@ impl Drop for ClapPluginCore {
         );
         // Normally already stopped by the audio half's drop.
         self.stop_processing();
+        // The instance's teardown can end the module's last instance (a
+        // JUCE plugin's message thread); see `lock_module_entry`.
+        let _entry = crate::plugin_library::lock_module_entry();
         unsafe {
             let plugin = &*self.plugin_ptr;
-            // No `CLAP_ENTRY_LOCK`: `destroy()` touches only this instance,
-            // and no `entry.deinit()`: the library is shared and cached,
+            // No `entry.deinit()`: the library is shared and cached,
             // possibly backing other live instances (deinit-ing it here
             // caused test-suite segfaults).
             self.lifecycle
@@ -640,42 +642,29 @@ pub(super) unsafe fn load_and_activate(
     sample_rate: u32,
     max_block: usize,
 ) -> Result<ClapPluginCore, String> {
-    // See `CLAP_ENTRY_LOCK`; held for the whole load.
-    let _clap_entry_guard = CLAP_ENTRY_LOCK.lock_ignore_poison();
-    let lib = load_library_cached(path)?;
-    let entry_ptr: *const ClapPluginEntry = {
-        let sym: libloading::os::unix::Symbol<*const ClapPluginEntry> =
-            lib.get(b"clap_entry\0").map_err(|e| e.to_string())?;
-        *sym
-    };
-    if entry_ptr.is_null() {
-        return Err("clap_entry is null".to_string());
-    }
-    let entry = &*entry_ptr;
-    if entry.clap_version.major < 1 {
-        return Err(format!("{name} uses a pre-1.0 CLAP ABI, not supported"));
-    }
-    let path_c = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-    if !(entry.init)(path_c.as_ptr()) {
-        return Err(format!("{name} failed to init"));
-    }
-
-    let factory_ptr = (entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char)
-        as *const ClapPluginFactory;
-    if factory_ptr.is_null() {
-        // No `entry.deinit()` on failure: the library is shared with other
-        // instances (see `plugins_in_file`).
+    // Held for the whole load; see `lock_module_entry`.
+    let _entry = crate::plugin_library::lock_module_entry();
+    let library = open_library(path).map_err(|e| e.message(Some(name)))?;
+    if library.factory.is_null() {
         return Err(format!("{name} has no plugin factory"));
     }
     let plugin_id_c = CString::new(plugin_id).map_err(|e| e.to_string())?;
-    create_and_activate(lib, factory_ptr, &plugin_id_c, name, sample_rate, max_block)
+    create_and_activate(
+        library.lib.clone(),
+        library.factory,
+        &plugin_id_c,
+        name,
+        sample_rate,
+        max_block,
+    )
 }
 
 /// `load_and_activate` from the factory on: the host structs, create,
 /// init, activate, every extension, `start_processing` and the warm-up.
 /// A plugin that fails `init` or `activate` is destroyed here, while the
 /// host structs it points into are still alive (`plugin.h`: "the host
-/// must destroy the plugin instance").
+/// must destroy the plugin instance"). Under the module entry lock
+/// (`lock_module_entry`; `load_and_activate` already holds it).
 pub(super) unsafe fn create_and_activate(
     lib: Arc<LeakedLibrary>,
     factory_ptr: *const ClapPluginFactory,
@@ -684,6 +673,7 @@ pub(super) unsafe fn create_and_activate(
     sample_rate: u32,
     max_block: usize,
 ) -> Result<ClapPluginCore, String> {
+    let _entry = crate::plugin_library::lock_module_entry();
     let factory = &*factory_ptr;
 
     let host_strings = ClapHostStrings::new();

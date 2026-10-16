@@ -181,6 +181,24 @@ impl FakeState {
     }
 }
 
+/// Every fake's `create_plugin` and `destroy` in this process, while it
+/// runs, and how often one started while another was still running: the
+/// host's module entry lock (`plugin_library::lock_module_entry`) must
+/// keep that at zero whichever threads load and drop fakes.
+static IN_LIFECYCLE: AtomicUsize = AtomicUsize::new(0);
+pub(crate) static LIFECYCLE_OVERLAPS: AtomicUsize = AtomicUsize::new(0);
+
+/// Marks a lifecycle call as running for `IN_LIFECYCLE`, long enough for
+/// a call on another thread to land inside it if nothing orders them.
+fn in_lifecycle(call: impl FnOnce()) {
+    if IN_LIFECYCLE.fetch_add(1, Ordering::SeqCst) != 0 {
+        LIFECYCLE_OVERLAPS.fetch_add(1, Ordering::SeqCst);
+    }
+    std::thread::sleep(std::time::Duration::from_micros(100));
+    call();
+    IN_LIFECYCLE.fetch_sub(1, Ordering::SeqCst);
+}
+
 fn state<'a>(plugin: *const ClapPlugin) -> &'a FakeState {
     unsafe { &*((*plugin).plugin_data as *const FakeState) }
 }
@@ -199,6 +217,9 @@ unsafe extern "C" fn init(plugin: *const ClapPlugin) -> bool {
     !s.fail_init.load(Ordering::Relaxed)
 }
 unsafe extern "C" fn destroy(plugin: *const ClapPlugin) {
+    in_lifecycle(|| destroy_inner(plugin));
+}
+unsafe fn destroy_inner(plugin: *const ClapPlugin) {
     let s = state(plugin);
     s.destroys.fetch_add(1, Ordering::Relaxed);
     let host = s.host();
@@ -630,7 +651,7 @@ unsafe extern "C" fn create_plugin(
     _: *const c_char,
 ) -> *const ClapPlugin {
     let state = &(*(factory as *const FakeFactory)).state;
-    state.host.store(host as *mut ClapHost, Ordering::Release);
+    in_lifecycle(|| state.host.store(host as *mut ClapHost, Ordering::Release));
     // The plugin holds its own strong reference to the state until
     // `destroy`, as a real plugin owns its data: a test that drops its
     // `Arc` (or the factory) before the core must not leave `destroy`
@@ -716,9 +737,9 @@ impl FakeFactory {
         let library = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_test_probe/test_probe.clap");
         unsafe {
-            let lib = load_library_cached(&library)?;
+            let library = open_library(&library).map_err(|e| e.message(None))?;
             create_and_activate(
-                lib,
+                library.lib.clone(),
                 &self.factory,
                 c"com.slimphonic.fake",
                 name,

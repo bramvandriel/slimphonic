@@ -83,7 +83,7 @@ pub(super) unsafe fn cleanup_controller(controller: Option<*mut c_void>, is_sepa
 /// `setupProcessing` -> `activateBus` -> `setActive` -> `setProcessing`),
 /// with `input` as its input bus: what `instantiate` and
 /// `instantiate_instrument` share. Every failure releases what was
-/// created so far. The caller holds `VST3_ENTRY_LOCK`.
+/// created so far. The caller holds `lock_module_entry`.
 pub(super) unsafe fn load_vst3(
     info: &Vst3PluginInfo,
     sample_rate: u32,
@@ -93,7 +93,7 @@ pub(super) unsafe fn load_vst3(
 ) -> Result<LoadedVst3, String> {
     let module = super::module::open_module(&info.so_path)?;
     load_from_factory(
-        Arc::new(module.lib),
+        module.lib.clone(),
         module.factory,
         FactoryClass {
             name: &info.name,
@@ -116,7 +116,7 @@ pub(super) struct FactoryClass<'a> {
 /// `IPluginFactory` (its `createInstance` makes the `class_id` component):
 /// the seam the tests' fake plugin (`fake_plugin.rs`) goes through, so it
 /// sees the exact calls a real load makes. `lib` is kept alive for the
-/// instance's lifetime. The caller holds `VST3_ENTRY_LOCK`.
+/// instance's lifetime. The caller holds `lock_module_entry`.
 pub(super) unsafe fn load_from_factory(
     lib: Arc<LeakedLibrary>,
     factory_obj: *mut c_void,
@@ -126,6 +126,7 @@ pub(super) unsafe fn load_from_factory(
     saved_state: Option<&Vst3SavedState>,
     input: BusKind,
 ) -> Result<LoadedVst3, String> {
+    debug_assert!(crate::plugin_library::module_entry_held());
     let factory_vtbl = &*(*(factory_obj as *const *const IPluginFactoryVtbl));
 
     // The `context` every `initialize()` below gets, real rather than

@@ -98,3 +98,30 @@ fn a_refused_reactivation_stops_param_flushes_and_skips_deactivate() {
         "one deactivate (the first reactivation's), one destroy"
     );
 }
+
+/// Loads and drops on several threads at once, as the parallel test suite
+/// does with real plugins: no fake's `create_plugin` or `destroy` ever runs
+/// while another's does (`plugin_library::lock_module_entry`, the JUCE
+/// message-thread lesson). Counted across every fake in the process, so
+/// any other test's loads are checked too. Each thread drops what it
+/// loaded, as CLAP requires.
+#[test]
+fn creates_and_destroys_on_several_threads_never_overlap() {
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..25 {
+                    let state = Arc::new(FakeState::default());
+                    let factory = FakeFactory::new(state.clone());
+                    let core = factory.load("Fake").expect("loads");
+                    drop(core);
+                    assert_eq!(counts(&state)[3], 1, "destroyed");
+                }
+            });
+        }
+    });
+    assert_eq!(
+        super::fake_plugin::LIFECYCLE_OVERLAPS.load(Ordering::SeqCst),
+        0
+    );
+}

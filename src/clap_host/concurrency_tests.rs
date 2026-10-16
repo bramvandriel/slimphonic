@@ -45,7 +45,7 @@ fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path, normalize: fn(&[u8]) ->
     {
         // Entry calls are serialized process-wide, as for the host's own
         // loads (other tests load these same files concurrently).
-        let _entry = CLAP_ENTRY_LOCK.lock_ignore_poison();
+        let _entry = crate::plugin_library::lock_module_entry();
         assert!(
             unsafe { (entry.init)(path.as_ptr()) },
             "{}: init",
@@ -78,7 +78,7 @@ fn run(info: &ClapPluginInfo, pad_wav: &std::path::Path, normalize: fn(&[u8]) ->
             _ => {}
         },
     );
-    let _entry = CLAP_ENTRY_LOCK.lock_ignore_poison();
+    let _entry = crate::plugin_library::lock_module_entry();
     unsafe { (entry.deinit)() };
     // Never `dlclose`d, like the host's own `LeakedLibrary`.
     std::mem::forget(lib);

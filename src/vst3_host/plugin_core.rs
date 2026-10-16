@@ -313,8 +313,8 @@ impl Vst3Core {
 impl Drop for Vst3Core {
     fn drop(&mut self) {
         // The component's release can end the module's last instance; see
-        // `VST3_ENTRY_LOCK`.
-        let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
+        // `lock_module_entry`.
+        let _vst3_entry_guard = crate::plugin_library::lock_module_entry();
         self.shutdown_processing();
         unsafe {
             release(self.processor_obj);

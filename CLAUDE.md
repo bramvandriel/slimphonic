@@ -172,8 +172,8 @@ instead of SDK crates) exist specifically to keep that true.
     instrument when its sub-categories hold the "Instrument" token
     (`is_instrument_class`; Bram 2026-10-13), the event-input probe only for a class with
     none, so an effect with a MIDI input lists under Effects. Modules (`module.rs`, the
-    one opener for scan, probe and load): `ModuleEntry` once per module per process
-    (`plugin_library::enter_module_once`), then `IPluginFactory3::setHostContext` with a
+    one opener for scan, probe and load): the module opened once per process
+    (`plugin_library::PerLibrary`): `ModuleEntry`, `GetPluginFactory`, then `IPluginFactory3::setHostContext` with a
     host application kept for the process; `ModuleExit` never (a module is never
     unloaded). The web catalogue's probe always loads (`plugins_in_file`). Bring-up
     (`load_from_factory`) follows the spec's order: component and
@@ -223,7 +223,7 @@ instead of SDK crates) exist specifically to keep that true.
     interface asked for and not offered once (debug level, stderr only). The host application also answers
     `IPlugInterfaceSupport`. Creating a component/controller and
     tearing one down (`Vst3Core`'s and `Vst3Gui`'s `Drop`) both run under
-    `VST3_ENTRY_LOCK`, the spec's one-UI-thread rule made structural: a
+    `plugin_library::lock_module_entry` (shared by every format), the spec's one-UI-thread rule made structural: a
     JUCE plugin whose last instance drops on one thread while another
     thread's `createInstance` starts spins in `MessageManagerLock` forever
     (`live_surge_xt_vst3_load_racing_the_last_drop_never_hangs`); editor
@@ -1393,7 +1393,7 @@ plugin library is opened through it, bound eagerly; CLAP and VST3 never
 unload one; `bundle_binaries` is the one answer to "the binary inside a
 `*.clap`/`*.vst3` bundle directory", the bundle root then
 `Contents/x86_64-linux/`, for both scans, the install probe and "is it
-loaded"; `enter_module_once`, the set of VST3 modules whose `ModuleEntry` ran), `plugin_run_loop.rs` (`RunLoop`, the timers and fds a hosted
+loaded"; `lock_module_entry`, the one process-wide, reentrant module entry lock every format takes around entering a library, creating an instance and tearing one down (CLAP `destroy`, VST3 `terminate`, LADSPA `cleanup`; never around an editor view; the JUCE message-thread lesson, `live_surge_xt_{vst3,clap}_load_racing_the_last_drop_never_hangs`, and `lifecycle_tests::creates_and_destroys_on_several_threads_never_overlap`); `PerLibrary<T>`, what a format makes once per library under that lock: CLAP `init` + factory (`clap_host::open_library`), VST3 `ModuleEntry` + factory + host context (`module::open_module`), an LV2 library's descriptors next; `note_kept_open`/`is_kept_open`, "is it loaded" for CLAP and VST3 alike), `plugin_run_loop.rs` (`RunLoop`, the timers and fds a hosted
 plugin hooks into, both formats; see "Plugin hosting" above), `fd_waker.rs`
 (the process-wide thread that wakes the GUI for a ready fd),
 `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention

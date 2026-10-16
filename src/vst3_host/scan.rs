@@ -199,8 +199,8 @@ pub fn is_loaded(so_path: &std::path::Path) -> bool {
 /// segfaults inside third-party plugin code, as `clap_host::plugins_in_file` did before its
 /// fix). The web catalogue's probe runs this in its child, so it always loads.
 pub fn plugins_in_file(so_path: &std::path::Path) -> Result<Vec<Vst3PluginInfo>, String> {
-    // Held for the whole scan; see `VST3_ENTRY_LOCK`.
-    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
+    // Held for the whole scan; see `lock_module_entry`.
+    let _vst3_entry_guard = crate::plugin_library::lock_module_entry();
     unsafe {
         let module = module::open_module(so_path)?;
         Ok(classes_in_factory(so_path, module.factory))
@@ -410,7 +410,7 @@ mod scan_dirs_tests {
                 let loaded = plugins_in_file(so).unwrap();
                 let file = bundle.file_name().unwrap().to_string_lossy().to_lowercase();
                 let has_factory3 = unsafe {
-                    let _guard = VST3_ENTRY_LOCK.lock_ignore_poison();
+                    let _guard = crate::plugin_library::lock_module_entry();
                     let module = module::open_module(so).unwrap();
                     qi(module.factory, &IID_IPLUGIN_FACTORY3)
                         .map(|f| release(f))

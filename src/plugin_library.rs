@@ -1,9 +1,10 @@
 //! Opening a plugin's shared library: bound eagerly for every format
-//! (CLAP, VST3, LADSPA), and for CLAP and VST3 never unloaded once a
-//! plugin is instantiated from it. Each of those two hosts keeps its own
-//! entry lock around the module's init calls (`clap_host::
-//! CLAP_ENTRY_LOCK`, `vst3_host::VST3_ENTRY_LOCK`), and CLAP also caches
-//! one handle per file.
+//! (CLAP, VST3, LADSPA), and for CLAP and VST3 never unloaded once
+//! opened. Every format serializes its calls into a module's entry,
+//! creation and teardown code through the one module entry lock
+//! (`lock_module_entry`), and a format whose module needs entering does
+//! it once per library (`PerLibrary`: CLAP's `init` and factory, VST3's
+//! `ModuleEntry` and factory).
 
 use libloading::os::unix::Library;
 
@@ -42,8 +43,8 @@ impl std::ops::Deref for LeakedLibrary {
     }
 }
 
-/// Paths of VST3 libraries this process has kept open (they are never
-/// closed), so an install can tell a mapped file from an idle one.
+/// Paths of plugin libraries this process has kept open (CLAP and VST3: never closed), so
+/// an install can tell a mapped file from an idle one.
 static KEPT_OPEN: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// Records that `path` is open for the rest of the process.
@@ -61,30 +62,123 @@ pub(crate) fn is_kept_open(path: &std::path::Path) -> bool {
     KEPT_OPEN.lock_ignore_poison().iter().any(|p| p == path)
 }
 
-/// Modules whose init entry point has run in this process (canonical paths). A VST3 module
-/// is entered once and never exited: it is never unloaded, and `ModuleEntry`/`ModuleExit`
-/// are a refcounted pair in the SDK's own Linux module, so a second entry would only raise a
-/// count no exit ever lowers. The same file under another path (a link) is one module, as
-/// `dlopen` sees it.
-static ENTERED_MODULES: std::sync::Mutex<Vec<std::path::PathBuf>> =
-    std::sync::Mutex::new(Vec::new());
+/// The module entry lock's state: which thread holds it and how often (it is reentrant).
+struct EntryOwner {
+    thread: Option<std::thread::ThreadId>,
+    depth: usize,
+}
 
-/// Runs `entry` the first time `path`'s module is asked for and records it when it returns
-/// `true`; later calls return `true` without running it. A failed entry is not recorded, so
-/// the next open tries again. `entry` runs under the set's lock: one module is never entered
-/// twice at once.
-pub(crate) fn enter_module_once(path: &std::path::Path, entry: impl FnOnce() -> bool) -> bool {
+static ENTRY_OWNER: std::sync::Mutex<EntryOwner> = std::sync::Mutex::new(EntryOwner {
+    thread: None,
+    depth: 0,
+});
+static ENTRY_FREED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Holds the module entry lock until dropped (`lock_module_entry`). Not `Send`: it is
+/// released on the thread that took it.
+pub(crate) struct ModuleEntryGuard(std::marker::PhantomData<*const ()>);
+
+/// Takes the module entry lock, which serializes, across the process and every format, the
+/// calls that enter a plugin module (CLAP `clap_entry.init`/`get_factory`, VST3
+/// `ModuleEntry`/`GetPluginFactory`, LADSPA `ladspa_descriptor`), create an instance (CLAP
+/// `create_plugin` through activation, VST3 `createInstance` through the bring-up, LADSPA
+/// `instantiate`) and tear one down (CLAP `destroy`, VST3 `terminate` and the last
+/// `release`s, LADSPA `cleanup` and the `dlclose`). Reentrant: a load that fails and drops
+/// what it made takes it again on the same thread.
+///
+/// Why: the specs put these calls on one thread (VST3's UI thread, CLAP's main thread,
+/// lv2core's "Instantiation class"), and plugin frameworks depend on it. JUCE's message
+/// thread is a `SharedResourcePointer`: when a module's last instance goes it stops that
+/// thread, and a create on another thread in that window starts a new message thread under
+/// the never re-created `MessageManager`, whose posts are then all refused, so every later
+/// `MessageManagerLock` spins forever (Surge XT,
+/// `vst3_host::live_surge_xt_vst3_load_racing_the_last_drop_never_hangs`). Parallel CLAP
+/// loads of different files crashed inside Vital. Process-wide rather than per library:
+/// frameworks share process state (X11, fontconfig, GL) across libraries, and the app does
+/// all of this on its GUI thread, where the lock is uncontended, so it only orders the
+/// parallel test threads and a scan against a load. Never taken around an editor view (an
+/// attached JUCE view makes its thread JUCE's message thread; see `Vst3Gui`'s
+/// `NativeGui::destroy`), nor on the audio thread, which never creates or drops a plugin.
+pub(crate) fn lock_module_entry() -> ModuleEntryGuard {
     use crate::lock::LockIgnorePoison;
-    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut entered = ENTERED_MODULES.lock_ignore_poison();
-    if entered.contains(&key) {
-        return true;
+    let me = std::thread::current().id();
+    let mut owner = ENTRY_OWNER.lock_ignore_poison();
+    loop {
+        match owner.thread {
+            None => {
+                owner.thread = Some(me);
+                owner.depth = 1;
+                break;
+            }
+            Some(holder) if holder == me => {
+                owner.depth += 1;
+                break;
+            }
+            Some(_) => owner = ENTRY_FREED.wait(owner).unwrap_or_else(|e| e.into_inner()),
+        }
     }
-    let ok = entry();
-    if ok {
-        entered.push(key);
+    ModuleEntryGuard(std::marker::PhantomData)
+}
+
+impl Drop for ModuleEntryGuard {
+    fn drop(&mut self) {
+        use crate::lock::LockIgnorePoison;
+        let mut owner = ENTRY_OWNER.lock_ignore_poison();
+        owner.depth -= 1;
+        if owner.depth == 0 {
+            owner.thread = None;
+            ENTRY_FREED.notify_one();
+        }
     }
-    ok
+}
+
+/// Whether this thread holds the module entry lock.
+pub(crate) fn module_entry_held() -> bool {
+    use crate::lock::LockIgnorePoison;
+    ENTRY_OWNER.lock_ignore_poison().thread == Some(std::thread::current().id())
+}
+
+/// What a format makes once per plugin library and reuses for every later scan and load:
+/// CLAP's initialized entry and its factory, VST3's entered module and its factory (an LV2
+/// library's descriptors and `extension_data` answers next: lv2core forbids those calls
+/// while anything else runs in the same library). Keyed by canonical path, so a link to an
+/// opened file is the same library, as `dlopen` sees it.
+pub(crate) struct PerLibrary<T> {
+    opened: std::sync::Mutex<Vec<(std::path::PathBuf, T)>>,
+}
+
+impl<T: Clone> PerLibrary<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            opened: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The value `open` made the first time `path`'s library was asked for; `open` runs
+    /// only then, under the module entry lock (taken here), so no library is ever entered
+    /// twice or from two threads at once. A failure is not kept: the next call tries again.
+    pub(crate) fn get_or_open<E>(
+        &self,
+        path: &std::path::Path,
+        open: impl FnOnce(&std::path::Path) -> Result<T, E>,
+    ) -> Result<T, E> {
+        use crate::lock::LockIgnorePoison;
+        let _entry = lock_module_entry();
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let cached = self
+            .opened
+            .lock_ignore_poison()
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, value)| value.clone());
+        if let Some(value) = cached {
+            return Ok(value);
+        }
+        // The list's own lock is not held while the plugin's code runs.
+        let value = open(path)?;
+        self.opened.lock_ignore_poison().push((key, value.clone()));
+        Ok(value)
+    }
 }
 
 /// Whether `path` is one of `skip` or lies inside one (a `.vst3` bundle's binary), compared
@@ -172,27 +266,61 @@ pub(crate) fn bundle_binaries(bundle: &std::path::Path, ext: &str) -> Vec<std::p
 mod bundle_tests {
     use super::*;
 
-    /// One entry per module however often it is opened; a failure is retried; a link to an
-    /// entered file is the same module.
+    /// One open per library however often it is asked for, under the entry lock; a failure
+    /// is retried; a link to an opened file is the same library.
     #[test]
-    fn a_module_is_entered_once() {
+    fn a_library_is_opened_once() {
         let tmp = crate::web_catalog::tools_tests::TempDir::new();
         let file = tmp.path().join("m.so");
         std::fs::write(&file, b"").unwrap();
         let link = tmp.path().join("link.so");
         std::os::unix::fs::symlink(&file, &link).unwrap();
+        let libraries = PerLibrary::<u32>::new();
         let mut calls = 0;
-        assert!(!enter_module_once(&file, || {
-            calls += 1;
-            false
-        }));
-        for path in [&file, &file, &link] {
-            assert!(enter_module_once(path, || {
+        assert!(libraries
+            .get_or_open(&file, |_| {
                 calls += 1;
-                true
-            }));
+                Err(())
+            })
+            .is_err());
+        for path in [&file, &file, &link] {
+            let value = libraries.get_or_open(path, |_| {
+                calls += 1;
+                assert!(module_entry_held(), "opened under the entry lock");
+                Ok::<_, ()>(calls)
+            });
+            assert_eq!(value, Ok(2));
         }
-        assert_eq!(calls, 2, "one failed entry, then one that held");
+        assert_eq!(calls, 2, "one failed open, then one that held");
+    }
+
+    /// The lock is reentrant on its own thread and excludes every other thread until the
+    /// outermost guard drops.
+    #[test]
+    fn the_entry_lock_is_reentrant_and_exclusive() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let inside = AtomicUsize::new(0);
+        let overlaps = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        let outer = lock_module_entry();
+                        let inner = lock_module_entry();
+                        if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                            overlaps.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::sleep(std::time::Duration::from_micros(50));
+                        drop(inner);
+                        assert!(module_entry_held(), "still held by the outer guard");
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        drop(outer);
+                    }
+                    assert!(!module_entry_held());
+                });
+            }
+        });
+        assert_eq!(overlaps.load(Ordering::SeqCst), 0);
     }
 
     fn touch(path: &std::path::Path) {

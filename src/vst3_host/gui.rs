@@ -123,9 +123,8 @@ impl Drop for Vst3Gui {
             // handlers are the editor's.
             release(self.host_frame_ptr);
         }
-        // The controller's teardown; see `VST3_ENTRY_LOCK`. Released before
-        // the `core` field drops, which takes it itself.
-        let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
+        // The controller's teardown; see `lock_module_entry`.
+        let _vst3_entry_guard = crate::plugin_library::lock_module_entry();
         // The processor stops before its controller goes away. The audio
         // half drops first (so this is normally the last holder); if it
         // somehow still lives, it may be processing, so leave it be.
@@ -760,7 +759,7 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         false
     }
 
-    /// Not under `VST3_ENTRY_LOCK`: while its view is attached, a JUCE
+    /// Not under `lock_module_entry`: while its view is attached, a JUCE
     /// plugin makes the attaching thread its message thread, so a load on
     /// another thread, holding the lock, can be waiting in a
     /// `MessageManagerLock` for this thread to release the view. The view is

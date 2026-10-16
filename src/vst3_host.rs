@@ -118,27 +118,9 @@ pub use scan::*;
 
 // Library loading is Linux-only (`libloading::os::unix`): `ModuleEntry`
 // needs the raw `dlopen` handle. Opened through `plugin_library`, never
-// closed once a plugin is instantiated (`ModuleExit` is never called
-// either).
-
-/// Serializes, across the process, the calls that create a plugin's
-/// component and controller (`ModuleEntry`/`GetPluginFactory`/
-/// `createInstance`, in a load or a scan) and those that tear them down
-/// (`Vst3Core`'s and `Vst3Gui`'s `Drop`). The counterpart of
-/// `clap_host::CLAP_ENTRY_LOCK`: this host opens the same `.so` per call,
-/// and a module's init builds process-wide static state. The VST3 spec
-/// puts all of these on the one UI thread, and JUCE plugins depend on it:
-/// when a module's last instance goes, its shared message thread sets
-/// `quitMessagePosted` while it stops, and a `createInstance` on another
-/// thread in that window starts a new message thread under the same,
-/// never re-created `MessageManager`, whose posts are then all refused,
-/// so every later `MessageManagerLock` spins forever (Surge XT,
-/// `live_surge_xt_vst3_load_racing_the_last_drop_never_hangs`). The app
-/// does all of this on its GUI thread, where it is uncontended; the
-/// parallel test threads are what it orders. Not taken around an editor
-/// view (see `Vst3Gui`'s `NativeGui::destroy`), nor on the audio thread,
-/// which never creates or drops a plugin.
-static VST3_ENTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// closed (`ModuleExit` is never called either). Every load, scan and
+// teardown of a component or controller runs under `plugin_library::
+// lock_module_entry`, the JUCE message-thread lesson (see there).
 
 fn c_str_from_bytes(bytes: &[u8]) -> String {
     let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
@@ -197,7 +179,7 @@ mod surge_xt_hosting_tests {
     /// concurrently across the OS threads `cargo test` uses by default
     /// for separate tests in one process -- confirmed live as a real
     /// hang, not a theoretical concern, once a second test started
-    /// exercising `attached()` alongside the others. `VST3_ENTRY_LOCK`
+    /// exercising `attached()` alongside the others. `lock_module_entry`
     /// alone doesn't cover this: it's released once `instantiate()`
     /// returns, before any GUI call runs. Every test below that touches
     /// the GUI path (not just audio processing) holds this for its
@@ -919,7 +901,7 @@ mod surge_xt_hosting_tests {
 
     /// The race the parallel test suite used to hit about once in 20 runs,
     /// aimed at: one thread drops the module's last instance while another
-    /// thread's load, held back behind `VST3_ENTRY_LOCK` (by a scan or
+    /// thread's load, held back behind `lock_module_entry` (by a scan or
     /// another plugin's load in the suite, by this test here), is let in at
     /// a swept offset into that drop. JUCE 7's message thread is a
     /// `SharedResourcePointer`: its last release starts `~MessageThread`,
@@ -928,7 +910,7 @@ mod surge_xt_hosting_tests {
     /// `ScopedJuceInitialiser_GUI` is gone keeps the `MessageManager` alive
     /// but starts a new message thread, and every later `MessageManagerLock`
     /// spins forever because each post is refused. Passes only while a VST3
-    /// teardown is serialized with loads (`VST3_ENTRY_LOCK`).
+    /// teardown is serialized with loads (`lock_module_entry`).
     #[test]
     #[ignore = "needs Surge XT's VST3; run with --ignored"]
     fn live_surge_xt_vst3_load_racing_the_last_drop_never_hangs() {
@@ -945,7 +927,7 @@ mod surge_xt_hosting_tests {
             let mut rng = xorshift::XorShift64Star::new(7);
             let (mut last, _) = instantiate_instrument(&info, 48_000, 512, None).unwrap();
             for _ in 0..60 {
-                let entry = VST3_ENTRY_LOCK.lock_ignore_poison();
+                let entry = crate::plugin_library::lock_module_entry();
                 let info = info.clone();
                 let loader =
                     std::thread::spawn(move || instantiate_instrument(&info, 48_000, 512, None));

@@ -9,8 +9,8 @@ pub fn instantiate(
     max_block: usize,
     saved_state: Option<&Vst3SavedState>,
 ) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
-    // Held for the whole load; see `VST3_ENTRY_LOCK`.
-    let _vst3_entry_guard = VST3_ENTRY_LOCK.lock_ignore_poison();
+    // Held for the whole load; see `lock_module_entry`.
+    let _vst3_entry_guard = crate::plugin_library::lock_module_entry();
     unsafe {
         let loaded = load_vst3(info, sample_rate, max_block, saved_state, BusKind::Audio)?;
         let parts = loaded.finish(sample_rate, max_block);

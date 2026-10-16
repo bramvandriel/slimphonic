@@ -367,60 +367,40 @@ pub(crate) fn scan_dirs(roots: &[PathBuf], safety: &ScanSafety) -> Vec<ClapPlugi
 
 /// Every plugin exported by one `.clap` file, or why it could not be
 /// loaded (the dlopen/dlerror text, or what was wrong with the entry).
-/// Goes through `load_library_cached` and never calls `entry.deinit()`: a
-/// scan-scoped load that `dlclose`d on return crashed intermittently
-/// inside Vital (see `LeakedLibrary`), and a later re-`init()` is a
-/// spec'd no-op.
+/// Goes through `open_library` (opened and entered once per process) and
+/// never calls `entry.deinit()`: a scan-scoped load that `dlclose`d on
+/// return crashed intermittently inside Vital (see `LeakedLibrary`).
 pub fn plugins_in_file(path: &std::path::Path) -> Result<Vec<ClapPluginInfo>, String> {
     if path.extension().and_then(|e| e.to_str()) != Some("clap") {
         return Err("not a .clap file".into());
     }
     let mut found = Vec::new();
-    // See `CLAP_ENTRY_LOCK`.
-    let _clap_entry_guard = CLAP_ENTRY_LOCK.lock_ignore_poison();
+    // The factory's calls, like the entry's, are serialized.
+    let _entry = crate::plugin_library::lock_module_entry();
+    let library = open_library(path).map_err(|e| e.message(None))?;
+    let factory_ptr = library.factory;
+    if factory_ptr.is_null() {
+        return Ok(found);
+    }
     unsafe {
-        let lib = load_library_cached(path)?;
-        let entry_sym = lib
-            .get::<*const ClapPluginEntry>(b"clap_entry\0")
-            .map_err(|e| e.to_string())?;
-        let entry_ptr: *const ClapPluginEntry = *entry_sym;
-        if entry_ptr.is_null() {
-            return Err("clap_entry is null".into());
-        }
-        let entry = &*entry_ptr;
-        if entry.clap_version.major < 1 {
-            // Pre-1.0 ABI, not compatible with this host.
-            return Err("built for a pre-1.0 CLAP version".into());
-        }
-        let path_c = CString::new(path.to_string_lossy().as_bytes())
-            .map_err(|_| "path contains a NUL byte".to_string())?;
-        if !(entry.init)(path_c.as_ptr()) {
-            return Err("the plugin's init() failed".into());
-        }
-
-        let factory_ptr = (entry.get_factory)(CLAP_PLUGIN_FACTORY_ID.as_ptr() as *const c_char)
-            as *const ClapPluginFactory;
-        if !factory_ptr.is_null() {
-            let factory = &*factory_ptr;
-            let count = (factory.get_plugin_count)(factory_ptr);
-            for i in 0..count {
-                let desc_ptr = (factory.get_plugin_descriptor)(factory_ptr, i);
-                if desc_ptr.is_null() {
-                    continue;
-                }
-                let desc = &*desc_ptr;
-                found.push(ClapPluginInfo {
-                    path: path.to_path_buf(),
-                    plugin_id: c_str_to_string(desc.id),
-                    name: c_str_to_string(desc.name),
-                    vendor: c_str_to_string(desc.vendor),
-                    description: c_str_to_string(desc.description),
-                    version: c_str_to_string(desc.version),
-                    features: descriptor_features(desc.features),
-                });
+        let factory = &*factory_ptr;
+        let count = (factory.get_plugin_count)(factory_ptr);
+        for i in 0..count {
+            let desc_ptr = (factory.get_plugin_descriptor)(factory_ptr, i);
+            if desc_ptr.is_null() {
+                continue;
             }
+            let desc = &*desc_ptr;
+            found.push(ClapPluginInfo {
+                path: path.to_path_buf(),
+                plugin_id: c_str_to_string(desc.id),
+                name: c_str_to_string(desc.name),
+                vendor: c_str_to_string(desc.vendor),
+                description: c_str_to_string(desc.description),
+                version: c_str_to_string(desc.version),
+                features: descriptor_features(desc.features),
+            });
         }
-        // No `entry.deinit()` — see above.
     }
     Ok(found)
 }

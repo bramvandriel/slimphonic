@@ -401,3 +401,75 @@ fn live_host_ext_restart_while_rendering() {
         drop(track);
     }
 }
+
+/// A thread that loads `info`, reports it loaded, and drops it (on the same
+/// thread, as CLAP requires) once told to.
+fn holder(
+    info: &ClapPluginInfo,
+) -> (
+    std::thread::JoinHandle<()>,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let info = info.clone();
+    let (loaded_tx, loaded_rx) = std::sync::mpsc::channel();
+    let (drop_tx, drop_rx) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let instrument = load(&info);
+        loaded_tx.send(()).unwrap();
+        drop_rx.recv().unwrap();
+        drop(instrument);
+    });
+    (thread, loaded_rx, drop_tx)
+}
+
+/// CLAP's half of `vst3_host::live_surge_xt_vst3_load_racing_the_last_drop_
+/// never_hangs`: Surge XT's CLAP is JUCE too (clap-juce-extensions), with
+/// the same shared message thread. One thread drops the last instance
+/// while another's load, held back behind `plugin_library::
+/// lock_module_entry`, is let in at a swept offset into that drop. Unlike
+/// the VST3 race, this one did not hang with `destroy` outside the lock
+/// either (four runs, 2026-10-16, Surge XT 1.3): a guard for the rule, not
+/// a reproduced bug.
+#[test]
+#[ignore = "needs Surge XT's CLAP; run with --ignored"]
+fn live_surge_xt_clap_load_racing_the_last_drop_never_hangs() {
+    let Some(info) = installed_surge("Surge XT.clap") else {
+        return;
+    };
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // How long a drop takes, to sweep the release across it.
+        let (probe, loaded, drop_it) = holder(&info);
+        loaded.recv().unwrap();
+        let started = std::time::Instant::now();
+        drop_it.send(()).unwrap();
+        probe.join().unwrap();
+        let drop_us = started.elapsed().as_micros().max(1) as u64;
+        let mut rng = xorshift::XorShift64Star::new(7);
+        let (mut last, loaded, mut drop_last) = holder(&info);
+        loaded.recv().unwrap();
+        for _ in 0..60 {
+            let entry = crate::plugin_library::lock_module_entry();
+            let (next, next_loaded, drop_next) = holder(&info);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            drop_last.send(()).unwrap();
+            let offset_us = rng.next_u64() % (drop_us + drop_us / 4);
+            std::thread::sleep(std::time::Duration::from_micros(offset_us));
+            drop(entry);
+            last.join().unwrap();
+            next_loaded.recv().unwrap();
+            (last, drop_last) = (next, drop_next);
+        }
+        drop_last.send(()).unwrap();
+        last.join().unwrap();
+        let _ = done_tx.send(());
+    });
+    match done_rx.recv_timeout(std::time::Duration::from_secs(600)) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("a CLAP load racing the last instance's drop hung for 600 s")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the race panicked"),
+    }
+}

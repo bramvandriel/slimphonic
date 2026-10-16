@@ -1514,7 +1514,7 @@ pub(super) fn load(
         vtbl: &FACTORY_VTBL,
         state: state.clone(),
     })) as *mut c_void;
-    let _entry = VST3_ENTRY_LOCK.lock_ignore_poison();
+    let _entry = crate::plugin_library::lock_module_entry();
     unsafe {
         load_from_factory(
             Arc::new(LeakedLibrary::new(libloading::os::unix::Library::this())),

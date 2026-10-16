@@ -7,23 +7,11 @@ use super::contract_tests::{installed_vital, mask_vital_samples};
 use super::*;
 use std::time::Instant;
 
-/// Vital's `clap_entry`, `init`ed once per process and never `dlclose`d
-/// (see `LeakedLibrary`).
+/// Vital's `clap_entry`, `init`ed once per process like the host's own
+/// loads (`open_library`) and never `dlclose`d (see `LeakedLibrary`).
 fn vital_entry(info: &ClapPluginInfo) -> &'static ClapPluginEntry {
-    static ENTRY: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let addr = *ENTRY.get_or_init(|| {
-        let lib = unsafe { libloading::Library::new(&info.path) }.expect("Vital loads");
-        let entry: *const ClapPluginEntry = unsafe {
-            *lib.get::<*const ClapPluginEntry>(b"clap_entry\0")
-                .expect("clap_entry")
-        };
-        let path = CString::new(info.path.to_string_lossy().as_bytes()).unwrap();
-        let _entry = CLAP_ENTRY_LOCK.lock_ignore_poison();
-        assert!(unsafe { ((*entry).init)(path.as_ptr()) }, "Vital init");
-        std::mem::forget(lib);
-        entry as usize
-    });
-    unsafe { &*(addr as *const ClapPluginEntry) }
+    let library = open_library(&info.path).expect("Vital loads");
+    unsafe { &*library.entry }
 }
 
 /// A few blocks with a chord, every sample finite; returns the peak.

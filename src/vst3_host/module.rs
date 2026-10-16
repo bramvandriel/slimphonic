@@ -1,24 +1,42 @@
 //! Opening a VST3 module, the one way the scan, the web catalogue's probe and every load
 //! reach a factory.
 //!
-//! The module rule: `ModuleEntry` runs once per module per process, right after the first
-//! `dlopen` (`plugin_library::enter_module_once`), and the factory's `IPluginFactory3`, when
-//! it has one, then gets `setHostContext` with a host application this process keeps, so the
-//! context lives as long as the module. `ModuleExit` is never called: a module is never
-//! unloaded (`LeakedLibrary`), and the SDK pairs the two around `dlclose`.
+//! The module rule: a module is opened once per process (`MODULES`, a `plugin_library::
+//! PerLibrary`, under the module entry lock): `dlopen`, `ModuleEntry`, `GetPluginFactory`,
+//! and the factory's `IPluginFactory3`, when it has one, then gets `setHostContext` with a
+//! host application this process keeps, so the context lives as long as the module. Every
+//! later scan and load reuses that factory. `ModuleExit` is never called: a module is never
+//! unloaded (`LeakedLibrary`), and the SDK pairs the two around `dlclose`; `ModuleEntry`/
+//! `ModuleExit` are a refcounted pair in the SDK's own Linux module, so a second entry would
+//! only raise a count no exit ever lowers.
 
 use super::*;
 use libloading::os::unix::Library;
 
-/// An opened module: its library (never closed) and its factory.
+/// An opened, entered module: its library (never closed) and its factory (the module's own
+/// reference, kept for the process).
+#[derive(Clone)]
 pub(super) struct Vst3Module {
-    pub(super) lib: LeakedLibrary,
+    pub(super) lib: Arc<LeakedLibrary>,
     pub(super) factory: *mut c_void,
 }
 
-/// Opens `so_path` (bound eagerly, never closed), enters it if this process hasn't yet, and
-/// returns its factory. The caller holds `VST3_ENTRY_LOCK`.
+// The factory is a process-wide object of a module that is never unloaded, called only under
+// the module entry lock.
+unsafe impl Send for Vst3Module {}
+unsafe impl Sync for Vst3Module {}
+
+static MODULES: crate::plugin_library::PerLibrary<Vst3Module> =
+    crate::plugin_library::PerLibrary::new();
+
+/// `so_path`'s module, opened and entered the first time it is asked for (bound eagerly,
+/// never closed). The caller holds `lock_module_entry` around what it does with the factory.
 pub(super) unsafe fn open_module(so_path: &std::path::Path) -> Result<Vst3Module, String> {
+    MODULES.get_or_open(so_path, |so_path| open_and_enter(so_path))
+}
+
+/// `open_module`'s first open of `so_path`.
+unsafe fn open_and_enter(so_path: &std::path::Path) -> Result<Vst3Module, String> {
     let lib = open_library_eager(so_path).map_err(|e| e.to_string())?;
     let module_entry: ModuleEntryFn = *lib
         .get::<ModuleEntryFn>(b"ModuleEntry\0")
@@ -31,39 +49,28 @@ pub(super) unsafe fn open_module(so_path: &std::path::Path) -> Result<Vst3Module
         .get::<GetPluginFactoryFn>(b"GetPluginFactory\0")
         .map_err(|e| e.to_string())?;
     let raw = lib.into_raw();
-    if !enter_module(so_path, raw, module_entry, get_factory) {
+    if !module_entry(raw) {
         // Never entered: nothing was activated, so closing is safe.
         drop(Library::from_raw(raw));
         return Err("ModuleEntry failed".into());
     }
-    let lib = LeakedLibrary::new(Library::from_raw(raw));
+    let lib = Arc::new(LeakedLibrary::new(Library::from_raw(raw)));
     crate::plugin_library::note_kept_open(so_path);
+    let factory = factory_with_context(so_path, get_factory)?;
+    Ok(Vst3Module { lib, factory })
+}
+
+/// The entered module's factory, with the host context set on it.
+pub(super) unsafe fn factory_with_context(
+    so_path: &std::path::Path,
+    get_factory: GetPluginFactoryFn,
+) -> Result<*mut c_void, String> {
     let factory = get_factory() as *mut c_void;
     if factory.is_null() {
         return Err("GetPluginFactory returned null".into());
     }
-    Ok(Vst3Module { lib, factory })
-}
-
-/// `ModuleEntry(handle)` the first time `so_path`'s module is opened, then the host context
-/// on its factory; `true` without a call when it was entered before.
-pub(super) unsafe fn enter_module(
-    so_path: &std::path::Path,
-    handle: *mut c_void,
-    module_entry: ModuleEntryFn,
-    get_factory: GetPluginFactoryFn,
-) -> bool {
-    crate::plugin_library::enter_module_once(so_path, || {
-        if !module_entry(handle) {
-            return false;
-        }
-        // This factory reference is the module's own, kept with the context it holds.
-        let factory = get_factory() as *mut c_void;
-        if !factory.is_null() {
-            set_host_context(factory, so_path);
-        }
-        true
-    })
+    set_host_context(factory, so_path);
+    Ok(factory)
 }
 
 /// `IPluginFactory3::setHostContext` with a new host application, both references kept for
@@ -106,17 +113,26 @@ mod tests {
         }) as *mut IPluginFactory
     }
 
-    /// Two instantiations of one module (scan, then load): one `ModuleEntry`, one context.
+    /// Two opens of one module (scan, then load), as `open_module` caches them: one
+    /// `ModuleEntry`, one factory, one context.
     #[test]
     fn module_entry_runs_once_per_module() {
         let tmp = crate::web_catalog::tools_tests::TempDir::new();
         let so = tmp.path().join("fake.so");
         std::fs::write(&so, b"").unwrap();
+        let modules = crate::plugin_library::PerLibrary::<Vst3Module>::new();
+        let mut factories = Vec::new();
         for _ in 0..2 {
-            assert!(unsafe {
-                enter_module(&so, std::ptr::null_mut(), counting_entry, context_factory)
+            let module = modules.get_or_open(&so, |so| unsafe {
+                assert!(counting_entry(std::ptr::null_mut()));
+                Ok::<_, String>(Vst3Module {
+                    lib: Arc::new(LeakedLibrary::new(Library::this())),
+                    factory: factory_with_context(so, context_factory)?,
+                })
             });
+            factories.push(module.unwrap().factory);
         }
+        assert_eq!(factories[0], factories[1], "one factory");
         assert_eq!(ENTRIES.load(Ordering::SeqCst), 1);
         assert_eq!(CONTEXTS.load(Ordering::SeqCst), 1);
     }

@@ -177,6 +177,8 @@ pub fn plugins_in_file(path: &std::path::Path) -> Vec<LadspaPluginInfo> {
         return Vec::new();
     }
     let mut found = Vec::new();
+    // Before the library, which closes inside it on return.
+    let _entry = crate::plugin_library::lock_module_entry();
     unsafe {
         let Ok(lib) = open_library_eager(path) else {
             return found;
@@ -285,7 +287,9 @@ fn control_range(hint: &RawPortRangeHint, sample_rate: u32) -> (f32, f32, f32) {
 /// to fixed scratch buffers (addresses never move), control ports to an
 /// owned buffer refreshed from the atomics before every block.
 pub struct LadspaEffect {
-    _library: Arc<libloading::Library>,
+    /// Released in `drop`, under the module entry lock with `cleanup`: the
+    /// last reference `dlclose`s, running the library's destructors.
+    library: std::mem::ManuallyDrop<Arc<libloading::Library>>,
     /// Kept for `reactivate`, which instantiates anew at another rate.
     descriptor: *const RawDescriptor,
     /// Every port's connection, by port index, for reconnecting a new
@@ -312,11 +316,14 @@ unsafe impl Send for LadspaEffect {}
 
 impl Drop for LadspaEffect {
     fn drop(&mut self) {
+        // See `plugin_library::lock_module_entry`.
+        let _entry = crate::plugin_library::lock_module_entry();
         unsafe {
             if let Some(deactivate) = self.deactivate_fn {
                 deactivate(self.handle);
             }
             (self.cleanup_fn)(self.handle);
+            std::mem::ManuallyDrop::drop(&mut self.library);
         }
     }
 }
@@ -345,6 +352,7 @@ impl Effect for LadspaEffect {
     /// copy field by field; clones of its controls elsewhere would also
     /// keep the old bounds.
     fn reactivate(&mut self, sample_rate: u32) -> bool {
+        let _entry = crate::plugin_library::lock_module_entry();
         unsafe {
             let desc = &*self.descriptor;
             let handle = (desc.instantiate)(self.descriptor, sample_rate as c_ulong);
@@ -441,6 +449,8 @@ pub fn instantiate(
     sample_rate: u32,
     max_block: usize,
 ) -> Result<(Box<dyn Effect>, Vec<EffectControl>), String> {
+    // Held for the whole load; see `plugin_library::lock_module_entry`.
+    let _entry = crate::plugin_library::lock_module_entry();
     unsafe {
         let lib = Arc::new(open_library_eager(&info.path)?);
         let desc_ptr: *const RawDescriptor = {
@@ -537,7 +547,7 @@ unsafe fn instantiate_descriptor(
         }
 
         let effect = LadspaEffect {
-            _library: lib,
+            library: std::mem::ManuallyDrop::new(lib),
             descriptor: desc_ptr,
             port_buffers,
             handle,
