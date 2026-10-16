@@ -732,3 +732,91 @@ fn a_chaos_chord_note_on_block_costs_about_a_later_block() {
     println!("{report}");
     assert!(!failed, "{report}");
 }
+
+/// Osc 2 alone on chaos generator `kind` at Freedom 0, frequency-modulated
+/// by a silent Osc 1 sine at `amount`.
+fn chaos_under_fm(kind: usize, amount: f64) -> Vec<Ev> {
+    vec![
+        Ev::Param(osc_wave(0), 0.0), // Sine
+        Ev::Param(osc_level(0), 0.0),
+        Ev::Param(osc_wave(1), (FIRST_CHAOS_WAVE + kind) as f64),
+        Ev::Param(osc_freedom(1), 0.0),
+        Ev::Param(osc_level(1), 1.0),
+        Ev::Param(osc_level(2), 0.0),
+        Ev::Param(mod_type(0), MOD_FM as f64),
+        Ev::Param(mod_amount(0), amount),
+        Ev::Param(PARAM_SUSTAIN, 1.0),
+    ]
+}
+
+/// FM into a chaos target bends its pitch by 2^(c·m), c = `FM_MOD_INDEX`
+/// · Amount · `CHAOS_FM_OCTAVES_PER_CYCLE` octaves, m the modulator; each
+/// generator follows that moving pitch exactly. 2^x being convex, the bend
+/// averages sharp: for a sine at the note's own pitch the mean factor is
+/// I0(c·ln 2), +8.3 cents at Amount 0.1, +33 cents at 0.2. Every generator
+/// lands within 2 cents of that.
+#[test]
+fn a_chaos_target_under_fm_follows_the_bent_pitch() {
+    // I0 by its series; ample for x < 1.
+    let bessel_i0 = |x: f64| {
+        let mut term = 1.0;
+        let mut sum = 1.0;
+        for k in 1..20 {
+            term *= (x / 2.0) * (x / 2.0) / (k * k) as f64;
+            sum += term;
+        }
+        sum
+    };
+    let c3 = 130.8128;
+    let mut report = String::new();
+    let mut failed = false;
+    for kind in 0..Kind::ALL.len() {
+        for amount in [0.1, 0.2] {
+            let c = FM_MOD_INDEX * amount * CHAOS_FM_OCTAVES_PER_CYCLE;
+            let bent = c3 * bessel_i0(c * std::f64::consts::LN_2);
+            let (l, r) = hold_c3(&TestSynth::new(), &chaos_under_fm(kind, amount), 200);
+            let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
+            let (period, corr) =
+                chaos_osc::analysis::measure_period(&mid[9600..], 48_000.0 / bent, 8);
+            let off = chaos_osc::analysis::cents(48_000.0 / period, bent);
+            report += &format!(
+                "{:?} Amount {amount}: {off:+.2} cents off the bent pitch \
+                 ({:+.1} above the note), r {corr:.2}\n",
+                Kind::ALL[kind],
+                chaos_osc::analysis::cents(bent, c3)
+            );
+            failed |= off.abs() > 2.0 || corr < 0.3;
+        }
+    }
+    println!("{report}");
+    assert!(!failed, "{report}");
+}
+
+/// A non-finite parameter value (only host arithmetic can make one) is
+/// dropped in `process` as in `flush`: a NaN Freedom sent to a sounding
+/// chaos voice changes nothing, bit for bit, and never latches NaN.
+#[test]
+fn a_non_finite_param_value_is_dropped() {
+    for bad in [f64::NAN, f64::INFINITY] {
+        let clean = TestSynth::new();
+        let sent = TestSynth::new();
+        let mut patch = chaos_patch(3, 0.3);
+        patch.push(Ev::On(48, 1.0));
+        let (mut a, mut b) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        let (mut c, mut d) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+        clean.process(&mut a, &mut b, &EventList::new(&patch));
+        sent.process(&mut c, &mut d, &EventList::new(&patch));
+        let poison = EventList::timed(&[
+            (10, Ev::Param(osc_freedom(0), bad)),
+            (20, Ev::Param(PARAM_FILTER_CUTOFF, bad)),
+        ]);
+        let empty = EventList::new(&[]);
+        for block in 0..20 {
+            clean.process(&mut a, &mut b, &empty);
+            let events = if block == 3 { &poison } else { &empty };
+            sent.process(&mut c, &mut d, events);
+            assert_eq!((&a, &b), (&c, &d), "{bad} in block {block}");
+            assert!(c.iter().chain(&d).all(|s| s.is_finite()));
+        }
+    }
+}

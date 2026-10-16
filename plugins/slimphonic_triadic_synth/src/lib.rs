@@ -33,7 +33,10 @@
 //! waveform). Freedom: 0 tuned to the note, 1 free running. A chaos source
 //! feeds cross-mod with its mid, (L + R)/2, and a stacked Osc 3 then reads
 //! it as one signal for all its voices; FM into a chaos target (Osc 2)
-//! bends its pitch, +/-2 octaves at full Amount. Each generator is created
+//! bends its pitch, +/-2 octaves at full Amount; the bend is exponential,
+//! so on average it is sharp (a sine at the note's pitch: +8 cents at
+//! Amount 0.1, +33 at 0.2; `a_chaos_target_under_fm_follows_the_bent_
+//! pitch`). Each generator is created
 //! on the voice's first render after its note (or a waveform change),
 //! starting from a seed-chosen point on its attractor that `activate`'s
 //! `chaos_osc::prepare` stored (so every note starts differently, tuned
@@ -92,6 +95,8 @@ const VOICE_SLOTS: usize = 2 * MAX_VOICES;
 /// enough that the cap holds almost at once.
 const STEAL_FADE_SECS: f64 = 0.003;
 const NUM_OSC: usize = 3;
+/// Oscillators that can play a chaos generator: Osc 1 and 2.
+const NUM_CHAOS_OSC: usize = 2;
 /// Matches Unison Voices' max, so no param value can index past it.
 const MAX_UNISON: usize = 7;
 /// The host's `effects::MAX_BLOCK_FRAMES`: the LFO buffer's size. Frames
@@ -450,9 +455,9 @@ struct Voice {
     /// detuned copies of Osc 1 and Osc 2 (index 0, 1), for cross-mod into
     /// a stack (see the top of this file).
     mod_phases: [[[f64; 2]; MAX_UNISON]; NUM_OSC],
-    /// Per oscillator playing a chaos waveform, its generator (see the top
-    /// of this file).
-    chaos: [Option<AnyChaos>; NUM_OSC],
+    /// Per oscillator playing a chaos waveform (Osc 1 and 2 only), its
+    /// generator (see the top of this file).
+    chaos: [Option<AnyChaos>; NUM_CHAOS_OSC],
     /// Per oscillator, Noise's slope-filter state.
     noise: [NoiseState; NUM_OSC],
     /// Per unison voice of the one oscillator that stacks (Osc 3), the
@@ -672,7 +677,7 @@ impl AudioState {
         voice.noise = Default::default();
         voice.mod_noise = Default::default();
         // A fresh generator per note, made at the voice's next render.
-        voice.chaos = [None; NUM_OSC];
+        voice.chaos = [None; NUM_CHAOS_OSC];
         voice.env.trigger();
         voice.fade.start(fade_from);
     }
@@ -892,9 +897,9 @@ impl AudioState {
             // A generator this note or a waveform change needs is made here,
             // seeded in voice order: a copy of a stored start (a tenth of a
             // microsecond), at its Freedom, which picks Duffing's start.
-            for o in 0..NUM_OSC {
+            for (o, slot) in voice.chaos.iter_mut().enumerate() {
                 match chaos[o] {
-                    Some(kind) if chaos_needed[o] => match &mut voice.chaos[o] {
+                    Some(kind) if chaos_needed[o] => match slot {
                         Some(generator) if generator.kind() == kind => {
                             generator.set_freedom(freedom[o]);
                         }
@@ -907,7 +912,7 @@ impl AudioState {
                         }
                     },
                     Some(_) => {}
-                    None => voice.chaos[o] = None,
+                    None => *slot = None,
                 }
             }
             let chain = ModChain {
@@ -942,7 +947,7 @@ impl AudioState {
                 for o in 0..NUM_OSC {
                     let lvl = osc_levels[o];
                     if chaos[o].is_some() {
-                        let generator = match voice.chaos[o].as_mut() {
+                        let generator = match voice.chaos.get_mut(o).and_then(Option::as_mut) {
                             Some(g) if chaos_needed[o] => g,
                             _ => continue,
                         };
@@ -1185,7 +1190,7 @@ unsafe extern "C" fn plugin_activate(
         audio.sample_rate = sample_rate;
         // Generators run at the rate they were made at: remake them.
         for voice in &mut audio.voices {
-            voice.chaos = [None; NUM_OSC];
+            voice.chaos = [None; NUM_CHAOS_OSC];
         }
         true
     })
@@ -1243,7 +1248,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 match (*header).event_type {
                     CLAP_EVENT_PARAM_VALUE => {
                         let ev = &*(header as *const ClapEventParamValue);
-                        if let Some(value) = inst.p.get_mut(ev.param_id as usize) {
+                        // A non-finite value (only host arithmetic can
+                        // make one) is dropped, as `flush` drops it.
+                        let value = inst.p.get_mut(ev.param_id as usize);
+                        if let Some(value) = value.filter(|_| ev.value.is_finite()) {
                             *value = ev.value;
                             shared.set_value(ev.param_id, ev.value);
                             if ev.param_id as usize == PARAM_VOICES {
@@ -1401,7 +1409,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     name: c"Slim Triadic Synth",
     vendor: c"Slimphonic",
     version: c"1.0.0",
-    description: c"Slimphonic's built-in 3-oscillator additive synth",
+    description: c"Slimphonic's built-in 3-oscillator synth: subtractive, FM/AM/RM and chaos",
     features: &[c"instrument"],
 };
 

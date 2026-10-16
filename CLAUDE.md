@@ -1220,17 +1220,22 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   of the white level (44.1-96 kHz), about 1.3 skewed saws' CPU (nothing
   at m = 0). It needs a `NoiseState` per stream, so an oscillator's block
   settings are a `Shape` (skew plus slope), the one code the synth and
-  the panel's noise display both play. Duffing is driven at the note;
-  flows (Rössler, Chua, Lorenz) by phase-time integration: the model
-  advanced each sample by the time its rotation plane needs to turn
-  2π·f0/fs, the leftover angle fed back, so every orbit lasts one period;
-  freedom blends toward plain time scaling at the calibrated mean; maps
-  (Hénon, logistic, standard map as 16-point per-cycle breakpoint
-  waves, fresh iterates replacing points faster as freedom rises). All
-  tuned within a cent at freedom 0 (tests); `examples/cpu.rs` and
-  `examples/wildness.rs` measure cost and wildness. The app links it too
-  (built optimized in dev): the Triadic Synth panel's scopes animate the
-  same generators.
+  the panel's noise display both play. The crate's top doc comment is
+  the one place for each generator's equations, tuning, Freedom law (with
+  numbers), level, starts, step sizes and escape guards. In short: the
+  flows (Rössler, Chua, Lorenz) are tuned by phase-time integration (the
+  model advanced each sample by the time its rotation plane needs to turn
+  2π·f0/fs, the leftover angle fed back; no section PLL), Freedom blending
+  their speed toward the calibrated mean (its factor refreshed every 4
+  samples) and their output toward raw X/Y; the maps (Hénon, logistic,
+  standard map) are 16-point per-cycle breakpoint waves, fresh iterates
+  replacing points faster as Freedom rises; Duffing is not a flow but
+  driven at the note, Freedom raising the drive. A non-finite Freedom is
+  ignored; an escape guard reseeds from a stored start and crossfades
+  over 2 ms. All tuned within a cent at Freedom 0 up to 1760 Hz (tests);
+  `examples/cpu.rs` and `examples/wildness.rs` measure cost and
+  wildness. The app links it too (built optimized in dev): the Triadic
+  Synth panel's scopes animate the same generators.
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct
@@ -1751,13 +1756,16 @@ Letters are chronological. **Done** (`plans/done/`):
   `ChaosScope`): the panel runs its own `chaos_osc` generator at A3 and
   48 kHz, slowed to 3 cycles a second, every third sample into a
   288-point phosphor ring (about four cycles) drawn as segments that fade
-  with age; it advances only while drawn (by wall time, at most 0.1 s a
-  step) and asks for frames at about 30 fps only then. A basic waveform
+  with age; it advances only while drawn in the focused editor window (by
+  wall time, at most 0.1 s a step) and asks for frames at about 30 fps
+  only then (Bram: an editor is an immediate viewport, so its repaints
+  are the whole app's); unfocused it holds its last frame. The panes'
+  shared sizes are measured once per panel (`panel_layout`). A basic waveform
   is one still cycle with its skew, Noise a still stretch with its slope
   (the bar reads "Slope" for Noise: white, pink at 50 %, brown at 100 %,
   in the synth as on the screen).
-  Measured (release, power-saver): the open panel 0.63 ms a frame with
-  two chaos displays, 0.58 with none (`bench_triadic_panel_frame`).
+  Measured (release, power-saver): the open, focused panel 0.38-0.40 ms a
+  frame with two chaos displays, 0.33 with none (`bench_triadic_panel_frame`).
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a
