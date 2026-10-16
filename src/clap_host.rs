@@ -477,8 +477,8 @@ mod request_callback_tests {
         let queue: &'static crate::plugin_log::LogQueue =
             Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
         let mut host_data = ClapHostData::new(std::ptr::null_mut());
-        host_data.log_queue = queue;
-        host_data.log_name = crate::plugin_log::LogName::new("Fake Synth");
+        host_data.guard.log = queue;
+        host_data.guard.name = crate::plugin_log::LogName::new("Fake Synth");
         struct DataPtr(*const ClapHostData);
         unsafe impl Send for DataPtr {}
         let ptr = DataPtr(&host_data);

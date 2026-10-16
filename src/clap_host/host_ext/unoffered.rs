@@ -53,10 +53,10 @@ pub(super) unsafe fn note_unoffered(host: *const ClapHost, id: &[u8]) {
     if !data.unoffered.first_ask(id) {
         return;
     }
-    if std::thread::current().id() == data.thread_check.main_thread_id {
+    if std::thread::current().id() == data.guard.main {
         stderr_line(format_args!(
             "[clap] {} asked for host extension {}, not offered",
-            data.log_name.as_str(),
+            data.guard.name.as_str(),
             String::from_utf8_lossy(id)
         ));
         #[cfg(test)]
@@ -75,8 +75,9 @@ pub(super) unsafe fn note_unoffered(host: *const ClapHost, id: &[u8]) {
         msg[len..len + part.len()].copy_from_slice(part);
         len += part.len();
     }
-    data.log_queue
-        .push(CLAP_LOG_DEBUG, &data.log_name, &msg[..len]);
+    data.guard
+        .log
+        .push(CLAP_LOG_DEBUG, &data.guard.name, &msg[..len]);
 }
 
 #[cfg(test)]
@@ -136,8 +137,8 @@ mod tests {
         let queue: &'static crate::plugin_log::LogQueue =
             Box::leak(Box::new(crate::plugin_log::LogQueue::new()));
         let mut data = ClapHostData::new(std::ptr::null_mut());
-        data.log_queue = queue;
-        data.log_name = crate::plugin_log::LogName::new("Fake Synth");
+        data.guard.log = queue;
+        data.guard.name = crate::plugin_log::LogName::new("Fake Synth");
         struct DataPtr(*const ClapHostData);
         unsafe impl Send for DataPtr {}
         let ptr = DataPtr(&data);

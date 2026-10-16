@@ -10,15 +10,9 @@ use run_loop::{stderr_line, HOST_POSIX_FD_SUPPORT, HOST_TIMER_SUPPORT};
 use unoffered::{note_unoffered, UnofferedAsks};
 
 /// Host-callback state reachable from inside `process()`
-/// (`clap.thread-check`, `clap.thread-pool`). Written only while loading,
-/// before `start_processing`; read-only from then on, from any thread.
+/// (`clap.thread-pool`). Written only while loading, before
+/// `start_processing`; read-only from then on, from any thread.
 pub(super) struct ClapThreadCheckState {
-    /// The thread that loaded the plugin, the only one `clap.thread-check`
-    /// calls the main thread. Every `[audio-thread]` call this host makes
-    /// runs elsewhere: on the callback, a pool worker, or a
-    /// `run_as_audio_role` helper. Vital aborts the process on a wrong
-    /// answer.
-    pub(super) main_thread_id: std::thread::ThreadId,
     /// This instance's `plugin_ptr`, so `clap.thread-pool`'s
     /// `request_exec` can call back into the plugin. Null until
     /// instantiation sets it.
@@ -30,7 +24,6 @@ pub(super) struct ClapThreadCheckState {
 impl ClapThreadCheckState {
     fn new() -> Self {
         Self {
-            main_thread_id: std::thread::current().id(),
             plugin_ptr: std::ptr::null(),
             thread_pool_exec: None,
         }
@@ -113,13 +106,16 @@ pub(super) struct ClapHostData {
     /// `clap.gui`'s `closed` (`[thread-safe]`); taken by
     /// `ClapMainThread::gui_was_closed`.
     pub(super) gui_closed: AtomicBool,
-    /// Where `clap.log` (`[thread-safe]`, called from `process()` too)
-    /// copies messages, tagged with `log_name`; drained by the GUI
-    /// (`SlimphonicApp::drain_plugin_log`).
-    pub(super) log_queue: &'static crate::plugin_log::LogQueue,
-    pub(super) log_name: crate::plugin_log::LogName,
-    /// Which `[main-thread]` callbacks already drew an off-thread warning.
-    warned: crate::plugin_callback_guard::WarnedCallbacks,
+    /// The main-thread rule every callback checks, and where it and
+    /// `clap.log` (`[thread-safe]`, called from `process()` too) report:
+    /// `main` is the thread that loaded the plugin, the only one
+    /// `clap.thread-check` calls the main thread (every `[audio-thread]`
+    /// call this host makes runs elsewhere: on the callback, a pool
+    /// worker, or a `run_as_audio_role` helper; Vital aborts the process
+    /// on a wrong answer); messages go to `log` under `name`, drained by
+    /// the GUI (`SlimphonicApp::drain_plugin_log`); `warned` holds the
+    /// `[main-thread]` callbacks that already drew an off-thread warning.
+    pub(super) guard: crate::plugin_callback_guard::CallbackGuard,
     /// `clap_host_params.request_flush` (`[thread-safe, !audio-thread]`):
     /// the audio half calls the plugin's `flush` (or `process`, which
     /// serves the same purpose) once, even with nothing to send, so the
@@ -135,16 +131,6 @@ pub(super) struct ClapHostData {
 }
 
 impl ClapHostData {
-    /// The main-thread rule for this instance's `[main-thread]` callbacks.
-    pub(super) fn gate(&self) -> crate::plugin_callback_guard::ThreadGate<'_> {
-        crate::plugin_callback_guard::ThreadGate {
-            main: self.thread_check.main_thread_id,
-            log: self.log_queue,
-            name: &self.log_name,
-            warned: &self.warned,
-        }
-    }
-
     pub(super) fn new(gui: *mut ClapGuiHostState) -> Self {
         Self {
             thread_check: ClapThreadCheckState::new(),
@@ -152,9 +138,8 @@ impl ClapHostData {
             readouts: Arc::new(Default::default()),
             pending_resize: AtomicU64::new(NO_PENDING_RESIZE),
             gui_closed: AtomicBool::new(false),
-            log_queue: &crate::plugin_log::GLOBAL_LOG,
-            log_name: crate::plugin_log::LogName::new(""),
-            warned: crate::plugin_callback_guard::WarnedCallbacks::new(),
+            // Named once loaded (`create_and_activate`).
+            guard: crate::plugin_callback_guard::CallbackGuard::new(""),
             flush_forced: AtomicBool::new(false),
             unoffered: UnofferedAsks::new(),
             curve_dynamic: AtomicBool::new(false),
@@ -204,7 +189,7 @@ pub(super) unsafe fn main_thread_data<'a>(
         return None;
     }
     let data = ClapHostData::of(host);
-    if !data.gate().check(what) {
+    if !data.guard.gate().check(what) {
         return None;
     }
     Some(data)
@@ -278,14 +263,14 @@ static HOST_STATE: ClapHostState = ClapHostState {
 unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
     #[cfg(test)]
     crate::lock::test_counters::note_plugin_code();
-    let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
-    std::thread::current().id() == state.main_thread_id
+    let data = &*((*host).host_data as *const ClapHostData);
+    std::thread::current().id() == data.guard.main
 }
 unsafe extern "C" fn host_is_audio_thread(host: *const ClapHost) -> bool {
     #[cfg(test)]
     crate::lock::test_counters::note_plugin_code();
-    let state = &(*((*host).host_data as *const ClapHostData)).thread_check;
-    std::thread::current().id() != state.main_thread_id
+    let data = &*((*host).host_data as *const ClapHostData);
+    std::thread::current().id() != data.guard.main
 }
 static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
     is_main_thread: host_is_main_thread,
@@ -301,7 +286,7 @@ static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
 
 unsafe extern "C" fn host_params_rescan(host: *const ClapHost, flags: u32) {
     let data = ClapHostData::of(host);
-    data.gate().check("clap_host_params.rescan");
+    data.guard.gate().check("clap_host_params.rescan");
     data.readouts
         .request_param_rescan(flags & !crate::plugin_readouts::RESCAN_CLEAR_PENDING);
 }
@@ -509,7 +494,7 @@ unsafe extern "C" fn host_log(host: *const ClapHost, severity: i32, msg: *const 
     }
     let data = ClapHostData::of(host);
     let bytes = crate::plugin_log::bounded_c_bytes(msg);
-    data.log_queue.push(severity, &data.log_name, bytes);
+    data.guard.log.push(severity, &data.guard.name, bytes);
 }
 static HOST_LOG: ClapHostLog = ClapHostLog { log: host_log };
 
@@ -576,7 +561,7 @@ unsafe fn request_restart_for_rescan(host: *const ClapHost, what: &'static str) 
         return;
     }
     let data = ClapHostData::of(host);
-    data.gate().check(what);
+    data.guard.gate().check(what);
     data.readouts
         .request_attention(crate::plugin_readouts::ATTENTION_RESTART);
 }

@@ -388,7 +388,7 @@ impl ClapMainThread {
         if flags & CLAP_PARAM_RESCAN_ALL != 0 {
             let msg = b"clap_host_params.rescan(ALL): treated as INFO + VALUES";
             let data = &self.core.host_data;
-            data.log_queue.push(CLAP_LOG_INFO, &data.log_name, msg);
+            data.guard.log.push(CLAP_LOG_INFO, &data.guard.name, msg);
             #[cfg(test)]
             ALL_RESCANS_LOGGED.fetch_add(1, Ordering::Relaxed);
             flags |= CLAP_PARAM_RESCAN_INFO | CLAP_PARAM_RESCAN_VALUES;

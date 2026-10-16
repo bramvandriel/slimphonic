@@ -81,7 +81,7 @@ fn mark_dirty_off_the_main_thread_is_refused_with_a_warning() {
     let mut core = super::fake_plugin::FakeFactory::new(state.clone())
         .load("Fake")
         .expect("the fake loads");
-    core.host_data.log_queue = queue;
+    core.host_data.guard.log = queue;
     let readouts = core.host_data.readouts.clone();
     let worker = state.clone();
     std::thread::spawn(move || worker.mark_dirty())

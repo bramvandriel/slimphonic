@@ -611,7 +611,7 @@ impl Drop for ClapPluginCore {
         crate::lock::test_counters::note_plugin_code();
         debug_assert_eq!(
             std::thread::current().id(),
-            self.host_data.thread_check.main_thread_id,
+            self.host_data.guard.main,
             "a CLAP plugin must be destroyed on the thread that loaded it"
         );
         // Normally already stopped by the audio half's drop.
@@ -691,7 +691,7 @@ pub(super) unsafe fn create_and_activate(
     // lifetime, and both must exist before `create_plugin`.
     let gui_host = Box::new(std::cell::UnsafeCell::new(ClapGuiHostState::new()));
     let mut host_data = Box::new(ClapHostData::new(gui_host.get()));
-    host_data.log_name = crate::plugin_log::LogName::new(name);
+    host_data.guard.name = crate::plugin_log::LogName::new(name);
     // Before `create_plugin`: a plugin may register fds from `init` on.
     let readouts = host_data.readouts.clone();
     (*gui_host.get()).run_loop.set_waker(

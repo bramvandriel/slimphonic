@@ -77,7 +77,7 @@ impl ClapMainThread {
     /// dropped once it is done; the ports and latency are re-read anyway.
     pub(super) fn restart(&mut self, ctx: &RestartContext) -> Option<RestartReport> {
         let readouts = &self.core.host_data.readouts;
-        let name = self.core.host_data.log_name.as_str();
+        let name = self.core.host_data.guard.name.as_str();
         if let Err(report) = self.restart_limiter.admit_or_report("clap", name) {
             return report;
         }
@@ -104,7 +104,7 @@ impl ClapMainThread {
         } else {
             eprintln!(
                 "[clap] {}: refused to activate or start processing after a restart",
-                self.core.host_data.log_name.as_str()
+                self.core.host_data.guard.name.as_str()
             );
             Some(RestartReport::Refused {
                 has_sidechain: result.has_sidechain,
