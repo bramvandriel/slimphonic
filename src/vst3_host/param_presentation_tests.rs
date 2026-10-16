@@ -5,7 +5,7 @@
 //! param while the plugin keeps being processed.
 
 use super::fake_plugin::{FakeConfig, FakeState, PARAM_IDS};
-use super::restart::tests::{serve, slot_for};
+use super::restart::tests::{serve, slot_for, slot_for_saved};
 use super::*;
 use crate::effects::{EffectChain, EffectSlot};
 use crate::plugin_gui::NativeGui;
@@ -210,4 +210,41 @@ fn a_bypass_param_that_appears_takes_the_slot_bypass_over() {
     assert!(slot.own_bypass().is_some());
     assert!(slot.is_bypassed() && !slot.passes_dry());
     assert_eq!(slot.controls[1].value.get(), 1.0);
+}
+
+/// A project load restores the plugin's state first (inside its bring-up)
+/// and the slot's saved `bypassed` flag after it, as `load_effect_onto_chain`
+/// and an undo rebuild do. With a `kIsBypass` param both carry the bypass;
+/// saved together they agree, and should they not, the flag wins: the slot
+/// reads it and the processor gets it at the next block.
+#[test]
+fn a_bypass_flag_applied_after_the_state_is_what_the_plugin_gets() {
+    // (bypass in the saved component state, the saved flag)
+    for (state_on, flag) in [(true, true), (false, true), (true, false), (false, false)] {
+        let state = presented([(0, 0, 0), (1, PARAM_IS_BYPASS, 0)]);
+        let saved = Vst3SavedState {
+            component: vec![64, if state_on { 255 } else { 0 }],
+            controller: None,
+        };
+        let slot = slot_for_saved(&state, Some(&saved));
+        assert_eq!(slot.is_bypassed(), state_on, "read back from the state");
+        slot.set_bypassed(flag);
+        assert_eq!(slot.is_bypassed(), flag);
+        assert!(!slot.passes_dry(), "the plugin bypasses itself");
+        state.record_midi.store(true, Ordering::SeqCst);
+        let chain = EffectChain::new();
+        chain.edit(|slots| slots.push(slot.clone()));
+        chain_block(&chain);
+        let block = state.blocks_seen.lock().unwrap().pop().unwrap();
+        let sent = block.points(PARAM_IDS[1]).map(|p| p.to_vec());
+        if state_on == flag {
+            assert_eq!(
+                sent, None,
+                "state {state_on}, flag {flag}: nothing to change"
+            );
+        } else {
+            let on = if flag { 1.0 } else { 0.0 };
+            assert_eq!(sent, Some(vec![(0, on)]), "state {state_on}, flag {flag}");
+        }
+    }
 }

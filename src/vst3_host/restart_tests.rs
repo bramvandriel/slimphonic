@@ -25,7 +25,10 @@ fn fake(audio_in: bool) -> Arc<FakeState> {
 }
 
 /// A slot around a fake effect, its GUI half in place, as the app builds one.
-fn slot_for_saved(state: &Arc<FakeState>, saved: Option<&Vst3SavedState>) -> Arc<EffectSlot> {
+pub(in crate::vst3_host) fn slot_for_saved(
+    state: &Arc<FakeState>,
+    saved: Option<&Vst3SavedState>,
+) -> Arc<EffectSlot> {
     let loaded = load(state, saved, BusKind::Audio).expect("the fake loads");
     let parts = unsafe { loaded.finish(48_000, BLOCK) };
     let effect = Vst3Effect::assemble(

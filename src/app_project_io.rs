@@ -16,6 +16,9 @@ use crate::{
     DEFAULT_PAN, DEFAULT_VOLUME, VOLUME_MAX,
 };
 
+#[cfg(test)]
+mod bypass_tests;
+
 /// `clip_placement::Placement` to and from its on-disk record; one pair
 /// for every instance kind.
 fn placement_to_data(p: &crate::clip_placement::Placement) -> project::PlacementData {
