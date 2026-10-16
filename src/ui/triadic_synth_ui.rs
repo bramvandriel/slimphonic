@@ -7,7 +7,7 @@
 //! and 2 get "Mod -> Osc 2"/"Mod -> Osc 3", Osc 3 gets Unison, in the
 //! same pane, since they belong to that oscillator. Right column: one
 //! Output pane with the Amp Envelope beside row 1 and the Filter under it
-//! (type pills, Cut/Res/Key, the cutoff Fade in/out rows, the LFO row,
+//! (type pills, C1/C2 comb buttons, Cut/Res/Key/Mix, the Fade in/out rows, the LFO row,
 //! then the Voices cap set apart at the bottom, `voices_row`). Every pane
 //! uses `widgets::styled_pane`; their shared sizes are measured once per
 //! panel (`panel_layout`).
@@ -22,9 +22,9 @@ use super::effects_ui::repaint_delay_for;
 use super::panel_probe::{invisible_probe, measure_once, MEASURED_SIZE_SAFETY_MARGIN};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
-    adsr_indices, control_choice_pill, control_pill_row, control_pill_scrollbar, indexed_pills,
-    label_and_right_knobs, paint_phosphor_xy, paint_trace, scope_screen, PillLook, ScrollAxis,
-    ScrollSteps, SCROLLBAR_THICKNESS,
+    adsr_indices, control_choice_pill, control_cycle_pill, control_pill_scrollbar, control_pills,
+    indexed_pills, label_and_right_knobs, paint_phosphor_xy, paint_trace, scope_screen,
+    CycleValues, PillLook, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
 };
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
@@ -42,6 +42,32 @@ use scope::{StaticTrace, STATIC_POINTS};
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
+/// The comb buttons after them, each cycling off, once, twice. Filter
+/// Type's values as the plugin's `params.rs` has them: 4 C1, 5 C1 twice,
+/// 6 C2, 7 C2 twice (`the_comb_buttons_follow_the_plugin`).
+const COMB_PILLS: [(&str, CycleValues, &str); 2] = [
+    (
+        "C1",
+        CycleValues {
+            off: 0,
+            once: 4,
+            twice: 5,
+        },
+        "Comb on every harmonic of the note: keeps the note, cleans away what lies \
+         between its harmonics (res: how long it rings, and how clean). Click again for \
+         two in series, a third time for off",
+    ),
+    (
+        "C2",
+        CycleValues {
+            off: 0,
+            once: 6,
+            twice: 7,
+        },
+        "Comb on the odd harmonics of the note: hollow, like a clarinet (res: how long it \
+         rings, and how clean). Click again for two in series, a third time for off",
+    ),
+];
 const ROW_GAP: f32 = 4.0;
 /// `PILL_SPACING` (`widgets/panes.rs`, shared by every plugin's pill rows)
 /// plus a bit more, for just the Mod-type and Filter-type pill rows —
@@ -69,6 +95,7 @@ const WIDTH_PROBE_SALT: usize = 0x8542_79C1;
 const BLOCK_PROBE_SALT: usize = 0x2545_F491;
 const OSC_MOD_PROBE_SALT: usize = 0xC2B2_AE35;
 const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
+const FILTER_PROBE_SALT: usize = 0x27D4_EB2F;
 /// The room either side of a label in Mod's type pills and its wheel
 /// toggle: every pill is the widest label plus this twice, so the four
 /// read as one matrix of equal cells.
@@ -253,6 +280,15 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
             salt.wrapping_add(WIDTH_PROBE_SALT),
         );
     });
+    // The filter's two natural-width rows (the rest right-align to the
+    // pane, whatever its width).
+    let mut filter_probe = invisible_probe(ui, "filter_probe");
+    let (filter_rect, ()) = styled_pane(&mut filter_probe, 0.0, None, |ui| {
+        ui.vertical(|ui| {
+            filter_type_row(ui, c);
+            filter_knob_row(ui, c, salt.wrapping_add(FILTER_PROBE_SALT));
+        });
+    });
     PanelLayout {
         block_side,
         osc_row_width: mod_rect.width().max(unison_rect.width()),
@@ -260,8 +296,9 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
         // `min_height` as a floor, never a clip, so a taller Mod would
         // only grow its row, never lose anything.
         pane_height: unison_rect.height(),
-        // The Amp Envelope's knob row sets the column's width.
-        envelope_width: envelope_rect.width(),
+        // The Amp Envelope's knob row or the filter's type buttons, the
+        // wider, set the column's width.
+        envelope_width: envelope_rect.width().max(filter_rect.width()),
     }
 }
 
@@ -806,35 +843,16 @@ fn envelope_contents(
     .inner
 }
 
-/// Filter controls: the title, the Off/LP/HP/BP pills under it, the
-/// Cut/Res/Key knobs, the cutoff Fade in / Fade out rows, then the LFO
+/// Filter controls: the title, the Off/LP/HP/BP and C1/C2 pills under it,
+/// the Cut/Res/Key/Mix knobs, the cutoff Fade in / Fade out rows, then the LFO
 /// row set apart below a separator -- the last three all `knob_row`s.
 /// Content only (no pane wrapper), same shape as `envelope_contents`,
 /// shared by the real Output pane and the width probe.
 fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> PaneHeading {
     ui.vertical(|ui| {
         let heading = pane_heading(ui, "Filter");
-        if let Some(ty) = find(c, "Filter Type") {
-            control_pill_row(
-                ui,
-                ty,
-                &indexed_pills(&FILTER_TYPE_LABELS),
-                PILL_WIDTH,
-                WIDE_PILL_SPACING,
-                PillLook::Neutral,
-            );
-        }
-        ui.horizontal(|ui| {
-            if let Some(ctrl) = find(c, "Filter Cutoff") {
-                labeled_knob_m(ui, "cut", (salt, "cut"), ctrl, KnobFormat::Frequency);
-            }
-            if let Some(ctrl) = find(c, "Filter Resonance") {
-                labeled_knob_m(ui, "res", (salt, "res"), ctrl, percent_of_control(ctrl));
-            }
-            if let Some(ctrl) = find(c, "Filter Keytrack") {
-                labeled_knob_m(ui, "key", (salt, "fkey"), ctrl, percent_of_control(ctrl));
-            }
-        });
+        filter_type_row(ui, c);
+        filter_knob_row(ui, c, salt);
         ui.separator();
         fade_row(ui, c, salt, "fade in", "In");
         fade_row(ui, c, salt, "fade out", "Out");
@@ -870,6 +888,46 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
         heading
     })
     .inner
+}
+
+/// The filter's type buttons: Off/LP/HP/BP, then the combs, each cycling
+/// off, once, twice.
+fn filter_type_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
+    let Some(ty) = find(c, "Filter Type") else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = WIDE_PILL_SPACING;
+        control_pills(
+            ui,
+            ty,
+            &indexed_pills(&FILTER_TYPE_LABELS),
+            PILL_WIDTH,
+            PillLook::Neutral,
+        );
+        for (label, values, hover) in COMB_PILLS {
+            control_cycle_pill(ui, ty, label, values, PILL_WIDTH, PillLook::Neutral)
+                .on_hover_text(hover);
+        }
+    });
+}
+
+/// Cutoff, Resonance, Keytrack and Filter Mix, labelled above.
+fn filter_knob_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+    ui.horizontal(|ui| {
+        if let Some(ctrl) = find(c, "Filter Cutoff") {
+            labeled_knob_m(ui, "cut", (salt, "cut"), ctrl, KnobFormat::Frequency);
+        }
+        if let Some(ctrl) = find(c, "Filter Resonance") {
+            labeled_knob_m(ui, "res", (salt, "res"), ctrl, percent_of_control(ctrl));
+        }
+        if let Some(ctrl) = find(c, "Filter Keytrack") {
+            labeled_knob_m(ui, "key", (salt, "fkey"), ctrl, percent_of_control(ctrl));
+        }
+        if let Some(ctrl) = find(c, "Filter Mix") {
+            labeled_knob_m(ui, "mix", (salt, "fmix"), ctrl, percent_of_control(ctrl));
+        }
+    });
 }
 
 /// The Voices cap, set apart under the LFO: how many notes sound at once
@@ -926,8 +984,9 @@ fn knob_row(ui: &mut egui::Ui, label: &str, salt: usize, knobs: &[RowKnob<'_>]) 
 /// and the semitone knob (the oscillators' Step format), which rests at
 /// the top (0 st, no fade): fade in starts that many semitones above or
 /// below the set cutoff and glides to it; fade out is the same, for where
-/// the cutoff heads after release. `which` is "In"/"Out", the param
-/// names' own middle word.
+/// the cutoff heads after release. On a comb the same knobs move its
+/// wet/dry blend instead (the plugin's `dsp::MixFade`). `which` is
+/// "In"/"Out", the param names' own middle word.
 fn fade_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -958,7 +1017,9 @@ fn fade_row(
             control: amount,
             format: STEP_FORMAT,
             hover: format!(
-                "{label}: how many semitones below (left) or above (right) the set cutoff it {}",
+                "{label}: how many semitones below (left) or above (right) the set cutoff it \
+                 {0}; on a comb (C1, C2), how much drier (left) or wetter (right) than the \
+                 mix it {0}, 48 being the whole mix",
                 if which == "In" { "starts" } else { "ends" }
             ),
             centered: true,
@@ -1216,10 +1277,11 @@ mod output_pane_regression_probe {
             )
         });
         let filter = [
-            ("Filter Type", 0.0, 3.0, 0.0),
+            ("Filter Type", 0.0, 7.0, 0.0),
             ("Filter Cutoff", 20.0, 20000.0, 20000.0),
             ("Filter Resonance", 0.0, 100.0, 0.0),
             ("Filter Keytrack", 0.0, 100.0, 0.0),
+            ("Filter Mix", 0.0, 100.0, 100.0),
             ("LFO Rate", 0.05, 20.0, 2.0),
             ("LFO Pitch Depth", 0.0, 100.0, 0.0),
             ("LFO Filter Depth", 0.0, 100.0, 0.0),

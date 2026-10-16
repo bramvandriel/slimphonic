@@ -1769,7 +1769,8 @@ Letters are chronological. **Done** (`plans/done/`):
   the average pitch stays within ±5 cents of the note at any Amount
   (`fm_into_a_chaos_target_keeps_the_note_s_pitch`, measured within 1.5).
   The plugin's source is `params.rs` (ids, `PARAM_SPECS`, what a Waveform
-  value plays), `voice.rs` (note-on/off, stealing, the chaos lifecycle),
+  value plays, what a Filter Type value selects), `comb.rs` (the combs),
+  `voice.rs` (note-on/off, stealing, the chaos lifecycle),
   `render.rs` (`BlockSettings` once per block, then per voice
   `Voice::render` over `oscillators`, which hands each to
   `chaos_osc_sample` or `basic_osc_sample`) and `lib.rs` (the audio
@@ -1798,6 +1799,48 @@ Letters are chronological. **Done** (`plans/done/`):
   in the synth as on the screen).
   Measured (release, power-saver): the open, focused panel 0.38-0.40 ms a
   frame with two chaos displays, 0.33 with none (`bench_triadic_panel_frame`).
+  The combs (2026-10-17, `plans/20261017.TriadicComb.md`, Bram: a comb
+  that cleans up chaos): Filter Type 4-7 are C1 (positive feedback over a
+  period: every harmonic), C1 twice, C2 (negative feedback over half a
+  period: the odd harmonics) and C2 twice, one stepped param since only
+  one filter runs at a time; the panel's C1 and C2 buttons sit after
+  Off/LP/HP/BP and each cycles off, once (lit as selected), twice (bright,
+  almost white, a dark label; `widgets::control_cycle_pill`, `PillLit`).
+  `comb.rs`: per voice and channel a 10 Hz DC block, the input times
+  (1 − g), the read through a 4-point Lagrange interpolator and the
+  linear-phase damping FIR [a, 1 − 2a, a] (one sample, subtracted), a soft
+  clip (transparent to 4, never past 8), lines preallocated at `activate`
+  (`CombLines`, 2 MiB at 48 kHz); the delay follows the note times the
+  first oscillator heard (its Coarse and Fine) with bend and vibrato,
+  never what a chaos generator or FM does, slewed 3 ms; a loop under 3
+  samples is a whole (C1) or odd (C2) multiple. Resonance is the decay:
+  60 dB in N = 2·350^(R/100) periods, capped at 4 s, g ≤ 0.995, the
+  damping's loss at the fundamental made up so T60 is exact (measured
+  within 0.4 %, -6 % where the ceiling bites). Filter Mix (new, 0-100 %,
+  100) is dry to filtered for every type; LP/HP/BP at 100 are bit for bit
+  what they were. On a comb the filter's Fade In/Out move that blend
+  instead of the cutoff (`dsp::MixFade`): an offset of semitones/48 on the
+  Mix, left drier, so Fade In -48 starts the note dry (a crisp attack)
+  while the comb builds up, Fade Out -48 lets the unfiltered sound back in
+  on release, +48 under a Mix below 100 lets the comb ring the release
+  out; linear in time. After the comb, the LP as in LP mode (Cutoff,
+  Keytrack, LFO), Q fixed at 0.707 since Resonance is the comb's. A switch
+  to or from a comb fades the old filter out and the new one in (5 ms
+  each on an S-curve, the new one settling 2 ms unheard first), once to
+  twice crossfades over 10 ms with the second comb joining warm (its line
+  a copy of the first's), a cold comb's input fades in over 5 ms, and
+  Filter Mix slews through two 5 ms one-poles: no click
+  (`comb_changes_do_not_click`, a curvature detector that does see a
+  0.01 step). Measured: in tune within 2 cents for harmonics 1-8 from C1
+  to C7 below a third of the rate at 44.1/48/96 kHz (worst 1.98), 3 above
+  (C7's 8th at 44.1 kHz, the interpolator's phase near Nyquist); C2's even
+  harmonics at least 20 dB down below a quarter of the rate from R 50
+  (15 dB at C7's 6th, 12.5 kHz); on every chaos generator at Freedom 1 the
+  harmonics rise over the rest by 18-36 dB at R 75 once, 37-64 twice; a
+  saw passes C1 within 0.5 dB. Cost (power-saver, 16 voices, 256 frames):
+  a saw through C1 or C2 about 395 µs against 296 through LP, 448 twice
+  (`bench_triadic_synth_voices`); every non-comb `ab_triadic_synth`
+  scenario 0 differing samples against the build before.
   Per-frame work is done per frame, not per voice-frame: the vibrato and
   filter-LFO ratios fill buffers beside the LFO's, both SVF channels
   share one coefficient set, and a landed cutoff fade is evaluated once a

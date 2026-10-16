@@ -657,6 +657,142 @@ fn the_voices_knob_fits_the_output_pane_and_steps_whole_voices() {
     assert_eq!(value, value.round(), "whole voices");
 }
 
+/// Where painted text `text` sits in `out`, if anywhere (the first found).
+fn text_rect(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
+    let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+    while let Some(shape) = walk.pop() {
+        match shape {
+            egui::Shape::Vec(v) => walk.extend(v),
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                return Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The fill of the pill under `at` in `out`.
+fn pill_fill(out: &egui::FullOutput, at: egui::Pos2) -> Option<egui::Color32> {
+    let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+    let mut fill = None;
+    while let Some(shape) = walk.pop() {
+        match shape {
+            egui::Shape::Vec(v) => walk.extend(v),
+            egui::Shape::Rect(r)
+                if r.rect.contains(at) && (r.rect.height() - PILL_HEIGHT).abs() < 0.01 =>
+            {
+                fill = Some(r.fill);
+            }
+            _ => {}
+        }
+    }
+    fill
+}
+
+/// The comb buttons sit after Off/LP/HP/BP; each click on one steps Filter
+/// Type off, once (lit like a selected pill), twice (bright, almost white,
+/// a dark label), off. A comb button picked from another type starts at
+/// once, and picking LP leaves both combs unlit: one filter at a time.
+#[test]
+fn the_comb_buttons_cycle_off_once_twice_and_light_up() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let at = |text: &str| text_rect(&out, text).unwrap_or_else(|| panic!("{text}"));
+    let (bp, c1, c2, lp) = (at("BP"), at("C1"), at("C2"), at("LP"));
+    assert!(
+        bp.right() < c1.left() && c1.right() < c2.left(),
+        "BP, C1, C2 in a row"
+    );
+    assert!((c1.center().y - bp.center().y).abs() < 1.0);
+    let (c1, c2, lp) = (c1.center(), c2.center(), lp.center());
+    let accent = h.ctx.style().visuals.selection.bg_fill;
+    let unlit = pill_fill(&out, c1).expect("C1's pill");
+    let step = |h: &mut Harness, pos: egui::Pos2, want: f32| {
+        h.click(pos);
+        assert_eq!(h.control("Filter Type").value.get(), want);
+        let out = h.frame(vec![]);
+        (pill_fill(&out, c1).unwrap(), pill_fill(&out, c2).unwrap())
+    };
+    let (once, _) = step(&mut h, c1, 4.0);
+    assert_eq!(once, accent, "once: lit as selected");
+    let (twice, _) = step(&mut h, c1, 5.0);
+    assert!(
+        twice.r() > 200 && twice.g() > 200 && twice.b() > 200,
+        "twice: almost white, {twice:?}"
+    );
+    let (off, _) = step(&mut h, c1, 0.0);
+    assert_eq!(off, unlit, "off again");
+    let (_, c2_once) = step(&mut h, c2, 6.0);
+    assert_eq!(c2_once, accent);
+    let (c1_once, c2_off) = step(&mut h, c1, 4.0);
+    assert_eq!((c1_once, c2_off), (accent, unlit), "C1 takes over at once");
+    let (c1_off, c2_off) = step(&mut h, lp, 1.0);
+    assert_eq!((c1_off, c2_off), (unlit, unlit), "LP leaves both combs off");
+}
+
+/// The comb buttons' values are the plugin's: Filter Type runs to 7 (C2
+/// twice), and Filter Mix is there, 0-100 % at 100.
+#[test]
+fn the_comb_buttons_follow_the_plugin() {
+    let h = Harness::new();
+    let ty = h.control("Filter Type");
+    let last = COMB_PILLS[COMB_PILLS.len() - 1].1.twice;
+    assert_eq!(ty.max(), last as f32);
+    let values: Vec<usize> = COMB_PILLS
+        .iter()
+        .flat_map(|(_, v, _)| [v.once, v.twice])
+        .collect();
+    assert_eq!(values, [4, 5, 6, 7]);
+    let mix = h.control("Filter Mix");
+    assert_eq!((mix.min(), mix.max(), mix.default()), (0.0, 100.0, 100.0));
+}
+
+/// The filter's rows fit the Output pane: the C2 button and the Mix knob
+/// end inside its right edge (where the right-aligned Voices knob ends),
+/// and Mix sits on Cut/Res/Key's line.
+#[test]
+fn the_filter_rows_fit_the_output_pane() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let d = drawn(&out);
+    let on_line_after = |label: egui::Rect| {
+        d.knobs
+            .iter()
+            .copied()
+            .filter(|k| k.left() > label.right() && (k.center().y - label.center().y).abs() < 12.0)
+            .min_by(|a, b| a.left().total_cmp(&b.left()))
+    };
+    let edge = on_line_after(text_rect(&out, "max voices").unwrap())
+        .expect("the Voices knob")
+        .right();
+    let under = |label: egui::Rect| {
+        d.knobs
+            .iter()
+            .copied()
+            .filter(|k| {
+                k.top() > label.bottom() - 1.0 && (k.center().x - label.center().x).abs() < 12.0
+            })
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap()
+    };
+    let (cut, mix) = (
+        under(text_rect(&out, "cut").unwrap()),
+        under(text_rect(&out, "mix").unwrap()),
+    );
+    assert_eq!(cut.top(), mix.top(), "one row");
+    let c2 = text_rect(&out, "C2").unwrap();
+    let c2_pill = pill_fill(&out, c2.center()).map(|_| c2.center().x + PILL_WIDTH / 2.0);
+    assert!(
+        c2_pill.unwrap() <= edge + 0.5 && mix.right() <= edge + 0.5,
+        "C2 ends at {:?}, Mix at {}, the pane's content at {edge}",
+        c2_pill,
+        mix.right()
+    );
+}
+
 /// The GUI cost of the open panel, two chaos displays animating (Osc 1
 /// and 2; Osc 3 has none) against all three still, per frame: layout and
 /// paint (`ctx.run`) plus tessellation. `cargo test --release

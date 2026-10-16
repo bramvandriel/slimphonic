@@ -5,7 +5,10 @@
 
 use eframe::egui;
 
-use super::{checkbox_ui, commit_control_edit, daw_toggle_button, pill_button_look, PillLook};
+use super::{
+    checkbox_ui, commit_control_edit, daw_toggle_button, pill_button_lit, pill_button_look,
+    PillLit, PillLook,
+};
 use crate::effects::EffectControl;
 use crate::parameters;
 
@@ -55,6 +58,57 @@ pub(crate) fn control_choice_pill(
     let response = pill_button_look(ui, label, selected, width, look);
     if response.clicked() {
         parameters::apply_user_edit(ctrl, value as f32);
+    }
+    response
+}
+
+/// The values a [`control_cycle_pill`] steps its param through.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CycleValues {
+    pub(crate) off: usize,
+    pub(crate) once: usize,
+    pub(crate) twice: usize,
+}
+
+impl CycleValues {
+    /// The value a click sets: off to once, once to twice, twice to off
+    /// (any other value counts as off).
+    pub(crate) fn next(self, current: i32) -> usize {
+        if current == self.once as i32 {
+            self.twice
+        } else if current == self.twice as i32 {
+            self.off
+        } else {
+            self.once
+        }
+    }
+
+    fn lit(self, current: i32) -> PillLit {
+        if current == self.once as i32 {
+            PillLit::Selected
+        } else if current == self.twice as i32 {
+            PillLit::Bright
+        } else {
+            PillLit::Off
+        }
+    }
+}
+
+/// A pill cycling the stepped `ctrl` through `values` (off, once, twice):
+/// unlit while it holds neither, lit like any selected pill at `once`,
+/// bright at `twice`.
+pub(crate) fn control_cycle_pill(
+    ui: &mut egui::Ui,
+    ctrl: &EffectControl,
+    label: &str,
+    values: CycleValues,
+    width: f32,
+    look: PillLook,
+) -> egui::Response {
+    let current = ctrl.value.get().round() as i32;
+    let response = pill_button_lit(ui, label, values.lit(current), width, look);
+    if response.clicked() {
+        parameters::apply_user_edit(ctrl, values.next(current) as f32);
     }
     response
 }

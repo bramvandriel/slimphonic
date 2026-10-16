@@ -614,20 +614,63 @@ pub(crate) fn pill_button_look_font(
     look: PillLook,
     font_size: f32,
 ) -> egui::Response {
+    let lit = if selected {
+        PillLit::Selected
+    } else {
+        PillLit::Off
+    };
+    pill_button_lit_font(ui, text, lit, width, look, font_size)
+}
+
+/// How lit a pill is: a two-state pill is `Off` or `Selected`; a pill
+/// cycling three states (the Triadic Synth's comb buttons: off, once,
+/// twice) is `Bright` in its third.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PillLit {
+    Off,
+    Selected,
+    /// Almost white, with a dark label: beyond selected.
+    Bright,
+}
+
+/// [`pill_button_look`] in any [`PillLit`] state.
+pub(crate) fn pill_button_lit(
+    ui: &mut egui::Ui,
+    text: &str,
+    lit: PillLit,
+    width: f32,
+    look: PillLook,
+) -> egui::Response {
+    pill_button_lit_font(ui, text, lit, width, look, crate::UI_FONT_SIZE)
+}
+
+/// How far a `Bright` pill's fill is from the accent toward white.
+const BRIGHT_PILL_WHITENESS: f32 = 0.85;
+
+fn pill_button_lit_font(
+    ui: &mut egui::Ui,
+    text: &str,
+    lit: PillLit,
+    width: f32,
+    look: PillLook,
+    font_size: f32,
+) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::click());
     let visuals = ui.visuals().clone();
-    let bg = if selected {
-        visuals.selection.bg_fill
-    } else if response.hovered() {
-        crate::theme::muted_accent(visuals.selection.bg_fill)
-    } else {
-        visuals.extreme_bg_color
+    let accent = visuals.selection.bg_fill;
+    let selected = lit != PillLit::Off;
+    let bg = match lit {
+        PillLit::Bright => accent.lerp_to_gamma(egui::Color32::WHITE, BRIGHT_PILL_WHITENESS),
+        PillLit::Selected => accent,
+        PillLit::Off if response.hovered() => crate::theme::muted_accent(accent),
+        PillLit::Off => visuals.extreme_bg_color,
     };
-    let text_color = match (selected, look) {
-        (false, _) => visuals.text_color(),
-        (true, PillLook::Accent) => visuals.selection.stroke.color,
-        (true, PillLook::Neutral) => egui::Color32::WHITE,
+    let text_color = match (lit, look) {
+        (PillLit::Off, _) => visuals.text_color(),
+        (PillLit::Bright, _) => egui::Color32::from_gray(24),
+        (PillLit::Selected, PillLook::Accent) => visuals.selection.stroke.color,
+        (PillLit::Selected, PillLook::Neutral) => egui::Color32::WHITE,
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, bg);
