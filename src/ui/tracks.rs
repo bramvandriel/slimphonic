@@ -2045,6 +2045,27 @@ impl SlimphonicApp {
             .clip_preview
             .as_ref()
             .map(|p| (p.clip_id, p.cursor_beat));
+        // Where the playing song is in each open clip's content, through a
+        // placement on its resolved track first (`song_to_content_beat`).
+        let song_beat_for: std::collections::HashMap<u64, f32> = if self.playing {
+            self.midi_library
+                .iter()
+                .filter(|c| c.show_piano_roll)
+                .filter_map(|c| {
+                    crate::app_midi::song_to_content_beat(
+                        tracks,
+                        &self.midi_library,
+                        c.id,
+                        self.playhead_beats,
+                        meter.bar_beats(),
+                        resolved_map.get(&c.id).copied().flatten(),
+                    )
+                    .map(|beat| (c.id, beat))
+                })
+                .collect()
+        } else {
+            std::collections::HashMap::new()
+        };
         // A generator editor's context, worked out here because the loop below holds the
         // library: the colour of the track placing it and where the song is in its content.
         let generator_ctxs: std::collections::HashMap<u64, generator_ui::GeneratorPanelCtx> = self
@@ -2057,22 +2078,13 @@ impl SlimphonicApp {
                     .find(|t| t.midi_instances.iter().any(|i| i.midi_id == c.id))
                     .map(track_color)
                     .unwrap_or_else(|| ctx.style().visuals.selection.bg_fill);
-                let song_beat = self.playing.then(|| {
-                    generator_ui::song_content_beat(
-                        tracks,
-                        &self.midi_library,
-                        c.id,
-                        self.playhead_beats,
-                        meter.bar_beats(),
-                    )
-                });
                 let preview_beat = preview_beat_for
                     .filter(|(id, _)| *id == c.id)
                     .map(|(_, beat)| beat);
                 (
                     c.id,
                     generator_ui::GeneratorPanelCtx {
-                        song_beat: song_beat.flatten(),
+                        song_beat: song_beat_for.get(&c.id).copied(),
                         preview_beat,
                         meter,
                         accent,
@@ -2157,9 +2169,11 @@ impl SlimphonicApp {
                         .collect()
                 })
                 .unwrap_or_default();
+            // The clip audition's cursor wins over the song's playhead.
             let playhead_beat = preview_beat_for
                 .filter(|(id, _)| *id == midi_id)
-                .map(|(_, beat)| beat);
+                .map(|(_, beat)| beat)
+                .or_else(|| song_beat_for.get(&midi_id).copied());
 
             ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
                 window_placements.observe(
@@ -2291,9 +2305,9 @@ impl SlimphonicApp {
                     close_requested = true;
                 }
                 // Its own OS window, so the main window's Space check never
-                // sees this. Space plays the song from this clip's placement
-                // (or stops it), as Space does everywhere; Ctrl+Space
-                // previews the clip alone.
+                // sees this. Space pauses the song, or plays it from the loop
+                // range's start, else from this clip's placement
+                // (`toggle_song_from_clip`); Ctrl+Space previews the clip alone.
                 if !ctx.wants_keyboard_input() {
                     ctx.input(|i| {
                         if i.key_pressed(egui::Key::Space) {

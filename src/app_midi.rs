@@ -139,6 +139,50 @@ pub(crate) fn first_instance_of(tracks: &[Track], clip_id: u64) -> Option<&MidiC
     None
 }
 
+/// The clip's own beat `song_beat` plays through `instance`, `None` outside
+/// the placement: the content as playback walks it (`instance_notes`), from
+/// the placement's playing trim (a song-bars generator's phase) and around
+/// the clip's loop (`midi_clip::content_beat_at`).
+fn placement_content_beat(
+    instance: &MidiClipInstance,
+    clip: &midi_clip::MidiClip,
+    length: f32,
+    song_beat: f32,
+) -> Option<f32> {
+    let offset = song_beat - instance.start_beat;
+    if !(0.0..length).contains(&offset) {
+        return None;
+    }
+    let trim = crate::playing_trim(instance, clip);
+    Some(midi_clip::content_beat_at(trim, clip.loop_region(), offset))
+}
+
+/// Where the song at `song_beat` is in clip `clip_id`'s own content, for an
+/// editor's playhead (the piano roll, a generator's step marker); `None`
+/// while no placement holds it. A placement on `prefer_track` (the clip's
+/// resolved track, a Group included) wins over the other tracks', which are
+/// searched top to bottom.
+pub(crate) fn song_to_content_beat(
+    tracks: &[Track],
+    midi_library: &[midi_clip::MidiClip],
+    clip_id: u64,
+    song_beat: f32,
+    beats_per_bar: f32,
+    prefer_track: Option<u64>,
+) -> Option<f32> {
+    let clip = midi_library.iter().find(|c| c.id == clip_id)?;
+    let preferred = tracks.iter().filter(|t| Some(t.id) == prefer_track);
+    let others = tracks.iter().filter(|t| Some(t.id) != prefer_track);
+    preferred
+        .chain(others)
+        .flat_map(|t| t.midi_instances.iter())
+        .filter(|i| i.midi_id == clip_id)
+        .find_map(|i| {
+            let length = i.effective_length(midi_library, beats_per_bar);
+            placement_content_beat(i, clip, length, song_beat)
+        })
+}
+
 /// The notes every Instrument track plays on behalf of the Groups above
 /// it, by instrument track id: each Group's placements expanded as
 /// playback expands any placement (`instance_notes`) and handed to every
@@ -1825,5 +1869,105 @@ mod group_midi_tests {
         for idx in [a, b] {
             assert_eq!(drain(&app, idx), vec![NoteOff { note: 64 }]);
         }
+    }
+}
+
+#[cfg(test)]
+mod song_playhead_tests {
+    use super::*;
+    use crate::clip_placement::PlacementLength;
+
+    const BAR: f32 = 4.0;
+
+    fn app_with_clip() -> (SlimphonicApp, usize, u64) {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let clip = app.create_midi_clip(Some(idx));
+        (app, idx, clip)
+    }
+
+    fn at(app: &SlimphonicApp, clip: u64, song_beat: f32, prefer: Option<u64>) -> Option<f32> {
+        song_to_content_beat(&app.tracks, &app.midi_library, clip, song_beat, BAR, prefer)
+    }
+
+    /// A plain one-bar clip at beat 8: the song's beat less the start,
+    /// nothing outside the placement.
+    #[test]
+    fn a_plain_clip_maps_the_song_beat_from_its_start() {
+        let (mut app, idx, clip) = app_with_clip();
+        app.create_midi_instance(idx, clip, 8.0);
+        assert_eq!(at(&app, clip, 7.9, None), None);
+        assert_eq!(at(&app, clip, 8.0, None), Some(0.0));
+        assert_eq!(at(&app, clip, 10.5, None), Some(2.5));
+        assert_eq!(at(&app, clip, 12.0, None), None, "the end is outside");
+    }
+
+    /// A left-trimmed placement enters its content at the trim.
+    #[test]
+    fn a_trimmed_clip_enters_its_content_at_the_trim() {
+        let (mut app, idx, clip) = app_with_clip();
+        app.create_midi_instance(idx, clip, 8.0);
+        let inst = &mut app.tracks[idx].midi_instances[0];
+        inst.placement.trim_start = 1.0;
+        inst.placement.length = PlacementLength::Pinned(3.0);
+        assert_eq!(at(&app, clip, 8.0, None), Some(1.0));
+        assert_eq!(at(&app, clip, 10.5, None), Some(3.5));
+        assert_eq!(at(&app, clip, 11.0, None), None);
+    }
+
+    /// A looped clip stretched to three bars plays its intro once, then
+    /// goes round its loop (1..3), as playback does.
+    #[test]
+    fn a_looped_clip_goes_round_its_loop() {
+        let (mut app, idx, clip) = app_with_clip();
+        app.midi_library
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .set_loop_markers(1.0, 3.0);
+        app.create_midi_instance(idx, clip, 0.0);
+        app.tracks[idx].midi_instances[0].placement.length = PlacementLength::Pinned(12.0);
+        assert_eq!(at(&app, clip, 2.5, None), Some(2.5), "the intro, once");
+        assert_eq!(
+            at(&app, clip, 3.0, None),
+            Some(1.0),
+            "back to the loop start"
+        );
+        assert_eq!(at(&app, clip, 6.5, None), Some(2.5));
+        assert_eq!(at(&app, clip, 11.0, None), Some(1.0));
+    }
+
+    /// A clip placed on two tracks at overlapping times: the placement on
+    /// the resolved track wins; without it, the first track's.
+    #[test]
+    fn the_resolved_tracks_placement_wins() {
+        let (mut app, a, clip) = app_with_clip();
+        let b = app.add_track(InstrumentKind::Sampler);
+        app.create_midi_instance(a, clip, 0.0);
+        app.create_midi_instance(b, clip, 2.0);
+        let b_id = app.tracks[b].id;
+        assert_eq!(at(&app, clip, 3.0, None), Some(3.0), "the first track's");
+        assert_eq!(
+            at(&app, clip, 3.0, Some(b_id)),
+            Some(1.0),
+            "the resolved one's"
+        );
+        // Outside the resolved track's placement, another track's still shows.
+        assert_eq!(at(&app, clip, 1.0, Some(b_id)), Some(1.0));
+    }
+
+    /// A clip placed on a Group (its instruments play it) maps through the
+    /// Group's placement, which is also what its preview resolves to.
+    #[test]
+    fn a_clip_on_a_group_maps_through_the_groups_placement() {
+        let (mut app, idx, clip) = app_with_clip();
+        let member = app.tracks[idx].id;
+        let group = app.group_tracks(&[member]).unwrap();
+        let group_idx = app.tracks.iter().position(|t| t.id == group).unwrap();
+        app.create_midi_instance(group_idx, clip, 4.0);
+        let resolved = app.resolved_preview_track_id(clip);
+        assert_eq!(resolved, Some(group));
+        assert_eq!(at(&app, clip, 5.5, resolved), Some(1.5));
+        assert_eq!(at(&app, clip, 3.0, resolved), None);
     }
 }

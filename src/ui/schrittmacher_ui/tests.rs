@@ -580,7 +580,14 @@ fn the_marker_follows_a_playing_song_through_the_first_placement_in_both_phases(
     w.app.tracks[track].midi_instances[0].trim_start = 1.0;
     let beats = 4.0;
     let song_beat = |app: &SlimphonicApp, beat: f32| {
-        generator_ui::song_content_beat(&app.tracks, &app.midi_library, w.clip_id, beat, beats)
+        crate::app_midi::song_to_content_beat(
+            &app.tracks,
+            &app.midi_library,
+            w.clip_id,
+            beat,
+            beats,
+            None,
+        )
     };
     assert_eq!(song_beat(&w.app, 7.0), None, "before the placement");
 
@@ -592,7 +599,8 @@ fn the_marker_follows_a_playing_song_through_the_first_placement_in_both_phases(
         Some(10)
     );
 
-    // Song bars: the song's own beat folded into the cycle, whatever the trim says.
+    // Song bars: the song's own beat folded into the cycle, whatever the trim says
+    // (as playback plays it, `playing_trim`).
     let mut s = w.generator();
     s.phase = Phase::SongBars;
     w.app.apply_generator_edits(vec![GeneratorEdit {
@@ -601,7 +609,7 @@ fn the_marker_follows_a_playing_song_through_the_first_placement_in_both_phases(
         gesture: GestureEdge::Instant,
     }]);
     let content = song_beat(&w.app, 9.5).unwrap();
-    assert_eq!(content, 9.5);
+    assert_eq!(content, 1.5, "9.5 mod 4");
     assert_eq!(
         playing_steps(&s, Some(content), 4.0, TimeSignature::COMMON)[0],
         Some(6),

@@ -81,7 +81,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Playback",
         &[
-            ("Space", "Play/stop the song, starting from this clip's first placement on its instrument"),
+            ("Space", "Play/pause the song: from the loop range's start if there is one, else from this clip's first placement on its instrument"),
             ("Ctrl + Space", "Play/stop just this clip, through its own instrument"),
             ("Click a piano key", "Play that note (or drum pad); drag along the keys to glide"),
         ],
@@ -1147,7 +1147,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         }
     }
 
-    // The clip-preview playhead, in local beats.
+    // The clip audition's cursor, else the playing song's playhead mapped
+    // into this clip (`app_midi::song_to_content_beat`), in content beats.
     if let Some(beat) = playhead_beat {
         draw_playhead(&grid_painter, grid_rect, beat, view, true);
     }

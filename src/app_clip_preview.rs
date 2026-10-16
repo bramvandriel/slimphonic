@@ -147,15 +147,26 @@ impl SlimphonicApp {
         }
     }
 
-    /// Space in a piano roll: pause the song if it plays (or counts in),
-    /// else seek the song transport to this clip's first placement on its
-    /// resolved track and play; falls back to `start_clip_preview` if that
-    /// combination isn't placed.
+    /// Space in a piano roll or a generator window: pause the song if it
+    /// plays (or counts in); else play it from the loop range's start when
+    /// there is one, looping it (Bram: "it will then play the selected
+    /// piece"), or from this clip's first placement on its resolved track.
+    /// A clip no track places previews alone (`start_clip_preview`), range
+    /// or not: the song would not play it. The start position stays.
     pub(crate) fn toggle_song_from_clip(&mut self, clip_id: u64) {
         if self.stop_song_if_playing() {
             return;
         }
-        let target = self
+        let placed = crate::app_midi::first_instance_of(&self.tracks, clip_id);
+        let Some(first) = placed.map(|i| i.start_beat) else {
+            self.start_clip_preview(clip_id);
+            return;
+        };
+        if let Some(range) = self.song_loop.active() {
+            self.play_song_from(range.start());
+            return;
+        }
+        let on_resolved = self
             .resolved_preview_track_id(clip_id)
             .and_then(|track_id| {
                 self.tracks
@@ -168,26 +179,24 @@ impl SlimphonicApp {
                             .min_by(|a, b| a.start_beat.total_cmp(&b.start_beat))
                     })
                     .map(|inst| inst.start_beat)
-            })
-            // A Group's clip previews on an instrument below it, which
-            // doesn't place the clip itself.
-            .or_else(|| {
-                crate::app_midi::first_instance_of(&self.tracks, clip_id).map(|i| i.start_beat)
             });
-        match target {
-            Some(start_beat) => self.play_song_from(start_beat),
-            None => self.start_clip_preview(clip_id),
-        }
+        // A Group's clip previews on an instrument below it, which doesn't
+        // place the clip itself.
+        self.play_song_from(on_resolved.unwrap_or(first));
     }
 
-    /// Space in an automation clip editor: stop the song if it plays, else
-    /// play it from the clip's earliest placement on any track, or from
-    /// the song's start when it isn't placed.
+    /// Space in an automation clip editor: pause the song if it plays, else
+    /// play it from the loop range's start when there is one, else from the
+    /// clip's earliest placement on any track, or from the song's start
+    /// when it isn't placed.
     pub(crate) fn toggle_song_from_automation_clip(&mut self, clip_id: u64) {
         if self.stop_song_if_playing() {
             return;
         }
-        let start_beat = first_automation_placement(&self.tracks, clip_id).unwrap_or(0.0);
+        let start_beat = match self.song_loop.active() {
+            Some(range) => range.start(),
+            None => first_automation_placement(&self.tracks, clip_id).unwrap_or(0.0),
+        };
         self.play_song_from(start_beat);
     }
 
@@ -202,8 +211,10 @@ impl SlimphonicApp {
         false
     }
 
-    /// Seeks the song transport to `start_beat` and plays, ending any clip
-    /// preview first.
+    /// Seeks the song transport to `start_beat` and plays (no count-in),
+    /// ending any clip preview first. Through `begin_playing`, so a take
+    /// starting on this play raises the recording flag first; the start
+    /// position stays where it was.
     fn play_song_from(&mut self, start_beat: f32) {
         self.stop_clip_preview();
         if let Some(audio) = &self.audio {
@@ -450,5 +461,180 @@ mod clip_preview_transport_tests {
         app.create_automation_instance(a, placed, 20.0);
         assert_eq!(first_automation_placement(&app.tracks, placed), Some(6.0));
         assert_eq!(first_automation_placement(&app.tracks, unplaced), None);
+    }
+}
+
+/// The editors' Space with and without a loop range, on the fake backend.
+#[cfg(test)]
+mod editor_space_tests {
+    use super::*;
+    use crate::audio_backend::fake::{FakeBackend, FakeDriver};
+    use crate::loop_range::LoopRange;
+    use crate::midi_generator::GeneratorKind;
+
+    fn app_on_fake() -> (SlimphonicApp, FakeDriver) {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        (
+            SlimphonicApp::new(egui::Context::default(), Some(engine), None),
+            driver,
+        )
+    }
+
+    fn engine_playhead(app: &SlimphonicApp) -> f32 {
+        app.audio.as_ref().unwrap().playhead_beats()
+    }
+
+    fn set_range(app: &mut SlimphonicApp, start: f32, end: f32) {
+        app.song_loop.range = LoopRange::new(start, end);
+    }
+
+    /// Space, then a block: where the song plays from.
+    fn space_plays_from(
+        app: &mut SlimphonicApp,
+        driver: &FakeDriver,
+        space: impl Fn(&mut SlimphonicApp),
+    ) -> f32 {
+        space(app);
+        assert!(app.playing, "Space plays");
+        assert!(app.clip_preview.is_none());
+        let from = app.playhead_beats;
+        assert!(driver.pump(256));
+        let heard = engine_playhead(app);
+        assert!(heard >= from && heard < from + 0.1, "{heard} from {from}");
+        from
+    }
+
+    /// Space while playing pauses where the song is; the start position
+    /// stays. Leaves the transport stopped.
+    fn space_pauses(
+        app: &mut SlimphonicApp,
+        driver: &FakeDriver,
+        space: impl Fn(&mut SlimphonicApp),
+    ) {
+        let start_position = app.transport_start.start_beat;
+        assert!(driver.pump(256));
+        let before = engine_playhead(app);
+        space(app);
+        assert!(!app.playing, "Space pauses");
+        assert!(driver.pump(256));
+        let after = engine_playhead(app);
+        assert!(
+            (after - before).abs() < 1e-3,
+            "paused where it was: {after} vs {before}"
+        );
+        assert_eq!(app.transport_start.start_beat, start_position);
+    }
+
+    /// Checks one editor's Space for a placed clip: with a range, stopped,
+    /// it plays from the range start (the start position untouched);
+    /// playing, it pauses; without a range it plays from `placed_at`.
+    fn check_placed(
+        app: &mut SlimphonicApp,
+        driver: &FakeDriver,
+        placed_at: f32,
+        space: impl Fn(&mut SlimphonicApp) + Copy,
+    ) {
+        app.click_ruler_at(2.0);
+        set_range(app, 16.0, 24.0);
+        assert_eq!(
+            space_plays_from(app, driver, space),
+            16.0,
+            "the range start"
+        );
+        assert_eq!(
+            app.transport_start.start_beat, 2.0,
+            "the start position stays"
+        );
+        space_pauses(app, driver, space);
+        // Paused inside the range: Space plays it from its start again.
+        assert_eq!(space_plays_from(app, driver, space), 16.0);
+        space_pauses(app, driver, space);
+
+        app.song_loop.range = None;
+        assert_eq!(
+            space_plays_from(app, driver, space),
+            placed_at,
+            "today's seek"
+        );
+        space_pauses(app, driver, space);
+    }
+
+    /// The piano roll: a clip placed on two tracks plays from its first
+    /// placement on its resolved track, not the earlier one elsewhere.
+    #[test]
+    fn piano_roll_space() {
+        let (mut app, driver) = app_on_fake();
+        let a = app.add_track(InstrumentKind::Sampler);
+        let b = app.add_track(InstrumentKind::Sampler);
+        let clip = app.create_midi_clip(Some(a));
+        app.create_midi_instance(a, clip, 4.0);
+        app.create_midi_instance(b, clip, 8.0);
+        app.midi_library
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .preview_track_id = Some(app.tracks[b].id);
+        check_placed(&mut app, &driver, 8.0, |app| {
+            app.toggle_song_from_clip(clip)
+        });
+    }
+
+    /// A generator window shares the piano roll's Space.
+    #[test]
+    fn generator_window_space() {
+        let (mut app, driver) = app_on_fake();
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let kind = GeneratorKind::Schrittmacher;
+        let clip = app.create_generator_clip_from(kind, kind.init());
+        app.create_midi_instance(idx, clip, 12.0);
+        check_placed(&mut app, &driver, 12.0, |app| {
+            app.toggle_song_from_clip(clip)
+        });
+    }
+
+    /// The automation clip editor: the same rule; unplaced and without a
+    /// range it plays from the song start, as before.
+    #[test]
+    fn automation_editor_space() {
+        let (mut app, driver) = app_on_fake();
+        let track = app.add_automation_track();
+        let clip = app.create_automation_clip(4.0);
+        app.create_automation_instance(track, clip, 6.0);
+        check_placed(&mut app, &driver, 6.0, |app| {
+            app.toggle_song_from_automation_clip(clip)
+        });
+
+        let unplaced = app.create_automation_clip(4.0);
+        app.stop_all();
+        app.click_ruler_at(3.0);
+        let space = |app: &mut SlimphonicApp| app.toggle_song_from_automation_clip(unplaced);
+        assert_eq!(space_plays_from(&mut app, &driver, space), 0.0);
+        space_pauses(&mut app, &driver, space);
+        set_range(&mut app, 16.0, 24.0);
+        assert_eq!(space_plays_from(&mut app, &driver, space), 16.0);
+    }
+
+    /// An unplaced clip previews alone on Space, range or not (the song
+    /// wouldn't play it); Ctrl+Space previews a placed clip with a range.
+    #[test]
+    fn unplaced_clips_and_ctrl_space_preview() {
+        let (mut app, _driver) = app_on_fake();
+        let idx = app.add_track(InstrumentKind::Sampler);
+        let unplaced = app.create_midi_clip(Some(idx));
+        let placed = app.create_midi_clip(Some(idx));
+        app.create_midi_instance(idx, placed, 4.0);
+        set_range(&mut app, 16.0, 24.0);
+
+        // An unplaced clip has no resolved track: its preview has nothing
+        // to play through, and the song stays stopped.
+        app.toggle_song_from_clip(unplaced);
+        assert!(!app.playing, "an unplaced clip never plays the song");
+
+        app.toggle_clip_preview(placed);
+        assert!(!app.playing);
+        assert_eq!(app.clip_preview.as_ref().map(|p| p.clip_id), Some(placed));
+        app.toggle_clip_preview(placed);
+        assert!(app.clip_preview.is_none());
     }
 }

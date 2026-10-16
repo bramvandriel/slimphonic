@@ -132,8 +132,8 @@ impl SlimphonicApp {
                     close_requested = true;
                 }
                 // Its own OS window, so the main window's Space check never
-                // sees this; Space plays the song from this clip, as in the
-                // piano roll.
+                // sees this; Space pauses or plays the song as in the piano
+                // roll (`toggle_song_from_automation_clip`).
                 if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
                     space_pressed_for = Some(clip.id);
                 }

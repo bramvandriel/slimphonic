@@ -2041,15 +2041,7 @@ fn instance_notes(
         return Vec::new();
     };
     let length = instance.effective_length(midi_library, beats_per_bar);
-    // A generator pinned to the song's bars: step 1 sits on bar 1, so the content
-    // under the placement's start is wherever the cycle then is, whatever the
-    // trim says (a left-edge trim moves start and trim together).
-    let trim = match &clip.generator {
-        Some(g) if g.phase() == midi_generator::Phase::SongBars && clip.loop_end > 0.0 => {
-            instance.start_beat.rem_euclid(clip.loop_end)
-        }
-        _ => instance.trim_start,
-    };
+    let trim = playing_trim(instance, clip);
     crate::midi_clip::expand_notes(&clip.notes, trim, length, clip.loop_region())
         .into_iter()
         .map(|n| audio::PlacedMidiNote {
@@ -2059,6 +2051,20 @@ fn instance_notes(
             velocity: n.velocity,
         })
         .collect()
+}
+
+/// The content beat `instance` plays from at its start. A generator pinned to the
+/// song's bars: step 1 sits on bar 1, so the content under the placement's start is
+/// wherever the cycle then is, whatever the trim says (a left-edge trim moves start
+/// and trim together). Shared by playback (`instance_notes`) and the editors' song
+/// playhead (`app_midi::song_to_content_beat`), so what is shown is what plays.
+fn playing_trim(instance: &MidiClipInstance, clip: &crate::midi_clip::MidiClip) -> f32 {
+    match &clip.generator {
+        Some(g) if g.phase() == midi_generator::Phase::SongBars && clip.loop_end > 0.0 => {
+            instance.start_beat.rem_euclid(clip.loop_end)
+        }
+        _ => instance.trim_start,
+    }
 }
 
 /// The library sample a Sample track's hidden Sampler should have loaded:

@@ -628,7 +628,15 @@ Three layers, cleanly separated:
    - `app_clip_preview.rs` — the standalone clip-audition transport
      (previewing a MIDI clip from the library/piano-roll independent
      of the song's own transport) — not to be confused with
-     `app_transport.rs`'s own, separate main transport.
+     `app_transport.rs`'s own, separate main transport. Also the
+     editors' Space (piano roll and generator window, `toggle_song_from_
+     clip`; the automation clip editor, `toggle_song_from_automation_
+     clip`): playing or counting in, it pauses; stopped, it plays the song
+     (no count-in, through `begin_playing`, the start position untouched)
+     from the loop range's start when there is one, else from the clip's
+     first placement (on its resolved track for a MIDI clip; the song
+     start for an unplaced automation clip); an unplaced MIDI clip goes
+     to `start_clip_preview` instead. Ctrl+Space is the clip audition.
    - `app_smoke.rs` — `SLIMPHONIC_SMOKE` mode: builds a tiny song in
      memory, plays it, reports the dropout counters and closes (the
      ritual's smoke run, see "Established conventions").
@@ -684,7 +692,13 @@ Three layers, cleanly separated:
    - `midi_clip.rs`/`automation.rs` hold the underlying *data* these
      lean on (`MidiClip`/`MidiNote`, `AutomationPoint`/curve
      evaluation, ...). `piano_roll.rs` is the MIDI clip editor, with its
-     pure note operations in `piano_roll/edit_ops.rs`.
+     pure note operations in `piano_roll/edit_ops.rs`. It shows the clip
+     audition's cursor, else the playing song's playhead mapped into the
+     clip's content by `app_midi::song_to_content_beat` (a placement on
+     the resolved track, a Group's included, first; the trim, a song-bars
+     generator's phase and the clip loop as playback walks them, through
+     `playing_trim` and `midi_clip::content_beat_at`); a generator's step
+     marker follows the same mapper.
    When a request only touches one of these domains (e.g. "fix MIDI
    clip renaming," "the Sample track loader," "undo isn't restoring
    X"), go straight to the matching `app_*.rs` file rather than

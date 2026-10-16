@@ -11,13 +11,13 @@ use eframe::egui;
 use super::schrittmacher_ui;
 use crate::edit_history::UndoStep;
 use crate::midi_clip::MidiClip;
-use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind, Phase};
+use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind};
 
 /// What the window knows that the panel cannot work out itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GeneratorPanelCtx {
     /// The clip's own beat the song is at, through a placement that holds the playhead
-    /// (`song_content_beat`); `None` while stopped or outside every placement.
+    /// (`app_midi::song_to_content_beat`); `None` while stopped or outside every placement.
     pub song_beat: Option<f32>,
     /// The clip audition's cursor, in the clip's own beats. Wins over `song_beat`.
     pub preview_beat: Option<f32>,
@@ -102,50 +102,6 @@ pub(crate) fn step_history(clip: &mut MidiClip, step: UndoStep) -> Option<Genera
     }
 }
 
-/// The clip's own beat that `song_beat` falls on through one placement, `None` outside it.
-/// A clip-start generator plays its content from the placement's trim; a song-bars one
-/// plays the content at the song's own beat (`instance_notes` does the same), so the
-/// cycle is entered through the song beat alone.
-pub(crate) fn content_beat_at(
-    song_beat: f32,
-    start: f32,
-    trim: f32,
-    length: f32,
-    phase: Phase,
-) -> Option<f32> {
-    if song_beat < start || song_beat >= start + length {
-        return None;
-    }
-    Some(match phase {
-        Phase::ClipStart => song_beat - start + trim,
-        Phase::SongBars => song_beat,
-    })
-}
-
-/// `content_beat_at` through the first placement of `clip_id` that holds `song_beat`.
-pub(crate) fn song_content_beat(
-    tracks: &[crate::Track],
-    midi_library: &[MidiClip],
-    clip_id: u64,
-    song_beat: f32,
-    beats_per_bar: f32,
-) -> Option<f32> {
-    let phase = midi_library
-        .iter()
-        .find(|c| c.id == clip_id)?
-        .generator
-        .as_ref()?
-        .phase();
-    tracks
-        .iter()
-        .flat_map(|t| t.midi_instances.iter())
-        .filter(|i| i.midi_id == clip_id)
-        .find_map(|i| {
-            let length = i.effective_length(midi_library, beats_per_bar);
-            content_beat_at(song_beat, i.start_beat, i.trim_start, length, phase)
-        })
-}
-
 /// The window's inner size for a generator clip, at the window's scale. The panel is laid
 /// out once in a headless context with the app's fonts (StyleGuide sections 2 and 5) and
 /// the result kept per scale: the layout does not depend on a generator's values, every
@@ -191,26 +147,6 @@ pub(crate) fn measured_window_size_in(ctx: egui::Context, kind: GeneratorKind) -
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_clip_start_generator_enters_its_content_at_the_trim() {
-        assert_eq!(
-            content_beat_at(10.5, 8.0, 1.0, 4.0, Phase::ClipStart),
-            Some(3.5)
-        );
-        assert_eq!(content_beat_at(12.0, 8.0, 1.0, 4.0, Phase::ClipStart), None);
-        assert_eq!(content_beat_at(7.9, 8.0, 0.0, 4.0, Phase::ClipStart), None);
-    }
-
-    #[test]
-    fn a_song_bars_generator_plays_the_content_at_the_songs_own_beat() {
-        // The trim says nothing under song anchoring: only the song beat does.
-        assert_eq!(
-            content_beat_at(10.5, 8.0, 1.0, 4.0, Phase::SongBars),
-            Some(10.5)
-        );
-        assert_eq!(content_beat_at(12.0, 8.0, 1.0, 4.0, Phase::SongBars), None);
-    }
 
     #[test]
     #[cfg(debug_assertions)]
