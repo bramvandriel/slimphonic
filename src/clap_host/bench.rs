@@ -839,7 +839,7 @@ fn bench_triadic_synth_voices() {
         ("3 saws, uni 7", unison7, None, 16),
         ("+ FM 1>2>3, skew", SYNTH_STACKED_FM_SKEW.to_vec(), None, 16),
         ("Lorenz 1+2", chaos(Kind::Lorenz), None, 16),
-        ("Pyramid sk + Block", skewed, None, 16),
+        ("Triangle sk + Block", skewed, None, 16),
         ("burst: saw", Vec::new(), Some(96), 16),
         ("burst: Duffing 1+2", chaos(Kind::Duffing), Some(96), 16),
         // The 17th key steals: one voice fading out beside 16.

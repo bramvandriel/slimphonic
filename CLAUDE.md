@@ -1192,7 +1192,18 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   per point; equal bit for bit to summing `eq_band_response_db`): the
   EQ panel's curve and the EQ plugin's mini curve both call it.
 - `chaos_osc` — the Triadic Synth's chaos oscillators (`AnyChaos`, by
-  value, no allocation). Calibration is `prepare()`'s alone: it returns
+  value, no allocation; five since Bram's picks: Rössler, Duffing, Lorenz,
+  Hénon, Logistic) and its one waveform list, `waveform::WAVEFORMS`: each
+  entry's `OscWave` (`Basic(BasicWave)` or `Chaos(Kind)`) and name, in
+  Bram's order (Sine, Triangle, Block, Saw, Saw-Block, the five
+  generators, Noise); its `Family` names the Freedom control ("Skew",
+  "Freedom", "Slope") and says which oscillators reach it (the basic five
+  every one, the rest Osc 1 and 2; the five come first, checked at compile
+  time, so a Waveform value is the same index everywhere). The plugin's
+  params and dispatch and the panel's scrollbar, hover and display all
+  read it (`waveforms`, `names`, `waveform_at`, `DEFAULT_WAVE`), and
+  `Kind::ALL`/`Kind::name` derive from it: never list waveforms anywhere
+  else. Calibration is `prepare()`'s alone: it returns
   the `&'static Calibrations` every `AnyChaos::new` needs, so no
   generator can calibrate where it is made (the Triadic Synth calls it in
   `activate`; the panel's scope on first use; about 135 ms, power-saver).
@@ -1207,28 +1218,33 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   cycle (the first three cycles read as any later three,
   `every_generator_is_tuned_from_its_first_cycles`) and costs about
   0.1 µs (`examples/new_cost.rs`; the per-note Duffing settle it replaced
-  cost 77 µs alone, 22 in a chord). Also the six basic waveforms with their
-  skew (`basic.rs`, `waveform_sample`, `Skew` for an oscillator's block);
+  cost 77 µs alone, 22 in a chord). Also the six basic waveforms
+  (`basic::BasicWave`) with their skew (`basic.rs`, `waveform_sample`,
+  `Skew` for an oscillator's block);
   their phase wraps use a truncating floor, not `%` (an `fmod` call),
   and give the same bits (tested against the `%` version). Noise's
   freedom is its spectral slope, 1/f^(2m) in power (`NoiseSlope`: white
   at 0, bit for bit the old noise; pink at 0.5; brown at 1): first-order
   shelves two octaves apart from 20 Hz up to the sample rate (six at
   48 kHz), each zero at its pole times 4^m, behind a 5 Hz DC block,
-  normalized to the white RMS by integrating the response when m or the
-  rate changes; measured within 0.06 dB/octave of the target and 0.3 dB
-  of the white level (44.1-96 kHz), about 1.3 skewed saws' CPU (nothing
+  levelled to the white noise's loudness (Bram: white, pink and brown
+  equally loud) by its K-weighted level (`loudness::KWeighting`, ITU-R
+  BS.1770's weighting, chosen over A, which discounts bass far more than
+  the ear does at playing level, and 468, made for hiss), integrated when
+  m or the rate changes; measured within 0.06 dB/octave of the target and
+  0.1 dB of white's K-weighted level (44.1-96 kHz; pink's RMS is then
+  2.6 dB above white's, brown's 9), about 1.3 skewed saws' CPU (nothing
   at m = 0). It needs a `NoiseState` per stream, so an oscillator's block
   settings are a `Shape` (skew plus slope), the one code the synth and
   the panel's noise display both play. The crate's top doc comment is
   the one place for each generator's equations, tuning, Freedom law (with
   numbers), level, starts, step sizes and escape guards. In short: the
-  flows (Rössler, Chua, Lorenz) are tuned by phase-time integration (the
+  flows (Rössler, Lorenz) are tuned by phase-time integration (the
   model advanced each sample by the time its rotation plane needs to turn
   2π·f0/fs, the leftover angle fed back; no section PLL), Freedom blending
   their speed toward the calibrated mean (its factor refreshed every 4
-  samples) and their output toward raw X/Y; the maps (Hénon, logistic,
-  standard map) are 16-point per-cycle breakpoint waves, fresh iterates
+  samples) and their output toward raw X/Y; the maps (Hénon, logistic)
+  are 16-point per-cycle breakpoint waves, fresh iterates
   replacing points faster as Freedom rises; Duffing is not a flow but
   driven at the note, Freedom raising the drive. A non-finite Freedom is
   ignored; an escape guard reseeds from a stored start and crossfades
@@ -1405,8 +1421,8 @@ Bands, Out; the scope is `widgets::dynamics::dynamics_scroll_scope`, which
 draws the audio tap's pre/post peaks over two seconds and the plugin's own
 applied gain from the gain-trace ring on `PluginReadouts`, 256 blocks of one
 packed atomic each), `triadic_synth_ui.rs` (with `triadic_synth_ui/scope.rs`: what
-an oscillator's display shows, `OscShape` per Waveform value and the live
-`ChaosScope`), `wummsgeber_ui.rs` — each dispatched by plugin
+an oscillator's display shows, a basic waveform's or Noise's still
+`StaticTrace` and the live `ChaosScope`), `wummsgeber_ui.rs` — each dispatched by plugin
 id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
 and `effects_ui::BundledInstrumentKind` (a hosted third-party plugin,
 or `slimphonic_portable_gain`, falls back to a generic slider panel
@@ -1739,19 +1755,35 @@ Letters are chronological. **Done** (`plans/done/`):
   2026-10-16 (Bram, a listening build; no backward compatibility, the
   factory presets to be regenerated): unison is Osc 3's alone (Osc 1 and
   2's unison params are gone, ids renumbered), every oscillator has a
-  Freedom param, and the Waveform values run tamest first: Sine, Pyramid,
-  Block, Saw (the default), Saw-Block on all three, then on Osc 1 and 2
-  the seven `crates/chaos_osc` generators (measured order: Duffing,
-  Rössler, Chua, Lorenz, Hénon, Logistic, Standard map) and Noise last.
-  A chaos generator is one per voice, X left and Y right, Pan a balance,
-  feeding cross-mod with its mid; Freedom is its tuned-to-free blend, and
-  a basic waveform's skew (0 bit-identical). The panel (C3): per
+  Freedom param, and the Waveform values index `chaos_osc::waveform`'s
+  one list (T5, Bram's picks and order): Sine, Triangle, Block, Saw (the
+  default), Saw-Block on all three, then on Osc 1 and 2 Rössler, Duffing,
+  Lorenz, Hénon, Logistic and Noise last (Chua and the Standard map were
+  dropped). A chaos generator is one per voice, X left and Y right, Pan a
+  balance, feeding cross-mod with its mid; Freedom is its tuned-to-free
+  blend, and a basic waveform's skew (0 bit-identical). FM into a chaos
+  target is pitch-neutral (Bram): the exponential bend, which averages
+  sharp (+33 cents at Amount 0.2, +200 at 0.5 under a sine), is divided
+  by I0(c·ln 2), its exact mean under a full-scale sine, then by what two
+  20 ms one-poles measure is left (any other modulator, DC included), so
+  the average pitch stays within ±5 cents of the note at any Amount
+  (`fm_into_a_chaos_target_keeps_the_note_s_pitch`, measured within 1.5).
+  The plugin's source is `params.rs` (ids, `PARAM_SPECS`, what a Waveform
+  value plays), `voice.rs` (note-on/off, stealing, the chaos lifecycle),
+  `render.rs` (`BlockSettings` once per block, then per voice
+  `Voice::render` over `oscillators`, which hands each to
+  `chaos_osc_sample` or `basic_osc_sample`) and `lib.rs` (the audio
+  state, the CLAP glue). The factory presets still date from the old
+  numbering and use only values 0-4, so they now play Sine, Triangle,
+  Block, Saw, Saw-Block for what their files say; who remakes them is
+  Bram's call. The panel (C3): per
   oscillator a display block as tall as the Unison column, the same
   geometry in all three panes (`osc_block_side`, measured): a flat black
-  scope screen, the Waveform as a stepped pill scrollbar under it (13
+  scope screen, the Waveform as a stepped pill scrollbar under it (11
   entries on Osc 1 and 2, five on Osc 3; hover names the entry under the
-  pointer) and Freedom/skew as a continuous one on its right (0 at the
-  bottom); the waveform buttons, the combo and the Freedom knob are gone.
+  pointer; a double-click resets it to Saw) and Freedom/skew as a
+  continuous one on its right (0 at the bottom, a double-click resets to
+  0); the waveform buttons, the combo and the Freedom knob are gone.
   A chaos generator is drawn live (`triadic_synth_ui/scope.rs`'s
   `ChaosScope`): the panel runs its own `chaos_osc` generator at A3 and
   48 kHz, slowed to 3 cycles a second, every third sample into a

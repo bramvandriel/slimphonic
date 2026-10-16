@@ -688,13 +688,14 @@ fn bench_triadic_panel_frame() {
             ms(tessellate)
         );
     };
+    let chaos = |kind: Kind| OscWave::Chaos(kind).index() as f32;
     h.control("Osc 1 Waveform").value.set(3.0);
     h.control("Osc 2 Waveform").value.set(3.0);
     measure(&mut h, "still (Saw, Saw, Saw)");
-    h.control("Osc 1 Waveform").value.set(8.0);
-    h.control("Osc 2 Waveform").value.set(6.0);
+    h.control("Osc 1 Waveform").value.set(chaos(Kind::Lorenz));
+    h.control("Osc 2 Waveform").value.set(chaos(Kind::Rossler));
     measure(&mut h, "animated (Lorenz, Rössler, Saw)");
-    h.control("Osc 1 Waveform").value.set(5.0);
-    h.control("Osc 2 Waveform").value.set(7.0);
-    measure(&mut h, "animated (Duffing, Chua, Saw)");
+    h.control("Osc 1 Waveform").value.set(chaos(Kind::Duffing));
+    h.control("Osc 2 Waveform").value.set(chaos(Kind::Henon));
+    measure(&mut h, "animated (Duffing, Hénon, Saw)");
 }
