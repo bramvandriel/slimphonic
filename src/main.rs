@@ -36,9 +36,12 @@ mod instrument;
 mod ladspa;
 mod live_events;
 mod load_safety;
+// The loop range model; the engine, app and ruler wire it up in T3-T6.
 mod lock;
 #[cfg(test)]
 mod lock_discipline_tests;
+#[allow(dead_code)]
+mod loop_range;
 mod metering;
 mod midi;
 mod midi_clip;

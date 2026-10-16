@@ -311,7 +311,7 @@ impl SlimphonicApp {
     /// Stamps another placement of `clip` on a track's lane at `beat`
     /// (snapped unless `snap` is false); the clip stays loaded.
     pub(crate) fn place_clip(&mut self, track_idx: usize, clip: ClipRef, beat: f32, snap: bool) {
-        let start = crate::span_edit::snap(beat.max(0.0), self.snap_grid(), snap);
+        let start = crate::clip_placement::snapped_start(beat, self.snap_grid(), snap);
         match clip {
             ClipRef::Midi(id) => self.create_midi_instance(track_idx, id, start),
             ClipRef::Sample(id) => {
@@ -444,7 +444,7 @@ impl SlimphonicApp {
     ) {
         self.push_app_undo();
         let new_start_beat =
-            crate::span_edit::snap(new_start_beat.max(0.0), self.snap_grid(), snap);
+            crate::clip_placement::snapped_start(new_start_beat, self.snap_grid(), snap);
         if source_idx == target_idx {
             if let Some(track) = self.tracks.get_mut(source_idx) {
                 if let Some(inst) = list(track).iter_mut().find(|c| c.id() == instance_id) {

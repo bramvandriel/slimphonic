@@ -71,6 +71,23 @@ pub(crate) trait PlacedClip {
     fn set_id(&mut self, id: u64);
     fn placement(&self) -> &Placement;
     fn placement_mut(&mut self) -> &mut Placement;
+
+    /// Whether this placement shows a window of library content, which
+    /// bounds its edges: the left edge can't uncover anything before the
+    /// content's start (the trim stays >= 0) and the right edge honours the
+    /// caller's `max_length`. False for a span with no content behind it
+    /// (the song's loop range), whose edges go anywhere from beat 0 on and
+    /// whose trim stays 0.
+    fn has_content_bounds(&self) -> bool {
+        true
+    }
+}
+
+/// Where a placement whose start was dragged or dropped at `beat` lands:
+/// snapped, never before the song start. The one rule for a clip move, a
+/// clip drop and its landing preview, and the loop range's move.
+pub(crate) fn snapped_start(beat: f32, grid: crate::span_edit::SnapGrid, snap: bool) -> f32 {
+    crate::span_edit::snap(beat.max(0.0), grid, snap)
 }
 
 /// Which edge a resize drag grabbed.
@@ -89,6 +106,8 @@ pub(crate) struct InstanceDragState {
     pub orig_start_beat: f32,
     pub orig_trim_start: f32,
     pub orig_length: f32,
+    /// `PlacedClip::has_content_bounds` of the instance at the press.
+    pub content_bounded: bool,
 }
 
 impl InstanceDragState {
@@ -106,6 +125,7 @@ impl InstanceDragState {
             orig_start_beat: p.start_beat,
             orig_trim_start: p.trim_start,
             orig_length: p.effective_length(natural_length),
+            content_bounded: inst.has_content_bounds(),
         }
     }
 }
@@ -113,7 +133,8 @@ impl InstanceDragState {
 /// Pure resize math for trimming an instance's left edge: offset and
 /// start move together, the end stays put. Returns
 /// `(start_beat, trim_start, length)`. Extracted so it's testable
-/// without a live egui pointer.
+/// without a live egui pointer. Without content bounds the start may go
+/// down to beat 0 whatever the trim, and the trim doesn't move.
 pub(crate) fn resize_left_result(
     state: &InstanceDragState,
     delta_beats: f32,
@@ -127,6 +148,13 @@ pub(crate) fn resize_left_result(
         grid,
         snap_enabled,
     );
+    if !state.content_bounded {
+        return (
+            new_start,
+            state.orig_trim_start,
+            state.orig_start_beat + state.orig_length - new_start,
+        );
+    }
     // The trim can't go below zero: a clip can't uncover audio before its
     // content's start.
     let applied_delta = (new_start - state.orig_start_beat).max(-state.orig_trim_start);
@@ -139,7 +167,8 @@ pub(crate) fn resize_left_result(
 
 /// Pure resize math for an instance's right edge. `max_length` is
 /// `f32::MAX` for a looped clip, else the content length minus the
-/// trim offset (the caller's lookup). Returns the new `length`.
+/// trim offset (the caller's lookup), ignored without content bounds.
+/// Returns the new `length`.
 pub(crate) fn resize_right_result(
     state: &InstanceDragState,
     delta_beats: f32,
@@ -147,6 +176,11 @@ pub(crate) fn resize_right_result(
     snap_enabled: bool,
     max_length: f32,
 ) -> f32 {
+    let max_length = if state.content_bounded {
+        max_length
+    } else {
+        f32::MAX
+    };
     crate::span_edit::resize_right(
         state.orig_start_beat,
         state.orig_length,
@@ -239,6 +273,7 @@ mod placement_tests {
             orig_start_beat: start,
             orig_trim_start: trim,
             orig_length: length,
+            content_bounded: true,
         }
     }
 

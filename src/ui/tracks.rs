@@ -581,7 +581,7 @@ fn draw_below_tracks_drop_zones(
 /// What part of an instance the pointer landed on — decides whether a
 /// drag moves the whole instance or trims one of its edges.
 #[derive(Debug)]
-enum InstanceHit {
+pub(crate) enum InstanceHit {
     Body(u64),
     LeftEdge(u64),
     RightEdge(u64),
@@ -647,7 +647,9 @@ pub(crate) fn edge_grab_outside(left_x: f32, right_x: f32, x: f32) -> Option<Edg
 /// Hit-tests `pos` against `instances` of any kind: the topmost instance
 /// under the pointer decides (edge zone or body, `edge_grab_inside`);
 /// off every instance, an edge just outside one (`edge_grab_outside`).
-fn hit_test_edges<T: PlacedClip>(
+/// Generic over any placed span: the lanes' clips and the ruler's loop
+/// range alike.
+pub(crate) fn hit_test_edges<T: PlacedClip>(
     instances: &[T],
     natural_length: impl Fn(&T) -> f32,
     view: TimelineView,
@@ -689,12 +691,12 @@ fn hit_test_edges<T: PlacedClip>(
 /// instance it was grabbed, so that point stays under the cursor) or an
 /// edge resize captured as `InstanceDragState`. Shared by every kind.
 #[derive(Debug)]
-enum PressAction {
+pub(crate) enum PressAction {
     Body { id: u64, grab_offset_beats: f32 },
     Resize(InstanceDragState),
 }
 
-fn classify_press<T: PlacedClip>(
+pub(crate) fn classify_press<T: PlacedClip>(
     instances: &[T],
     natural_length: impl Fn(&T) -> f32,
     view: TimelineView,
