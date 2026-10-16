@@ -2,10 +2,8 @@
 //! `params_*` function and the initial values read, and what a Waveform
 //! value plays.
 
-use chaos_osc::Kind;
+use chaos_osc::waveform::{waveform_at, waveforms, OscWave, DEFAULT_WAVE};
 use clap_plugin_support::ParamSpec;
-
-use crate::dsp;
 
 /// The Voices param's maximum: what `clap.voice-info` calls the capacity.
 pub(crate) const MAX_VOICES: usize = 16;
@@ -15,51 +13,36 @@ pub(crate) const NUM_CHAOS_OSC: usize = 2;
 /// Matches Unison Voices' max, so no param value can index past it.
 pub(crate) const MAX_UNISON: usize = 7;
 
-/// The Waveform param, tamest sound first: the five basic waveforms in
-/// this order on every oscillator, then on Osc 1 and 2 the chaos
-/// generators (`chaos_osc::Kind::ALL`, measured tamest first) and Noise
-/// last. Osc 3 (the unison oscillator) has the five only: unison on noise
-/// is no use.
-pub(crate) const BASIC_WAVES: [i32; 5] = [
-    dsp::WAVE_SINE,
-    dsp::WAVE_PYRAMID,
-    dsp::WAVE_BLOCK,
-    dsp::WAVE_SAW,
-    dsp::WAVE_SAW_BLOCK,
-];
-pub(crate) const FIRST_CHAOS_WAVE: usize = BASIC_WAVES.len();
-pub(crate) const NOISE_WAVE: usize = FIRST_CHAOS_WAVE + Kind::ALL.len();
-/// The Waveform values of Sine and Saw, for the tests.
-#[cfg(test)]
-pub(crate) const SINE_WAVE: f64 = 0.0;
-#[cfg(test)]
-pub(crate) const SAW_WAVE: f64 = DEFAULT_WAVE;
-/// The default, Saw: what a fresh instance always played.
-pub(crate) const DEFAULT_WAVE: f64 = 3.0;
 /// The one oscillator with unison (Osc 3); the others are single voices.
+/// It reaches only the waveforms every oscillator has (the basic five), Osc
+/// 1 and 2 the whole of `chaos_osc::waveform::WAVEFORMS`.
 pub(crate) const UNISON_OSC: usize = 2;
 
-/// What oscillator `o`'s Waveform `value` plays.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum OscWave {
-    /// A `dsp` waveform id.
-    Basic(i32),
-    Chaos(Kind),
+/// Whether oscillator `o` reaches the chaos generators and Noise.
+pub(crate) const fn with_chaos(o: usize) -> bool {
+    o != UNISON_OSC
 }
 
+/// What oscillator `o`'s Waveform `value` plays.
 pub(crate) fn osc_waveform(o: usize, value: f64) -> OscWave {
-    let v = value.round().max(0.0) as usize;
-    if let Some(&w) = BASIC_WAVES.get(v) {
-        return OscWave::Basic(w);
-    }
-    if o == UNISON_OSC {
-        return OscWave::Basic(BASIC_WAVES[BASIC_WAVES.len() - 1]);
-    }
-    match Kind::ALL.get(v - FIRST_CHAOS_WAVE) {
-        Some(&kind) => OscWave::Chaos(kind),
-        None => OscWave::Basic(dsp::WAVE_NOISE),
-    }
+    waveform_at(with_chaos(o), value)
 }
+
+/// Oscillator `o`'s Waveform range: one step per waveform it reaches.
+const fn wave_max(o: usize) -> f64 {
+    (waveforms(with_chaos(o)).len() - 1) as f64
+}
+/// The default, Saw.
+const DEFAULT_WAVE_VALUE: f64 = DEFAULT_WAVE.index() as f64;
+/// Waveform values, for the tests.
+#[cfg(test)]
+pub(crate) const fn wave_value(wave: OscWave) -> f64 {
+    wave.index() as f64
+}
+#[cfg(test)]
+pub(crate) const SINE_WAVE: f64 = wave_value(OscWave::Basic(chaos_osc::basic::BasicWave::Sine));
+#[cfg(test)]
+pub(crate) const SAW_WAVE: f64 = DEFAULT_WAVE_VALUE;
 
 pub(crate) const MOD_FM: i32 = 1;
 pub(crate) const MOD_AM: i32 = 2;
@@ -147,17 +130,11 @@ pub(crate) const DEFAULT_DETUNE_CENTS: f64 = 40.0;
 /// One entry per parameter in id order, the single table every
 /// `params_*` function and the initial values read.
 pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
-    ParamSpec::new("Osc 1 Waveform", 0.0, NOISE_WAVE as f64, DEFAULT_WAVE).stepped(),
+    ParamSpec::new("Osc 1 Waveform", 0.0, wave_max(0), DEFAULT_WAVE_VALUE).stepped(),
     ParamSpec::new("Osc 1 Level", 0.0, 1.0, 1.0),
-    ParamSpec::new("Osc 2 Waveform", 0.0, NOISE_WAVE as f64, DEFAULT_WAVE).stepped(),
+    ParamSpec::new("Osc 2 Waveform", 0.0, wave_max(1), DEFAULT_WAVE_VALUE).stepped(),
     ParamSpec::new("Osc 2 Level", 0.0, 1.0, 0.0),
-    ParamSpec::new(
-        "Osc 3 Waveform",
-        0.0,
-        (BASIC_WAVES.len() - 1) as f64,
-        DEFAULT_WAVE,
-    )
-    .stepped(),
+    ParamSpec::new("Osc 3 Waveform", 0.0, wave_max(2), DEFAULT_WAVE_VALUE).stepped(),
     ParamSpec::new("Osc 3 Level", 0.0, 1.0, 0.0),
     ParamSpec::new("Attack", 0.0, MAX_STAGE_MS, 5.0),
     ParamSpec::new("Attack Tension", -1.0, 1.0, 0.0),

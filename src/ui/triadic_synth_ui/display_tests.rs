@@ -277,7 +277,10 @@ fn everything_drawn_fits_the_measured_panel_size() {
 #[test]
 fn the_waveform_bar_sets_every_entry_and_snaps() {
     let mut h = Harness::new();
-    for (osc, entries) in [(1, FULL_LABELS.len()), (3, BASIC_LABELS.len())] {
+    for (osc, entries) in [
+        (1, waveform::waveforms(true).len()),
+        (3, waveform::waveforms(false).len()),
+    ] {
         let name = format!("Osc {osc} Waveform");
         assert_eq!(h.control(&name).max() as usize + 1, entries, "{name}");
         let bar = h.settled().waveform_bars[osc - 1];
@@ -523,7 +526,7 @@ fn the_layout_is_measured_once_and_never_depends_on_values_or_room() {
 
     for (name, value) in [
         ("Osc 1 Waveform", 5.0),
-        ("Osc 2 Waveform", 11.0),
+        ("Osc 2 Waveform", 9.0),
         ("Osc 3 Unison Voices", 7.0),
         ("Mod Osc 1 -> Osc 2 Type", 1.0),
         ("Mod Osc 1 -> Osc 2 Mod Wheel", 1.0),
@@ -550,38 +553,22 @@ fn the_layout_is_measured_once_and_never_depends_on_values_or_room() {
     assert_eq!(fresh, Some(cached));
 }
 
+/// The panel reads the plugin's own list (`chaos_osc::waveform`): Osc 1
+/// and 2's Waveform ranges span all of it, Osc 3's the basic five, and the
+/// scrollbar's labels are the list's names.
 #[test]
-fn waveform_labels_follow_the_plugin() {
-    let names: Vec<&str> = Kind::ALL.iter().map(|k| k.name()).collect();
-    let first_chaos = scope::BASIC_WAVES.len();
-    assert_eq!(
-        &FULL_LABELS[first_chaos..first_chaos + names.len()],
-        &names[..]
-    );
-    assert_eq!(FULL_LABELS.last(), Some(&"Noise"));
-    assert_eq!(FULL_LABELS[..first_chaos], BASIC_LABELS);
-    let basic: Vec<&str> = scope::BASIC_WAVES.iter().map(|(_, name)| *name).collect();
-    assert_eq!(basic, BASIC_LABELS);
-    use chaos_osc::basic::{WAVE_SAW, WAVE_SAW_BLOCK, WAVE_SINE};
-    assert_eq!(osc_shape(0.0, &FULL_LABELS), OscShape::Basic(WAVE_SINE));
-    assert_eq!(osc_shape(3.0, &FULL_LABELS), OscShape::Basic(WAVE_SAW));
-    assert_eq!(osc_shape(5.0, &FULL_LABELS), OscShape::Chaos(Kind::ALL[0]));
-    assert_eq!(osc_shape(11.0, &FULL_LABELS), OscShape::Chaos(Kind::ALL[6]));
-    assert_eq!(osc_shape(12.0, &FULL_LABELS), OscShape::Noise);
-    assert_eq!(
-        osc_shape(4.0, &BASIC_LABELS),
-        OscShape::Basic(WAVE_SAW_BLOCK)
-    );
-    // The real plugin's ranges.
+fn the_waveform_list_follows_the_plugin() {
     let h = Harness::new();
     for osc in 1..=2 {
         let wf = h.control(&format!("Osc {osc} Waveform"));
-        assert_eq!(waveform_labels(wf), &FULL_LABELS[..]);
-        assert_eq!(wf.max() as usize + 1, FULL_LABELS.len());
+        assert!(reaches_chaos(wf));
+        assert_eq!(wf.max() as usize + 1, waveform::names(true).len());
     }
     let wf3 = h.control("Osc 3 Waveform");
-    assert_eq!(waveform_labels(wf3), &BASIC_LABELS[..]);
-    assert_eq!(wf3.max() as usize + 1, BASIC_LABELS.len());
+    assert!(!reaches_chaos(wf3));
+    assert_eq!(wf3.max() as usize + 1, waveform::names(false).len());
+    assert_eq!(waveform::names(true)[5], Kind::Rossler.name());
+    assert_eq!(waveform::names(true).last(), Some(&"Noise"));
 }
 
 /// The Voices knob ("max voices", under the LFO) sits in the Output

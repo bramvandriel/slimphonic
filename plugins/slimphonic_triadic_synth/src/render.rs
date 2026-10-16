@@ -4,6 +4,8 @@
 //! unison and cross-mod included, or a chaos generator), the filter, the
 //! envelope and tremolo, and a steal's fade-out.
 
+use chaos_osc::basic::BasicWave;
+use chaos_osc::waveform::OscWave;
 use chaos_osc::{ChaosOsc, Kind};
 use envelope::{AdsrParams, Envelope};
 
@@ -46,9 +48,8 @@ pub(crate) struct BlockSettings {
     /// The vibrato and cutoff ratios for frames past the LFO buffer.
     vibrato_rest: f64,
     filter_lfo_rest: f64,
-    /// Per oscillator, its `dsp` waveform; a chaos oscillator's entry is
-    /// never read.
-    waveform: [i32; NUM_OSC],
+    /// What each oscillator plays.
+    wave: [OscWave; NUM_OSC],
     shape: [Shape; NUM_OSC],
     pub(crate) freedom: [f64; NUM_OSC],
     pub(crate) chaos: [Option<Kind>; NUM_OSC],
@@ -190,7 +191,7 @@ impl AudioState {
         let freedom: [f64; NUM_OSC] = std::array::from_fn(|o| p[osc_freedom(o)]);
         let wave: [OscWave; NUM_OSC] = std::array::from_fn(|o| osc_waveform(o, p[osc_wave(o)]));
         for (o, slope) in self.noise_slope.iter_mut().enumerate() {
-            if wave[o] == OscWave::Basic(dsp::WAVE_NOISE) {
+            if wave[o] == OscWave::Basic(BasicWave::Noise) {
                 slope.update(freedom[o], sr);
             }
         }
@@ -201,10 +202,6 @@ impl AudioState {
         let chaos: [Option<Kind>; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
             OscWave::Chaos(kind) => Some(kind),
             OscWave::Basic(_) => None,
-        });
-        let waveform: [i32; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
-            OscWave::Basic(w) => w,
-            OscWave::Chaos(_) => dsp::WAVE_SAW,
         });
         let unison_n: [usize; NUM_OSC] = std::array::from_fn(|o| self.unison_count(o));
         let mut unison_ratio = [[0.0f64; MAX_UNISON]; NUM_OSC];
@@ -274,7 +271,7 @@ impl AudioState {
             lfo_amp_depth_frac: p[PARAM_LFO_AMP_DEPTH] / 100.0,
             vibrato_rest: depths.vibrato_at(0.0),
             filter_lfo_rest: depths.filter_lfo_at(0.0),
-            waveform,
+            wave,
             shape,
             freedom,
             chaos,
@@ -345,7 +342,7 @@ impl Voice {
     ) {
         let freq = 440.0 * pow2((self.note as i32 - 69) as f64 / 12.0);
         let chain = ModChain {
-            waveform: block.waveform,
+            wave: block.wave,
             shape: block.shape,
             osc_dt: std::array::from_fn(|o| freq * block.osc_ratio[o] / block.sr),
             kind: block.mod_type_into,
@@ -435,10 +432,14 @@ impl Voice {
         let mut osc_raw = [0.0f32; NUM_OSC];
         for o in 0..NUM_OSC {
             let modulator = if o > 0 { osc_raw[o - 1] } else { 0.0 };
-            osc_raw[o] = if block.chaos[o].is_some() {
-                self.chaos_osc_sample(o, block, chain, modulator, freq, vibrato_ratio, &mut out)
-            } else {
-                self.basic_osc_sample(o, block, chain, modulator, vibrato_ratio, &mut out)
+            osc_raw[o] = match block.wave[o] {
+                OscWave::Chaos(_) => {
+                    self.chaos_osc_sample(o, block, chain, modulator, freq, vibrato_ratio, &mut out)
+                }
+                OscWave::Basic(wave) => {
+                    let osc = BasicOsc { o, wave };
+                    self.basic_osc_sample(osc, block, chain, modulator, vibrato_ratio, &mut out)
+                }
             };
         }
         out
@@ -487,7 +488,7 @@ impl Voice {
     /// the next oscillator's cross-mod.
     fn basic_osc_sample(
         &mut self,
-        o: usize,
+        BasicOsc { o, wave }: BasicOsc,
         block: &BlockSettings,
         chain: &ModChain,
         modulator: f32,
@@ -512,7 +513,7 @@ impl Voice {
             // Noise is never stacked (Osc 3 has no Noise), so one slope
             // state per oscillator serves.
             let raw = chain.shape[o].sample(
-                chain.waveform[o],
+                wave,
                 self.phases[o][k] + phase_mod,
                 voice_dt,
                 &mut self.noise[o],
@@ -529,9 +530,16 @@ impl Voice {
     }
 }
 
+/// A basic oscillator: which one, and its waveform.
+#[derive(Clone, Copy)]
+struct BasicOsc {
+    o: usize,
+    wave: BasicWave,
+}
+
 /// One voice's cross-mod settings for a block.
 struct ModChain {
-    waveform: [i32; NUM_OSC],
+    wave: [OscWave; NUM_OSC],
     shape: [Shape; NUM_OSC],
     osc_dt: [f64; NUM_OSC],
     /// Per target oscillator (Osc 1's is always 0).
@@ -563,22 +571,28 @@ impl ModChain {
         noise: &mut [NoiseState; 2],
         rate: f64,
     ) -> f32 {
+        // A stack is never fed by a chaos generator (`stacked_mod`); were
+        // one asked for, it would read as silence, never as some basic
+        // waveform.
+        let basic = |i: usize| match self.wave[i] {
+            OscWave::Basic(wave) => Some(wave),
+            OscWave::Chaos(_) => None,
+        };
         let src = o - 1;
-        let (phase_mod, am_rm_scale) = if src > 0 && self.kind[src] != 0 {
-            let dt = self.osc_dt[0] * rate;
-            let m = self.shape[0].sample(self.waveform[0], phases[0], dt, &mut noise[0]);
-            phases[0] += dt;
-            self.terms(src, m)
-        } else {
-            (0.0, 1.0)
+        let (phase_mod, am_rm_scale) = match basic(0) {
+            Some(wave) if src > 0 && self.kind[src] != 0 => {
+                let dt = self.osc_dt[0] * rate;
+                let m = self.shape[0].sample(wave, phases[0], dt, &mut noise[0]);
+                phases[0] += dt;
+                self.terms(src, m)
+            }
+            _ => (0.0, 1.0),
+        };
+        let Some(wave) = basic(src) else {
+            return 0.0;
         };
         let dt = self.osc_dt[src] * rate;
-        let m = self.shape[src].sample(
-            self.waveform[src],
-            phases[src] + phase_mod,
-            dt,
-            &mut noise[src],
-        );
+        let m = self.shape[src].sample(wave, phases[src] + phase_mod, dt, &mut noise[src]);
         phases[src] += dt;
         m * am_rm_scale as f32
     }

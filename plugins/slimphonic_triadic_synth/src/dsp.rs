@@ -11,11 +11,8 @@ use std::f64::consts::PI;
 // The six basic waveforms live in `crates/chaos_osc` (with their skew and
 // Noise's slope).
 #[cfg(test)]
-pub use chaos_osc::basic::waveform_sample;
-pub use chaos_osc::basic::{
-    NoiseSlope, NoiseState, Shape, Skew, WAVE_BLOCK, WAVE_NOISE, WAVE_PYRAMID, WAVE_SAW,
-    WAVE_SAW_BLOCK, WAVE_SINE,
-};
+pub use chaos_osc::basic::{waveform_sample, BasicWave};
+pub use chaos_osc::basic::{NoiseSlope, NoiseState, Shape, Skew};
 
 pub const FILTER_OFF: i32 = 0;
 pub const FILTER_HP: i32 = 2;
@@ -228,17 +225,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saw_pyramid_and_sine_start_silent() {
-        for wave in [0, WAVE_SINE, WAVE_PYRAMID, WAVE_SAW_BLOCK] {
+    fn saw_triangle_and_sine_start_silent() {
+        use BasicWave::*;
+        for wave in [Saw, Sine, Triangle, SawBlock] {
             let v = waveform_sample(wave, 0.0, 0.001);
-            assert!(v.abs() < 0.01, "wave {wave} starts at {v}");
+            assert!(v.abs() < 0.01, "wave {wave:?} starts at {v}");
         }
     }
 
     #[test]
     fn noise_is_bounded_and_varies_with_phase() {
-        let a = waveform_sample(WAVE_NOISE, 0.1, 0.01);
-        let b = waveform_sample(WAVE_NOISE, 0.11, 0.01);
+        let a = waveform_sample(BasicWave::Noise, 0.1, 0.01);
+        let b = waveform_sample(BasicWave::Noise, 0.11, 0.01);
         assert!((-1.0..1.0).contains(&a) && (-1.0..1.0).contains(&b));
         assert_ne!(a, b);
     }

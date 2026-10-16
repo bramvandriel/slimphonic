@@ -24,18 +24,17 @@
 //!
 //! The tuned output is the plane itself (it turns once per period); as λ
 //! rises it crossfades to the flow's raw X/Y (`Flow::raw_out`), which for
-//! the double-scroll systems adds the untuned lobe switches.
+//! Lorenz adds the untuned lobe switches.
 //!
 //! The model steps per sample are small (Δφ is 0.014 rad at 110 Hz), so the
 //! audio path integrates with the midpoint rule (two evaluations of F, one
 //! shared with the next sample); calibration uses RK4. Each flow's
 //! `h_max` keeps a step a small share of an orbit (Lorenz 0.02 of its
-//! 0.75 orbit time, Rössler 0.08 of 5.86, Chua 0.03 of 1.47: 37-73 steps
-//! per orbit), an accuracy bound inside the midpoint rule's stability
-//! (|h·λ| ≤ 2 on the real axis; the fastest local rates give about 0.5 for
-//! Lorenz, 1.2 at Rössler's z spike, 0.2 for Chua). On average one step
-//! per sample covers the notes up to 1.3 kHz (Lorenz), 650 Hz (Rössler)
-//! and 980 Hz (Chua) at 48 kHz; above that a sample takes more, up to
+//! 0.75 orbit time, Rössler 0.08 of 5.86: 37-73 steps per orbit), an
+//! accuracy bound inside the midpoint rule's stability (|h·λ| ≤ 2 on the
+//! real axis; the fastest local rates give about 0.5 for Lorenz, 1.2 at
+//! Rössler's z spike). On average one step per sample covers the notes up
+//! to 1.3 kHz (Lorenz) and 650 Hz (Rössler) at 48 kHz; above that a sample takes more, up to
 //! `MAX_SUBSTEPS`, which caps the CPU of very high notes (or of FM bending
 //! a high note up). Past the cap the steps grow: the pitch stays exact
 //! (the lag feedback carries it), only the shape loses accuracy, and a
@@ -59,7 +58,7 @@ pub type State = [f64; 4];
 /// oscillator.
 const MIN_OMEGA_SHARE: f64 = 0.25;
 /// Most substeps per sample: 8 keeps steps within `h_max` on average up to
-/// 10 kHz (Lorenz), 5.2 kHz (Rössler) and 7.8 kHz (Chua), so only very
+/// 10 kHz (Lorenz) and 5.2 kHz (Rössler), so only very
 /// high notes, or FM bending a high note up, get coarser steps rather
 /// than unbounded CPU.
 const MAX_SUBSTEPS: f64 = 8.0;

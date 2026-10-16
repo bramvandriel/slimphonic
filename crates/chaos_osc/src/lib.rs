@@ -1,7 +1,9 @@
-//! Chaos oscillators: seven chaotic systems played as stereo oscillators
+//! Chaos oscillators: five chaotic systems played as stereo oscillators
 //! (normalized X to the left channel, Y to the right), plus the Triadic
 //! Synth's basic waveforms and what the same Freedom control does to them
-//! ([`basic`]: a phase-distortion skew, and for Noise a spectral slope).
+//! ([`basic`]: a phase-distortion skew, and for Noise a spectral slope),
+//! and the one list of them all ([`waveform`]: names, order, which
+//! oscillators reach which, what Freedom is called on each).
 //!
 //! # Freedom
 //!
@@ -9,7 +11,7 @@
 //! runs freely. A non-finite value is ignored (the last one stays). Per
 //! family:
 //!
-//! - **Continuous flows** (Lorenz, Rössler, Chua; `flow.rs`), tuned by
+//! - **Continuous flows** (Lorenz, Rössler; `flow.rs`), tuned by
 //!   *phase-time integration*: the model is advanced each sample by however
 //!   much model time its rotation plane needs to turn 2π·f0/fs, so every
 //!   orbit lasts one note period. What a sample misses (ω changing within
@@ -19,18 +21,16 @@
 //!   the plane's angle alone. Freedom does two things: the speed blends
 //!   from the plane's own ω toward the mean ω̄ (Δt = Δφ/(ω^(1−m)·ω̄^m)) with
 //!   the lag feedback weighted 1 − m, and the output crossfades linearly
-//!   from the tuned plane to the raw X/Y (adding the double scrolls' untuned
-//!   lobe switches). At 0.5: half the plane, half raw, the speed ω^½·ω̄^½.
+//!   from the tuned plane to the raw X/Y (adding Lorenz's untuned lobe
+//!   switches). At 0.5: half the plane, half raw, the speed ω^½·ω̄^½.
 //!   The planes:
 //!   - Lorenz (σ = 10, ρ = 28, β = 8/3): ẋ = σ(y − x), ẏ = x(ρ − z) − y,
 //!     ż = xy − βz; the lobe-local plane (√(x² + y²) − 12, z − 27), which
 //!     every loop of either wing turns around once.
 //!   - Rössler (a = b = 0.2, c = 5.7): ẋ = −y − z, ẏ = x + ay,
 //!     ż = b + z(x − c); the plane (x, y), phase-coherent.
-//!   - Chua (α = 15.6, β = 28, m0 = −8/7, m1 = −5/7, the double scroll):
-//!     ẋ = α(y − x − g(x)), ẏ = x − y + z, ż = −βy; the plane (ẏ/√β, y).
 //! - **Iterated maps** (Hénon a = 1.4, b = 0.3; two logistic maps at
-//!   r = 3.9 and 3.904; the Chirikov standard map, K = 1.5; `table.rs`):
+//!   r = 3.9 and 3.904; `table.rs`):
 //!   tuned by construction, as *per-cycle breakpoint waveforms*: each
 //!   channel reads a ring of 16 iterates once per note period, Catmull-Rom
 //!   interpolated, and fresh iterates replace breakpoints half a cycle ahead
@@ -81,7 +81,6 @@
 
 pub mod analysis;
 pub mod basic;
-mod chua;
 mod duffing;
 mod flow;
 mod henon;
@@ -89,8 +88,8 @@ mod logistic;
 mod lorenz;
 mod output;
 mod rossler;
-mod standard_map;
 mod table;
+pub mod waveform;
 
 use duffing::DuffingCalib;
 use flow::{Calib, FlowOsc};
@@ -114,41 +113,23 @@ pub trait ChaosOsc: Send {
     fn next(&mut self) -> (f32, f32);
 }
 
+/// A chaos generator. Its name and place in the order are
+/// [`waveform::WAVEFORMS`]'s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Lorenz,
     Rossler,
-    Henon,
-    Chua,
-    Logistic,
     Duffing,
-    StandardMap,
+    Lorenz,
+    Henon,
+    Logistic,
 }
 
 impl Kind {
-    /// Tamest first, as measured (`examples/wildness.rs`: the mean rank of
-    /// harmonic share, spectral flatness and periodicity at A3, freedom
-    /// 0.5).
-    pub const ALL: [Kind; 7] = [
-        Kind::Duffing,
-        Kind::Rossler,
-        Kind::Chua,
-        Kind::Lorenz,
-        Kind::Henon,
-        Kind::Logistic,
-        Kind::StandardMap,
-    ];
+    /// Every generator, in [`waveform::WAVEFORMS`]' order.
+    pub const ALL: [Kind; waveform::CHAOS_KINDS.len()] = waveform::CHAOS_KINDS;
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Kind::Lorenz => "Lorenz",
-            Kind::Rossler => "Rössler",
-            Kind::Henon => "Hénon",
-            Kind::Chua => "Chua",
-            Kind::Logistic => "Logistic",
-            Kind::Duffing => "Duffing",
-            Kind::StandardMap => "Standard map",
-        }
+    pub const fn name(self) -> &'static str {
+        waveform::OscWave::Chaos(self).name()
     }
 }
 
@@ -158,10 +139,8 @@ impl Kind {
 pub enum AnyChaos {
     Lorenz(FlowOsc<lorenz::Lorenz>),
     Rossler(FlowOsc<rossler::Rossler>),
-    Chua(FlowOsc<chua::Chua>),
     Henon(TableOsc<henon::Henon>),
     Logistic(TableOsc<logistic::Logistic>),
-    StandardMap(TableOsc<standard_map::StandardMap>),
     Duffing(duffing::DuffingOsc),
 }
 
@@ -170,10 +149,8 @@ macro_rules! each {
         match $self {
             AnyChaos::Lorenz($o) => $body,
             AnyChaos::Rossler($o) => $body,
-            AnyChaos::Chua($o) => $body,
             AnyChaos::Henon($o) => $body,
             AnyChaos::Logistic($o) => $body,
-            AnyChaos::StandardMap($o) => $body,
             AnyChaos::Duffing($o) => $body,
         }
     };
@@ -195,10 +172,8 @@ impl AnyChaos {
         let mut osc = match kind {
             Kind::Lorenz => AnyChaos::Lorenz(FlowOsc::new(fs, &c.lorenz)),
             Kind::Rossler => AnyChaos::Rossler(FlowOsc::new(fs, &c.rossler)),
-            Kind::Chua => AnyChaos::Chua(FlowOsc::new(fs, &c.chua)),
             Kind::Henon => AnyChaos::Henon(TableOsc::new(fs, &c.henon)),
             Kind::Logistic => AnyChaos::Logistic(TableOsc::new(fs, &c.logistic)),
-            Kind::StandardMap => AnyChaos::StandardMap(TableOsc::new(fs, &c.standard_map)),
             Kind::Duffing => AnyChaos::Duffing(duffing::DuffingOsc::new(fs, &c.duffing)),
         };
         osc.set_freedom(freedom);
@@ -213,7 +188,6 @@ impl AnyChaos {
         match self {
             AnyChaos::Lorenz(o) => o.throw_off_the_attractor(),
             AnyChaos::Rossler(o) => o.throw_off_the_attractor(),
-            AnyChaos::Chua(o) => o.throw_off_the_attractor(),
             AnyChaos::Duffing(o) => o.throw_off_the_attractor(),
             _ => {}
         }
@@ -225,7 +199,6 @@ impl AnyChaos {
         match self {
             AnyChaos::Lorenz(o) => o.lag(),
             AnyChaos::Rossler(o) => o.lag(),
-            AnyChaos::Chua(o) => o.lag(),
             _ => 0.0,
         }
     }
@@ -234,10 +207,8 @@ impl AnyChaos {
         match self {
             AnyChaos::Lorenz(_) => Kind::Lorenz,
             AnyChaos::Rossler(_) => Kind::Rossler,
-            AnyChaos::Chua(_) => Kind::Chua,
             AnyChaos::Henon(_) => Kind::Henon,
             AnyChaos::Logistic(_) => Kind::Logistic,
-            AnyChaos::StandardMap(_) => Kind::StandardMap,
             AnyChaos::Duffing(_) => Kind::Duffing,
         }
     }
@@ -273,10 +244,8 @@ impl ChaosOsc for AnyChaos {
 pub struct Calibrations {
     pub(crate) lorenz: Calib,
     pub(crate) rossler: Calib,
-    pub(crate) chua: Calib,
     pub(crate) henon: MapCalib<henon::Henon>,
     pub(crate) logistic: MapCalib<logistic::Logistic>,
-    pub(crate) standard_map: MapCalib<standard_map::StandardMap>,
     pub(crate) duffing: DuffingCalib,
 }
 
@@ -288,10 +257,8 @@ pub fn prepare() -> &'static Calibrations {
     CALIBRATIONS.get_or_init(|| Calibrations {
         lorenz: flow::calibrate(&lorenz::Lorenz),
         rossler: flow::calibrate(&rossler::Rossler),
-        chua: flow::calibrate(&chua::Chua),
         henon: table::calibrate(),
         logistic: table::calibrate(),
-        standard_map: table::calibrate(),
         duffing: duffing::calibrate(),
     })
 }

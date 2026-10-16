@@ -1,16 +1,12 @@
-//! The bundled Triadic Synth, a CLAP instrument: three oscillators (Saw,
-//! Sine, Pyramid, Block, Saw-Block, Noise, PolyBLEP/BLAMP band-limited; or
-//! on Osc 1 and 2, one of seven chaos generators from `crates/chaos_osc`),
-//! each with coarse/fine tune, pan and a Freedom control, Osc 3 with up to
-//! 7 unison voices; a serial cross-mod chain (Osc 1 -> Osc 2 -> Osc 3,
-//! FM/AM/RM); one 2-pole SVF
-//! per voice (LP/HP/BP) with keytracking and a per-voice cutoff fade
-//! in/out; one free-running LFO (vibrato, filter, tremolo); an AHDSR
-//! with tension. Raw MIDI
-//! pitch bend (±2 semitones) and mod wheel (CC 1, optionally scaling each
-//! cross-mod Amount) arrive as `CLAP_EVENT_MIDI`. No `clap.state`: the
-//! host saves the params. No native GUI; `ui/triadic_synth_ui.rs` draws
-//! the panel.
+//! The bundled Triadic Synth, a CLAP instrument: three oscillators, each
+//! with coarse/fine tune, pan and a Freedom control, Osc 3 with up to 7
+//! unison voices; a serial cross-mod chain (Osc 1 -> Osc 2 -> Osc 3,
+//! FM/AM/RM); one 2-pole SVF per voice (LP/HP/BP) with keytracking and a
+//! per-voice cutoff fade in/out; one free-running LFO (vibrato, filter,
+//! tremolo); an AHDSR with tension. Raw MIDI pitch bend (±2 semitones)
+//! and mod wheel (CC 1, optionally scaling each cross-mod Amount) arrive
+//! as `CLAP_EVENT_MIDI`. No `clap.state`: the host saves the params. No
+//! native GUI; `ui/triadic_synth_ui.rs` draws the panel.
 //!
 //! Voices: the Voices param (1..16) caps how many sound at once. A note
 //! past the cap steals one: the quietest released voice, else the oldest
@@ -27,25 +23,29 @@
 //!
 //! Events land on their own frame: `process` renders up to each one.
 //!
-//! Waveforms run tamest first (`BASIC_WAVES`, then the chaos generators,
-//! then Noise; Osc 3 the first five only). Chaos (Osc 1 and 2): one generator per voice and oscillator, stereo, its X on the
-//! left and Y on the right, Pan as a balance (equal-power, as for a basic
-//! waveform). Freedom: 0 tuned to the note, 1 free running. A chaos source
-//! feeds cross-mod with its mid, (L + R)/2, and a stacked Osc 3 then reads
-//! it as one signal for all its voices; FM into a chaos target (Osc 2)
-//! bends its pitch, +/-2 octaves at full Amount; the bend is exponential,
-//! so on average it is sharp (a sine at the note's pitch: +8 cents at
-//! Amount 0.1, +33 at 0.2; `a_chaos_target_under_fm_follows_the_bent_
-//! pitch`). Each generator is created
-//! on the voice's first render after its note (or a waveform change),
-//! starting from a seed-chosen point on its attractor that `activate`'s
-//! `chaos_osc::prepare` stored (so every note starts differently, tuned
-//! from its first cycle, for about 0.1 µs), seeded from its own generator
-//! (`CHAOS_SEED`), so a render is deterministic and `reset` restores it. For the basic waveforms Freedom
-//! is a skew (`chaos_osc::basic`); at 0 they are unskewed, bit for bit.
-//! For Noise it is the spectral slope, 1/f^(2·Freedom) in power (white,
-//! pink at 0.5, brown at 1, at one RMS; `chaos_osc::basic::NoiseSlope`),
-//! one filter state per voice-oscillator; white at 0, bit for bit.
+//! Waveforms: `chaos_osc::waveform::WAVEFORMS`, the one list (names,
+//! order, which oscillators reach which), a Waveform value its index:
+//! Sine, Triangle, Block, Saw, Saw-Block (PolyBLEP/BLAMP band-limited, on
+//! every oscillator), then on Osc 1 and 2 the chaos generators (Rössler,
+//! Duffing, Lorenz, Hénon, Logistic) and Noise. Chaos: one generator per
+//! voice and oscillator, stereo, its X on the left and Y on the right, Pan
+//! as a balance (equal-power, as for a basic waveform). Freedom: 0 tuned
+//! to the note, 1 free running. A chaos source feeds cross-mod with its
+//! mid, (L + R)/2, and a stacked Osc 3 then reads it as one signal for all
+//! its voices; FM into a chaos target (Osc 2) bends its pitch, +/-2
+//! octaves at full Amount; the bend is exponential, so on average it is
+//! sharp (a sine at the note's pitch: +8 cents at Amount 0.1, +33 at 0.2;
+//! `a_chaos_target_under_fm_follows_the_bent_pitch`). Each generator is
+//! created on the voice's first render after its note (or a waveform
+//! change), starting from a seed-chosen point on its attractor that
+//! `activate`'s `chaos_osc::prepare` stored (so every note starts
+//! differently, tuned from its first cycle, for about 0.1 µs), seeded from
+//! its own generator (`CHAOS_SEED`), so a render is deterministic and
+//! `reset` restores it. For the basic waveforms Freedom is a skew
+//! (`chaos_osc::basic`); at 0 they are unskewed, bit for bit. For Noise it
+//! is the spectral slope, 1/f^(2·Freedom) in power (white, pink at 0.5,
+//! brown at 1, at one RMS; `chaos_osc::basic::NoiseSlope`), one filter
+//! state per voice-oscillator; white at 0, bit for bit.
 //!
 //! Unison (Szabo, "How to Emulate the Super Saw", KTH 2010; Vital's
 //! `synth_oscillator.cpp`): every voice of a stack starts at a random

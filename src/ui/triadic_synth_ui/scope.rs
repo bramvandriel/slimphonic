@@ -1,5 +1,5 @@
-//! What an oscillator pane's display shows: the Waveform param's value as
-//! a shape (`OscShape`, the plugin's own order), and for a chaos generator
+//! What an oscillator pane's display shows: one cycle of a basic waveform
+//! (`StaticTrace`), a stretch of Noise, and for a chaos generator
 //! a live phosphor trace (`ChaosScope`) from the same `chaos_osc`
 //! generator the plugin plays, at a reference note, slowed down so the
 //! orbit is seen being drawn. No audio-thread tap: the panel runs its own
@@ -8,61 +8,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use chaos_osc::{basic, AnyChaos, ChaosOsc, Kind};
+use chaos_osc::basic::{self, BasicWave};
+use chaos_osc::{AnyChaos, ChaosOsc, Kind};
 use eframe::egui;
 
 use crate::lock::LockIgnorePoison;
 use crate::ui::widgets::PhosphorRing;
-
-/// The five basic waveforms every oscillator has, tamest first, with the
-/// plugin's `basic` ids (`osc_waveform` in the plugin: values 0-4).
-pub(super) const BASIC_WAVES: [(i32, &str); 5] = [
-    (basic::WAVE_SINE, "Sine"),
-    (basic::WAVE_PYRAMID, "Pyramid"),
-    (basic::WAVE_BLOCK, "Block"),
-    (basic::WAVE_SAW, "Saw"),
-    (basic::WAVE_SAW_BLOCK, "Saw-Block"),
-];
-/// Osc 1 and 2's whole list: the five, the chaos generators in
-/// `Kind::ALL`'s order, then Noise (`waveform_labels_follow_the_plugin`
-/// checks it against the crate and the plugin's range).
-pub(super) const FULL_LABELS: [&str; 13] = [
-    "Sine",
-    "Pyramid",
-    "Block",
-    "Saw",
-    "Saw-Block",
-    "Duffing",
-    "Rössler",
-    "Chua",
-    "Lorenz",
-    "Hénon",
-    "Logistic",
-    "Standard map",
-    "Noise",
-];
-/// Osc 3's list: the five alone.
-pub(super) const BASIC_LABELS: [&str; 5] = ["Sine", "Pyramid", "Block", "Saw", "Saw-Block"];
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum OscShape {
-    /// A `chaos_osc::basic` waveform id.
-    Basic(i32),
-    Chaos(Kind),
-    Noise,
-}
-
-/// What Waveform `value` plays on an oscillator whose list is `labels`.
-pub(super) fn osc_shape(value: f32, labels: &[&str]) -> OscShape {
-    let v = (value.round().max(0.0) as usize).min(labels.len().saturating_sub(1));
-    if let Some(&(id, _)) = BASIC_WAVES.get(v) {
-        return OscShape::Basic(id);
-    }
-    match Kind::ALL.get(v - BASIC_WAVES.len()) {
-        Some(&kind) if labels.len() > BASIC_WAVES.len() => OscShape::Chaos(kind),
-        _ => OscShape::Noise,
-    }
-}
 
 /// The note the display plays: A3.
 pub(super) const REFERENCE_HZ: f64 = 220.0;
@@ -238,7 +189,7 @@ impl StaticTrace {
 pub(super) const STATIC_POINTS: usize = 128;
 
 impl StaticTrace {
-    pub(super) fn basic(waveform: i32, skew: f32) -> Self {
+    pub(super) fn basic(waveform: BasicWave, skew: f32) -> Self {
         // A tiny phase step keeps the BLEP corrections to the edges.
         const DT: f64 = 1e-4;
         let mut values = [0.0; STATIC_POINTS];
@@ -255,7 +206,7 @@ impl StaticTrace {
     /// about 11 ms, long enough for the brown end to wander visibly.
     pub(super) fn noise(freedom: f32) -> Self {
         const NOISE_STRIDE: usize = 4;
-        let mut osc = basic::SkewOsc::new(basic::WAVE_NOISE, freedom as f64, FS);
+        let mut osc = basic::SkewOsc::new(BasicWave::Noise, freedom as f64, FS);
         let dt = REFERENCE_HZ / FS;
         for _ in 0..FS as usize / 20 {
             osc.next(dt);

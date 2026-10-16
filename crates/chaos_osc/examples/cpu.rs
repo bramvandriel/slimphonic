@@ -6,7 +6,7 @@
 //! measured the same way as a yardstick.
 
 use chaos_osc::analysis::{cents, measure_period};
-use chaos_osc::basic::{skewed_sample, waveform_sample, SkewOsc, WAVE_NOISE, WAVE_SAW};
+use chaos_osc::basic::{skewed_sample, waveform_sample, BasicWave, SkewOsc};
 use chaos_osc::{AnyChaos, ChaosOsc, Kind};
 use std::hint::black_box;
 use std::time::Instant;
@@ -38,16 +38,16 @@ fn main() {
         let mut phase = 0.0f64;
         noise_best[0] = noise_best[0].min(time(|| {
             phase += 440.0 / FS;
-            waveform_sample(WAVE_NOISE, phase, 440.0 / FS)
+            waveform_sample(BasicWave::Noise, phase, 440.0 / FS)
         }));
         for (best, m) in noise_best[1..].iter_mut().zip([0.0, 0.5]) {
-            let mut osc = SkewOsc::new(WAVE_NOISE, m, FS);
+            let mut osc = SkewOsc::new(BasicWave::Noise, m, FS);
             *best = best.min(time(|| osc.next(440.0 / FS)));
         }
         let mut phase = 0.0f64;
         saw_best = saw_best.min(time(|| {
             phase += 440.0 / FS;
-            skewed_sample(WAVE_SAW, phase, 440.0 / FS, 0.5)
+            skewed_sample(BasicWave::Saw, phase, 440.0 / FS, 0.5)
         }));
         for (g, kind) in Kind::ALL.iter().enumerate() {
             for (n, f0) in NOTES.iter().enumerate() {

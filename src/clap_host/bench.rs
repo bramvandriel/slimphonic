@@ -23,8 +23,16 @@ use super::*;
 use crate::effects::{EffectChain, EffectSlot};
 use crate::instrument::TransportInfo;
 use crate::plugin_source::PluginSource;
+use chaos_osc::basic::BasicWave;
+use chaos_osc::waveform::OscWave;
+use chaos_osc::Kind;
 use std::path::Path;
 use std::time::Instant;
+
+/// The Waveform value that plays `wave` (`chaos_osc::waveform`'s list).
+fn wave(wave: OscWave) -> f32 {
+    wave.index() as f32
+}
 
 const FRAMES: usize = 256;
 const WARMUP_BLOCKS: usize = 200;
@@ -593,15 +601,15 @@ fn bench_clap_host() {
     // Each chaos generator on Osc 1 and 2 at once (four notes, so eight
     // generators); no baseline, an older synth has none.
     let synth = plugin_path(dir, file, None).expect("the current .clap");
-    for wave in 5..12 {
+    for kind in Kind::ALL {
         let preset = [
-            ("Osc 1 Waveform", wave as f32),
-            ("Osc 2 Waveform", wave as f32),
+            ("Osc 1 Waveform", wave(OscWave::Chaos(kind))),
+            ("Osc 2 Waveform", wave(OscWave::Chaos(kind))),
             ("Osc 2 Level", 0.7),
             ("Osc 1 Freedom", 0.3),
         ];
         let m = measure(synth_subject(&synth, false, &preset), None, false);
-        report("triadic_synth", &format!("chaos{wave}"), &m);
+        report("triadic_synth", &format!("chaos {}", kind.name()), &m);
     }
     let m = pair("slimphonic_sampler", "sampler.clap", &sampler_subject);
     report("sampler", "arpegg", &m);
@@ -810,11 +818,10 @@ fn bench_triadic_synth_voices() {
         ("Filter Cutoff", 2000.0),
     ];
     let unison7: Vec<(&str, f32)> = SYNTH_STACKED_FM_SKEW[..5].to_vec();
-    // Lorenz is Kind::ALL[3]; Duffing [0]. The chaos waveforms start at 5.
-    let chaos = |wave: f32| -> Vec<(&str, f32)> {
+    let chaos = |kind: Kind| -> Vec<(&str, f32)> {
         vec![
-            ("Osc 1 Waveform", wave),
-            ("Osc 2 Waveform", wave),
+            ("Osc 1 Waveform", wave(OscWave::Chaos(kind))),
+            ("Osc 2 Waveform", wave(OscWave::Chaos(kind))),
             ("Osc 2 Level", 0.7),
             ("Osc 1 Freedom", 0.5),
             ("Osc 2 Freedom", 0.5),
@@ -831,10 +838,10 @@ fn bench_triadic_synth_voices() {
         ("saw + LFO + LP", lfo_lp, None, 16),
         ("3 saws, uni 7", unison7, None, 16),
         ("+ FM 1>2>3, skew", SYNTH_STACKED_FM_SKEW.to_vec(), None, 16),
-        ("Lorenz 1+2", chaos(8.0), None, 16),
+        ("Lorenz 1+2", chaos(Kind::Lorenz), None, 16),
         ("Pyramid sk + Block", skewed, None, 16),
         ("burst: saw", Vec::new(), Some(96), 16),
-        ("burst: Duffing 1+2", chaos(5.0), Some(96), 16),
+        ("burst: Duffing 1+2", chaos(Kind::Duffing), Some(96), 16),
         // The 17th key steals: one voice fading out beside 16.
         ("burst: 17-note saw", Vec::new(), Some(96), 17),
     ];
@@ -962,13 +969,12 @@ fn ab_triadic_synth() {
         ("LFO Amp Depth", 80.0),
     ];
     let steal_patch: Vec<(&'static str, f32)> = vec![("Release", 2000.0), ("Sustain", 1.0)];
-    // Chaos generator `kind` (its place in `chaos_osc::Kind::ALL`) on Osc 1
-    // and 2, at two Freedoms.
-    let chaos = |kind: f32| -> Vec<(&'static str, f32)> {
+    // Chaos generator `kind` on Osc 1 and 2, at two Freedoms.
+    let chaos = |kind: Kind| -> Vec<(&'static str, f32)> {
         vec![
-            ("Osc 1 Waveform", 5.0 + kind),
+            ("Osc 1 Waveform", wave(OscWave::Chaos(kind))),
             ("Osc 1 Freedom", 0.3),
-            ("Osc 2 Waveform", 5.0 + kind),
+            ("Osc 2 Waveform", wave(OscWave::Chaos(kind))),
             ("Osc 2 Freedom", 0.8),
             ("Osc 2 Level", 0.6),
             ("Osc 2 Coarse", 7.0),
@@ -999,16 +1005,16 @@ fn ab_triadic_synth() {
     scenarios.push(("envelope + LFO".into(), envelope_lfo, chords_bend_wheel));
     scenarios.push(("pitch bend + wheel".into(), Vec::new(), chords_bend_wheel));
     scenarios.push(("voice stealing".into(), steal_patch.clone(), steal));
-    for (kind, name) in chaos_osc::Kind::ALL.iter().enumerate() {
+    for kind in Kind::ALL {
         scenarios.push((
-            format!("chaos {} chords", name.name()),
-            chaos(kind as f32),
+            format!("chaos {} chords", kind.name()),
+            chaos(kind),
             chords16,
         ));
     }
     scenarios.push((
         "chaos Duffing, stealing".into(),
-        [chaos(0.0), steal_patch].concat(),
+        [chaos(Kind::Duffing), steal_patch].concat(),
         steal,
     ));
     // The skew on every basic waveform, unison and stacked cross-mod (FM
@@ -1043,7 +1049,7 @@ fn ab_triadic_synth() {
     scenarios.push((
         "chaos Lorenz, LFO, BP".into(),
         [
-            chaos(3.0),
+            chaos(Kind::Lorenz),
             vec![
                 ("Filter Type", 3.0),
                 ("LFO Pitch Depth", 80.0),
@@ -1059,8 +1065,8 @@ fn ab_triadic_synth() {
     scenarios.push((
         "noise, Freedom 0, stacked".into(),
         vec![
-            ("Osc 1 Waveform", 12.0),
-            ("Osc 2 Waveform", 12.0),
+            ("Osc 1 Waveform", wave(OscWave::Basic(BasicWave::Noise))),
+            ("Osc 2 Waveform", wave(OscWave::Basic(BasicWave::Noise))),
             ("Osc 2 Level", 0.5),
             ("Osc 3 Level", 0.5),
             ("Osc 3 Unison Voices", 5.0),
@@ -1071,6 +1077,33 @@ fn ab_triadic_synth() {
         ],
         chords,
     ));
+    // FM from a skewed Osc 1 into a chaos Osc 2, the wheel moving the
+    // Amount; and Noise sloped pink and brown.
+    scenarios.push((
+        "chaos Duffing under FM".into(),
+        [
+            chaos(Kind::Duffing),
+            vec![
+                ("Osc 1 Waveform", wave(OscWave::Basic(BasicWave::Sine))),
+                ("Osc 1 Freedom", 0.4),
+                ("Mod Osc 1 -> Osc 2 Type", 1.0),
+                ("Mod Osc 1 -> Osc 2 Amount", 0.5),
+                ("Mod Osc 1 -> Osc 2 Mod Wheel", 1.0),
+            ],
+        ]
+        .concat(),
+        chords_bend_wheel,
+    ));
+    for (slope, freedom) in [("pink", 0.5), ("brown", 1.0)] {
+        scenarios.push((
+            format!("noise, {slope}"),
+            vec![
+                ("Osc 1 Waveform", wave(OscWave::Basic(BasicWave::Noise))),
+                ("Osc 1 Freedom", freedom),
+            ],
+            chords,
+        ));
+    }
     scenarios.push((
         "full patch, all moving".into(),
         SYNTH_FULL_PATCH.to_vec(),

@@ -1,5 +1,6 @@
-//! The Triadic Synth's six basic waveforms and the freedom control's
-//! meaning for them: a skew, and for Noise a spectral slope.
+//! The Triadic Synth's six basic waveforms ([`BasicWave`]) and the
+//! freedom control's meaning for them: a skew, and for Noise a spectral
+//! slope. Their names and order are [`crate::waveform`]'s.
 //!
 //! [`waveform_sample`] is the Triadic Synth's oscillator (PolyBLEP/BLAMP
 //! band-limited); its phase wraps avoid `%` (an `fmod` call) but give the
@@ -8,7 +9,7 @@
 //! moves from 0.5 toward 1 − [`MAX_SPLIT`] as m rises (linearly), so the
 //! first half of every waveform compresses and the second stretches: the
 //! peak comes early with a long tail to the right (skewed right). Sine
-//! becomes a CZ-like ramp, Pyramid leans toward a saw, Block becomes a
+//! becomes a CZ-like ramp, Triangle leans toward a saw, Block becomes a
 //! pulse (its DC removed), Saw and Saw-Block get two slopes. At m = 0 the
 //! warp is skipped and the sample is the unskewed one, bit for bit.
 //!
@@ -21,12 +22,17 @@
 
 use std::f64::consts::{PI, TAU};
 
-pub const WAVE_SAW: i32 = 0;
-pub const WAVE_SINE: i32 = 1;
-pub const WAVE_PYRAMID: i32 = 2;
-pub const WAVE_BLOCK: i32 = 3;
-pub const WAVE_SAW_BLOCK: i32 = 4;
-pub const WAVE_NOISE: i32 = 5;
+/// A waveform [`waveform_sample`] plays, PolyBLEP/BLAMP band-limited (but
+/// Noise).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasicWave {
+    Sine,
+    Triangle,
+    Block,
+    Saw,
+    SawBlock,
+    Noise,
+}
 
 /// How far the half-cycle point moves at m = 1: to 1 − MAX_SPLIT. Not all
 /// the way: that would turn one part into a step the BLEP corrections know
@@ -100,7 +106,7 @@ fn poly_blep(t: f64, dt: f64) -> f64 {
 }
 
 /// PolyBLAMP: [`poly_blep`]'s integral, correcting a corner (a jump in
-/// slope) rather than a step; used for Pyramid's two corners.
+/// slope) rather than a step; used for Triangle's two corners.
 fn poly_blamp(t: f64, dt: f64) -> f64 {
     if t < dt {
         let t = t / dt - 1.0;
@@ -115,17 +121,17 @@ fn poly_blamp(t: f64, dt: f64) -> f64 {
 
 /// One oscillator sample at `phase` (cycles, unwrapped). `dt` is the
 /// phase increment per sample, for the PolyBLEP/BLAMP corrections. Saw,
-/// Pyramid and Saw-Block are shifted so a rising zero crossing sits at
+/// Triangle and Saw-Block are shifted so a rising zero crossing sits at
 /// phase 0: a fresh voice starts silent instead of jumping to the
 /// waveform's extreme, which would click on a zero attack. Block has no
 /// neutral point, so it is only band-limited.
 #[inline(always)]
-pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
+pub fn waveform_sample(waveform: BasicWave, phase: f64, dt: f64) -> f32 {
     // `p` is in [0, 1], so every `wrap_once` below gets a value in [0, 2).
     let p = wrap_phase(phase);
     match waveform {
-        WAVE_SINE => (p * 2.0 * PI).sin() as f32,
-        WAVE_PYRAMID => {
+        BasicWave::Sine => (p * 2.0 * PI).sin() as f32,
+        BasicWave::Triangle => {
             // Corners of the naive triangle sit at q = 0 (a valley) and
             // q = 0.5 (a peak) in this shifted coordinate.
             let q = wrap_once(p + 0.25);
@@ -137,13 +143,13 @@ pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
             v += 4.0 * dt * (poly_blamp(q, dt) - poly_blamp(wrap_once(q + 0.5), dt));
             v as f32
         }
-        WAVE_BLOCK => {
+        BasicWave::Block => {
             let mut v = if p < 0.5 { 1.0 } else { -1.0 };
             v += poly_blep(p, dt);
             v -= poly_blep(wrap_once(p + 0.5), dt);
             v as f32
         }
-        WAVE_SAW_BLOCK => {
+        BasicWave::SawBlock => {
             // A ramp up to a short flat top, then a drop to a flat bottom.
             // Only the drop is a real step; the rise-to-plateau corner is
             // a gentle slope change and left uncorrected.
@@ -161,7 +167,7 @@ pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
             v -= poly_blep(wrap_once(q - PLATEAU_END + 1.0), dt);
             v as f32
         }
-        WAVE_NOISE => {
+        BasicWave::Noise => {
             // White noise hashed from the phase accumulator's bits
             // (splitmix64's finalizer): no RNG state, and every detuned
             // unison voice decorrelates on its own.
@@ -174,8 +180,7 @@ pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
             let unit = (bits >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0); // [0, 1)
             (unit * 2.0 - 1.0) as f32
         }
-        // Saw, and any out-of-range value.
-        _ => {
+        BasicWave::Saw => {
             let q = wrap_once(p + 0.5);
             let mut v = 2.0 * q - 1.0;
             v -= poly_blep(q, dt);
@@ -187,7 +192,7 @@ pub fn waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
 /// [`waveform_sample`] skewed by `m` (0..1). Noise passes through
 /// unchanged here; [`Shape`] gives it its slope.
 #[inline]
-pub fn skewed_sample(waveform: i32, phase: f64, dt: f64, m: f64) -> f32 {
+pub fn skewed_sample(waveform: BasicWave, phase: f64, dt: f64, m: f64) -> f32 {
     Skew::new(m).sample(waveform, phase, dt)
 }
 
@@ -212,8 +217,8 @@ impl Skew {
     }
 
     #[inline]
-    pub fn sample(&self, waveform: i32, phase: f64, dt: f64) -> f32 {
-        if self.m <= 0.0 || waveform == WAVE_NOISE {
+    pub fn sample(&self, waveform: BasicWave, phase: f64, dt: f64) -> f32 {
+        if self.m <= 0.0 || waveform == BasicWave::Noise {
             return waveform_sample(waveform, phase, dt);
         }
         // Never closer to an end than two samples' worth, so neither part
@@ -229,7 +234,7 @@ impl Skew {
             (0.5 + 0.5 * (p - split) / (1.0 - split), 0.5 / (1.0 - split))
         };
         let v = waveform_sample(waveform, warped, (dt * speed).min(0.5));
-        if waveform == WAVE_BLOCK {
+        if waveform == BasicWave::Block {
             // Block becomes a pulse of duty `split`: take its DC
             // (2·split − 1) back out.
             v - (2.0 * split - 1.0) as f32
@@ -414,9 +419,9 @@ impl Shape {
 
     /// `noise` is this stream's slope state, touched only by Noise.
     #[inline]
-    pub fn sample(&self, waveform: i32, phase: f64, dt: f64, noise: &mut NoiseState) -> f32 {
+    pub fn sample(&self, waveform: BasicWave, phase: f64, dt: f64, noise: &mut NoiseState) -> f32 {
         let v = self.skew.sample(waveform, phase, dt);
-        if waveform == WAVE_NOISE {
+        if waveform == BasicWave::Noise {
             self.slope.process(noise, v)
         } else {
             v
@@ -427,14 +432,14 @@ impl Shape {
 /// A free-running basic oscillator at one freedom, as the synth plays it
 /// for a single voice: for the panel's display, demos and tests.
 pub struct SkewOsc {
-    pub waveform: i32,
+    pub waveform: BasicWave,
     shape: Shape,
     phase: f64,
     noise: NoiseState,
 }
 
 impl SkewOsc {
-    pub fn new(waveform: i32, m: f64, fs: f64) -> Self {
+    pub fn new(waveform: BasicWave, m: f64, fs: f64) -> Self {
         Self {
             waveform,
             shape: Shape::new(m, fs),
@@ -460,14 +465,14 @@ mod tests {
 
     /// `waveform_sample` as it was written with `%`: the reference the
     /// wraps must match bit for bit.
-    fn fmod_waveform_sample(waveform: i32, phase: f64, dt: f64) -> f32 {
+    fn fmod_waveform_sample(waveform: BasicWave, phase: f64, dt: f64) -> f32 {
         let mut p = phase % 1.0;
         if p < 0.0 {
             p += 1.0;
         }
         match waveform {
-            WAVE_SINE => (p * 2.0 * PI).sin() as f32,
-            WAVE_PYRAMID => {
+            BasicWave::Sine => (p * 2.0 * PI).sin() as f32,
+            BasicWave::Triangle => {
                 let q = (p + 0.25) % 1.0;
                 let mut v = if q < 0.5 {
                     4.0 * q - 1.0
@@ -477,13 +482,13 @@ mod tests {
                 v += 4.0 * dt * (poly_blamp(q, dt) - poly_blamp((q + 0.5) % 1.0, dt));
                 v as f32
             }
-            WAVE_BLOCK => {
+            BasicWave::Block => {
                 let mut v = if p < 0.5 { 1.0 } else { -1.0 };
                 v += poly_blep(p, dt);
                 v -= poly_blep((p + 0.5) % 1.0, dt);
                 v as f32
             }
-            WAVE_SAW_BLOCK => {
+            BasicWave::SawBlock => {
                 let q = (p + 0.2) % 1.0;
                 let mut v = if q < 0.4 {
                     -1.0 + 2.0 * (q / 0.4)
@@ -495,8 +500,8 @@ mod tests {
                 v -= poly_blep((q - 0.5 + 1.0) % 1.0, dt);
                 v as f32
             }
-            WAVE_NOISE => waveform_sample(waveform, phase, dt),
-            _ => {
+            BasicWave::Noise => waveform_sample(waveform, phase, dt),
+            BasicWave::Saw => {
                 let q = (p + 0.5) % 1.0;
                 let mut v = 2.0 * q - 1.0;
                 v -= poly_blep(q, dt);
@@ -506,8 +511,8 @@ mod tests {
     }
 
     /// `skewed_sample` as it was written with `rem_euclid`.
-    fn fmod_skewed_sample(waveform: i32, phase: f64, dt: f64, m: f64) -> f32 {
-        if m <= 0.0 || waveform == WAVE_NOISE {
+    fn fmod_skewed_sample(waveform: BasicWave, phase: f64, dt: f64, m: f64) -> f32 {
+        if m <= 0.0 || waveform == BasicWave::Noise {
             return fmod_waveform_sample(waveform, phase, dt);
         }
         let edge = (1.0 - MAX_SPLIT).max(2.0 * dt).min(0.5);
@@ -519,7 +524,7 @@ mod tests {
             (0.5 + 0.5 * (p - split) / (1.0 - split), 0.5 / (1.0 - split))
         };
         let v = fmod_waveform_sample(waveform, warped, (dt * speed).min(0.5));
-        if waveform == WAVE_BLOCK {
+        if waveform == BasicWave::Block {
             v - (2.0 * split - 1.0) as f32
         } else {
             v
@@ -592,13 +597,13 @@ mod tests {
             (0.01, -0.2),
             (0.01, f64::NAN),
         ] {
-            for w in 0..=WAVE_NOISE + 1 {
+            for w in crate::waveform::basic_waves() {
                 for &x in &phases {
                     let new = skewed_sample(w, x, dt, m);
                     let old = fmod_skewed_sample(w, x, dt, m);
                     assert!(
                         same(new as f64, old as f64),
-                        "wave {w} at {x:e}, dt {dt}, m {m}: {new} vs {old}"
+                        "wave {w:?} at {x:e}, dt {dt}, m {m}: {new} vs {old}"
                     );
                 }
             }
@@ -608,7 +613,7 @@ mod tests {
     /// `n` samples of Noise at freedom `m` and rate `fs`, as one voice of
     /// the synth plays it, after a second's warm-up.
     fn noise(m: f64, fs: f64, n: usize) -> Vec<f32> {
-        let mut osc = SkewOsc::new(WAVE_NOISE, m, fs);
+        let mut osc = SkewOsc::new(BasicWave::Noise, m, fs);
         let dt = 220.0 / fs;
         (0..fs as usize).for_each(|_| {
             osc.next(dt);
@@ -693,11 +698,11 @@ mod tests {
     #[test]
     fn noise_at_freedom_zero_is_white_bit_for_bit() {
         for m in [0.0, -0.4, f64::NAN] {
-            let mut osc = SkewOsc::new(WAVE_NOISE, m, 48_000.0);
+            let mut osc = SkewOsc::new(BasicWave::Noise, m, 48_000.0);
             let dt = 0.004_7;
             let mut phase = 0.0;
             for i in 0..20_000 {
-                let want = waveform_sample(WAVE_NOISE, phase, dt);
+                let want = waveform_sample(BasicWave::Noise, phase, dt);
                 phase += dt;
                 assert_eq!(osc.next(dt).to_bits(), want.to_bits(), "m {m}, sample {i}");
             }

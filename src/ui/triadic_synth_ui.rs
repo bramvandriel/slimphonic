@@ -36,7 +36,9 @@ use super::widgets::{
 use crate::{effects, parameters, InstrumentHandle};
 
 mod scope;
-use scope::{osc_shape, OscShape, StaticTrace, BASIC_LABELS, FULL_LABELS, STATIC_POINTS};
+use chaos_osc::basic::BasicWave;
+use chaos_osc::waveform::{self, OscWave};
+use scope::{StaticTrace, STATIC_POINTS};
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
@@ -387,14 +389,12 @@ fn block_rects(block: egui::Rect) -> BlockRects {
     }
 }
 
-/// The oscillator's waveform list: Osc 1 and 2 reach the chaos
-/// generators and Noise, Osc 3 has the five basic waveforms only.
-fn waveform_labels(waveform: &effects::EffectControl) -> &'static [&'static str] {
-    if waveform.max() > (BASIC_LABELS.len() - 1) as f32 + 0.5 {
-        &FULL_LABELS
-    } else {
-        &BASIC_LABELS
-    }
+/// Whether the oscillator whose Waveform param is `waveform` reaches the
+/// chaos generators and Noise (`chaos_osc::waveform::waveforms`): Osc 1
+/// and 2 do, Osc 3 has the basic five only. Read off the param's range,
+/// so the panel follows the plugin.
+fn reaches_chaos(waveform: &effects::EffectControl) -> bool {
+    waveform.max() > (waveform::waveforms(false).len() - 1) as f32 + 0.5
 }
 
 /// One oscillator's display block, `side` square: the scope of what the
@@ -415,9 +415,12 @@ fn osc_display_block(
     let rects = block_rects(block);
     let waveform = find(c, &format!("Osc {osc_num} Waveform"));
     let freedom = find(c, &format!("Osc {osc_num} Freedom"));
-    let labels = waveform.map_or(&BASIC_LABELS[..], waveform_labels);
-    let shape_of =
-        |w: Option<&effects::EffectControl>| osc_shape(w.map_or(3.0, |w| w.value.get()), labels);
+    let with_chaos = waveform.is_some_and(reaches_chaos);
+    let labels = waveform::names(with_chaos);
+    let shape = waveform::waveform_at(
+        with_chaos,
+        waveform.map_or(waveform::DEFAULT_WAVE.index() as f32, |w| w.value.get()) as f64,
+    );
     if let Some(wf) = waveform {
         control_pill_scrollbar(
             ui,
@@ -430,12 +433,8 @@ fn osc_display_block(
         );
     }
     if let Some(fr) = freedom {
-        let word = match shape_of(waveform) {
-            OscShape::Chaos(_) => "Freedom",
-            // White at 0, pink at 50 %, brown at 100 %.
-            OscShape::Noise => "Slope",
-            OscShape::Basic(_) => "Skew",
-        };
+        // Noise's slope: white at 0, pink at 50 %, brown at 100 %.
+        let word = shape.family().freedom_label();
         control_pill_scrollbar(
             ui,
             egui::Id::new((salt, "freebar", osc_num)),
@@ -452,20 +451,20 @@ fn osc_display_block(
     let accent = ui.visuals().selection.bg_fill;
     let painter = scope_screen(ui, rects.screen, accent);
     let skew = freedom.map_or(0.0, |f| f.value.get());
-    match shape_of(waveform) {
-        OscShape::Basic(id) => {
-            let trace = StaticTrace::basic(id, skew);
-            let gain = trace.gain();
-            let value = |i: usize| trace.values[i] * gain;
-            paint_trace(&painter, rects.screen, STATIC_POINTS, value, accent, 1.0);
-        }
-        OscShape::Noise => {
+    match shape {
+        OscWave::Basic(BasicWave::Noise) => {
             let trace = StaticTrace::noise(skew);
             let gain = trace.gain();
             let value = |i: usize| trace.values[i] * gain;
             paint_trace(&painter, rects.screen, STATIC_POINTS, value, accent, 0.7);
         }
-        OscShape::Chaos(kind) => {
+        OscWave::Basic(wave) => {
+            let trace = StaticTrace::basic(wave, skew);
+            let gain = trace.gain();
+            let value = |i: usize| trace.values[i] * gain;
+            paint_trace(&painter, rects.screen, STATIC_POINTS, value, accent, 1.0);
+        }
+        OscWave::Chaos(kind) => {
             let cell = scope::scope_cell(ui.ctx(), egui::Id::new((salt, "scope", osc_num)));
             // Animated only while the editor window has the focus (Bram):
             // an immediate viewport repaints its parent too, so a running
@@ -988,7 +987,7 @@ mod osc_row_width_regression_probe {
 
     fn osc1_controls() -> Vec<effects::EffectControl> {
         [
-            ("Osc 1 Waveform", 0.0, 12.0, 3.0),
+            ("Osc 1 Waveform", 0.0, 10.0, 3.0),
             ("Osc 1 Coarse", -24.0, 24.0, 0.0),
             ("Osc 1 Fine", -100.0, 100.0, 0.0),
             ("Osc 1 Level", 0.0, 1.0, 1.0),
