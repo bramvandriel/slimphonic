@@ -13,8 +13,14 @@
 //!
 //! Freedom λ blends the speed toward plain time scaling: Δt = Δφ /
 //! (ω^(1−λ)·ω̄^λ), with ω̄ the mean angular speed measured once per flow
-//! (`calibrate`), and fades the feedback out; at λ = 1 the flow runs freely
-//! at the mean time scale, its pitch wandering with the orbit's own speed.
+//! (`calibrate`), and fades the feedback out (its weight is 1 − λ, and the
+//! lag it keeps is held within ±2π·(1 − λ), so a jump back to λ = 0 never
+//! works off a whole cycle at once); at λ = 1 the flow runs freely at the
+//! mean time scale, its pitch wandering with the orbit's own speed. The
+//! blend is taken as ω·(ω̄/ω)^λ, its factor (an `ln` and an `exp`, about
+//! 50 ns) refreshed every `BLEND_EVERY` samples rather than every sample;
+//! between refreshes ω still moves the speed, and the feedback absorbs
+//! the rest (the pitch is not exact between 0 and 1 anyway).
 //!
 //! The tuned output is the plane itself (it turns once per period); as λ
 //! rises it crossfades to the flow's raw X/Y (`Flow::raw_out`), which for
@@ -22,8 +28,24 @@
 //!
 //! The model steps per sample are small (Δφ is 0.014 rad at 110 Hz), so the
 //! audio path integrates with the midpoint rule (two evaluations of F, one
-//! shared with the next sample); calibration uses RK4. A reset integrates
-//! nothing: it starts from one of the calibration's stored points.
+//! shared with the next sample); calibration uses RK4. Each flow's
+//! `h_max` keeps a step a small share of an orbit (Lorenz 0.02 of its
+//! 0.75 orbit time, Rössler 0.08 of 5.86, Chua 0.03 of 1.47: 37-73 steps
+//! per orbit), an accuracy bound inside the midpoint rule's stability
+//! (|h·λ| ≤ 2 on the real axis; the fastest local rates give about 0.5 for
+//! Lorenz, 1.2 at Rössler's z spike, 0.2 for Chua). On average one step
+//! per sample covers the notes up to 1.3 kHz (Lorenz), 650 Hz (Rössler)
+//! and 980 Hz (Chua) at 48 kHz; above that a sample takes more, up to
+//! `MAX_SUBSTEPS`, which caps the CPU of very high notes (or of FM bending
+//! a high note up). Past the cap the steps grow: the pitch stays exact
+//! (the lag feedback carries it), only the shape loses accuracy, and a
+//! step too large to be stable ends at the escape guard.
+//!
+//! A reset integrates nothing: it starts from one of the calibration's
+//! stored points. The escape guard (`Flow::in_bounds`, bounds several
+//! times the attractor's extent, or a non-finite state) reseeds from the
+//! next stored point, with the lag cleared, and the output crossfades into
+//! it over 2 ms (`OutputStage::crossfade_from_last`), so it never clicks.
 
 use crate::output::{OutputStage, Stats, StatsAcc};
 use crate::ChaosOsc;
@@ -36,8 +58,10 @@ pub type State = [f64; 4];
 /// centre (or a moment turning backwards) cannot stall or reverse the
 /// oscillator.
 const MIN_OMEGA_SHARE: f64 = 0.25;
-/// Most substeps per sample (very high notes get coarser steps rather than
-/// unbounded CPU).
+/// Most substeps per sample: 8 keeps steps within `h_max` on average up to
+/// 10 kHz (Lorenz), 5.2 kHz (Rössler) and 7.8 kHz (Chua), so only very
+/// high notes, or FM bending a high note up, get coarser steps rather
+/// than unbounded CPU.
 const MAX_SUBSTEPS: f64 = 8.0;
 /// Start points kept from the calibration run, spread over the attractor:
 /// a note starts from one of them, with no integration of its own.
@@ -52,6 +76,9 @@ const START_SPACING_ORBITS: f64 = 7.381_966;
 const START_NUDGE: f64 = 1e-6;
 /// How fast leftover lag is fed back: this many times per cycle.
 const LAG_RATE: f64 = 4.0;
+/// Samples between two refreshes of the Freedom blend's factor: a quarter
+/// of its cost, and at 1760 Hz still under a sixth of a cycle.
+const BLEND_EVERY: u32 = 4;
 
 pub trait Flow: Default + Copy + Send + 'static {
     fn deriv(&self, s: &State) -> State;
@@ -61,25 +88,27 @@ pub trait Flow: Default + Copy + Send + 'static {
     fn raw_out(&self, s: &State) -> (f64, f64);
     /// A point in the basin of the attractor.
     fn start(&self) -> State;
-    /// The largest model-time step that stays accurate.
+    /// The largest model-time step that stays accurate (see the top of the
+    /// file).
     fn h_max(&self) -> f64;
+    /// False once the state has left the attractor's neighbourhood: bounds
+    /// several times its extent, which a step only crosses when it is too
+    /// large to be stable.
     fn in_bounds(&self, s: &State) -> bool;
     /// Called after each step, for flows that keep angles wrapped.
     fn tidy(&self, _s: &mut State) {}
 }
 
+/// A flow's one-time measurements (see [`calibrate`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Calib {
-    /// Mean model time per orbit.
-    pub orbit_time: f64,
-    /// Mean angular speed, signed (which way the plane turns).
+    /// Mean angular speed, signed (which way the plane turns); 2π/|ω̄| is
+    /// the mean orbit time.
     pub omega: f64,
     pub raw: Stats,
     pub plane: Stats,
     /// Points on the attractor a reset starts from.
     pub points: [State; START_POINTS],
-    /// Share of steps whose angle went backwards (how phase-coherent).
-    pub backward: f64,
 }
 
 #[inline]
@@ -154,7 +183,7 @@ pub fn calibrate<F: Flow>(f: &F) -> Calib {
         q.atan2(p)
     };
     let mut last = angle(&s);
-    let (mut turned, mut t, mut steps, mut back) = (0.0f64, 0.0, 0usize, 0usize);
+    let (mut turned, mut t, mut steps) = (0.0f64, 0.0, 0usize);
     let mut raw = StatsAcc::default();
     let mut plane = StatsAcc::default();
     // The start points, kept as the run passes them.
@@ -173,21 +202,16 @@ pub fn calibrate<F: Flow>(f: &F) -> Calib {
         raw.add(l, r);
         let (p, q, _, _) = f.plane(&s, &f.deriv(&s));
         plane.add(p, q);
-        if d.signum() != turned.signum() {
-            back += 1;
-        }
         if kept < START_POINTS && turned.abs() >= (kept + 1) as f64 * START_SPACING_ORBITS * TAU {
             points[kept] = s;
             kept += 1;
         }
     }
     Calib {
-        orbit_time: t * TAU / turned.abs(),
         omega: turned / t,
         raw: raw.finish(),
         plane: plane.finish(),
         points,
-        backward: back as f64 / steps as f64,
     }
 }
 
@@ -202,10 +226,14 @@ pub struct FlowOsc<F: Flow> {
     fs: f64,
     f0: f64,
     m: f64,
-    /// ω^(1−λ) is taken as exp((1−λ)·ln ω): ω̄^λ, once per freedom change.
-    mean_pow: f64,
+    /// The Freedom blend's factor (ω̄/ω)^λ, and samples until its next
+    /// refresh.
+    blend: f64,
+    blend_countdown: u32,
     /// How far (radians) the orbit is behind the note's phase.
     lag: f64,
+    /// Escapes so far: which stored point the next one reseeds from.
+    escapes: u32,
     out: OutputStage,
 }
 
@@ -221,14 +249,25 @@ impl<F: Flow> FlowOsc<F> {
             fs,
             f0: 220.0,
             m: 0.0,
-            mean_pow: 1.0,
+            blend: 1.0,
+            blend_countdown: 0,
             lag: 0.0,
+            escapes: 0,
             out: OutputStage::new(fs),
         }
     }
 
-    pub fn calib(&self) -> &'static Calib {
-        self.calib
+    /// Puts the state far outside the attractor, so the next sample
+    /// escapes (the escape guard's test).
+    #[cfg(test)]
+    pub(crate) fn throw_off_the_attractor(&mut self) {
+        self.s = [1e6; 4];
+    }
+
+    /// The leftover lag, for the tests.
+    #[cfg(test)]
+    pub(crate) fn lag(&self) -> f64 {
+        self.lag
     }
 
     fn settle(&mut self) {
@@ -238,7 +277,7 @@ impl<F: Flow> FlowOsc<F> {
 
     /// The angular speed this sample advances at (see the top of the file).
     #[inline]
-    fn omega_eff(&self) -> f64 {
+    fn omega_eff(&mut self) -> f64 {
         let mean = self.calib.omega.abs();
         let lambda = self.m;
         if lambda >= 1.0 {
@@ -248,10 +287,14 @@ impl<F: Flow> FlowOsc<F> {
         let w = (p * dq - q * dp) / (p * p + q * q + 1e-12) * self.calib.omega.signum();
         let w = w.max(MIN_OMEGA_SHARE * mean);
         if lambda <= 0.0 {
-            w
-        } else {
-            ((1.0 - lambda) * w.ln()).exp() * self.mean_pow
+            return w;
         }
+        if self.blend_countdown == 0 {
+            self.blend_countdown = BLEND_EVERY;
+            self.blend = (lambda * (mean / w).ln()).exp();
+        }
+        self.blend_countdown -= 1;
+        w * self.blend
     }
 }
 
@@ -261,10 +304,13 @@ impl<F: Flow> ChaosOsc for FlowOsc<F> {
     }
 
     fn set_freedom(&mut self, m: f64) {
+        if !m.is_finite() {
+            return;
+        }
         let m = m.clamp(0.0, 1.0);
         if m != self.m {
             self.m = m;
-            self.mean_pow = self.calib.omega.abs().powf(m);
+            self.blend_countdown = 0;
         }
     }
 
@@ -277,6 +323,7 @@ impl<F: Flow> ChaosOsc for FlowOsc<F> {
         self.s = s;
         self.settle();
         self.lag = 0.0;
+        self.blend_countdown = 0;
         self.out.reset();
     }
 
@@ -285,7 +332,11 @@ impl<F: Flow> ChaosOsc for FlowOsc<F> {
         let cycles = self.f0 / self.fs;
         let free = self.m;
         // Leftover lag is worked off over about a quarter cycle, and not at
-        // all when running free.
+        // all when running free. The clamp is asymmetric because model time
+        // only runs forward: a lead can at most stop the orbit for a sample
+        // (−1 cycle's worth: Δφ = 0, never backwards), while a lag may run
+        // it up to 3x as fast for a moment (+2 cycles' worth), which bounds
+        // both the pitch blip and the substeps it costs.
         let catch_up =
             (self.lag * (LAG_RATE * cycles).min(1.0)).clamp(-TAU * cycles, 2.0 * TAU * cycles);
         let dphi = TAU * cycles + (1.0 - free) * catch_up;
@@ -297,14 +348,23 @@ impl<F: Flow> ChaosOsc for FlowOsc<F> {
             let k1 = if i == 0 { self.ds } else { f.deriv(&self.s) };
             midpoint_step(&f, &mut self.s, &k1, h);
         }
-        if !f.in_bounds(&self.s) || !self.s.iter().all(|v| v.is_finite()) {
-            self.s = self.calib.points[0];
+        let escaped = !f.in_bounds(&self.s) || !self.s.iter().all(|v| v.is_finite());
+        if escaped {
+            self.escapes = self.escapes.wrapping_add(1);
+            self.s = self.calib.points[self.escapes as usize % START_POINTS];
+            self.lag = 0.0;
+            self.out.crossfade_from_last();
         }
         let (p0, q0) = (self.plane.0, self.plane.1);
         self.settle();
         let (p, q) = (self.plane.0, self.plane.1);
-        let turned = turned_between(p0, q0, p, q) * self.calib.omega.signum();
-        self.lag = (self.lag + TAU * cycles - turned).clamp(-TAU, TAU);
+        if !escaped {
+            let turned = turned_between(p0, q0, p, q) * self.calib.omega.signum();
+            // Only as much lag is kept as the feedback could still work
+            // off: none at all when running free.
+            let keep = TAU * (1.0 - free);
+            self.lag = (self.lag + TAU * cycles - turned).clamp(-keep, keep);
+        }
 
         let c = self.calib;
         let (pl, pr) = c.plane.norm(p, q);

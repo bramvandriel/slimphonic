@@ -37,6 +37,7 @@ impl Flow for Rossler {
         0.08
     }
 
+    /// The attractor keeps |x|, |y| < 12, 0 < z < 23.
     fn in_bounds(&self, s: &State) -> bool {
         s[0].abs() < 60.0 && s[1].abs() < 60.0 && s[2].abs() < 120.0
     }

@@ -22,7 +22,13 @@ const GAMMA_TUNED: f64 = 5.0;
 const GAMMA_FREE: f64 = 7.5;
 /// Model time per drive cycle (ω = 1).
 const CYCLE: f64 = TAU;
+/// The largest RK4 step: about 105 per drive cycle, an accuracy bound
+/// (RK4's stability, |h·ω| < 2.8 with the cubic's local ω = √3·|x| ≲ 6,
+/// would allow about 0.5). A sample is one step up to 460 Hz at 48 kHz.
 const H_MAX: f64 = 0.06;
+/// Most steps per sample: 8 keeps them within `H_MAX` up to 3.7 kHz. Above
+/// it the steps grow; the pitch stays exact (the drive is the note's own
+/// phasor), only the shape loses accuracy.
 const MAX_SUBSTEPS: f64 = 8.0;
 /// Drives the starts are stored at, evenly over the freedom range: the
 /// nearest is at most 1/16 of the range (0.16 in γ) from any freedom's.
@@ -164,6 +170,8 @@ pub struct DuffingOsc {
     half_turn: (f64, f64),
     last_sub: f64,
     calib: &'static DuffingCalib,
+    /// Escapes so far: which stored start the next one reseeds from.
+    escapes: u32,
     out: OutputStage,
 }
 
@@ -180,8 +188,23 @@ impl DuffingOsc {
             half_turn: (1.0, 0.0),
             last_sub: 0.0,
             calib,
+            escapes: 0,
             out: OutputStage::new(fs),
         }
+    }
+
+    /// The stored starts at the drive level nearest the current one.
+    fn starts_here(&self) -> &'static [Start; STARTS_PER_LEVEL] {
+        let m = (self.gamma - GAMMA_TUNED) / (GAMMA_FREE - GAMMA_TUNED);
+        let level = (m * (START_LEVELS - 1) as f64).round() as usize;
+        &self.calib.starts[level.min(START_LEVELS - 1)]
+    }
+
+    /// Puts the state far outside the attractor, so the next sample
+    /// escapes (the escape guard's test).
+    #[cfg(test)]
+    pub(crate) fn throw_off_the_attractor(&mut self) {
+        self.x = 1e6;
     }
 
     fn advance(&mut self, dp: f64) {
@@ -207,9 +230,15 @@ impl DuffingOsc {
         if self.phase >= 1.0 {
             self.phase -= 1.0;
         }
+        // The escape guard: several times the attractor's extent (|x| up
+        // to 3.2, |ẋ| up to 5.7 over the drive range), crossed only by a
+        // step too large to be stable. It reseeds from a stored start at
+        // this drive, and the output crossfades into it.
         if !(self.x.abs() < 20.0 && self.v.abs() < 50.0) {
-            self.x = 1.0;
-            self.v = 0.0;
+            self.escapes = self.escapes.wrapping_add(1);
+            let start = self.starts_here()[self.escapes as usize % STARTS_PER_LEVEL];
+            (self.x, self.v, self.phase) = (start.x, start.v, start.phase);
+            self.out.crossfade_from_last();
         }
     }
 }
@@ -220,16 +249,15 @@ impl ChaosOsc for DuffingOsc {
     }
 
     fn set_freedom(&mut self, m: f64) {
-        self.gamma = gamma_at(m);
+        if m.is_finite() {
+            self.gamma = gamma_at(m);
+        }
     }
 
     /// Starts at the stored drive level nearest the current freedom's.
     fn reset(&mut self, seed: u64) {
         let mut rng = XorShift64Star::new(seed ^ 0xd0ff);
-        let m = (self.gamma - GAMMA_TUNED) / (GAMMA_FREE - GAMMA_TUNED);
-        let level = (m * (START_LEVELS - 1) as f64).round() as usize;
-        let starts = &self.calib.starts[level.min(START_LEVELS - 1)];
-        let start = starts[rng.next_below(STARTS_PER_LEVEL as u32) as usize];
+        let start = self.starts_here()[rng.next_below(STARTS_PER_LEVEL as u32) as usize];
         self.x = start.x + START_NUDGE * (rng.next_f32() as f64 - 0.5);
         self.v = start.v + START_NUDGE * (rng.next_f32() as f64 - 0.5);
         self.phase = start.phase;

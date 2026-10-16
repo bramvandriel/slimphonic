@@ -52,12 +52,14 @@ fn every_generator_is_loud_enough() {
     }
 }
 
+/// Up to 1760 Hz, where the flows need several steps per sample and the
+/// lag feedback carries more of the pitch.
 #[test]
 fn every_generator_is_tuned_at_freedom_zero() {
     let mut report = String::new();
     let mut failed = false;
     for kind in Kind::ALL {
-        for f0 in [110.0, 440.0] {
+        for f0 in [110.0, 440.0, 1760.0] {
             let out = render(kind, f0, 0.0, 9, 4.0);
             let mono: Vec<f32> = out.iter().map(|&(l, r)| 0.5 * (l + r)).collect();
             let (period, r) = measure_period(&mono[FS as usize / 2..], FS / f0, 8);
@@ -75,7 +77,8 @@ fn every_generator_is_tuned_at_freedom_zero() {
 #[test]
 fn rossler_orbit_time_matches_the_literature() {
     let c = &prepare().rossler;
-    assert!((5.7..6.2).contains(&c.orbit_time), "{}", c.orbit_time);
+    let orbit_time = std::f64::consts::TAU / c.omega.abs();
+    assert!((5.7..6.2).contains(&orbit_time), "{orbit_time}");
 }
 
 #[test]
@@ -87,10 +90,8 @@ fn diag_calibrations() {
         ("rossler", &cal.rossler),
         ("chua", &cal.chua),
     ] {
-        println!(
-            "{n}: T {:.3} omega {:.3} backward {:.3}",
-            c.orbit_time, c.omega, c.backward
-        );
+        let orbit_time = std::f64::consts::TAU / c.omega.abs();
+        println!("{n}: T {orbit_time:.3} omega {:.3}", c.omega);
     }
 }
 
@@ -232,6 +233,132 @@ fn seeds_start_notes_at_different_points() {
             openings.sort();
             openings.dedup();
             assert_eq!(openings.len(), 64, "{kind:?} at freedom {m}");
+        }
+    }
+}
+
+/// How periodic `kind` is at freedom `m`: the autocorrelation at exactly
+/// 128 note periods' lag (a wandering phase reads as less periodic), after
+/// half a second, averaged over four seeds.
+fn periodicity(kind: Kind, m: f64) -> f64 {
+    let f0 = 240.0;
+    let lag = (128.0 * FS / f0) as usize;
+    (0..4)
+        .map(|seed| {
+            let out = render(kind, f0, m, seed, 3.0);
+            let v: Vec<f64> = out[FS as usize / 2..]
+                .iter()
+                .map(|&(l, r)| 0.5 * (l + r) as f64)
+                .collect();
+            let n = v.len() - lag;
+            let dot = |a: usize, b: usize| (0..n).map(|i| v[a + i] * v[b + i]).sum::<f64>();
+            dot(0, lag) / (dot(0, 0) * dot(lag, lag)).sqrt()
+        })
+        .sum::<f64>()
+        / 4.0
+}
+
+/// Freedom 1 really frees every generator: half a second on, its wave
+/// lines up with itself 128 periods later clearly less than at 0 (the
+/// flows' phase wanders, the maps replace every breakpoint every cycle,
+/// Duffing turns chaotic). Measured: about 0.9 at 0 for all, at 1 about 0
+/// for all but Duffing (0.67) and Rössler (0.66), whose free phase barely
+/// diffuses: it is the most phase-coherent of the flows, and its plane is
+/// also its raw output, so Freedom only frees its speed.
+#[test]
+fn freedom_one_frees_every_generator() {
+    let mut report = String::new();
+    let mut failed = false;
+    for kind in Kind::ALL {
+        let (tuned, free) = (periodicity(kind, 0.0), periodicity(kind, 1.0));
+        report += &format!("{kind:?}: 128-period correlation {tuned:.2} at 0, {free:.2} at 1\n");
+        failed |= free > tuned - 0.15;
+    }
+    println!("{report}");
+    assert!(!failed, "{report}");
+}
+
+/// A non-finite Freedom is ignored: the generator plays on as if it had
+/// never been sent, bit for bit, and never latches NaN; made with one, it
+/// starts at 0.
+#[test]
+fn a_non_finite_freedom_is_ignored() {
+    for kind in Kind::ALL {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let first = |freedom: f64| {
+                let mut osc = AnyChaos::new(kind, FS, freedom, 2, prepare());
+                (0..480).map(|_| osc.next()).collect::<Vec<_>>()
+            };
+            assert_eq!(first(bad), first(0.0), "{kind:?} made at {bad}");
+            let mut plain = AnyChaos::new(kind, FS, 0.4, 2, prepare());
+            let mut sent = AnyChaos::new(kind, FS, 0.4, 2, prepare());
+            plain.set_note(330.0);
+            sent.set_note(330.0);
+            for i in 0..9_600 {
+                if i % 1000 == 500 {
+                    sent.set_freedom(bad);
+                }
+                let (a, b) = (plain.next(), sent.next());
+                assert_eq!(a, b, "{kind:?} {bad} at {i}");
+                assert!(b.0.is_finite() && b.1.is_finite());
+            }
+        }
+    }
+}
+
+/// The largest sample-to-sample step of `out`, either channel.
+fn largest_step(out: &[(f32, f32)]) -> f32 {
+    out.windows(2)
+        .map(|w| (w[1].0 - w[0].0).abs().max((w[1].1 - w[0].1).abs()))
+        .fold(0.0, f32::max)
+}
+
+/// An escape (the state thrown far off its attractor) reseeds from a
+/// stored start and crossfades into it: no step across it larger than the
+/// wave's own steps, and the generator plays on, finite and at level.
+#[test]
+fn an_escape_reseeds_without_a_click() {
+    for kind in [Kind::Lorenz, Kind::Rossler, Kind::Chua, Kind::Duffing] {
+        for m in [0.0, 1.0] {
+            let mut osc = AnyChaos::new(kind, FS, m, 6, prepare());
+            osc.set_note(220.0);
+            let before: Vec<(f32, f32)> = (0..24_000).map(|_| osc.next()).collect();
+            osc.throw_off_the_attractor();
+            let after: Vec<(f32, f32)> = (0..24_000).map(|_| osc.next()).collect();
+            let steady = largest_step(&before[4_800..]);
+            let across = largest_step(&[&before[23_990..], &after[..200]].concat());
+            assert!(
+                across <= 1.5 * steady,
+                "{kind:?} at {m}: {across} across the escape, {steady} steady"
+            );
+            assert!(after.iter().all(|(l, r)| l.is_finite() && r.is_finite()));
+            let rms = (after[12_000..]
+                .iter()
+                .map(|&(l, r)| (l * l + r * r) as f64 * 0.5)
+                .sum::<f64>()
+                / 12_000.0)
+                .sqrt();
+            assert!(rms > 0.1, "{kind:?} at {m}: rms {rms} after the escape");
+        }
+    }
+}
+
+/// A flow keeps no more lag than its feedback could still work off,
+/// 2π·(1 − m), and none when running free, so a jump from Freedom 1 (or
+/// near it) back to 0 never makes up a cycle's worth at once.
+#[test]
+fn a_flow_keeps_no_lag_it_cannot_work_off() {
+    for kind in [Kind::Lorenz, Kind::Rossler, Kind::Chua] {
+        for f0 in [110.0, 1760.0] {
+            for m in [0.5, 0.9, 0.99, 1.0] {
+                let mut osc = AnyChaos::new(kind, FS, m, 1, prepare());
+                osc.set_note(f0);
+                let keep = std::f64::consts::TAU * (1.0 - m);
+                for _ in 0..48_000 {
+                    osc.next();
+                    assert!(osc.lag().abs() <= keep, "{kind:?} {f0} Hz at {m}");
+                }
+            }
         }
     }
 }

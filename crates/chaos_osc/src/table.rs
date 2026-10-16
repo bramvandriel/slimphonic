@@ -52,7 +52,8 @@ pub trait Map: Default + Copy + Send + Sync + 'static {
 }
 
 /// One iterate of `map`, reseeded from `rng` (and the mean returned) if it
-/// left the basin.
+/// left the basin: the escape guard of the maps. It needs no fade, since
+/// the mean only becomes one breakpoint the curve passes through.
 fn iterate<M: Map>(map: &mut M, rng: &mut XorShift64Star, stats: &Stats) -> (f64, f64) {
     let (l, r) = map.step();
     if map.diverged() || !l.is_finite() || !r.is_finite() {
@@ -178,7 +179,9 @@ impl<M: Map> ChaosOsc for TableOsc<M> {
     }
 
     fn set_freedom(&mut self, m: f64) {
-        self.m = m.clamp(0.0, 1.0);
+        if m.is_finite() {
+            self.m = m.clamp(0.0, 1.0);
+        }
     }
 
     fn reset(&mut self, seed: u64) {

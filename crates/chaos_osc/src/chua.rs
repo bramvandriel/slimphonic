@@ -48,6 +48,7 @@ impl Flow for Chua {
         0.03
     }
 
+    /// The double scroll keeps |x| < 2.3, |y| < 0.4, |z| < 3.7.
     fn in_bounds(&self, s: &State) -> bool {
         s[0].abs() < 20.0 && s[1].abs() < 20.0 && s[2].abs() < 40.0
     }

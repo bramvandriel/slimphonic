@@ -43,6 +43,7 @@ impl Flow for Lorenz {
         0.02
     }
 
+    /// The attractor keeps |x| < 18, |y| < 26, 4 < z < 44.
     fn in_bounds(&self, s: &State) -> bool {
         s[0].abs() < 100.0 && s[1].abs() < 100.0 && s[2].abs() < 150.0
     }

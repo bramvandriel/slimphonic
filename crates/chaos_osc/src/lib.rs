@@ -1,22 +1,83 @@
 //! Chaos oscillators: seven chaotic systems played as stereo oscillators
-//! (normalized X to the left channel, Y to the right), plus the
-//! phase-distortion skew the same "freedom" control applies to the basic six
-//! waveforms.
+//! (normalized X to the left channel, Y to the right), plus the Triadic
+//! Synth's basic waveforms and what the same Freedom control does to them
+//! ([`basic`]: a phase-distortion skew, and for Noise a spectral slope).
+//!
+//! # Freedom
 //!
 //! Freedom `m` (0..1): at 0 every generator is tuned to the note; at 1 it
-//! runs freely. How each family gets there:
-//! - continuous flows (Lorenz, Rössler, Chua; `flow.rs`):
-//!   phase-time integration, the model advanced each sample by however much
-//!   time its rotation plane needs to turn 2π·f0/fs, so every orbit lasts
-//!   one note period; the tuned output is that plane. `m` blends toward
-//!   plain time scaling at the mean orbit time and crossfades to the raw
-//!   X/Y (lobe switches and all).
-//! - maps (Hénon, logistic, standard map; `table.rs`): every cycle is read
-//!   from a ring of N breakpoints, iterates of the map; `m` sets how many
-//!   breakpoints a new iterate replaces per cycle, and at the top end
-//!   jitters the cycle length.
-//! - Duffing (`duffing.rs`): driven at the note, so tuned by construction;
-//!   `m` raises the drive into the chaotic regime.
+//! runs freely. A non-finite value is ignored (the last one stays). Per
+//! family:
+//!
+//! - **Continuous flows** (Lorenz, Rössler, Chua; `flow.rs`), tuned by
+//!   *phase-time integration*: the model is advanced each sample by however
+//!   much model time its rotation plane needs to turn 2π·f0/fs, so every
+//!   orbit lasts one note period. What a sample misses (ω changing within
+//!   it, the floor on ω, the integrator's error) is measured as the angle
+//!   actually turned and fed back as lag, worked off over about a quarter
+//!   cycle. There is no Poincaré-section PLL anywhere: the pitch comes from
+//!   the plane's angle alone. Freedom does two things: the speed blends
+//!   from the plane's own ω toward the mean ω̄ (Δt = Δφ/(ω^(1−m)·ω̄^m)) with
+//!   the lag feedback weighted 1 − m, and the output crossfades linearly
+//!   from the tuned plane to the raw X/Y (adding the double scrolls' untuned
+//!   lobe switches). At 0.5: half the plane, half raw, the speed ω^½·ω̄^½.
+//!   The planes:
+//!   - Lorenz (σ = 10, ρ = 28, β = 8/3): ẋ = σ(y − x), ẏ = x(ρ − z) − y,
+//!     ż = xy − βz; the lobe-local plane (√(x² + y²) − 12, z − 27), which
+//!     every loop of either wing turns around once.
+//!   - Rössler (a = b = 0.2, c = 5.7): ẋ = −y − z, ẏ = x + ay,
+//!     ż = b + z(x − c); the plane (x, y), phase-coherent.
+//!   - Chua (α = 15.6, β = 28, m0 = −8/7, m1 = −5/7, the double scroll):
+//!     ẋ = α(y − x − g(x)), ẏ = x − y + z, ż = −βy; the plane (ẏ/√β, y).
+//! - **Iterated maps** (Hénon a = 1.4, b = 0.3; two logistic maps at
+//!   r = 3.9 and 3.904; the Chirikov standard map, K = 1.5; `table.rs`):
+//!   tuned by construction, as *per-cycle breakpoint waveforms*: each
+//!   channel reads a ring of 16 iterates once per note period, Catmull-Rom
+//!   interpolated, and fresh iterates replace breakpoints half a cycle ahead
+//!   of the reader. Freedom sets how many: 1/64 + (63/64)·m² per segment,
+//!   one breakpoint every 4 cycles at 0 (a slowly evolving, tuned wave),
+//!   about 4 per cycle at 0.5, all 16 every cycle at 1 (the raw iterate
+//!   stream, a band around 16·f0); and it jitters each cycle's length by
+//!   ±6 %·m³ times breakpoint 0 (clamped to ±1, sitting near ±0.3: about
+//!   ±2 % at 1, ±0.2 % at 0.5).
+//! - **Duffing** (`duffing.rs`), not a flow here: Ueda's form
+//!   ẍ + 0.05ẋ + x³ = γ·cos t, *driven at the note* (model time scaled so
+//!   one drive period lasts 1/f0, the drive's phase the oscillator's own
+//!   phasor), so tuned by construction at any Freedom. Freedom raises the
+//!   drive: γ = 5 + 2.5·m, periodic at γ = 5 (measured r = 1.00) to Ueda's
+//!   chaotic attractor at 7.5, whose line at f0 stays.
+//!
+//! # Level
+//!
+//! Each generator's raw output is normalized by its spread, measured once
+//! (the flows' plane and raw X/Y each, the maps' iterates, Duffing's x and
+//! ẋ mid-range), to [`TARGET_RMS`] (0.3 per channel), then goes through
+//! `output.rs`'s stage: a 5 Hz DC block, a 0.15 s stereo-linked AGC toward
+//! 0.3 RMS (gain 0.25..4, updated every 16 samples), and a soft clip that
+//! reaches ±1 at ±3.
+//!
+//! # Starts
+//!
+//! [`prepare`] (about 0.13 s, once per process, never on the audio thread)
+//! runs every calibration and stores the starts a note begins from, all on
+//! the attractor, so a note is tuned from its first cycle and a reset
+//! costs 0.1-0.16 µs: a flow's 256 points 7.38 orbits apart over its
+//! 2000-orbit RK4 calibration run; a map's 256 states, each with the table
+//! its iterates filled; Duffing's 32 per drive level at nine levels over
+//! the Freedom range. A reset copies a seed-chosen one and nudges it by
+//! about 1e-6, so notes differ while renders stay reproducible.
+//!
+//! # Step sizes and escape guards
+//!
+//! The flows integrate with the midpoint rule, Duffing with RK4, at most 8
+//! steps per sample; each module's top comment gives its step bound and up
+//! to which note one step per sample suffices. Above the cap a high note
+//! keeps its pitch and loses only shape accuracy. A state that leaves
+//! bounds several times its attractor's extent (only a step too large to
+//! be stable gets there, as under heavy FM on a high note) is reseeded from
+//! a stored start and the output crossfades into it over 2 ms, so the
+//! guard never clicks; a map that leaves its basin is reseeded at one
+//! breakpoint, which the curve passes through without a jump.
 
 pub mod analysis;
 pub mod basic;
@@ -143,6 +204,30 @@ impl AnyChaos {
         osc.set_freedom(freedom);
         osc.reset(seed);
         osc
+    }
+
+    /// Puts a flow's or Duffing's state far outside its attractor, so the
+    /// next sample escapes; a map is left alone.
+    #[cfg(test)]
+    pub(crate) fn throw_off_the_attractor(&mut self) {
+        match self {
+            AnyChaos::Lorenz(o) => o.throw_off_the_attractor(),
+            AnyChaos::Rossler(o) => o.throw_off_the_attractor(),
+            AnyChaos::Chua(o) => o.throw_off_the_attractor(),
+            AnyChaos::Duffing(o) => o.throw_off_the_attractor(),
+            _ => {}
+        }
+    }
+
+    /// A flow's leftover lag; 0 for the others.
+    #[cfg(test)]
+    pub(crate) fn lag(&self) -> f64 {
+        match self {
+            AnyChaos::Lorenz(o) => o.lag(),
+            AnyChaos::Rossler(o) => o.lag(),
+            AnyChaos::Chua(o) => o.lag(),
+            _ => 0.0,
+        }
     }
 
     pub fn kind(&self) -> Kind {

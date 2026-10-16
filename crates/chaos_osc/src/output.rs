@@ -1,6 +1,7 @@
 //! The stage every generator ends in: DC block, a slow stereo-linked AGC
 //! and a soft clip, so all of them leave at about the same loudness
-//! whatever their regime.
+//! whatever their regime; plus the short crossfade an escape guard's
+//! reseed plays through.
 
 use std::f64::consts::TAU;
 
@@ -11,6 +12,15 @@ const DC_HZ: f64 = 5.0;
 const AGC_SECONDS: f64 = 0.15;
 const MIN_GAIN: f64 = 0.25;
 const MAX_GAIN: f64 = 4.0;
+/// Samples between two AGC gain updates (the level is still followed every
+/// sample). Its time constant is 7200 samples at 48 kHz, so the gain moves
+/// under 0.02 dB in 16: a step nobody hears, for a `sqrt` and a division
+/// saved on 15 samples of 16.
+const AGC_EVERY: u32 = 16;
+/// The crossfade from the last sample before a reseed into the reseeded
+/// generator ([`OutputStage::crossfade_from_last`]): long enough that the
+/// jump is no click, short enough to read as the same note.
+const RESEED_FADE_SECONDS: f64 = 0.002;
 
 #[derive(Clone, Copy, Debug)]
 pub struct OutputStage {
@@ -19,6 +29,15 @@ pub struct OutputStage {
     y1: [f64; 2],
     agc_a: f64,
     mean_square: f64,
+    gain: f64,
+    /// Samples until the next gain update.
+    agc_countdown: u32,
+    /// The last sample handed out.
+    last: [f32; 2],
+    /// What a reseed fades from, and how many samples of the fade remain.
+    fade_from: [f32; 2],
+    fade_left: u32,
+    fade_len: u32,
 }
 
 impl OutputStage {
@@ -29,6 +48,12 @@ impl OutputStage {
             y1: [0.0; 2],
             agc_a: 1.0 - (-1.0 / (AGC_SECONDS * fs)).exp(),
             mean_square: TARGET_RMS * TARGET_RMS,
+            gain: 1.0,
+            agc_countdown: 0,
+            last: [0.0; 2],
+            fade_from: [0.0; 2],
+            fade_left: 0,
+            fade_len: ((RESEED_FADE_SECONDS * fs) as u32).max(1),
         }
     }
 
@@ -36,6 +61,17 @@ impl OutputStage {
         self.x1 = [0.0; 2];
         self.y1 = [0.0; 2];
         self.mean_square = TARGET_RMS * TARGET_RMS;
+        self.agc_countdown = 0;
+        self.last = [0.0; 2];
+        self.fade_left = 0;
+    }
+
+    /// The generator jumped (an escape guard reseeded it): the next
+    /// samples fade linearly from the last one handed out into the new
+    /// signal, so the output never jumps.
+    pub fn crossfade_from_last(&mut self) {
+        self.fade_from = self.last;
+        self.fade_left = self.fade_len;
     }
 
     /// `l`/`r` already normalized to about [`TARGET_RMS`].
@@ -50,11 +86,24 @@ impl OutputStage {
         }
         let ms = 0.5 * (out[0] * out[0] + out[1] * out[1]);
         self.mean_square += self.agc_a * (ms - self.mean_square);
-        let gain = (TARGET_RMS / (self.mean_square.sqrt() + 1e-9)).clamp(MIN_GAIN, MAX_GAIN);
-        (
-            soft_clip(out[0] * gain) as f32,
-            soft_clip(out[1] * gain) as f32,
-        )
+        if self.agc_countdown == 0 {
+            self.agc_countdown = AGC_EVERY;
+            self.gain = (TARGET_RMS / (self.mean_square.sqrt() + 1e-9)).clamp(MIN_GAIN, MAX_GAIN);
+        }
+        self.agc_countdown -= 1;
+        let mut sample = [
+            soft_clip(out[0] * self.gain) as f32,
+            soft_clip(out[1] * self.gain) as f32,
+        ];
+        if self.fade_left > 0 {
+            let t = 1.0 - self.fade_left as f32 / (self.fade_len + 1) as f32;
+            for (s, from) in sample.iter_mut().zip(self.fade_from) {
+                *s = from + (*s - from) * t;
+            }
+            self.fade_left -= 1;
+        }
+        self.last = sample;
+        (sample[0], sample[1])
     }
 }
 
@@ -65,11 +114,13 @@ pub fn soft_clip(x: f64) -> f64 {
     x * (27.0 + x * x) / (27.0 + 9.0 * x * x)
 }
 
-/// Running mean and spread of a stereo signal, for normalization.
+/// The mean and spread of a stereo signal, for normalization.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stats {
     pub mean: [f64; 2],
     pub std: [f64; 2],
+    /// [`TARGET_RMS`] / `std`, so [`Stats::norm`] multiplies.
+    scale: [f64; 2],
 }
 
 #[derive(Default)]
@@ -94,6 +145,7 @@ impl StatsAcc {
             let m = self.s[c] / self.n;
             st.mean[c] = m;
             st.std[c] = (self.s2[c] / self.n - m * m).max(1e-12).sqrt();
+            st.scale[c] = TARGET_RMS / st.std[c];
         }
         st
     }
@@ -104,8 +156,32 @@ impl Stats {
     #[inline]
     pub fn norm(&self, l: f64, r: f64) -> (f64, f64) {
         (
-            (l - self.mean[0]) / self.std[0] * TARGET_RMS,
-            (r - self.mean[1]) / self.std[1] * TARGET_RMS,
+            (l - self.mean[0]) * self.scale[0],
+            (r - self.mean[1]) * self.scale[1],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reseed's crossfade starts at the last sample handed out and lands
+    /// on the new signal, every step on the straight line between.
+    #[test]
+    fn a_reseed_fades_from_the_last_sample_into_the_new_signal() {
+        let mut stage = OutputStage::new(48_000.0);
+        for i in 0..4_800 {
+            stage.process((i as f64 * 0.05).sin() * 0.3, 0.0);
+        }
+        let last = stage.last;
+        stage.crossfade_from_last();
+        let mut previous = last[0];
+        for _ in 0..stage.fade_len {
+            let (l, _) = stage.process(-0.3, 0.0);
+            assert!((l - previous).abs() < 0.02, "{previous} -> {l}");
+            previous = l;
+        }
+        assert_eq!(stage.fade_left, 0);
     }
 }
