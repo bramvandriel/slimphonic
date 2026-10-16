@@ -52,6 +52,7 @@
     "Osc 1 Fine": -0.18594968,
     "Osc 3 Coarse": 0.0,
     "Attack": 34.64213,
+    "Filter Mix": 100.0,
     "Filter Type": 1.0,
     "Release": 200.0,
     "Mod Osc 1 -> Osc 2 Type": 0.0

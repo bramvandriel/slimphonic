@@ -34,6 +34,7 @@
     "Mod Osc 1 -> Osc 2 Amount": 0.0,
     "Mod Osc 1 -> Osc 2 Type": 0.0,
     "Osc 3 Waveform": 1.0,
+    "Filter Mix": 100.0,
     "Filter Type": 2.0,
     "Osc 3 Pan": -1.0,
     "Mod Osc 1 -> Osc 2 Mod Wheel": 0.0,

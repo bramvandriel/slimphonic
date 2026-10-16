@@ -44,6 +44,7 @@
     "Osc 1 Unison Detune": 9.0,
     "LFO Rate": 0.35,
     "LFO Pitch Depth": 0.0,
+    "Filter Mix": 100.0,
     "Filter Type": 1.0,
     "Osc 3 Unison Detune": 7.0,
     "Decay": 400.0,

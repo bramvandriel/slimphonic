@@ -1,8 +1,11 @@
 //! The bundled Triadic Synth, a CLAP instrument: three oscillators, each
 //! with coarse/fine tune, pan and a Freedom control, Osc 3 with up to 7
 //! unison voices; a serial cross-mod chain (Osc 1 -> Osc 2 -> Osc 3,
-//! FM/AM/RM); one 2-pole SVF per voice (LP/HP/BP) with keytracking and a
-//! per-voice cutoff fade in/out; one free-running LFO (vibrato, filter,
+//! FM/AM/RM); one filter per voice: a 2-pole SVF (LP/HP/BP) with
+//! keytracking and a per-voice cutoff fade in/out, or a comb tuned to the
+//! note that cleans up chaos (C1 every harmonic, C2 the odd ones, once or
+//! twice in series; `comb`), with a Filter Mix from dry to filtered for
+//! every type; one free-running LFO (vibrato, filter,
 //! tremolo); an AHDSR with tension. Raw MIDI pitch bend (±2 semitones)
 //! and mod wheel (CC 1, optionally scaling each cross-mod Amount) arrive
 //! as `CLAP_EVENT_MIDI`. No `clap.state`: the host saves the params. No
@@ -22,6 +25,21 @@
 //! host when it changes.
 //!
 //! Events land on their own frame: `process` renders up to each one.
+//!
+//! The combs (Filter Type 4-7: C1, C1 twice, C2, C2 twice; one filter at a
+//! time, so the type and once/twice are one param): per voice and channel,
+//! tuned to the note times the first oscillator heard (its Coarse and
+//! Fine) with the bend and vibrato, never to what a chaos generator or FM
+//! makes of it. Resonance is the comb's decay (`comb::decay_periods`).
+//! Filter Mix blends dry and comb; the filter's Fade In and Fade Out move
+//! that blend instead of the cutoff (`dsp::MixFade`: -48 semitones is a
+//! whole Mix drier). Then the low-pass, Cutoff, Keytrack and the LFO as in
+//! LP, its Q fixed at 0.707 (Resonance being the comb's). A switch to or
+//! from a comb fades the old filter out and the new one in (5 ms each, the
+//! new one settling 2 ms unheard first); once to twice crossfades (10 ms),
+//! the second comb joining warm; a cold comb's input fades in over 5 ms.
+//! Off, LP, HP and BP switch among themselves at once, as they always did,
+//! and at Filter Mix 100 sound as they did, bit for bit.
 //!
 //! Waveforms: `chaos_osc::waveform::WAVEFORMS`, the one list (names,
 //! order, which oscillators reach which), a Waveform value its index:
@@ -69,6 +87,7 @@
 //! state at the start of each block; `process` touches nothing else
 //! shared and never allocates (`alloc_tests`).
 
+mod comb;
 mod dsp;
 mod params;
 mod render;
@@ -80,7 +99,8 @@ use clap_plugin_support::{
     does_nothing, host_extension, request_callback, returns_true, write_c_string, Instance,
     ParamSpec, PluginInfo, PluginParams,
 };
-use dsp::{pow2, FadeSettings, NoiseSlope};
+use comb::{CombLines, CombSettings};
+use dsp::{pow2, FadeSettings, MixFadeSettings, NoiseSlope, MIX_FADE_SEMITONES};
 use params::*;
 #[cfg(test)]
 use render::OUTPUT_TRIM;
@@ -252,6 +272,9 @@ struct AudioState {
     /// Per oscillator, Noise's slope for its Freedom, remade only when
     /// that (or the rate) changes, and only while the oscillator is Noise.
     noise_slope: [NoiseSlope; NUM_OSC],
+    /// The combs' delay lines, per voice slot (`comb::CombLines`), sized at
+    /// `activate` for its rate.
+    comb_lines: CombLines,
 }
 
 impl AudioState {
@@ -271,6 +294,7 @@ impl AudioState {
             chaos_rng: XorShift64Star::new(CHAOS_SEED),
             calibrations: None,
             noise_slope: [NoiseSlope::new(0.0, 44_100.0); NUM_OSC],
+            comb_lines: CombLines::empty(),
         }
     }
 
@@ -293,6 +317,27 @@ impl AudioState {
             fade_in_ms: self.p[PARAM_FILTER_FADE_IN_TIME],
             fade_out_ms: self.p[PARAM_FILTER_FADE_OUT_TIME],
             fade_out_semitones: self.p[PARAM_FILTER_FADE_OUT_SEMITONES],
+        }
+    }
+
+    fn mix_fade_settings(&self) -> MixFadeSettings {
+        MixFadeSettings {
+            fade_in_ms: self.p[PARAM_FILTER_FADE_IN_TIME],
+            fade_out_ms: self.p[PARAM_FILTER_FADE_OUT_TIME],
+            fade_out_offset: self.p[PARAM_FILTER_FADE_OUT_SEMITONES] / MIX_FADE_SEMITONES,
+        }
+    }
+
+    /// A comb's settings, if `mode` is one.
+    fn comb_settings(&self, mode: FilterMode) -> Option<CombSettings> {
+        match mode {
+            FilterMode::Comb { kind, twice } => Some(CombSettings::new(
+                kind,
+                twice,
+                self.p[PARAM_FILTER_RESONANCE],
+                self.sample_rate_or_default(),
+            )),
+            _ => None,
         }
     }
 
@@ -391,9 +436,15 @@ unsafe extern "C" fn plugin_activate(
         let audio = Plugin::audio_of(plugin);
         audio.calibrations = Some(calibrations);
         audio.sample_rate = sample_rate;
-        // Generators run at the rate they were made at: remake them.
+        // The combs' lines, here and never in `process` (up to 2 MiB at
+        // 48 kHz, 4 at 96).
+        audio.comb_lines = CombLines::new(VOICE_SLOTS, sample_rate);
+        // Generators run at the rate they were made at: remake them. Combs
+        // likewise start again on their new lines.
         for voice in &mut audio.voices {
             voice.chaos = [None; NUM_CHAOS_OSC];
+            voice.comb = Default::default();
+            voice.filter_kind = Default::default();
         }
         true
     })
@@ -623,6 +674,9 @@ mod test_support;
 
 #[cfg(test)]
 mod plugin_tests;
+
+#[cfg(test)]
+mod filter_tests;
 
 #[cfg(test)]
 mod voice_tests;

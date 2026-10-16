@@ -827,6 +827,9 @@ fn bench_triadic_synth_voices() {
             ("Osc 2 Freedom", 0.5),
         ]
     };
+    let comb = |filter_type: f32| -> Vec<(&str, f32)> {
+        vec![("Filter Type", filter_type), ("Filter Resonance", 75.0)]
+    };
     let skewed: Vec<(&str, f32)> = vec![
         ("Osc 1 Waveform", 1.0),
         ("Osc 1 Freedom", 0.5),
@@ -839,6 +842,17 @@ fn bench_triadic_synth_voices() {
         ("3 saws, uni 7", unison7, None, 16),
         ("+ FM 1>2>3, skew", SYNTH_STACKED_FM_SKEW.to_vec(), None, 16),
         ("Lorenz 1+2", chaos(Kind::Lorenz), None, 16),
+        // The combs (Filter Type 4 C1, 5 C1 twice, 6 C2), at Resonance 75;
+        // a baseline from before them reads these types as something else.
+        ("saw, C1", comb(4.0), None, 16),
+        ("saw, C1 twice", comb(5.0), None, 16),
+        ("saw, C2", comb(6.0), None, 16),
+        (
+            "Lorenz 1+2, C1",
+            [chaos(Kind::Lorenz), comb(4.0)].concat(),
+            None,
+            16,
+        ),
         ("Triangle sk + Block", skewed, None, 16),
         ("burst: saw", Vec::new(), Some(96), 16),
         ("burst: Duffing 1+2", chaos(Kind::Duffing), Some(96), 16),

@@ -17,6 +17,7 @@
     "Release Tension": -0.1,
     "Osc 2 Pan": 0.0,
     "Filter Fade In Time": 40.0,
+    "Filter Mix": 100.0,
     "Filter Type": 1.0,
     "Mod Osc 2 -> Osc 3 Type": 2.0,
     "LFO Amp Depth": 15.0,

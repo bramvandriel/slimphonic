@@ -9,7 +9,10 @@ use chaos_osc::waveform::OscWave;
 use chaos_osc::{ChaosOsc, Kind};
 use envelope::{AdsrParams, Envelope};
 
-use crate::dsp::{self, pan_gains, pow2, FadeSettings, NoiseState, Shape, Skew};
+use crate::comb::{CombSettings, VoiceLines};
+use crate::dsp::{
+    self, pan_gains, pow2, FadeSettings, MixFadeSettings, NoiseState, Shape, Skew, FILTER_LP,
+};
 use crate::params::*;
 use crate::voice::Voice;
 use crate::{AudioState, MAX_BLOCK_FRAMES};
@@ -36,6 +39,17 @@ pub(crate) const CHAOS_FM_OCTAVES_PER_CYCLE: f64 = 0.5;
 /// lowest audio-rate modulators (two poles, at 20 Hz about 17 dB down,
 /// 48 dB at 130 Hz) barely reaches the pitch.
 const FM_MEAN_SECS: f64 = 0.02;
+/// A Filter Mix jump is slewed by two one-poles of this time constant (95 %
+/// there in about 23 ms), so it doesn't click.
+const MIX_SLEW_SECS: f64 = 0.005;
+/// A switch to or from a comb fades the old filter out and the new one in,
+/// each over this: a comb's output can't jump to another filter's (or
+/// start from an empty line) without a click.
+const FILTER_SWITCH_SECS: f64 = 0.005;
+/// After a switch the new filter runs unheard for this share of
+/// `FILTER_SWITCH_SECS` (2 ms) before it fades in: a resonant SVF whose
+/// type or Q just changed rings for about that long.
+const FILTER_SETTLE: f64 = 0.4;
 
 /// Everything only a param changes, once per block, for every voice.
 /// Unison voice k of n takes its detune and side from
@@ -47,9 +61,22 @@ pub(crate) struct BlockSettings {
     sr: f64,
     dt: f32,
     steal_frames: f32,
-    filter_type: i32,
+    filter_mode: FilterMode,
+    /// A comb's Resonance (0..100): its decay in periods.
+    filter_resonance: f64,
     filter_q: f64,
     filter_keytrack_amt: f64,
+    /// The Filter Mix as a wet share, and the coefficient of the one-poles
+    /// a voice's copy follows it through.
+    filter_mix: f64,
+    mix_coef: f64,
+    /// How far a switch to or from a comb moves `Voice::filter_gate` per
+    /// sample.
+    gate_step: f64,
+    mix_fade: MixFadeSettings,
+    /// The comb's pitch, as a ratio to the note: the first oscillator
+    /// heard (Osc 1, else 2, else 3), its Coarse and Fine.
+    comb_ratio: f64,
     lfo_amp_depth_frac: f64,
     /// The vibrato and cutoff ratios for frames past the LFO buffer.
     vibrato_rest: f64,
@@ -119,6 +146,7 @@ impl AudioState {
             lfo_buf,
             vibrato_buf,
             filter_lfo_buf,
+            comb_lines,
             ..
         } = self;
         let frames = Frames {
@@ -126,12 +154,13 @@ impl AudioState {
             vibrato: &vibrato_buf[..lfo_frames],
             filter_lfo: &filter_lfo_buf[..lfo_frames],
         };
-        for voice in voices.iter_mut() {
+        for (idx, voice) in voices.iter_mut().enumerate() {
             if voice.env.is_idle() {
                 continue;
             }
             voice.ensure_generators(&block, chaos_rng, *calibrations);
-            voice.render(&block, &frames, out_l, out_r);
+            let mut lines = comb_lines.voice_mut(idx);
+            voice.render(&block, &frames, &mut lines, out_l, out_r);
         }
 
         for s in out_l.iter_mut().chain(out_r.iter_mut()) {
@@ -171,7 +200,14 @@ impl AudioState {
             depths.pitch_semitones,
             |v| depths.vibrato_at(v),
         );
-        if block.filter_type != dsp::FILTER_OFF {
+        // A voice still fading out a comb after Filter Type went Off reads
+        // the cutoff too.
+        let filter_heard = block.filter_mode != FilterMode::Off
+            || self
+                .voices
+                .iter()
+                .any(|v| !v.env.is_idle() && v.filter_kind.is_comb());
+        if filter_heard {
             fill_lfo_ratios(
                 &mut self.filter_lfo_buf[..frames],
                 lfo,
@@ -285,9 +321,15 @@ impl AudioState {
             sr,
             dt: 1.0f32 / sr as f32,
             steal_frames: self.steal_frames() as f32,
-            filter_type: p[PARAM_FILTER_TYPE] as i32,
+            filter_mode: FilterMode::from_value(p[PARAM_FILTER_TYPE]),
+            filter_resonance: p[PARAM_FILTER_RESONANCE],
             filter_q: 0.5 + (p[PARAM_FILTER_RESONANCE] / 100.0) * (8.0 - 0.5),
             filter_keytrack_amt: p[PARAM_FILTER_KEYTRACK] / 100.0,
+            filter_mix: filter_mix_fraction(p[PARAM_FILTER_MIX]),
+            mix_coef: 1.0 - (-1.0 / (MIX_SLEW_SECS * sr)).exp(),
+            gate_step: 1.0 / (FILTER_SWITCH_SECS * sr),
+            mix_fade: self.mix_fade_settings(),
+            comb_ratio: self.osc_ratio((0..NUM_OSC).find(|&o| osc_levels[o] > 0.0).unwrap_or(0)),
             lfo_amp_depth_frac: p[PARAM_LFO_AMP_DEPTH] / 100.0,
             vibrato_rest: depths.vibrato_at(0.0),
             filter_lfo_rest: depths.filter_lfo_at(0.0),
@@ -372,6 +414,7 @@ impl Voice {
         &mut self,
         block: &BlockSettings,
         frames: &Frames,
+        lines: &mut VoiceLines,
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) {
@@ -384,11 +427,19 @@ impl Voice {
             amount: block.mod_amount_into,
         };
         let keytrack_ratio = pow2((self.note as f64 - 60.0) / 12.0 * block.filter_keytrack_amt);
+        // The comb follows the note and the first oscillator heard, with the
+        // bend and vibrato, never what a chaos generator or FM makes of it.
+        let comb_freq = freq * block.comb_ratio;
+        let target_kind = block.filter_mode.kind();
+        if !self.filter_kind.is_comb() && !target_kind.is_comb() {
+            // Off, LP, HP and BP switch at once, as they always have.
+            self.filter_kind = target_kind;
+        }
+        let mut comb = self.comb_settings(block, comb_freq, lines);
         // A landed fade gives the same cutoff every frame of this block.
-        let landed_hz = if block.filter_type != dsp::FILTER_OFF {
-            self.fade.landed_hz(&block.fade)
-        } else {
-            None
+        let landed_hz = match self.filter_kind {
+            FilterKind::Svf(_) => self.fade.landed_hz(&block.fade),
+            _ => None,
         };
 
         for f in 0..out_l.len() {
@@ -401,30 +452,77 @@ impl Voice {
 
             let (mut sample_l, mut sample_r) = self.oscillators(block, &chain, freq, vibrato_ratio);
 
-            if block.filter_type != dsp::FILTER_OFF {
-                let fade_hz = match landed_hz {
-                    Some(hz) => {
-                        self.fade.advance(block.dt);
-                        hz
-                    }
-                    None => self.fade.next_hz(&block.fade, block.dt),
-                };
-                let filter_lfo = frames
+            let switching = self.filter_kind != target_kind || self.filter_gate != 1.0;
+            if switching && self.step_filter_gate(target_kind, block, lines) {
+                comb = self.comb_settings(block, comb_freq, lines);
+            }
+            if self.filter_mix != block.filter_mix || self.filter_mix_follow != block.filter_mix {
+                self.slew_filter_mix(block);
+            }
+            let mix_offset = self.mix_fade.next_offset(&block.mix_fade, block.dt);
+            let filter_lfo = || {
+                frames
                     .filter_lfo
                     .get(f)
                     .copied()
-                    .unwrap_or(block.filter_lfo_rest);
-                let mut cutoff_hz = fade_hz * keytrack_ratio * filter_lfo;
-                if cutoff_hz < 20.0 {
-                    cutoff_hz = 20.0;
+                    .unwrap_or(block.filter_lfo_rest)
+            };
+            let (dry_l, dry_r) = (sample_l, sample_r);
+
+            match self.filter_kind {
+                FilterKind::Off => {}
+                FilterKind::Svf(filter_type) => {
+                    let fade_hz = match landed_hz {
+                        Some(hz) => {
+                            self.fade.advance(block.dt);
+                            hz
+                        }
+                        None => self.fade.next_hz(&block.fade, block.dt),
+                    };
+                    let mut cutoff_hz = fade_hz * keytrack_ratio * filter_lfo();
+                    if cutoff_hz < 20.0 {
+                        cutoff_hz = 20.0;
+                    }
+                    if cutoff_hz > block.sr * 0.49 {
+                        cutoff_hz = block.sr * 0.49;
+                    }
+                    let coefs = dsp::SvfCoefs::new(cutoff_hz, block.filter_q, block.sr);
+                    let [filter_l, filter_r] = &mut self.filter;
+                    sample_l = filter_l.process(filter_type, sample_l, &coefs);
+                    sample_r = filter_r.process(filter_type, sample_r, &coefs);
+                    if self.filter_mix != 1.0 {
+                        let wet = self.filter_mix as f32;
+                        sample_l = dry_l + wet * (sample_l - dry_l);
+                        sample_r = dry_r + wet * (sample_r - dry_r);
+                    }
                 }
-                if cutoff_hz > block.sr * 0.49 {
-                    cutoff_hz = block.sr * 0.49;
+                FilterKind::Comb(_) => {
+                    // The cutoff fade doesn't sweep a comb's low-pass; the
+                    // fades set its wet share instead (`dsp::MixFade`).
+                    self.fade.advance(block.dt);
+                    if let Some(settings) = &comb {
+                        let f0 = comb_freq * vibrato_ratio;
+                        let [comb_l, comb_r] =
+                            self.comb.process(lines, settings, f0, [sample_l, sample_r]);
+                        let wet = (self.filter_mix + mix_offset).clamp(0.0, 1.0) as f32;
+                        sample_l += wet * (comb_l - sample_l);
+                        sample_r += wet * (comb_r - sample_r);
+                    }
+                    // Then the low-pass, its Resonance the comb's: Cutoff,
+                    // Keytrack and the LFO still shape the brightness.
+                    let cutoff_hz = (block.fade.cutoff * keytrack_ratio * filter_lfo())
+                        .clamp(20.0, block.sr * 0.49);
+                    let coefs =
+                        dsp::SvfCoefs::new(cutoff_hz, std::f64::consts::FRAC_1_SQRT_2, block.sr);
+                    let [filter_l, filter_r] = &mut self.filter;
+                    sample_l = filter_l.process(FILTER_LP, sample_l, &coefs);
+                    sample_r = filter_r.process(FILTER_LP, sample_r, &coefs);
                 }
-                let coefs = dsp::SvfCoefs::new(cutoff_hz, block.filter_q, block.sr);
-                let [filter_l, filter_r] = &mut self.filter;
-                sample_l = filter_l.process(block.filter_type, sample_l, &coefs);
-                sample_r = filter_r.process(block.filter_type, sample_r, &coefs);
+            }
+            if self.filter_gate != 1.0 {
+                let gate = dsp::smoothstep(self.filter_gate.max(0.0)) as f32;
+                sample_l = dry_l + gate * (sample_l - dry_l);
+                sample_r = dry_r + gate * (sample_r - dry_r);
             }
 
             // Tremolo: 1 at the LFO's peak, 1 - depth at its trough.
@@ -449,6 +547,82 @@ impl Voice {
         if self.env.is_idle() {
             self.steal_left = 0;
         }
+    }
+
+    /// This block's settings for the comb the voice runs, if it runs one
+    /// (and has lines), its gains set from the note's pitch `comb_freq`
+    /// with the bend. A comb still fading out after Filter Type moved on
+    /// keeps its kind; it runs twice only while Filter Type says so.
+    fn comb_settings(
+        &mut self,
+        block: &BlockSettings,
+        comb_freq: f64,
+        lines: &VoiceLines,
+    ) -> Option<CombSettings> {
+        let FilterKind::Comb(kind) = self.filter_kind else {
+            return None;
+        };
+        if lines.is_empty() {
+            return None;
+        }
+        let twice = block.filter_mode == FilterMode::Comb { kind, twice: true };
+        let settings = CombSettings::new(kind, twice, block.filter_resonance, block.sr);
+        self.comb
+            .begin_block(&settings, comb_freq * block.vibrato_rest, lines.max_loop());
+        Some(settings)
+    }
+
+    /// One sample of the Filter Mix's slew toward the param: two one-poles
+    /// in a row, so it starts and lands without a corner, snapped onto the
+    /// target once within a millionth (so 100 % is exactly 1 again).
+    fn slew_filter_mix(&mut self, block: &BlockSettings) {
+        let target = block.filter_mix;
+        self.filter_mix_follow += block.mix_coef * (target - self.filter_mix_follow);
+        self.filter_mix += block.mix_coef * (self.filter_mix_follow - self.filter_mix);
+        if (target - self.filter_mix_follow).abs() < 1e-6 && (target - self.filter_mix).abs() < 1e-6
+        {
+            self.filter_mix_follow = target;
+            self.filter_mix = target;
+        }
+    }
+
+    /// One sample of a switch to or from a comb (`target`): the old
+    /// filter fades out (at once from Off, which has nothing to fade), the
+    /// voice switches, cold, and the new one fades in. True when it has
+    /// just switched, so the caller remakes its comb settings.
+    fn step_filter_gate(
+        &mut self,
+        target: FilterKind,
+        block: &BlockSettings,
+        lines: &mut VoiceLines,
+    ) -> bool {
+        if self.filter_kind == target {
+            self.filter_gate = (self.filter_gate + block.gate_step).min(1.0);
+            return false;
+        }
+        self.filter_gate = if self.filter_kind == FilterKind::Off {
+            0.0
+        } else {
+            (self.filter_gate - block.gate_step).max(0.0)
+        };
+        if self.filter_gate > 0.0 {
+            return false;
+        }
+        // The SVF keeps its state: it filtered this voice's sound until a
+        // moment ago (as the old filter or a comb's low-pass), so the new
+        // filter starts warm.
+        self.filter_kind = target;
+        // Unheard for a moment first: the SVF's state settles to its new
+        // type and resonance, a cold comb to its input.
+        self.filter_gate = -FILTER_SETTLE;
+        if let FilterKind::Comb(kind) = target {
+            if !lines.is_empty() {
+                let twice = block.filter_mode == FilterMode::Comb { kind, twice: true };
+                let settings = CombSettings::new(kind, twice, block.filter_resonance, block.sr);
+                self.comb.reset(lines, &settings);
+            }
+        }
+        true
     }
 
     /// One frame of the three oscillators, each at its Level and pan,

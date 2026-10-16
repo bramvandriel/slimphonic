@@ -33,6 +33,7 @@
     "Decay Tension": -0.3,
     "Osc 2 Level": 0.2670418,
     "Attack Tension": 0.0,
+    "Filter Mix": 100.0,
     "Filter Type": 1.0,
     "Filter Fade In Time": 90.0,
     "Filter Fade Out Time": 60.0,

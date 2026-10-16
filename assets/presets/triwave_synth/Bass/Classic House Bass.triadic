@@ -6,6 +6,7 @@
   "comment": "Saw + square (slightly detuned against each other for a touch of analog) with a clean sub-octave sine underneath, bit of 'wah' pluck.",
   "params": {
     "Filter Fade Out Time": 140.0,
+    "Filter Mix": 100.0,
     "Filter Type": 1.0,
     "Osc 1 Pan": 0.0,
     "Osc 3 Unison Width": 70.0,

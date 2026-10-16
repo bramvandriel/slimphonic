@@ -67,7 +67,9 @@ fn busy_blocks() -> Vec<EventList> {
                 // Every waveform Osc 1 has, the chaos generators included.
                 let wave = (block / 10) as f64 % (NOISE_WAVE + 1.0);
                 events.push(Ev::Param(osc_wave(0), wave));
-                events.push(Ev::Param(PARAM_FILTER_TYPE, (block / 10 % 4) as f64));
+                // Every filter type, the combs once and twice included.
+                events.push(Ev::Param(PARAM_FILTER_TYPE, (block / 10 % 8) as f64));
+                events.push(Ev::Param(PARAM_FILTER_MIX, (block * 7 % 101) as f64));
             }
             let bend = 8192 + ((block as i32 * 331) % 8000) - 4000;
             events.push(Ev::Midi([0xE0, (bend & 0x7F) as u8, (bend >> 7) as u8]));
@@ -240,6 +242,10 @@ fn reset_returns_to_the_start_up_state() {
         // moves, so both instances start from the same patch.
         let mut events = busy_patch();
         events.push(Ev::Param(osc_wave(0), PARAM_SPECS[osc_wave(0)].default));
+        events.push(Ev::Param(
+            PARAM_FILTER_MIX,
+            PARAM_SPECS[PARAM_FILTER_MIX].default,
+        ));
         events.push(Ev::On(60, 0.9));
         let mut blocks = vec![EventList::new(&events)];
         blocks.extend((0..20).map(|_| EventList::new(&[])));

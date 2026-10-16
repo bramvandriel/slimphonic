@@ -5,7 +5,8 @@ use chaos_osc::{AnyChaos, Calibrations, ChaosOsc};
 use envelope::{Envelope, Stage};
 use xorshift::XorShift64Star;
 
-use crate::dsp::{self, CutoffFade, NoiseState};
+use crate::comb::CombVoice;
+use crate::dsp::{self, CutoffFade, MixFade, NoiseState, MIX_FADE_SEMITONES};
 use crate::params::*;
 use crate::render::BlockSettings;
 use crate::AudioState;
@@ -46,8 +47,24 @@ pub(crate) struct Voice {
     pub(crate) mod_noise: [[NoiseState; 2]; MAX_UNISON],
     pub(crate) env: Envelope,
     pub(crate) fade: CutoffFade,
-    /// Left, right.
+    /// Left, right: the LP/HP/BP filter, and a comb's low-pass after it.
     pub(crate) filter: [dsp::Svf; 2],
+    /// The filter this voice runs. It follows Filter Type at once between
+    /// Off, LP, HP and BP; a switch to or from a comb waits for `filter_gate`
+    /// to close (`render::Voice::step_filter_gate`).
+    pub(crate) filter_kind: FilterKind,
+    /// How much of the filter is heard, along an S-curve: 1 but while a
+    /// switch to or from a comb fades out the old filter and in the new
+    /// (below 0, the new one runs unheard while it settles).
+    pub(crate) filter_gate: f64,
+    /// The Filter Mix (0..1), slewed toward the param through
+    /// `filter_mix_follow` so a jump doesn't click
+    /// (`render::Voice::slew_filter_mix`).
+    pub(crate) filter_mix: f64,
+    pub(crate) filter_mix_follow: f64,
+    /// A comb's wet/dry fade (the comb types' Fade In and Fade Out).
+    pub(crate) mix_fade: MixFade,
+    pub(crate) comb: CombVoice,
 }
 
 impl Voice {
@@ -162,6 +179,10 @@ impl AudioState {
             self.p[PARAM_FILTER_CUTOFF],
             self.p[PARAM_FILTER_FADE_IN_SEMITONES],
         );
+        let mix_fade_from = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / MIX_FADE_SEMITONES;
+        let filter_mix = filter_mix_fraction(self.p[PARAM_FILTER_MIX]);
+        let filter_mode = FilterMode::from_value(self.p[PARAM_FILTER_TYPE]);
+        let comb = self.comb_settings(filter_mode);
         // One held voice per key (see the top of this file).
         for idx in 0..VOICE_SLOTS {
             let v = &self.voices[idx];
@@ -214,15 +235,27 @@ impl AudioState {
         voice.fm_mean = [[1.0; 2]; NUM_CHAOS_OSC];
         voice.env.trigger();
         voice.fade.start(fade_from);
+        // The filter as it is set, fully in from the start: no switch.
+        voice.filter_kind = filter_mode.kind();
+        voice.filter_gate = 1.0;
+        voice.filter_mix = filter_mix;
+        voice.filter_mix_follow = filter_mix;
+        voice.mix_fade.start(mix_fade_from);
+        if let Some(comb) = comb {
+            voice.comb.reset(&mut self.comb_lines.voice_mut(idx), &comb);
+        }
     }
 
     pub(crate) fn note_off(&mut self, key: i16) {
         let fade = self.fade_settings();
+        let mix_fade = self.mix_fade_settings();
         for voice in &mut self.voices {
             if voice.note == key as u8 && voice.is_sounding() {
                 voice.env.release();
-                // From wherever the cutoff is now, mid-fade-in or not.
+                // From wherever the cutoff (or a comb's mix) is now,
+                // mid-fade-in or not.
                 voice.fade.release(&fade);
+                voice.mix_fade.release(&mix_fade);
             }
         }
     }

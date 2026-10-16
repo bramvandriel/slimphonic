@@ -15,6 +15,7 @@ pub use chaos_osc::basic::{waveform_sample, BasicWave};
 pub use chaos_osc::basic::{NoiseSlope, NoiseState, Shape, Skew};
 
 pub const FILTER_OFF: i32 = 0;
+pub const FILTER_LP: i32 = 1;
 pub const FILTER_HP: i32 = 2;
 pub const FILTER_BP: i32 = 3;
 
@@ -220,6 +221,86 @@ impl CutoffFade {
     }
 }
 
+/// An S-curve over 0..1 (3t² − 2t³): a crossfade along it has no corner at
+/// either end, which a straight line has, and a corner in a fast fade is
+/// heard as a tick.
+pub fn smoothstep(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Fade semitones per whole Filter Mix: a comb's fade of -48 starts (or
+/// ends) a full 100 % drier than the Mix.
+pub const MIX_FADE_SEMITONES: f64 = 48.0;
+
+/// The fade settings a comb's wet/dry fade follows, read live.
+pub struct MixFadeSettings {
+    pub fade_in_ms: f64,
+    pub fade_out_ms: f64,
+    /// Where the fade-out heads, as an offset from the Filter Mix (-1..1).
+    pub fade_out_offset: f64,
+}
+
+/// A comb's wet/dry fade, the comb types' use of the filter's Fade In and
+/// Fade Out (the SVF types sweep the cutoff with them instead): an offset
+/// added to the Filter Mix, the wet share then held to 0..1. On note-on it
+/// starts at Fade In's semitones / 48 and goes to 0 (the Mix itself) over
+/// Fade In's time; on note-off it goes from wherever it is to Fade Out's
+/// semitones / 48 over Fade Out's time. Left (negative) is drier, right
+/// wetter, as left is a lower cutoff for the SVF: a Fade In of -48 starts
+/// the note dry, its attack crisp, while the comb builds up; a Fade Out
+/// of -48 lets the unfiltered sound back in on release, +48 (with the Mix
+/// below 100 %) lets the comb ring the release out. Linear in time and in
+/// mix: dry and comb are in phase on the harmonics, so a linear crossfade
+/// keeps their level. The Mix is live, so a Mix moved during a note is
+/// followed, as a moved Cutoff is.
+#[derive(Clone, Copy, Default)]
+pub struct MixFade {
+    from: f64,
+    elapsed: f32,
+    releasing: bool,
+}
+
+impl MixFade {
+    /// On note-on, from `from` (Fade In's semitones / 48).
+    pub fn start(&mut self, from: f64) {
+        self.from = from;
+        self.elapsed = 0.0;
+        self.releasing = false;
+    }
+
+    /// Switches to the fade-out, from the offset as it is now, unless it
+    /// already runs.
+    pub fn release(&mut self, s: &MixFadeSettings) {
+        if !self.releasing {
+            self.from = self.offset(s);
+            self.elapsed = 0.0;
+            self.releasing = true;
+        }
+    }
+
+    /// The offset now.
+    pub fn offset(&self, s: &MixFadeSettings) -> f64 {
+        let (to, ms) = if self.releasing {
+            (s.fade_out_offset, s.fade_out_ms)
+        } else {
+            (0.0, s.fade_in_ms)
+        };
+        let progress = if ms > 0.0 {
+            (self.elapsed as f64 * 1000.0 / ms).min(1.0)
+        } else {
+            1.0
+        };
+        self.from + (to - self.from) * progress
+    }
+
+    /// [`Self::offset`], then advances by `dt` seconds.
+    pub fn next_offset(&mut self, s: &MixFadeSettings, dt: f32) -> f64 {
+        let offset = self.offset(s);
+        self.elapsed += dt;
+        offset
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,6 +378,34 @@ mod tests {
         assert!((fade_target_hz(1000.0, -12.0) - 500.0).abs() < 1e-9);
         assert_eq!(fade_target_hz(10_000.0, 48.0), FADE_RANGE_TOP_HZ);
         assert_eq!(fade_target_hz(100.0, -48.0), FADE_RANGE_BOTTOM_HZ);
+    }
+
+    /// A comb's fade: from Fade In's semitones / 48 to the Mix itself over
+    /// the Fade In time, then on release from there to Fade Out's, linear.
+    #[test]
+    fn a_comb_fade_moves_the_mix_linearly_in_time() {
+        let s = MixFadeSettings {
+            fade_in_ms: 100.0,
+            fade_out_ms: 50.0,
+            fade_out_offset: 24.0 / MIX_FADE_SEMITONES,
+        };
+        let mut fade = MixFade::default();
+        fade.start(-48.0 / MIX_FADE_SEMITONES);
+        let step = |fade: &mut MixFade, ms: f64| {
+            for _ in 0..(ms * 48.0) as usize {
+                fade.next_offset(&s, 1.0 / 48_000.0);
+            }
+        };
+        assert_eq!(fade.offset(&s), -1.0);
+        step(&mut fade, 50.0);
+        assert!((fade.offset(&s) + 0.5).abs() < 1e-3);
+        step(&mut fade, 60.0);
+        assert_eq!(fade.offset(&s), 0.0);
+        fade.release(&s);
+        step(&mut fade, 25.0);
+        assert!((fade.offset(&s) - 0.25).abs() < 1e-3);
+        step(&mut fade, 30.0);
+        assert_eq!(fade.offset(&s), 0.5);
     }
 
     /// Today's (amount-based) target, kept as the reference for "no fade".

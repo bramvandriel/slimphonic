@@ -8,7 +8,7 @@ audio_ports out 1
 note_ports in 1
   id=0 dialects=1 preferred=1 name="Notes In"
 note_ports out 0
-params 48
+params 49
   #0 id=0 name="Osc 1 Waveform" module="" min=0.0 max=10.0 default=3.0 flags=0x21 value=3.0
      text min/default/max: "0.00" / "3.00" / "10.00"
      text_to_value(text(default)) = 3.0
@@ -105,8 +105,8 @@ params 48
   #31 id=31 name="Mod Osc 2 -> Osc 3 Mod Wheel" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "0.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
-  #32 id=32 name="Filter Type" module="" min=0.0 max=3.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "0.00" / "0.00" / "3.00"
+  #32 id=32 name="Filter Type" module="" min=0.0 max=7.0 default=0.0 flags=0x21 value=0.0
+     text min/default/max: "0.00" / "0.00" / "7.00"
      text_to_value(text(default)) = 0.0
   #33 id=33 name="Filter Cutoff" module="" min=20.0 max=20000.0 default=20000.0 flags=0x20 value=20000.0
      text min/default/max: "20.00" / "20000.00" / "20000.00"
@@ -153,5 +153,8 @@ params 48
   #47 id=47 name="Voices" module="" min=1.0 max=16.0 default=16.0 flags=0x21 value=16.0
      text min/default/max: "1.00" / "16.00" / "16.00"
      text_to_value(text(default)) = 16.0
+  #48 id=48 name="Filter Mix" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+     text min/default/max: "0.00" / "100.00" / "100.00"
+     text_to_value(text(default)) = 100.0
 process(silence) 1
 process(silence) after reset 1

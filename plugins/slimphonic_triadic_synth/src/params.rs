@@ -5,6 +5,8 @@
 use chaos_osc::waveform::{waveform_at, waveforms, OscWave, DEFAULT_WAVE};
 use clap_plugin_support::ParamSpec;
 
+use crate::comb::CombKind;
+
 /// The Voices param's maximum: what `clap.voice-info` calls the capacity.
 pub(crate) const MAX_VOICES: usize = 16;
 pub(crate) const NUM_OSC: usize = 3;
@@ -86,7 +88,70 @@ pub(crate) const PARAM_LFO_AMP_DEPTH: usize = 43;
 pub(crate) const PARAM_OSC1_FREEDOM: usize = 44;
 /// How many voices may sound at once (see the top of this file).
 pub(crate) const PARAM_VOICES: usize = 47;
-pub(crate) const PARAM_COUNT: usize = 48;
+/// Dry (0) to filtered (100 %), for every filter type.
+pub(crate) const PARAM_FILTER_MIX: usize = 48;
+pub(crate) const PARAM_COUNT: usize = 49;
+
+// Filter Type values: one filter at a time, so a comb and its once/twice
+// are one stepped param (the panel's C1 and C2 buttons cycle off, once,
+// twice). 0-3 are Off, LP, HP, BP (`dsp::FILTER_*`).
+pub(crate) const FILTER_C1: i32 = 4;
+pub(crate) const FILTER_C1_TWICE: i32 = 5;
+pub(crate) const FILTER_C2: i32 = 6;
+pub(crate) const FILTER_C2_TWICE: i32 = 7;
+
+/// What a Filter Type value selects.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FilterMode {
+    Off,
+    /// The SVF, by its `dsp::FILTER_*` type (LP, HP, BP).
+    Svf(i32),
+    Comb {
+        kind: CombKind,
+        twice: bool,
+    },
+}
+
+impl FilterMode {
+    /// A Filter Type value's mode; out of range is Off.
+    pub(crate) fn from_value(value: f64) -> Self {
+        let comb = |kind, twice| FilterMode::Comb { kind, twice };
+        match value as i32 {
+            t @ 1..=3 => FilterMode::Svf(t),
+            FILTER_C1 => comb(CombKind::All, false),
+            FILTER_C1_TWICE => comb(CombKind::All, true),
+            FILTER_C2 => comb(CombKind::Odd, false),
+            FILTER_C2_TWICE => comb(CombKind::Odd, true),
+            _ => FilterMode::Off,
+        }
+    }
+
+    /// Which filter runs, once/twice aside.
+    pub(crate) fn kind(self) -> FilterKind {
+        match self {
+            FilterMode::Off => FilterKind::Off,
+            FilterMode::Svf(t) => FilterKind::Svf(t),
+            FilterMode::Comb { kind, .. } => FilterKind::Comb(kind),
+        }
+    }
+}
+
+/// A filter mode without the comb's once/twice: switching between two of
+/// these takes a crossfade when a comb is involved (`render`); once to
+/// twice doesn't.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum FilterKind {
+    #[default]
+    Off,
+    Svf(i32),
+    Comb(CombKind),
+}
+
+impl FilterKind {
+    pub(crate) fn is_comb(self) -> bool {
+        matches!(self, FilterKind::Comb(_))
+    }
+}
 
 pub(crate) const fn osc_wave(o: usize) -> usize {
     PARAM_OSC1_WAVE + 2 * o
@@ -170,7 +235,7 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Mod Osc 2 -> Osc 3 Amount", 0.0, 1.0, 0.0),
     ParamSpec::new("Mod Osc 2 -> Osc 3 Mod Wheel", 0.0, 1.0, 0.0).stepped(),
     // Off and fully open by default.
-    ParamSpec::new("Filter Type", 0.0, 3.0, 0.0).stepped(),
+    ParamSpec::new("Filter Type", 0.0, FILTER_C2_TWICE as f64, 0.0).stepped(),
     ParamSpec::new("Filter Cutoff", 20.0, 20_000.0, 20_000.0),
     ParamSpec::new("Filter Resonance", 0.0, 100.0, 0.0),
     ParamSpec::new("Filter Keytrack", 0.0, 100.0, 0.0),
@@ -188,7 +253,13 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Osc 2 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::new("Osc 3 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::new("Voices", 1.0, MAX_VOICES as f64, MAX_VOICES as f64).stepped(),
+    ParamSpec::new("Filter Mix", 0.0, 100.0, 100.0),
 ];
+
+/// The Filter Mix param (percent) as a wet share, 0..1.
+pub(crate) fn filter_mix_fraction(value: f64) -> f64 {
+    (value / 100.0).clamp(0.0, 1.0)
+}
 
 /// The Voices param's value as a voice count, 1..=`MAX_VOICES`.
 pub(crate) fn voice_limit(value: f64) -> usize {
