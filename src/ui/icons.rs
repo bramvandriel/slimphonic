@@ -51,6 +51,8 @@ pub(crate) const GENERATED: &str = "▦";
 pub(crate) const ROW_MENU: &str = "🔧";
 /// A truncated or pending text.
 pub(crate) const ELLIPSIS: &str = "…";
+/// A plugin's own window, opened from its wrapper bar (a GUI that can't be embedded).
+pub(crate) const EXTERNAL_WINDOW: &str = "❐";
 
 /// The metronome as line art, fitted and centred in `rect`. Unit geometry, in fractions of the
 /// square that fits `rect` less one stroke: trapezoid body (top x 0.40..0.60 at y 0.11, base
@@ -140,7 +142,7 @@ pub(crate) fn paint_keyboard(painter: &egui::Painter, rect: egui::Rect, color: e
 mod tests {
     use super::*;
 
-    const ALL: [&str; 23] = [
+    const ALL: [&str; 24] = [
         SAMPLE,
         INSTRUMENT,
         EFFECT,
@@ -164,6 +166,7 @@ mod tests {
         ELLIPSIS,
         GENERATED,
         ROW_MENU,
+        EXTERNAL_WINDOW,
     ];
 
     /// The flat keyboard stays inside the rect it is given.

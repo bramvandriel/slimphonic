@@ -96,6 +96,35 @@ pub(crate) trait NativeGui: Send {
     fn take_pending_resize(&mut self) -> Option<(u32, u32)>;
     /// Whether the plugin reported its own GUI closed.
     fn was_closed(&mut self) -> bool;
+
+    /// Whether the plugin's GUI is a window of its own that can't be
+    /// embedded (CLAP `clap.gui` floating-only on X11; an LV2 external UI
+    /// next). The wrapper then offers a button that opens and closes it
+    /// (`set_external_window_visible`) instead of a Native tab. Asked every
+    /// frame the wrapper shows; an implementation caches the answer.
+    fn external_window(&mut self) -> bool {
+        false
+    }
+    /// Opens (creating it the first time, titled `title`, at the display's
+    /// `pixels_per_point`) or closes the plugin's own window; returns whether
+    /// it is open now. Closing hides it, like an embedded GUI's `hide`.
+    fn set_external_window_visible(
+        &mut self,
+        _visible: bool,
+        _title: &str,
+        _pixels_per_point: f32,
+    ) -> bool {
+        false
+    }
+    /// Whether the plugin's own window is open, as far as the user is
+    /// concerned: opened through `set_external_window_visible` and not
+    /// closed by the plugin since (CLAP's `clap_host_gui.closed`; a format
+    /// without such a callback polls). `hide` (the wrapper closing) hides
+    /// the window but leaves this `true`, so the wrapper reopens it with
+    /// itself.
+    fn external_window_visible(&mut self) -> bool {
+        false
+    }
     /// Frees the GUI's resources; safe if never created.
     fn destroy(&mut self);
 

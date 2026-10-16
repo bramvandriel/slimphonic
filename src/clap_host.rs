@@ -62,6 +62,8 @@ mod contract_tests;
 #[cfg(test)]
 mod ext_id_tests;
 #[cfg(test)]
+mod external_window_tests;
+#[cfg(test)]
 pub(crate) mod fake_plugin;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -624,6 +626,7 @@ mod gui_host_callback_tests {
             unsafe {
                 (HOST_GUI.request_resize)(&host, 640, 480);
                 (HOST_GUI.request_resize)(&host, 800, 600);
+                (HOST_GUI.closed)(&host, true);
                 (HOST_GUI.closed)(&host, false);
             }
         })
@@ -639,7 +642,11 @@ mod gui_host_callback_tests {
         };
         assert_eq!(take_resize(), Some((800, 600)), "the latest request wins");
         assert_eq!(take_resize(), None, "taken once");
-        assert!(host_data.gui_closed.swap(false, Ordering::AcqRel));
+        assert_eq!(
+            host_data.gui_closed.swap(GUI_OPEN, Ordering::AcqRel),
+            GUI_DESTROYED,
+            "a destroy is not downgraded by a later close"
+        );
     }
 
     /// `clap.track-info`'s `get` fails until the GUI's first sync, then

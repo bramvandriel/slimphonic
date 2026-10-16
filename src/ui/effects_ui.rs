@@ -881,6 +881,9 @@ trait PluginGuiAccess {
     fn gui_take_pending_resize(&self) -> Option<(u32, u32)>;
     fn gui_was_closed(&self) -> bool;
     fn gui_destroy(&self);
+    fn gui_external_window(&self) -> bool;
+    fn gui_set_external_window_visible(&self, visible: bool, title: &str, ppp: f32) -> bool;
+    fn gui_external_window_visible(&self) -> bool;
 }
 
 /// What owns a plugin's main-thread half (`plugin_gui::NativeGui`): a
@@ -971,6 +974,63 @@ impl<O: NativeGuiOwner> PluginGuiAccess for NativeGuiAccess<'_, O> {
     fn gui_destroy(&self) {
         let _ = self.0.with_native_gui(|gui| gui.destroy());
     }
+    fn gui_external_window(&self) -> bool {
+        self.0
+            .with_native_gui(|gui| gui.external_window())
+            .unwrap_or(false)
+    }
+    fn gui_set_external_window_visible(&self, visible: bool, title: &str, ppp: f32) -> bool {
+        self.0
+            .with_native_gui(|gui| gui.set_external_window_visible(visible, title, ppp))
+            .unwrap_or(false)
+    }
+    fn gui_external_window_visible(&self) -> bool {
+        self.0
+            .with_native_gui(|gui| gui.external_window_visible())
+            .unwrap_or(false)
+    }
+}
+
+/// The wrapper bar's button for a plugin whose GUI is a window of its own
+/// (`NativeGui::external_window`): it opens and closes that window, and
+/// shows it open while it is, so the plugin closing it itself turns the
+/// button off. While open, the window comes and goes with its wrapper (a
+/// closed editor hides it; reopening the editor shows it again) and is
+/// serviced at its timers' rate like an embedded GUI. Draws nothing for any
+/// other plugin; returns the button's rect when drawn.
+fn external_window_button(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    gui: &dyn PluginGuiAccess,
+    title: &str,
+) -> Option<egui::Rect> {
+    if !gui.gui_external_window() {
+        return None;
+    }
+    let ppp = ctx.pixels_per_point();
+    let mut open = gui.gui_external_window_visible();
+    if open {
+        // Shown again after the wrapper was closed and reopened; a no-op
+        // while it shows.
+        open = gui.gui_set_external_window_visible(true, title, ppp);
+    }
+    ui.add_space(WRAPPER_BAR_GAP);
+    let label = bar_text(format!("{} Plugin window", icons::EXTERNAL_WINDOW));
+    let response = ui
+        .add(egui::Button::new(label).selected(open))
+        .on_hover_text(if open {
+            "Close the plugin's own window"
+        } else {
+            "Open the plugin's own window: it can't be shown inside this one"
+        });
+    if response.clicked() {
+        open = gui.gui_set_external_window_visible(!open, title, ppp);
+    }
+    if open {
+        let next = gui.gui_pump();
+        schedule_native_gui_service(ctx, next, std::time::Duration::ZERO);
+    }
+    Some(response.rect)
 }
 
 /// While a wrapper is hidden but its native GUI still exists, the GUI is
@@ -1838,6 +1898,7 @@ fn draw_effect_editor_window(
                 if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
                     *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
                 }
+                external_window_button(ctx, ui, &access, &slot.display_name);
                 if let (true, Some(owner)) = (slot.has_sidechain_port(), owner_track_id) {
                     ui.add_space(WRAPPER_BAR_GAP);
                     draw_sidechain_picker(ui, slot, owner, track_picker);
@@ -3588,6 +3649,7 @@ fn draw_instrument_window(
                 if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
                     *wrapper_tab = Some(tab);
                 }
+                external_window_button(ctx, ui, &NativeGuiAccess(&**track_handle), &slot_label);
                 // Alphanumeric keys reach the DAW's computer-keyboard-as-MIDI even while
                 // the plugin's own GUI has X11 focus (grabbed like Space). Only a real
                 // native GUI can steal that focus; our own panels are drawn in-process.
@@ -6152,5 +6214,102 @@ mod mini_curve_slot_tests {
         });
         assert!(state.set_observed_calls.lock_ignore_poison().is_empty());
         assert_eq!(state.curve_renders.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[cfg(test)]
+mod external_window_button_tests {
+    use super::*;
+    use crate::clap_host::fake_plugin::{fake_effect, FakeState};
+
+    fn fake_slot(floating_gui: bool) -> (Arc<FakeState>, Arc<effects::EffectSlot>) {
+        let state = Arc::new(FakeState::default());
+        if floating_gui {
+            state.answers.lock_ignore_poison().push(c"clap.gui");
+        }
+        let (processor, controls) = fake_effect(state.clone(), "Fake");
+        let slot = effects::EffectSlot::new(
+            "Fake".to_string(),
+            crate::plugin_source::PluginSource::Clap {
+                path: "/nowhere/fake.clap".into(),
+                plugin_id: "com.slimphonic.fake".to_string(),
+            },
+            controls,
+            processor,
+            None,
+        );
+        (state, slot)
+    }
+
+    /// One frame of the button with `events`; its rect when drawn.
+    fn frame(
+        ctx: &egui::Context,
+        slot: &effects::EffectSlot,
+        events: Vec<egui::Event>,
+    ) -> Option<egui::Rect> {
+        let mut rect = None;
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                rect = external_window_button(ctx, ui, &NativeGuiAccess(slot), "Fake");
+            });
+        });
+        rect
+    }
+
+    fn click_at(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]
+    }
+
+    /// A click opens the plugin's window; the plugin closing it itself turns
+    /// the button off (the next frame does not show it again), and a second
+    /// click opens it once more.
+    #[test]
+    fn the_button_opens_the_window_and_follows_the_plugin_closing_it() {
+        let ctx = crate::fonts::context();
+        let (state, slot) = fake_slot(true);
+        let rect = frame(&ctx, &slot, vec![]).expect("the button is drawn");
+        assert!(state.take_gui_calls().is_empty(), "closed until clicked");
+
+        frame(&ctx, &slot, click_at(rect.center(), true));
+        frame(&ctx, &slot, click_at(rect.center(), false));
+        assert_eq!(
+            state.take_gui_calls(),
+            ["create floating", "scale", "title Fake", "show"]
+        );
+        frame(&ctx, &slot, vec![]);
+        assert!(state.take_gui_calls().is_empty(), "stays shown");
+
+        state.close_gui(false);
+        frame(&ctx, &slot, vec![]);
+        frame(&ctx, &slot, vec![]);
+        assert!(
+            state.take_gui_calls().is_empty(),
+            "closed by the plugin: not shown again"
+        );
+
+        frame(&ctx, &slot, click_at(rect.center(), true));
+        frame(&ctx, &slot, click_at(rect.center(), false));
+        assert_eq!(state.take_gui_calls(), ["show"]);
+        assert!(slot.with_native_gui_mut(|g| g.external_window_visible()) == Some(true));
+    }
+
+    /// No button for a plugin that has no window of its own.
+    #[test]
+    fn no_button_without_an_external_window() {
+        let ctx = crate::fonts::context();
+        let (_, slot) = fake_slot(false);
+        assert_eq!(frame(&ctx, &slot, vec![]), None);
     }
 }

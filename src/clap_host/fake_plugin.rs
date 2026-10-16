@@ -97,6 +97,10 @@ pub(crate) struct FakeState {
     pub note_dialects: std::sync::atomic::AtomicU32,
     /// Added to every output sample, as `f32` bits.
     pub tone: std::sync::atomic::AtomicU32,
+    /// Every `clap.gui` call, answered with `clap.gui` in `answers`: a GUI
+    /// that only floats on X11 (its own window, never embedded). Logged as
+    /// "create floating", "scale", "title <t>", "show", "hide", "destroy".
+    pub gui_calls: std::sync::Mutex<Vec<String>>,
     host: std::sync::atomic::AtomicPtr<ClapHost>,
 }
 
@@ -170,6 +174,22 @@ impl FakeState {
     /// Calls the host's `set_dynamic`.
     pub(crate) fn set_curve_dynamic(&self, dynamic: bool) {
         unsafe { (self.host_mini_curve().set_dynamic)(self.host(), dynamic) }
+    }
+
+    /// Calls the host's `clap_host_gui.closed`, as the plugin does when the
+    /// user closes its own window.
+    pub(crate) fn close_gui(&self, was_destroyed: bool) {
+        let host = self.host();
+        unsafe {
+            let ext = ((*host).get_extension)(host, c"clap.gui".as_ptr());
+            assert!(!ext.is_null(), "the host offers clap.gui");
+            ((*(ext as *const ClapHostGui)).closed)(host, was_destroyed);
+        }
+    }
+
+    /// The `clap.gui` calls so far, taken.
+    pub(crate) fn take_gui_calls(&self) -> Vec<String> {
+        std::mem::take(&mut *self.gui_calls.lock_ignore_poison())
     }
 
     /// The host's `clap.posix-fd-support`, as the plugin sees it.
@@ -598,6 +618,95 @@ static STATE: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
+fn log_gui(plugin: *const ClapPlugin, call: impl Into<String>) {
+    state(plugin)
+        .gui_calls
+        .lock_ignore_poison()
+        .push(call.into());
+}
+unsafe extern "C" fn gui_is_api_supported(
+    _: *const ClapPlugin,
+    api: *const c_char,
+    floating: bool,
+) -> bool {
+    CStr::from_ptr(api).to_bytes() == b"x11" && floating
+}
+unsafe extern "C" fn gui_preferred_api(
+    _: *const ClapPlugin,
+    _: *mut *const c_char,
+    _: *mut bool,
+) -> bool {
+    false
+}
+unsafe extern "C" fn gui_create(
+    plugin: *const ClapPlugin,
+    _: *const c_char,
+    floating: bool,
+) -> bool {
+    log_gui(
+        plugin,
+        if floating {
+            "create floating"
+        } else {
+            "create embedded"
+        },
+    );
+    floating
+}
+unsafe extern "C" fn gui_destroy(plugin: *const ClapPlugin) {
+    log_gui(plugin, "destroy");
+}
+unsafe extern "C" fn gui_set_scale(plugin: *const ClapPlugin, _: f64) -> bool {
+    log_gui(plugin, "scale");
+    true
+}
+unsafe extern "C" fn gui_size(_: *const ClapPlugin, _: *mut u32, _: *mut u32) -> bool {
+    false
+}
+unsafe extern "C" fn gui_no(_: *const ClapPlugin) -> bool {
+    false
+}
+unsafe extern "C" fn gui_hints(_: *const ClapPlugin, _: *mut ClapGuiResizeHints) -> bool {
+    false
+}
+unsafe extern "C" fn gui_set_size(_: *const ClapPlugin, _: u32, _: u32) -> bool {
+    false
+}
+unsafe extern "C" fn gui_window(_: *const ClapPlugin, _: *const ClapWindow) -> bool {
+    false
+}
+unsafe extern "C" fn gui_title(plugin: *const ClapPlugin, title: *const c_char) {
+    log_gui(
+        plugin,
+        format!("title {}", CStr::from_ptr(title).to_string_lossy()),
+    );
+}
+unsafe extern "C" fn gui_show(plugin: *const ClapPlugin) -> bool {
+    log_gui(plugin, "show");
+    true
+}
+unsafe extern "C" fn gui_hide(plugin: *const ClapPlugin) -> bool {
+    log_gui(plugin, "hide");
+    true
+}
+static GUI: ClapPluginGui = ClapPluginGui {
+    is_api_supported: gui_is_api_supported,
+    get_preferred_api: gui_preferred_api,
+    create: gui_create,
+    destroy: gui_destroy,
+    set_scale: gui_set_scale,
+    get_size: gui_size,
+    can_resize: gui_no,
+    get_resize_hints: gui_hints,
+    adjust_size: gui_size,
+    set_size: gui_set_size,
+    set_parent: gui_window,
+    set_transient: gui_window,
+    suggest_title: gui_title,
+    show: gui_show,
+    hide: gui_hide,
+};
+
 unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char) -> *const c_void {
     let id = CStr::from_ptr(id);
     if id.to_bytes_with_nul() == CLAP_EXT_PARAMS {
@@ -623,6 +732,8 @@ unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char)
         &NOTE_PORTS as *const ClapPluginNotePorts as *const c_void
     } else if name == b"clap.mini-curve-display/3" {
         &MINI_CURVE as *const ClapPluginMiniCurveDisplay as *const c_void
+    } else if name == b"clap.gui" {
+        &GUI as *const ClapPluginGui as *const c_void
     } else {
         std::ptr::null()
     }

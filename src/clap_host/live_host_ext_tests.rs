@@ -473,3 +473,32 @@ fn live_surge_xt_clap_load_racing_the_last_drop_never_hangs() {
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the race panicked"),
     }
 }
+
+/// Which installed CLAP plugins embed on X11 and which only float (their
+/// own window, `NativeGui::external_window`), printed: the survey behind
+/// the wrapper's window button.
+#[test]
+#[ignore = "loads every installed CLAP plugin; run with --ignored --nocapture"]
+fn live_gui_apis_of_installed_plugins() {
+    for info in scan_plugins() {
+        let answer =
+            |main: &mut ClapMainThread| (main.gui_supported(), main.gui_is_external_window());
+        let apis = if info.is_instrument() {
+            instantiate_instrument(&info, 48_000, 512)
+                .ok()
+                .map(|(mut instrument, _)| answer(main_half(&mut instrument)))
+        } else {
+            instantiate(&info, 48_000, 512).ok().map(|(mut effect, _)| {
+                let effect = effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap();
+                answer(effect.main_thread_mut().expect("main half"))
+            })
+        };
+        match apis {
+            Some((embeds, floats_only)) => eprintln!(
+                "{} ({}): embeds {embeds}, floating only {floats_only}",
+                info.name, info.plugin_id
+            ),
+            None => eprintln!("{}: does not load", info.name),
+        }
+    }
+}

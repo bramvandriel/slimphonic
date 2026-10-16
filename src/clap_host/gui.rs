@@ -28,6 +28,9 @@ pub(super) struct ClapGui {
     /// The plugin was last told `show` (by `embed` or `show`), not `hide`:
     /// the wrapper calls `show` every frame, the plugin hears it once.
     visible: bool,
+    /// Created as the plugin's own floating window (`open_floating`), not
+    /// for embedding.
+    floating: bool,
 }
 
 impl ClapGui {
@@ -63,11 +66,17 @@ impl ClapGui {
             last_size: None,
             last_applied_size: None,
             visible: false,
+            floating: false,
         }
     }
 
     /// Whether the plugin can embed via `clap.gui`'s x11 API. `[main-thread]`.
     pub(super) fn supported(&self, plugin_ptr: *const ClapPlugin) -> bool {
+        self.api_supported(plugin_ptr, false)
+    }
+
+    /// `is_api_supported(x11, is_floating)`. `[main-thread]`.
+    pub(super) fn api_supported(&self, plugin_ptr: *const ClapPlugin, is_floating: bool) -> bool {
         let Some(gui_ext) = self.gui_ext else {
             return false;
         };
@@ -76,9 +85,58 @@ impl ClapGui {
             (gui.is_api_supported)(
                 plugin_ptr,
                 CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
-                false,
+                is_floating,
             )
         }
+    }
+
+    /// Whether the GUI was created as the plugin's own floating window.
+    pub(super) fn is_floating(&self) -> bool {
+        self.created && self.floating
+    }
+
+    /// Creates the GUI as the plugin's own floating window (`create(x11,
+    /// true)`), titled `title`, and shows it; `true` once it is created.
+    /// The plugin's window is its own: no size is negotiated, and no
+    /// `set_transient` (winit's X11 handle of the wrapper isn't ours to
+    /// lend). `[main-thread]`.
+    pub(super) fn open_floating(
+        &mut self,
+        plugin_ptr: *const ClapPlugin,
+        pixels_per_point: f32,
+        title: &str,
+    ) -> bool {
+        let Some(gui_ext) = self.gui_ext else {
+            return false;
+        };
+        if self.created && !self.floating {
+            return false;
+        }
+        unsafe {
+            let gui = &*gui_ext;
+            if !self.created {
+                if !(gui.create)(
+                    plugin_ptr,
+                    CLAP_WINDOW_API_X11.as_ptr() as *const c_char,
+                    true,
+                ) {
+                    return false;
+                }
+                self.created = true;
+                self.floating = true;
+                let _ = (gui.set_scale)(plugin_ptr, f64::from(pixels_per_point));
+                let title = CString::new(title.replace('\0', "")).unwrap_or_default();
+                (gui.suggest_title)(plugin_ptr, title.as_ptr());
+            }
+        }
+        self.show(plugin_ptr);
+        true
+    }
+
+    /// The plugin closed its own window (`clap_host_gui.closed`), so it is
+    /// no longer shown; a later `show` reopens it.
+    pub(super) fn closed_by_plugin(&mut self) {
+        self.visible = false;
     }
 
     /// Creates the GUI and returns its size in physical pixels; must
@@ -102,6 +160,7 @@ impl ClapGui {
                 return None;
             }
             self.created = true;
+            self.floating = false;
             // Advisory on X11 (sizes stay physical pixels): a plugin that
             // declines still draws, at 1x.
             let _ = (gui.set_scale)(plugin_ptr, f64::from(pixels_per_point));
@@ -294,5 +353,6 @@ impl ClapGui {
         self.last_size = None;
         self.last_applied_size = None;
         self.visible = false;
+        self.floating = false;
     }
 }

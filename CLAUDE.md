@@ -79,7 +79,7 @@ instead of SDK crates) exist specifically to keep that true.
     every bundled instrument (Sampler, Triadic Synth, Drum Kit, Luthier)
     is itself an ordinary CLAP plugin, not
     special-cased Rust DSP. Implements notes, per-parameter automation,
-    raw MIDI CC/pitch-bend passthrough, `clap.gui` (embedded via
+    raw MIDI CC/pitch-bend passthrough, `clap.gui` (a floating-only GUI as its own window, from the wrapper bar's "Plugin window" button; otherwise embedded via
     `embedded_gui.rs`'s own X11 companion window, reparented into the
     wrapper viewport's X11 window on its first frame, found by the
     unique WM_CLASS every wrapper gets (`embedded_gui::wrapper_app_id`
@@ -991,7 +991,7 @@ conversation, not ad hoc descriptions like "the left panel":
   alone and not us). Both
   wrappers take their tabs from `wrapper_first_tab`:
   "Native" (the plugin's own GUI) or "Slimphonic" (a bundled plugin's
-  panel), then "Generic"; Generic alone for a plugin with neither. The
+  panel), then "Generic"; Generic alone for a plugin with neither. A plugin whose GUI is a window of its own that can't be embedded (`NativeGui::external_window`: CLAP `clap.gui` floating-only on X11; an LV2 external UI next) gets a "❐ Plugin window" button on the bar instead (`external_window_button`): it opens and closes that window and shows it open while it is, the plugin closing it itself (CLAP `gui.closed`; `was_destroyed` is destroyed by the host) turning it off; while open the window comes and goes with its wrapper (`hide_editor` hides it, reopening the editor shows it) and is serviced like an embedded GUI. None of the CLAPs installed here (2026-10-16) is floating-only (`live_gui_apis_of_installed_plugins` lists them); the fake plugin's `clap.gui` is. The
   effect wrapper's bar has the promoted Mix knob but no Bypass (that is
   the slot's, in the Filters & Effects pane). Every Generic tab is one
   `draw_generic_panel`: the facts line (`ui/plugin_facts.rs`: format,

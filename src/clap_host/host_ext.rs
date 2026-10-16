@@ -103,9 +103,10 @@ pub(super) struct ClapHostData {
     /// packed by `pack_size`, or `NO_PENDING_RESIZE`; taken by
     /// `ClapMainThread::gui_take_pending_resize`.
     pub(super) pending_resize: AtomicU64,
-    /// `clap.gui`'s `closed` (`[thread-safe]`); taken by
-    /// `ClapMainThread::gui_was_closed`.
-    pub(super) gui_closed: AtomicBool,
+    /// `clap.gui`'s `closed` (`[thread-safe]`): `GUI_CLOSED`, or
+    /// `GUI_DESTROYED` once the plugin said its GUI is gone; taken by
+    /// `ClapMainThread::gui_take_closed`.
+    pub(super) gui_closed: std::sync::atomic::AtomicU8,
     /// The main-thread rule every callback checks, and where it and
     /// `clap.log` (`[thread-safe]`, called from `process()` too) report:
     /// `main` is the thread that loaded the plugin, the only one
@@ -137,7 +138,7 @@ impl ClapHostData {
             gui,
             readouts: Arc::new(Default::default()),
             pending_resize: AtomicU64::new(NO_PENDING_RESIZE),
-            gui_closed: AtomicBool::new(false),
+            gui_closed: std::sync::atomic::AtomicU8::new(GUI_OPEN),
             // Named once loaded (`create_and_activate`).
             guard: crate::plugin_callback_guard::CallbackGuard::new(""),
             flush_forced: AtomicBool::new(false),
@@ -228,10 +229,25 @@ unsafe extern "C" fn host_gui_request_show(_host: *const ClapHost) -> bool {
 unsafe extern "C" fn host_gui_request_hide(_host: *const ClapHost) -> bool {
     true
 }
-unsafe extern "C" fn host_gui_closed(host: *const ClapHost, _was_destroyed: bool) {
+/// `ClapHostData::gui_closed`: nothing reported since the last take.
+pub(super) const GUI_OPEN: u8 = 0;
+/// The plugin closed its window (`closed(was_destroyed: false)`); a `show`
+/// reopens it.
+pub(super) const GUI_CLOSED: u8 = 1;
+/// The plugin's GUI is gone (`closed(was_destroyed: true)`): the host must
+/// `destroy` it.
+pub(super) const GUI_DESTROYED: u8 = 2;
+
+unsafe extern "C" fn host_gui_closed(host: *const ClapHost, was_destroyed: bool) {
+    let closed = if was_destroyed {
+        GUI_DESTROYED
+    } else {
+        GUI_CLOSED
+    };
+    // A destroy reported first is not undone by a later plain close.
     ClapHostData::of(host)
         .gui_closed
-        .store(true, Ordering::Release);
+        .fetch_max(closed, Ordering::AcqRel);
 }
 pub(super) static HOST_GUI: ClapHostGui = ClapHostGui {
     resize_hints_changed: host_gui_resize_hints_changed,

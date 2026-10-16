@@ -45,6 +45,11 @@ pub struct ClapMainThread {
     /// Recent restarts, so a plugin that keeps asking is stopped
     /// (`service_restart`).
     pub(super) restart_limiter: super::restart::RestartLimiter,
+    /// `gui_is_external_window`'s answer, once asked.
+    external_window: Option<bool>,
+    /// The plugin's own window is open, or would be but for a hidden
+    /// wrapper (`gui_external_window_visible`).
+    external_window_open: bool,
     /// How many `value_to_text` calls reached the plugin.
     #[cfg(test)]
     pub(crate) text_queries: usize,
@@ -92,6 +97,8 @@ impl ClapMainThread {
             param_text: Default::default(),
             mini_curve,
             restart_limiter: Default::default(),
+            external_window: None,
+            external_window_open: false,
             #[cfg(test)]
             text_queries: 0,
         }
@@ -275,7 +282,69 @@ impl ClapMainThread {
     /// Whether the plugin reported its GUI closed (unusual for an embedded
     /// GUI, handled anyway).
     pub fn gui_was_closed(&mut self) -> bool {
-        self.core.host_data.gui_closed.swap(false, Ordering::AcqRel)
+        self.gui_take_closed() != GUI_OPEN
+    }
+    /// What the plugin reported about its GUI closing since the last take:
+    /// `GUI_OPEN` (nothing), `GUI_CLOSED` or `GUI_DESTROYED`.
+    fn gui_take_closed(&mut self) -> u8 {
+        self.core
+            .host_data
+            .gui_closed
+            .swap(GUI_OPEN, Ordering::AcqRel)
+    }
+
+    /// Whether this plugin's GUI is its own floating window: it offers
+    /// `clap.gui` on X11 floating but not embedded (asked once).
+    pub fn gui_is_external_window(&mut self) -> bool {
+        *self.external_window.get_or_insert_with(|| {
+            !self.gui.supported(self.core.plugin_ptr)
+                && self.gui.api_supported(self.core.plugin_ptr, true)
+        })
+    }
+
+    /// Opens (`create(x11, floating)` the first time, then `show`) or hides
+    /// the plugin's own window and returns whether it is open now. Hidden,
+    /// never destroyed, like an embedded GUI.
+    pub fn gui_set_external_window_visible(
+        &mut self,
+        visible: bool,
+        title: &str,
+        pixels_per_point: f32,
+    ) -> bool {
+        if !self.gui_is_external_window() {
+            return false;
+        }
+        if visible {
+            self.external_window_open =
+                self.gui
+                    .open_floating(self.core.plugin_ptr, pixels_per_point, title);
+        } else {
+            self.external_window_open = false;
+            self.gui.hide(self.core.plugin_ptr);
+        }
+        self.external_window_open
+    }
+
+    /// Whether the plugin's own window is open: opened by the host and not
+    /// closed by the plugin since (`clap_host_gui.closed`; one it says it
+    /// destroyed is destroyed here, as the spec asks). `hide` (the wrapper
+    /// closing) leaves this set, so the window comes back with the wrapper.
+    pub fn gui_external_window_visible(&mut self) -> bool {
+        if !self.gui.is_floating() {
+            return false;
+        }
+        match self.gui_take_closed() {
+            GUI_DESTROYED => {
+                self.gui_destroy();
+                self.external_window_open = false;
+            }
+            GUI_CLOSED => {
+                self.gui.closed_by_plugin();
+                self.external_window_open = false;
+            }
+            _ => {}
+        }
+        self.external_window_open
     }
     pub fn gui_destroy(&mut self) {
         if !self.gui.created {
@@ -782,6 +851,20 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
     }
     fn was_closed(&mut self) -> bool {
         self.gui_was_closed()
+    }
+    fn external_window(&mut self) -> bool {
+        self.gui_is_external_window()
+    }
+    fn set_external_window_visible(
+        &mut self,
+        visible: bool,
+        title: &str,
+        pixels_per_point: f32,
+    ) -> bool {
+        self.gui_set_external_window_visible(visible, title, pixels_per_point)
+    }
+    fn external_window_visible(&mut self) -> bool {
+        self.gui_external_window_visible()
     }
     fn destroy(&mut self) {
         self.gui_destroy()
