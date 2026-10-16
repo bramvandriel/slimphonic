@@ -1207,14 +1207,19 @@ fn wrapper_sizes_live() {
     .expect("eframe runs");
 }
 
-/// What an open native GUI costs while nobody touches it, and while the
-/// mouse moves over it: the real app (`SlimphonicApp`'s own `update`, so
-/// every per-frame service and repaint request is the shipping one) with
-/// one plugin's editor open, docked. Prints frames per second and the
-/// process's CPU time (all threads, the plugin's own included) over 10 s
-/// idle and 5 s of pointer motion warped across the plugin's window (the
-/// pointer really moves). Vital by default, `SLIMPHONIC_LIVE_CLAP=<path>`
-/// for another. Run alone (one event loop per process):
+/// What an idle plugin costs with its editor closed, then open and docked
+/// while nobody touches it, then while the mouse moves over it: the real
+/// app (`SlimphonicApp`'s own `update`, so every per-frame service and
+/// repaint request is the shipping one) on the fake audio backend, pumped
+/// at real-time pace (256-frame blocks at 48 kHz) by a thread standing in
+/// for the audio callback. Prints, per phase (10 s never opened, 10 s open
+/// idle, 5 s of pointer motion warped across the plugin's window, 10 s
+/// closed again, so hidden with its GUI alive): frames per
+/// second, fd wakes per second, the GUI thread's and the audio thread's
+/// own CPU time, the audio thread's mean and worst block, and the
+/// process's CPU time (all threads, the plugin's own included). Vital by
+/// default, `SLIMPHONIC_LIVE_CLAP=<path>` for another. Run alone (one
+/// event loop per process):
 /// `cargo test native_gui_idle_cost_live -- --ignored --nocapture`.
 #[test]
 #[ignore]
@@ -1245,13 +1250,92 @@ fn native_gui_idle_cost_live() {
         let secs = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 * 1e-6;
         secs(usage.ru_utime) + secs(usage.ru_stime)
     }
+    /// Every thread of this process: its id, name and CPU time in clock
+    /// ticks (`/proc/self/task/*/stat`, utime + stime).
+    fn thread_ticks() -> std::collections::HashMap<u32, (String, u64)> {
+        let mut out = std::collections::HashMap::new();
+        let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+            return out;
+        };
+        for task in tasks.flatten() {
+            let Ok(stat) = std::fs::read_to_string(task.path().join("stat")) else {
+                continue;
+            };
+            // "tid (comm) state ...": the name may hold spaces, so split at
+            // its closing parenthesis; utime and stime are fields 14 and 15.
+            let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+                continue;
+            };
+            let fields: Vec<&str> = stat[close + 2..].split(' ').collect();
+            let ticks = |i: usize| fields.get(i).and_then(|f| f.parse::<u64>().ok());
+            if let (Ok(tid), Some(utime), Some(stime)) =
+                (stat[..open].trim().parse::<u32>(), ticks(11), ticks(12))
+            {
+                out.insert(tid, (stat[open + 1..close].to_string(), utime + stime));
+            }
+        }
+        out
+    }
+
+    /// The calling thread's own CPU time.
+    fn thread_cpu_seconds() -> f64 {
+        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9
+    }
+
+    /// What the stand-in audio thread has done: its CPU time (ns), blocks,
+    /// the summed and worst block time (ns), read and reset per phase.
+    #[derive(Default)]
+    struct AudioStats {
+        cpu_ns: std::sync::atomic::AtomicU64,
+        blocks: std::sync::atomic::AtomicU64,
+        block_ns: std::sync::atomic::AtomicU64,
+        worst_ns: std::sync::atomic::AtomicU64,
+    }
+    const BLOCK: usize = 256;
+    let (backend, driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+    let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).expect("fake device");
+    let audio_stats = std::sync::Arc::new(AudioStats::default());
+    let audio_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let audio_thread = {
+        let (stats, stop) = (audio_stats.clone(), audio_stop.clone());
+        let spawn = std::thread::Builder::new().name("audio stand-in".into());
+        spawn
+            .spawn(move || {
+                use std::sync::atomic::Ordering::Relaxed;
+                let period = std::time::Duration::from_secs_f64(BLOCK as f64 / 48_000.0);
+                let mut next = std::time::Instant::now();
+                while !stop.load(Relaxed) {
+                    let cpu = thread_cpu_seconds();
+                    let start = std::time::Instant::now();
+                    if !driver.pump(BLOCK) {
+                        break; // the app has shut its stream down
+                    }
+                    let ns = start.elapsed().as_nanos() as u64;
+                    stats.blocks.fetch_add(1, Relaxed);
+                    stats.block_ns.fetch_add(ns, Relaxed);
+                    stats.worst_ns.fetch_max(ns, Relaxed);
+                    stats
+                        .cpu_ns
+                        .fetch_add(((thread_cpu_seconds() - cpu) * 1e9) as u64, Relaxed);
+                    next += period;
+                    if let Some(wait) = next.checked_duration_since(std::time::Instant::now()) {
+                        std::thread::sleep(wait);
+                    }
+                }
+            })
+            .expect("spawns")
+    };
 
     #[derive(Debug, Clone, Copy, PartialEq)]
     enum Step {
+        Closed,
         Open,
         Settle,
         Idle,
         Mouse,
+        Hidden,
         Done,
     }
 
@@ -1263,7 +1347,16 @@ fn native_gui_idle_cost_live() {
         step_at: std::time::Instant,
         frames: u32,
         cpu_at: f64,
+        gui_cpu_at: f64,
+        /// The repaints the root asked for this phase (egui's repaint
+        /// causes, `file:line`), and how often; an editor viewport's own
+        /// requests (a plugin's timers) are not among them.
+        causes: std::collections::HashMap<String, u32>,
+        /// `thread_ticks` at the start of the phase.
+        threads_at: std::collections::HashMap<u32, (String, u64)>,
         wakes_at: u64,
+        engine: Option<crate::audio::AudioEngine>,
+        audio: std::sync::Arc<AudioStats>,
         mover: Option<(
             std::sync::Arc<std::sync::atomic::AtomicBool>,
             std::thread::JoinHandle<()>,
@@ -1273,23 +1366,59 @@ fn native_gui_idle_cost_live() {
 
     impl CostApp {
         fn go(&mut self, step: Step) {
+            use std::sync::atomic::Ordering::Relaxed;
             let secs = self.step_at.elapsed().as_secs_f64();
-            if matches!(self.step, Step::Idle | Step::Mouse) {
+            let blocks = self.audio.blocks.swap(0, Relaxed).max(1);
+            let block_ns = self.audio.block_ns.swap(0, Relaxed);
+            let worst_ns = self.audio.worst_ns.swap(0, Relaxed);
+            let audio_cpu = self.audio.cpu_ns.swap(0, Relaxed) as f64 * 1e-9;
+            if matches!(
+                self.step,
+                Step::Closed | Step::Idle | Step::Mouse | Step::Hidden
+            ) {
                 let line = format!(
-                    "{:?}: {:.1} frames/s ({:.1} fd wakes/s), CPU {:.1} % of one core over \
-                     {secs:.1} s",
+                    "{:?}: {:.1} frames/s ({:.1} fd wakes/s); GUI thread {:.2} %, audio \
+                     thread {:.2} % of one core ({:.1} us mean, {:.1} us worst per \
+                     {BLOCK}-frame block); process {:.1} % over {secs:.1} s",
                     self.step,
                     self.frames as f64 / secs,
                     (crate::fd_waker::repaints_requested() - self.wakes_at) as f64 / secs,
+                    100.0 * (thread_cpu_seconds() - self.gui_cpu_at) / secs,
+                    100.0 * audio_cpu / secs,
+                    block_ns as f64 / blocks as f64 * 1e-3,
+                    worst_ns as f64 * 1e-3,
                     100.0 * (cpu_seconds() - self.cpu_at) / secs
                 );
                 eprintln!("[cost] {line}");
+                let mut causes: Vec<_> = self.causes.drain().collect();
+                causes.sort_by_key(|a| std::cmp::Reverse(a.1));
+                for (cause, n) in causes.iter().take(6) {
+                    eprintln!("[cost]     {:.1}/s asked by {cause}", *n as f64 / secs);
+                }
+                // The busiest threads, by name (a plugin's own included).
+                let ticks_per_sec = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+                let mut busy: Vec<(String, f64)> = thread_ticks()
+                    .into_iter()
+                    .map(|(tid, (name, now))| {
+                        let before = self.threads_at.get(&tid).map_or(0, |t| t.1);
+                        let share = 100.0 * (now - before.min(now)) as f64 / ticks_per_sec / secs;
+                        (format!("{name} ({tid})"), share)
+                    })
+                    .filter(|(_, share)| *share >= 0.5)
+                    .collect();
+                busy.sort_by(|a, b| b.1.total_cmp(&a.1));
+                for (name, share) in busy.iter().take(6) {
+                    eprintln!("[cost]     thread {name}: {share:.1} %");
+                }
                 self.results.lock_ignore_poison().push(line);
             }
             self.step = step;
             self.step_at = std::time::Instant::now();
             self.frames = 0;
             self.cpu_at = cpu_seconds();
+            self.gui_cpu_at = thread_cpu_seconds();
+            self.causes.clear();
+            self.threads_at = thread_ticks();
             self.wakes_at = crate::fd_waker::repaints_requested();
         }
     }
@@ -1297,20 +1426,31 @@ fn native_gui_idle_cost_live() {
     impl eframe::App for CostApp {
         fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
             self.frames += 1;
+            for cause in ctx.repaint_causes() {
+                *self
+                    .causes
+                    .entry(format!("{}:{}", cause.file, cause.line))
+                    .or_default() += 1;
+            }
             if self.step == Step::Done {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 return;
             }
             if self.app.is_none() {
-                let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+                let mut app = SlimphonicApp::new(ctx.clone(), self.engine.take(), None);
                 app.add_track_with_clap_plugin(
                     &self.info.path,
                     &self.info.plugin_id,
                     &self.info.name,
                 );
-                app.open_editor_exclusively(0);
+                // Picking a plugin opens its editor; closed before the
+                // first draw, its GUI is never created.
+                app.close_editor();
                 self.app = Some(app);
-                self.step_at = std::time::Instant::now();
+                // A second of load chatter first, then the closed phase.
+                self.go(Step::Settle);
+                self.step = Step::Closed;
+                self.step_at += std::time::Duration::from_secs(1);
             }
             eframe::App::update(self.app.as_mut().unwrap(), ctx, frame);
             let companion = self.app.as_ref().unwrap().tracks[0]
@@ -1319,6 +1459,17 @@ fn native_gui_idle_cost_live() {
                 .map(|w| w.window_id() as u32);
             let elapsed = self.step_at.elapsed();
             match self.step {
+                Step::Closed => {
+                    if elapsed >= std::time::Duration::from_secs(10) {
+                        self.app.as_mut().unwrap().open_editor_exclusively(0);
+                        self.go(Step::Open);
+                    } else {
+                        // One wake at the end of the phase, nothing more.
+                        ctx.request_repaint_after(
+                            std::time::Duration::from_secs(11).saturating_sub(elapsed),
+                        );
+                    }
+                }
                 Step::Open => {
                     if companion.map(|id| self.probe.seen(id)) == Some(DOCKED_AND_VIEWABLE) {
                         self.go(Step::Settle);
@@ -1357,9 +1508,20 @@ fn native_gui_idle_cost_live() {
                         stop.store(true, std::sync::atomic::Ordering::Relaxed);
                         let _ = mover.join();
                     }
-                    self.go(Step::Done);
-                    self.app.as_mut().unwrap().graceful_shutdown_plugins();
-                    ctx.request_repaint();
+                    // Closed again: hidden, its GUI kept alive.
+                    self.app.as_mut().unwrap().close_editor();
+                    self.go(Step::Hidden);
+                }
+                Step::Hidden => {
+                    if elapsed >= std::time::Duration::from_secs(10) {
+                        self.go(Step::Done);
+                        self.app.as_mut().unwrap().graceful_shutdown_plugins();
+                        ctx.request_repaint();
+                    } else {
+                        ctx.request_repaint_after(
+                            std::time::Duration::from_secs(11).saturating_sub(elapsed),
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -1377,11 +1539,16 @@ fn native_gui_idle_cost_live() {
             unmaps: 0,
             maps: 0,
         },
-        step: Step::Open,
+        step: Step::Settle,
         step_at: std::time::Instant::now(),
         frames: 0,
         cpu_at: 0.0,
+        gui_cpu_at: 0.0,
+        causes: Default::default(),
+        threads_at: Default::default(),
         wakes_at: 0,
+        engine: Some(engine),
+        audio: audio_stats,
         mover: None,
         results: results.clone(),
     };
@@ -1405,6 +1572,8 @@ fn native_gui_idle_cost_live() {
         }),
     )
     .expect("eframe runs");
+    audio_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    audio_thread.join().expect("the audio stand-in ran clean");
     let results = results.lock_ignore_poison();
     eprintln!("[cost] {}: {results:#?}", path.display());
     assert!(!results.iter().any(|r| r == "never docked"));
