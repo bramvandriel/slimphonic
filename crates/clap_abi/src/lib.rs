@@ -656,6 +656,26 @@ pub struct ClapPluginDrumkitPad {
     pub get_unloaded_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
 }
 
+// com.slimphonic.state-paths: a custom host extension (LV2's
+// `state:mapPath` for CLAP) a plugin whose `clap.state` names files calls
+// from inside its state save and load, so a project save can copy the files
+// into the project and the state can name them relative to it.
+
+pub const CLAP_EXT_STATE_PATHS: &[u8] = b"com.slimphonic.state-paths\0";
+
+#[repr(C)]
+pub struct ClapHostStatePaths {
+    /// From inside `clap.state` `save`: the path to store for the file at
+    /// `path` (UTF-8, `path_len` bytes). Copies up to `capacity` bytes of it
+    /// (UTF-8) into `out` and returns its full length (call again with a
+    /// buffer that large if it did not fit), or 0 to store `path` as it is.
+    /// Main thread only.
+    pub abstract_path: unsafe extern "C" fn(*const ClapHost, *const u8, u32, *mut u8, u32) -> u32,
+    /// From inside `clap.state` `load`: the file a stored path names, in the
+    /// same way; 0 to use the stored path as it is. Main thread only.
+    pub absolute_path: unsafe extern "C" fn(*const ClapHost, *const u8, u32, *mut u8, u32) -> u32,
+}
+
 // clap.gui (embedding a third-party plugin's native GUI; see
 // `src/embedded_gui.rs`). Layout verified against Vital's CLAP build via
 // `tools/clap_gui_probe`. Host-side only.

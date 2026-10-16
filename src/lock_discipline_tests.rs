@@ -235,7 +235,7 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
             s("save_project", &mut || {
                 saved = app.save_project_as(project_dir.clone());
             });
-            assert_eq!(saved, Ok(()));
+            assert_eq!(saved, Ok(None));
 
             let _ = release_tx.send(());
         });

@@ -276,6 +276,80 @@ static HOST_STATE: ClapHostState = ClapHostState {
     mark_dirty: host_state_mark_dirty,
 };
 
+// com.slimphonic.state-paths (`[main-thread]`, this host's own): a plugin
+// whose state names files maps them through `plugin_files` from inside its
+// state save and load, so a project save copies them in and names the copy
+// relative to the project. Outside a project save or open, 0 (as is).
+
+/// The longest path a plugin may pass: far above any real one.
+const MAX_STATE_PATH: u32 = 1 << 20;
+
+unsafe fn host_map_state_path(
+    host: *const ClapHost,
+    what: &'static str,
+    path: *const u8,
+    path_len: u32,
+    out: *mut u8,
+    capacity: u32,
+    map: fn(&str) -> Option<String>,
+) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        if main_thread_data(host, what).is_none() || path.is_null() || path_len > MAX_STATE_PATH {
+            return 0;
+        }
+        let bytes = std::slice::from_raw_parts(path, path_len as usize);
+        let Some(mapped) = std::str::from_utf8(bytes).ok().and_then(map) else {
+            return 0;
+        };
+        let Ok(len) = u32::try_from(mapped.len()) else {
+            return 0;
+        };
+        if !out.is_null() {
+            let n = mapped.len().min(capacity as usize);
+            std::ptr::copy_nonoverlapping(mapped.as_ptr(), out, n);
+        }
+        len
+    })
+}
+unsafe extern "C" fn host_state_paths_abstract(
+    host: *const ClapHost,
+    path: *const u8,
+    path_len: u32,
+    out: *mut u8,
+    capacity: u32,
+) -> u32 {
+    host_map_state_path(
+        host,
+        "slimphonic_host_state_paths.abstract_path",
+        path,
+        path_len,
+        out,
+        capacity,
+        crate::plugin_files::abstract_path,
+    )
+}
+unsafe extern "C" fn host_state_paths_absolute(
+    host: *const ClapHost,
+    path: *const u8,
+    path_len: u32,
+    out: *mut u8,
+    capacity: u32,
+) -> u32 {
+    host_map_state_path(
+        host,
+        "slimphonic_host_state_paths.absolute_path",
+        path,
+        path_len,
+        out,
+        capacity,
+        crate::plugin_files::absolute_path,
+    )
+}
+static HOST_STATE_PATHS: ClapHostStatePaths = ClapHostStatePaths {
+    abstract_path: host_state_paths_abstract,
+    absolute_path: host_state_paths_absolute,
+};
+
 unsafe extern "C" fn host_is_main_thread(host: *const ClapHost) -> bool {
     #[cfg(test)]
     crate::lock::test_counters::note_plugin_code();
@@ -799,6 +873,9 @@ pub(super) fn offered_extension(id: &[u8]) -> *const c_void {
         b"clap.note-name" => &HOST_NOTE_NAME as *const ClapHostNoteName as *const c_void,
         b"clap.log" => &HOST_LOG as *const ClapHostLog as *const c_void,
         b"clap.state" => &HOST_STATE as *const ClapHostState as *const c_void,
+        b"com.slimphonic.state-paths" => {
+            &HOST_STATE_PATHS as *const ClapHostStatePaths as *const c_void
+        }
         b"clap.voice-info" | b"clap.voice-info.draft/0" => {
             &HOST_VOICE_INFO as *const ClapHostVoiceInfo as *const c_void
         }

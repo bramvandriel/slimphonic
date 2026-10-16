@@ -29,8 +29,9 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, host_extension, parse_leading_number, returns_true, stream_read_exact,
-    stream_write_all, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    absolute_state_path, abstract_state_path, does_nothing, host_extension, parse_leading_number,
+    returns_true, stream_read_exact, stream_write_all, write_c_string, Instance, ParamSpec,
+    PluginInfo, PluginParams,
 };
 use resampling::{playback_ratio, AdsrParams, InterpolationQuality, VoicePool};
 use rt_handoff::Mailbox;
@@ -1242,7 +1243,8 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
 // clap.state: magic + version + every param's f64 in id order + each
 // pad's sample path then its own name (each a u32 length + UTF-8, empty =
-// none). Version 5 had no Transients, version 4 no Envelope switches,
+// none). The path goes through the host's `com.slimphonic.state-paths`
+// both ways (as is without it), so a project can hold the samples. Version 5 had no Transients, version 4 no Envelope switches,
 // version 3 no envelopes and version 2 no names either; all still load
 // (missing params at their defaults: the switch off and Transients
 // neutral, which play as those versions' defaults did, up to the
@@ -1302,11 +1304,14 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
                 return false;
             }
         }
+        let host = Plugin::host_of(plugin);
         for pad in inst.pad_info().iter() {
             // A pad whose file was missing at load keeps its reference, so
-            // saving before the file is back doesn't lose it.
+            // saving before the file is back doesn't lose it. The host may
+            // copy the file into its project and name the copy.
             let path = pad.sample_path.as_deref().or(pad.unloaded_path.as_deref());
-            if !write_state_string(stream, path.unwrap_or(""))
+            let stored = path.map(|p| abstract_state_path(host, p));
+            if !write_state_string(stream, stored.as_deref().unwrap_or(""))
                 || !write_state_string(stream, pad.custom_name.as_deref().unwrap_or(""))
             {
                 return false;
@@ -1368,7 +1373,11 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
             };
             // A pad with no sample, or one whose file can't be decoded, ends
             // up empty, as on a fresh instance.
-            let path = String::from_utf8_lossy(&path_buf).into_owned();
+            let mut path = String::from_utf8_lossy(&path_buf).into_owned();
+            if !path.is_empty() {
+                // A name the host stored relative to its project.
+                path = absolute_state_path(Plugin::host_of(plugin), &path);
+            }
             let loaded = !path.is_empty()
                 && std::str::from_utf8(&path_buf).is_ok()
                 && inst.load_pad(pad_index, &path);

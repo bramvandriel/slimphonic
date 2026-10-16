@@ -418,7 +418,7 @@ impl SlimphonicApp {
             if ui.button("Save").clicked() {
                 if self.project_dir.is_some() {
                     self.status_message = match self.save_project() {
-                        Ok(()) => Some("Project saved.".to_string()),
+                        Ok(issues) => Some(issues.unwrap_or_else(|| "Project saved.".to_string())),
                         Err(e) => Some(format!("Save failed: {e}")),
                     };
                 } else {
@@ -945,7 +945,9 @@ impl SlimphonicApp {
                     }
                     PickerMode::SaveAs => {
                         self.status_message = match self.save_project_as(dir) {
-                            Ok(()) => Some("Project saved.".to_string()),
+                            Ok(issues) => {
+                                Some(issues.unwrap_or_else(|| "Project saved.".to_string()))
+                            }
                             Err(e) => Some(format!("Save failed: {e}")),
                         };
                     }
@@ -1198,7 +1200,7 @@ impl SlimphonicApp {
         ));
         match answer {
             0 if self.project_dir.is_some() => match self.save_project() {
-                Ok(()) => self.quit_now(ctx),
+                Ok(_) => self.quit_now(ctx),
                 Err(e) => self.status_message = Some(format!("Save failed: {e}")),
             },
             0 => {

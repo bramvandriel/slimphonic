@@ -548,9 +548,10 @@ Three layers, cleanly separated:
      clip-bound lanes), plus resolving both into the audio thread's
      flattened `PlacedAutomationTrack`/`PlacedMidiAutomation` shapes
      every frame.
-   - `app_project_io.rs` — project file I/O (new/open/save) plus the
-     sample-folder housekeeping (`cleanup_unused_samples`/`rename_
-     sample_file`) that only ever runs as part of saving.
+   - `app_project_io.rs` — project file I/O (new/open/save, inside a
+     `plugin_files::ProjectFiles` scope) plus the sample-folder
+     housekeeping (`cleanup_unused_samples`/`rename_sample_file`) that
+     only ever runs as part of saving.
    - `app_routing.rs` — routing edits: `connect_route` (every new
      connection, through `routing_graph::would_create_cycle`, the one
      loop check) and deleting a Bus that still receives audio (the
@@ -820,8 +821,25 @@ mechanism (see `plans/D.Automation.md` for the full design):
 
 A plain folder: `project.json` (everything except raw media) +
 `samples/` (WAVs the project uses, copied in on save if not already
-there) + `midi/` (one real `.mid` file per MIDI clip, with a tempo and a
-time-signature meta event). Positions are stored in engine beats
+there, the files a plugin's state names included: `plugin_files.rs`) +
+`plugins/` (each plugin's saved state) + `midi/` (one real `.mid` file per
+MIDI clip, with a tempo and a time-signature meta event). A file a
+plugin's state names (a Drum Kit pad's sample) is mapped while the plugin
+saves or loads its state, LV2 `state:mapPath` style: a save
+(`ProjectFiles::saving`, around the whole `save_project`) copies a file
+from outside the project into `samples/` (`project::copy_into_samples`)
+and the state stores `samples/<name>`, relative, so the folder can move;
+an open (`ProjectFiles::opening`) turns a relative name back into the
+file in that folder; outside both (undo, presets) paths stay absolute. A
+missing file is a warning (`save_project`'s `Ok(Some(issues))`, the
+status line), never a failed save; its path is kept. A samples cleanup
+keeps them (`ProjectFiles::listing`, every plugin's state saved once
+just to list the files). The plugin reaches the mapping from inside its
+`clap.state` through this host's `com.slimphonic.state-paths` extension
+(`clap_abi::ClapHostStatePaths`, `clap_plugin_support::abstract_state_path`/
+`absolute_state_path`, "as is" without it): the bundled Drum Kit uses it.
+The Sampler needs none (its file is the host's `sample_path`, sent as raw
+PCM), and VST3 has no such mechanism. Positions are stored in engine beats
 (quarters), so a meter change never moves anything; the time signature is
 checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).
 The on-disk
@@ -1067,7 +1085,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `ParamSpec` + `PluginParams` (a whole `clap.params` from one
   description per parameter), the magic/version/f64-per-param state
   format, the stream and C-string helpers, the null-safe host calls
-  (`request_callback`/`Instance::request_callback`, `host_extension`),
+  (`request_callback`/`Instance::request_callback`, `host_extension`,
+  `abstract_state_path`/`absolute_state_path` for a state that names
+  files),
   and `single_plugin_entry!` (descriptor, factory, `clap_entry`), all
   inside `clap_abi::ffi_guard`. See `StyleGuideAndTips.md` section 11.
 - `clap_test_host` — test-only (a dev-dependency of the bundled
@@ -1374,6 +1394,9 @@ Smaller, single-purpose modules:
 which plugin a slot holds, its saved state, and loading it with that
 state, the one place the app's load/save/undo paths reach a format; see
 "Plugin hosting"),
+`plugin_files.rs` (`ProjectFiles`: the files a plugin's state names, copied
+into the project on save and mapped back on open; see "Project file
+format"),
 `plugin_format.rs` (`PluginFormat`, the `FORMATS` registry, `ScannedPlugin`/`AnyPluginInfo`,
 `scan_all_plugins`; see "Plugin hosting"),
 `plugin_key.rs` (`PluginKey { format, id }`: `clap:<id>`, `vst3:<hex>` or
@@ -2374,7 +2397,25 @@ Letters are chronological. **Done** (`plans/done/`):
   listed there too, with the Web tab's Try again named in its reason; the
   scans no longer log a skipped file (the Browser says it); a separate
   list beside `available_plugins`, not an `AnyPluginInfo` variant, so no
-  picker, drop or key path has to filter it out.
+  picker, drop or key path has to filter it out. F5 shipped (2026-10-16):
+  the files a plugin's state names are copied into the project on save
+  and named relative to it (`plugin_files.rs`, see "Project file format").
+  Choices: the hook is a scope the plugin's own state save and load call
+  into (LV2's `state:mapPath` shape), not a rewrite of a saved
+  `SavedPluginState`, since only the plugin can read its state; CLAP gets
+  it through this host's own `com.slimphonic.state-paths` extension, so
+  only the bundled Drum Kit uses it (its binary rebuilt); the Sampler
+  needed nothing (its file is the host's `sample_path`, sent as raw PCM);
+  the live plugin keeps naming the original path, so a later save copies
+  again only if the file changed (`copy_into_samples` compares contents)
+  and the session remembers each copy (`SlimphonicApp::
+  plugin_file_copies`): once the original is deleted, a save names the
+  copy and a samples cleanup keeps it; a file inside the project keeps its relative name even while
+  missing. Known gap: renaming a sample file or folder in the Browser
+  updates `sample_path` and the library clips but not a Drum Kit pad
+  pointing at it. **Chapter 1 is complete**; chapter 2 (LV2) waits for
+  its Ildaeil gate, and its L5 maps `state:mapPath` onto
+  `plugin_files::abstract_path`/`absolute_path`.
 - **E./H. Collaboration** — research only: shared-folder sync with
   ULIDs, per-unit files, advisory lock files and conflict prompts. No
   code.

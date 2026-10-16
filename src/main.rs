@@ -53,6 +53,7 @@ mod parameters;
 mod piano_roll;
 mod plugin_callback_guard;
 mod plugin_category;
+mod plugin_files;
 mod plugin_format;
 mod plugin_gui;
 mod plugin_key;
@@ -1278,6 +1279,9 @@ struct SlimphonicApp {
     available_plugins: Vec<AnyPluginInfo>,
     /// Library files the scan could not load, listed greyed under the Browser's "Hidden".
     unloadable_plugins: Vec<plugin_format::UnloadablePlugin>,
+    /// What project saves copied into the project from outside it this session (a Drum Kit
+    /// pad's sample), each to its copy: the plugin still names the original.
+    plugin_file_copies: plugin_files::FileCopies,
 
     /// A directory browser for finding plugins anywhere on disk.
     plugin_browser: ui::FileBrowser,
@@ -1473,6 +1477,7 @@ impl SlimphonicApp {
             midi,
             available_plugins,
             unloadable_plugins,
+            plugin_file_copies: plugin_files::FileCopies::new(),
             plugin_browser: ui::FileBrowser::new(),
             plugin_browser_cache: (PathBuf::new(), Vec::new()),
             sample_dir_cache: ui::SampleDirCache::default(),

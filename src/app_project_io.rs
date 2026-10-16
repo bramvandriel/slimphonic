@@ -3,6 +3,7 @@
 
 use crate::load_safety::LoadWarnings;
 use crate::lock::LockIgnorePoison;
+use crate::plugin_files::ProjectFiles;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::time_signature::TimeSignature;
 use std::path::{Path, PathBuf};
@@ -217,8 +218,8 @@ impl SlimphonicApp {
     /// Saves everything currently open into `dir` and makes it this
     /// project's folder -- nothing is cleared (unlike `start_new_project`).
     /// Refuses a folder that already holds a different project, so a
-    /// Save As can never overwrite one.
-    pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<(), String> {
+    /// Save As can never overwrite one. `Ok` as for `save_project`.
+    pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
         if is_project_dir(&dir) && self.project_dir.as_deref() != Some(dir.as_path()) {
             return Err(format!(
                 "{} already holds another project — choose an empty folder.",
@@ -263,7 +264,7 @@ impl SlimphonicApp {
         self.master_pan = 50.0;
         self.project_dir = Some(dir);
 
-        self.save_project()
+        self.save_project().map(|_| ())
     }
 
     /// Loads a project from `dir` (must contain `project.json`), replacing
@@ -272,7 +273,11 @@ impl SlimphonicApp {
     /// taking the process down (the validation and warning-collection
     /// below is still the primary defense against a malformed project).
     pub(crate) fn open_project(&mut self, dir: PathBuf) -> Result<(), String> {
-        crate::load_safety::load_guarded(|| self.open_project_impl(dir))
+        // A plugin's state names the files a save copied in relative to the folder.
+        let files = ProjectFiles::opening(&dir);
+        // Its plugins are fresh instances naming the project's own files.
+        self.plugin_file_copies.clear();
+        crate::load_safety::load_guarded(|| files.run(|| self.open_project_impl(dir)))
     }
 
     fn open_project_impl(&mut self, dir: PathBuf) -> Result<(), String> {
@@ -852,12 +857,25 @@ impl SlimphonicApp {
     }
 
     /// Writes `project.json` to `project_dir`, copying referenced samples
-    /// into `samples/` first and regenerating every `.mid`.
-    pub(crate) fn save_project(&mut self) -> Result<(), String> {
+    /// into `samples/` first and regenerating every `.mid`. The files a
+    /// plugin's state names are copied in too (`plugin_files`). `Ok(Some)`:
+    /// saved, with what could not be copied (a missing file keeps its path).
+    pub(crate) fn save_project(&mut self) -> Result<Option<String>, String> {
         let Some(dir) = self.project_dir.clone() else {
             return Err("No project folder selected yet.".to_string());
         };
+        let files = ProjectFiles::saving(&dir, std::mem::take(&mut self.plugin_file_copies));
+        let written = files.run(|| self.write_project(&dir));
+        self.plugin_file_copies = files.copies();
+        written?;
+        Ok(files
+            .take_warnings()
+            .into_status_message("Project saved, with issues"))
+    }
 
+    /// `save_project` into `dir`, inside its `ProjectFiles` scope.
+    fn write_project(&mut self, dir: &Path) -> Result<(), String> {
+        let dir = dir.to_path_buf();
         for track in &mut self.tracks {
             if let InstrumentSlot::Plugin(handle) = &track.slot {
                 let current = handle.sample_path.lock_ignore_poison().clone();
@@ -1184,13 +1202,43 @@ impl SlimphonicApp {
         Ok(())
     }
 
-    /// Deletes every file under `samples/` no track or library clip
-    /// references. Returns the count.
+    /// Every file a plugin's state names (a Drum Kit pad's sample), by
+    /// saving each state once with `plugin_files` only listing.
+    fn files_plugin_states_name(&self, dir: &Path) -> std::collections::BTreeSet<PathBuf> {
+        let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
+        let files = ProjectFiles::listing(dir, self.plugin_file_copies.clone());
+        files.run(|| {
+            let chains = self
+                .tracks
+                .iter()
+                .map(|t| &t.track.effects)
+                .chain(self.audio.as_ref().map(|a| &*a.master_effects));
+            for chain in chains {
+                for slot in chain.snapshot().iter() {
+                    slot.save_state(heartbeat);
+                }
+            }
+            for track in &self.tracks {
+                if track.slot.handle().is_some() {
+                    track.track.save_instrument_state(heartbeat);
+                }
+            }
+        });
+        files.named_files()
+    }
+
+    /// Deletes every file under `samples/` no track, library clip or
+    /// plugin state references. Returns the count.
     pub(crate) fn cleanup_unused_samples(&self) -> usize {
         let Some(dir) = &self.project_dir else {
             return 0;
         };
         let mut keep = std::collections::HashSet::new();
+        for file in self.files_plugin_states_name(dir) {
+            if let Ok(c) = file.canonicalize() {
+                keep.insert(c);
+            }
+        }
         for track in &self.tracks {
             if let InstrumentSlot::Plugin(handle) = &track.slot {
                 if let Some(p) = handle.sample_path.lock_ignore_poison().as_ref() {
@@ -1899,10 +1947,11 @@ mod clap_state_project_tests {
         });
     }
 
-    /// A pad sample that's gone when the project reopens leaves the pad
-    /// empty and is reported, naming the track, the pad and the file.
+    /// A pad sample that's gone before the save can't be copied in: the save
+    /// says so and keeps its path, and the reopened project leaves the pad
+    /// empty and reports it, naming the track, the pad and the file.
     #[test]
-    fn a_missing_drum_kit_pad_sample_is_reported_on_open() {
+    fn a_missing_drum_kit_pad_sample_is_reported_on_save_and_open() {
         let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_drumkit/drumkit.clap");
         crate::settings::with_temp_config_home(|| {
@@ -1919,8 +1968,15 @@ mod clap_state_project_tests {
             }
 
             let dir = empty_dir("drumkit_missing");
-            app.save_project_as(dir.clone()).expect("save");
             std::fs::remove_file(&gone).unwrap();
+            let issues = app
+                .save_project_as(dir.clone())
+                .expect("a missing pad file must not fail the save");
+            let issues = issues.unwrap_or_default();
+            assert!(
+                issues.contains(&format!("{}: not found", gone.display())),
+                "{issues:?}"
+            );
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
             reopened
                 .open_project(dir.clone())
@@ -1952,6 +2008,115 @@ mod clap_state_project_tests {
             );
             std::fs::remove_dir_all(&dir).ok();
             std::fs::remove_file(&kept).ok();
+        });
+    }
+
+    fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    /// Energy of a quarter second of `note` on track `idx` at full velocity.
+    fn pad_energy(app: &SlimphonicApp, idx: usize, note: u8) -> f32 {
+        app.tracks[idx].track.note_on(note, 127);
+        let mut energy = 0.0;
+        let mut block = vec![0.0f32; 512 * 2];
+        for _ in 0..(48_000 / 4 / 512) {
+            block.fill(0.0);
+            app.tracks[idx]
+                .track
+                .render_for_test(&mut block, 2, 48_000, 1.0, 1.0);
+            energy += block.iter().map(|s| s * s).sum::<f32>();
+        }
+        energy
+    }
+
+    /// A pad sample from outside the project is copied into `samples/` on
+    /// save and the Drum Kit's state names the copy relative to the
+    /// project, so a copy of the folder elsewhere, with the original sample
+    /// and the first folder gone, still plays it; a samples cleanup keeps it.
+    #[test]
+    fn a_drum_pad_sample_from_outside_is_copied_in_and_plays_from_a_moved_project() {
+        let drumkit = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_drumkit/drumkit.clap");
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx =
+                app.add_track_with_clap_plugin(&drumkit, crate::BUNDLED_DRUMKIT_ID, "Drum Kit");
+            // A tenth of a second of a 440 Hz tone, outside any project.
+            let outside = std::env::temp_dir().join(format!(
+                "slimphonic_test_drum_pad_outside_{}.wav",
+                std::process::id()
+            ));
+            let tone: Vec<f32> = (0..4800)
+                .map(|i| 0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin())
+                .collect();
+            wav_writer::write_wav_f32(&outside, 1, 48_000, &tone).unwrap();
+            let loaded = app.tracks[idx].track.with_clap_main_thread(|main| {
+                main.load_drum_pad(0, &outside.display().to_string())
+            });
+            assert_eq!(loaded, Some(true));
+
+            let dir = empty_dir("drumkit_copied_in");
+            let issues = app.save_project_as(dir.clone()).expect("save");
+            assert_eq!(issues, None);
+            let file_name = outside.file_name().unwrap();
+            let copy = dir.join("samples").join(file_name);
+            assert_eq!(
+                std::fs::read(&copy).unwrap(),
+                std::fs::read(&outside).unwrap()
+            );
+            let state_file = std::fs::read_dir(dir.join("plugins"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|e| e == "clapstate"))
+                .expect("the Drum Kit's state file");
+            let state = std::fs::read(state_file).unwrap();
+            let relative = format!("samples/{}", file_name.to_string_lossy());
+            let holds = |needle: &[u8]| state.windows(needle.len()).any(|w| w == needle);
+            assert!(
+                holds(relative.as_bytes()),
+                "names the copy relative to the project"
+            );
+            assert!(
+                !holds(outside.to_string_lossy().as_bytes()),
+                "no longer names the original"
+            );
+
+            // The pad still names the original, which is now gone: the copy
+            // stands in for it, kept by a cleanup and named by a second save.
+            std::fs::remove_file(&outside).unwrap();
+            assert_eq!(app.cleanup_unused_samples(), 0);
+            assert!(copy.is_file());
+            assert_eq!(app.save_project().expect("save again"), None);
+
+            let moved = empty_dir("drumkit_moved");
+            copy_dir(&dir, &moved);
+            std::fs::remove_dir_all(&dir).unwrap();
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(moved.clone()).expect("open");
+            let msg = reopened.status_message.as_deref().unwrap_or_default();
+            assert!(!msg.contains("not found"), "{msg:?}");
+            let names = reopened.tracks[0].track.note_names_cached();
+            assert_eq!(
+                crate::midi_clip::note_name_override(36, &names),
+                outside.file_stem().map(|s| s.to_string_lossy()).as_deref()
+            );
+            assert!(pad_energy(&reopened, 0, 36) > 1.0, "pad 1 plays its sample");
+            assert_eq!(pad_energy(&reopened, 0, 38), 0.0, "pad 3 holds nothing");
+
+            assert_eq!(reopened.cleanup_unused_samples(), 0);
+            assert!(moved.join("samples").join(file_name).is_file());
+            assert_eq!(reopened.save_project().expect("save again"), None);
+            std::fs::remove_dir_all(&moved).ok();
         });
     }
 }

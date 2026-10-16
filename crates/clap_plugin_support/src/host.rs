@@ -1,7 +1,7 @@
 //! Calls a plugin makes into its host, null-safe (a unit test's plugin
 //! has no host).
 
-use clap_abi::ClapHost;
+use clap_abi::{ClapHost, ClapHostStatePaths, CLAP_EXT_STATE_PATHS};
 use std::ffi::c_char;
 
 /// Asks the host to call the plugin's `on_main_thread` soon
@@ -32,6 +32,61 @@ pub unsafe fn host_extension<T>(host: *const ClapHost, id: &[u8]) -> Option<&'st
     }
     let ext = ((*host).get_extension)(host, id.as_ptr() as *const c_char) as *const T;
     ext.as_ref()
+}
+
+/// One of `ClapHostStatePaths`' two calls.
+type MapPath = unsafe extern "C" fn(*const ClapHost, *const u8, u32, *mut u8, u32) -> u32;
+
+/// The longest mapped path taken from a host: far above any real one.
+const MAX_MAPPED_PATH: usize = 1 << 20;
+
+/// What the host's `com.slimphonic.state-paths` call `pick` makes of `path`; `path` itself
+/// without a host, without the extension, or when the host leaves it as it is.
+///
+/// # Safety
+/// As for [`request_callback`].
+unsafe fn map_state_path(
+    host: *const ClapHost,
+    path: &str,
+    pick: fn(&ClapHostStatePaths) -> MapPath,
+) -> String {
+    let Some(ext) = host_extension::<ClapHostStatePaths>(host, CLAP_EXT_STATE_PATHS) else {
+        return path.to_string();
+    };
+    let Ok(len) = u32::try_from(path.len()) else {
+        return path.to_string();
+    };
+    let call = pick(ext);
+    let mut out = vec![0u8; 1024];
+    let mut n = call(host, path.as_ptr(), len, out.as_mut_ptr(), out.len() as u32) as usize;
+    if n > out.len() && n <= MAX_MAPPED_PATH {
+        out = vec![0u8; n];
+        n = call(host, path.as_ptr(), len, out.as_mut_ptr(), out.len() as u32) as usize;
+    }
+    if n == 0 || n > out.len() {
+        return path.to_string();
+    }
+    out.truncate(n);
+    String::from_utf8(out).unwrap_or_else(|_| path.to_string())
+}
+
+/// From inside `clap.state` save: the path to store for the file at `path` (the host may
+/// copy the file into its project and name the copy). `path` itself without a host that
+/// offers `com.slimphonic.state-paths`.
+///
+/// # Safety
+/// As for [`request_callback`]; main thread.
+pub unsafe fn abstract_state_path(host: *const ClapHost, path: &str) -> String {
+    map_state_path(host, path, |ext| ext.abstract_path)
+}
+
+/// From inside `clap.state` load: the file a stored path names. `stored` itself without a
+/// host that offers `com.slimphonic.state-paths`.
+///
+/// # Safety
+/// As for [`request_callback`]; main thread.
+pub unsafe fn absolute_state_path(host: *const ClapHost, stored: &str) -> String {
+    map_state_path(host, stored, |ext| ext.absolute_path)
 }
 
 #[cfg(test)]
@@ -87,6 +142,68 @@ mod tests {
             let latency = host_extension::<ClapHostLatency>(&host, CLAP_EXT_LATENCY);
             assert!(std::ptr::eq(latency.unwrap(), &LATENCY));
             assert!(host_extension::<ClapHostLatency>(&host, b"clap.nope\0").is_none());
+        }
+    }
+
+    /// Maps "kick.wav" to a name longer than the first buffer, "/x/" to "rel", anything
+    /// else to nothing.
+    unsafe extern "C" fn map(
+        _: *const ClapHost,
+        path: *const u8,
+        len: u32,
+        out: *mut u8,
+        capacity: u32,
+    ) -> u32 {
+        let path = std::str::from_utf8(std::slice::from_raw_parts(path, len as usize)).unwrap();
+        let answer = match path {
+            "kick.wav" => format!("samples/{}.wav", "k".repeat(2000)),
+            "/x/" => "rel".to_string(),
+            _ => return 0,
+        };
+        let n = answer.len().min(capacity as usize);
+        std::ptr::copy_nonoverlapping(answer.as_ptr(), out, n);
+        answer.len() as u32
+    }
+    static STATE_PATHS: ClapHostStatePaths = ClapHostStatePaths {
+        abstract_path: map,
+        absolute_path: map,
+    };
+    unsafe extern "C" fn paths_extension(_: *const ClapHost, id: *const c_char) -> *const c_void {
+        if CStr::from_ptr(id).to_bytes_with_nul() == CLAP_EXT_STATE_PATHS {
+            &STATE_PATHS as *const ClapHostStatePaths as *const c_void
+        } else {
+            std::ptr::null()
+        }
+    }
+
+    /// Without the extension a path stays as it is; with it, the host's answer, however
+    /// long, or the path when the host leaves it.
+    #[test]
+    fn state_paths_map_through_the_host_or_stay() {
+        unsafe {
+            assert_eq!(
+                abstract_state_path(std::ptr::null(), "kick.wav"),
+                "kick.wav"
+            );
+        }
+        let host = ClapHost {
+            clap_version: CLAP_VERSION,
+            host_data: std::ptr::null_mut(),
+            name: std::ptr::null(),
+            vendor: std::ptr::null(),
+            url: std::ptr::null(),
+            version: std::ptr::null(),
+            get_extension: paths_extension,
+            request_restart: noop,
+            request_process: noop,
+            request_callback: noop,
+        };
+        unsafe {
+            let long = abstract_state_path(&host, "kick.wav");
+            assert_eq!(long.len(), "samples/.wav".len() + 2000);
+            assert!(long.starts_with("samples/kkk"));
+            assert_eq!(absolute_state_path(&host, "/x/"), "rel");
+            assert_eq!(absolute_state_path(&host, "other.wav"), "other.wav");
         }
     }
 }

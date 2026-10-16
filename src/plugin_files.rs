@@ -1,0 +1,341 @@
+//! The files a plugin's saved state names (a Drum Kit pad's sample), mapped between where
+//! they are and the project folder, whatever the format. While a project saves, every file
+//! a state names from outside the project is copied into its `samples/` (the mechanism the
+//! Sampler's and the sample clips' files use, `project::copy_into_samples`) and the state
+//! names the copy relative to the project; while a project opens, a relative name becomes
+//! the file inside that project again, wherever the folder now is. A missing file is a
+//! warning, never a failed save: the state keeps the path it had.
+//!
+//! The mapping is asked for from inside the plugin's own state save or load (only the plugin
+//! can read its state), so it is a scope rather than an argument: `ProjectFiles::run` makes
+//! one active on the main thread for the length of a project save, open or file listing,
+//! and a format's host callback calls `abstract_path`/`absolute_path` from inside it. CLAP
+//! reaches it through this host's `com.slimphonic.state-paths` extension (the bundled Drum
+//! Kit); LV2's `state:mapPath` feature is the same pair. Outside a scope (an undo snapshot, a
+//! preset) both answer "as is", so a state keeps absolute paths.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
+
+use crate::load_safety::LoadWarnings;
+
+/// What the active scope does with a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// A project save: copy in, name relative to the project.
+    Save,
+    /// A project open: a relative name back to a path.
+    Open,
+    /// Only record every file a state names (what a samples cleanup keeps).
+    List,
+}
+
+/// One project save, open or listing: the project folder, what the mapping did, and what it
+/// could not do.
+pub(crate) struct ProjectFiles {
+    dir: PathBuf,
+    mode: Mode,
+    /// A file already answered, so one named by several states is copied once.
+    mapped: RefCell<HashMap<PathBuf, Option<String>>>,
+    /// Every file a state named, as a path (inside the project once a save copied it).
+    named: RefCell<BTreeSet<PathBuf>>,
+    /// Each outside file a save copied in, and its copy, this session: a plugin keeps playing
+    /// what it loaded from the original, so a later save or listing finds the copy through
+    /// this even once the original is gone.
+    copies: RefCell<FileCopies>,
+    warnings: RefCell<LoadWarnings>,
+}
+
+/// An outside file a project save copied in, to its copy.
+pub(crate) type FileCopies = HashMap<PathBuf, PathBuf>;
+
+thread_local! {
+    /// The scope a plugin's state callback reaches, on the thread running it.
+    static ACTIVE: RefCell<Option<Rc<ProjectFiles>>> = const { RefCell::new(None) };
+}
+
+/// Puts back the scope that was active before, also on a panic.
+struct Restore(Option<Rc<ProjectFiles>>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        ACTIVE.with(|active| *active.borrow_mut() = previous);
+    }
+}
+
+impl ProjectFiles {
+    fn new(dir: &Path, mode: Mode, copies: FileCopies) -> Rc<Self> {
+        Rc::new(ProjectFiles {
+            dir: dir.to_path_buf(),
+            mode,
+            mapped: RefCell::default(),
+            named: RefCell::default(),
+            copies: RefCell::new(copies),
+            warnings: RefCell::default(),
+        })
+    }
+
+    /// A save into `dir`, knowing what earlier saves copied (`copies`).
+    pub(crate) fn saving(dir: &Path, copies: FileCopies) -> Rc<Self> {
+        Self::new(dir, Mode::Save, copies)
+    }
+
+    /// An open of the project in `dir`.
+    pub(crate) fn opening(dir: &Path) -> Rc<Self> {
+        Self::new(dir, Mode::Open, FileCopies::new())
+    }
+
+    /// A listing of the files states name, changing nothing; a file an earlier save copied
+    /// in (`copies`) is listed as its copy.
+    pub(crate) fn listing(dir: &Path, copies: FileCopies) -> Rc<Self> {
+        Self::new(dir, Mode::List, copies)
+    }
+
+    /// What every save so far copied in, this one included.
+    pub(crate) fn copies(&self) -> FileCopies {
+        self.copies.borrow().clone()
+    }
+
+    /// Runs `f` with this scope active on this thread.
+    pub(crate) fn run<R>(self: &Rc<Self>, f: impl FnOnce() -> R) -> R {
+        let previous = ACTIVE.with(|active| active.borrow_mut().replace(self.clone()));
+        let _restore = Restore(previous);
+        f()
+    }
+
+    /// What the mapping could not do (a missing file, a failed copy).
+    pub(crate) fn take_warnings(&self) -> LoadWarnings {
+        std::mem::take(&mut self.warnings.borrow_mut())
+    }
+
+    /// Every file a state named during the scope.
+    pub(crate) fn named_files(&self) -> BTreeSet<PathBuf> {
+        self.named.borrow().clone()
+    }
+
+    fn abstract_path(&self, file: &str) -> Option<String> {
+        let path = Path::new(file);
+        if file.is_empty() || !path.is_absolute() {
+            return None;
+        }
+        match self.mode {
+            Mode::Open => None,
+            Mode::List => {
+                let listed = self.copies.borrow().get(path).cloned();
+                self.named
+                    .borrow_mut()
+                    .insert(listed.unwrap_or_else(|| path.to_path_buf()));
+                None
+            }
+            Mode::Save => {
+                if let Some(answer) = self.mapped.borrow().get(path) {
+                    return answer.clone();
+                }
+                // The original gone, an earlier copy stands in for it.
+                let earlier = self.copies.borrow().get(path).cloned();
+                let source = match earlier {
+                    Some(copy) if !path.is_file() && copy.is_file() => copy,
+                    _ => path.to_path_buf(),
+                };
+                let answer = self.copy_in(&source);
+                if answer.is_some() && !path.starts_with(&self.dir) {
+                    self.copies
+                        .borrow_mut()
+                        .insert(path.to_path_buf(), self.dir.join(answer.as_deref()?));
+                }
+                self.mapped
+                    .borrow_mut()
+                    .insert(path.to_path_buf(), answer.clone());
+                answer
+            }
+        }
+    }
+
+    /// `path` inside the project, copied there when outside it, as the project-relative name
+    /// a state stores; `None` (keep the path) when an outside file is missing or the copy
+    /// failed. A file inside the project keeps its relative name even while missing.
+    fn copy_in(&self, path: &Path) -> Option<String> {
+        if !path.is_file() {
+            self.warnings.borrow_mut().push(format!(
+                "{}: not found, so its plugin keeps the path without the file",
+                path.display()
+            ));
+        }
+        let inside = if path.starts_with(&self.dir) {
+            path.to_path_buf()
+        } else if !path.is_file() {
+            return None;
+        } else {
+            match crate::project::copy_into_samples(&self.dir, path) {
+                Ok(copy) => copy,
+                Err(e) => {
+                    self.warnings.borrow_mut().push(format!(
+                        "{}: could not be copied into the project ({e}); its plugin keeps the path",
+                        path.display()
+                    ));
+                    return None;
+                }
+            }
+        };
+        let relative = crate::project::relative_to(&self.dir, &inside);
+        self.named.borrow_mut().insert(inside);
+        Some(relative)
+    }
+
+    fn absolute_path(&self, stored: &str) -> Option<String> {
+        let path = Path::new(stored);
+        // Only a name a save wrote: plain components inside the project folder.
+        let inside_project = path.components().all(|c| matches!(c, Component::Normal(_)));
+        if self.mode != Mode::Open || stored.is_empty() || !inside_project {
+            return None;
+        }
+        Some(self.dir.join(path).to_string_lossy().into_owned())
+    }
+}
+
+fn active() -> Option<Rc<ProjectFiles>> {
+    ACTIVE.with(|active| active.borrow().clone())
+}
+
+/// The path a state being saved stores for `file`; `None` to store `file` as it is (no
+/// project save active, a relative path, a missing file).
+pub(crate) fn abstract_path(file: &str) -> Option<String> {
+    active()?.abstract_path(file)
+}
+
+/// The file a stored path names while a project opens; `None` to use it as stored (no
+/// project open active, an absolute path).
+pub(crate) fn absolute_path(stored: &str) -> Option<String> {
+    active()?.absolute_path(stored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic_plugin_files_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn outside_a_scope_every_path_stays_as_it_is() {
+        assert_eq!(abstract_path("/tmp/x.wav"), None);
+        assert_eq!(absolute_path("samples/x.wav"), None);
+    }
+
+    /// A save copies an outside file in once and names it relative to the project; a file
+    /// already inside is only named; a missing one is a warning. An open turns the name back
+    /// into the file in its own folder.
+    #[test]
+    fn a_save_copies_in_and_an_open_maps_back() {
+        let (outside, project, moved) = (temp_dir("out"), temp_dir("proj"), temp_dir("moved"));
+        let kick = outside.join("kick.wav");
+        std::fs::write(&kick, b"kick").unwrap();
+        let kick_str = kick.to_string_lossy().into_owned();
+        let missing = outside.join("gone.wav").to_string_lossy().into_owned();
+
+        let lost = project
+            .join("samples/lost.wav")
+            .to_string_lossy()
+            .into_owned();
+        let save = ProjectFiles::saving(&project, FileCopies::new());
+        let (first, again, gone, relative, lost_inside) = save.run(|| {
+            (
+                abstract_path(&kick_str),
+                abstract_path(&kick_str),
+                abstract_path(&missing),
+                abstract_path("samples/kick.wav"),
+                abstract_path(&lost),
+            )
+        });
+        assert_eq!(first.as_deref(), Some("samples/kick.wav"));
+        assert_eq!(again, first);
+        assert_eq!(gone, None);
+        assert_eq!(relative, None);
+        assert_eq!(lost_inside.as_deref(), Some("samples/lost.wav"));
+        assert_eq!(
+            std::fs::read(project.join("samples/kick.wav")).unwrap(),
+            b"kick"
+        );
+        assert_eq!(
+            save.named_files().into_iter().collect::<Vec<_>>(),
+            [
+                project.join("samples/kick.wav"),
+                project.join("samples/lost.wav")
+            ]
+        );
+        let message = save.take_warnings().into_status_message("Saved").unwrap();
+        assert!(
+            message.contains("gone.wav: not found") && message.contains("lost.wav: not found"),
+            "{message}"
+        );
+        assert_eq!(abstract_path(&kick_str), None, "the scope ended");
+
+        let open = ProjectFiles::opening(&moved);
+        let (mapped, absolute, escaping) = open.run(|| {
+            (
+                absolute_path("samples/kick.wav"),
+                absolute_path(&kick_str),
+                absolute_path("../elsewhere.wav"),
+            )
+        });
+        assert_eq!(
+            mapped,
+            Some(
+                moved
+                    .join("samples/kick.wav")
+                    .to_string_lossy()
+                    .into_owned()
+            )
+        );
+        assert_eq!((absolute, escaping), (None, None));
+
+        // Unknown to a listing, the original is listed; known, its copy.
+        let list = ProjectFiles::listing(&project, FileCopies::new());
+        list.run(|| abstract_path(&kick_str));
+        assert_eq!(list.named_files().iter().collect::<Vec<_>>(), [&kick]);
+        let copies = save.copies();
+        assert_eq!(copies.get(&kick), Some(&project.join("samples/kick.wav")));
+        let list = ProjectFiles::listing(&project, copies.clone());
+        list.run(|| abstract_path(&kick_str));
+        assert_eq!(
+            list.named_files().into_iter().collect::<Vec<_>>(),
+            [project.join("samples/kick.wav")]
+        );
+
+        // The original gone, a later save names the earlier copy without a warning, and a
+        // save elsewhere copies that copy in.
+        std::fs::remove_file(&kick).unwrap();
+        let resave = ProjectFiles::saving(&project, copies.clone());
+        assert_eq!(
+            resave.run(|| abstract_path(&kick_str)).as_deref(),
+            Some("samples/kick.wav")
+        );
+        assert!(resave.take_warnings().into_status_message("x").is_none());
+        let save_as = ProjectFiles::saving(&moved, copies);
+        assert_eq!(
+            save_as.run(|| abstract_path(&kick_str)).as_deref(),
+            Some("samples/kick.wav")
+        );
+        assert_eq!(
+            std::fs::read(moved.join("samples/kick.wav")).unwrap(),
+            b"kick"
+        );
+        assert_eq!(
+            save_as.copies().get(&kick),
+            Some(&moved.join("samples/kick.wav"))
+        );
+        for dir in [outside, project, moved] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
