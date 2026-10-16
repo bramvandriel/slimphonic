@@ -4711,14 +4711,16 @@ mod central_panel_smoke_tests {
         }
     }
 
-    /// An Instrument track whose plugin implements `clap.voice-info` (the
-    /// Sampler: Polyphony 64 of 128 allocated) opens its name-button menu
-    /// with the voices line; one without it (the Triadic Synth) doesn't.
+    /// An Instrument track whose plugin implements `clap.voice-info` opens
+    /// its name-button menu with the voices line (the Sampler: Polyphony
+    /// 64 of 128 allocated; the Triadic Synth: Voices 16 of 16); a track
+    /// with no plugin (a Bus) doesn't.
     #[test]
     fn instrument_menu_opens_with_the_voices_line_only_with_voice_info() {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let sampler = app.add_track(InstrumentKind::Sampler);
         let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let bus = app.add_track(InstrumentKind::Bus);
         if app.tracks[sampler]
             .track
             .with_clap_main_thread(|_| ())
@@ -4731,7 +4733,11 @@ mod central_panel_smoke_tests {
             track_voices_line(&app.tracks[sampler]).map(|(label, _)| label),
             Some("voices 64/128".to_string())
         );
-        assert_eq!(track_voices_line(&app.tracks[synth]), None);
+        assert_eq!(
+            track_voices_line(&app.tracks[synth]).map(|(label, _)| label),
+            Some("16 voices".to_string())
+        );
+        assert_eq!(track_voices_line(&app.tracks[bus]), None);
 
         let sampler_name = truncate_label(&app.tracks[sampler].name, NAME_MAX_CHARS);
         assert_eq!(
@@ -4739,7 +4745,12 @@ mod central_panel_smoke_tests {
             ["voices 64/128", "Change color"]
         );
         let synth_name = truncate_label(&app.tracks[synth].name, NAME_MAX_CHARS);
-        assert_eq!(name_menu_head(&mut app, &synth_name), ["Change color"]);
+        assert_eq!(
+            name_menu_head(&mut app, &synth_name),
+            ["16 voices", "Change color"]
+        );
+        let bus_name = truncate_label(&app.tracks[bus].name, NAME_MAX_CHARS);
+        assert_eq!(name_menu_head(&mut app, &bus_name), ["Change color"]);
     }
 
     /// Every track kind offers "Change color"; a track whose colour isn't

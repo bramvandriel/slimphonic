@@ -6,11 +6,24 @@
 //! FM/AM/RM); one 2-pole SVF
 //! per voice (LP/HP/BP) with keytracking and a per-voice cutoff fade
 //! in/out; one free-running LFO (vibrato, filter, tremolo); an AHDSR
-//! with tension; 16 voices, stealing voice 0 when all are busy. Raw MIDI
+//! with tension. Raw MIDI
 //! pitch bend (±2 semitones) and mod wheel (CC 1, optionally scaling each
 //! cross-mod Amount) arrive as `CLAP_EVENT_MIDI`. No `clap.state`: the
 //! host saves the params. No native GUI; `ui/triadic_synth_ui.rs` draws
 //! the panel.
+//!
+//! Voices: the Voices param (1..16) caps how many sound at once. A note
+//! past the cap steals one: the quietest released voice, else the oldest
+//! held one. The stolen voice fades out over `STEAL_FADE_SECS` in its own
+//! slot while the new note starts on its frame in another (there are
+//! twice as many slots as voices, so a fade always has room), so a steal
+//! never clicks. Lowering Voices fades out the excess the same way. A
+//! key struck again while its previous note is still held fades that
+//! note out (one held voice per key: CLAP's note-off here is by key, so
+//! two held voices on a key could only ever be released together); a
+//! released note on that key rings on like any other release.
+//! `clap.voice-info` reports Voices out of a capacity of 16 and tells the
+//! host when it changes.
 //!
 //! Events land on their own frame: `process` renders up to each one.
 //!
@@ -56,12 +69,13 @@ mod dsp;
 use chaos_osc::{AnyChaos, Calibrations, ChaosOsc, Kind};
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    does_nothing, host_extension, request_callback, returns_true, write_c_string, Instance,
+    ParamSpec, PluginInfo, PluginParams,
 };
 use dsp::{pan_gains, pow2, CutoffFade, FadeSettings, NoiseSlope, NoiseState, Shape, Skew};
-use envelope::{AdsrParams, Envelope};
+use envelope::{AdsrParams, Envelope, Stage};
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use xorshift::XorShift64Star;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -69,7 +83,14 @@ use xorshift::XorShift64Star;
 #[global_allocator]
 static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::CountingAllocator;
 
+/// The Voices param's maximum: what `clap.voice-info` calls the capacity.
 const MAX_VOICES: usize = 16;
+/// Voice slots: every voice that may sound plus room for as many fading
+/// out after a steal, so a steal never has to wait for a slot.
+const VOICE_SLOTS: usize = 2 * MAX_VOICES;
+/// A stolen voice's fade-out: long enough not to click at any pitch, short
+/// enough that the cap holds almost at once.
+const STEAL_FADE_SECS: f64 = 0.003;
 const NUM_OSC: usize = 3;
 /// Matches Unison Voices' max, so no param value can index past it.
 const MAX_UNISON: usize = 7;
@@ -182,7 +203,9 @@ const PARAM_LFO_AMP_DEPTH: usize = 43;
 /// Freedom per oscillator: the chaos generators' tuning, the basic five's
 /// skew, Noise's spectral slope (white, pink at 0.5, brown at 1).
 const PARAM_OSC1_FREEDOM: usize = 44;
-const PARAM_COUNT: usize = 47;
+/// How many voices may sound at once (see the top of this file).
+const PARAM_VOICES: usize = 47;
+const PARAM_COUNT: usize = 48;
 
 const fn osc_wave(o: usize) -> usize {
     PARAM_OSC1_WAVE + 2 * o
@@ -292,11 +315,97 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Osc 1 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::new("Osc 2 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::new("Osc 3 Freedom", 0.0, 1.0, 0.0),
+    ParamSpec::new("Voices", 1.0, MAX_VOICES as f64, MAX_VOICES as f64).stepped(),
 ];
 
-/// What every thread touches: each param's `f64` bits.
+/// What every thread touches: each param's `f64` bits, and what
+/// `clap.voice-info` needs to tell the host about a Voices change.
 struct Shared {
     params: [AtomicU64; PARAM_COUNT],
+    /// The host, for `request_callback` and its `clap.voice-info`.
+    host: AtomicPtr<ClapHost>,
+    /// The host's `clap.voice-info`, looked up in `init`; null if it has
+    /// none.
+    host_voice_info: AtomicPtr<ClapHostVoiceInfo>,
+    /// The voice count the host last got, from `get` or `changed`.
+    reported_voice_count: AtomicU32,
+    /// A callback is requested to report a Voices change, so `process`
+    /// doesn't ask again every block until it runs.
+    voice_info_callback_pending: AtomicBool,
+}
+
+impl Shared {
+    /// The Voices param as a voice count, 1..=16 (a NaN gives 1).
+    fn voice_limit(&self) -> usize {
+        voice_limit(f64::from_bits(
+            self.params[PARAM_VOICES].load(Ordering::Relaxed),
+        ))
+    }
+
+    /// Looks up the host's `clap.voice-info`. Main thread, from `init`.
+    fn query_host_voice_info(&self) {
+        // SAFETY: the host outlives the plugin; `get_extension` may be
+        // called from `init` on.
+        let ext = unsafe {
+            host_extension::<ClapHostVoiceInfo>(
+                self.host.load(Ordering::Relaxed),
+                CLAP_EXT_VOICE_INFO,
+            )
+        };
+        self.host_voice_info.store(
+            ext.map_or(std::ptr::null_mut(), |ext| {
+                ext as *const ClapHostVoiceInfo as *mut ClapHostVoiceInfo
+            }),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// What `clap.voice-info.get` answers: Voices out of `MAX_VOICES`.
+    /// Notes are matched by key, not note id, so no overlapping notes.
+    fn voice_info(&self) -> ClapVoiceInfo {
+        ClapVoiceInfo {
+            voice_count: self.voice_limit() as u32,
+            voice_capacity: MAX_VOICES as u32,
+            flags: 0,
+        }
+    }
+
+    /// Any thread: if Voices no longer matches what the host was told,
+    /// asks for `on_main_thread` (once) to tell it. `changed` itself is
+    /// `[main-thread]`.
+    fn request_voice_info_report(&self) {
+        let count = self.voice_limit() as u32;
+        if count != self.reported_voice_count.load(Ordering::Relaxed)
+            && !self
+                .voice_info_callback_pending
+                .swap(true, Ordering::AcqRel)
+        {
+            // SAFETY: the host outlives the plugin; `[thread-safe]`.
+            unsafe { request_callback(self.host.load(Ordering::Relaxed)) };
+        }
+    }
+
+    /// Main thread: calls the host's `changed` if Voices moved since the
+    /// host last heard.
+    fn report_voice_info(&self) {
+        self.voice_info_callback_pending
+            .store(false, Ordering::Release);
+        let count = self.voice_limit() as u32;
+        if self.reported_voice_count.swap(count, Ordering::Relaxed) == count {
+            return;
+        }
+        let ext = self.host_voice_info.load(Ordering::Relaxed);
+        if !ext.is_null() {
+            // SAFETY: from the host's `get_extension`, alive as long as
+            // the host; this is the main thread.
+            unsafe { ((*ext).changed)(self.host.load(Ordering::Relaxed)) };
+        }
+    }
+}
+
+/// The Voices param's value as a voice count, 1..=`MAX_VOICES`.
+fn voice_limit(value: f64) -> usize {
+    (value.round() as i64).clamp(1, MAX_VOICES as i64) as usize
 }
 
 impl PluginParams for Shared {
@@ -317,12 +426,24 @@ impl PluginParams for Shared {
             p.store(value.to_bits(), Ordering::Relaxed);
         }
     }
+
+    /// `flush` may run on the audio thread, so a Voices change is reported
+    /// from `on_main_thread`.
+    fn after_flush_or_load(&self) {
+        self.request_voice_info_report();
+    }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Voice {
     note: u8,
     velocity: f32,
+    /// Its note-on's place in `AudioState::notes_started`: the lower, the
+    /// older.
+    age: u64,
+    /// Frames of its steal fade-out left (`steal_frames` long); 0 while
+    /// it isn't being stolen.
+    steal_left: u32,
     /// Per oscillator, per unison voice, in cycles (not wrapped).
     phases: [[f64; MAX_UNISON]; NUM_OSC],
     /// Per target oscillator and unison voice, the phases of its own
@@ -343,13 +464,28 @@ struct Voice {
     filter: [dsp::Svf; 2],
 }
 
+impl Voice {
+    /// Counts against the Voices cap: sounding and not being stolen.
+    fn is_sounding(&self) -> bool {
+        !self.env.is_idle() && self.steal_left == 0
+    }
+
+    /// How loud it is now, for picking the quietest released voice.
+    fn loudness(&self) -> f32 {
+        self.env.level() * self.velocity
+    }
+}
+
 /// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     sample_rate: f64,
     /// This block's param values, copied from `Shared` at its start and
     /// updated by its own param events in order.
     p: [f64; PARAM_COUNT],
-    voices: [Voice; MAX_VOICES],
+    /// The voice slots (see `VOICE_SLOTS`).
+    voices: [Voice; VOICE_SLOTS],
+    /// Note-ons so far, each voice's `age`; restarted by `reset`.
+    notes_started: u64,
     /// The one LFO's phase (0..1): free-running, shared by every voice.
     lfo_phase: f64,
     /// The LFO's value per frame of the current block.
@@ -381,7 +517,8 @@ impl AudioState {
         Self {
             sample_rate: 0.0,
             p: std::array::from_fn(|i| PARAM_SPECS[i].default),
-            voices: [Voice::default(); MAX_VOICES],
+            voices: [Voice::default(); VOICE_SLOTS],
+            notes_started: 0,
             lfo_phase: 0.0,
             lfo_buf: vec![0.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             vibrato_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
@@ -417,21 +554,106 @@ impl AudioState {
         }
     }
 
+    fn sample_rate_or_default(&self) -> f64 {
+        if self.sample_rate > 0.0 {
+            self.sample_rate
+        } else {
+            44_100.0
+        }
+    }
+
+    /// A steal's fade-out in frames, at least one.
+    fn steal_frames(&self) -> u32 {
+        (STEAL_FADE_SECS * self.sample_rate_or_default())
+            .round()
+            .max(1.0) as u32
+    }
+
+    /// Voices that count against the Voices cap: sounding and not being
+    /// stolen.
+    fn sounding(&self) -> usize {
+        self.voices.iter().filter(|v| v.is_sounding()).count()
+    }
+
+    /// Which sounding voice a steal takes: the quietest released one (the
+    /// older on a tie), else the oldest held one.
+    fn steal_candidate(&self) -> Option<usize> {
+        let sounding = || {
+            self.voices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.is_sounding())
+        };
+        let released = sounding()
+            .filter(|(_, v)| v.env.stage() == Stage::Release)
+            .min_by(|(_, a), (_, b)| {
+                a.loudness()
+                    .total_cmp(&b.loudness())
+                    .then(a.age.cmp(&b.age))
+            });
+        released
+            .or_else(|| sounding().min_by_key(|(_, v)| v.age))
+            .map(|(i, _)| i)
+    }
+
+    /// Starts voice `idx`'s steal fade-out.
+    fn steal(&mut self, idx: usize) {
+        let frames = self.steal_frames();
+        self.voices[idx].steal_left = frames;
+    }
+
+    /// Steals until at most `limit` voices sound.
+    fn steal_down_to(&mut self, limit: usize) {
+        let mut sounding = self.sounding();
+        while sounding > limit {
+            match self.steal_candidate() {
+                Some(idx) => self.steal(idx),
+                None => break,
+            }
+            sounding -= 1;
+        }
+    }
+
+    /// Holds the Voices cap after it was lowered.
+    fn enforce_voice_limit(&mut self) {
+        self.steal_down_to(voice_limit(self.p[PARAM_VOICES]));
+    }
+
     fn note_on(&mut self, key: i16, velocity: f64) {
         let fade_from = dsp::fade_target_hz(
             self.p[PARAM_FILTER_CUTOFF],
             self.p[PARAM_FILTER_FADE_IN_SEMITONES],
         );
+        // One held voice per key (see the top of this file).
+        for idx in 0..VOICE_SLOTS {
+            let v = &self.voices[idx];
+            if v.is_sounding() && v.note == key as u8 && v.env.stage() != Stage::Release {
+                self.steal(idx);
+            }
+        }
+        // Room for this note under the cap.
+        self.steal_down_to(voice_limit(self.p[PARAM_VOICES]) - 1);
+        // The first free slot; with every slot busy (more steals than the
+        // spare slots within one fade), the fade nearest its end is cut.
         let idx = self
             .voices
             .iter()
             .position(|v| v.env.is_idle())
+            .or_else(|| {
+                (0..VOICE_SLOTS)
+                    .filter(|&i| self.voices[i].steal_left > 0)
+                    .min_by_key(|&i| self.voices[i].steal_left)
+            })
             .unwrap_or(0);
+        self.notes_started += 1;
+        let age = self.notes_started;
         let ratio: [f64; NUM_OSC] = std::array::from_fn(|o| self.osc_ratio(o));
         let stacked: [bool; NUM_OSC] = std::array::from_fn(|o| self.unison_count(o) > 1);
         let voice = &mut self.voices[idx];
         voice.note = key as u8;
         voice.velocity = velocity as f32;
+        voice.age = age;
+        voice.steal_left = 0;
         // A lone voice starts at phase 0 (silent, click-free); every voice
         // of a stack starts at random. Voices past the count get a random
         // phase too, in case Voices is raised during the note.
@@ -458,7 +680,7 @@ impl AudioState {
     fn note_off(&mut self, key: i16) {
         let fade = self.fade_settings();
         for voice in &mut self.voices {
-            if voice.note == key as u8 && !voice.env.is_idle() {
+            if voice.note == key as u8 && voice.is_sounding() {
                 voice.env.release();
                 // From wherever the cutoff is now, mid-fade-in or not.
                 voice.fade.release(&fade);
@@ -483,7 +705,8 @@ impl AudioState {
     /// on Stop, and the next Play must sound the same every time, with no
     /// leftover pitch bend, mod wheel or LFO position.
     fn reset(&mut self) {
-        self.voices = [Voice::default(); MAX_VOICES];
+        self.voices = [Voice::default(); VOICE_SLOTS];
+        self.notes_started = 0;
         self.lfo_phase = 0.0;
         self.pitch_bend = 0.0;
         self.mod_wheel = 0.0;
@@ -513,12 +736,9 @@ impl AudioState {
             release_tension: p[PARAM_RELEASE_TENSION] as f32,
         };
         let fade = self.fade_settings();
-        let sr = if self.sample_rate > 0.0 {
-            self.sample_rate
-        } else {
-            44_100.0
-        };
+        let sr = self.sample_rate_or_default();
         let dt = 1.0f32 / sr as f32;
+        let steal_frames = self.steal_frames() as f32;
 
         // Advanced once per output frame here, not per voice, or it would
         // run faster with every voice sounding.
@@ -809,8 +1029,23 @@ impl AudioState {
                 let lfo_unipolar = lfo_value * 0.5 + 0.5;
                 let amp_mod = (1.0 - lfo_amp_depth_frac * (1.0 - lfo_unipolar)) as f32;
 
-                out_l[f] += sample_l * level * voice.velocity * amp_mod;
-                out_r[f] += sample_r * level * voice.velocity * amp_mod;
+                let mut voice_l = sample_l * level * voice.velocity * amp_mod;
+                let mut voice_r = sample_r * level * voice.velocity * amp_mod;
+                if voice.steal_left > 0 {
+                    // Linear to silence; the last frame is 1/n, then idle.
+                    let fade = (voice.steal_left as f32 / steal_frames).min(1.0);
+                    voice_l *= fade;
+                    voice_r *= fade;
+                    voice.steal_left -= 1;
+                    if voice.steal_left == 0 {
+                        voice.env = Envelope::default();
+                    }
+                }
+                out_l[f] += voice_l;
+                out_r[f] += voice_r;
+            }
+            if voice.env.is_idle() {
+                voice.steal_left = 0;
             }
         }
 
@@ -894,7 +1129,14 @@ type Plugin = Instance<Shared, AudioState>;
 
 fn new_instance(host: *const ClapHost) -> Plugin {
     let params = std::array::from_fn(|i| AtomicU64::new(PARAM_SPECS[i].default.to_bits()));
-    Instance::new(host, Shared { params }, AudioState::new())
+    let shared = Shared {
+        params,
+        host: AtomicPtr::new(host as *mut ClapHost),
+        host_voice_info: AtomicPtr::new(std::ptr::null_mut()),
+        reported_voice_count: AtomicU32::new(voice_limit(PARAM_SPECS[PARAM_VOICES].default) as u32),
+        voice_info_callback_pending: AtomicBool::new(false),
+    };
+    Instance::new(host, shared, AudioState::new())
 }
 
 // clap_plugin
@@ -903,7 +1145,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
     ClapPlugin {
         desc,
         plugin_data: new_instance(host).into_plugin_data(),
-        init: returns_true,
+        init: plugin_init,
         destroy: Plugin::destroy,
         activate: plugin_activate,
         deactivate: does_nothing,
@@ -912,8 +1154,20 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         reset: plugin_reset,
         process: plugin_process,
         get_extension: plugin_get_extension,
-        on_main_thread: does_nothing,
+        on_main_thread: plugin_on_main_thread,
     }
+}
+
+unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
+    clap_abi::ffi_guard(false, || {
+        Plugin::shared_of(plugin).query_host_voice_info();
+        true
+    })
+}
+
+/// Reports a Voices change (see `Shared::request_voice_info_report`).
+unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || Plugin::shared_of(plugin).report_voice_info())
 }
 
 unsafe extern "C" fn plugin_activate(
@@ -955,6 +1209,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         for (value, param) in inst.p.iter_mut().zip(&shared.params) {
             *value = f64::from_bits(param.load(Ordering::Relaxed));
         }
+        // Voices may have been lowered between blocks (a flush, the GUI).
+        inst.enforce_voice_limit();
         let mut output = if proc.audio_outputs_count == 0 || proc.audio_outputs.is_null() {
             None
         } else {
@@ -990,6 +1246,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         if let Some(value) = inst.p.get_mut(ev.param_id as usize) {
                             *value = ev.value;
                             shared.set_value(ev.param_id, ev.value);
+                            if ev.param_id as usize == PARAM_VOICES {
+                                inst.enforce_voice_limit();
+                            }
                         }
                     }
                     CLAP_EVENT_NOTE_ON => {
@@ -1015,6 +1274,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 inst.render(&mut out_l[rendered..end], &mut out_r[rendered..end]);
             }
         }
+        shared.request_voice_info_report();
         CLAP_PROCESS_CONTINUE
     })
 }
@@ -1034,6 +1294,8 @@ unsafe extern "C" fn plugin_get_extension(
             &NOTE_PORTS_EXT as *const ClapPluginNotePorts as *const c_void
         } else if id == CLAP_EXT_PARAMS {
             &PARAMS_EXT as *const ClapPluginParams as *const c_void
+        } else if id == CLAP_EXT_VOICE_INFO {
+            &VOICE_INFO_EXT as *const ClapPluginVoiceInfo as *const c_void
         } else {
             std::ptr::null()
         }
@@ -1106,6 +1368,28 @@ static NOTE_PORTS_EXT: ClapPluginNotePorts = ClapPluginNotePorts {
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 
+// clap.voice-info
+
+unsafe extern "C" fn voice_info_get(plugin: *const ClapPlugin, info: *mut ClapVoiceInfo) -> bool {
+    clap_abi::ffi_guard(false, || {
+        if info.is_null() {
+            return false;
+        }
+        let shared = Plugin::shared_of(plugin);
+        let answer = shared.voice_info();
+        // The host now knows this count; a `changed` for it would be noise.
+        shared
+            .reported_voice_count
+            .store(answer.voice_count, Ordering::Relaxed);
+        *info = answer;
+        true
+    })
+}
+
+static VOICE_INFO_EXT: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
+    get: voice_info_get,
+};
+
 // Descriptor, factory, entry point
 
 /// Still the old "TriWave" id: a saved project finds its instrument by
@@ -1128,6 +1412,9 @@ mod test_support;
 
 #[cfg(test)]
 mod plugin_tests;
+
+#[cfg(test)]
+mod voice_tests;
 
 #[cfg(test)]
 mod unison_diag;

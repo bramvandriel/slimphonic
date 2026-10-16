@@ -466,6 +466,55 @@ fn waveform_labels_follow_the_plugin() {
     assert_eq!(wf3.max() as usize + 1, BASIC_LABELS.len());
 }
 
+/// The Voices knob ("max voices", under the LFO) sits in the Output
+/// pane's spare room: it ends no lower than the Osc rows' knobs, so the
+/// panel keeps its height, and inside the measured size. A drag on it
+/// sets Voices, in whole voices.
+#[test]
+fn the_voices_knob_fits_the_output_pane_and_steps_whole_voices() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let d = drawn(&out);
+    let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+    let mut label = None;
+    while let Some(shape) = walk.pop() {
+        match shape {
+            egui::Shape::Vec(v) => walk.extend(v),
+            egui::Shape::Text(t) if t.galley.text() == "max voices" => {
+                label = Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+            }
+            _ => {}
+        }
+    }
+    let label = label.expect("the voices row's label");
+    // Its knob: the one on the label's line, right of it.
+    let voices = d
+        .knobs
+        .iter()
+        .copied()
+        .filter(|k| k.left() > label.right() && (k.center().y - label.center().y).abs() < 12.0)
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("the Voices knob");
+    let lowest = d.knobs.iter().map(|k| k.bottom()).fold(f32::MIN, f32::max);
+    assert!(
+        voices.bottom() <= lowest + 1.0,
+        "Voices ends at {}, the Osc rows' knobs at {lowest}",
+        voices.bottom()
+    );
+    let size = measure_panel_size(&h.handle, &h.track);
+    let panel = egui::Rect::from_min_size(egui::Pos2::ZERO, size + egui::Vec2::splat(8.0));
+    assert!(panel.contains_rect(voices), "{voices:?} outside {panel:?}");
+
+    let control = h.control("Voices");
+    assert_eq!(control.value.get(), 16.0);
+    // A drag down turns it down, to a whole number of voices.
+    h.drag(voices.center(), voices.center() + egui::vec2(0.0, 40.0));
+    let value = h.control("Voices").value.get();
+    assert!((1.0..16.0).contains(&value), "{value}");
+    assert_eq!(value, value.round(), "whole voices");
+}
+
 /// The GUI cost of the open panel, two chaos displays animating (Osc 1
 /// and 2; Osc 3 has none) against all three still, per frame: layout and
 /// paint (`ctx.run`) plus tessellation. `cargo test --release

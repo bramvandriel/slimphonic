@@ -10,7 +10,8 @@
 //! the two-column shape read as more separate concepts than it actually
 //! was. Right column, untouched by that merge: the Amp Envelope beside
 //! row 1 and one Filter pane spanning rows 2 and 3 (type pills, Cut/Res/
-//! Key, the LFO row, and the cutoff Fade in/out rows). Every pane uses
+//! Key, the cutoff Fade in/out rows, the LFO row, then the Voices cap
+//! set apart at the bottom, `voices_row`). Every pane uses
 //! `widgets::styled_pane`.
 
 use std::sync::Arc;
@@ -732,7 +733,9 @@ fn draw_output_box(
                 )
                 .inner;
             ui.separator();
-            [envelope, filter_contents(ui, c, salt)]
+            let filter = filter_contents(ui, c, salt);
+            voices_row(ui, c, salt);
+            [envelope, filter]
         })
         .inner
     });
@@ -829,6 +832,29 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
         heading
     })
     .inner
+}
+
+/// The Voices cap, set apart under the LFO: how many notes sound at once
+/// (a stepped knob, 1-16). The pane has room below the LFO row for it.
+fn voices_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+    let Some(control) = find(c, "Voices") else {
+        return;
+    };
+    ui.separator();
+    knob_row(
+        ui,
+        "max voices",
+        salt,
+        &[RowKnob {
+            tag: "max_voices",
+            control,
+            format: KnobFormat::Steps { suffix: "" },
+            hover: "How many notes sound at once; a note past it takes over the quietest \
+                    released one, else the oldest held one"
+                .to_string(),
+            centered: false,
+        }],
+    );
 }
 
 /// One unlabeled mid-sized knob in a `knob_row`. `centered`: a bipolar

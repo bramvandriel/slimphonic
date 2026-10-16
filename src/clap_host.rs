@@ -712,8 +712,10 @@ mod gui_host_callback_tests {
     }
 
     /// `clap.voice-info` is read once at load and cached; the plugin's
-    /// `changed` makes the next read ask again. The Sampler implements it,
-    /// the Triadic Synth doesn't.
+    /// `changed` makes the next read ask again. Both the Sampler and the
+    /// Triadic Synth implement it; the synth's Voices param moved by the
+    /// host reaches the readout through `process`, `on_main_thread` and
+    /// `changed`.
     #[test]
     fn voice_info_is_read_at_load_and_again_after_changed() {
         let find = |name: &str| scan_plugins().into_iter().find(|p| p.name == name);
@@ -742,13 +744,39 @@ mod gui_host_callback_tests {
         unsafe { (HOST_VOICE_INFO.changed)(&*main.core._host) };
         assert_eq!(main.voice_info(), Some(at_load), "re-read after changed");
 
-        let (mut instrument, _) = instantiate_instrument(&synth, 48_000, 256).expect("loads");
+        use crate::plugin_gui::NativeGui;
+        let (mut instrument, controls) =
+            instantiate_instrument(&synth, 48_000, 256).expect("loads");
+        let synth_half = instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .expect("a CLAP instrument");
+        let readouts = synth_half.readouts();
+        let main = synth_half.main_thread_mut().expect("main-thread half");
+        let voices = main.voice_info().expect("the synth implements voice-info");
+        assert_eq!(
+            (voices.voice_count, voices.voice_capacity, voices.flags),
+            (16, 16, 0)
+        );
+        controls
+            .iter()
+            .find(|c| c.has_name("Voices"))
+            .expect("the Voices param")
+            .value
+            .set(4.0);
+        let transport = crate::instrument::TransportInfo {
+            tempo_bpm: 120.0,
+            ..Default::default()
+        };
+        let mut out = vec![0.0f32; 512];
+        instrument.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
         let main = instrument
             .as_any_mut()
             .downcast_mut::<ClapInstrument>()
             .and_then(|i| i.main_thread_mut())
             .expect("CLAP main-thread half");
-        assert_eq!(main.voice_info(), None);
+        main.service_attention(readouts.take_attention());
+        assert_eq!(main.voice_info().map(|v| v.voice_count), Some(4));
     }
 
     /// What a fake plugin's `set_automation` received: (param id, state,

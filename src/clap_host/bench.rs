@@ -747,15 +747,18 @@ fn render_synth(
     out
 }
 
-/// The TriadicSynth with 16 voices from `lowest` up in semitones, struck
-/// at block 0 and held, or struck every `restrike` blocks and released
-/// halfway (each strike a note-on burst into 16 idle voices, once the
-/// default 200 ms release has run out: its block is the worst one).
+/// The TriadicSynth with `keys` notes (16, or 17 to make a steal) from
+/// `lowest` up in semitones, struck at block 0 and held, or struck every
+/// `restrike` blocks and released halfway (each strike a note-on burst
+/// into 16 idle voices, once the default 200 ms release has run out: its
+/// block is the worst one; with 17 the last steals the first, which fades
+/// out over 3 ms beside the other 16).
 fn synth16_subject(
     path: &Path,
     preset: &[(&str, f32)],
     lowest: u8,
     restrike: Option<usize>,
+    keys: u8,
 ) -> Subject<'static> {
     let info = plugin_info(path);
     let (mut synth, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("synth loads");
@@ -765,12 +768,12 @@ fn synth16_subject(
     let transport = transport();
     Box::new(move |block, out| {
         if block == 0 || restrike.is_some_and(|n| block.is_multiple_of(n)) {
-            for key in lowest..lowest + 16 {
+            for key in lowest..lowest + keys {
                 synth.note_on_at(key, 100, 0, 0, false);
             }
         }
         if restrike.is_some_and(|n| block % n == n / 2) {
-            for key in lowest..lowest + 16 {
+            for key in lowest..lowest + keys {
                 synth.note_off(key);
             }
         }
@@ -780,8 +783,8 @@ fn synth16_subject(
 }
 
 /// A `bench_triadic_synth_voices` line: its label, the controls it sets
-/// and its restrike period, if a burst.
-type VoicesPatch = (&'static str, Vec<(&'static str, f32)>, Option<usize>);
+/// its restrike period, if a burst, and how many keys it strikes.
+type VoicesPatch = (&'static str, Vec<(&'static str, f32)>, Option<usize>, u8);
 
 /// The TriadicSynth at 16 voices, from C3 and from C6, over the patches
 /// the 2026-10-17 review priced, plus note-on bursts, as µs per block and
@@ -824,14 +827,16 @@ fn bench_triadic_synth_voices() {
         ("Osc 2 Level", 0.7),
     ];
     let patches: Vec<VoicesPatch> = vec![
-        ("default saw", Vec::new(), None),
-        ("saw + LFO + LP", lfo_lp, None),
-        ("3 saws, uni 7", unison7, None),
-        ("+ FM 1>2>3, skew", SYNTH_STACKED_FM_SKEW.to_vec(), None),
-        ("Lorenz 1+2", chaos(8.0), None),
-        ("Pyramid sk + Block", skewed, None),
-        ("burst: saw", Vec::new(), Some(96)),
-        ("burst: Duffing 1+2", chaos(5.0), Some(96)),
+        ("default saw", Vec::new(), None, 16),
+        ("saw + LFO + LP", lfo_lp, None, 16),
+        ("3 saws, uni 7", unison7, None, 16),
+        ("+ FM 1>2>3, skew", SYNTH_STACKED_FM_SKEW.to_vec(), None, 16),
+        ("Lorenz 1+2", chaos(8.0), None, 16),
+        ("Pyramid sk + Block", skewed, None, 16),
+        ("burst: saw", Vec::new(), Some(96), 16),
+        ("burst: Duffing 1+2", chaos(5.0), Some(96), 16),
+        // The 17th key steals: one voice fading out beside 16.
+        ("burst: 17-note saw", Vec::new(), Some(96), 17),
     ];
     let budget = FRAMES as f64 / 48_000.0 * 1e6;
     println!(
@@ -840,8 +845,8 @@ fn bench_triadic_synth_voices() {
             .map_or(String::new(), |p| format!(", baseline {}", p.display()))
     );
     for (lowest, from) in [(48u8, "C3"), (84, "C6")] {
-        for (label, preset, restrike) in &patches {
-            let make = |p: &Path| synth16_subject(p, preset, lowest, *restrike);
+        for (label, preset, restrike, keys) in &patches {
+            let make = |p: &Path| synth16_subject(p, preset, lowest, *restrike, *keys);
             let m = measure_sized(
                 FRAMES,
                 5,

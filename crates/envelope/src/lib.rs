@@ -106,6 +106,11 @@ impl Envelope {
         self.stage == Stage::Idle
     }
 
+    /// The level the last `advance` returned (0 before the first).
+    pub fn level(&self) -> f32 {
+        self.level
+    }
+
     pub fn trigger(&mut self) {
         self.stage = Stage::Attack;
         self.elapsed = 0.0;

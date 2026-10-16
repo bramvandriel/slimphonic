@@ -1764,7 +1764,17 @@ Letters are chronological. **Done** (`plans/done/`):
   block; bit-identical to before. `bench_triadic_synth_voices` prices 16
   voices from C3 and C6 (and note-on bursts) against a baseline: the
   heaviest basic patch (Osc 3 unison 7 fed by stacked FM, all skewed)
-  is about 36 % of a 256-frame block in power-saver.
+  is about 36 % of a 256-frame block in power-saver. Voices (review
+  T4, Bram: a Voices param, no per-voice cost budget): a "Voices" param
+  (1-16, default 16, the panel's "max voices" knob under the LFO) caps
+  how many sound; a note past it steals the quietest released voice,
+  else the oldest held one, and the stolen voice fades out over 3 ms
+  (`STEAL_FADE_SECS`) in its own slot (32 slots for 16 voices) while
+  the new note starts on its frame, so a steal never clicks; lowering
+  Voices fades the excess out the same way. A key struck again while
+  its note is held fades that note (one held voice per key; note-off is
+  by key), a released one rings on. `clap.voice-info` reports Voices of
+  16 and calls `changed` from `on_main_thread` when it moves.
 - **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
   copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
 - **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient
@@ -2213,7 +2223,8 @@ Letters are chronological. **Done** (`plans/done/`):
   (errors/warnings to the status bar,
   `plugin_log.rs`, lock-free from the audio thread), track-info (plus
   VST3's `IInfoListener`: name and colour), voice-info (a "voices" line
-  heading an Instrument track's name-button right-click menu) and param-indication (automation state
+  heading an Instrument track's name-button right-click menu; the
+  Sampler and the Triadic Synth report it) and param-indication (automation state
   and colour, no `set_mapping`); `clap_host/live_host_ext_tests.rs` checks
   them against Surge XT and Vital. Deliberately not built: `render` (no
   offline export yet), multi-I/O `audio-ports-config` (one stereo in/out

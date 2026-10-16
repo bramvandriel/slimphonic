@@ -104,18 +104,6 @@ fn the_busy_scenario_renders_finite_nonsilent_audio() {
 }
 
 #[test]
-fn voice_stealing_takes_voice_zero_once_all_sixteen_sound() {
-    let synth = TestSynth::new();
-    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
-    let chord: Vec<Ev> = (0..17).map(|n| Ev::On(40 + n, 1.0)).collect();
-    synth.process(&mut l, &mut r, &EventList::new(&chord));
-    // SAFETY: nothing else processes this instance while it's read here.
-    let audio = unsafe { Plugin::audio_of(synth.plugin().ptr()) };
-    assert_eq!(audio.voices[0].note, 56, "the 17th note took voice 0");
-    assert_eq!(audio.voices[1].note, 41);
-}
-
-#[test]
 fn param_defaults_come_from_the_table() {
     let synth = TestSynth::new();
     for (id, spec) in PARAM_SPECS.iter().enumerate() {
