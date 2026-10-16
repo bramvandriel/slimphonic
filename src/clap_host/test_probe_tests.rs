@@ -11,8 +11,8 @@ const PROBE_ID: &str = "com.slimphonic.test-probe";
 const RECORD_BLOCK: u16 = 0xF001;
 const RECORD_BYTES: usize = 60;
 const RECORD_TRANSPORT: u16 = 0xF003;
-/// The f64-per-parameter state header: magic, version, 8 parameters.
-const STATE_HEADER_BYTES: usize = 8 + 8 * 8;
+/// The f64-per-parameter state header: magic, version, 9 parameters.
+const STATE_HEADER_BYTES: usize = 8 + 9 * 8;
 
 pub(crate) fn probe_info() -> ClapPluginInfo {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -40,14 +40,25 @@ pub(crate) struct Logged {
     pub loop_range: [i64; 2],
 }
 
+/// The lifecycle calls a probe `clap.state` blob logged, in order
+/// (`CALL_*` codes in the probe's `lib.rs`).
+pub(crate) fn decode_probe_calls(state: &[u8]) -> Vec<u8> {
+    let tail = &state[STATE_HEADER_BYTES..];
+    let count = u32::from_le_bytes(tail[4..8].try_into().unwrap()) as usize;
+    let calls_at = 8 + count * RECORD_BYTES + 4;
+    let calls = u32::from_le_bytes(tail[calls_at - 4..calls_at].try_into().unwrap()) as usize;
+    assert_eq!(tail.len(), calls_at + calls, "no stray bytes");
+    tail[calls_at..].to_vec()
+}
+
 /// The records of a probe `clap.state` blob (block and flush marks
 /// included, `event_type` 0xF001/0xF002), and how many it dropped.
 pub(crate) fn decode_probe_log(state: &[u8]) -> (u32, Vec<Logged>) {
+    decode_probe_calls(state); // checks the layout
     let tail = &state[STATE_HEADER_BYTES..];
     let dropped = u32::from_le_bytes(tail[0..4].try_into().unwrap());
     let count = u32::from_le_bytes(tail[4..8].try_into().unwrap()) as usize;
-    assert_eq!(tail.len(), 8 + count * RECORD_BYTES, "no stray bytes");
-    let records = tail[8..]
+    let records = tail[8..8 + count * RECORD_BYTES]
         .chunks(RECORD_BYTES)
         .map(|b| {
             let u16_at = |i: usize| u16::from_le_bytes(b[i..i + 2].try_into().unwrap());
@@ -87,11 +98,11 @@ fn the_host_loads_the_probe_by_path_as_an_effect_and_as_an_instrument() {
     assert_eq!(info.plugin_id, PROBE_ID);
     assert!(!info.is_instrument(), "declared as an effect");
     let (effect, controls) = instantiate(&info, 48_000, 512).expect("loads as an effect");
-    assert_eq!(controls.len(), 8);
+    assert_eq!(controls.len(), 9);
     drop(effect);
     let (_instrument, controls) =
         instantiate_instrument(&info, 48_000, 512).expect("loads as an instrument too");
-    assert_eq!(controls.len(), 8);
+    assert_eq!(controls.len(), 9);
 }
 
 #[test]
@@ -636,4 +647,83 @@ fn the_slot_bypass_drives_the_probe_s_own_bypass_param() {
         .rev()
         .find(|r| matches!(r.event_type, 0xF001 | 0xF002));
     assert_eq!(mark.map(|r| r.event_type), Some(RECORD_BLOCK));
+}
+
+/// The probe's lifecycle codes (its `lib.rs`).
+const CALL_ACTIVATE: u8 = 1;
+const CALL_DEACTIVATE: u8 = 2;
+const CALL_START: u8 = 3;
+const CALL_STOP: u8 = 4;
+
+/// A real `.clap` restarting through the whole host path while the engine
+/// renders on the fake backend: an edit of the probe's Restart Trigger
+/// reaches `process`, the probe calls `request_restart` from the audio
+/// thread, and the GUI's next per-frame pass runs the suspend handshake:
+/// the audio thread stops processing it, the main thread deactivates and
+/// activates it, and processing starts again. One cycle, in the spec's
+/// order, no lock lost, counted and reported once.
+#[test]
+fn the_probe_restarts_through_the_host_while_the_engine_renders() {
+    use crate::audio::AudioEngine;
+    use crate::audio_backend::fake::FakeBackend;
+    use crate::plugin_restart::test_support::Pump;
+
+    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
+    engine.set_oversampling_factor(1);
+    let mut app = crate::SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+    let idx = app.add_track(crate::InstrumentKind::Bus);
+    let track = app.tracks[idx].track.clone();
+    let info = probe_info();
+    let (effect, controls) = instantiate(&info, 48_000, 256).expect("loads");
+    let trigger = controls
+        .iter()
+        .find(|c| c.has_name("Restart Trigger"))
+        .expect("the probe's Restart Trigger")
+        .clone();
+    let slot = crate::effects::EffectSlot::new(
+        "Probe".to_string(),
+        crate::effects::EffectSource::Clap {
+            path: info.path.clone(),
+            plugin_id: PROBE_ID.to_string(),
+        },
+        controls,
+        effect,
+        None,
+    );
+    track.effects.edit(|chain| chain.push(slot.clone()));
+    let counter = |app: &crate::SlimphonicApp, name: &str| {
+        let audio = app.audio.as_ref().unwrap();
+        let snapshot = audio.dropouts().snapshot();
+        snapshot.iter().find(|(n, _)| *n == name).unwrap().1
+    };
+    let calls = || decode_probe_calls(&slot.save_clap_state(None).expect("clap.state"));
+
+    let pump = Pump::start(driver.clone());
+    pump.wait_blocks(4);
+    let loaded = calls();
+    assert_eq!(loaded, [CALL_ACTIVATE, CALL_START], "at load");
+
+    trigger.value.set(1.0);
+    let asked = std::time::Instant::now();
+    while slot.readouts.attention_pending() & crate::plugin_readouts::ATTENTION_RESTART == 0 {
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(5),
+            "the probe asks to restart from process"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    app.service_plugin_callbacks();
+    assert_eq!(
+        calls()[loaded.len()..],
+        [CALL_STOP, CALL_DEACTIVATE, CALL_ACTIVATE, CALL_START],
+        "one cycle, in order"
+    );
+    pump.wait_blocks(4);
+    pump.finish();
+    app.service_plugin_callbacks();
+    assert_eq!(calls().len(), loaded.len() + 4, "nothing more");
+    assert_eq!(counter(&app, "plugin_restarts"), 1);
+    assert_eq!(counter(&app, "lost_effect_lock"), 0);
+    assert_eq!(app.status_message.as_deref(), Some("Probe restarted."));
 }

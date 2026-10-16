@@ -35,16 +35,28 @@
 //!   `note_id` the bar number, `loop_range` the loop start and end (raw);
 //! - a [`RECORD_FLUSH`] record first in every `params.flush`.
 //!
+//! The lifecycle log: every `activate`, `deactivate`, `start_processing`
+//! and `stop_processing` appends its [`CALL_ACTIVATE`]..[`CALL_STOP`] code
+//! to a second fixed-capacity log ([`CALL_CAPACITY`] codes, atomics, so
+//! the audio-thread calls neither lock nor allocate); later ones are
+//! dropped. `reset` is not logged: hosts call it at any time, and the
+//! shared concurrency test checks that a state round-trips across it.
+//!
 //! `clap.state`: the f64-per-parameter format, then `dropped: u32`,
-//! `count: u32` and `count` records of [`RECORD_BYTES`] bytes, all
+//! `count: u32` and `count` records of [`RECORD_BYTES`] bytes, then
+//! `calls: u32` and that many lifecycle codes of one byte each, all
 //! little-endian (`Record::to_bytes` is the layout). Loading restores the
-//! parameters and leaves the log alone: it records the host, and a state
-//! that overwrote it could not say what the host did.
+//! parameters and leaves both logs alone: they record the host, and a
+//! state that overwrote them could not say what the host did.
 //!
 //! The "Rename Trigger" parameter at or above 0.5 renames "Shape" to
 //! "Shape (renamed)" and the other way back. Like a real plugin it does
 //! that on the main thread (`request_callback`, then `on_main_thread`),
 //! and calls `clap_host_params.rescan(INFO)` if the host offers it.
+//!
+//! The "Restart Trigger" parameter going from below 0.5 to at or above it
+//! in `process` or `params.flush` calls `host.request_restart` (thread-
+//! safe), once per rising edge; a state load moves the edge without asking.
 
 use clap_abi::*;
 use clap_plugin_support::{
@@ -53,7 +65,7 @@ use clap_plugin_support::{
     PluginInfo, PluginParams,
 };
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -71,7 +83,8 @@ pub const PARAM_PERIODIC: u32 = 4;
 pub const PARAM_STEPPED: u32 = 5;
 pub const PARAM_SHAPE: u32 = 6;
 pub const PARAM_RENAME_TRIGGER: u32 = 7;
-const PARAM_COUNT: u32 = 8;
+pub const PARAM_RESTART_TRIGGER: u32 = 8;
+const PARAM_COUNT: u32 = 9;
 
 const SHAPE_NAME: &str = "Shape";
 const SHAPE_NAME_RENAMED: &str = "Shape (renamed)";
@@ -92,6 +105,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::in_module("Probe/Enum", SHAPE_NAME, 0.0, 2.0, 0.0)
         .with_flags(CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM),
     ParamSpec::in_module("Probe/Control", "Rename Trigger", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::in_module("Probe/Control", "Restart Trigger", 0.0, 1.0, 0.0).stepped(),
 ];
 
 /// What `clap.tail` reports.
@@ -111,6 +125,14 @@ pub const RECORD_FLUSH: u16 = 0xF002;
 pub const LOG_CAPACITY: usize = 256;
 /// A [`Record`] serialised.
 pub const RECORD_BYTES: usize = 60;
+
+/// Lifecycle codes (see the top of the file).
+pub const CALL_ACTIVATE: u8 = 1;
+pub const CALL_DEACTIVATE: u8 = 2;
+pub const CALL_START: u8 = 3;
+pub const CALL_STOP: u8 = 4;
+/// The most lifecycle codes kept; later ones are dropped.
+pub const CALL_CAPACITY: usize = 64;
 
 /// One input event, with the fields the host is expected to fill; a field
 /// the event type has no use for is 0.
@@ -205,6 +227,11 @@ struct Shared {
     /// reserved up front.
     log: Mutex<Vec<Record>>,
     dropped: AtomicU32,
+    /// The Restart Trigger is on (its last seen side).
+    restart_latched: AtomicBool,
+    /// The lifecycle log: `calls[..call_count]`, capped at the capacity.
+    calls: [AtomicU8; CALL_CAPACITY],
+    call_count: AtomicU32,
 }
 
 impl Shared {
@@ -215,6 +242,9 @@ impl Shared {
             renamed: AtomicBool::new(false),
             log: Mutex::new(Vec::with_capacity(LOG_CAPACITY)),
             dropped: AtomicU32::new(0),
+            restart_latched: AtomicBool::new(false),
+            calls: std::array::from_fn(|_| AtomicU8::new(0)),
+            call_count: AtomicU32::new(0),
         }
     }
 
@@ -236,6 +266,26 @@ impl Shared {
         if self.rename_requested.swap(wanted, Ordering::Relaxed) != wanted && !host.is_null() {
             // SAFETY: a host pointer the host gave us stays valid.
             unsafe { ((*host).request_callback)(host) };
+        }
+    }
+
+    /// On the Restart Trigger's rising edge, asks the host to restart if
+    /// `ask` (any thread: `request_restart` is thread-safe).
+    fn follow_restart_trigger(&self, host: *const ClapHost, ask: bool) {
+        let on = self.value(PARAM_RESTART_TRIGGER).unwrap_or(0.0) >= 0.5;
+        if !self.restart_latched.swap(on, Ordering::Relaxed) && on && ask && !host.is_null() {
+            // SAFETY: a host pointer the host gave us stays valid.
+            unsafe { ((*host).request_restart)(host) };
+        }
+    }
+
+    /// Appends a lifecycle code; past the capacity it is dropped. The
+    /// host never makes two lifecycle calls at once.
+    fn note_call(&self, code: u8) {
+        let at = self.call_count.load(Ordering::Relaxed) as usize;
+        if at < CALL_CAPACITY {
+            self.calls[at].store(code, Ordering::Relaxed);
+            self.call_count.store(at as u32 + 1, Ordering::Release);
         }
     }
 
@@ -272,7 +322,7 @@ impl PluginParams for Shared {
                 let index = value.round().clamp(0.0, 2.0) as usize;
                 Some(SHAPE_TEXTS[index].to_string())
             }
-            PARAM_STEPPED | PARAM_BYPASS | PARAM_RENAME_TRIGGER => {
+            PARAM_STEPPED | PARAM_BYPASS | PARAM_RENAME_TRIGGER | PARAM_RESTART_TRIGGER => {
                 Some(format!("{}", value.round() as i64))
             }
             _ => Self::spec(id).map(|_| format!("{value:.2}")),
@@ -302,9 +352,9 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         init: returns_true,
         destroy: Plugin::destroy,
         activate: plugin_activate,
-        deactivate: does_nothing,
-        start_processing: returns_true,
-        stop_processing: does_nothing,
+        deactivate: plugin_deactivate,
+        start_processing: plugin_start_processing,
+        stop_processing: plugin_stop_processing,
         reset: does_nothing,
         process: plugin_process,
         get_extension: plugin_get_extension,
@@ -312,8 +362,26 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
     }
 }
 
-unsafe extern "C" fn plugin_activate(_: *const ClapPlugin, _: f64, _: u32, _: u32) -> bool {
-    clap_abi::ffi_guard(false, || true)
+unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, _: f64, _: u32, _: u32) -> bool {
+    clap_abi::ffi_guard(false, || {
+        Plugin::shared_of(plugin).note_call(CALL_ACTIVATE);
+        true
+    })
+}
+
+unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || Plugin::shared_of(plugin).note_call(CALL_DEACTIVATE))
+}
+
+unsafe extern "C" fn plugin_start_processing(plugin: *const ClapPlugin) -> bool {
+    clap_abi::ffi_guard(false, || {
+        Plugin::shared_of(plugin).note_call(CALL_START);
+        true
+    })
+}
+
+unsafe extern "C" fn plugin_stop_processing(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || Plugin::shared_of(plugin).note_call(CALL_STOP))
 }
 
 /// Applies the Rename Trigger's change (`request_callback`'s answer) and
@@ -482,6 +550,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
         handle_events(shared, proc.in_events);
         shared.request_rename_callback(Plugin::host_of(plugin));
+        shared.follow_restart_trigger(Plugin::host_of(plugin), true);
         CLAP_PROCESS_CONTINUE
     })
 }
@@ -525,6 +594,7 @@ unsafe extern "C" fn params_flush(
         });
         handle_events(shared, in_events);
         shared.request_rename_callback(Plugin::host_of(plugin));
+        shared.follow_restart_trigger(Plugin::host_of(plugin), true);
     })
 }
 
@@ -558,6 +628,13 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
         for record in &log {
             bytes.extend_from_slice(&record.to_bytes());
         }
+        let calls = (shared.call_count.load(Ordering::Acquire) as usize).min(CALL_CAPACITY);
+        bytes.extend_from_slice(&(calls as u32).to_le_bytes());
+        bytes.extend(
+            shared.calls[..calls]
+                .iter()
+                .map(|c| c.load(Ordering::Relaxed)),
+        );
         stream_write_all(stream, &bytes)
     })
 }
@@ -577,6 +654,7 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         };
         apply_f64_values(shared, &values);
         shared.request_rename_callback(Plugin::host_of(plugin));
+        shared.follow_restart_trigger(Plugin::host_of(plugin), false);
         true
     })
 }

@@ -1124,7 +1124,7 @@ Drum Kit, Luthier, Sampler and Triadic Synth), and
 `clap.gui` rather than using a Slimphonic-side panel — see "beyond the
 five regions" below for why it has no `_ui.rs` file unlike the
 others). `slimphonic_test_probe` is a test fixture, not a product: it
-records what a host sends it, sits outside every scan root and out of
+records what a host sends it and the lifecycle calls it gets, asks for a restart on a param edge, sits outside every scan root and out of
 the install script. Every one builds on `crates/clap_plugin_support` for its
 CLAP plumbing, so its own `lib.rs` holds only its DSP, its parameter
 table and whatever extensions are its own.

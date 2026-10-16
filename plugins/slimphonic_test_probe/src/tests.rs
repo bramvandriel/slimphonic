@@ -9,15 +9,24 @@ fn probe() -> TestPlugin {
 
 /// `(dropped, records)` from a `clap.state` blob.
 fn decode_log(state: &[u8]) -> (u32, Vec<Record>) {
+    let (dropped, records, _) = decode_state(state);
+    (dropped, records)
+}
+
+/// `(dropped, records, lifecycle codes)` from a `clap.state` blob.
+fn decode_state(state: &[u8]) -> (u32, Vec<Record>, Vec<u8>) {
     let tail = &state[STATE_HEADER_BYTES..];
     let dropped = u32::from_le_bytes(tail[0..4].try_into().unwrap());
     let count = u32::from_le_bytes(tail[4..8].try_into().unwrap()) as usize;
-    assert_eq!(tail.len(), 8 + count * RECORD_BYTES, "no stray bytes");
-    let records = tail[8..]
+    let records_end = 8 + count * RECORD_BYTES;
+    let records = tail[8..records_end]
         .chunks(RECORD_BYTES)
         .map(Record::from_bytes)
         .collect();
-    (dropped, records)
+    let calls_at = records_end + 4;
+    let calls = u32::from_le_bytes(tail[records_end..calls_at].try_into().unwrap()) as usize;
+    assert_eq!(tail.len(), calls_at + calls, "no stray bytes");
+    (dropped, records, tail[calls_at..].to_vec())
 }
 
 fn log_of(plugin: &TestPlugin) -> (u32, Vec<Record>) {
@@ -334,6 +343,37 @@ fn the_rename_trigger_renames_shape_on_the_main_thread() {
     plugin.flush_values(&[(PARAM_RENAME_TRIGGER, 0.0)]);
     plugin.on_main_thread();
     assert_eq!(name(&plugin), SHAPE_NAME);
+}
+
+/// The Restart Trigger asks for a restart once per rising edge, from
+/// `process` or a flush, never from a state load; the lifecycle log
+/// records every call the host made, in order.
+#[test]
+fn the_restart_trigger_asks_once_per_rising_edge_and_calls_are_logged() {
+    let plugin = probe();
+    let trigger = |value| [TimedEvent::Param(0, PARAM_RESTART_TRIGGER, value)];
+    process_blocks(&plugin, &trigger(1.0));
+    assert_eq!(plugin.restart_requests(), 1, "from process");
+    process_blocks(&plugin, &trigger(1.0));
+    assert_eq!(plugin.restart_requests(), 1, "no edge");
+    plugin.flush_values(&[(PARAM_RESTART_TRIGGER, 0.0)]);
+    plugin.flush_values(&[(PARAM_RESTART_TRIGGER, 1.0)]);
+    assert_eq!(plugin.restart_requests(), 2, "from a flush");
+    plugin.flush_values(&[(PARAM_RESTART_TRIGGER, 0.0)]);
+    let off = plugin.save().unwrap();
+    plugin.flush_values(&[(PARAM_RESTART_TRIGGER, 1.0)]);
+    let on = plugin.save().unwrap();
+    plugin.flush_values(&[(PARAM_RESTART_TRIGGER, 0.0)]);
+    assert!(plugin.load(&on));
+    assert_eq!(
+        plugin.restart_requests(),
+        3,
+        "a load moves the edge, never asks"
+    );
+    assert!(plugin.load(&off));
+
+    let (_, _, calls) = decode_state(&plugin.save().unwrap());
+    assert_eq!(calls, [CALL_ACTIVATE, CALL_START], "the test host's `new`");
 }
 
 #[test]

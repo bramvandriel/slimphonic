@@ -28,6 +28,7 @@ struct HostLog {
     /// The thread that created the instance: the main thread.
     main_thread: ThreadId,
     callback_requests: AtomicUsize,
+    restart_requests: AtomicUsize,
     voice_info_changed: AtomicUsize,
     voice_info_changed_off_main: AtomicUsize,
     curve_changed: AtomicUsize,
@@ -118,6 +119,12 @@ unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
         .fetch_add(1, Ordering::Relaxed);
 }
 
+unsafe extern "C" fn host_request_restart(host: *const ClapHost) {
+    host_log(host)
+        .restart_requests
+        .fetch_add(1, Ordering::Relaxed);
+}
+
 /// A created, activated and processing plugin instance; `destroy`s itself
 /// on drop. Every method is a thin wrapper over one ABI call, so tests
 /// can call main-thread and audio-thread entry points from different
@@ -141,6 +148,7 @@ impl TestPlugin {
         let log = Box::new(HostLog {
             main_thread: std::thread::current().id(),
             callback_requests: AtomicUsize::new(0),
+            restart_requests: AtomicUsize::new(0),
             voice_info_changed: AtomicUsize::new(0),
             voice_info_changed_off_main: AtomicUsize::new(0),
             curve_changed: AtomicUsize::new(0),
@@ -155,7 +163,7 @@ impl TestPlugin {
             url: c"".as_ptr(),
             version: c"0".as_ptr(),
             get_extension: host_get_extension,
-            request_restart: host_noop,
+            request_restart: host_request_restart,
             request_process: host_noop,
             request_callback: host_request_callback,
         });
@@ -179,6 +187,12 @@ impl TestPlugin {
     /// How often this instance called `host.request_callback`.
     pub fn callback_requests(&self) -> usize {
         self.log.callback_requests.load(Ordering::Relaxed)
+    }
+
+    /// How often this instance called `host.request_restart` (the test
+    /// host only counts it).
+    pub fn restart_requests(&self) -> usize {
+        self.log.restart_requests.load(Ordering::Relaxed)
     }
 
     /// How often this instance called the host's `clap.voice-info`
