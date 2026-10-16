@@ -1,0 +1,22 @@
+[package]
+name = "chaos_osc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Chaos oscillators for the Triadic Synth: continuous flows played by
+# phase-time integration (tuned to the note), iterated maps read as
+# per-cycle breakpoint waveforms, Duffing driven at the note, and the
+# phase-distortion skew for the basic six waveforms.
+
+[dependencies]
+xorshift = { path = "../xorshift" }
+
+# The tests render seconds of audio per generator.
+[profile.dev]
+opt-level = 2
+
+# Standalone workspace root: referenced by path from the main binary and
+# from the bundled plugins, which are separate Cargo projects.
+[workspace]
