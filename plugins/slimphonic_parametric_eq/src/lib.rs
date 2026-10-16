@@ -931,7 +931,26 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 
 // clap.params
 
-static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
+/// The generic `clap.params`, with `flush` also marking the curve: a
+/// bypassed slot gets its param changes through `flush` alone, with no
+/// `process` to notice the band moved.
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    flush: params_flush,
+    ..Plugin::params_ext()
+};
+
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    out_events: *const ClapOutputEvents,
+) {
+    (Plugin::params_ext().flush)(plugin, in_events, out_events);
+    clap_abi::ffi_guard((), || {
+        if !in_events.is_null() && ((*in_events).size)(in_events) > 0 {
+            mini_curve::note_moved(plugin);
+        }
+    })
+}
 
 // clap.state: magic+version, then every param's f64 in
 // `param_id_at_index` order.
@@ -940,7 +959,20 @@ const STATE_MAGIC: u32 = 0x5350_4551; // "SPEQ"
 /// 2: Input Gain, Mode and Precision left the param list (and its order).
 const STATE_VERSION: u32 = 2;
 
-static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
+/// The generic f64 state, with `load` also marking the curve (a preset
+/// loaded into a bypassed slot).
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    load: state_load,
+    ..Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>()
+};
+
+unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
+    let loaded = (Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>().load)(plugin, stream);
+    if loaded {
+        clap_abi::ffi_guard((), || mini_curve::note_moved(plugin));
+    }
+    loaded
+}
 
 // Descriptor, factory, entry point
 

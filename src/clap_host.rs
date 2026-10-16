@@ -1121,7 +1121,7 @@ mod save_flush_tests {
     }
 
     /// A bypassed slot isn't processed; the callback still delivers the
-    /// change for the save (`Effect::deliver_requested_params`).
+    /// change for the save (`Effect::deliver_pending_params`).
     #[test]
     fn a_save_right_after_a_param_change_holds_it_on_a_bypassed_slot() {
         let (saved, wanted) = save_right_after_a_change(Some(true));

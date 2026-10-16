@@ -198,18 +198,23 @@ impl crate::instrument::Instrument for ClapInstrument {
         );
     }
 
-    fn deliver_requested_params(&mut self) {
+    fn deliver_pending_params(&mut self) {
         // Every visit, so a suspend for a restart is acknowledged even
         // with nothing to deliver.
         let may_call = self.may_call_plugin();
         let request = self.core.param_delivery.requested();
         let forced = self.core.host_data.flush_forced.load(Ordering::Acquire);
-        if self.core.param_delivery.is_pending() || forced {
-            // Stopped, the values stay pending; the request is still
-            // acknowledged so a save doesn't wait out its timeout.
-            if may_call {
-                self.flush_pending_params(forced);
-            }
+        let requested = self.core.param_delivery.is_pending() || forced;
+        // Every changed value goes out, requested or not (as VST3's
+        // zero-sample flush does), so a bypassed plugin follows edits and
+        // automation: its state, and a curve it draws for the slot.
+        // Stopped, the values stay pending.
+        if may_call {
+            self.flush_pending_params(forced);
+        }
+        if requested {
+            // Acknowledged even when stopped, so a save doesn't wait out
+            // its timeout.
             self.core.acknowledge_flush(request);
         }
     }

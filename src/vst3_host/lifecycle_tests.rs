@@ -182,7 +182,7 @@ fn a_slot_that_may_not_be_called_acknowledges_without_a_call() {
     let processes = state.count("processor.process");
     // Bypassed: the chain visits instead of processing.
     let request = gui_request(&effect);
-    effect.deliver_requested_params();
+    effect.deliver_pending_params();
     assert_eq!(effect.core.param_delivery.acknowledged(), request);
     // Inactive: process itself acknowledges.
     state.set_fail("component.setActive(1)");
@@ -211,7 +211,7 @@ fn the_audio_side_of_the_handshake_does_not_allocate() {
     );
     for _ in 0..100 {
         effect.core.param_delivery.request_delivery();
-        effect.deliver_requested_params();
+        effect.deliver_pending_params();
     }
     assert_eq!(alloc_counter::thread_alloc_count(), allocs);
     assert_eq!(alloc_counter::thread_free_count(), frees);

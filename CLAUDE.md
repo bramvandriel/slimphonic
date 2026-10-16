@@ -1472,8 +1472,12 @@ Letters are chronological. **Done** (`plans/done/`):
   static `clap.mini-curve-display/3` gain-response curve
   (`plugins/slimphonic_parametric_eq/src/mini_curve.rs`), computed with
   the panel's own `biquad::eq_curve_db` on the host's axes, so its
-  effect slot shows the EQ's shape; a band moving in `process` asks for
-  `on_main_thread` once, which tells the host `changed` while it looks.
+  effect slot shows the EQ's shape; a band moving in `process`, a
+  `params.flush` or a state load asks for `on_main_thread` once, which
+  tells the host `changed` while it looks. A bypassed or muted slot is
+  not processed, but every block hands its plugin the pending param
+  changes (CLAP `params.flush`, VST3 a zero-sample `process`;
+  `Effect::deliver_pending_params`), so its state and curve follow.
 - **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
   interpolation, AHDSR with the same tension curve as the Triadic
   Synth's) and

@@ -164,10 +164,7 @@ fn clear_drops_the_automation_target_and_the_override_latch() {
 #[test]
 fn request_flush_with_nothing_pending_still_reaches_the_plugin() {
     let probe = probe_on_a_track();
-    let deliver = |p: &Probe| {
-        p.slot
-            .with_clap_effect_mut(|e| e.deliver_requested_params())
-    };
+    let deliver = |p: &Probe| p.slot.with_clap_effect_mut(|e| e.deliver_pending_params());
     deliver(&probe);
     assert_eq!(probe.flush_records(), 0, "no request: nothing is flushed");
 

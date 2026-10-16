@@ -444,7 +444,7 @@ fn a_refused_activate_leaves_it_inactive_and_untouched() {
     crate::lock::as_audio_thread(|| {
         slot.with_clap_effect_mut(|e| {
             Effect::process(e, &mut buffer, 2, 48_000);
-            e.deliver_requested_params();
+            e.deliver_pending_params();
             e.flush_pending_params_offline();
         })
     });
@@ -573,7 +573,7 @@ fn the_audio_side_of_the_handshake_allocates_nothing() {
                 alloc_counter::thread_alloc_count(),
                 alloc_counter::thread_free_count(),
             );
-            effect.deliver_requested_params();
+            effect.deliver_pending_params();
             (
                 alloc_counter::thread_alloc_count() - a,
                 alloc_counter::thread_free_count() - f,

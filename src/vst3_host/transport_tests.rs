@@ -123,18 +123,18 @@ fn a_bypassed_slot_gets_its_pending_value_by_a_zero_sample_flush() {
     let controls = gui.controls.clone();
     controls[0].value.set(0.625);
     assert_eq!(saved_value(&gui), None);
-    effect.deliver_requested_params();
+    effect.deliver_pending_params();
     zero_channel_flush(last(&state));
     assert_eq!(saved_value(&gui), Some(0.625));
     // Nothing pending any more: a visit does not call in again.
     let calls = state.count("processor.process");
-    effect.deliver_requested_params();
+    effect.deliver_pending_params();
     assert_eq!(state.count("processor.process"), calls);
 
     let state = FakeState::new(config(false));
     let (mut instrument, gui) = fake_instrument(&state);
     gui.controls[0].value.set(0.375);
-    instrument.deliver_requested_params();
+    instrument.deliver_pending_params();
     zero_channel_flush(last(&state));
     assert_eq!(saved_value(&gui), Some(0.375));
 }
@@ -164,7 +164,7 @@ fn the_flush_is_not_made_into_a_plugin_that_may_not_be_called() {
     let calls = state.count("processor.process");
     gui.controls[0].value.set(0.5);
     effect.flush_pending_params_offline();
-    effect.deliver_requested_params();
+    effect.deliver_pending_params();
     assert_eq!(state.count("processor.process"), calls);
 }
 
@@ -190,7 +190,7 @@ fn the_block_context_and_the_flush_do_not_allocate() {
         effect.set_transport(&t, i);
         effect.process(&mut block, 2, 48_000);
         gui.controls[0].value.set(i as f32 / 100.0);
-        effect.deliver_requested_params();
+        effect.deliver_pending_params();
     }
     assert_eq!(counts(), before);
     let _ = &mut instrument;

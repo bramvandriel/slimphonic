@@ -93,8 +93,8 @@ pub trait Instrument: Send {
     fn reset(&mut self);
     /// Downcast to the concrete type for format-specific calls.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
-    /// See `effects::Effect::deliver_requested_params`.
-    fn deliver_requested_params(&mut self) {}
+    /// See `effects::Effect::deliver_pending_params`.
+    fn deliver_pending_params(&mut self) {}
     /// See `effects::Effect::reactivate`; a refused instrument renders
     /// silence.
     fn reactivate(&mut self, _sample_rate: u32) -> bool {

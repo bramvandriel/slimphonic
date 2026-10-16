@@ -3,7 +3,7 @@
 //! effect slot). Rendered on the main thread from the band atomics with
 //! `biquad::eq_curve_db`, the function the host's EQ panel draws its
 //! curve with, plus the Output Gain. When a band or the Output Gain moves
-//! in `process`, the curve is marked dirty and the host asked for
+//! (in `process`, a `params.flush` or a state load), the curve is marked dirty and the host asked for
 //! `on_main_thread` (`request_callback`, once until served), which tells
 //! the host `changed` (`[main-thread]`), and only while it observes the
 //! curve: observing again invalidates the curve anyway.
@@ -65,9 +65,10 @@ pub(crate) unsafe fn init(plugin: *const ClapPlugin) {
     (ext.set_dynamic)(host, false);
 }
 
-/// From `process` when a band or the Output Gain moved: marks the curve
-/// dirty and, the first time, asks for `on_main_thread`. Wait-free; only
-/// while the host has the extension and observes the curve.
+/// When a band or the Output Gain moved (`process`, `params.flush`, a
+/// state load; either thread): marks the curve dirty and, the first time,
+/// asks for `on_main_thread`. Wait-free; only while the host has the
+/// extension and observes the curve.
 ///
 /// # Safety
 /// `plugin` is a live EQ instance.
@@ -387,6 +388,37 @@ mod tests {
         plugin.on_main_thread();
         assert_eq!(callbacks(), before + 1, "unobserved: nothing asked");
         assert_eq!(plugin.curve_changed(), (1, 0), "unobserved: nothing told");
+    }
+
+    /// A bypassed slot gets its changes through `params.flush`, and a
+    /// preset through a state load, with no `process` after: each marks
+    /// the curve too, so the host is told `changed` and redraws the new
+    /// response. An empty flush (a save's forced one) marks nothing.
+    #[test]
+    fn a_flush_or_a_state_load_fires_changed_without_process() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        unsafe { (ext(&plugin).set_observed)(plugin.ptr(), true) };
+        let (_, _, before) = render_curve(&plugin, 64);
+        let saved = plugin.save().expect("saves");
+
+        plugin.flush_values(&[]);
+        assert_eq!(plugin.callback_requests(), 0, "an empty flush");
+        plugin.flush_values(&[(band_param_id(3, SLOT_GAIN), 9.0)]);
+        assert_eq!(plugin.callback_requests(), 1);
+        plugin.on_main_thread();
+        assert_eq!(plugin.curve_changed(), (1, 0));
+        let (_, _, after) = render_curve(&plugin, 64);
+        assert_ne!(before, after, "the flushed band is in the curve");
+
+        assert!(plugin.load(&saved));
+        assert_eq!(plugin.callback_requests(), 2);
+        plugin.on_main_thread();
+        assert_eq!(plugin.curve_changed(), (2, 0));
+        assert_eq!(
+            render_curve(&plugin, 64).2,
+            before,
+            "the loaded state's curve"
+        );
     }
 
     /// The axis names, and a buffer too small for them refused.

@@ -340,6 +340,79 @@ mod parametric_eq_hosting_tests {
             "expected a +12dB high-shelf boost above its own corner to audibly raise a 16kHz tone's peak level, got flat={flat_peak:.4} boosted={boosted_peak:.4}"
         );
     }
+
+    /// A dry-bypassed EQ isn't processed, yet its slot's curve follows a
+    /// band edit: the bypassed visit flushes the change to the plugin
+    /// (`Effect::deliver_pending_params`), the flush marks its curve, and
+    /// the per-frame attention service re-renders it, once.
+    #[test]
+    fn a_bypassed_eqs_curve_follows_a_band_edit() {
+        use crate::effects::{EffectChain, EffectSlot, EffectSource};
+        let info = find_parametric_eq();
+        let (effect, controls) = instantiate(&info, 48_000, 512).expect("hosts");
+        let gain = controls
+            .iter()
+            .find(|c| c.has_name("Band 3 Gain"))
+            .expect("Band 3 Gain")
+            .clone();
+        let slot = EffectSlot::new(
+            "EQ".to_string(),
+            EffectSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            controls,
+            effect,
+            None,
+        );
+        let chain = EffectChain::new();
+        chain.edit(|slots| slots.push(slot.clone()));
+        let now = std::time::Instant::now();
+        let curve = |pass: u64| {
+            slot.with_clap_main_thread(|main| {
+                let view = main
+                    .mini_curve(pass, 64, now)
+                    .expect("the EQ offers a curve");
+                let values = view.curves().next().expect("one curve").1.to_vec();
+                (values, main.mini_curve_for_test().unwrap().1)
+            })
+            .expect("a CLAP main-thread half")
+        };
+        let block = || {
+            let mut buffer = vec![0.0f32; 512 * 2];
+            let mut no_sidechain = |_: u64, _: &mut Vec<f32>| false;
+            chain.process(
+                &mut buffer,
+                2,
+                48_000,
+                &crate::instrument::TransportInfo::default(),
+                0,
+                &mut Vec::new(),
+                &mut no_sidechain,
+            );
+        };
+        let service = || {
+            for _ in 0..2 {
+                let bits = slot.readouts.take_attention();
+                slot.with_native_gui_mut(|gui| gui.service_attention(bits));
+            }
+        };
+        let (flat, renders) = curve(1);
+        assert_eq!(renders, 1);
+
+        slot.set_bypassed(true);
+        assert!(slot.passes_dry(), "the EQ has no bypass param of its own");
+        gain.value.set(9.0);
+        block();
+        service();
+        let (boosted, renders) = curve(2);
+        assert_eq!(renders, 2, "rendered again for the edit");
+        assert_ne!(boosted, flat, "the bypassed band edit is in the curve");
+
+        block();
+        service();
+        assert_eq!(curve(3).1, 2, "no edit, no render");
+    }
 }
 
 /// Hosts the bundled Gate through the real path; skips if not built.

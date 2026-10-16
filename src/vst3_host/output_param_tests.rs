@@ -109,7 +109,7 @@ fn a_flush_collects_output_changes() {
     let (mut effect, mut gui) = fake_effect(&state);
     *state.out_points.lock().unwrap() = vec![(PARAM_IDS[1], 0, 0.6)];
     gui.controls[0].value.set(0.4);
-    crate::lock::as_audio_thread(|| effect.deliver_requested_params());
+    crate::lock::as_audio_thread(|| effect.deliver_pending_params());
     state.out_points.lock().unwrap().clear();
     assert_eq!(poll_dirty(&mut gui), [(1, Some(0.6))]);
 }
@@ -189,7 +189,7 @@ fn a_render_with_output_changes_does_not_allocate() {
             for _ in 0..4 {
                 instrument.render(&mut buffer, 2, 48_000, 1.0, 1.0, &transport);
             }
-            instrument.deliver_requested_params();
+            instrument.deliver_pending_params();
             (
                 alloc_counter::thread_alloc_count() - allocs,
                 alloc_counter::thread_free_count() - frees,

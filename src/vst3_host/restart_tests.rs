@@ -527,7 +527,7 @@ fn the_audio_side_of_the_handshake_allocates_nothing() {
             );
             let mut buffer = [0.0f32; 2 * 64];
             effect.process(&mut buffer, 2, 48_000);
-            effect.deliver_requested_params();
+            effect.deliver_pending_params();
             (
                 alloc_counter::thread_alloc_count() - a,
                 alloc_counter::thread_free_count() - f,

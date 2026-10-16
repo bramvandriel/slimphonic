@@ -468,7 +468,7 @@ impl ClapMainThread {
     /// far, and waits until a block did: at most `PARAM_DELIVERY_TIMEOUT`,
     /// and only while `heartbeat` (the callback's) advances. Returns at
     /// once when nothing is pending. The audio half acknowledges from
-    /// `process`, or through `deliver_requested_params` in a block where
+    /// `process`, or through `deliver_pending_params` in a block where
     /// it isn't processed. `false` if it gave up; a save then misses only
     /// changes made in that window, which the host's atomics still hold.
     pub fn await_param_delivery(&self, heartbeat: &AtomicU64) -> bool {

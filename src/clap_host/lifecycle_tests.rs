@@ -66,7 +66,7 @@ fn a_refused_reactivation_stops_param_flushes_and_skips_deactivate() {
     controls[0].value.set(0.25);
     let request = |e: &mut Box<dyn Effect>| as_clap(e).core.param_delivery.request_delivery();
     let r = request(&mut effect);
-    effect.deliver_requested_params();
+    effect.deliver_pending_params();
     assert_eq!(state.flushes.load(Ordering::Relaxed), 1);
     assert_eq!(as_clap(&mut effect).core.param_delivery.acknowledged(), r);
 
@@ -76,7 +76,7 @@ fn a_refused_reactivation_stops_param_flushes_and_skips_deactivate() {
 
     controls[0].value.set(0.75);
     let r = request(&mut effect);
-    effect.deliver_requested_params();
+    effect.deliver_pending_params();
     as_clap(&mut effect).flush_pending_params_offline();
     assert_eq!(
         state.flushes.load(Ordering::Relaxed),

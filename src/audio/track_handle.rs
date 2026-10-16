@@ -632,15 +632,15 @@ impl TrackHandle {
     }
 
     /// Audio thread, for a track not rendered this block: see
-    /// `Instrument::deliver_requested_params`. A busy lock retries next
+    /// `Instrument::deliver_pending_params`. A busy lock retries next
     /// block.
-    pub(super) fn deliver_requested_params(&self) {
+    pub(super) fn deliver_pending_params(&self) {
         if let Ok(mut slot) = self.instrument.try_lock_audio() {
             if let Some(instrument) = slot.as_mut() {
-                instrument.deliver_requested_params();
+                instrument.deliver_pending_params();
             }
         }
-        self.effects.deliver_requested_params();
+        self.effects.deliver_pending_params();
     }
 
     /// Hands every queued live event to `instrument`, each at the offset

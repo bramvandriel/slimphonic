@@ -2093,8 +2093,8 @@ fn render_tracks(
         }
         track.effects.apply_panic(panic_generation);
         if track.muted.load(Ordering::Relaxed) {
-            // Not processed, but a save may be waiting on its plugins.
-            track.deliver_requested_params();
+            // Not processed, but its plugins still take pending params.
+            track.deliver_pending_params();
             // A muted input's monitor is drained and dropped, not left to
             // fill: a full ring would read as lost audio, and unmuting
             // would start on stale input.

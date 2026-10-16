@@ -414,8 +414,8 @@ impl Instrument for Vst3Instrument {
         }
     }
 
-    fn deliver_requested_params(&mut self) {
-        // As `Vst3Effect::deliver_requested_params`.
+    fn deliver_pending_params(&mut self) {
+        // As `Vst3Effect::deliver_pending_params`.
         self.flush_pending_params();
     }
 

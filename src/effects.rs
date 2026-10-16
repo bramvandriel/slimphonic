@@ -157,9 +157,12 @@ pub trait Effect: Send {
     /// Downcast to the concrete type for format-specific calls.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     /// Audio thread, in a block where `process` isn't called (a bypassed
-    /// slot, a muted track): hands the plugin any param changes a save is
-    /// waiting on (see `clap_host::ClapMainThread::await_param_delivery`).
-    fn deliver_requested_params(&mut self) {}
+    /// slot, a muted track): hands the plugin every pending param change
+    /// without processing (CLAP `params.flush`, VST3 a zero-sample
+    /// `process`), so it follows edits and automation while skipped, and
+    /// acknowledges a save waiting on them (see `clap_host::
+    /// ClapMainThread::await_param_delivery`).
+    fn deliver_pending_params(&mut self) {}
     /// Main thread, while no stream renders anything (a sample-rate
     /// change): re-activates the plugin at `sample_rate`. `false` if it
     /// refused; it then processes as a pass-through until the next
@@ -902,9 +905,9 @@ impl EffectSlot {
 
     /// Audio thread, for a slot `process` skips this block; a busy
     /// processor just retries next block.
-    fn deliver_requested_params(&self) {
+    fn deliver_pending_params(&self) {
         if let Ok(mut processor) = self.processor.try_lock_audio() {
-            processor.deliver_requested_params();
+            processor.deliver_pending_params();
         }
     }
 
@@ -1572,11 +1575,11 @@ impl EffectChain {
     }
 
     /// Audio thread, for a chain that isn't processed this block (its
-    /// track is muted): see `Effect::deliver_requested_params`.
-    pub fn deliver_requested_params(&self) {
+    /// track is muted): see `Effect::deliver_pending_params`.
+    pub fn deliver_pending_params(&self) {
         if let Ok(slots) = self.slots.try_lock_audio() {
             for slot in slots.iter() {
-                slot.deliver_requested_params();
+                slot.deliver_pending_params();
             }
         }
     }
@@ -1621,7 +1624,7 @@ impl EffectChain {
                 .unwrap_or(0.0);
             for slot in slots.iter() {
                 if slot.passes_dry() {
-                    slot.deliver_requested_params();
+                    slot.deliver_pending_params();
                     continue;
                 }
                 if let Some(tap) = &slot.spectrum_tap {

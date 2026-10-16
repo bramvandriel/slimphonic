@@ -163,7 +163,7 @@ impl Effect for Vst3Effect {
         self.ctx = process_context(transport, playhead_samples, self.sample_rate);
     }
 
-    fn deliver_requested_params(&mut self) {
+    fn deliver_pending_params(&mut self) {
         // Not processed this block (bypassed): a zero-sample flush carries
         // the pending values; an inactive plugin is not called at all.
         self.flush_pending_params();
