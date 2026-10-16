@@ -86,6 +86,7 @@ mod flow;
 mod henon;
 mod logistic;
 mod lorenz;
+pub mod loudness;
 mod output;
 mod rossler;
 mod table;

@@ -259,13 +259,18 @@ const SLOPE_SPACING: f64 = 4.0;
 /// The DC block in front of the sections: the brown end's integrator would
 /// otherwise turn any DC into a wandering offset.
 const NOISE_DC_HZ: f64 = 5.0;
-/// Log-spaced points the RMS normalization integrates the response over:
-/// within 0.05 dB of a dense integral.
+/// Log-spaced points the loudness normalization integrates the response
+/// over: within 0.05 dB of a dense integral.
 const GAIN_POINTS: usize = 32;
 
 /// Noise's spectral slope for one oscillator's block: 1/f^(2m) in power,
 /// white at m = 0, pink (−3 dB/octave) at 0.5, brown (−6 dB/octave) at 1,
-/// continuous in between, at the white noise's RMS throughout.
+/// continuous in between, as loud as the white noise throughout: at its
+/// K-weighted level ([`crate::loudness`], ITU-R BS.1770's weighting, why
+/// there), not its RMS. At one RMS the slope moved the energy into the
+/// bass, where the ear hears less of it, so brown sounded quieter than
+/// white; matched by loudness, pink's RMS sits about 2.6 dB above
+/// white's and brown's about 9 dB (at 48 kHz).
 ///
 /// Why this filter: a fixed pink filter (Paul Kellet's, Voss-McCartney)
 /// has one slope, and blending white, pink and brown signals gives a
@@ -288,7 +293,7 @@ pub struct NoiseSlope {
     pole: [f64; SLOPE_SECTIONS],
     zero: [f64; SLOPE_SECTIONS],
     dc: f64,
-    /// Brings the output back to the white input's RMS.
+    /// Brings the output to the white input's K-weighted level.
     gain: f64,
 }
 
@@ -310,8 +315,8 @@ fn slope_freedom(m: f64) -> f64 {
 
 impl NoiseSlope {
     /// The slope for freedom `m` at sample rate `fs`. It integrates the
-    /// response for the gain (a microsecond or two): make it when `m` or
-    /// `fs` changes (see [`Self::update`]), not per sample.
+    /// response for the gain (a few microseconds): make it when `m` or `fs`
+    /// changes (see [`Self::update`]), not per sample.
     pub fn new(m: f64, fs: f64) -> Self {
         let m = slope_freedom(m);
         let mut pole = [0.0; SLOPE_SECTIONS];
@@ -335,7 +340,7 @@ impl NoiseSlope {
             gain: 1.0,
         };
         if m > 0.0 {
-            slope.gain = 1.0 / slope.power_gain().sqrt();
+            slope.gain = slope.loudness_gain();
         }
         slope
     }
@@ -360,22 +365,29 @@ impl NoiseSlope {
         h
     }
 
-    /// The output's variance over a white input's: |H|² averaged from 0 to
-    /// Nyquist, by the trapezoid rule over log-spaced points from 1 Hz
-    /// (below that the DC block leaves next to nothing).
-    fn power_gain(&self) -> f64 {
+    /// The gain that gives the output a white input's K-weighted power:
+    /// √(∫|K|² df / ∫|H|²·|K|² df) from 0 to Nyquist, both by the trapezoid
+    /// rule over the same log-spaced points from 1 Hz (below that the DC
+    /// block and K's high-pass leave next to nothing).
+    fn loudness_gain(&self) -> f64 {
+        let k = crate::loudness::KWeighting::new(self.fs);
         let (lo, hi) = (1.0f64, 0.5 * self.fs);
         let step = (hi / lo).ln() / (GAIN_POINTS - 1) as f64;
-        // ∫ |H|² df = ∫ |H|²·f d(ln f).
-        let at = |i: usize| {
+        // ∫ g df = ∫ g·f d(ln f); the trapezoid's end halves and the step
+        // cancel in the ratio.
+        let (mut white, mut sloped) = (0.0, 0.0);
+        for i in 0..GAIN_POINTS {
             let f = lo * (step * i as f64).exp();
-            self.response_power(f) * f
-        };
-        let mut sum = 0.5 * (at(0) + at(GAIN_POINTS - 1));
-        for i in 1..GAIN_POINTS - 1 {
-            sum += at(i);
+            let end = if i == 0 || i == GAIN_POINTS - 1 {
+                0.5
+            } else {
+                1.0
+            };
+            let weighted = k.power_at(f) * f * end;
+            white += weighted;
+            sloped += weighted * self.response_power(f);
         }
-        sum * step / hi
+        (white / sloped).sqrt()
     }
 
     /// One white sample through the slope; at m = 0 the sample itself, bit
@@ -665,28 +677,33 @@ mod tests {
     }
 
     /// Freedom sweeps Noise from white through pink to brown: the measured
-    /// slope within 0.5 dB/octave of −6·m (0, −3, −6 at 0, 0.5, 1), at one
-    /// RMS within 1 dB of the white noise's, with no DC, at three rates.
+    /// slope within 0.5 dB/octave of −6·m (0, −3, −6 at 0, 0.5, 1), as loud
+    /// as the white noise (its K-weighted level, measured by filtering the
+    /// output, within 1 dB), with no DC, at three rates.
     #[test]
-    fn noise_freedom_slopes_white_to_pink_to_brown_at_one_level() {
+    fn noise_freedom_slopes_white_to_pink_to_brown_at_one_loudness() {
         let mut report = String::new();
         let mut failed = false;
         for fs in [44_100.0, 48_000.0, 96_000.0] {
             let n = 1 << 19;
-            let white_db = rms_db(&noise(0.0, fs, n));
+            let k = crate::loudness::KWeighting::new(fs);
+            let white = noise(0.0, fs, n);
+            let (white_k, white_rms) = (k.level_db(&white), rms_db(&white));
             for m in [0.0, 0.25, 0.5, 0.75, 1.0] {
                 let x = noise(m, fs, n);
                 let slope = slope_db_per_octave(&x, fs);
-                let level = rms_db(&x) - white_db;
+                let loudness = k.level_db(&x) - white_k;
+                let rms = rms_db(&x) - white_rms;
                 let mean = x.iter().map(|&v| v as f64).sum::<f64>() / n as f64;
-                let rms = 10f64.powf(rms_db(&x) / 20.0);
+                let rms_linear = 10f64.powf(rms_db(&x) / 20.0);
                 report += &format!(
-                    "{fs} Hz, m {m}: {slope:+.2} dB/oct, {level:+.2} dB, mean {:.4} of rms\n",
-                    mean / rms
+                    "{fs} Hz, m {m}: {slope:+.2} dB/oct, K-weighted {loudness:+.2} dB, \
+                     RMS {rms:+.2} dB, mean {:.4} of rms\n",
+                    mean / rms_linear
                 );
                 failed |= (slope + 6.0 * m).abs() > 0.5;
-                failed |= level.abs() > 1.0;
-                failed |= (mean / rms).abs() > 0.02;
+                failed |= loudness.abs() > 1.0;
+                failed |= (mean / rms_linear).abs() > 0.02;
             }
         }
         println!("{report}");

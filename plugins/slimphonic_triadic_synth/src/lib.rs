@@ -45,8 +45,9 @@
 //! `reset` restores it. For the basic waveforms Freedom is a skew
 //! (`chaos_osc::basic`); at 0 they are unskewed, bit for bit. For Noise it
 //! is the spectral slope, 1/f^(2·Freedom) in power (white, pink at 0.5,
-//! brown at 1, at one RMS; `chaos_osc::basic::NoiseSlope`), one filter
-//! state per voice-oscillator; white at 0, bit for bit.
+//! brown at 1, all equally loud by ITU-R BS.1770's K-weighting;
+//! `chaos_osc::basic::NoiseSlope`), one filter state per
+//! voice-oscillator; white at 0, bit for bit.
 //!
 //! Unison (Szabo, "How to Emulate the Super Saw", KTH 2010; Vital's
 //! `synth_oscillator.cpp`): every voice of a stack starts at a random

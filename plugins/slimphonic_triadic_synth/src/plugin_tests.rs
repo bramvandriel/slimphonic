@@ -413,13 +413,14 @@ fn a_modulated_stack_stays_harmonic() {
     );
 }
 
-/// Noise's Freedom is its slope in the synth too (it used to do nothing
-/// there while the panel drew it darker): four octaves from 300 Hz to
-/// 4.8 kHz fall about 0, 12 and 24 dB at Freedom 0, 0.5 and 1 (white,
-/// pink, brown), at one RMS. (Freedom 0 being the old white noise bit for
-/// bit is `chaos_osc`'s test and `ab_triadic_synth`'s.)
+/// Noise's Freedom is its slope in the synth too: four octaves from 300
+/// Hz to 4.8 kHz fall about 0, 12 and 24 dB at Freedom 0, 0.5 and 1
+/// (white, pink, brown), and all three sound equally loud: their
+/// K-weighted levels (ITU-R BS.1770, `chaos_osc::loudness`) within 1 dB.
+/// (Freedom 0 being the old white noise bit for bit is `chaos_osc`'s test
+/// and `ab_triadic_synth`'s.)
 #[test]
-fn noise_freedom_slopes_the_noise_in_the_synth_at_one_level() {
+fn noise_freedom_slopes_the_noise_in_the_synth_at_one_loudness() {
     let play = |freedom: f64| {
         let patch = [
             Ev::Param(osc_wave(0), NOISE_WAVE),
@@ -446,15 +447,20 @@ fn noise_freedom_slopes_the_noise_in_the_synth_at_one_level() {
         }
         10.0 * (sum / (b + 1 - a) as f64).log10()
     };
+    let k = chaos_osc::loudness::KWeighting::new(48_000.0);
     let white = play(0.0);
     let mut report = String::new();
     let mut failed = false;
     for (freedom, want_drop) in [(0.0, 0.0), (0.5, -12.0), (1.0, -24.0)] {
         let x = play(freedom);
         let drop = band_density_db(&x, 4000.0, 5657.0) - band_density_db(&x, 250.0, 354.0);
-        let level = power_db(&x) - power_db(&white);
-        report += &format!("Freedom {freedom}: {drop:+.1} dB over 4 octaves, {level:+.2} dB\n");
-        failed |= (drop - want_drop).abs() > 1.5 || level.abs() > 1.0;
+        let loudness = k.level_db(&x) - k.level_db(&white);
+        let rms = power_db(&x) - power_db(&white);
+        report += &format!(
+            "Freedom {freedom}: {drop:+.1} dB over 4 octaves, K-weighted {loudness:+.2} dB, \
+             RMS {rms:+.2} dB\n"
+        );
+        failed |= (drop - want_drop).abs() > 1.5 || loudness.abs() > 1.0;
     }
     println!("{report}");
     assert!(!failed, "{report}");
