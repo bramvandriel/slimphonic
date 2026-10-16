@@ -30,6 +30,12 @@ const CHAOS_GAIN: f64 = std::f64::consts::FRAC_1_SQRT_2 / chaos_osc::TARGET_RMS;
 /// FM into a chaos target: octaves of pitch bend per cycle of the phase
 /// offset a basic target would get (4 cycles at full Amount: +/-2 octaves).
 pub(crate) const CHAOS_FM_OCTAVES_PER_CYCLE: f64 = 0.5;
+/// The time constant of each of the two one-poles that follow the mean of
+/// an FM bend into a chaos target (see `Voice::chaos_osc_sample`): 40 ms
+/// to settle on a new modulator, while the bend's own ripple at the
+/// lowest audio-rate modulators (two poles, at 20 Hz about 17 dB down,
+/// 48 dB at 130 Hz) barely reaches the pitch.
+const FM_MEAN_SECS: f64 = 0.02;
 
 /// Everything only a param changes, once per block, for every voice.
 /// Unison voice k of n takes its detune and side from
@@ -70,6 +76,13 @@ pub(crate) struct BlockSettings {
     stacked_mod: [bool; NUM_OSC],
     /// A chaos oscillator is only run while it is heard or modulates.
     pub(crate) chaos_needed: [bool; NUM_OSC],
+    /// Per chaos target under FM, the bend's peak in octaves (at a
+    /// modulator of ±1), 0 without FM.
+    fm_octaves: [f64; NUM_OSC],
+    /// I0(fm_octaves·ln 2): the mean bend under a full-scale sine.
+    fm_sine_mean: [f64; NUM_OSC],
+    /// The one-poles' step toward the bend (`FM_MEAN_SECS`).
+    fm_mean_coef: f64,
 }
 
 impl BlockSettings {
@@ -259,6 +272,13 @@ impl AudioState {
                 && (osc_levels[o] > 0.0 || (o + 1 < NUM_OSC && mod_type_into[o + 1] != 0))
         });
 
+        let fm_octaves: [f64; NUM_OSC] = std::array::from_fn(|o| {
+            if chaos[o].is_some() && mod_type_into[o] == MOD_FM {
+                FM_MOD_INDEX * mod_amount_into[o] * CHAOS_FM_OCTAVES_PER_CYCLE
+            } else {
+                0.0
+            }
+        });
         BlockSettings {
             adsr,
             fade: self.fade_settings(),
@@ -287,8 +307,23 @@ impl AudioState {
             osc_levels,
             stacked_mod,
             chaos_needed,
+            fm_octaves,
+            fm_sine_mean: fm_octaves.map(|c| bessel_i0(c * std::f64::consts::LN_2)),
+            fm_mean_coef: 1.0 - (-1.0 / (FM_MEAN_SECS * sr)).exp(),
         }
     }
+}
+
+/// The modified Bessel function I0, by its series: the mean of e^(x·sin θ)
+/// over a cycle. Ample for the bends here (x ≤ 1.4, 14 terms past 1e-17).
+pub(crate) fn bessel_i0(x: f64) -> f64 {
+    let quarter_x2 = 0.25 * x * x;
+    let (mut term, mut sum) = (1.0, 1.0);
+    for k in 1..20 {
+        term *= quarter_x2 / (k * k) as f64;
+        sum += term;
+    }
+    sum
 }
 
 /// The LFO's depths on pitch and cutoff (100 % is ±50 cents of pitch, ±2
@@ -468,8 +503,25 @@ impl Voice {
             (bend, am_rm_scale) = chain.terms(o, modulator);
         }
         let mut f0 = freq * block.osc_ratio[o] * vibrato_ratio;
-        if bend != 0.0 {
-            f0 *= (bend * CHAOS_FM_OCTAVES_PER_CYCLE).exp2();
+        if block.fm_octaves[o] != 0.0 {
+            // FM bends the pitch exponentially, 2^(c·m), and an exponential
+            // averages sharp (for a sine, by I0(c·ln 2): +33 cents at
+            // Amount 0.2, +200 at 0.5). Dividing by the bend's own mean
+            // keeps the average pitch on the note for any modulator: first
+            // by the mean a full-scale sine gives, exactly (so a sine needs
+            // nothing more, and a mod-wheel sweep is followed at once), then
+            // by what two slow one-poles measure is left (a skewed or
+            // non-sine waveform, noise, a chaos source, whose means differ
+            // and which may carry DC). A linear law, 1 + k·m, would be
+            // neutral only for a modulator with no DC and would need a
+            // floor where k·m reaches -1 (a chaos generator's time runs
+            // forward only); this keeps the exponential's ±2 octaves and a
+            // rate that is never zero or negative.
+            let ratio = (bend * CHAOS_FM_OCTAVES_PER_CYCLE).exp2() / block.fm_sine_mean[o];
+            let mean = &mut self.fm_mean[o];
+            mean[0] += block.fm_mean_coef * (ratio - mean[0]);
+            mean[1] += block.fm_mean_coef * (mean[0] - mean[1]);
+            f0 *= ratio / mean[1];
         }
         generator.set_note(f0);
         let (x, y) = generator.next();

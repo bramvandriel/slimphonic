@@ -36,6 +36,9 @@ pub(crate) struct Voice {
     /// Per oscillator playing a chaos waveform (Osc 1 and 2 only), its
     /// generator (see the top of this file).
     pub(crate) chaos: [Option<AnyChaos>; NUM_CHAOS_OSC],
+    /// Per chaos oscillator, the two one-poles following the mean of its
+    /// FM bend (`render::Voice::chaos_osc_sample`), 1 at note-on.
+    pub(crate) fm_mean: [[f64; 2]; NUM_CHAOS_OSC],
     /// Per oscillator, Noise's slope-filter state.
     pub(crate) noise: [NoiseState; NUM_OSC],
     /// Per unison voice of the one oscillator that stacks (Osc 3), the
@@ -208,6 +211,7 @@ impl AudioState {
         voice.mod_noise = Default::default();
         // A fresh generator per note, made at the voice's next render.
         voice.chaos = [None; NUM_CHAOS_OSC];
+        voice.fm_mean = [[1.0; 2]; NUM_CHAOS_OSC];
         voice.env.trigger();
         voice.fade.start(fade_from);
     }

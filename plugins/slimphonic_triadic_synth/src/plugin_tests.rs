@@ -739,10 +739,11 @@ fn a_chaos_chord_note_on_block_costs_about_a_later_block() {
 }
 
 /// Osc 2 alone on chaos generator `kind` at Freedom 0, frequency-modulated
-/// by a silent Osc 1 sine at `amount`.
-fn chaos_under_fm(kind: usize, amount: f64) -> Vec<Ev> {
+/// at `amount` by a silent Osc 1 playing `modulator` at `skew`.
+fn chaos_under_fm(kind: usize, amount: f64, modulator: BasicWave, skew: f64) -> Vec<Ev> {
     vec![
-        Ev::Param(osc_wave(0), 0.0), // Sine
+        Ev::Param(osc_wave(0), wave_value(OscWave::Basic(modulator))),
+        Ev::Param(osc_freedom(0), skew),
         Ev::Param(osc_level(0), 0.0),
         Ev::Param(osc_wave(1), chaos_wave(kind)),
         Ev::Param(osc_freedom(1), 0.0),
@@ -754,47 +755,55 @@ fn chaos_under_fm(kind: usize, amount: f64) -> Vec<Ev> {
     ]
 }
 
-/// FM into a chaos target bends its pitch by 2^(c·m), c = `FM_MOD_INDEX`
-/// · Amount · `CHAOS_FM_OCTAVES_PER_CYCLE` octaves, m the modulator; each
-/// generator follows that moving pitch exactly. 2^x being convex, the bend
-/// averages sharp: for a sine at the note's own pitch the mean factor is
-/// I0(c·ln 2), +8.3 cents at Amount 0.1, +33 cents at 0.2. Every generator
-/// lands within 2 cents of that.
+/// FM into a chaos target is pitch-neutral (Bram): the bend is divided by
+/// its own mean, so the average pitch stays on the note at any Amount. An
+/// uncorrected 2^(c·m) averaged sharp: for a sine at the note, I0(c·ln 2),
+/// +8 cents at Amount 0.1, +33 at 0.2, +200 at 0.5. Every generator, a sine
+/// modulator at 0.1, 0.2 and 0.5, and a saw and a skewed sine (whose
+/// means a sine's correction doesn't fit, the skewed one with DC) at 0.5:
+/// the mid's pitch within ±5 cents of the note.
 #[test]
-fn a_chaos_target_under_fm_follows_the_bent_pitch() {
-    // I0 by its series; ample for x < 1.
-    let bessel_i0 = |x: f64| {
-        let mut term = 1.0;
-        let mut sum = 1.0;
-        for k in 1..20 {
-            term *= (x / 2.0) * (x / 2.0) / (k * k) as f64;
-            sum += term;
-        }
-        sum
-    };
+fn fm_into_a_chaos_target_keeps_the_note_s_pitch() {
     let c3 = 130.8128;
     let mut report = String::new();
     let mut failed = false;
+    let cases = [
+        (0.1, BasicWave::Sine, 0.0),
+        (0.2, BasicWave::Sine, 0.0),
+        (0.5, BasicWave::Sine, 0.0),
+        (0.5, BasicWave::Saw, 0.0),
+        (0.5, BasicWave::Sine, 0.6),
+    ];
     for kind in 0..Kind::ALL.len() {
-        for amount in [0.1, 0.2] {
-            let c = FM_MOD_INDEX * amount * CHAOS_FM_OCTAVES_PER_CYCLE;
-            let bent = c3 * bessel_i0(c * std::f64::consts::LN_2);
-            let (l, r) = hold_c3(&TestSynth::new(), &chaos_under_fm(kind, amount), 200);
+        for (amount, modulator, skew) in cases {
+            let patch = chaos_under_fm(kind, amount, modulator, skew);
+            let (l, r) = hold_c3(&TestSynth::new(), &patch, 200);
             let mid: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
             let (period, corr) =
-                chaos_osc::analysis::measure_period(&mid[9600..], 48_000.0 / bent, 8);
-            let off = chaos_osc::analysis::cents(48_000.0 / period, bent);
+                chaos_osc::analysis::measure_period(&mid[9600..], 48_000.0 / c3, 8);
+            let off = chaos_osc::analysis::cents(48_000.0 / period, c3);
             report += &format!(
-                "{:?} Amount {amount}: {off:+.2} cents off the bent pitch \
-                 ({:+.1} above the note), r {corr:.2}\n",
+                "{:?}, {modulator:?} skew {skew} at Amount {amount}: {off:+.2} cents, r {corr:.2}\n",
                 Kind::ALL[kind],
-                chaos_osc::analysis::cents(bent, c3)
             );
-            failed |= off.abs() > 2.0 || corr < 0.3;
+            failed |= off.abs() > 5.0 || corr < 0.3;
         }
     }
     println!("{report}");
     assert!(!failed, "{report}");
+}
+
+/// The sine correction is exact: I0 is the cycle mean of e^(x·sin θ).
+#[test]
+fn the_sine_correction_is_the_cycle_mean_of_the_bend() {
+    for x in [0.0, 0.1, 0.7, 1.4] {
+        let n = 4096;
+        let mean = (0..n)
+            .map(|i| (x * (std::f64::consts::TAU * i as f64 / n as f64).sin()).exp())
+            .sum::<f64>()
+            / n as f64;
+        assert!((render::bessel_i0(x) - mean).abs() < 1e-12, "x {x}");
+    }
 }
 
 /// A non-finite parameter value (only host arithmetic can make one) is

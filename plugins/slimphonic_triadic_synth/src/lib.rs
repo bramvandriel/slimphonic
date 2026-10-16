@@ -33,9 +33,10 @@
 //! to the note, 1 free running. A chaos source feeds cross-mod with its
 //! mid, (L + R)/2, and a stacked Osc 3 then reads it as one signal for all
 //! its voices; FM into a chaos target (Osc 2) bends its pitch, +/-2
-//! octaves at full Amount; the bend is exponential, so on average it is
-//! sharp (a sine at the note's pitch: +8 cents at Amount 0.1, +33 at 0.2;
-//! `a_chaos_target_under_fm_follows_the_bent_pitch`). Each generator is
+//! octaves at full Amount, divided by the bend's own mean so the average
+//! pitch stays on the note at any Amount (`render::Voice::
+//! chaos_osc_sample`; `fm_into_a_chaos_target_keeps_the_note_s_pitch`).
+//! Each generator is
 //! created on the voice's first render after its note (or a waveform
 //! change), starting from a seed-chosen point on its attractor that
 //! `activate`'s `chaos_osc::prepare` stored (so every note starts
@@ -81,7 +82,7 @@ use clap_plugin_support::{
 use dsp::{pow2, FadeSettings, NoiseSlope};
 use params::*;
 #[cfg(test)]
-use render::{CHAOS_FM_OCTAVES_PER_CYCLE, FM_MOD_INDEX, OUTPUT_TRIM};
+use render::OUTPUT_TRIM;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 #[cfg(test)]
