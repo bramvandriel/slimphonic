@@ -175,7 +175,7 @@ impl AudioState {
     }
 
     pub(crate) fn note_on(&mut self, key: i16, velocity: f64) {
-        let fade_from = dsp::fade_target_hz(
+        let fade_from = dsp::fade_octaves(
             self.p[PARAM_FILTER_CUTOFF],
             self.p[PARAM_FILTER_FADE_IN_SEMITONES],
         );

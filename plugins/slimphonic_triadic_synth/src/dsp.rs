@@ -134,6 +134,16 @@ pub fn fade_target_hz(cutoff: f64, semitones: f64) -> f64 {
     (cutoff * (semitones / 12.0).exp2()).clamp(FADE_RANGE_BOTTOM_HZ, FADE_RANGE_TOP_HZ)
 }
 
+/// How many octaves a fade `semitones` points away from `cutoff`, kept
+/// inside the filter's own range ([`fade_target_hz`]). Exactly 0 at 0
+/// semitones.
+pub fn fade_octaves(cutoff: f64, semitones: f64) -> f64 {
+    if semitones == 0.0 {
+        return 0.0;
+    }
+    (fade_target_hz(cutoff, semitones) / cutoff).log2()
+}
+
 /// The filter settings a voice's cutoff fade follows, read live.
 pub struct FadeSettings {
     pub cutoff: f64,
@@ -142,51 +152,66 @@ pub struct FadeSettings {
     pub fade_out_semitones: f64,
 }
 
-/// A voice's cutoff fade: on note-on from the Fade In start to the set
-/// cutoff, on note-off from wherever it is to the Fade Out target. The
-/// end point is live, so a Cutoff knob moved during a held note is
-/// followed once the fade has landed. Progress is linear in time and the
-/// sweep geometric in Hz (equal octaves per second, how a sweep is
-/// heard; a linear-Hz sweep down from 22 kHz would spend most of its time
-/// inaudibly high).
+/// A voice's cutoff fade: an offset in octaves from the live cutoff. On
+/// note-on it starts at Fade In's and goes to 0 (the cutoff itself) over
+/// Fade In's time; on note-off, if Fade Out's semitones aren't 0, it goes
+/// from wherever it is to Fade Out's over Fade Out's time (at 0 an
+/// unfinished Fade In just carries on). Relative to the cutoff, so a
+/// Cutoff moved during a note is followed at once, and an offset of 0 is
+/// the plain cutoff bit for bit: a fade of 0 semitones does nothing,
+/// whatever its time. Progress is linear in time and the sweep geometric
+/// in Hz (equal octaves per second, how a sweep is heard; a linear-Hz
+/// sweep down from 22 kHz would spend most of its time inaudibly high).
 #[derive(Clone, Copy, Default)]
 pub struct CutoffFade {
-    from_hz: f64,
+    from_oct: f64,
     elapsed: f32,
     releasing: bool,
 }
 
 impl CutoffFade {
-    pub fn start(&mut self, from_hz: f64) {
-        self.from_hz = from_hz;
+    /// On note-on, from `from_oct` octaves off the cutoff
+    /// ([`fade_octaves`] of Fade In's semitones).
+    pub fn start(&mut self, from_oct: f64) {
+        self.from_oct = from_oct;
         self.elapsed = 0.0;
         self.releasing = false;
     }
 
-    /// Switches to the fade-out, from the cutoff as it is now, unless it
-    /// already runs.
+    /// Switches to the fade-out, from the offset as it is now, unless it
+    /// already runs or Fade Out's semitones are 0.
     pub fn release(&mut self, s: &FadeSettings) {
-        if !self.releasing {
-            self.from_hz = self.current_hz(s);
+        if !self.releasing && s.fade_out_semitones != 0.0 {
+            self.from_oct = self.offset_oct(s);
             self.elapsed = 0.0;
             self.releasing = true;
         }
     }
 
     pub fn current_hz(&self, s: &FadeSettings) -> f64 {
-        let (to, progress) = self.target_and_progress(s);
-        self.from_hz * (to / self.from_hz).powf(progress)
+        let oct = self.offset_oct(s);
+        if oct == 0.0 {
+            return s.cutoff;
+        }
+        (s.cutoff * oct.exp2()).clamp(FADE_RANGE_BOTTOM_HZ, FADE_RANGE_TOP_HZ)
     }
 
-    /// Where the fade heads, and how far along it is (0..1).
+    /// The offset from the cutoff now, in octaves.
+    fn offset_oct(&self, s: &FadeSettings) -> f64 {
+        let (to, progress) = self.target_and_progress(s);
+        if progress == 1.0 {
+            return to;
+        }
+        self.from_oct + (to - self.from_oct) * progress
+    }
+
+    /// Where the fade heads (octaves off the cutoff), and how far along it
+    /// is (0..1).
     fn target_and_progress(&self, s: &FadeSettings) -> (f64, f64) {
         let (to, ms) = if self.releasing {
-            (
-                fade_target_hz(s.cutoff, s.fade_out_semitones),
-                s.fade_out_ms,
-            )
+            (fade_octaves(s.cutoff, s.fade_out_semitones), s.fade_out_ms)
         } else {
-            (s.cutoff, s.fade_in_ms)
+            (0.0, s.fade_in_ms)
         };
         let mut progress = if ms > 0.0 {
             self.elapsed as f64 * 1000.0 / ms
@@ -208,8 +233,8 @@ impl CutoffFade {
 
     /// While `s` holds and the fade only advances, the Hz every
     /// [`Self::next_hz`] returns, if the fade has landed: progress only
-    /// grows, so it stays at 1 and the `powf` gives the same bits each
-    /// time. A caller then just [`Self::advance`]s.
+    /// grows, so it stays at 1 and the offset is its target each time. A
+    /// caller then just [`Self::advance`]s.
     pub fn landed_hz(&self, s: &FadeSettings) -> Option<f64> {
         let (_, progress) = self.target_and_progress(s);
         (progress == 1.0).then(|| self.current_hz(s))
@@ -244,8 +269,8 @@ pub struct MixFadeSettings {
 /// Fade Out (the SVF types sweep the cutoff with them instead): an offset
 /// added to the Filter Mix, the wet share then held to 0..1. On note-on it
 /// starts at Fade In's semitones / 48 and goes to 0 (the Mix itself) over
-/// Fade In's time; on note-off it goes from wherever it is to Fade Out's
-/// semitones / 48 over Fade Out's time. Left (negative) is drier, right
+/// Fade In's time; on note-off, unless Fade Out's semitones are 0, it goes
+/// from wherever it is to Fade Out's semitones / 48 over Fade Out's time. Left (negative) is drier, right
 /// wetter, as left is a lower cutoff for the SVF: a Fade In of -48 starts
 /// the note dry, its attack crisp, while the comb builds up; a Fade Out
 /// of -48 lets the unfiltered sound back in on release, +48 (with the Mix
@@ -269,9 +294,10 @@ impl MixFade {
     }
 
     /// Switches to the fade-out, from the offset as it is now, unless it
-    /// already runs.
+    /// already runs or Fade Out's offset is 0 (then an unfinished Fade In
+    /// carries on).
     pub fn release(&mut self, s: &MixFadeSettings) {
-        if !self.releasing {
+        if !self.releasing && s.fade_out_offset != 0.0 {
             self.from = self.offset(s);
             self.elapsed = 0.0;
             self.releasing = true;
@@ -406,6 +432,80 @@ mod tests {
         assert!((fade.offset(&s) - 0.25).abs() < 1e-3);
         step(&mut fade, 30.0);
         assert_eq!(fade.offset(&s), 0.5);
+    }
+
+    /// At 0 semitones the cutoff fade is the live cutoff itself, bit for
+    /// bit, through note-on, a moved cutoff, release and any time.
+    #[test]
+    fn a_zero_semitone_cutoff_fade_is_the_cutoff_exactly() {
+        let mut fade = CutoffFade::default();
+        fade.start(fade_octaves(1234.5, 0.0));
+        let mut cutoff = 1234.5;
+        for step in 0..2000 {
+            if step == 300 {
+                cutoff = 87.3;
+            }
+            if step == 900 {
+                cutoff = 15_678.9;
+            }
+            let s = FadeSettings {
+                cutoff,
+                fade_in_ms: 700.0,
+                fade_out_ms: 1300.0,
+                fade_out_semitones: 0.0,
+            };
+            if step == 600 {
+                fade.release(&s);
+            }
+            assert_eq!(fade.next_hz(&s, 0.001).to_bits(), cutoff.to_bits());
+            if let Some(hz) = fade.landed_hz(&s) {
+                assert_eq!(hz.to_bits(), cutoff.to_bits());
+            }
+        }
+    }
+
+    /// The cutoff fade is relative to the live cutoff: moving the Cutoff
+    /// mid-fade moves the whole fade with it.
+    #[test]
+    fn a_cutoff_fade_follows_the_cutoff() {
+        let s = |cutoff: f64| FadeSettings {
+            cutoff,
+            fade_in_ms: 100.0,
+            fade_out_ms: 100.0,
+            fade_out_semitones: -12.0,
+        };
+        let mut fade = CutoffFade::default();
+        fade.start(fade_octaves(1000.0, 24.0));
+        assert!((fade.current_hz(&s(1000.0)) - 4000.0).abs() < 1e-9);
+        for _ in 0..50 {
+            fade.next_hz(&s(1000.0), 0.001);
+        }
+        // Halfway: one octave up, from whichever cutoff.
+        assert!((fade.current_hz(&s(1000.0)) / 2000.0 - 1.0).abs() < 1e-5);
+        assert!((fade.current_hz(&s(500.0)) / 1000.0 - 1.0).abs() < 1e-5);
+        fade.release(&s(500.0));
+        for _ in 0..100 {
+            fade.next_hz(&s(500.0), 0.001);
+        }
+        assert_eq!(fade.landed_hz(&s(500.0)), Some(250.0));
+    }
+
+    /// A comb fade of 0 stays at 0 through note-on and release.
+    #[test]
+    fn a_zero_mix_fade_stays_at_zero() {
+        let s = MixFadeSettings {
+            fade_in_ms: 700.0,
+            fade_out_ms: 1300.0,
+            fade_out_offset: 0.0,
+        };
+        let mut fade = MixFade::default();
+        fade.start(0.0);
+        for step in 0..2000 {
+            if step == 600 {
+                fade.release(&s);
+            }
+            assert_eq!(fade.next_offset(&s, 0.001).to_bits(), 0.0f64.to_bits());
+        }
     }
 
     /// Today's (amount-based) target, kept as the reference for "no fade".

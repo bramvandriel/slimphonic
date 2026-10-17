@@ -292,6 +292,136 @@ fn zero_fade_semitones_render_like_no_fade_at_all() {
     assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
 }
 
+/// The block a fade scenario releases its note on: about 300 ms in.
+const FADE_OFF_BLOCK: usize = 56;
+
+/// A C4 held from block 0 under `patch`, released on `FADE_OFF_BLOCK`,
+/// with `changes` sent at their block, rendered for 150 blocks.
+fn fade_scenario(patch: &[Ev], changes: &[(usize, Ev)]) -> Vec<f32> {
+    let blocks: Vec<EventList> = (0..150)
+        .map(|b| {
+            let mut events: Vec<Ev> = if b == 0 { patch.to_vec() } else { Vec::new() };
+            events.extend(changes.iter().filter(|c| c.0 == b).map(|c| c.1));
+            if b == 0 {
+                events.push(Ev::On(60, 0.8));
+            }
+            if b == FADE_OFF_BLOCK {
+                events.push(Ev::Off(60));
+            }
+            EventList::new(&events)
+        })
+        .collect();
+    render(&blocks)
+}
+
+fn assert_bit_identical(a: &[f32], b: &[f32], what: &str) {
+    assert!(a.iter().any(|v| v.abs() > 0.01), "{what}: silent");
+    let differing = a
+        .iter()
+        .zip(b)
+        .filter(|(x, y)| x.to_bits() != y.to_bits())
+        .count();
+    assert_eq!(differing, 0, "{what}: samples differ");
+}
+
+/// A Fade Out of 0 semitones leaves an unfinished Fade In alone: the note
+/// renders bit for bit the same whatever the Fade Out time (it used to
+/// cut the Fade In short and head back to the cutoff over that time).
+#[test]
+fn a_zero_fade_out_lets_an_unfinished_fade_in_carry_on() {
+    for filter_type in [1.0, 2.0, 3.0] {
+        let run = |fade_out_ms: f64, fade_out_st: f64| {
+            fade_scenario(
+                &[
+                    Ev::Param(PARAM_FILTER_TYPE, filter_type),
+                    Ev::Param(PARAM_FILTER_CUTOFF, 800.0),
+                    Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, 24.0),
+                    Ev::Param(PARAM_FILTER_FADE_IN_TIME, 1500.0),
+                    Ev::Param(PARAM_FILTER_FADE_OUT_SEMITONES, fade_out_st),
+                    Ev::Param(PARAM_FILTER_FADE_OUT_TIME, fade_out_ms),
+                ],
+                &[],
+            )
+        };
+        let base = run(0.0, 0.0);
+        assert_bit_identical(&base, &run(2000.0, 0.0), &format!("type {filter_type}"));
+        assert_ne!(base, run(2000.0, -12.0), "a nonzero Fade Out still sweeps");
+    }
+}
+
+/// With both fades at 0 semitones the fade times change nothing, even
+/// with the Cutoff moving during the Fade In and the release, keytrack
+/// and the LFO on the filter (the fade used to glide from the old cutoff).
+#[test]
+fn zero_fades_follow_a_moving_cutoff_exactly() {
+    for filter_type in [1.0, 2.0, 3.0] {
+        let run = |fade_ms: f64| {
+            fade_scenario(
+                &[
+                    Ev::Param(PARAM_FILTER_TYPE, filter_type),
+                    Ev::Param(PARAM_FILTER_CUTOFF, 1500.0),
+                    Ev::Param(PARAM_FILTER_KEYTRACK, 60.0),
+                    Ev::Param(PARAM_LFO_FILTER_DEPTH, 50.0),
+                    Ev::Param(PARAM_LFO_RATE, 3.0),
+                    Ev::Param(PARAM_FILTER_FADE_IN_TIME, fade_ms),
+                    Ev::Param(PARAM_FILTER_FADE_OUT_TIME, fade_ms),
+                ],
+                &[
+                    (10, Ev::Param(PARAM_FILTER_CUTOFF, 400.0)),
+                    (30, Ev::Param(PARAM_FILTER_CUTOFF, 3000.0)),
+                    (70, Ev::Param(PARAM_FILTER_CUTOFF, 600.0)),
+                ],
+            )
+        };
+        assert_bit_identical(&run(0.0), &run(1500.0), &format!("type {filter_type}"));
+    }
+}
+
+/// On a comb the fades move the wet share; a Fade Out of 0 leaves an
+/// unfinished Fade In alone there too.
+#[test]
+fn a_zero_fade_out_lets_a_comb_s_fade_in_carry_on() {
+    for filter_type in [FILTER_C1, FILTER_C2] {
+        let run = |fade_out_ms: f64| {
+            fade_scenario(
+                &[
+                    Ev::Param(PARAM_FILTER_TYPE, filter_type as f64),
+                    Ev::Param(PARAM_FILTER_RESONANCE, 60.0),
+                    Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, -48.0),
+                    Ev::Param(PARAM_FILTER_FADE_IN_TIME, 1500.0),
+                    Ev::Param(PARAM_FILTER_FADE_OUT_TIME, fade_out_ms),
+                ],
+                &[],
+            )
+        };
+        assert_bit_identical(&run(0.0), &run(2000.0), &format!("type {filter_type}"));
+    }
+}
+
+/// On a comb with both fades at 0 semitones the times change nothing,
+/// with the Filter Mix moving during the note and the release.
+#[test]
+fn zero_comb_fades_follow_a_moving_filter_mix_exactly() {
+    for filter_type in [FILTER_C1, FILTER_C2_TWICE] {
+        let run = |fade_ms: f64| {
+            fade_scenario(
+                &[
+                    Ev::Param(PARAM_FILTER_TYPE, filter_type as f64),
+                    Ev::Param(PARAM_FILTER_RESONANCE, 60.0),
+                    Ev::Param(PARAM_FILTER_MIX, 70.0),
+                    Ev::Param(PARAM_FILTER_FADE_IN_TIME, fade_ms),
+                    Ev::Param(PARAM_FILTER_FADE_OUT_TIME, fade_ms),
+                ],
+                &[
+                    (10, Ev::Param(PARAM_FILTER_MIX, 30.0)),
+                    (70, Ev::Param(PARAM_FILTER_MIX, 90.0)),
+                ],
+            )
+        };
+        assert_bit_identical(&run(0.0), &run(2000.0), &format!("type {filter_type}"));
+    }
+}
+
 /// Unison: Osc 3 alone, a saw at C3, `voices` deep, plus `extra`.
 fn unison_patch(voices: f64, extra: &[Ev]) -> Vec<Ev> {
     let mut patch = vec![

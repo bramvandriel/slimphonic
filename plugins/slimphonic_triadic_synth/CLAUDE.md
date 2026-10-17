@@ -9,7 +9,11 @@ Preset management"). The design, from its record (plan A and later):
   real 3-oscillator instrument: per-osc unison, FM/AM/RM cross-mod, a
   filter, one LFO. The filter's own envelope was later dropped for a
   per-voice cutoff fade-in/fade-out (a time and a bipolar amount each,
-  swept geometrically in Hz). Written in C at first; ported to Rust on
+  swept geometrically in Hz). Since 2026-10-17 (Bram) the fade is an
+  offset in octaves from the live cutoff (`dsp::CutoffFade`), so a moved
+  Cutoff is followed at once and a fade of 0 semitones does nothing at
+  any time, bit for bit; a Fade Out of 0 starts no fade on release (an
+  unfinished Fade In carries on), the same for a comb's `MixFade`. Written in C at first; ported to Rust on
   `crates/clap_plugin_support` on 2026-09-26, bit-identical output
   (`clap_host/bench.rs`'s `ab_triadic_synth`, which compares any old
   build against the current one). Since then its events land on their
