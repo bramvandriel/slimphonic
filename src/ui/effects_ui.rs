@@ -2222,8 +2222,8 @@ fn slot_param_row_height(ui: &egui::Ui) -> f32 {
 
 /// How an effect slot in the Filters & Effects pane colours itself, so an active effect
 /// stands out from a bypassed one. Active: the header's underline and the mini curve in the
-/// track's accent (the colour of its selected name pill), the knobs as everywhere in the
-/// pane. Bypassed: the underline as plain as the slot's border, and the curve, the knobs'
+/// track's accent (the colour of its selected name pill; Master's selection accent), and so
+/// are the knobs' value arcs. Bypassed: the underline as plain as the slot's border, and the curve, the knobs'
 /// value arcs and every text grey.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SlotLook {
@@ -2246,7 +2246,7 @@ fn slot_look(bypassed: bool, accent: egui::Color32, visuals: &egui::Visuals) -> 
         SlotLook {
             underline: accent,
             curve: accent,
-            knob_accent: visuals.selection.bg_fill,
+            knob_accent: accent,
             text: None,
         }
     }
@@ -6027,8 +6027,9 @@ mod mini_curve_slot_tests {
             .collect()
     }
 
-    /// An active slot draws its underline and curve in the track's accent and its knob arcs
-    /// in the pane's; a bypassed one paints neither colour anywhere.
+    /// An active slot draws its underline, curve and knob arcs in the owner's accent (a
+    /// track's colour or Master's selection accent, whatever the chain is given); a bypassed
+    /// one paints neither that nor the pane's blue anywhere.
     #[test]
     fn a_bypassed_slot_loses_its_colours() {
         let ctx = crate::fonts::context();
@@ -6040,14 +6041,25 @@ mod mini_curve_slot_tests {
         draw(&ctx, &chain);
         let active = stroke_colors(&ctx, &chain, accent);
         assert!(
-            active.iter().filter(|&&c| c == accent).count() >= 2,
-            "underline and curve: {active:?}"
+            active.iter().filter(|&&c| c == accent).count() >= 3,
+            "underline, curve and a knob arc: {active:?}"
         );
-        assert!(active.contains(&knob_accent), "a knob arc: {active:?}");
+        assert!(
+            !active.contains(&knob_accent),
+            "no generic blue: {active:?}"
+        );
+        let master = egui::Color32::from_rgb(10, 240, 90);
+        let on_master = stroke_colors(&ctx, &chain, master);
+        assert!(
+            on_master.iter().filter(|&&c| c == master).count() >= 3,
+            "Master's accent: {on_master:?}"
+        );
         slot.set_bypassed(true);
         let bypassed = stroke_colors(&ctx, &chain, accent);
         assert!(
-            !bypassed.contains(&accent) && !bypassed.contains(&knob_accent),
+            !bypassed.contains(&accent)
+                && !bypassed.contains(&master)
+                && !bypassed.contains(&knob_accent),
             "{bypassed:?}"
         );
     }
@@ -6106,7 +6118,7 @@ mod mini_curve_slot_tests {
         let active = slot_look(false, accent, &visuals);
         assert_eq!(active.underline, accent);
         assert_eq!(active.curve, accent);
-        assert_eq!(active.knob_accent, visuals.selection.bg_fill);
+        assert_eq!(active.knob_accent, accent);
         assert_eq!(active.text, None);
         let bypassed = slot_look(true, accent, &visuals);
         assert_eq!(

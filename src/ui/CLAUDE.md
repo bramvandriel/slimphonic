@@ -184,7 +184,7 @@ conversation, not ad hoc descriptions like "the left panel":
   is drawn like the Master chart's loudness history, one shared drawer
   for both (`widgets::paint_filled_curve`: a thin line over a translucent
   fill down to the strip's floor). An active
-  slot's header underline and curve are in the track's accent; a
+  slot's header underline, curve and knob arcs are in the track's accent (Master's selection accent on Master); a
   bypassed slot's underline is plain and its curve, knob arcs and text
   grey (`slot_look`).
 - **Plugin wrapper window** (`ui/effects_ui.rs`, instrument and effect
