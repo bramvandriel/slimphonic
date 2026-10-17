@@ -3,7 +3,8 @@
 //! tune/choke group and an AHDSR envelope (`crates/envelope`, through
 //! `resampling`'s voices), summed through Glue (`compressor`), then
 //! Transients (`transient_core::DrumPunch`, 50 % neutral: an all-pass and
-//! its 1.5 ms lookahead, reported through `clap.latency`), then Warmth
+//! its 1.5 ms lookahead, reported through `clap.latency`; the knob's whole
+//! travel is a fifth of the punch's, `punch_amount`), then Warmth
 //! (`warmth::Warmth`, level-matched). No native GUI;
 //! `ui/drumkit_ui.rs` draws the panel. One sample per pad, no velocity
 //! layers (deferred). A pad's envelope applies only with its "Envelope"
@@ -130,6 +131,17 @@ const MAX_CHOKE_GROUP: f64 = 16.0;
 
 /// The Transients knob's neutral setting: `DrumPunch` at 0.5.
 const NEUTRAL_TRANSIENTS: f64 = 50.0;
+/// How much of `DrumPunch`'s range the Transients knob's whole travel
+/// covers: a fifth, so -100 %..+100 % on the knob is what -20 %..+20 % was
+/// (Bram: the full range was far too much for a drum bus).
+const TRANSIENTS_SPAN: f32 = 0.2;
+
+/// The `DrumPunch` amount (0..1, 0.5 neutral) for a stored Transients
+/// value (0..100, 50 neutral): `TRANSIENTS_SPAN` of the punch's range
+/// around its neutral, so 50 is 0.5 exactly.
+fn punch_amount(stored: f32) -> f32 {
+    0.5 + (stored / 100.0 - 0.5) * TRANSIENTS_SPAN
+}
 
 fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
@@ -966,7 +978,8 @@ fn process_bus(
 
     // Always runs, 50 % included: its delay is the latency the host
     // compensates, so it can't come and go with the knob.
-    inst.transients.set_amount(transients_at_start / 100.0);
+    inst.transients
+        .set_amount(punch_amount(transients_at_start));
     let mut start = 0usize;
     for &(time, value) in &inst.transients_changes {
         let time = time as usize;
@@ -975,7 +988,7 @@ fn process_bus(
                 .process_stereo(&mut out_l[start..time], &mut out_r[start..time]);
             start = time;
         }
-        inst.transients.set_amount(value / 100.0);
+        inst.transients.set_amount(punch_amount(value));
     }
     inst.transients
         .process_stereo(&mut out_l[start..], &mut out_r[start..]);
@@ -2667,25 +2680,56 @@ mod handoff_tests {
         }
     }
 
-    /// The knob is wired: 100 % lifts a hit's first 10 ms against 50 %,
-    /// 0 % lowers it (on this bass-heavy kick about +2.2 and -1.1 dB: the
-    /// 60 Hz body sits in the low band, which takes 60 % of the shaping).
+    /// The knob's whole travel is a fifth of the punch's: 0 and 100 % are
+    /// what 40 and 60 % were (the old -20 % and +20 % on the knob), 50 %
+    /// is neutral exactly, and the rest lies on the line between.
     #[test]
-    fn transients_up_lifts_a_hit_and_down_softens_it() {
+    fn the_transients_knob_spans_a_fifth_of_the_punch() {
+        assert_eq!(punch_amount(50.0), 0.5, "neutral, exactly");
+        for (stored, amount) in [(0.0, 0.4), (25.0, 0.45), (75.0, 0.55), (100.0, 0.6)] {
+            assert!(
+                (punch_amount(stored) - amount).abs() < 1e-6,
+                "{stored}: {}",
+                punch_amount(stored)
+            );
+        }
+    }
+
+    /// The kit's bus at a Transients setting is its voices through a
+    /// `DrumPunch` at `punch_amount` of it, bit for bit: at 100 % that is
+    /// the punch at 0.6, what 60 % (the knob's old +20 %) gave.
+    #[test]
+    fn transients_hand_the_punch_a_fifth_of_the_travel() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let voices = kit_with_kick();
+        voices_only(&voices);
+        let (voice_l, voice_r) = render_hits(&voices, 100);
+        for stored in [0.0, 100.0] {
+            let kit = kit_with_kick();
+            set_param(&kit, TRANSIENTS_PARAM_ID, stored);
+            let (out_l, out_r) = render_hits(&kit, 100);
+            let mut punch = transient_core::DrumPunch::new(48_000.0);
+            punch.set_amount(punch_amount(stored as f32));
+            let (mut want_l, mut want_r) = (voice_l.clone(), voice_r.clone());
+            for (l, r) in want_l.chunks_mut(256).zip(want_r.chunks_mut(256)) {
+                punch.process_stereo(l, r);
+            }
+            assert_eq!(out_l, want_l, "{stored}");
+            assert_eq!(out_r, want_r, "{stored}");
+        }
+        // Still wired, if gently: 100 % lifts a hit's first 10 ms and 0 %
+        // lowers it.
         let second_hit = |amount: f64| {
             let kit = kit_with_kick();
             set_param(&kit, TRANSIENTS_PARAM_ID, amount);
             let (l, _) = render_hits(&kit, 100);
-            // The second hit (block 47, frame 30), after the latency.
             let at = 47 * 256 + 30 + 72;
             rms_db(&l[at..at + 480])
         };
         let neutral = second_hit(50.0);
         let up = second_hit(100.0) - neutral;
         let down = second_hit(0.0) - neutral;
-        assert!(up > 1.5, "{up:+.2} dB, {down:+.2} dB");
-        assert!(down < -0.8, "{up:+.2} dB, {down:+.2} dB");
+        assert!(up > 0.1 && down < -0.05, "{up:+.2} dB, {down:+.2} dB");
     }
 
     /// A Transients change lands on its own frame, like every other event.

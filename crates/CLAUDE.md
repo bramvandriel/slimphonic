@@ -123,7 +123,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   (`per_field_param_changes_match_full_recomputation`). `drum_punch` is
   the one-knob mapping over the same engine (`DrumPunch`, 0.5 neutral,
   fixed drum settings): the Drum Kit's bus "Transients" knob, after
-  Glue and before Warmth, with its 72-sample latency reported.
+  Glue and before Warmth, with its 72-sample latency reported; the kit
+  hands it only 0.4..0.6 over the knob's whole travel.
 - `warmth` — the one-knob, level-matched Warmth stage (the Drum Kit's
   bus; meant for any synth that wants one): biased-tanh saturation
   normalized to unity small-signal gain, a blended treble shelf, ADAA

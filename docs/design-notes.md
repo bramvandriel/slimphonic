@@ -78,7 +78,9 @@ Letters are chronological. **Done** (`plans/done/`):
   layout pass (`drumkit_ui::measure_panel_size`). Also since 2026-10-11
   the bus runs Glue, then Transients (`transient_core::DrumPunch`, one
   automatable param appended last, stored 0-100 with 50 neutral and drawn as a centred knob reading -100 % .. +100 %; state version 6,
-  version 5 loads it neutral; landing on its own frame), then Warmth
+  version 5 loads it neutral; since 2026-10-17 the knob's whole travel is
+  a fifth of `DrumPunch`'s, 0.4..0.6 (`punch_amount`: what -20..+20 % was;
+  neutral still exactly 0.5); landing on its own frame), then Warmth
   (Warmth used to run before Glue). Transients always runs, so the kit
   reports its 72-sample lookahead through `clap.latency`; at 50 % it is
   the old output through the LR4 all-pass at 150 Hz, delayed (no level
