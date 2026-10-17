@@ -77,16 +77,24 @@ Luthier's residual table). What each returns, and why:
   at the slower of the tank and the input diffusers (Reverb), or the
   repeats' fall at the loop gain, Diffusion's worst boost included, from
   what the loop builds up to (Delay; at a loop gain of 1 or more it is
-  infinite). Both catch their modulation LFOs up on the time they slept.
+  infinite). Both catch their modulation LFOs up on the time the host let
+  them sleep (`SleepGap` reads it from `steady_time`, which a muted track
+  or a dry-bypassed slot doesn't advance, so there the LFO waits, as it
+  always did), and their parameter glides stand on their targets after a
+  sleep (a change that woke them alone may have left one halfway).
   `the_reported_tail_covers_the_ring_out`/`_covers_the_repeats` measure it.
 - **Triadic Synth, Sampler, Luthier: `SLEEP`** once no voice sounds (the
   Luthier: once its own plan-26 sleep took it): the output is exact
-  silence until the next note. The Triadic's free-running LFO catches up.
+  silence until the next note. The Triadic's free-running LFO catches up
+  on a sleep the same way (not on a mute).
 - **Drum Kit: `CONTINUE_IF_NOT_QUIET`** once no pad sounds (the bus rings
   out first). **EQ, Saturation, Portable Gain: `CONTINUE_IF_NOT_QUIET`**
   always. **Compressor, Limiter, Gate: `CONTINUE_IF_NOT_QUIET`** only once
   their gain is at rest (no reduction; the Gate fully closed), or a sleep
-  mid-release would wake to a stale gain.
+  mid-release would wake to a stale gain. After a sleep the Saturation's
+  Auto-Gain and the Drum Kit's Glue envelope stand where the silence
+  would have taken them. The host keeps every plugin awake a tenth of a
+  second after any wake, which settles the short knob glides (5-15 ms).
 - **Wummsgeber, Recorder, Transient Shaper: `CONTINUE`** always: the
   Wummsgeber's cycle runs (and draws) on with or without input, the
   Recorder records silence too, and the Transient Shaper's level

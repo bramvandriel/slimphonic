@@ -113,7 +113,16 @@ instrument's notes and MIDI); `ContinueIfNotQuiet` once input and output
 were quiet, a peak at or under `QUIET_PEAK` (-120 dBFS), for
 `QUIET_SECONDS` (0.1 s) in a row; `Tail(n)` once the input has been quiet
 for `n` frames and the output is quiet this block (an infinite tail
-never). Every wake starts the quiet count over. The audio half measures
+never; `TAIL` from a plugin without `clap.tail` counts as
+`ContinueIfNotQuiet`). Whatever the hint, a plugin stays awake
+`QUIET_SECONDS` after it was woken or made, so a param ramp or a knob drag
+on an idle plugin costs one stop and start per window, not per block, and
+short glides settle; every wake starts the quiet count over. An
+instrument holding a note (`HeldNotes`: note-ons not yet followed by their
+note-off, emptied by a choke, a reset or CC 120/123) never sleeps on
+`ContinueIfNotQuiet` or `Tail`, since a held note may be silent a while
+and nothing would wake it; an explicit `Sleep` is the plugin's word. The
+audio half measures
 the block only when the status needs it, so a plugin that always
 continues costs no scan. `PluginLifecycle` keeps an asleep plugin
 "processing" for the gate, with its own `asleep` flag: `sleep_here`/
@@ -121,7 +130,11 @@ continues costs no scan. `PluginLifecycle` keeps an asleep plugin
 every other stop (a restart's suspend, a reactivation, the drop) skips
 the format's call for a plugin already stopped that way. A refused wake
 shuts the gate as a refused reactivation does. `PluginReadouts::is_asleep`
-is what the CPU popup shows as "sleeping". CLAP's side: `clap_host/
+is what the CPU popup shows as "sleeping", only for a plugin the engine
+would process (not on a muted track or a slot bypassed dry, where the flag
+is stale). `steady_time` counts on through a sleep, not through a mute or
+a dry bypass (the plugin isn't called then), so a plugin catching up on a
+sleep from it (`SleepGap`) doesn't catch up on those. CLAP's side: `clap_host/
 sleep.rs`, in `src/clap_host/CLAUDE.md`.
 
 ## Parameter sync: plugin-side changes

@@ -637,7 +637,13 @@ Letters are chronological. **Done** (`plans/done/`):
   Saturation, Portable Gain `CONTINUE_IF_NOT_QUIET`, the Compressor,
   Limiter and Gate only once their gain is back at rest; Wummsgeber,
   Recorder and Transient Shaper never (see `plugins/CLAUDE.md`). VST3's
-  `kOutputsSilent`/silence flags are not used yet.
+  `kOutputsSilent`/silence flags are not used yet. After the review the
+  same day: a plugin stays awake a tenth after any wake (no stop/start per
+  block under automation), a held note keeps an instrument awake on
+  `CONTINUE_IF_NOT_QUIET`/`TAIL`, `TAIL` without `clap.tail` is
+  `CONTINUE_IF_NOT_QUIET`, and the Delay's, Reverb's, Saturation's and
+  Drum Kit's glides and followers stand where silence would have taken
+  them after a sleep.
 - **20261012. Instrument categories** — Bram's ask: cluster synths like effects, reliably
   and scalably. CLAP features and VST3 sub-categories only tell the role (drums, sampler, a
   bare synth) and are sometimes wrong (Aeolus, an organ, says "virtual analog"), so the method

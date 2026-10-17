@@ -107,7 +107,9 @@ From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
   in each audio half; the rules are `plugin_sleep.rs`, see
   `docs/plugin-hosting.md`, "Sleeping plugins"). After each block the
   status maps to a `SleepHint` (`TAIL` reads `clap.tail.get`, allowed on
-  the audio thread, every such block); when the rules allow, the audio
+  the audio thread, every such block, and is `ContinueIfNotQuiet` without
+  the extension; while the instrument holds a note, `HeldNotes` kept from
+  the notes and MIDI it sends, only `SLEEP` counts); when the rules allow, the audio
   half calls `stop_processing` itself and stops calling `process`: an
   instrument adds nothing, an effect writes silence over its (quiet)
   input, `steady_time` keeps counting. Before every block it records the
