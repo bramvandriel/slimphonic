@@ -74,7 +74,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   drawn curve (`ui/widgets/waveform.rs`'s `envelope_curve_points`) mirrors it. A
   note-off before Sustain releases to the lower of the release curve
   and the curve the held note would have followed, so a tap never rings
-  longer or louder than holding the key. A new instrument uses this.
+  longer or louder than holding the key. `retrigger` (a mono synth's next
+  note) starts the Attack from the level it is at, never from 0; a plain
+  `trigger` is bit for bit as before. A new instrument uses this.
 - `fft` — hand-rolled radix-2 FFT (the Parametric EQ's spectrum analyzer,
   the Recorder's spectrogram view).
 - `idf` / `sfz` — importers for two third-party drum-kit/instrument

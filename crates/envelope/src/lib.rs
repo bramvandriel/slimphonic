@@ -88,6 +88,9 @@ pub struct Envelope {
     /// Decay or Sustain); `Idle` when not followed.
     held_stage: Stage,
     held_elapsed: f32,
+    /// Where the Attack starts: 0 after [`Envelope::trigger`], the level
+    /// it was at after [`Envelope::retrigger`].
+    attack_from: f32,
 }
 
 impl Envelope {
@@ -115,6 +118,21 @@ impl Envelope {
         self.stage = Stage::Attack;
         self.elapsed = 0.0;
         self.held_stage = Stage::Idle;
+        self.attack_from = 0.0;
+    }
+
+    /// Starts the Attack again from the level it is at now (a mono
+    /// synth's next note): it rises from there to full over the Attack
+    /// time along the same curve, so a retrigger never drops to 0 and
+    /// clicks. From silence it is [`Self::trigger`].
+    pub fn retrigger(&mut self) {
+        let from = if self.stage == Stage::Idle {
+            0.0
+        } else {
+            self.level.clamp(0.0, 1.0)
+        };
+        self.trigger();
+        self.attack_from = from;
     }
 
     /// Enters Release. A second note-off while releasing changes nothing.
@@ -147,7 +165,13 @@ impl Envelope {
                 self.level = self.release_start_level * (1.0 - shaped);
                 let mut held_silent = false;
                 if self.held_stage != Stage::Idle {
-                    let held = advance_held(&mut self.held_stage, &mut self.held_elapsed, dt, p);
+                    let held = advance_held(
+                        &mut self.held_stage,
+                        &mut self.held_elapsed,
+                        self.attack_from,
+                        dt,
+                        p,
+                    );
                     if held < self.level {
                         self.level = held;
                     }
@@ -159,7 +183,10 @@ impl Envelope {
                     self.level = 0.0;
                 }
             }
-            _ => self.level = advance_held(&mut self.stage, &mut self.elapsed, dt, p),
+            _ => {
+                self.level =
+                    advance_held(&mut self.stage, &mut self.elapsed, self.attack_from, dt, p)
+            }
         }
         self.level
     }
@@ -169,13 +196,25 @@ impl Envelope {
 /// seconds, returning its level: shared by a held note and the held
 /// curve a released one still follows.
 #[inline]
-fn advance_held(stage: &mut Stage, elapsed: &mut f32, dt: f32, p: &AdsrParams) -> f32 {
+fn advance_held(
+    stage: &mut Stage,
+    elapsed: &mut f32,
+    attack_from: f32,
+    dt: f32,
+    p: &AdsrParams,
+) -> f32 {
     match *stage {
         Stage::Attack => {
             let attack_s = min_stage_secs(p.attack_secs);
             *elapsed += dt;
             let t = (*elapsed / attack_s).min(1.0);
-            let level = envelope_curve(t, p.attack_tension);
+            let curve = envelope_curve(t, p.attack_tension);
+            // From 0 (every plain trigger) exactly the curve, bit for bit.
+            let level = if attack_from == 0.0 {
+                curve
+            } else {
+                attack_from + (1.0 - attack_from) * curve
+            };
             if *elapsed >= attack_s {
                 *stage = Stage::Hold;
                 *elapsed = 0.0;
@@ -443,6 +482,70 @@ mod tests {
         b.release();
         for _ in 0..1_000 {
             assert_eq!(a.advance(DT, &p), b.advance(DT, &p));
+        }
+    }
+
+    fn padlike() -> AdsrParams {
+        AdsrParams {
+            attack_secs: 0.05,
+            attack_tension: 0.3,
+            hold_secs: 0.0,
+            decay_secs: 0.1,
+            decay_tension: -0.5,
+            sustain_level: 0.6,
+            release_secs: 1.0,
+            release_tension: 0.2,
+        }
+    }
+
+    #[test]
+    fn a_retrigger_rises_from_the_level_it_is_at() {
+        let p = padlike();
+        let mut env = Envelope::triggered();
+        for _ in 0..19_200 {
+            env.advance(DT, &p);
+        }
+        env.release();
+        for _ in 0..4_800 {
+            env.advance(DT, &p);
+        }
+        let before = env.level();
+        assert!(before > 0.2 && before < 0.6, "{before}");
+        env.retrigger();
+        let mut last = before;
+        for _ in 0..((p.attack_secs / DT) as usize + 10) {
+            let level = env.advance(DT, &p);
+            // No drop and no jump: each step at most a small rise.
+            assert!(level >= last - 1e-6, "{level} < {last}");
+            assert!(level - last < 0.002, "{last} -> {level}");
+            last = level;
+            if env.stage() != Stage::Attack {
+                break;
+            }
+        }
+        assert_eq!(last, 1.0);
+        // A release mid-retrigger doesn't drop either: the held curve the
+        // release follows rises from the same level.
+        let mut env = Envelope::triggered();
+        for _ in 0..19_200 {
+            env.advance(DT, &p);
+        }
+        env.retrigger();
+        env.advance(DT, &p);
+        let at = env.level();
+        env.release();
+        let next = env.advance(DT, &p);
+        assert!(at - next < 0.001, "{at} -> {next}");
+    }
+
+    #[test]
+    fn a_retrigger_from_silence_is_a_trigger() {
+        let p = padlike();
+        let mut a = Envelope::triggered();
+        let mut b = Envelope::default();
+        b.retrigger();
+        for _ in 0..20_000 {
+            assert_eq!(a.advance(DT, &p).to_bits(), b.advance(DT, &p).to_bits());
         }
     }
 }

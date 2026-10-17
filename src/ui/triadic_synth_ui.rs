@@ -8,9 +8,11 @@
 //! same pane, since they belong to that oscillator. Right column: one
 //! Output pane with the Amp Envelope beside row 1 and the Filter under it
 //! (type pills, C1/C2 comb buttons, Cut/Res/Key/Mix, the Fade in/out rows, the LFO row,
-//! then the Voices cap set apart at the bottom, `voices_row`). Every pane
-//! uses `widgets::styled_pane`; their shared sizes are measured once per
-//! panel (`panel_layout`).
+//! then the voice controls set apart at the bottom, `voices_row`: the
+//! Poly/Mono/Legato pills, Glide and the Voices cap). Every pane uses
+//! `widgets::styled_pane`; their shared sizes are measured once per panel
+//! (`panel_layout`), the Osc rows made tall enough that the three of them
+//! end level with the Output pane.
 
 use std::sync::Arc;
 
@@ -24,7 +26,7 @@ use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
     adsr_indices, control_choice_pill, control_cycle_pill, control_pill_scrollbar, control_pills,
     indexed_pills, label_and_right_knobs, paint_phosphor_xy, paint_trace, scope_screen,
-    CycleValues, PillLook, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
+    CycleValues, PillLook, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
 };
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
@@ -41,6 +43,24 @@ use chaos_osc::waveform::{self, OscWave};
 use scope::{StaticTrace, STATIC_POINTS};
 
 const MOD_TYPE_LABELS: [&str; 4] = ["Off", "FM", "AM", "RM"];
+/// Voice Mode's pills, by the plugin's values (0 Poly, 1 Mono, 2 Legato).
+const VOICE_MODE_PILLS: [PillSpec<'static>; 3] = [
+    PillSpec {
+        value: 0,
+        label: "Poly",
+        hover: Some("A voice per note, up to max voices; with glide, each new note slides from the last one played"),
+    },
+    PillSpec {
+        value: 1,
+        label: "Mono",
+        hover: Some("One voice: every note slides from the last (with glide) and restarts the envelope from where it is"),
+    },
+    PillSpec {
+        value: 2,
+        label: "Legato",
+        hover: Some("One voice: a note played while another is held slides there and the envelope runs on; a detached note starts fresh"),
+    },
+];
 const FILTER_TYPE_LABELS: [&str; 4] = ["Off", "LP", "HP", "BP"];
 /// The comb buttons after them, each cycling off, once, twice. Filter
 /// Type's values as the plugin's `params.rs` has them: 4 C1, 5 C1 twice,
@@ -96,6 +116,7 @@ const BLOCK_PROBE_SALT: usize = 0x2545_F491;
 const OSC_MOD_PROBE_SALT: usize = 0xC2B2_AE35;
 const OSC_UNISON_PROBE_SALT: usize = 0x9E37_79B9;
 const FILTER_PROBE_SALT: usize = 0x27D4_EB2F;
+const OUTPUT_PROBE_SALT: usize = 0x1656_67B1;
 /// The room either side of a label in Mod's type pills and its wheel
 /// toggle: every pill is the widest label plus this twice, so the four
 /// read as one matrix of equal cells.
@@ -289,17 +310,41 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
             filter_knob_row(ui, c, salt.wrapping_add(FILTER_PROBE_SALT));
         });
     });
+    // The Amp Envelope's knob row or the filter's type buttons, the wider,
+    // set the Output column's width.
+    let envelope_width = envelope_rect.width().max(filter_rect.width());
+    // Unison's own height, the taller of the two. `styled_pane` treats
+    // `min_height` as a floor, never a clip, so a taller Mod would only
+    // grow its row, never lose anything.
+    let unison_height = unison_rect.height();
+    // The Output pane laid out at that row height: if its content needs
+    // more than the three rows give it, every row grows by the same share
+    // so the columns still end level (the envelope's part grows with a
+    // row too, hence half the shortfall).
+    let mut output_probe = invisible_probe(ui, "output_probe");
+    let output = draw_output_box(
+        &mut output_probe,
+        handle,
+        c,
+        salt.wrapping_add(OUTPUT_PROBE_SALT),
+        0.0,
+        envelope_width,
+        unison_height,
+    );
     PanelLayout {
         block_side,
         osc_row_width: mod_rect.width().max(unison_rect.width()),
-        // Unison's own height, the taller of the two. `styled_pane` treats
-        // `min_height` as a floor, never a clip, so a taller Mod would
-        // only grow its row, never lose anything.
-        pane_height: unison_rect.height(),
-        // The Amp Envelope's knob row or the filter's type buttons, the
-        // wider, set the column's width.
-        envelope_width: envelope_rect.width().max(filter_rect.width()),
+        pane_height: unison_height + output_shortfall(output.height(), unison_height) / 2.0,
+        envelope_width,
     }
+}
+
+/// How much taller than three Osc rows of `row_height` (and their two gaps)
+/// the Output pane's `output_height` is, 0 if it fits.
+fn output_shortfall(output_height: f32, row_height: f32) -> f32 {
+    (output_height - (3.0 * row_height + 2.0 * ROW_GAP))
+        .max(0.0)
+        .ceil()
 }
 
 /// The panel's non-linear knobs outside the amp envelope (which follows
@@ -309,7 +354,7 @@ fn measure_layout(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, salt: usize
 pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
     match name {
         "Filter Cutoff" => Some(KnobFormat::Frequency),
-        "Filter Fade In Time" | "Filter Fade Out Time" => Some(KnobFormat::SecondsFromMs),
+        "Filter Fade In Time" | "Filter Fade Out Time" | "Glide" => Some(KnobFormat::SecondsFromMs),
         _ => None,
     }
 }
@@ -791,7 +836,7 @@ fn draw_output_box(
     min_height: f32,
     fixed_width: f32,
     envelope_height: f32,
-) {
+) -> egui::Rect {
     let (rect, headings) = styled_pane(ui, min_height, Some(fixed_width), |ui| {
         // `styled_pane`'s own `content_ui` inherits the *layout
         // direction* of whatever `Ui` built it, never resets to a fresh
@@ -821,6 +866,7 @@ fn draw_output_box(
     for heading in headings {
         heading.finish_in_pane(ui, rect);
     }
+    rect
 }
 
 /// One AHDSR cluster's contents, shared by the real boxes and the width
@@ -930,27 +976,76 @@ fn filter_knob_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
     });
 }
 
-/// The Voices cap, set apart under the LFO: how many notes sound at once
-/// (a stepped knob, 1-16). The pane has room below the LFO row for it.
+/// The voice controls, set apart under the LFO: the Voice Mode pills, then
+/// one row with Glide on the left and the Voices cap (a stepped knob, 1-16)
+/// on the right, greyed out in Mono and Legato, which have one voice.
 fn voices_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    let Some(control) = find(c, "Voices") else {
+    let mode = find(c, "Voice Mode");
+    let glide = find(c, "Glide");
+    let voices = find(c, "Voices");
+    if mode.is_none() && glide.is_none() && voices.is_none() {
         return;
-    };
+    }
     ui.separator();
-    knob_row(
+    if let Some(mode) = mode {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = WIDE_PILL_SPACING;
+            let width = voice_mode_pill_width(ui);
+            control_pills(ui, mode, &VOICE_MODE_PILLS, width, PillLook::Neutral);
+        });
+    }
+    let one_voice = mode.is_some_and(|m| m.value.get().round() as i32 != 0);
+    ui.horizontal(|ui| {
+        if let Some(control) = glide {
+            ui.label("glide");
+            knob_control_ui(
+                ui,
+                egui::Id::new((salt, "glide")),
+                control,
+                KnobSize::M,
+                KnobFormat::SecondsFromMs,
+            )
+            .on_hover_text(
+                "Glide: how long a note takes to slide to its pitch from the last one, \
+                 whatever the distance (0: off)",
+            );
+        }
+        if let Some(control) = voices {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Greyed and inert in place (this child alone), not hidden,
+                // so the row keeps its shape.
+                if one_voice {
+                    ui.disable();
+                }
+                knob_control_ui(
+                    ui,
+                    egui::Id::new((salt, "max_voices")),
+                    control,
+                    KnobSize::M,
+                    KnobFormat::Steps { suffix: "" },
+                )
+                .on_hover_text(
+                    "How many notes sound at once; a note past it takes over the \
+                     quietest released one, else the oldest held one (Poly only)",
+                );
+                ui.label("max voices");
+            });
+        }
+    });
+}
+
+/// One Voice Mode pill's width: the widest label plus `MOD_PILL_PAD` either
+/// side, like Mod's type pills, so the three share one size.
+fn voice_mode_pill_width(ui: &egui::Ui) -> f32 {
+    let labels = VOICE_MODE_PILLS.map(|p| p.label);
+    pill_width_padded(
         ui,
-        "max voices",
-        salt,
-        &[RowKnob {
-            tag: "max_voices",
-            control,
-            format: KnobFormat::Steps { suffix: "" },
-            hover: "How many notes sound at once; a note past it takes over the quietest \
-                    released one, else the oldest held one"
-                .to_string(),
-            centered: false,
-        }],
-    );
+        &labels,
+        &egui::FontId::proportional(crate::UI_FONT_SIZE),
+        2.0 * MOD_PILL_PAD,
+        PILL_WIDTH,
+    )
+    .ceil()
 }
 
 /// One unlabeled mid-sized knob in a `knob_row`. `centered`: a bipolar
@@ -1290,6 +1385,9 @@ mod output_pane_regression_probe {
             ("Filter Fade In Semitones", -48.0, 48.0, 0.0),
             ("Filter Fade Out Time", 0.0, 32000.0, 200.0),
             ("Filter Fade Out Semitones", -48.0, 48.0, 0.0),
+            ("Voice Mode", 0.0, 2.0, 0.0),
+            ("Glide", 0.0, 2000.0, 0.0),
+            ("Voices", 1.0, 16.0, 16.0),
         ]
         .into_iter()
         .map(|(name, min, max, default)| {
@@ -1323,35 +1421,42 @@ mod output_pane_regression_probe {
     /// Filter's own space -- replaces the two separate pre-merge probes
     /// (`amp_envelope_box_height_never_exceeds_its_target_min_height`,
     /// `filter_box_fits_the_two_row_height_it_is_given`) now that both
-    /// live in one pane.
+    /// live in one pane. The rows grow as `measure_layout` grows them
+    /// (`output_shortfall`) when the Output pane needs more.
     #[test]
     fn output_box_fits_the_three_row_height_it_is_given() {
         let handle = synthetic_handle(output_controls());
         let ctx = crate::fonts::context();
-        let mut height = 0.0_f32;
-        let pane_height = 97.0_f32;
-        let target_min_height = pane_height * 3.0 + ROW_GAP * 2.0;
         let target_width = 160.0_f32;
-        let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                ui.set_height(600.0);
-                height = ui
-                    .horizontal(|ui| {
-                        draw_output_box(
-                            ui,
-                            &handle,
-                            &handle.controls,
-                            1,
-                            target_min_height,
-                            target_width,
-                            pane_height,
-                        )
-                    })
-                    .response
-                    .rect
-                    .height();
+        let draw = |min_height: f32, pane_height: f32| {
+            let mut height = 0.0_f32;
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.set_height(600.0);
+                    height = ui
+                        .horizontal(|ui| {
+                            draw_output_box(
+                                ui,
+                                &handle,
+                                &handle.controls,
+                                1,
+                                min_height,
+                                target_width,
+                                pane_height,
+                            )
+                        })
+                        .response
+                        .rect
+                        .height();
+                });
             });
-        });
+            height
+        };
+        let unison_height = 97.0_f32;
+        let natural = draw(0.0, unison_height);
+        let pane_height = unison_height + output_shortfall(natural, unison_height) / 2.0;
+        let target_min_height = pane_height * 3.0 + ROW_GAP * 2.0;
+        let height = draw(target_min_height, pane_height);
         assert!(height <= target_min_height, "Output box grew to {height}px, taller than the {target_min_height}px target (three Osc rows combined, incl. gaps)");
     }
 

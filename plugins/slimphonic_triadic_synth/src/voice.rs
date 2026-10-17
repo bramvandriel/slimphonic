@@ -1,5 +1,35 @@
-//! Voices: note-on and note-off, stealing under the Voices cap, and the
-//! chaos generators a voice makes when it needs them.
+//! Voices: note-on and note-off, stealing under the Voices cap, the voice
+//! modes and glide, and the chaos generators a voice makes when it needs
+//! them.
+//!
+//! Glide: a voice's pitch slides from where it starts to its note in a
+//! constant time (the Glide param, off below 1 ms), linear in semitones,
+//! landing on the note exactly at the glide time; everything that follows
+//! the note follows the slide (the oscillators, unison included, the chaos
+//! generators' time, the comb's delay and the filter's keytrack).
+//!
+//! Voice Mode:
+//! - Poly: allocation, Voices and stealing as always. With Glide on, a new
+//!   voice starts on the last note played and slides to its own, while any
+//!   voice still sounds (a release tail included); once every voice is
+//!   silent, the next note starts on its pitch: there is nothing to slide
+//!   from.
+//! - Mono: one voice. Every note slides from wherever the voice is (or was
+//!   last, after it fell silent) and retriggers the envelope from its
+//!   level (`Envelope::retrigger`), the cutoff and comb fades from their
+//!   start; the velocity moves to the new note's over `STEAL_FADE_SECS`,
+//!   so nothing clicks and nothing is stolen.
+//! - Legato: one voice. A note while another key is held slides there and
+//!   the envelopes run on, the velocity unchanged; a note after every key
+//!   is up starts fresh: on its pitch, the envelope retriggered from its
+//!   level (so a release tail is picked up, not cut).
+//! - Mono and Legato keep the held keys in a stack (last note priority):
+//!   letting go of the sounding key slides back to the newest key still
+//!   held, without retriggering anything; letting go of the last key
+//!   releases the voice. Voices doesn't apply.
+//!
+//! A change of Voice Mode releases every sounding voice and forgets the
+//! held keys, so no voice is left stuck in a mode that no longer owns it.
 
 use chaos_osc::{AnyChaos, Calibrations, ChaosOsc};
 use envelope::{Envelope, Stage};
@@ -20,8 +50,23 @@ pub(crate) const STEAL_FADE_SECS: f64 = 0.003;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Voice {
+    /// The key it plays (or is gliding to).
     pub(crate) note: u8,
+    /// Its pitch now, in semitones (a MIDI note number, fractional while
+    /// gliding): exactly `note` when not gliding.
+    pub(crate) pitch: f64,
+    /// A glide from `glide_from` to `glide_to` over `glide_frames` frames,
+    /// `glide_left` of them still to go; `glide_frames` is 0 when none runs.
+    pub(crate) glide_from: f64,
+    pub(crate) glide_to: f64,
+    pub(crate) glide_frames: u32,
+    pub(crate) glide_left: u32,
     pub(crate) velocity: f32,
+    /// A Mono or Legato retrigger moves `velocity` to `velocity_target` in
+    /// `velocity_left` linear steps of `velocity_step`, so it doesn't jump.
+    pub(crate) velocity_target: f32,
+    pub(crate) velocity_step: f32,
+    pub(crate) velocity_left: u32,
     /// Its note-on's place in `AudioState::notes_started`: the lower, the
     /// older.
     pub(crate) age: u64,
@@ -68,6 +113,58 @@ pub(crate) struct Voice {
 }
 
 impl Voice {
+    /// Slides from `from` to `to` (semitones) over `frames` frames; with
+    /// no frames, or nowhere to go, it is at `to` at once.
+    pub(crate) fn start_glide(&mut self, from: f64, to: f64, frames: u32) {
+        if frames == 0 || from == to {
+            self.pitch = to;
+            self.glide_frames = 0;
+            self.glide_left = 0;
+        } else {
+            self.pitch = from;
+            self.glide_from = from;
+            self.glide_to = to;
+            self.glide_frames = frames;
+            self.glide_left = frames;
+        }
+    }
+
+    /// One frame of a running glide: the pitch for this frame, linear in
+    /// semitones, the target itself from frame `glide_frames` on.
+    pub(crate) fn step_glide(&mut self) {
+        if self.glide_left == 0 {
+            self.pitch = self.glide_to;
+            self.glide_frames = 0;
+            return;
+        }
+        let done = (self.glide_frames - self.glide_left) as f64;
+        self.pitch =
+            self.glide_from + (self.glide_to - self.glide_from) * (done / self.glide_frames as f64);
+        self.glide_left -= 1;
+    }
+
+    /// Moves the velocity to `target` over `frames` frames.
+    pub(crate) fn ramp_velocity(&mut self, target: f32, frames: u32) {
+        if target == self.velocity || frames == 0 {
+            self.velocity = target;
+            self.velocity_left = 0;
+            return;
+        }
+        self.velocity_target = target;
+        self.velocity_step = (target - self.velocity) / frames as f32;
+        self.velocity_left = frames;
+    }
+
+    /// One frame of a velocity ramp.
+    pub(crate) fn step_velocity(&mut self) {
+        self.velocity_left -= 1;
+        self.velocity = if self.velocity_left == 0 {
+            self.velocity_target
+        } else {
+            self.velocity + self.velocity_step
+        };
+    }
+
     /// Counts against the Voices cap: sounding and not being stolen.
     pub(crate) fn is_sounding(&self) -> bool {
         !self.env.is_idle() && self.steal_left == 0
@@ -113,6 +210,55 @@ impl Voice {
                 None => *slot = None,
             }
         }
+    }
+}
+
+/// The keys held in Mono and Legato, oldest first; each key at most once,
+/// so 128 entries always hold them (no allocation).
+#[derive(Clone, Copy)]
+pub(crate) struct NoteStack {
+    keys: [u8; 128],
+    len: usize,
+}
+
+impl Default for NoteStack {
+    fn default() -> Self {
+        Self {
+            keys: [0; 128],
+            len: 0,
+        }
+    }
+}
+
+impl NoteStack {
+    /// `key` as the newest held key.
+    pub(crate) fn push(&mut self, key: u8) {
+        self.remove(key);
+        if self.len < self.keys.len() {
+            self.keys[self.len] = key;
+            self.len += 1;
+        }
+    }
+
+    /// Forgets `key`, if held.
+    pub(crate) fn remove(&mut self, key: u8) {
+        if let Some(i) = self.keys[..self.len].iter().position(|&k| k == key) {
+            self.keys.copy_within(i + 1..self.len, i);
+            self.len -= 1;
+        }
+    }
+
+    /// The newest key still held.
+    pub(crate) fn top(&self) -> Option<u8> {
+        self.len.checked_sub(1).map(|i| self.keys[i])
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
     }
 }
 
@@ -169,20 +315,77 @@ impl AudioState {
         }
     }
 
-    /// Holds the Voices cap after it was lowered.
+    /// Holds the Voices cap after it was lowered (Poly only: Mono and
+    /// Legato have their one voice whatever it says).
     pub(crate) fn enforce_voice_limit(&mut self) {
-        self.steal_down_to(voice_limit(self.p[PARAM_VOICES]));
+        if !self.voice_mode.is_mono() {
+            self.steal_down_to(voice_limit(self.p[PARAM_VOICES]));
+        }
+    }
+
+    /// Follows the Voice Mode param; a change releases every sounding
+    /// voice and forgets the held keys (see the top of this file).
+    pub(crate) fn follow_voice_mode(&mut self) {
+        let mode = VoiceMode::from_value(self.p[PARAM_VOICE_MODE]);
+        if mode == self.voice_mode {
+            return;
+        }
+        self.voice_mode = mode;
+        for idx in 0..VOICE_SLOTS {
+            if self.voices[idx].is_sounding() {
+                self.release_voice(idx);
+            }
+        }
+        self.note_stack.clear();
+        self.mono_voice = None;
+        self.poly_glide_from = None;
+    }
+
+    /// This block's glide in frames (0: none).
+    fn glide_frames(&self) -> u32 {
+        glide_frames(self.p[PARAM_GLIDE], self.sample_rate_or_default())
     }
 
     pub(crate) fn note_on(&mut self, key: i16, velocity: f64) {
-        let fade_from = dsp::fade_octaves(
-            self.p[PARAM_FILTER_CUTOFF],
-            self.p[PARAM_FILTER_FADE_IN_SEMITONES],
-        );
-        let mix_fade_from = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / MIX_FADE_SEMITONES;
-        let filter_mix = filter_mix_fraction(self.p[PARAM_FILTER_MIX]);
-        let filter_mode = FilterMode::from_value(self.p[PARAM_FILTER_TYPE]);
-        let comb = self.comb_settings(filter_mode);
+        match self.voice_mode {
+            VoiceMode::Poly => self.poly_note_on(key, velocity),
+            mode => self.mono_note_on(mode, key as u8, velocity),
+        }
+    }
+
+    pub(crate) fn note_off(&mut self, key: i16) {
+        if self.voice_mode.is_mono() {
+            self.mono_note_off(key as u8);
+            return;
+        }
+        for idx in 0..VOICE_SLOTS {
+            let voice = &self.voices[idx];
+            if voice.note == key as u8 && voice.is_sounding() {
+                self.release_voice(idx);
+            }
+        }
+    }
+
+    /// Voice `idx`'s note-off: the envelope and, from wherever they are
+    /// now, mid-fade-in or not, the cutoff and comb fades.
+    fn release_voice(&mut self, idx: usize) {
+        let fade = self.fade_settings();
+        let mix_fade = self.mix_fade_settings();
+        let voice = &mut self.voices[idx];
+        voice.env.release();
+        voice.fade.release(&fade);
+        voice.mix_fade.release(&mix_fade);
+    }
+
+    /// Poly: a voice per note, under the Voices cap.
+    fn poly_note_on(&mut self, key: i16, velocity: f64) {
+        // Glide from the last note while anything still sounds.
+        let frames = self.glide_frames();
+        let anything_sounds = self.voices.iter().any(|v| !v.env.is_idle());
+        let glide_from = self
+            .poly_glide_from
+            .filter(|_| frames > 0 && anything_sounds)
+            .map(|from| (from, frames));
         // One held voice per key (see the top of this file).
         for idx in 0..VOICE_SLOTS {
             let v = &self.voices[idx];
@@ -192,6 +395,95 @@ impl AudioState {
         }
         // Room for this note under the cap.
         self.steal_down_to(voice_limit(self.p[PARAM_VOICES]) - 1);
+        self.start_voice(key as u8, velocity, glide_from);
+        self.poly_glide_from = Some(key as u8 as f64);
+    }
+
+    /// Mono and Legato: the one voice (see the top of this file).
+    fn mono_note_on(&mut self, mode: VoiceMode, key: u8, velocity: f64) {
+        let others_held = !self.note_stack.is_empty();
+        self.note_stack.push(key);
+        let frames = self.glide_frames();
+        match self.mono_voice.filter(|&i| self.voices[i].is_sounding()) {
+            Some(idx) => {
+                let voice = &mut self.voices[idx];
+                let legato =
+                    mode == VoiceMode::Legato && others_held && voice.env.stage() != Stage::Release;
+                let glide = if mode == VoiceMode::Mono || legato {
+                    frames
+                } else {
+                    0
+                };
+                voice.start_glide(voice.pitch, key as f64, glide);
+                voice.note = key;
+                if !legato {
+                    self.retrigger_voice(idx, velocity);
+                }
+            }
+            None => {
+                // Mono slides from where its voice last was, even after it
+                // fell silent; Legato starts a detached note on its pitch.
+                let glide_from = match mode {
+                    VoiceMode::Mono if frames > 0 => {
+                        self.mono_voice.map(|i| (self.voices[i].pitch, frames))
+                    }
+                    _ => None,
+                };
+                self.mono_voice = Some(self.start_voice(key, velocity, glide_from));
+            }
+        }
+    }
+
+    /// Mono and Legato: back to the newest key still held, or the release.
+    fn mono_note_off(&mut self, key: u8) {
+        self.note_stack.remove(key);
+        let Some(idx) = self.mono_voice else {
+            return;
+        };
+        let voice = &self.voices[idx];
+        if !voice.is_sounding() || voice.note != key || voice.env.stage() == Stage::Release {
+            return;
+        }
+        match self.note_stack.top() {
+            Some(top) => {
+                let frames = self.glide_frames();
+                let voice = &mut self.voices[idx];
+                voice.start_glide(voice.pitch, top as f64, frames);
+                voice.note = top;
+            }
+            None => self.release_voice(idx),
+        }
+    }
+
+    /// A Mono or Legato voice's new note on the sounding voice: the
+    /// envelope from its level, the fades from their start, the velocity
+    /// ramped; phases, generators and combs run on.
+    fn retrigger_voice(&mut self, idx: usize, velocity: f64) {
+        let fade_from = dsp::fade_octaves(
+            self.p[PARAM_FILTER_CUTOFF],
+            self.p[PARAM_FILTER_FADE_IN_SEMITONES],
+        );
+        let mix_fade_from = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / MIX_FADE_SEMITONES;
+        let frames = self.steal_frames();
+        let voice = &mut self.voices[idx];
+        voice.env.retrigger();
+        voice.fade.start(fade_from);
+        voice.mix_fade.start(mix_fade_from);
+        voice.ramp_velocity(velocity as f32, frames);
+    }
+
+    /// Starts `key` in a free slot (stealing nothing: the caller made the
+    /// room), from `glide`'s pitch over its frames if given; returns the
+    /// slot.
+    fn start_voice(&mut self, key: u8, velocity: f64, glide: Option<(f64, u32)>) -> usize {
+        let fade_from = dsp::fade_octaves(
+            self.p[PARAM_FILTER_CUTOFF],
+            self.p[PARAM_FILTER_FADE_IN_SEMITONES],
+        );
+        let mix_fade_from = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / MIX_FADE_SEMITONES;
+        let filter_mix = filter_mix_fraction(self.p[PARAM_FILTER_MIX]);
+        let filter_mode = FilterMode::from_value(self.p[PARAM_FILTER_TYPE]);
+        let comb = self.comb_settings(filter_mode);
         // The first free slot; with every slot busy (more steals than the
         // spare slots within one fade), the fade nearest its end is cut.
         let idx = self
@@ -209,8 +501,11 @@ impl AudioState {
         let ratio: [f64; NUM_OSC] = std::array::from_fn(|o| self.osc_ratio(o));
         let stacked: [bool; NUM_OSC] = std::array::from_fn(|o| self.unison_count(o) > 1);
         let voice = &mut self.voices[idx];
-        voice.note = key as u8;
+        voice.note = key;
+        let (from, frames) = glide.unwrap_or((key as f64, 0));
+        voice.start_glide(from, key as f64, frames);
         voice.velocity = velocity as f32;
+        voice.velocity_left = 0;
         voice.age = age;
         voice.steal_left = 0;
         // A lone voice starts at phase 0 (silent, click-free); every voice
@@ -244,19 +539,6 @@ impl AudioState {
         if let Some(comb) = comb {
             voice.comb.reset(&mut self.comb_lines.voice_mut(idx), &comb);
         }
-    }
-
-    pub(crate) fn note_off(&mut self, key: i16) {
-        let fade = self.fade_settings();
-        let mix_fade = self.mix_fade_settings();
-        for voice in &mut self.voices {
-            if voice.note == key as u8 && voice.is_sounding() {
-                voice.env.release();
-                // From wherever the cutoff (or a comb's mix) is now,
-                // mid-fade-in or not.
-                voice.fade.release(&fade);
-                voice.mix_fade.release(&mix_fade);
-            }
-        }
+        idx
     }
 }

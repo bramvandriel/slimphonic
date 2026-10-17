@@ -24,6 +24,8 @@
 //! `clap.voice-info` reports Voices out of a capacity of 16 and tells the
 //! host when it changes.
 //!
+//! Glide and Voice Mode (Poly, Mono, Legato): see `voice.rs`.
+//!
 //! Events land on their own frame: `process` renders up to each one.
 //!
 //! The combs (Filter Type 4-7: C1, C1 twice, C2, C2 twice; one filter at a
@@ -109,7 +111,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 #[cfg(test)]
 use voice::STEAL_FADE_SECS;
-use voice::{Voice, VOICE_SLOTS};
+use voice::{NoteStack, Voice, VOICE_SLOTS};
 use xorshift::XorShift64Star;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
@@ -276,6 +278,15 @@ struct AudioState {
     /// The combs' delay lines, per voice slot (`comb::CombLines`), sized at
     /// `activate` for its rate.
     comb_lines: CombLines,
+    /// The Voice Mode in force (`AudioState::follow_voice_mode`).
+    voice_mode: VoiceMode,
+    /// Mono and Legato: the keys held, and the one voice's slot (kept after
+    /// it falls silent, so Mono can glide from where it was).
+    note_stack: NoteStack,
+    mono_voice: Option<usize>,
+    /// Poly: the last note played, which a new voice glides from while
+    /// anything sounds.
+    poly_glide_from: Option<f64>,
 }
 
 impl AudioState {
@@ -296,6 +307,10 @@ impl AudioState {
             calibrations: None,
             noise_slope: [NoiseSlope::new(0.0, 44_100.0); NUM_OSC],
             comb_lines: CombLines::empty(),
+            voice_mode: VoiceMode::default(),
+            note_stack: NoteStack::default(),
+            mono_voice: None,
+            poly_glide_from: None,
         }
     }
 
@@ -374,6 +389,9 @@ impl AudioState {
         self.mod_wheel = 0.0;
         self.rng = XorShift64Star::new(UNISON_PHASE_SEED);
         self.chaos_rng = XorShift64Star::new(CHAOS_SEED);
+        self.note_stack.clear();
+        self.mono_voice = None;
+        self.poly_glide_from = None;
     }
 }
 
@@ -469,7 +487,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         for (value, param) in inst.p.iter_mut().zip(&shared.params) {
             *value = f64::from_bits(param.load(Ordering::Relaxed));
         }
-        // Voices may have been lowered between blocks (a flush, the GUI).
+        // Voice Mode may have moved and Voices been lowered between blocks
+        // (a flush, the GUI).
+        inst.follow_voice_mode();
         inst.enforce_voice_limit();
         let mut output = if proc.audio_outputs_count == 0 || proc.audio_outputs.is_null() {
             None
@@ -509,8 +529,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                         if let Some(value) = value.filter(|_| ev.value.is_finite()) {
                             *value = ev.value;
                             shared.set_value(ev.param_id, ev.value);
-                            if ev.param_id as usize == PARAM_VOICES {
-                                inst.enforce_voice_limit();
+                            match ev.param_id as usize {
+                                PARAM_VOICES => inst.enforce_voice_limit(),
+                                PARAM_VOICE_MODE => inst.follow_voice_mode(),
+                                _ => {}
                             }
                         }
                     }
@@ -681,6 +703,9 @@ mod filter_tests;
 
 #[cfg(test)]
 mod voice_tests;
+
+#[cfg(test)]
+mod glide_tests;
 
 #[cfg(test)]
 mod unison_diag;

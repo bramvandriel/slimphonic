@@ -385,6 +385,12 @@ impl CombVoice {
         }
     }
 
+    /// The loop's length in samples now (negative before its first sample).
+    #[cfg(test)]
+    pub(crate) fn delay(&self) -> f64 {
+        self.delay
+    }
+
     /// The gains for a block, from the note's nominal pitch `f0`.
     pub(crate) fn begin_block(&mut self, s: &CombSettings, f0: f64, max_loop: f64) {
         let loop_len = loop_samples(s.kind, s.sample_rate, f0, max_loop);

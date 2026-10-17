@@ -90,7 +90,48 @@ pub(crate) const PARAM_OSC1_FREEDOM: usize = 44;
 pub(crate) const PARAM_VOICES: usize = 47;
 /// Dry (0) to filtered (100 %), for every filter type.
 pub(crate) const PARAM_FILTER_MIX: usize = 48;
-pub(crate) const PARAM_COUNT: usize = 49;
+/// The glide (portamento) time in ms: how long a voice takes to slide to
+/// its note, whatever the distance (see `voice.rs`).
+pub(crate) const PARAM_GLIDE: usize = 49;
+/// Poly, Mono or Legato (`VoiceMode`).
+pub(crate) const PARAM_VOICE_MODE: usize = 50;
+pub(crate) const PARAM_COUNT: usize = 51;
+
+/// The Glide param's top, in ms.
+pub(crate) const MAX_GLIDE_MS: f64 = 2000.0;
+/// A Glide under this many ms is off: the note starts on its pitch.
+pub(crate) const MIN_GLIDE_MS: f64 = 1.0;
+
+/// How notes take voices (the Voice Mode param).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum VoiceMode {
+    /// A voice per note, up to Voices; with Glide each new voice slides
+    /// from the last note played.
+    #[default]
+    Poly,
+    /// One voice: every note glides from where it is and retriggers the
+    /// envelopes from their level.
+    Mono,
+    /// One voice: an overlapping note glides and the envelopes run on; a
+    /// note after all keys are up starts fresh.
+    Legato,
+}
+
+impl VoiceMode {
+    /// A Voice Mode value's mode; out of range is Poly.
+    pub(crate) fn from_value(value: f64) -> Self {
+        match value.round() as i32 {
+            1 => VoiceMode::Mono,
+            2 => VoiceMode::Legato,
+            _ => VoiceMode::Poly,
+        }
+    }
+
+    /// One voice, a note stack, Voices ignored.
+    pub(crate) fn is_mono(self) -> bool {
+        self != VoiceMode::Poly
+    }
+}
 
 // Filter Type values: one filter at a time, so a comb and its once/twice
 // are one stepped param (the panel's C1 and C2 buttons cycle off, once,
@@ -254,11 +295,22 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Osc 3 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::new("Voices", 1.0, MAX_VOICES as f64, MAX_VOICES as f64).stepped(),
     ParamSpec::new("Filter Mix", 0.0, 100.0, 100.0),
+    ParamSpec::new("Glide", 0.0, MAX_GLIDE_MS, 0.0),
+    ParamSpec::new("Voice Mode", 0.0, 2.0, 0.0).stepped(),
 ];
 
 /// The Filter Mix param (percent) as a wet share, 0..1.
 pub(crate) fn filter_mix_fraction(value: f64) -> f64 {
     (value / 100.0).clamp(0.0, 1.0)
+}
+
+/// A glide's length in frames at `sample_rate`; 0 (no glide) below
+/// `MIN_GLIDE_MS` or for a non-finite value.
+pub(crate) fn glide_frames(glide_ms: f64, sample_rate: f64) -> u32 {
+    if glide_ms.is_nan() || glide_ms < MIN_GLIDE_MS {
+        return 0;
+    }
+    (glide_ms.min(MAX_GLIDE_MS) / 1000.0 * sample_rate).round() as u32
 }
 
 /// The Voices param's value as a voice count, 1..=`MAX_VOICES`.

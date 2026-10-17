@@ -624,7 +624,10 @@ fn the_voices_knob_fits_the_output_pane_and_steps_whole_voices() {
         match shape {
             egui::Shape::Vec(v) => walk.extend(v),
             egui::Shape::Text(t) if t.galley.text() == "max voices" => {
-                label = Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                label = Some(egui::Rect::from_min_size(
+                    t.pos + t.galley.rect.min.to_vec2(),
+                    t.galley.size(),
+                ));
             }
             _ => {}
         }
@@ -657,6 +660,99 @@ fn the_voices_knob_fits_the_output_pane_and_steps_whole_voices() {
     assert_eq!(value, value.round(), "whole voices");
 }
 
+/// The voice controls under the LFO: the Poly/Mono/Legato pills set Voice
+/// Mode, Glide sits on the "max voices" line, left of it, and the Voices
+/// knob is greyed and inert in Mono and Legato, live again in Poly.
+#[test]
+fn the_voice_mode_pills_glide_and_a_greyed_voices_knob() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let d = drawn(&out);
+    let on_line = |label: egui::Rect| {
+        let mut knobs: Vec<egui::Rect> = d
+            .knobs
+            .iter()
+            .copied()
+            .filter(|k| (k.center().y - label.center().y).abs() < 12.0)
+            .collect();
+        knobs.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        knobs
+    };
+    let glide_label = text_rect(&out, "glide").expect("the glide label");
+    let voices_label = text_rect(&out, "max voices").expect("the voices label");
+    // Both labels on the knobs' line (text snaps to whole pixels).
+    assert!(
+        (glide_label.center().y - voices_label.center().y).abs() <= 1.0,
+        "one row"
+    );
+    let row = on_line(voices_label);
+    let glide = *row
+        .iter()
+        .find(|k| k.left() > glide_label.right())
+        .expect("the glide knob");
+    let voices = *row.last().unwrap();
+    assert!(glide.right() < voices_label.left() && voices.left() > voices_label.right());
+    assert_eq!(h.control("Glide").default(), 0.0);
+
+    let mono = text_rect(&out, "Mono").expect("the Mono pill");
+    let legato = text_rect(&out, "Legato").expect("the Legato pill");
+    let poly = text_rect(&out, "Poly").expect("the Poly pill");
+    assert!(
+        poly.bottom() < glide_label.top(),
+        "the pills above the knobs"
+    );
+    assert!(poly.right() < mono.left() && mono.right() < legato.left());
+    assert_eq!(h.control("Voice Mode").value.get(), 0.0);
+    h.click(mono.center());
+    assert_eq!(h.control("Voice Mode").value.get(), 1.0);
+    // Greyed and inert: a drag leaves Voices alone.
+    h.drag(voices.center(), voices.center() + egui::vec2(0.0, 40.0));
+    assert_eq!(h.control("Voices").value.get(), 16.0);
+    h.click(legato.center());
+    assert_eq!(h.control("Voice Mode").value.get(), 2.0);
+    h.click(poly.center());
+    assert_eq!(h.control("Voice Mode").value.get(), 0.0);
+    h.drag(voices.center(), voices.center() + egui::vec2(0.0, 40.0));
+    assert!(h.control("Voices").value.get() < 16.0);
+}
+
+/// The Output pane's content, voice controls included, fits the three Osc
+/// rows the layout measured: the columns end level, the rows grown by the
+/// same share when the Output pane needs more than they gave it.
+#[test]
+fn the_osc_rows_end_level_with_the_output_pane() {
+    let h = Harness::new();
+    let salt = Arc::as_ptr(&h.handle) as usize;
+    let ctx = crate::fonts::context();
+    let mut heights = None;
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(ROW_GAP, ROW_GAP);
+            let layout = measure_layout(ui, &h.handle, salt);
+            let rows = 3.0 * layout.pane_height + 2.0 * ROW_GAP;
+            let mut probe = crate::ui::panel_probe::invisible_probe(ui, "level_probe");
+            let output = draw_output_box(
+                &mut probe,
+                &h.handle,
+                &h.handle.controls,
+                salt.wrapping_add(1),
+                rows,
+                layout.envelope_width,
+                layout.pane_height,
+            );
+            heights = Some((output.height(), rows));
+        });
+    });
+    let (output, rows) = heights.unwrap();
+    assert!((output - rows).abs() < 0.5, "Output {output}, rows {rows}");
+    assert_eq!(output_shortfall(3.0 * 100.0 + 2.0 * ROW_GAP, 100.0), 0.0);
+    assert_eq!(
+        output_shortfall(3.0 * 100.0 + 2.0 * ROW_GAP + 5.5, 100.0),
+        6.0
+    );
+}
+
 /// Where painted text `text` sits in `out`, if anywhere (the first found).
 fn text_rect(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
     let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
@@ -664,7 +760,10 @@ fn text_rect(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
         match shape {
             egui::Shape::Vec(v) => walk.extend(v),
             egui::Shape::Text(t) if t.galley.text() == text => {
-                return Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                return Some(egui::Rect::from_min_size(
+                    t.pos + t.galley.rect.min.to_vec2(),
+                    t.galley.size(),
+                ));
             }
             _ => {}
         }

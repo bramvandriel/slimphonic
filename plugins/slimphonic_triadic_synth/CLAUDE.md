@@ -132,3 +132,30 @@ Preset management"). The design, from its record (plan A and later):
   its note is held fades that note (one held voice per key; note-off is
   by key), a released one rings on. `clap.voice-info` reports Voices of
   16 and calls `changed` from `on_main_thread` when it moves.
+  Glide and Voice Mode (2026-10-17, `plans/20261017.TriadicGlide.md`,
+  Bram: two controls, as nearly every synth has them, rather than a glide
+  that forces one voice): Glide (0-2 s, the ADSR-time taper, off below
+  1 ms) is a constant time, linear in semitones, per voice, landing on the
+  note exactly at the glide time (`Voice::start_glide`/`step_glide`); the
+  oscillators, Osc 3's unison, the chaos generators' time, the comb's
+  delay and the filter's keytrack all follow the gliding pitch (frame by
+  frame, only while a glide runs: off a glide the pitch is the note and
+  every scenario renders as before, bit for bit). Voice Mode (a stepped
+  param, the panel's Poly/Mono/Legato pills under the LFO, beside Glide
+  and "max voices", which greys out in Mono and Legato): Poly allocates
+  and steals as before, and with Glide a new voice slides from the last
+  note played while anything still sounds (after silence a note starts
+  on pitch); Mono is one voice that glides on every note, also after a
+  release from where it was, and retriggers the envelope from its level
+  (`envelope::Envelope::retrigger`), the fades from their start and the
+  velocity over 3 ms, with no steal; Legato is one voice that glides only
+  when notes overlap, the envelopes running on, and starts a detached
+  note fresh (on pitch, the envelope retriggered from its level). Both
+  keep a preallocated 128-key note stack (last-note priority): letting go
+  of the sounding key glides back to the newest key still held without
+  retriggering, the last key up releases. A Voice Mode change releases
+  every sounding voice and forgets the held keys. The panel's Osc rows
+  grow when the Output pane's content (now with the pills row) needs
+  more than three of them give it, so the two columns end level
+  (`output_shortfall`, measured once with the layout).
+  `glide_tests.rs` holds the proofs.

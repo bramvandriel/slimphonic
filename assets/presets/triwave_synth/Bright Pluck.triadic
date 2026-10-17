@@ -18,6 +18,7 @@
     "Filter Mix": 100.0,
     "Filter Resonance": 20.0,
     "Filter Type": 1.0,
+    "Glide": 0.0,
     "Hold": 0.0,
     "LFO Amp Depth": 17.960154,
     "LFO Filter Depth": 0.0,
@@ -53,6 +54,7 @@
     "Release": 613.1488,
     "Release Tension": -0.4392833,
     "Sustain": 0.0,
+    "Voice Mode": 0.0,
     "Voices": 16.0
   }
 }

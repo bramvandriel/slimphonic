@@ -356,6 +356,21 @@ impl AudioState {
     }
 }
 
+/// A pitch in semitones (a MIDI note number) in Hz, A4 = 440.
+fn pitch_hz(pitch: f64) -> f64 {
+    440.0 * pow2((pitch - 69.0) / 12.0)
+}
+
+/// Each oscillator's phase step per sample at `freq`.
+fn osc_dts(freq: f64, block: &BlockSettings) -> [f64; NUM_OSC] {
+    std::array::from_fn(|o| freq * block.osc_ratio[o] / block.sr)
+}
+
+/// The cutoff's keytrack ratio at `pitch`: 1 at middle C.
+fn keytrack(pitch: f64, block: &BlockSettings) -> f64 {
+    pow2((pitch - 60.0) / 12.0 * block.filter_keytrack_amt)
+}
+
 /// The modified Bessel function I0, by its series: the mean of e^(x·sin θ)
 /// over a cycle. Ample for the bends here (x ≤ 1.4, 14 terms past 1e-17).
 pub(crate) fn bessel_i0(x: f64) -> f64 {
@@ -418,18 +433,20 @@ impl Voice {
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) {
-        let freq = 440.0 * pow2((self.note as i32 - 69) as f64 / 12.0);
-        let chain = ModChain {
+        // Everything that follows the note follows its pitch, glide and all;
+        // off a glide the pitch is the note exactly, as it always was.
+        let mut freq = pitch_hz(self.pitch);
+        let mut chain = ModChain {
             wave: block.wave,
             shape: block.shape,
-            osc_dt: std::array::from_fn(|o| freq * block.osc_ratio[o] / block.sr),
+            osc_dt: osc_dts(freq, block),
             kind: block.mod_type_into,
             amount: block.mod_amount_into,
         };
-        let keytrack_ratio = pow2((self.note as f64 - 60.0) / 12.0 * block.filter_keytrack_amt);
+        let mut keytrack_ratio = keytrack(self.pitch, block);
         // The comb follows the note and the first oscillator heard, with the
         // bend and vibrato, never what a chaos generator or FM makes of it.
-        let comb_freq = freq * block.comb_ratio;
+        let mut comb_freq = freq * block.comb_ratio;
         let target_kind = block.filter_mode.kind();
         if !self.filter_kind.is_comb() && !target_kind.is_comb() {
             // Off, LP, HP and BP switch at once, as they always have.
@@ -445,6 +462,16 @@ impl Voice {
         for f in 0..out_l.len() {
             if self.env.is_idle() {
                 break;
+            }
+            if self.glide_frames > 0 {
+                self.step_glide();
+                freq = pitch_hz(self.pitch);
+                chain.osc_dt = osc_dts(freq, block);
+                keytrack_ratio = keytrack(self.pitch, block);
+                comb_freq = freq * block.comb_ratio;
+            }
+            if self.velocity_left > 0 {
+                self.step_velocity();
             }
             let level = self.env.advance(block.dt, &block.adsr);
             let lfo_value = frames.lfo.get(f).copied().unwrap_or(0.0);
