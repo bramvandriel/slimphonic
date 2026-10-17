@@ -150,9 +150,9 @@ params 51
   #46 id=46 name="Osc 3 Freedom" module="" min=0.0 max=1.0 default=0.0 flags=0x20 value=0.0
      text min/default/max: "0.00" / "0.00" / "1.00"
      text_to_value(text(default)) = 0.0
-  #47 id=47 name="Voices" module="" min=1.0 max=16.0 default=16.0 flags=0x21 value=16.0
-     text min/default/max: "1.00" / "16.00" / "16.00"
-     text_to_value(text(default)) = 16.0
+  #47 id=47 name="Voices" module="" min=1.0 max=16.0 default=8.0 flags=0x21 value=8.0
+     text min/default/max: "1.00" / "8.00" / "16.00"
+     text_to_value(text(default)) = 8.0
   #48 id=48 name="Filter Mix" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
      text min/default/max: "0.00" / "100.00" / "100.00"
      text_to_value(text(default)) = 100.0
