@@ -1,6 +1,6 @@
 //! The "Web" Browser tab's plugin catalogue: a curated, embedded manifest of
 //! open-source plugins and everything that checks it. `plans/20261009.WebPluginCatalog.md`
-//! has the design; CLAUDE.md's "Where things live" names each file's concern.
+//! has the design; `src/web_catalog/CLAUDE.md` names each file's concern.
 
 pub(crate) mod archive;
 pub(crate) mod data_folder;

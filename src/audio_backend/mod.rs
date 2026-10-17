@@ -64,7 +64,7 @@ pub struct DuplexBlock<'a> {
 
 /// The engine's side of a stream: called once per block on the backend's
 /// real-time thread. Must not allocate, lock or block (`CLAUDE.md`,
-/// "Audio engine").
+/// "Architecture").
 pub trait Process: Send + 'static {
     fn process(&mut self, block: &mut DuplexBlock<'_>);
 }

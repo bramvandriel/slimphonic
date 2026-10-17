@@ -1,0 +1,222 @@
+# CLAP host (`clap_host.rs`, `clap_host/`)
+
+Loaded when a file under `src/clap_host/` is read. `clap_host.rs` itself
+and `embedded_gui.rs` sit at `src/`, so read this file before editing them
+too. Format-neutral hosting (the source and registry layers, restarts,
+parameter sync, the shared modules, diagnosing a segfault) is in
+`docs/plugin-hosting.md`; the bundled plugins' side of CLAP is
+`plugins/CLAUDE.md`; the ABI is `crates/clap_abi`.
+
+- **CLAP** (`clap_host.rs`, split by concern into `clap_host/`:
+  `host_ext` (with `host_ext/run_loop` for timers and fds, `host_ext/
+  unoffered` for asks this host doesn't answer), `scan`, `events`, `plugin_core`, `library`, `params`,
+  `effect`, `instrument`, `main_thread`, `gui`, `restart`) — the primary format;
+  every bundled instrument (Sampler, Triadic Synth, Drum Kit, Luthier)
+  is itself an ordinary CLAP plugin, not
+  special-cased Rust DSP. `clap_entry.init` gets the library's own
+  file, as the spec says for Linux, with one named exception
+  (`clap_host/library.rs`'s `init_path`, `INIT_WITH_BUNDLE_DIR`, used
+  by the scan, every load and the `SLIMPHONIC_PROBE` child through
+  `open_library`): Ildaeil's three binaries, lying directly in a
+  `*.clap` bundle directory that holds `carla-bridge-native`, get that
+  directory, since Ildaeil looks for its bundled Carla tools beside the
+  path `init` gets and otherwise falls back to the system's
+  `/usr/lib/carla`. Implements notes, per-parameter automation,
+  raw MIDI CC/pitch-bend passthrough, `clap.gui` (a floating-only GUI as its own window, from the wrapper bar's "Plugin window" button; otherwise embedded via
+  `embedded_gui.rs`'s own X11 companion window, reparented into the
+  wrapper viewport's X11 window on its first frame, found by the
+  unique WM_CLASS every wrapper gets (`embedded_gui::wrapper_app_id`
+  via `with_app_id`; a title can't work, winit's X11 `title()` is
+  always empty). Docked, the wrapper's visibility alone shows and
+  hides the GUI, whatever has focus; a failed dock is logged and
+  floats. `SLIMPHONIC_GUI_DEBUG=1` logs every dock/map/unmap; the
+  `#[ignore]`d `native_gui_live_docks_and_stays_visible` test checks it all with Vital on the
+  real display — see that module's doc comment; an open GUI gets a
+  frame only when its timers are due, `NativeGui::pump` returning the
+  wait, or a watched fd is ready (a grabbed key on the companion's X11
+  connection, or a plugin's own run-loop fd): `fd_waker.rs`, one
+  process-wide epoll thread over `dup`s of those fds, one-shot (rearmed
+  once the GUI thread has serviced the fd, so a level-triggered fd wakes
+  at most once per frame), wakes as a whole capped at 60 Hz, and an fd
+  still ready after 50 services in a row backed off to one wake per
+  100 ms until it drains (busy-but-drained and never-drained look the
+  same; neither stops being serviced); a registered fd is polled
+  through that `dup`, and its number checked against it (`kcmp`), so a
+  closed and reused number reads as closed; timers clamp to 16 ms for
+  both formats (`plugin_run_loop::MIN_TIMER_PERIOD`): never at the
+  display's rate just because a GUI is open; a closed
+  editor is hidden, and reopens as the same GUI within 60 s
+  (`hidden_editor_live`); a GUI hidden that long (its window closed) is
+  destroyed, one per frame, through the real teardown
+  (`destroy_long_hidden_editors`, `GUI_DESTROY_AFTER_HIDDEN_SECS`), so a
+  plugin nobody sees stops drawing (Vital's hidden render threads cost
+  about a fifth of a core), and the next open builds it fresh on the
+  Native tab; it waits while an app drag is in flight, while the
+  plugin's own window is open, and for a plugin on
+  `KEEP_HIDDEN_EDITORS_ALIVE` (by `PluginKey`, empty);
+  `destroyed_editor_live_recreates` checks Vital and Surge XT CLAP and
+  VST3 come back alive), `clap.timer-support` and
+  `clap.posix-fd-support` (both on `plugin_run_loop.rs`'s `RunLoop`, the
+  one run loop CLAP and VST3 share: timers and fds per instance, capped
+  at 256 and 64, serviced with no reference held across a plugin call
+  and a re-check before each, so a handler that unregisters itself or
+  another mid-pass is safe; fds belong to the plugin, not its GUI, and
+  are serviced from the per-frame pass whether an editor is open or
+  not), and `clap.state` (used by the bundled Sampler to persist
+  which sample it's playing; host side, `mark_dirty` bumps the
+  instance's dirty epoch, `PluginReadouts::state_dirty_epoch`, which
+  the unsaved-changes fingerprint reads, except while the host itself
+  loads the plugin's state (`PluginReadouts::while_host_loads_state`,
+  format-neutral; CLAP's `ClapPluginCore::while_host_loads_state` wraps it),
+  so an opened or undone project reads as saved; not an undo point),
+  and `clap.mini-curve-display/3` (draft; `clap_host/mini_curve.rs`):
+  the host answers `get_hints` with its own axis ranges per curve kind
+  (`axis_hints`: a gain response is 20 Hz-20 kHz, ±18 dB), owns the value
+  buffers (at most 4 curves, one `u16` per physical pixel, reallocated
+  only on a resize) and reads back only its own buffers and clamped
+  counts; `changed` is the `ATTENTION_CURVE` bit and `set_dynamic` an
+  atomic. The effect slot asks for the curve only while it is on
+  screen, which observes it and renders at most once per pass (a static
+  curve on `changed`, a dynamic one at most 30 Hz); the per-frame
+  `retire_unseen_mini_curves` unobserves any curve no slot drew last
+  pass, so no call site has to. Every `[main-thread]` host callback goes
+  through `host_ext::main_thread_state`, which refuses a call from
+  another thread with a warning assembled on the stack.
+
+## 11. Hosting third-party CLAP plugins / real-time audio engine work
+
+From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
+`clap.thread-pool`, `clap.context-menu`, `clap.preset-load`, and
+`clap.undo` in one pass.
+
+- **Fetch the actual C header before writing an FFI struct, every
+  time — never write one from memory.** A wrong field order/type here
+  is a memory-safety bug, not a logic bug (this module's own top-of-file
+  doc comment already says this; it's worth repeating because it's easy
+  to feel confident about a "simple" extension's shape and skip the
+  fetch). This pass fetched `latency.h`/`tail.h`/`note-ports.h`/
+  `thread-pool.h`/`context-menu.h`/`preset-load.h`/`state-context.h`/
+  draft `undo.h` from `github.com/free-audio/clap` directly rather than
+  relying on recalled shapes, and it mattered: `clap.undo`'s own real
+  ABI (`clap_plugin_undo_delta`/`clap_plugin_undo_context`/`clap_host_
+  undo`, no plain `clap_plugin_undo_t`) doesn't match what a plausible-
+  sounding guess would produce.
+- **A real-time audio callback must never log unconditionally, even
+  for a genuine error.** `process()`'s own `CLAP_PROCESS_ERROR` return
+  is tracked (`last_process_status`, a plain `AtomicI32` written every
+  block) rather than `eprintln!`'d from inside the callback — stdio can
+  block/syscall with unpredictable latency, and a plugin returning
+  `_ERROR` every block would turn that into a real, audible glitch
+  source, not just a log spam annoyance. Track state for a *later*,
+  non-real-time consumer to read instead of reacting from the hot path
+  itself.
+- **Extract graph/topology arithmetic into a pure, directly-testable
+  function, same rule as section 8's UI-layout example — it generalizes
+  past layout math.** Plugin-delay-compensation's own "propagate each
+  track's cumulative latency along the routing graph's topological
+  order, then compute per-track compensation from the global max" logic
+  (`audio::compute_latency_compensation`) is exactly this: pulled out of
+  `mix_callback` (which needs real `TrackHandle`s and can't be unit-
+  tested directly) into a plain `fn(&[u32], &[usize], &[Vec<usize>]) ->
+  Vec<u32>`, so the graph-propagation logic itself has a fast, direct
+  test instead of only being reachable through a full mixer integration
+  test.
+- **A bug in a primitive can hide until something exercises it at a
+  new scale.** `delay_line::DelayLine::read`'s `rem_euclid`-based index
+  computation had a real, pre-existing float-precision edge case
+  (rounding up to exactly the buffer length at large capacities over a
+  long continuous run) that no *delay-effect* test ever ran long/large
+  enough to hit — it took the Reverb's own tank (thousands-of-samples
+  capacities, whole-second-plus test runs) to surface it. When a shared
+  primitive gets a new, larger-scale consumer, don't assume its
+  existing test coverage already proves it out at the new scale.
+- **A CLAP extension that's bidirectional (a plugin-side struct the
+  host queries *and* a host-side struct the host exposes) doesn't
+  always need both halves implemented.** `clap.context-menu`'s host-
+  side (`clap_host_context_menu`, for a plugin's own native GUI to ask
+  the host to pop up something) was deliberately skipped — this host
+  only ever needs the plugin-side `populate`/`perform` (building a menu
+  *for* the plugin from *our* UI). Implement the direction the actual
+  feature needs; naming the skipped half explicitly (in code, not just
+  a mental note) is what keeps it from reading as an oversight later.
+- **A private (`&self`) function that later needs to call an app-level
+  `&mut self` method must collect first, apply after — never restructure
+  the loop itself into two-phase busywork.** `draw_effect_windows`/`draw_
+  instrument_windows` both changed shape only slightly for `clap.undo`
+  wiring: drain each plugin's own pending events into a `Vec` *while*
+  iterating (that borrow is narrow and ends with the loop), then apply
+  them all in one pass *after* the loop, once the borrow of `self.
+  tracks`/`self.audio` has actually ended. Trying to call the `&mut
+  self` apply function *inside* the loop is a borrow-checker conflict by
+  construction, not a bug to work around some other way.
+- **A generously-sized, fixed-capacity buffer beats a dynamically-
+  resized one on the audio thread.** Plugin-delay-compensation's own
+  per-track delay lines are sized once, generously (`MAX_COMPENSATION_
+  SAMPLES`), at `TrackHandle::new` — never resized live, since resizing
+  on the audio thread would allocate. A request that exceeds the bound
+  gets a stale-but-valid read (`DelayLine::read`'s own clamp) rather
+  than a crash or a real-time-unsafe grow.
+- **Plugin-originated parameter events: set a bit on the audio thread,
+  read the value on the main thread.** `out_events_try_push` runs
+  inside `process()`; it doesn't parse the `CLAP_EVENT_PARAM_VALUE`
+  payload or touch `EffectControl.value`, it only marks the instance's
+  `PluginReadouts::params_dirty`. `SlimphonicApp::poll_plugin_params`
+  then calls `clap.params.get_value` (a `[main-thread]` function)
+  through the plugin's main-thread half. When adopting the value,
+  compare it with what the plugin *last applied* (`ParamMirror::
+  delivered`, shared by both halves), not with the shared atomic: the
+  atomic may hold a knob drag or automation write the callback hasn't
+  delivered yet, and clobbering it loses a user gesture. Adopt by
+  compare-exchange on the atomic, then `set_delivered`, or the next
+  block sends the old value straight back to the plugin. The audio half
+  records a value as delivered only after `process`/`flush` has applied
+  it (`ParamMirror::commit`, for CLAP and VST3 alike): recorded before,
+  a read in between sees the plugin's old value, adopts it and latches
+  the automation override. VST3 reads the *controller*,
+  which never sees what the processor is sent, so its adoption compares
+  against the host's own controller mirror (`last_synced`/
+  `controller_seen`) and pushes an unsynced host write to the controller
+  instead (`vst3_host::reconcile_with_controller`).
+- **A main-thread plugin call never takes an audio mutex.** Every
+  hosted plugin is split into a main-thread half (`clap_host::
+  ClapMainThread`, `vst3_host::Vst3Gui`, behind `native_gui`) and an
+  audio half (behind `TrackHandle::instrument`/`EffectSlot::processor`,
+  `lock::AudioMutex`). Both formats' specs let main-thread calls
+  (`params.get_value`, `state.save/load`, `latency.get`, GUI, timers,
+  presets; VST3 `getState`, `getLatencySamples`, controller calls) run
+  alongside `process()`, so they go through the main-thread half and
+  the audio thread never loses a block to them. `AudioMutex` has only
+  `try_lock_audio` (the audio thread, or a stand-in inside
+  `lock::as_audio_thread`) and `lock_structural` (a pointer swap on
+  add/remove/replace, nothing else); `lock_discipline_tests.rs` holds
+  every render lock and proves the GUI paths still finish.
+- The bundled-plugin side of this section (a new plugin starts from
+  `crates/clap_plugin_support`; data reaches `process()` through a
+  `Mailbox`; the host warms every plugin up, so `reset` must restore the
+  start-up state) is in `plugins/CLAUDE.md`, under this same number.
+
+  followers, phases, delay lines), without allocating.
+
+**Known Vital behaviours** (`~/.clap/Vital.clap`; Phase 6 of
+the real-time hardening plan). None of these is a host bug.
+- *First-block allocation* (≈8.4 MB, in `setOversampleAmount` →
+  `Delay::setMaxSamples`): covered by the host warm-up above.
+  `vital_audio_thread_allocations` asserts that the first real block
+  allocates nothing; its test-host section, which has no warm-up, still
+  shows the 8.4 MB.
+- *Allocations on param events:* each block that carries param value
+  events does ≈1-3 `operator new`/`delete` pairs (17 bytes each) in its
+  JUCE wrapper (`ClapJuceWrapper::handleParameterChangeEvent` →
+  `ValueBridge::setValue`), and so does `params.flush`. The host already
+  sends only changed values, so it can't do better. Evidence: the
+  "params moving" rows of `vital_audio_thread_allocations`.
+- *State drift:* its state embeds the built-in "White Noise" sample,
+  which shifts 4 samples later on every load → save cycle, so it
+  changes with every project save and reopen; everything else
+  round-trips byte for byte. Worth reporting upstream. Tests compare
+  states through `mask_vital_samples` (`vital_state_round_trips_into_a_
+  fresh_instance`).
+- *Silence during `state.load`:* while a state load runs on the main
+  thread (≈8 ms), `process()` returns silence instead of rendering.
+  Expected plugin behaviour. Evidence: the "blocks while the main thread
+  loads state" row of `vital_audio_thread_allocations`.

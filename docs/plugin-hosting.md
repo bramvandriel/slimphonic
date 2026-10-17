@@ -1,0 +1,297 @@
+# Plugin hosting (format-neutral)
+
+What the plugin formats share. Read it before working on any host;
+the format files are `src/clap_host/CLAUDE.md` (CLAP, the primary format)
+and `src/vst3_host/CLAUDE.md` (VST3); LADSPA is small enough to sit here.
+The audio-half/main-thread-half split, `Published`, `AudioMutex` and the
+other real-time rules are in the root `CLAUDE.md`, "Architecture".
+
+## The formats and the layers above and below them
+
+- **LADSPA** (`ladspa.rs`) — effects only (the format has no note/MIDI
+  concept), plugged into the same `effects::Effect`/`EffectChain`
+  abstraction a CLAP effect uses, so the chain itself never needs to
+  know which format backs a given slot.
+- **One format-neutral layer above all three** (`plugin_source.rs`):
+  `PluginSource` names a loaded plugin (library plus in-file id) for an
+  effect slot (`EffectSlot::source`), an instrument slot (`Track::slot`,
+  `InstrumentSlot::{Empty, Plugin}` over one `InstrumentHandle`), the
+  undo snapshots and the project file alike; `SavedPluginState` (`Clap`:
+  the `clap.state` blob; `Vst3`: `Vst3SavedState`; LADSPA keeps none) is
+  a plugin's whole state. Saving reads it on the main-thread half,
+  `NativeGui::save_state` after `NativeGui::await_param_delivery` (or
+  `Effect`/`Instrument::flush_params_offline` with no stream:
+  `EffectSlot::save_state`, `TrackHandle::save_instrument_state`).
+  Restoring is part of loading (`PluginSource::instantiate_effect`/
+  `instantiate_instrument`): VST3's spec puts it inside the bring-up,
+  CLAP loads it on the main-thread half before the audio half is handed
+  over. A state the plugin took wins over the saved parameter values; a
+  refused one falls back to them and is reported (`Instantiated::
+  state_refused`: a project open's `LoadWarnings`, an undo's status
+  line). Adoption of a plugin's own param change is `NativeGui::
+  adopt_param_value` too. So the app's load, save and undo paths
+  (`app_tracks::load_instrument_onto_track`/`load_effect`,
+  `app_project_io::plugin_to_data`/`read_saved_state`, `app_undo`'s
+  `SlotSnap::Plugin`) never branch on the format: a new format adds a
+  variant to `PluginSource`/`SavedPluginState` with its arms in
+  `plugin_source.rs`, its `NativeGui` impl and its `PluginSourceData`
+  mapping (`app_project_io::source_from_data`/`source_to_data`).
+- **One format registry below the session** (`plugin_format.rs`):
+  `FORMATS`, a static table of one `FormatSpec` per format (LADSPA, CLAP,
+  VST3: scan order, and preference order where a plugin comes in two),
+  holds what the format-neutral code differs on: the label, the
+  `PluginKey` prefix and id rule, scan roots and scan, `plugins_in_file`,
+  the Browser's "Browse for more" extensions, the bundle binary's
+  extension, the facts-line note, whether the plugin has its own GUI (the
+  param poll) and, for a catalogue format, a `CatalogueSpec` (the entry's
+  ids and globs, the install folder, "loaded", the probe's extensions and
+  libraries, staging a data folder's `.so`). A scanned plugin is
+  `AnyPluginInfo`, an `Arc<dyn ScannedPlugin>` each host module
+  implements for its scan record (path, in-file id, key id, name, vendor,
+  version, instrument, bundled, `PluginSource`, hover, features or
+  sub-categories, Effects-tab group). `PluginKey`, the scan, the Browser,
+  `plugin_facts`, the instrument categories, the catalogue
+  (`web_catalog/format.rs`), the archive's plugin names and the probe
+  child read these and never name a format. A scan returns a
+  `PluginScan`: the plugins plus every library file it could not load
+  (`UnloadablePlugin`: format, path, reason; each host's
+  `scan_libraries` gathers them as `plugin_library::LibraryScan`'s
+  `FailedLibrary`: the loader's error, no entry symbol, a refused init, a
+  `.vst3` bundle without a Linux binary, or a quarantined web install,
+  `ScanSafety::load`'s `QUARANTINED_REASON`). A new format adds a
+  `PluginFormat` variant, its `FormatSpec`, a `ScannedPlugin` impl, its
+  `plugin_source.rs` arms (above) and, for the catalogue, a manifest
+  field. What still branches: `FormatAliases::alias` (the manifest pairs
+  CLAP and VST3 by schema) and the slot constructors that take the
+  main-thread half out of a fresh plugin (`EffectSlot::new`,
+  `TrackHandle::set_instrument`).
+
+## Restarts
+
+- **A plugin's restart takes no lock** (`plugin_restart.rs`, both
+  formats; Bram: right away, also while playing). CLAP
+  `request_restart`, an audio-ports/note-ports rescan that needs the
+  plugin inactive, or a VST3 `restartComponent` (any thread, `process`
+  included) only sets `ATTENTION_RESTART`; the GUI's per-frame pass
+  (`service_plugin_callbacks`) runs a suspend handshake
+  (`RestartHandshake::run`, generic over what it hands back): it asks
+  the audio half to stop, the audio half stops processing itself
+  (CLAP `stop_processing`, VST3 `setProcessing(false)`) at its next
+  visit (`RestartHandshake::audio_gate`, first thing on every path into
+  the plugin: process, flush, reset) and acknowledges; the main thread
+  then runs the format's cycle with no lock held (CLAP,
+  `clap_host/restart.rs`: deactivate, activate at the same rate and
+  block size, start, warm up, re-read ports and note dialect; VST3,
+  `vst3_host/restart.rs`: `setActive(false)`, the bus negotiation again
+  for `kIoChanged`, `setupProcessing`, `activateBus`, `setActive(true)`
+  on the main thread, then `setProcessing(true)` and the warm-up on an
+  audio-role thread) and hands new port or bus buffers back through a
+  `Mailbox`. Meanwhile an effect passes dry and an instrument
+  is silent (about 17-20 ms for Vital, Surge XT and Odin 2): the dropout
+  counters' `plugin_restarts`, never a lost lock and not in the "⚠ N"
+  total. With no stream (or none visiting the plugin) the main thread
+  marks it suspended under a momentary `try_lock_audio` and does the
+  audio half's part itself. Requests made during the cycle are its own
+  echo and dropped; after 3 restarts in 10 s a plugin's requests are
+  ignored until it goes 10 s without asking (`QUIET_TO_RECOVER`: a
+  loop never does, a user stepping through presets that change the
+  latency does once they pause), one status line per such episode; a
+  successful restart says "<plugin> restarted." in the status bar, at
+  most every 2 s (`RESTART_NOTICE_INTERVAL`); a refused activate
+  leaves it inactive, never called from the audio thread, with a
+  status line. The limiter (`RestartLimiter::admit_or_report`), the
+  notice and the counter are the same for both formats.
+
+## Parameter sync: plugin-side changes
+
+Part of the automation design (`docs/session-model.md`, "Automation"):
+
+- **Plugin-side changes are caught, not lost** (`plans/W`/`X`, extended
+  to VST3 by `plans/20260920.Vst3Gui.md`): a parameter moved *inside* a
+  hosted plugin's own native GUI — CLAP's `clap.gui` window, a
+  context-menu action; VST3's own `IPlugView` editor — is read back on
+  the GUI thread by `SlimphonicApp::poll_plugin_params` (`app_tracks.rs`,
+  once per frame from `update()`), adopted into the shared
+  `EffectControl.value` and reported as a last-touched-parameter touch,
+  so automation binding and the DAW's own panels follow it. Cheap by
+  construction: a small round-robin budget of reads 20 times a second
+  (on a clock, not per frame: frames follow the display, up to 240 Hz;
+  smaller while playing). A read goes through the plugin's main-thread
+  half (`clap_host::ClapMainThread`, `vst3_host::Vst3Gui`), never an
+  audio mutex. What the plugin reports itself jumps the queue, both
+  formats: CLAP's `CLAP_EVENT_PARAM_VALUE` output events
+  (`clap_host::out_events_try_push`, which carries the instance's
+  `PluginReadouts` as its context) and VST3's output parameter changes
+  (`ParamChangesObj::for_output`, preallocated, one queue and point per
+  param) queue that param's id in a small wait-free ring
+  (`PluginReadouts::param_changed`), and `NativeGui::next_dirty_param`
+  (`plugin_readouts::DirtyParamCursor`) reads just those params first;
+  only a full ring sets the per-instance dirty bit, a full pass (256
+  reads per frame in total). For CLAP the audio thread records only the
+  id and the value is read on the main thread; a VST3 controller never
+  sees the processor's output, so the audio half also keeps the last
+  value per param (`vst3_host::ProcessorOutput`), which `Vst3Gui` adopts
+  by the rule below, records as delivered (never sent back to the
+  processor) and hands the controller. The warm-up block's report (JUCE
+  reports its values in its first block) is where the controls start, no
+  override latched. A read-only param (a meter) is adopted but never
+  counts as a touch. The subtle rule behind adoption
+  (`param_mirror::adopt_plugin_param_value`, CLAP's live value and
+  VST3's processor output alike): the live value is compared
+  against what the plugin *last applied* (`ParamMirror::delivered`,
+  shared by both halves), never against `EffectControl.value`, so a
+  knob drag or automation write the audio thread hasn't processed yet
+  is never overwritten; the adoption is a compare-exchange, since the
+  audio half runs concurrently. Delivery itself is one shared piece,
+  `param_mirror::ParamMirror` (the param atomics plus `delivered`),
+  used by the CLAP and VST3 audio halves alike: a block queues every
+  pending value (`queue_pending`) and records it as delivered only once
+  `process`/`flush` has applied it (`commit`); a CLAP block that
+  returns `CLAP_PROCESS_ERROR` commits nothing (`discard`), so its
+  values go out again next block. A read in between,
+  which still sees the plugin's old value, declines rather than
+  adopting it and latching the override. A VST3 read with no processor
+  output waiting comes off the controller (`Vst3Gui::live_param_value`),
+  whether or not a view is open, and the controller never sees what
+  the processor is sent, so VST3's own rule
+  (`vst3_host::reconcile_with_controller`) compares against the host's
+  controller mirror (`last_synced`, plus `controller_seen` for what the
+  controller reported back) and pushes a host write the controller
+  hasn't had yet to it instead; `Vst3Gui` shares the audio half's
+  `ParamMirror` only for the processor-output adoption. A project save first makes pending values reach the plugin through
+  `param_mirror::ParamDeliveryGate` (request/ack, same 50 ms timeout; the
+  audio half acknowledges from `process`, or without a call when the plugin
+  is bypassed or inactive), CLAP and VST3 alike.
+  LADSPA has no GUI at all, so nothing to poll.
+
+## The hosting abstractions and modules
+
+**The rest of `src/`** not named above: `effects.rs` (the `Effect`
+trait/`EffectChain` every LADSPA/CLAP/VST3 effect slot is hosted
+through) and `instrument.rs` (the matching `Instrument` trait) are the
+two core plugin-hosting abstractions everything else in this list
+implements — start there for "how does a hosted effect/instrument
+actually plug in" questions. An `EffectControl`'s range and default
+live in a shared `ControlRange` (read through `min()`/`max()`/
+`default()`), so they can change after load and every clone sees it:
+`LadspaEffect::reactivate` rescales `HINT_SAMPLE_RATE` ports this way.
+It also carries the knob's taper (`taper.rs`: linear, log, ADSR time),
+declared by the panel that draws the knob and seeded at plugin load, so
+automation moves the *knob* (0-100 % of its travel, several tracks
+summing in travel), never the raw value.
+
+- `plugin_source.rs` (`PluginSource`, `SavedPluginState`, `Instantiated`:
+  which plugin a slot holds, its saved state, and loading it with that state,
+  the one place the app's load/save/undo paths reach a format; see "The formats" above)
+- `plugin_format.rs` (`PluginFormat`, the `FORMATS` registry,
+  `ScannedPlugin`/`AnyPluginInfo`, `scan_all_plugins`; see "The formats" above)
+- `plugin_key.rs` (`PluginKey { format, id }`: `clap:<id>`, `vst3:<hex>` or
+  `ladspa:<UniqueID>`, the one parser/printer (each id rule a `FormatSpec`'s)
+  and `AnyPluginInfo::key()`, what the visibility settings and the catalogue's
+  hidden list name a plugin by; also the one VST3 class-id hex function)
+- `plugin_prefs.rs` (`PluginPrefs`, the one per-plugin preference store
+  `WebCatalog::prefs` holds: visibility,
+  `hidden_by`/`partition_hidden`/`set_hidden`, and
+  `category_of`/`set_category`, all saved through one
+  `settings::save_plugin_prefs` (`hidden_plugins`, `unhidden_plugins`,
+  `plugin_categories`); every map is looked up by the plugin's own key, then
+  its `FormatAliases` alias, so a setting on a VST3 row holds once its CLAP is
+  listed)
+- `plugin_category.rs` (`PluginCategory`, the Instruments tab's ten groups;
+  `from_metadata` over CLAP features and VST3 sub-categories; `resolve`:
+  override, curated row, metadata, Other; pure, resolved per frame)
+- `plugin_lifecycle.rs` (`PluginLifecycle`, the inactive/active/processing
+  flags and the audio half's one gate `may_call_plugin`; CLAP and VST3 both
+  ask it before `process`, a flush or `reset`, so a plugin a refused
+  reactivation left inactive is passed dry or silent)
+- `plugin_restart.rs` (`RestartHandshake<H>`, the suspend handshake both
+  formats' restarts run on: `audio_gate` first on every audio-half path, `run`
+  the main-thread driver with the stand-in take-over; `RestartLimiter` with
+  `admit_or_report`; each format brings only its cycle, see "Restarts" above)
+- `transport_fields.rs` (`TransportInfo::musical_fields`: bar number/start,
+  loop range, flags, playhead samples and frame clock for one block, the one
+  source CLAP's transport event and VST3's process context read;
+  allocation-free)
+- `param_mirror.rs` (`ParamMirror`, the per-block param delivery both plugin
+  hosts share; see "Parameter sync" above)
+- `plugin_callback_guard.rs` (`ThreadGate`: the main-thread check for a host
+  callback, one static non-allocating warning per callback; `CallbackGuard`,
+  the owned rule a VST3 host object carries, with `log_once`; `guarded` adding
+  `ffi_guard`, accepting or refusing an off-thread call (`OffMainThread`);
+  `OnceSet`; used by the CLAP and VST3 run-loop callbacks and every VST3 host
+  object)
+- `plugin_library.rs` (every plugin library is opened through it, bound
+  eagerly; CLAP and VST3 never unload one; `bundle_binaries` is the one answer
+  to "the binary inside a `*.clap`/`*.vst3` bundle directory", the bundle root
+  then `Contents/x86_64-linux/`, for both scans, the install probe and "is it
+  loaded"; `lock_module_entry`, the one process-wide, reentrant module entry
+  lock every format takes around entering a library, creating an instance and
+  tearing one down (CLAP `destroy`, VST3 `terminate`, LADSPA `cleanup`; never
+  around an editor view; the JUCE message-thread lesson,
+  `live_surge_xt_{vst3,clap}_load_racing_the_last_drop_never_hangs`, and
+  `lifecycle_tests::creates_and_destroys_on_several_threads_never_overlap`);
+  `PerLibrary<T>`, what a format makes once per library under that lock: CLAP
+  `init` + factory (`clap_host::open_library`), VST3 `ModuleEntry` + factory +
+  host context (`module::open_module`), an LV2 library's descriptors next;
+  `note_kept_open`/`is_kept_open`, "is it loaded" for CLAP and VST3 alike)
+- `plugin_run_loop.rs` (`RunLoop`, the timers and fds a hosted plugin hooks
+  into, both formats; see `src/clap_host/CLAUDE.md`)
+- `fd_waker.rs` (the process-wide thread that wakes the GUI for a ready fd)
+- `audio_role.rs` (`run_as_audio_role`: a plugin's `[audio-thread]` call made
+  on a helper thread while nothing processes that plugin, such as at load, at
+  teardown or with no stream)
+- `thread_pool.rs` (the host side of `clap.thread-pool`, see the root `CLAUDE.md`, "Architecture", for why its workers are raised to the same real-time priority the
+  callback thread itself uses)
+
+## 13. Diagnosing a live-reported plugin-hosting segfault
+
+From a real, live "Segmentation fault (core dumped)" report (adding
+Wummsgeber to a track mid-playback) that static code reading alone
+didn't explain — the fix only became clear once a *real* crash was
+captured and inspected.
+
+- **The moment a segfault is actually reproducible, get a real stack
+  trace before doing anything else — don't reason about it from code
+  alone.** `coredumpctl list` then `coredumpctl info <PID>` on Linux
+  turns "the app crashed" into an exact frame, thread, and (with debug
+  symbols) function name. This found the real mechanism in minutes
+  after an earlier round of pure code-reading hadn't.
+- **A core dump stays recoverable only until it's overwritten/rotated,
+  and rebuilding the binary after the crash makes the *original*
+  binary's own debug symbols permanently unrecoverable for that
+  specific core** (shows as a function name against `(deleted)` in the
+  trace once the old binary is gone). Pull the trace *before* the next
+  `cargo build` — not after "just to be safe."
+- **`libloading`'s default `dlopen` flags (`RTLD_LAZY | RTLD_LOCAL`,
+  used by both `libloading::Library::new()` and
+  `libloading::os::unix::Library::new()`) are not safe for a host that
+  loads plugin libraries from more than one thread.** Lazy binding
+  defers each external symbol's resolution to its *first call*, which
+  runs through the dynamic linker's own runtime resolver
+  (`_dl_runtime_resolve`) — and that resolver takes the *same*
+  process-wide lock an explicit `dlopen`/`dlsym` call uses. If the
+  audio thread's own first call into a plugin's code happens to land at
+  the same moment the GUI thread is `dlopen`/`dlsym`-ing a *different*,
+  newly-added plugin, that's a real, confirmed segfault — not a rare
+  theoretical race. Fix: bind everything eagerly at load time
+  (`libloading::os::unix::Library::open(Some(path), RTLD_NOW |
+  RTLD_LOCAL)`, converted to the cross-platform `libloading::Library`
+  via `.map(libloading::Library::from)`), never the lazy default.
+- **A plugin format's own spec doc is authoritative on thread-safety —
+  read it, don't assume.** CLAP's `entry.h` says outright that
+  `entry.init()`/`deinit()` are "forbidden to call simultaneously from
+  multiple threads" *and* "forbidden to call simultaneously with any
+  other CLAP-related symbol from the DSO," while `get_factory()` and
+  the factory's own `create_plugin()` are explicitly `[thread-safe]`.
+  Serialize only the genuinely non-thread-safe surface (one narrow
+  `Mutex` around the init/deinit-adjacent path), not the whole plugin
+  API — over-locking a real-time host risks blocking the audio thread
+  for no reason, which section 11's own "audio thread only ever
+  `try_lock()`s" rule exists to prevent. Never take that lock from a
+  `Drop` impl that might run on the real-time audio thread.
+- **Never `dlclose` a plugin once it's been loaded and used.** A
+  plugin whose GUI toolkit pulled in a GPU-accelerated driver mid-
+  process (confirmed real crash with Vital) can crash on `dlclose`
+  long after the plugin itself looks inert. Leak the library handle
+  (`ManuallyDrop<Library>`) instead — the memory cost of never
+  unloading a `.so`/`.clap` file is trivial next to a hard crash.

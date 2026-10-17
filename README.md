@@ -58,8 +58,10 @@ tools/install_clap_plugins.sh
 | `plugins/` | The bundled CLAP plugins, one Cargo project each |
 | `tools/` | The plugin install script and a `clap.gui` probe |
 | `third_party/clap/` | The header-only CLAP SDK (MIT), the reference `crates/clap_abi` is transcribed from |
-| `CLAUDE.md` | The architecture description |
-| `StyleGuideAndTips.md` | How to build and fix things here without repeating known mistakes |
+| `CLAUDE.md` | The architecture in brief, the real-time rules, the conventions and an index; detail sits in a `CLAUDE.md` next to the code (`src/ui/`, `src/clap_host/`, `plugins/`, ...) |
+| `docs/` | The longer references: the design-notes history, the session model, plugin hosting |
+| `scripts/ritual.sh` | The before-commit checks in one command |
+| `StyleGuideAndTips.md` | An index of the lessons on building and fixing things here without repeating known mistakes |
 
 ## Contributing
 

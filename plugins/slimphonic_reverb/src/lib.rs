@@ -552,8 +552,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
         // Each param change lands on its own frame: render up to it, apply
-        // it, go on (CLAUDE.md, "The plugin side must honour that frame
-        // offset").
+        // it, go on (`plugins/CLAUDE.md`, "The plugin side must honour
+        // that frame offset").
         let mut rendered = 0;
         for i in 0..event_count {
             let Some((time, id, value)) = events.and_then(|e| param_event(e, i)) else {

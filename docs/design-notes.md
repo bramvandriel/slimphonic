@@ -1,0 +1,994 @@
+# Design notes (`plans/`, local only)
+
+Feature-level design docs live in `plans/`: the first ones lettered
+`A.`–`Z.` in the order they were written, everything after that prefixed
+with its date (`20260918.`). Finished ones move to `plans/done/`. `plans/`
+is gitignored on purpose: working notes, local to whoever is working on
+the project. Because a fresh clone has none of them, this file summarizes
+what each plan decided and which of it shipped. It is tracked and never
+loaded automatically; the root `CLAUDE.md` points here.
+
+The plans are gitignored, so this is the record of what they decided.
+Letters are chronological. **Done** (`plans/done/`):
+
+- **A. Additive/Triadic Synth overhaul** — the current design, kept
+  current: `plugins/slimphonic_triadic_synth/CLAUDE.md`.
+- **B. Tweaks 2026-09-09** — Solo buttons, grid options, piano-roll
+  copy/paste, generic envelope widgets, the Tracks-pane scrollbar.
+- **F. Parametric EQ** — 7 bands on `crates/biquad`, coefficient
+  smoothing, sample-accurate param events, 2x oversampling near
+  Nyquist, and a spectrum analyzer. Its Linear Phase FFT mode, an
+  Input Gain and the ±24 dB range were dropped on 2026-09-18 (Standard
+  IIR + auto 2x only, ±16 dB): at 512-2048 taps the FIR resolved low
+  bands worse than the biquads, for latency and pre-ringing. Since
+  2026-09-27 each filter type has its own Q range on a log knob
+  (`biquad::eq_q_range`: pass 0.5-6 resonant, shelves 0.4-2, bells 0.1-18),
+  slopes are true Butterworth cascades (-3 dB at the handle), the drawn
+  curve comes from the exact sections the audio uses
+  (`eq_band_response_db`), and the heatmap always shows Post. Since
+  2026-10-02 the analyzer draws 1/24-octave band power (tones read their
+  true level, pink noise reads flat, tilt 1.5 dB/oct) with its long and
+  short FFTs cross-faded over 300-800 Hz: a hard switch at 250 Hz drew a
+  seam there (`parametric_eq_ui/analyzer_tests.rs`). Since 2026-10-12
+  the plugin offers its total response (bands plus Output Gain) as a
+  static `clap.mini-curve-display/3` gain-response curve
+  (`plugins/slimphonic_parametric_eq/src/mini_curve.rs`), computed with
+  the panel's own `biquad::eq_curve_db` on the host's axes, so its
+  effect slot shows the EQ's shape; a band moving in `process`, a
+  `params.flush` or a state load asks for `on_main_thread` once, which
+  tells the host `changed` while it looks. A bypassed or muted slot is
+  not processed, but every block hands its plugin the pending param
+  changes (CLAP `params.flush`, VST3 a zero-sample `process`;
+  `Effect::deliver_pending_params`), so its state and curve follow.
+- **G. Better Sampler** — `crates/resampling` (voices, cubic/sinc
+  interpolation, AHDSR with the same tension curve as the Triadic
+  Synth's) and
+  `crates/sample_asset` (non-destructive edits, loop points, crossfade),
+  the Rust Sampler plugin, and the shared waveform editor widgets.
+- **I. Recorder + wave editor** — the Recorder effect (transparent
+  pass-through, crash-safe WAV writer thread, punch in/out, retroactive
+  "Capture"), hitpoint slicing, a spectrogram. Comping and elastic
+  time/pitch were explicitly scoped out.
+- **K. Reverb** — an 8-line Householder FDN with in-loop damping,
+  modulation, early reflections and shimmer; chosen over a 2-line plate
+  for echo density.
+- **M. VST3 review** — `crates/vst3_abi` + `vst3_host.rs` (single
+  process, same-or-split controller, one stereo bus, notes and pitch
+  bend; no GUI or state persistence then; both shipped since, see
+  "20260920. VST3 GUI" below).
+- **N. Drum Kit** — 16 pads, choke groups, a Glue/Transients/Warmth
+  bus, SFZ/IDF
+  import. One sample per pad, no velocity layers. Since 2026-10-01 the
+  Warmth is `crates/warmth` (level-matched; the old `saturation::warm`
+  got up to +13 dB louder on pink noise). Since 2026-10-11 every pad has
+  its own AHDSR (`crates/envelope`, eight params per pad appended after
+  the rest), applied only with that pad's automatable "Envelope" switch
+  on (one more param per pad, appended; state version 5, older versions
+  load with it off). Off, the default, the pad plays the fixed envelope
+  it always had, whatever the knobs say (proved bit for bit against the
+  old voice and the old binary); on, Attack/Hold/Decay/Sustain shape a
+  one-shot and Release acts with "Note-off stops sample" on (0 cuts at
+  once, as off does); choke groups still cut. Param events land on their
+  own frame. The panel: pads 10 % larger (61.6 px), the panes as tall as
+  the grid; Pad Settings has volume/pan/tune as one row of labelled
+  knobs, then the Envelope checkbox and the envelope through the shared
+  `draw_adsr_knob_cluster`, inside `add_enabled_ui` so the knobs stay in
+  place but greyed and inert while it is off; the top button reads "Browse for sample N";
+  pad numbers in the panes' label grey; the window is measured from a
+  layout pass (`drumkit_ui::measure_panel_size`). Also since 2026-10-11
+  the bus runs Glue, then Transients (`transient_core::DrumPunch`, one
+  automatable param appended last, stored 0-100 with 50 neutral and drawn as a centred knob reading -100 % .. +100 %; state version 6,
+  version 5 loads it neutral; landing on its own frame), then Warmth
+  (Warmth used to run before Glue). Transients always runs, so the kit
+  reports its 72-sample lookahead through `clap.latency`; at 50 % it is
+  the old output through the LR4 all-pass at 150 Hz, delayed (no level
+  change; a kick's first 10 ms read 0.5 dB lower, its peak 0.75 dB, as
+  the low band's phase turns). The voice tests check the pads with the
+  bus left out (a test-only `voices_only`), and the default-envelope test
+  also the whole output, bit for bit, against the old voice through a
+  neutral `DrumPunch`. Cost: about 5.5 µs per 256-frame block.
+- **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
+  hysteresis/hold state machine), Compressor (auto release) and Limiter
+  (true peak, lookahead, dither); shared transfer-curve graph and
+  gain-reduction meter widgets; `com.slimphonic.dynamics.meter`.
+- **R. Saturation** — `crates/waveshaping` (five ADAA-antialiased
+  curves, bitcrusher, 2x/4x oversampling). Custom is the last Character:
+  a free-drawn curve (2-16 points with a tension per segment, stored as
+  params like the Wummsgeber shape, `waveshaping::sanitize_custom_curve`)
+  edited with `automation_ui::edit_curve_points`, baked into the ADAA
+  lookup tables when it changes.
+- **S. main.rs refactor** — the `SlimphonicApp` impl split by domain into
+  the `app_*.rs` files listed above; a pure file move.
+- **V. Mid-stream changes** — a plugin's latency change now re-runs
+  compensation, and note scheduling remembers the tempo it was
+  scheduled at.
+- **D. Automation** — the design behind `parameters.rs`/`automation.rs`:
+  one `ParameterId` for every automatable value, summed-then-clipped
+  targets, the user's input wins over automation (now for the rest of
+  the pass, not just the drag), and two never-merged
+  binding mechanisms (track-bound vs clip-bound).
+- **P. Sidechain** — real sidechain routing for CLAP effects (a tap, not
+  a route; a deletion warning). Since 2026-10-02 the source is a
+  "Sidechain:" dropdown in the effect editor's bar (no Routing tab),
+  listing only the tracks routed into that track at any gain (the Mixer's
+  "Sidechain to this track" is a gain-0 route); a source whose cable is
+  removed stays selected, marked "(not routed)". A VST3 effect's aux
+  input takes it too since 2026-10-13 (`bus_layout.rs`). Deferred:
+  Master-chain sidechain (no dropdown on Master).
+- **Q. Wummsgeber** — single band, Sync and Audio trigger. The shape is
+  a free-drawn level curve (2-16 points), stored as plain params ("Shape
+  Points" plus a Time/Level/Tension triple per slot) and edited on the
+  cycle view with the automation clip editor's own gesture function
+  (`automation_ui::edit_curve_points`, both ends time-pinned and sharing
+  one level: `sanitize_shape` and the `linked_end_values` rule, so the
+  wrap never clicks); it replaced the Attack/Hold/Release/Curve knobs.
+  Ten curated shapes (`wummsgeber_core::PRESETS`, the first the default)
+  sit on a thumbnail strip above it, and one Mix knob (0 to -40 dB,
+  stored as a positive amount) sets how deep level 0 ducks. In Audio
+  mode a played-out cycle holds unity until the next hit, and the cycle
+  view draws the sidechain behind the output (`SpectrumTap::
+  with_sidechain`). Deferred: multiband.
+- **T./U. Threading review** — the checklist and the audit; every
+  finding fixed except the process-wide VST3 library dedupe (harmless).
+- **Y. Mixer Volume/Pan as plugin parameters** — the addressing change
+  shipped (`ParameterOwner::TrackStrip`).
+- **Z. Architecture review 2026-09-17** — best-practice research plus a
+  code review; everything in its work order shipped in v0.5.0, the
+  TriadicSynth rebuild followed on 2026-09-19 once `clap.h` was
+  vendored, and CI (`.github/workflows/ci.yml`: the before-commit
+  ritual minus the smoke run, for the app, every `crates/*` and every
+  `plugins/*` on its own) the same day.
+- **20260918. Rename to Slimphonic** — done in three commits (strings
+  and docs; crate/directory names; `com.slimphonic.*` ids and the
+  settings dir), tagged v0.6.0. Bundled plugin display names are
+  "Slim X"; the host trims that prefix for track/slot labels.
+- **W./X. Plugin parameter sync** — shipped in v0.7.0 as the budgeted
+  main-thread poll plus dirty-flag priority path described under
+  "Automation" above (X's Strategy 3 folded into W; Strategy 1 — acting
+  on the event payload itself on the audio thread — and 2 rejected).
+  VST3 polling followed with the VST3 GUI, its priority path with V7.
+- **20260919. Recording track (audio input)** — a track can bind one
+  external input (`audio_input.rs`'s `AudioInputBackend`/`InputCapture`
+  traits, a libpulse backend — introspection + `Simple` record streams,
+  no bindgen): same lane, same placed-clip behavior as a Samples track,
+  plus live monitoring mixed into `mix_callback` and, armed, a take
+  written by `take_writer.rs` and placed as an ordinary sample clip on
+  Stop, at the song position its first frame was heard at (frame-
+  stamped since 2026-10-02, see the JACK entry). Default name "Record";
+  "Record now" always starts the transport; while a take runs the song
+  doesn't loop. Desktop/application audio (a step 6 the plan documents but
+  doesn't build) is still open; the live waveform and loss reporting
+  shipped since (see the JACK entry under Open).
+- **20260919.RecordingTrackSplit** — `TrackKind::Recording` split out
+  from `TrackKind::Sample` into its own kind, instead of a Sample track
+  that grows recording controls once an input happens to be bound. The
+  earlier shape read as one confusing track type to users (a single
+  "+ Sample / Recording track" menu item; every Sample track defaulted
+  to the name "Record" whether or not it was ever going to record).
+  `TrackKind::supports_sample_clips()` is the one predicate every
+  sample-clip-related call site (lane hit-testing, drag/drop, the
+  hidden Sampler, project-load/undo instrument-kind restore, ...) is
+  written against instead of comparing to `TrackKind::Sample` directly
+  — that's what makes Recording a structural superset of Samples rather
+  than a second place to remember to update. A plain Samples track has
+  no input gain knob and no recording UI at all; `app_inputs.rs`'s
+  connect/arm/take machinery, and `ui/tracks.rs`'s name-button input
+  dialog, are gated on `TrackKind::Recording` specifically.
+- **20260919.WaveformLodAndInlineAutomation** — two independent pieces.
+  Part A: the Tracks-pane sample-clip waveform became a fixed-density,
+  per-channel overview (`waveform_overview.rs`'s `WaveformOverview`, 256
+  buckets/sec, coarsened instead of exceeding a 1M-bucket cap) computed
+  off the GUI thread by a small worker shaped like `sample_preview.rs`'s
+  `PreviewDecoder`, and drawn per pixel column (`ui/tracks.rs`'s
+  `columns_for`-based `draw_waveform_columns`/`draw_clip_waveform`:
+  min/max-merged when zoomed out, each bucket repeated across its own
+  span when zoomed in — no interpolation either way) instead of the old
+  fixed 200-point mono overview that combed apart past ~200px. Stereo
+  draws as a shared centre line, left rectified up and right rectified
+  down; mono stays a symmetric envelope. The three synchronous decodes it
+  replaced (drop, project open, a finished take) are gone: a take's
+  overview is instead folded live by `take_writer.rs` as it writes,
+  block by block, which also gives a growing take a real live waveform
+  in place of the old level bar. Part B: a placed automation clip's lane
+  box is now editable in place — an interior point's tiny 3px hit zones
+  (`LANE_POINT_HIT_RADIUS`/`LANE_LINE_HIT_DISTANCE`, deliberately far
+  tighter than the editor's own) win a press ahead of the existing edge/
+  body gestures, drag to move (never the first or last point — that stays
+  the existing edge-drag's job), double-click near the curve to add one,
+  right-click one to delete it; every other double-click still opens the
+  full editor, the deliberate escape hatch for anything the tight zones
+  make awkward. The three mutations (`insert_point`/`move_point`/
+  `delete_point`) and their shared hit tests (`interior_point_near`,
+  `curve_distance`, both closure-mapped like `segment_screen_points`)
+  live in `ui/automation_ui.rs`, `pub(crate)` so `ui/tracks.rs`'s lane
+  code and the editor's own `handle_point_and_curve_interaction` call the
+  same functions rather than each having its own copy; the lane's own
+  coordinate mapping (`ui/tracks.rs`'s `AutomationLaneMap`) and gesture
+  priority (`classify_automation_press`, evaluated before the generic,
+  kind-agnostic `classify_press`) stay lane-local. A lane edit is applied
+  through the deferred-action pattern every other lane mutation in this
+  file already uses (`StyleGuideAndTips.md` section 16) and pushes both
+  the app undo stack and the edited clip's own editor history, so an open
+  editor on the same clip undoes it in order; because the lane redraws
+  every placement from the library each frame, editing a point from one
+  placement is visibly live on every other placement of the same clip
+  with no extra code. Part C (2026-09-20): a segment's tension is now
+  bendable from the lane too, dragging the curve itself (priority 3,
+  between the edge and the plain body drag), sharing `automation_ui::
+  bend_segment` with the editor so both reach the same fixed bug: the
+  bend direction now follows the mouse on screen — dragging up always
+  bows the curve up and down always bows it down — whichever way the
+  segment itself rises or falls, instead of the old fixed tension sign
+  that only read right for a rising segment. The clip's own first and
+  last point are also draggable from the lane now (value only — time
+  stays the edge drag's job, since a last-point time-drag would
+  otherwise resize the library clip itself). Part D (2026-09-20): the
+  piano roll's own clip-bound automation lane (Pitch Bend/Mod Wheel/CC,
+  the "Vel" pane's other modes) now reuses Parts B/C's rendering and
+  point/segment editing verbatim instead of its old, separate opaque-box-
+  plus-16-sample-preview drawing and whole-instance-drag-only
+  interaction. `ui/tracks.rs`'s `AutomationLaneMap`, `automation_instance_
+  rect`/`_at`, `classify_automation_double_click`, and `AutomationPointEdit`
+  are now `pub(crate)`, and its former inline box/curve drawing is its own
+  `draw_automation_instances` function, called from both `draw_lane` and
+  `piano_roll.rs`'s `draw_panel`; every variant of `AutomationPointEdit`
+  only ever names a library `clip_id`, never a track, so the exact same
+  `SlimphonicApp` apply methods (`app_automation.rs`) handle an edit from
+  either lane. `AutomationLaneMap` is driven purely by whatever `egui::
+  Rect` it's given (never a fixed row height), confirmed
+  by `ui/tracks.rs`'s `automation_lane_tests` round-tripping it at a
+  much taller rect, not just assumed — which is what let the piano roll
+  give its own lane real room: `AUTOMATION_LANE_HEIGHT` (200px) replaces
+  `VELOCITY_LANE_HEIGHT` (64px, still used for Velocity itself) whenever
+  `active_automation_target` is set, borrowed from the note grid's own
+  share of the window. Only edge-resize (still not built, as before) and
+  the whole-instance move stay lane-specific — a single clip-bound lane
+  has no cross-track/Ctrl-duplicate concept, so that drag stays its own
+  plain move-within-the-lane rather than reusing the Tracks-pane's.
+- **20260920. Browser-pane filter/search fixes** — two, both reported
+  live. One shared `browser_filter: String` field became `ui::
+  BrowserFilters` (one string per `LeftTab` — Samples/Instruments/
+  Effects/Clips), so switching tabs mid-search no longer carries an
+  unrelated query over. Separately, the Samples tab's search only ever
+  covered libraries the user had left manually expanded: each library's
+  whole section is drawn inside an `egui::CollapsingHeader::show(..)`,
+  whose body closure simply never runs while collapsed — sub-folder
+  search already correctly bypassed *their* own expand state (`draw_
+  sample_library_body`'s own `search_active` branch never reads/writes
+  `expanded: HashSet<PathBuf>`, so it was always genuinely a non-issue
+  one level down), but a collapsed library was skipped outright, one
+  level up. Fixed the same way: while a query is active, `draw_file_
+  browser` skips the `CollapsingHeader` entirely for every library
+  (a plain heading instead) rather than forcing it open — never reading
+  *or writing* its persisted open/closed memory, so it's exactly as the
+  user left it once the query clears, with nothing to secretly save and
+  restore.
+- **20260920. Piano roll interaction fixes** — three, all reported live.
+  A click on empty grid space with an active selection briefly only
+  cleared it; since 2026-09-24 one click both clears it and places a
+  note (requested live: the two-step version felt slow).
+  Resizing the piano roll's own pop-out window no longer restretches the
+  timeline (fewer/more beats fitting per pixel on every resize) — `ui::
+  preserve_zoom_across_resize` rescales `visible_bars` to hold a
+  constant beats-per-pixel zoom instead, called from `draw_panel` right
+  before `TimelineView::new`; the Tracks pane's own equivalent field
+  (`SlimphonicApp::tracks_visible_bars`) has the identical latent issue
+  but wasn't wired up, since only the piano roll (an independently
+  resized OS window) was actually reported. The velocity lane's scroll
+  wheel (previously not handled at all) now nudges by one step per notch
+  the same way a knob does (`ui/widgets/knob.rs`'s own `raw_scroll_delta`-
+  while-hovered convention), but which note(s) it reaches depends on
+  selection state (`velocity_scroll_targets`, a pure function per this
+  file's own `notes_selected_last` precedent for testability): hovering
+  a *selected* note's bar moves the whole selection together; hovering
+  an unselected one while a selection is active is a no-op; with no
+  selection, only the hovered note(s) move.
+- **20260920. Drum Kit Browser-pane sample loading, generalized** — a
+  "Browse for sample…" button (`ui/file_browser.rs`'s `draw_sample_
+  picker`, reused by the existing per-pad "Load Sample…" dialog too,
+  both on the same configured library roots/format filter instead of
+  each walking the filesystem on their own), plus real drag-and-drop
+  from a Browser-pane sample row onto a Drum Kit pad, generalized to
+  *any* open instrument editor's own window (CLAP or VST3, bundled or
+  third-party). A plugin editor is its own OS viewport, so a drop
+  crosses a real window boundary; the app's own `SlimphonicApp::
+  dragging` (`DragPayload::Wav`) can't just be read from a target
+  viewport's own `ctx.input()` — confirmed live, after three earlier
+  wrong theories (WindowLevel spam, a hover-triggered `AlwaysOnTop`
+  stealing the initial click, and a real-but-insufficient editor-
+  window-repositioned-every-frame bug) failed to explain a drag that
+  wouldn't even *start*, that the actual blocker was two independent
+  things: (1) `eframe`'s own repaint scheduling — with a second OS
+  viewport open and competing for the winit event loop's wake cadence,
+  the root window wasn't repainting on every mouse-motion event during
+  a held-button gesture, so `egui`'s drag-threshold detection (which
+  needs several separate frames of accumulated motion) never saw the
+  movement and the gesture always resolved as a plain click; fixed with
+  an unconditional `if ctx.input(|i| i.pointer.any_down()) { ctx.
+  request_repaint(); }` in `main.rs::update()`. (2) Once dragging did
+  start, a target viewport's own pointer state turned out to be
+  fundamentally unusable for resolving the drop anyway: X11's implicit
+  pointer grab keeps every subsequent motion/release event routed to
+  the *originating* window (the Browser pane's) for the whole gesture,
+  so a Drum Kit window that never saw the original press stayed frozen
+  at whatever `hover_pos()`/`primary_down()` held before the drag began
+  — an earlier `!primary_down()`-based "resolved" check read that
+  permanent freeze as an instant, spurious drop. Fixed with `effects_
+  ui::AppDrag`: the ROOT window computes the drag's global screen
+  position and release state itself (`root_global_cursor_pos`/`root_
+  drag_released`, the only side that actually receives the events) and
+  hands both down, translated into each open editor's own local
+  coordinates, every frame — a target window never trusts its own
+  pointer state for this. (`main.rs::update()` also had to stop
+  clearing `self.dragging` *before* `draw_instrument_windows` ran on
+  the release frame — a plain ordering bug that silently ate the very
+  last step, the actual drop, even after both bugs above were fixed.)
+
+  Generalized beyond Drum Kit on request: `AppDrag` (`effects_ui.rs`)
+  is computed once per open instrument editor, not gated to one plugin
+  id, and `WindowLevel::AlwaysOnTop`-while-dragging (keyed per viewport,
+  not one shared id) already applied to every editor. Every editor
+  *other* than Drum Kit resolves a landed drop (app-internal or a real
+  OS file drop alike) through `SlimphonicApp::load_wav_as_sampler` —
+  the same function a same-window drop onto the track's own Tracks-pane
+  lane already goes through (`clap.state` if the loaded plugin accepts
+  it, a fresh Sampler if the track is empty, a friendly message
+  otherwise) — so this needed no per-plugin-format code at all; it's
+  the same call regardless of CLAP or VST3, bundled or third-party.
+  Deliberately still out of scope, and not achievable without it: true
+  drop delivery *into* a hosted third-party plugin's own native GUI
+  content (e.g. dropping a sample directly onto Vital's own on-screen
+  drop zone) — that would need this app acting as a genuine X11 XDND
+  drag *source*, which doesn't exist anywhere in this dependency stack
+  on Linux (`winit::WindowBuilder::with_drag_and_drop` is a Windows-only
+  no-op here, confirmed by grepping `winit`'s own source). A hosted
+  plugin's editor still gets the same window-level treatment and ghost
+  visual, but a drop on it is only ever resolved by this host via `load_
+  wav_as_sampler`, same as any other editor — never handed to the
+  plugin's own GUI directly.
+
+  Two more fixes, both reported live once the core mechanism worked:
+  the drag ghost used to render in a Drum Kit (or any) editor from the
+  moment a Browser-pane drag started, well before the cursor had
+  actually reached that window (`AppDrag::local_pos` is known, and
+  non-`None`, from the first frame — it only needs both windows' outer
+  rects, not real proximity) — now gated on the translated position
+  actually falling inside that viewport's own `screen_rect()`. And a
+  pad's own "drop here" highlight only ever lit up for the app's own
+  precisely-tracked drag, never a real OS file drag: X11's XDND gives
+  no position at all, at any point in the gesture (confirmed against
+  winit's own X11 event processor: `XdndPosition` fires on every real
+  move but carries no coordinates, and `XdndDrop` carries none either;
+  `egui::HoveredFile`/`DroppedFile` have no position field to receive
+  one if it existed), so per-pad precision was never actually possible
+  for an OS drag, only accidentally sometimes-right by reading a stale
+  position. `DragState::precise` distinguishes the two: the app's own
+  drag targets whichever pad the pointer is geometrically over, as
+  before; an OS drag now honestly targets whichever pad is already
+  selected (the same one "Browse for sample…" already loads onto)
+  rather than pretending at per-pixel accuracy it can't have.
+
+  Two more real bugs, found via live diagnostics after the above still
+  landed on the wrong pad (or no pad at all) despite `precise` reading
+  `true` throughout the hover:
+  - `root_global_cursor_pos` (ROOT's own `hover_pos()`, translated to
+    screen space) reliably went `None` on the *exact* release frame,
+    even though it tracked correctly across every frame leading up to
+    it: the X11 implicit grab that lets ROOT track a drag across the
+    window boundary ends the instant the button is released, and the
+    window manager can immediately report the cursor as having left
+    ROOT's own window right then. Fixed by caching the last known-good
+    position every frame it's available and falling back to it exactly
+    when released but the fresh value has just gone missing.
+  - Even once resolved, a drop consistently landed one pad-row too high
+    whenever released in roughly the top half of a pad (never the
+    bottom half) — a vertical offset just under one pad's height.
+    Root cause: the position translation used `ViewportInfo::
+    outer_rect` for both windows, which egui's own doc comment defines
+    as "the content rectangle *plus decoration chrome*" (the window
+    manager's title bar) — while `hover_pos()` and every widget rect
+    (a pad's own included) are measured relative to the *content* area
+    alone (`inner_rect`). Fixed by switching both sides of the
+    translation to `inner_rect`; the unrelated, pre-existing use of
+    `outer_rect` for centering a *newly opened* editor window was left
+    alone, since positioning a window via `with_position` legitimately
+    wants its own outer/window-manager position.
+- **20260924. Untrusted input hardening** — grew out of two adversarial
+  reviews (a CPU-hot-path pass, and a follow-up chapter on untrusted
+  input this app had never specifically looked at), reframed from a
+  security/exploitation lens — doesn't fit a local, single-user,
+  non-networked app — to reliability: no process isolation exists, so
+  a panic anywhere while loading foreign content used to kill the
+  whole process, and several load paths silently returned an empty or
+  degenerate result on a real failure with no `status_message` at all.
+  `load_safety.rs`'s two primitives (see "Established conventions"
+  below) now back every foreign-content entry point: `midi_file.rs`'s
+  event parser replaced raw slice indexing with a bounds-checked
+  private `Cursor`, so a truncated `.mid` file stops cleanly and
+  reports why instead of panicking; `crates/sfz`/`crates/idf`'s
+  `parse_file` return `Result` instead of silently yielding an empty
+  kit on an unreadable file, and the Drum Kit importer reports
+  category-level warnings ("one or more regions had no sample
+  assigned", ...) rather than per-entry tracking, by explicit request;
+  `crates/sample_asset` gained one canonical `safe_frame_count` (the
+  original "channels == 0 panics" claim behind this step was disproven
+  while implementing it — every call site already clamped); and
+  `open_project` threads one shared `LoadWarnings` through the whole
+  load — previously each bad MIDI clip overwrote the previous one's
+  `status_message`, and a successful load's own "Project ready."
+  overwrote all of it again one layer up — validating every by-id and
+  by-position cross-reference (MIDI/sample/automation instances,
+  automation targets, route targets, sidechain sources) instead of
+  silently constructing a dangling one. `plans/done/20260924.
+  UntrustedInputHardening.md` has the full design and findings.
+- **2026-PluginLayout (+ 20260921.PluginLayoutReview)** — the
+  plugin-panel accent restyle: accent-lined panes with measured titles
+  (`widgets::titled_pane`), accent passed explicitly rather than through
+  repurposed `Visuals` fields, and the "measure, don't guess" layout
+  technique now in `StyleGuideAndTips.md` section 2.
+- **20260924. Audio real-time hardening** — real-time priority that
+  actually works (rtkit, PipeWire's data loop), every plugin split into
+  an audio half and a main-thread half so no GUI action but a
+  structural swap can make the audio thread miss a lock, `rt_handoff`
+  (`Mailbox`, `SpscRing`), dropout counters, smoke mode, a warm-up block
+  after activate, and headless Vital tests; see "Audio engine" above.
+  Still open, on the user's side only: the manual Vital session (Phase
+  6 B+C), live acceptance on a balanced/performance power profile, and
+  the parked idle-xrun experiment.
+- **20260925. Feedback Roel** — a tester's list, all shipped 2026-09-27:
+  smaller edge grab zones, Ctrl+Shift+S / Alt+S snap toggle, Del/
+  Backspace for clips and notes, colour overrides (8x8 swatches; clips
+  from the Browser, every track kind from its name button; right-click
+  on a placed clip still removes it), Sampler AHDSR on and root C4,
+  immediate preset loading, the docked native plugin GUI, Recording
+  track disarm/feedback warning/mic label, piano-roll playable keys and
+  silent group drags, Space plays the song, automation that moves the
+  knob (`taper.rs`), the hidden-scrollbar effect pane, Saturation and
+  Parametric EQ reworks, undo that keeps unchanged instruments, and
+  MIDI clip loopStart/loopEnd (`midi_clip::content_segments`, shared by
+  playback and drawing).
+- **L. CLAP extensions review** — built from it: latency/PDC, tail
+  (queried, but nothing consumes it and no bundled plugin implements it),
+  note-ports (a `RESCAN_ALL` restarts the plugin), audio-ports and
+  audio-ports-config host side (2026-10-12: every rescan flag; `NAMES`
+  live, the rest through a real `request_restart`, `clap_host/
+  restart.rs`; a port list change can add or drop the sidechain input
+  and the slot follows), preset-load, undo, context-menu, thread-pool,
+  thread-check, posix-fd-support (2026-10-12, with one run loop for both
+  formats and the fd waker; Firefly Synth 2's editor needed it), the host
+  side of state (`mark_dirty`, 2026-10-12: a change in a plugin's own
+  window that no param shows is unsaved work), log
+  (errors/warnings to the status bar,
+  `plugin_log.rs`, lock-free from the audio thread), track-info (plus
+  VST3's `IInfoListener`: name and colour), voice-info (a "voices" line
+  heading an Instrument track's name-button right-click menu; the
+  Sampler and the Triadic Synth report it) and param-indication (automation state
+  and colour, no `set_mapping`); `clap_host/live_host_ext_tests.rs` checks
+  them against Surge XT and Vital. Deliberately not built: `render` (no
+  offline export yet), multi-I/O `audio-ports-config` (one stereo in/out
+  per slot is an architecture assumption), `remote-controls` and
+  param-indication `set_mapping` (no hardware controller support),
+  surround/ambisonic (stereo by design), and the drafts transport-control
+  and triggers (nothing needs them). mini-curve-display/3 shipped on
+  2026-10-12 (`plans/20261012.ClapHostRound2.md` R6, R7): the curve
+  strip in the effect slot, the Slim Parametric EQ its first plugin.
+  Since 2026-10-09 (`plans/20261009.ClapCompleteness.md`): per-port
+  audio buffers, a test probe plugin (`plugins/slimphonic_test_probe`),
+  the full transport fields and the record flag, the note port index,
+  gesture begin/end by edge detection, `IS_LIVE`, parameter metadata
+  (flags, module, value text) in the generic panel and the target list,
+  `clap_host_params`, descriptor metadata and category grouping in the
+  Browser, `set_scale` (X11 sizes stay physical pixels; the wrapper
+  divides by the scale once) and the plugin's global context menu on the
+  wrapper bar's right-click. Deferred: MPE, note expressions and
+  `PARAM_MOD` (a data-model project), aux outputs, a `clap.tail`
+  consumer and preset discovery.
+- **C. Audio quality** — shipped: float output (no master dither),
+  automatic master oversampling, the start-up sample-rate choice, the
+  CPU-load light and the elastic Mixer cables. Decided 2026-09-27: no
+  generic routing-cable widget yet (the cables stay in `ui/mixer.rs`
+  until automation routing needs them), no central routing from-to
+  matrix (routes stay on `Track::route_targets` and the sidechain taps),
+  external sync is its own feature (MIDI clock from the BPM field's
+  right-click menu), and the Clip/Note shared base moved to the
+  structure-refactor plan.
+- **20260926. Structure refactor** — Parts A and B all merged (B5, the
+  `clap_host` split, included; the last leftover, physmod_core's
+  allocator test, `a9526a3`), and section C's Clip/Note shared base
+  shipped as `clip_placement::Placement`/`PlacedClip` (`39b0106`; see
+  "Core data-model patterns").
+- **20261002. Adversarial review of everything since 2026-09-26** — a
+  209-commit range reviewed per `AdversarialReviewGuide.md` (three
+  read-only reviewers; the UI-widget-reuse hunt was the special request);
+  all 25 units of its work order shipped by 2026-10-02 (master `9bb8c9f`):
+  the CLAP param-adoption race, the MIDI clock tempo estimator's crash
+  path, a seek at the wrong tempo, double-click/long-press through the
+  shared `list_click` helpers, NaN and size guards on untrusted input, and
+  the panel-section consolidation (`ParamCurve`, the shared dynamics
+  sections, `InlineRename`, `BrowseDialog`). Left as is by choice:
+  `decode_mono_or_stereo` taking its channel count from the last packet.
+- **20261010. MIDI generators / Schrittmacher** — Bram's ask: things that
+  drag, place, trim, audition, save and undo like a MIDI clip but whose
+  notes come from an algorithm, and a first one copied from Bitwig's
+  Stepwise, named Schrittmacher. Decision: a generator is a `MidiClip`
+  with a brain (`generator: Option<Generator>`, the rendered notes a
+  cache), not a fourth clip kind: that would have meant about 60 match
+  sites in ten files and a parallel instance list every lane function
+  must learn, for something a MIDI instance already does. Bram's calls:
+  a per-clip phase toggle (clip start or song bars), no "Convert to
+  MIDI clip", a fixed 8 rows, a rate list from 1/32 to Bar with
+  triplets, a preset bar (Init, Four-on-the-floor, Waterfall), a drop
+  that places without opening the editor, edges that drag like any
+  clip's, and the name picked from ten candidates. Natural length: the
+  smallest multiple of the cycle that is at least one bar and a whole
+  number of beats, so a clip never ends mid-loop. Left out on purpose:
+  parameter automation, MIDI channels, groove, other generator kinds and
+  probability. Review: a reviewer's 22 findings went into the plan, a
+  Sonnet dry run said "no" on the undo path and the plan was fixed, and
+  a one-shot G1 test build then said "yes". The Samples tab's Project
+  section (G0) shipped with it. Round 2 (2026-10-10, play-test): a step
+  holds its own velocity (0 = off; a click cycles off, the row's default,
+  127 = the accent; right-click clears, a vertical drag sets one cell,
+  colour is a pure law of velocity and default), a dropped Schrittmacher
+  follows the DAW's root and scale (`Schrittmacher::init_for`, bottom row =
+  root; `init()` stays the Drum Kit pads), the note is a two-box selector
+  limited to C0..B8, and the Accent knob and MIDI-channels switch are gone.
+- **20261011. Slim Transient Shaper** — Bram's ask: FL's simplicity with
+  two bands, Couture's level independence, a threshold-free detector,
+  enhance and dampen, a Transpire-style non-linearity, a simple way to
+  shape the release curve, large knobs for the key functions; CPU first
+  class ("90 % of the function at 50 % of the load"). Research verdicts:
+  SPL's differential envelope (two envelopes, the gap is the control; no
+  thresholds), Couture's level independence (a two-band program-dependent
+  RMS detector, about 14 ms of latency so the action is aligned with the
+  event) and FL's shapes (Sharp/Medium/Soft attack and release) all
+  settle on the same detector; done on the log level it is a ratio, level
+  independent by construction. Trades: detection at hop 8 rather than per
+  sample, no oversampling (the per-hop ramp keeps the control signal
+  band-limited), a fixed 1.5 ms lookahead rather than a knob, two bands
+  rather than three. Two reviews reshaped v1: a hop-8 boxcar RMS rippled
+  on bass (a one-pole RMS per band, a deadband), no lookahead put the
+  boost after the peak, sustain boosted silence (the floor), Detail had
+  an infinite slope at zero (bounded form), the gain stepped per hop (a
+  ramp), and there was no release time or shape (Release plus two
+  bipolar Curve knobs). Measured: the crossover sums flat to 0.006 dB,
+  the shaper costs 22 ns per stereo frame, the plugin 6.7 µs per 256-frame
+  block still against the Compressor's 12.3 in the same bench run. The
+  moving figure (27-30 µs) is the DSP of non-default settings (Drive's
+  Warmth, Clip, Detail and the curves' `powf`), not the parameter path:
+  a per-field `set_params` costs 0.06 µs and moved it from 29.5 to 27.0.
+  Left out on purpose: a third band, M/S, a sidechain input, Pump, and a
+  dry/wet on the high band (FL's Split Balance). Factory presets are not
+  built because effects have no preset bar yet (only the instruments and
+  the Schrittmacher draw one); `Init`, `Snare snap`, `Kick tighten`,
+  `Room tamer`, `Detail lift` and `Soft rounder` are specified in the
+  plan. `transient_core::drum_punch` is the Drum Kit's "Transients" knob
+  (see "N. Drum Kit"). Since 2026-10-11 (Bram's interface feedback) the controls are
+  named by what they do and sit in three label-left panes, Detect / Shape / Out: Transient gain
+  (was Attack), Tail gain (Sustain), Sensitivity (Detail), Transient length (Speed, now a 2..30 ms
+  knob), Tail length (Release), Bite/Round and Drop/Fade (the curves), Low band freq (Split), Low
+  band share (Low), Auto level (Link), Ceiling (Clip).
+- **20261012. CLAP host round 2** (`plans/20261012.ClapHostRound2.md`,
+  two reviews folded in) — R0 (no `flush` on an inactive plugin,
+  `destroy` after a failed `init`/`activate`), R5 (an unoffered host
+  extension logged once per instance), R4 (draft-id aliases both ways),
+  R1 (`posix-fd-support`, `plugin_run_loop.rs`, `fd_waker.rs`, Firefly
+  Synth 2), R2 (`mark_dirty`, effect slots in the dirty check), R6/R7
+  (mini-curve-display, the EQ's curve) and R3, all 2026-10-12. R3: a
+  real `request_restart` as a suspend handshake rather than a placeholder
+  swap under the structural lock (that would have held a render lock
+  around `activate`); Bram chose "right away, also while playing" over
+  deferring to Stop. Live-checked on Vital, Surge XT and Odin 2 while
+  rendering (`live_host_ext_restart_while_rendering`). Left out: the
+  plugin side of `audio-ports-config` (this host never selects a
+  configuration). The handshake and its driver moved to
+  `plugin_restart.rs` (E3) when VST3's `restartComponent` got its own
+  cycle on it (V5, `plans/20261013.Vst3HostCompleteness.md`).
+- **20261012. Instrument categories** — Bram's ask: cluster synths like effects, reliably
+  and scalably. CLAP features and VST3 sub-categories only tell the role (drums, sampler, a
+  bare synth) and are sometimes wrong (Aeolus, an organ, says "virtual analog"), so the method
+  comes from curation: the catalogue's top-level `categories` list, generated by the refresh
+  tool from a per-entry `formats.clap.categories` map in each overlay (VST3-only entries:
+  `formats.vst3.categories`) plus `categories.json` (the bundled Slim instruments), checked
+  for coverage of every instrument id (a `both` entry's through its committed probe output,
+  `probes/<catalog_id>.json`). Ten mutually exclusive groups, in order: Subtractive and
+  Virtual Analog, Wavetable, FM, Additive and spectral, Physical modelling, Keys and organs,
+  Samplers, Drums, Modular (hosts too), Other. The first rule that fits wins: one instrument
+  family (Drums, Keys) whatever the engine; recordings (Samplers); a patchable environment
+  or host (Modular); the primary synthesis method; else Other (a bare "synthesizer" too,
+  and a synth with no dominant method). Resolution: the user's override, the
+  curated row (own key, then the alias), the metadata (`plugin_category::from_metadata`;
+  VST3 sub-categories through `IPluginFactory2`, `Vst3PluginInfo::sub_categories`), Other.
+  The user's override (K-C3): the row menu's Category submenu, saved as settings
+  `plugin_categories` under the key of the row it was made on; "Use default" clears both of
+  the plugin's keys. A VST3 class is an instrument by its "Instrument" sub-category (V10,
+  2026-10-16), not by having an event input. The
+  pickers stay flat. `web_try_again` and every other rescan go through `rescan_plugins`,
+  which updates the Web tab's scanned ids.
+- **20261015. Musically correct time signatures** — Bram: "do a correct 6/8 and
+  7/8". Until then a bar was `time_sig_num` quarters whatever the denominator
+  (6/8 played as six quarters). Now `time_signature::quarters_per_bar` is the
+  single rule (`num * 4 / den`), routed through every bar: the Tracks grid and
+  ruler, the piano roll and the waveform tempo grids, loop and song length,
+  bar snapping, MIDI clip and Schrittmacher lengths (a `Bar` step is a true
+  bar; the natural length counts whole beat units of the meter it was rendered
+  in, `MidiClip::generator_meter`), the metronome and count-in, `.mid` export
+  (now with an `FF 58` time signature) and the CLAP/VST3 bar fields. Choices:
+  the metronome clicks every beat unit (eighths in 6/8 and 7/8, no
+  dotted-quarter grouping), accent on each bar's first; the grid draws bar
+  lines at true bars, beat lines at the beat unit, and the snap grid stays
+  "1/N of a quarter", with the bar lines always part of it since 2026-10-16
+  (`span_edit::SnapGrid`); tempo stays quarters per minute. The Top menu offers 2/4,
+  3/4, 4/4, 5/4, 6/8, 7/8 and 12/8. MIDI clock and Song Position are quarter-
+  based by spec and unchanged; automation clips keep their own 4/4 editor
+  grid. 4/4 (and every /4 meter) is unchanged.
+- **20260920. VST3 GUI** — native `IPlugView` embedding (X11 XEmbed only):
+  `Vst3Gui` owns the controller, the view and every GUI-hosting host
+  object (`IHostApplication`, `IMessage`/`IAttributeList`,
+  `IComponentHandler`+`IComponentHandler2`, a combined `IPlugFrame`+
+  `Linux::IRunLoop`), with real reference counting; a split pair is
+  connected through `IConnectionPoint`. `plugin_gui::NativeGui` makes the
+  wrapper/companion-window machinery format-agnostic (CLAP's
+  `ClapMainThread` implements it too; `ui/effects_ui.rs`'s
+  `NativeGuiAccess` reaches either). Parameters mirror both ways
+  (`Vst3Gui::pump`), `poll_plugin_params` covers VST3 off the controller
+  with no audio lock, and component and controller state round-trip
+  through `Vst3SavedState`. Everything it left open shipped with the
+  VST3 host-completeness plan below; still not built: keyboard forwarding
+  into the view and `IContextMenu`.
+- **20261013. VST3 host completeness** (`plans/20261013.Vst3HostCompleteness.md`
+  plus its adversarial review, binding) — the VST3 host brought to the
+  spec and to what JUCE, VSTGUI and u-he plugins expect, in 19 merged
+  units. V0 (hotfix): `setupProcessing` before `setActive` (JUCE prepares
+  inside `setActive`, so Surge ran at 44.1 kHz; A4 479 -> 440 Hz).
+  Extractions shared with CLAP: E1 the callback guard
+  (`plugin_callback_guard.rs`, `CallbackGuard`; CLAP's `host_ext` on it
+  since 2026-10-16), E2 `rt_handoff::BoundedMpsc`, E3 the restart
+  handshake (`plugin_restart.rs`), E4 the lifecycle gate
+  (`plugin_lifecycle.rs`), E5 the dirty-param cursor, E6 state-load
+  suppression on `PluginReadouts`, E7 the param-delivery gate, E8
+  `transport_fields.rs`. V1 thread-safe, guarded host callbacks; V2 the
+  fake VST3 plugin, the spec's bring-up order with checked results
+  (`Bringup::fail`), teardown order, controls starting at real values;
+  V3 `ProcessContext` every block and the zero-sample flush; V4 bus
+  layout (`bus_layout.rs`, sidechain on the aux input); V5 every
+  `restartComponent` flag on the suspend handshake; V6 MIDI through the
+  `IMidiMapping` table, channels, release velocity, `kIsLive`; V7 output
+  parameter changes on the priority path; V8 parameter presentation (step
+  counts, lists, units, value text) and the plugin's own bypass; V9 the
+  editor (content scale, resize rules, focus); V10 scan by sub-category,
+  `moduleinfo.json`, `ModuleEntry` once, `$VST3_PATH`. Bram's answers:
+  a `kIsBypass` param is the slot's Bypass (dry bypass only without
+  one); `kReloadComponent` reloads in place with its state through the
+  restart path; `performEdit` off the main thread is accepted with one
+  warning; JUCE's "MIDI CC" proxy params are hidden; editors get the
+  display scale; instrument vs effect by the `Instrument` sub-category.
+  Follow-ups of 2026-10-16: the live state round trip is exact for Surge
+  XT (the 1-2 % that "differed" were the test reading a controller the
+  host had never synced; what remains are params Surge owns itself, its
+  FX slots and three discrete params with no `stepCount`, listed in
+  `plugin_owned_param`), a refused saved state is a project open's
+  `LoadWarnings` line, `systemTime` is filled. Left: event output buses
+  off; an instrument's extra outputs not mixed; sidechain only on bus 1
+  `kAux`; `activateBus(false)` results ignored; channel aftertouch (no
+  source); the MIDI-map drop and refused-id counters not shown; a
+  restart's warm-up report latches like a plugin edit; an instrument's
+  bypass param unused; `Compatibility` (`Vst3PluginInfo::replaces`)
+  unused; JUCE editors open at the display scale times their own Xft.dpi
+  scale (Surge 2.25x at 1.5; CLAP's `set_scale` the same); live checks of
+  RipplerX, Geonkick and Graillon 3 once installed (the round trip test
+  is now strict for every plugin it finds).
+- **20261016. Loop range on the timeline** — Bram's ask: select a part of
+  the Tracks timeline that snaps to the grid and repeats, and have Space in
+  the piano roll play that piece rather than seek to the clip. His answers:
+  a drag on the ruler creates the range, its edges resize and its body
+  moves it, a right-click removes it (no context menu, no Loop button, no
+  Ctrl+L; `enabled` stays in the model, always on); every gesture is one
+  app undo step and the range is saved, the start position is neither. A
+  ruler click sets the **start position** (unsnapped) and moves the
+  playhead; a range edit sets it to the range start (and the playhead
+  while not playing); Play plays from the playhead, Pause keeps both, the
+  first Stop returns to the start position and a second to 0
+  (`loop_range::TransportStart`). Where it wraps: before the range end the
+  song plays into it and jumps to its start; at or past it, on to the song
+  end, then to the range start. A review made that a latch
+  (`RoutingScratch::wrap_to_range`, set on every wrap, re-decided only on a
+  seek, Play, a range change or when recording stops; `schedule::
+  wrap_plan`), since a block ending exactly on the range end otherwise
+  played on to the song end. Notes and sample clips spanning the range
+  start are chased each pass. While a take runs the song never wraps (the
+  recording flag raised before Play), and plugins see the loop inactive.
+  Snapping: the bar lines are always in the grid (`span_edit::SnapGrid`),
+  for every site, so a 7/8 range snaps to 3.5 on a quarter grid. Built on
+  the clip primitive (Bram): the range is a `PlacedClip` the lanes' hit
+  testing, press classification, resize and move run on, generalised by
+  `has_content_bounds`; only creation is its own. The editors' Space
+  (piano roll, generator, automation clip editor) plays from the range
+  start when there is one, the start position untouched; the piano roll
+  draws the song playhead mapped into the clip (`app_midi::
+  song_to_content_beat`). Colour: derived from the palette's `playhead`
+  (`theme::loop_range_colors`: edges in it, band 30 %, lane tint 7 %).
+  Left out: a Loop on/off button and loop recording (takes per pass).
+- `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
+
+**Open:**
+
+- **20260925. Luthier** — the physically modelled string instrument; its
+  status and open items: `crates/physmod_core/CLAUDE.md`.
+
+- **20260927. JACK and recording robustness** — steps 1, 2 and the
+  fallback's S1+S2 built. An audit
+  found the recording monitor path as safe as playback, but takes not
+  sample-aligned across tracks, lost input shortening takes, losses and
+  writer failures unreported, and one full interface stream per track.
+  Decision (Bram, revised 2026-10-02): JACK (served by `pipewire-jack`)
+  becomes the primary backend for playback and recording, one duplex
+  callback behind an `AudioBackend` trait, the engine (`mix_callback`
+  and below) unchanged; the cpal output + libpulse capture stays as a
+  permanent fallback when no JACK server answers, so its fixes are
+  permanent too. Built (step 1, the fallback's quick wins): writer
+  health (a failed write stops the take at once, keeps and places what
+  was written, says why; a track then waits for Stop or disarm before
+  retrying; takes finish and `fsync` off the GUI thread; a new take
+  clears leftover ring audio), reconnecting inputs after a rate change
+  (a take's header uses its capture's rate), and silence-fill with loss
+  reporting (dropout counters `take_audio_lost`/`monitor_overflows`/
+  `monitor_starved` in the CPU popup and smoke line, a status-bar line
+  during a take, the track tooltip; a muted track's monitor is drained,
+  not left to overflow). Step 2 built: the `audio_backend` trait with
+  cpal/libpulse as its first implementation, a fake backend for tests,
+  and the engine's `FrameClock`. S1+S2 built for the fallback (Bram:
+  takes recorded together must be perfectly synced): one capture per
+  device shared by its tracks, and frame-stamped takes (`take_timing.rs`:
+  a take's start and stop map from the callback's transport stamps to
+  an exact device frame through one delta per device, from both sides'
+  `FrameTiming` plus a per-device record offset, `settings.rs`'s
+  `input_record_offsets_us`, no UI yet), so takes armed together start
+  and stop on the same frame and sit on the grid; proven end to end in
+  `app_inputs/alignment_tests.rs`, live by `pulse_input.rs`'s ignored
+  `live_two_tracks_on_one_source_record_sample_identical_takes`, and by
+  hand with `take_writer/compare.rs` (M4 loopback). S7 built for the
+  fallback: clock drift measured per device against the output
+  (`clock_drift.rs`; live on this laptop under PipeWire, the MOTU M4 is
+  locked to the output but the onboard input runs +58 ppm, 35 ms per 10
+  minutes; `clock_drift/live_tests.rs`'s ignored `live_input_drift`, and
+  the Audio popup's "Input clocks" row), takes on a drifting device
+  stopped by the measured drift and resampled onto the output's clock
+  after Stop (`take_drift.rs`; two devices at +100/-80 ppm stay within a
+  sample over 10 minutes, `alignment_tests.rs`), and the monitor rate-
+  steered (`monitor_rate.rs`). Takes on different devices start
+  together (`clock_drift::CaptureLatency`; live, M4 vs onboard: their
+  capture times moved 4-5 ms apart under the old 160 ms average, now
+  about 0.3 ms once a device has been connected two minutes, 1-2 ms in
+  its second half minute, no better than before in its first 30 s;
+  `clock_drift/live_tests.rs`'s ignored
+  `live_capture_offset`). Next: the JACK backend, JACK inputs.
+  Windows/macOS later behind the same trait.
+- **20260927. External sync** — MIDI clock follow and send shipped (the
+  BPM field's right-click menu, `midi_sync/`, `app_midi_sync.rs`; manual
+  test recipe in `MidiSyncTesting.md`). Ableton Link: decided 2026-10-01
+  to build it as an optional, Link-enabled build (Link is GPLv2+ or a
+  commercial licence; Slimphonic stays MIT, only a Link build becomes
+  GPL), then put on hold by Bram pending that licence question.
+- **20261009. Visual tweaks** — Bram's eye checks of 2026-10-09/10 as
+  units V1-V10 and W1-W16 (all merged; each unit's eye checks are in
+  `TestsBramStillNeedsToDo.md`). Decisions: the face stays DejaVu Sans
+  Condensed (he first asked for more glyphs, which made DejaVu a
+  fallback; then he liked the tight look and asked for room around it
+  instead, the two-space rule); icon picks are `ui/icons.rs` (∿ sample,
+  ⚙ effect, ⟲/⟳ undo/redo also in the top bar, ▣ drum kit,
+  ▾/▸ folds; 🥁 and 🎛 were missing from the fonts); the metronome is
+  painted, not a glyph; Vital is a generic `manual-link` entry, not a
+  special case; a Group with an instrument gets a lane and plays on
+  every instrument below, and behaves as an Instrument lane there;
+  a collapsed track is its ordinary row at 3 px, not a coloured line;
+  the Triadic Synth's filter fades are in semitones (-48..+48). Live
+  MIDI and the computer keyboard aimed at a Group play every instrument
+  below it (`SlimphonicApp::live_input_targets`), and clips a Group keeps
+  after its last instrument left still count for the song length.
+- **20260922. Preset management** — built for the Triadic Synth, Luthier
+  and Drum Kit (`presets.rs`, one JSON file per preset, the Load dialog
+  that loads on selection, the Init / Load / arrows / Save bar in
+  `ui/preset_ui.rs`; `PresetFile.state` carries a plugin's whole
+  `clap.state` where `preset_carries_state`). Factory presets live in
+  `assets/presets/<plugin>/`, tracked in git; a preset's params are
+  written sorted by name (`PresetFile`'s `serialize_sorted`), so a re-save
+  diffs only what changed. The Triadic Synth's set (2026-10-16, a starter
+  set for Bram to tweak or replace by ear; flat, no subfolders, so the
+  arrows step through all of it) is generated by `src/presets/
+  triadic_factory.rs` (`write_triadic_factory_presets`, ignored, with
+  `SLIMPHONIC_PRESETS_OUT`/`SLIMPHONIC_PRESETS_WAV`): each preset by param
+  name over the plugin's own defaults, every param written, waveforms by
+  `OscWave` (never a number). Init (the defaults, which the Init button
+  resets to without the file), Warm Pad, Saw Lead, Sub Bass, Bright Pluck,
+  FM Bell, Skewed Triangle Bass, Pulse Keys (skewed blocks), Rössler Pad,
+  Duffing Bass, Lorenz Growl (C1), Tamed Hénon (C2 twice), Cleaned Chaos
+  (C1 twice), Chaos FM Lead (pitch-neutral FM into Rössler), Wind (pink and
+  brown noise, band-pass fades), Comb String (C1, Fade In -48), Hollow Reed
+  (C2). Its tests read the committed files, not the list: every one names
+  every param, loads with nothing to report (`preset_ui`), and renders a
+  phrase (C3, E3, G3, C4, then the chord) through the real `.clap` finite,
+  peaking at most -1 dBFS, its loudest 400 ms within 12 dB under Init's
+  (-13.1 dBFS; the set sits at -17.6 to -20.3). The Sampler has no presets
+  (Bram's decision). Open: factory Drum Kit presets, a Presets tab.
+- **20261004. Test-suite review** — every test timed and assessed; the
+  speed and cleanup work shipped on 2026-10-08 (`Tests: ...` commits up to
+  `d409910`: the `fft` crate built optimized in dev, the monitor-drift
+  tests shortened with a control that can fail, `MixHarness` keeping one
+  scratch across blocks, UI sweeps on the real layout, stress runs
+  bounded by work, a whole-`process` allocation test for every bundled
+  effect, the missing-plugin "skipping" tests failing instead, ~20
+  redundant tests gone) and the physmod_core suite halved (Luthier D8).
+  Still open: the 72 s recording-alignment test (`app_inputs/
+  alignment_tests.rs`: shorter simulated time at a larger ppm, the long
+  one `#[ignore]`d), the Luthier panel id test, and the Sampler's param
+  changes landing on their own frame (the test is committed `#[ignore]`d:
+  it applies `PARAM_VALUE` at block start; the Drum Kit's land on their
+  frame since 2026-10-11).
+- **20261007. Grouping and flexible track height** — Step 1 shipped
+  (2026-10-08, master `3583b64`): multi-select with Shift/Ctrl and a block
+  drag, persisted track ids and a hierarchy (`track_hierarchy.rs`, `app_
+  grouping.rs`), the Group Track with Ctrl+G/Ctrl+Shift+G and the reroute
+  dialog, delay compensation per Bus/Group sum, Linked Automation Tracks,
+  indentation bars. Step 2 (flexible track height) shipped (2026-10-08):
+  each track is Collapsed (a thin line, its clips marked), Standard or
+  Expanded (Hidden exists, unused), placed by one layout pass
+  (`track_layout::compute`, read by the Tracks pane and the Mixer alike;
+  `settings::TrackLayoutConfig`); +/- buttons on selected rows step the
+  whole selection, a Linked Automation Track follows its parent. A Group's
+  disclosure triangle folds it: its members store their heights and draw
+  Collapsed (`track_layout::fold_changes`, also run on every hierarchy
+  edit, so a track dropped in or out folds or unfolds); Ctrl+0 unfolds
+  everything and puts every track at Standard. All of it saved and
+  undoable, one step per action.
+- **20261013. Format-neutral plumbing, then LV2** (`plans/20261013.Lv2Host.md`
+  plus its binding adversarial review) — chapter 1, making a new plugin
+  format cheap: E9, then F1 (one format registry: `PluginKey`, scan roots,
+  the catalogue `Format`, the probe, the Browser), F2 (a format-neutral
+  entry lock), F3 (external-window editors), F4 (unloadable plugins
+  greyed), F5 (plugin files copied into the project). Chapter 2 (LV2
+  itself, L0-L9) waits for a gate: Ildaeil hosting the finish-line plugins
+  first. Gate result (2026-10-16, `plans/20261016.IldaeilGate.md`):
+  partly. Inside Ildaeil 1.3 the Guitarix, GxPlugins, x42 and AVLDrums
+  plugins sound, keep state and dock their editors, but Ildaeil exposes no
+  parameters (no automation), its plugin list is empty here without the
+  system `carla` package (and always for instruments: 1.3 drops plugins
+  without an audio input), Zyn's editor stays black and Yoshimi crashes the
+  app on teardown. Decided (Bram, 2026-10-16): chapter 2 is not built; LV2
+  plugins are used inside Ildaeil ("no need to automate LV2 plugins").
+  No system Carla needed (Bram chose this over installing `carla`): Ildaeil's
+  binaries get their bundle directory from `clap_entry.init` instead of their
+  own file (`clap_host/library.rs`'s `init_path`, a named exception to the
+  spec), so Ildaeil uses the Carla tools its `Ildaeil.clap/` folder ships,
+  which a Web-tab install places whole; `clap_host/ildaeil_tests.rs`'s
+  ignored `ildaeil_uses_its_own_carla_tools` checks it on the gate's
+  unpacked copy (its own binary path, 247 LV2 plugins listed by its
+  `carla-discovery-native`, no `/usr/lib/carla`). The instrument list stays
+  empty in 1.3 whatever the path. E9 shipped (2026-10-16): `plugin_source.rs` (see "Plugin
+  hosting"); the project schema's per-format `InstrumentData`/
+  `EffectSlotData` variants became one `PluginData` with a tagged
+  `PluginSourceData`. Choices: restoring stays part of loading (not a
+  `NativeGui::restore_state`), since VST3 restores inside its bring-up; a
+  state the plugin takes now wins over the saved params for VST3 as it
+  did for CLAP (VST3 used to apply the params on top), and a refused
+  CLAP state is now reported as VST3's was. F1 shipped (2026-10-16):
+  `plugin_format.rs` (see "Plugin hosting"); the catalogue's `Format`
+  became the registry's `PluginFormat` (records still say "Clap"/"Vst3").
+  Choices: `AnyPluginInfo` became a trait object rather than an enum
+  with one dispatch arm, so a format's scan record answers for itself;
+  `PluginKey` became a struct of format and canonical id; the facts line
+  takes name and vendor from the scan, then the catalogue (a VST3 now
+  shows its class name); the probe child still picks the format by
+  extension. F4 shipped (2026-10-16): every format's scan also returns the
+  files it could not load, listed greyed under the Browser's "Hidden" with
+  the reason on hover (see "UI layout"). Choices: both tabs list them (a
+  failed file says nothing of what it holds); a quarantined web install is
+  listed there too, with the Web tab's Try again named in its reason; the
+  scans no longer log a skipped file (the Browser says it); a separate
+  list beside `available_plugins`, not an `AnyPluginInfo` variant, so no
+  picker, drop or key path has to filter it out. F5 shipped (2026-10-16):
+  the files a plugin's state names are copied into the project on save
+  and named relative to it (`plugin_files.rs`, see "Project file format").
+  Choices: the hook is a scope the plugin's own state save and load call
+  into (LV2's `state:mapPath` shape), not a rewrite of a saved
+  `SavedPluginState`, since only the plugin can read its state; CLAP gets
+  it through this host's own `com.slimphonic.state-paths` extension, so
+  only the bundled Drum Kit uses it (its binary rebuilt); the Sampler
+  needed nothing (its file is the host's `sample_path`, sent as raw PCM);
+  the live plugin keeps naming the original path, so a later save copies
+  again only if the file changed (`copy_into_samples` compares contents)
+  and the session remembers each copy (`SlimphonicApp::
+  plugin_file_copies`): once the original is deleted, a save names the
+  copy and a samples cleanup keeps it; a file inside the project keeps its relative name even while
+  missing. Known gap: renaming a sample file or folder in the Browser
+  updates `sample_path` and the library clips but not a Drum Kit pad
+  pointing at it. **Chapter 1 is complete**; chapter 2 (LV2) waits for
+  its Ildaeil gate, and its L5 maps `state:mapPath` onto
+  `plugin_files::abstract_path`/`absolute_path`.
+- **E./H. Collaboration** — research only: shared-folder sync with
+  ULIDs, per-unit files, advisory lock files and conflict prompts. No
+  code.
+- **20261009. Web plugin catalogue** — the Browser's Web tab: a curated
+  catalogue of free plugins, installed into the user's own
+  `~/.clap`/`~/.vst3` on their behalf (no root). **We link, never
+  redistribute**: every entry names its licence (and source, when open) and points at
+  the upstream release asset; an entry we may not fetch (Vital: download
+  needs an account and the licence forbids redistribution; Vitalium: no
+  binary release, distro packages only) is the generic `manual-link`
+  kind, one "open the page" button plus a distro hint. Decisions (Bram,
+  2026-10-09): editor's picks first with a "Show all" toggle; CLAP only
+  when an archive holds both formats, VST3 only for VST3-only plugins
+  (Geonkick, RipplerX, FILT-R, the ZL plugins); Cardinal (1.1 GB, a
+  confirm step above 200 MB) and Shortcircuit XT (experimental) listed
+  with warnings; LSP listed, installs through `7z`; the CLAP scan reads
+  `*.clap/` bundle directories (Cardinal, Ildaeil); no runtime refresh
+  in v1; the data lives in a separate public repo,
+  `github.com/bramvandriel/slimphonic-catalog` (`linux.json`, the
+  per-plugin `overlay/`, a dated Open Audio Stack snapshot in `oas/`,
+  `tools/catalog_refresh.py`), seeded from the CC0 Open Audio Stack
+  registry. Safety, in one paragraph: the download is killed past its
+  declared size, the sha256 is checked before anything is read, the
+  archive is listed first and only matched members are extracted (a
+  64x expansion cap, a 100 000-member cap), no symlinks survive, every
+  hit is loaded in a child process (`SLIMPHONIC_PROBE`) before it
+  reaches the plugin folder, a crash while loading in-process leaves a
+  quarantine marker, a path the entry did not record is never replaced,
+  and files move by rename (a mapped library is never overwritten).
+  GitHub now redirects release assets to `release-assets.
+  githubusercontent.com`, allowed beside `objects.`. Deferred: C13, a
+  minisign-signed runtime refresh from the catalogue repo (needs
+  Bram's key); sending the corrections in the repo's `upstream/` to
+  Open Audio Stack (no PRs yet, the token cannot fork); Windows/macOS
+  manifests; root installs through PackageKit. Known quirks: DPF-Plugins'
+  three plugins share MVerb's id; Six Sines' and Shortcircuit XT's VST3
+  crash in the probe, so only their CLAP is listed; the "installed by
+  your system" refusal depends on the ids the probe recorded (present
+  for all 32 entries now; 43 entries since 2026-10-10: K1 added eleven
+  from awesome-linux-clap-list, SpectMorph is experimental, and the OAS
+  registry is stale on Actuate and Floe, which are on the upstream list; 45 since 2026-10-11: Sunset Circuits, and The Usual Suspects as a `manual-link` since it needs ROMs from the user's own hardware; Firefly Synth 2 added 2026-10-12 once this host offered `clap.posix-fd-support` (its editor calls it without checking; its binary sits in `Contents/x86_64-linux/` of the `.clap` bundle). Four visibility tiers since 2026-10-10 (`plans/20261010.PluginTiers.md`): Editor's pick,
+Default, Hidden by user (`settings.json` `hidden_plugins`) and Hidden by the Editor (the
+catalogue's top-level `hidden` list, generated from `hidden.json` in the catalogue repo:
+30 LADSPA plugins from caps and TAP at first); the user's `unhidden_plugins` overrides an
+Editor hide. Listing only, via `PluginPrefs::hidden_by`/`visible_plugins`/`partition_hidden`.
+Added the same evening: a `manual-link` entry
+  whose ids are scanned is `EntryStatus::InstalledByUser` (shows the
+  version, no Open button; Vital), and the label for a plugin from the
+  system's folders reads "system-installed". Any installed entry drags
+  from its Web row (`begin_plugin_drag`, CLAP preferred; the row drags
+  the first scanned plugin); an entry with several plugins (Surge XT,
+  Dragonfly, DPF, LSP) shows one draggable chip per plugin under its
+  selected row, not in the inspector, because a drag cannot start in a
+  secondary OS viewport (X11 grab). A glob hit that is a bundle
+  directory (`ProM.clap/`) is extracted by its directory member alone
+  (`archive::extract_members`; its thousands of inner files, some with
+  `[ ]` in their names, are still inspected by `safe_members` and
+  checked after extraction) instead of by file names the tool would
+  refuse as wildcards. The probe re-executes `/proc/self/exe`
+  (`web_catalog/probe.rs`), not `current_exe()`, which reads "(deleted)"
+  once a rebuild replaces the running binary and made a live install
+  fail. **Free closed source (2026-10-12, Bram):** the open-source-only rule is replaced by
+  this policy: free closed-source plugins (freeware, donationware) may be listed, marked by
+  `license.kind` `free-closed-source` (no `source`), shown with a "closed source" badge in
+  the picks and in their own "Free (closed source)" group under "Show all", the inspector
+  saying "Free, closed source; downloaded from <vendor> (<host>)". One-click install only
+  where the vendor offers a direct download (`install.kind` `vendor-download`, the same
+  pipeline and checks), else `manual-link`; vendor hosts are exact names in
+  `VENDOR_ASSET_HOSTS` (GitHub's in `GITHUB_ASSET_HOSTS`, each kind held to its own list)
+  (`tal-software.com`, `dl.u-he.com` and the hosts its
+  downloads redirect to, `uhe-dl.b-cdn.net` and `u-he.com`; `www.auburnsounds.com`). The first batch: TAL's free
+  set (NoiseMaker, Filter-2, Reverb-4, Chorus-LX, Vocoder, Bitcrusher; unversioned URLs, so
+  `rolling_tag`), MT Power DrumKit 2 (VST3, donationware with a nag screen, so not a pick)
+  and u-he's Triple Cheese, Zebralette 3 and Podolski (picks; Triple Cheese and Podolski
+  ship no CLAP on Linux, so their VST3 goes in). u-he's tarballs hold the library inside a
+  data folder and an `install.sh` that copies to `~/.u-he/<Name>` and symlinks the library
+  into the plugin folders: `InstallTo::UHeData` does the copy itself, never the script,
+  never a link. The u-he plugins also exposed three VST3 host bugs, fixed with them: the
+  scan initialised a component with a null host context, the warm-up block passed null
+  parameter and event lists and every block a null `inputs` when no input bus is counted,
+  and `Event` was 56 bytes where the SDK's is 48, so `getEvent` overran the plugin's own
+  event (crash on the first note). Flechtwerk stays out (Bram). MT Power DrumKit 2
+  was removed on 2026-10-17 (silent in every headless check and in the app, Bram), and its
+  host `cdn1.resources.manda-audio.com` with it. Graillon 3 (Auburn Sounds' free edition, 2026-10-12, not a pick): a direct,
+  versioned zip from `www.auburnsounds.com`; its CLAP is an effect (`audio-effect`,
+  `pitch-correction`); its VST3 has an event input but, since V10 classifies by
+  sub-category, should list under Effects too (not installed here to check); its MIDI-driven correction waits for MIDI into effects.

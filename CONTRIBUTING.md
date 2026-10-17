@@ -5,9 +5,10 @@ submitting one you agree it is licensed under the same terms.
 
 ## Before you start
 
-Read `CLAUDE.md` (the architecture) and `StyleGuideAndTips.md` (the
-recurring mistakes and how to avoid them). The two rules that matter
-most:
+Read `CLAUDE.md` (the architecture, with an index of where each area's
+detail lives: a `CLAUDE.md` beside the code, or `docs/`) and the lessons
+`StyleGuideAndTips.md` indexes (the recurring mistakes and how to avoid
+them). The two rules that matter most:
 
 - **The audio thread never blocks.** Everything it reads live is an
   atomic; anything else is `try_lock`ed, and a miss means "skip this
@@ -18,20 +19,23 @@ most:
 
 ## The before-commit ritual
 
-All four must be clean:
+`scripts/ritual.sh` runs all of it and must end in `ritual: OK`
+(`--help` for checking one crate or plugin, or skipping the smoke run).
+By hand, all of these must be clean:
 
 ```sh
 cargo build --quiet
 cargo test --quiet
-cargo clippy --quiet --all-targets
+cargo clippy --quiet --all-targets -- -D warnings
+cargo fmt --check
 SLIMPHONIC_SMOKE=1 timeout 30 cargo run --release --quiet > /tmp/smoke.log 2>&1
 ```
 
 Redirect the smoke run to a file rather than piping it: piping through
 `timeout` has silently dropped output before.
 
-CI (`.github/workflows/ci.yml`) runs the first three on every push and
-pull request with warnings denied, plus `cargo fmt --check`, and does
+CI (`.github/workflows/ci.yml`) runs all but the smoke run on every push
+and pull request (warnings denied through `RUSTFLAGS`), and does
 the same for each crate under `crates/` and each plugin under `plugins/`
 as its own project. The smoke run stays local: it needs a display and
 an audio device.
@@ -42,8 +46,9 @@ Formatting is `rustfmt` with `max_width = 100` (`rustfmt.toml`); run
 ## Bundled plugins
 
 Each plugin under `plugins/` is its own Cargo project and its built
-`.clap` binary is committed. After editing one, rebuild it as its
-`src/lib.rs` header says (`cargo build --release`, copy the `.so` to
+`.clap` binary is committed. After editing one, rebuild it with
+`scripts/ritual.sh rebuild-clap <name>`, or as its `src/lib.rs` header
+says (`cargo build --release`, copy the `.so` to
 `X.clap.tmp`, then `mv` it over `X.clap`; never `cp` straight onto the
 `.clap`, which crashes a running host that has it loaded), or run
 `tools/install_clap_plugins.sh` to rebuild them all. The host-side tests

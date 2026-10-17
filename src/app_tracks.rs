@@ -1544,7 +1544,7 @@ impl SlimphonicApp {
     /// Every hosted instance but LADSPA ones, in a stable order. LADSPA is
     /// never included: it has no native GUI or plugin-side self-changing
     /// capability at all, so there's nothing for a catch-all poll to
-    /// ever catch (`CLAUDE.md`'s own "LADSPA has no GUI at all").
+    /// ever catch (`docs/plugin-hosting.md`: "LADSPA has no GUI at all").
     fn param_poll_targets(&self) -> Vec<ParamPollTarget> {
         let mut targets = Vec::new();
         for (track_index, track) in self.tracks.iter().enumerate() {

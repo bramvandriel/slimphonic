@@ -1,0 +1,404 @@
+# Session model
+
+The GUI-thread-owned layer between the audio engine and the UI. Tracked,
+not loaded automatically: the root `CLAUDE.md` points here for `main.rs`,
+the `app_*.rs` files, automation, the project file, undo and the session
+modules.
+
+**Session model** — tracks, clips, routing, undo/redo, all GUI-
+thread-owned. See "Core data-model patterns" below for the two
+shapes almost everything here is built from. `main.rs` itself now
+holds only type *definitions* (`Track`/`TrackKind`, `SlimphonicApp`,
+`InstrumentSlot`, `RouteEdge`/`RouteTarget`, `ClipRef`,
+`DragPayload`, the per-kind clip/instance structs, ...) plus
+`SlimphonicApp`'s own top-level `eframe::App::update`/generic glue —
+the actual *behavior*, split by domain into `app_*.rs` (`plans/
+S.MainRsRefactor.md`, a pure file move with no behavior change):
+- `app_tracks.rs` — track/instrument/effect lifecycle: add/remove/
+  reorder a track, load a CLAP/VST3 instrument or effect onto one,
+  change an existing track's instrument, and the instrument-editor
+  GUI lifecycle (exclusive-open, a closed editor hidden, so it
+  reopens as it was, and its GUI destroyed after 60 s hidden,
+  `destroy_long_hidden_editors`; latency-cache refresh).
+  One policy for every plugin editor, instrument or effect
+  (`EditorWindow`, `open_editor`, `close_editor`,
+  `editor_close_requests`): at most one is open, it stays open, and it
+  closes only on a click in the Tracks pane, Escape (in the main window
+  or the editor) or another editor opening, never on a click in the
+  Browser, Mixer, Filters & Effects pane or Top menu, nor on focus
+  loss.
+- `app_midi.rs` — the MIDI clip/instance lifecycle (create, import,
+  rename, clone, delete, place, move, remove) for `midi_clip::
+  MidiClip`/`MidiClipInstance`. Also `first_instance_of`/
+  `tracks_placing` (re-exported from `main.rs` so `ui/tracks.rs`'s
+  existing imports keep working) and `make_unique_name`. Also the
+  generator lifecycle: `create_generator_clip` (a Browser template
+  dropped on a lane), `apply_generator_edits` (the editor's deferred
+  `GeneratorEdit`s, each `Instant`, `Begin` or `Continue`: the
+  first two open an undo step, `Continue` folds into it), `set_
+  generator` (an undo/redo result, no new history entry) and
+  `rerender_generators` (after a time-signature change or a load).
+- `app_samples.rs` — the same library/instance lifecycle for Sample-
+  track clips (`SampleLibraryClip`/`SampleClipInstance`), plus the
+  Sampler/Recorder loading paths that create or reload one.
+- `app_inputs.rs` — a Sample track's external input (a "Recording
+  track"): connect/disconnect through `audio_input.rs`'s backend
+  trait (never on the GUI thread — a worker, polled), the auto-
+  rename/color on connect, and `update_recording` (arm/record-button
+  state to a running take, via `take_writer.rs`).
+- `app_automation.rs` — both automation binding mechanisms' own
+  session-model glue (track-bound clips, and a MIDI clip's own
+  clip-bound lanes), plus resolving both into the audio thread's
+  flattened `PlacedAutomationTrack`/`PlacedMidiAutomation` shapes
+  every frame.
+- `app_project_io.rs` — project file I/O (new/open/save, inside a
+  `plugin_files::ProjectFiles` scope) plus the sample-folder
+  housekeeping (`cleanup_unused_samples`/`rename_sample_file`) that
+  only ever runs as part of saving.
+- `app_routing.rs` — routing edits: `connect_route` (every new
+  connection, through `routing_graph::would_create_cycle`, the one
+  loop check) and deleting a Bus that still receives audio (the
+  Reroute / Break / Cancel dialog, `routing_graph::reroute_around`)
+  or a Group that holds tracks (Ungroup and reroute tracks / Delete
+  group and tracks / Cancel).
+- `app_grouping.rs` — Group Tracks: grouping the selection (Ctrl/
+  Cmd+G), ungrouping and dissolving (Ctrl/Cmd+Shift+G, the track
+  menu), the track drop (`drop_tracks`, which also links a free
+  Automation track dropped into an Instrument, Samples or Bus track)
+  and Add Automation (`add_automation_for`: a Linked Automation Track
+  below its parent, or a free last child of a Group): each worked out
+  by `track_hierarchy`'s and `routing_graph::membership_routes`' pure
+  functions first, then applied whole as one undo step.
+- `app_transport.rs` — the main song transport: play/pause/stop, the
+  audio-callback watchdog, song/loop-length helpers, and the song's
+  loop range (`SlimphonicApp::song_loop`, pushed every frame by
+  `push_song_loop`) with the start position (`transport_start`,
+  `loop_range::TransportStart`: transport state, not saved, not
+  undoable). Play always plays from the playhead (`begin_playing`,
+  which first raises the engine's recording flag when a take will
+  start, so not even the first block wraps; punch-ins raise it the
+  same way, `update_recording` lowers it once no take runs); Pause
+  keeps the playhead and the start position; the two-stage Stop lives
+  in `stop_all` alone (first to the start position, a second to the
+  song start), so Pause, an external clock's Stop and a clip preview's
+  stop (to the start position) never reset it. A ruler click is
+  `click_ruler_at`; range gestures go through `begin_loop_range_edit`
+  / `apply_loop_range_edit` (`revert_loop_range_edit` while a create
+  drag is under the minimum) / `end_loop_range_edit` (one undo step,
+  retracted if nothing changed; the start position, and the playhead
+  while not playing, follow the range start) and `remove_loop_range`.
+  New and Open leave the transport stopped at the loaded range's
+  start, else 0.
+- `app_midi_sync.rs` — external MIDI clock sync (the BPM field's
+  right-click menu): switching mode/port, and applying a followed
+  clock's tempo and Start/Continue/Stop/Song Position through the
+  same transport paths as the Top menu (`start_transport_now`,
+  `pause_transport`, `seek_transport` in `app_transport.rs`).
+- `app_clip_preview.rs` — the standalone clip-audition transport
+  (previewing a MIDI clip from the library/piano-roll independent
+  of the song's own transport) — not to be confused with
+  `app_transport.rs`'s own, separate main transport. Also the
+  editors' Space (piano roll and generator window, `toggle_song_from_
+  clip`; the automation clip editor, `toggle_song_from_automation_
+  clip`): playing or counting in, it pauses; stopped, it plays the song
+  (no count-in, through `begin_playing`, the start position untouched)
+  from the loop range's start when there is one, else from the clip's
+  first placement (on its resolved track for a MIDI clip; the song
+  start for an unplaced automation clip); an unplaced MIDI clip goes
+  to `start_clip_preview` instead. Ctrl+Space is the clip audition.
+- `app_smoke.rs` — `SLIMPHONIC_SMOKE` mode: builds a tiny song in
+  memory, plays it, reports the dropout counters and closes (the
+  ritual's smoke run, see the root `CLAUDE.md`, "Established conventions").
+- `app_web_catalog.rs` — the Web tab's session model: `WebCatalog`
+  (the catalogue, one `InstallJob` state machine per entry being
+  installed or removed, `status_of` for what a row shows, the GitHub
+  Refresh and picture state). The worker thread never touches the
+  app; `poll`, once per frame from `update()`, turns its replies into
+  state, and is the only place `settings.web_installed` is written
+  and the only caller of `rescan_plugins` for an install.
+- `app_undo.rs` — undo/redo: the snapshot types and the
+  snapshot/push/restore/undo/redo machinery itself. A restore matches
+  tracks by id and keeps every surviving track's live instrument,
+  effect slots and editor state; only an added, removed or swapped
+  instrument is built or torn down (a swapped-out plugin's full state
+  is stashed on that undo entry). Effect chains (every track's and
+  Master's) are in the snapshot too, as slot ids and sources in order,
+  no plugin state: adding (`add_effect_to_chain_at`, every entry point;
+  a plugin that fails to load leaves no step), removing (`remove_effect`)
+  and reordering (the pane's drag, `effect_chain_reordered` once it ends
+  in a new order) are one step each; bypass is not a step. A restore
+  (`restore_chain`) keeps a slot whose id survives as it is, only
+  reordered; a slot leaving its chain (a removal, or undoing an add)
+  has its whole state and param values stashed on the checkpoint
+  (`stash_outgoing_effect`; a deleted track's slots too), and a slot
+  coming back is rebuilt under the same `EffectSlot::id`
+  (`rebuild_effect_slot`, `EffectSlot::reuse_id`) with that state, its
+  bypass (applied after the state) and sidechain source; the Automation
+  tracks' targets on it come back with the snapshot's targets, so
+  editor windows, placements and targets find it. The loop range is part of a
+  snapshot; restoring it leaves the start position alone. Neither undo
+  nor project open ever opens an editor: only a user's pick does
+  (`open_editor_after_pick`).
+  App undo never changes a kept plugin's parameters: those belong to
+  each instrument/effect editor window's own undo (`param_undo.rs`,
+  one `EditHistory` per window, one entry per gesture over the edits
+  its panel made; Ctrl+Z in that window only, never while a text
+  field has focus). The Filters & Effects pane has none: it sits in
+  the main window, where Ctrl+Z is the app's. Also the unsaved-
+  changes check: `dirty_fingerprint` (every 0.25 s while a project is
+  open, and on a close request, `has_unsaved_work`) hashes
+  `build_dirty_snapshot` plus every plugin's param values (not its
+  read-only ones: a meter published as a param is the plugin's output)
+  and dirty epoch and each effect chain (`chain_fingerprint`: order, plugin
+  identity, bypass, sidechain source; values and ids hashed directly,
+  no names), compared with the one `mark_saved` took at the last
+  save/open. A user's preset load, editor undo of a state or Drum Kit
+  pad load counts as a change (`ClapPluginCore::host_changed_state`); about 170 µs
+  for 32 tracks with 35 000 params.
+- `app_clips.rs` — the placement operations every clip kind shares
+  (move, remove, finish a Ctrl+drag duplicate), generic over
+  `clip_placement::PlacedClip`; the kind-named entry points in
+  `app_midi.rs`/`app_samples.rs`/`app_automation.rs` are one-line
+  wrappers over these.
+- `app_plugin_host.rs` — per-frame host services for hosted plugins
+  beyond their parameters: `service_plugin_callbacks` (each instance's
+  `PluginReadouts` attention bits, one swap per instance: CLAP's
+  `request_callback` and a ready run-loop fd, served through
+  `NativeGui::service_attention`, never the audio lock), the
+  `clap.log` drain (`plugin_log.rs`'s
+  lock-free queue, WARNING and worse to the status bar, rate-limited),
+  and each plugin's track name/color/kind (`NativeGui::set_track_info`:
+  CLAP `clap.track-info`, VST3 `ChannelContext::IInfoListener`,
+  notified only on a change; `Track::color` is the shared colour),
+  and the CLAP `clap.param-indication` automation marks (PRESENT/
+  PLAYING/OVERRIDING per Automation-track target, sent on change).
+- `midi_clip.rs`/`automation.rs` hold the underlying *data* these
+  lean on (`MidiClip`/`MidiNote`, `AutomationPoint`/curve
+  evaluation, ...). `piano_roll.rs` is the MIDI clip editor, with its
+  pure note operations in `piano_roll/edit_ops.rs`. It shows the clip
+  audition's cursor, else the playing song's playhead mapped into the
+  clip's content by `app_midi::song_to_content_beat` (a placement on
+  the resolved track, a Group's included, first; the trim, a song-bars
+  generator's phase and the clip loop as playback walks them, through
+  `playing_trim` and `midi_clip::content_beat_at`); a generator's step
+  marker follows the same mapper.
+When a request only touches one of these domains (e.g. "fix MIDI
+clip renaming," "the Sample track loader," "undo isn't restoring
+X"), go straight to the matching `app_*.rs` file rather than
+`main.rs` itself — `main.rs` is now the place to look only for a
+type's own *shape*, or genuinely cross-cutting `SlimphonicApp`
+glue that doesn't belong to one domain.
+
+## Core data-model patterns
+
+Two patterns repeat throughout the codebase; reach for them first before
+inventing a third way to shape new state.
+
+- **One `Track` struct, one `TrackKind` enum** (`Instrument`, `Bus`,
+  `Sample`, `Recording`, `Automation`, `Group`) — not six separate track
+  types. A `Group` is a Bus with membership: Bus behaviour reaches it
+  through `TrackKind::is_bus_like`, never a copy.
+  Each kind turns specific pieces on or off (an Automation track has no
+  volume knob or mute/solo, a Bus has no instrument, ...) inside shared
+  rendering/drag/reorder code, rather than duplicating that code per
+  kind. `ui/tracks.rs`'s `draw_track_name_button`/`track_shows_mute_
+  solo` and `Track::shows_input_knobs` are the concrete "capability" seams this
+  pattern is built from. This was a deliberate correction mid-project —
+  an earlier automation-track implementation started as a parallel,
+  bespoke type and was reverted specifically for duplicating logic the
+  unified `Track` already had. `Recording` is itself a second
+  correction of the same kind (`20260919.RecordingTrackSplit` in `docs/design-notes.md`): it started as a Sample track with a bound input
+  hanging off it, which read to users as one track that unpredictably
+  grew recording controls, and was split into its own kind — a
+  structural superset of `Sample` via `TrackKind::supports_sample_clips`,
+  not a parallel reimplementation. A third time, the MIDI generator
+  (`20261010` in `docs/design-notes.md`): a `MidiClip` whose `generator:
+  Option<Generator>` turns `notes` and `loop_end` into a cache
+  `rerender_generator` rewrites from its parameters, so every lane,
+  Group, audition, undo and save path is the MIDI clip's own, with no
+  fourth clip kind to teach them. `notes_mut` and `set_loop_markers`
+  assert there is no generator and the editor dispatch (generator
+  clips open `generator_ui`, never the piano roll) keeps hand edits off
+  the cache; the phase (`Phase::ClipStart | SongBars`) is resolved in
+  `instance_notes` alone.
+- **Library clip / instance split**, the same shape for MIDI clips,
+  sample clips, and automation clips: a *library* entry (the actual
+  content — `midi_clip::MidiClip`, `SampleLibraryClip`,
+  `automation::AutomationLibraryClip`) exists independent of where it's
+  used, and a lightweight *instance* (`MidiClipInstance`,
+  `SampleClipInstance`, `AutomationClipInstance` — just an id, a
+  reference to the library entry, and a placement) records one specific
+  placement on one specific track's lane. The placement itself is one
+  shared `clip_placement::Placement` (start, trim, a length that follows
+  the clip until an edge is dragged) embedded in every instance kind,
+  reached through `Deref` and the `PlacedClip` trait, so moving,
+  trimming, extending, hit-testing and persisting are written once
+  (`app_clips.rs`, `clip_placement.rs`'s `apply_resize`, `ui/tracks.rs`'s
+  generic `hit_test_body`/`hit_test_edges`/`classify_press`) — Rust has no
+  inheritance; this composition is the "base clip". The same library clip can be
+  placed many times, or zero times (kept for later reuse). Automation
+  additionally has a *placed* shape (`automation::PlacedAutomationTrack`/
+  `PlacedAutomationClip`) — the audio thread's own flattened, absolute-
+  time view, rebuilt fresh from the library/instance model every frame
+  (`SlimphonicApp::resolve_automation_tracks`/`resolve_midi_automation`)
+  rather than the audio thread ever touching GUI-side library/instance
+  state directly.
+
+## Automation
+
+Two independent binding mechanisms, deliberately never merged into one
+mechanism (see `plans/D.Automation.md` for the full design):
+
+- **Track-bound** (`parameters.rs` + `automation.rs`): a
+  `TrackKind::Automation` track's clip drives one or more `parameters::
+  Parameter`s (`Track::automation_targets`, every target getting the
+  same curve — picked in the two-column dialog its name button opens,
+  `ui/automation_targets_ui.rs`), each addressed uniformly through
+  `ParameterId::PluginParam(ParameterOwner, index)` — `ParameterOwner` names *what* it's on: this
+  DAW's own built-in Volume/Pan and Input gain/Input pan
+  (`ParameterOwner::TrackStrip`, indices in `parameters::strip` — folded onto this same `effects::EffectControl`-shaped addressing
+  in `plans/Y.DawNativeControlsAsClapPlugins.md`, rather than a pair of
+  dedicated `ParameterId` variants pointing at dedicated `TrackHandle`
+  atomics, which is how this used to work), a track's own instrument
+  slot, one of its own insert-effect-chain slots, or one of Master's own
+  — discoverable via `parameters::list_parameters` and resolved on the
+  audio thread by `audio::apply_track_automation`, one phase of
+  `mix_callback`. Several automation tracks targeting the same parameter *sum*,
+  then hard-clip — never last-write-wins. A **Linked Automation Track**
+  (`Track::linked_to`, a child of an Instrument, Samples or Bus track)
+  automates only its parent's own parameters: `track_hierarchy::
+  link_allows` is the one rule (reached through `target_allowed` for a
+  track that may be free), used by the targets dialog (which then
+  lists only the parent and has no "Add last tweaked"),
+  `Track::add_automation_target` (every target edit), a drop that links
+  and `check_invariants`. When a plugin goes (a replaced instrument, a
+  removed effect, a deleted track), every Automation track's targets on
+  it go too (`SlimphonicApp::plugin_removed`).
+- **The user's input wins over automation for the rest of the pass**
+  (`automation_override.rs`): once the user moves a parameter,
+  automation leaves it alone until the song wraps (at the loop range's
+  end, or the song end), Stop is pressed or playback starts again, even after they let go. Three input sources
+  latch it: (a) a DAW knob/slider edit — drag, scroll or typed value,
+  in the Mixer, a bundled plugin panel or the generic slider panel —
+  plus a VST3 editor's begin/performEdit (`EffectControl::
+  set_user_controlled` on both drag edges, `parameters::
+  apply_user_edit` on every change, which latches *before* writing the
+  value so an automation pass in between can't win); (b) a change in a
+  plugin's own native GUI, adopted by `poll_plugin_params` (latched
+  before its compare-exchange, `EffectControl::latched_for`); (c) a live CC or
+  pitch bend from a hardware controller (`TrackHandle::control_change`/
+  `pitch_bend`), which silences that track's clip-bound lane on the same
+  CC number (or pitch bend) — only clip-bound automation can collide
+  with it. Each latch stores one process-wide epoch
+  (`EffectControl::override_epoch`, `TrackHandle::controller_override`)
+  that the audio callback alone advances at a loop wrap, a Stop reset
+  and a fresh Play, so every override ends in O(1) without the audio
+  thread visiting a control. The Mixer's automation ring dims while its
+  knob is overridden.
+- **Plugin-side changes are caught, not lost** — a parameter moved inside a
+  plugin's own GUI is adopted on the GUI thread: `docs/plugin-hosting.md`,
+  "Parameter sync".
+- **Clip-bound** (`midi_clip::MidiAutomationLane`): a MIDI clip's own
+  automation (Pitch Bend / Mod Wheel / a specific CC number, picked from
+  the piano roll's own "Vel" pane once it isn't showing Velocity)
+  travels *with the clip* — clip-relative, resolved to raw MIDI CC/
+  pitch-bend messages (`instrument::Instrument::control_change`/
+  `pitch_bend`, sent as a raw `CLAP_EVENT_MIDI` event by
+  `clap_host.rs`) sent alongside the clip's notes to whatever track
+  currently plays it. Never resolved through `ParameterId` — dragging
+  the clip to a different instrument track re-routes it for free,
+  since it was never bound to a specific track/plugin in the first
+  place.
+
+## Project file format (`project.rs`)
+
+A plain folder: `project.json` (everything except raw media) +
+`samples/` (WAVs the project uses, copied in on save if not already
+there, the files a plugin's state names included: `plugin_files.rs`) +
+`plugins/` (each plugin's saved state) + `midi/` (one real `.mid` file per
+MIDI clip, with a tempo and a time-signature meta event). A file a
+plugin's state names (a Drum Kit pad's sample) is mapped while the plugin
+saves or loads its state, LV2 `state:mapPath` style: a save
+(`ProjectFiles::saving`, around the whole `save_project`) copies a file
+from outside the project into `samples/` (`project::copy_into_samples`)
+and the state stores `samples/<name>`, relative, so the folder can move;
+an open (`ProjectFiles::opening`) turns a relative name back into the
+file in that folder; outside both (undo, presets) paths stay absolute. A
+missing file is a warning (`save_project`'s `Ok(Some(issues))`, the
+status line), never a failed save; its path is kept. A samples cleanup
+keeps them (`ProjectFiles::listing`, every plugin's state saved once
+just to list the files). The plugin reaches the mapping from inside its
+`clap.state` through this host's `com.slimphonic.state-paths` extension
+(`clap_abi::ClapHostStatePaths`, `clap_plugin_support::abstract_state_path`/
+`absolute_state_path`, "as is" without it): the bundled Drum Kit uses it.
+The Sampler needs none (its file is the host's `sample_path`, sent as raw
+PCM), and VST3 has no such mechanism. Positions are stored in engine beats
+(quarters), so a meter change never moves anything; the time signature is
+checked on load (`TimeSignature::is_supported`, else 4/4 with a warning).
+The loop range (`loop_range`, `null` without one; whether it is on isn't
+saved) is validated like one made on the ruler (`LoopRange::new`): one
+that isn't finite, starts before 0, ends at or before its start or is
+too short is dropped with a warning.
+The on-disk
+schema (`TrackData`, `MidiInstanceData`, `InstrumentData`, ...) is
+hand-written and explicitly field-mapped to/from the runtime session
+structs in `save_project`/`open_project` — not a `#[derive]` straight on
+`Track`/`MidiClip` — so the runtime shape can evolve independently of
+the on-disk one. No backward-compatibility obligation applies to this
+schema pre-1.0 (see the root `CLAUDE.md`, "Established conventions") — a field is
+required, not `#[serde(default)]`-guarded, unless there's a real reason
+for it to be optional. Each track saves its `id`, `parent_id` and
+`linked_to`, and every cross-reference (routes, automation targets,
+sidechain sources) names a track by id; an effect slot is still saved
+by its position in the chain. On load a track keeps its saved id unless
+this session already used it or another track in the file took it
+first (then it gets a fresh one and references follow through a map);
+a broken hierarchy or a routing loop is reported and repaired. A plugin,
+effect or instrument, is one `PluginData` (its `PluginSourceData`,
+tagged by `format`, the display name, the parameter values and a
+`state_path`): its `SavedPluginState` goes in `plugins/` as
+`track_<id>.clapstate`/`.vst3state` or `effect_<slot id>.…`, and on load a
+state the plugin takes wins over `params`, a refused one is a warning.
+
+## Session modules
+
+- `time_signature.rs` (the meter: engine beats are quarter notes everywhere,
+  and `quarters_per_bar(num, den)` = `num * 4 / den` is the one rule for a
+  bar's length, 6/8 = 3, 7/8 = 3.5, 2/2 = 4; `beat_unit_quarters` the beat
+  unit, `TimeSignature` both halves as one value
+  (`SlimphonicApp::time_sig`/`bar_beats`), `grid_lines` every timeline's bar,
+  beat-unit and snap lines; the grid, snapping (`span_edit::SnapGrid`, bars
+  always in it), loop, song length, bar snapping, clip and generator lengths,
+  metronome, `.mid` export and both plugin transports all go through it)
+- `loop_range.rs` (the song's loop range, a `PlacedClip` with no content,
+  `has_content_bounds` false, plus `RangeCreate` and the start position's pure
+  rules, `TransportStart`)
+- `clip_placement.rs` (the shared `Placement`/`PlacedClip` every placed clip
+  embeds, plus the pure trim/extend math)
+- `edit_history.rs` (the per-editor undo/redo history the piano roll,
+  automation editor and plugin editor windows share; `param_undo.rs` is the
+  plugin windows' parameter layer on it)
+- `plugin_files.rs` (`ProjectFiles`: the files a plugin's state names, copied
+  into the project on save and mapped back on open; see "Project file format")
+- `track_hierarchy.rs` (the track hierarchy from `Track::parent_id` alone:
+  depth/children/subtree, `check_invariants`, `repair`, the subtree-aware
+  block drag, and in `track_hierarchy/edits.rs` the drop slot under the
+  pointer and the drop/group/ungroup edits worked out before anything changes;
+  `TrackKind::accepts_child` is the kind rule)
+- `track_selection.rs` (the multi-selection by id)
+- `routing_graph.rs` (the routing loop check, the reroute a deleted Bus leaves
+  behind, and the routes a Group membership change leads to)
+- `load_safety.rs` (`LoadWarnings`/`load_guarded`, the two primitives every
+  foreign-content load path now uses — see the root `CLAUDE.md`, "Established conventions")
+- `midi.rs` (device I/O via `midir`, separate from `midi_file.rs`'s on-disk
+  `.mid` round-trip; its port lists leave out this process's own ports)
+- `midi_sync.rs` + `midi_sync/` (MIDI clock follow and send: the least-squares
+  tempo estimator and display hysteresis, the follow connection, the
+  audio-thread `ClockGenerator` that puts each 24-ppqn tick on its exact frame
+  into a wait-free ring (at a loop wrap a Song Position Pointer for the range
+  start and a Continue; SPP counts sixteenths, so a range start off that grid
+  resumes at the next sixteenth), and the sender thread that sends it when
+  that frame is heard; Ableton Link deliberately not offered, it needs the C++
+  library)
+- `settings.rs` (the on-disk app-settings file — last MIDI port, etc. —
+  separate from `project.rs`'s per-project one)

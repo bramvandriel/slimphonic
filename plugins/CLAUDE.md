@@ -1,0 +1,151 @@
+# Bundled plugins (`plugins/`)
+
+**`plugins/`** — one Cargo project per bundled CLAP plugin, all Rust
+(the host and plugins build against `crates/clap_abi`; the header-only
+CLAP SDK vendored unmodified in `third_party/clap` is the reference
+that crate was transcribed from, and nothing compiles against it),
+each building a `.clap` binary that's *committed to the repo*, not built as part of the main `cargo build` — see any one
+plugin's own `Cargo.toml` doc comment for that convention (rebuild
+into `X.clap.tmp` and `mv` it over `X.clap`, never `cp` onto it: a
+running app has the old one mmap'd and dies with SIGBUS):
+`slimphonic_compressor`, `_delay`, `_drumkit`, `_gate`, `_limiter`,
+`_luthier`, `_parametric_eq`, `_recorder`, `_reverb`, `_sampler`,
+`_saturation`, `_transient_shaper`, `_triadic_synth`, `_wummsgeber` (all effects except
+Drum Kit, Luthier, Sampler and Triadic Synth), and
+`_portable_gain` (an experimental effect that carries its own native
+`clap.gui` rather than using a Slimphonic-side panel — see `src/ui/CLAUDE.md`, "`src/ui/` beyond the five regions", for why it has no `_ui.rs` file unlike the
+others). `slimphonic_test_probe` is a test fixture, not a product: it
+records what a host sends it and the lifecycle calls it gets, asks for a restart on a param edge, sits outside every scan root and out of
+the install script. Every one builds on `crates/clap_plugin_support` for its
+CLAP plumbing, so its own `lib.rs` holds only its DSP, its parameter
+table and whatever extensions are its own.
+
+Rebuild one with `scripts/ritual.sh rebuild-clap <name>`; check one as
+its own project with `scripts/ritual.sh --plugin <name>`. Design history
+per plugin is in `docs/design-notes.md` (F. Parametric EQ, G. Sampler,
+I. Recorder, K. Reverb, N. Drum Kit, O. Dynamics, Q. Wummsgeber,
+R. Saturation, 20261011. Slim Transient Shaper); the Triadic Synth's is in
+its own `CLAUDE.md`, the Luthier's in `crates/physmod_core/CLAUDE.md`.
+
+## Events land on their own frame; `reset` restores the start-up state
+
+The host schedules every event sample-accurately (root `CLAUDE.md`,
+"Architecture"):
+
+- **The plugin side must honour that frame offset too, or notes drift.**
+  A plugin that applies all of a block's events at frame 0 starts and
+  stops every note up to one whole buffer early (10.7 ms at 512
+  frames/48 kHz, 21 ms at 1024), by a different amount per note:
+  audible jitter against the other tracks, note lengths that wobble,
+  and timing that changes with the Buffer setting. The Triadic Synth
+  did exactly this until 2026-09-27. The fix, and the pattern every
+  bundled instrument's `process` follows (Triadic Synth, Sampler,
+  Drum Kit, Luthier): walk the time-ordered input events and, before
+  applying each one, render the block from the last rendered frame up
+  to that event's `header.time` (clamped to the block); apply it; after
+  the last event, render the rest. Note-on, note-off, param changes
+  and MIDI all land on their own frame that way, at no extra cost, since
+  `render` works on any sub-slice of the block. Proof: the Triadic
+  Synth's `a_note_starts_on_its_own_frame` and `mid_block_events_match_
+  a_block_split_at_their_frames` (`plugins/slimphonic_triadic_synth/
+  src/plugin_tests.rs`); a new instrument needs the same two tests.
+  `reset` (which the host calls on every Stop) likewise returns an
+  instrument to its start-up state, so each Play sounds identical
+  (`reset_returns_to_the_start_up_state`).
+
+## 11. Hosting third-party CLAP plugins / real-time audio engine work (the bundled-plugin side)
+
+The host side of this section is in `src/clap_host/CLAUDE.md`.
+
+- **A new bundled Rust plugin starts from `crates/clap_plugin_support`,
+  not from a copy of another plugin's `lib.rs`.** `Instance<Shared,
+  AudioState>` is the object behind `plugin_data` (atomics in `Shared`,
+  DSP state in `AudioState`, reached only through `Instance::audio_of`
+  from the audio-thread callbacks; main-thread-only state such as a GUI
+  goes in a `MainThreadCell` inside `Shared`). `impl PluginParams for
+  Shared` plus a `ParamSpec` table gives the whole `clap.params`
+  (`Instance::params_ext()`) and, for a params-only state,
+  `Instance::f64_state_ext::<MAGIC, VERSION>()`.
+  `single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin)` writes
+  the descriptor, factory and `clap_entry`. Every callback it provides
+  already runs in `ffi_guard`; the plugin's own callbacks do the same
+  (`process` in `guarded_process`). Calls into the host go through its
+  null-safe helpers: `Instance::request_callback(plugin)` (fine from
+  `process`), `host_extension::<T>(host, CLAP_EXT_...)` (from `init` on;
+  cache the pointer there). A host `changed` that is `[main-thread]` (a
+  mini curve, voice info, note names) is sent from `on_main_thread`,
+  after `process` set a flag and asked for the callback once (the EQ's
+  `mini_curve.rs`). Before this crate every plugin
+  carried its own copy of all of it, and one (Luthier) had no panic
+  guards at all.
+- **A bundled plugin hands data to `process()` through `rt_handoff::
+  Mailbox`, never by mutating shared state from a main-thread
+  callback.** A sample load, a pad load or a state load builds the new
+  value on the main thread, offers it, and `process()` takes it at the
+  start of a block and retires the old one for the main thread to free;
+  a main-thread callback writing into state `process()` reads is a data
+  race the host no longer serializes away.
+- **The host warms every plugin up, so a plugin's `reset` must restore
+  its start-up state.** After each activation or reactivation, before
+  the audio thread can process the instance, the host renders one
+  silent block with no events and a stopped transport on an audio-role
+  thread, then calls `reset` (VST3: `setProcessing(false)`/`(true)`);
+  see `ClapPluginCore::warm_up`/`Vst3Core::warm_up`. Lazy first-block
+  allocations then happen off the audio thread. The block runs with the
+  default params, so anything `reset` leaves alone carries into the
+  first real block: Wummsgeber's `reset` didn't reset its gain smoother,
+  and its first real block started ducked. A bundled plugin's `reset`
+  puts back everything `activate` sets up (smoothers, envelopes,
+
+## 15. DSP gain-staging and smoothing gotchas that read as "distortion"
+
+Two more real, user-reported "it sounds bad" issues this session, both
+in a plugin's own signal path rather than the GUI layer above.
+
+- **An exponential one-pole smoother's per-sample step is
+  *proportional to how far the target just moved*.** That's correct
+  for continuous small nudges (a Free-mode ms knob being dragged), but
+  a discrete, large jump (a Sync-mode division snapping between whole
+  musical ratios) produces a much faster *initial* slew than intended
+  — and if that smoothed value doubles as a delay line's own
+  instantaneous read-playback-speed, an uncapped jump is audible as a
+  sharp pitch-shift "zip," not a click. Fix: a rate-limited tick
+  variant that clamps the *absolute* per-sample step
+  (`current += step.clamp(-max_step, max_step)`) regardless of how far
+  the target moved — a bigger jump just takes proportionally longer to
+  settle, instead of slewing faster.
+- **`tanh`-based soft-clip saturation needs makeup gain divided by the
+  *pre-gain*, not by `tanh(pre_gain)`.** `tanh(x) ≈ x` for small `x`,
+  so pre-gaining a typically-quiet signal before `tanh()` boosts it by
+  nearly the *full* pre-gain factor before any real nonlinearity even
+  engages — this is the actual mechanism behind a Drive knob making
+  everything louder instead of warmer. Confirmed via researching
+  standard saturator design (not guessed): divide the saturated output
+  by `pre_gain` itself. Dividing by `tanh(pre_gain)` instead (an
+  earlier, reverted attempt) is *unsafe* — `tanh(pre_gain) < pre_gain`
+  always, so that divisor is smaller, and can push output back over
+  unity; `1/pre_gain` is the strictly safer bound.
+- **Any instantaneous, discontinuous gain jump inside a plugin's own
+  process path — not just a UI-exposed knob — needs smoothing across
+  the transition, or it aliases into audible high-frequency harmonics
+  and ticks.** Wummsgeber's per-cycle volume envelope applying a sudden
+  gain drop raw, sample-to-sample, was exactly this: correct in
+  average/RMS terms, but the sharp discontinuity itself is a broadband
+  click. The general fix is the same in spirit as the time-smoother
+  point above — smooth the *applied* gain value itself (not just the
+  knob that sets its target), so the signal the plugin actually
+  multiplies by never has a same-sample step discontinuity.
+
+## 18. Rebuilding a plugin the host may have loaded
+
+Never write a new `.clap` over the old file in place (`cp new.so X.clap`):
+a running Slimphonic (or any host) has `X.clap`
+`dlopen`ed, i.e. memory-mapped, and truncating or rewriting that file
+under it makes the next page fault on the old code a SIGBUS — it
+happened for real, the app died two seconds after a worktree rebuilt
+`luthier.clap` while Bram played it. Write beside it and rename over it:
+`cp target/release/libX.so X.clap.tmp && mv X.clap.tmp X.clap`. The
+rename swaps the directory entry; the running process keeps the old
+inode and picks up the new binary on its next launch. Every plugin's
+documented rebuild command and `tools/install_clap_plugins.sh` do it
+this way.

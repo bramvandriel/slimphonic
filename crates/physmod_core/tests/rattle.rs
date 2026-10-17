@@ -266,7 +266,7 @@ fn strikes(inst: &Instrument) -> u32 {
         .sum()
 }
 
-/// CLAUDE.md's instrument rule with the cabinet busy: an event lands on
+/// `plugins/CLAUDE.md`'s instrument rule with the cabinet busy: an event lands on
 /// its own frame, so a block with mid-block events renders exactly as
 /// the same block split at those frames.
 #[test]

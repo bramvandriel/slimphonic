@@ -1,0 +1,129 @@
+# Slim Triadic Synth
+
+Its oscillators and the one waveform list are `crates/chaos_osc`
+(`crates/chaos_osc/CLAUDE.md`); the panel is `src/ui/triadic_synth_ui.rs`;
+its presets are `assets/presets/` (see `docs/design-notes.md`, "20260922.
+Preset management"). The design, from its record (plan A and later):
+
+- **A. Additive/Triadic Synth overhaul** — the bundled synth became a
+  real 3-oscillator instrument: per-osc unison, FM/AM/RM cross-mod, a
+  filter, one LFO. The filter's own envelope was later dropped for a
+  per-voice cutoff fade-in/fade-out (a time and a bipolar amount each,
+  swept geometrically in Hz). Written in C at first; ported to Rust on
+  `crates/clap_plugin_support` on 2026-09-26, bit-identical output
+  (`clap_host/bench.rs`'s `ab_triadic_synth`, which compares any old
+  build against the current one). Since then its events land on their
+  own frame (the block renders up to each one) and `reset` restores the
+  start-up state, like every other bundled instrument. Unison reworked
+  2026-10-11 after an A/B with Vital: up to 7 voices, random start
+  phases per note (seeded, reset by `reset`), a detune that bunches
+  toward the centre (`dsp::unison_voice`, Vital's curve, close to the
+  JP-8000's), detuned voices at +/- Width on alternating sides, defaults
+  40 cents and Width 100 (Vital's); a modulated stack gives every voice
+  its own detuned modulator(s), so FM/AM stay harmonic, and a stacked
+  source modulates as its one-voice self. One voice is bit-identical to
+  before; `unison_diag.rs` holds the by-hand measurements. Since
+  2026-10-16 (Bram, a listening build; no backward compatibility, the
+  factory presets to be regenerated): unison is Osc 3's alone (Osc 1 and
+  2's unison params are gone, ids renumbered), every oscillator has a
+  Freedom param, and the Waveform values index `chaos_osc::waveform`'s
+  one list (T5, Bram's picks and order): Sine, Triangle, Block, Saw (the
+  default), Saw-Block on all three, then on Osc 1 and 2 Rössler, Duffing,
+  Lorenz, Hénon, Logistic and Noise last (Chua and the Standard map were
+  dropped). A chaos generator is one per voice, X left and Y right, Pan a
+  balance, feeding cross-mod with its mid; Freedom is its tuned-to-free
+  blend, and a basic waveform's skew (0 bit-identical). FM into a chaos
+  target is pitch-neutral (Bram): the exponential bend, which averages
+  sharp (+33 cents at Amount 0.2, +200 at 0.5 under a sine), is divided
+  by I0(c·ln 2), its exact mean under a full-scale sine, then by what two
+  20 ms one-poles measure is left (any other modulator, DC included), so
+  the average pitch stays within ±5 cents of the note at any Amount
+  (`fm_into_a_chaos_target_keeps_the_note_s_pitch`, measured within 1.5).
+  The plugin's source is `params.rs` (ids, `PARAM_SPECS`, what a Waveform
+  value plays, what a Filter Type value selects), `comb.rs` (the combs),
+  `voice.rs` (note-on/off, stealing, the chaos lifecycle),
+  `render.rs` (`BlockSettings` once per block, then per voice
+  `Voice::render` over `oscillators`, which hands each to
+  `chaos_osc_sample` or `basic_osc_sample`) and `lib.rs` (the audio
+  state, the CLAP glue). The factory presets were remade for this synth on
+  2026-10-16 (see "20260922. Preset management"). The panel (C3): per
+  oscillator a display block as tall as the Unison column, the same
+  geometry in all three panes (`osc_block_side`, measured): a flat black
+  scope screen, the Waveform as a stepped pill scrollbar under it (11
+  entries on Osc 1 and 2, five on Osc 3; hover names the entry under the
+  pointer; a double-click resets it to Saw) and Freedom/skew as a
+  continuous one on its right (0 at the bottom, a double-click resets to
+  0); the waveform buttons, the combo and the Freedom knob are gone.
+  A chaos generator is drawn live (`triadic_synth_ui/scope.rs`'s
+  `ChaosScope`): the panel runs its own `chaos_osc` generator at A3 and
+  48 kHz, slowed to 3 cycles a second, every third sample into a
+  288-point phosphor ring (about four cycles) drawn as segments that fade
+  with age; it advances only while drawn in the focused editor window (by
+  wall time, at most 0.1 s a step) and asks for frames at about 30 fps
+  only then (Bram: an editor is an immediate viewport, so its repaints
+  are the whole app's); unfocused it holds its last frame. The panes'
+  shared sizes are measured once per panel (`panel_layout`). A basic waveform
+  is one still cycle with its skew, Noise a still stretch with its slope
+  (the bar reads "Slope" for Noise: white, pink at 50 %, brown at 100 %,
+  in the synth as on the screen).
+  Measured (release, power-saver): the open, focused panel 0.38-0.40 ms a
+  frame with two chaos displays, 0.33 with none (`bench_triadic_panel_frame`).
+  The combs (2026-10-17, `plans/20261017.TriadicComb.md`, Bram: a comb
+  that cleans up chaos): Filter Type 4-7 are C1 (positive feedback over a
+  period: every harmonic), C1 twice, C2 (negative feedback over half a
+  period: the odd harmonics) and C2 twice, one stepped param since only
+  one filter runs at a time; the panel's C1 and C2 buttons sit after
+  Off/LP/HP/BP and each cycles off, once (lit as selected), twice (bright,
+  almost white, a dark label; `widgets::control_cycle_pill`, `PillLit`).
+  `comb.rs`: per voice and channel a 10 Hz DC block, the input times
+  (1 − g), the read through a 4-point Lagrange interpolator and the
+  linear-phase damping FIR [a, 1 − 2a, a] (one sample, subtracted), a soft
+  clip (transparent to 4, never past 8), lines preallocated at `activate`
+  (`CombLines`, 2 MiB at 48 kHz); the delay follows the note times the
+  first oscillator heard (its Coarse and Fine) with bend and vibrato,
+  never what a chaos generator or FM does, slewed 3 ms; a loop under 3
+  samples is a whole (C1) or odd (C2) multiple. Resonance is the decay:
+  60 dB in N = 2·350^(R/100) periods, capped at 4 s, g ≤ 0.995, the
+  damping's loss at the fundamental made up so T60 is exact (measured
+  within 0.4 %, -6 % where the ceiling bites). Filter Mix (new, 0-100 %,
+  100) is dry to filtered for every type; LP/HP/BP at 100 are bit for bit
+  what they were. On a comb the filter's Fade In/Out move that blend
+  instead of the cutoff (`dsp::MixFade`): an offset of semitones/48 on the
+  Mix, left drier, so Fade In -48 starts the note dry (a crisp attack)
+  while the comb builds up, Fade Out -48 lets the unfiltered sound back in
+  on release, +48 under a Mix below 100 lets the comb ring the release
+  out; linear in time. After the comb, the LP as in LP mode (Cutoff,
+  Keytrack, LFO), Q fixed at 0.707 since Resonance is the comb's. A switch
+  to or from a comb fades the old filter out and the new one in (5 ms
+  each on an S-curve, the new one settling 2 ms unheard first), once to
+  twice crossfades over 10 ms with the second comb joining warm (its line
+  a copy of the first's), a cold comb's input fades in over 5 ms, and
+  Filter Mix slews through two 5 ms one-poles: no click
+  (`comb_changes_do_not_click`, a curvature detector that does see a
+  0.01 step). Measured: in tune within 2 cents for harmonics 1-8 from C1
+  to C7 below a third of the rate at 44.1/48/96 kHz (worst 1.98), 3 above
+  (C7's 8th at 44.1 kHz, the interpolator's phase near Nyquist); C2's even
+  harmonics at least 20 dB down below a quarter of the rate from R 50
+  (15 dB at C7's 6th, 12.5 kHz); on every chaos generator at Freedom 1 the
+  harmonics rise over the rest by 18-36 dB at R 75 once, 37-64 twice; a
+  saw passes C1 within 0.5 dB. Cost (power-saver, 16 voices, 256 frames):
+  a saw through C1 or C2 about 395 µs against 296 through LP, 448 twice
+  (`bench_triadic_synth_voices`); every non-comb `ab_triadic_synth`
+  scenario 0 differing samples against the build before.
+  Per-frame work is done per frame, not per voice-frame: the vibrato and
+  filter-LFO ratios fill buffers beside the LFO's, both SVF channels
+  share one coefficient set, and a landed cutoff fade is evaluated once a
+  block; bit-identical to before. `bench_triadic_synth_voices` prices 16
+  voices from C3 and C6 (and note-on bursts) against a baseline: the
+  heaviest basic patch (Osc 3 unison 7 fed by stacked FM, all skewed)
+  is about 36 % of a 256-frame block in power-saver. Voices (review
+  T4, Bram: a Voices param, no per-voice cost budget): a "Voices" param
+  (1-16, default 16, the panel's "max voices" knob under the LFO) caps
+  how many sound; a note past it steals the quietest released voice,
+  else the oldest held one, and the stolen voice fades out over 3 ms
+  (`STEAL_FADE_SECS`) in its own slot (32 slots for 16 voices) while
+  the new note starts on its frame, so a steal never clicks; lowering
+  Voices fades the excess out the same way. A key struck again while
+  its note is held fades that note (one held voice per key; note-off is
+  by key), a released one rings on. `clap.voice-info` reports Voices of
+  16 and calls `changed` from `on_main_thread` when it moves.

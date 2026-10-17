@@ -1,0 +1,149 @@
+# Crates (`crates/`)
+
+The `app_*.rs` split above and the five UI regions below cover the
+session-model/GUI core, but a lot of this codebase's own weight lives
+in two directories neither section names: `crates/` (shared DSP and
+plugin plumbing, 29 of them) and `plugins/` (the bundled CLAP plugins
+themselves, 16 of them). Both follow the same convention — small, focused, one concern
+per crate/plugin, not one big shared DSP or plugin-template blob — so
+"where's the compressor's gain-reduction math" and "where's the
+compressor's own CLAP plumbing" are two different, smaller places to
+look, not one large file.
+
+**`crates/`** — pure DSP/data (plus the CLAP ABI and the plugin-side
+plumbing on top of it), no `egui`, each independently `cargo test`-able:
+- `alloc_counter` — test-only (a dev-dependency of the app and the
+  bundled plugins): the counting `#[global_allocator]` (allocations,
+  frees and reallocs, per thread) that lets a test prove a hot path
+  neither allocates nor frees; never linked into a real build.
+- `audio_decode` — `AudioFileDecoder` (packet-at-a-time decode, as
+  stereo or as decoded), `decode_audio_file` (whole file, stereo) and
+  `decode_mono_or_stereo` (keeps mono mono; the Sampler's and Drum Kit's
+  sample loads), with the foreign-input rules written once: a truncated
+  tail keeps what decoded, a bad packet is skipped, no audio is an error.
+- `biquad` — RBJ-cookbook filters (the Parametric EQ's own core, plus
+  every other plugin's Tone/DC-block stage). `eq_curve_db` is the one
+  summed EQ response (each band's sections built once, then evaluated
+  per point; equal bit for bit to summing `eq_band_response_db`): the
+  EQ panel's curve and the EQ plugin's mini curve both call it.
+- `chaos_osc` — the Triadic Synth's chaos oscillators and the one
+  waveform list; see `crates/chaos_osc/CLAUDE.md`.
+- `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
+  both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
+  CLAP plugin build against — one shared, byte-for-byte-correct
+  source of truth for the wire format, not copied per plugin.
+- `clap_plugin_support` — what every bundled Rust plugin builds on,
+  one layer above `clap_abi`: `Instance<Shared, AudioState>` (the
+  object behind `plugin_data`, with the one `Sync` argument for the
+  shared/audio split), `MainThreadCell` for main-thread-only state,
+  `ParamSpec` + `PluginParams` (a whole `clap.params` from one
+  description per parameter), the magic/version/f64-per-param state
+  format, the stream and C-string helpers, the null-safe host calls
+  (`request_callback`/`Instance::request_callback`, `host_extension`,
+  `abstract_state_path`/`absolute_state_path` for a state that names
+  files),
+  and `single_plugin_entry!` (descriptor, factory, `clap_entry`), all
+  inside `clap_abi::ffi_guard`. See `StyleGuideAndTips.md` section 11.
+- `clap_test_host` — test-only (a dev-dependency of the bundled
+  plugins and the app): a minimal in-process CLAP host that drives a
+  plugin through its real C ABI, plus the shared concurrency test
+  (`process` on one thread while another saves/loads state and reads
+  params and latency). It offers `clap.voice-info` and
+  `clap.mini-curve-display/3` host side, counting their `changed` calls
+  (and any made off the main thread). The Rust plugins run it in-crate; the app's
+  `clap_host/concurrency_tests.rs` runs it on every committed `.clap`
+  as the host loads it.
+- `compressor` / `dynamics_core` — `compressor` is an older, small
+  bus-compressor core; `dynamics_core` is the newer shared core behind
+  the three real Dynamics plugins (Gate, Compressor, Limiter) — check
+  which one a given plugin actually depends on before assuming.
+- `crossover` — the Linkwitz-Riley 4th-order two-band split
+  (`Lr4Crossover`, `StereoLr4` for a pair sharing one frequency; 0.006 dB
+  flat when the bands are summed, retunable mid-stream with its state
+  kept). Only the Transient Shaper uses it so far; anything that wants to
+  process two bands separately and sum them without a seam should.
+- `curve` — the free-draw point+tension curve model automation and the
+  Wummsgeber envelope shape are both built from.
+- `delay_line` — the circular-buffer/fractional-delay primitive behind
+  the Delay plugin's own taps *and* the Reverb's FDN tank.
+- `dither` — TPDF dither, used by the Limiter's optional Dither toggle.
+- `envelope` — the one AHDSR amplitude envelope (`Envelope`,
+  `AdsrParams`, the tension curve `envelope_curve`) every bundled
+  instrument plays: the Triadic Synth directly, the Sampler and Drum Kit
+  through `resampling`'s voices (which re-export it); the Sampler's
+  drawn curve (`ui/widgets/waveform.rs`'s `envelope_curve_points`) mirrors it. A
+  note-off before Sustain releases to the lower of the release curve
+  and the curve the held note would have followed, so a tap never rings
+  longer or louder than holding the key. A new instrument uses this.
+- `fft` — hand-rolled radix-2 FFT (the Parametric EQ's spectrum analyzer,
+  the Recorder's spectrogram view).
+- `idf` / `sfz` — importers for two third-party drum-kit/instrument
+  formats (MusE `.idf`, SFZ) the Drum Kit importer reads.
+- `mix_law` — the one shared dry/wet mixing curve.
+- `physmod_core` — the Luthier's physical-modelling string DSP and its
+  parameter table (`physmod_core::params`), its canvas geometry
+  (`physmod_core::canvas`: the cabinet outlines in Size units, bridge
+  points, hole layouts, polar mic placement with the inside / close /
+  far distance travel, signed distance to the outline) and its mics
+  (`mics.rs`: one or two, each mode heard by its nearness to the mic).
+  The app links it too, so the Luthier panel's canvas draws the same
+  geometry and ids the plugin computes with. Also here: the Harp body
+  template (Shape 4, `bridge.rs`/`body`), the mechanics layer's own mic
+  send, the damper's pad relief, strings 2-3 stored as offsets from the
+  main row, phantom partials and the tension-modulation glide (the
+  string engine); the residual FIR is a partitioned FFT convolution
+  (`residual.rs`, on `crates/fft`).
+- `resampling` — pitch-ratio/playback-rate core behind the Sampler's
+  own voice architecture.
+- `rt_handoff` — wait-free handoff to the audio thread with no
+  allocation or deallocation there: `Mailbox<T>` (owned values in, the
+  replaced ones handed back to be freed elsewhere), `SpscRing` (the
+  `f32` sample ring the input capture and preview streams use) and
+  `BoundedMpsc<T: Copy, N>` (pushes from any thread, a full queue drops
+  and counts; `plugin_log.rs`'s queue is built on it).
+- `sample_asset` — `SampleAsset` plus its non-destructive edit list
+  (trim/gain/fade/loop-points) — what the Sampler/Recorder/wave editor
+  UI all actually edit.
+- `transient_core` — the Transient Shaper's DSP (`TransientShaper`,
+  `ShaperParams`, the pieces in `blocks`). The input is split by
+  `crossover`; each band's mono level is a one-pole RMS read every `HOP`
+  (8) samples in dB, and two follower pairs on that log level give an
+  attack (fast over slow) and a sustain (a held peak over a tracking
+  level), both dB differences, so the result does not depend on how loud
+  the input is. A 1 dB deadband absorbs bass ripple and a floor fades
+  the shaping out below about -85 dB; Detail bends the attack rise (small
+  hits count for more, bounded slope at zero); two Curve knobs bend the
+  attack and sustain gains inside their caps (`bend`). The gain goes to
+  the bands as a per-hop linear ramp, applied to bands delayed by a fixed
+  1.5 ms lookahead (`clap.latency`), so a boost lands on the peak and a cut
+  catches the leading edge; Link subtracts a 300 ms average of the applied
+  gain so loudness stays near unity. `set_params` recomputes per field
+  (`per_field_param_changes_match_full_recomputation`). `drum_punch` is
+  the one-knob mapping over the same engine (`DrumPunch`, 0.5 neutral,
+  fixed drum settings): the Drum Kit's bus "Transients" knob, after
+  Glue and before Warmth, with its 72-sample latency reported.
+- `warmth` — the one-knob, level-matched Warmth stage (the Drum Kit's
+  bus; meant for any synth that wants one): biased-tanh saturation
+  normalized to unity small-signal gain, a blended treble shelf, ADAA
+  on the nonlinear residual only, and a slow, stereo-linked,
+  loudness-weighted level follower (no pumping: dry and wet energies
+  decay together between hits), so the knob stays within 1 dB of the
+  dry loudness on pink noise and drums. Amount 0 is a bit-identical
+  bypass. To reuse it: own a `warmth::Warmth` in the plugin's audio
+  state, `set_sample_rate` at activate, `reset` in `reset`, and call
+  `process_stereo`/`process_mono(.., amount 0..1)` once per block (it
+  smooths the amount itself); draw the param with `ui/widgets/`'s
+  `warmth_knob` (label, 0-100 % of the control's range, hover help).
+- `xorshift` — the one public seeded RNG (`XorShift64Star`, a zero seed
+  replaced), for anything a test must pin or a randomize button needs;
+  `physmod_core` and `dither` still carry private ones.
+- `wav_writer` — float WAV output: `write_wav_f32` (one shot) and
+  `WavFile`, the crash-safe streaming writer (header re-flushed
+  periodically) the take writer and the Recorder plugin record through.
+- `waveshaping` — the Saturation plugin's own ADAA/oversampled curve
+  library (hard clip, soft clip, tanh, tube, diode, bitcrusher,
+  custom-curve).
+- `wummsgeber_core` — the Wummsgeber ducker/shaper's own DSP, shared
+  the same "core crate + thin CLAP wrapper" shape as `dynamics_core`.
+
+DSP gain-staging and smoothing gotchas: `plugins/CLAUDE.md`, section 15.

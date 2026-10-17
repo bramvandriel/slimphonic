@@ -235,7 +235,8 @@ Check every comment against three questions:
    matches this codebase's own dominant, pre-existing convention and
    isn't itself a defect. It *is* a defect when a comment is long
    because it restates something a nearby comment (or the project's own
-   `StyleGuideAndTips.md`) already says, or narrates the debugging
+   `StyleGuideAndTips.md` sections, now in the area `CLAUDE.md` files)
+   already says, or narrates the debugging
    process rather than stating the invariant. A concrete smell to check
    for: the same justification phrase appearing twice within a few
    dozen lines — once at a constant's own declaration and again at its
@@ -526,7 +527,8 @@ nothing here":
   boundary (the `dlopen` call itself, symbol resolution, the ABI structs
   in `crates/clap_abi`/`crates/vst3_abi`) as real, security-relevant code
   worth the same FFI scrutiny section 11 of `StyleGuideAndTips.md`
-  already asks for — a wrong-vtable-slot bug in the ABI layer is a
+  (now in `src/clap_host/CLAUDE.md`; VST3's section 12 in
+  `src/vst3_host/CLAUDE.md`) already asks for — a wrong-vtable-slot bug in the ABI layer is a
   memory-safety bug regardless of whether the loaded plugin is trusted,
   because it's *this host's own* code reading memory at the wrong offset,
   not the plugin's.
@@ -537,6 +539,6 @@ reaches a `panic!`/unwrap/array-index-without-bounds-check versus a
 handled `Result`/clean error message — and for the plugin-ABI case
 specifically, whether a struct layout was transcribed from the real
 spec header (never recalled from memory; see `StyleGuideAndTips.md`
-section 11's own opening rule) and whether it's been checked against a
+section 11's own opening rule, in `src/clap_host/CLAUDE.md`) and whether it's been checked against a
 real, independently-built plugin binary, not just a synthetic test
 fixture (section 12's own precedent).

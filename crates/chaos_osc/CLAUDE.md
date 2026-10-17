@@ -1,0 +1,63 @@
+# `chaos_osc`
+
+- `chaos_osc` — the Triadic Synth's chaos oscillators (`AnyChaos`, by
+  value, no allocation; five since Bram's picks: Rössler, Duffing, Lorenz,
+  Hénon, Logistic) and its one waveform list, `waveform::WAVEFORMS`: each
+  entry's `OscWave` (`Basic(BasicWave)` or `Chaos(Kind)`) and name, in
+  Bram's order (Sine, Triangle, Block, Saw, Saw-Block, the five
+  generators, Noise); its `Family` names the Freedom control ("Skew",
+  "Freedom", "Slope") and says which oscillators reach it (the basic five
+  every one, the rest Osc 1 and 2; the five come first, checked at compile
+  time, so a Waveform value is the same index everywhere). The plugin's
+  params and dispatch and the panel's scrollbar, hover and display all
+  read it (`waveforms`, `names`, `waveform_at`, `DEFAULT_WAVE`), and
+  `Kind::ALL`/`Kind::name` derive from it: never list waveforms anywhere
+  else. Calibration is `prepare()`'s alone: it returns
+  the `&'static Calibrations` every `AnyChaos::new` needs, so no
+  generator can calibrate where it is made (the Triadic Synth calls it in
+  `activate`; the panel's scope on first use; about 135 ms, power-saver).
+  It also stores each generator's starts on its attractor: 256 points
+  spread over a flow's 2000-orbit calibration run (7.38 orbits apart), 256
+  map states each with the 16-point table its iterates filled, and
+  Duffing's 32 per drive level at nine levels over the freedom range (four
+  runs from random points, each settled 48 cycles). A note starts from a
+  seed-chosen one (Duffing's at the level nearest its freedom, so
+  `AnyChaos::new` takes the freedom), nudged by 1e-6, a map at a random
+  point of its cycle: every note differs (Bram), is tuned from its first
+  cycle (the first three cycles read as any later three,
+  `every_generator_is_tuned_from_its_first_cycles`) and costs about
+  0.1 µs (`examples/new_cost.rs`; the per-note Duffing settle it replaced
+  cost 77 µs alone, 22 in a chord). Also the six basic waveforms
+  (`basic::BasicWave`) with their skew (`basic.rs`, `waveform_sample`,
+  `Skew` for an oscillator's block);
+  their phase wraps use a truncating floor, not `%` (an `fmod` call),
+  and give the same bits (tested against the `%` version). Noise's
+  freedom is its spectral slope, 1/f^(2m) in power (`NoiseSlope`: white
+  at 0, bit for bit the old noise; pink at 0.5; brown at 1): first-order
+  shelves two octaves apart from 20 Hz up to the sample rate (six at
+  48 kHz), each zero at its pole times 4^m, behind a 5 Hz DC block,
+  levelled to the white noise's loudness (Bram: white, pink and brown
+  equally loud) by its K-weighted level (`loudness::KWeighting`, ITU-R
+  BS.1770's weighting, chosen over A, which discounts bass far more than
+  the ear does at playing level, and 468, made for hiss), integrated when
+  m or the rate changes; measured within 0.06 dB/octave of the target and
+  0.1 dB of white's K-weighted level (44.1-96 kHz; pink's RMS is then
+  2.6 dB above white's, brown's 9), about 1.3 skewed saws' CPU (nothing
+  at m = 0). It needs a `NoiseState` per stream, so an oscillator's block
+  settings are a `Shape` (skew plus slope), the one code the synth and
+  the panel's noise display both play. The crate's top doc comment is
+  the one place for each generator's equations, tuning, Freedom law (with
+  numbers), level, starts, step sizes and escape guards. In short: the
+  flows (Rössler, Lorenz) are tuned by phase-time integration (the
+  model advanced each sample by the time its rotation plane needs to turn
+  2π·f0/fs, the leftover angle fed back; no section PLL), Freedom blending
+  their speed toward the calibrated mean (its factor refreshed every 4
+  samples) and their output toward raw X/Y; the maps (Hénon, logistic)
+  are 16-point per-cycle breakpoint waves, fresh iterates
+  replacing points faster as Freedom rises; Duffing is not a flow but
+  driven at the note, Freedom raising the drive. A non-finite Freedom is
+  ignored; an escape guard reseeds from a stored start and crossfades
+  over 2 ms. All tuned within a cent at Freedom 0 up to 1760 Hz (tests);
+  `examples/cpu.rs` and `examples/wildness.rs` measure cost and
+  wildness. The app links it too (built optimized in dev): the Triadic
+  Synth panel's scopes animate the same generators.
