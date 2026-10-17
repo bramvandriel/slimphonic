@@ -109,7 +109,7 @@ impl SlimphonicApp {
         }
     }
 
-    /// Space in a piano roll or a generator window: pause the song if it
+    /// Space in a piano roll or a generator window: stop the song if it
     /// plays (or counts in); else play it from the loop range's start when
     /// there is one, looping it (Bram: "it will then play the selected
     /// piece"), or from this clip's first placement on its resolved track.
@@ -147,7 +147,7 @@ impl SlimphonicApp {
         self.play_song_from(on_resolved.unwrap_or(first));
     }
 
-    /// Space in an automation clip editor: pause the song if it plays, else
+    /// Space in an automation clip editor: stop the song if it plays, else
     /// play it from the loop range's start when there is one, else from the
     /// clip's earliest placement on any track, or from the song's start
     /// when it isn't placed.
@@ -162,12 +162,12 @@ impl SlimphonicApp {
         self.play_song_from(start_beat);
     }
 
-    /// The Space-in-an-editor pause half: pauses the song if it plays or
+    /// The Space-in-an-editor stop half: the Stop button if the song plays or
     /// counts in, and says whether it did.
     fn stop_song_if_playing(&mut self) -> bool {
         let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
         if self.playing || counting_in {
-            self.toggle_playback();
+            self.stop_all();
             return true;
         }
         false
@@ -467,30 +467,25 @@ mod editor_space_tests {
         from
     }
 
-    /// Space while playing pauses where the song is; the start position
-    /// stays. Leaves the transport stopped.
-    fn space_pauses(
+    /// Space while playing is the Stop button: the playhead goes back to the
+    /// start position, which stays. Leaves the transport stopped.
+    fn space_stops(
         app: &mut SlimphonicApp,
         driver: &FakeDriver,
         space: impl Fn(&mut SlimphonicApp),
     ) {
         let start_position = app.transport_start.start_beat;
         assert!(driver.pump(256));
-        let before = engine_playhead(app);
         space(app);
-        assert!(!app.playing, "Space pauses");
+        assert!(!app.playing, "Space stops");
         assert!(driver.pump(256));
-        let after = engine_playhead(app);
-        assert!(
-            (after - before).abs() < 1e-3,
-            "paused where it was: {after} vs {before}"
-        );
+        assert_eq!(engine_playhead(app), start_position, "back at the start");
         assert_eq!(app.transport_start.start_beat, start_position);
     }
 
     /// Checks one editor's Space for a placed clip: with a range, stopped,
     /// it plays from the range start (the start position untouched);
-    /// playing, it pauses; without a range it plays from `placed_at`.
+    /// playing, it stops; without a range it plays from `placed_at`.
     fn check_placed(
         app: &mut SlimphonicApp,
         driver: &FakeDriver,
@@ -508,10 +503,10 @@ mod editor_space_tests {
             app.transport_start.start_beat, 2.0,
             "the start position stays"
         );
-        space_pauses(app, driver, space);
-        // Paused inside the range: Space plays it from its start again.
+        space_stops(app, driver, space);
+        // Stopped: Space plays it from its start again.
         assert_eq!(space_plays_from(app, driver, space), 16.0);
-        space_pauses(app, driver, space);
+        space_stops(app, driver, space);
 
         app.song_loop.range = None;
         assert_eq!(
@@ -519,7 +514,7 @@ mod editor_space_tests {
             placed_at,
             "today's seek"
         );
-        space_pauses(app, driver, space);
+        space_stops(app, driver, space);
     }
 
     /// The piano roll: a clip placed on two tracks plays from its first
@@ -572,7 +567,7 @@ mod editor_space_tests {
         app.click_ruler_at(3.0);
         let space = |app: &mut SlimphonicApp| app.toggle_song_from_automation_clip(unplaced);
         assert_eq!(space_plays_from(&mut app, &driver, space), 0.0);
-        space_pauses(&mut app, &driver, space);
+        space_stops(&mut app, &driver, space);
         set_range(&mut app, 16.0, 24.0);
         assert_eq!(space_plays_from(&mut app, &driver, space), 16.0);
     }

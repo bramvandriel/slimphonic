@@ -736,7 +736,8 @@ Letters are chronological. **Done** (`plans/done/`):
   testing, press classification, resize and move run on, generalised by
   `has_content_bounds`; only creation is its own. The editors' Space
   (piano roll, generator, automation clip editor) plays from the range
-  start when there is one, the start position untouched; the piano roll
+  start when there is one, the start position untouched, and stop the song
+  (the Stop button) while it plays; the piano roll
   draws the song playhead mapped into the clip (`app_midi::
   song_to_content_beat`). Colour: derived from the palette's `playhead`
   (`theme::loop_range_colors`: edges in it, band 30 %, lane tint 7 %).

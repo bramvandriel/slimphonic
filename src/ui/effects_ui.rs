@@ -3257,7 +3257,7 @@ impl SlimphonicApp {
             }
         }
         if space_toggled {
-            self.toggle_playback();
+            self.toggle_playback_by_space();
         }
         // Deferred like `main.rs`'s `sample_reloads_needed`: needs
         // `&mut self` beyond `self.tracks`, which the loop above still

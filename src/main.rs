@@ -2002,7 +2002,7 @@ impl eframe::App for SlimphonicApp {
         }
         // Space in an effect editor reaches the transport too.
         if effects_space_toggled {
-            self.toggle_playback();
+            self.toggle_playback_by_space();
         }
 
         // Push per-track state into the audio-shared handles once per frame.

@@ -100,7 +100,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `app_transport.rs`'s own, separate main transport. Also the
   editors' Space (piano roll and generator window, `toggle_song_from_
   clip`; the automation clip editor, `toggle_song_from_automation_
-  clip`): playing or counting in, it pauses; stopped, it plays the song
+  clip`): playing or counting in, it is the Stop button (`stop_all`); stopped, it plays the song
   (no count-in, through `begin_playing`, the start position untouched)
   from the loop range's start when there is one, else from the clip's
   first placement (on its resolved track for a MIDI clip; the song

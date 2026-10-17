@@ -81,7 +81,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Playback",
         &[
-            ("Space", "Play/pause the song: from the loop range's start if there is one, else from this clip's first placement on its instrument"),
+            ("Space", "Play the song, or stop it (like the Stop button) while it plays: from the loop range's start if there is one, else from this clip's first placement on its instrument"),
             ("Ctrl + Space", "Play/stop just this clip, through its own instrument"),
             ("Click a piano key", "Play that note (or drum pad); drag along the keys to glide"),
         ],

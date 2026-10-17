@@ -2298,7 +2298,7 @@ impl SlimphonicApp {
                     close_requested = true;
                 }
                 // Its own OS window, so the main window's Space check never
-                // sees this. Space pauses the song, or plays it from the loop
+                // sees this. Space stops the song, or plays it from the loop
                 // range's start, else from this clip's placement
                 // (`toggle_song_from_clip`); Ctrl+Space previews the clip alone.
                 if !ctx.wants_keyboard_input() {

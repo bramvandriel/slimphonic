@@ -114,7 +114,7 @@ impl SlimphonicApp {
 
                     ui.separator();
 
-                    // Play/Pause, then Stop. Space toggles Play/Pause everywhere
+                    // Play/Pause, then Stop. Space plays, or stops (as the Stop button) everywhere
                     // unless a widget wants the keyboard; the Samples tab used to
                     // be an exception, which read as "the spacebar sometimes
                     // doesn't control playback".
@@ -132,9 +132,11 @@ impl SlimphonicApp {
                         .add_sized(transport_button_size, egui::Button::new(icon))
                         .on_hover_text(hover)
                         .clicked()
-                        || space_toggled
                     {
                         self.toggle_playback();
+                    } else if space_toggled {
+                        // Space while playing is the Stop button, not a Pause.
+                        self.toggle_playback_by_space();
                     }
                     // Always enabled: also the way out of a hanging note or a
                     // ringing tail while stopped.

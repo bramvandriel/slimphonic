@@ -128,9 +128,9 @@ impl SlimphonicApp {
         self.recompute_daw_mutes();
     }
 
-    /// The one Play/Pause toggle, shared by the top bar, Space in the main
-    /// window and Space in every pop-out window: playing (or counting in),
-    /// it pauses where the playhead is; stopped, it plays on from there.
+    /// The Play/Pause button's toggle: playing (or counting in), it pauses
+    /// where the playhead is; stopped, it plays on from there. Space goes
+    /// through `toggle_playback_by_space` instead.
     pub(crate) fn toggle_playback(&mut self) {
         // The transport and a clip preview never run at once.
         self.stop_clip_preview();
@@ -146,6 +146,19 @@ impl SlimphonicApp {
             self.transport_start.play_or_pause();
         } else {
             self.begin_playing();
+        }
+    }
+
+    /// Space, everywhere it toggles the song: playing (or counting in) it
+    /// is the Stop button (`stop_all`: back to the start position, all
+    /// silenced), not a Pause; stopped it plays like Play/Pause does. Space
+    /// is never a second Stop.
+    pub(crate) fn toggle_playback_by_space(&mut self) {
+        let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
+        if self.playing || counting_in {
+            self.stop_all();
+        } else {
+            self.toggle_playback();
         }
     }
 
@@ -659,6 +672,46 @@ mod stop_tests {
         assert!(driver.pump(256));
         let after = log.lock().unwrap().clone();
         assert!(after.is_empty(), "{after:?}");
+    }
+
+    /// Space while playing is the Stop button: playhead back at the start
+    /// position, everything silenced (the same All Sound Off, instrument
+    /// reset). Space while stopped plays, and is not a second Stop.
+    #[test]
+    fn space_stops_while_playing_and_plays_while_stopped() {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        let idx = app.add_track(InstrumentKind::Bus);
+        let log = Log::default();
+        app.tracks[idx]
+            .track
+            .set_instrument(Some(Box::new(LoggingInstrument(log.clone()))));
+        app.click_ruler_at(2.0);
+        let start = app.transport_start.start_beat;
+        assert_eq!(start, 2.0);
+
+        app.toggle_playback_by_space();
+        assert!(app.playing, "Space while stopped plays");
+        for _ in 0..20 {
+            assert!(driver.pump(512));
+        }
+        assert!(engine_playhead(&app) > start);
+        log.lock().unwrap().clear();
+
+        app.toggle_playback_by_space();
+        assert!(!app.playing, "Space while playing stops");
+        assert!(driver.pump(512));
+        assert_eq!(engine_playhead(&app), start, "back at the start position");
+        assert_eq!(app.transport_start.start_beat, start);
+        let entries = log.lock().unwrap().clone();
+        assert!(count(&log, "reset") >= 1, "{entries:?}");
+        assert_eq!(count(&log, "cc 120=0 ch0"), 1, "{entries:?}");
+
+        // Space again plays (it is not a second Stop).
+        app.toggle_playback_by_space();
+        assert!(app.playing);
+        assert_eq!(app.transport_start.start_beat, start);
     }
 
     /// Pause keeps the playhead (Play resumes from it); Stop rewinds.

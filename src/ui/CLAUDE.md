@@ -30,8 +30,9 @@ conversation, not ad hoc descriptions like "the left panel":
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
-  keyed off the project's sample rate). Play/Pause (and Space) pauses
-  in place and plays on from there; Stop, always enabled, returns the
+  keyed off the project's sample rate). Play/Pause pauses
+  in place and plays on from there; Space plays, and while playing (or
+  counting in) is the Stop button (`toggle_playback_by_space`); Stop, always enabled, returns the
   playhead to the start position (a second Stop, to the song start) and
   silences everything (`stop_all`: the clip preview, a MIDI device's held
   notes, and `AudioEngine::panic`, which at the next block resets every
