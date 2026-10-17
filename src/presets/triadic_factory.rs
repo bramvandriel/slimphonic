@@ -3,14 +3,25 @@
 //! `assets/presets/triwave_synth/` (every parameter explicit: the plugin's
 //! own defaults, then the preset's settings over them), and a check that
 //! every committed preset renders a short phrase at a sane level through
-//! the real `.clap`. Regenerate rather than hand-edit:
+//! the real `.clap`.
+//!
+//! Bram owns the presets and tunes them by ear: the generator only adds
+//! new ones and missing params. It writes a preset only when its file
+//! doesn't exist yet (an existing one is "kept"), never deletes, and never
+//! touches a file that isn't in this list.
 //!
 //! `SLIMPHONIC_PRESETS_OUT=assets/presets/triwave_synth cargo test
 //! write_triadic_factory_presets -- --ignored --nocapture`
 //!
+//! After the synth gains a parameter, the migration adds it (at the
+//! synth's default, every other value and the key order kept) to every
+//! preset file in the folder, Bram's own included:
+//!
+//! `SLIMPHONIC_PRESETS_OUT=assets/presets/triwave_synth cargo test
+//! add_missing_params_to_triadic_presets -- --ignored --nocapture`
+//!
 //! `SLIMPHONIC_PRESETS_WAV=<dir>` also writes each preset's phrase as a
-//! WAV to listen to. A preset Bram saves over a factory file by ear is the
-//! file that ships; the check below reads the files, not this list.
+//! WAV to listen to. The check below reads the files, not this list.
 
 use std::path::{Path, PathBuf};
 
@@ -824,7 +835,12 @@ fn render_file(path: &Path) -> Vec<f32> {
 
 /// Every factory preset file, Init included.
 fn factory_files() -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(factory_dir())
+    preset_files_in(&factory_dir())
+}
+
+/// Every preset file in `dir`, sorted.
+fn preset_files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .expect("the factory folder reads")
         .flatten()
         .map(|e| e.path())
@@ -834,14 +850,17 @@ fn factory_files() -> Vec<PathBuf> {
     files
 }
 
-/// Writes every preset in `PRESETS` to `SLIMPHONIC_PRESETS_OUT` (and its
-/// phrase to `SLIMPHONIC_PRESETS_WAV`), printing each one's level.
-#[test]
-#[ignore = "writes the factory presets; run by hand"]
-fn write_triadic_factory_presets() {
-    let json_dir = std::env::var_os("SLIMPHONIC_PRESETS_OUT").map(PathBuf::from);
-    let wav_dir = std::env::var_os("SLIMPHONIC_PRESETS_WAV").map(PathBuf::from);
+/// Writes each preset in `PRESETS` whose file is not in `dir` yet; an
+/// existing file is the user's and is left alone. Returns the names written.
+fn write_missing_presets(dir: &Path, wav_dir: Option<&Path>) -> Vec<String> {
+    let ext = presets::preset_extension(ID);
+    let mut written = Vec::new();
     for p in PRESETS {
+        let path = dir.join(format!("{}.{ext}", p.name));
+        if path.exists() {
+            println!("[preset] kept {}", p.name);
+            continue;
+        }
         let (mut synth, controls) = synth();
         let file = preset_file(p, &controls);
         presets::apply_preset(&file, &controls);
@@ -851,17 +870,164 @@ fn write_triadic_factory_presets() {
             "[preset] {:<22} peak {:6.1} dBFS, loudest 400 ms {:6.1} dBFS",
             p.name, l.peak_db, l.rms_db
         );
-        if let Some(dir) = &json_dir {
-            // The app's own Save writes the same way.
-            let ext = presets::preset_extension(ID);
-            presets::save_preset(&dir.join(format!("{}.{ext}", p.name)), &file).unwrap();
+        // The app's own Save writes the same way.
+        presets::save_preset(&path, &file).unwrap();
+        if let Some(wav_dir) = wav_dir {
+            std::fs::create_dir_all(wav_dir).unwrap();
+            let wav = wav_dir.join(format!("{}.wav", p.name));
+            wav_writer::write_wav_f32(&wav, 2, RATE, &out).unwrap();
         }
-        if let Some(dir) = &wav_dir {
-            std::fs::create_dir_all(dir).unwrap();
-            let path = dir.join(format!("{}.wav", p.name));
-            wav_writer::write_wav_f32(&path, 2, RATE, &out).unwrap();
-        }
+        written.push(p.name.to_string());
     }
+    written
+}
+
+/// Adds every synth param a preset file in `dir` lacks, at the synth's
+/// default; present values are kept. A file with nothing missing is not
+/// rewritten. Returns each changed file's name with the params added.
+fn add_missing_params(dir: &Path) -> Vec<(String, Vec<String>)> {
+    let (_synth, controls) = synth();
+    let mut changed = Vec::new();
+    for path in preset_files_in(dir) {
+        let mut file = presets::read_preset(&path, ID).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        let mut added = Vec::new();
+        for c in &controls {
+            let name = c.name().to_string();
+            if !file.params.contains_key(&name) {
+                file.params.insert(name.clone(), c.default());
+                added.push(name);
+            }
+        }
+        if added.is_empty() {
+            continue;
+        }
+        presets::save_preset(&path, &file).unwrap();
+        added.sort();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        changed.push((name, added));
+    }
+    changed
+}
+
+/// Writes the presets in `PRESETS` that have no file yet to
+/// `SLIMPHONIC_PRESETS_OUT` (and their phrases to `SLIMPHONIC_PRESETS_WAV`),
+/// printing each one's level. Existing files are kept as they are.
+#[test]
+#[ignore = "writes the factory presets; run by hand"]
+fn write_triadic_factory_presets() {
+    let json_dir = std::env::var_os("SLIMPHONIC_PRESETS_OUT")
+        .map(PathBuf::from)
+        .expect("SLIMPHONIC_PRESETS_OUT names the folder to write to");
+    let wav_dir = std::env::var_os("SLIMPHONIC_PRESETS_WAV").map(PathBuf::from);
+    write_missing_presets(&json_dir, wav_dir.as_deref());
+}
+
+/// The migration for a new synth param: see the top of this file.
+#[test]
+#[ignore = "edits the factory presets; run by hand"]
+fn add_missing_params_to_triadic_presets() {
+    let dir = std::env::var_os("SLIMPHONIC_PRESETS_OUT")
+        .map(PathBuf::from)
+        .expect("SLIMPHONIC_PRESETS_OUT names the folder to migrate");
+    for (file, added) in add_missing_params(&dir) {
+        println!("[preset] {file}: added {}", added.join(", "));
+    }
+}
+
+fn scratch_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("slimphonic_triadic_{tag}_{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A generator run over a folder holding an edited preset leaves that file
+/// byte for byte, and a preset the generator doesn't know is not touched.
+#[test]
+fn the_generator_never_overwrites_an_existing_preset() {
+    let dir = scratch_dir("keep");
+    let ext = presets::preset_extension(ID);
+    let edited = dir.join(format!("{}.{ext}", PRESETS[0].name));
+    let own = dir.join(format!("Lorenz Organ Test.{ext}"));
+    std::fs::write(&edited, "edited by ear, not even JSON").unwrap();
+    std::fs::write(&own, "Bram's own preset").unwrap();
+    let written = write_missing_presets(&dir, None);
+    assert_eq!(written.len(), PRESETS.len() - 1);
+    assert!(!written.contains(&PRESETS[0].name.to_string()));
+    assert_eq!(
+        std::fs::read_to_string(&edited).unwrap(),
+        "edited by ear, not even JSON"
+    );
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "Bram's own preset");
+    // A second run finds nothing to add.
+    assert!(write_missing_presets(&dir, None).is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The migration adds a missing param at the synth's default, changes no
+/// other line, and leaves a file that lacks nothing, or isn't the
+/// generator's, as it is.
+#[test]
+fn adding_missing_params_changes_only_the_added_line() {
+    let dir = scratch_dir("migrate");
+    let ext = presets::preset_extension(ID);
+    let (_synth, controls) = synth();
+    let victim = controls.last().expect("a control");
+    let name = victim.name().to_string();
+
+    // Bram's own preset, not in PRESETS, with one value moved off default
+    // and one param missing; plus a complete one.
+    let mut params: std::collections::HashMap<String, f32> = controls
+        .iter()
+        .map(|c| (c.name().to_string(), c.default()))
+        .collect();
+    let moved = controls.iter().find(|c| *c.name() != *name).unwrap();
+    params.insert(moved.name().to_string(), moved.max());
+    params.remove(&name);
+    let own = dir.join(format!("Bram Own.{ext}"));
+    presets::save_preset(
+        &own,
+        &PresetFile::new(ID, "Bram".into(), "Lead".into(), "mine".into(), params),
+    )
+    .unwrap();
+    let complete = dir.join(format!("Complete.{ext}"));
+    let all: std::collections::HashMap<String, f32> = controls
+        .iter()
+        .map(|c| (c.name().to_string(), c.default()))
+        .collect();
+    presets::save_preset(
+        &complete,
+        &PresetFile::new(ID, "Bram".into(), String::new(), String::new(), all),
+    )
+    .unwrap();
+    let complete_before = std::fs::read_to_string(&complete).unwrap();
+    let before = std::fs::read_to_string(&own).unwrap();
+
+    let changed = add_missing_params(&dir);
+    assert_eq!(
+        changed,
+        vec![(format!("Bram Own.{ext}"), vec![name.clone()])]
+    );
+
+    let after = std::fs::read_to_string(&own).unwrap();
+    let before_lines: Vec<&str> = before.lines().collect();
+    let new_lines: Vec<&str> = after
+        .lines()
+        .filter(|l| !before_lines.contains(l))
+        .collect();
+    assert_eq!(new_lines.len(), 1, "{new_lines:?}");
+    assert!(
+        new_lines[0].contains(&format!("\"{name}\"")),
+        "{new_lines:?}"
+    );
+    let kept = after.lines().filter(|l| before_lines.contains(l)).count();
+    assert_eq!(kept, before_lines.len(), "no line was lost");
+    let reread = presets::read_preset(&own, ID).unwrap();
+    assert_eq!(reread.params[&name], victim.default());
+    assert_eq!(reread.params[&*moved.name()], moved.max());
+    assert_eq!(std::fs::read_to_string(&complete).unwrap(), complete_before);
+    assert!(add_missing_params(&dir).is_empty(), "idempotent");
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The committed Init is the plugin's defaults, which the Init button

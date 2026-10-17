@@ -164,3 +164,6 @@ Preset management"). The design, from its record (plan A and later):
   always gliding), Spooky Strings and 808 Glide (Legato; the synth has no
   pitch envelope, so its drop is a slide), and Sub Bass became Legato
   with a 70 ms glide.
+  Bram owns the presets and tunes them by ear: the generator only adds new
+  ones (a file that exists is kept) and, in its migration mode
+  (`add_missing_params_to_triadic_presets`), params missing from a file.

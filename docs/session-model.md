@@ -155,6 +155,9 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   save/open. A user's preset load, editor undo of a state or Drum Kit
   pad load counts as a change (`ClapPluginCore::host_changed_state`); about 170 µs
   for 32 tracks with 35 000 params.
+  The Triadic Synth's factory presets (`assets/presets/triwave_synth/`)
+  are Bram's: the generator in `presets/triadic_factory.rs` only adds new
+  ones and missing params, never overwriting or deleting a file.
 - `app_clips.rs` — the placement operations every clip kind shares
   (move, remove, finish a Ctrl+drag duplicate), generic over
   `clip_placement::PlacedClip`; the kind-named entry points in
