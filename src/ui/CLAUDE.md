@@ -180,7 +180,10 @@ conversation, not ad hoc descriptions like "the left panel":
   (`MINI_CURVE_STRIP_HEIGHT`, 29 pt) and a separator between its header
   and its knobs (`widgets::effect_slot_curve_strip`, the one call in
   `draw_effect_chain_ui`); the slot keeps its fixed height, the knob list
-  gives up the room. Without a curve the slot is unchanged. An active
+  gives up the room. Without a curve the slot is unchanged. The curve
+  is drawn like the Master chart's loudness history, one shared drawer
+  for both (`widgets::paint_filled_curve`: a thin line over a translucent
+  fill down to the strip's floor). An active
   slot's header underline and curve are in the track's accent; a
   bypassed slot's underline is plain and its curve, knob arcs and text
   grey (`slot_look`).

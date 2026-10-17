@@ -20,7 +20,7 @@ pub(crate) const ENDPOINT_PROBE_ID: &str = "mixer_endpoint_probe";
 /// for the row-alignment tests.
 #[cfg(test)]
 pub(crate) const ROWS_PROBE_ID: &str = "mixer_rows_probe";
-use super::widgets::{vu_knob_ui, KnobSize};
+use super::widgets::{paint_filled_curve, vu_knob_ui, KnobSize};
 
 /// VU fill color + clip flag + raw fraction for one channel's held
 /// reading: `hue` at brightness tracking loudness, snapped to literal
@@ -1246,10 +1246,10 @@ fn draw_master_loudness_chart(
         rect.max.x - ((now - t) / MASTER_CHART_WINDOW_SECONDS) as f32 * rect.width()
     };
 
-    let points: Vec<(f32, f32)> = history
+    let points: Vec<egui::Pos2> = history
         .iter()
         .map(|&(t, db)| {
-            (
+            egui::pos2(
                 time_to_x(t),
                 db_to_y(if db.is_finite() {
                     db
@@ -1259,30 +1259,7 @@ fn draw_master_loudness_chart(
             )
         })
         .collect();
-    if points.len() >= 2 {
-        // A filled area chart in one translucent fill.
-        let fill = color.gamma_multiply(0.35);
-        let mut mesh = egui::Mesh::default();
-        for pair in points.windows(2) {
-            let [(x0, y0), (x1, y1)] = [pair[0], pair[1]];
-            let base = mesh.vertices.len() as u32;
-            mesh.colored_vertex(egui::pos2(x0, y0), fill);
-            mesh.colored_vertex(egui::pos2(x1, y1), fill);
-            mesh.colored_vertex(egui::pos2(x1, rect.max.y), fill);
-            mesh.colored_vertex(egui::pos2(x0, rect.max.y), fill);
-            mesh.indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-        }
-        painter.add(egui::Shape::mesh(mesh));
-
-        // A thin, fully-opaque line tracing the actual curve on top of
-        // the fill, in that same fixed color.
-        let line_points: Vec<egui::Pos2> = points.iter().map(|&(x, y)| egui::pos2(x, y)).collect();
-        painter.add(egui::Shape::line(
-            line_points,
-            egui::Stroke::new(1.25_f32, color),
-        ));
-    }
+    paint_filled_curve(painter, &points, rect.max.y, color);
 
     painter.text(
         rect.min + egui::vec2(4.0, 3.0),

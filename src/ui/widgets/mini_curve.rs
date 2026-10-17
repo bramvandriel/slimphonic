@@ -2,7 +2,8 @@
 //! effect slot, between its header and its knobs: the plugin renders
 //! `uint16` values (1 at the bottom, 65534 at the top, 0 and 65535 not
 //! drawn) into buffers the host owns (`clap_host::MiniCurveView`), one per
-//! physical pixel, and this paints them as polylines, each curve over the
+//! physical pixel, and this paints them as filled curves
+//! (`paint_filled_curve`, the Master chart's look), each curve over the
 //! one before, with a separator under it, above the knobs. A slot whose
 //! plugin offers no curve gets no strip.
 
@@ -11,7 +12,6 @@ use clap_abi::{
     CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_REDUCTION,
     CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE,
     CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_PHASE_RESPONSE,
-    CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES,
 };
 
 /// The strip's height: enough to read an EQ's shape, small enough that
@@ -70,11 +70,9 @@ pub(crate) fn effect_slot_curve_strip(
                     first_kind = Some(kind);
                     paint_reference_line(&painter, rect, kind, visuals);
                 }
+                let color = kind_color(kind, accent, visuals);
                 for line in curve_polylines(rect, values) {
-                    painter.add(egui::Shape::line(
-                        line,
-                        egui::Stroke::new(1.5_f32, kind_color(kind, accent, visuals)),
-                    ));
+                    paint_filled_curve(&painter, &line, rect.bottom(), color);
                 }
             }
             Some(view.dynamic())
@@ -120,16 +118,61 @@ fn paint_reference_line(
     );
 }
 
-/// A curve's colour by its kind: the slot's accent for a response or
-/// transfer curve, quieter tones for the rest, so stacked curves stay
-/// apart.
+/// A curve's colour by its kind: the slot's accent for a response,
+/// transfer curve or time series (the Wummsgeber's level), quieter tones
+/// for phase and gain reduction, so stacked curves stay apart.
 fn kind_color(kind: i32, accent: egui::Color32, visuals: &egui::Visuals) -> egui::Color32 {
     match kind {
         CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_PHASE_RESPONSE => visuals.weak_text_color(),
         CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_REDUCTION => theme::palette().clip_fill,
-        CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES => visuals.strong_text_color(),
         _ => accent,
     }
+}
+
+/// How opaque a filled curve's area is, as a share of its line's colour.
+pub(crate) const CURVE_FILL_SHARE: f32 = 0.35;
+/// A filled curve's line width.
+const CURVE_LINE_WIDTH: f32 = 1.25;
+
+/// The one look for a curve drawn as an area chart (the Master chart's
+/// loudness history, an effect slot's mini curve): a translucent fill in
+/// `color` from the line down to `floor_y`, under a thin opaque line in
+/// `color`. Fewer than two points draw nothing.
+pub(crate) fn paint_filled_curve(
+    painter: &egui::Painter,
+    points: &[egui::Pos2],
+    floor_y: f32,
+    color: egui::Color32,
+) {
+    painter.extend(filled_curve_shapes(points, floor_y, color));
+}
+
+/// What `paint_filled_curve` paints: the fill (one quad per pair of
+/// points, down to `floor_y`), then the line on top.
+pub(crate) fn filled_curve_shapes(
+    points: &[egui::Pos2],
+    floor_y: f32,
+    color: egui::Color32,
+) -> Vec<egui::Shape> {
+    if points.len() < 2 {
+        return Vec::new();
+    }
+    let fill = color.gamma_multiply(CURVE_FILL_SHARE);
+    let mut mesh = egui::Mesh::default();
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(a, fill);
+        mesh.colored_vertex(b, fill);
+        mesh.colored_vertex(egui::pos2(b.x, floor_y), fill);
+        mesh.colored_vertex(egui::pos2(a.x, floor_y), fill);
+        mesh.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    vec![
+        egui::Shape::mesh(mesh),
+        egui::Shape::line(points.to_vec(), egui::Stroke::new(CURVE_LINE_WIDTH, color)),
+    ]
 }
 
 /// `values` as screen polylines across `rect`, one point per value at its
@@ -160,6 +203,36 @@ pub(crate) fn curve_polylines(rect: egui::Rect, values: &[u16]) -> Vec<Vec<egui:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A filled curve is a mesh in the colour at the fill share, reaching
+    /// from each point down to the floor, under a line in the colour.
+    #[test]
+    fn a_filled_curve_is_a_translucent_fill_under_an_opaque_line() {
+        let color = egui::Color32::from_rgb(250, 10, 200);
+        let points = [
+            egui::pos2(0.0, 5.0),
+            egui::pos2(4.0, 2.0),
+            egui::pos2(8.0, 9.0),
+        ];
+        let shapes = filled_curve_shapes(&points, 20.0, color);
+        let [egui::Shape::Mesh(mesh), egui::Shape::Path(line)] = &shapes[..] else {
+            panic!("a fill then a line: {shapes:?}");
+        };
+        let fill = color.gamma_multiply(CURVE_FILL_SHARE);
+        assert!(mesh.vertices.iter().all(|v| v.color == fill));
+        assert_eq!(mesh.vertices.len(), 8, "one quad per pair");
+        for p in points {
+            assert!(mesh.vertices.iter().any(|v| v.pos == p));
+            assert!(mesh.vertices.iter().any(|v| v.pos == egui::pos2(p.x, 20.0)));
+        }
+        assert_eq!(line.points, points.to_vec());
+        assert_eq!(
+            line.stroke.color,
+            egui::epaint::ColorMode::Solid(color),
+            "the line is opaque"
+        );
+        assert!(filled_curve_shapes(&points[..1], 20.0, color).is_empty());
+    }
 
     /// 0 and 65535 break the line; 1 is the bottom edge, 65534 the top.
     #[test]

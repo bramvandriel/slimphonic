@@ -6047,6 +6047,53 @@ mod mini_curve_slot_tests {
         );
     }
 
+    /// Every mesh vertex colour one frame of `chain` paints, drawn with `accent`.
+    fn fill_colors(
+        ctx: &egui::Context,
+        chain: &effects::EffectChain,
+        accent: egui::Color32,
+    ) -> Vec<egui::Color32> {
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_effect_chain_ui(ui, chain, &mut None, accent, None, None, false, &[]);
+            });
+        });
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh.vertices.iter().map(|v| v.color).collect()),
+                _ => None,
+            })
+            .flat_map(|colors: Vec<egui::Color32>| colors)
+            .collect()
+    }
+
+    /// The strip's curve is the Master chart's filled curve
+    /// (`widgets::paint_filled_curve`): a fill under the line, both in the
+    /// track's accent while active and both in the bypassed grey after.
+    #[test]
+    fn the_strip_draws_a_filled_curve_in_the_slot_look() {
+        let ctx = crate::fonts::context();
+        let (_, slot) = fake_slot(Some(1));
+        let chain = effects::EffectChain::new();
+        chain.edit(|slots| slots.push(slot.clone()));
+        let accent = egui::Color32::from_rgb(250, 10, 200);
+        draw(&ctx, &chain);
+        for bypassed in [false, true] {
+            slot.set_bypassed(bypassed);
+            let curve = slot_look(bypassed, accent, &ctx.style().visuals).curve;
+            let fill = curve.gamma_multiply(crate::ui::widgets::CURVE_FILL_SHARE);
+            assert!(
+                fill_colors(&ctx, &chain, accent).contains(&fill),
+                "bypassed {bypassed}: the fill"
+            );
+            assert!(
+                stroke_colors(&ctx, &chain, accent).contains(&curve),
+                "bypassed {bypassed}: the line"
+            );
+        }
+    }
+
     #[test]
     fn slot_look_is_the_accent_while_active_and_grey_while_bypassed() {
         let visuals = egui::Visuals::dark();
