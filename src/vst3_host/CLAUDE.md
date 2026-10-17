@@ -7,6 +7,37 @@ shared modules, diagnosing a segfault) is in `docs/plugin-hosting.md`; the
 shared run loop and fd waker are described with CLAP in
 `src/clap_host/CLAUDE.md`.
 
+## Map
+
+| File | Owns |
+|---|---|
+| `vst3_host.rs` | The VST3 host's root: `Vst3Effect` and `Vst3Instrument` over the COM ABI in `crates/vst3_abi`, declares the submodules. |
+| `vst3_host/bus_layout.rs` | The VST3 bus model: `BusPlan` (`negotiate`, `activate_buses`) and preallocated `BusBuffers` handed to every `process`. |
+| `vst3_host/bus_tests.rs` | Test-only: the bus model against the fake plugin with configurable buses. |
+| `vst3_host/editor_tests.rs` | Test-only: the editor view's size, display scale and focus against the fake plugin's view. |
+| `vst3_host/effect.rs` | `Vst3Effect`, the audio half of a hosted VST3 effect, and `instantiate`. |
+| `vst3_host/fake_plugin.rs` | Test-only: a VST3 plugin written in the test (combined or split, call log, failure injection), loaded via `load_from_factory`. |
+| `vst3_host/gui.rs` | `Vst3Gui`, the main-thread half: controller, view, and VST3's param adoption rule (`reconcile_with_controller`). |
+| `vst3_host/host_object_tests.rs` | Test-only: every host-implemented COM object exercised through its real vtable, with no plugin installed. |
+| `vst3_host/host_objects.rs` | The GUI-hosting host objects: `IHostApplication`, `IMessage`, `IAttributeList`, `IComponentHandler(2)`, `IPlugFrame`, `IRunLoop`. |
+| `vst3_host/instrument.rs` | `Vst3Instrument`, the audio half of a hosted VST3 instrument, and `instantiate_instrument`. |
+| `vst3_host/lifecycle_tests.rs` | Test-only: a plugin that is not processing is never called from the audio thread, whatever refused it. |
+| `vst3_host/load.rs` | `load_vst3`: the COM bring-up that `instantiate` and `instantiate_instrument` share (`LoadedVst3`, `Vst3Parts`). |
+| `vst3_host/midi_map.rs` | `MidiMap`: the `IMidiMapping` table, and hiding the parameters it names that nobody should see (JUCE's MIDI CC proxies). |
+| `vst3_host/midi_tests.rs` | Test-only: CC and pitch bend as parameter points, note channel, release velocity, `kIsLive`, queue bounds, hidden proxies. |
+| `vst3_host/module.rs` | `Vst3Module`: opening a module once per process, the one way scan, probe and every load reach a factory. |
+| `vst3_host/module_info.rs` | A bundle's `moduleinfo.json` (capped, JSON5 dialect) read instead of loading the module: `plugins_in_bundle`, `strip_json5`. |
+| `vst3_host/output_param_tests.rs` | Test-only: the processor's output parameter changes reach the main thread, are adopted, and never sent back. |
+| `vst3_host/param_info.rs` | How a VST3 parameter is presented: `control_meta`, `UnitNames`, and value text both ways from the controller. |
+| `vst3_host/param_presentation_tests.rs` | Test-only: step counts, lists, units, program changes, value text and the slot's Bypass against the fake plugin. |
+| `vst3_host/plugin_core.rs` | `Vst3Core`, the instance both halves share, its saved state (`Vst3SavedState`) and the audio-role `setProcessing`. |
+| `vst3_host/process_objects.rs` | The host objects `process()` gets: parameter changes, the event list, the in-memory state stream, the `ProcessContext`. |
+| `vst3_host/restart.rs` | `restartComponent`, every flag, on the shared suspend handshake (`Vst3RestartHandoff`, `CycleResult`). |
+| `vst3_host/restart_tests.rs` | Test-only: `restartComponent` against the fake plugin, with no stream and through the engine; live against Surge XT. |
+| `vst3_host/scan.rs` | Bundle search paths (`scan_roots`), the scan, `Vst3PluginInfo` and the instrument rule (`is_instrument_class`). |
+| `vst3_host/transport_tests.rs` | Test-only: the `ProcessContext` every block carries, and the zero-sample flush for a plugin that is not processed. |
+| `crates/vst3_abi/` | The hand-transcribed VST3 COM/vtable ABI the host needs: interfaces, `TUid`, `TResult`, with layout tests. |
+
 - **VST3** (`vst3_host.rs`, split into `vst3_host/`: `scan`, `load`,
   `plugin_core`, `process_objects`, `host_objects`, `gui`, `effect`,
   `instrument`, `bus_layout`, `restart`, `midi_map`, `param_info`, `module`,

@@ -7,6 +7,48 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 `docs/plugin-hosting.md`; the bundled plugins' side of CLAP is
 `plugins/CLAUDE.md`; the ABI is `crates/clap_abi`.
 
+## Map
+
+| File | Owns |
+|---|---|
+| `clap_host.rs` | The CLAP host's root: `ClapEffect` and `ClapInstrument` over the ABI in `crates/clap_abi`, declares the submodules. |
+| `clap_host/bench.rs` | Test-only, ignored: offline CPU benchmark of each bundled effect, the Triadic Synth and the Sampler through the host. |
+| `clap_host/bundled_plugin_tests.rs` | Test-only: each committed bundled plugin hosted through the real CLAP path; a missing `.clap` fails. |
+| `clap_host/bundled_sleep_tests.rs` | Test-only: the bundled plugins' process statuses (sleep, tail, continue) through the real host. |
+| `clap_host/concurrency_tests.rs` | Test-only: every committed `.clap` loaded from disk runs `clap_test_host`'s `process`-versus-main-thread concurrency test. |
+| `clap_host/contract_tests.rs` | Test-only: each bundled plugin's outward contract (descriptor, ports, params, state bytes) compared with `testdata/clap_contract`. |
+| `clap_host/effect.rs` | `ClapEffect`, the audio half of a hosted CLAP effect, and `instantiate`. |
+| `clap_host/events.rs` | `EventList`: the input event arena a block hands the plugin, and the output event list for `process` and `flush`. |
+| `clap_host/ext_id_tests.rs` | Test-only: draft extension ids answered as aliases of stable ones, and looked up under (`query_ext_any`). |
+| `clap_host/external_window_tests.rs` | Test-only: a floating-only `clap.gui` gets its own window through `NativeGui`, proven with `fake_plugin`. |
+| `clap_host/fake_plugin.rs` | Test-only: a CLAP plugin written in the test (refusals, call counts, fds, dirty state, curves, restarts), made via a fake factory. |
+| `clap_host/gui.rs` | `ClapGui`: the `clap.gui` and `clap.timer-support` embedding state shared by effects and instruments. |
+| `clap_host/host_ext.rs` | Every `clap_host` callback and host extension this host exposes, and the host-side state they read and write. |
+| `clap_host/host_ext/run_loop.rs` | `clap.timer-support` and `clap.posix-fd-support`: the plugin's timers and fds joining its run loop. |
+| `clap_host/host_ext/unoffered.rs` | `UnofferedAsks`: host extensions a plugin asked for that this host does not offer, logged once per instance and id. |
+| `clap_host/ildaeil_tests.rs` | Test-only: Ildaeil's exception to the init path (`library::init_path`), plus a live check against the real Ildaeil. |
+| `clap_host/instrument.rs` | `ClapInstrument`, the audio half of a hosted CLAP instrument, and `instantiate_instrument`. |
+| `clap_host/library.rs` | `ClapLibrary`: one opened, initialized `.clap` per file with its factory; `open_library`, `init_path`, `is_loaded`. |
+| `clap_host/lifecycle_tests.rs` | Test-only: the plugin lifecycle the spec demands even when a plugin refuses a step, with `fake_plugin`. |
+| `clap_host/live_host_ext_tests.rs` | Test-only, ignored, live (needs Surge XT and Vital installed): `clap.track-info`, `voice-info`, `param-indication` support. |
+| `clap_host/main_thread.rs` | `ClapMainThread`, the main-thread half of a hosted instance: GUI, params, state, latency, presets, context menu. |
+| `clap_host/mini_curve.rs` | `clap.mini-curve-display/3`: host hints (`axis_hints`) and `MiniCurve`, the curve a plugin renders for its slot. |
+| `clap_host/mini_curve_tests.rs` | Test-only: `clap.mini-curve-display/3`, host side, proven with `fake_plugin`. |
+| `clap_host/params.rs` | CLAP param delivery on `ParamMirror` (`push_param_changes`, `control_meta`) and the rule for adopting the plugin's own changes. |
+| `clap_host/plugin_core.rs` | `ClapPluginCore`, one hosted instance shared by both halves: load, activation, warm-up block, state output, context menu. |
+| `clap_host/posix_fd_tests.rs` | Test-only: `clap.posix-fd-support`, host side: fds join the run loop, the waker flags the instance, `on_fd` is called. |
+| `clap_host/restart.rs` | A real `request_restart`: CLAP's cycle on the shared suspend handshake (`RestartHandoff`, `RestartResult`). |
+| `clap_host/restart_tests.rs` | Test-only: the restart handshake and audio-ports rescans against the fake plugin, through the engine on the fake backend. |
+| `clap_host/scan.rs` | Plugin search paths (`scan_roots`), the scan and its descriptors (`ClapPluginInfo`, category tables). |
+| `clap_host/sleep.rs` | `AudioSleep`: maps the process status onto the sleep rules (`stop_processing`, `start_processing`) for the audio halves. |
+| `clap_host/sleep_tests.rs` | Test-only: when a plugin sleeps, what wakes it, stop/start pairing, nothing lost, against the fake plugin. |
+| `clap_host/state_dirty_tests.rs` | Test-only: `clap.state`'s `mark_dirty` host side: counted in the dirty epoch, not during host loads or off the main thread. |
+| `clap_host/test_probe_tests.rs` | Test-only: the `slimphonic_test_probe` plugin hosted through the real path (port counts, param metadata, gestures). |
+| `clap_host/vital_tests.rs` | Test-only, live (needs `~/.clap/Vital.clap`, else skips): headless Vital lifecycle and state tests. |
+| `embedded_gui.rs` | Embeds a plugin's native GUI (CLAP or VST3) in a borderless X11 companion window; `wrapper_app_id`, `wm_class_is`. |
+| `plugin_gui.rs` | `NativeGui`: the format-agnostic native-GUI trait that `ClapMainThread` and `Vst3Gui` implement, plus restart and text caches. |
+| `crates/clap_abi/` | The raw CLAP C ABI: every `#[repr(C)]` struct and vtable, extension ids and event types, from the 1.2.10 headers. |
+
 - **CLAP** (`clap_host.rs`, split by concern into `clap_host/`:
   `host_ext` (with `host_ext/run_loop` for timers and fds, `host_ext/
   unoffered` for asks this host doesn't answer), `scan`, `events`, `plugin_core`, `library`, `params`,
