@@ -24,6 +24,9 @@ working on one of them.
 (`.claude/agents/`) say what to read. Use the index below only to find the
 one area file your files belong to; do not read the rest of `docs/`.
 
+- `docs/code-map.md` — every file directly in `src/` (which loads no nested
+  file), the concept it owns and the area document to read; each area file
+  opens with the same kind of map for its own directory.
 - `docs/design-notes.md` — what each plan in `plans/` decided and which of
   it shipped. `plans/` is gitignored on purpose (working notes, local to
   whoever is working on the project; finished ones in `plans/done/`), so a
@@ -55,6 +58,7 @@ one area file your files belong to; do not read the rest of `docs/`.
 | Web plugin catalogue: `web_catalog/`, `app_web_catalog.rs`, `catalog/linux.json` | `src/web_catalog/CLAUDE.md` |
 | DSP and plumbing crates | `crates/CLAUDE.md` (`crates/chaos_osc/CLAUDE.md`, `crates/physmod_core/CLAUDE.md`) |
 | Bundled CLAP plugins | `plugins/CLAUDE.md` (`plugins/slimphonic_triadic_synth/CLAUDE.md`) |
+| Any file directly in `src/`: its concept and its area document, one row per file | `docs/code-map.md` |
 | The before-commit ritual, `.clap` rebuilds | `scripts/ritual.sh --help` |
 | Delegating to agents, worktrees, merging | `.claude/skills/subagents-manager/SKILL.md` |
 
