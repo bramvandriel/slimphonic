@@ -12,7 +12,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
+  # Not RUSTFLAGS: that would replace the x86-64-v2 target-cpu flag in
+  # .cargo/config.toml instead of adding to it; this variable merges.
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -D warnings
 
 jobs:
   app:

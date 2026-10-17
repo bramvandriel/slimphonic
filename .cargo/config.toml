@@ -1,0 +1,13 @@
+# Build target for the app and every bundled plugin and crate: cargo reads
+# this file from every directory below the repo root, so each `plugins/*`
+# and `crates/*` project built on its own gets it too.
+#
+# x86-64-v2 (SSE4.2, SSSE3, POPCNT): every x86-64 CPU since about 2009.
+# Moving to x86-64-v3 (AVX2) is not planned: it would exclude the
+# Celeron/Pentium Silver machines sold until about 2020.
+#
+# A RUSTFLAGS environment variable replaces these flags instead of adding
+# to them; add flags through CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS,
+# which merges with them (CI passes -D warnings that way).
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=x86-64-v2"]

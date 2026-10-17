@@ -61,6 +61,14 @@ nothing, so read the file the index names before working on one of them.
 ## Tech stack
 
 - **Language:** Rust (2021 edition)
+- **Build target:** `x86-64-v2` (SSE4.2, SSSE3, POPCNT: every x86-64 CPU
+  since about 2009), set once in `.cargo/config.toml` for the app and,
+  since cargo reads it from every directory below the repo root, for each
+  `plugins/*` and `crates/*` project built on its own. Moving to `x86-64-v3`
+  (AVX2) is not planned: it would exclude the Celeron/Pentium Silver
+  machines sold until about 2020. A `RUSTFLAGS` variable would replace
+  that flag; add flags through `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`,
+  which merges with it.
 - **Audio I/O:** behind one `audio_backend::AudioBackend` trait; today
   `cpal` output (ALSA, on a modern desktop PipeWire's ALSA layer) plus one
   libpulse capture per input device; tests run the engine on
@@ -308,7 +316,8 @@ Each region in full: `src/ui/CLAUDE.md`.
   outputs). This laptop's clocks swing 3× between separate runs with the
   power profile, so separate runs don't compare; note the profile
   (`powerprofilesctl get`) with the numbers. CI (`.github/workflows/ci.yml`) reruns the
-  first three with `RUSTFLAGS=-D warnings` plus `cargo fmt --check`, for
+  first three with warnings denied (through
+  `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`, not `RUSTFLAGS`) plus `cargo fmt --check`, for
   the app and for each `crates/*` and `plugins/*` project separately —
   so a crate's own tests must keep compiling even when only the app
   uses it (the sample_asset tests had silently rotted that way).

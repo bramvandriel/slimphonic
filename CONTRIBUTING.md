@@ -35,7 +35,10 @@ Redirect the smoke run to a file rather than piping it: piping through
 `timeout` has silently dropped output before.
 
 CI (`.github/workflows/ci.yml`) runs all but the smoke run on every push
-and pull request (warnings denied through `RUSTFLAGS`), and does
+and pull request (warnings denied through
+`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS`, which adds to the
+`x86-64-v2` target-cpu flag in `.cargo/config.toml` where `RUSTFLAGS`
+would replace it), and does
 the same for each crate under `crates/` and each plugin under `plugins/`
 as its own project. The smoke run stays local: it needs a display and
 an audio device.

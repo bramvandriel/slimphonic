@@ -21,7 +21,11 @@ CLAP plumbing, so its own `lib.rs` holds only its DSP, its parameter
 table and whatever extensions are its own.
 
 Rebuild one with `scripts/ritual.sh rebuild-clap <name>`; check one as
-its own project with `scripts/ritual.sh --plugin <name>`. Design history
+its own project with `scripts/ritual.sh --plugin <name>`. Every plugin
+builds for `x86-64-v2` through the repo root's `.cargo/config.toml`, so
+build it from inside the repo (cargo finds that file by walking up from
+the current directory); `x86-64-v3` (AVX2) is not planned, since it would
+exclude the Celeron/Pentium Silver machines sold until about 2020. Design history
 per plugin is in `docs/design-notes.md` (F. Parametric EQ, G. Sampler,
 I. Recorder, K. Reverb, N. Drum Kit, O. Dynamics, Q. Wummsgeber,
 R. Saturation, 20261011. Slim Transient Shaper); the Triadic Synth's is in
