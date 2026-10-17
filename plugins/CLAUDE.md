@@ -57,6 +57,47 @@ The host schedules every event sample-accurately (root `CLAUDE.md`,
   instrument to its start-up state, so each Play sounds identical
   (`reset_returns_to_the_start_up_state`).
 
+## What `process` returns: letting the host sleep a plugin
+
+The host stops calling a plugin that says it may sleep and wakes it on the
+next note, param change, input or transport change (`docs/plugin-hosting.md`,
+"Sleeping plugins"). `crates/clap_plugin_support`'s sleep module is the
+plugin side: `is_quiet`/`QUIET_PEAK` (-120 dBFS), `TailCell` with
+`PluginTail` and `Instance::tail_ext()` for `clap.tail`, `passes_to_fall`
+and `tail_frames` to work a tail out, `SleepGap` for how long it slept
+(from `steady_time`), `advance_phase` (and `delay_line::Lfo::advance`) for
+a free-running LFO to catch up on that time, and `Instance::
+request_process` to be woken after handing `process` something through a
+mailbox (the Sampler's and Drum Kit's state loads and pad loads, the
+Luthier's residual table). What each returns, and why:
+
+- **Reverb, Delay: `TAIL`** with `clap.tail` (worked out every block into
+  a `TailCell`). A delay's repeats have silent gaps, so the output going
+  quiet can't decide; the tail is the predelay plus the fall to -120 dBFS
+  at the slower of the tank and the input diffusers (Reverb), or the
+  repeats' fall at the loop gain, Diffusion's worst boost included, from
+  what the loop builds up to (Delay; at a loop gain of 1 or more it is
+  infinite). Both catch their modulation LFOs up on the time they slept.
+  `the_reported_tail_covers_the_ring_out`/`_covers_the_repeats` measure it.
+- **Triadic Synth, Sampler, Luthier: `SLEEP`** once no voice sounds (the
+  Luthier: once its own plan-26 sleep took it): the output is exact
+  silence until the next note. The Triadic's free-running LFO catches up.
+- **Drum Kit: `CONTINUE_IF_NOT_QUIET`** once no pad sounds (the bus rings
+  out first). **EQ, Saturation, Portable Gain: `CONTINUE_IF_NOT_QUIET`**
+  always. **Compressor, Limiter, Gate: `CONTINUE_IF_NOT_QUIET`** only once
+  their gain is at rest (no reduction; the Gate fully closed), or a sleep
+  mid-release would wake to a stale gain.
+- **Wummsgeber, Recorder, Transient Shaper: `CONTINUE`** always: the
+  Wummsgeber's cycle runs (and draws) on with or without input, the
+  Recorder records silence too, and the Transient Shaper's level
+  followers and 300 ms Link average have no simple rest to wait for.
+  `test_probe` is a fixture and continues.
+
+A new plugin decides the same way: `SLEEP` only when its output is exact
+silence until an event, `TAIL` when its memory has gaps, `CONTINUE_IF_NOT_
+QUIET` when it decays smoothly, and `CONTINUE` for anything that must run
+on unheard. `bundled_sleep_tests.rs` (the app) checks every bundled `.clap`.
+
 ## 11. Hosting third-party CLAP plugins / real-time audio engine work (the bundled-plugin side)
 
 The host side of this section is in `src/clap_host/CLAUDE.md`.

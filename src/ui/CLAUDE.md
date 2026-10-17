@@ -34,7 +34,8 @@ conversation, not ad hoc descriptions like "the left panel":
   dropdown lists each plugin's load as its mean over the last second
   (`cpu_popup_rows`, `metering::WindowedAverage` on the per-frame peaks the
   plugins already publish; the window grows from nothing on open and is
-  forgotten on close), then the dropout counters. Play/Pause pauses
+  forgotten on close; a plugin the host let sleep reads "sleeping",
+  `PluginReadouts::is_asleep`), then the dropout counters. Play/Pause pauses
   in place and plays on from there; Space plays, and while playing (or
   counting in) is the Stop button (`toggle_playback_by_space`); Stop, always enabled, returns the
   playhead to the start position (a second Stop, to the song start) and

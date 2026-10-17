@@ -10,7 +10,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 - **CLAP** (`clap_host.rs`, split by concern into `clap_host/`:
   `host_ext` (with `host_ext/run_loop` for timers and fds, `host_ext/
   unoffered` for asks this host doesn't answer), `scan`, `events`, `plugin_core`, `library`, `params`,
-  `effect`, `instrument`, `main_thread`, `gui`, `restart`) — the primary format;
+  `effect`, `instrument`, `main_thread`, `gui`, `restart`, `sleep`) — the primary format;
   every bundled instrument (Sampler, Triadic Synth, Drum Kit, Luthier)
   is itself an ordinary CLAP plugin, not
   special-cased Rust DSP. `clap_entry.init` gets the library's own
@@ -103,6 +103,28 @@ From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
   ABI (`clap_plugin_undo_delta`/`clap_plugin_undo_context`/`clap_host_
   undo`, no plain `clap_plugin_undo_t`) doesn't match what a plausible-
   sounding guess would produce.
+- **A plugin that says so sleeps** (`clap_host/sleep.rs`, `AudioSleep`
+  in each audio half; the rules are `plugin_sleep.rs`, see
+  `docs/plugin-hosting.md`, "Sleeping plugins"). After each block the
+  status maps to a `SleepHint` (`TAIL` reads `clap.tail.get`, allowed on
+  the audio thread, every such block); when the rules allow, the audio
+  half calls `stop_processing` itself and stops calling `process`: an
+  instrument adds nothing, an effect writes silence over its (quiet)
+  input, `steady_time` keeps counting. Before every block it records the
+  transport (Play/Stop, recording, tempo, meter) and takes
+  `ClapHostData::process_requested` (`clap_host.request_process`, an
+  atomic flag); asleep, the param events are built as usual and any of
+  them, a queued note or MIDI event, `flush_forced`, the request, a
+  transport change or (an effect) input or sidechain above -120 dBFS
+  wakes it: `start_processing`, then a `reset` that arrived while it slept
+  (`AudioSleep::reset` defers it: `[audio-thread & active]` allows it on a
+  stopped plugin, but not every plugin expects that), then the block
+  itself, so its first event lands on its own frame. With nothing to
+  wake it, a save's delivery request is acknowledged at once (nothing was
+  pending). A refused `start_processing` shuts the gate. No allocation,
+  no lock: `sleep_tests.rs` (the fake plugin) and `bundled_sleep_tests.rs`
+  (every bundled `.clap`, and a sleeping Reverb against a never-sleeping
+  one) are the proofs; `bench.rs`'s `bench_idle_sleep` prices it.
 - **A real-time audio callback must never log unconditionally, even
   for a genuine error.** `process()`'s own `CLAP_PROCESS_ERROR` return
   is tracked (`last_process_status`, a plain `AtomicI32` written every

@@ -43,7 +43,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   `MiniCurveHost` and `curve_value` for a `clap.mini-curve-display/3`
   curve,
   `abstract_state_path`/`absolute_state_path` for a state that names
-  files),
+  files), the sleep side of `process` (`TailCell`/`Instance::tail_ext`,
+  `SleepGap`, `request_process`; `plugins/CLAUDE.md`, "What `process`
+  returns"),
   and `single_plugin_entry!` (descriptor, factory, `clap_entry`), all
   inside `clap_abi::ffi_guard`. See `StyleGuideAndTips.md` section 11.
 - `clap_test_host` — test-only (a dev-dependency of the bundled

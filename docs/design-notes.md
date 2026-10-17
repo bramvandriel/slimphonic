@@ -617,6 +617,27 @@ Letters are chronological. **Done** (`plans/done/`):
   configuration). The handshake and its driver moved to
   `plugin_restart.rs` (E3) when VST3's `restartComponent` got its own
   cycle on it (V5, `plans/20261013.Vst3HostCompleteness.md`).
+- **20261017. Plugins may sleep when silent** (finding F7 and decision 3 of
+  `plans/done/20261009.ClapCompleteness.md`, which parked it; Bram approved
+  host, effects and bundled plugins on 2026-10-17) — the CLAP host now acts
+  on `process`'s status (`plugin_sleep.rs` for the rules, `clap_host/sleep.rs`
+  for the calls): `SLEEP`, `CONTINUE_IF_NOT_QUIET` after 100 ms of quiet
+  (peak at or under -120 dBFS) and `TAIL` once `clap.tail`'s frames ran out
+  with the output quiet stop the plugin (`stop_processing`, then not called;
+  an instrument adds nothing, an effect, whose input is quiet too, outputs
+  silence; `steady_time` counts on); a note or MIDI event, a param change,
+  a plugin's flush, its `request_process` (no longer a no-op), Play/Stop,
+  tempo or meter, and for an effect input above the line wake it
+  (`start_processing`, a deferred `reset`, then the block, its events on
+  their frames). The CPU popup says "sleeping". Measured idle (balanced,
+  256-frame blocks): the Slim Reverb 116.7 µs to 0.44, the Triadic Synth
+  1.86 to 0.19, Actuate (`CONTINUE_IF_NOT_QUIET` every block) 133.5 to
+  0.90. Bundled plugins: Reverb and Delay `TAIL` with `clap.tail`; Triadic,
+  Sampler and Luthier `SLEEP` once no voice sounds; Drum Kit, EQ,
+  Saturation, Portable Gain `CONTINUE_IF_NOT_QUIET`, the Compressor,
+  Limiter and Gate only once their gain is back at rest; Wummsgeber,
+  Recorder and Transient Shaper never (see `plugins/CLAUDE.md`). VST3's
+  `kOutputsSilent`/silence flags are not used yet.
 - **20261012. Instrument categories** — Bram's ask: cluster synths like effects, reliably
   and scalably. CLAP features and VST3 sub-categories only tell the role (drums, sampler, a
   bare synth) and are sometimes wrong (Aeolus, an organ, says "virtual analog"), so the method
