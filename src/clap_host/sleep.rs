@@ -66,7 +66,9 @@ impl AudioSleep {
 
     /// After a processed block of `frames`: lets the plugin sleep if its
     /// `status` and the block's quiet allow it (`plugin_sleep.rs`; the
-    /// quiet checks run only for a status that needs them).
+    /// quiet checks run only for a status that needs them). `TAIL` from a
+    /// plugin without `clap.tail` counts as `CONTINUE_IF_NOT_QUIET`; with
+    /// `notes_held` (an instrument holding a note) neither may sleep.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn after_block(
         &mut self,
@@ -75,6 +77,7 @@ impl AudioSleep {
         status: i32,
         frames: usize,
         sample_rate: u32,
+        notes_held: bool,
         input_quiet: impl FnOnce() -> bool,
         output_quiet: impl FnOnce() -> bool,
     ) {
@@ -83,8 +86,11 @@ impl AudioSleep {
             return;
         }
         let hint = match status {
+            _ if notes_held && status != CLAP_PROCESS_SLEEP => SleepHint::Continue,
             CLAP_PROCESS_CONTINUE_IF_NOT_QUIET => SleepHint::ContinueIfNotQuiet,
-            CLAP_PROCESS_TAIL => SleepHint::Tail(core.tail()),
+            CLAP_PROCESS_TAIL => core
+                .tail()
+                .map_or(SleepHint::ContinueIfNotQuiet, SleepHint::Tail),
             CLAP_PROCESS_SLEEP => SleepHint::Sleep,
             _ => SleepHint::Continue,
         };

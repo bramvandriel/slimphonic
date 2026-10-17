@@ -691,10 +691,14 @@ impl SlimphonicApp {
     }
 
     /// Every loaded plugin's peak CPU load since the last call (instruments,
-    /// track chains, Master's chain), unsorted; taking them resets them.
+    /// track chains, Master's chain), unsorted; taking them resets them. A
+    /// plugin reads "sleeping" only while the engine would process it: on a
+    /// muted track or a slot bypassed dry it isn't called at all, and the
+    /// flag it slept with would be stale.
     fn take_plugin_cpu_peaks(&self) -> Vec<PluginCpuReading> {
         let mut readings = Vec::new();
         for track in &self.tracks {
+            let muted = track.track.is_muted();
             let instrument_label = match &track.slot {
                 InstrumentSlot::Empty => None,
                 InstrumentSlot::Plugin(handle) => Some(handle.display_name.clone()),
@@ -704,7 +708,7 @@ impl SlimphonicApp {
                     id: format!("instrument:{}", track.id),
                     label: format!("{} — {label}", track.name),
                     raw_percent: track.track.take_instrument_cpu_load_peak_percent(),
-                    asleep: track.track.instrument_readouts().is_asleep(),
+                    asleep: !muted && track.track.instrument_readouts().is_asleep(),
                 });
             }
             {
@@ -714,7 +718,7 @@ impl SlimphonicApp {
                         id: format!("effect:{}", slot.id),
                         label: format!("{} — {}", track.name, slot.display_name),
                         raw_percent: slot.cpu_load.swap(0.0),
-                        asleep: slot.readouts.is_asleep(),
+                        asleep: !muted && !slot.passes_dry() && slot.readouts.is_asleep(),
                     });
                 }
             }
@@ -727,7 +731,7 @@ impl SlimphonicApp {
                         id: format!("effect:{}", slot.id),
                         label: format!("Master — {}", slot.display_name),
                         raw_percent: slot.cpu_load.swap(0.0),
-                        asleep: slot.readouts.is_asleep(),
+                        asleep: !slot.passes_dry() && slot.readouts.is_asleep(),
                     });
                 }
             }
@@ -1375,6 +1379,39 @@ mod cpu_popup_tests {
             rows = cpu_popup_rows(&mut averages, readings(10.0, 40.0), FRAME);
         }
         assert!((rows[0].1 - 40.0).abs() < 0.05, "{rows:?}");
+    }
+
+    /// A plugin reads "sleeping" only while the engine would process it:
+    /// muted, or bypassed dry, it isn't called at all and the flag it
+    /// slept with is stale.
+    #[test]
+    fn a_plugin_reads_sleeping_only_while_it_would_be_processed() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Bus);
+            let track = app.tracks[idx].track.clone();
+            let gate = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins/slimphonic_gate/gate.clap");
+            let info = crate::clap_host::plugins_in_file(&gate)
+                .expect("the bundled plugin scans")
+                .remove(0);
+            app.add_effect_to_chain(
+                &track.effects,
+                &crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info)),
+            );
+            let slot = track.effects.snapshot()[0].clone();
+            slot.readouts.set_asleep(true);
+            let asleep = |app: &SlimphonicApp| app.take_plugin_cpu_peaks()[0].asleep;
+            assert!(asleep(&app));
+            track.set_muted(true);
+            assert!(!asleep(&app), "muted");
+            track.set_muted(false);
+            slot.set_bypassed(true);
+            assert!(slot.passes_dry(), "the Gate has no bypass of its own");
+            assert!(!asleep(&app), "bypassed dry");
+            slot.set_bypassed(false);
+            assert!(asleep(&app));
+        });
     }
 
     /// Where the frame painted the text `wanted`.

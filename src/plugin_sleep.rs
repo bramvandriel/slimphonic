@@ -17,6 +17,14 @@
 //!   quiet (peak under `QUIET_PEAK`) for `QUIET_SECONDS` in a row.
 //! - `Tail(n)` sleeps once the input has been quiet for `n` frames and the
 //!   output is quiet this block; an infinite tail (`n >= i32::MAX`) never.
+//! - Whatever the hint, a plugin stays awake for `QUIET_SECONDS` after it
+//!   was woken (or made): a param ramp or a knob drag on an idle plugin
+//!   then costs one stop and start per window, not one per block, and its
+//!   smoothers get that long to settle.
+//! - An instrument holding a note (`HeldNotes`) never sleeps on
+//!   `ContinueIfNotQuiet` or `Tail`: a held note may be silent for a while
+//!   (a sample's lead-in, a slow attack) and nothing would wake it. An
+//!   explicit `Sleep` is the plugin's own word and is taken.
 //!
 //! What wakes a sleeping plugin is the audio half's to see (a note, a
 //! param change, a flush, input above `QUIET_PEAK`, the plugin's own
@@ -74,6 +82,50 @@ pub(crate) fn is_quiet(samples: &[f32]) -> bool {
     samples.iter().all(|s| s.abs() <= QUIET_PEAK)
 }
 
+/// The notes an instrument holds (a note-on not yet followed by its
+/// note-off), per channel and key; see the module comment. Fixed size,
+/// no allocation.
+#[derive(Default)]
+pub(crate) struct HeldNotes {
+    keys: [u128; 16],
+}
+
+impl HeldNotes {
+    pub(crate) fn note_on(&mut self, channel: u8, key: u8) {
+        self.keys[(channel & 0x0F) as usize] |= 1u128 << (key & 0x7F);
+    }
+
+    pub(crate) fn note_off(&mut self, channel: u8, key: u8) {
+        self.keys[(channel & 0x0F) as usize] &= !(1u128 << (key & 0x7F));
+    }
+
+    /// All notes off on one channel (CC 120 or 123).
+    pub(crate) fn channel_off(&mut self, channel: u8) {
+        self.keys[(channel & 0x0F) as usize] = 0;
+    }
+
+    /// Every note gone: a choke, a reset, a deactivation.
+    pub(crate) fn clear(&mut self) {
+        self.keys = [0; 16];
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        self.keys.iter().any(|&k| k != 0)
+    }
+
+    /// Follows one raw MIDI message: note-on (velocity 0 is an off),
+    /// note-off, and all-notes-off (CC 120, 123).
+    pub(crate) fn follow_midi(&mut self, data: [u8; 3]) {
+        let channel = data[0] & 0x0F;
+        match data[0] & 0xF0 {
+            0x90 if data[2] > 0 => self.note_on(channel, data[1]),
+            0x80 | 0x90 => self.note_off(channel, data[1]),
+            0xB0 if matches!(data[1], 120 | 123) => self.channel_off(channel),
+            _ => {}
+        }
+    }
+}
+
 /// Per audio half; see the module comment.
 #[derive(Default)]
 pub(crate) struct SleepTracker {
@@ -81,6 +133,8 @@ pub(crate) struct SleepTracker {
     quiet_frames: u64,
     /// Frames since the input was last not quiet.
     since_input: u64,
+    /// Frames processed since the last wake (or since it was made).
+    awake_frames: u64,
     /// The last block's transport; `None` before the first.
     transport: Option<TransportKey>,
 }
@@ -94,9 +148,11 @@ impl SleepTracker {
         changed
     }
 
-    /// The plugin was just woken: the quiet count starts over.
+    /// The plugin was just woken: the quiet count and the time awake
+    /// start over.
     pub(crate) fn woke(&mut self) {
         self.quiet_frames = 0;
+        self.awake_frames = 0;
     }
 
     /// Starts everything over (a reactivation or restart).
@@ -116,12 +172,15 @@ impl SleepTracker {
         input_quiet: impl FnOnce() -> bool,
         output_quiet: impl FnOnce() -> bool,
     ) -> bool {
+        let frames = frames as u64;
+        self.awake_frames = self.awake_frames.saturating_add(frames);
         if hint == SleepHint::Continue {
             self.since_input = 0;
             self.quiet_frames = 0;
             return false;
         }
-        let frames = frames as u64;
+        let window = QUIET_SECONDS * sample_rate.max(1) as f64;
+        let awake_long_enough = self.awake_frames as f64 >= window;
         let input_quiet = input_quiet();
         if input_quiet {
             self.since_input = self.since_input.saturating_add(frames);
@@ -129,7 +188,7 @@ impl SleepTracker {
             self.since_input = 0;
         }
         if hint == SleepHint::Sleep {
-            return input_quiet;
+            return input_quiet && awake_long_enough;
         }
         let output_quiet = output_quiet();
         if input_quiet && output_quiet {
@@ -138,13 +197,12 @@ impl SleepTracker {
             self.quiet_frames = 0;
         }
         match hint {
-            SleepHint::ContinueIfNotQuiet => {
-                self.quiet_frames as f64 >= QUIET_SECONDS * sample_rate.max(1) as f64
-            }
+            SleepHint::ContinueIfNotQuiet => self.quiet_frames as f64 >= window,
             SleepHint::Tail(tail) => {
                 tail < i32::MAX as u32
                     && input_quiet
                     && output_quiet
+                    && awake_long_enough
                     && self.since_input >= tail as u64
             }
             SleepHint::Continue | SleepHint::Sleep => unreachable!("answered above"),
@@ -197,16 +255,72 @@ mod tests {
     }
 
     #[test]
-    fn sleep_sleeps_at_once_but_only_with_quiet_input() {
+    fn sleep_sleeps_once_awake_a_tenth_and_only_with_quiet_input() {
         let mut t = SleepTracker::default();
-        assert!(!run(&mut t, SleepHint::Sleep, 1, false, true));
+        assert!(
+            !run(&mut t, SleepHint::Sleep, 9, true, false),
+            "awake 90 ms"
+        );
+        assert!(!run(&mut t, SleepHint::Sleep, 1, false, true), "loud input");
         assert!(run(&mut t, SleepHint::Sleep, 1, true, false));
+        // A wake gives it another tenth.
+        t.woke();
+        assert!(!run(&mut t, SleepHint::Sleep, 9, true, true));
+        assert!(run(&mut t, SleepHint::Sleep, 1, true, true));
+    }
+
+    /// A param event every block on a sleeping plugin: each wakes it, and
+    /// it sleeps again only a tenth later, so at most one stop and start
+    /// per tenth of a second, never one per block.
+    #[test]
+    fn a_wake_every_block_costs_one_stop_per_tenth() {
+        for hint in [
+            SleepHint::Sleep,
+            SleepHint::Tail(0),
+            SleepHint::ContinueIfNotQuiet,
+        ] {
+            let mut t = SleepTracker::default();
+            let mut asleep = false;
+            let mut stops = 0;
+            // One second of 10 ms blocks.
+            for _ in 0..100 {
+                if asleep {
+                    t.woke();
+                    asleep = false;
+                }
+                if t.may_sleep_after(hint, 480, RATE, || true, || true) {
+                    asleep = true;
+                    stops += 1;
+                }
+            }
+            assert!(stops <= 10, "{hint:?}: {stops} stops in a second");
+            assert!(stops >= 8, "{hint:?}: it does sleep ({stops})");
+        }
+    }
+
+    #[test]
+    fn held_notes_follow_note_on_off_and_all_notes_off() {
+        let mut h = HeldNotes::default();
+        assert!(!h.any());
+        h.note_on(0, 60);
+        h.note_on(3, 127);
+        h.note_off(0, 60);
+        assert!(h.any());
+        h.follow_midi([0xB3, 123, 0]);
+        assert!(!h.any());
+        h.follow_midi([0x91, 64, 100]);
+        assert!(h.any());
+        h.follow_midi([0x91, 64, 0]);
+        assert!(!h.any(), "a note-on at velocity 0 is an off");
+        h.follow_midi([0x92, 1, 1]);
+        h.clear();
+        assert!(!h.any());
     }
 
     #[test]
     fn a_tail_runs_out_from_the_last_loud_input_and_needs_quiet_output() {
         let mut t = SleepTracker::default();
-        run(&mut t, SleepHint::Tail(4800), 1, false, false);
+        run(&mut t, SleepHint::Tail(4800), 10, false, false);
         // 4800 frames of quiet input: ten blocks.
         assert!(!run(&mut t, SleepHint::Tail(4800), 9, true, true));
         // Output still ringing past the reported tail: not yet.
@@ -222,7 +336,9 @@ mod tests {
             true
         ));
         assert!(!run(&mut t, SleepHint::Tail(u32::MAX), 10, true, true));
-        // No tail: sleeps on the first quiet block.
+        // No tail: sleeps on the first quiet block once awake a tenth.
+        let mut t = SleepTracker::default();
+        assert!(!run(&mut t, SleepHint::Tail(0), 9, true, true));
         assert!(run(&mut t, SleepHint::Tail(0), 1, true, true));
     }
 

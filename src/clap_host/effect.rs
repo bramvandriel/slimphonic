@@ -275,6 +275,7 @@ impl Effect for ClapEffect {
             status,
             frame_count,
             sample_rate,
+            false,
             || effect_input_quiet(&buffer[..samples], sidechain),
             || {
                 ports

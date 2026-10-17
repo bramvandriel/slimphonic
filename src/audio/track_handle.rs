@@ -417,6 +417,12 @@ impl TrackHandle {
         self.muted.store(m, Ordering::Relaxed);
     }
 
+    /// Whether the engine skips this track's plugins (muted, or silenced
+    /// by a solo elsewhere).
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+
     /// Stages the tracks this one feeds (each with a 0..100 gain); they
     /// reach the audio thread with the next `AudioEngine::commit_routes`
     /// or track-list edit.

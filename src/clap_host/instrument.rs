@@ -48,6 +48,10 @@ pub struct ClapInstrument {
     /// Set by `reset`: a choke event goes out on the next `render`
     /// (`reset` alone doesn't guarantee silence).
     pending_choke: bool,
+    /// The notes sent and not yet released: while any is held the plugin
+    /// isn't let sleep on `CONTINUE_IF_NOT_QUIET` or `TAIL`
+    /// (`plugin_sleep::HeldNotes`).
+    held: crate::plugin_sleep::HeldNotes,
     steady_time: i64,
     max_block: usize,
     /// The Sampler playhead, polled after every `process()` for the GUI
@@ -272,6 +276,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         // queued for it is dropped; its voices end with the deactivation.
         if !self.may_call_plugin() {
             self.pending.clear();
+            self.held.clear();
             self.sleep.clear(&self.readouts);
             return;
         }
@@ -327,6 +332,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         // `ClapEventNote`.
         if self.pending_choke {
             self.pending_choke = false;
+            self.held.clear();
             // All -1: a wildcard choke for every sounding voice.
             self.pending_events.push(ClapEventNote {
                 header: ClapEventHeader {
@@ -360,6 +366,11 @@ impl crate::instrument::Instrument for ClapInstrument {
                     channel,
                     on,
                 } => {
+                    if on {
+                        self.held.note_on(channel, key);
+                    } else {
+                        self.held.note_off(channel, key);
+                    }
                     if self.note_dialect == CLAP_NOTE_DIALECT_MIDI {
                         let status = (if on { 0x90 } else { 0x80 }) | channel;
                         self.pending_events.push(ClapEventMidi {
@@ -395,6 +406,7 @@ impl crate::instrument::Instrument for ClapInstrument {
                     }
                 }
                 QueuedKind::Midi(data) => {
+                    self.held.follow_midi(data);
                     self.pending_events.push(ClapEventMidi {
                         header: ClapEventHeader {
                             size: std::mem::size_of::<ClapEventMidi>() as u32,
@@ -482,6 +494,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             status,
             frame_count,
             sample_rate,
+            self.held.any(),
             || input_quiet,
             || {
                 ports
@@ -535,6 +548,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             self.sleep.reset(&self.core);
         }
         self.pending.clear();
+        self.held.clear();
         // A choke event on the next render: `reset` clears state but
         // doesn't guarantee audible silence.
         self.pending_choke = true;
@@ -678,6 +692,7 @@ pub(super) unsafe fn instrument_from_core(
         param_cells,
         param_names,
         pending_choke: false,
+        held: Default::default(),
         steady_time: 0,
         max_block,
         readouts,

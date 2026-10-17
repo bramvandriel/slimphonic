@@ -29,10 +29,22 @@ fn synth(status: i32) -> (Arc<FakeState>, Box<dyn Instrument>) {
 }
 
 fn fx(status: i32) -> (Arc<FakeState>, Box<dyn Effect>) {
+    fx_with(status, true, false)
+}
+
+/// The fake effect: stereo in and out, `clap.tail` if `tail`, a stereo
+/// sidechain input if `sidechain`.
+fn fx_with(status: i32, tail: bool, sidechain: bool) -> (Arc<FakeState>, Box<dyn Effect>) {
     let state = Arc::new(FakeState::default());
     state.answers.lock_ignore_poison().push(c"clap.audio-ports");
-    state.answers.lock_ignore_poison().push(c"clap.tail");
-    *state.ports_in.lock_ignore_poison() = vec![STEREO_MAIN];
+    if tail {
+        state.answers.lock_ignore_poison().push(c"clap.tail");
+    }
+    *state.ports_in.lock_ignore_poison() = if sidechain {
+        vec![STEREO_MAIN, (2, 0)]
+    } else {
+        vec![STEREO_MAIN]
+    };
     *state.ports_out.lock_ignore_poison() = vec![STEREO_MAIN];
     state.set_status(status);
     let (effect, _) = fake_effect_sized(state.clone(), "Fake FX", BLOCK);
@@ -168,9 +180,18 @@ fn a_continue_plugin_never_sleeps() {
 /// Puts the instrument to sleep (`SLEEP`: on its first quiet block).
 fn asleep_synth() -> (Arc<FakeState>, Box<dyn Instrument>) {
     let (state, mut instrument) = synth(CLAP_PROCESS_SLEEP);
-    render(&mut instrument, &transport());
-    assert!(asleep(&mut instrument));
+    sleep_again(&mut instrument, &transport());
     (state, instrument)
+}
+
+/// Renders the tenth a plugin stays awake after it was made or woken
+/// (`SLEEP`: on quiet blocks it then sleeps); asleep after it.
+fn sleep_again(instrument: &mut Box<dyn Instrument>, t: &TransportInfo) {
+    for block in 0..QUIET_BLOCKS {
+        assert!(!asleep(instrument), "awake a tenth, block {block}");
+        render(instrument, t);
+    }
+    assert!(asleep(instrument), "asleep after a tenth");
 }
 
 /// The plugin's own `request_process` (from any thread) wakes it for the
@@ -186,10 +207,14 @@ fn request_process_wakes_a_sleeping_plugin() {
     });
     render(&mut instrument, &transport());
     assert_eq!(count(&state.processes), processed + 1, "woken");
-    // `SLEEP` again: back to sleep, and the request was used up.
+    // `SLEEP` again a tenth later, and the request was used up.
+    for _ in 1..QUIET_BLOCKS {
+        render(&mut instrument, &transport());
+    }
     assert!(asleep(&mut instrument));
+    let processed = count(&state.processes);
     render(&mut instrument, &transport());
-    assert_eq!(count(&state.processes), processed + 1);
+    assert_eq!(count(&state.processes), processed);
     no_bad_calls(&state);
 }
 
@@ -206,30 +231,39 @@ fn a_param_change_wakes_a_sleeping_plugin() {
     no_bad_calls(&state);
 }
 
+/// One change to the transport, for `a_transport_change_wakes_a_sleeping_plugin`.
+type TransportChange = fn(&mut TransportInfo);
+
 /// Play, Stop, a tempo or a meter change wakes it; the song position
 /// moving alone does not.
 #[test]
 fn a_transport_change_wakes_a_sleeping_plugin() {
     let (state, mut instrument) = asleep_synth();
     let mut t = transport();
-    let mut processed = count(&state.processes);
-    let mut expect = |instrument: &mut Box<dyn Instrument>, t: &TransportInfo, woken: bool| {
-        render(instrument, t);
-        processed += usize::from(woken);
-        assert_eq!(count(&state.processes), processed);
-    };
-    t.song_pos_beats = 8.0;
-    expect(&mut instrument, &t, false);
-    t.playing = true;
-    expect(&mut instrument, &t, true);
-    t.song_pos_beats = 9.0;
-    expect(&mut instrument, &t, false);
-    t.tempo_bpm = 90.0;
-    expect(&mut instrument, &t, true);
-    t.time_sig_num = 3;
-    expect(&mut instrument, &t, true);
-    t.playing = false;
-    expect(&mut instrument, &t, true);
+    let changes: [(&str, TransportChange, bool); 6] = [
+        ("position", |t| t.song_pos_beats += 8.0, false),
+        ("play", |t| t.playing = true, true),
+        ("position while playing", |t| t.song_pos_beats += 1.0, false),
+        ("tempo", |t| t.tempo_bpm = 90.0, true),
+        ("meter", |t| t.time_sig_num = 3, true),
+        ("stop", |t| t.playing = false, true),
+    ];
+    for (name, change, wakes) in changes {
+        let processed = count(&state.processes);
+        change(&mut t);
+        render(&mut instrument, &t);
+        assert_eq!(
+            count(&state.processes),
+            processed + usize::from(wakes),
+            "{name}"
+        );
+        if wakes {
+            for _ in 1..QUIET_BLOCKS {
+                render(&mut instrument, &t);
+            }
+            assert!(asleep(&mut instrument), "{name}: asleep again");
+        }
+    }
     no_bad_calls(&state);
 }
 
@@ -243,10 +277,10 @@ fn steady_time_keeps_advancing_while_asleep() {
     }
     instrument.note_on_at(60, 64, 0, 0, false);
     render(&mut instrument, &transport());
-    // The first block, ten asleep, then this one.
+    // The tenth awake, ten blocks asleep, then this one.
     assert_eq!(
         state.last_steady_time.load(Ordering::Relaxed),
-        (11 * BLOCK) as i64
+        ((QUIET_BLOCKS + 10) * BLOCK) as i64
     );
     assert_eq!(count(&state.steady_time_regressions), 0);
     no_bad_calls(&state);
@@ -320,9 +354,9 @@ fn an_effect_sleeps_only_on_quiet_input_and_input_wakes_it() {
 #[test]
 fn a_tail_runs_out_before_an_effect_sleeps() {
     let (state, mut effect) = fx(CLAP_PROCESS_TAIL);
-    state.tail.store((10 * BLOCK) as u32, Ordering::Relaxed);
+    state.tail.store((100 * BLOCK) as u32, Ordering::Relaxed);
     process(&mut effect, &[0.25; BLOCK * 2]);
-    for block in 0..9 {
+    for block in 0..99 {
         process(&mut effect, &[0.0; BLOCK * 2]);
         assert!(!effect_asleep(&mut effect), "in the tail, block {block}");
     }
@@ -343,7 +377,9 @@ fn a_tail_runs_out_before_an_effect_sleeps() {
 #[test]
 fn a_restart_while_asleep_stops_it_once() {
     let (state, mut effect) = fx(CLAP_PROCESS_SLEEP);
-    process(&mut effect, &[0.0; BLOCK * 2]);
+    for _ in 0..QUIET_BLOCKS {
+        process(&mut effect, &[0.0; BLOCK * 2]);
+    }
     assert!(effect_asleep(&mut effect));
     let core = effect
         .as_any_mut()
@@ -394,4 +430,211 @@ fn sleeping_and_waking_allocate_nothing() {
     assert_eq!(changes, 0, "allocations and frees");
     assert_eq!(count(&state.stops), 3, "slept every round");
     no_bad_calls(&state);
+}
+
+/// An instrument holding a note never sleeps on `CONTINUE_IF_NOT_QUIET`,
+/// however long the note stays silent (a sample's lead-in, a slow
+/// attack: here a velocity-0 note the fake plays as silence); it sleeps a
+/// tenth after the note-off, and an all-notes-off (CC 123) or a reset
+/// lets go of every held note too.
+#[test]
+fn a_held_note_keeps_a_quiet_instrument_awake() {
+    let (state, mut instrument) = synth(CLAP_PROCESS_CONTINUE_IF_NOT_QUIET);
+    let t = transport();
+    instrument.note_on_at(60, 0, 2, 5, false);
+    for _ in 0..QUIET_BLOCKS * 3 {
+        assert!(render(&mut instrument, &t).iter().all(|&s| s == 0.0));
+    }
+    assert!(!asleep(&mut instrument), "held");
+    instrument.note_off_at(60, 0, 2, 0, false);
+    for _ in 0..=QUIET_BLOCKS {
+        render(&mut instrument, &t);
+    }
+    assert!(asleep(&mut instrument), "released");
+
+    instrument.note_on_at(61, 0, 0, 0, false);
+    for _ in 0..QUIET_BLOCKS * 2 {
+        render(&mut instrument, &t);
+    }
+    assert!(!asleep(&mut instrument), "held again");
+    instrument.control_change_at(123, 0, 0, 0, false);
+    for _ in 0..=QUIET_BLOCKS {
+        render(&mut instrument, &t);
+    }
+    assert!(asleep(&mut instrument), "all notes off");
+
+    instrument.note_on_at(62, 0, 0, 0, false);
+    render(&mut instrument, &t);
+    crate::audio_role::run_as_audio_role(|| instrument.reset());
+    for _ in 0..QUIET_BLOCKS {
+        render(&mut instrument, &t);
+    }
+    assert!(asleep(&mut instrument), "a reset lets go");
+    no_bad_calls(&state);
+}
+
+/// `TAIL` from a plugin without `clap.tail` is taken as
+/// `CONTINUE_IF_NOT_QUIET`, never as a tail of 0: a block with output in
+/// it starts the quiet tenth over.
+#[test]
+fn tail_without_the_extension_counts_as_continue_if_not_quiet() {
+    let (state, mut effect) = fx_with(CLAP_PROCESS_TAIL, false, false);
+    let quiet = [0.0f32; BLOCK * 2];
+    for _ in 0..QUIET_BLOCKS - 1 {
+        process(&mut effect, &quiet);
+    }
+    // Output with no input (the fake's tone), then quiet again: a tail of
+    // 0 would sleep on the next quiet block, the quiet tenth does not.
+    state.set_tone(0.5);
+    process(&mut effect, &quiet);
+    state.set_tone(0.0);
+    process(&mut effect, &quiet);
+    assert!(!effect_asleep(&mut effect), "the quiet count started over");
+    for _ in 0..QUIET_BLOCKS {
+        process(&mut effect, &quiet);
+    }
+    assert!(effect_asleep(&mut effect));
+    no_bad_calls(&state);
+}
+
+/// A param event every block on a sleeping plugin (automation ramping on
+/// an idle synth, a knob dragged): one stop and start per tenth of a
+/// second at most, never one per block.
+#[test]
+fn a_param_moving_every_block_stops_it_at_most_once_a_tenth() {
+    let (state, mut instrument) = asleep_synth();
+    let stops = count(&state.stops);
+    let blocks = QUIET_BLOCKS * 4;
+    for block in 0..blocks {
+        let value = (block % 2) as f32 * 0.5 + 0.25;
+        assert!(clap_instrument(&mut instrument).set_param_by_name("P", value));
+        render(&mut instrument, &transport());
+    }
+    let more = count(&state.stops) - stops;
+    assert!(
+        more <= blocks / QUIET_BLOCKS,
+        "{more} stops in {blocks} blocks"
+    );
+    assert!(more >= 1, "it still sleeps between");
+    no_bad_calls(&state);
+}
+
+/// Puts the effect to sleep on quiet input.
+fn asleep_fx(sidechain: bool) -> (Arc<FakeState>, Box<dyn Effect>) {
+    let (state, mut effect) = fx_with(CLAP_PROCESS_SLEEP, true, sidechain);
+    for _ in 0..QUIET_BLOCKS {
+        process(&mut effect, &[0.0; BLOCK * 2]);
+    }
+    assert!(effect_asleep(&mut effect));
+    (state, effect)
+}
+
+/// A sidechain above the quiet line wakes an effect whose main input is
+/// silent (a ducker keyed from another track), in the block it arrives.
+#[test]
+fn a_loud_sidechain_wakes_a_sleeping_effect() {
+    let (state, mut effect) = asleep_fx(true);
+    let processed = count(&state.processes);
+    let mut buffer = vec![0.0f32; BLOCK * 2];
+    let quiet_sc = vec![0.0f32; BLOCK * 2];
+    crate::audio_role::run_as_audio_role(|| {
+        effect.process_with_sidechain(&mut buffer, Some(&quiet_sc), 2, RATE)
+    });
+    assert_eq!(count(&state.processes), processed, "a quiet sidechain");
+    let sc = vec![0.25f32; BLOCK * 2];
+    crate::audio_role::run_as_audio_role(|| {
+        effect.process_with_sidechain(&mut buffer, Some(&sc), 2, RATE)
+    });
+    assert_eq!(count(&state.processes), processed + 1, "woken");
+    // The fake adds the sidechain to its output: processed, not passed.
+    assert!(buffer.iter().all(|&s| s == 0.25), "{buffer:?}");
+    no_bad_calls(&state);
+}
+
+/// A flush the plugin asked for (`clap_host_params.request_flush`) wakes
+/// it, and the block that woke it serves the flush.
+#[test]
+fn a_requested_flush_wakes_a_sleeping_effect() {
+    let (state, mut effect) = asleep_fx(false);
+    let processed = count(&state.processes);
+    let core = clap_effect(&mut effect).core.clone();
+    core.host_data.flush_forced.store(true, Ordering::Release);
+    process(&mut effect, &[0.0; BLOCK * 2]);
+    assert_eq!(count(&state.processes), processed + 1);
+    assert!(
+        !core.host_data.flush_forced.load(Ordering::Acquire),
+        "served"
+    );
+    no_bad_calls(&state);
+}
+
+fn clap_effect(effect: &mut Box<dyn Effect>) -> &mut ClapEffect {
+    effect.as_any_mut().downcast_mut::<ClapEffect>().unwrap()
+}
+
+/// A reactivation (a new sample rate) of a sleeping plugin doesn't stop
+/// it again, and it comes back awake and processing.
+#[test]
+fn a_reactivation_while_asleep_stops_it_once() {
+    let (state, mut effect) = asleep_fx(false);
+    let stops = count(&state.stops);
+    assert!(effect.reactivate(44_100));
+    assert_eq!(count(&state.stops), stops, "already stopped");
+    assert!(!effect_asleep(&mut effect));
+    let processed = count(&state.processes);
+    process(&mut effect, &[0.0; BLOCK * 2]);
+    assert_eq!(count(&state.processes), processed + 1);
+    drop(effect);
+    no_bad_calls(&state);
+}
+
+/// Through the engine: a sleeping instrument on a track wakes for every
+/// live event the MIDI thread or the GUI sends (note-on, CC, pitch bend,
+/// note-off, all-notes-off), each drained by the callback into the block
+/// that renders it; the note-on is heard in that block.
+#[test]
+fn live_events_wake_a_sleeping_instrument_through_the_engine() {
+    use crate::audio_backend::fake::FakeBackend;
+    const ENGINE_BLOCK: usize = 256;
+    let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+    let engine =
+        crate::audio::AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
+    engine.set_oversampling_factor(1);
+    let mut app = crate::SlimphonicApp::new(eframe::egui::Context::default(), Some(engine), None);
+    let idx = app.add_track(crate::InstrumentKind::Bus);
+    let track = app.tracks[idx].track.clone();
+    let state = Arc::new(FakeState::default());
+    state.set_status(CLAP_PROCESS_SLEEP);
+    track.set_instrument(Some(
+        fake_instrument(state.clone(), "Fake Synth", ENGINE_BLOCK).0,
+    ));
+    let blocks_per_tenth = 48_000 / 10 / ENGINE_BLOCK + 2;
+    // The callback's thread is not the one that loaded the plugin.
+    let pump = |blocks: usize| {
+        crate::audio_role::run_as_audio_role(|| driver.pump_blocks(blocks, ENGINE_BLOCK))
+    };
+    let asleep = || track.instrument_readouts().is_asleep();
+    pump(blocks_per_tenth);
+    assert!(asleep(), "asleep while idle");
+    let sends: [(&str, &dyn Fn()); 5] = [
+        ("note-on", &|| track.note_on(60, 127)),
+        ("CC", &|| track.control_change(1, 64)),
+        ("pitch bend", &|| track.pitch_bend(9000)),
+        ("note-off", &|| track.note_off(60)),
+        ("all notes off", &|| track.control_change(123, 0)),
+    ];
+    for (name, send) in sends {
+        let processed = count(&state.processes);
+        send();
+        pump(1);
+        assert_eq!(count(&state.processes), processed + 1, "{name} wakes it");
+        if name == "note-on" {
+            assert!(driver.output().iter().any(|&s| s != 0.0), "heard at once");
+            track.note_off(60);
+        }
+        pump(blocks_per_tenth * 2);
+        assert!(asleep(), "{name}: asleep again");
+    }
+    no_bad_calls(&state);
+    drop(app);
 }

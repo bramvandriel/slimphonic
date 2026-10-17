@@ -497,14 +497,12 @@ impl ClapPluginCore {
         }
     }
 
-    /// `clap.tail.get` (`[main-thread,audio-thread]`), 0 without the
+    /// `clap.tail.get` (`[main-thread,audio-thread]`), `None` without the
     /// extension; `i32::MAX` or more is an infinite tail. Read by the audio
     /// half after a block that returned `CLAP_PROCESS_TAIL` (`sleep.rs`).
-    pub(super) fn tail(&self) -> u32 {
-        match self.tail_ext {
-            Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
-            None => 0,
-        }
+    pub(super) fn tail(&self) -> Option<u32> {
+        self.tail_ext
+            .map(|ext| unsafe { ((*ext).get)(self.plugin_ptr) })
     }
 
     /// The plugin's menu items for a target (`GLOBAL`/`PARAM`); empty if
