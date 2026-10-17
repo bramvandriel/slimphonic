@@ -463,4 +463,62 @@ mod tests {
         }
         assert_eq!(HITS.load(Ordering::SeqCst), 1500);
     }
+
+    /// Each task's work in `bench_thread_pool_coordination`, in ns.
+    static SPIN_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    unsafe extern "C" fn spinning_exec(_plugin: *const ClapPlugin, _task_index: u32) {
+        let until = std::time::Duration::from_nanos(SPIN_NS.load(Ordering::Relaxed));
+        let start = std::time::Instant::now();
+        while start.elapsed() < until {
+            std::hint::spin_loop();
+        }
+    }
+
+    /// What a synth would pay to render its voices as `clap.thread-pool`
+    /// tasks: one job per 256-frame block (5.33 ms apart, the workers
+    /// parked in between, as they are between real blocks), 8 or 16 tasks
+    /// of a voice's work each, against the same work run inline. Prints the
+    /// median and worst wall time per block over 400 blocks.
+    /// `cargo test --release bench_thread_pool_coordination -- --ignored
+    /// --nocapture --test-threads=1` (test builds keep the workers at
+    /// normal priority).
+    #[test]
+    #[ignore = "benchmark: run by hand with --release -- --ignored --nocapture"]
+    fn bench_thread_pool_coordination() {
+        let _guard = TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = ThreadPool::new();
+        println!(
+            "[bench] thread pool, {} workers + the caller, µs per block (median / worst of 400)",
+            pool.worker_count()
+        );
+        for tasks in [8u32, 16] {
+            for work_us in [0u64, 6, 25, 110] {
+                SPIN_NS.store(work_us * 1000, Ordering::Relaxed);
+                let mut pooled = Vec::with_capacity(400);
+                let mut inline = Vec::with_capacity(400);
+                for _ in 0..400 {
+                    std::thread::sleep(std::time::Duration::from_micros(5333));
+                    let start = std::time::Instant::now();
+                    pool.execute(std::ptr::null(), spinning_exec, tasks);
+                    pooled.push(start.elapsed().as_secs_f64() * 1e6);
+                    let start = std::time::Instant::now();
+                    for i in 0..tasks {
+                        unsafe { spinning_exec(std::ptr::null(), i) };
+                    }
+                    inline.push(start.elapsed().as_secs_f64() * 1e6);
+                }
+                let stats = |v: &mut Vec<f64>| {
+                    v.sort_by(f64::total_cmp);
+                    (v[v.len() / 2], v[v.len() - 1])
+                };
+                let (pm, pw) = stats(&mut pooled);
+                let (im, iw) = stats(&mut inline);
+                println!(
+                    "[bench] {tasks:>2} tasks of {work_us:>3} µs: pooled {pm:>7.1} / {pw:>7.1}, \
+                     inline {im:>7.1} / {iw:>7.1}"
+                );
+            }
+        }
+    }
 }
