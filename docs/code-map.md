@@ -1,0 +1,127 @@
+# Code map: `src/`
+
+One row per file directly in `src/` and one per subdirectory. "Owns" is the
+concept, in at most about 20 words, taken from the file's own `//!` doc
+comment and its public items. "Area" is the document to read before changing it.
+
+## Files
+
+| File | Owns | Area |
+|---|---|---|
+| `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
+| `app_clip_preview.rs` | The standalone clip-audition transport: previewing a MIDI clip independent of the song transport. | `docs/session-model.md` |
+| `app_clips.rs` | Clip-placement operations shared by every kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate. | `docs/session-model.md` |
+| `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware track drop, Add Automation. | `docs/session-model.md` |
+| `app_inputs.rs` | Model glue for a Recording track's external input: connect, async open, and each take's life from armed to placed. | `docs/session-model.md` |
+| `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. | `docs/session-model.md` |
+| `app_midi_sync.rs` | Session side of external MIDI clock sync: switching modes and applying a followed clock through the transport paths. | `docs/session-model.md` |
+| `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, ready run-loop fds, the `clap.log` drain, track naming. | `docs/session-model.md` |
+| `app_project_io.rs` | Project new/open/save plus the sample-folder housekeeping that runs on save. | `docs/session-model.md` |
+| `app_routing.rs` | Routing edits on the session: adding a connection through the cycle check, and deleting tracks that Buses/Groups still use. | `docs/session-model.md` |
+| `app_samples.rs` | Sample clip/instance lifecycle and the Sampler/Recorder loading paths. | `docs/session-model.md` |
+| `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the dropout counters, closes normally. | `docs/session-model.md` |
+| `app_tracks.rs` | Track and instrument/plugin lifecycle: add/remove/reorder, load instruments and effects, editor GUI lifecycle. | `docs/session-model.md` |
+| `app_transport.rs` | The main song transport: play/pause, stop, audio-callback watchdog, song and loop length helpers. | `docs/session-model.md` |
+| `app_undo.rs` | App-level undo/redo: snapshot types and the snapshot, push and restore machinery. | `docs/session-model.md` |
+| `app_web_catalog.rs` | The Web tab's session model: catalogue, install jobs per entry, entry status, install records in settings. | `src/web_catalog/CLAUDE.md` |
+| `atomic_value.rs` | `AtomicF32`: lock-free f32 storage shared between the GUI and the audio callback. | `src/audio/CLAUDE.md` |
+| `audio_input.rs` | Backend-agnostic half of audio input capture for a Recording track's external input. | `src/audio_input/CLAUDE.md` |
+| `audio_role.rs` | `run_as_audio_role`: runs a plugin's audio-thread-only calls off the main thread when no audio thread processes it. | `docs/plugin-hosting.md` |
+| `audio.rs` | The audio engine: `EngineProcess`, `mix_callback`, track handles, transport atomics, mixing, routing and master bus. | `src/audio/CLAUDE.md` |
+| `automation_override.rs` | The automation-override epoch: a user-touched parameter is left alone by automation for the rest of the pass. | `docs/session-model.md` |
+| `automation.rs` | Automation data model and evaluation: library clips, instances, and the placed shapes the audio thread reads. | `docs/session-model.md` |
+| `clap_host.rs` | The hand-rolled CLAP host: `ClapEffect` and `ClapInstrument`, the host callbacks and extensions. | `src/clap_host/CLAUDE.md` |
+| `clip_placement.rs` | `Placement` and the `PlacedClip` trait: the one shape every placed clip shares for move, trim, hit-test, persist. | `docs/session-model.md` |
+| `clock_drift.rs` | Clock drift measurement between the output and each capture device (the no-JACK fallback). | `src/audio_input/CLAUDE.md` |
+| `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure lookup from physical key to note. | `docs/session-model.md` |
+| `edit_history.rs` | A per-editor undo/redo history over whole-state snapshots, shared by the piano roll and the automation editor. | `docs/session-model.md` |
+| `effects.rs` | The format-neutral insert-effect chain (`Effect`, `EffectChain`, `EffectSlot`, `EffectControl`) for LADSPA, CLAP and VST3. | `docs/plugin-hosting.md` |
+| `embedded_gui.rs` | Embeds a hosted plugin's native X11 GUI (CLAP or VST3) into a borderless companion window. | `src/clap_host/CLAUDE.md` |
+| `fd_waker.rs` | One process-wide thread that wakes the GUI when a watched fd (companion X11 connection, plugin run-loop fd) is ready. | `docs/plugin-hosting.md` |
+| `fonts.rs` | The app's fonts: DejaVu Sans Condensed, egui's emoji faces, DejaVu Sans Mono for code. | `src/ui/CLAUDE.md` |
+| `instrument.rs` | The format-neutral `Instrument` trait and `TransportInfo`, the per-block transport state. | `docs/plugin-hosting.md` |
+| `ladspa.rs` | The hand-rolled LADSPA host (effects only): scanning and instantiating as an `Effect`. | `docs/plugin-hosting.md` |
+| `live_events.rs` | Wait-free delivery of live note/controller events from the MIDI thread and GUI to the audio thread. | `src/audio/CLAUDE.md` |
+| `load_safety.rs` | `LoadWarnings` and `load_guarded`: safe loading of foreign or untrusted content. | `docs/session-model.md` |
+| `lock_discipline_tests.rs` | Test-only: proves the GUI never takes an audio lock and structural edits hold one only for a pointer swap. | `src/audio/CLAUDE.md` |
+| `lock.rs` | Poison-tolerant `Mutex` access and `AudioMutex` (`try_lock_audio` / `lock_structural`). | `src/audio/CLAUDE.md` |
+| `loop_range.rs` | The song's loop range: a content-free placed clip on the timeline, and where Play starts. | `docs/session-model.md` |
+| `main.rs` | Type definitions (`SlimphonicApp`, `Track`, `TrackKind`, ...) and the top-level `eframe::App::update` glue. | `docs/session-model.md` |
+| `metering.rs` | Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, momentary LUFS, VU ballistics. | `src/audio/CLAUDE.md` |
+| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote`, clip-bound automation lanes, per-clip view state. | `docs/session-model.md` |
+| `midi_file.rs` | A minimal Standard MIDI File codec (Type 0) for round-tripping clips as real `.mid` files. | `docs/session-model.md` |
+| `midi_generator.rs` | MIDI generators: clip content computed from a small parameter set, with rendered notes as a cache. | `src/midi_generator/CLAUDE.md` |
+| `midi.rs` | `MidiManager`: MIDI device input/output ports via `midir`. | `docs/session-model.md` |
+| `midi_sync.rs` | External tempo/transport sync over MIDI clock: internal, follow, and send modes. | `docs/session-model.md` |
+| `name_color.rs` | A stable OKLCH color derived purely from a name, so a clip's color matches everywhere. | `docs/session-model.md` |
+| `oversampling.rs` | Oversampled hard clipping for the master bus (2/4/8x halfband FIR up/down). | `src/audio/CLAUDE.md` |
+| `parameters.rs` | Uniform discovery, addressing and read/write of every automatable value (`PluginParam`, `list_parameters`). | `docs/plugin-hosting.md` |
+| `param_mirror.rs` | The host's side of a hosted plugin's parameters, shared by CLAP and VST3: host value, applied value, per-block delivery. | `docs/plugin-hosting.md` |
+| `param_undo.rs` | Per-editor-window undo of a plugin's parameter values. | `docs/session-model.md` |
+| `piano_roll.rs` | The MIDI clip editor window: ghost clips, the shortcut table, F1 help (edit operations in `piano_roll/`). | `src/ui/CLAUDE.md` |
+| `plugin_callback_guard.rs` | The guard for format-neutral host callbacks: main-thread check with a once-only warning, plus `ffi_guard` panic catch. | `docs/plugin-hosting.md` |
+| `plugin_category.rs` | What kind of instrument a plugin is, for the Browser's Instruments tab groups; pure resolution order. | `docs/plugin-hosting.md` |
+| `plugin_files.rs` | Maps files a plugin's saved state names (e.g. Drum Kit samples) between their place and the project folder. | `docs/plugin-hosting.md` |
+| `plugin_format.rs` | The plugin-format registry: one `FormatSpec` per format and `ScannedPlugin`. | `docs/plugin-hosting.md` |
+| `plugin_gui.rs` | `NativeGui`: the format-agnostic native-GUI trait implemented by CLAP and VST3. | `docs/plugin-hosting.md` |
+| `plugin_key.rs` | `PluginKey`: a plugin's stable identity across formats and install paths (`clap:`, `vst3:`, `ladspa:`). | `docs/plugin-hosting.md` |
+| `plugin_library.rs` | Opening a plugin's shared library for every format, with the module-entry lock. | `docs/plugin-hosting.md` |
+| `plugin_lifecycle.rs` | The format-neutral lifecycle gate: inactive, active, processing, and whether the audio thread may call in. | `docs/plugin-hosting.md` |
+| `plugin_log.rs` | `clap.log`: a lock-free, preallocated queue for messages a hosted plugin logs through the host. | `docs/plugin-hosting.md` |
+| `plugin_prefs.rs` | Every per-plugin Browser preference (hidden, category override) keyed by `PluginKey` with format aliasing. | `docs/plugin-hosting.md` |
+| `plugin_readouts.rs` | Lock-free readouts a hosted plugin publishes for the GUI (gain reduction, sampler playhead, recorder status). | `src/audio/CLAUDE.md` |
+| `plugin_restart.rs` | A plugin's restart, format-neutral: suspend handshake, main-thread driver, restart-loop limiter. | `docs/plugin-hosting.md` |
+| `plugin_run_loop.rs` | The run loop a hosted plugin hooks timers and fds into, shared by CLAP and VST3. | `docs/plugin-hosting.md` |
+| `plugin_sleep.rs` | When a hosted plugin may sleep: the audio half stops calling `process` while the plugin needs nothing. | `docs/plugin-hosting.md` |
+| `plugin_source.rs` | `PluginSource` and `SavedPluginState`: a loaded plugin's identity and saved state, whatever its format. | `docs/plugin-hosting.md` |
+| `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, shared by every bundled instrument. | `docs/plugin-hosting.md` |
+| `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`. | `docs/session-model.md` |
+| `published.rs` | `Published<T>`: GUI-built values handed to the audio thread through a mailbox, with no shared lock. | `src/audio/CLAUDE.md` |
+| `routing_graph.rs` | The routing graph's one cycle check and the reroute a deleted Bus leaves behind. | `docs/session-model.md` |
+| `rt_priority.rs` | Real-time scheduling for audio threads and the per-thread denormal (FTZ/DAZ) mode. | `src/audio/CLAUDE.md` |
+| `sample_preview.rs` | Off-thread decoding for the Samples tab's preview, so arrow keys never wait on decode. | `docs/session-model.md` |
+| `settings.rs` | App-level settings persisted across restarts, independent of any project. | `docs/session-model.md` |
+| `span_edit.rs` | Time-span editing shared by clips and piano-roll notes: grid snapping, minimum length, moving one edge. | `docs/session-model.md` |
+| `take_drift.rs` | Drift correction for takes on the no-JACK fallback. | `src/audio_input/CLAUDE.md` |
+| `take_timing.rs` | Frame-stamped take timing: exact start and stop frames on the capture device's own clock. | `src/audio_input/CLAUDE.md` |
+| `take_writer.rs` | The take writer: turns a Recording track's input into a WAV in the project's `samples/` while live. | `src/audio_input/CLAUDE.md` |
+| `taper.rs` | How a parameter's knob travel maps onto its value (shared by knobs, automation, new clips). | `docs/plugin-hosting.md` |
+| `theme.rs` | The central color palette from `config/palette.json` and the two `egui::Visuals` builders. | `src/ui/CLAUDE.md` |
+| `thread_pool.rs` | A small fixed-size worker pool: the host side of `clap.thread-pool`. | `docs/plugin-hosting.md` |
+| `time_signature.rs` | The meter, and the one place a time signature becomes a length. | `docs/session-model.md` |
+| `track_hierarchy.rs` | The track hierarchy derived from `parent_id`, and the invariants every edit keeps; pure functions. | `docs/session-model.md` |
+| `track_layout.rs` | Track heights and the one per-frame layout pass shared by the Tracks pane and the Mixer. | `docs/session-model.md` |
+| `track_selection.rs` | Tracks pane and Mixer selection and its pure rules (click, range, toggle, reorder block). | `docs/session-model.md` |
+| `transport_fields.rs` | The musical transport fields a plugin wants each block, worked out once for CLAP and VST3. | `docs/plugin-hosting.md` |
+| `vst3_host.rs` | The hand-rolled VST3 host: `Vst3Effect` and `Vst3Instrument` over the COM ABI. | `src/vst3_host/CLAUDE.md` |
+| `waveform_overview.rs` | A fixed-density per-channel waveform overview computed once per sample, off the GUI thread. | `docs/session-model.md` |
+
+## Subdirectories
+
+Submodules of the same-named file in the table above, unless noted.
+
+| Directory | Owns | Area |
+|---|---|---|
+| `app_grouping/` | Tests for grouping and linked automation (`app_grouping.rs`). | `docs/session-model.md` |
+| `app_inputs/` | Tests for take alignment (`app_inputs.rs`). | `docs/session-model.md` |
+| `app_midi/` | Tests for clip destinations and generators (`app_midi.rs`). | `docs/session-model.md` |
+| `app_project_io/` | Tests for project bypass handling (`app_project_io.rs`). | `docs/session-model.md` |
+| `app_samples/` | Tests for sample playback (`app_samples.rs`). | `docs/session-model.md` |
+| `app_tracks/` | Tests for the editor-window policy, hidden editors and parameter rescans (`app_tracks.rs`). | `docs/session-model.md` |
+| `app_undo/` | Tests for effect-chain undo (`app_undo.rs`). | `docs/session-model.md` |
+| `app_web_catalog/` | Tests for the Web tab session model (`app_web_catalog.rs`). | `src/web_catalog/CLAUDE.md` |
+| `audio/` | Audio engine internals: track handles, scheduling, track graph, metronome, preview, dropout counters, test signals, tests. | `src/audio/CLAUDE.md` |
+| `audio_backend/` | The `AudioBackend` trait, the cpal/pulse implementation and the fake backend for tests. | `src/audio/CLAUDE.md` |
+| `audio_input/` | Capture internals: capture core, device capture, monitor-rate handling. | `src/audio_input/CLAUDE.md` |
+| `clap_host/` | CLAP host internals: effect, instrument, params, GUI, restart, sleep, scan, host extensions, tests. | `src/clap_host/CLAUDE.md` |
+| `clock_drift/` | Tests for clock drift measurement (`clock_drift.rs`). | `src/audio_input/CLAUDE.md` |
+| `midi_generator/` | The Schrittmacher step-sequencer generator. | `src/midi_generator/CLAUDE.md` |
+| `midi_sync/` | MIDI clock tempo measurement, follow, send and clock-out (`midi_sync.rs`). | `docs/session-model.md` |
+| `piano_roll/` | Piano-roll note edit operations (`piano_roll.rs`). | `src/ui/CLAUDE.md` |
+| `presets/` | The Triadic synth's factory presets (`presets.rs`). | `docs/plugin-hosting.md` |
+| `take_drift/` | Tests for take drift correction (`take_drift.rs`). | `src/audio_input/CLAUDE.md` |
+| `take_writer/` | Take comparison helpers (`take_writer.rs`). | `src/audio_input/CLAUDE.md` |
+| `track_hierarchy/` | Hierarchy edit operations (`track_hierarchy.rs`). | `docs/session-model.md` |
+| `ui/` | The GUI: one file per panel, widgets, plugin panels. | `src/ui/CLAUDE.md` |
+| `vst3_host/` | VST3 host internals: module loading, effect, instrument, buses, MIDI map, GUI, restart, scan, tests. | `src/vst3_host/CLAUDE.md` |
+| `web_catalog/` | The Web plugin catalogue: manifest, download, archive, install, probe, worker, tools. | `src/web_catalog/CLAUDE.md` |
