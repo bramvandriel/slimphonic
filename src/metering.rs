@@ -6,49 +6,8 @@
 //! consumer yet, hence the blanket allow.
 #![allow(dead_code)]
 
-/// A general IIR filter, Direct Form II Transposed; `a[0]` is normalized
-/// in `new`.
-struct IirFilter {
-    b: Vec<f64>,
-    a: Vec<f64>,
-    state: Vec<f64>,
-}
-
-impl IirFilter {
-    fn new(mut b: Vec<f64>, mut a: Vec<f64>) -> Self {
-        let order = b.len().max(a.len()).saturating_sub(1);
-        b.resize(order + 1, 0.0);
-        a.resize(order + 1, 0.0);
-        let a0 = a[0];
-        for x in &mut b {
-            *x /= a0;
-        }
-        for x in &mut a {
-            *x /= a0;
-        }
-        Self {
-            b,
-            a,
-            state: vec![0.0; order],
-        }
-    }
-
-    fn process_sample(&mut self, x: f64) -> f64 {
-        let order = self.state.len();
-        let y = self.b[0] * x + self.state.first().copied().unwrap_or(0.0);
-        for i in 0..order {
-            let b_next = self.b.get(i + 1).copied().unwrap_or(0.0);
-            let a_next = self.a.get(i + 1).copied().unwrap_or(0.0);
-            let carry = self.state.get(i + 1).copied().unwrap_or(0.0);
-            self.state[i] = b_next * x - a_next * y + carry;
-        }
-        y
-    }
-
-    fn reset(&mut self) {
-        self.state.iter_mut().for_each(|s| *s = 0.0);
-    }
-}
+use loudness::IirFilter;
+pub use loudness::KWeighting;
 
 /// Multiplies two polynomials in ascending powers of z^-1.
 fn poly_mul(a: &[f64], b: &[f64]) -> Vec<f64> {
@@ -112,7 +71,8 @@ impl AWeighting {
 
         // Empirical 0dB-at-1kHz calibration on a scratch copy.
         let test_len = (sample_rate * 0.05).max(64.0) as usize;
-        let mut calib = IirFilter::new(filter.b.clone(), filter.a.clone());
+        let (calib_b, calib_a) = filter.coefficients();
+        let mut calib = IirFilter::new(calib_b.to_vec(), calib_a.to_vec());
         let mut in_sq = 0.0f64;
         let mut out_sq = 0.0f64;
         let settle = test_len / 4;
@@ -126,9 +86,7 @@ impl AWeighting {
         }
         if out_sq > 0.0 {
             let ratio = (in_sq / out_sq).sqrt();
-            for c in &mut filter.b {
-                *c *= ratio;
-            }
+            filter.scale_gain(ratio);
         }
 
         Self { filter }
@@ -154,39 +112,6 @@ pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
         .map(|&s| (weighting.process(s) as f64).powi(2))
         .sum();
     to_db((sum_sq / samples.len() as f64).sqrt() as f32)
-}
-
-/// BS.1770 K-weighting at `sample_rate`: `biquad::k_weighting_coeffs`,
-/// the one design the Compressor's makeup also runs on, here with f64
-/// state for the meter.
-fn k_weighting_coeffs(sample_rate: f32) -> [(Vec<f64>, Vec<f64>); 2] {
-    biquad::k_weighting_coeffs(sample_rate as f64).map(|(b, a)| (b.to_vec(), a.to_vec()))
-}
-
-/// A running K-weighting filter pair.
-pub struct KWeighting {
-    stage1: IirFilter,
-    stage2: IirFilter,
-}
-
-impl KWeighting {
-    pub fn new(sample_rate: f32) -> Self {
-        let [(b1, a1), (b2, a2)] = k_weighting_coeffs(sample_rate);
-        Self {
-            stage1: IirFilter::new(b1, a1),
-            stage2: IirFilter::new(b2, a2),
-        }
-    }
-
-    pub fn process(&mut self, sample: f32) -> f32 {
-        self.stage2
-            .process_sample(self.stage1.process_sample(sample as f64)) as f32
-    }
-
-    pub fn reset(&mut self) {
-        self.stage1.reset();
-        self.stage2.reset();
-    }
 }
 
 /// Momentary LUFS of one channel's block (not full EBU R128).
@@ -640,94 +565,6 @@ mod tests {
             (-8.0..=0.0).contains(&lufs),
             "expected a plausible LUFS value for a 0dBFS 1kHz tone, got {lufs}"
         );
-    }
-
-    /// BS.1770-4's published 48kHz K-weighting coefficients (Table 1 and
-    /// Table 2), (b, a) per stage.
-    const BS1770_48K: [([f64; 3], [f64; 3]); 2] = [
-        (
-            [1.53512485958697, -2.69169618940638, 1.19839281085285],
-            [1.0, -1.69065929318241, 0.73248077421585],
-        ),
-        ([1.0, -2.0, 1.0], [1.0, -1.99004745483398, 0.99007225036621]),
-    ];
-
-    /// Magnitude in dB at `freq` of biquad stages (b, a) at `fs`.
-    fn magnitude_db<'a>(
-        stages: impl IntoIterator<Item = (&'a [f64], &'a [f64])>,
-        fs: f64,
-        freq: f64,
-    ) -> f64 {
-        let w = -2.0 * std::f64::consts::PI * freq / fs;
-        let eval = |c: &[f64]| {
-            c.iter().enumerate().fold((0.0, 0.0), |(re, im), (n, &x)| {
-                (re + x * (w * n as f64).cos(), im + x * (w * n as f64).sin())
-            })
-        };
-        let mut db = 0.0;
-        for (b, a) in stages {
-            let (br, bi) = eval(b);
-            let (ar, ai) = eval(a);
-            db += 10.0 * ((br * br + bi * bi) / (ar * ar + ai * ai)).log10();
-        }
-        db
-    }
-
-    fn k_weighting_db(w: &KWeighting, fs: f64, freq: f64) -> f64 {
-        magnitude_db(
-            [
-                (&w.stage1.b[..], &w.stage1.a[..]),
-                (&w.stage2.b[..], &w.stage2.a[..]),
-            ],
-            fs,
-            freq,
-        )
-    }
-
-    /// At 48kHz the design reproduces BS.1770's published coefficients.
-    #[test]
-    fn k_weighting_at_48k_matches_the_published_coefficients() {
-        let w = KWeighting::new(48_000.0);
-        for (stage, (b, a)) in [&w.stage1, &w.stage2].into_iter().zip(BS1770_48K) {
-            for (got, want) in stage.b.iter().zip(b).chain(stage.a.iter().zip(a)) {
-                assert!((got - want).abs() < 1e-9, "{got} vs published {want}");
-            }
-        }
-    }
-
-    /// At other rates the response matches the published 48kHz filter's
-    /// at the same frequencies, across the high-pass, the shelf's
-    /// transition and its plateau (a filter reusing the 48kHz
-    /// coefficients is off by 0.17dB at 44.1kHz and 2.8dB at 96kHz, at
-    /// 100Hz).
-    #[test]
-    fn k_weighting_response_follows_the_sample_rate() {
-        let published = BS1770_48K.map(|(b, a)| (b.to_vec(), a.to_vec()));
-        let reference = |freq: f64| {
-            magnitude_db(
-                published.iter().map(|(b, a)| (&b[..], &a[..])),
-                48_000.0,
-                freq,
-            )
-        };
-        // Sanity-check the reference curve itself: -13.3dB at 20Hz (the
-        // RLB high-pass), +0.7dB at 1kHz (why BS.1770 subtracts 0.691),
-        // +4dB above the shelf.
-        assert!((reference(20.0) + 13.28).abs() < 0.01);
-        assert!((reference(1_000.0) - 0.698).abs() < 0.01);
-        assert!((reference(10_000.0) - 4.04).abs() < 0.01);
-        for fs in [44_100.0, 96_000.0] {
-            let w = KWeighting::new(fs as f32);
-            for freq in [
-                20.0, 30.0, 50.0, 100.0, 500.0, 1_000.0, 2_000.0, 3_000.0, 5_000.0, 10_000.0,
-            ] {
-                let (got, want) = (k_weighting_db(&w, fs, freq), reference(freq));
-                assert!(
-                    (got - want).abs() < 0.05,
-                    "{fs}Hz, {freq}Hz: {got:.3}dB, reference {want:.3}dB"
-                );
-            }
-        }
     }
 
     #[test]

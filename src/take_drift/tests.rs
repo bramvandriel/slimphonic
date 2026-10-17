@@ -237,3 +237,19 @@ fn a_take_file_is_corrected_in_place() {
     assert!(!path.with_extension("drift.tmp").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The kernel's exact output: a hash of every output bit for a drifting
+/// two-channel take, so a change to the shared kernel code that moves a
+/// single bit fails here.
+#[test]
+fn a_drifting_take_resamples_to_the_same_bits_as_ever() {
+    let input: Vec<f32> = (0..20_000u32)
+        .map(|k| ((k.wrapping_mul(7919)) % 1000) as f32 / 500.0 - 1.0)
+        .collect();
+    let out = run(&input, 2, &linear(3, 0, 9_000, 250.0));
+    let hash = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, s| {
+        (h ^ s.to_bits() as u64).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    assert_eq!(out.len(), 18_000);
+    assert_eq!(hash, 13394459186229571326, "the output moved");
+}

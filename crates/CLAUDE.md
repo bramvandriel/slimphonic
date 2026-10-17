@@ -3,7 +3,7 @@
 The `app_*.rs` split above and the five UI regions below cover the
 session-model/GUI core, but a lot of this codebase's own weight lives
 in two directories neither section names: `crates/` (shared DSP and
-plugin plumbing, 29 of them) and `plugins/` (the bundled CLAP plugins
+plugin plumbing, 30 of them) and `plugins/` (the bundled CLAP plugins
 themselves, 16 of them). Both follow the same convention — small, focused, one concern
 per crate/plugin, not one big shared DSP or plugin-template blob — so
 "where's the compressor's gain-reduction math" and "where's the
@@ -25,21 +25,22 @@ look, not one large file.
 | `crates/crossover/` | Linkwitz-Riley 4th-order crossover splitting into in-phase low and high bands (`Lr4Crossover`, `StereoLr4`). |
 | `crates/curve/` | A reusable free-draw curve: sorted points with per-segment tension, monotonic in time (`CurvePoint`, `interpolate`). |
 | `crates/delay_line/` | Delay primitives: `DelayLine`, `FirstOrderAllpass` and `Lfo`, shared by the Delay and Reverb. |
-| `crates/dither/` | Triangular-PDF dither noise (`TpdfDither`) for the Limiter's Dither toggle. |
+| `crates/dither/` | Triangular-PDF dither noise (`TpdfDither`) for the Limiter's Dither toggle, and `NoiseShapedQuantiser` (TPDF plus Wannamaker's 9-tap F-weighted error feedback) for 16-bit export. |
 | `crates/dynamics_core/` | Shared DSP core for Gate, Compressor and Limiter: gain computer, level detector, envelope follower. |
 | `crates/envelope/` | The one AHDSR amplitude envelope every bundled instrument plays, and `envelope_curve` for the widgets. |
 | `crates/fft/` | A minimal radix-2 Cooley-Tukey FFT for the EQ's spectrum analyzer and Linear Phase convolution. |
 | `crates/idf/` | A minimal reader for MusE Instrument Definition Files: note number to drum name. |
 | `crates/mix_law/` | One shared dry/wet mixing law (`dry_wet_gains`) so every effect's Mix knob uses the same curve. |
 | `crates/physmod_core/` | Physical-modelling DSP core for Slim Luthier: FDTD and waveguide strings, exciters, bridge, body. |
-| `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation, voices over `PlaybackSource`. |
+| `crates/loudness/` | BS.1770-4 loudness: `KWeighting`, and `LoudnessMeter` (gated integrated LUFS, true peak, sample peak). |
+| `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation, voices over `PlaybackSource`; `batch` is the offline sample-rate converter (about -120 dB stopband) on the `SincKernel` the take drift correction shares. |
 | `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`; no audio-side allocation. |
 | `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping. |
 | `crates/sfz/` | A minimal SFZ parser (`SfzRegion`, `parse`, `parse_file`) for the drum-kit importer. |
 | `crates/transient_core/` | The Slim Transient Shaper's DSP: a two-band, threshold-free transient shaper, plus `drum_punch`. |
 | `crates/vst3_abi/` | Hand-transcribed VST3 COM/vtable ABI for hosting one main stereo bus with note input. |
 | `crates/warmth/` | A one-knob "warmth" stage: gentle low-order saturation plus soft top-end roll-off, level-matched. |
-| `crates/wav_writer/` | 32-bit float WAV writing: header, one-shot `write_wav_f32` and the crash-safe streaming `WavFile`. |
+| `crates/wav_writer/` | WAV writing: 32-bit float (header, one-shot `write_wav_f32`, the crash-safe streaming `WavFile`) and 16/24-bit PCM with `LIST/INFO` tags (`write_wav_pcm`, `PcmWavFile`). |
 | `crates/waveshaping/` | The Saturation plugin's waveshapers with first-order ADAA antialiasing (`Waveshaper`, `Adaa`). |
 | `crates/wummsgeber_core/` | Shared DSP core of the Wummsgeber ducker/shaper: one repeating free-drawn level curve, tempo-synced or triggered. |
 | `crates/xorshift/` | `XorShift64Star`, a small deterministic RNG so tests can pin a seed without `rand`. |

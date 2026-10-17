@@ -35,6 +35,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 biquad = { path = "crates/biquad" }
 fft = { path = "crates/fft" }
 resampling = { path = "crates/resampling" }
+# K-weighting for the meters; BS.1770 integrated loudness and true peak for Export.
+loudness = { path = "crates/loudness" }
 sample_asset = { path = "crates/sample_asset" }
 clap_abi = { path = "crates/clap_abi" }
 vst3_abi = { path = "crates/vst3_abi" }

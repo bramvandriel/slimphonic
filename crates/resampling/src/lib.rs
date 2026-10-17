@@ -4,6 +4,15 @@
 //! [`cubic_interpolate`]/[`sinc_interpolate`] (selected by
 //! [`InterpolationQuality`]), [`AdsrEnvelope`], [`Voice`] (one note) and
 //! [`VoicePool`] (fixed polyphony with oldest-voice stealing).
+//!
+//! [`batch`] is a different tool: the offline sample-rate converter for
+//! Export, built on the same [`SincKernel`] the take drift correction uses.
+
+pub mod batch;
+mod sinc_kernel;
+
+pub use batch::{convert, output_len, SampleRateConverter};
+pub use sinc_kernel::SincKernel;
 
 use biquad::{BiquadCascade, BiquadCoeffs, FilterKind, FilterParams};
 

@@ -30,6 +30,8 @@
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use resampling::SincKernel;
+
 use crate::clock_drift::{input_frame_at, relative_drift, DriftFit, RelativeDrift};
 
 /// Drift accumulated over a take below this many frames is left alone:
@@ -280,74 +282,12 @@ impl DriftCorrection {
     }
 }
 
-/// The windowed-sinc kernel, tabulated: `PHASES + 1` rows of `2 *
-/// HALF_TAPS` weights for fractional positions `0..=1`, read with linear
-/// interpolation between rows. A Kaiser window (beta 9, about -90 dB side
-/// lobes) on a sinc at the input's Nyquist: at fraction 0 it is the
-/// identity, and the drift ratios here are within a fraction of a per
-/// mille of 1, so nothing near Nyquist folds over.
-struct Kernel {
-    rows: Vec<[f32; 2 * HALF_TAPS]>,
-}
-
+/// The windowed-sinc kernel's settings: a Kaiser window (beta 9, about
+/// -90 dB side lobes) on a sinc at the input's Nyquist. At fraction 0 it
+/// is the identity, and the drift ratios here are within a fraction of a
+/// per mille of 1, so nothing near Nyquist folds over.
 const PHASES: usize = 1024;
 const KAISER_BETA: f64 = 9.0;
-
-/// The modified Bessel function I0, by its power series.
-fn bessel_i0(x: f64) -> f64 {
-    let (mut sum, mut term, mut k) = (1.0, 1.0, 1.0);
-    let q = x * x / 4.0;
-    loop {
-        term *= q / (k * k);
-        sum += term;
-        if term < sum * 1e-17 {
-            return sum;
-        }
-        k += 1.0;
-    }
-}
-
-impl Kernel {
-    fn new() -> Self {
-        let norm = bessel_i0(KAISER_BETA);
-        let rows = (0..=PHASES)
-            .map(|phase| {
-                let frac = phase as f64 / PHASES as f64;
-                let mut row = [0.0f64; 2 * HALF_TAPS];
-                for (k, w) in row.iter_mut().enumerate() {
-                    // Tap k reads input frame `whole - HALF_TAPS + 1 + k`.
-                    let d = k as f64 - (HALF_TAPS as f64 - 1.0) - frac;
-                    let sinc = if d.abs() < 1e-12 {
-                        1.0
-                    } else {
-                        (std::f64::consts::PI * d).sin() / (std::f64::consts::PI * d)
-                    };
-                    let x = d / HALF_TAPS as f64;
-                    let window = if x.abs() >= 1.0 {
-                        0.0
-                    } else {
-                        bessel_i0(KAISER_BETA * (1.0 - x * x).sqrt()) / norm
-                    };
-                    *w = sinc * window;
-                }
-                let sum: f64 = row.iter().sum();
-                row.map(|w| (w / sum) as f32)
-            })
-            .collect();
-        Self { rows }
-    }
-
-    /// The weights at fraction `frac`, into `out`.
-    fn weights(&self, frac: f64, out: &mut [f32; 2 * HALF_TAPS]) {
-        let pos = frac * PHASES as f64;
-        let row = (pos as usize).min(PHASES - 1);
-        let t = (pos - row as f64) as f32;
-        let (a, b) = (&self.rows[row], &self.rows[row + 1]);
-        for k in 0..2 * HALF_TAPS {
-            out[k] = a[k] + (b[k] - a[k]) * t;
-        }
-    }
-}
 
 /// Interleaved input frames read from a WAV file's data on demand, a
 /// window at a time.
@@ -519,9 +459,9 @@ fn resample(
 }
 
 /// The kernel table, built once per process.
-fn kernel() -> &'static Kernel {
-    static KERNEL: std::sync::OnceLock<Kernel> = std::sync::OnceLock::new();
-    KERNEL.get_or_init(Kernel::new)
+fn kernel() -> &'static SincKernel {
+    static KERNEL: std::sync::OnceLock<SincKernel> = std::sync::OnceLock::new();
+    KERNEL.get_or_init(|| SincKernel::new(1.0, HALF_TAPS, KAISER_BETA, PHASES))
 }
 
 #[cfg(test)]

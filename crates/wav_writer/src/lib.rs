@@ -1,4 +1,5 @@
-//! Writes 32-bit float WAV files: the 44-byte header, a one-shot writer
+//! Writes WAV files, 32-bit float and 16/24-bit integer PCM (with `LIST/INFO`
+//! tags, for Export): the 44-byte header, a one-shot writer
 //! (`write_wav_f32`), and `WavFile`, the crash-safe streaming writer the
 //! app's take writer and the Recorder plugin both record through. Its
 //! header is rewritten on each `flush_header`, so an unclean shutdown
@@ -12,6 +13,7 @@ use std::path::Path;
 pub const WAV_HEADER_LEN: u64 = 44;
 const BITS_PER_SAMPLE: u16 = 32;
 const FORMAT_IEEE_FLOAT: u16 = 3;
+const FORMAT_PCM: u16 = 1;
 
 /// The header for `data_bytes` bytes of interleaved f32 samples. A `u32`
 /// size can't express a file past ~4 GB; the size fields clamp there
@@ -63,6 +65,196 @@ pub fn write_wav_f32(
         w.write_all(&s.to_le_bytes())?;
     }
     w.flush()
+}
+
+/// Metadata for a `LIST/INFO` chunk: INAM (title), IART (artist) and ISFT
+/// (the writing software). `None` and empty fields are left out.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WavTags<'a> {
+    pub title: Option<&'a str>,
+    pub artist: Option<&'a str>,
+    pub software: Option<&'a str>,
+}
+
+impl WavTags<'_> {
+    /// The whole `LIST` chunk, or nothing when there is no tag. Each
+    /// string is NUL-terminated and padded to an even length (the pad is
+    /// not in the sub-chunk's own size).
+    fn list_chunk(&self) -> Vec<u8> {
+        let mut body = b"INFO".to_vec();
+        for (id, text) in [
+            (b"INAM", self.title),
+            (b"IART", self.artist),
+            (b"ISFT", self.software),
+        ] {
+            let Some(text) = text.filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            // An embedded NUL would end the string early for a reader.
+            let bytes: Vec<u8> = text.bytes().filter(|&b| b != 0).collect();
+            body.extend_from_slice(id);
+            body.extend_from_slice(&(bytes.len() as u32 + 1).to_le_bytes());
+            body.extend_from_slice(&bytes);
+            body.push(0);
+            if (bytes.len() + 1) % 2 == 1 {
+                body.push(0);
+            }
+        }
+        if body.len() == 4 {
+            return Vec::new();
+        }
+        let mut chunk = b"LIST".to_vec();
+        chunk.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(&body);
+        chunk
+    }
+}
+
+/// The header of an integer PCM WAV (`bits` 16 or 24) with `tags`: RIFF,
+/// `fmt `, the `LIST/INFO` chunk when there are tags, and the `data` chunk's
+/// header. `data_bytes` is the sample data's length without its pad byte
+/// (the file carries one after odd data); sizes clamp at 4 GB like
+/// [`header_bytes`].
+pub fn pcm_header_bytes(
+    channels: u16,
+    sample_rate: u32,
+    bits: u16,
+    data_bytes: u64,
+    tags: &WavTags,
+) -> Vec<u8> {
+    assert!(bits == 16 || bits == 24, "PCM depth {bits}");
+    let block_align: u16 = channels * (bits / 8);
+    let list = tags.list_chunk();
+    let after_riff_size = 4 + 24 + list.len() as u64 + 8 + data_bytes + (data_bytes & 1);
+    let mut h = Vec::with_capacity(44 + list.len());
+    h.extend_from_slice(b"RIFF");
+    h.extend_from_slice(&(after_riff_size.min(u32::MAX as u64) as u32).to_le_bytes());
+    h.extend_from_slice(b"WAVEfmt ");
+    h.extend_from_slice(&16u32.to_le_bytes());
+    h.extend_from_slice(&FORMAT_PCM.to_le_bytes());
+    h.extend_from_slice(&channels.to_le_bytes());
+    h.extend_from_slice(&sample_rate.to_le_bytes());
+    h.extend_from_slice(&(sample_rate * block_align as u32).to_le_bytes());
+    h.extend_from_slice(&block_align.to_le_bytes());
+    h.extend_from_slice(&bits.to_le_bytes());
+    h.extend_from_slice(&list);
+    h.extend_from_slice(b"data");
+    h.extend_from_slice(&(data_bytes.min(u32::MAX as u64) as u32).to_le_bytes());
+    h
+}
+
+/// Appends `samples` (clamped to the range of `bits`) to `out` as
+/// little-endian PCM.
+fn push_pcm(out: &mut Vec<u8>, samples: &[i32], bits: u16) {
+    let max = (1i32 << (bits - 1)) - 1;
+    for &s in samples {
+        let s = s.clamp(-max - 1, max);
+        out.extend_from_slice(&s.to_le_bytes()[..bits as usize / 8]);
+    }
+}
+
+/// Writes `samples` (interleaved integers, `channels` per frame, in the
+/// range of `bits` 16 or 24) as a whole PCM WAV in one go.
+pub fn write_wav_pcm(
+    path: &Path,
+    channels: u16,
+    sample_rate: u32,
+    bits: u16,
+    samples: &[i32],
+    tags: &WavTags,
+) -> std::io::Result<()> {
+    let mut data = Vec::with_capacity(samples.len() * (bits as usize / 8) + 1);
+    push_pcm(&mut data, samples, bits);
+    let data_bytes = data.len() as u64;
+    if data_bytes & 1 == 1 {
+        data.push(0);
+    }
+    let mut w = std::io::BufWriter::new(File::create(path)?);
+    w.write_all(&pcm_header_bytes(
+        channels,
+        sample_rate,
+        bits,
+        data_bytes,
+        tags,
+    ))?;
+    w.write_all(&data)?;
+    w.flush()
+}
+
+/// An integer PCM WAV being written: samples are appended as they come
+/// and [`finish`](Self::finish) fixes the header's sizes.
+pub struct PcmWavFile {
+    file: File,
+    channels: u16,
+    sample_rate: u32,
+    bits: u16,
+    title: Option<String>,
+    artist: Option<String>,
+    software: Option<String>,
+    data_bytes: u64,
+    scratch: Vec<u8>,
+}
+
+impl PcmWavFile {
+    pub fn create(
+        path: &Path,
+        channels: u16,
+        sample_rate: u32,
+        bits: u16,
+        tags: &WavTags,
+    ) -> std::io::Result<Self> {
+        let mut file = File::create(path)?;
+        file.write_all(&pcm_header_bytes(channels, sample_rate, bits, 0, tags))?;
+        let own = |t: Option<&str>| t.map(str::to_owned);
+        Ok(Self {
+            file,
+            channels,
+            sample_rate,
+            bits,
+            title: own(tags.title),
+            artist: own(tags.artist),
+            software: own(tags.software),
+            data_bytes: 0,
+            scratch: Vec::new(),
+        })
+    }
+
+    /// Whole frames appended so far.
+    pub fn frames_written(&self) -> u64 {
+        self.data_bytes / (self.channels as u64 * (self.bits as u64 / 8))
+    }
+
+    /// Appends interleaved samples.
+    pub fn append_samples(&mut self, samples: &[i32]) -> std::io::Result<()> {
+        self.scratch.clear();
+        push_pcm(&mut self.scratch, samples, self.bits);
+        self.file.write_all(&self.scratch)?;
+        self.data_bytes += self.scratch.len() as u64;
+        Ok(())
+    }
+
+    /// Pads odd data to an even length, rewrites the header with the final
+    /// sizes (its length is unchanged: the tags are the same) and syncs.
+    pub fn finish(mut self) -> std::io::Result<()> {
+        if self.data_bytes & 1 == 1 {
+            self.file.write_all(&[0])?;
+        }
+        let tags = WavTags {
+            title: self.title.as_deref(),
+            artist: self.artist.as_deref(),
+            software: self.software.as_deref(),
+        };
+        let header = pcm_header_bytes(
+            self.channels,
+            self.sample_rate,
+            self.bits,
+            self.data_bytes,
+            &tags,
+        );
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&header)?;
+        self.file.sync_all()
+    }
 }
 
 /// A float WAV file being recorded: samples are appended as they come,
@@ -263,6 +455,144 @@ mod tests {
         assert_eq!(&bytes[40..44], &40u32.to_le_bytes(), "10 frames flushed");
         assert_eq!(bytes.len(), 44 + 14 * 4, "the later samples are on disk");
         drop(file);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// A minimal RIFF walk: (chunk id, payload) in file order.
+    fn chunks(bytes: &[u8]) -> Vec<([u8; 4], Vec<u8>)> {
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert_eq!(
+            u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize,
+            bytes.len() - 8
+        );
+        assert_eq!(&bytes[8..12], b"WAVE");
+        let mut at = 12;
+        let mut out = Vec::new();
+        while at < bytes.len() {
+            let id: [u8; 4] = bytes[at..at + 4].try_into().unwrap();
+            let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+            out.push((id, bytes[at + 8..at + 8 + size].to_vec()));
+            at += 8 + size + (size & 1);
+        }
+        assert_eq!(at, bytes.len(), "chunks tile the file");
+        out
+    }
+
+    /// The INFO strings of a `LIST` payload, NUL stripped.
+    fn info(payload: &[u8]) -> Vec<([u8; 4], String)> {
+        assert_eq!(&payload[..4], b"INFO");
+        let mut at = 4;
+        let mut out = Vec::new();
+        while at < payload.len() {
+            let id: [u8; 4] = payload[at..at + 4].try_into().unwrap();
+            let size = u32::from_le_bytes(payload[at + 4..at + 8].try_into().unwrap()) as usize;
+            let text = &payload[at + 8..at + 8 + size];
+            assert_eq!(text.last(), Some(&0), "NUL-terminated");
+            out.push((id, String::from_utf8(text[..size - 1].to_vec()).unwrap()));
+            at += 8 + size + (size & 1);
+        }
+        out
+    }
+
+    const TAGS: WavTags = WavTags {
+        title: Some("Sunrise"),
+        artist: Some("Bram"),
+        software: Some("Slimphonic 0.7"),
+    };
+
+    #[test]
+    fn pcm_headers_describe_16_and_24_bit_data() {
+        for (bits, align, rate_bytes) in [(16u16, 4u16, 176_400u32), (24, 6, 264_600)] {
+            let h = pcm_header_bytes(2, 44_100, bits, 1200, &WavTags::default());
+            assert_eq!(h.len(), 44);
+            assert_eq!(u16::from_le_bytes([h[20], h[21]]), 1, "PCM");
+            assert_eq!(
+                u32::from_le_bytes(h[28..32].try_into().unwrap()),
+                rate_bytes
+            );
+            assert_eq!(u16::from_le_bytes([h[32], h[33]]), align);
+            assert_eq!(u16::from_le_bytes([h[34], h[35]]), bits);
+            assert_eq!(u32::from_le_bytes(h[40..44].try_into().unwrap()), 1200);
+            assert_eq!(u32::from_le_bytes(h[4..8].try_into().unwrap()), 36 + 1200);
+        }
+    }
+
+    #[test]
+    fn the_info_chunk_carries_the_tags_and_pads_odd_strings() {
+        let path = temp("tags");
+        write_wav_pcm(&path, 1, 48_000, 16, &[1, -2, 3], &TAGS).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let all = chunks(&bytes);
+        let ids: Vec<_> = all.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [*b"fmt ", *b"LIST", *b"data"]);
+        let got = info(&all[1].1);
+        assert_eq!(
+            got,
+            [
+                (*b"INAM", "Sunrise".to_string()),
+                (*b"IART", "Bram".to_string()),
+                (*b"ISFT", "Slimphonic 0.7".to_string()),
+            ]
+        );
+        // "Sunrise" + NUL is 8 bytes (even), "Bram" + NUL is 5: padded.
+        assert_eq!(all[1].1.len() % 2, 0);
+        assert!(all[1].1.len() > 4 + 3 * 8 + 8 + 5 + 15);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn untagged_files_have_no_list_chunk_and_odd_data_is_padded() {
+        let path = temp("odd");
+        // Three 24-bit mono samples: 9 data bytes.
+        write_wav_pcm(&path, 1, 44_100, 24, &[1, 2, 3], &WavTags::default()).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let all = chunks(&bytes);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1].1.len(), 9);
+        assert_eq!(bytes.len() % 2, 0);
+        std::fs::remove_file(path).ok();
+    }
+
+    /// Writes the range's edges and a ramp, reads them back through
+    /// symphonia: the same integers, bit for bit.
+    #[test]
+    fn pcm_wavs_decode_bit_exact_through_symphonia() {
+        for bits in [16u16, 24] {
+            let max = (1i32 << (bits - 1)) - 1;
+            let mut samples = vec![0, 1, -1, max, -max - 1, max - 1, -max];
+            samples.extend((0..2000).map(|n| (n * 7919 % (2 * max)) - max));
+            if samples.len() % 2 == 1 {
+                samples.push(5);
+            }
+            let one_shot = temp(&format!("rt_oneshot_{bits}"));
+            write_wav_pcm(&one_shot, 2, 44_100, bits, &samples, &TAGS).unwrap();
+            let streamed = temp(&format!("rt_streamed_{bits}"));
+            let mut file = PcmWavFile::create(&streamed, 2, 44_100, bits, &TAGS).unwrap();
+            for chunk in samples.chunks(100) {
+                file.append_samples(chunk).unwrap();
+            }
+            assert_eq!(file.frames_written(), samples.len() as u64 / 2);
+            file.finish().unwrap();
+            assert_eq!(
+                std::fs::read(&one_shot).unwrap(),
+                std::fs::read(&streamed).unwrap()
+            );
+            let decoded = audio_decode::decode_audio_file(&streamed).unwrap();
+            assert_eq!(decoded.sample_rate, 44_100);
+            let scale = (1u64 << (bits - 1)) as f32;
+            let back: Vec<i32> = decoded.samples.iter().map(|s| (s * scale) as i32).collect();
+            assert_eq!(back, samples, "{bits}-bit");
+            std::fs::remove_file(one_shot).ok();
+            std::fs::remove_file(streamed).ok();
+        }
+    }
+
+    #[test]
+    fn out_of_range_samples_clamp() {
+        let path = temp("clamp");
+        write_wav_pcm(&path, 1, 8_000, 16, &[40_000, -40_000], &WavTags::default()).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[44..48], &[0xff, 0x7f, 0x00, 0x80]);
         std::fs::remove_file(path).ok();
     }
 }

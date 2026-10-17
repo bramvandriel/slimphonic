@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "dither"
 version = "0.1.0"
+dependencies = [
+ "fft",
+]
+
+[[package]]
+name = "fft"
+version = "0.1.0"
