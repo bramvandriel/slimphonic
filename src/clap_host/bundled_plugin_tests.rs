@@ -66,22 +66,16 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         ),
         (
             bundled("slimphonic_compressor", "compressor.clap"),
-            14,
+            8,
             names(&[
                 "Threshold",
-                "Ratio",
-                "Knee",
+                "Amount",
                 "Attack",
                 "Release",
-                "Auto Release",
-                "Makeup Gain",
-                "Auto Makeup",
                 "Mix",
-                "Sidechain HP",
-                "Sidechain LP",
-                "External Sidechain",
-                "Stereo Link",
-                "Lookahead",
+                "Character",
+                "Sidechain",
+                "Ignore Bass",
             ]),
         ),
         (
@@ -549,8 +543,11 @@ mod compressor_hosting_tests {
         super::bundled("slimphonic_compressor", "compressor.clap")
     }
 
+    /// A tone alternating 20 dB between loud and quiet comes out with
+    /// far less contrast: the makeup keeps the level, the reduction
+    /// squeezes the difference.
     #[test]
-    fn compresses_a_loud_signal_toward_the_threshold() {
+    fn squeezes_the_contrast_between_loud_and_quiet() {
         let info = find_compressor();
         let sample_rate = 48_000u32;
         let (mut effect, controls) = instantiate(&info, sample_rate, 512)
@@ -563,30 +560,35 @@ mod compressor_hosting_tests {
                 .value
                 .set(v)
         };
-        set("Threshold", -20.0);
-        set("Ratio", 4.0);
-        set("Knee", 0.0);
+        set("Threshold", -40.0);
+        set("Amount", 100.0);
         set("Attack", 0.1);
-        set("Release", 5.0);
-        set("Mix", 100.0);
-        set("Makeup Gain", 0.0);
+        set("Release", 20.0);
 
-        // 0dBFS at 4:1 over a -20dB threshold: about 15dB of reduction
-        // once settled.
         let mut block = vec![0.0f32; 512 * 2];
-        let mut out = 0.0f32;
-        for _ in 0..100 {
-            block.fill(0.9);
+        let (mut loud, mut quiet) = (0.0f32, 0.0f32);
+        let mut frame = 0usize;
+        for b in 0..512 {
+            let amp = if (b / 64) % 2 == 0 { 0.9 } else { 0.09 };
+            for pair in block.chunks_mut(2) {
+                let s = amp * (std::f32::consts::TAU * 1000.0 * frame as f32 / 48_000.0).sin();
+                pair.fill(s);
+                frame += 1;
+            }
             effect.process(&mut block, 2, sample_rate);
-            out = block[0];
+            // The last block of each 0.7 s half: long enough for the slow
+            // release to let go of the loud half.
+            let peak = block.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            match b % 128 {
+                63 => loud = peak,
+                127 => quiet = peak,
+                _ => {}
+            }
         }
+        let contrast_db = 20.0 * (loud / quiet).log10();
         assert!(
-            out < 0.9 * 0.9,
-            "expected real gain reduction on a loud, well-above-threshold signal, in=0.9 out={out}"
-        );
-        assert!(
-            out > 0.9 * 0.1,
-            "expected the compressor not to over-attenuate at a modest 4:1 ratio, in=0.9 out={out}"
+            contrast_db < 10.0,
+            "expected real compression of a 20 dB contrast, got {contrast_db} dB (loud {loud}, quiet {quiet})"
         );
     }
 
@@ -605,7 +607,7 @@ mod compressor_hosting_tests {
                 .set(v)
         };
         set("Threshold", -40.0);
-        set("Ratio", 20.0);
+        set("Amount", 100.0);
         set("Mix", 0.0);
 
         let mut block = vec![0.0f32; 512 * 2];

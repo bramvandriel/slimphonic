@@ -56,7 +56,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   sample loads), with the foreign-input rules written once: a truncated
   tail keeps what decoded, a bad packet is skipped, no audio is an error.
 - `biquad` — RBJ-cookbook filters (the Parametric EQ's own core, plus
-  every other plugin's Tone/DC-block stage). `eq_curve_db` is the one
+  every other plugin's Tone/DC-block stage), and BS.1770's K-weighting
+  (`k_weighting_coeffs`, the one design the app's LUFS meter and the
+  Compressor's makeup share; `KWeighting` runs it per sample in f32). `eq_curve_db` is the one
   summed EQ response (each band's sections built once, then evaluated
   per point; equal bit for bit to summing `eq_band_response_db`): the
   EQ panel's curve and the EQ plugin's mini curve both call it.
@@ -99,10 +101,18 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   Compressor uses its RMS detector, which is bias-corrected from a reset
   or a silence (it reads the true level from 1 ms on, the old reading bit
   for bit once settled); `DynamicsProcessor::set_fast_start` (off by
-  default) attacks faster for the first moments of signal.
-  The Compressor's Lookahead (on by default) delays its audio 10 ms
-  through `LookaheadBuffer` and turns the fast start on (3x for 9 ms); the
-  Gate and Limiter use Peak detection and their own lookahead knob.
+  default) attacks faster for the first moments of signal. Also only the
+  Compressor's: `Knee::Upper` (`GainComputer::upper_knee`: exactly 1:1 up
+  to the threshold, the knee above it, so more ratio steepens rather than
+  lowers the curve; `amount_to_ratio` maps its Amount, and
+  `COMPRESSOR_CHARACTERS` its Smooth/Punchy knee, link and RMS window,
+  shared with the app's graph), the program-dependent release
+  (`ProgramDependentEnvelope`: a second follower 10x slower in attack and
+  release beside the knob's, the deeper wins; off, the plain follower bit
+  for bit) and `LevelMatchedMakeup` (K-weighted in/out power over 3 s,
+  clamped 0..18 dB, unslewed for its first 50 ms, then 20 dB/s, frozen
+  below -70 dBFS). The Gate and Limiter keep the centred knee, Peak
+  detection and their own lookahead knob, bit for bit as before.
 - `crossover` — the Linkwitz-Riley 4th-order two-band split
   (`Lr4Crossover`, `StereoLr4` for a pair sharing one frequency; 0.006 dB
   flat when the bands are summed, retunable mid-stream with its state

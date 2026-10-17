@@ -156,48 +156,11 @@ pub fn dba_rms(samples: &[f32], weighting: &mut AWeighting) -> f32 {
     to_db((sum_sq / samples.len() as f64).sqrt() as f32)
 }
 
-/// BS.1770 K-weighting at `sample_rate`: a high shelf (the head's
-/// acoustic effect) then a high-pass (RLB). BS.1770 publishes only 48kHz
-/// coefficients; these are the analog-derived designs behind them (the
-/// parameters libebur128 and pyloudnorm use), bilinear-transformed with
-/// pre-warping, which reproduce the published 48kHz values.
+/// BS.1770 K-weighting at `sample_rate`: `biquad::k_weighting_coeffs`,
+/// the one design the Compressor's makeup also runs on, here with f64
+/// state for the meter.
 fn k_weighting_coeffs(sample_rate: f32) -> [(Vec<f64>, Vec<f64>); 2] {
-    use std::f64::consts::PI;
-    let fs = sample_rate as f64;
-
-    const SHELF_HZ: f64 = 1681.974450955533;
-    const SHELF_GAIN_DB: f64 = 3.999843853973347;
-    const SHELF_Q: f64 = 0.7071752369554196;
-    let k = (PI * SHELF_HZ / fs).tan();
-    let vh = 10f64.powf(SHELF_GAIN_DB / 20.0);
-    let vb = vh.powf(0.4996667741545416);
-    let a0 = 1.0 + k / SHELF_Q + k * k;
-    let shelf = (
-        vec![
-            (vh + vb * k / SHELF_Q + k * k) / a0,
-            2.0 * (k * k - vh) / a0,
-            (vh - vb * k / SHELF_Q + k * k) / a0,
-        ],
-        vec![
-            1.0,
-            2.0 * (k * k - 1.0) / a0,
-            (1.0 - k / SHELF_Q + k * k) / a0,
-        ],
-    );
-
-    const HIGH_PASS_HZ: f64 = 38.13547087602444;
-    const HIGH_PASS_Q: f64 = 0.5003270373238773;
-    let k = (PI * HIGH_PASS_HZ / fs).tan();
-    let a0 = 1.0 + k / HIGH_PASS_Q + k * k;
-    let high_pass = (
-        vec![1.0, -2.0, 1.0],
-        vec![
-            1.0,
-            2.0 * (k * k - 1.0) / a0,
-            (1.0 - k / HIGH_PASS_Q + k * k) / a0,
-        ],
-    );
-    [shelf, high_pass]
+    biquad::k_weighting_coeffs(sample_rate as f64).map(|(b, a)| (b.to_vec(), a.to_vec()))
 }
 
 /// A running K-weighting filter pair.

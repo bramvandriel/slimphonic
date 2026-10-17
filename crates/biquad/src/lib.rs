@@ -4,9 +4,13 @@
 //! Form II Transposed section), [`BiquadCascade`] (1–4 sections for
 //! slope), [`OnePoleSmoother`] (parameter glide against zipper noise),
 //! and [`EqBand`] + [`process_block`] (one band driven by
-//! sample-accurate [`ParamEvent`]s).
+//! sample-accurate [`ParamEvent`]s). [`KWeighting`] is BS.1770's
+//! loudness weighting built from two sections.
 
 use std::f32::consts::PI;
+
+mod k_weighting;
+pub use k_weighting::{k_weighting_coeffs, KWeighting};
 
 /// Which cookbook shape a [`Biquad`] implements. `Off` is an EQ-plugin
 /// concern (skip the band), not a filter kind.

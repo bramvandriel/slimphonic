@@ -18,7 +18,7 @@ use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use crate::effects;
 use crate::effects::find_control as find;
 use crate::theme;
-use dynamics_core::GainMode;
+use dynamics_core::{GainMode, Knee};
 
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(190.0, 150.0);
 const LUFS_SIZE: egui::Vec2 = egui::vec2(150.0, 150.0);
@@ -50,7 +50,9 @@ pub(crate) fn draw_panel(
             threshold: ceiling,
             ratio: None,
             fixed_ratio: FIXED_RATIO,
-            knee,
+            ratio_is_amount: false,
+            knee_db: knee.value.get(),
+            knee: Knee::Centred,
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
             meter_max_db: METER_MAX_DB,

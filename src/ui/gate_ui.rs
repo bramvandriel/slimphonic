@@ -15,7 +15,7 @@ use super::widgets::{
 };
 use crate::effects;
 use crate::effects::find_control as find;
-use dynamics_core::GainMode;
+use dynamics_core::{GainMode, Knee};
 
 const GRAPH_SIZE: egui::Vec2 = egui::vec2(220.0, 150.0);
 /// The graph's dB span, covering Threshold (-80..0) and Range (max 80).
@@ -40,7 +40,9 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             threshold,
             ratio: Some(ratio),
             fixed_ratio: 1.0,
-            knee,
+            ratio_is_amount: false,
+            knee_db: knee.value.get(),
+            knee: Knee::Centred,
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
             // The meter reads full at the gate's own Range.

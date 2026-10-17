@@ -97,8 +97,10 @@ Letters are chronological. **Done** (`plans/done/`):
   also the whole output, bit for bit, against the old voice through a
   neutral `DrumPunch`. Cost: about 5.5 µs per 256-frame block.
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
-  hysteresis/hold state machine), Compressor (auto release; lookahead and
-  a bias-corrected start, 20261017) and Limiter
+  hysteresis/hold state machine), Compressor (since 20261017 eight params:
+  an upper knee, program-dependent release, level-matched makeup, a fixed
+  lookahead and a bias-corrected start; see "20261017. Simple
+  Compressor") and Limiter
   (true peak, lookahead, dither); shared transfer-curve graph and
   gain-reduction meter widgets; `com.slimphonic.dynamics.meter`.
 - **R. Saturation** — `crates/waveshaping` (five ADAA-antialiased
@@ -802,6 +804,59 @@ Letters are chronological. **Done** (`plans/done/`):
   lower). 1:1 is now an exact pass (`GainComputer::gain_db` returns 0 at
   ratio 1), and `LookaheadBuffer` reads its integer tap with `read_int`
   (bit for bit the same; the Gate and Limiter benefit when next rebuilt).
+  Partly superseded the same day by "20261017. Simple Compressor": the
+  Lookahead switch and Makeup went, and the fast start became a law of
+  the Attack.
+- **20261017. Simple Compressor** (`plans/20261017.SimpleCompressor.md`,
+  v2) — Bram: fewer knobs, no manual makeup, a curve that gets steeper
+  instead of lower. 14 params became 8 (state version 3, renumbered):
+  Threshold, Amount (0..100 %, the slope above the knee `1 - 0.95 A`, so
+  25/50/75/100 % read ~1.3/1.9/3.5/20:1; 0 % is an exact pass), Attack
+  (0.1..100 ms) and Release (20 ms..2 s) on log knobs, Mix, Character
+  (Smooth: a 12 dB upper knee, fully linked, 5 ms RMS; Punchy: 3 dB, half
+  linked, 1 ms RMS), Sidechain and Ignore Bass (a 2nd-order sidechain
+  high-pass at 120 Hz). Ratio, Knee, Auto Release, Makeup, Auto Makeup,
+  SC HP/LP, Stereo Link and Lookahead went. The curve is `Knee::Upper`:
+  1:1 exactly to the threshold, the knee above it, so Amount steepens
+  without moving the knee down (the Gate and Limiter keep the centred
+  knee). Release is always program-dependent (`ProgramDependentEnvelope`:
+  a follower 10x slower in attack and release beside the knob's, the
+  deeper wins: a single hit recovers at the knob's time, sustained
+  reduction slowly). The makeup is always level-matched
+  (`LevelMatchedMakeup`: K-weighted input over output power, one-pole 3 s,
+  clamped 0..18 dB, read unslewed for the first 50 ms, then 20 dB/s,
+  frozen below -70 dBFS), applied to the wet before Mix, and 0 dB with
+  the Sidechain on so ducking gets quieter; both averages carry the same
+  start weight, so their ratio is bias-corrected as it stands. The
+  K-weighting design moved to `biquad::k_weighting_coeffs`, which the
+  app's LUFS meter now builds from too (f64 state there, bit for bit as
+  before; f32 `biquad::KWeighting` in the plugin). Lookahead is always on:
+  the audio runs a constant 10 ms behind (`clap.latency` 480 at 48 kHz,
+  no restart), the detector reads that full 10 ms ahead during the fast
+  start, then its own delay grows by one sample every other sample until
+  it reads 1 ms ahead, so a slow attack keeps the punch (settled drum
+  peaks at Attack 30 ms within 0.01 dB of no lookahead). A silence (the
+  RMS detector under -120 dBFS) is a reset for the gain, makeup and
+  detector lookahead, so each Play and each restart after a pause sounds
+  identical (and the slow follower can't hold the plugin awake). The
+  fast start's law, re-swept per Attack at Amount 50 and 100 %
+  (`start_tests::fast_start_sweep`): for the first 5 ms the attack is at
+  most 10 ms (the divisor is `max(1, attack / 10 ms)`); the level-matched
+  makeup, starting on its own reading, does most of the work, and a
+  harder fast start only made first hits softer. Measured
+  (`start_numbers`, peak per 10 ms window of the first 50 ms over the same
+  window a bar later): defaults, sine +0.01/-0.52/-0.54/-0.46/-0.39,
+  drums -0.86/-0.81/-0.14/+0.16/+0.24 (before: +0.85/+0.34/+0.15/+0.08/
+  +0.05 and -3.34/-1.18/-0.68/-0.47/-0.43); nothing above +0.74 dB
+  across Attack 1/10/30/100 ms at Amount 50 and 100 %. Level
+  (`level_numbers`, settled K-weighted output over input, Threshold
+  -40/-25/-10, Amount 0..100 %): pink within +0.37 dB, sine 0.00, drums
+  within -0.08. Cost (`bench_clap_host`, balanced profile, interleaved):
+  20.7 µs per 256-frame block still against 14.2 before, mostly the
+  makeup's four K-weighting filters. Not done (later, after Bram has
+  played with it): the
+  graph's drag handles, live level dot and "auto +x dB" readout, a movable
+  Ignore Bass frequency and a sidechain listen.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

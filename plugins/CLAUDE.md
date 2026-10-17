@@ -24,7 +24,7 @@ table and whatever extensions are its own.
 
 | Plugin | Owns |
 |---|---|
-| `plugins/slimphonic_compressor/` | The bundled Compressor, a CLAP effect on `dynamics_core`: detect, curve, smooth, makeup, mix. |
+| `plugins/slimphonic_compressor/` | The bundled Compressor, a CLAP effect on `dynamics_core`: an upper-knee curve, program-dependent release, level-matched makeup, a fixed 10 ms lookahead. |
 | `plugins/slimphonic_delay/` | The bundled stereo Delay, a CLAP effect on `biquad`, `delay_line` and `mix_law`. |
 | `plugins/slimphonic_drumkit/` | The bundled Drum Kit, a CLAP instrument: 16 sample pads (notes 36..=51) with envelope, choke groups and Glue. |
 | `plugins/slimphonic_gate/` | The bundled Gate/Expander, a CLAP effect on `dynamics_core` plus `HysteresisGate`, with a dynamics meter extension. |
@@ -112,7 +112,9 @@ Luthier's residual table). What each returns, and why:
   out first). **EQ, Saturation, Portable Gain: `CONTINUE_IF_NOT_QUIET`**
   always. **Compressor, Limiter, Gate: `CONTINUE_IF_NOT_QUIET`** only once
   their gain is at rest (no reduction; the Gate fully closed), or a sleep
-  mid-release would wake to a stale gain. After a sleep the Saturation's
+  mid-release would wake to a stale gain. (The Compressor's slow release
+  follower would take seconds; a silence, -120 dBFS in its RMS detector,
+  resets its gain and makeup at once, as a `reset` does.) After a sleep the Saturation's
   Auto-Gain and the Drum Kit's Glue envelope stand where the silence
   would have taken them. The host keeps every plugin awake a tenth of a
   second after any wake, which settles the short knob glides (5-15 ms).

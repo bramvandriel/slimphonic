@@ -4304,7 +4304,7 @@ mod knob_taper_tests {
             seeded(
                 Some(crate::BUNDLED_COMPRESSOR_ID),
                 false,
-                &["Threshold", "Sidechain HP", "Sidechain LP"]
+                &["Threshold", "Attack", "Release"]
             ),
             [Taper::Linear, Taper::Log, Taper::Log]
         );

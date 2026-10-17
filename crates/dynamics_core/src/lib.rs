@@ -3,11 +3,12 @@
 //! Layered bottom-up: [`GainComputer`] (the static input-dB to gain-dB
 //! curve, compression or expansion by [`GainMode`]), [`LevelDetector`]
 //! (Peak or RMS level), [`EnvelopeFollower`] (smooths the target gain),
-//! [`SidechainFilter`] (built on `biquad`), [`MakeupGain`],
+//! [`ProgramDependentEnvelope`] (an optional slow follower beside it),
+//! [`SidechainFilter`] (built on `biquad`), [`LevelMatchedMakeup`],
 //! [`link_levels`] (continuous stereo linking), and
 //! [`DynamicsProcessor`] wiring them together once.
 
-use biquad::{flush_denormal, Biquad, BiquadCoeffs, FilterKind, FilterParams};
+use biquad::{flush_denormal, Biquad, BiquadCoeffs, FilterKind, FilterParams, KWeighting};
 use delay_line::DelayLine;
 
 /// Which side of the curve a [`GainComputer`] shapes — see that
@@ -20,11 +21,28 @@ pub enum GainMode {
     Expand,
 }
 
+/// Where a [`GainComputer`]'s soft knee sits around the threshold.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Knee {
+    /// Centred on the threshold, half below and half above (Gate,
+    /// Limiter): the curve bends away before the threshold.
+    #[default]
+    Centred,
+    /// Above the threshold only (`Compress` only; the Compressor): exactly
+    /// 1:1 at and below the threshold, the slope reaching `1 / ratio`
+    /// `knee_db` above it. Raising the ratio steepens the curve there
+    /// rather than lowering the knee.
+    Upper,
+}
+
 /// The static input-level (dB) to gain (dB) curve all three plugins are
 /// built from; pure and stateless, [`EnvelopeFollower`] adds time. Both
-/// formulas are the standard soft-knee pair (Giannoulis, Massberg &
-/// Reiss); `Expand` is `Compress` reflected around the threshold, and
-/// both are continuous at both knee edges (tested).
+/// centred-knee formulas are the standard soft-knee pair (Giannoulis,
+/// Massberg & Reiss); `Expand` is `Compress` reflected around the
+/// threshold, and both are continuous at both knee edges (tested). The
+/// upper knee ([`Knee::Upper`]) reduces by `(1 - 1/ratio) * f(x - T)`,
+/// `f(d)` being `0` at and below 0, `d^2 / 2W` inside the knee and
+/// `d - W/2` above it.
 #[derive(Clone, Copy, Debug)]
 pub struct GainComputer {
     pub mode: GainMode,
@@ -33,9 +51,54 @@ pub struct GainComputer {
     /// [`GainMode`] deciding the direction, rather than overloading the
     /// sign.
     pub ratio: f32,
-    /// `0.0` = hard knee. Symmetric around `threshold_db` either way.
+    /// `0.0` = hard knee. Where it sits: [`Self::knee`].
     pub knee_db: f32,
+    pub knee: Knee,
 }
+
+/// The Compressor's Amount (`0.0..=1.0`) as a ratio: the slope above the
+/// knee is `1 - 0.95 * amount`, so 25/50/75/100 % are about 1.3, 1.9,
+/// 3.5 and 20:1, and 0 is exactly 1:1.
+pub fn amount_to_ratio(amount: f32) -> f32 {
+    1.0 / (1.0 - AMOUNT_SLOPE_SPAN * amount.clamp(0.0, 1.0))
+}
+
+/// The inverse of [`amount_to_ratio`], clamped to `0.0..=1.0`.
+pub fn ratio_to_amount(ratio: f32) -> f32 {
+    ((1.0 - 1.0 / ratio.max(1.0)) / AMOUNT_SLOPE_SPAN).clamp(0.0, 1.0)
+}
+
+/// How much of the 1:1 slope a full Amount takes away (20:1 at 100 %).
+const AMOUNT_SLOPE_SPAN: f32 = 0.95;
+
+/// One of the Compressor's Characters: how its curve, stereo link and
+/// detector are set. Shared with the app so its graph draws the same
+/// knee.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CompressorCharacter {
+    /// The upper knee's width ([`Knee::Upper`]).
+    pub knee_db: f32,
+    /// [`link_levels`]' amount.
+    pub stereo_link: f32,
+    /// The RMS detector's window.
+    pub rms_window_ms: f32,
+}
+
+/// The Compressor's Characters by index: 0 Smooth (a wide knee, fully
+/// linked, a 5 ms RMS), 1 Punchy (a 3 dB knee that bites, half linked, a
+/// 1 ms RMS).
+pub const COMPRESSOR_CHARACTERS: [CompressorCharacter; 2] = [
+    CompressorCharacter {
+        knee_db: 12.0,
+        stereo_link: 1.0,
+        rms_window_ms: 5.0,
+    },
+    CompressorCharacter {
+        knee_db: 3.0,
+        stereo_link: 0.5,
+        rms_window_ms: 1.0,
+    },
+];
 
 impl GainComputer {
     pub fn new(mode: GainMode, threshold_db: f32, ratio: f32, knee_db: f32) -> Self {
@@ -44,6 +107,16 @@ impl GainComputer {
             threshold_db,
             ratio: ratio.max(1.0),
             knee_db: knee_db.max(0.0),
+            knee: Knee::Centred,
+        }
+    }
+
+    /// Downward compression with the knee above the threshold only
+    /// ([`Knee::Upper`]).
+    pub fn upper_knee(threshold_db: f32, ratio: f32, knee_db: f32) -> Self {
+        Self {
+            knee: Knee::Upper,
+            ..Self::new(GainMode::Compress, threshold_db, ratio, knee_db)
         }
     }
 
@@ -53,11 +126,28 @@ impl GainComputer {
         if self.ratio == 1.0 {
             return 0.0;
         }
+        if self.knee == Knee::Upper && self.mode == GainMode::Compress {
+            return -self.upper_knee_reduction_db(input_db);
+        }
         let output_db = match self.mode {
             GainMode::Compress => self.compress_output_db(input_db),
             GainMode::Expand => self.expand_output_db(input_db),
         };
         output_db - input_db
+    }
+
+    /// [`Knee::Upper`]'s reduction (dB, `>= 0`); see this struct's doc.
+    fn upper_knee_reduction_db(&self, x: f32) -> f32 {
+        let d = x - self.threshold_db;
+        let w = self.knee_db;
+        let f = if d <= 0.0 {
+            return 0.0;
+        } else if d < w {
+            d * d / (2.0 * w)
+        } else {
+            d - w / 2.0
+        };
+        (1.0 - 1.0 / self.ratio) * f
     }
 
     /// Soft-knee downward compression, above `threshold_db`. See this
@@ -191,6 +281,88 @@ fn time_to_coeff(time_secs: f32, sample_rate: f32) -> f32 {
     (-1.0 / (time_secs * sample_rate)).exp()
 }
 
+/// How much slower the program-dependent slow follower attacks and
+/// releases than the fast one.
+pub const SLOW_FOLLOWER_FACTOR: f32 = 10.0;
+
+/// An [`EnvelopeFollower`] with, once [`Self::set_program_dependent`] is
+/// on, a second follower [`SLOW_FOLLOWER_FACTOR`] times slower in both
+/// attack and release beside it; the deeper reduction of the two wins.
+/// A single hit hardly moves the slow one, so it recovers at the fast
+/// release; sustained reduction pulls the slow one down too, and then the
+/// recovery follows its slow release. Off, it is the fast follower bit for
+/// bit.
+#[derive(Clone, Copy, Debug)]
+pub struct ProgramDependentEnvelope {
+    fast: EnvelopeFollower,
+    slow: Option<EnvelopeFollower>,
+}
+
+impl ProgramDependentEnvelope {
+    pub fn new(attack_secs: f32, release_secs: f32, sample_rate: f32) -> Self {
+        Self {
+            fast: EnvelopeFollower::new(attack_secs, release_secs, sample_rate),
+            slow: None,
+        }
+    }
+
+    /// Turns the slow follower on (from no reduction) or off; times set
+    /// by the next [`Self::set_times`].
+    pub fn set_program_dependent(&mut self, on: bool) {
+        if on != self.slow.is_some() {
+            self.slow = on.then(|| EnvelopeFollower::new(0.0, 0.0, 1.0));
+        }
+    }
+
+    pub fn set_times(&mut self, attack_secs: f32, release_secs: f32, sample_rate: f32) {
+        self.fast.set_times(attack_secs, release_secs, sample_rate);
+        if let Some(slow) = &mut self.slow {
+            slow.set_times(
+                attack_secs * SLOW_FOLLOWER_FACTOR,
+                release_secs * SLOW_FOLLOWER_FACTOR,
+                sample_rate,
+            );
+        }
+    }
+
+    /// The fast follower's fast-start attack; the slow one's is the same
+    /// factor slower.
+    pub fn set_fast_attack(&mut self, attack_secs: f32, sample_rate: f32) {
+        self.fast.set_fast_attack(attack_secs, sample_rate);
+        if let Some(slow) = &mut self.slow {
+            slow.set_fast_attack(attack_secs * SLOW_FOLLOWER_FACTOR, sample_rate);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.fast.reset();
+        if let Some(slow) = &mut self.slow {
+            slow.reset();
+        }
+    }
+
+    pub fn process(&mut self, target_gain_db: f32) -> f32 {
+        let fast = self.fast.process(target_gain_db);
+        match &mut self.slow {
+            Some(slow) => fast.min(slow.process(target_gain_db)),
+            None => fast,
+        }
+    }
+
+    pub fn process_fast_start(&mut self, target_gain_db: f32) -> f32 {
+        let fast = self.fast.process_fast_start(target_gain_db);
+        match &mut self.slow {
+            Some(slow) => fast.min(slow.process_fast_start(target_gain_db)),
+            None => fast,
+        }
+    }
+
+    /// The slow follower's own state, `None` while it is off.
+    pub fn slow_db(&self) -> Option<f32> {
+        self.slow.map(|s| s.state_db)
+    }
+}
+
 /// Which kind of level a [`LevelDetector`] reports.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum DetectorMode {
@@ -265,6 +437,15 @@ impl LevelDetector {
         *self = Self::new(mode, sample_rate);
     }
 
+    /// Switches to an RMS window of `window_ms`, keeping the reading and
+    /// its start count: a window change mid-signal is not a new start.
+    pub fn set_rms_window(&mut self, window_ms: f32, sample_rate: f32) {
+        let fresh = Self::new(DetectorMode::Rms { window_ms }, sample_rate);
+        self.mode = fresh.mode;
+        self.rms_coeff = fresh.rms_coeff;
+        self.rms_weight_floor = fresh.rms_weight_floor;
+    }
+
     pub fn reset(&mut self) {
         self.rms_state = 0.0;
         self.rms_unseen = 1.0;
@@ -320,28 +501,116 @@ pub fn link_levels(l: f32, r: f32, link_amount: f32) -> (f32, f32) {
     )
 }
 
-/// Manual or auto-computed output compensation, so a compressor doesn't
-/// get quieter as gain reduction increases.
-#[derive(Clone, Copy, Debug)]
-pub struct MakeupGain {
-    pub manual_db: f32,
-    pub auto: bool,
+/// Output compensation that keeps a compressor's output as loud as its
+/// input: the ratio of the K-weighted power going in to the power coming
+/// out (before makeup), each averaged over a one-pole of
+/// [`MAKEUP_TAU_SECS`], clamped to `0..=`[`MAKEUP_MAX_DB`] dB. Worked in
+/// linear gain (the slew as a ratio per sample), so the audio thread pays
+/// for a square root per sample, not a log and a power.
+///
+/// Both averages start from 0 after a [`Self::restart`] and so carry the
+/// same weight `1 - c^n` after `n` samples: their ratio is already the
+/// bias-corrected one, an unbiased reading from the first sample on.
+/// For the first [`MAKEUP_START_SECS`] of signal the makeup is that
+/// reading directly; after it, the makeup moves toward the reading by at
+/// most [`MAKEUP_SLEW_DB_PER_SEC`]. Below [`MAKEUP_FREEZE_MEAN_SQUARE`]
+/// of K-weighted input (over a 10 ms average) nothing is measured and
+/// the makeup holds, so a fade or a pause can't drive it.
+#[derive(Clone, Copy)]
+pub struct LevelMatchedMakeup {
+    k_in: [KWeighting; 2],
+    k_out: [KWeighting; 2],
+    /// The two power averages; f64, since a 3 s one-pole's step is below
+    /// f32's resolution of its own state.
+    power_in: f64,
+    power_out: f64,
+    coeff: f64,
+    gate_mean_square: f32,
+    gate_coeff: f32,
+    start_samples: u32,
+    /// Measured samples since the last restart (saturating).
+    measured: u32,
+    /// The largest per-sample gain ratio the slew allows.
+    max_step: f32,
+    max_gain: f32,
+    makeup: f32,
 }
 
-impl MakeupGain {
-    /// The makeup gain (dB) right now: `manual_db`, or with `auto` half
-    /// the reduction `computer` would apply at 0dBFS (a common heuristic,
-    /// deliberately not a physical inverse).
-    pub fn resolve_db(&self, computer: &GainComputer) -> f32 {
-        if !self.auto {
-            return self.manual_db;
+/// The averaging time of [`LevelMatchedMakeup`]'s two powers.
+pub const MAKEUP_TAU_SECS: f32 = 3.0;
+/// How far [`LevelMatchedMakeup`] may lift the output.
+pub const MAKEUP_MAX_DB: f32 = 18.0;
+/// How fast the makeup may move once its start is over.
+pub const MAKEUP_SLEW_DB_PER_SEC: f32 = 20.0;
+/// How long after a restart the makeup follows its reading unslewed.
+pub const MAKEUP_START_SECS: f32 = 0.05;
+/// Below this K-weighted mean square (-70 dBFS) the makeup is frozen.
+pub const MAKEUP_FREEZE_MEAN_SQUARE: f32 = 1e-7;
+const MAKEUP_GATE_SECS: f32 = 0.01;
+
+impl LevelMatchedMakeup {
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = sample_rate.max(1.0);
+        Self {
+            k_in: [KWeighting::new(sr); 2],
+            k_out: [KWeighting::new(sr); 2],
+            power_in: 0.0,
+            power_out: 0.0,
+            coeff: (-1.0 / (MAKEUP_TAU_SECS as f64 * sr as f64)).exp(),
+            gate_mean_square: 0.0,
+            gate_coeff: time_to_coeff(MAKEUP_GATE_SECS, sr),
+            start_samples: (MAKEUP_START_SECS * sr).round() as u32,
+            measured: 0,
+            max_step: db_to_linear(MAKEUP_SLEW_DB_PER_SEC / sr),
+            max_gain: db_to_linear(MAKEUP_MAX_DB),
+            makeup: 1.0,
         }
-        if computer.mode != GainMode::Compress {
-            // Auto makeup is a compressor convention; a gate's reduction at
-            // 0dBFS means nothing useful.
-            return 0.0;
+    }
+
+    /// Back to the start: no makeup, nothing measured.
+    pub fn restart(&mut self) {
+        for k in self.k_in.iter_mut().chain(self.k_out.iter_mut()) {
+            k.reset();
         }
-        -computer.gain_db(0.0) * 0.5
+        self.power_in = 0.0;
+        self.power_out = 0.0;
+        self.gate_mean_square = 0.0;
+        self.measured = 0;
+        self.makeup = 1.0;
+    }
+
+    /// The makeup in dB now.
+    pub fn makeup_db(&self) -> f32 {
+        linear_to_db(self.makeup)
+    }
+
+    /// Measures one stereo frame of input and of output before makeup,
+    /// and returns the makeup (linear gain, `>= 1`) to apply to that
+    /// output frame.
+    pub fn process(&mut self, in_l: f32, in_r: f32, out_l: f32, out_r: f32) -> f32 {
+        let (il, ir) = (self.k_in[0].process(in_l), self.k_in[1].process(in_r));
+        let (ol, or) = (self.k_out[0].process(out_l), self.k_out[1].process(out_r));
+        let in_square = 0.5 * (il * il + ir * ir);
+        self.gate_mean_square =
+            flush_denormal(in_square + self.gate_coeff * (self.gate_mean_square - in_square));
+        if self.gate_mean_square < MAKEUP_FREEZE_MEAN_SQUARE {
+            return self.makeup;
+        }
+        let out_square = 0.5 * (ol * ol + or * or);
+        self.power_in = in_square as f64 + self.coeff * (self.power_in - in_square as f64);
+        self.power_out = out_square as f64 + self.coeff * (self.power_out - out_square as f64);
+        self.measured = self.measured.saturating_add(1);
+        let reading = if self.power_out > 0.0 {
+            ((self.power_in / self.power_out).sqrt() as f32).clamp(1.0, self.max_gain)
+        } else {
+            self.max_gain
+        };
+        self.makeup = if self.measured <= self.start_samples {
+            reading
+        } else {
+            reading.clamp(self.makeup / self.max_step, self.makeup * self.max_step)
+        };
+        self.makeup
     }
 }
 
@@ -426,15 +695,14 @@ pub struct SidechainInput {
 
 /// The pieces wired together for one stereo sample pair: detect (with
 /// sidechain filtering and linking), compute the target gain, smooth it,
-/// and report the smoothed gain plus makeup.
+/// and report the smoothed gain.
 pub struct DynamicsProcessor {
     pub computer: GainComputer,
-    pub makeup: MakeupGain,
     pub stereo_link: f32,
     detector_l: LevelDetector,
     detector_r: LevelDetector,
-    envelope_l: EnvelopeFollower,
-    envelope_r: EnvelopeFollower,
+    envelope_l: ProgramDependentEnvelope,
+    envelope_r: ProgramDependentEnvelope,
     pub sidechain_filter_l: SidechainFilter,
     pub sidechain_filter_r: SidechainFilter,
     /// See [`Self::set_fast_start`]; `0` = off.
@@ -445,7 +713,7 @@ pub struct DynamicsProcessor {
 }
 
 /// One channel's result from [`DynamicsProcessor::process_stereo`]: the
-/// smoothed reduction in dB (`<= 0`, excluding makeup) and as a linear
+/// smoothed reduction in dB (`<= 0`) and as a linear
 /// multiplier, so no call site inlines `10f32.powf(db/20.0)`.
 #[derive(Clone, Copy, Debug)]
 pub struct ChannelGain {
@@ -457,15 +725,11 @@ impl DynamicsProcessor {
     pub fn new(mode: GainMode, sample_rate: f32) -> Self {
         Self {
             computer: GainComputer::new(mode, -18.0, 2.0, 6.0),
-            makeup: MakeupGain {
-                manual_db: 0.0,
-                auto: false,
-            },
             stereo_link: 1.0,
             detector_l: LevelDetector::new(DetectorMode::Peak, sample_rate),
             detector_r: LevelDetector::new(DetectorMode::Peak, sample_rate),
-            envelope_l: EnvelopeFollower::new(0.01, 0.1, sample_rate),
-            envelope_r: EnvelopeFollower::new(0.01, 0.1, sample_rate),
+            envelope_l: ProgramDependentEnvelope::new(0.01, 0.1, sample_rate),
+            envelope_r: ProgramDependentEnvelope::new(0.01, 0.1, sample_rate),
             sidechain_filter_l: SidechainFilter::new(),
             sidechain_filter_r: SidechainFilter::new(),
             fast_start_samples: 0,
@@ -490,6 +754,41 @@ impl DynamicsProcessor {
         let fast_secs = self.attack_secs / self.fast_start_divisor;
         self.envelope_l.set_fast_attack(fast_secs, sample_rate);
         self.envelope_r.set_fast_attack(fast_secs, sample_rate);
+    }
+
+    /// Turns the program-dependent release on or off
+    /// ([`ProgramDependentEnvelope`]); set the envelope times after it.
+    pub fn set_program_dependent_release(&mut self, on: bool) {
+        self.envelope_l.set_program_dependent(on);
+        self.envelope_r.set_program_dependent(on);
+    }
+
+    /// How many samples the RMS detector has read since a reset or a
+    /// silence, the longer-running channel's ([`LevelDetector::
+    /// signal_samples`]); `1` on a reset's first sample and on every
+    /// silent one.
+    pub fn signal_samples(&self) -> u32 {
+        self.detector_l
+            .signal_samples()
+            .max(self.detector_r.signal_samples())
+    }
+
+    /// Back to no reduction, the detector and filters untouched.
+    pub fn reset_envelopes(&mut self) {
+        self.envelope_l.reset();
+        self.envelope_r.reset();
+    }
+
+    /// The left channel's slow follower ([`ProgramDependentEnvelope::
+    /// slow_db`]).
+    pub fn slow_envelope_db(&self) -> Option<f32> {
+        self.envelope_l.slow_db()
+    }
+
+    /// [`LevelDetector::set_rms_window`] on both channels.
+    pub fn set_rms_window(&mut self, window_ms: f32, sample_rate: f32) {
+        self.detector_l.set_rms_window(window_ms, sample_rate);
+        self.detector_r.set_rms_window(window_ms, sample_rate);
     }
 
     pub fn set_detector_mode(&mut self, mode: DetectorMode, sample_rate: f32) {
@@ -517,7 +816,7 @@ impl DynamicsProcessor {
 
     /// Processes one stereo pair of detector input and returns each
     /// channel's smoothed reduction. Never touches the audio itself; the
-    /// caller applies `gain_linear` times the makeup to its own (possibly
+    /// caller applies `gain_linear` (and any makeup) to its own (possibly
     /// lookahead-delayed) signal.
     pub fn process_stereo(
         &mut self,
@@ -531,10 +830,7 @@ impl DynamicsProcessor {
         let (linked_l, linked_r) = link_levels(level_l, level_r, self.stereo_link);
         let target_l = self.computer.gain_db(linear_to_db(linked_l));
         let target_r = self.computer.gain_db(linear_to_db(linked_r));
-        let signal_samples = self
-            .detector_l
-            .signal_samples()
-            .max(self.detector_r.signal_samples());
+        let signal_samples = self.signal_samples();
         let (smoothed_l, smoothed_r) = if signal_samples < self.fast_start_samples {
             (
                 self.envelope_l.process_fast_start(target_l),
@@ -958,44 +1254,6 @@ mod tests {
         assert!((r - 1.0).abs() < 1e-4, "got {r}"); // already the louder channel
     }
 
-    // --- MakeupGain -------------------------------------------------------
-
-    #[test]
-    fn makeup_gain_manual_mode_returns_the_manual_value_verbatim() {
-        let m = MakeupGain {
-            manual_db: 6.0,
-            auto: false,
-        };
-        let c = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
-        assert_eq!(m.resolve_db(&c), 6.0);
-    }
-
-    #[test]
-    fn makeup_gain_auto_mode_is_half_the_reduction_at_0dbfs() {
-        let m = MakeupGain {
-            manual_db: 0.0,
-            auto: true,
-        };
-        let c = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
-        // gain_db(0.0) for this curve is -15.0 (see the hard-knee test
-        // above) -> auto makeup should be +7.5dB.
-        assert!(
-            (m.resolve_db(&c) - 7.5).abs() < 1e-4,
-            "got {}",
-            m.resolve_db(&c)
-        );
-    }
-
-    #[test]
-    fn makeup_gain_auto_mode_is_zero_for_expand() {
-        let m = MakeupGain {
-            manual_db: 0.0,
-            auto: true,
-        };
-        let e = GainComputer::new(GainMode::Expand, -30.0, 4.0, 0.0);
-        assert_eq!(m.resolve_db(&e), 0.0);
-    }
-
     // --- SidechainFilter ----------------------------------------------------
 
     #[test]
@@ -1308,6 +1566,268 @@ mod tests {
                 p.process_stereo(0.8, 0.8).0.gain_db,
                 fresh.process_stereo(0.8, 0.8).0.gain_db
             );
+        }
+    }
+
+    // --- Upper knee ---------------------------------------------------------
+
+    fn upper(threshold: f32, amount: f32, knee: f32) -> GainComputer {
+        GainComputer::upper_knee(threshold, amount_to_ratio(amount), knee)
+    }
+
+    /// The plan's table: threshold -20 dB, a 12 dB knee (Smooth).
+    #[test]
+    fn the_upper_knee_matches_the_curve_table_to_a_hundredth_of_a_db() {
+        let inputs = [-30.0, -20.0, -17.0, -14.0, -8.0, -4.0, 0.0];
+        let table: [(f32, [f32; 7]); 4] = [
+            (0.25, [-30.0, -20.0, -17.09, -14.36, -9.43, -6.38, -3.32]),
+            (0.50, [-30.0, -20.0, -17.18, -14.71, -10.85, -8.75, -6.65]),
+            (0.75, [-30.0, -20.0, -17.27, -15.07, -12.27, -11.12, -9.97]),
+            (1.00, [-30.0, -20.0, -17.36, -15.43, -13.70, -13.50, -13.30]),
+        ];
+        for (amount, outputs) in table {
+            let c = upper(-20.0, amount, 12.0);
+            for (x, want) in inputs.iter().zip(outputs) {
+                let got = x + c.gain_db(*x);
+                assert!(
+                    (got - want).abs() <= 0.005 + 1e-4,
+                    "{amount} at {x}: {got} vs {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_upper_knee_never_reduces_at_or_below_the_threshold() {
+        for amount in [0.0, 0.01, 0.5, 1.0] {
+            for knee in [0.0, 3.0, 12.0] {
+                let c = upper(-20.0, amount, knee);
+                for x in [-300.0, -60.0, -20.5, -20.0] {
+                    assert_eq!(c.gain_db(x), 0.0, "{amount} {knee} {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn amount_0_is_exactly_1_to_1_everywhere() {
+        assert_eq!(amount_to_ratio(0.0), 1.0);
+        for knee in [3.0, 12.0] {
+            let c = upper(-20.0, 0.0, knee);
+            for x in [-60.0, -19.0, -10.0, 0.0, 12.0] {
+                assert_eq!(c.gain_db(x), 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn more_amount_never_reduces_less() {
+        for x in [-19.0, -15.0, -8.0, 0.0] {
+            let mut last = 0.0f32;
+            for step in 0..=100 {
+                let g = upper(-20.0, step as f32 / 100.0, 12.0).gain_db(x);
+                assert!(g <= last, "{x} at {step} %");
+                last = g;
+            }
+        }
+    }
+
+    /// The slope (output dB per input dB) is 1 at the threshold and
+    /// `1/ratio` at the knee's top, approached from both sides.
+    #[test]
+    fn the_upper_knees_slope_is_continuous_at_both_edges() {
+        let h = 1e-2;
+        for (amount, knee) in [(0.5, 12.0), (1.0, 12.0), (0.75, 3.0)] {
+            let c = upper(-20.0, amount, knee);
+            let out = |x: f32| x + c.gain_db(x);
+            let slope = |a: f32, b: f32| (out(b) - out(a)) / (b - a);
+            let s = 1.0 / amount_to_ratio(amount);
+            for (edge, want) in [(-20.0, 1.0), (-20.0 + knee, s)] {
+                let below = slope(edge - h, edge);
+                let above = slope(edge, edge + h);
+                assert!(
+                    (below - want).abs() < 0.05,
+                    "{amount} {knee} below {edge}: {below}"
+                );
+                assert!(
+                    (above - want).abs() < 0.05,
+                    "{amount} {knee} above {edge}: {above}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn amount_and_ratio_round_trip() {
+        for a in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert!((ratio_to_amount(amount_to_ratio(a)) - a).abs() < 1e-5);
+        }
+        assert!((amount_to_ratio(1.0) - 20.0).abs() < 1e-3);
+    }
+
+    // --- ProgramDependentEnvelope ---------------------------------------------
+
+    /// Samples from the end of a reduction until half of it has recovered.
+    fn recovery_samples(held_secs: f32) -> usize {
+        let mut e = ProgramDependentEnvelope::new(0.0, 0.0, SR);
+        e.set_program_dependent(true);
+        e.set_times(0.001, 0.150, SR);
+        let mut deepest = 0.0f32;
+        for _ in 0..(held_secs * SR) as usize {
+            deepest = deepest.min(e.process(-12.0));
+        }
+        (1..).find(|_| e.process(0.0) > deepest / 2.0).unwrap()
+    }
+
+    /// A 5 ms burst recovers at the knob's release: half of it back well
+    /// within twice the Release (a one-pole needs 0.69 of its time).
+    #[test]
+    fn after_a_short_burst_the_release_is_the_fast_one() {
+        let n = recovery_samples(0.005);
+        assert!(n < (2.0 * 0.150 * SR) as usize, "{n}");
+        assert!(n > (0.5 * 0.150 * SR) as usize, "{n}");
+    }
+
+    /// After 2 s of reduction the slow follower is down too, and the
+    /// recovery follows it.
+    #[test]
+    fn after_sustained_reduction_the_release_follows_the_slow_follower() {
+        let mut e = ProgramDependentEnvelope::new(0.0, 0.0, SR);
+        e.set_program_dependent(true);
+        e.set_times(0.001, 0.150, SR);
+        for _ in 0..(2.0 * SR) as usize {
+            e.process(-12.0);
+        }
+        for i in 0..(SR as usize) {
+            let applied = e.process(0.0);
+            if i > (0.5 * SR) as usize {
+                assert_eq!(Some(applied), e.slow_db(), "at {i}");
+            }
+        }
+        assert!(recovery_samples(2.0) > (5.0 * 0.150 * SR) as usize);
+    }
+
+    #[test]
+    fn with_the_slow_follower_off_the_envelope_is_the_plain_follower() {
+        let mut plain = EnvelopeFollower::new(0.01, 0.1, SR);
+        let mut e = ProgramDependentEnvelope::new(0.01, 0.1, SR);
+        for i in 0..4800 {
+            let target = if i % 1000 < 300 { -10.0 } else { 0.0 };
+            assert_eq!(plain.process(target), e.process(target));
+        }
+    }
+
+    #[test]
+    fn a_reset_clears_both_followers() {
+        let mut e = ProgramDependentEnvelope::new(0.01, 0.1, SR);
+        e.set_program_dependent(true);
+        e.set_times(0.01, 0.1, SR);
+        for _ in 0..48_000 {
+            e.process(-10.0);
+        }
+        e.reset();
+        assert_eq!(e.slow_db(), Some(0.0));
+        assert_eq!(e.process(0.0), 0.0);
+    }
+
+    // --- LevelMatchedMakeup ---------------------------------------------------
+
+    /// One frame through `m`; the makeup in dB after it.
+    fn makeup_step(m: &mut LevelMatchedMakeup, x: f32, y: f32) -> f32 {
+        m.process(x, x, y, y);
+        m.makeup_db()
+    }
+
+    fn tone(i: usize) -> f32 {
+        0.3 * (std::f32::consts::TAU * 440.0 * i as f32 / SR).sin()
+    }
+
+    #[test]
+    fn the_makeup_reads_the_lost_level_back() {
+        let mut m = LevelMatchedMakeup::new(SR);
+        let g = db_to_linear(-6.0);
+        let mut db = 0.0;
+        for i in 0..(SR as usize) {
+            db = makeup_step(&mut m, tone(i), g * tone(i));
+        }
+        assert!((db - 6.0).abs() < 0.01, "{db}");
+    }
+
+    #[test]
+    fn equal_input_and_output_make_exactly_0_db() {
+        let mut m = LevelMatchedMakeup::new(SR);
+        for i in 0..48_000 {
+            assert_eq!(m.process(tone(i), -tone(i), tone(i), -tone(i)), 1.0);
+        }
+    }
+
+    #[test]
+    fn the_makeup_is_clamped_to_0_and_18_db() {
+        let mut m = LevelMatchedMakeup::new(SR);
+        let mut db = 0.0;
+        for i in 0..48_000 {
+            db = makeup_step(&mut m, tone(i), 0.01 * tone(i));
+        }
+        assert!((db - MAKEUP_MAX_DB).abs() < 1e-4, "{db}");
+        let mut m = LevelMatchedMakeup::new(SR);
+        for i in 0..48_000 {
+            db = makeup_step(&mut m, tone(i), 2.0 * tone(i));
+        }
+        assert_eq!(db, 0.0);
+    }
+
+    /// Unslewed at the start (right from the first 50 ms), then at most
+    /// 20 dB/s.
+    #[test]
+    fn the_makeup_starts_on_its_reading_then_moves_at_20_db_per_second() {
+        let mut m = LevelMatchedMakeup::new(SR);
+        let g = db_to_linear(-6.0);
+        let mut db = 0.0;
+        for i in 0..(0.05 * SR) as usize {
+            db = makeup_step(&mut m, tone(i), g * tone(i));
+        }
+        assert!((db - 6.0).abs() < 0.05, "{db}");
+        let g = db_to_linear(-12.0);
+        let start = (0.05 * SR) as usize;
+        for i in start..start + (0.1 * SR) as usize {
+            let before = db;
+            db = makeup_step(&mut m, tone(i), g * tone(i));
+            assert!(db - before <= MAKEUP_SLEW_DB_PER_SEC / SR + 1e-5);
+        }
+        assert!(db < 6.0 + 2.0 + 0.01, "{db}");
+    }
+
+    #[test]
+    fn below_minus_70_db_the_makeup_holds() {
+        let mut m = LevelMatchedMakeup::new(SR);
+        let g = db_to_linear(-6.0);
+        for i in 0..48_000 {
+            m.process(tone(i), tone(i), g * tone(i), g * tone(i));
+        }
+        // The 10 ms gate average takes a moment to fall.
+        let quiet = |i: usize| 1e-5 * tone(i);
+        for i in 0..4800 {
+            m.process(quiet(i), quiet(i), quiet(i), quiet(i));
+        }
+        let held = m.makeup_db();
+        assert!((held - 6.0).abs() < 0.01, "{held}");
+        for i in 0..48_000 {
+            assert_eq!(makeup_step(&mut m, quiet(i), quiet(i)), held);
+        }
+    }
+
+    #[test]
+    fn a_restart_equals_a_fresh_estimator() {
+        let mut used = LevelMatchedMakeup::new(SR);
+        for i in 0..48_000 {
+            used.process(tone(i), tone(i), 0.5 * tone(i), 0.5 * tone(i));
+        }
+        used.restart();
+        let mut fresh = LevelMatchedMakeup::new(SR);
+        let g = db_to_linear(-3.0);
+        for i in 0..48_000 {
+            let (a, b) = (tone(i), g * tone(i));
+            assert_eq!(used.process(a, a, b, b), fresh.process(a, a, b, b));
         }
     }
 }

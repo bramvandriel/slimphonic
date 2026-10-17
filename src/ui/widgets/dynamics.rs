@@ -344,8 +344,12 @@ pub(crate) struct DynamicsGraph<'a> {
     pub(crate) threshold: &'a effects::EffectControl,
     /// `None` for a fixed ratio the graph can't change (the Limiter's).
     pub(crate) ratio: Option<&'a effects::EffectControl>,
+    /// `ratio` holds the Compressor's Amount (0..100 %) rather than a
+    /// ratio (`dynamics_core::amount_to_ratio`).
+    pub(crate) ratio_is_amount: bool,
     pub(crate) fixed_ratio: f32,
-    pub(crate) knee: &'a effects::EffectControl,
+    pub(crate) knee_db: f32,
+    pub(crate) knee: Knee,
     pub(crate) size: egui::Vec2,
     pub(crate) db_range: std::ops::RangeInclusive<f32>,
     /// How much reduction reads as "full" on the meter.
@@ -361,16 +365,28 @@ pub(crate) fn dynamics_graph_and_meter(
     salt: usize,
     graph: &DynamicsGraph,
 ) {
-    let ratio = graph.ratio.map_or(graph.fixed_ratio, |r| r.value.get());
+    let as_ratio = |v: f32| {
+        if graph.ratio_is_amount {
+            amount_to_ratio(v / 100.0)
+        } else {
+            v
+        }
+    };
+    let ratio = graph
+        .ratio
+        .map_or(graph.fixed_ratio, |r| as_ratio(r.value.get()));
     let mut computer = GainComputer::new(
         graph.mode,
         graph.threshold.value.get(),
         ratio,
-        graph.knee.value.get(),
+        graph.knee_db,
     );
+    computer.knee = graph.knee;
     let ratio_range = graph
         .ratio
-        .map_or(graph.fixed_ratio..=graph.fixed_ratio, |r| r.min()..=r.max());
+        .map_or(graph.fixed_ratio..=graph.fixed_ratio, |r| {
+            as_ratio(r.min())..=as_ratio(r.max())
+        });
     let changed = transfer_curve_graph(
         ui,
         egui::Id::new((salt, "graph")),
@@ -383,7 +399,12 @@ pub(crate) fn dynamics_graph_and_meter(
     if changed {
         parameters::apply_user_edit(graph.threshold, computer.threshold_db);
         if let Some(ratio) = graph.ratio {
-            parameters::apply_user_edit(ratio, computer.ratio);
+            let value = if graph.ratio_is_amount {
+                ratio_to_amount(computer.ratio) * 100.0
+            } else {
+                computer.ratio
+            };
+            parameters::apply_user_edit(ratio, value);
         }
     }
 
