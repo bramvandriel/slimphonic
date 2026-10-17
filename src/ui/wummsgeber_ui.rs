@@ -2,8 +2,9 @@
 //! curated curves as thumbnails, `wummsgeber_core::PRESETS`). Middle: the
 //! cycle view (the level curve over one Rate period of audio, drawn from
 //! the left edge each cycle, and edited in place with the automation
-//! clip editor's own gestures) and the shared gain-reduction meter.
-//! Bottom row: Trigger, Rate, Output.
+//! clip editor's own gestures, over the main window's grid with its own
+//! Snap toggle) and the shared gain-reduction meter.
+//! Bottom row: Trigger, Rate, Output, Grid.
 
 use std::sync::Arc;
 
@@ -19,13 +20,18 @@ use super::automation_ui::{
 use super::panel_probe::{
     measure_once, probe_controls_from, probe_effect_slot, probe_frame, MEASURED_SIZE_SAFETY_MARGIN,
 };
+use super::timeline::paint_grid_line;
 use super::widgets::db_format;
-use super::widgets::{control_pill_row, control_pills, PillLook, PillSpec, PANEL_ROW_GAP};
+use super::widgets::{
+    control_pill_row, control_pills, pill_button_look, PillLook, PillSpec, PANEL_ROW_GAP,
+};
 use super::widgets::{
     edit_param_curve, gain_reduction_meter, knob_control_ui, pill_width_for, titled_pane,
     waveform_peaks_ui, KnobFormat, KnobSize, ParamCurve, PILL_HEIGHT, PILL_SPACING,
 };
 use crate::automation::AutomationPoint;
+use crate::span_edit::SnapGrid;
+use crate::time_signature::{grid_lines, GridLine, TimeSignature};
 use crate::{effects, name_color, parameters, theme};
 
 /// Taller than the controls row's panes, so the curve's points have room
@@ -42,8 +48,17 @@ const PLOT_INSET: f32 = 6.0;
 /// The closest two points may be dragged together, as a fraction of the
 /// cycle.
 const MIN_POINT_GAP: f32 = 0.005;
-const SHAPE_HINT: &str =
-    "Drag a point · double-click the line to add · right-click to remove · drag the line to bend";
+const SHAPE_HINT: &str = "Drag a point · double-click the line to add · right-click to remove · \
+                          drag the line to bend · hold Alt to place freely while Snap is on";
+const SNAP_HINT: &str = "Snap points to the grid: the Tracks pane's grid over the cycle in Sync \
+                         mode, sixteenths of the cycle in Audio mode (hold Alt to place freely)";
+/// Audio mode's cycle starts on a hit, not on the song's grid, so its grid
+/// is the cycle's own: four beats of four steps.
+const AUDIO_MODE_GRID: CycleGrid = CycleGrid {
+    meter: TimeSignature::COMMON,
+    division: 4,
+    quarters: 4.0,
+};
 /// Rate pills shortest to longest, as `(param value, label)`: the param
 /// itself counts from the longest (`0` = 1/1).
 const RATE_PILLS: [(usize, &str); 6] = [
@@ -77,7 +92,13 @@ const PRESET_INSET: f32 = 3.0;
 /// Within this of every preset value, the current shape is that preset.
 const PRESET_MATCH_EPSILON: f32 = 1e-3;
 
-pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
+/// The panel; `grid` is the Tracks pane's grid division and meter, which
+/// the cycle view draws (and snaps to) in Sync mode.
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    slot: &Arc<effects::EffectSlot>,
+    grid: SnapGrid,
+) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
@@ -93,9 +114,10 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
         draw_preset_strip(ui, strip, &shape, salt);
     }
     let cycle_width = top_width - METER_SIZE.x - PANEL_ROW_GAP;
+    let cycle_grid = CycleGrid::for_controls(c, grid);
     let top = ui
         .horizontal(|ui| {
-            draw_cycle_view(ui, c, slot, salt, cycle_width);
+            draw_cycle_view(ui, c, slot, salt, cycle_width, cycle_grid);
             draw_meter(ui, c, slot, salt);
         })
         .response
@@ -115,7 +137,7 @@ fn draw_controls_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
-) -> [egui::Rect; 3] {
+) -> [egui::Rect; 4] {
     let layout = pane_layout();
     let fixed = |i: usize| PaneSize {
         min_height: layout.height,
@@ -125,6 +147,7 @@ fn draw_controls_row(
         draw_trigger_pane(ui, c, salt, fixed(0)),
         draw_rate_pane(ui, c, fixed(1)),
         draw_output_pane(ui, c, salt, fixed(2)),
+        draw_grid_pane(ui, salt, fixed(3)),
     ]
 }
 
@@ -137,7 +160,7 @@ struct PaneSize {
 
 /// Every bottom pane's natural width and the row's common height.
 struct PaneLayout {
-    widths: [f32; 3],
+    widths: [f32; 4],
     height: f32,
 }
 
@@ -159,6 +182,7 @@ fn pane_layout() -> &'static PaneLayout {
                     draw_trigger_pane(ui, &controls, 0, natural),
                     draw_rate_pane(ui, &controls, natural),
                     draw_output_pane(ui, &controls, 0, natural),
+                    draw_grid_pane(ui, 0, natural),
                 ]
             })
             .inner
@@ -316,6 +340,7 @@ fn draw_cycle_view(
     slot: &Arc<effects::EffectSlot>,
     salt: usize,
     width: f32,
+    grid: CycleGrid,
 ) {
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(width, CYCLE_VIEW_HEIGHT), egui::Sense::hover());
@@ -323,6 +348,10 @@ fn draw_cycle_view(
     ui.painter()
         .rect_filled(rect, 2.0, visuals.extreme_bg_color);
     let plot = rect.shrink(PLOT_INSET);
+    for (phase, kind) in grid.lines() {
+        let x = plot.left() + phase * plot.width();
+        paint_grid_line(ui.painter(), x, rect.y_range(), kind, &visuals);
+    }
 
     if let (Some(tap), Some(reading)) = (&slot.spectrum_tap, slot.readouts.envelope_phase()) {
         let phase = reading.phase;
@@ -356,7 +385,7 @@ fn draw_cycle_view(
     }
 
     if let Some(shape) = shape_controls(c) {
-        draw_shape_editor(ui, rect, &shape, salt);
+        draw_shape_editor(ui, rect, &shape, salt, grid);
     }
     ui.painter().rect_stroke(
         rect,
@@ -384,8 +413,16 @@ fn shape_controls(c: &[effects::EffectControl]) -> Option<ShapeControls<'_>> {
 /// The shape as a free-draw curve over the cycle view, edited with the
 /// automation clip editor's own gestures (`edit_param_curve`): x is the
 /// phase, y the level (100 % at the top). The two end points share one
-/// level, so dragging either moves both.
-fn draw_shape_editor(ui: &mut egui::Ui, rect: egui::Rect, shape: &ShapeControls, salt: usize) {
+/// level, so dragging either moves both. With the panel's Snap on, a point
+/// lands on `grid` (and its level on the editor's value grid, as in the
+/// automation editor); Alt places it freely.
+fn draw_shape_editor(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    shape: &ShapeControls,
+    salt: usize,
+    grid: CycleGrid,
+) {
     let plot = rect.shrink(PLOT_INSET);
     let time_to_x = |t: f32| plot.left() + t * plot.width();
     let x_to_time = |x: f32| ((x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
@@ -402,7 +439,8 @@ fn draw_shape_editor(ui: &mut egui::Ui, rect: egui::Rect, shape: &ShapeControls,
         time_range: (0.0, 1.0),
         end_times: EndPointTimes::Pinned,
         max_points: Some(MAX_SHAPE_POINTS),
-        snap: None,
+        snap: (snap_enabled(ui.ctx(), salt) && !ui.input(|i| i.modifiers.alt))
+            .then(|| grid.snap_grid()),
         min_time_gap: MIN_POINT_GAP,
         linked_end_values: true,
         // Ids are slots, `0..len`.
@@ -634,12 +672,96 @@ fn draw_output_pane(
     .0
 }
 
+/// The cycle view's own Snap toggle: lit while on (off by default). Its
+/// state is the panel's, not the plugin's: nothing plays differently.
+fn draw_grid_pane(ui: &mut egui::Ui, salt: usize, size: PaneSize) -> egui::Rect {
+    titled_pane(ui, "Grid", size.min_height, size.width, |ui| {
+        let on = snap_enabled(ui.ctx(), salt);
+        let width = pill_width_for(ui, &["Snap"]);
+        if pill_button_look(ui, "Snap", on, width, PillLook::Accent)
+            .on_hover_text(SNAP_HINT)
+            .clicked()
+        {
+            set_snap_enabled(ui.ctx(), salt, !on);
+        }
+    })
+    .0
+}
+
+fn snap_id(salt: usize) -> egui::Id {
+    egui::Id::new((salt, "wummsgeber_snap"))
+}
+
+/// Whether this panel's Snap is on: GUI state in the context's memory, per
+/// slot, kept while the app runs.
+fn snap_enabled(ctx: &egui::Context, salt: usize) -> bool {
+    ctx.data(|d| d.get_temp(snap_id(salt))).unwrap_or(false)
+}
+
+fn set_snap_enabled(ctx: &egui::Context, salt: usize, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(snap_id(salt), on));
+}
+
+/// The grid the cycle view draws and the shape snaps to, in the cycle's
+/// own frame: `meter` and `division` over `quarters`, the cycle's length.
+/// Each cycle starts on a bar line of it, so its edges are the strong
+/// lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CycleGrid {
+    meter: TimeSignature,
+    division: u32,
+    quarters: f32,
+}
+
+impl CycleGrid {
+    /// Sync mode: the Tracks pane's division and the song's beat unit
+    /// over the Rate's cycle, whose bar is the cycle itself, so a 1/1
+    /// cycle in 6/8 shows eight eighths, not a bar line at 3 quarters (a
+    /// cycle starts on a multiple of its own length, not on the song's
+    /// bars). A cycle shorter than one beat unit has no beat lines, only
+    /// the grid's. Audio mode: `AUDIO_MODE_GRID`.
+    fn for_controls(c: &[effects::EffectControl], song: SnapGrid) -> Self {
+        if find(c, "Trigger Mode").is_some_and(|m| m.value.get() >= 0.5) {
+            return AUDIO_MODE_GRID;
+        }
+        let rate = find(c, "Rate").map_or(2.0, |r| r.value.get());
+        let quarters = wummsgeber_core::cycle_beats_for_rate_index(rate.round().max(0.0) as u32);
+        let units = quarters * song.meter.den as f32 / 4.0;
+        let meter = if units >= 1.0 && units.fract() == 0.0 {
+            TimeSignature::new(units as u32, song.meter.den)
+        } else {
+            song.meter
+        };
+        Self {
+            meter,
+            division: song.division,
+            quarters,
+        }
+    }
+
+    /// What a point's time (a fraction of the cycle) snaps to.
+    fn snap_grid(self) -> SnapGrid {
+        SnapGrid::new(self.division, self.meter).with_scale(self.quarters)
+    }
+
+    /// Every line inside the cycle as (fraction of the cycle, kind), its
+    /// two edges as bar lines.
+    fn lines(self) -> impl Iterator<Item = (f32, GridLine)> {
+        let quarters = self.quarters.max(f32::EPSILON);
+        grid_lines(self.meter, self.division, 1)
+            .map(move |(beat, kind)| (beat / quarters, kind))
+            .filter(|&(phase, _)| phase < 1.0 - 1e-4)
+            .chain(std::iter::once((1.0, GridLine::Bar)))
+    }
+}
+
 /// This panel's real measured content size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
     measure_once(&MEASURED, |ui| {
         let slot = probe_effect_slot("Wummsgeber", probe_controls());
-        draw_panel(ui, &slot) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        let grid = SnapGrid::new(4, TimeSignature::COMMON);
+        draw_panel(ui, &slot, grid) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 
@@ -857,7 +979,7 @@ mod pane_layout_tests {
         out.expect("one pass draws once")
     }
 
-    fn row(controls: &[effects::EffectControl]) -> [egui::Rect; 3] {
+    fn row(controls: &[effects::EffectControl]) -> [egui::Rect; 4] {
         headless(|ui| draw_controls_row(ui, controls, 0))
     }
 
@@ -893,7 +1015,7 @@ mod pane_layout_tests {
     fn every_pane_fits_its_title() {
         let rects = row(&probe_controls());
         let title_widths = headless(|ui| {
-            ["Trigger", "Rate", "Output"].map(|title| {
+            ["Trigger", "Rate", "Output", "Grid"].map(|title| {
                 ui.painter()
                     .layout_no_wrap(
                         title.to_uppercase(),
@@ -949,9 +1071,9 @@ mod pane_layout_tests {
     fn every_heading_rule_fits_inside_its_pane() {
         let slot = probe_effect_slot("Wummsgeber", probe_controls());
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
-            draw_panel(ui, &slot);
+            draw_panel(ui, &slot, SnapGrid::new(4, TimeSignature::COMMON));
         });
-        assert_eq!(rules, 3);
+        assert_eq!(rules, 4);
     }
 }
 
@@ -981,10 +1103,19 @@ mod shape_editor_tests {
         max: egui::pos2(520.0, PRESET_STRIP_HEIGHT),
     };
 
+    /// A 1/4 cycle in 4/4 on a sixteenth grid: four steps a cycle.
+    const QUARTER_CYCLE: CycleGrid = CycleGrid {
+        meter: TimeSignature::new(1, 4),
+        division: 4,
+        quarters: 1.0,
+    };
+
     struct Harness {
         ctx: egui::Context,
         controls: Vec<effects::EffectControl>,
         time: f64,
+        /// The keyboard modifiers held through every frame.
+        modifiers: egui::Modifiers,
         /// What each frame draws: the shape editor at `RECT`, or the
         /// preset strip at `STRIP`.
         view: fn(&mut egui::Ui, &ShapeControls),
@@ -996,7 +1127,8 @@ mod shape_editor_tests {
                 ctx: crate::fonts::context(),
                 controls: probe_controls(),
                 time: 0.0,
-                view: |ui, shape| draw_shape_editor(ui, RECT, shape, 0),
+                modifiers: egui::Modifiers::NONE,
+                view: |ui, shape| draw_shape_editor(ui, RECT, shape, 0, QUARTER_CYCLE),
             }
         }
 
@@ -1034,6 +1166,7 @@ mod shape_editor_tests {
                     )),
                     time: Some(self.time),
                     events: event.into_iter().collect(),
+                    modifiers: self.modifiers,
                     ..Default::default()
                 };
                 let controls = &self.controls;
@@ -1098,6 +1231,67 @@ mod shape_editor_tests {
         assert_eq!(h.value("Shape Point 6 Time"), 0.96);
         assert_eq!(h.value("Shape Point 7 Time"), 1.0);
         assert_eq!(h.value("Shape Point 7 Level"), 20.0);
+    }
+
+    /// With Snap on, a dragged point lands on the cycle grid (a quarter
+    /// of the cycle here) and its level on the value grid; Alt places it
+    /// where it was dropped. Snap off (the default) places it freely too.
+    #[test]
+    fn a_dragged_point_snaps_to_the_grid_unless_alt_is_held() {
+        // Classic's third point, (0.21, 72), between 0.06 and 0.40.
+        let from = pos_of(0.21, 72.0);
+        let to = pos_of(0.31, 53.0);
+        let drag = |snap: bool, modifiers: egui::Modifiers| {
+            let mut h = Harness::new();
+            set_snap_enabled(&h.ctx, 0, snap);
+            h.modifiers = modifiers;
+            h.drag(from, to);
+            let p = h.points()[2];
+            (p.0, p.1)
+        };
+        let (time, level) = drag(true, egui::Modifiers::NONE);
+        assert_eq!((time, level), (0.25, 50.0), "on the grid");
+        for (snap, modifiers) in [(true, egui::Modifiers::ALT), (false, egui::Modifiers::NONE)] {
+            let (time, level) = drag(snap, modifiers);
+            assert_near(time, 0.31, "free time");
+            assert_near(level, 53.0, "free level");
+        }
+    }
+
+    /// The Grid pane's Snap pill flips the panel's Snap state.
+    #[test]
+    fn the_snap_pill_toggles_snap() {
+        let ctx = crate::fonts::context();
+        // One frame of the pane; where its "Snap" label was painted.
+        let frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_grid_pane(ui, 7, PaneSize::default());
+                });
+            });
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Snap" => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                    }
+                    _ => None,
+                })
+                .expect("the Snap pill")
+        };
+        let at = frame(vec![]);
+        assert!(!snap_enabled(&ctx, 7), "off by default");
+        frame(vec![
+            egui::Event::PointerMoved(at),
+            press(egui::PointerButton::Primary, true, at),
+        ]);
+        frame(vec![press(egui::PointerButton::Primary, false, at)]);
+        assert!(snap_enabled(&ctx, 7));
+        assert!(!snap_enabled(&ctx, 8), "per slot");
     }
 
     #[test]
@@ -1278,7 +1472,7 @@ mod backdrop_tests {
         let ctx = crate::fonts::context();
         let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                draw_cycle_view(ui, &slot.controls, slot, 0, 400.0);
+                draw_cycle_view(ui, &slot.controls, slot, 0, 400.0, AUDIO_MODE_GRID);
             });
         });
         let half_height = (CYCLE_VIEW_HEIGHT - 2.0 * PLOT_INSET) * 0.5 - 1.0;
@@ -1320,5 +1514,115 @@ mod backdrop_tests {
         };
         assert_eq!(wave.backdrop(true), &[(-0.8, 0.8)]);
         assert_eq!(wave.backdrop(false), &[(-0.1, 0.1)]);
+    }
+}
+
+#[cfg(test)]
+mod cycle_grid_tests {
+    use super::*;
+
+    fn controls(rate: f32, audio: bool) -> Vec<effects::EffectControl> {
+        let c = probe_controls();
+        find(&c, "Rate").unwrap().value.set(rate);
+        find(&c, "Trigger Mode")
+            .unwrap()
+            .value
+            .set(if audio { 1.0 } else { 0.0 });
+        c
+    }
+
+    fn song(division: u32, num: u32, den: u32) -> SnapGrid {
+        SnapGrid::new(division, TimeSignature::new(num, den))
+    }
+
+    fn lines(grid: CycleGrid) -> Vec<(f32, GridLine)> {
+        grid.lines().collect()
+    }
+
+    /// Sync mode, a 1/4 cycle in 4/4 on a sixteenth grid: the edges are
+    /// bar lines, the three sixteenths between are grid lines.
+    #[test]
+    fn a_quarter_cycle_shows_its_sixteenths() {
+        let grid = CycleGrid::for_controls(&controls(2.0, false), song(4, 4, 4));
+        assert_eq!(
+            lines(grid),
+            vec![
+                (0.0, GridLine::Bar),
+                (0.25, GridLine::Sub),
+                (0.5, GridLine::Sub),
+                (0.75, GridLine::Sub),
+                (1.0, GridLine::Bar),
+            ]
+        );
+    }
+
+    /// A 1/1 cycle (four quarters) in 6/8: eighths as beat lines, no bar
+    /// line at three quarters, since a cycle starts on its own length.
+    #[test]
+    fn a_whole_cycle_in_six_eight_has_eight_eighths() {
+        let grid = CycleGrid::for_controls(&controls(0.0, false), song(1, 6, 8));
+        let all = lines(grid);
+        let beats = all.iter().filter(|(_, k)| *k == GridLine::Beat).count();
+        let bars: Vec<f32> = all
+            .iter()
+            .filter(|(_, k)| *k == GridLine::Bar)
+            .map(|(p, _)| *p)
+            .collect();
+        assert_eq!(beats, 7);
+        assert_eq!(bars, vec![0.0, 1.0]);
+    }
+
+    /// A 1/32 cycle is shorter than a sixteenth: only its edges.
+    #[test]
+    fn a_cycle_shorter_than_the_grid_has_only_its_edges() {
+        let grid = CycleGrid::for_controls(&controls(5.0, false), song(4, 4, 4));
+        assert_eq!(
+            lines(grid),
+            vec![(0.0, GridLine::Bar), (1.0, GridLine::Bar)]
+        );
+    }
+
+    /// Audio mode ignores the song's grid: four beats of four steps.
+    #[test]
+    fn audio_mode_has_sixteen_steps() {
+        let grid = CycleGrid::for_controls(&controls(2.0, true), song(3, 7, 8));
+        assert_eq!(grid, AUDIO_MODE_GRID);
+        let all = lines(grid);
+        assert_eq!(all.len(), 17);
+        assert_eq!(all.iter().filter(|(_, k)| *k == GridLine::Beat).count(), 3);
+    }
+
+    /// The snap grid is the drawn one, by the Tracks pane's rule: every
+    /// bar and grid line is a snap point (a beat-unit line only where it
+    /// is a grid line too, as the 6/8 eighths on a triplet grid are not),
+    /// and a time between two of them lands on the nearer.
+    #[test]
+    fn the_shape_snaps_to_the_drawn_lines() {
+        for grid in [
+            CycleGrid::for_controls(&controls(2.0, false), song(4, 4, 4)),
+            CycleGrid::for_controls(&controls(0.0, false), song(3, 6, 8)),
+            CycleGrid::for_controls(&controls(0.0, false), song(4, 6, 8)),
+            AUDIO_MODE_GRID,
+        ] {
+            let snap = grid.snap_grid();
+            let on_grid = |phase: f32| {
+                let steps = phase * grid.quarters * grid.division as f32;
+                (steps - steps.round()).abs() < 1e-3
+            };
+            let lines: Vec<f32> = grid
+                .lines()
+                .filter(|&(phase, kind)| kind != GridLine::Beat || on_grid(phase))
+                .map(|(p, _)| p)
+                .collect();
+            assert!(lines.len() > 2, "{grid:?}");
+            for &line in &lines {
+                assert!((crate::span_edit::snap(line, snap, true) - line).abs() < 1e-5);
+            }
+            for pair in lines.windows(2) {
+                let near_left = pair[0] + (pair[1] - pair[0]) * 0.3;
+                let snapped = crate::span_edit::snap(near_left, snap, true);
+                assert!((snapped - pair[0]).abs() < 1e-5, "{grid:?} {near_left}");
+            }
+        }
     }
 }

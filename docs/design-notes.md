@@ -147,7 +147,19 @@ Letters are chronological. **Done** (`plans/done/`):
   `changed` on a Mix or shape edit in `process`, a flush or a state load.
   No playhead: the draft has no marker, and a dynamic curve would mean a
   30 Hz re-render for one line. The bookkeeping it shares with the EQ's
-  curve is `clap_plugin_support::MiniCurveHost`.
+  curve is `clap_plugin_support::MiniCurveHost`. Also since 2026-10-17
+  (Bram) the cycle view draws the main window's grid under the curve and
+  a Grid pane holds its own Snap pill: in Sync mode the Tracks pane's
+  division and the song's beat unit over the Rate's cycle, whose own edges
+  are the bar lines (a cycle starts on a multiple of its length, not on
+  the song's bars, so a 1/1 cycle in 6/8 shows eight eighths, not a bar
+  line at three quarters); in Audio mode, where a cycle starts on a hit,
+  sixteenths of the cycle with its quarters as beats. With Snap on a
+  point's time snaps to that grid through `span_edit::SnapGrid` (with a
+  `scale`: the shape's time is a fraction of the cycle) and its level to
+  the automation editor's value grid, the same `edit_curve_points` rule;
+  Alt places it freely. Snap is GUI state (the context's memory, per
+  slot, off by default), not a param: nothing plays differently.
 - **T./U. Threading review** — the checklist and the audit; every
   finding fixed except the process-wide VST3 library dedupe (harmless).
 - **Y. Mixer Volume/Pan as plugin parameters** — the addressing change

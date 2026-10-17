@@ -299,7 +299,10 @@ line closer than one division (`min_length_from`/`min_length_to`). Frames:
 song beats on the Tracks pane (`SlimphonicApp::snap_grid`), clip content beats
 in the piano roll (notes, quantize, loop markers), a placed automation clip's
 points in its lane's frame seen from its content 0
-(`ui::tracks::automation_point_snap`), 4/4 in the automation clip editor.
+(`ui::tracks::automation_point_snap`), 4/4 in the automation clip editor,
+and the Wummsgeber's cycle in fractions of the cycle (`SnapGrid::with_scale`,
+the cycle's length in quarters; `wummsgeber_ui::CycleGrid`). That cycle
+view draws its grid with the timelines' own `timeline::paint_grid_line`.
 `computer_keyboard.rs` the scale-locked computer-keyboard-as-MIDI mapping
 (pure lookup, driven from `main.rs::update()`).
 

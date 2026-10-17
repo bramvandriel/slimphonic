@@ -1702,7 +1702,9 @@ fn draw_effect_editor_window(
     sample_rate: u32,
     project_dir: Option<&std::path::Path>,
     tempo_bpm: f32,
-    meter: crate::time_signature::TimeSignature,
+    // The Tracks pane's grid and meter (the Recorder's ruler, the
+    // Wummsgeber's cycle grid).
+    grid: crate::span_edit::SnapGrid,
     playhead_beats: f32,
     is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
@@ -1896,7 +1898,7 @@ fn draw_effect_editor_window(
                                         slot,
                                         project_dir,
                                         tempo_bpm,
-                                        meter,
+                                        grid.meter,
                                         playhead_beats,
                                         is_playing,
                                     );
@@ -1917,7 +1919,7 @@ fn draw_effect_editor_window(
                                     super::limiter_ui::draw_panel(ui, slot, sample_rate);
                                 }
                                 K::Wummsgeber => {
-                                    super::wummsgeber_ui::draw_panel(ui, slot);
+                                    super::wummsgeber_ui::draw_panel(ui, slot, grid);
                                 }
                                 K::Saturation => {
                                     super::saturation_ui::draw_panel(ui, slot);
@@ -3100,7 +3102,7 @@ impl SlimphonicApp {
         let mut undo_events = Vec::new();
         // The sidechain dropdowns' source list, built once.
         let track_picker = sidechain_picks(&self.tracks);
-        let meter = self.time_sig();
+        let grid = self.snap_grid();
         // The GUI mirror, never the audio thread's lock, so every open editor
         // is shown every frame (egui tears down a viewport skipped for even
         // one frame: visible flicker).
@@ -3112,7 +3114,7 @@ impl SlimphonicApp {
                     sample_rate,
                     self.project_dir.as_deref(),
                     self.tempo_bpm,
-                    meter,
+                    grid,
                     self.playhead_beats,
                     self.playing,
                     any_gui_destroyed_at,
@@ -3140,7 +3142,7 @@ impl SlimphonicApp {
                     sample_rate,
                     self.project_dir.as_deref(),
                     self.tempo_bpm,
-                    meter,
+                    grid,
                     self.playhead_beats,
                     self.playing,
                     any_gui_destroyed_at,
@@ -4130,7 +4132,7 @@ mod sidechain_picker_tests {
                 48_000,
                 None,
                 120.0,
-                crate::time_signature::TimeSignature::COMMON,
+                crate::span_edit::SnapGrid::new(4, crate::time_signature::TimeSignature::COMMON),
                 0.0,
                 false,
                 None,
@@ -5548,7 +5550,10 @@ mod wrapper_consistency_tests {
                     48_000,
                     None,
                     120.0,
-                    crate::time_signature::TimeSignature::COMMON,
+                    crate::span_edit::SnapGrid::new(
+                        4,
+                        crate::time_signature::TimeSignature::COMMON,
+                    ),
                     0.0,
                     false,
                     None,

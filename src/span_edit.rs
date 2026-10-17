@@ -24,12 +24,15 @@ pub(crate) const MIN_UNSNAPPED_SPAN: f32 = 1.0 / 128.0;
 /// in song beats (offset 0), the piano roll in clip content beats (offset
 /// 0, bars from the content start), and a placed automation clip's lane
 /// in its content time with `offset` the song beat of content 0, so its
-/// points land on the song's bars.
+/// points land on the song's bars. A frame whose unit isn't a quarter
+/// sets `scale`, the quarters per unit: the Wummsgeber's shape works in
+/// fractions of its cycle, `scale` the cycle's length.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SnapGrid {
     pub division: u32,
     pub meter: TimeSignature,
     pub offset: f32,
+    pub scale: f32,
 }
 
 impl SnapGrid {
@@ -38,6 +41,7 @@ impl SnapGrid {
             division,
             meter,
             offset: 0.0,
+            scale: 1.0,
         }
     }
 
@@ -46,9 +50,32 @@ impl SnapGrid {
         Self { offset, ..self }
     }
 
-    /// One grid step in quarters.
+    /// The same grid seen from a frame whose unit is `scale` quarters
+    /// (frame position `p` is quarter `p * scale + offset`).
+    pub(crate) const fn with_scale(self, scale: f32) -> Self {
+        Self { scale, ..self }
+    }
+
+    /// This grid in quarters, for a scaled one's own rules.
+    fn in_quarters(self) -> Self {
+        Self { scale: 1.0, ..self }
+    }
+
+    /// Whether frame positions are quarters (every frame but a scaled
+    /// one; its rules then run unchanged, bit for bit).
+    fn unscaled(self) -> bool {
+        let usable = self.scale.is_finite() && self.scale > 0.0;
+        self.scale == 1.0 || !usable
+    }
+
+    /// One grid step in frame units (quarters unless scaled).
     pub(crate) fn step(self) -> f32 {
-        1.0 / self.division.max(1) as f32
+        let quarters = 1.0 / self.division.max(1) as f32;
+        if self.unscaled() {
+            quarters
+        } else {
+            quarters / self.scale
+        }
     }
 
     /// Whether every bar line is a grid line: a bar of `num * 4 / den`
@@ -66,6 +93,9 @@ impl SnapGrid {
 
     /// `beat` on the nearest grid or bar line.
     fn snap(self, beat: f32) -> f32 {
+        if !self.unscaled() {
+            return self.in_quarters().snap(beat * self.scale) / self.scale;
+        }
         let step = self.step();
         if self.bars_on_grid() && self.offset == 0.0 {
             return (beat / step).round() * step;
@@ -89,6 +119,9 @@ impl SnapGrid {
     /// The first snap point strictly after `beat` (more than
     /// `MIN_UNSNAPPED_SPAN` later, so float noise on a line isn't "after").
     fn next_point_after(self, beat: f32) -> f32 {
+        if !self.unscaled() {
+            return self.in_quarters().next_point_after(beat * self.scale) / self.scale;
+        }
         let pos = (beat + self.offset) as f64 + MIN_UNSNAPPED_SPAN as f64;
         let step = self.step() as f64;
         let grid = ((pos / step).floor() + 1.0) * step;
@@ -99,6 +132,9 @@ impl SnapGrid {
 
     /// The last snap point strictly before `beat`.
     fn prev_point_before(self, beat: f32) -> f32 {
+        if !self.unscaled() {
+            return self.in_quarters().prev_point_before(beat * self.scale) / self.scale;
+        }
         let pos = (beat + self.offset) as f64 - MIN_UNSNAPPED_SPAN as f64;
         let step = self.step() as f64;
         let grid = ((pos / step).ceil() - 1.0) * step;
@@ -297,5 +333,27 @@ mod tests {
         assert_eq!(min_length_from(0.0, g, true), 1.0);
         assert_eq!(min_length_to(4.0, g, true), 0.5);
         assert_eq!(min_length_from(3.0, g, false), MIN_UNSNAPPED_SPAN);
+    }
+
+    /// A frame whose unit is a 4-quarter cycle: a quarter grid at
+    /// sixteenths divides it into 16, so 0.3 of the cycle lands on 0.3125,
+    /// and the step reads in cycles. In 7/8 the 3.5-quarter bar line sits
+    /// at 0.875 of the same cycle. Scale 1 is the plain grid.
+    #[test]
+    fn a_scaled_frame_snaps_in_its_own_units() {
+        let cycle = FOUR.with_scale(4.0);
+        assert_eq!(cycle.step(), 1.0 / 16.0);
+        assert_eq!(snap(0.3, cycle, true), 0.3125);
+        assert_eq!(snap(0.97, cycle, true), 1.0);
+        let seven = grid(1, 7, 8).with_scale(4.0);
+        assert_eq!(snap(0.86, seven, true), 0.875);
+        assert_eq!(min_length_from(0.75, seven, true), 0.125);
+        assert_eq!(FOUR.with_scale(1.0), FOUR);
+        for beat in [0.1, 1.37, 3.9] {
+            assert_eq!(
+                snap(beat, FOUR.with_scale(1.0), true),
+                snap(beat, FOUR, true)
+            );
+        }
     }
 }

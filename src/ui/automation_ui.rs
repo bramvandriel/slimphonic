@@ -683,7 +683,7 @@ fn edit_curve_points_with(
 enum CurveClickTarget {
     /// The point under the click, by index.
     Point(usize),
-    /// A grid cell in time (the snap grid's divisions per beat).
+    /// A grid cell in time (the snap grid's steps).
     Cell(i64),
     /// With no grid, a screen cell twice the point hit radius wide.
     ScreenCell(i64),
@@ -704,7 +704,7 @@ fn curve_click_target(
     match snap {
         Some(grid) => {
             let time = (mapping.x_to_time)(pos.x);
-            CurveClickTarget::Cell((time * grid.division.max(1) as f32).floor() as i64)
+            CurveClickTarget::Cell((time / grid.step()).floor() as i64)
         }
         None => CurveClickTarget::ScreenCell((pos.x / (2.0 * POINT_HIT_RADIUS)).floor() as i64),
     }

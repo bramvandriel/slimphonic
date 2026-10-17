@@ -644,20 +644,38 @@ pub(crate) fn draw_beat_grid(
     grid_division: u32,
     visuals: &egui::Visuals,
 ) {
-    let beat_color = visuals.widgets.noninteractive.bg_stroke.color;
-    let sub_color = beat_color.gamma_multiply(0.5);
     for (beat, kind) in grid_lines(meter, grid_division, bars) {
-        let (width, color) = match kind {
-            GridLine::Bar => (1.0_f32, visuals.weak_text_color()),
-            GridLine::Beat => (0.5_f32, beat_color),
-            GridLine::Sub => (0.5_f32, sub_color),
-        };
-        let x = view.beat_to_x(rect, beat);
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            egui::Stroke::new(width, color),
+        paint_grid_line(
+            painter,
+            view.beat_to_x(rect, beat),
+            rect.y_range(),
+            kind,
+            visuals,
         );
     }
+}
+
+/// One line of the beat grid, the way every timeline draws it: bar lines
+/// strongest, beat-unit lines above the snap grid's faint subdivisions.
+/// Shared with the Wummsgeber's cycle view, which draws the same grid
+/// over one cycle.
+pub(crate) fn paint_grid_line(
+    painter: &egui::Painter,
+    x: f32,
+    y_range: egui::Rangef,
+    kind: GridLine,
+    visuals: &egui::Visuals,
+) {
+    let beat_color = visuals.widgets.noninteractive.bg_stroke.color;
+    let (width, color) = match kind {
+        GridLine::Bar => (1.0_f32, visuals.weak_text_color()),
+        GridLine::Beat => (0.5_f32, beat_color),
+        GridLine::Sub => (0.5_f32, beat_color.gamma_multiply(0.5)),
+    };
+    painter.line_segment(
+        [egui::pos2(x, y_range.min), egui::pos2(x, y_range.max)],
+        egui::Stroke::new(width, color),
+    );
 }
 
 pub(crate) fn grid_division_combo(
