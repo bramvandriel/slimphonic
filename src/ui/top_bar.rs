@@ -19,22 +19,24 @@ use crate::{
 };
 
 /// One row of the CPU dropdown: a stable id for its `PeakHold`, a label,
-/// and the raw reading.
+/// the raw reading, and whether the plugin sleeps now (`plugin_sleep.rs`).
 struct PluginCpuReading {
     id: String,
     label: String,
     raw_percent: f32,
+    asleep: bool,
 }
 
 /// The CPU dropdown's rows: each plugin's reading (its peak over the frame)
 /// folded into its mean over the last second (`averages`, one per plugin,
-/// made the first frame it shows), as `(label, percent)`, highest first.
+/// made the first frame it shows), as `(label, percent, asleep)`, highest
+/// first; a sleeping plugin's row says so instead of its percentage.
 fn cpu_popup_rows(
     averages: &mut std::collections::HashMap<String, metering::WindowedAverage>,
     readings: Vec<PluginCpuReading>,
     dt: f32,
-) -> Vec<(String, f32)> {
-    let mut rows: Vec<(String, f32)> = readings
+) -> Vec<(String, f32, bool)> {
+    let mut rows: Vec<(String, f32, bool)> = readings
         .into_iter()
         .map(|r| {
             let mean = averages
@@ -43,7 +45,7 @@ fn cpu_popup_rows(
                     metering::WindowedAverage::new(metering::CPU_AVERAGE_WINDOW_SECONDS)
                 })
                 .update(r.raw_percent, dt);
-            (r.label, mean)
+            (r.label, mean, r.asleep)
         })
         .collect();
     rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -702,6 +704,7 @@ impl SlimphonicApp {
                     id: format!("instrument:{}", track.id),
                     label: format!("{} — {label}", track.name),
                     raw_percent: track.track.take_instrument_cpu_load_peak_percent(),
+                    asleep: track.track.instrument_readouts().is_asleep(),
                 });
             }
             {
@@ -711,6 +714,7 @@ impl SlimphonicApp {
                         id: format!("effect:{}", slot.id),
                         label: format!("{} — {}", track.name, slot.display_name),
                         raw_percent: slot.cpu_load.swap(0.0),
+                        asleep: slot.readouts.is_asleep(),
                     });
                 }
             }
@@ -723,6 +727,7 @@ impl SlimphonicApp {
                         id: format!("effect:{}", slot.id),
                         label: format!("Master — {}", slot.display_name),
                         raw_percent: slot.cpu_load.swap(0.0),
+                        asleep: slot.readouts.is_asleep(),
                     });
                 }
             }
@@ -824,13 +829,20 @@ impl SlimphonicApp {
                 egui::ScrollArea::vertical()
                     .max_height(280.0)
                     .show(ui, |ui| {
-                        for (label, percent) in rows {
+                        for (label, percent, asleep) in rows {
                             ui.horizontal(|ui| {
                                 ui.add(egui::Label::new(&label).truncate());
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        ui.label(format!("{percent:.1}%"));
+                                        if asleep {
+                                            ui.weak("sleeping").on_hover_text(
+                                                "Silent and not processed until a note, \
+                                                 input or a change wakes it",
+                                            );
+                                        } else {
+                                            ui.label(format!("{percent:.1}%"));
+                                        }
                                     },
                                 );
                             });
@@ -1331,6 +1343,7 @@ mod cpu_popup_tests {
             id: id.to_string(),
             label: id.to_string(),
             raw_percent,
+            asleep: id == "b" && raw_percent == 0.0,
         };
         vec![reading("a", a), reading("b", b)]
     }
@@ -1342,7 +1355,10 @@ mod cpu_popup_tests {
     fn each_row_is_its_plugins_mean_over_the_last_second() {
         let mut averages = HashMap::new();
         let rows = cpu_popup_rows(&mut averages, readings(10.0, 0.0), FRAME);
-        assert_eq!(rows, vec![("a".to_string(), 10.0), ("b".to_string(), 0.0)]);
+        assert_eq!(
+            rows,
+            vec![("a".to_string(), 10.0, false), ("b".to_string(), 0.0, true)]
+        );
         // Half a second of b at 0, then half a second at 40: a mean of 20.
         let mut rows = Vec::new();
         for _ in 1..30 {

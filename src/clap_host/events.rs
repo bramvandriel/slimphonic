@@ -54,6 +54,10 @@ impl EventList {
         self.offsets.push(offset);
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.offsets.is_empty()
+    }
+
     /// Clears for reuse, keeping capacity (no per-block allocation).
     pub(super) fn clear(&mut self) {
         self.arena.clear();

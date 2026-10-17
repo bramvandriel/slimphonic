@@ -39,6 +39,7 @@ mod params;
 mod plugin_core;
 mod restart;
 mod scan;
+mod sleep;
 
 pub use effect::*;
 use events::*;
@@ -54,6 +55,7 @@ pub(crate) use mini_curve::{axis_hints, DYNAMIC_RENDER_INTERVAL};
 use params::*;
 pub use plugin_core::*;
 pub use scan::*;
+use sleep::AudioSleep;
 
 #[cfg(test)]
 mod concurrency_tests;

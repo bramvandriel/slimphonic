@@ -12,6 +12,12 @@
 //! plugin already stopped calls nothing, so a drop after a failed restart
 //! can't double-stop it.
 //!
+//! A plugin the audio half lets sleep (`plugin_sleep.rs`) stays processing
+//! as far as the gate is concerned, with `asleep` set: its audio half
+//! called the format's stop itself and calls its start again before the
+//! next call in (`sleep_here`/`wake_here`). Every stop skips the format
+//! call for a sleeping plugin, which is stopped already.
+//!
 //! Wait-free: the gate is two atomic loads, no allocation.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +28,11 @@ pub(crate) struct PluginLifecycle {
     activated: AtomicBool,
     /// Between a successful start and its stop.
     processing: AtomicBool,
+    /// Processing, but the audio half stopped the plugin to let it sleep
+    /// and starts it again before the next call in. Written only by
+    /// whichever thread holds the audio half (or by a stop while nothing
+    /// processes the plugin).
+    asleep: AtomicBool,
 }
 
 impl PluginLifecycle {
@@ -31,6 +42,7 @@ impl PluginLifecycle {
         Self {
             activated: AtomicBool::new(true),
             processing: AtomicBool::new(false),
+            asleep: AtomicBool::new(false),
         }
     }
 
@@ -44,6 +56,7 @@ impl PluginLifecycle {
         Self {
             activated: AtomicBool::new(true),
             processing: AtomicBool::new(true),
+            asleep: AtomicBool::new(false),
         }
     }
 
@@ -64,18 +77,55 @@ impl PluginLifecycle {
         self.activated.load(Ordering::Acquire)
     }
 
-    /// Marks it stopped, then runs `stop` on this thread (the audio thread
-    /// suspending itself) if it was processing; nothing calls in after.
-    pub(crate) fn stop_here(&self, stop: impl FnOnce()) {
-        if self.processing.swap(false, Ordering::AcqRel) {
+    /// Whether the audio half let the plugin sleep (`sleep_here`): it is
+    /// stopped until `wake_here`, though the gate stays open.
+    pub(crate) fn is_asleep(&self) -> bool {
+        self.asleep.load(Ordering::Acquire)
+    }
+
+    /// Lets a processing plugin sleep: marks it asleep and runs `stop` (the
+    /// format's stop, on this thread, which is the audio thread). Nothing
+    /// for a plugin that isn't processing or already sleeps.
+    pub(crate) fn sleep_here(&self, stop: impl FnOnce()) {
+        if self.is_processing() && !self.asleep.swap(true, Ordering::AcqRel) {
             stop();
         }
     }
 
-    /// Runs `stop` on an audio-role thread if processing. The caller
-    /// guarantees nothing processes the plugin any more.
+    /// Wakes a sleeping plugin before a call in: runs `start` (the
+    /// format's start, on this thread, the audio thread). Returns whether
+    /// the plugin may be called now: `true` for one that was awake and
+    /// processing; `false` if it refused to start, which shuts the gate
+    /// as a refused reactivation does (a restart can open it again).
+    pub(crate) fn wake_here(&self, start: impl FnOnce() -> bool) -> bool {
+        if !self.asleep.load(Ordering::Acquire) {
+            return self.is_processing();
+        }
+        let started = start();
+        if !started {
+            self.processing.store(false, Ordering::Release);
+        }
+        self.asleep.store(false, Ordering::Release);
+        started
+    }
+
+    /// Marks it stopped, then runs `stop` on this thread (the audio thread
+    /// suspending itself) if it was processing and not asleep (a sleeping
+    /// plugin is stopped already); nothing calls in after.
+    pub(crate) fn stop_here(&self, stop: impl FnOnce()) {
+        if self.processing.swap(false, Ordering::AcqRel)
+            && !self.asleep.swap(false, Ordering::AcqRel)
+        {
+            stop();
+        }
+    }
+
+    /// Runs `stop` on an audio-role thread if processing and not asleep.
+    /// The caller guarantees nothing processes the plugin any more.
     pub(crate) fn stop_as_role(&self, stop: impl FnOnce() + Send) {
-        if self.processing.swap(false, Ordering::AcqRel) {
+        if self.processing.swap(false, Ordering::AcqRel)
+            && !self.asleep.swap(false, Ordering::AcqRel)
+        {
             crate::audio_role::run_as_audio_role(stop);
         }
     }
@@ -140,6 +190,49 @@ mod tests {
         l.deactivate_if_active(|| calls += 10);
         l.deactivate_if_active(|| calls += 10);
         assert_eq!(calls, 11);
+    }
+
+    #[test]
+    fn a_sleeping_plugin_is_stopped_once_and_started_once() {
+        let l = PluginLifecycle::running();
+        let (mut stops, mut starts) = (0, 0);
+        l.sleep_here(|| stops += 1);
+        l.sleep_here(|| stops += 1);
+        assert!(l.is_asleep() && l.may_call_plugin(), "asleep, gate open");
+        assert!(l.wake_here(|| {
+            starts += 1;
+            true
+        }));
+        assert!(l.wake_here(|| {
+            starts += 1;
+            true
+        }));
+        assert_eq!((stops, starts), (1, 1));
+        assert!(!l.is_asleep());
+    }
+
+    #[test]
+    fn a_stop_while_asleep_does_not_stop_again() {
+        let l = PluginLifecycle::running();
+        let mut stops = 0;
+        l.sleep_here(|| stops += 1);
+        l.stop_here(|| stops += 1);
+        assert_eq!(stops, 1);
+        assert!(!l.is_asleep() && !l.may_call_plugin());
+        let l = PluginLifecycle::running();
+        l.sleep_here(|| ());
+        l.stop_as_role(|| panic!("already stopped"));
+        assert!(!l.is_asleep() && !l.may_call_plugin());
+    }
+
+    #[test]
+    fn a_refused_wake_shuts_the_gate() {
+        let l = PluginLifecycle::running();
+        l.sleep_here(|| ());
+        assert!(!l.wake_here(|| false));
+        assert!(!l.may_call_plugin() && !l.is_asleep() && l.is_activated());
+        // Not processing: nothing to put to sleep.
+        l.sleep_here(|| panic!("not processing"));
     }
 
     #[test]

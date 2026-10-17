@@ -1452,3 +1452,201 @@ fn bench_luthier() {
         );
     }
 }
+
+/// An effect in a one-slot chain gone idle: a burst of `noise`, then
+/// silence until whatever it plays has died away (`idle_after` blocks),
+/// then silence while measured. `sleep: false` keeps the host from letting
+/// it sleep.
+fn idle_effect_subject(path: &Path, idle_after: usize, sleep: bool) -> Subject<'static> {
+    let info = plugin_info(path);
+    let (mut effect, controls) = instantiate(&info, 48_000, FRAMES).expect("effect loads");
+    if !sleep {
+        effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .unwrap()
+            .forbid_sleep_for_test();
+    }
+    let source = PluginSource::Clap {
+        path: info.path.clone(),
+        plugin_id: info.plugin_id.clone(),
+    };
+    let slot = EffectSlot::new(info.name.clone(), source, controls, effect, None);
+    let chain = EffectChain::new();
+    chain.edit(|slots| slots.push(slot.clone()));
+    let transport = TransportInfo {
+        playing: false,
+        ..transport()
+    };
+    let mut scratch = Vec::new();
+    let mut run = move |block: usize, out: &mut [f32], loud: bool| {
+        if loud {
+            noise(block, out);
+        } else {
+            out.fill(0.0);
+        }
+        chain.process(
+            out,
+            2,
+            48_000,
+            &transport,
+            (block * FRAMES) as u64,
+            &mut scratch,
+            &mut |_, _| false,
+        );
+    };
+    let mut out = vec![0.0f32; FRAMES * 2];
+    for block in 0..idle_after {
+        run(block, &mut out, block < 40);
+    }
+    Box::new(move |block, out| run(idle_after + block, out, false))
+}
+
+/// An instrument gone idle: one note, released, then `idle_after` blocks
+/// for it to ring out before the measured silence. `sleep: false` keeps
+/// the host from letting it sleep.
+fn idle_instrument_subject(
+    mut instrument: Box<dyn crate::instrument::Instrument>,
+    idle_after: usize,
+    sleep: bool,
+) -> Subject<'static> {
+    let render = idle_instrument(instrument.as_mut(), idle_after, sleep);
+    Box::new(move |_, out| render(instrument.as_mut(), out))
+}
+
+/// `idle_instrument_subject` for a plugin created on its own main thread
+/// (`OnMainThread`), which also destroys it there.
+fn idle_live_subject(mut owner: OnMainThread, idle_after: usize, sleep: bool) -> Subject<'static> {
+    let render = idle_instrument(owner.instrument(), idle_after, sleep);
+    Box::new(move |_, out| render(owner.instrument(), out))
+}
+
+/// Plays `instrument` the note, rings it out, and returns how to render
+/// one idle block.
+fn idle_instrument(
+    instrument: &mut dyn crate::instrument::Instrument,
+    idle_after: usize,
+    sleep: bool,
+) -> impl Fn(&mut dyn crate::instrument::Instrument, &mut [f32]) {
+    if !sleep {
+        instrument
+            .as_any_mut()
+            .downcast_mut::<ClapInstrument>()
+            .unwrap()
+            .forbid_sleep_for_test();
+    }
+    let transport = TransportInfo {
+        playing: false,
+        ..transport()
+    };
+    let mut out = vec![0.0f32; FRAMES * 2];
+    instrument.note_on_at(60, 100, 0, 0, false);
+    for block in 0..idle_after {
+        if block == 20 {
+            instrument.note_off_at(60, 0, 0, 0, false);
+        }
+        out.fill(0.0);
+        instrument.render(&mut out, 2, 48_000, 1.0, 1.0, &transport);
+    }
+    move |instrument, out| {
+        out.fill(0.0);
+        instrument.render(out, 2, 48_000, 1.0, 1.0, &transport);
+    }
+}
+
+/// What an idle plugin costs, sleeping against not:
+/// `cargo test --release bench_idle_sleep -- --ignored --nocapture --test-threads=1`.
+/// The bundled Reverb and Triadic Synth: this build's `.clap` (which lets
+/// the host sleep it) against the same with sleeping forbidden, and against
+/// `SLIMPHONIC_BENCH_BASELINE`'s older `.clap` if given (one that always
+/// continues). A third-party instrument, `SLIMPHONIC_LIVE_CLAP` or else
+/// `~/.clap/Actuate.clap` if installed, sleeping against forbidden. Each
+/// pair interleaved block by block (`measure`), with its share of the
+/// 256-frame block's budget.
+#[test]
+#[ignore = "benchmark: run by hand with --release -- --ignored --nocapture --test-threads=1"]
+fn bench_idle_sleep() {
+    let baseline_dir = std::env::var_os("SLIMPHONIC_BENCH_BASELINE").map(PathBuf::from);
+    let budget_us = FRAMES as f64 / 48_000.0 * 1e6;
+    let line = |name: &str, label: &str, m: &Measured| {
+        let mut text = format!(
+            "[bench] idle {name:<14} {label:<18} {:>8.3} µs = {:>6.3} % (worst {:>5.0})",
+            m.current.median,
+            m.current.median / budget_us * 100.0,
+            m.current.worst
+        );
+        if let Some(b) = m.baseline {
+            text += &format!(
+                " | against {:>8.3} µs = {:>6.3} % (worst {:>5.0})",
+                b.median,
+                b.median / budget_us * 100.0,
+                b.worst
+            );
+        }
+        println!("{text}");
+    };
+    println!("[bench] µs per idle {FRAMES}-frame block (median of {BATCHES} x {BATCH_BLOCKS})");
+    // About 10 s of the Reverb's default 2.5 s Decay ringing out.
+    let reverb = plugin_path("slimphonic_reverb", "reverb.clap", None).expect("the .clap");
+    let idle_reverb = 2000;
+    let m = measure(
+        idle_effect_subject(&reverb, idle_reverb, true),
+        Some(idle_effect_subject(&reverb, idle_reverb, false)),
+        false,
+    );
+    line("reverb", "sleeps | never", &m);
+    if let Some(old) = baseline_dir
+        .as_deref()
+        .and_then(|b| plugin_path("slimphonic_reverb", "reverb.clap", Some(b)))
+    {
+        let m = measure(
+            idle_effect_subject(&reverb, idle_reverb, true),
+            Some(idle_effect_subject(&old, idle_reverb, true)),
+            false,
+        );
+        line("reverb", "new | baseline", &m);
+    }
+    let synth_at = |path: &Path| {
+        instantiate_instrument(&plugin_info(path), 48_000, FRAMES)
+            .expect("synth loads")
+            .0
+    };
+    let triadic =
+        plugin_path("slimphonic_triadic_synth", "triadic_synth.clap", None).expect("the .clap");
+    let m = measure(
+        idle_instrument_subject(synth_at(&triadic), 400, true),
+        Some(idle_instrument_subject(synth_at(&triadic), 400, false)),
+        false,
+    );
+    line("triadic_synth", "sleeps | never", &m);
+    if let Some(old) = baseline_dir
+        .as_deref()
+        .and_then(|b| plugin_path("slimphonic_triadic_synth", "triadic_synth.clap", Some(b)))
+    {
+        let m = measure(
+            idle_instrument_subject(synth_at(&triadic), 400, true),
+            Some(idle_instrument_subject(synth_at(&old), 400, true)),
+            false,
+        );
+        line("triadic_synth", "new | baseline", &m);
+    }
+    let live = std::env::var_os("SLIMPHONIC_LIVE_CLAP")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".clap/Actuate.clap")))
+        .filter(|p| p.exists());
+    let Some(live) = live else {
+        println!("[bench] idle: no SLIMPHONIC_LIVE_CLAP and no ~/.clap/Actuate.clap, skipped");
+        return;
+    };
+    let info = plugin_info(&live);
+    // Created on a helper thread that stays the plugin's main thread, so
+    // this one counts as the audio thread (see `OnMainThread`).
+    let (sleeper, _) = OnMainThread::instantiate(&info, FRAMES);
+    let (never, _) = OnMainThread::instantiate(&info, FRAMES);
+    let m = measure(
+        idle_live_subject(sleeper, 400, true),
+        Some(idle_live_subject(never, 400, false)),
+        false,
+    );
+    line(&info.name, "sleeps | never", &m);
+}

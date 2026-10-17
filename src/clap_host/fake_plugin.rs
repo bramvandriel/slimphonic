@@ -11,8 +11,10 @@
 //!
 //! Its `process` writes, per output channel, twice the main input's
 //! channel plus the sidechain input's (the first non-main input), plus
-//! `tone`: a block it processed is told apart from one the host passed
-//! through dry.
+//! `tone`, plus the held note's level (a note-on's velocity from its own
+//! frame until its note-off): a block it processed is told apart from one
+//! the host passed through dry. It returns `status` (`CONTINUE` by
+//! default) and answers `clap.tail` with `tail`, for the sleep rules.
 
 use super::*;
 use std::sync::atomic::AtomicUsize;
@@ -105,6 +107,18 @@ pub(crate) struct FakeState {
     /// `set_parent` logged as "set_parent"), like a plugin docked in the
     /// wrapper.
     pub gui_embeddable: AtomicBool,
+    /// What `process` returns; 0 (the default) is `CLAP_PROCESS_CONTINUE`.
+    pub status: AtomicI32,
+    /// What `clap.tail.get` answers (with `clap.tail` in `answers`).
+    pub tail: std::sync::atomic::AtomicU32,
+    /// The held note's level, as `f32` bits: a note-on's velocity until
+    /// its note-off, added to the output from the event's own frame.
+    pub note_level: std::sync::atomic::AtomicU32,
+    /// `steady_time` of the last `process`, and how many blocks went
+    /// backwards or advanced by less than the previous block's length.
+    pub last_steady_time: std::sync::atomic::AtomicI64,
+    last_frames: std::sync::atomic::AtomicI64,
+    pub steady_time_regressions: AtomicUsize,
     host: std::sync::atomic::AtomicPtr<ClapHost>,
 }
 
@@ -116,6 +130,17 @@ impl FakeState {
     /// Sets `tone`.
     pub(crate) fn set_tone(&self, tone: f32) {
         self.tone.store(tone.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Sets what `process` returns.
+    pub(crate) fn set_status(&self, status: i32) {
+        self.status.store(status, Ordering::Relaxed);
+    }
+
+    /// Calls the host's `request_process`, from whatever thread calls this.
+    pub(crate) fn request_process(&self) {
+        let host = self.host();
+        unsafe { ((*host).request_process)(host) };
     }
 
     /// Calls the host's `request_restart`, from whatever thread calls this.
@@ -333,7 +358,39 @@ unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProc
     }
     let p = &*process;
     let frames = p.frames_count as usize;
+    if p.steady_time >= 0 {
+        let last = s.last_steady_time.swap(p.steady_time, Ordering::Relaxed);
+        let last_frames = s.last_frames.swap(frames as i64, Ordering::Relaxed);
+        if last_frames > 0 && p.steady_time < last + last_frames {
+            s.steady_time_regressions.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     let tone = f32::from_bits(s.tone.load(Ordering::Relaxed));
+    // The held note's level per frame, from each note event's own frame.
+    let mut level = [0.0f32; 1024];
+    let mut held = f32::from_bits(s.note_level.load(Ordering::Relaxed));
+    let mut from = 0;
+    let events = &*p.in_events;
+    for i in 0..(events.size)(events) {
+        let header = &*(events.get)(events, i);
+        if header.space_id != CLAP_CORE_EVENT_SPACE_ID
+            || !matches!(header.event_type, CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF)
+        {
+            continue;
+        }
+        let at = (header.time as usize).clamp(from, frames.min(level.len()));
+        level[from..at].fill(held);
+        from = at;
+        let note = &*(header as *const ClapEventHeader as *const ClapEventNote);
+        held = if header.event_type == CLAP_EVENT_NOTE_ON {
+            note.velocity as f32
+        } else {
+            0.0
+        };
+    }
+    let end = frames.min(level.len());
+    level[from..end].fill(held);
+    s.note_level.store(held.to_bits(), Ordering::Relaxed);
     let channel = |buffers: *const ClapAudioBuffer, count: u32, port: usize, ch: usize| {
         if buffers.is_null() || port >= count as usize {
             return None;
@@ -352,12 +409,23 @@ unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProc
             let main = channel(p.audio_inputs, p.audio_inputs_count, 0, ch);
             let side = channel(p.audio_inputs, p.audio_inputs_count, 1, ch);
             for (i, sample) in samples.iter_mut().enumerate() {
-                *sample = 2.0 * main.map_or(0.0, |m| m[i]) + side.map_or(0.0, |sc| sc[i]) + tone;
+                *sample = 2.0 * main.map_or(0.0, |m| m[i])
+                    + side.map_or(0.0, |sc| sc[i])
+                    + tone
+                    + level.get(i).copied().unwrap_or(0.0);
             }
         }
     }
-    CLAP_PROCESS_CONTINUE
+    match s.status.load(Ordering::Relaxed) {
+        0 => CLAP_PROCESS_CONTINUE,
+        status => status,
+    }
 }
+
+unsafe extern "C" fn tail_get(plugin: *const ClapPlugin) -> u32 {
+    state(plugin).tail.load(Ordering::Relaxed)
+}
+static TAIL: ClapPluginTail = ClapPluginTail { get: tail_get };
 
 unsafe extern "C" fn params_count(_: *const ClapPlugin) -> u32 {
     1
@@ -757,6 +825,8 @@ unsafe extern "C" fn get_extension(plugin: *const ClapPlugin, id: *const c_char)
         &MINI_CURVE as *const ClapPluginMiniCurveDisplay as *const c_void
     } else if name == b"clap.gui" {
         &GUI as *const ClapPluginGui as *const c_void
+    } else if name == b"clap.tail" {
+        &TAIL as *const ClapPluginTail as *const c_void
     } else {
         std::ptr::null()
     }

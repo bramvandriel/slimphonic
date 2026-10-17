@@ -91,6 +91,9 @@ pub struct PluginReadouts {
     /// bundled plugin does so for good once it panicked), for the panel's
     /// "plugin error" line.
     process_failed: AtomicBool,
+    /// The audio half let the plugin sleep (`plugin_sleep.rs`): it is not
+    /// processed until something wakes it. For the CPU popup.
+    asleep: AtomicBool,
     /// The last blocks' applied gain, for a panel's scrolling scope.
     gain_ring: GainRing,
 }
@@ -438,6 +441,16 @@ impl PluginReadouts {
     /// Whether the plugin's last `process` reported an error.
     pub fn process_failed(&self) -> bool {
         self.process_failed.load(Ordering::Relaxed)
+    }
+
+    /// Audio thread, when the audio half lets the plugin sleep or wakes it.
+    pub fn set_asleep(&self, asleep: bool) {
+        self.asleep.store(asleep, Ordering::Relaxed);
+    }
+
+    /// Whether the plugin sleeps now (`plugin_sleep.rs`).
+    pub fn is_asleep(&self) -> bool {
+        self.asleep.load(Ordering::Relaxed)
     }
 
     /// Audio thread, once per block (single writer): the gain the plugin

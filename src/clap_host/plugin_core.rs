@@ -374,6 +374,26 @@ impl ClapPluginCore {
             .stop_here(|| unsafe { ((*self.plugin_ptr).stop_processing)(self.plugin_ptr) });
     }
 
+    /// Lets the plugin sleep: `stop_processing` on this thread, the audio
+    /// thread, while it stays processing for the gate (`plugin_sleep.rs`).
+    pub(super) fn sleep_here(&self) {
+        self.lifecycle
+            .sleep_here(|| unsafe { ((*self.plugin_ptr).stop_processing)(self.plugin_ptr) });
+    }
+
+    /// Wakes a sleeping plugin: `start_processing` on this thread, the
+    /// audio thread. `false` if it may not be called (it refused to start,
+    /// which shuts the gate, or isn't processing).
+    pub(super) fn wake_here(&self) -> bool {
+        self.lifecycle
+            .wake_here(|| unsafe { ((*self.plugin_ptr).start_processing)(self.plugin_ptr) })
+    }
+
+    /// Whether the audio half let the plugin sleep.
+    pub(super) fn is_asleep(&self) -> bool {
+        self.lifecycle.is_asleep()
+    }
+
     /// `stop_processing`, if processing, on an audio-role thread. The
     /// caller guarantees nothing processes the plugin any more.
     pub(super) fn stop_processing(&self) {
@@ -477,10 +497,10 @@ impl ClapPluginCore {
         }
     }
 
-    /// `clap.tail.get`, 0 without the extension. No consumer yet (an
-    /// offline bounce would need it).
-    #[allow(dead_code)]
-    fn tail(&self) -> u32 {
+    /// `clap.tail.get` (`[main-thread,audio-thread]`), 0 without the
+    /// extension; `i32::MAX` or more is an infinite tail. Read by the audio
+    /// half after a block that returned `CLAP_PROCESS_TAIL` (`sleep.rs`).
+    pub(super) fn tail(&self) -> u32 {
         match self.tail_ext {
             Some(ext) => unsafe { ((*ext).get)(self.plugin_ptr) },
             None => 0,
@@ -700,7 +720,7 @@ pub(super) unsafe fn create_and_activate(
         version: host_strings.version.as_ptr(),
         get_extension: clap_host_get_extension,
         request_restart: host_request_restart,
-        request_process: clap_host_noop,
+        request_process: host_request_process,
         request_callback: host_request_callback,
     });
     let host_ptr: *const ClapHost = &*host;

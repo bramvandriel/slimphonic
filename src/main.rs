@@ -67,6 +67,7 @@ mod plugin_prefs;
 mod plugin_readouts;
 mod plugin_restart;
 mod plugin_run_loop;
+mod plugin_sleep;
 mod plugin_source;
 mod presets;
 mod project;

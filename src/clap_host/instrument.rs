@@ -9,7 +9,7 @@ use super::*;
 /// `instrument::Instrument`; every `[audio-thread]` call goes through
 /// `&mut self`, behind `TrackHandle::instrument`.
 pub struct ClapInstrument {
-    core: Arc<ClapPluginCore>,
+    pub(super) core: Arc<ClapPluginCore>,
     /// The main-thread half until `take_main_thread` moves it out
     /// (`TrackHandle::set_instrument`); a test that never takes it keeps
     /// it here.
@@ -20,12 +20,14 @@ pub struct ClapInstrument {
     note_dialect: u32,
     /// See `ClapEffect`.
     last_process_status: AtomicI32,
+    /// Whether the plugin sleeps, and what wakes it (`sleep.rs`).
+    sleep: AudioSleep,
     /// Every audio port's buffers, built once; see `PortBuffers`.
     ports: PortBuffers,
     /// Reused per block.
     pending_events: EventList,
     /// Shared with `ClapMainThread`; see `ParamMirror`.
-    params: ParamMirror,
+    pub(super) params: ParamMirror,
     /// One `ParamCell` per param so `mix_callback`'s automation pass can
     /// write through `&dyn Instrument`.
     param_cells: Vec<crate::effects::ParamCell>,
@@ -50,7 +52,7 @@ pub struct ClapInstrument {
     max_block: usize,
     /// The Sampler playhead, polled after every `process()` for the GUI
     /// to read without this instance's mutex — see `plugin_readouts`.
-    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    pub(super) readouts: Arc<crate::plugin_readouts::PluginReadouts>,
 }
 
 /// One entry of `ClapInstrument::pending`.
@@ -83,6 +85,19 @@ impl ClapInstrument {
         &self.ports
     }
 
+    /// Whether the plugin sleeps now.
+    #[cfg(test)]
+    pub(super) fn is_asleep_for_test(&self) -> bool {
+        self.core.is_asleep()
+    }
+
+    /// Never lets the plugin sleep: a reference render for the tests and
+    /// the idle bench.
+    #[cfg(test)]
+    pub(super) fn forbid_sleep_for_test(&mut self) {
+        self.sleep.never = true;
+    }
+
     #[cfg(test)]
     pub(super) fn note_dialect_for_test(&self) -> u32 {
         self.note_dialect
@@ -93,12 +108,16 @@ impl ClapInstrument {
     fn may_call_plugin(&mut self) -> bool {
         let ports = &mut self.ports;
         let note_dialect = &mut self.note_dialect;
+        let sleep = &mut self.sleep;
+        let readouts = &self.readouts;
         let core = &self.core;
         core.restart.audio_gate(
             || core.stop_processing_here(),
             |handoff| {
                 std::mem::swap(ports, &mut handoff.ports);
                 *note_dialect = handoff.note_dialect;
+                // The restart left the plugin awake.
+                sleep.clear(readouts);
             },
         ) && core.is_processing()
     }
@@ -226,8 +245,11 @@ impl crate::instrument::Instrument for ClapInstrument {
     fn reactivate(&mut self, sample_rate: u32) -> bool {
         // A finished restart's ports first: the warm-up runs on them.
         self.may_call_plugin();
-        self.core
-            .reactivate(sample_rate, self.max_block, &mut self.ports)
+        let started = self
+            .core
+            .reactivate(sample_rate, self.max_block, &mut self.ports);
+        self.sleep.clear(&self.readouts);
+        started
     }
 
     fn param_cells(&self) -> &[crate::effects::ParamCell] {
@@ -238,7 +260,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         &mut self,
         output: &mut [f32],
         out_channels: usize,
-        _sample_rate: u32,
+        sample_rate: u32,
         gain_l: f32,
         gain_r: f32,
         transport: &crate::instrument::TransportInfo,
@@ -250,12 +272,17 @@ impl crate::instrument::Instrument for ClapInstrument {
         // queued for it is dropped; its voices end with the deactivation.
         if !self.may_call_plugin() {
             self.pending.clear();
+            self.sleep.clear(&self.readouts);
             return;
         }
         let frame_count = (output.len() / out_channels).min(self.max_block);
         if frame_count == 0 {
             return;
         }
+        let wake_requested = self.sleep.wake_requested(
+            &self.core,
+            Some(crate::plugin_sleep::TransportKey::of(transport)),
+        );
 
         self.pending_events.clear();
         // Params (and the choke) go out at `time: 0`, ahead of every
@@ -272,6 +299,30 @@ impl crate::instrument::Instrument for ClapInstrument {
             &self.params,
             &mut self.in_flight,
         );
+        if self.core.is_asleep() {
+            // Asleep, it wakes for a note or MIDI event, a param change (the
+            // events just queued), a flush the plugin asked for, its own
+            // `request_process` or a transport change; else it stays silent.
+            let woken = wake_requested
+                || !self.pending.is_empty()
+                || !self.pending_events.is_empty()
+                || self.core.host_data.flush_forced.load(Ordering::Acquire);
+            if !woken {
+                self.steady_time += frame_count as i64;
+                // Nothing was pending, so everything requested is delivered.
+                self.core.param_delivery.acknowledge(flush_request);
+                return;
+            }
+            if !self.sleep.wake(&self.core, &self.readouts) {
+                // It refused to start: silent, as when stopped.
+                self.pending.clear();
+                self.params.discard(&mut self.in_flight);
+                return;
+            }
+        }
+        // Notes and MIDI are the instrument's input: a block with none is a
+        // quiet one for the sleep rules.
+        let input_quiet = self.pending.is_empty();
         // A MIDI-dialect port gets raw `CLAP_EVENT_MIDI` bytes instead of
         // `ClapEventNote`.
         if self.pending_choke {
@@ -424,6 +475,21 @@ impl crate::instrument::Instrument for ClapInstrument {
                     rattle_impacts_per_s: r.rattle_impacts_per_s,
                 }));
         }
+        let ports = &self.ports;
+        self.sleep.after_block(
+            &self.core,
+            &self.readouts,
+            status,
+            frame_count,
+            sample_rate,
+            || input_quiet,
+            || {
+                ports
+                    .main_out()
+                    .iter()
+                    .all(|ch| crate::plugin_sleep::is_quiet(&ch[..frame_count]))
+            },
+        );
 
         let out_bufs = self.ports.main_out();
         let n_out = out_bufs.len();
@@ -464,11 +530,9 @@ impl crate::instrument::Instrument for ClapInstrument {
         // from `TrackHandle::reset_offline`'s helper thread, never the main
         // thread, so thread-check already answers "audio thread".
         // `[audio-thread & active]`: not while stopped.
+        // Asleep, the plugin's reset waits for its wake (`AudioSleep::reset`).
         if self.may_call_plugin() {
-            unsafe {
-                let plugin_ptr = self.core.plugin_ptr;
-                ((*plugin_ptr).reset)(plugin_ptr);
-            }
+            self.sleep.reset(&self.core);
         }
         self.pending.clear();
         // A choke event on the next render: `reset` clears state but
@@ -605,6 +669,7 @@ pub(super) unsafe fn instrument_from_core(
         core,
         note_dialect,
         last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
+        sleep: AudioSleep::default(),
         ports,
         pending_events: EventList::with_capacity(params.len() * 3 + EVENT_HEADROOM),
         pending: Vec::with_capacity(EVENT_HEADROOM),

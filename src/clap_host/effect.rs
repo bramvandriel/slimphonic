@@ -27,13 +27,14 @@ pub struct ClapEffect {
     /// forwarded as the CLAP transport event (the Recorder arms itself
     /// on play).
     transport: Option<(crate::instrument::TransportInfo, u64)>,
-    /// The last `process()` return status. Not read yet (logging on error
-    /// from the callback would itself be unsafe); kept for a future
-    /// status-bar consumer.
+    /// The last `process()` return status, for the tests; the sleep rules
+    /// act on it as it comes back (`sleep`).
     last_process_status: AtomicI32,
+    /// Whether the plugin sleeps, and what wakes it (`sleep.rs`).
+    sleep: AudioSleep,
     /// Meter/recorder values polled after every `process()` for the GUI
     /// to read without this instance's mutex — see `plugin_readouts`.
-    readouts: Arc<crate::plugin_readouts::PluginReadouts>,
+    pub(super) readouts: Arc<crate::plugin_readouts::PluginReadouts>,
 }
 
 // The buffer pointers point into the struct's own buffers and are only
@@ -89,18 +90,19 @@ impl Effect for ClapEffect {
     fn reactivate(&mut self, sample_rate: u32) -> bool {
         // A finished restart's ports first: the warm-up runs on them.
         self.may_call_plugin();
-        self.core
-            .reactivate(sample_rate, self.max_block, &mut self.ports)
+        let started = self
+            .core
+            .reactivate(sample_rate, self.max_block, &mut self.ports);
+        self.sleep.clear(&self.readouts);
+        started
     }
 
     fn reset(&mut self) {
         // `[audio-thread & active]`: from the chain's panic pass on the
-        // audio thread, and only while processing.
+        // audio thread, and only while processing; asleep, at its wake
+        // (`AudioSleep::reset`).
         if self.may_call_plugin() {
-            unsafe {
-                let plugin_ptr = self.core.plugin_ptr;
-                ((*plugin_ptr).reset)(plugin_ptr);
-            }
+            self.sleep.reset(&self.core);
         }
     }
 
@@ -113,16 +115,61 @@ impl Effect for ClapEffect {
         buffer: &mut [f32],
         sidechain: Option<&[f32]>,
         channels: usize,
-        _sample_rate: u32,
+        sample_rate: u32,
     ) {
         // Not processing (stopped for a restart, or refused one): the
         // buffer passes through dry.
-        if channels == 0 || !self.may_call_plugin() {
+        if channels == 0 {
+            return;
+        }
+        if !self.may_call_plugin() {
+            self.sleep.clear(&self.readouts);
             return;
         }
         let frame_count = (buffer.len() / channels).min(self.max_block);
         if frame_count == 0 {
             return;
+        }
+        let samples = frame_count * channels;
+        let wake_requested = self.sleep.wake_requested(
+            &self.core,
+            self.transport
+                .as_ref()
+                .map(|(t, _)| crate::plugin_sleep::TransportKey::of(t)),
+        );
+        // Read before the atomics, so a save's request covers every host
+        // change made before it (see `ClapMainThread::await_param_delivery`).
+        let flush_request = self.core.param_delivery.requested();
+        self.pending_events.clear();
+        push_param_changes(
+            &mut self.pending_events,
+            &self.core.param_ids,
+            &self.params,
+            &mut self.in_flight,
+        );
+        if self.core.is_asleep() {
+            // Asleep, it wakes for input above the quiet line, a param
+            // change (the events just queued), a flush the plugin asked
+            // for, its own `request_process` or a transport change; else
+            // it outputs silence, as it would for its quiet input.
+            let woken = wake_requested
+                || !self.pending_events.is_empty()
+                || self.core.host_data.flush_forced.load(Ordering::Acquire)
+                || !effect_input_quiet(&buffer[..samples], sidechain);
+            if !woken {
+                if !self.ports.main_out().is_empty() {
+                    buffer[..samples].fill(0.0);
+                }
+                self.steady_time += frame_count as i64;
+                // Nothing was pending, so everything requested is delivered.
+                self.core.param_delivery.acknowledge(flush_request);
+                return;
+            }
+            if !self.sleep.wake(&self.core, &self.readouts) {
+                // It refused to start: dry, as when stopped.
+                self.params.discard(&mut self.in_flight);
+                return;
+            }
         }
 
         let n_in = self.ports.main_in().len();
@@ -171,16 +218,6 @@ impl Effect for ClapEffect {
             }
         }
 
-        self.pending_events.clear();
-        // Read before the atomics, so a save's request covers every host
-        // change made before it (see `ClapMainThread::await_param_delivery`).
-        let flush_request = self.core.param_delivery.requested();
-        push_param_changes(
-            &mut self.pending_events,
-            &self.core.param_ids,
-            &self.params,
-            &mut self.in_flight,
-        );
         let in_events = ClapInputEvents {
             ctx: &mut self.pending_events as *mut EventList as *mut c_void,
             size: events_size,
@@ -230,6 +267,22 @@ impl Effect for ClapEffect {
         }
         self.core.acknowledge_flush(flush_request);
         self.publish_readouts();
+        // `buffer` still holds the input here; the output goes in below.
+        let ports = &self.ports;
+        self.sleep.after_block(
+            &self.core,
+            &self.readouts,
+            status,
+            frame_count,
+            sample_rate,
+            || effect_input_quiet(&buffer[..samples], sidechain),
+            || {
+                ports
+                    .main_out()
+                    .iter()
+                    .all(|ch| crate::plugin_sleep::is_quiet(&ch[..frame_count]))
+            },
+        );
 
         let out_bufs = self.ports.main_out();
         let n_out = out_bufs.len();
@@ -271,17 +324,34 @@ impl ClapEffect {
     /// First thing on every path into the plugin.
     fn may_call_plugin(&mut self) -> bool {
         let ports = &mut self.ports;
+        let sleep = &mut self.sleep;
+        let readouts = &self.readouts;
         let core = &self.core;
         core.restart.audio_gate(
             || core.stop_processing_here(),
-            |handoff| std::mem::swap(ports, &mut handoff.ports),
+            |handoff| {
+                std::mem::swap(ports, &mut handoff.ports);
+                // The restart left the plugin awake.
+                sleep.clear(readouts);
+            },
         ) && core.is_processing()
     }
 
-    /// Not read yet — see the field.
     #[allow(dead_code)]
     pub fn last_process_status(&self) -> i32 {
         self.last_process_status.load(Ordering::Relaxed)
+    }
+
+    /// Never lets the plugin sleep: a reference render for the tests.
+    #[cfg(test)]
+    pub(super) fn forbid_sleep_for_test(&mut self) {
+        self.sleep.never = true;
+    }
+
+    /// Whether the plugin sleeps now.
+    #[cfg(test)]
+    pub(super) fn is_asleep_for_test(&self) -> bool {
+        self.core.is_asleep()
     }
 
     /// Whether the plugin declared a second (sidechain) input port.
@@ -386,6 +456,12 @@ impl ClapEffect {
     }
 }
 
+/// An effect's input for the sleep rules: the main input and the
+/// sidechain, quiet only when both are.
+fn effect_input_quiet(input: &[f32], sidechain: Option<&[f32]>) -> bool {
+    crate::plugin_sleep::is_quiet(input) && sidechain.is_none_or(crate::plugin_sleep::is_quiet)
+}
+
 /// Loads `info` as an effect: ports, params, extensions.
 pub fn instantiate(
     info: &ClapPluginInfo,
@@ -426,6 +502,7 @@ pub(super) unsafe fn effect_from_core(
         max_block,
         transport: None,
         last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
+        sleep: AudioSleep::default(),
         readouts,
     };
 

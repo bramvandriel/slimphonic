@@ -122,6 +122,10 @@ pub(super) struct ClapHostData {
     /// serves the same purpose) once, even with nothing to send, so the
     /// plugin can emit output events.
     pub(super) flush_forced: AtomicBool,
+    /// `clap_host.request_process` (`[thread-safe]`): the plugin wants
+    /// processing (external input, say); wakes it if it sleeps
+    /// (`plugin_sleep.rs`). Taken by the audio half every block.
+    pub(super) process_requested: AtomicBool,
     /// Host extension ids the plugin asked for and got null, so each is
     /// logged once (`note_unoffered`).
     unoffered: UnofferedAsks,
@@ -142,6 +146,7 @@ impl ClapHostData {
             // Named once loaded (`create_and_activate`).
             guard: crate::plugin_callback_guard::CallbackGuard::new(""),
             flush_forced: AtomicBool::new(false),
+            process_requested: AtomicBool::new(false),
             unoffered: UnofferedAsks::new(),
             curve_dynamic: AtomicBool::new(false),
         }
@@ -890,7 +895,16 @@ pub(super) fn offered_extension(id: &[u8]) -> *const c_void {
         _ => std::ptr::null(),
     }
 }
+#[cfg(test)]
 pub(super) unsafe extern "C" fn clap_host_noop(_host: *const ClapHost) {}
+
+/// `request_process` (`[thread-safe]`): only flagged; the audio half takes
+/// it on its next block and wakes a sleeping plugin
+/// (`ClapHostData::process_requested`).
+pub(super) unsafe extern "C" fn host_request_process(host: *const ClapHost) {
+    let data = &*((*host).host_data as *const ClapHostData);
+    data.process_requested.store(true, Ordering::Release);
+}
 
 /// `request_callback` (`[thread-safe]`): the plugin wants `on_main_thread`
 /// called. Only flagged, since plugins call this from `process()`; the
