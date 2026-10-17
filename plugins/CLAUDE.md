@@ -20,6 +20,27 @@ the install script. Every one builds on `crates/clap_plugin_support` for its
 CLAP plumbing, so its own `lib.rs` holds only its DSP, its parameter
 table and whatever extensions are its own.
 
+## Map
+
+| Plugin | Owns |
+|---|---|
+| `plugins/slimphonic_compressor/` | The bundled Compressor, a CLAP effect on `dynamics_core`: detect, curve, smooth, makeup, mix. |
+| `plugins/slimphonic_delay/` | The bundled stereo Delay, a CLAP effect on `biquad`, `delay_line` and `mix_law`. |
+| `plugins/slimphonic_drumkit/` | The bundled Drum Kit, a CLAP instrument: 16 sample pads (notes 36..=51) with envelope, choke groups and Glue. |
+| `plugins/slimphonic_gate/` | The bundled Gate/Expander, a CLAP effect on `dynamics_core` plus `HysteresisGate`, with a dynamics meter extension. |
+| `plugins/slimphonic_limiter/` | The bundled Limiter, a CLAP effect: fixed fast attack, True Peak, lookahead, delta monitor, optional dither. |
+| `plugins/slimphonic_luthier/` | Slim Luthier, the bundled physical-modelling string instrument, a thin CLAP wrapper over `physmod_core`. |
+| `plugins/slimphonic_parametric_eq/` | The bundled 7-band parametric EQ, a CLAP effect on `biquad`. |
+| `plugins/slimphonic_portable_gain/` | Experimental: a minimal CLAP gain effect carrying its own native GUI, usable in any CLAP host. |
+| `plugins/slimphonic_recorder/` | The bundled Recorder, a CLAP effect passing audio through while capturing it to a WAV when armed and playing. |
+| `plugins/slimphonic_reverb/` | The bundled algorithmic Reverb, a CLAP effect built on an 8-channel feedback delay network. |
+| `plugins/slimphonic_sampler/` | The bundled Sampler, a CLAP instrument on `resampling` and `sample_asset`; sample loaded through `clap.state`. |
+| `plugins/slimphonic_saturation/` | The bundled Saturation, a CLAP effect: seven character models with ADAA, optional oversampling, a free-drawn Custom curve. |
+| `plugins/slimphonic_test_probe/` | Test fixture: a CLAP plugin for the host tests, declaring the awkward parts of the spec and recording what the host does. |
+| `plugins/slimphonic_transient_shaper/` | The bundled Transient Shaper, a CLAP effect wrapping `transient_core`; reports latency and a gain meter. |
+| `plugins/slimphonic_triadic_synth/` | The bundled Triadic Synth, a CLAP instrument: three oscillators, cross-mod chain, unison, per-voice filter. |
+| `plugins/slimphonic_wummsgeber/` | The Wummsgeber, a CLAP effect: a sync-locked or audio-triggered repeating gain-ducking envelope on `wummsgeber_core`. |
+
 Rebuild one with `scripts/ritual.sh rebuild-clap <name>`; check one as
 its own project with `scripts/ritual.sh --plugin <name>`. Every plugin
 builds for `x86-64-v2` through the repo root's `.cargo/config.toml`, so

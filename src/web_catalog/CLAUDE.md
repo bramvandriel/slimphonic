@@ -6,6 +6,34 @@ Loaded when a file under `src/web_catalog/` is read. The session side is
 the root `CLAUDE.md`, "Established conventions". The design record and
 its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 
+## Map
+
+| File | Owns |
+|---|---|
+| `catalog/linux.json` | The vendored catalogue manifest, generated in the catalogue repo; never hand-edited. |
+| `src/app_web_catalog.rs` | The Web tab's session model: catalogue, one `InstallJob` per entry, `status_of`; the only writer of install records. |
+| `src/app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`, a temporary settings folder and plugin folder. |
+| `src/ui/web_inspector.rs` | One entry's details in its own OS window, acting through `web_tab::apply`; also in `src/ui/CLAUDE.md`. |
+| `src/ui/web_tab.rs` | The Browser's Web tab rows and their install status; changes things only through `WebCatalog`'s mutators; also in `src/ui/CLAUDE.md`. |
+| `src/web_catalog/archive.rs` | Reading a downloaded archive without trusting it: list, filter safe members, extract, verify what landed. |
+| `src/web_catalog/archive_tests.rs` | Test-only: the member filter, the after-extraction check and `extract_members` against a misbehaving fake `tar`. |
+| `src/web_catalog/data_folder.rs` | A vendor data folder (`~/.u-he/<Name>`) beside an installed plugin: placement, updates, what an uninstall may remove. |
+| `src/web_catalog/download.rs` | Fetching the archive with `curl` through `tools.rs` and checking its sha256. |
+| `src/web_catalog/format.rs` | What the catalogue asks of a plugin format: listed, target dir, loaded, used by a track. |
+| `src/web_catalog/github.rs` | The inspector's "Refresh": a live GitHub snapshot (stars, last push, latest release) via curl; no egui. |
+| `src/web_catalog/github_tests.rs` | Test-only: `github.rs` against a fake `curl` answering from fixtures. |
+| `src/web_catalog/image_tests.rs` | Test-only: `images.rs` with a fake `curl`, fixtures written with real encoders, and hostile files. |
+| `src/web_catalog/images.rs` | A catalogue entry's picture: fetched, cached on disk, decoded on the worker thread into RGBA, with limits set first. |
+| `src/web_catalog/install.rs` | Installing, updating and uninstalling one entry; blocking functions for the worker, returning a `Record`. |
+| `src/web_catalog/install_tests.rs` | Test-only: `download.rs` and `install.rs` offline with a fake `curl` and real tarballs (`Rig`). |
+| `src/web_catalog/manifest.rs` | The manifest's serde types, `validate`, `glob_match` and `FormatAliases` (VST3 to CLAP id map). |
+| `src/web_catalog/mod.rs` | The module root of the Web catalogue; declares the submodules. |
+| `src/web_catalog/probe.rs` | Probing a downloaded plugin library in a child process (`SLIMPHONIC_PROBE`) so a crash only kills the child. |
+| `src/web_catalog/probe_tests.rs` | Test-only: `probe.rs` (no `//!` head). |
+| `src/web_catalog/tools.rs` | The one place that spawns external programs (`curl`, `tar`, `unzip`, `ar`, `7z`), every argument and output bounded. |
+| `src/web_catalog/tools_tests.rs` | Test-only: `tools.rs` argv, validation, parsers and `run()` against fake tools and real archives. |
+| `src/web_catalog/worker.rs` | The thread installs and uninstalls run on: requests in, replies out, no app state; no egui. |
+
 **`src/web_catalog/`** — the Web tab's catalogue and everything that
 checks it; no egui anywhere in it, each file one concern:
 - `manifest` — the serde types, `validate` (the one place every manifest

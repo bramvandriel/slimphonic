@@ -5,6 +5,81 @@ not loaded automatically: the root `CLAUDE.md` points here for `main.rs`,
 the `app_*.rs` files, automation, the project file, undo and the session
 modules.
 
+## Map
+
+Paths are relative to `src/`.
+
+### App domains
+
+| File | Owns |
+|---|---|
+| `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
+| `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport. |
+| `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate. |
+| `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware drop, Add Automation. |
+| `app_grouping/link_tests.rs` | Test-only: Linked Automation Tracks through the real app (Add Automation, restricted targets, drops, deletes). |
+| `app_grouping/tests.rs` | Test-only: Group Track grouping, ungrouping, dissolving, drops, delete dialog, mute/solo, shortcuts. |
+| `app_inputs.rs` | A Recording track's external input: connect/disconnect, async open, and each take's life (armed, timed, written, placed). |
+| `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
+| `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. |
+| `app_midi/destination_tests.rs` | Test-only: the MIDI destination reaching the same instruments from every site, on a single track and a Group. |
+| `app_midi/generator_tests.rs` | Test-only: a generator clip through the session model (create, edit, undo, play, save/load). |
+| `app_midi_sync.rs` | External MIDI clock sync, session side: mode switching from the BPM menu and applying a followed clock. |
+| `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, run-loop fds, the `clap.log` drain, track hints. |
+| `app_project_io.rs` | Project new/open/save and the sample-folder housekeeping that runs while saving. |
+| `app_project_io/bypass_tests.rs` | Test-only: an effect slot's bypass through a project file, including Master's chain. |
+| `app_routing.rs` | Routing edits: adding a connection through the one cycle check; the Bus and Group delete dialogs. |
+| `app_samples.rs` | Sample clip/instance lifecycle (`SampleLibraryClip`/`SampleClipInstance`) and the Sampler/Recorder loading paths. |
+| `app_samples/playback_tests.rs` | Test-only: a placed sample clip played by the whole app on the fake backend. |
+| `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the `[smoke]` line, closes normally. |
+| `app_tracks.rs` | Track, instrument and effect lifecycle; the plugin-editor window lifecycle and one-editor policy (`open_editor`, `close_editor`). |
+| `app_tracks/editor_policy_tests.rs` | Test-only: at most one plugin editor open; closes on a Tracks-pane click, Escape or another editor. |
+| `app_tracks/hidden_editor_tests.rs` | Test-only: a plugin GUI hidden long enough is destroyed, one per call, and rebuilt on next open. |
+| `app_tracks/param_rescan_tests.rs` | Test-only: `clap_host_params` rescan, clear and flush from the test probe through the app's per-frame poll. |
+| `app_transport.rs` | The song transport: play/pause, stop, the audio-callback watchdog, song and loop-length helpers. |
+| `app_undo.rs` | App-level undo/redo: the snapshot types and the snapshot, push and restore machinery. |
+| `app_undo/effect_chain_undo_tests.rs` | Test-only: effect-chain add, remove and reorder as undo steps, on a track and on Master. |
+| `app_web_catalog.rs` | The Web tab's session model: catalogue, one `InstallJob` per entry, `status_of`; also in `src/web_catalog/CLAUDE.md`. |
+| `app_web_catalog/tests.rs` | Test-only: `WebCatalog` and its worker against a fake `curl`; no network. |
+| `main.rs` | Type definitions (`Track`, `TrackKind`, `SlimphonicApp`, ...), shared UI constants and the top-level `eframe::App::update` glue. |
+
+### Session modules
+
+| File | Owns |
+|---|---|
+| `automation.rs` | Automation data model and evaluation: library clips, instances and the audio thread's placed shapes. |
+| `automation_override.rs` | The automation-override epoch: a user-touched parameter is left alone for the rest of a pass; also in `docs/plugin-hosting.md`. |
+| `clip_placement.rs` | The one shape every placed clip shares: `Placement`, the `PlacedClip` trait, snapping and length rules. |
+| `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup and held-key tracking. |
+| `edit_history.rs` | A per-editor undo/redo over whole-state snapshots, shared by the piano roll and the automation editor. |
+| `load_safety.rs` | Loading untrusted content: `LoadWarnings` (primary) and `load_guarded` (`catch_unwind` backstop). |
+| `lock_discipline_tests.rs` | Test-only: proof that the GUI never takes an audio lock and structural edits hold one only for a pointer swap. |
+| `midi.rs` | MIDI device I/O via `midir`: `MidiManager`, port names, live-input targets (no `//!` head). |
+| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote`, clip-bound automation lanes, note naming. |
+| `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes as real `.mid` files. |
+| `midi_sync.rs` | External tempo/transport sync over MIDI clock: sync modes and settings (`SyncMode`, `MidiSyncSettings`). |
+| `midi_sync/clock_out.rs` | Audio-thread half of "Send MIDI clock": which messages a block produces, on which frame, into a fixed ring. |
+| `midi_sync/follow.rs` | "Follow MIDI clock": a midir input measuring tempo and queueing transport commands for the GUI thread. |
+| `midi_sync/sender.rs` | The thread that takes time-stamped clock messages from the audio callback and sends each through midir when due. |
+| `midi_sync/tempo.rs` | Tempo estimate from an incoming 24-ppqn clock and the hysteresis that decides when the project follows it. |
+| `param_undo.rs` | Per-editor-window undo of a plugin's parameter values (`ParamUndo`), separate from the app-wide undo. |
+| `plugin_category.rs` | What kind of instrument a plugin is, for the Browser's Instruments groups: override, catalogue row, metadata, Other. |
+| `plugin_files.rs` | Files a plugin's saved state names, mapped between their location and the project's `samples/` folder. |
+| `plugin_key.rs` | `PluginKey`, a plugin's stable identity across formats and install paths (`clap:`, `vst3:`, `ladspa:`). |
+| `plugin_prefs.rs` | Per-plugin preferences keyed by `PluginKey`: hidden-by sources and category overrides, with format aliasing. |
+| `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, categories, `PresetFile`. |
+| `presets/triadic_factory.rs` | The Triadic Synth's factory presets, written as `.triadic` files, plus a check that each renders at a sane level. |
+| `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; the hand-written schema types (`ProjectFile`, `TrackData`). |
+| `routing_graph.rs` | The routing graph's one cycle check (`would_create_cycle`) and `reroute_around`. |
+| `sample_preview.rs` | Off-thread decoding for the Samples tab's preview (`PreviewDecoder`, prefetch window). |
+| `settings.rs` | App-level settings persisted across restarts, independent of any project (sample roots, last MIDI port, recent projects). |
+| `span_edit.rs` | Time-span editing shared by clips and piano-roll notes: grid snapping, minimum span, edge moves. |
+| `time_signature.rs` | The meter, and the one place a time signature becomes a length in quarter-note beats. |
+| `track_hierarchy.rs` | The track hierarchy derived from each track's `parent_id`: `HierarchyNode` and the invariants every edit keeps. |
+| `track_hierarchy/edits.rs` | Hierarchy edits worked out before anything changes: drops, grouping and ungrouping as checked `HierarchyEdit`s. |
+| `track_selection.rs` | Tracks-pane and Mixer selection by track id, and the click, range and toggle rules. |
+| `waveform_overview.rs` | A fixed-density per-channel waveform overview computed once per sample, off the GUI thread. |
+
 **Session model** — tracks, clips, routing, undo/redo, all GUI-
 thread-owned. See "Core data-model patterns" below for the two
 shapes almost everything here is built from. `main.rs` itself now

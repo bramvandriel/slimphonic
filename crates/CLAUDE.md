@@ -10,6 +10,40 @@ per crate/plugin, not one big shared DSP or plugin-template blob — so
 compressor's own CLAP plumbing" are two different, smaller places to
 look, not one large file.
 
+## Map
+
+| Crate | Owns |
+|---|---|
+| `crates/alloc_counter/` | Test-only: a counting global allocator proving a hot path neither allocates nor frees, per thread. |
+| `crates/audio_decode/` | Audio file decoding through `symphonia` (`AudioFileDecoder`, `decode_audio_file`) for the app, Sampler and Drum Kit. |
+| `crates/biquad/` | Biquad filter DSP (RBJ cookbook): coefficients, single section, cascades; no CLAP or GUI. |
+| `crates/chaos_osc/` | Chaos oscillators as stereo oscillators, plus the Triadic Synth's basic waveforms and Freedom control. |
+| `crates/clap_abi/` | The raw CLAP C ABI: `#[repr(C)]` structs, vtables, extension ids and event constants, written once. |
+| `crates/clap_plugin_support/` | Plugin-side plumbing shared by bundled Rust CLAP plugins: C-string and stream helpers on top of `clap_abi`. |
+| `crates/clap_test_host/` | Test-only: a minimal in-process CLAP host driving a plugin through its real C ABI; a dev-dependency. |
+| `crates/compressor/` | A small stereo-linked VCA-style bus compressor with a mix knob; the Drum Kit's "glue". |
+| `crates/crossover/` | Linkwitz-Riley 4th-order crossover splitting into in-phase low and high bands (`Lr4Crossover`, `StereoLr4`). |
+| `crates/curve/` | A reusable free-draw curve: sorted points with per-segment tension, monotonic in time (`CurvePoint`, `interpolate`). |
+| `crates/delay_line/` | Delay primitives: `DelayLine`, `FirstOrderAllpass` and `Lfo`, shared by the Delay and Reverb. |
+| `crates/dither/` | Triangular-PDF dither noise (`TpdfDither`) for the Limiter's Dither toggle. |
+| `crates/dynamics_core/` | Shared DSP core for Gate, Compressor and Limiter: gain computer, level detector, envelope follower. |
+| `crates/envelope/` | The one AHDSR amplitude envelope every bundled instrument plays, and `envelope_curve` for the widgets. |
+| `crates/fft/` | A minimal radix-2 Cooley-Tukey FFT for the EQ's spectrum analyzer and Linear Phase convolution. |
+| `crates/idf/` | A minimal reader for MusE Instrument Definition Files: note number to drum name. |
+| `crates/mix_law/` | One shared dry/wet mixing law (`dry_wet_gains`) so every effect's Mix knob uses the same curve. |
+| `crates/physmod_core/` | Physical-modelling DSP core for Slim Luthier: FDTD and waveguide strings, exciters, bridge, body. |
+| `crates/resampling/` | Sample-playback resampling and pitch shifting: playback ratio, cubic and sinc interpolation, voices over `PlaybackSource`. |
+| `crates/rt_handoff/` | Wait-free GUI-to-audio-thread handoff: `Mailbox`, `SpscRing`, `BoundedMpsc`; no audio-side allocation. |
+| `crates/sample_asset/` | `SampleAsset`, its non-destructive edit stack, loop points and crossfade looping. |
+| `crates/sfz/` | A minimal SFZ parser (`SfzRegion`, `parse`, `parse_file`) for the drum-kit importer. |
+| `crates/transient_core/` | The Slim Transient Shaper's DSP: a two-band, threshold-free transient shaper, plus `drum_punch`. |
+| `crates/vst3_abi/` | Hand-transcribed VST3 COM/vtable ABI for hosting one main stereo bus with note input. |
+| `crates/warmth/` | A one-knob "warmth" stage: gentle low-order saturation plus soft top-end roll-off, level-matched. |
+| `crates/wav_writer/` | 32-bit float WAV writing: header, one-shot `write_wav_f32` and the crash-safe streaming `WavFile`. |
+| `crates/waveshaping/` | The Saturation plugin's waveshapers with first-order ADAA antialiasing (`Waveshaper`, `Adaa`). |
+| `crates/wummsgeber_core/` | Shared DSP core of the Wummsgeber ducker/shaper: one repeating free-drawn level curve, tempo-synced or triggered. |
+| `crates/xorshift/` | `XorShift64Star`, a small deterministic RNG so tests can pin a seed without `rand`. |
+
 **`crates/`** — pure DSP/data (plus the CLAP ABI and the plugin-side
 plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `alloc_counter` — test-only (a dev-dependency of the app and the
