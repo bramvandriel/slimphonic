@@ -32,6 +32,9 @@ mod computer_keyboard;
 mod edit_history;
 mod effects;
 mod embedded_gui;
+// The Export dialog (plan unit E5) is the first caller.
+#[allow(dead_code)]
+mod export_pipeline;
 mod fd_waker;
 mod instrument;
 mod ladspa;
@@ -77,6 +80,8 @@ mod routing_graph;
 mod rt_priority;
 mod sample_preview;
 mod settings;
+#[allow(dead_code)]
+mod sndfile;
 mod span_edit;
 mod take_drift;
 mod take_timing;

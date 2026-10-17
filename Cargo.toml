@@ -37,6 +37,7 @@ fft = { path = "crates/fft" }
 resampling = { path = "crates/resampling" }
 # K-weighting for the meters; BS.1770 integrated loudness and true peak for Export.
 loudness = { path = "crates/loudness" }
+dither = { path = "crates/dither" }
 sample_asset = { path = "crates/sample_asset" }
 clap_abi = { path = "crates/clap_abi" }
 vst3_abi = { path = "crates/vst3_abi" }
@@ -82,6 +83,8 @@ clap_test_host = { path = "crates/clap_test_host" }
 # The Drum Kit's bus tests compute its neutral Transients stage (an LR4
 # all-pass) independently (src/clap_host/bundled_plugin_tests.rs).
 crossover = { path = "crates/crossover" }
+# Export tests read tags back and decode with gapless on, as audio_decode does.
+symphonia = { version = "0.5", features = ["aiff", "mp3", "aac", "isomp4"] }
 
 [profile.release]
 opt-level = 2

@@ -68,13 +68,14 @@ impl AudioFileDecoder {
             hint.with_extension(ext);
         }
 
+        // Gapless: trims an encoder's delay and padding (MP3's 1105
+        // samples), so a re-imported export starts and ends where it did.
+        let format_options = FormatOptions {
+            enable_gapless: true,
+            ..Default::default()
+        };
         let probed = symphonia::default::get_probe()
-            .format(
-                &hint,
-                mss,
-                &FormatOptions::default(),
-                &MetadataOptions::default(),
-            )
+            .format(&hint, mss, &format_options, &MetadataOptions::default())
             .map_err(|e| format!("unrecognized audio format: {e}"))?;
         let format = probed.format;
 

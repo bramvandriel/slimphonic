@@ -1038,6 +1038,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dither"
+version = "0.1.0"
+
+[[package]]
 name = "dlib"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3353,6 +3357,7 @@ dependencies = [
  "curve",
  "delay_line",
  "dirs",
+ "dither",
  "dynamics_core",
  "eframe",
  "egui",
@@ -3374,6 +3379,7 @@ dependencies = [
  "serde_json",
  "sfz",
  "sha2",
+ "symphonia",
  "vst3_abi",
  "wav_writer",
  "waveshaping",
