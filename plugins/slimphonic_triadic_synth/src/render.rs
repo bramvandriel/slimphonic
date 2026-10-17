@@ -9,7 +9,8 @@ use chaos_osc::waveform::OscWave;
 use chaos_osc::{ChaosOsc, Kind};
 use envelope::{AdsrParams, Envelope};
 
-use crate::comb::{CombSettings, VoiceLines};
+use crate::balance;
+use crate::comb::{CombKind, CombSettings, VoiceLines};
 use crate::dsp::{
     self, pan_gains, pow2, FadeSettings, MixFadeSettings, NoiseState, Shape, Skew, FILTER_LP,
 };
@@ -23,10 +24,9 @@ const PITCH_BEND_RANGE_SEMITONES: f64 = 2.0;
 /// Cycles of extra phase an FM Amount of 100 % adds: picked to span
 /// barely-there to clangorous.
 pub(crate) const FM_MOD_INDEX: f64 = 4.0;
-/// -6 dB on the finished mix: several unison voices or oscillators at
-/// once otherwise clip the master bus far too easily.
-#[allow(clippy::excessive_precision)]
-pub(crate) const OUTPUT_TRIM: f32 = 0.501_187_233_627_272_2; // 10^(-6/20)
+/// The Output Gain's slew: two one-poles of this time constant, so an
+/// automated or dragged gain doesn't zipper.
+const OUTPUT_GAIN_SLEW_SECS: f64 = 0.005;
 /// A chaos generator leaves at about `chaos_osc::TARGET_RMS` per channel;
 /// this lifts it to a full-scale sine's RMS, so it sounds as loud.
 const CHAOS_GAIN: f64 = std::f64::consts::FRAC_1_SQRT_2 / chaos_osc::TARGET_RMS;
@@ -98,6 +98,14 @@ pub(crate) struct BlockSettings {
     mod_type_into: [i32; NUM_OSC],
     mod_amount_into: [f64; NUM_OSC],
     osc_levels: [f64; NUM_OSC],
+    /// What a basic oscillator's heard signal is scaled by: its Level times
+    /// its waveform's balance gain (`balance::basic_gain`).
+    basic_out_gain: [f64; NUM_OSC],
+    /// The filter's makeup gain (`balance`) per SVF type (by its
+    /// `dsp::FILTER_*`, Off's 1) and per comb (C1, C2, once or twice as
+    /// Filter Type says).
+    svf_makeup: [f64; 4],
+    comb_makeup: [f64; 2],
     /// The target's unison voices each get their own detuned modulators
     /// (see `AudioState::block_settings`).
     stacked_mod: [bool; NUM_OSC],
@@ -127,6 +135,16 @@ impl BlockSettings {
     /// The rate the block renders at (the default before `activate`).
     pub(crate) fn sample_rate(&self) -> f64 {
         self.sr
+    }
+
+    /// The makeup gain filter `kind` takes this block.
+    pub(crate) fn filter_makeup(&self, kind: FilterKind) -> f64 {
+        match kind {
+            FilterKind::Off => 1.0,
+            FilterKind::Svf(t) => self.svf_makeup.get(t as usize).copied().unwrap_or(1.0),
+            FilterKind::Comb(CombKind::All) => self.comb_makeup[0],
+            FilterKind::Comb(CombKind::Odd) => self.comb_makeup[1],
+        }
     }
 }
 
@@ -174,8 +192,37 @@ impl AudioState {
             voice.render(&block, &frames, &mut lines, out_l, out_r);
         }
 
-        for s in out_l.iter_mut().chain(out_r.iter_mut()) {
-            *s *= OUTPUT_TRIM;
+        self.apply_output_gain(out_l, out_r);
+    }
+
+    /// The Output Gain param on the finished mix, slewed through two
+    /// one-poles toward it and snapped on once within a millionth, so a
+    /// steady gain is one multiply a sample.
+    fn apply_output_gain(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        let target = balance::db_to_gain(self.p[PARAM_OUTPUT_GAIN]);
+        if !target.is_finite() {
+            return;
+        }
+        if self.output_gain == target && self.output_gain_follow == target {
+            let g = target as f32;
+            for s in out_l.iter_mut().chain(out_r.iter_mut()) {
+                *s *= g;
+            }
+            return;
+        }
+        let coef = 1.0 - (-1.0 / (OUTPUT_GAIN_SLEW_SECS * self.sample_rate_or_default())).exp();
+        for (l, r) in out_l.iter_mut().zip(out_r.iter_mut()) {
+            self.output_gain_follow += coef * (target - self.output_gain_follow);
+            self.output_gain += coef * (self.output_gain_follow - self.output_gain);
+            if (target - self.output_gain_follow).abs() < 1e-6
+                && (target - self.output_gain).abs() < 1e-6
+            {
+                self.output_gain_follow = target;
+                self.output_gain = target;
+            }
+            let g = self.output_gain as f32;
+            *l *= g;
+            *r *= g;
         }
     }
 
@@ -378,15 +425,37 @@ impl AudioState {
                 0.0
             }
         });
+        let basic_out_gain: [f64; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
+            OscWave::Basic(w) => osc_levels[o] * balance::basic_gain(w),
+            OscWave::Chaos(_) => osc_levels[o],
+        });
+        let filter_mode = FilterMode::from_value(p[PARAM_FILTER_TYPE]);
+        let filter_resonance = p[PARAM_FILTER_RESONANCE];
+        let filter_q = filter_q(filter_resonance);
+        let svf_makeup: [f64; 4] = std::array::from_fn(|t| {
+            if t == 0 {
+                1.0
+            } else {
+                balance::svf_makeup(t as i32, filter_q)
+            }
+        });
+        // A comb still fading out after Filter Type moved on runs once.
+        let comb_makeup = [CombKind::All, CombKind::Odd].map(|kind| {
+            let twice = filter_mode == FilterMode::Comb { kind, twice: true };
+            balance::comb_makeup(kind, twice, filter_resonance)
+        });
         BlockSettings {
             adsr,
             fade: self.fade_settings(),
             sr,
             dt: 1.0f32 / sr as f32,
             steal_frames: self.steal_frames() as f32,
-            filter_mode: FilterMode::from_value(p[PARAM_FILTER_TYPE]),
-            filter_resonance: p[PARAM_FILTER_RESONANCE],
-            filter_q: 0.5 + (p[PARAM_FILTER_RESONANCE] / 100.0) * (8.0 - 0.5),
+            filter_mode,
+            filter_resonance,
+            filter_q,
+            basic_out_gain,
+            svf_makeup,
+            comb_makeup,
             filter_keytrack_amt: p[PARAM_FILTER_KEYTRACK] / 100.0,
             filter_mix: filter_mix_fraction(p[PARAM_FILTER_MIX]),
             mix_coef: 1.0 - (-1.0 / (MIX_SLEW_SECS * sr)).exp(),
@@ -554,6 +623,15 @@ impl Voice {
             if self.filter_mix != block.filter_mix || self.filter_mix_follow != block.filter_mix {
                 self.slew_filter_mix(block);
             }
+            // Off is dry and reads no makeup (it keeps the last one, which
+            // a filter switched on again slews from).
+            if self.filter_kind != FilterKind::Off {
+                let target = block.filter_makeup(self.filter_kind);
+                if self.filter_makeup != target || self.filter_makeup_follow != target {
+                    self.slew_filter_makeup(target, block);
+                }
+            }
+            let makeup = self.filter_makeup as f32;
             // Only a comb reads the mix fade; the other kinds keep its clock.
             let mix_offset = if matches!(self.filter_kind, FilterKind::Comb(_)) {
                 self.mix_fade.next_offset(&block.mix_fade, block.dt)
@@ -589,8 +667,8 @@ impl Voice {
                     }
                     let coefs = dsp::SvfCoefs::new(cutoff_hz, block.filter_q, block.sr);
                     let [filter_l, filter_r] = &mut self.filter;
-                    sample_l = filter_l.process(filter_type, sample_l, &coefs);
-                    sample_r = filter_r.process(filter_type, sample_r, &coefs);
+                    sample_l = filter_l.process(filter_type, sample_l, &coefs) * makeup;
+                    sample_r = filter_r.process(filter_type, sample_r, &coefs) * makeup;
                     if self.filter_mix != 1.0 {
                         let wet = self.filter_mix as f32;
                         sample_l = dry_l + wet * (sample_l - dry_l);
@@ -606,8 +684,8 @@ impl Voice {
                         let [comb_l, comb_r] =
                             self.comb.process(lines, settings, f0, [sample_l, sample_r]);
                         let wet = (self.filter_mix + mix_offset).clamp(0.0, 1.0) as f32;
-                        sample_l += wet * (comb_l - sample_l);
-                        sample_r += wet * (comb_r - sample_r);
+                        sample_l += wet * (comb_l * makeup - sample_l);
+                        sample_r += wet * (comb_r * makeup - sample_r);
                     }
                     // Then the low-pass, its Resonance the comb's: Cutoff,
                     // Keytrack and the LFO still shape the brightness.
@@ -688,6 +766,20 @@ impl Voice {
         {
             self.filter_mix_follow = target;
             self.filter_mix = target;
+        }
+    }
+
+    /// One sample of the filter makeup's slew toward `target`, as the Filter
+    /// Mix's (`slew_filter_mix`): a switch between LP, HP and BP, or a moved
+    /// Resonance, changes the makeup without a step.
+    fn slew_filter_makeup(&mut self, target: f64, block: &BlockSettings) {
+        self.filter_makeup_follow += block.mix_coef * (target - self.filter_makeup_follow);
+        self.filter_makeup += block.mix_coef * (self.filter_makeup_follow - self.filter_makeup);
+        if (target - self.filter_makeup_follow).abs() < 1e-6
+            && (target - self.filter_makeup).abs() < 1e-6
+        {
+            self.filter_makeup_follow = target;
+            self.filter_makeup = target;
         }
     }
 
@@ -835,7 +927,7 @@ impl Voice {
         if chain.active[o] && !stacked {
             (phase_mod, am_rm_scale) = chain.terms(o, modulator);
         }
-        let lvl = block.osc_levels[o];
+        let lvl = block.basic_out_gain[o];
         if block.unison_n[o] == 1 && !stacked {
             // One voice: no detune ratio, gain scale or per-voice pan to
             // apply (each exactly 1 or the oscillator's own, so the same

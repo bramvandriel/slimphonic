@@ -123,11 +123,51 @@ fn param_defaults_come_from_the_table() {
     }
 }
 
+/// Output Gain scales the finished mix by its dB once its slew has
+/// settled: +12 against the default -9 is 21 dB louder.
 #[test]
-fn output_trim_is_minus_six_db() {
-    let db = 20.0 * (OUTPUT_TRIM as f64).log10();
-    assert!((db + 6.0).abs() < 1e-6, "{db}");
-    assert_eq!(OUTPUT_TRIM, 10f64.powf(-6.0 / 20.0) as f32);
+fn output_gain_scales_the_mix_by_its_db() {
+    let patch = [Ev::Param(PARAM_SUSTAIN, 1.0)];
+    let (quiet, _) = hold_c3(&TestSynth::new(), &patch, 40);
+    let mut loud_patch = patch.to_vec();
+    loud_patch.push(Ev::Param(PARAM_OUTPUT_GAIN, 12.0));
+    let (loud, _) = hold_c3(&TestSynth::new(), &loud_patch, 40);
+    let settled = 20 * FRAMES;
+    let gain = power_db(&loud[settled..]) - power_db(&quiet[settled..]);
+    assert!((gain - 21.0).abs() < 1e-3, "{gain} dB");
+}
+
+/// A jump of Output Gain from its bottom to its top under a held sine is
+/// slewed: no sample moves further than the sine itself does at the new
+/// gain (a step would, by about 40 times).
+#[test]
+fn an_output_gain_jump_does_not_step() {
+    let synth = TestSynth::new();
+    let patch = [
+        Ev::Param(osc_wave(0), SINE_WAVE),
+        Ev::Param(PARAM_SUSTAIN, 1.0),
+        Ev::Param(PARAM_OUTPUT_GAIN, -24.0),
+    ];
+    let (l, _) = hold_c3(&synth, &patch, 20);
+    let mut out = l;
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    for b in 0..20 {
+        let events = if b == 0 {
+            EventList::timed(&[(100, Ev::Param(PARAM_OUTPUT_GAIN, 12.0))])
+        } else {
+            EventList::new(&[])
+        };
+        synth.process(&mut l, &mut r, &events);
+        out.extend_from_slice(&l);
+    }
+    let step = |x: &[f32]| {
+        x.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0f32, f32::max)
+    };
+    let steady = step(&out[out.len() - 4 * FRAMES..]);
+    let jump = step(&out[19 * FRAMES..22 * FRAMES]);
+    assert!(jump <= steady * 1.05, "{jump} against {steady}");
 }
 
 mod alloc_tests {

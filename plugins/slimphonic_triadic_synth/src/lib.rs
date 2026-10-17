@@ -90,6 +90,7 @@
 //! state at the start of each block; `process` touches nothing else
 //! shared and never allocates (`alloc_tests`).
 
+mod balance;
 mod comb;
 mod dsp;
 mod params;
@@ -105,8 +106,6 @@ use clap_plugin_support::{
 use comb::{CombLines, CombSettings};
 use dsp::{pow2, FadeSettings, MixFadeSettings, NoiseSlope, MIX_FADE_SEMITONES};
 use params::*;
-#[cfg(test)]
-use render::OUTPUT_TRIM;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 #[cfg(test)]
@@ -287,6 +286,10 @@ struct AudioState {
     /// Poly: the last note played, which a new voice glides from while
     /// anything sounds.
     poly_glide_from: Option<f64>,
+    /// The Output Gain as a gain, slewed toward the param through
+    /// `output_gain_follow` (`AudioState::apply_output_gain`).
+    output_gain: f64,
+    output_gain_follow: f64,
 }
 
 impl AudioState {
@@ -311,6 +314,8 @@ impl AudioState {
             note_stack: NoteStack::default(),
             mono_voice: None,
             poly_glide_from: None,
+            output_gain: balance::db_to_gain(balance::DEFAULT_OUTPUT_GAIN_DB),
+            output_gain_follow: balance::db_to_gain(balance::DEFAULT_OUTPUT_GAIN_DB),
         }
     }
 
@@ -357,6 +362,16 @@ impl AudioState {
         }
     }
 
+    /// The makeup gain filter `mode` takes at the current Resonance.
+    fn filter_makeup(&self, mode: FilterMode) -> f64 {
+        let resonance = self.p[PARAM_FILTER_RESONANCE];
+        match mode {
+            FilterMode::Off => 1.0,
+            FilterMode::Svf(t) => balance::svf_makeup(t, filter_q(resonance)),
+            FilterMode::Comb { kind, twice } => balance::comb_makeup(kind, twice, resonance),
+        }
+    }
+
     fn sample_rate_or_default(&self) -> f64 {
         if self.sample_rate > 0.0 {
             self.sample_rate
@@ -392,6 +407,9 @@ impl AudioState {
         self.note_stack.clear();
         self.mono_voice = None;
         self.poly_glide_from = None;
+        let output_gain = balance::db_to_gain(self.p[PARAM_OUTPUT_GAIN]);
+        self.output_gain = output_gain;
+        self.output_gain_follow = output_gain;
     }
 }
 
@@ -712,6 +730,9 @@ mod unison_diag;
 
 #[cfg(test)]
 mod loudness_diag;
+
+#[cfg(test)]
+mod loudness_tests;
 
 /// A panic inside `process` is contained by `clap_abi::guarded_process`
 /// instead of aborting the host.

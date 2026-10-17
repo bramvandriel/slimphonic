@@ -107,6 +107,11 @@ pub(crate) struct Voice {
     /// (`render::Voice::slew_filter_mix`).
     pub(crate) filter_mix: f64,
     pub(crate) filter_mix_follow: f64,
+    /// The filter's makeup gain (`balance`), slewed toward its type's and
+    /// Resonance's through `filter_makeup_follow`
+    /// (`render::Voice::slew_filter_makeup`).
+    pub(crate) filter_makeup: f64,
+    pub(crate) filter_makeup_follow: f64,
     /// A comb's wet/dry fade (the comb types' Fade In and Fade Out).
     pub(crate) mix_fade: MixFade,
     pub(crate) comb: CombVoice,
@@ -483,6 +488,7 @@ impl AudioState {
         let mix_fade_from = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / MIX_FADE_SEMITONES;
         let filter_mix = filter_mix_fraction(self.p[PARAM_FILTER_MIX]);
         let filter_mode = FilterMode::from_value(self.p[PARAM_FILTER_TYPE]);
+        let filter_makeup = self.filter_makeup(filter_mode);
         let comb = self.comb_settings(filter_mode);
         // The first free slot; with every slot busy (more steals than the
         // spare slots within one fade), the fade nearest its end is cut.
@@ -535,6 +541,8 @@ impl AudioState {
         voice.filter_gate = 1.0;
         voice.filter_mix = filter_mix;
         voice.filter_mix_follow = filter_mix;
+        voice.filter_makeup = filter_makeup;
+        voice.filter_makeup_follow = filter_makeup;
         voice.mix_fade.start(mix_fade_from);
         if let Some(comb) = comb {
             voice.comb.reset(&mut self.comb_lines.voice_mut(idx), &comb);

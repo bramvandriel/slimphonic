@@ -3,6 +3,7 @@
 
 use super::test_support::{Ev, EventList, TestSynth};
 use super::*;
+use crate::comb::CombKind;
 use chaos_osc::waveform::OscWave;
 use chaos_osc::Kind;
 
@@ -143,7 +144,8 @@ fn harmonics_db(x: &[f32], f0: f64) -> Vec<f64> {
 }
 
 /// A saw passes C1, once or twice, at unity: harmonics 1-8 within 0.5 dB
-/// of the unfiltered saw's, at Resonance 50 and 75.
+/// of the unfiltered saw's, at Resonance 50 and 75, once the comb's makeup
+/// gain (`balance::comb_makeup`, the same for every harmonic) is taken out.
 #[test]
 fn a_saw_passes_c1_at_unity() {
     const NOTE: i16 = 48;
@@ -154,7 +156,14 @@ fn a_saw_passes_c1_at_unity() {
         for resonance in [50.0, 75.0] {
             let patch = [sustain.as_slice(), &comb(value, resonance)].concat();
             let wet = harmonics_db(&hold(&patch, NOTE, 400), f0);
-            let diffs: Vec<f64> = wet.iter().zip(&dry).map(|(w, d)| w - d).collect();
+            let twice = value == FILTER_C1_TWICE;
+            let makeup = crate::balance::comb_makeup(CombKind::All, twice, resonance);
+            let makeup_db = 20.0 * makeup.log10();
+            let diffs: Vec<f64> = wet
+                .iter()
+                .zip(&dry)
+                .map(|(w, d)| w - d - makeup_db)
+                .collect();
             assert!(
                 diffs.iter().all(|d| d.abs() < 0.5),
                 "type {value} R {resonance}: {diffs:.2?} dB"

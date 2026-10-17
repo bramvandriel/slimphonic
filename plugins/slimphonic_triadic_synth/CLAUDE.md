@@ -212,3 +212,47 @@ Preset management"). The design, from its record (plan A and later):
   audio thread then waits on other threads finishing their tasks, and
   each voice would need its own output buffer summed in voice order to
   stay bit for bit: not done, for Bram to decide).
+  Loudness balance (2026-10-17, Bram: the waveforms and the filters
+  differed a lot in loudness; `balance.rs`, measured by `loudness_diag.rs`,
+  K-weighted per BS.1770 with both channels summed, `cargo test --release
+  diag_loudness -- --ignored --nocapture`). Measured first: the chaos
+  generators (Osc 1, Level 1, held C3) sit within 1.2 dB of each other,
+  -10.7 LUFS under the old fixed -6 dB trim; the basic five ranged from
+  1.5 dB under (triangle) to 3.6 over (block), noise 2.7 over. Each basic
+  waveform now has a gain to the generators' mean (sine -0.2 dB, triangle
+  +1.5, block -3.6, saw +1.1, saw-block -1.2, noise -2.7), on what is heard
+  only (a waveform modulating the next oscillator keeps its full scale):
+  all within 0.1 dB of each other, the generators -12.9..-15.2 around
+  them (`the_basic_waveforms_are_as_loud_as_the_chaos_generators`, ±1.5).
+  The filters: a resonant BP gained up to +5..+10 dB on a broadband chaos
+  map while C2 at R 75 lost 15-20 there, so Bram's impression held. Each
+  type now has a makeup gain, slewed per voice like Filter Mix (two 5 ms
+  one-poles, so a type switch or a Resonance move doesn't step): LP and
+  HP keep a unity passband and make up only the resonance peak,
+  (Q·√2)^(-1/8) (+0.4 dB at R 0, -1.9 at 50, -2.4 at 90); BP, whose power
+  on a broadband source goes as Q, takes 2/√Q (+9 dB at R 0, -0.3 at 50,
+  -2.6 at 90; peak gain 2√Q); a comb 0.13 (1.2 times that for twice) of
+  its broadband loss 10·log10((1 + g)/(1 − g)) (C1 +1.4 dB at R 50, +2.2
+  at 75; C2 +1.7, +2.6), the largest share under which a harmonic source,
+  which a comb passes whole, stays within 2 dB of Off. Mean of C3 and C4,
+  against Off: on a saw every LP/BP at 1 kHz (R 0/50/90), HP at 500 Hz
+  R 50 and every comb setting within 2 dB (`every_filter_type_on_a_saw_
+  is_near_off`), on Duffing at Freedom 0.5 the same but the resonant BP
+  (`..._on_a_chaos_generator_...`), a resonant BP within 2 dB of C2 on a
+  saw (`a_resonant_bp_is_about_as_loud_as_c2`). What no fixed gain fixes,
+  by nature: an HP or BP at 1 kHz takes most of a C3 note away (HP R 0
+  -9 dB on a saw), the smooth flows (Rössler, Lorenz) have nothing at
+  1 kHz to pass, and a comb removes the noise that is most of a chaos
+  map's or noise's loudness (C2 R 75 on Hénon at Freedom 0.5 -13 dB,
+  resonant BP there +3): that is the cleaning, and making it up would put
+  a harmonic source 10 dB or more over Off. Output Gain (param 51, -24 to
+  +12 dB, default -9; no panel control, the Generic tab and automation
+  reach it) replaced the fixed -6 dB trim, slewed the same way: the
+  default patch's C3-E3-G3-C4 chord at full velocity measures -10.7 LUFS
+  with peaks at -2.2 dBFS (`the_default_patch_s_chord_does_not_clip`), the
+  presets' phrase on it -15.0 LUFS; a three-oscillator patch at Levels
+  0.6/0.45/0.35 -13.2 LUFS, peaks -2.4; three saws at full Level still go
+  over 0 dBFS (+6.8), which Output Gain or the Levels are there for. The
+  factory presets were not compensated (Bram re-tunes them by ear); the
+  migration gave each Output Gain at -9. Every `ab_triadic_synth` scenario
+  now differs from a build before this (the trim and the waveform gains).

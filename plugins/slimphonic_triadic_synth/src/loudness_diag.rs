@@ -198,13 +198,18 @@ const fn setting(
 
 /// The typical settings: the SVF types at a 1 kHz cutoff, the combs with
 /// the cutoff open (their low-pass then does nothing).
-pub(super) const FILTER_SETTINGS: [FilterSetting; 17] = [
+pub(super) const FILTER_SETTINGS: [FilterSetting; 22] = [
     setting("LP  R0", 1, 1000.0, 0.0),
     setting("LP  R50", 1, 1000.0, 50.0),
     setting("LP  R90", 1, 1000.0, 90.0),
     setting("HP  R0", 2, 1000.0, 0.0),
     setting("HP  R50", 2, 1000.0, 50.0),
     setting("HP  R90", 2, 1000.0, 90.0),
+    setting("HP500 R0", 2, 500.0, 0.0),
+    setting("HP500 R50", 2, 500.0, 50.0),
+    setting("HP250 R0", 2, 250.0, 0.0),
+    setting("HP250 R50", 2, 250.0, 50.0),
+    setting("HP250 R90", 2, 250.0, 90.0),
     setting("BP  R0", 3, 1000.0, 0.0),
     setting("BP  R50", 3, 1000.0, 50.0),
     setting("BP  R90", 3, 1000.0, 90.0),
@@ -277,9 +282,11 @@ fn diag_loudness_patches() {
         let (l, r) = phrase(&patch);
         let chord = render(&patch, &chord_notes(1.0), 2.0);
         println!(
-            "{name:<28} phrase {:>6.1} LUFS, peak {:>5.1} dBFS; chord (velocity 1) peak {:>5.1} dBFS",
+            "{name:<28} phrase {:>6.1} LUFS, peak {:>5.1} dBFS; \
+             chord (velocity 1) {:>6.1} LUFS, peak {:>5.1} dBFS",
             integrated_lufs(&l, &r),
             peak_dbfs(&l, &r),
+            integrated_lufs(&chord.0, &chord.1),
             peak_dbfs(&chord.0, &chord.1),
         );
     }
@@ -296,6 +303,7 @@ pub(super) fn chord_notes(velocity: f64) -> Vec<(usize, Ev)> {
 /// The default patch and typical fuller ones.
 pub(super) fn typical_patches() -> Vec<(&'static str, Vec<Ev>)> {
     let saw = OscWave::Basic(BasicWave::Saw).index() as f64;
+    let triangle = OscWave::Basic(BasicWave::Triangle).index() as f64;
     let block = OscWave::Basic(BasicWave::Block).index() as f64;
     let three_saws = vec![
         Ev::Param(osc_level(1), 1.0),
@@ -321,8 +329,18 @@ pub(super) fn typical_patches() -> Vec<(&'static str, Vec<Ev>)> {
         Ev::Param(PARAM_FILTER_CUTOFF, 1500.0),
         Ev::Param(PARAM_FILTER_RESONANCE, 40.0),
     ]);
+    let moderate = vec![
+        Ev::Param(osc_level(0), 0.6),
+        Ev::Param(osc_level(1), 0.45),
+        Ev::Param(osc_level(2), 0.35),
+        Ev::Param(osc_wave(1), block),
+        Ev::Param(osc_wave(2), triangle),
+        Ev::Param(osc_fine(1), 5.0),
+        Ev::Param(osc_coarse(2), 12.0),
+    ];
     vec![
         ("default (Init)", vec![]),
+        ("saw .6, block .45, tri .35", moderate),
         ("3 saws", three_saws),
         ("3 saws, Osc 3 unison 7", unison),
         ("saw + Lorenz + block sub", mixed),

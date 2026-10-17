@@ -1049,9 +1049,8 @@ fn the_factory_init_is_the_plugin_s_defaults() {
 
 /// Every committed preset names every parameter, renders the phrase with
 /// no NaN, peaks at most -1 dBFS and has its loudest 400 ms between 12 dB
-/// under Init's and Init's own (a plain saw at full level): not silent,
-/// not blasting. Measured at generation: Init -13.1 dBFS, the rest
-/// -17.6..-20.3.
+/// under Init's and 3 dB over it (Init is a plain saw at full level): not
+/// silent, not blasting. Prints every preset's level (`--nocapture`).
 #[test]
 fn triadic_factory_presets_render_at_sane_levels() {
     let files = factory_files();
@@ -1059,6 +1058,8 @@ fn triadic_factory_presets_render_at_sane_levels() {
     let (_synth, controls) = synth();
     let init = factory_dir().join(format!("Init.{}", presets::preset_extension(ID)));
     let init_level = level(&render_file(&init));
+    let mut report = String::new();
+    let mut failed = false;
     for path in &files {
         let file = presets::read_preset(path, ID).unwrap();
         for c in &controls {
@@ -1071,14 +1072,19 @@ fn triadic_factory_presets_render_at_sane_levels() {
         let out = render_file(path);
         assert!(out.iter().all(|s| s.is_finite()), "{path:?}: not finite");
         let l = level(&out);
-        assert!(l.peak_db <= -1.0, "{path:?}: peak {:.2} dBFS", l.peak_db);
-        // Presets are tuned by ear (Bram) and may sit a little above Init; the peak
-        // check above is what guards against clipping.
+        // Presets are tuned by ear (Bram) and may sit a little above Init; the
+        // peak check is what guards against clipping.
         let relative = l.rms_db - init_level.rms_db;
-        assert!(
-            (-12.0..=3.0).contains(&relative),
-            "{path:?}: loudest 400 ms {:.1} dB from Init's",
-            relative
+        let ok = l.peak_db <= -1.0 && (-12.0..=3.0).contains(&relative);
+        report += &format!(
+            "{:<26} peak {:6.1} dBFS, loudest 400 ms {:6.1} dBFS ({relative:+.1} from Init){}\n",
+            path.file_stem().unwrap().to_string_lossy(),
+            l.peak_db,
+            l.rms_db,
+            if ok { "" } else { "  <- out of range" }
         );
+        failed |= !ok;
     }
+    println!("{report}");
+    assert!(!failed, "{report}");
 }

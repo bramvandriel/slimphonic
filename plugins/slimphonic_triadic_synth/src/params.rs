@@ -5,6 +5,7 @@
 use chaos_osc::waveform::{waveform_at, waveforms, OscWave, DEFAULT_WAVE};
 use clap_plugin_support::ParamSpec;
 
+use crate::balance::{DEFAULT_OUTPUT_GAIN_DB, MAX_OUTPUT_GAIN_DB, MIN_OUTPUT_GAIN_DB};
 use crate::comb::CombKind;
 
 /// The Voices param's maximum: what `clap.voice-info` calls the capacity.
@@ -98,7 +99,10 @@ pub(crate) const PARAM_FILTER_MIX: usize = 48;
 pub(crate) const PARAM_GLIDE: usize = 49;
 /// Poly, Mono or Legato (`VoiceMode`).
 pub(crate) const PARAM_VOICE_MODE: usize = 50;
-pub(crate) const PARAM_COUNT: usize = 51;
+/// The finished mix's gain in dB (`balance::DEFAULT_OUTPUT_GAIN_DB`): no
+/// panel control, the Generic tab and automation reach it.
+pub(crate) const PARAM_OUTPUT_GAIN: usize = 51;
+pub(crate) const PARAM_COUNT: usize = 52;
 
 /// The Glide param's top, in ms.
 pub(crate) const MAX_GLIDE_MS: f64 = 2000.0;
@@ -300,7 +304,18 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Filter Mix", 0.0, 100.0, 100.0),
     ParamSpec::new("Glide", 0.0, MAX_GLIDE_MS, 0.0),
     ParamSpec::new("Voice Mode", 0.0, 2.0, 0.0).stepped(),
+    ParamSpec::new(
+        "Output Gain",
+        MIN_OUTPUT_GAIN_DB,
+        MAX_OUTPUT_GAIN_DB,
+        DEFAULT_OUTPUT_GAIN_DB,
+    ),
 ];
+
+/// The SVF's quality at Filter Resonance `resonance` (0..100): 0.5 to 8.
+pub(crate) fn filter_q(resonance: f64) -> f64 {
+    0.5 + (resonance / 100.0) * (8.0 - 0.5)
+}
 
 /// The Filter Mix param (percent) as a wet share, 0..1.
 pub(crate) fn filter_mix_fraction(value: f64) -> f64 {

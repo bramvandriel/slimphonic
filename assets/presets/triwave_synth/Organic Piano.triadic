@@ -51,6 +51,7 @@
     "Osc 3 Unison Voices": 2.0,
     "Osc 3 Unison Width": 40.0,
     "Osc 3 Waveform": 3.0,
+    "Output Gain": -9.0,
     "Release": 380.0,
     "Release Tension": 0.0,
     "Sustain": 0.0,
