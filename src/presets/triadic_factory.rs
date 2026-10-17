@@ -50,6 +50,9 @@ const C1_TWICE: f32 = 5.0;
 const C2: f32 = 6.0;
 const C2_TWICE: f32 = 7.0;
 const FM: f32 = 1.0;
+// Voice Mode values (`params.rs`'s `VoiceMode`).
+const MONO: f32 = 1.0;
+const LEGATO: f32 = 2.0;
 
 struct Preset {
     name: &'static str,
@@ -135,7 +138,8 @@ const PRESETS: &[Preset] = &[
         name: "Sub Bass",
         category: "Bass",
         comment: "A sine an octave down with a little triangle for definition on small \
-                  speakers. One voice.",
+                  speakers. Legato: one voice, notes played over a held one slide there in \
+                  70 ms; a detached note starts on its pitch.",
         set: &[
             ("Osc 1 Waveform", SINE),
             ("Osc 1 Level", 0.62),
@@ -149,7 +153,8 @@ const PRESETS: &[Preset] = &[
             ("Release", 80.0),
             ("Filter Type", LP),
             ("Filter Cutoff", 700.0),
-            ("Voices", 1.0),
+            ("Voice Mode", LEGATO),
+            ("Glide", 70.0),
         ],
     },
     Preset {
@@ -492,6 +497,193 @@ const PRESETS: &[Preset] = &[
             ("LFO Pitch Depth", 10.0),
         ],
     },
+    Preset {
+        name: "Organic Piano",
+        category: "Keys",
+        comment: "A lightly skewed triangle with a two-voice saw stack for the strings' \
+                  beating, roughened by the Rössler generator at Freedom 8 % through a little \
+                  FM; the hammer is a low-pass that starts two and a half octaves up and \
+                  settles in 300 ms, and the note dies away without sustain.",
+        set: &[
+            ("Osc 1 Waveform", ROSSLER),
+            ("Osc 1 Level", 0.04),
+            ("Osc 1 Freedom", 0.08),
+            ("Osc 2 Waveform", TRIANGLE),
+            ("Osc 2 Level", 0.42),
+            ("Osc 2 Freedom", 0.25),
+            ("Osc 3 Waveform", SAW),
+            ("Osc 3 Level", 0.13),
+            ("Osc 3 Unison Voices", 2.0),
+            ("Osc 3 Unison Detune", 6.0),
+            ("Osc 3 Unison Width", 40.0),
+            ("Mod Osc 1 -> Osc 2 Type", FM),
+            ("Mod Osc 1 -> Osc 2 Amount", 0.04),
+            ("Attack", 1.0),
+            ("Decay", 2600.0),
+            ("Decay Tension", -0.55),
+            ("Sustain", 0.0),
+            ("Release", 380.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 1500.0),
+            ("Filter Resonance", 8.0),
+            ("Filter Keytrack", 70.0),
+            ("Filter Fade In Time", 300.0),
+            ("Filter Fade In Semitones", 30.0),
+        ],
+    },
+    Preset {
+        name: "Wooden Cello",
+        category: "Strings",
+        comment: "A saw skewed toward a pulse and a block an octave down, bowed: the attack \
+                  takes 140 ms, the C1 comb at a low Resonance gives the wooden body, a dark \
+                  low-pass and a Duffing generator at Freedom 5 % for the bow's grit, and a \
+                  slow, narrow vibrato.",
+        set: &[
+            ("Osc 1 Waveform", SAW),
+            ("Osc 1 Level", 0.4),
+            ("Osc 1 Freedom", 0.2),
+            ("Osc 2 Waveform", DUFFING),
+            ("Osc 2 Level", 0.06),
+            ("Osc 2 Freedom", 0.05),
+            ("Osc 3 Waveform", BLOCK),
+            ("Osc 3 Level", 0.15),
+            ("Osc 3 Coarse", -12.0),
+            ("Attack", 140.0),
+            ("Attack Tension", -0.3),
+            ("Decay", 600.0),
+            ("Sustain", 0.85),
+            ("Release", 320.0),
+            ("Filter Type", C1),
+            ("Filter Resonance", 30.0),
+            ("Filter Mix", 60.0),
+            ("Filter Cutoff", 1300.0),
+            ("Filter Keytrack", 45.0),
+            ("Filter Fade In Time", 180.0),
+            ("Filter Fade In Semitones", -24.0),
+            ("LFO Rate", 4.8),
+            ("LFO Pitch Depth", 9.0),
+        ],
+    },
+    Preset {
+        name: "Clear Clarinet",
+        category: "Wind",
+        comment: "A block wave (odd harmonics) through the C2 comb, which keeps the odd \
+                  harmonics clean, with pink noise for breath that the comb tunes to the \
+                  note; a gentle vibrato. Legato: one voice, slurred notes slide in 25 ms.",
+        set: &[
+            ("Osc 1 Waveform", BLOCK),
+            ("Osc 1 Level", 0.37),
+            ("Osc 2 Waveform", NOISE),
+            ("Osc 2 Level", 0.053),
+            ("Osc 2 Freedom", 0.5),
+            ("Osc 3 Waveform", SINE),
+            ("Osc 3 Level", 0.18),
+            ("Attack", 35.0),
+            ("Decay", 300.0),
+            ("Sustain", 0.9),
+            ("Release", 90.0),
+            ("Filter Type", C2),
+            ("Filter Resonance", 40.0),
+            ("Filter Mix", 70.0),
+            ("Filter Cutoff", 3200.0),
+            ("Filter Keytrack", 50.0),
+            ("LFO Rate", 4.6),
+            ("LFO Pitch Depth", 6.0),
+            ("Voice Mode", LEGATO),
+            ("Glide", 25.0),
+        ],
+    },
+    Preset {
+        name: "Theremin",
+        category: "Lead",
+        comment: "Nearly a sine, a soft octave above it, one voice that always glides \
+                  (Mono, 180 ms) with a wide, quick vibrato: play it slowly, and slide.",
+        set: &[
+            ("Osc 1 Waveform", SINE),
+            ("Osc 1 Level", 0.6),
+            ("Osc 3 Waveform", TRIANGLE),
+            ("Osc 3 Level", 0.06),
+            ("Osc 3 Coarse", 12.0),
+            ("Attack", 90.0),
+            ("Decay", 300.0),
+            ("Sustain", 1.0),
+            ("Release", 450.0),
+            ("LFO Rate", 5.6),
+            ("LFO Pitch Depth", 28.0),
+            ("Voice Mode", MONO),
+            ("Glide", 180.0),
+        ],
+    },
+    Preset {
+        name: "Spooky Strings",
+        category: "Pad",
+        comment: "A seven-voice saw stack wide apart and a skewed triangle a fifth up, the \
+                  Lorenz generator at Freedom 12 % whispering underneath; the low-pass \
+                  opens from two octaves down over two seconds, and a slow LFO sways the \
+                  filter and the level.",
+        set: &[
+            ("Osc 1 Waveform", LORENZ),
+            ("Osc 1 Level", 0.1),
+            ("Osc 1 Freedom", 0.12),
+            ("Osc 2 Waveform", TRIANGLE),
+            ("Osc 2 Level", 0.12),
+            ("Osc 2 Coarse", 7.0),
+            ("Osc 2 Fine", -14.0),
+            ("Osc 2 Freedom", 0.4),
+            ("Osc 3 Waveform", SAW),
+            ("Osc 3 Level", 0.3),
+            ("Osc 3 Unison Voices", 7.0),
+            ("Osc 3 Unison Detune", 38.0),
+            ("Osc 3 Unison Width", 100.0),
+            ("Attack", 1600.0),
+            ("Decay", 2000.0),
+            ("Sustain", 0.85),
+            ("Release", 2600.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 1500.0),
+            ("Filter Resonance", 30.0),
+            ("Filter Keytrack", 30.0),
+            ("Filter Fade In Time", 2000.0),
+            ("Filter Fade In Semitones", -24.0),
+            ("Filter Fade Out Time", 2600.0),
+            ("Filter Fade Out Semitones", -18.0),
+            ("LFO Rate", 0.13),
+            ("LFO Filter Depth", 22.0),
+            ("LFO Amp Depth", 12.0),
+        ],
+    },
+    Preset {
+        name: "808 Glide",
+        category: "Bass",
+        comment: "A sine an octave down with a skewed triangle under it for a \
+                  saturated body, a thump at the start from a low-pass that closes from \
+                  two octaves up in 70 ms, and a long decay. Legato, 90 ms: play a note \
+                  over a held one and it slides there; the synth has no pitch envelope, \
+                  so a drop is played as a slide.",
+        set: &[
+            ("Osc 1 Waveform", SINE),
+            ("Osc 1 Level", 0.78),
+            ("Osc 1 Coarse", -12.0),
+            ("Osc 2 Waveform", TRIANGLE),
+            ("Osc 2 Level", 0.135),
+            ("Osc 2 Coarse", -12.0),
+            ("Osc 2 Freedom", 0.45),
+            ("Mod Osc 1 -> Osc 2 Type", FM),
+            ("Mod Osc 1 -> Osc 2 Amount", 0.08),
+            ("Attack", 1.0),
+            ("Decay", 1800.0),
+            ("Decay Tension", -0.4),
+            ("Sustain", 0.35),
+            ("Release", 250.0),
+            ("Filter Type", LP),
+            ("Filter Cutoff", 380.0),
+            ("Filter Keytrack", 50.0),
+            ("Filter Fade In Time", 70.0),
+            ("Filter Fade In Semitones", 24.0),
+            ("Voice Mode", LEGATO),
+            ("Glide", 90.0),
+        ],
+    },
 ];
 
 /// The bundled Triadic Synth, loaded and activated, with its controls.
@@ -697,7 +889,7 @@ fn the_factory_init_is_the_plugin_s_defaults() {
 #[test]
 fn triadic_factory_presets_render_at_sane_levels() {
     let files = factory_files();
-    assert!(files.len() >= 14, "{files:?}");
+    assert!(files.len() >= 23, "{files:?}");
     let (_synth, controls) = synth();
     let init = factory_dir().join(format!("Init.{}", presets::preset_extension(ID)));
     let init_level = level(&render_file(&init));

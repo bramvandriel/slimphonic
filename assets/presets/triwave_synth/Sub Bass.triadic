@@ -3,7 +3,7 @@
   "plugin_id": "com.slimphonic.triwave_synth",
   "author": "Slimphonic",
   "category": "Bass",
-  "comment": "A sine an octave down with a little triangle for definition on small speakers. One voice.",
+  "comment": "A sine an octave down with a little triangle for definition on small speakers. Legato: one voice, notes played over a held one slide there in 70 ms; a detached note starts on its pitch.",
   "params": {
     "Attack": 3.0,
     "Attack Tension": 0.0,
@@ -18,7 +18,7 @@
     "Filter Mix": 100.0,
     "Filter Resonance": 0.0,
     "Filter Type": 1.0,
-    "Glide": 0.0,
+    "Glide": 70.0,
     "Hold": 0.0,
     "LFO Amp Depth": 0.0,
     "LFO Filter Depth": 0.0,
@@ -54,7 +54,7 @@
     "Release": 80.0,
     "Release Tension": 0.0,
     "Sustain": 0.9,
-    "Voice Mode": 0.0,
-    "Voices": 1.0
+    "Voice Mode": 2.0,
+    "Voices": 16.0
   }
 }

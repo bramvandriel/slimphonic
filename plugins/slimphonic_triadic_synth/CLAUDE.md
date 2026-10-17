@@ -158,4 +158,9 @@ Preset management"). The design, from its record (plan A and later):
   grow when the Output pane's content (now with the pills row) needs
   more than three of them give it, so the two columns end level
   (`output_shortfall`, measured once with the layout).
-  `glide_tests.rs` holds the proofs.
+  `glide_tests.rs` holds the proofs. Factory presets added with it (by
+  parameter name in `src/presets/triadic_factory.rs`, nobody's ears yet):
+  Organic Piano, Wooden Cello, Clear Clarinet (Legato), Theremin (Mono,
+  always gliding), Spooky Strings and 808 Glide (Legato; the synth has no
+  pitch envelope, so its drop is a slide), and Sub Bass became Legato
+  with a 70 ms glide.
