@@ -2590,8 +2590,8 @@ mod track_id_tests {
     }
 
     /// A hand-edited file's impossible heights are put right and reported
-    /// through the load's warnings: a folded track that isn't a Group, a
-    /// height to return to on a track no folded Group holds, and a
+    /// through the load's warnings: a folded track holding nothing, a
+    /// height to return to on a track no folded track holds, and a
     /// multiple out of range. An Expanded Automation track is valid.
     #[test]
     fn invalid_heights_in_a_hand_edited_project_are_reported_and_repaired() {
@@ -2611,6 +2611,8 @@ mod track_id_tests {
                 pos(&file, "Drums volume"),
             );
             file.tracks[auto].height.state = project::HeightStateData::Expanded;
+            // Verb holds nothing; Drums, holding its linked track, may fold.
+            file.tracks[verb].folded = true;
             file.tracks[drums].folded = true;
             file.tracks[verb].height_before_fold = Some(file.tracks[verb].height);
             file.tracks[verb].height = project::TrackHeightData {
@@ -2623,15 +2625,16 @@ mod track_id_tests {
             reloaded.open_project(dir.clone()).expect("opens anyway");
             let msg = reloaded.status_message.clone().unwrap_or_default();
             assert!(msg.starts_with("Project loaded with issues"), "{msg}");
-            assert!(msg.contains("only a Group folds"), "{msg}");
-            assert!(msg.contains("no folded Group holds it"), "{msg}");
+            assert!(msg.contains("holds no tracks to fold"), "{msg}");
+            assert!(msg.contains("no folded track holds it"), "{msg}");
             assert!(msg.contains("multiple"), "{msg}");
             assert!(!msg.contains("Drums volume"), "{msg}");
             assert_eq!(
                 by_name(&reloaded, "Drums volume").height.state,
                 HeightState::Expanded
             );
-            assert!(!by_name(&reloaded, "Drums").folded);
+            assert!(!by_name(&reloaded, "Verb").folded);
+            assert!(by_name(&reloaded, "Drums").folded);
             let verb = by_name(&reloaded, "Verb");
             assert_eq!(verb.height_before_fold, None);
             assert_eq!(verb.height.state, HeightState::Expanded);

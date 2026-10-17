@@ -717,7 +717,7 @@ fn folding_a_group_stores_its_members_heights_one_undo_step_each() {
     set_state(&mut app, ids[1], Expanded);
     set_state(&mut app, ids[3], Expanded);
     let before: Vec<HeightState> = drawn(&mut app);
-    assert!(app.toggle_group_fold(g));
+    assert!(app.toggle_fold(g));
     assert!(track(&app, g).folded);
     assert_eq!(app.app_undo_stack.len(), 1);
     assert_eq!(state(&app, ids[1]), Collapsed);
@@ -730,7 +730,7 @@ fn folding_a_group_stores_its_members_heights_one_undo_step_each() {
         drawn(&mut app),
         vec![Standard, Standard, Collapsed, Collapsed, Expanded]
     );
-    assert!(app.toggle_group_fold(g));
+    assert!(app.toggle_fold(g));
     assert_eq!(app.app_undo_stack.len(), 2);
     assert_eq!(drawn(&mut app), before);
     assert!(app.tracks.iter().all(|t| t.height_before_fold.is_none()));
@@ -745,11 +745,11 @@ fn folding_a_group_stores_its_members_heights_one_undo_step_each() {
     let empty_idx = app.add_group_track();
     let empty = app.tracks[empty_idx].id;
     app.app_undo_stack.clear();
-    assert!(!app.toggle_group_fold(empty));
+    assert!(!app.toggle_fold(empty));
     assert!(!track(&app, empty).folded);
     assert!(app.app_undo_stack.is_empty());
-    // Nor does anything that isn't a Group.
-    assert!(!app.toggle_group_fold(ids[0]));
+    // Nor does a track holding nothing.
+    assert!(!app.toggle_fold(ids[0]));
 }
 
 /// A track dragged out of a folded Group takes its own height back; one
@@ -762,7 +762,7 @@ fn a_drop_out_of_a_folded_group_unfolds_the_track_and_one_into_it_folds() {
     let g = group(&mut app, &[ids[1], ids[2]]);
     set_state(&mut app, ids[1], Expanded);
     set_state(&mut app, ids[4], Expanded);
-    assert!(app.toggle_group_fold(g));
+    assert!(app.toggle_fold(g));
     app.app_undo_stack.clear();
     // Out, to the top level below the Group.
     let slot = DropSlot::At {
@@ -786,7 +786,7 @@ fn a_drop_out_of_a_folded_group_unfolds_the_track_and_one_into_it_folds() {
     assert_eq!(drawn(&mut app)[row], Collapsed);
     assert_eq!(app.app_undo_stack.len(), 2);
     // Unfolding gives it its height back.
-    assert!(app.toggle_group_fold(g));
+    assert!(app.toggle_fold(g));
     assert_eq!(state(&app, ids[4]), Expanded);
     app.undo();
     app.undo();
@@ -826,17 +826,69 @@ fn a_linked_automation_track_collapses_and_folds_with_its_parent() {
         (Standard, Standard)
     );
     // Folding the Group folds both away; unfolding brings both back.
-    assert!(app.toggle_group_fold(g));
+    assert!(app.toggle_fold(g));
     let d = drawn(&mut app);
     assert_eq!(
         (d[row(&app, ids[0])], d[row(&app, auto)]),
         (Collapsed, Collapsed)
     );
-    assert!(app.toggle_group_fold(g));
+    assert!(app.toggle_fold(g));
     let d = drawn(&mut app);
     assert_eq!(
         (d[row(&app, ids[0])], d[row(&app, auto)]),
         (Standard, Standard)
+    );
+}
+
+/// A track folds its Linked Automation Tracks the way a Group folds its
+/// members: they draw Collapsed (the track itself unchanged), one undo
+/// step per fold; a +/- on a folded-away linked track doesn't step its
+/// parent; deleting the last linked track unfolds the parent, so the
+/// next one added shows. A Bus folds its own the same way.
+#[test]
+fn a_track_folds_its_linked_automation_tracks() {
+    use HeightState::*;
+    let (mut app, ids) = app_with(3);
+    let a1 = app.add_automation_for(ids[0]).unwrap();
+    let a2 = app.add_automation_for(ids[0]).unwrap();
+    let row = |app: &SlimphonicApp, id: u64| app.tracks.iter().position(|t| t.id == id).unwrap();
+    app.app_undo_stack.clear();
+    let before = drawn(&mut app);
+
+    assert!(!app.toggle_fold(ids[2]), "nothing linked: nothing to fold");
+    assert!(app.app_undo_stack.is_empty());
+
+    assert!(app.toggle_fold(ids[0]));
+    assert_eq!(app.app_undo_stack.len(), 1);
+    let d = drawn(&mut app);
+    assert_eq!(
+        (d[row(&app, ids[0])], d[row(&app, a1)], d[row(&app, a2)]),
+        (Standard, Collapsed, Collapsed)
+    );
+    // The folded-away linked track's + steps nothing (it would step its parent).
+    app.selection = Selection::single(a1);
+    assert!(!app.step_track_heights(&[a1], a1, HeightStep::Larger));
+    assert_eq!(state(&app, ids[0]), Standard);
+
+    app.undo();
+    assert!(!track(&app, ids[0]).folded);
+    assert_eq!(drawn(&mut app), before);
+    app.redo();
+    assert!(track(&app, ids[0]).folded);
+
+    // A Bus folds its own Linked Automation Track too.
+    let b = app.add_automation_for(ids[1]).unwrap();
+    assert!(app.toggle_fold(ids[1]));
+    assert_eq!(drawn(&mut app)[row(&app, b)], Collapsed);
+
+    // Deleting every linked track leaves nothing folded away.
+    app.delete_tracks(&[a1, a2], false);
+    assert!(!track(&app, ids[0]).folded, "holds nothing, so unfolded");
+    let a3 = app.add_automation_for(ids[0]).unwrap();
+    assert_eq!(
+        drawn(&mut app)[row(&app, a3)],
+        Standard,
+        "the new one shows"
     );
 }
 
@@ -885,7 +937,7 @@ fn ctrl_0_resets_every_height_and_unfolds_as_one_undo_step() {
     let (mut app, ids) = app_with(5);
     let g = group(&mut app, &[ids[1], ids[2]]);
     set_state(&mut app, ids[1], Expanded);
-    assert!(app.toggle_group_fold(g));
+    assert!(app.toggle_fold(g));
     set_state(&mut app, ids[0], Collapsed);
     set_state(&mut app, ids[3], Expanded);
     set_state(&mut app, g, Expanded);
@@ -918,7 +970,7 @@ fn ctrl_0_resets_every_height_and_unfolds_as_one_undo_step() {
 fn a_folded_group_that_loses_its_only_member_unfolds() {
     let (mut app, ids) = app_with(3);
     let g = group(&mut app, &[ids[1]]);
-    assert!(app.toggle_group_fold(g));
+    assert!(app.toggle_fold(g));
     assert!(app.tracks.iter().find(|t| t.id == g).unwrap().folded);
     let slot = DropSlot::At {
         parent: None,

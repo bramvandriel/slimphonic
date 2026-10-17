@@ -906,7 +906,10 @@ Letters are chronological. **Done** (`plans/done/`):
   Collapsed (`track_layout::fold_changes`, also run on every hierarchy
   edit, so a track dropped in or out folds or unfolds); Ctrl+0 unfolds
   everything and puts every track at Standard. All of it saved and
-  undoable, one step per action.
+  undoable, one step per action. Later (2026-10-17, Bram): a track holding
+  Linked Automation Tracks folds them with the same triangle and the same
+  `folded` flag (`toggle_fold`); a folded track left holding nothing
+  unfolds, deletions included.
 - **20261013. Format-neutral plumbing, then LV2** (`plans/20261013.Lv2Host.md`
   plus its binding adversarial review) — chapter 1, making a new plugin
   format cheap: E9, then F1 (one format registry: `PluginKey`, scan roots,

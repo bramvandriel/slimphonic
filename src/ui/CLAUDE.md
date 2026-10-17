@@ -118,7 +118,11 @@ conversation, not ad hoc descriptions like "the left panel":
   when a member is selected and it is not itself; the Mixer no longer
   tints rows by selection. A Group is coloured by its name like every
   other kind (swatches override), and its disclosure triangle shows only
-  while it holds tracks. A selected row shows two small round buttons
+  while it holds tracks. An Instrument, Samples or Bus track holding
+  Linked Automation Tracks has the same triangle (`draw_fold_control`, at
+  the Group's x, left of any input knobs; the folded count only where no
+  knobs sit) and folds them the same way (`toggle_fold`, one undo step,
+  saved). A selected row shows two small round buttons
   (`widgets::round_step_button`), + above -, that step the selection's
   height; Collapsed is the ordinary row drawn 3 px high (background,
   bars, lane with its scale, clips as slivers; no knobs, pill or

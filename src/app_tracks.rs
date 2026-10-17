@@ -227,15 +227,15 @@ impl SlimphonicApp {
 
     /// Brings every track's own height in line with the folds
     /// (`track_layout::fold_changes`): after a fold or unfold, and after
-    /// any edit that moves tracks into or out of a Group. No undo step of
-    /// its own.
+    /// any edit that moves tracks into or out of a Group or adds or removes
+    /// a Linked Automation Track. No undo step of its own.
     pub(crate) fn sync_fold_heights(&mut self) {
-        // A Group left with no members has nothing to fold: unfold it, or
-        // the next track dropped in would vanish into it.
+        // A track left holding nothing has nothing to fold: unfold it, or
+        // the next track dropped in (or linked) would vanish into it.
         let emptied: Vec<u64> = self
             .tracks
             .iter()
-            .filter(|t| t.kind == TrackKind::Group && t.folded)
+            .filter(|t| t.folded)
             .map(|t| t.id)
             .filter(|&id| crate::track_layout::fold_member_count(&self.tracks, id) == 0)
             .collect();
@@ -250,15 +250,12 @@ impl SlimphonicApp {
         }
     }
 
-    /// Group `id`'s disclosure triangle (plan 2.1, default 7): folds or
-    /// unfolds it, one undo step. A Group with nothing to fold away
-    /// doesn't change. Returns whether it did.
-    pub(crate) fn toggle_group_fold(&mut self, id: u64) -> bool {
-        let Some(idx) = self
-            .tracks
-            .iter()
-            .position(|t| t.id == id && t.kind == TrackKind::Group)
-        else {
+    /// Track `id`'s disclosure triangle (plan 2.1, default 7): folds or
+    /// unfolds it, one undo step. A Group folds its members, any other
+    /// track its Linked Automation Tracks. A track with nothing to fold
+    /// away doesn't change. Returns whether it did.
+    pub(crate) fn toggle_fold(&mut self, id: u64) -> bool {
+        let Some(idx) = self.tracks.iter().position(|t| t.id == id) else {
             return false;
         };
         if crate::track_layout::fold_member_count(&self.tracks, id) == 0 {
@@ -271,7 +268,7 @@ impl SlimphonicApp {
         true
     }
 
-    /// Ctrl+0 (plan 2.5): every Group unfolds and every track goes to
+    /// Ctrl+0 (plan 2.5): every folded track unfolds and every track goes to
     /// Standard, one undo step; nothing (no undo step) when that is
     /// already so. Returns whether anything changed.
     pub(crate) fn reset_track_heights(&mut self) -> bool {

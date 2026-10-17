@@ -52,9 +52,10 @@ impl Default for TrackHeight {
 /// What the layout needs to know about one track beyond its hierarchy.
 pub(crate) trait LayoutNode: HierarchyNode {
     fn height(&self) -> TrackHeight;
-    /// Whether this track, a Group, is folded: its descendants collapse.
+    /// Whether this track is folded: its descendants (a Group's members, a
+    /// track's Linked Automation Tracks) collapse.
     fn folded(&self) -> bool;
-    /// The height a folded Group's member goes back to on unfold.
+    /// The height a folded track's descendant goes back to on unfold.
     fn height_before_fold(&self) -> Option<TrackHeight>;
 }
 
@@ -171,8 +172,9 @@ fn height_owner<T: LayoutNode>(nodes: &[T], id: u64) -> Option<u64> {
     Some(nodes[height_source(nodes, index)].node_id())
 }
 
-/// Whether a folded Group holds `id`, which then draws Collapsed whatever
-/// its own state.
+/// Whether a folded track holds `id` (a folded Group, or the folded track
+/// a Linked Automation Track belongs to), which then draws Collapsed
+/// whatever its own state.
 fn folded_away<T: LayoutNode>(nodes: &[T], id: u64) -> bool {
     track_hierarchy::ancestors(nodes, id)
         .iter()
@@ -181,7 +183,7 @@ fn folded_away<T: LayoutNode>(nodes: &[T], id: u64) -> bool {
 
 /// The state `nodes[index]` is drawn in: its own, or its parent's when it
 /// is a Linked Automation Track (plan 2.5: it follows its parent); and
-/// Collapsed when a folded Group holds it (unless Hidden). Every kind
+/// Collapsed when a folded track holds it (unless Hidden). Every kind
 /// takes every state.
 pub(crate) fn effective_state<T: LayoutNode>(nodes: &[T], index: usize) -> HeightState {
     let state = nodes[height_source(nodes, index)].height().state;
@@ -343,7 +345,12 @@ pub(crate) fn height_press<T: LayoutNode>(
         std::slice::from_ref(&pressed)
     };
     let mut owners: Vec<u64> = Vec::new();
+    // A folded-away track is skipped before it names its owner: a Linked
+    // Automation Track folded under its parent must not step the parent.
     for id in track_hierarchy::close_over_subtrees(nodes, roots) {
+        if folded_away(nodes, id) {
+            continue;
+        }
         if let Some(owner) = height_owner(nodes, id) {
             if !owners.contains(&owner) {
                 owners.push(owner);
@@ -370,8 +377,9 @@ pub(crate) struct FoldChange {
 
 /// What brings every track's own height in line with the folds (plan 2.1,
 /// default 7), after a Group folds or unfolds or tracks move in or out of
-/// one: a track a folded Group newly holds stores its height and goes
-/// Collapsed; one no folded Group holds any more takes its stored height
+/// one: a track a folded track (a Group, or a Linked Automation Track's
+/// parent) newly holds stores its height and goes Collapsed; one no
+/// folded track holds any more takes its stored height
 /// back. A track already holding a stored height keeps it, so folding an
 /// outer Group over a folded inner one, then unfolding the outer, leaves
 /// the inner one's members as they were. A Hidden track is left alone
@@ -401,9 +409,10 @@ pub(crate) fn fold_changes<T: LayoutNode>(nodes: &[T]) -> Vec<FoldChange> {
         .collect()
 }
 
-/// How many of Group `id`'s tracks its fold hides away: every descendant
-/// that isn't Hidden. The count a folded header shows, and whether its
-/// fold control does anything at all.
+/// How many of track `id`'s tracks its fold hides away: every descendant
+/// (a Group's members, a track's Linked Automation Tracks) that isn't
+/// Hidden. The count a folded header shows, and whether its fold control
+/// does anything at all.
 pub(crate) fn fold_member_count<T: LayoutNode>(nodes: &[T], id: u64) -> usize {
     track_hierarchy::subtree(nodes, id)
         .into_iter()
@@ -417,7 +426,7 @@ pub(crate) fn fold_member_count<T: LayoutNode>(nodes: &[T], id: u64) -> usize {
         .count()
 }
 
-/// Whether Ctrl+0 (plan 2.5) changes anything: some Group is folded or
+/// Whether Ctrl+0 (plan 2.5) changes anything: some track is folded or
 /// some row is drawn other than Standard.
 pub(crate) fn differs_from_all_standard<T: LayoutNode>(nodes: &[T]) -> bool {
     nodes.iter().any(|n| n.folded())
@@ -425,8 +434,8 @@ pub(crate) fn differs_from_all_standard<T: LayoutNode>(nodes: &[T]) -> bool {
 }
 
 /// Puts a loaded project's height choices right (a hand-edited file),
-/// once its hierarchy is settled: `folded` on anything but a Group is
-/// dropped, and so is a height to return to on a track no folded Group
+/// once its hierarchy is settled: `folded` on a track holding no tracks is
+/// dropped, and so is a height to return to on a track no folded track
 /// holds; an expanded multiple outside the config's range is clamped.
 /// Every kind takes every state, so no state itself is wrong. Returns one
 /// line per fix, for the load's warnings.
@@ -435,11 +444,15 @@ pub(crate) fn repair_heights(
     config: &TrackLayoutConfig,
 ) -> Vec<String> {
     let mut report = Vec::new();
-    for track in tracks.iter_mut() {
-        if track.folded && track.kind != crate::TrackKind::Group {
+    let empty: Vec<bool> = tracks
+        .iter()
+        .map(|t| fold_member_count(tracks, t.id) == 0)
+        .collect();
+    for (track, empty) in tracks.iter_mut().zip(empty) {
+        if track.folded && empty {
             track.folded = false;
             report.push(format!(
-                "track \"{}\" was folded, but only a Group folds; unfolded",
+                "track \"{}\" was folded, but holds no tracks to fold; unfolded",
                 track.name
             ));
         }
@@ -449,7 +462,7 @@ pub(crate) fn repair_heights(
         if track.height_before_fold.is_some() && !held {
             track.height_before_fold = None;
             report.push(format!(
-                "track \"{}\" had a height to return to on unfold, but no folded Group holds it; dropped",
+                "track \"{}\" had a height to return to on unfold, but no folded track holds it; dropped",
                 track.name
             ));
         }

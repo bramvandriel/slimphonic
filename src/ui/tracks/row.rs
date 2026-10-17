@@ -291,20 +291,43 @@ pub(super) fn draw_row_header(
     if track.kind == crate::TrackKind::Group {
         // A Group is always top level and has no input knobs: the whole
         // strip left of its name is free.
-        draw_fold_control(ui, track, gutter.union(column), row);
+        draw_fold_control(ui, track, gutter.left(), gutter.union(column), true, row);
+    } else if track.kind.links_children() {
+        // Its Linked Automation Tracks fold the same way. The triangle sits
+        // at the Group's x, right of the one indentation bar such a track
+        // has inside a Group; the knobs' column holds the folded count
+        // only when it has no knobs.
+        let left = gutter.left() + FOLD_TRIANGLE_X - FOLD_TRIANGLE_HALF - 1.0;
+        let strip = egui::Rect::from_x_y_ranges(left..=gutter.right(), gutter.y_range());
+        let area = if track.shows_input_knobs() {
+            strip
+        } else {
+            strip.union(column)
+        };
+        let show_count = !track.shows_input_knobs();
+        draw_fold_control(ui, track, gutter.left(), area, show_count, row);
     }
 
     draw_name_button(ui, i, track, row);
     draw_mute_solo(ui, i, track, row);
 }
 
-/// A Group header's disclosure triangle in `area`, the strip left of its
-/// name (plan 2.1, default 7): pointing down while open, right while
-/// folded with the count of tracks folded away beside it. A click folds
-/// or unfolds (`SlimphonicApp::toggle_group_fold`); a drag from it is
-/// still the row's. A Group holding nothing shows nothing (the strip
-/// stays, so the name doesn't move) and takes no click.
-fn draw_fold_control(ui: &mut egui::Ui, track: &Track, area: egui::Rect, row: &mut RowCtx<'_>) {
+/// A header's disclosure triangle in `area`, the strip left of its name
+/// (plan 2.1, default 7): a Group's, folding its members, or a track's
+/// with Linked Automation Tracks, folding those. Pointing down while open,
+/// right while folded with the count of tracks folded away beside it
+/// (when `show_count`: not over a track's input knobs). A click folds or
+/// unfolds (`SlimphonicApp::toggle_fold`); a drag from it is still the
+/// row's. A track holding nothing shows nothing (the strip stays, so the
+/// name doesn't move) and takes no click.
+fn draw_fold_control(
+    ui: &mut egui::Ui,
+    track: &Track,
+    header_left: f32,
+    area: egui::Rect,
+    show_count: bool,
+    row: &mut RowCtx<'_>,
+) {
     let members = row.fold_members.get(&track.id).copied().unwrap_or(0);
     #[cfg(test)]
     ui.ctx().data_mut(|d| {
@@ -316,18 +339,22 @@ fn draw_fold_control(ui: &mut egui::Ui, track: &Track, area: egui::Rect, row: &m
     if !fold_control_shown(members) {
         return;
     }
-    let centre = egui::pos2(area.left() + FOLD_TRIANGLE_X, area.center().y);
+    // The Group's x for every kind: `area` may start right of the header's edge.
+    let centre = egui::pos2(header_left + FOLD_TRIANGLE_X, area.center().y);
     let response = ui
         .interact(
             area,
             egui::Id::new(("fold_control", track.id)),
             egui::Sense::click(),
         )
-        .on_hover_text(if track.folded {
-            "Unfold: show the group's tracks"
-        } else {
-            "Fold: collapse the group's tracks to lines"
-        });
+        .on_hover_text(
+            match (track.folded, track.kind == crate::TrackKind::Group) {
+                (true, true) => "Unfold: show the group's tracks",
+                (false, true) => "Fold: collapse the group's tracks to lines",
+                (true, false) => "Unfold: show the automation tracks",
+                (false, false) => "Fold: collapse the automation tracks to lines",
+            },
+        );
     if response.clicked() {
         row.actions.toggle_fold = Some(track.id);
     }
@@ -345,7 +372,7 @@ fn draw_fold_control(ui: &mut egui::Ui, track: &Track, area: egui::Rect, row: &m
         colour,
         egui::Stroke::NONE,
     ));
-    if track.folded {
+    if track.folded && show_count {
         painter.text(
             centre + egui::vec2(FOLD_COUNT_GAP, 0.0),
             egui::Align2::LEFT_CENTER,

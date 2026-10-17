@@ -209,8 +209,9 @@ fn height_button_tooltip(step: HeightStep, state: HeightState) -> &'static str {
     }
 }
 
-/// A Group header's fold triangle (plan 2.1, default 7), in the free space
-/// left of its name: its centre's offset from the row's left edge, and
+/// A header's fold triangle (plan 2.1, default 7; a Group's, or a track's
+/// with Linked Automation Tracks), in the free space left of its name (or
+/// of its input knobs): its centre's offset from the row's left edge, and
 /// half its size (it points right folded, down open).
 const FOLD_TRIANGLE_X: f32 = 10.0;
 const FOLD_TRIANGLE_HALF: f32 = 4.0;
@@ -2445,7 +2446,8 @@ impl SlimphonicApp {
             let fold_members: std::collections::HashMap<u64, usize> = self
                 .tracks
                 .iter()
-                .filter(|t| t.kind == crate::TrackKind::Group)
+                // A Group's members, another track's Linked Automation Tracks.
+                .filter(|t| t.kind == crate::TrackKind::Group || t.kind.links_children())
                 .map(|t| {
                     (
                         t.id,
@@ -6929,7 +6931,10 @@ mod central_panel_smoke_tests {
         let ctx = crate::fonts::context();
         let open = layout_at(&mut app, &ctx, 1200.0);
         for &id in &ids {
-            assert!(fold_control(&ctx, id).is_none(), "track {id}: no triangle");
+            assert!(
+                fold_control(&ctx, id).is_none_or(|(_, members, _)| members == 0),
+                "track {id}: no triangle"
+            );
         }
         let (area, members, folded) = fold_control(&ctx, g).expect("on the Group header");
         assert_eq!((members, folded), (2, false));
@@ -6978,6 +6983,87 @@ mod central_panel_smoke_tests {
         let reopened = layout_at(&mut app, &ctx, 1200.0);
         assert_eq!(reopened.rows, open.rows);
         assert!(texts_in(&mut app, &ctx, area).is_empty());
+    }
+
+    /// A track with Linked Automation Tracks has the Group's fold triangle,
+    /// left of its input knobs: a click folds them to lines (the track's own
+    /// row unchanged) and another unfolds them, one undo step each. A track
+    /// without any shows none and its gutter folds nothing.
+    #[test]
+    fn the_fold_triangle_folds_a_tracks_linked_automation() {
+        let (mut app, _, _) = empty_instruments(2);
+        let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+        let auto = app.add_automation_for(ids[0]).unwrap();
+        let auto_row = app.tracks.iter().position(|t| t.id == auto).unwrap();
+        let plain_row = app.tracks.iter().position(|t| t.id == ids[1]).unwrap();
+        app.selection = crate::Selection::None;
+        app.app_undo_stack.clear();
+        app.refresh_track_layout();
+        let ctx = crate::fonts::context();
+        let open = layout_at(&mut app, &ctx, 1200.0);
+
+        let (plain_area, members, _) = fold_control(&ctx, ids[1]).expect("probed");
+        assert!(
+            !row::fold_control_shown(members),
+            "no linked track: no triangle"
+        );
+        click_with(
+            &mut app,
+            &ctx,
+            plain_area.center(),
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.tracks[plain_row].folded, "the click folds nothing");
+
+        let (area, members, folded) = fold_control(&ctx, ids[0]).expect("the triangle");
+        assert_eq!((members, folded), (1, false));
+        let header = open.rows[0].0;
+        assert!(header.contains_rect(area));
+        let knobs: Option<(egui::Rect, egui::Rect)> =
+            ctx.data(|d| d.get_temp(egui::Id::new(("input_knob_rects", ids[0]))));
+        let (pan, _) = knobs.expect("an Instrument has input knobs");
+        assert!(area.right() <= pan.left(), "left of the input knobs");
+
+        app.app_undo_stack.clear();
+        click_with(
+            &mut app,
+            &ctx,
+            area.center(),
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+        assert!(app.tracks[0].folded);
+        assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+        app.refresh_track_layout();
+        let collapsed = crate::settings::TrackLayoutConfig::DEFAULT.collapsed_height;
+        let folded_probe = layout_at(&mut app, &ctx, 1200.0);
+        assert_eq!(
+            folded_probe.rows[0].0, header,
+            "the track's own row is unchanged"
+        );
+        assert_eq!(folded_probe.rows[auto_row].0.height(), collapsed);
+        // The Mixer places its rows from the same layout.
+        assert_eq!(
+            app.track_layout.row(auto_row).unwrap().state,
+            crate::track_layout::HeightState::Collapsed
+        );
+        assert_eq!(
+            fold_control(&ctx, ids[0]).map(|c| (c.1, c.2)),
+            Some((1, true))
+        );
+
+        click_with(
+            &mut app,
+            &ctx,
+            area.center(),
+            egui::PointerButton::Primary,
+            egui::Modifiers::NONE,
+        );
+        assert!(!app.tracks[0].folded);
+        assert_eq!(app.app_undo_stack.len(), 2);
+        app.refresh_track_layout();
+        assert_eq!(layout_at(&mut app, &ctx, 1200.0).rows, open.rows);
     }
 
     /// An Instrument track holding a synth (row 0) above a Group of two

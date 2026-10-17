@@ -80,7 +80,8 @@ pub(super) struct TracksPaneActions {
     pub height_step: Option<(u64, crate::track_layout::HeightStep)>,
     /// A second click on this selected Collapsed track: back to Standard.
     pub expand_collapsed: Option<u64>,
-    /// A Group header's fold triangle clicked: fold or unfold it.
+    /// A header's fold triangle clicked (a Group, or a track with Linked
+    /// Automation Tracks): fold or unfold it.
     pub toggle_fold: Option<u64>,
 }
 
@@ -177,7 +178,7 @@ impl SlimphonicApp {
             self.step_track_heights(&[id], id, crate::track_layout::HeightStep::Larger);
         }
         if let Some(id) = toggle_fold {
-            self.toggle_group_fold(id);
+            self.toggle_fold(id);
         }
         self.apply_ruler_output(ruler, effective_snap);
         if let Some((idx, drop_lane_rect)) = drop_target {

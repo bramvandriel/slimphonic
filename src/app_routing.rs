@@ -424,6 +424,10 @@ impl SlimphonicApp {
                     app.remove_track(idx);
                 }
             }
+            // A folded track left holding nothing unfolds, so a track
+            // later dropped or linked into it doesn't vanish.
+            app.sync_fold_heights();
+            app.refresh_track_layout();
             if let Some(report) = report {
                 app.status_message = Some(reroute_message(report));
             }
