@@ -1772,8 +1772,8 @@ impl eframe::App for SlimphonicApp {
             ctx.request_repaint();
         }
 
-        // The focus track (or a focused Group's instruments) receives
-        // live MIDI input.
+        // The focus track's MIDI destination (itself, or a focused
+        // Group's instruments) receives live MIDI input.
         self.midi.set_active_tracks(self.live_input_targets());
 
         // Unsaved-changes indicator + window title, re-fingerprinted a few

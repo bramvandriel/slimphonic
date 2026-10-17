@@ -331,21 +331,21 @@ impl SlimphonicApp {
         self.tracks.iter().position(|t| t.id == id)
     }
 
+    /// The live-event handles of track `id`'s MIDI destination
+    /// (`track_hierarchy::midi_destination`): itself for an Instrument
+    /// track, every instrument below a Group (at most 16), none otherwise.
+    pub(crate) fn midi_destination_handles(&self, id: u64) -> Vec<Arc<crate::audio::TrackHandle>> {
+        crate::app_midi::destination_handles(&self.tracks, id)
+    }
+
     /// Where live notes go (a MIDI keyboard, the computer keyboard): the
-    /// focus track, or for a Group every Instrument track below it, as its
-    /// clips play (`track_hierarchy::instruments_below`).
+    /// focus track's MIDI destination, so only a track that takes MIDI
+    /// clips gets live notes, and a Group plays as its clips do.
     pub(crate) fn live_input_targets(&self) -> Vec<Arc<crate::audio::TrackHandle>> {
-        let Some(track) = self.focus_track_idx().and_then(|i| self.tracks.get(i)) else {
-            return Vec::new();
-        };
-        if track.kind != crate::TrackKind::Group {
-            return vec![track.track.clone()];
-        }
-        crate::track_hierarchy::instruments_below(&self.tracks, track.id)
-            .into_iter()
-            .filter_map(|id| self.tracks.iter().find(|t| t.id == id))
-            .map(|t| t.track.clone())
-            .collect()
+        self.selection
+            .focus()
+            .map(|id| self.midi_destination_handles(id))
+            .unwrap_or_default()
     }
 
     /// What a track-menu action on track `idx` applies to: the whole

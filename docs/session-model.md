@@ -247,6 +247,33 @@ inventing a third way to shape new state.
   rather than the audio thread ever touching GUI-side library/instance
   state directly.
 
+### The MIDI destination
+
+Whatever MIDI is aimed at a track goes to its **MIDI destination**,
+`track_hierarchy::midi_destination(nodes, id)`: an Instrument track
+itself, every Instrument track below a Group (top to bottom, at most
+`MAX_MIDI_DESTINATION`, 16), and nothing for any other kind. It is the one
+place a Group and an Instrument differ for MIDI; every MIDI site asks it
+and none checks `TrackKind::Group` itself:
+
+- clip playback (`publish_midi_notes`: each placing track's notes go to its
+  destination, in track order; a Group's own handle gets none),
+- live input (`live_input_targets`: the focus track's destination, so a
+  Bus, Samples or Recording track gets no live notes, and the MIDI
+  activity readout names notes after the first of them),
+- the clip audition and the piano roll's keys (`ClipPreview::handles`,
+  `step_held_piano_key`) and the track dropdown's "Group X (n
+  instruments)" label (`preview_target_label`),
+- clip-bound CC and pitch bend (`resolve_midi_automation`),
+- the piano roll's note names (its first destination instrument's) and lit
+  keys (`app_midi::lit_handles_for_clip`: the union of the destinations of
+  every track placing the clip, each handle once, so a Group's clip lights
+  from its instruments).
+
+`accepts_midi_clips` is `!midi_destination(..).is_empty()`, and
+`SlimphonicApp::midi_destination_handles(id)` (`app_midi::
+destination_handles`) gives the live-event handles.
+
 ## Automation
 
 Two independent binding mechanisms, deliberately never merged into one
@@ -387,7 +414,8 @@ state the plugin takes wins over `params`, a refused one is a warning.
   depth/children/subtree, `check_invariants`, `repair`, the subtree-aware
   block drag, and in `track_hierarchy/edits.rs` the drop slot under the
   pointer and the drop/group/ungroup edits worked out before anything changes;
-  `TrackKind::accepts_child` is the kind rule)
+  `TrackKind::accepts_child` is the kind rule; `midi_destination`, see "The
+  MIDI destination")
 - `track_selection.rs` (the multi-selection by id)
 - `routing_graph.rs` (the routing loop check, the reroute a deleted Bus leaves
   behind, and the routes a Group membership change leads to)

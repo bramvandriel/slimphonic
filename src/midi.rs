@@ -36,7 +36,8 @@ impl LiveTargets {
 }
 
 /// Owns the live MIDI input connection and routes events to the active
-/// tracks: the focus track, or every instrument in a focused Group.
+/// tracks: the focus track's MIDI destination (itself, or every
+/// instrument in a focused Group).
 pub struct MidiManager {
     targets: Arc<Mutex<LiveTargets>>,
     connection: Option<midir::MidiInputConnection<()>>,
@@ -72,6 +73,12 @@ impl MidiManager {
     /// same, so the per-frame call costs the MIDI thread no lock churn.
     pub fn set_active_tracks(&self, tracks: Vec<Arc<TrackHandle>>) {
         set_targets(&self.targets, tracks);
+    }
+
+    /// Test hook: `message` as if a connected device sent it.
+    #[cfg(test)]
+    pub(crate) fn receive_for_test(&self, message: &[u8]) {
+        handle_midi_message(message, &self.targets, &self.last_event, &self.ctx);
     }
 
     /// Ends every note a device still holds, e.g. one unplugged mid-chord,
@@ -159,8 +166,9 @@ impl MidiManager {
         }
     }
 
-    /// The latest note event as text ("C5 ↓"), using the active
-    /// instrument's note names if it has them.
+    /// The latest note event as text ("C5 ↓"), using the note names of
+    /// the first instrument live input reaches (the focus track's MIDI
+    /// destination, `SlimphonicApp::live_input_targets`), if it has them.
     pub fn last_event_text(&self) -> Option<String> {
         self.last_event.lock_ignore_poison().map(|(note, is_on)| {
             let overrides = self

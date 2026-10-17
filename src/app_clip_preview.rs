@@ -2,47 +2,22 @@
 //! the library/piano roll independent of the song transport (see
 //! `ClipPreview`).
 
-use std::sync::Arc;
-
 use eframe::egui;
 
-use crate::audio::TrackHandle;
+use crate::track_hierarchy::MAX_MIDI_DESTINATION;
 #[cfg(test)]
 use crate::InstrumentKind;
 use crate::{ClipPreview, SlimphonicApp, Track};
 
-/// Most instruments one preview or piano-roll note reaches: a Group
-/// holding more previews its first ones (with a status-bar note), so a
-/// held key never fans out without bound.
-pub(crate) const MAX_PREVIEW_INSTRUMENTS: usize = 16;
-
-/// The Instrument tracks `target` sounds through (the track itself, or
-/// every Instrument below a Group), capped at `MAX_PREVIEW_INSTRUMENTS`,
-/// and how many there were before the cap.
-pub(crate) fn preview_instrument_ids(tracks: &[Track], target: u64) -> (Vec<u64>, usize) {
-    let is_group = tracks
-        .iter()
-        .any(|t| t.id == target && t.kind == crate::TrackKind::Group);
-    let mut ids = if is_group {
-        crate::track_hierarchy::instruments_below(tracks, target)
-    } else {
-        vec![target]
-    };
-    let total = ids.len();
-    ids.truncate(MAX_PREVIEW_INSTRUMENTS);
-    (ids, total)
-}
-
-/// A piano roll's track-dropdown entry for a placing track: a Group says
-/// how many instruments it plays.
+/// A piano roll's track-dropdown entry for a placing track: a track
+/// whose MIDI destination is other instruments (a Group) says how many it
+/// plays.
 pub(crate) fn preview_target_label(tracks: &[Track], id: u64, name: &str) -> String {
-    let is_group = tracks
-        .iter()
-        .any(|t| t.id == id && t.kind == crate::TrackKind::Group);
-    if !is_group {
+    let all = crate::track_hierarchy::midi_destination_uncapped(tracks, id);
+    if all.is_empty() || all == [id] {
         return name.to_string();
     }
-    let n = crate::track_hierarchy::instruments_below(tracks, id).len();
+    let n = all.len();
     format!("{name} ({n} instrument{})", if n == 1 { "" } else { "s" })
 }
 
@@ -85,19 +60,6 @@ impl SlimphonicApp {
             })
     }
 
-    /// The live-event handle of every instrument `target` sounds through
-    /// (itself, or each Instrument below a Group; at most
-    /// `MAX_PREVIEW_INSTRUMENTS`). Each handle has its own event ring, so
-    /// a note goes to all of them with no shared audio-thread state.
-    pub(crate) fn preview_handles(&self, target: u64) -> Vec<Arc<TrackHandle>> {
-        preview_instrument_ids(&self.tracks, target)
-            .0
-            .into_iter()
-            .filter_map(|id| self.tracks.iter().find(|t| t.id == id))
-            .map(|t| t.track.clone())
-            .collect()
-    }
-
     /// Starts (or restarts) `ClipPreview` for `clip_id`; a no-op if
     /// unplaced. Stops the main transport first: the two must never run at
     /// once on the same track (`toggle_playback` enforces the other
@@ -108,16 +70,16 @@ impl SlimphonicApp {
         let Some(track_id) = self.resolved_preview_track_id(clip_id) else {
             return;
         };
-        let (_, total) = preview_instrument_ids(&self.tracks, track_id);
-        if total > MAX_PREVIEW_INSTRUMENTS {
+        let total = crate::track_hierarchy::midi_destination_uncapped(&self.tracks, track_id).len();
+        if total > MAX_MIDI_DESTINATION {
             self.status_message = Some(format!(
-                "Previewing the first {MAX_PREVIEW_INSTRUMENTS} of {total} instruments in this Group."
+                "Previewing the first {MAX_MIDI_DESTINATION} of {total} instruments in this Group."
             ));
         }
         self.clip_preview = Some(ClipPreview {
             clip_id,
             track_id,
-            handles: self.preview_handles(track_id),
+            handles: self.midi_destination_handles(track_id),
             loop_start_time: self.ui_time,
             cursor_beat: -0.001,
             sounding: Vec::new(),

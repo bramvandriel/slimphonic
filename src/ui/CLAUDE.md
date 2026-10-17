@@ -127,10 +127,12 @@ conversation, not ad hoc descriptions like "the left panel":
   (`track_hierarchy::accepts_midi_clips`, the one predicate every MIDI-clip
   site asks, never `TrackKind::Instrument`) has a MIDI lane behaving as
   an Instrument lane (double-click creates and opens the piano roll,
-  Del, Ctrl+drag, trims, Browser drop); `publish_midi_notes` expands its
-  clips onto every instrument below, so the engine is unchanged, and the
-  clip audition (`app_clip_preview.rs`) and the piano roll's keys play
-  all of them (the track dropdown lists "Group X (n instruments)").
+  Del, Ctrl+drag, trims, Browser drop). Its clips, live input, the clip
+  audition, the piano roll's keys, note names and lit keys all reach the
+  track's MIDI destination (`track_hierarchy::midi_destination`: every
+  instrument below, at most 16; `docs/session-model.md`, "The MIDI
+  destination"), so the engine is unchanged (the track dropdown lists
+  "Group X (n instruments)").
   Removing the last instrument hides the lane but keeps the clips.
   A generator clip's lane box shows ▦ before its name; a double-click
   opens the generator's editor, never the piano roll.

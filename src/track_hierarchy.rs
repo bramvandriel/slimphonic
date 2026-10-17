@@ -127,15 +127,41 @@ pub(crate) fn instruments_below<T: HierarchyNode>(nodes: &[T], id: u64) -> Vec<u
         .collect()
 }
 
-/// Whether `id` takes MIDI clips on its lane: an Instrument track, or a
-/// Group with at least one Instrument track below it. Every MIDI-clip site
-/// asks this, never the kind alone (the `supports_sample_clips` precedent).
-pub(crate) fn accepts_midi_clips<T: HierarchyNode>(nodes: &[T], id: u64) -> bool {
+/// Most instruments one MIDI destination reaches: a Group holding more
+/// plays its first ones, so a clip, a held key or a CC never fans out
+/// without bound.
+pub(crate) const MAX_MIDI_DESTINATION: usize = 16;
+
+/// Every instrument a MIDI destination `id` reaches, uncapped: an
+/// Instrument track itself, every Instrument track below a Group, nothing
+/// for any other kind. [`midi_destination`] is this capped; the length
+/// alone says how many a cap left out.
+pub(crate) fn midi_destination_uncapped<T: HierarchyNode>(nodes: &[T], id: u64) -> Vec<u64> {
     match find(nodes, id).map(|n| n.node_kind()) {
-        Some(TrackKind::Instrument) => true,
-        Some(TrackKind::Group) => !instruments_below(nodes, id).is_empty(),
-        _ => false,
+        Some(TrackKind::Instrument) => vec![id],
+        Some(TrackKind::Group) => instruments_below(nodes, id),
+        _ => Vec::new(),
     }
+}
+
+/// The Instrument tracks whatever is aimed at `id` sounds through, top to
+/// bottom: the track itself, every Instrument below a Group (at most
+/// [`MAX_MIDI_DESTINATION`]), nothing for any other kind. The one answer
+/// every MIDI site asks (clip playback, live input, the audition, a
+/// clip's CC lanes, lit keys, note names), so a Group and an Instrument
+/// take the same path.
+pub(crate) fn midi_destination<T: HierarchyNode>(nodes: &[T], id: u64) -> Vec<u64> {
+    let mut ids = midi_destination_uncapped(nodes, id);
+    ids.truncate(MAX_MIDI_DESTINATION);
+    ids
+}
+
+/// Whether `id` takes MIDI clips on its lane: it has a MIDI destination
+/// (an Instrument track, or a Group with at least one Instrument track
+/// below it). Every MIDI-clip site asks this, never the kind alone (the
+/// `supports_sample_clips` precedent).
+pub(crate) fn accepts_midi_clips<T: HierarchyNode>(nodes: &[T], id: u64) -> bool {
+    !midi_destination(nodes, id).is_empty()
 }
 
 /// Every track id for which [`accepts_midi_clips`] holds.

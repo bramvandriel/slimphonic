@@ -290,12 +290,12 @@ impl SlimphonicApp {
     pub(crate) fn resolve_midi_automation(&self) -> Vec<automation::PlacedMidiAutomation> {
         let mut result: Vec<automation::PlacedMidiAutomation> = Vec::new();
         for track in &self.tracks {
-            // A Group's clips send their lanes to every instrument below it.
-            let recipients = if track.kind == TrackKind::Group {
-                crate::track_hierarchy::instruments_below(&self.tracks, track.id)
-            } else {
-                vec![track.id]
-            };
+            // A clip's lanes go where its notes go: the track's MIDI
+            // destination (every instrument below a Group).
+            let recipients = crate::track_hierarchy::midi_destination(&self.tracks, track.id);
+            if recipients.is_empty() {
+                continue;
+            }
             for instance in &track.midi_instances {
                 let Some(clip) = self.midi_library.iter().find(|c| c.id == instance.midi_id) else {
                     continue;

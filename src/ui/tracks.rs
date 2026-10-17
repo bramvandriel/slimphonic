@@ -2159,16 +2159,14 @@ impl SlimphonicApp {
             let ghosts = ghost_map.get(&midi_id).cloned().unwrap_or_default();
             let placements = placements_map.get(&midi_id).cloned().unwrap_or_default();
             let resolved_id = resolved_map.get(&midi_id).copied().flatten();
+            // What this editor plays through: the resolved track's MIDI
+            // destination (every instrument below a Group).
             let preview_tracks: Vec<std::sync::Arc<crate::audio::TrackHandle>> = resolved_id
-                .map(|id| {
-                    crate::app_clip_preview::preview_instrument_ids(tracks, id)
-                        .0
-                        .into_iter()
-                        .filter_map(|tid| tracks.iter().find(|c| c.id == tid))
-                        .map(|c| c.track.clone())
-                        .collect()
-                })
+                .map(|id| crate::app_midi::destination_handles(tracks, id))
                 .unwrap_or_default();
+            // Whose sounding notes light the keys: every placing track's
+            // destination, so a Group's clip lights from its instruments.
+            let lit = crate::app_midi::lit_handles_for_clip(tracks, midi_id);
             // The clip audition's cursor wins over the song's playhead.
             let playhead_beat = preview_beat_for
                 .filter(|(id, _)| *id == midi_id)
@@ -2243,12 +2241,7 @@ impl SlimphonicApp {
                         automation_library,
                         &note_name_overrides,
                         snap_enabled,
-                        |note| {
-                            tracks.iter().any(|c| {
-                                c.midi_instances.iter().any(|inst| inst.midi_id == midi_id)
-                                    && c.track.is_note_active(note)
-                            })
-                        },
+                        |note| lit.iter().any(|h| h.is_note_active(note)),
                         move |pitch, vel| {
                             for t in &preview_tracks_on {
                                 t.note_on(pitch, vel);
