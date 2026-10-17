@@ -102,7 +102,7 @@ pub struct MidiClip {
     pub(crate) generator_meter: TimeSignature,
     /// The generator editor's own undo, apart from the piano roll's `history`.
     pub(crate) generator_history:
-        crate::edit_history::EditHistory<crate::midi_generator::Generator>,
+        crate::edit_history::EditHistory<crate::midi_generator::GeneratorEntry>,
 }
 
 /// Which MIDI concept a clip-bound lane drives; deliberately not a

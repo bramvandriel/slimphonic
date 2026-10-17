@@ -43,6 +43,9 @@ pub(crate) trait PresetHost: StateAccess {
     fn init_state(&self) -> Option<Vec<u8>>;
     /// A state load replaced `before`: the window's undo restores it.
     fn state_replaced(&self, before: Vec<u8>);
+    /// A load or Init changed the bar's own state (the loaded preset's name,
+    /// folder and fields) from `before`: the same undo step restores it.
+    fn bar_replaced(&self, before: BarSnapshot);
     /// A message for the status bar.
     fn report(&self, message: String);
     /// The files the last state load referred to but couldn't load (the
@@ -75,7 +78,7 @@ fn load_state(target: &PresetTarget<'_>, host: &dyn PresetHost, bytes: &[u8]) ->
 /// `presets::save_target_dir`). Never persisted to the project file:
 /// reloading a project only needs the current param values (already
 /// saved in full), not which preset it started from.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Debug)]
 struct LastPreset {
     /// The exact directory this preset was loaded from or last saved
     /// to -- `None` until something's happened this session.
@@ -84,6 +87,75 @@ struct LastPreset {
     author: String,
     category: String,
     comment: String,
+}
+
+/// The preset bar's state as the editor window's undo keeps it: what a
+/// load or Init replaced, so undo and redo bring back the name shown, the
+/// folder the arrows step from and the Save dialog's pre-fill with the
+/// params. Opaque to everything but this file.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub(crate) struct BarSnapshot(Option<LastPreset>);
+
+#[cfg(test)]
+impl BarSnapshot {
+    /// The shown preset name ("" with none).
+    pub(crate) fn name(&self) -> &str {
+        self.0.as_ref().map_or("", |last| last.name.as_str())
+    }
+}
+
+/// Where this viewport's bar keeps its `LastPreset` id: one bar per editor
+/// window, so the undo can reach the state without knowing the panel's salt.
+fn bar_key(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("preset_bar_last_id", ctx.viewport_id()))
+}
+
+/// The bar state of the editor window `ctx` draws.
+pub(crate) fn bar_snapshot(ctx: &egui::Context) -> BarSnapshot {
+    let key = bar_key(ctx);
+    BarSnapshot(ctx.memory(|m| {
+        let id = m.data.get_temp::<egui::Id>(key)?;
+        m.data.get_temp::<LastPreset>(id)
+    }))
+}
+
+/// Puts `snapshot` back as the bar state of the window `ctx` draws.
+pub(crate) fn restore_bar(ctx: &egui::Context, snapshot: &BarSnapshot) {
+    let key = bar_key(ctx);
+    ctx.memory_mut(|m| {
+        let Some(id) = m.data.get_temp::<egui::Id>(key) else {
+            return;
+        };
+        match &snapshot.0 {
+            Some(last) => m.data.insert_temp(id, last.clone()),
+            None => {
+                m.data.remove::<LastPreset>(id);
+            }
+        }
+    });
+}
+
+/// Sets the bar state to `after`, handing what it replaced to the window's
+/// undo when it differs.
+fn replace_bar(
+    ui: &egui::Ui,
+    target: &PresetTarget<'_>,
+    last_id: egui::Id,
+    after: Option<LastPreset>,
+) {
+    let before = ui.memory(|m| m.data.get_temp::<LastPreset>(last_id));
+    if before == after {
+        return;
+    }
+    ui.memory_mut(|m| match after {
+        Some(last) => m.data.insert_temp(last_id, last),
+        None => {
+            m.data.remove::<LastPreset>(last_id);
+        }
+    });
+    if let Some(host) = target.host {
+        host.bar_replaced(BarSnapshot(before));
+    }
 }
 
 /// The Save dialog's own in-progress field values, kept in `ui.memory`
@@ -120,7 +192,9 @@ struct SaveDraft {
 /// longer the mechanism this button uses. A plugin whose presets carry
 /// its state loads its Init state instead, which also resets what its
 /// params can't express.
-fn reset_to_init(target: &PresetTarget<'_>) {
+fn reset_to_init(ui: &egui::Ui, target: &PresetTarget<'_>, last_id: egui::Id) {
+    // Init is no preset: the name goes, with the undo step that restores it.
+    replace_bar(ui, target, last_id, None);
     if presets::preset_carries_state(target.plugin_id) {
         if let Some(host) = target.host {
             if let Some(init) = host.init_state() {
@@ -153,6 +227,9 @@ pub(crate) fn preset_bar(ui: &mut egui::Ui, target: &PresetTarget<'_>, salt: usi
     let draft_id = egui::Id::new((salt, "preset_save_draft"));
     let last_id = egui::Id::new((salt, "preset_last"));
 
+    let key = bar_key(ui.ctx());
+    ui.memory_mut(|m| m.data.insert_temp(key, last_id));
+
     ui.horizontal(|ui| {
         // Plain light-grey labels, not the plugin's accent (which
         // `theme::plugin_visuals` puts on every widget's text): the bar
@@ -167,7 +244,7 @@ pub(crate) fn preset_bar(ui: &mut egui::Ui, target: &PresetTarget<'_>, salt: usi
             .on_hover_text("Reset every parameter to its default")
             .clicked()
         {
-            reset_to_init(target);
+            reset_to_init(ui, target, last_id);
         }
 
         let load_resp = ui.button("Load");
@@ -682,7 +759,7 @@ fn load_preset_file(
         category: preset.category,
         comment: preset.comment,
     };
-    ui.memory_mut(|m| m.data.insert_temp(last_id, last));
+    replace_bar(ui, target, last_id, Some(last));
     true
 }
 
@@ -989,6 +1066,10 @@ mod tests {
         probe_frame(|ui| load_preset_file(ui, path, target, egui::Id::new("last")))
     }
 
+    fn init(target: &PresetTarget<'_>) {
+        probe_frame(|ui| reset_to_init(ui, target, egui::Id::new("last")))
+    }
+
     /// A Luthier slider detached from its macro lives only in the plugin's
     /// state, not in its param values: the preset carries that state,
     /// Init clears it, a load brings it back as one undo step, and undo
@@ -996,7 +1077,7 @@ mod tests {
     #[test]
     fn a_luthier_preset_round_trips_its_state_and_undo_restores_it() {
         let (_app, handle, track) = luthier();
-        let host = InstrumentPresetHost::new(&track, None);
+        let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
         let target = PresetTarget {
             plugin_id: handle.plugin_id(),
             controls: &handle.controls,
@@ -1031,7 +1112,7 @@ mod tests {
         assert_eq!(detached(&state), 1);
         assert_eq!(preset.params.get("Protrusion key"), Some(&-0.77));
 
-        reset_to_init(&target);
+        init(&target);
         assert_eq!(slider.value.get(), slider.default(), "Init resets it");
         assert_eq!(
             detached(&host.save_state().unwrap()),
@@ -1070,7 +1151,7 @@ mod tests {
     #[test]
     fn a_factory_preset_loads_its_designed_state() {
         let (_app, handle, track) = luthier();
-        let host = InstrumentPresetHost::new(&track, None);
+        let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
         let target = PresetTarget {
             plugin_id: handle.plugin_id(),
             controls: &handle.controls,
@@ -1109,7 +1190,7 @@ mod tests {
             crate::BUNDLED_TRIADIC_SYNTH_PATH,
             crate::BUNDLED_TRIADIC_SYNTH_ID,
         );
-        let host = InstrumentPresetHost::new(&track, None);
+        let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
         let target = PresetTarget {
             plugin_id: handle.plugin_id(),
             controls: &handle.controls,
@@ -1139,7 +1220,7 @@ mod tests {
     #[test]
     fn a_corrupt_or_rejected_state_loads_the_params_and_is_reported() {
         let (_app, handle, track) = luthier();
-        let host = InstrumentPresetHost::new(&track, None);
+        let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
         let target = PresetTarget {
             plugin_id: handle.plugin_id(),
             controls: &handle.controls,
@@ -1200,7 +1281,7 @@ mod tests {
             crate::BUNDLED_TRIADIC_SYNTH_PATH,
             crate::BUNDLED_TRIADIC_SYNTH_ID,
         );
-        let host = InstrumentPresetHost::new(&track, None);
+        let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
         let target = PresetTarget {
             plugin_id: handle.plugin_id(),
             controls: &handle.controls,
@@ -1274,7 +1355,7 @@ mod tests {
             "/plugins/slimphonic_drumkit/drumkit.clap"
         );
         let (_app, handle, track) = track_with(path, crate::BUNDLED_DRUMKIT_ID);
-        let host = InstrumentPresetHost::new(&track, None);
+        let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
         let target = PresetTarget {
             plugin_id: handle.plugin_id(),
             controls: &handle.controls,
@@ -1307,7 +1388,7 @@ mod tests {
         ));
         assert_eq!(preset_path.extension().unwrap(), "drumkit");
 
-        reset_to_init(&target);
+        init(&target);
         assert!(
             !names_kick(&host.save_state().unwrap()),
             "Init empties pad 1"
@@ -1320,7 +1401,7 @@ mod tests {
         assert!(host.status.take().is_none(), "nothing missing");
 
         std::fs::remove_file(&wav).unwrap();
-        reset_to_init(&target);
+        init(&target);
         assert!(load(&preset_path, &target));
         let status = host.status.take().expect("reported");
         assert!(
@@ -1340,7 +1421,7 @@ mod tests {
             crate::BUNDLED_TRIADIC_SYNTH_PATH,
             crate::BUNDLED_TRIADIC_SYNTH_ID,
         );
-        let host = InstrumentPresetHost::new(&track, None);
+        let host = InstrumentPresetHost::new(&track, None, &egui::Context::default());
         let target = PresetTarget {
             plugin_id: handle.plugin_id(),
             controls: &handle.controls,
@@ -1367,5 +1448,127 @@ mod tests {
         assert!(host.replaced.take().is_none(), "no state loaded");
         assert!(host.status.take().is_none());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    const BAR_SALT: usize = 77;
+
+    fn bar_name(ctx: &egui::Context) -> String {
+        bar_snapshot(ctx).name().to_string()
+    }
+
+    /// One editor-window frame the way `draw_instrument_editor_window` runs it: the bar is
+    /// drawn, `action` plays the user's click, and what the bar handed the host goes into the
+    /// window's undo before the gesture settles.
+    fn window_frame(
+        ctx: &egui::Context,
+        host: &InstrumentPresetHost<'_>,
+        undo: &mut ParamUndo,
+        controls: &[effects::EffectControl],
+        now: f64,
+        action: impl FnOnce(&egui::Ui, &PresetTarget<'_>, egui::Id),
+    ) {
+        let target = PresetTarget {
+            plugin_id: crate::BUNDLED_TRIADIC_SYNTH_ID,
+            controls,
+            host: Some(host),
+        };
+        let before = ParamUndo::snapshot(controls);
+        let mut action = Some(action);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                preset_bar(ui, &target, BAR_SALT);
+                if let Some(action) = action.take() {
+                    action(ui, &target, egui::Id::new((BAR_SALT, "preset_last")));
+                }
+            });
+        });
+        if let Some(state) = host.replaced.take() {
+            undo.record_state_before(state, now);
+        }
+        if let Some(bar) = host.bar_replaced.take() {
+            undo.record_bar_before(bar, now);
+        }
+        let input = GestureInput {
+            now,
+            ..Default::default()
+        };
+        undo.observe(&before, controls, input);
+    }
+
+    fn factory_path(name: &str) -> PathBuf {
+        let dir = presets::default_load_dir(crate::BUNDLED_TRIADIC_SYNTH_ID);
+        dir.join(format!("{name}.triadic"))
+    }
+
+    /// A Triadic Synth preset load and Init each take the bar's name with them on undo
+    /// and bring it back on redo (the CLAP-state path); a later param edit's undo leaves
+    /// the name alone.
+    #[test]
+    fn undo_and_redo_of_a_triadic_load_and_init_restore_the_preset_bar() {
+        let (_app, handle, track) = track_with(
+            crate::BUNDLED_TRIADIC_SYNTH_PATH,
+            crate::BUNDLED_TRIADIC_SYNTH_ID,
+        );
+        let ctx = crate::fonts::context();
+        let host = InstrumentPresetHost::new(&track, None, &ctx);
+        let controls = &handle.controls;
+        let mut undo = ParamUndo::default();
+        undo.bind(controls);
+        let now = std::cell::Cell::new(0.0);
+        let step = |undo: &mut ParamUndo,
+                    action: &dyn Fn(&egui::Ui, &PresetTarget<'_>, egui::Id)| {
+            now.set(now.get() + 1.0);
+            window_frame(&ctx, &host, undo, controls, now.get(), |ui, t, id| {
+                action(ui, t, id)
+            });
+            now.set(now.get() + 1.0);
+            window_frame(&ctx, &host, undo, controls, now.get(), |_, _, _| {});
+        };
+        step(&mut undo, &|_, _, _| {});
+        assert_eq!(bar_name(&ctx), "");
+
+        let warm = factory_path("Warm Pad");
+        step(&mut undo, &|ui, t, id| {
+            assert!(load_preset_file(ui, &warm, t, id));
+        });
+        assert_eq!(bar_name(&ctx), "Warm Pad");
+        let after_load = bar_snapshot(&ctx);
+
+        // A param edit after the load: its undo is its own, the name stays as loaded.
+        let knob = controls
+            .iter()
+            .find(|c| c.value.get() < c.max())
+            .expect("a control with room");
+        let was = knob.value.get();
+        now.set(now.get() + 1.0);
+        let edited = was + (knob.max() - was) * 0.5;
+        window_frame(&ctx, &host, &mut undo, controls, now.get(), |_, _, _| {
+            parameters::apply_user_edit(knob, edited);
+        });
+        now.set(now.get() + 1.0);
+        window_frame(&ctx, &host, &mut undo, controls, now.get(), |_, _, _| {});
+        assert!(undo.undo(controls, Some(&host)));
+        assert_eq!(knob.value.get(), was);
+        assert_eq!(
+            bar_name(&ctx),
+            "Warm Pad",
+            "only the load's own undo reverts it"
+        );
+
+        // Init: the name goes; undo brings the preset and its bar back.
+        step(&mut undo, &|ui, t, id| reset_to_init(ui, t, id));
+        assert_eq!(bar_name(&ctx), "");
+        assert!(undo.undo(controls, Some(&host)));
+        assert_eq!(bar_snapshot(&ctx), after_load, "Init undone");
+        assert!(undo.redo(controls, Some(&host)));
+        assert_eq!(bar_name(&ctx), "", "Init redone");
+        assert!(undo.undo(controls, Some(&host)));
+
+        // The load itself.
+        assert!(undo.undo(controls, Some(&host)));
+        assert_eq!(bar_name(&ctx), "", "load undone");
+        assert_eq!(bar_snapshot(&ctx), BarSnapshot::default());
+        assert!(undo.redo(controls, Some(&host)));
+        assert_eq!(bar_snapshot(&ctx), after_load, "load redone");
     }
 }

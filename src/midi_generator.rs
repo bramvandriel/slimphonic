@@ -123,6 +123,27 @@ pub(crate) struct GeneratorEdit {
     pub clip_id: u64,
     pub generator: Generator,
     pub gesture: GestureEdge,
+    /// The preset bar's state a preset load or Init replaced, if this edit is one:
+    /// the history entry keeps it so undo brings the shown name back too.
+    pub bar_before: Option<crate::ui::preset_ui::BarSnapshot>,
+}
+
+/// One entry of a generator editor's own undo: the generator before an edit and, for a
+/// preset load, the preset bar's state before it.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct GeneratorEntry {
+    pub generator: Generator,
+    pub bar: Option<crate::ui::preset_ui::BarSnapshot>,
+}
+
+impl GeneratorEntry {
+    /// An entry that leaves the preset bar alone.
+    pub(crate) fn plain(generator: Generator) -> Self {
+        Self {
+            generator,
+            bar: None,
+        }
+    }
 }
 
 /// `Instant`: a click, a menu action, a preset load: one undo entry. `Begin`: the
@@ -240,6 +261,7 @@ mod tests {
             clip_id: 3,
             generator: GeneratorKind::Schrittmacher.init(),
             gesture: GestureEdge::Begin,
+            bar_before: None,
         };
         assert_eq!(e.clone().gesture, GestureEdge::Begin);
     }

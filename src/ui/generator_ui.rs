@@ -8,10 +8,11 @@ use std::sync::Mutex;
 
 use eframe::egui;
 
+use super::preset_ui::BarSnapshot;
 use super::schrittmacher_ui;
 use crate::edit_history::UndoStep;
 use crate::midi_clip::MidiClip;
-use crate::midi_generator::{Generator, GeneratorEdit, GeneratorKind};
+use crate::midi_generator::{Generator, GeneratorEdit, GeneratorEntry, GeneratorKind};
 
 /// What the window knows that the panel cannot work out itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,7 +86,16 @@ pub(crate) fn window_body(
         .drag_to_scroll(false)
         .show(ui, |ui| draw_panel(ui, clip, ctx))
         .inner;
-    let from_history = panel.history_step.and_then(|step| step_history(clip, step));
+    let current_bar = super::preset_ui::bar_snapshot(ui.ctx());
+    let from_history = panel
+        .history_step
+        .and_then(|step| step_history(clip, step, &current_bar))
+        .map(|(generator, bar)| {
+            if let Some(bar) = bar {
+                super::preset_ui::restore_bar(ui.ctx(), &bar);
+            }
+            generator
+        });
     WindowOutput {
         edits: panel.edits,
         from_history,
@@ -93,13 +103,31 @@ pub(crate) fn window_body(
     }
 }
 
-/// Steps the clip's generator history; the generator to set, if there was a step to take.
-pub(crate) fn step_history(clip: &mut MidiClip, step: UndoStep) -> Option<Generator> {
-    let current = clip.generator.clone()?;
-    match step {
-        UndoStep::Undo => clip.generator_history.undo(current),
-        UndoStep::Redo => clip.generator_history.redo(current),
-    }
+/// Steps the clip's generator history; the generator to set, if there was a step to take,
+/// and the preset bar's state to put back when the entry was a preset load or Init.
+/// `current_bar` is the bar as it stands, kept on the opposite stack for such an entry.
+pub(crate) fn step_history(
+    clip: &mut MidiClip,
+    step: UndoStep,
+    current_bar: &BarSnapshot,
+) -> Option<(Generator, Option<BarSnapshot>)> {
+    let generator = clip.generator.clone()?;
+    let history = &mut clip.generator_history;
+    let holds_bar = match step {
+        UndoStep::Undo => history.peek_undo(),
+        UndoStep::Redo => history.peek_redo(),
+    }?
+    .bar
+    .is_some();
+    let current = GeneratorEntry {
+        generator,
+        bar: holds_bar.then(|| current_bar.clone()),
+    };
+    let entry = match step {
+        UndoStep::Undo => history.undo(current),
+        UndoStep::Redo => history.redo(current),
+    }?;
+    Some((entry.generator, entry.bar))
 }
 
 /// The window's inner size for a generator clip, at the window's scale. The panel is laid

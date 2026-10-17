@@ -16,7 +16,9 @@
 //! value, a preset load, a run of scroll notches until it settles. A
 //! preset load that also loaded the plugin's `clap.state` keeps the state
 //! it replaced in its entry (`record_state_before`), so undo puts back
-//! what the params alone can't (a Luthier slider's detached flag).
+//! what the params alone can't (a Luthier slider's detached flag). The
+//! preset bar's own state (the shown name) rides in the same entry
+//! (`record_bar_before`), so undo of a load takes the name back with it.
 
 use std::sync::Arc;
 
@@ -26,6 +28,7 @@ use crate::atomic_value::AtomicF32;
 
 use crate::edit_history::{EditHistory, UndoStep};
 use crate::effects::EffectControl;
+use crate::ui::preset_ui::BarSnapshot;
 
 /// How long after the last scroll-driven change a scroll gesture ends.
 pub(crate) const SCROLL_SETTLE_SECS: f64 = 0.4;
@@ -39,6 +42,8 @@ type Values = Vec<(usize, f32)>;
 struct Entry {
     values: Values,
     state: Option<Arc<Vec<u8>>>,
+    /// The preset bar before a load or Init, if the gesture was one.
+    bar: Option<BarSnapshot>,
 }
 
 /// A plugin's `clap.state`, through its main-thread half (never an audio
@@ -52,6 +57,13 @@ pub(crate) trait StateAccess {
     /// plugin's state (its dirty epoch, `PluginReadouts::
     /// mark_state_dirty`), which its params alone may not show.
     fn note_user_state_load(&self) {}
+    /// The preset bar's state in this editor window, for an undo entry
+    /// that holds one.
+    fn bar_snapshot(&self) -> BarSnapshot {
+        BarSnapshot::default()
+    }
+    /// Puts the preset bar's state back.
+    fn restore_bar(&self, _snapshot: &BarSnapshot) {}
 }
 
 /// Loads `bytes` as a user edit: every control is latched first, so an
@@ -87,6 +99,7 @@ pub(crate) struct ParamUndo {
 struct Pending {
     before: Values,
     state_before: Option<Vec<u8>>,
+    bar_before: Option<BarSnapshot>,
     last_change: f64,
     scrolled: bool,
 }
@@ -154,6 +167,7 @@ impl ParamUndo {
             let pending = self.pending.get_or_insert_with(|| Pending {
                 before: Vec::new(),
                 state_before: None,
+                bar_before: None,
                 last_change: input.now,
                 scrolled: false,
             });
@@ -182,10 +196,26 @@ impl ParamUndo {
         let pending = self.pending.get_or_insert_with(|| Pending {
             before: Vec::new(),
             state_before: None,
+            bar_before: None,
             last_change: now,
             scrolled: false,
         });
         pending.state_before.get_or_insert(before);
+        pending.last_change = now;
+    }
+
+    /// The gesture in progress (one starts if none is) changed the preset
+    /// bar from `before`: its entry puts that back on undo. Only a
+    /// gesture's first counts.
+    pub(crate) fn record_bar_before(&mut self, before: BarSnapshot, now: f64) {
+        let pending = self.pending.get_or_insert_with(|| Pending {
+            before: Vec::new(),
+            state_before: None,
+            bar_before: None,
+            last_change: now,
+            scrolled: false,
+        });
+        pending.bar_before.get_or_insert(before);
         pending.last_change = now;
     }
 
@@ -200,10 +230,11 @@ impl ParamUndo {
             .into_iter()
             .filter(|&(i, was)| controls.get(i).is_some_and(|c| c.value.get() != was))
             .collect();
-        if !changed.is_empty() || pending.state_before.is_some() {
+        if !changed.is_empty() || pending.state_before.is_some() || pending.bar_before.is_some() {
             self.history.push(Entry {
                 values: changed,
                 state: pending.state_before.map(Arc::new),
+                bar: pending.bar_before,
             });
         }
     }
@@ -287,6 +318,7 @@ fn read(entry: &Entry, controls: &[EffectControl], state: Option<&dyn StateAcces
             .as_ref()
             .and_then(|_| state?.save_state())
             .map(Arc::new),
+        bar: entry.bar.as_ref().and_then(|_| Some(state?.bar_snapshot())),
     }
 }
 
@@ -296,6 +328,9 @@ fn read(entry: &Entry, controls: &[EffectControl], state: Option<&dyn StateAcces
 fn write(entry: &Entry, controls: &[EffectControl], state: Option<&dyn StateAccess>) {
     if let (Some(bytes), Some(access)) = (&entry.state, state) {
         load_state_as_user_edit(access, bytes, controls);
+    }
+    if let (Some(bar), Some(access)) = (&entry.bar, state) {
+        access.restore_bar(bar);
     }
     for &(i, value) in &entry.values {
         if let Some(control) = controls.get(i) {

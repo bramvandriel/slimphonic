@@ -4,7 +4,7 @@
 use super::*;
 use crate::clip_placement::{Placement, PlacementLength};
 use crate::midi_generator::schrittmacher::{self, Mode, Schrittmacher};
-use crate::midi_generator::Phase;
+use crate::midi_generator::{GeneratorEntry, Phase};
 use crate::project::{self, GeneratorData};
 
 fn app() -> SlimphonicApp {
@@ -33,6 +33,7 @@ fn edit(clip_id: u64, generator: Generator, gesture: GestureEdge) -> GeneratorEd
         clip_id,
         generator,
         gesture,
+        bar_before: None,
     }
 }
 
@@ -122,7 +123,10 @@ fn an_instant_edit_is_one_app_undo_step_and_one_history_entry() {
     assert_eq!(app.app_undo_stack.len(), depth + 1);
     let clip = clip_of(&app, id);
     assert_eq!(clip.generator.as_ref(), Some(&g));
-    assert_eq!(clip.generator_history.peek_undo(), Some(&before));
+    assert_eq!(
+        clip.generator_history.peek_undo(),
+        Some(&GeneratorEntry::plain(before.clone()))
+    );
     app.undo();
     assert_eq!(clip_of(&app, id).generator.as_ref(), Some(&before));
 }
@@ -148,7 +152,10 @@ fn a_five_frame_drag_is_one_app_undo_step_and_one_history_entry() {
     assert_eq!(generator_of(&app, id).rows[1].velocity, 50);
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     let current = clip.generator.clone().unwrap();
-    assert_eq!(clip.generator_history.undo(current), Some(before.clone()));
+    assert_eq!(
+        clip.generator_history.undo(GeneratorEntry::plain(current)),
+        Some(GeneratorEntry::plain(before.clone()))
+    );
     assert!(!clip.generator_history.can_undo(), "one entry for the drag");
     app.undo();
     assert_eq!(clip_of(&app, id).generator.as_ref(), Some(&before));
@@ -165,7 +172,11 @@ fn editor_undo_restores_parameters_and_notes_without_a_new_history_entry() {
 
     let clip = app.midi_library.iter_mut().find(|c| c.id == id).unwrap();
     let current = clip.generator.clone().unwrap();
-    let previous = clip.generator_history.undo(current).unwrap();
+    let previous = clip
+        .generator_history
+        .undo(GeneratorEntry::plain(current))
+        .unwrap()
+        .generator;
     app.set_generator(id, previous);
 
     let clip = clip_of(&app, id);

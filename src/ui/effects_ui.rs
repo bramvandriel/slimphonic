@@ -68,6 +68,10 @@ pub(super) struct InstrumentPresetHost<'a> {
     /// changes to reach the plugin; `None` with no stream.
     heartbeat: Option<&'a std::sync::atomic::AtomicU64>,
     pub(super) replaced: std::cell::RefCell<Option<Vec<u8>>>,
+    /// The preset bar's state a load or Init replaced this frame.
+    pub(super) bar_replaced: std::cell::RefCell<Option<super::preset_ui::BarSnapshot>>,
+    /// The editor window's context, where the preset bar keeps its state.
+    ctx: egui::Context,
     pub(super) status: std::cell::RefCell<Option<String>>,
 }
 
@@ -75,11 +79,14 @@ impl<'a> InstrumentPresetHost<'a> {
     pub(super) fn new(
         track: &'a crate::audio::TrackHandle,
         heartbeat: Option<&'a std::sync::atomic::AtomicU64>,
+        ctx: &egui::Context,
     ) -> Self {
         Self {
             track,
             heartbeat,
             replaced: Default::default(),
+            bar_replaced: Default::default(),
+            ctx: ctx.clone(),
             status: Default::default(),
         }
     }
@@ -105,6 +112,14 @@ impl crate::param_undo::StateAccess for InstrumentPresetHost<'_> {
         self.track
             .with_clap_main_thread(|main| main.note_user_state_load());
     }
+
+    fn bar_snapshot(&self) -> super::preset_ui::BarSnapshot {
+        super::preset_ui::bar_snapshot(&self.ctx)
+    }
+
+    fn restore_bar(&self, snapshot: &super::preset_ui::BarSnapshot) {
+        super::preset_ui::restore_bar(&self.ctx, snapshot);
+    }
 }
 
 impl super::preset_ui::PresetHost for InstrumentPresetHost<'_> {
@@ -116,6 +131,10 @@ impl super::preset_ui::PresetHost for InstrumentPresetHost<'_> {
 
     fn state_replaced(&self, before: Vec<u8>) {
         self.replaced.borrow_mut().get_or_insert(before);
+    }
+
+    fn bar_replaced(&self, before: super::preset_ui::BarSnapshot) {
+        self.bar_replaced.borrow_mut().get_or_insert(before);
     }
 
     fn report(&self, message: String) {
@@ -3460,7 +3479,7 @@ fn draw_instrument_window(
     let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
     // The engine's handle, named apart from the GUI-side `track`.
     let track_handle = &track.track;
-    let preset_host = InstrumentPresetHost::new(track_handle, heartbeat);
+    let preset_host = InstrumentPresetHost::new(track_handle, heartbeat, ctx);
     let mut close_requested = false;
     // Only meaningful for the Drum Kit arm below; every other
     // plugin ignores both. `drumkit_drag_path` is `Some` only
@@ -3738,6 +3757,9 @@ fn draw_instrument_window(
         });
         if let Some(before) = preset_host.replaced.take() {
             param_undo.record_state_before(before, ctx.input(|i| i.time));
+        }
+        if let Some(before) = preset_host.bar_replaced.take() {
+            param_undo.record_bar_before(before, ctx.input(|i| i.time));
         }
         observe_param_edits(ctx, param_undo, &values_before, controls);
         if let Some(status) = preset_host.status.take() {

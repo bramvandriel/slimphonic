@@ -1,6 +1,7 @@
 use super::test_geometry::find;
 use super::*;
 use crate::edit_history::UndoStep;
+use crate::midi_generator::GeneratorEntry;
 use crate::time_signature::TimeSignature;
 const OFF: u8 = 0;
 const NORMAL: u8 = 100;
@@ -21,6 +22,8 @@ struct Window {
     last: WindowOutput,
     /// Every text the last frame painted.
     shown: String,
+    /// Where the last frame painted each text.
+    text_at: Vec<(String, egui::Pos2)>,
 }
 
 impl Window {
@@ -43,6 +46,7 @@ impl Window {
             },
             last: WindowOutput::default(),
             shown: String::new(),
+            text_at: Vec::new(),
         };
         window.frame(Vec::new(), MODIFIERS_NONE);
         window
@@ -73,6 +77,14 @@ impl Window {
                 output = generator_ui::window_body(ui, clip, &panel);
             });
         });
+        self.text_at = full
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((text.galley.text().to_string(), text.pos)),
+                _ => None,
+            })
+            .collect();
         self.shown = full
             .shapes
             .iter()
@@ -116,8 +128,8 @@ impl Window {
         let mut history = self.clip().generator_history.clone();
         let mut depth = 0;
         let mut current = self.clip().generator.clone().unwrap();
-        while let Some(previous) = history.undo(current) {
-            current = previous;
+        while let Some(previous) = history.undo(GeneratorEntry::plain(current)) {
+            current = previous.generator;
             depth += 1;
         }
         depth
@@ -132,6 +144,41 @@ impl Window {
             self.plain(vec![egui::Event::PointerMoved(at)]);
         }
         self.plain(vec![button(false, to)]);
+    }
+
+    /// A click on the button painting `label`.
+    fn click_label(&mut self, label: &str) {
+        let at = self
+            .text_at
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("no {label:?} painted"))
+            .1
+            + egui::vec2(3.0, 3.0);
+        self.plain(vec![egui::Event::PointerMoved(at)]);
+        self.plain(vec![button(true, at)]);
+        self.plain(vec![button(false, at)]);
+        self.plain(Vec::new());
+    }
+
+    fn bar_name(&self) -> String {
+        crate::ui::preset_ui::bar_snapshot(&self.ctx)
+            .name()
+            .to_string()
+    }
+
+    fn ctrl_y(&mut self) {
+        let command = egui::Modifiers::COMMAND;
+        self.frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Y,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: command,
+            }],
+            command,
+        );
     }
 
     fn ctrl_z(&mut self) {
@@ -283,6 +330,7 @@ fn clicking_a_step_in_gate_mode_still_edits_the_row() {
         clip_id: w.clip_id,
         generator: g,
         gesture: GestureEdge::Instant,
+        bar_before: None,
     }]);
     w.plain(Vec::new());
     let bank = w.rect("bank2");
@@ -356,6 +404,7 @@ fn a_preset_load_is_one_edit_one_undo_step() {
                 clip_id: w.clip_id,
                 generator,
                 gesture: GestureEdge::Instant,
+                bar_before: None,
             })
             .collect(),
     );
@@ -607,6 +656,7 @@ fn the_marker_follows_a_playing_song_through_the_first_placement_in_both_phases(
         clip_id: w.clip_id,
         generator: Generator::Schrittmacher(s.clone()),
         gesture: GestureEdge::Instant,
+        bar_before: None,
     }]);
     let content = song_beat(&w.app, 9.5).unwrap();
     assert_eq!(content, 1.5, "9.5 mod 4");
@@ -830,16 +880,69 @@ fn the_history_step_helper_walks_undo_and_redo() {
     clip.generator = Some(init.clone());
     let mut changed = Schrittmacher::init();
     changed.rows[0].velocity = 3;
-    clip.generator_history.push(init.clone());
+    clip.generator_history
+        .push(GeneratorEntry::plain(init.clone()));
     clip.generator = Some(Generator::Schrittmacher(changed.clone()));
+    let bar = crate::ui::preset_ui::BarSnapshot::default();
     assert_eq!(
-        generator_ui::step_history(&mut clip, UndoStep::Undo),
-        Some(init)
+        generator_ui::step_history(&mut clip, UndoStep::Undo, &bar),
+        Some((init, None))
     );
     clip.generator = Some(GeneratorKind::Schrittmacher.init());
     assert_eq!(
-        generator_ui::step_history(&mut clip, UndoStep::Redo),
-        Some(Generator::Schrittmacher(changed))
+        generator_ui::step_history(&mut clip, UndoStep::Redo, &bar),
+        Some((Generator::Schrittmacher(changed), None))
     );
-    assert_eq!(generator_ui::step_history(&mut clip, UndoStep::Redo), None);
+    assert_eq!(
+        generator_ui::step_history(&mut clip, UndoStep::Redo, &bar),
+        None
+    );
+}
+
+/// The Schrittmacher path (the generator shim, the clip's own history): a preset load and
+/// Init each carry the bar's name through undo and redo, and an edit after the load keeps
+/// the name when it is undone.
+#[test]
+fn undo_and_redo_of_a_schrittmacher_load_and_init_restore_the_preset_bar() {
+    let mut w = Window::new();
+    let initial = w.generator();
+    assert_eq!(w.bar_name(), "");
+
+    w.click_label("\u{23F5}");
+    let loaded = w.generator();
+    assert_ne!(
+        loaded, initial,
+        "the first factory preset differs from Init"
+    );
+    let name = w.bar_name();
+    assert!(!name.is_empty(), "the bar shows the loaded preset");
+    let after_load = crate::ui::preset_ui::bar_snapshot(&w.ctx);
+
+    // An edit after the load: its undo leaves the name as loaded.
+    let rect = w.rect("note0");
+    let octave = egui::pos2(rect.right() - 6.0, rect.center().y);
+    w.drag(octave, octave + egui::vec2(0.0, -400.0), 8);
+    assert_ne!(w.generator(), loaded);
+    w.ctrl_z();
+    assert_eq!(w.generator(), loaded);
+    assert_eq!(w.bar_name(), name, "only the load's own undo reverts it");
+
+    // Init: no preset any more; undo brings the loaded one and its name back.
+    w.click_label("Init");
+    assert_eq!(w.bar_name(), "");
+    assert_eq!(w.generator(), initial);
+    w.ctrl_z();
+    assert_eq!(w.generator(), loaded);
+    assert_eq!(crate::ui::preset_ui::bar_snapshot(&w.ctx), after_load);
+    w.ctrl_y();
+    assert_eq!(w.bar_name(), "", "Init redone");
+    w.ctrl_z();
+
+    // The load.
+    w.ctrl_z();
+    assert_eq!(w.generator(), initial);
+    assert_eq!(w.bar_name(), "", "load undone");
+    w.ctrl_y();
+    assert_eq!(w.generator(), loaded);
+    assert_eq!(crate::ui::preset_ui::bar_snapshot(&w.ctx), after_load);
 }

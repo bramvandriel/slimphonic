@@ -9,7 +9,7 @@ use eframe::egui;
 
 use super::generator_ui::{GeneratorPanelCtx, PanelOutput};
 use super::icons;
-use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
+use super::preset_ui::{preset_bar, BarSnapshot, PresetHost, PresetTarget};
 use super::widgets::{
     daw_toggle_button, knob_ui, note_selector_edit, pill_button_look, pill_width_for, step_row,
     step_row_size, text_width, titled_pane, undo_redo_request, KnobFormat, KnobSize, PillLook,
@@ -86,6 +86,7 @@ impl Editor {
                 clip_id: self.clip_id,
                 generator: Generator::Schrittmacher(self.working.clone()),
                 gesture,
+                bar_before: None,
             });
         }
     }
@@ -186,9 +187,18 @@ fn top_bars(
     let _ = bar;
     // A preset load queued by the bar becomes one edit, before the controls below read the
     // generator.
+    let bar_before = host.take_bar_before();
+    let edits_before = ed.edits.len();
     for generator in host.take_loaded() {
         let Generator::Schrittmacher(loaded) = generator;
         ed.change(GestureEdge::Instant, |w| *w = loaded);
+    }
+    // The load's undo entry also restores the bar. Init (or a load that changes nothing) can
+    // leave no edit; the bar then changed without a step, as a no-op load always did.
+    if let (Some(bar), true) = (bar_before, ed.edits.len() > edits_before) {
+        if let Some(edit) = ed.edits.last_mut() {
+            edit.bar_before = Some(bar);
+        }
     }
     *status = host.take_report();
 
@@ -694,6 +704,7 @@ pub(super) struct GeneratorPresetHost {
     kind: GeneratorKind,
     current: Generator,
     loaded: RefCell<Vec<Generator>>,
+    bar_before: RefCell<Option<BarSnapshot>>,
     report: RefCell<Option<String>>,
 }
 
@@ -703,12 +714,18 @@ impl GeneratorPresetHost {
             kind,
             current: Generator::Schrittmacher(current.clone()),
             loaded: RefCell::new(Vec::new()),
+            bar_before: RefCell::new(None),
             report: RefCell::new(None),
         }
     }
 
     pub(super) fn take_loaded(&self) -> Vec<Generator> {
         std::mem::take(&mut *self.loaded.borrow_mut())
+    }
+
+    /// The preset bar's state the last load or Init replaced.
+    pub(super) fn take_bar_before(&self) -> Option<BarSnapshot> {
+        self.bar_before.borrow_mut().take()
     }
 
     pub(super) fn take_report(&self) -> Option<String> {
@@ -751,6 +768,10 @@ impl PresetHost for GeneratorPresetHost {
     /// The undo is the clip's generator history: the load becomes an edit that pushes the
     /// state it replaces.
     fn state_replaced(&self, _before: Vec<u8>) {}
+
+    fn bar_replaced(&self, before: BarSnapshot) {
+        self.bar_before.borrow_mut().get_or_insert(before);
+    }
 
     fn report(&self, message: String) {
         *self.report.borrow_mut() = Some(message);

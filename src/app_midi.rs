@@ -581,7 +581,11 @@ impl SlimphonicApp {
             self.push_app_undo();
             let clip = &mut self.midi_library[index];
             if let Some(before) = clip.generator.clone() {
-                clip.generator_history.push(before);
+                clip.generator_history
+                    .push(crate::midi_generator::GeneratorEntry {
+                        generator: before,
+                        bar: edit.bar_before,
+                    });
             }
             clip.generator = Some(edit.generator);
             clip.rerender_generator(meter);
