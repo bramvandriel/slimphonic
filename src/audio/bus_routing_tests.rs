@@ -2938,6 +2938,7 @@ fn bench_note_scan() {
                     None,
                     0,
                     false,
+                    None,
                     120.0,
                     48_000.0,
                 );
@@ -3175,6 +3176,7 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
 
 mod engine_backend_tests;
 mod loop_range_tests;
+mod render_tests;
 mod sample_clip_tests;
 
 /// A stereo signal that changes every frame (`left`/`right` of the frame

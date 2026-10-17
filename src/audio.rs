@@ -17,6 +17,9 @@ use crate::instrument::Instrument;
 mod dropouts;
 mod metronome;
 mod preview;
+// Export's dialog (plan unit E5) is the first caller outside the tests.
+#[allow(dead_code)]
+mod render;
 mod schedule;
 #[cfg(test)]
 pub(crate) mod test_signal;
@@ -26,6 +29,7 @@ mod track_handle;
 pub use dropouts::*;
 use metronome::*;
 pub use preview::*;
+pub use render::*;
 pub use schedule::*;
 use track_graph::StagedRoutes;
 pub use track_graph::{GraphRoutes, TrackGraph};
@@ -99,6 +103,9 @@ pub struct AudioEngine {
     /// Master insert chain, run once on the summed mix: the same `Arc` as
     /// `shared.master_effects`, public for the GUI.
     pub master_effects: Arc<EffectChain>,
+    /// The render in progress (`render.rs`); after `stream`, so a drop
+    /// joins the render thread before removing its files.
+    active_render: Option<render::ActiveRender>,
 }
 
 /// The transport, master and meter state the GUI (`AudioEngine`) and the
@@ -210,6 +217,12 @@ pub(crate) struct EngineShared {
     /// clock messages here for `midi_sync`'s sender thread.
     midi_clock_out: Arc<crate::midi_sync::clock_out::ClockOutQueue>,
     midi_clock_out_enabled: AtomicBool,
+    /// Off for playback; see `render.rs`.
+    render: RenderMode,
+    /// How late the latest path into Master is, in samples, as the last
+    /// block's delay compensation worked it out: with the master chain's
+    /// latency, what a render trims off its start.
+    master_path_latency: AtomicU32,
 }
 
 impl EngineShared {
@@ -253,6 +266,8 @@ impl EngineShared {
             needs_rebuild: AtomicBool::new(false),
             midi_clock_out: Arc::new(crate::midi_sync::clock_out::ClockOutQueue::new()),
             midi_clock_out_enabled: AtomicBool::new(false),
+            render: RenderMode::new(),
+            master_path_latency: AtomicU32::new(0),
         }
     }
 
@@ -260,6 +275,23 @@ impl EngineShared {
     fn post_seek(&self, beats: f64) {
         self.pending_seek
             .store(beats.max(0.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Stops the transport and puts the playhead on `beats`, resetting
+    /// every instrument (`AudioEngine::stop_at`).
+    fn stop_transport_at(&self, beats: f64) {
+        self.playing.store(false, Ordering::Relaxed);
+        // A count-in in progress (metronome-on Play, not yet actually
+        // playing) is cancelled the same way -- see `start_count_in`.
+        self.count_in_target_samples.store(0, Ordering::Relaxed);
+        self.count_in_elapsed_samples.store(0, Ordering::Relaxed);
+        self.count_in_finished.store(false, Ordering::Relaxed);
+        // Posted for the callback to apply — see `pending_seek`.
+        self.post_seek(beats);
+        // Last, with Release: a callback that sees the new generation also
+        // sees `playing == false`, so it never schedules new notes in the
+        // block it resets in.
+        self.reset_generation.fetch_add(1, Ordering::Release);
     }
 
     /// The meter the GUI last pushed.
@@ -307,6 +339,7 @@ impl AudioEngine {
             buffer_size_frames: Some(512),
             master_effects: shared.master_effects.clone(),
             shared,
+            active_render: None,
         };
         engine.rebuild_stream(target_rate, engine.buffer_size_frames)?;
         Ok(engine)
@@ -435,6 +468,7 @@ impl AudioEngine {
     /// tracks, effects and transport are `Arc`-shared and untouched. If
     /// the new stream can't be built, falls back to one at the old size.
     pub fn set_buffer_size(&mut self, frames: Option<u32>) -> Result<(), String> {
+        self.refuse_while_rendering()?;
         let rate = self.sample_rate;
         let old_frames = self.buffer_size_frames;
         if let Err(e) = self.rebuild_stream(rate, frames) {
@@ -455,6 +489,7 @@ impl AudioEngine {
     /// runs: the old stream is dropped first. If the new stream can't be
     /// built, the plugins go back to the old rate with a stream at it.
     pub fn set_sample_rate(&mut self, rate: u32) -> Result<(), String> {
+        self.refuse_while_rendering()?;
         let frames = self.buffer_size_frames;
         let old_rate = self.sample_rate;
         self.stream = None;
@@ -488,14 +523,7 @@ impl AudioEngine {
     /// dropout counts.
     fn rebuild_stream(&mut self, rate: u32, frames: Option<u32>) -> Result<(), String> {
         self.stream = None;
-        let shared = self.shared.clone();
-        let callbacks = StreamCallbacks {
-            make_process: Box::new(move |format: &StreamFormat| {
-                Box::new(EngineProcess::new(shared, format)) as Box<dyn Process>
-            }),
-            events: self.shared.clone(),
-            clock: self.shared.frame_clock.clone(),
-        };
+        let callbacks = self.stream_callbacks();
         let mut stream = self.backend.open(
             StreamRequest {
                 sample_rate: rate,
@@ -509,6 +537,27 @@ impl AudioEngine {
         self.sample_rate = format.sample_rate;
         self.stream = Some(stream);
         Ok(())
+    }
+
+    /// What every stream (the device's, a render's) calls: a fresh
+    /// `EngineProcess` on the shared state.
+    fn stream_callbacks(&self) -> StreamCallbacks {
+        let shared = self.shared.clone();
+        StreamCallbacks {
+            make_process: Box::new(move |format: &StreamFormat| {
+                Box::new(EngineProcess::new(shared, format)) as Box<dyn Process>
+            }),
+            events: self.shared.clone(),
+            clock: self.shared.frame_clock.clone(),
+        }
+    }
+
+    /// A stream rebuild would end a render.
+    fn refuse_while_rendering(&self) -> Result<(), String> {
+        match self.is_rendering() {
+            true => Err("Not while exporting.".to_string()),
+            false => Ok(()),
+        }
     }
 
     /// Observed frames per callback, `None` before the first one.
@@ -547,7 +596,12 @@ impl AudioEngine {
         self.shared.commit_routes();
     }
 
+    /// Ignored while rendering, as every transport command is: the render
+    /// owns the transport until `poll_render` hands it back.
     pub fn set_playing(&self, playing: bool) {
+        if self.is_rendering() {
+            return;
+        }
         if playing && !self.shared.playing.load(Ordering::Relaxed) {
             // Before the flag: the callback can't count this start yet.
             let starts = self.shared.transport_stamps.read().play_starts;
@@ -558,31 +612,17 @@ impl AudioEngine {
         self.shared.playing.store(playing, Ordering::Relaxed);
     }
 
+    /// The song's transport as the GUI knows it: stopped while rendering.
     pub fn is_playing(&self) -> bool {
-        self.shared.playing.load(Ordering::Relaxed)
+        !self.is_rendering() && self.shared.playing.load(Ordering::Relaxed)
     }
 
     /// Stops the transport and puts the playhead on `beats` (the start
     /// position), resetting every instrument.
     pub fn stop_at(&self, beats: f32) {
-        self.shared.playing.store(false, Ordering::Relaxed);
-        // A count-in in progress (metronome-on Play, not yet actually
-        // playing) is cancelled the same way -- see `start_count_in`.
-        self.shared
-            .count_in_target_samples
-            .store(0, Ordering::Relaxed);
-        self.shared
-            .count_in_elapsed_samples
-            .store(0, Ordering::Relaxed);
-        self.shared
-            .count_in_finished
-            .store(false, Ordering::Relaxed);
-        // Posted for the callback to apply — see `pending_seek`.
-        self.shared.post_seek(beats as f64);
-        // Last, with Release: a callback that sees the new generation also
-        // sees `playing == false`, so it never schedules new notes in the
-        // block it resets in.
-        self.shared.reset_generation.fetch_add(1, Ordering::Release);
+        if !self.is_rendering() {
+            self.shared.stop_transport_at(beats as f64);
+        }
     }
 
     /// Stops every sound the engine makes, whatever the transport does: the
@@ -592,6 +632,9 @@ impl AudioEngine {
     /// included, reset so its tail stops (`panic_generation`). Doesn't
     /// touch the transport: the top bar's Stop calls `stop` too.
     pub fn panic(&self) {
+        if self.is_rendering() {
+            return;
+        }
         self.shared.preview.replace_source(None);
         self.shared.panic_generation.fetch_add(1, Ordering::Release);
     }
@@ -636,6 +679,9 @@ impl AudioEngine {
     /// after this point -- once started, a count-in always finishes on
     /// schedule rather than getting stuck if the toggle changes mid-way.
     pub fn start_count_in(&self) {
+        if self.is_rendering() {
+            return;
+        }
         let tempo = self.shared.tempo_bpm.get().max(1.0) as f64;
         let bar_samples = count_in_samples(self.shared.meter(), tempo, self.sample_rate as f64);
         self.shared
@@ -659,7 +705,9 @@ impl AudioEngine {
     }
 
     pub fn seek(&self, beats: f32) {
-        self.shared.post_seek(beats as f64);
+        if !self.is_rendering() {
+            self.shared.post_seek(beats as f64);
+        }
     }
 
     /// The ring the callback queues MIDI clock messages into, for the
@@ -747,7 +795,15 @@ impl AudioEngine {
         self.shared.master_level_dba.get()
     }
 
+    /// While rendering, where the playhead goes back to afterwards.
     pub fn playhead_beats(&self) -> f32 {
+        match &self.active_render {
+            Some(render) => render.return_beats,
+            None => self.raw_playhead_beats(),
+        }
+    }
+
+    fn raw_playhead_beats(&self) -> f32 {
         let samples = self.shared.playhead_samples.load(Ordering::Relaxed) as f32;
         let tempo = self.shared.tempo_bpm.get();
         samples / self.sample_rate as f32 / 60.0 * tempo
@@ -848,12 +904,16 @@ impl Process for EngineProcess {
             drift,
         } = self;
         let (out_channels, sample_rate) = (block.out_channels, block.sample_rate);
-        let heard_ns = block.callback_ns.saturating_add(block.output_latency_ns) as i64;
-        shared
-            .output_timing
-            .observe(block.first_frame, heard_ns, sample_rate);
-        if let Some(fit) = drift.observe(block.first_frame, heard_ns) {
-            shared.output_timing.publish_fit(&fit);
+        // A render's synthetic times say nothing about when the device
+        // plays a frame.
+        if !shared.render.is_active() {
+            let heard_ns = block.callback_ns.saturating_add(block.output_latency_ns) as i64;
+            shared
+                .output_timing
+                .observe(block.first_frame, heard_ns, sample_rate);
+            if let Some(fit) = drift.observe(block.first_frame, heard_ns) {
+                shared.output_timing.publish_fit(&fit);
+            }
         }
         scratch.next_out_frame = block.first_frame;
         // When this callback's first frame is heard, for MIDI clock out.
@@ -987,7 +1047,8 @@ fn compute_latency_compensation(
 }
 
 /// Allocation-free form used per block: the three output slices are
-/// caller-owned and pre-sized; the first two must be zero-filled.
+/// caller-owned and pre-sized; the first two must be zero-filled. Returns
+/// how late the latest path arrives at master.
 ///
 /// A track feeding other tracks is delayed to the latest input arriving
 /// at them, so a Bus or Group sums its sources aligned and its own
@@ -1003,7 +1064,7 @@ fn compute_latency_compensation_into(
     incoming_max_latency: &mut [u32],
     effective_latency: &mut [u32],
     compensation: &mut [u32],
-) {
+) -> u32 {
     for &i in order {
         effective_latency[i] = own_latency[i].saturating_add(incoming_max_latency[i]);
         for &j in &out_edges[i] {
@@ -1027,6 +1088,7 @@ fn compute_latency_compensation_into(
             compensation[i] = master_arrival.saturating_sub(effective_latency[i]);
         }
     }
+    master_arrival
 }
 
 #[cfg(test)]
@@ -1417,9 +1479,12 @@ fn mix_callback(
         report_load(0);
         return;
     }
+    let rendering = shared.render.is_active();
     // Mixed in first so it passes through the master chain/pan/clip like
     // everything else.
-    shared.preview.process_into(output, out_channels);
+    if !rendering {
+        shared.preview.process_into(output, out_channels);
+    }
 
     let frame_count = output.len() / out_channels;
     let clock = begin_block(
@@ -1437,7 +1502,7 @@ fn mix_callback(
     );
     scratch.next_out_frame += frame_count as u64;
     scratch.clock_out.process_block(
-        shared.midi_clock_out_enabled.load(Ordering::Relaxed),
+        shared.midi_clock_out_enabled.load(Ordering::Relaxed) && !rendering,
         &crate::midi_sync::clock_out::ClockBlock {
             is_playing: clock.is_playing,
             seeked: clock.seeked,
@@ -1450,14 +1515,16 @@ fn mix_callback(
         },
         &shared.midi_clock_out,
     );
-    render_metronome(
-        shared,
-        &mut scratch.metronome,
-        output,
-        out_channels,
-        sample_rate,
-        &clock,
-    );
+    if !rendering {
+        render_metronome(
+            shared,
+            &mut scratch.metronome,
+            output,
+            out_channels,
+            sample_rate,
+            &clock,
+        );
+    }
 
     if scratch.track.len() != output.len() {
         scratch.track.resize(output.len(), 0.0);
@@ -1479,7 +1546,11 @@ fn mix_callback(
         }
         apply_track_automation(shared, tracks, &mut scratch.routing, &clock);
         send_clip_automation(shared, tracks, &mut scratch.routing, &clock);
-        plan_routing(tracks, &graph.routes, &mut scratch.routing, output, &clock);
+        let master_path_latency =
+            plan_routing(tracks, &graph.routes, &mut scratch.routing, output, &clock);
+        shared
+            .master_path_latency
+            .store(master_path_latency, Ordering::Relaxed);
         render_tracks(
             shared,
             tracks,
@@ -1501,7 +1572,10 @@ fn mix_callback(
             .store(clock.next_playhead, Ordering::Relaxed);
     }
 
-    report_load(frame_count);
+    // Off the clock, a render has no real-time budget to overrun.
+    if !rendering {
+        report_load(frame_count);
+    }
 }
 
 /// One block's transport and song position, worked out once by
@@ -1535,6 +1609,12 @@ struct BlockClock {
     next_playhead: u64,
     /// Where this block's song time starts (see `begin_block`).
     effective_base: u64,
+    /// A render runs (`render.rs`).
+    rendering: bool,
+    /// While rendering, where the stop beat falls in this block (see
+    /// `render::stop_offset`): clip scheduling stops there and every
+    /// scheduled note ends; 0 from the stop beat on. `None` otherwise.
+    stop_offset: Option<u32>,
     song_pos_beats: f64,
     override_epoch: u64,
     transport: crate::instrument::TransportInfo,
@@ -1616,7 +1696,10 @@ fn begin_block(
         sr64,
         frame_count,
     );
-    let no_wrap = recording.load(Ordering::Relaxed);
+    let recording = recording.load(Ordering::Relaxed);
+    // A render plays straight through, as a take does.
+    let rendering = shared.render.is_active();
+    let no_wrap = recording || rendering;
     let started = is_playing && !routing_scratch.was_playing;
     // Where this pass ends is latched (`wrap_to_range`), and re-decided
     // from the playhead only when the playhead or the range moved for
@@ -1672,6 +1755,18 @@ fn begin_block(
         base_sample
     };
     let song_pos_beats = effective_base as f64 / sr64 / 60.0 * tempo64;
+    let stop_offset = rendering.then(|| {
+        let stop = beats_to_sample(shared.render.stop_beats(), tempo64, sr64).max(0) as u64;
+        render::stop_offset(effective_base, frame_count, stop)
+    });
+    // No cycle while rendering ("both 0 when the engine does not loop").
+    let (loop_start_beats, loop_end_beats) = if rendering {
+        (0.0, 0.0)
+    } else if plan.cycle_to_range {
+        (loop_samples.start_beats, loop_samples.end_beats)
+    } else {
+        (loop_samples.start_beats, loop_samples.song_end_beats)
+    };
     let transport = crate::instrument::TransportInfo {
         tempo_bpm: tempo,
         time_sig_num: time_sig_num.load(Ordering::Relaxed),
@@ -1680,13 +1775,9 @@ fn begin_block(
         song_pos_beats,
         // The cycle this block's position plays: from the range start to
         // the range end, or to the song end past it.
-        loop_start_beats: loop_samples.start_beats,
-        loop_end_beats: if plan.cycle_to_range {
-            loop_samples.end_beats
-        } else {
-            loop_samples.song_end_beats
-        },
-        recording: no_wrap,
+        loop_start_beats,
+        loop_end_beats,
+        recording,
         playhead_samples: effective_base,
         frame_clock: out_frame,
         system_time_ns: block_start_ns.min(i64::MAX as u64) as i64,
@@ -1707,6 +1798,8 @@ fn begin_block(
         loop_start: plan.loop_start,
         next_playhead: plan.next_playhead,
         effective_base,
+        rendering,
+        stop_offset: stop_offset.flatten(),
         song_pos_beats,
         override_epoch,
         transport,
@@ -1846,10 +1939,12 @@ fn apply_track_automation(
     let BlockClock {
         is_playing,
         song_pos_beats,
+        stop_offset,
         ..
     } = *clock;
     if let Some(automation_tracks) = automation_tracks.current() {
-        if is_playing {
+        // Past a render's stop beat every value holds where it was.
+        if is_playing && stop_offset != Some(0) {
             let writes = &mut routing_scratch.automation_writes;
             writes.clear();
             for auto_track in automation_tracks.iter() {
@@ -1957,6 +2052,7 @@ fn send_clip_automation(
         wrap_at,
         song_pos_beats,
         override_epoch,
+        stop_offset,
         ..
     } = *clock;
     // Clip-bound automation: resolved to MIDI CC/pitch bend on the named
@@ -1971,7 +2067,7 @@ fn send_clip_automation(
         }
     }
     if let Some(midi_automation) = midi_automation.current() {
-        if is_playing {
+        if is_playing && stop_offset != Some(0) {
             for entry in midi_automation.iter() {
                 let Some(value_percent) =
                     crate::automation::evaluate_track(&entry.track, song_pos_beats as f32)
@@ -2005,14 +2101,15 @@ fn send_clip_automation(
 
 /// The routing graph for this block: the master fader ramp, every edge,
 /// the rendering order, plugin-delay compensation, and cleared
-/// incoming-routing accumulators.
+/// incoming-routing accumulators. Returns how late the latest path into
+/// master is.
 fn plan_routing(
     tracks: &[Arc<TrackHandle>],
     routes: &[GraphRoutes],
     routing_scratch: &mut RoutingScratch,
     output: &[f32],
     clock: &BlockClock,
-) {
+) -> u32 {
     let BlockClock {
         frame_count,
         master,
@@ -2105,7 +2202,7 @@ fn plan_routing(
             .instrument_latency()
             .saturating_add(track.effects.total_latency_samples());
     }
-    compute_latency_compensation_into(
+    let master_arrival = compute_latency_compensation_into(
         own_latency,
         order,
         out_edges,
@@ -2126,6 +2223,7 @@ fn plan_routing(
             }
         }
     }
+    master_arrival
 }
 
 /// Renders every track in `plan_routing`'s order: instrument, live
@@ -2176,6 +2274,8 @@ fn render_tracks(
         effective_base,
         transport,
         seeked,
+        rendering,
+        stop_offset,
         ..
     } = *clock;
     // Resolves a sidechain source id to that track's latest
@@ -2245,8 +2345,13 @@ fn render_tracks(
         if let Ok(mut instrument) = track.instrument.try_lock_audio() {
             if let Some(instrument) = instrument.as_mut() {
                 // Live input first (a held key, the test-note
-                // button, a clip preview), regardless of transport.
-                track.drain_live_events(instrument.as_mut(), &live_timing);
+                // button, a clip preview), regardless of transport; none
+                // reaches a render.
+                if rendering {
+                    track.live_events.discard_all();
+                } else {
+                    track.drain_live_events(instrument.as_mut(), &live_timing);
+                }
                 // Piano-roll/sample-clip playback, sample-accurate:
                 // every onset and note-off inside this block reaches
                 // the instrument with its own frame offset
@@ -2263,6 +2368,7 @@ fn render_tracks(
                         wrap_at,
                         loop_start as i64,
                         rechase,
+                        stop_offset,
                         tempo64,
                         sr64,
                     );
@@ -2297,7 +2403,10 @@ fn render_tracks(
         // miss is silence for this block, never a stall.
         if out_channels >= 2 {
             if let Some(input) = track.input.current() {
-                if let Some(capture) = input.as_ref() {
+                // A render hears no live input: drained, as on a muted track.
+                if let (Some(capture), true) = (input.as_ref(), rendering) {
+                    capture.discard_monitor();
+                } else if let Some(capture) = input.as_ref() {
                     let frames = track_scratch.len() / out_channels;
                     if input_scratch.len() < frames * 2 {
                         input_scratch.resize(frames * 2, 0.0);

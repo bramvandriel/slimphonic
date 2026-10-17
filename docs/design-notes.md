@@ -806,6 +806,41 @@ Letters are chronological. **Done** (`plans/done/`):
 
 **Open:**
 
+- **20261017. Export** (`plans/20261017.Export.md`) — Bram's ask: File >
+  Export. Decided (Bram, all recommended answers): one renderer, the live
+  engine on an offline stream, at the project rate; several formats from
+  one render (WAV 16/24/32f via our own writer; FLAC, MP3, OGG through the
+  system's `libsndfile.so.1`, dlopened; the E0 spike confirmed 1.2.2 with
+  LAME writes them all, a gapless LAME tag included); range defaults to
+  the loop range when one is set; tail Ring out (until -96 dBFS for 0.5 s,
+  capped at 30 s) or Cut; dither only for integer PCM (24-bit + TPDF
+  default), never for float, MP3 or OGG; normalise off by default, a true
+  peak above -1 dBTP on a lossy file only warns; exports in
+  `<project>/Exports/`; Ctrl+Shift+E; MIDI export later, its own item.
+  Units E0-E7 in order. **E1 done (offline render core):**
+  `audio_backend::offline::OfflineStream` (its own normal-priority thread
+  pumping blocks at full speed into an `OfflineSink`, synthetic times, no
+  inputs), the engine's render mode (`audio::render`: no loop wrap, no
+  metronome, count-in, MIDI clock out, preview or live input, and a stop
+  beat where every scheduled note ends and nothing new starts while audio
+  runs on), `AudioEngine::begin_render`/`poll_render`/`wait_render`
+  (`RenderJob`, `RenderProgress` with cancel, `RenderEnd` with the dropout
+  counters' growth and `lost_blocks`), the latency trim (the latest path
+  into Master plus the master chain, from the first playing block), the
+  tail, a temporary float WAV of the master in `render_temp_dir(out)`
+  (removed on cancel or failure), and the device stream reopened after
+  with the playhead where it was and every plugin reset. A render starts
+  with one stopped block it throws away (the Stop reset and panic land
+  there), so it equals pressing Play at the range start after a Stop, bit
+  for bit (tested against the fake backend), and two renders are
+  identical. Notes spanning the range start are chased, as Play does
+  (the plan's "aren't heard" was wrong about Play). While rendering, every
+  transport command and stream rebuild is refused or ignored, the
+  watchdog stands aside, `is_playing` reads false and `playhead_beats` the
+  position it returns to. `SlimphonicApp::export_blocked_reason`: a
+  running take or the Record button blocks Export. Next: E2 (plugins in
+  offline mode, master clip 8x).
+
 - **20260925. Luthier** — the physically modelled string instrument; its
   status and open items: `crates/physmod_core/CLAUDE.md`.
 

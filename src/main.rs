@@ -10,6 +10,7 @@ mod fonts;
 mod app_automation;
 mod app_clip_preview;
 mod app_clips;
+mod app_export;
 mod app_grouping;
 mod app_inputs;
 mod app_midi;

@@ -1,0 +1,493 @@
+//! Offline renders (`render.rs`) against the same engine played through
+//! the fake backend: what a render writes, where it stops, what it trims,
+//! and that the device stream comes back.
+
+use super::*;
+use crate::audio_backend::fake::{FakeBackend, FakeDriver};
+
+const RATE: u32 = 48_000;
+/// One beat at 120 BPM, 48 kHz.
+const BEAT: u64 = 24_000;
+const BLOCK: usize = 512;
+
+/// A note event the instrument saw, at its song sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NoteEvent {
+    sample: u64,
+    note: u8,
+    on: bool,
+}
+
+/// What the instrument logs: every note event and every block's transport.
+#[derive(Default)]
+struct Log {
+    notes: Vec<NoteEvent>,
+    blocks: Vec<crate::instrument::TransportInfo>,
+}
+
+/// Sounds while a note is held, sample-accurately, with a ramp counting
+/// frames since its last reset (so state an earlier pass left would
+/// show); after the last note-off its level falls by `decay` per frame (0:
+/// at once, 1: never). With `impulse` it sounds only on each note-on's
+/// frame.
+struct HeldNoteInstrument {
+    held: [bool; 128],
+    pending: Vec<(u32, u8, bool)>,
+    level: f32,
+    decay: f32,
+    impulse: bool,
+    frames_since_reset: u64,
+    log: Arc<Mutex<Log>>,
+}
+
+impl HeldNoteInstrument {
+    fn new(decay: f32, impulse: bool, log: Arc<Mutex<Log>>) -> Self {
+        Self {
+            held: [false; 128],
+            pending: Vec::new(),
+            level: 0.0,
+            decay,
+            impulse,
+            frames_since_reset: 0,
+            log,
+        }
+    }
+}
+
+impl Instrument for HeldNoteInstrument {
+    fn note_on(&mut self, note: u8, _velocity: u8) {
+        self.pending.push((0, note, true));
+    }
+    fn note_off(&mut self, note: u8) {
+        self.pending.push((0, note, false));
+    }
+    fn note_on_at(&mut self, note: u8, _velocity: u8, _ch: u8, offset: u32, _live: bool) {
+        self.pending.push((offset, note, true));
+    }
+    fn note_off_at(&mut self, note: u8, _velocity: u8, _ch: u8, offset: u32, _live: bool) {
+        self.pending.push((offset, note, false));
+    }
+    fn render(
+        &mut self,
+        output: &mut [f32],
+        out_channels: usize,
+        _sample_rate: u32,
+        _gain_l: f32,
+        _gain_r: f32,
+        transport: &crate::instrument::TransportInfo,
+    ) {
+        self.pending.sort_by_key(|&(offset, _, _)| offset);
+        let mut log = self.log.lock_ignore_poison();
+        log.blocks.push(*transport);
+        let mut next = 0;
+        for (frame, out) in output.chunks_mut(out_channels).enumerate() {
+            let mut struck = false;
+            while let Some(&(offset, note, on)) = self.pending.get(next) {
+                if offset as usize > frame {
+                    break;
+                }
+                self.held[note as usize] = on;
+                struck |= on;
+                log.notes.push(NoteEvent {
+                    sample: transport.playhead_samples + frame as u64,
+                    note,
+                    on,
+                });
+                next += 1;
+            }
+            if self.held.iter().any(|&h| h) {
+                self.level = 0.5;
+            } else {
+                self.level *= self.decay;
+            }
+            let ramp = 0.8 + 0.2 * (self.frames_since_reset % 100) as f32 / 100.0;
+            let s = if self.impulse {
+                if struck {
+                    0.5
+                } else {
+                    0.0
+                }
+            } else {
+                self.level * ramp
+            };
+            for o in out.iter_mut() {
+                *o += s;
+            }
+            self.frames_since_reset += 1;
+        }
+        self.pending.clear();
+    }
+    fn reset(&mut self) {
+        self.held = [false; 128];
+        self.pending.clear();
+        self.level = 0.0;
+        self.frames_since_reset = 0;
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// Delays its input by `latency` frames, as a lookahead plugin does.
+struct DelayEffect {
+    line: std::collections::VecDeque<f32>,
+    latency: usize,
+}
+
+impl DelayEffect {
+    fn new(latency: usize) -> Self {
+        let mut effect = Self {
+            line: Default::default(),
+            latency,
+        };
+        crate::effects::Effect::reset(&mut effect);
+        effect
+    }
+}
+
+impl crate::effects::Effect for DelayEffect {
+    fn process(&mut self, buffer: &mut [f32], channels: usize, _sample_rate: u32) {
+        for frame in buffer.chunks_mut(channels) {
+            for s in frame.iter_mut() {
+                self.line.push_back(*s);
+                *s = self.line.pop_front().unwrap();
+            }
+        }
+    }
+    fn reset(&mut self) {
+        self.line = std::iter::repeat_n(0.0, self.latency * 2).collect();
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+fn add_delay(chain: &EffectChain, latency: usize) {
+    let slot = crate::effects::EffectSlot::new(
+        "Delay".to_string(),
+        crate::plugin_source::PluginSource::Ladspa {
+            path: std::path::PathBuf::new(),
+            index: 0,
+        },
+        Vec::new(),
+        Box::new(DelayEffect::new(latency)),
+        None,
+    );
+    slot.latency.store(latency as u32, Ordering::Relaxed);
+    chain.edit(|slots| slots.push(slot));
+}
+
+fn fake_engine() -> (AudioEngine, FakeDriver) {
+    let (backend, driver) = FakeBackend::new((RATE, RATE), 0);
+    let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
+    (engine, driver)
+}
+
+fn note(note: u8, start_beat: f32, length_beats: f32) -> PlacedMidiNote {
+    PlacedMidiNote {
+        note,
+        start_beat,
+        length_beats,
+        velocity: 100,
+    }
+}
+
+/// One instrument track playing `notes` straight into master.
+fn add_track(
+    engine: &AudioEngine,
+    notes: Vec<PlacedMidiNote>,
+    decay: f32,
+    impulse: bool,
+) -> (Arc<TrackHandle>, Arc<Mutex<Log>>) {
+    let log = Arc::new(Mutex::new(Log::default()));
+    let track = engine.add_track(1);
+    track.set_instrument(Some(Box::new(HeldNoteInstrument::new(
+        decay,
+        impulse,
+        log.clone(),
+    ))));
+    track.set_output_gain(80.0);
+    track.set_routes_to_master(true);
+    engine.commit_routes();
+    track.set_midi_notes(notes);
+    (track, log)
+}
+
+/// Notes before, across and inside the range `[0.5, 3)` beats, one held
+/// across its end.
+fn song() -> Vec<PlacedMidiNote> {
+    vec![note(60, 0.0, 1.0), note(64, 1.5, 2.0), note(67, 2.25, 0.5)]
+}
+
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        Self(std::env::temp_dir().join(format!(
+            "slimphonic-render-test-{name}-{}",
+            std::process::id()
+        )))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn job(start_beats: f64, end_beats: f64, tail: TailMode, dir: &TempDir) -> RenderJob {
+    RenderJob {
+        start_beats,
+        end_beats,
+        tail,
+        temp_dir: dir.0.clone(),
+    }
+}
+
+/// Renders `job` to the end; the file's interleaved samples and what came
+/// back.
+fn render(engine: &mut AudioEngine, job: RenderJob) -> (Vec<f32>, RenderedAudio, RenderEnd) {
+    engine.begin_render(job).expect("the render starts");
+    let mut end = engine.wait_render().expect("a render ran");
+    assert_eq!(end.stream_error, None);
+    let audio = std::mem::replace(&mut end.result, Err(RenderError::Cancelled)).expect("rendered");
+    let bytes = std::fs::read(&audio.master).unwrap();
+    let samples = bytes[wav_writer::WAV_HEADER_LEN as usize..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    (samples, audio, end)
+}
+
+#[test]
+fn a_render_is_bit_identical_to_playing_the_range_from_a_stop() {
+    let range_frames = (3 * BEAT - BEAT / 2) as usize;
+    let played = {
+        let (engine, driver) = fake_engine();
+        add_track(&engine, song(), 0.999, false);
+        engine.stop_at(0.5);
+        engine.panic();
+        driver.pump(BLOCK);
+        engine.set_playing(true);
+        let mut out = Vec::new();
+        while out.len() < range_frames * 2 {
+            driver.pump(BLOCK);
+            out.extend(driver.output());
+        }
+        out.truncate(range_frames * 2);
+        out
+    };
+    let (mut engine, driver) = fake_engine();
+    let (_, log) = add_track(&engine, song(), 0.999, false);
+    let dir = TempDir::new("identical");
+    let (rendered, audio, end) = render(&mut engine, job(0.5, 3.0, TailMode::Cut, &dir));
+    assert_eq!(audio.frames, range_frames as u64);
+    assert_eq!(audio.latency_frames, 0);
+    assert!(played.iter().any(|&s| s != 0.0));
+    assert!(rendered == played, "the render differs from playback");
+    assert_eq!(end.lost_blocks(), 0);
+    assert!(
+        end.dropouts.iter().all(|(_, n)| *n == 0),
+        "{:?}",
+        end.dropouts
+    );
+    // Plugins saw a song playing straight through, not a take or a loop.
+    let log = log.lock_ignore_poison();
+    let playing: Vec<_> = log.blocks.iter().filter(|t| t.playing).collect();
+    assert!(playing
+        .iter()
+        .all(|t| !t.recording && t.loop_start_beats == 0.0 && t.loop_end_beats == 0.0));
+    drop(log);
+    // The device stream is back, the transport stopped where it was.
+    assert!(driver.has_stream() && !engine.is_rendering());
+    assert!(driver.pump(BLOCK));
+    assert!(!engine.is_playing());
+    assert_eq!(engine.playhead_beats(), 0.0);
+    audio.remove_files();
+    assert!(!dir.0.exists(), "the temporary folder goes with its file");
+}
+
+#[test]
+fn two_renders_of_the_same_range_are_bit_identical() {
+    let (mut engine, driver) = fake_engine();
+    let (track, _log) = add_track(&engine, song(), 0.9995, false);
+    add_delay(&track.effects, 300);
+    add_delay(&engine.master_effects, 64);
+    let dir = TempDir::new("twice");
+    let (first, audio, _) = render(&mut engine, job(0.5, 3.0, TailMode::RingOut, &dir));
+    // Playback in between leaves every plugin and delay line in some state.
+    engine.set_playing(true);
+    driver.pump_blocks(40, BLOCK);
+    engine.stop_at(1.25);
+    driver.pump(BLOCK);
+    let (second, again, _) = render(&mut engine, job(0.5, 3.0, TailMode::RingOut, &dir));
+    assert_eq!(audio.latency_frames, 364);
+    assert!(audio.tail_frames() > 0);
+    assert_eq!(audio.frames, again.frames);
+    assert!(first == second, "the second render differs");
+    assert!(driver.pump(BLOCK));
+    assert_eq!(engine.playhead_beats(), 1.25, "back where it stopped");
+    again.remove_files();
+}
+
+#[test]
+fn a_render_plays_on_past_the_song_end_and_the_loop_range() {
+    let (mut engine, _driver) = fake_engine();
+    let (_, log) = add_track(&engine, vec![note(60, 0.0, 0.25)], 0.0, false);
+    engine.set_song_end_beats(2.0);
+    engine.set_loop_range(0.5, 1.5);
+    let dir = TempDir::new("nowrap");
+    let (_, audio, _) = render(&mut engine, job(0.0, 4.0, TailMode::Cut, &dir));
+    assert_eq!(audio.frames, 4 * BEAT);
+    let log = log.lock_ignore_poison();
+    let positions: Vec<u64> = log
+        .blocks
+        .iter()
+        .filter(|t| t.playing)
+        .map(|t| t.playhead_samples)
+        .collect();
+    assert!(positions.len() as u64 * BLOCK as u64 >= 4 * BEAT);
+    assert!(
+        positions.windows(2).all(|w| w[1] == w[0] + BLOCK as u64),
+        "the song position never jumps back"
+    );
+    let onsets = log.notes.iter().filter(|e| e.on).count();
+    assert_eq!(onsets, 1, "the note at the song start plays once");
+    drop(log);
+    audio.remove_files();
+}
+
+#[test]
+fn a_note_held_across_the_range_end_ends_on_the_end_frame() {
+    let (mut engine, _driver) = fake_engine();
+    let (_, log) = add_track(&engine, song(), 0.0, false);
+    let dir = TempDir::new("noteoff");
+    let (samples, audio, _) = render(&mut engine, job(0.5, 3.0, TailMode::RingOut, &dir));
+    let end = 3 * BEAT;
+    let log = log.lock_ignore_poison();
+    let off = log
+        .notes
+        .iter()
+        .find(|e| e.note == 64 && !e.on)
+        .expect("note 64 ended");
+    assert_eq!(off.sample, end, "on the range's end frame");
+    assert!(
+        log.notes.iter().all(|e| !e.on || e.sample < end),
+        "nothing starts past the end"
+    );
+    drop(log);
+    // Silent at once after the note-off: the tail is empty, and the last
+    // frame of the range still sounds.
+    assert_eq!(audio.frames, end - BEAT / 2);
+    assert!(samples[samples.len() - 1] != 0.0);
+    audio.remove_files();
+}
+
+#[test]
+fn plugin_latency_is_trimmed_off_the_start() {
+    let (mut engine, _driver) = fake_engine();
+    let (track, _) = add_track(&engine, vec![note(60, 0.0, 0.5)], 0.0, true);
+    add_delay(&track.effects, 300);
+    add_delay(&engine.master_effects, 100);
+    let dir = TempDir::new("latency");
+    let (samples, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::Cut, &dir));
+    assert_eq!(audio.latency_frames, 400);
+    assert!(
+        samples[0] != 0.0 && samples[1] != 0.0,
+        "the impulse is on frame 0"
+    );
+    assert!(samples[2..].iter().all(|&s| s == 0.0));
+    audio.remove_files();
+}
+
+#[test]
+fn a_ring_out_ends_after_the_last_frame_above_minus_96_dbfs() {
+    let (mut engine, _driver) = fake_engine();
+    let decay = 0.999f32;
+    add_track(&engine, vec![note(60, 0.0, 1.0)], decay, false);
+    let dir = TempDir::new("tail");
+    let (samples, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::RingOut, &dir));
+    let threshold = 10f32.powf(TAIL_QUIET_DBFS / 20.0);
+    // The level starts at 0.5 at most and falls by `decay` per frame.
+    let bound = ((threshold / 0.5).ln() / decay.ln()).ceil() as u64;
+    assert!(audio.tail_frames() > 0 && audio.tail_frames() <= bound);
+    let last = &samples[samples.len() - 2..];
+    assert!(last.iter().any(|s| s.abs() > threshold), "{last:?}");
+    audio.remove_files();
+}
+
+#[test]
+fn a_tail_that_never_falls_quiet_stops_at_the_cap() {
+    let (mut engine, _driver) = fake_engine();
+    add_track(&engine, vec![note(60, 0.0, 1.0)], 1.0, false);
+    let dir = TempDir::new("cap");
+    let (_, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::RingOut, &dir));
+    assert_eq!(audio.range_frames, BEAT);
+    assert_eq!(audio.tail_frames(), (TAIL_CAP_SECONDS * RATE as f64) as u64);
+    audio.remove_files();
+}
+
+#[test]
+fn a_cancelled_render_removes_its_file_and_brings_the_stream_back() {
+    let (mut engine, driver) = fake_engine();
+    add_track(&engine, song(), 1.0, false);
+    engine.seek(2.0);
+    driver.pump(BLOCK);
+    let dir = TempDir::new("cancel");
+    // Twenty minutes: still running when the cancel lands.
+    let progress = engine
+        .begin_render(job(0.0, 2400.0, TailMode::RingOut, &dir))
+        .unwrap();
+    assert!(engine.is_rendering());
+    assert!(!driver.pump(BLOCK), "the device stream is closed");
+    assert_eq!(engine.playhead_beats(), 2.0);
+    progress.cancel();
+    let end = engine.wait_render().unwrap();
+    assert_eq!(end.result.unwrap_err(), RenderError::Cancelled);
+    assert_eq!(progress.phase(), RenderPhase::Cancelled);
+    assert!(!dir.0.exists(), "the file and its folder are gone");
+    assert!(!engine.is_rendering());
+    assert!(driver.pump(BLOCK), "the device stream is back");
+    assert_eq!(engine.playhead_beats(), 2.0);
+}
+
+#[test]
+fn recording_blocks_a_render() {
+    let (mut engine, driver) = fake_engine();
+    engine.set_recording(true);
+    let dir = TempDir::new("recording");
+    assert!(engine
+        .begin_render(job(0.0, 1.0, TailMode::Cut, &dir))
+        .is_err());
+    assert!(!engine.is_rendering());
+    assert!(!dir.0.exists());
+    assert!(driver.pump(BLOCK), "the device stream kept running");
+}
+
+#[test]
+fn an_empty_range_is_refused() {
+    let (mut engine, driver) = fake_engine();
+    let dir = TempDir::new("empty");
+    for (start, end) in [(1.0, 1.0), (2.0, 1.0), (f64::NAN, 1.0), (-1.0, 1.0)] {
+        assert!(engine
+            .begin_render(job(start, end, TailMode::Cut, &dir))
+            .is_err());
+    }
+    assert!(driver.pump(BLOCK));
+}
+
+#[test]
+fn the_stop_offset_is_where_the_stop_beat_falls_in_a_block() {
+    assert_eq!(render::stop_offset(0, 512, 1000), None);
+    assert_eq!(render::stop_offset(512, 512, 1000), Some(488));
+    assert_eq!(render::stop_offset(1000, 512, 1000), Some(0));
+    assert_eq!(render::stop_offset(4096, 512, 1000), Some(0));
+    assert_eq!(
+        render::stop_offset(488, 512, 1000),
+        None,
+        "ends exactly on it"
+    );
+}

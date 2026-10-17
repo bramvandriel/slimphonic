@@ -171,6 +171,11 @@ pub(super) fn queue_onset(
 /// every clip note still sounding ends at frame 0 first, so the catch-up
 /// onset restarts whatever the playhead is now inside: from the new
 /// position, on the new sample.
+///
+/// With `stop_offset` (a render's stop beat in or before this block,
+/// `render::stop_offset`; a render never wraps) only `[base, base + s)` is
+/// scheduled and every clip note still sounding ends at `s`, so a note held
+/// across the range end gets its note-off on the end frame.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn schedule_block(
     track: &TrackHandle,
@@ -182,11 +187,23 @@ pub(super) fn schedule_block(
     wrap_at: Option<u32>,
     loop_start: i64,
     rechase: bool,
+    stop_offset: Option<u32>,
     tempo64: f64,
     sr64: f64,
 ) {
     if rechase {
         end_scheduled_notes(track, instrument, 0);
+    }
+    if let Some(s) = stop_offset {
+        let s_frames = (s as usize).min(frames);
+        if s_frames > 0 {
+            schedule_segment(
+                track, instrument, note_offs, note_ons, base, s_frames, 0, true, tempo64, sr64,
+            );
+            sweep_note_offs(track, instrument, base, s_frames, 0);
+        }
+        end_scheduled_notes(track, instrument, s);
+        return;
     }
     let Some(w) = wrap_at else {
         schedule_segment(

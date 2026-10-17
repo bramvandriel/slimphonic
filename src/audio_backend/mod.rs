@@ -17,8 +17,10 @@
 //! Backends: [`cpal_pulse::CpalPulseBackend`] (cpal output, libpulse
 //! input capture; the default, and later the no-JACK fallback) and, in
 //! tests, [`fake::FakeBackend`] (blocks pumped by the test itself, no
-//! sound server). Platform `#[cfg]`s belong in the backend files and
-//! `rt_priority.rs`, nowhere else.
+//! sound server). [`offline::OfflineStream`] is no backend but a stream of
+//! its own: an export renders on it, as fast as it can, with no device.
+//! Platform `#[cfg]`s belong in the backend files and `rt_priority.rs`,
+//! nowhere else.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -29,6 +31,8 @@ use crate::clock_drift::{DriftCell, DriftFit};
 pub mod cpal_pulse;
 #[cfg(test)]
 pub mod fake;
+#[allow(dead_code)] // reached through `audio::render`, which waits for its dialog.
+pub mod offline;
 
 /// One block, as the backend hands it to [`Process::process`] on its
 /// real-time thread.

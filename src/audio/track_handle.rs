@@ -776,6 +776,14 @@ impl TrackHandle {
         });
     }
 
+    /// Empties the delay-compensation lines, so audio from before doesn't
+    /// come out of them: before a render, while no stream runs (they are
+    /// the audio thread's otherwise).
+    pub(super) fn clear_compensation_delays(&self) {
+        self.compensation_delay_l.lock_ignore_poison().reset();
+        self.compensation_delay_r.lock_ignore_poison().reset();
+    }
+
     /// Loads `buffer` into the instrument via `clap.state` (the bundled
     /// Sampler), through its main-thread half; `false` if the plugin has no
     /// state extension.

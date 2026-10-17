@@ -387,6 +387,10 @@ impl SlimphonicApp {
     pub(crate) fn check_audio_watchdog(&mut self) {
         const WATCHDOG_TIMEOUT_SECS: f64 = 2.0;
         let Some(audio) = &mut self.audio else { return };
+        // A render's thread may block on the disk; rebuilding would end it.
+        if audio.is_rendering() {
+            return;
+        }
         // The callback's own request (blocks panicking in a row) is handled
         // like a stall: a rebuild recreates everything the callback owns.
         let internal_error = audio.take_needs_rebuild();

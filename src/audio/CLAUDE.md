@@ -108,7 +108,10 @@ Rules that actually hold in this codebase, not just aspirations:
   shared graph actually runs natively), plus one libpulse capture per
   input device, shared by every track bound to it. Tests run the engine
   on `audio_backend::fake` (blocks pumped by the test, no sound server;
-  `FakeInputBackend` for scripted capture devices).
+  `FakeInputBackend` for scripted capture devices). A render runs on
+  `audio_backend::offline::OfflineStream`, a stream with no device: its
+  own normal-priority thread (FTZ/DAZ set like a callback's) pumps blocks
+  at full speed and hands each to an `OfflineSink`, which stops it.
 
 ## The engine
 
@@ -150,6 +153,32 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   `IS_LOOP_ACTIVE` off; VST3 `kCycleValid` without `kCycleActive`).
   MIDI clock out relocates to the range start at a wrap, and the
   metronome clicks the song's beat units on each side of a wrap.
+- **Render mode** (`audio/render.rs`, Export): `AudioEngine::
+  begin_render(RenderJob)` drops the device stream, sets
+  `EngineShared::render` (`RenderMode`, off for playback) and runs a fresh
+  `EngineProcess` on an `OfflineStream` at the project rate and the
+  playback block size. While it is on, `mix_callback` never wraps (as
+  during a take, but plugins see neither recording nor a cycle: loop
+  beats 0), mixes no preview or metronome, sends no MIDI clock, drops
+  live events and live input (drained, never heard) and reports no CPU
+  load; at the stop beat (the range end, `render::stop_offset` per block)
+  `schedule_block` schedules up to it and ends every clip note on that
+  frame, nothing starts after, and automation holds; `playing` stays on
+  so tails ring out and no plugin sees a transport change. The first
+  block runs stopped and is thrown away (the Stop reset and the panic
+  land there), so a render equals Play from a Stop at the range start,
+  bit for bit; `begin_render` also empties the compensation delays. The
+  sink drops the first `master_path_latency + master chain latency`
+  frames (both read after the first playing block; `master_path_latency`
+  is what `compute_latency_compensation_into` returns, stored per block),
+  writes the range and the tail (`TailMode`) to a temporary float WAV,
+  and watches the cancel flag. `poll_render` (GUI, per frame) finishes:
+  the render thread joined, render mode off, the transport stopped where
+  it was with every plugin reset, the device stream rebuilt, the dropout
+  counters' growth reported. Meanwhile the transport commands are
+  ignored, stream rebuilds refused, the watchdog stands aside,
+  `is_playing` reads false and `playhead_beats` the return position, and
+  `output_timing` isn't fed the render's synthetic times.
 - Owns the master mix, per-track routing graph (any track can route
   to any other, 1-to-N fan-out — resolved as a topological sort each
   block, see `plan_routing`'s own comment on why; plugin delay
@@ -172,14 +201,16 @@ dropout counters), `metronome.rs` (the master bus's click and where it falls:
 once per beat unit of the denominator, eighths in 6/8 and 7/8, the bar's first
 accented; every click of a block, before and after a loop wrap, each side in
 its own song time, so a range starting between beats clicks at its next beat,
-not at the wrap; the count-in is one true bar) and `preview.rs` (the Browser's
-sample-audition voice and its streamed preview).
+not at the wrap; the count-in is one true bar), `preview.rs` (the Browser's
+sample-audition voice and its streamed preview) and `render.rs` (render mode
+and the offline render, above).
 
 - `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention in
   "Real-time rules" above)
 - `audio_backend/` (the `AudioBackend`/`AudioStream`/`Process` seam,
   `DuplexBlock`, `FrameClock`; `cpal_pulse.rs` with its libpulse input capture
-  in `cpal_pulse/pulse_input.rs`, and the test-only `fake.rs`; a backend
+  in `cpal_pulse/pulse_input.rs`, the test-only `fake.rs` and `offline.rs`,
+  the render's device-less stream; a backend
   delivers inputs either in the block or through per-device captures,
   `InputDelivery`; `FrameTiming` places a stream's frames on the wall clock)
 - `lock.rs` (`LockIgnorePoison`, and `AudioMutex`, the audio half's lock; see
