@@ -49,6 +49,10 @@ impl GainComputer {
 
     /// The gain (dB, `<= 0`) applied to a signal at `input_db`.
     pub fn gain_db(&self, input_db: f32) -> f32 {
+        // Exactly 0, not `t + (x - t) - x` rounded: 1:1 is a clean pass.
+        if self.ratio == 1.0 {
+            return 0.0;
+        }
         let output_db = match self.mode {
             GainMode::Compress => self.compress_output_db(input_db),
             GainMode::Expand => self.expand_output_db(input_db),
@@ -108,6 +112,9 @@ impl GainComputer {
 #[derive(Clone, Copy, Debug)]
 pub struct EnvelopeFollower {
     attack_coeff: f32,
+    /// The attack [`Self::process_fast_start`] uses; the plain attack
+    /// until [`Self::set_fast_attack`] sets one.
+    fast_attack_coeff: f32,
     release_coeff: f32,
     state_db: f32,
 }
@@ -123,16 +130,26 @@ pub enum Topology {
 
 impl EnvelopeFollower {
     pub fn new(attack_secs: f32, release_secs: f32, sample_rate: f32) -> Self {
-        Self {
-            attack_coeff: time_to_coeff(attack_secs, sample_rate),
-            release_coeff: time_to_coeff(release_secs, sample_rate),
+        let mut follower = Self {
+            attack_coeff: 0.0,
+            fast_attack_coeff: 0.0,
+            release_coeff: 0.0,
             state_db: 0.0,
-        }
+        };
+        follower.set_times(attack_secs, release_secs, sample_rate);
+        follower
     }
 
     pub fn set_times(&mut self, attack_secs: f32, release_secs: f32, sample_rate: f32) {
         self.attack_coeff = time_to_coeff(attack_secs, sample_rate);
+        self.fast_attack_coeff = self.attack_coeff;
         self.release_coeff = time_to_coeff(release_secs, sample_rate);
+    }
+
+    /// The attack time [`Self::process_fast_start`] uses; set after
+    /// [`Self::set_times`], which resets it to the plain attack.
+    pub fn set_fast_attack(&mut self, attack_secs: f32, sample_rate: f32) {
+        self.fast_attack_coeff = time_to_coeff(attack_secs, sample_rate);
     }
 
     /// Back to "no gain reduction" — the envelope-follower equivalent of
@@ -144,8 +161,19 @@ impl EnvelopeFollower {
     /// Advances the smoothed gain one sample toward `target_gain_db`,
     /// returning the new smoothed value.
     pub fn process(&mut self, target_gain_db: f32) -> f32 {
+        self.step(target_gain_db, self.attack_coeff)
+    }
+
+    /// [`Self::process`] with the fast attack ([`Self::set_fast_attack`]):
+    /// the first moments of signal, when no reduction is built up yet
+    /// (see [`DynamicsProcessor::set_fast_start`]).
+    pub fn process_fast_start(&mut self, target_gain_db: f32) -> f32 {
+        self.step(target_gain_db, self.fast_attack_coeff)
+    }
+
+    fn step(&mut self, target_gain_db: f32, attack_coeff: f32) -> f32 {
         let coeff = if target_gain_db < self.state_db {
-            self.attack_coeff
+            attack_coeff
         } else {
             self.release_coeff
         };
@@ -176,25 +204,60 @@ pub enum DetectorMode {
 
 /// Turns a per-sample signal into the linear level [`GainComputer`]
 /// reads; one instance per channel, see [`link_levels`].
+///
+/// The RMS mode's one-pole mean square starts from 0, so for its first
+/// few window lengths it reads low (a 5 ms window still reads 6 dB low
+/// 1.4 ms in): a compressor starting from silence would let its first
+/// moments through too loud. It divides the mean square by the weight
+/// the filter has seen so far, `1 - c^n` after `n` samples, which makes
+/// it an unbiased average from the first sample on. The weight is
+/// floored at [`RMS_START_FLOOR_SECS`]' worth, so a single first sample
+/// can't read as the whole level, and once it rounds to 1.0 the reading
+/// is the plain mean square, bit for bit. `n` counts from a reset, or
+/// from the end of a silence: a mean square below
+/// [`SILENCE_MEAN_SQUARE`] starts the count again from 0.
 #[derive(Clone, Copy, Debug)]
 pub struct LevelDetector {
     mode: DetectorMode,
     rms_coeff: f32,
     rms_state: f32,
+    /// `c^n`: the weight the mean square hasn't seen yet. `0.0` once
+    /// `1 - c^n` rounds to `1.0`, so a settled detector skips it.
+    rms_unseen: f32,
+    /// The smallest weight the mean square is divided by.
+    rms_weight_floor: f32,
+    /// Samples since the count last started (saturating).
+    signal_samples: u32,
 }
+
+/// Below this mean square (-120 dBFS RMS) the RMS detector counts as
+/// silent: it drops to an exact 0 and its bias correction starts over.
+pub const SILENCE_MEAN_SQUARE: f32 = 1e-12;
+/// The bias correction's floor: the first millisecond reads as if a
+/// millisecond of signal had been seen.
+pub const RMS_START_FLOOR_SECS: f32 = 0.001;
+/// Below this the unseen weight no longer changes the f32 division.
+const RMS_UNSEEN_DONE: f32 = 1e-9;
 
 impl LevelDetector {
     pub fn new(mode: DetectorMode, sample_rate: f32) -> Self {
-        let rms_coeff = match mode {
+        let (rms_coeff, rms_weight_floor) = match mode {
             DetectorMode::Rms { window_ms } => {
-                time_to_coeff((window_ms / 1000.0).max(0.0001), sample_rate)
+                let window_secs = (window_ms / 1000.0).max(0.0001);
+                (
+                    time_to_coeff(window_secs, sample_rate),
+                    1.0 - (-RMS_START_FLOOR_SECS / window_secs).exp(),
+                )
             }
-            DetectorMode::Peak => 0.0,
+            DetectorMode::Peak => (0.0, 1.0),
         };
         Self {
             mode,
             rms_coeff,
             rms_state: 0.0,
+            rms_unseen: 1.0,
+            rms_weight_floor,
+            signal_samples: 0,
         }
     }
 
@@ -204,6 +267,18 @@ impl LevelDetector {
 
     pub fn reset(&mut self) {
         self.rms_state = 0.0;
+        self.rms_unseen = 1.0;
+        self.signal_samples = 0;
+    }
+
+    /// How many samples the RMS reading has been building since a reset
+    /// or the end of a silence (saturating); `u32::MAX` in Peak mode,
+    /// which has no history.
+    pub fn signal_samples(&self) -> u32 {
+        match self.mode {
+            DetectorMode::Peak => u32::MAX,
+            DetectorMode::Rms { .. } => self.signal_samples,
+        }
     }
 
     /// The detected level (linear amplitude, `>= 0`) at this sample.
@@ -211,12 +286,24 @@ impl LevelDetector {
         match self.mode {
             DetectorMode::Peak => sample.abs(),
             DetectorMode::Rms { .. } => {
+                if self.rms_state < SILENCE_MEAN_SQUARE {
+                    self.reset();
+                }
                 // Linear-domain recursive smoothing, the same denormal risk
                 // as a biquad's state once the input goes quiet;
                 // `flush_denormal` is the same fix.
                 let sq = sample * sample;
                 self.rms_state = flush_denormal(sq + self.rms_coeff * (self.rms_state - sq));
-                self.rms_state.max(0.0).sqrt()
+                self.signal_samples = self.signal_samples.saturating_add(1);
+                let mut mean_square = self.rms_state;
+                if self.rms_unseen > 0.0 {
+                    self.rms_unseen *= self.rms_coeff;
+                    if self.rms_unseen < RMS_UNSEEN_DONE {
+                        self.rms_unseen = 0.0;
+                    }
+                    mean_square /= (1.0 - self.rms_unseen).max(self.rms_weight_floor);
+                }
+                mean_square.max(0.0).sqrt()
             }
         }
     }
@@ -350,6 +437,11 @@ pub struct DynamicsProcessor {
     envelope_r: EnvelopeFollower,
     pub sidechain_filter_l: SidechainFilter,
     pub sidechain_filter_r: SidechainFilter,
+    /// See [`Self::set_fast_start`]; `0` = off.
+    fast_start_samples: u32,
+    fast_start_divisor: f32,
+    /// The attack last set, which the fast attack divides.
+    attack_secs: f32,
 }
 
 /// One channel's result from [`DynamicsProcessor::process_stereo`]: the
@@ -376,7 +468,28 @@ impl DynamicsProcessor {
             envelope_r: EnvelopeFollower::new(0.01, 0.1, sample_rate),
             sidechain_filter_l: SidechainFilter::new(),
             sidechain_filter_r: SidechainFilter::new(),
+            fast_start_samples: 0,
+            fast_start_divisor: 1.0,
+            attack_secs: 0.01,
         }
+    }
+
+    /// For the first `secs` of signal after a reset or a silence (the RMS
+    /// detector's [`LevelDetector::signal_samples`], the longer-running
+    /// channel's), [`Self::process_stereo`] attacks `attack_divisor` times
+    /// as fast: no reduction has built up yet, so a normal attack lets the
+    /// first moments through loud. `secs` `0.0` turns it off (the
+    /// default); a Peak detector never has it.
+    pub fn set_fast_start(&mut self, secs: f32, attack_divisor: f32, sample_rate: f32) {
+        self.fast_start_samples = (secs.max(0.0) * sample_rate).round() as u32;
+        self.fast_start_divisor = attack_divisor.max(1.0);
+        self.update_fast_attack(sample_rate);
+    }
+
+    fn update_fast_attack(&mut self, sample_rate: f32) {
+        let fast_secs = self.attack_secs / self.fast_start_divisor;
+        self.envelope_l.set_fast_attack(fast_secs, sample_rate);
+        self.envelope_r.set_fast_attack(fast_secs, sample_rate);
     }
 
     pub fn set_detector_mode(&mut self, mode: DetectorMode, sample_rate: f32) {
@@ -389,6 +502,8 @@ impl DynamicsProcessor {
             .set_times(attack_secs, release_secs, sample_rate);
         self.envelope_r
             .set_times(attack_secs, release_secs, sample_rate);
+        self.attack_secs = attack_secs;
+        self.update_fast_attack(sample_rate);
     }
 
     pub fn reset(&mut self) {
@@ -416,8 +531,21 @@ impl DynamicsProcessor {
         let (linked_l, linked_r) = link_levels(level_l, level_r, self.stereo_link);
         let target_l = self.computer.gain_db(linear_to_db(linked_l));
         let target_r = self.computer.gain_db(linear_to_db(linked_r));
-        let smoothed_l = self.envelope_l.process(target_l);
-        let smoothed_r = self.envelope_r.process(target_r);
+        let signal_samples = self
+            .detector_l
+            .signal_samples()
+            .max(self.detector_r.signal_samples());
+        let (smoothed_l, smoothed_r) = if signal_samples < self.fast_start_samples {
+            (
+                self.envelope_l.process_fast_start(target_l),
+                self.envelope_r.process_fast_start(target_r),
+            )
+        } else {
+            (
+                self.envelope_l.process(target_l),
+                self.envelope_r.process(target_r),
+            )
+        };
         (
             ChannelGain {
                 gain_db: smoothed_l,
@@ -497,7 +625,7 @@ impl LookaheadBuffer {
     /// returns `sample` itself); call once per sample, in order.
     pub fn process(&mut self, sample: f32) -> f32 {
         self.line.write(sample);
-        self.line.read(self.delay_samples as f32 + 1.0)
+        self.line.read_int(self.delay_samples as usize + 1)
     }
 }
 
@@ -1004,5 +1132,182 @@ mod tests {
         let (gl, gr) = p.process_stereo(0.001, 0.001); // well under -20dB
         assert!(gl.gain_db.abs() < 1e-3, "got {}", gl.gain_db);
         assert!(gr.gain_db.abs() < 1e-3, "got {}", gr.gain_db);
+    }
+
+    // --- The RMS detector's bias-corrected start ------------------------
+
+    const SR: f32 = 48_000.0;
+
+    fn rms5() -> LevelDetector {
+        LevelDetector::new(DetectorMode::Rms { window_ms: 5.0 }, SR)
+    }
+
+    /// A 4 kHz sine (12 samples a period, so the one-pole's ripple on the
+    /// mean square stays near 0.03 dB) and a constant, each from silence,
+    /// with the true RMS and the error allowed from 1 ms and from 2 ms. A
+    /// sine's own mean square over a few periods isn't yet its RMS (a
+    /// part period is left over), so it gets 0.2 dB until 2 ms; the
+    /// constant shows the correction alone.
+    fn starts() -> [(Vec<f32>, f32, f32, f32); 2] {
+        let sine = (0..4800)
+            .map(|i| 0.5 * (std::f32::consts::TAU * 4000.0 * i as f32 / SR).sin())
+            .collect();
+        [
+            (sine, 0.5 / 2f32.sqrt(), 0.2, 0.1),
+            (vec![-0.3; 4800], 0.3, 0.01, 0.01),
+        ]
+    }
+
+    #[test]
+    fn the_rms_reading_matches_the_true_rms_from_1_ms_on() {
+        for (x, true_rms, from_1_ms, from_2_ms) in starts() {
+            let mut d = rms5();
+            for (i, &s) in x.iter().enumerate() {
+                let level = d.process(s);
+                let allowed = if i >= 96 { from_2_ms } else { from_1_ms };
+                if i >= 48 {
+                    let error = linear_to_db(level) - linear_to_db(true_rms);
+                    assert!(error.abs() < allowed, "{error} dB at sample {i}");
+                }
+            }
+        }
+    }
+
+    /// The same after a silence long enough to read as one: the start is
+    /// corrected again.
+    #[test]
+    fn after_a_silence_the_rms_reading_starts_corrected_again() {
+        let mut d = rms5();
+        for s in std::iter::repeat_n(1.0, 4800).chain(std::iter::repeat_n(0.0, 48_000)) {
+            d.process(s);
+        }
+        assert_eq!(d.process(0.0), 0.0);
+        for i in 0..480 {
+            let level = d.process(0.3);
+            if i >= 48 {
+                assert!((linear_to_db(level) - linear_to_db(0.3)).abs() < 0.1);
+            }
+        }
+    }
+
+    #[test]
+    fn the_rms_reading_is_exactly_0_on_silence() {
+        let mut d = rms5();
+        assert!((0..4800).all(|_| d.process(0.0) == 0.0));
+    }
+
+    /// The first sample reads at most as if 1 ms of it had been seen, not
+    /// as the whole level.
+    #[test]
+    fn the_correction_is_floored_at_1_ms() {
+        let mut d = rms5();
+        let first = d.process(1.0);
+        let floor = 1.0 - (-RMS_START_FLOOR_SECS / 0.005f32).exp();
+        let expected = ((1.0 - d.rms_coeff) / floor).sqrt();
+        assert!((first - expected).abs() < 1e-6, "{first} vs {expected}");
+        assert!(first < 0.2);
+    }
+
+    /// Once settled the reading is the plain one-pole mean square, bit
+    /// for bit.
+    #[test]
+    fn a_settled_rms_reading_is_the_plain_mean_square_bit_for_bit() {
+        let mut d = rms5();
+        let mut state = 0.0f32;
+        let c = d.rms_coeff;
+        for i in 0..48_000 {
+            let s = 0.4 * (std::f32::consts::TAU * 997.0 * i as f32 / SR).sin() + 0.05;
+            let level = d.process(s);
+            let sq = s * s;
+            state = flush_denormal(sq + c * (state - sq));
+            if i >= 9600 {
+                assert_eq!(level, state.sqrt(), "at sample {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn signal_samples_counts_from_a_reset_or_a_silence_and_peak_has_none() {
+        let mut d = rms5();
+        for _ in 0..100 {
+            d.process(0.5);
+        }
+        assert_eq!(d.signal_samples(), 100);
+        d.reset();
+        assert_eq!(d.signal_samples(), 0);
+        let peak = LevelDetector::new(DetectorMode::Peak, SR);
+        assert_eq!(peak.signal_samples(), u32::MAX);
+    }
+
+    // --- The fast start -------------------------------------------------
+
+    #[test]
+    fn the_fast_attack_is_the_attack_at_its_own_time() {
+        let mut fast = EnvelopeFollower::new(0.010, 0.1, SR);
+        fast.set_fast_attack(0.0025, SR);
+        let mut quarter = EnvelopeFollower::new(0.0025, 0.1, SR);
+        for _ in 0..100 {
+            assert_eq!(fast.process_fast_start(-12.0), quarter.process(-12.0));
+        }
+        // Release is untouched.
+        assert_eq!(fast.process_fast_start(0.0), quarter.process(0.0));
+    }
+
+    fn compressor(fast_start_secs: f32) -> DynamicsProcessor {
+        let mut p = DynamicsProcessor::new(GainMode::Compress, SR);
+        p.computer = GainComputer::new(GainMode::Compress, -20.0, 4.0, 0.0);
+        p.set_detector_mode(DetectorMode::Rms { window_ms: 5.0 }, SR);
+        p.set_envelope_times(0.010, 0.150, SR);
+        p.set_fast_start(fast_start_secs, 4.0, SR);
+        p
+    }
+
+    /// Off (the default) changes nothing; on, it attacks faster only for
+    /// its window, then runs exactly like the plain envelope would from
+    /// the state it reached.
+    #[test]
+    fn the_fast_start_runs_for_its_window_only() {
+        let (mut plain, mut off, mut on) = (compressor(0.0), compressor(0.0), compressor(0.015));
+        off.set_fast_start(0.0, 4.0, SR);
+        let window = (0.015 * SR) as usize;
+        for i in 0..4800 {
+            let (a, _) = plain.process_stereo(0.8, 0.8);
+            let (b, _) = off.process_stereo(0.8, 0.8);
+            let (c, _) = on.process_stereo(0.8, 0.8);
+            assert_eq!(a.gain_db, b.gain_db);
+            if i < window {
+                assert!(c.gain_db <= a.gain_db, "at {i}");
+            }
+        }
+        let mut manual = compressor(0.0);
+        let mut fresh = compressor(0.015);
+        for _ in 0..window {
+            fresh.process_stereo(0.8, 0.8);
+            manual.detector_l.process(0.8);
+            manual.detector_r.process(0.8);
+        }
+        manual.envelope_l = fresh.envelope_l;
+        manual.envelope_r = fresh.envelope_r;
+        for _ in 0..480 {
+            let (a, _) = fresh.process_stereo(0.8, 0.8);
+            let (b, _) = manual.process_stereo(0.8, 0.8);
+            assert_eq!(a.gain_db, b.gain_db);
+        }
+    }
+
+    #[test]
+    fn a_reset_starts_the_fast_start_again() {
+        let mut p = compressor(0.015);
+        for _ in 0..4800 {
+            p.process_stereo(0.8, 0.8);
+        }
+        p.reset();
+        let mut fresh = compressor(0.015);
+        for _ in 0..1000 {
+            assert_eq!(
+                p.process_stereo(0.8, 0.8).0.gain_db,
+                fresh.process_stereo(0.8, 0.8).0.gain_db
+            );
+        }
     }
 }
