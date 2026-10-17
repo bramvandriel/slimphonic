@@ -3,6 +3,9 @@
 //! an [`OfflineSink`], which decides when to stop. What an export renders
 //! on (`audio::render`); the non-test sibling of `fake`.
 //!
+//! [`OfflineStream::set_paced`] makes it sleep to the wall clock, one second
+//! of audio per second, for a plugin that only runs in real time.
+//!
 //! The thread is not real-time (normal priority; the sink may block on
 //! file I/O) but sets the same denormal mode as a device's callback
 //! thread, so a render computes what playback computes. Callback times are
@@ -12,6 +15,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use super::{
     frames_to_ns, run_block, AudioStream, FrameClock, Process, StreamCallbacks, StreamFormat,
@@ -46,6 +50,7 @@ pub struct OfflineStream {
     stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
     observed: Arc<AtomicU32>,
+    paced: bool,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -72,8 +77,14 @@ impl OfflineStream {
             stop: Arc::new(AtomicBool::new(false)),
             finished: Arc::new(AtomicBool::new(false)),
             observed: Arc::new(AtomicU32::new(0)),
+            paced: false,
             thread: None,
         }
+    }
+
+    /// Whether the thread paces itself at 1x (before `start`).
+    pub fn set_paced(&mut self, paced: bool) {
+        self.paced = paced;
     }
 
     /// Set once the thread has ended, whatever ended it (the sink, a stop
@@ -109,6 +120,7 @@ impl AudioStream for OfflineStream {
             self.finished.clone(),
             self.observed.clone(),
         );
+        let paced = self.paced;
         let (frames, channels, rate) = (
             self.block_frames as usize,
             self.format.out_channels,
@@ -119,6 +131,8 @@ impl AudioStream for OfflineStream {
             .spawn(move || {
                 crate::rt_priority::enable_flush_denormals();
                 let mut output = vec![0.0f32; frames * channels];
+                let begun = std::time::Instant::now();
+                let mut done = 0u64;
                 // The engine catches its own panics per block; this one
                 // catches the sink's, so `finished` is always set.
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -138,6 +152,18 @@ impl AudioStream for OfflineStream {
                         observed.store(frames as u32, Ordering::Relaxed);
                         if sink.block(&output, channels) == OfflineFlow::Stop {
                             break;
+                        }
+                        done += frames as u64;
+                        if paced {
+                            let due = begun + Duration::from_secs_f64(done as f64 / rate as f64);
+                            // Short sleeps so a stop request is heard promptly.
+                            while !stop.load(Ordering::Acquire) {
+                                let left = due.saturating_duration_since(Instant::now());
+                                if left.is_zero() {
+                                    break;
+                                }
+                                std::thread::sleep(left.min(Duration::from_millis(20)));
+                            }
                         }
                     }
                 }));
@@ -222,6 +248,24 @@ mod tests {
         assert_eq!((clock.blocks(), clock.frames()), (5, 320));
         assert_eq!(stream.observed_block_frames(), Some(64));
         assert!(stream.start().is_err(), "runs once");
+    }
+
+    #[test]
+    fn a_paced_stream_takes_as_long_as_the_audio_it_renders() {
+        // 30 blocks of 64 frames at 48 kHz is 40 ms of audio.
+        let (mut stream, _recorder, _clock) = open(30);
+        stream.set_paced(true);
+        let begun = Instant::now();
+        stream.start().unwrap();
+        let finished = stream.finished_flag();
+        while !finished.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        assert!(
+            begun.elapsed() >= Duration::from_millis(36),
+            "paced to the wall clock, took {:?}",
+            begun.elapsed()
+        );
     }
 
     #[test]

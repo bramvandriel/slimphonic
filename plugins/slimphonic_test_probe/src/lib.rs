@@ -13,8 +13,9 @@
 //!
 //! What it declares: audio in 0 "Main" (stereo, main) and 1 "Sidechain",
 //! audio out 0 "Main" and 1 "Aux" (stereo each); one note input port; the
-//! parameters in [`PARAM_SPECS`]; `clap.tail` of [`TAIL_SAMPLES`]; and
-//! `clap.state`.
+//! parameters in [`PARAM_SPECS`]; `clap.tail` of [`TAIL_SAMPLES`];
+//! `clap.render` (hard real-time while the Hard Realtime parameter is on)
+//! and `clap.state`.
 //!
 //! What `process` does: out 0 is the main input (silence without one);
 //! out 1, when the host gave an output buffer for it, is the ramp
@@ -35,9 +36,10 @@
 //!   `note_id` the bar number, `loop_range` the loop start and end (raw);
 //! - a [`RECORD_FLUSH`] record first in every `params.flush`.
 //!
-//! The lifecycle log: every `activate`, `deactivate`, `start_processing`
-//! and `stop_processing` appends its [`CALL_ACTIVATE`]..[`CALL_STOP`] code
-//! to a second fixed-capacity log ([`CALL_CAPACITY`] codes, atomics, so
+//! The lifecycle log: every `activate`, `deactivate`, `start_processing`,
+//! `stop_processing` and `clap.render.set` appends its [`CALL_ACTIVATE`]..
+//! [`CALL_RENDER_OFFLINE`] code, and the first `process` after a render
+//! `set` appends [`CALL_PROCESS`], to a second fixed-capacity log ([`CALL_CAPACITY`] codes, atomics, so
 //! the audio-thread calls neither lock nor allocate); later ones are
 //! dropped. `reset` is not logged: hosts call it at any time, and the
 //! shared concurrency test checks that a state round-trips across it.
@@ -84,7 +86,9 @@ pub const PARAM_STEPPED: u32 = 5;
 pub const PARAM_SHAPE: u32 = 6;
 pub const PARAM_RENAME_TRIGGER: u32 = 7;
 pub const PARAM_RESTART_TRIGGER: u32 = 8;
-const PARAM_COUNT: u32 = 9;
+/// At or above 0.5, `clap.render` reports a hard real-time requirement.
+pub const PARAM_HARD_REALTIME: u32 = 9;
+const PARAM_COUNT: u32 = 10;
 
 const SHAPE_NAME: &str = "Shape";
 const SHAPE_NAME_RENAMED: &str = "Shape (renamed)";
@@ -106,6 +110,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
         .with_flags(CLAP_PARAM_IS_AUTOMATABLE | CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM),
     ParamSpec::in_module("Probe/Control", "Rename Trigger", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::in_module("Probe/Control", "Restart Trigger", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::in_module("Probe/Control", "Hard Realtime", 0.0, 1.0, 0.0).stepped(),
 ];
 
 /// What `clap.tail` reports.
@@ -131,6 +136,11 @@ pub const CALL_ACTIVATE: u8 = 1;
 pub const CALL_DEACTIVATE: u8 = 2;
 pub const CALL_START: u8 = 3;
 pub const CALL_STOP: u8 = 4;
+/// `clap.render.set(REALTIME)` and `set(OFFLINE)`.
+pub const CALL_RENDER_REALTIME: u8 = 5;
+pub const CALL_RENDER_OFFLINE: u8 = 6;
+/// The first `process` after a `clap.render.set`, so a test reads the order.
+pub const CALL_PROCESS: u8 = 7;
 /// The most lifecycle codes kept; later ones are dropped.
 pub const CALL_CAPACITY: usize = 64;
 
@@ -232,6 +242,8 @@ struct Shared {
     /// The lifecycle log: `calls[..call_count]`, capped at the capacity.
     calls: [AtomicU8; CALL_CAPACITY],
     call_count: AtomicU32,
+    /// A `process` has been logged since the last `clap.render.set`.
+    process_logged: AtomicBool,
 }
 
 impl Shared {
@@ -245,6 +257,7 @@ impl Shared {
             restart_latched: AtomicBool::new(false),
             calls: std::array::from_fn(|_| AtomicU8::new(0)),
             call_count: AtomicU32::new(0),
+            process_logged: AtomicBool::new(true),
         }
     }
 
@@ -487,6 +500,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let shared = Plugin::shared_of(plugin);
         let proc = &*process;
         let frames = proc.frames_count as usize;
+        if !shared.process_logged.swap(true, Ordering::Relaxed) {
+            shared.note_call(CALL_PROCESS);
+        }
 
         // Main output: the main input, in place or copied.
         let main_in = (proc.audio_inputs_count >= 1 && !proc.audio_inputs.is_null())
@@ -664,6 +680,35 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
+// clap.render
+
+unsafe extern "C" fn render_has_hard_realtime_requirement(plugin: *const ClapPlugin) -> bool {
+    clap_abi::ffi_guard(false, || {
+        Plugin::shared_of(plugin)
+            .value(PARAM_HARD_REALTIME)
+            .unwrap_or(0.0)
+            >= 0.5
+    })
+}
+
+unsafe extern "C" fn render_set(plugin: *const ClapPlugin, mode: i32) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let shared = Plugin::shared_of(plugin);
+        shared.note_call(if mode == CLAP_RENDER_OFFLINE {
+            CALL_RENDER_OFFLINE
+        } else {
+            CALL_RENDER_REALTIME
+        });
+        shared.process_logged.store(false, Ordering::Relaxed);
+        true
+    })
+}
+
+static RENDER_EXT: ClapPluginRender = ClapPluginRender {
+    has_hard_realtime_requirement: render_has_hard_realtime_requirement,
+    set: render_set,
+};
+
 // clap.tail
 
 unsafe extern "C" fn tail_get(_: *const ClapPlugin) -> u32 {
@@ -761,6 +806,8 @@ unsafe extern "C" fn plugin_get_extension(
             &PARAMS_EXT as *const ClapPluginParams as *const c_void
         } else if id == CLAP_EXT_STATE {
             &STATE_EXT as *const ClapPluginState as *const c_void
+        } else if id == CLAP_EXT_RENDER {
+            &RENDER_EXT as *const ClapPluginRender as *const c_void
         } else if id == CLAP_EXT_TAIL {
             &TAIL_EXT as *const ClapPluginTail as *const c_void
         } else {

@@ -142,7 +142,7 @@ impl Vst3Core {
             && self.lifecycle.activate_and_start(
                 || unsafe {
                     let mut setup = ProcessSetup {
-                        process_mode: 0,
+                        process_mode: self.process_mode(),
                         symbolic_sample_size: SAMPLE_SIZE_32,
                         max_samples_per_block: max_block as i32,
                         sample_rate: sample_rate as f64,
@@ -314,6 +314,58 @@ impl Vst3Gui {
                 );
             }
         });
+    }
+
+    /// `NativeGui::set_render_offline` for VST3: `kOffline` is a
+    /// `setupProcessing` mode, so a change runs the restart cycle with the
+    /// new mode (the plugin passes dry or silent for it) and every block's
+    /// `ProcessData` says it from then on. Not counted by the restart
+    /// limiter: the host asked for it. A busy audio lock with no audio
+    /// thread to answer leaves the mode as it was.
+    pub(super) fn switch_render_mode(
+        &mut self,
+        offline: bool,
+        ctx: &RestartContext,
+    ) -> crate::plugin_gui::RenderSwitch {
+        let none = crate::plugin_gui::RenderSwitch::default();
+        let Some(core) = self.core.clone() else {
+            return none;
+        };
+        let before = core.process_mode();
+        let mode = if offline {
+            PROCESS_MODE_OFFLINE
+        } else {
+            PROCESS_MODE_REALTIME
+        };
+        if before == mode {
+            return none;
+        }
+        core.set_process_mode(mode);
+        let Some(result) = core.restart.run(
+            ctx,
+            || core.stop_processing_as_role(),
+            || core.restart_cycle(false, || {}),
+        ) else {
+            core.set_process_mode(before);
+            return none;
+        };
+        let during = self.take_restart_flags() & !CYCLE_RESTART_BITS;
+        self.handle_live_restart_flags(during);
+        self.readouts
+            .take_attention_bit(crate::plugin_readouts::ATTENTION_RESTART);
+        let latency = crate::plugin_gui::NativeGui::query_latency(self);
+        let has_sidechain = result.has_sidechain;
+        crate::plugin_gui::RenderSwitch {
+            hard_realtime: false,
+            restart: Some(if result.started {
+                RestartReport::Restarted {
+                    latency,
+                    has_sidechain,
+                }
+            } else {
+                RestartReport::Refused { has_sidechain }
+            }),
+        }
     }
 
     /// `NativeGui::service_restart` for VST3; see the module comment.

@@ -248,6 +248,10 @@ pub const SAMPLE_SIZE_32: i32 = 0;
 #[allow(dead_code)]
 pub const SAMPLE_SIZE_64: i32 = 1;
 
+/// `ProcessModes`: `kRealtime`, `kOffline` (`kPrefetch` is 1).
+pub const PROCESS_MODE_REALTIME: i32 = 0;
+pub const PROCESS_MODE_OFFLINE: i32 = 2;
+
 #[repr(C)]
 pub struct ProcessSetup {
     pub process_mode: i32,

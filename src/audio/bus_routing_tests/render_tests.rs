@@ -242,6 +242,7 @@ fn job(start_beats: f64, end_beats: f64, tail: TailMode, dir: &TempDir) -> Rende
         end_beats,
         tail,
         temp_dir: dir.0.clone(),
+        paced_by: None,
     }
 }
 

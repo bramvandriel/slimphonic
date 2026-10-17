@@ -74,6 +74,9 @@ pub(crate) struct Vst3Core {
     sample_rate: AtomicU32,
     /// The block size every activation promises.
     pub(super) max_block: usize,
+    /// `kRealtime` or `kOffline`: what `setupProcessing` and every block's
+    /// `ProcessData` say. Changed only by `set_process_mode`.
+    process_mode: std::sync::atomic::AtomicI32,
     /// `restartComponent`'s handshake with the audio half (`restart.rs`).
     pub(super) restart: Vst3RestartHandshake,
     /// A new `IMidiMapping` table (`kMidiCCAssignmentChanged`) on its way
@@ -126,6 +129,7 @@ impl Vst3Core {
             input,
             sample_rate: AtomicU32::new(sample_rate),
             max_block,
+            process_mode: std::sync::atomic::AtomicI32::new(PROCESS_MODE_REALTIME),
             restart: Default::default(),
             midi_map: rt_handoff::Mailbox::new(),
             lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
@@ -172,8 +176,21 @@ impl Vst3Core {
         }
     }
 
+    /// The mode the plugin is set up for.
+    pub(super) fn process_mode(&self) -> i32 {
+        self.process_mode.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Records the mode the next `setupProcessing` (a restart cycle) and
+    /// every block will say.
+    pub(super) fn set_process_mode(&self, mode: i32) {
+        self.process_mode
+            .store(mode, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// `IAudioProcessor::process`, `[audio-thread]`.
     pub(super) unsafe fn process(&self, data: &mut ProcessData) {
+        data.process_mode = self.process_mode();
         ((*self.processor_vtbl).process)(self.processor_obj, data);
     }
 }
@@ -200,7 +217,7 @@ impl Vst3Core {
         let started = self.lifecycle.activate_and_start(
             || unsafe {
                 let mut setup = ProcessSetup {
-                    process_mode: 0,
+                    process_mode: self.process_mode(),
                     symbolic_sample_size: SAMPLE_SIZE_32,
                     max_samples_per_block: max_block as i32,
                     sample_rate: sample_rate as f64,

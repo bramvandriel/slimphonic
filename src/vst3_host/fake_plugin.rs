@@ -81,6 +81,8 @@ pub(super) struct ProcessSeen {
     pub in0_channels: i32,
     pub out0_channels: i32,
     pub context: Option<ProcessContext>,
+    /// `ProcessData::process_mode`.
+    pub process_mode: i32,
 }
 
 /// One event of a block, as `getEvent` gave it.
@@ -138,6 +140,8 @@ pub(super) struct FakeState {
     pub edit_on_load: AtomicBool,
     /// Every `process` the plugin got, in order (a test reads them).
     pub processes: Mutex<Vec<ProcessSeen>>,
+    /// The `process_mode` of every `setupProcessing`, in order.
+    pub setup_modes: Mutex<Vec<i32>>,
     /// Makes `process` do nothing at all (no record, no allocation) and
     /// stops the call log, so a test can count the host's own allocations.
     pub quiet: AtomicBool,
@@ -812,6 +816,11 @@ unsafe extern "C" fn proc_latency(this: *mut c_void) -> u32 {
 }
 unsafe extern "C" fn proc_setup(this: *mut c_void, setup: *mut ProcessSetup) -> TResult {
     let state = &obj(this, PROCESSOR_OFFSET).state;
+    state
+        .setup_modes
+        .lock()
+        .unwrap()
+        .push((*setup).process_mode);
     state.note(&format!(
         "processor.setupProcessing({})",
         (*setup).sample_rate as u32
@@ -863,6 +872,7 @@ unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> 
             in0_channels: in0,
             out0_channels: out0,
             context: d.process_context.as_ref().copied(),
+            process_mode: d.process_mode,
         });
     }
     if state.record_buses.load(Ordering::Relaxed) || state.out_fill.lock().unwrap().is_some() {

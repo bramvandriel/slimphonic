@@ -751,6 +751,14 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         self.restart(ctx)
     }
 
+    fn set_render_offline(
+        &mut self,
+        offline: bool,
+        ctx: &crate::plugin_gui::RestartContext,
+    ) -> crate::plugin_gui::RenderSwitch {
+        self.switch_render_mode(offline, ctx)
+    }
+
     fn next_dirty_param(&mut self) -> Option<usize> {
         self.dirty_params.next(&self.readouts)
     }

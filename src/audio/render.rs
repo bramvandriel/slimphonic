@@ -99,6 +99,9 @@ pub struct RenderJob {
     /// Created if missing; removed with the file when the render doesn't
     /// succeed, if that leaves it empty. See [`render_temp_dir`].
     pub temp_dir: PathBuf,
+    /// The plugin that can only run in real time (`clap.render`), if any:
+    /// the render then runs at 1x speed, sleeping to the wall clock.
+    pub paced_by: Option<String>,
 }
 
 /// The temporary folder a render into `out_dir` uses, beside the outputs so
@@ -106,6 +109,9 @@ pub struct RenderJob {
 pub fn render_temp_dir(out_dir: &Path) -> PathBuf {
     out_dir.join(format!(".slimphonic-render-{}", std::process::id()))
 }
+
+/// The master clip's oversampling during a render, whatever the rate.
+pub const RENDER_CLIP_OVERSAMPLING: u32 = 8;
 
 /// The temporary master file's name inside `RenderJob::temp_dir`.
 pub const MASTER_FILE_NAME: &str = "master.wav";
@@ -148,19 +154,21 @@ pub struct RenderProgress {
     range_frames: u64,
     sample_rate: u32,
     latency_frames: AtomicU32,
+    paced_by: Option<String>,
     started: Instant,
     cancel: AtomicBool,
     error: Mutex<Option<String>>,
 }
 
 impl RenderProgress {
-    fn new(range_frames: u64, sample_rate: u32) -> Self {
+    fn new(range_frames: u64, sample_rate: u32, paced_by: Option<String>) -> Self {
         Self {
             phase: AtomicU8::new(RenderPhase::Rendering as u8),
             frames_done: AtomicU64::new(0),
             range_frames,
             sample_rate,
             latency_frames: AtomicU32::new(0),
+            paced_by,
             started: Instant::now(),
             cancel: AtomicBool::new(false),
             error: Mutex::new(None),
@@ -205,6 +213,11 @@ impl RenderProgress {
     /// block told it.
     pub fn latency_frames(&self) -> u32 {
         self.latency_frames.load(Ordering::Relaxed)
+    }
+
+    /// The plugin that makes this render run at 1x speed, if one does.
+    pub fn paced_by(&self) -> Option<&str> {
+        self.paced_by.as_deref()
     }
 
     /// Asks the render thread to stop at its next block; `poll_render`
@@ -302,6 +315,8 @@ pub(super) struct ActiveRender {
     /// The render thread has ended.
     finished: Arc<AtomicBool>,
     dropouts_before: DropoutSnapshot,
+    /// The master clip's oversampling before the render raised it.
+    clip_factor_before: u32,
     /// Where the playhead goes back to afterwards.
     pub(super) return_beats: f32,
     files: TempFiles,
@@ -467,6 +482,14 @@ impl AudioEngine {
 
         let return_beats = self.transport_beats();
         let dropouts_before = self.shared.dropouts.snapshot();
+        // The master clip is the engine's one quality setting. It is not part
+        // of delay compensation (it passes a block exactly while nothing
+        // clips, and delays one that does by a few frames, more at 8x), so
+        // the render's latency trim is the same at any factor.
+        let clip_factor_before = self
+            .shared
+            .oversampling_factor
+            .swap(RENDER_CLIP_OVERSAMPLING, Ordering::Relaxed);
         self.stream = None;
         // A fresh Play from the range start after a Stop, every plugin reset.
         self.shared.render.enter(job.end_beats);
@@ -479,7 +502,11 @@ impl AudioEngine {
             track.clear_compensation_delays();
         }
 
-        let progress = Arc::new(RenderProgress::new(range_frames, rate));
+        let progress = Arc::new(RenderProgress::new(
+            range_frames,
+            rate,
+            job.paced_by.clone(),
+        ));
         let sink = RenderSink {
             shared: self.shared.clone(),
             progress: progress.clone(),
@@ -505,9 +532,16 @@ impl AudioEngine {
             Box::new(sink),
         );
         let finished = stream.finished_flag();
+        if let Some(plugin) = &job.paced_by {
+            eprintln!("[render] {plugin} can only run in real time: rendering at 1x speed");
+            stream.set_paced(true);
+        }
         if let Err(e) = stream.start() {
             drop(files);
             self.shared.render.leave();
+            self.shared
+                .oversampling_factor
+                .store(clip_factor_before, Ordering::Relaxed);
             self.shared.stop_transport_at(return_beats as f64);
             let _ = self.rebuild_stream(rate, self.buffer_size_frames);
             return Err(e);
@@ -517,6 +551,7 @@ impl AudioEngine {
             progress: progress.clone(),
             finished,
             dropouts_before,
+            clip_factor_before,
             return_beats,
             files,
         });
@@ -545,6 +580,9 @@ impl AudioEngine {
         // Joins the render thread, which closes the file.
         self.stream = None;
         self.shared.render.leave();
+        self.shared
+            .oversampling_factor
+            .store(active.clip_factor_before, Ordering::Relaxed);
         self.shared.stop_transport_at(active.return_beats as f64);
         self.shared.panic_generation.fetch_add(1, Ordering::Release);
         let after = self.shared.dropouts.snapshot();

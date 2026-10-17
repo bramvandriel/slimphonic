@@ -757,6 +757,12 @@ impl AudioEngine {
             .store(factor, Ordering::Relaxed);
     }
 
+    /// The master clip's oversampling factor as set now.
+    #[cfg(test)]
+    pub(crate) fn oversampling_factor(&self) -> u32 {
+        self.shared.oversampling_factor.load(Ordering::Relaxed)
+    }
+
     /// The peak CPU load since the last call (see `cpu_load`); resets it.
     pub fn take_cpu_load_peak_percent(&self) -> f32 {
         self.shared.cpu_load.swap(0.0)

@@ -804,6 +804,22 @@ pub struct ClapHostTail {
     pub changed: unsafe extern "C" fn(*const ClapHost),
 }
 
+// clap.render: whether the host renders offline (no real-time pressure), so
+// a plugin may use its more expensive, higher-quality algorithms.
+
+pub const CLAP_EXT_RENDER: &[u8] = b"clap.render\0";
+pub const CLAP_RENDER_REALTIME: i32 = 0;
+pub const CLAP_RENDER_OFFLINE: i32 = 1;
+
+#[repr(C)]
+pub struct ClapPluginRender {
+    /// `[main-thread]`: the plugin can only run in real time (a proxy for
+    /// hardware).
+    pub has_hard_realtime_requirement: unsafe extern "C" fn(*const ClapPlugin) -> bool,
+    /// `[main-thread]`: `false` if the mode could not be applied.
+    pub set: unsafe extern "C" fn(*const ClapPlugin, i32) -> bool,
+}
+
 // clap.note-ports (host-side half), queried so note events go to a real
 // port index with a dialect the plugin declared, not an assumed port 0.
 

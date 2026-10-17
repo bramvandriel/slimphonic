@@ -126,6 +126,8 @@ pub(crate) struct ClapPluginCore {
     pub(super) param_ids: Vec<u32>,
     latency_ext: Option<*const ClapPluginLatency>,
     tail_ext: Option<*const ClapPluginTail>,
+    /// `clap.render`, `None` for a plugin that doesn't care.
+    render_ext: Option<*const ClapPluginRender>,
     pub(super) state_ext: Option<*const ClapPluginState>,
     pub(super) context_menu_ext: Option<*const ClapPluginContextMenu>,
     pub(super) preset_load_ext: Option<*const ClapPluginPresetLoad>,
@@ -505,6 +507,25 @@ impl ClapPluginCore {
             .map(|ext| unsafe { ((*ext).get)(self.plugin_ptr) })
     }
 
+    /// `clap.render.has_hard_realtime_requirement` (`[main-thread]`); `false`
+    /// without the extension.
+    pub(super) fn has_hard_realtime_requirement(&self) -> bool {
+        self.render_ext
+            .is_some_and(|ext| unsafe { ((*ext).has_hard_realtime_requirement)(self.plugin_ptr) })
+    }
+
+    /// `clap.render.set` (`[main-thread]`); `None` without the extension,
+    /// else whether the plugin applied the mode.
+    pub(super) fn set_render_mode(&self, offline: bool) -> Option<bool> {
+        let ext = self.render_ext?;
+        let mode = if offline {
+            CLAP_RENDER_OFFLINE
+        } else {
+            CLAP_RENDER_REALTIME
+        };
+        Some(unsafe { ((*ext).set)(self.plugin_ptr, mode) })
+    }
+
     /// The plugin's menu items for a target (`GLOBAL`/`PARAM`); empty if
     /// unsupported. `[main-thread]`.
     pub(super) fn context_menu_populate(
@@ -762,6 +783,7 @@ pub(super) unsafe fn create_and_activate(
         param_ids: Vec::new(),
         latency_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_LATENCY),
         tail_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_TAIL),
+        render_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_RENDER),
         state_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_STATE),
         context_menu_ext: query_ext_any(
             plugin,

@@ -650,6 +650,113 @@ fn an_instrument_restart_is_silent_only_during_the_cycle() {
     assert_eq!(synth.count("component.setActive(1)"), 2, "load + one");
 }
 
+/// Export: the plugin goes `kOffline` through a restart cycle before the
+/// render starts (the cycle's dry blocks are never in the file), every
+/// block the render processes says `kOffline`, and it is `kRealtime` again
+/// after the render.
+#[test]
+fn a_render_runs_the_vst3_plugin_offline_and_restores_realtime_after() {
+    let mut rig = rig();
+    rig.app.audio.as_ref().unwrap().set_oversampling_factor(2);
+    let pump = Pump::start(rig.driver.clone());
+    pump.wait_blocks(4);
+    let prep = rig.app.prepare_render();
+    assert_eq!(prep.paced_by, None);
+    pump.wait_blocks(2);
+    pump.finish();
+    assert_eq!(
+        *rig.fx.setup_modes.lock().unwrap(),
+        [0, PROCESS_MODE_OFFLINE]
+    );
+
+    let dir = std::env::temp_dir().join(format!("slimphonic-vst3-render-{}", std::process::id()));
+    let audio = rig.app.audio.as_mut().unwrap();
+    let progress = audio
+        .begin_render(crate::audio::RenderJob {
+            start_beats: 0.0,
+            end_beats: 0.5,
+            tail: crate::audio::TailMode::Cut,
+            temp_dir: dir.clone(),
+            paced_by: prep.paced_by,
+        })
+        .expect("the render starts");
+    assert_eq!(audio.oversampling_factor(), 8, "8x during the render");
+    drop(progress);
+    let end = audio.wait_render().expect("a render ran");
+    end.result.expect("rendered").remove_files();
+    assert_eq!(
+        audio.oversampling_factor(),
+        2,
+        "back to the setting from before"
+    );
+    assert_eq!(
+        rig.counter("plugin_restarts"),
+        0,
+        "not a plugin's own request"
+    );
+    {
+        // Blocks the stream pumped before the cycle were realtime; from the
+        // cycle's warm-up block on, everything says kOffline.
+        let processes = rig.fx.processes.lock().unwrap();
+        let first = processes
+            .iter()
+            .position(|p| p.process_mode == PROCESS_MODE_OFFLINE)
+            .expect("offline blocks");
+        let during = &processes[first..];
+        assert!(during.len() > 20, "the render processed blocks");
+        assert!(
+            during
+                .iter()
+                .all(|p| p.process_mode == PROCESS_MODE_OFFLINE),
+            "warm-up and render blocks all say kOffline"
+        );
+    }
+
+    let mark = rig.fx.processes.lock().unwrap().len();
+    let pump = Pump::start(rig.driver.clone());
+    pump.wait_blocks(2);
+    rig.app.restore_after_render();
+    pump.wait_blocks(4);
+    pump.finish();
+    assert_eq!(
+        *rig.fx.setup_modes.lock().unwrap(),
+        [0, PROCESS_MODE_OFFLINE, 0]
+    );
+    let processes = rig.fx.processes.lock().unwrap();
+    assert!(processes[mark..]
+        .last()
+        .is_some_and(|p| p.process_mode == 0));
+    let first_realtime = processes[mark..]
+        .iter()
+        .position(|p| p.process_mode == 0)
+        .expect("realtime blocks follow");
+    assert!(processes[mark + first_realtime..]
+        .iter()
+        .all(|p| p.process_mode == 0));
+}
+
+/// Export: Surge XT (VST3) plays a note through an offline render after a
+/// `kOffline` cycle, and is cycled back to `kRealtime`.
+#[test]
+#[ignore = "needs Surge XT's VST3; run with --ignored --test-threads=1"]
+fn live_surge_xt_vst3_renders_offline() {
+    let Some(info) = scan_plugins()
+        .into_iter()
+        .find(|p| p.name == "Surge XT" && p.is_instrument)
+    else {
+        panic!("Surge XT's VST3 instrument is not installed");
+    };
+    let (instrument, _) = instantiate_instrument(&info, 48_000, 512, None).expect("Surge XT loads");
+    let samples = crate::app_export::live_support::render_note_offline(instrument);
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    eprintln!(
+        "Surge XT VST3 offline render: {} samples, peak {peak}",
+        samples.len()
+    );
+    assert!(samples.iter().all(|s| s.is_finite()));
+    assert!(peak > 0.001, "the note is heard");
+}
+
 /// Live: Surge XT's VST3 instrument cycled (a latency change, then a
 /// reload with its own state) while another thread renders a held note:
 /// each runs, the output resumes and stays finite.

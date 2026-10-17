@@ -502,3 +502,27 @@ fn live_gui_apis_of_installed_plugins() {
         }
     }
 }
+
+/// Export: Surge XT (CLAP) plays a note through an offline render with
+/// `clap.render` set to OFFLINE, and comes back to REALTIME.
+#[test]
+#[ignore]
+fn live_host_ext_surge_xt_renders_offline() {
+    let Some(info) = installed_surge("Surge XT.clap") else {
+        return;
+    };
+    let mut instrument = load(&info);
+    let main = main_half(&mut instrument);
+    eprintln!(
+        "Surge XT clap.render hard real-time: {}",
+        main.core.has_hard_realtime_requirement()
+    );
+    let samples = crate::app_export::live_support::render_note_offline(instrument);
+    let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    eprintln!(
+        "Surge XT offline render: {} samples, peak {peak}",
+        samples.len()
+    );
+    assert!(samples.iter().all(|s| s.is_finite()));
+    assert!(peak > 0.001, "the note is heard");
+}

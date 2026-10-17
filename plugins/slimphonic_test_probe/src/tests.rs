@@ -420,3 +420,40 @@ fn a_record_round_trips_through_its_bytes() {
     };
     assert_eq!(Record::from_bytes(&record.to_bytes()), record);
 }
+
+#[test]
+fn clap_render_logs_each_mode_set_and_the_first_block_after_it() {
+    let plugin = probe();
+    let render = unsafe { plugin.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }.unwrap();
+    let calls = |plugin: &TestPlugin| decode_state(&plugin.save().unwrap()).2;
+    process_blocks(&plugin, &[]);
+    let before = calls(&plugin);
+    assert_eq!(
+        before,
+        [CALL_ACTIVATE, CALL_START],
+        "no set, no process mark"
+    );
+    assert!(unsafe { (render.set)(plugin.ptr(), CLAP_RENDER_OFFLINE) });
+    process_blocks(&plugin, &[]);
+    process_blocks(&plugin, &[]);
+    assert!(unsafe { (render.set)(plugin.ptr(), CLAP_RENDER_REALTIME) });
+    process_blocks(&plugin, &[]);
+    assert_eq!(
+        calls(&plugin)[before.len()..],
+        [
+            CALL_RENDER_OFFLINE,
+            CALL_PROCESS,
+            CALL_RENDER_REALTIME,
+            CALL_PROCESS
+        ]
+    );
+}
+
+#[test]
+fn the_hard_realtime_parameter_decides_the_render_extension_s_answer() {
+    let plugin = probe();
+    let render = unsafe { plugin.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }.unwrap();
+    assert!(!unsafe { (render.has_hard_realtime_requirement)(plugin.ptr()) });
+    plugin.flush_values(&[(PARAM_HARD_REALTIME, 1.0)]);
+    assert!(unsafe { (render.has_hard_realtime_requirement)(plugin.ptr()) });
+}

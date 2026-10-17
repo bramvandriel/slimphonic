@@ -774,7 +774,40 @@ impl EffectSlot {
         &self,
         heartbeat: Option<&std::sync::atomic::AtomicU64>,
     ) -> Option<crate::plugin_gui::RestartReport> {
-        use crate::plugin_gui::RestartReport;
+        let report = self
+            .with_restart_context(heartbeat, |gui, ctx| gui.service_restart(ctx))
+            .flatten();
+        // A VST3 `kParamTitlesChanged` (no cycle) may have re-read the flags.
+        self.refresh_own_bypass();
+        self.follow_restart(report?)
+    }
+
+    /// Main thread, Export: puts the plugin in its offline render mode or
+    /// back (`NativeGui::set_render_offline`), following the restart cycle
+    /// that took. Returns whether the plugin can only run in real time.
+    pub fn set_render_offline(
+        &self,
+        offline: bool,
+        heartbeat: Option<&std::sync::atomic::AtomicU64>,
+    ) -> bool {
+        let Some(switch) =
+            self.with_restart_context(heartbeat, |gui, ctx| gui.set_render_offline(offline, ctx))
+        else {
+            return false;
+        };
+        if let Some(report) = switch.restart {
+            self.follow_restart(report);
+        }
+        switch.hard_realtime
+    }
+
+    /// Runs `f` on the main-thread half with a `RestartContext` that takes
+    /// this slot's audio lock as the audio thread's stand-in.
+    fn with_restart_context<R>(
+        &self,
+        heartbeat: Option<&std::sync::atomic::AtomicU64>,
+        f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui, &crate::plugin_gui::RestartContext) -> R,
+    ) -> Option<R> {
         let with_audio_lock = |f: &mut dyn FnMut()| {
             crate::lock::as_audio_thread(|| match self.processor.try_lock_audio() {
                 Ok(_held) => {
@@ -788,12 +821,18 @@ impl EffectSlot {
             heartbeat,
             with_audio_lock: &with_audio_lock,
         };
-        let report = self
-            .with_native_gui_mut(|gui| gui.service_restart(&ctx))
-            .flatten();
-        // A VST3 `kParamTitlesChanged` (no cycle) may have re-read the flags.
-        self.refresh_own_bypass();
-        let report = report?;
+        self.with_native_gui_mut(|gui| f(gui, &ctx))
+    }
+
+    /// Stores a finished restart's latency (delay compensation picks that
+    /// up at the next block) and whether the plugin now has a sidechain
+    /// input. The slot's sidechain source is kept either way: it feeds the
+    /// port again if the plugin brings it back.
+    fn follow_restart(
+        &self,
+        report: crate::plugin_gui::RestartReport,
+    ) -> Option<crate::plugin_gui::RestartReport> {
+        use crate::plugin_gui::RestartReport;
         let (latency, has_sidechain) = match report {
             RestartReport::Restarted {
                 latency,

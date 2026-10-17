@@ -84,6 +84,13 @@ pub(crate) trait NativeGui: Send {
     fn service_restart(&mut self, _ctx: &RestartContext) -> Option<RestartReport> {
         None
     }
+    /// Export: switches the plugin to its offline render mode (`offline`) or
+    /// back to real time (CLAP `clap.render.set`; VST3 `kOffline` through the
+    /// restart cycle, which needs `ctx`). A call that changes nothing does
+    /// nothing. Main thread.
+    fn set_render_offline(&mut self, _offline: bool, _ctx: &RestartContext) -> RenderSwitch {
+        RenderSwitch::default()
+    }
     /// The next param to read back ahead of the round-robin poll, because
     /// the plugin reported changing it itself (CLAP's `PARAM_VALUE` output
     /// events, VST3's output parameter changes), or `None` once nothing is
@@ -214,6 +221,16 @@ pub(crate) struct RestartContext<'a> {
     /// thread's stand-in (`lock::as_audio_thread` + `try_lock_audio`), for
     /// that closure only; `false`, without running it, if the lock is busy.
     pub with_audio_lock: &'a dyn Fn(&mut dyn FnMut()) -> bool,
+}
+
+/// What `NativeGui::set_render_offline` did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RenderSwitch {
+    /// Going offline: the plugin can only run in real time, so the render
+    /// must be paced at 1x (and the plugin was left in real-time mode).
+    pub hard_realtime: bool,
+    /// The restart cycle the switch needed, if it ran one (VST3).
+    pub restart: Option<RestartReport>,
 }
 
 /// How a restart went (`NativeGui::service_restart`).

@@ -50,6 +50,8 @@ pub struct ClapMainThread {
     /// The plugin's own window is open, or would be but for a hidden
     /// wrapper (`gui_external_window_visible`).
     external_window_open: bool,
+    /// `clap.render` was set to offline (`set_render_offline`).
+    render_offline: bool,
     /// How many `value_to_text` calls reached the plugin.
     #[cfg(test)]
     pub(crate) text_queries: usize,
@@ -99,6 +101,7 @@ impl ClapMainThread {
             restart_limiter: Default::default(),
             external_window: None,
             external_window_open: false,
+            render_offline: false,
             #[cfg(test)]
             text_queries: 0,
         }
@@ -906,6 +909,27 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
         ctx: &crate::plugin_gui::RestartContext,
     ) -> Option<crate::plugin_gui::RestartReport> {
         self.restart(ctx)
+    }
+    fn set_render_offline(
+        &mut self,
+        offline: bool,
+        _ctx: &crate::plugin_gui::RestartContext,
+    ) -> crate::plugin_gui::RenderSwitch {
+        // A plugin that must run in real time stays in that mode; the render
+        // is paced for it instead.
+        let hard_realtime = offline && self.core.has_hard_realtime_requirement();
+        let wanted = offline && !hard_realtime;
+        if wanted != self.render_offline {
+            // Whether the plugin applied it is its own business: CLAP gives
+            // the host nothing to do about a refusal.
+            if self.core.set_render_mode(wanted).is_some() {
+                self.render_offline = wanted;
+            }
+        }
+        crate::plugin_gui::RenderSwitch {
+            hard_realtime,
+            ..Default::default()
+        }
     }
     fn as_clap_main_mut(&mut self) -> Option<&mut ClapMainThread> {
         Some(self)

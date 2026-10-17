@@ -576,7 +576,33 @@ impl TrackHandle {
         &self,
         heartbeat: Option<&AtomicU64>,
     ) -> Option<crate::plugin_gui::RestartReport> {
-        use crate::plugin_gui::RestartReport;
+        let report =
+            self.with_restart_context(heartbeat, |gui, ctx| gui.service_restart(ctx))??;
+        self.follow_instrument_restart(report)
+    }
+
+    /// Main thread, Export: puts the instrument in its offline render mode
+    /// or back, as `EffectSlot::set_render_offline` does for an effect.
+    /// Returns whether it can only run in real time.
+    pub fn set_render_offline(&self, offline: bool, heartbeat: Option<&AtomicU64>) -> bool {
+        let Some(switch) =
+            self.with_restart_context(heartbeat, |gui, ctx| gui.set_render_offline(offline, ctx))
+        else {
+            return false;
+        };
+        if let Some(report) = switch.restart {
+            self.follow_instrument_restart(report);
+        }
+        switch.hard_realtime
+    }
+
+    /// Runs `f` on the main-thread half with a `RestartContext` that takes
+    /// the instrument's audio lock as the audio thread's stand-in.
+    fn with_restart_context<R>(
+        &self,
+        heartbeat: Option<&AtomicU64>,
+        f: impl FnOnce(&mut dyn crate::plugin_gui::NativeGui, &crate::plugin_gui::RestartContext) -> R,
+    ) -> Option<R> {
         let with_audio_lock = |f: &mut dyn FnMut()| {
             crate::lock::as_audio_thread(|| match self.instrument.try_lock_audio() {
                 Ok(_held) => {
@@ -590,7 +616,15 @@ impl TrackHandle {
             heartbeat,
             with_audio_lock: &with_audio_lock,
         };
-        let report = self.with_native_gui_mut(|gui| gui.service_restart(&ctx))??;
+        self.with_native_gui_mut(|gui| f(gui, &ctx))
+    }
+
+    /// Stores a finished restart's latency for delay compensation.
+    fn follow_instrument_restart(
+        &self,
+        report: crate::plugin_gui::RestartReport,
+    ) -> Option<crate::plugin_gui::RestartReport> {
+        use crate::plugin_gui::RestartReport;
         let latency = match report {
             RestartReport::Restarted { latency, .. } | RestartReport::Reloaded { latency, .. } => {
                 latency

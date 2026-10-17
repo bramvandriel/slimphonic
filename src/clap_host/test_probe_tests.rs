@@ -11,8 +11,8 @@ const PROBE_ID: &str = "com.slimphonic.test-probe";
 const RECORD_BLOCK: u16 = 0xF001;
 const RECORD_BYTES: usize = 60;
 const RECORD_TRANSPORT: u16 = 0xF003;
-/// The f64-per-parameter state header: magic, version, 9 parameters.
-const STATE_HEADER_BYTES: usize = 8 + 9 * 8;
+/// The f64-per-parameter state header: magic, version, 10 parameters.
+const STATE_HEADER_BYTES: usize = 8 + 10 * 8;
 
 pub(crate) fn probe_info() -> ClapPluginInfo {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -98,11 +98,11 @@ fn the_host_loads_the_probe_by_path_as_an_effect_and_as_an_instrument() {
     assert_eq!(info.plugin_id, PROBE_ID);
     assert!(!info.is_instrument(), "declared as an effect");
     let (effect, controls) = instantiate(&info, 48_000, 512).expect("loads as an effect");
-    assert_eq!(controls.len(), 9);
+    assert_eq!(controls.len(), 10);
     drop(effect);
     let (_instrument, controls) =
         instantiate_instrument(&info, 48_000, 512).expect("loads as an instrument too");
-    assert_eq!(controls.len(), 9);
+    assert_eq!(controls.len(), 10);
 }
 
 #[test]
@@ -786,4 +786,169 @@ fn the_probe_restarts_through_the_host_while_the_engine_renders() {
     assert_eq!(counter(&app, "plugin_restarts"), 1);
     assert_eq!(counter(&app, "lost_effect_lock"), 0);
     assert_eq!(app.status_message.as_deref(), Some("Probe restarted."));
+}
+
+/// The probe's `clap.render` and `process` marks (its `lib.rs`).
+const CALL_RENDER_REALTIME: u8 = 5;
+const CALL_RENDER_OFFLINE: u8 = 6;
+const CALL_PROCESS: u8 = 7;
+
+/// An app on the fake backend with the probe on a bus track's effect chain;
+/// the stream is never pumped, so only the render processes the probe.
+struct ProbeRig {
+    app: crate::SlimphonicApp,
+    slot: Arc<crate::effects::EffectSlot>,
+    hard_realtime: crate::effects::EffectControl,
+}
+
+fn probe_rig() -> ProbeRig {
+    use crate::audio::AudioEngine;
+    use crate::audio_backend::fake::FakeBackend;
+
+    let (backend, _driver) = FakeBackend::new((48_000, 48_000), 0);
+    let engine = AudioEngine::with_backend(Box::new(backend)).expect("the fake device opens");
+    let mut app = crate::SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+    let idx = app.add_track(crate::InstrumentKind::Bus);
+    let track = app.tracks[idx].track.clone();
+    let info = probe_info();
+    let (effect, controls) = instantiate(&info, 48_000, 512).expect("loads");
+    let hard_realtime = controls
+        .iter()
+        .find(|c| c.has_name("Hard Realtime"))
+        .expect("the probe's Hard Realtime")
+        .clone();
+    let slot = crate::effects::EffectSlot::new(
+        "Probe".to_string(),
+        crate::plugin_source::PluginSource::Clap {
+            path: info.path.clone(),
+            plugin_id: PROBE_ID.to_string(),
+        },
+        controls,
+        effect,
+        None,
+    );
+    track.effects.edit(|chain| chain.push(slot.clone()));
+    ProbeRig {
+        app,
+        slot,
+        hard_realtime,
+    }
+}
+
+impl ProbeRig {
+    fn calls(&self) -> Vec<u8> {
+        decode_probe_calls(
+            &self
+                .slot
+                .save_state(None)
+                .and_then(crate::plugin_source::SavedPluginState::into_clap)
+                .expect("clap.state"),
+        )
+    }
+
+    fn job(&self, name: &str, paced_by: Option<String>) -> crate::audio::RenderJob {
+        crate::audio::RenderJob {
+            start_beats: 0.0,
+            end_beats: 0.5,
+            tail: crate::audio::TailMode::Cut,
+            temp_dir: std::env::temp_dir().join(format!(
+                "slimphonic-probe-render-{name}-{}",
+                std::process::id()
+            )),
+            paced_by,
+        }
+    }
+}
+
+/// Export: the probe is told OFFLINE before the render's first `process`
+/// and REALTIME once the render is over; the master clip is 8x in between.
+#[test]
+fn the_probe_is_offline_for_the_render_and_realtime_after() {
+    let mut rig = probe_rig();
+    let loaded = rig.calls();
+    rig.app.audio.as_ref().unwrap().set_oversampling_factor(2);
+
+    let prep = rig.app.prepare_render();
+    assert_eq!(prep.paced_by, None);
+    assert_eq!(rig.calls()[loaded.len()..], [CALL_RENDER_OFFLINE]);
+
+    let job = rig.job("offline", prep.paced_by);
+    let audio = rig.app.audio.as_mut().unwrap();
+    audio.begin_render(job).expect("the render starts");
+    assert_eq!(audio.oversampling_factor(), 8);
+    let end = audio.wait_render().expect("a render ran");
+    end.result.expect("rendered").remove_files();
+    assert_eq!(audio.oversampling_factor(), 2);
+    assert_eq!(
+        rig.calls()[loaded.len()..],
+        [CALL_RENDER_OFFLINE, CALL_PROCESS],
+        "the first block of the render came after OFFLINE"
+    );
+
+    rig.app.restore_after_render();
+    assert_eq!(
+        rig.calls()[loaded.len()..],
+        [CALL_RENDER_OFFLINE, CALL_PROCESS, CALL_RENDER_REALTIME]
+    );
+    rig.app.restore_after_render();
+    assert_eq!(
+        rig.calls().len(),
+        loaded.len() + 3,
+        "a second restore asks nothing"
+    );
+}
+
+/// A cancelled render still gets REALTIME back and the clip's old factor.
+#[test]
+fn a_cancelled_render_restores_realtime_and_the_clip_factor() {
+    let mut rig = probe_rig();
+    let loaded = rig.calls();
+    rig.app.audio.as_ref().unwrap().set_oversampling_factor(4);
+    let prep = rig.app.prepare_render();
+    let job = rig.job("cancel", prep.paced_by);
+    let audio = rig.app.audio.as_mut().unwrap();
+    let progress = audio.begin_render(job).expect("the render starts");
+    progress.cancel();
+    let end = audio.wait_render().expect("a render ran");
+    assert_eq!(end.result.err(), Some(crate::audio::RenderError::Cancelled));
+    assert_eq!(audio.oversampling_factor(), 4);
+    rig.app.restore_after_render();
+    assert_eq!(rig.calls().last(), Some(&CALL_RENDER_REALTIME));
+    assert_eq!(
+        rig.calls()[loaded.len()..]
+            .iter()
+            .filter(|&&c| c == CALL_RENDER_OFFLINE)
+            .count(),
+        1
+    );
+}
+
+/// A plugin that can only run in real time makes the render run at 1x,
+/// names the plugin, and is left in real-time mode.
+#[test]
+fn a_hard_realtime_plugin_paces_the_render_and_is_named() {
+    let mut rig = probe_rig();
+    rig.hard_realtime.value.set(1.0);
+    // Delivers the edit to the plugin.
+    let loaded = rig.calls();
+
+    let prep = rig.app.prepare_render();
+    assert_eq!(prep.paced_by.as_deref(), Some("Probe"));
+    assert_eq!(rig.calls().len(), loaded.len(), "never set offline");
+
+    let job = rig.job("paced", prep.paced_by);
+    let audio = rig.app.audio.as_mut().unwrap();
+    let begun = std::time::Instant::now();
+    let progress = audio.begin_render(job).expect("the render starts");
+    assert_eq!(progress.paced_by(), Some("Probe"));
+    let end = audio.wait_render().expect("a render ran");
+    let audio_seconds = end.result.as_ref().expect("rendered").frames as f64 / 48_000.0;
+    end.result.expect("rendered").remove_files();
+    assert!(
+        begun.elapsed().as_secs_f64() >= 0.9 * audio_seconds,
+        "{:?} for {audio_seconds} s of audio",
+        begun.elapsed()
+    );
+    rig.app.restore_after_render();
+    assert_eq!(rig.calls().len(), loaded.len(), "nothing to restore");
 }
