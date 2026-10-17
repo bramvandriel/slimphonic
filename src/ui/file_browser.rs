@@ -2580,10 +2580,14 @@ impl SlimphonicApp {
                     let label = format!("🎼 {name}");
                     let is_selected = selected == Some(file.as_path());
                     let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
-                        truncating_label(ui, label, egui::Sense::click()).on_hover_text(
-                            "Click to import into the MIDI library and open its piano roll",
+                        truncating_label(ui, label, egui::Sense::click_and_drag()).on_hover_text(
+                            "Click to import into the MIDI library and open its piano roll. \
+                             Drag onto an Instrument or Group lane: import it and place it there.",
                         )
                     });
+                    if response.drag_started() {
+                        self.dragging = Some(DragPayload::MidiFile(file.clone()));
+                    }
                     if response.clicked() {
                         *select = Some(file.clone());
                         if let Err(e) = self.import_midi_file(file) {

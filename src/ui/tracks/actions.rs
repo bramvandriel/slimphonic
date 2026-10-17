@@ -21,6 +21,8 @@ pub(super) struct TracksPaneActions {
     pub ruler: crate::ui::timeline::RulerOutput,
     /// A drop released over a row: `(track_idx, lane rect)`.
     pub drop_target: Option<(usize, egui::Rect)>,
+    /// A `.mid` file released over a row that takes no MIDI clips.
+    pub refused_midi_file_drop: Option<usize>,
     pub new_track_slot: Option<PickedInstrument>,
     /// A drop released below the last track: the track it creates, and
     /// the (unsnapped) beat under the pointer.
@@ -134,6 +136,7 @@ impl SlimphonicApp {
         let TracksPaneActions {
             ruler,
             drop_target,
+            refused_midi_file_drop,
             new_track_slot,
             drop_below_tracks,
             open_and_focus,
@@ -187,6 +190,11 @@ impl SlimphonicApp {
                     .map(|p| view.x_to_beat(drop_lane_rect, p.x))
                     .unwrap_or(0.0);
                 self.drop_on_track(idx, payload, beat, effective_snap);
+            }
+        }
+        if let Some(idx) = refused_midi_file_drop {
+            if matches!(self.dragging.take(), Some(DragPayload::MidiFile(_))) {
+                self.refuse_midi_file_drop(idx);
             }
         }
         if let Some(slot) = new_track_slot {
@@ -529,6 +537,22 @@ impl SlimphonicApp {
                 // sample drop above — see `loaded_clip`.
                 self.loaded_clip = Some(ClipRef::Midi(midi_id));
             }
+            // Imported and placed, one undo step; its piano roll stays closed.
+            DragPayload::MidiFile(path) => {
+                let takes_midi = self.tracks.get(idx).is_some_and(|t| {
+                    crate::track_hierarchy::accepts_midi_clips(&self.tracks, t.id)
+                });
+                if !takes_midi {
+                    self.refuse_midi_file_drop(idx);
+                    return;
+                }
+                let snapped =
+                    crate::clip_placement::snapped_start(beat, self.snap_grid(), effective_snap);
+                match self.drop_midi_file(idx, &path, snapped) {
+                    Ok(midi_id) => self.loaded_clip = Some(ClipRef::Midi(midi_id)),
+                    Err(e) => self.status_message = Some(e),
+                }
+            }
             // The editor stays closed: a drop only places, a double-click opens.
             DragPayload::NewGenerator(kind) => {
                 let snapped =
@@ -563,6 +587,17 @@ impl SlimphonicApp {
             DragPayload::RouteConnection { .. } => {}
             // Resolved over all rows at once (`track_drop`).
             DragPayload::TrackReorder { .. } => {}
+        }
+    }
+
+    /// A `.mid` file released on track `idx`, which takes no MIDI clips:
+    /// nothing changes, the status bar says why.
+    pub(crate) fn refuse_midi_file_drop(&mut self, idx: usize) {
+        if let Some(track) = self.tracks.get(idx) {
+            self.status_message = Some(format!(
+                "{} takes no MIDI clips: drop a MIDI file on an Instrument or Group track's lane.",
+                track.name
+            ));
         }
     }
 
@@ -661,7 +696,7 @@ impl SlimphonicApp {
 }
 
 #[cfg(test)]
-mod drop_below_tracks_tests {
+pub(super) mod drop_below_tracks_tests {
     use super::*;
     use crate::app_samples::sample_clip_instance_tests::temp_wav;
     use crate::clip_placement::{Placement, PlacementLength};
@@ -772,6 +807,82 @@ mod drop_below_tracks_tests {
         app.undo();
         assert!(app.midi_library.is_empty(), "the clip goes with the undo");
         assert!(app.tracks[idx].midi_instances.is_empty());
+    }
+
+    /// A two-note `.mid` file in the temp dir.
+    pub(in crate::ui::tracks) fn temp_midi_file(name: &str) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("slimphonic_test_{name}_{}.mid", std::process::id()));
+        let note = |note, start_beat| crate::midi_file::SmfNote {
+            note,
+            start_beat,
+            length_beats: 1.0,
+            velocity: 100,
+        };
+        crate::midi_file::write_smf(
+            &path,
+            &[note(60, 0.0), note(64, 1.0)],
+            120.0,
+            crate::time_signature::TimeSignature::COMMON,
+            None,
+        )
+        .expect("writes");
+        path
+    }
+
+    /// A `.mid` file dropped on an Instrument lane, or a Group's holding an
+    /// instrument, becomes a library clip named after the file and an
+    /// instance at the snapped beat, its piano roll closed, as one undo
+    /// step; one undo takes both away.
+    #[test]
+    fn a_dropped_midi_file_is_imported_and_placed_as_one_undo_step() {
+        let path = temp_midi_file("dropped");
+        let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+        let mut app = app();
+        let idx = app.add_empty_instrument_track();
+        let member = app.add_empty_instrument_track();
+        let group = app.group_tracks(&[app.tracks[member].id]).unwrap();
+        let group_idx = app.tracks.iter().position(|t| t.id == group).unwrap();
+        for (idx, beat, expected) in [(idx, 6.1, 6.0), (group_idx, 2.9, 3.0)] {
+            let undo_depth = app.app_undo_stack.len();
+            let clips = app.midi_library.len();
+            app.drop_on_track(idx, DragPayload::MidiFile(path.clone()), beat, true);
+            assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+            assert_eq!(app.midi_library.len(), clips + 1);
+            let clip = app.midi_library.last().unwrap();
+            assert!(clip.name.starts_with(&stem), "{}", clip.name);
+            assert_eq!(clip.notes.len(), 2);
+            assert!(!clip.show_piano_roll, "a drop places, it does not open");
+            let track = &app.tracks[idx];
+            assert_eq!(track.midi_instances.len(), 1);
+            assert_eq!(track.midi_instances[0].midi_id, clip.id);
+            assert_eq!(track.midi_instances[0].start_beat, expected);
+            assert_eq!(app.loaded_clip, Some(ClipRef::Midi(clip.id)));
+            app.undo();
+            assert_eq!(app.midi_library.len(), clips, "the clip goes with the undo");
+            assert!(app.tracks[idx].midi_instances.is_empty());
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// A file that isn't a MIDI file: reported, nothing made, no undo step.
+    #[test]
+    fn a_dropped_unreadable_midi_file_reports_and_changes_nothing() {
+        let path = std::env::temp_dir().join(format!(
+            "slimphonic_test_not_midi_{}.mid",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"not a MIDI file at all").unwrap();
+        let mut app = app();
+        let idx = app.add_empty_instrument_track();
+        let undo_depth = app.app_undo_stack.len();
+        app.drop_on_track(idx, DragPayload::MidiFile(path.clone()), 4.0, true);
+        let msg = app.status_message.clone().unwrap_or_default();
+        assert!(msg.starts_with("Failed to load"), "{msg}");
+        assert!(app.midi_library.is_empty());
+        assert!(app.tracks[idx].midi_instances.is_empty());
+        assert_eq!(app.app_undo_stack.len(), undo_depth);
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

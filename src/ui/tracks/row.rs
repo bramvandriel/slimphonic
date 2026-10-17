@@ -2048,4 +2048,12 @@ pub(super) fn draw_row_drop_targets(
     if target.is_some() && row.pointer_released {
         row.actions.drop_target = Some((i, lane_rect));
     }
+    // A MIDI file let go over a row that takes no MIDI clips says why
+    // (other refused clips just don't land).
+    if target.is_none()
+        && row.pointer_released
+        && matches!(row.dragging, Some(DragPayload::MidiFile(_)))
+    {
+        row.actions.refused_midi_file_drop = Some(i);
+    }
 }

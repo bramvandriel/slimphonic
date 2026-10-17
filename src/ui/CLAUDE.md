@@ -52,7 +52,8 @@ conversation, not ad hoc descriptions like "the left panel":
   both), Clips (every droppable library
   clip, grouped `MIDI`, `MIDI generators` (the Schrittmacher template,
   then the user's generator clips, each with the ▦ glyph) and
-  `Automation`) and Web (`ui/web_tab.rs`: the plugin
+  `Automation`; its `.mid` file rows import on a click, and drag onto an
+  Instrument or Group lane to import and place, `DragPayload::MidiFile`) and Web (`ui/web_tab.rs`: the plugin
   catalogue, editor's picks first, "Show all" for the rest, a state
   label per row; free closed-source entries carry a small "closed source" badge and, under
   "Show all", sit in their own "Free (closed source)" group after the open-source ones). The Samples tab opens with a `Project` section (the

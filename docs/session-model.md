@@ -31,7 +31,12 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   rename, clone, delete, place, move, remove) for `midi_clip::
   MidiClip`/`MidiClipInstance`. Also `first_instance_of`/
   `tracks_placing` (re-exported from `main.rs` so `ui/tracks.rs`'s
-  existing imports keep working) and `make_unique_name`. Also the
+  existing imports keep working) and `make_unique_name`. A `.mid` file
+  dragged from the Browser's Clips tab onto a lane that takes MIDI clips
+  is `drop_midi_file`: imported and placed at the snapped beat as one undo
+  step, its piano roll closed; an unreadable file changes nothing and says
+  why; a row taking no MIDI clips refuses it with a status-bar line
+  (`refuse_midi_file_drop`). Also the
   generator lifecycle: `create_generator_clip` (a Browser template
   dropped on a lane), `apply_generator_edits` (the editor's deferred
   `GeneratorEdit`s, each `Instant`, `Begin` or `Continue`: the

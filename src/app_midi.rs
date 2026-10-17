@@ -345,10 +345,50 @@ impl SlimphonicApp {
     }
 
     fn import_midi_file_impl(&mut self, path: &Path) -> Result<u64, String> {
-        let (contents, warnings) = midi_file::read_smf(path)
-            .map_err(|e| format!("Failed to load {}: {e}", path.display()))?;
+        let (contents, warnings) = read_midi_file(path)?;
         self.push_app_undo();
         self.hide_all_instrument_editors();
+        let id = self.add_imported_midi_clip(path, contents);
+        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == id) {
+            clip.show_piano_roll = true;
+            clip.name_needs_focus = true;
+            clip.focus_until = Some(self.ui_time + VIEWPORT_FOCUS_RETRY_SECS);
+        }
+        if let Some(msg) = warnings.into_status_message(&format!("Imported {}", path.display())) {
+            self.status_message = Some(msg);
+        }
+        Ok(id)
+    }
+
+    /// A `.mid` file dropped from the Browser on track `track_idx`'s lane:
+    /// imported as a new library clip (as `import_midi_file`, its piano roll
+    /// left closed, as for any drop) and placed at `start_beat`, both one
+    /// undo step. A file that can't be read changes nothing and returns
+    /// the reason; one read with problems is placed and they are reported.
+    pub(crate) fn drop_midi_file(
+        &mut self,
+        track_idx: usize,
+        path: &Path,
+        start_beat: f32,
+    ) -> Result<u64, String> {
+        crate::load_safety::load_guarded(|| {
+            let (contents, warnings) = read_midi_file(path)?;
+            let id = self.as_one_undo_step(|app| {
+                let id = app.add_imported_midi_clip(path, contents);
+                app.create_midi_instance(track_idx, id, start_beat);
+                id
+            });
+            if let Some(msg) = warnings.into_status_message(&format!("Imported {}", path.display()))
+            {
+                self.status_message = Some(msg);
+            }
+            Ok(id)
+        })
+    }
+
+    /// A new library clip holding `contents`, named after `path` (deduped);
+    /// no undo step of its own. Returns its id.
+    fn add_imported_midi_clip(&mut self, path: &Path, contents: midi_file::SmfContents) -> u64 {
         let desired = path
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -375,14 +415,10 @@ impl SlimphonicApp {
             })
             .collect();
         clip.next_note_id = clip.notes.len() as u64 + 1;
-        clip.show_piano_roll = true;
-        clip.name_needs_focus = true;
-        clip.focus_until = Some(self.ui_time + VIEWPORT_FOCUS_RETRY_SECS);
+        // Closed until the caller opens it (the Browser's click does).
+        clip.show_piano_roll = false;
         self.midi_library.push(clip);
-        if let Some(msg) = warnings.into_status_message(&format!("Imported {}", path.display())) {
-            self.status_message = Some(msg);
-        }
-        Ok(id)
+        id
     }
 
     /// Opens `id`'s piano roll (the Clips browser's "activate"), closing
@@ -676,6 +712,13 @@ impl SlimphonicApp {
     pub(crate) fn dragged_midi_name(&self, payload: &DragPayload) -> String {
         let midi_id = match payload {
             DragPayload::NewGenerator(kind) => return kind.label().to_string(),
+            DragPayload::MidiFile(path) => {
+                return path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+            }
             DragPayload::Instance {
                 kind: crate::ClipKind::Midi,
                 source_track_idx,
@@ -758,6 +801,13 @@ impl SlimphonicApp {
             dup,
         );
     }
+}
+
+/// Reads a Standard MIDI File for import; the error is the status-bar line.
+fn read_midi_file(
+    path: &Path,
+) -> Result<(midi_file::SmfContents, crate::load_safety::LoadWarnings), String> {
+    midi_file::read_smf(path).map_err(|e| format!("Failed to load {}: {e}", path.display()))
 }
 
 #[cfg(test)]

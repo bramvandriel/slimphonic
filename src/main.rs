@@ -360,6 +360,9 @@ enum DragPayload {
         grab_offset_beats: f32,
     },
     MidiFromLibrary(u64),
+    /// A `.mid` file from the Browser's Clips tab: dropping it on a lane that
+    /// takes MIDI clips imports it and places it (`drop_midi_file`).
+    MidiFile(PathBuf),
     /// A Browser template dragged out: dropping makes a fresh generator
     /// clip and places it.
     NewGenerator(crate::midi_generator::GeneratorKind),
@@ -1927,6 +1930,7 @@ impl eframe::App for SlimphonicApp {
                     ..
                 }
                 | DragPayload::MidiFromLibrary(_)
+                | DragPayload::MidiFile(_)
                 | DragPayload::NewGenerator(_) => {
                     format!("{} {}", icons::INSTRUMENT, self.dragged_midi_name(payload))
                 }

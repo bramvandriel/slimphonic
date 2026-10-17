@@ -108,6 +108,7 @@ fn track_accepts_clip(
             ..
         }
         | DragPayload::MidiFromLibrary(_)
+        | DragPayload::MidiFile(_)
         | DragPayload::NewGenerator(_) => accepts_midi,
         DragPayload::Instance {
             kind: ClipKind::Sample,
@@ -5024,6 +5025,47 @@ mod central_panel_smoke_tests {
         frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
         frame(app, ctx, vec![button(true)]);
         frame(app, ctx, vec![button(false)]);
+    }
+
+    /// A `.mid` file released from the Browser on an Instrument lane lands
+    /// there; on a Samples lane (or any row taking no MIDI clips) it is
+    /// refused with a status-bar line and nothing changes.
+    #[test]
+    fn a_midi_file_drop_lands_on_an_instrument_lane_and_a_samples_lane_refuses_it() {
+        let path = super::actions::drop_below_tracks_tests::temp_midi_file("lane_drop");
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let inst = app.add_empty_instrument_track();
+        let sample = app.add_track(crate::InstrumentKind::Sample);
+        app.selection = crate::Selection::None;
+        let ctx = crate::fonts::context();
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let on_lane = |row: usize| probe.rows[row].1.center();
+
+        let undo_depth = app.app_undo_stack.len();
+        release_drag_at(
+            &mut app,
+            &ctx,
+            DragPayload::MidiFile(path.clone()),
+            on_lane(sample),
+        );
+        let msg = app.status_message.clone().unwrap_or_default();
+        assert!(msg.contains("takes no MIDI clips"), "{msg}");
+        assert!(app.midi_library.is_empty());
+        assert_eq!(app.app_undo_stack.len(), undo_depth);
+        assert!(app.dragging.is_none());
+
+        app.status_message = None;
+        release_drag_at(
+            &mut app,
+            &ctx,
+            DragPayload::MidiFile(path.clone()),
+            on_lane(inst),
+        );
+        assert_eq!(app.midi_library.len(), 1);
+        assert_eq!(app.tracks[inst].midi_instances.len(), 1);
+        assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        assert_eq!(app.status_message, None);
+        std::fs::remove_file(&path).ok();
     }
 
     /// `release_drag_at`, with the ROOT window's content rect known (as on a real display)
