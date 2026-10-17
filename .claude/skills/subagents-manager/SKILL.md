@@ -1,0 +1,84 @@
+---
+name: subagents-manager
+description: How the managing session delegates Slimphonic work to subagents and merges it back. Load before spawning any implementer or explorer agent, and when deciding whether to delegate at all.
+---
+
+# Delegating work in Slimphonic
+
+The user (Bram) works directly on `master` and plays the app from the main checkout.
+Agents build in worktrees; the managing session reviews, merges by cherry-pick, pushes
+and reports. Agents never merge or push.
+
+## 1. Delegate or do it inline
+
+- **Inline** when the cause is known and the change fits one file or a few dozen lines.
+  Delegation roughly doubles the spend on such a fix: a brief, a wait, a review, a merge.
+- **Delegate** when the work is long, when several units are independent, or when the
+  value is a fresh pair of eyes (a review).
+- **One implementer at a time.** A second implementation agent may run only on files
+  that cannot overlap (a data-only catalogue unit beside an app unit). Read-only
+  explorers and reviewers may run in parallel with anything.
+
+## 2. Diagnose before you brief
+
+Read the code until you can name the mechanism, the owning files with line ranges and
+the test that proves the fix. If you cannot write those three things, you do not
+understand the task well enough to hand it off. When the owning file is unknown, spawn
+an `explorer` with one narrow question first; its answer becomes the brief. The
+implementer must never have to hunt.
+
+## 3. Set up the worktree yourself
+
+```
+git worktree add -b <unit> .claude/worktrees/<unit> master
+mkdir -p $CLAUDE_JOB_DIR/tmp/target-<unit>
+```
+
+Give the agent that path and `CARGO_TARGET_DIR=$CLAUDE_JOB_DIR/tmp/target-<unit>`
+(spelled out). Never let two worktrees share a target dir: cargo can call the other
+one's build fresh and run its code.
+
+## 4. The brief
+
+Spawn with `subagent_type: implementer` (its definition in `.claude/agents/implementer.md`
+carries the standing rules, so the brief holds only the task). Use these headings,
+in this order, and keep the whole brief under about a page:
+
+- **Goal**, one sentence, in the user's terms.
+- **Mechanism**: what is wrong or missing and why, as you verified it.
+- **Change**: each file with the line range and what to do there.
+- **Reading list**: the files above plus at most one area `CLAUDE.md` or `docs/` file,
+  then the words "nothing else".
+- **Proof**: the filtered test commands, then `scripts/ritual.sh --no-smoke`
+  (`--crate`/`--plugin` for a crate or plugin). Name every test case to write.
+- **Done when**: a short checklist the report must answer.
+- **Worktree, target dir, attribution lines** for the commit (the implementer's model
+  on the `Co-Authored-By` line and this session's `Claude-Session` URL).
+- **Out of scope**: the adjacent things it must not touch.
+
+## 5. Review and merge
+
+1. Read the diff with `git -C <worktree> show <hash>`, not the agent's summary. Scan
+   any egui change for `ctx.`/`ui.` calls inside `memory_mut`/`memory`/`input`
+   closures (a deadlock the tests cannot catch).
+2. `git status --short` on the main checkout: if the user's uncommitted edits overlap
+   the changed files, stash them aside first; otherwise cherry-pick.
+3. `git cherry-pick <hash>` onto `master` in the main checkout. Never checkout or
+   switch branches there.
+4. Run the full ritual on `master` with the warm main target (`scripts/ritual.sh`,
+   including the smoke run when the app changed). The agent ran it in its worktree;
+   this run is the one that counts.
+5. `git push origin master`, then `git worktree remove -f -f .claude/worktrees/<unit>`
+   and `git branch -D <unit>`. Delete the branch on `origin` too if it was ever pushed.
+6. Report to the user: what changed, where it lives, what was verified, what was left
+   out and why. Ask first only for anything risky (a schema change, a plugin-swap lock
+   window, a deleted feature).
+
+## 6. Watch the cost
+
+A one-file fix should cost an implementer about 40k tokens. The task notification
+reports tokens and tool calls. When an agent spent far more, open the first ten tool
+calls of its transcript: nearly always it read the long instructions and whole files it
+never edited. Fix the brief or the agent definition, not the agent. The implementer's
+report ends with what it had to read that the brief should have named; fold that into
+the next brief.

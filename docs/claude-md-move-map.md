@@ -64,3 +64,17 @@ The file is now an index; each section kept its number and heading.
 
 `crates/clap_abi/CLAUDE.md` and `crates/vst3_abi/CLAUDE.md` are short
 pointers to sections 11 and 12.
+
+## Second trim, 2026-10-17 evening
+
+Agents now carry their own rules (`.claude/agents/implementer.md`,
+`.claude/agents/explorer.md`) and the managing session has a skill
+(`.claude/skills/subagents-manager/SKILL.md`), so the root `CLAUDE.md` lost
+what only one of those readers needed:
+
+| Root section | Now in |
+|---|---|
+| Architecture: the real-time rules in full (atomics, `Published`, the two plugin halves, residual risk, restarts, sample-accurate events, `catch_unwind`, single-writer playhead, `stop_at`) | `src/audio/CLAUDE.md`, "Real-time rules" (the invariants stay in the root as a short list) |
+| Before every commit: the ritual's steps, the smoke-run recipe and its gotchas | `scripts/ritual.sh --help` (the root keeps one bullet, plus the benchmark bullet) |
+| Hybrid worktree/master workflow: the stash-aside procedure, worktree cleanup, parallel plugin/app work | `.claude/skills/subagents-manager/SKILL.md` (the root keeps the rules that bind everyone) |
+| "9. Working in this repo generally": isolation beside a concurrent agent, `git add -A`, the live `DISPLAY`, piping `cargo run` | folded into the root's "Established conventions" |

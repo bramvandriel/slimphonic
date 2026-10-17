@@ -2,10 +2,97 @@
 
 Loaded when a file under `src/audio/` is read; `audio.rs` (the mixer) and
 `audio_backend/` are outside that directory, so read this file before
-editing them too. The real-time rules every change must keep (atomics,
-`Published`, the plugin's audio half, `catch_unwind`, the single-writer
-playhead) are in the root `CLAUDE.md`, "Architecture"; this file is the
-engine-only detail. Recording and input capture: `src/audio_input/CLAUDE.md`.
+editing them too. The root `CLAUDE.md` lists the real-time invariants in
+short; the full rules, with their reasons, are the next section, and they
+hold for every change that touches code the audio thread runs, wherever it
+sits (the plugin hosts, the bundled plugins, the readouts the GUI draws).
+Recording and input capture: `src/audio_input/CLAUDE.md`.
+
+## Real-time rules
+
+Rules that actually hold in this codebase, not just aspirations:
+
+- Every value the audio thread reads live (volume, pan, mute, tempo, ...)
+  is a plain atomic (`AtomicU32`/`AtomicBool`, with `f32` values stored via
+  their bit pattern, `store_f32`/`load_f32`), owned by `TrackHandle`. The
+  GUI thread writes these directly; there is no command queue.
+- A GUI-built value that *isn't* a single atomic (the track list itself,
+  each track's notes, routes and bound input, the automation lists, the
+  preview source) is handed over through `published::Published` (an
+  `rt_handoff::Mailbox`): the GUI publishes a new copy, the audio thread
+  installs it at block start and retires the old one, and the GUI frees
+  that (`AudioEngine::collect_retired`, once per frame). No lock is shared,
+  so neither side can make the other miss or wait, and the audio thread
+  never allocates or frees for it. What's left behind a `Mutex` the audio
+  thread `try_lock()`s is either audio-thread-only (commented as such at
+  the field) or one of the render-critical plugin locks (the instrument
+  slot, an effect chain's `slots`, an effect slot's `processor`), which
+  other threads take only for rare structural edits. A `try_lock` failure
+  just means that block skips whatever it was about to read, never a
+  stall. Every lock site goes through `lock::LockIgnorePoison` rather than
+  `.lock().unwrap()`: the callback's `catch_unwind` (below) would otherwise
+  leave a poisoned mutex that reads as "busy" forever.
+- Every hosted plugin is split in two. Its **audio half** sits behind a
+  `lock::AudioMutex` (`TrackHandle::instrument`, `EffectSlot::processor`,
+  and the chain's `EffectChain::slots`), which has only two accesses:
+  `try_lock_audio` for the audio thread, and `lock_structural` for the GUI
+  to add, remove or replace a plugin, held for a pointer swap only, never
+  around plugin code or I/O. Its **main-thread half**
+  (`clap_host::ClapMainThread`, `vst3_host::Vst3Gui`, behind `native_gui`,
+  a lock the audio thread never takes) serves every main-thread call both
+  specs allow alongside `process()`: parameter reads and adoption, state
+  save/load, latency, GUI, timers, presets, pad and sample loads (which the
+  bundled plugins hand to `process()` through a `Mailbox`). So no GUI
+  action other than a structural edit can make the audio thread miss a
+  render lock; `lock_discipline_tests.rs` proves it by holding every render
+  lock while the GUI paths run. Live note/CC/pitch-bend events from the
+  MIDI thread and the GUI go through `live_events.rs` (a wait-free
+  single-consumer ring the callback drains while it holds the instrument),
+  and per-frame GUI readouts (gain reduction, sampler playhead, recorder
+  status) come from `plugin_readouts.rs` (atomics the plugin wrapper
+  publishes after each `process`).
+- **Accepted residual risk, by the user's decision (2026-09-25):**
+  replacing an instrument, or adding or removing an effect, *during
+  playback* has a sub-microsecond window (the structural pointer swap) in
+  which that one track or effect can lose one block. The dropout counters
+  count it (`lost_instrument_lock`, `lost_effect_lock`). Closing it would
+  mean moving plugin ownership into audio-thread-only state. That is
+  deliberately not done: don't reopen it unless the counters show losses
+  during plugin swaps or users hear a glitch while swapping plugins during
+  playback.
+- **A plugin's restart takes no lock** (`plugin_restart.rs`, both formats):
+  a restart request only sets `ATTENTION_RESTART`; the GUI's per-frame pass
+  runs a suspend handshake and the format's cycle with no lock held, the
+  effect passing dry and the instrument silent meanwhile. Detail:
+  `docs/plugin-hosting.md`.
+- Events are sample-accurate: every scheduled note carries its frame offset
+  into the block (`Instrument::note_on_at`, CLAP `header.time`, VST3
+  `sampleOffset`), and beat-to-sample arithmetic is `f64`. Fader/pan/master
+  gain ramp linearly across the block (`ramp_gain`), and the audio threads
+  enable FTZ/DAZ so denormals can't stall them. The plugin side must honour
+  that frame offset too, or notes drift: every bundled instrument renders up
+  to each event's `header.time` before applying it, and its `reset` restores
+  the start-up state; the pattern and the tests a new instrument needs are
+  in `plugins/CLAUDE.md`.
+- Per-frame GUI-to-audio snapshots (note lists, automation) are republished
+  only when they changed (`Published::publish_if_changed`).
+- The callback itself is wrapped in `std::panic::catch_unwind`: a panic
+  anywhere inside it produces one silent block instead of permanently
+  killing the stream (a real, previously-shipped bug class: the transport's
+  play/stop flag and playhead position are plain atomics with no way to
+  tell whether anything is still alive to act on them, so a dead callback
+  thread was otherwise invisible from the GUI). A separate heartbeat counter
+  plus GUI-side watchdog (`SlimphonicApp::check_audio_watchdog`) detects a
+  *stalled-but-not-panicked* callback (observed live: an ALSA underrun the
+  driver didn't cleanly recover from) and rebuilds the stream.
+- `playhead_samples` has exactly one writer: the callback itself. A GUI-side
+  `stop()`/`seek()` posts a request (`pending_seek`) instead of writing the
+  atomic directly; two direct writers used to race, with visibly
+  inconsistent results depending on which write landed last. The playhead
+  is in samples, so a tempo change rescales it (and every frozen note-off
+  deadline) at the next block, keeping the beat position (`begin_block`).
+  `AudioEngine::stop_at(beats)` stops with the playhead on a start position;
+  every caller names where.
 
 ## Audio I/O
 
@@ -38,8 +125,7 @@ and reported output latency) and, per rendered block, its output
 frame and song position plus where playback last started and
 stopped (`take_timing::TransportStampCell`, a seqlock of plain
 atomics): what frame-exact takes are resolved from. Real-time-safety
-rules that actually hold in this codebase, not just aspirations:
-those in the root `CLAUDE.md`, plus these engine-only ones:
+rules: those under "Real-time rules" above, plus these engine-only ones:
 
 - **The loop wraps to a range, at its exact frame.** The GUI pushes
   the song end (`set_song_end_beats`) and the loop range
@@ -90,16 +176,16 @@ not at the wrap; the count-in is one true bar) and `preview.rs` (the Browser's
 sample-audition voice and its streamed preview).
 
 - `atomic_value.rs` (`AtomicF32`, the GUI-writes/audio-reads convention in
-  the root `CLAUDE.md`, "Architecture")
+  "Real-time rules" above)
 - `audio_backend/` (the `AudioBackend`/`AudioStream`/`Process` seam,
   `DuplexBlock`, `FrameClock`; `cpal_pulse.rs` with its libpulse input capture
   in `cpal_pulse/pulse_input.rs`, and the test-only `fake.rs`; a backend
   delivers inputs either in the block or through per-device captures,
   `InputDelivery`; `FrameTiming` places a stream's frames on the wall clock)
 - `lock.rs` (`LockIgnorePoison`, and `AudioMutex`, the audio half's lock; see
-  the root `CLAUDE.md`, "Architecture")
+  "Real-time rules" above)
 - `published.rs` (`Published<T>`, the GUI-to-audio handoff described under
-  the root `CLAUDE.md`, "Architecture"; the track list and every route between tracks go out
+  "Real-time rules" above; the track list and every route between tracks go out
   as one `audio::TrackGraph`, so a routing edit reaches the audio thread
   whole: routes are staged on each `TrackHandle` and published by
   `AudioEngine::commit_routes` or a track-list edit)
