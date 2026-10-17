@@ -37,6 +37,8 @@ const FIRST_PAD_NOTE: u8 = 36;
 /// pad's envelope in Pad Settings.
 const PAD_SIZE: f32 = 56.0 * 1.1;
 const PAD_SPACING: f32 = 6.0;
+/// The rename field's inner margin, inside the pad's own rect.
+const PAD_RENAME_MARGIN: f32 = 2.0;
 /// Mirrors the plugin's param-id layout; `handle.controls` is indexed
 /// by param id directly.
 const SLOTS_PER_PAD: usize = 4;
@@ -986,7 +988,7 @@ fn start_pad_rename(
 
 /// Draws pad `pad`'s grid cell (color, press-preview, drag target,
 /// selection ring, tooltip, rename field); returns `true` the frame it's
-/// clicked.
+/// clicked or a sample is dropped on it, the frame it becomes selected.
 fn draw_pad(
     ui: &mut egui::Ui,
     handle: &Arc<InstrumentHandle>,
@@ -1020,11 +1022,20 @@ fn draw_pad(
             track.note_off(note);
         }
         ui.painter().rect_filled(rect, 4.0, color);
-        let event = rename.show(ui, |ui, edit| {
-            ui.put(
-                rect,
+        // Drawn in a child `Ui` the grid never sees, sized to fit inside
+        // the pad: `ui.put` let the field's own width reach the grid and
+        // widen this pad's column, pushing the pads beside it right.
+        let mut field_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+            egui::Layout::centered_and_justified(egui::Direction::TopDown),
+        ));
+        field_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let event = rename.show(&mut field_ui, |ui, edit| {
+            ui.add(
                 edit.horizontal_align(egui::Align::Center)
                     .vertical_align(egui::Align::Center)
+                    .margin(egui::Margin::same(PAD_RENAME_MARGIN))
+                    .desired_width(rect.width() - 2.0 * PAD_RENAME_MARGIN)
+                    .min_size(rect.size())
                     .font(egui::FontId::proportional(11.0)),
             )
         });
@@ -1096,10 +1107,11 @@ fn draw_pad(
         label_color,
     );
 
-    if is_drag_target {
-        if let Some(path) = &drag.dropped_path {
-            load_pad(track, pad, &path.display().to_string());
-        }
+    // A pad a sample lands on becomes the selected one, so Pad Settings
+    // shows the pad just loaded.
+    let dropped_here = is_drag_target && drag.dropped_path.is_some();
+    if let Some(path) = drag.dropped_path.as_ref().filter(|_| is_drag_target) {
+        load_pad(track, pad, &path.display().to_string());
     }
     let sample_hint = pad_name(pad, names).unwrap_or("(empty)");
     let response = response.on_hover_text(format!(
@@ -1124,7 +1136,7 @@ fn draw_pad(
         ui.memory_mut(|m| m.data.insert_temp(held_id, false));
     }
 
-    response.clicked() || response.secondary_clicked()
+    response.clicked() || response.secondary_clicked() || dropped_here
 }
 
 /// Shared by both side panes so they read as one row alongside the grid,
@@ -2074,5 +2086,175 @@ mod pad_settings_tests {
             let color = out.shapes.iter().find_map(|c| find(&c.shape, pad));
             assert_eq!(color, Some(crate::theme::plain_text_color()), "pad {pad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod pad_grid_tests {
+    use super::*;
+    use crate::live_events::LiveEvent;
+
+    /// The panel's pad tiles, in pad order: every painted rect a pad's
+    /// size, deduplicated (a pad's fill and outline share one), sorted by
+    /// row then column.
+    fn pad_rects(out: &egui::FullOutput) -> Vec<egui::Rect> {
+        fn walk(shape: &egui::Shape, found: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, found)),
+                egui::Shape::Rect(r)
+                    if (r.rect.width() - PAD_SIZE).abs() < 0.01
+                        && (r.rect.height() - PAD_SIZE).abs() < 0.01
+                        && !found.contains(&r.rect) =>
+                {
+                    found.push(r.rect);
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut found));
+        found.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
+        found
+    }
+
+    /// One frame of the whole panel with `raw`, and the panel `Ui`'s id
+    /// (where the selected pad lives).
+    fn panel_frame(
+        ctx: &egui::Context,
+        handle: &Arc<InstrumentHandle>,
+        track: &Arc<crate::audio::TrackHandle>,
+        raw: egui::RawInput,
+        app_drag: Option<AppDrag<'_>>,
+    ) -> (egui::FullOutput, egui::Id) {
+        let mut id = egui::Id::NULL;
+        let mut app_drag = app_drag;
+        let out = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                id = ui.id();
+                draw_panel(ui, handle, track, app_drag.take(), None);
+            });
+        });
+        (out, id)
+    }
+
+    fn selected_pad(ctx: &egui::Context, panel: egui::Id) -> Option<usize> {
+        ctx.memory(|m| m.data.get_temp::<usize>(panel.with("drumkit_selected_pad")))
+    }
+
+    /// Renaming a pad, even to a name far wider than the tile, leaves every
+    /// pad exactly where it was: the field fits inside its own pad.
+    #[test]
+    fn a_pad_rename_keeps_every_pad_in_place() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let ctx = crate::fonts::context();
+        let (out, _) = panel_frame(&ctx, &handle, &track, Default::default(), None);
+        let before = pad_rects(&out);
+        assert_eq!(before.len(), PAD_COUNT);
+
+        for pad in [0, 5] {
+            let mut rename = InlineRename::default();
+            rename.start(pad, "A far longer name than any pad tile holds".to_string());
+            ctx.memory_mut(|m| m.data.insert_temp(renaming_pad_id(&handle), rename));
+            let mut renaming = Vec::new();
+            for _ in 0..3 {
+                let (out, _) = panel_frame(&ctx, &handle, &track, Default::default(), None);
+                renaming = pad_rects(&out);
+            }
+            let still = ctx.memory(|m| {
+                m.data
+                    .get_temp::<InlineRename<usize>>(renaming_pad_id(&handle))
+            });
+            assert!(
+                still.is_some_and(|r| r.is(&pad)),
+                "still renaming pad {pad}"
+            );
+            assert_eq!(renaming, before, "renaming pad {}", pad + 1);
+        }
+    }
+
+    /// Pressing a pad with the left button plays its note and releasing it
+    /// ends the note, so a Gate or Envelope pad stops with the mouse too.
+    #[test]
+    fn a_pad_plays_while_the_mouse_holds_it() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let ctx = crate::fonts::context();
+        let (out, _) = panel_frame(&ctx, &handle, &track, Default::default(), None);
+        let at = pad_rects(&out)[2].center();
+        let note = FIRST_PAD_NOTE + 2;
+        let frame = |time: f64, pressed: Option<bool>| {
+            let mut events = vec![egui::Event::PointerMoved(at)];
+            if let Some(pressed) = pressed {
+                events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let raw = egui::RawInput {
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            panel_frame(&ctx, &handle, &track, raw, None);
+            let mut live = Vec::new();
+            while let Some(event) = track.pop_live_event() {
+                live.push(event);
+            }
+            live
+        };
+        assert_eq!(frame(0.0, None), vec![], "hovering plays nothing");
+        let on = LiveEvent::NoteOn {
+            note,
+            velocity: 100,
+        };
+        assert_eq!(frame(0.1, Some(true)), vec![on], "the press");
+        assert_eq!(frame(0.2, None), vec![], "held: nothing more");
+        let off = LiveEvent::NoteOff { note };
+        assert_eq!(frame(0.3, Some(false)), vec![off], "the release");
+        assert_eq!(frame(0.4, None), vec![], "and nothing after");
+    }
+
+    /// A sample dropped on a pad selects that pad, so Pad Settings shows
+    /// the pad just loaded: the app's own drag lands on the pad under the
+    /// pointer, an OS file drop on the selected pad, which stays selected.
+    #[test]
+    fn a_dropped_sample_selects_its_pad() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let ctx = crate::fonts::context();
+        let (out, panel) = panel_frame(&ctx, &handle, &track, Default::default(), None);
+        assert_eq!(selected_pad(&ctx, panel), Some(0), "pad 1 by default");
+        let pads = pad_rects(&out);
+        let path = PathBuf::from("/nonexistent/snare.wav");
+        let drag = |released| {
+            Some(AppDrag {
+                path: &path,
+                local_pos: Some(pads[6].center()),
+                released,
+            })
+        };
+        panel_frame(&ctx, &handle, &track, Default::default(), drag(false));
+        assert_eq!(
+            selected_pad(&ctx, panel),
+            Some(0),
+            "hovering selects nothing"
+        );
+        panel_frame(&ctx, &handle, &track, Default::default(), drag(true));
+        assert_eq!(selected_pad(&ctx, panel), Some(6), "the app's drag: pad 7");
+
+        let selected = panel.with("drumkit_selected_pad");
+        ctx.memory_mut(|m| m.data.insert_temp(selected, 3usize));
+        let raw = egui::RawInput {
+            dropped_files: vec![egui::DroppedFile {
+                path: Some(path.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        panel_frame(&ctx, &handle, &track, raw, None);
+        assert_eq!(selected_pad(&ctx, panel), Some(3), "an OS drop: pad 4");
     }
 }
