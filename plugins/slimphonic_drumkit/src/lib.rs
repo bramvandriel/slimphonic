@@ -810,6 +810,7 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
+        const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
@@ -973,7 +974,18 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             process_bus(inst, shared, transients_at_start, out_l, out_r);
         }
 
-        CLAP_PROCESS_CONTINUE
+        // No pad sounding: the bus (Glue, the Transients lookahead, Warmth)
+        // rings out to quiet, after which the host may stop calling until
+        // the next hit.
+        if inst
+            .pads
+            .iter()
+            .all(|pad| pad.voice_pool.active_voice_count() == 0)
+        {
+            CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
+        } else {
+            CLAP_PROCESS_CONTINUE
+        }
     })
 }
 
@@ -1216,6 +1228,8 @@ unsafe extern "C" fn drumkit_pad_load(
         let loaded = Plugin::shared_of(plugin).load_pad(pad_index as usize, path);
         if loaded {
             note_names_changed(plugin);
+            // A sleeping kit takes the pad from its mailbox at once.
+            Plugin::request_process(plugin);
         }
         loaded
     })
@@ -1402,7 +1416,17 @@ unsafe extern "C" fn state_save(plugin: *const ClapPlugin, stream: *const ClapOS
     })
 }
 
+/// `clap.state.load`, then a `request_process`: a sleeping kit takes its
+/// new pads from their mailboxes at once, not at the next hit.
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let loaded = state_load_inner(plugin, stream);
+        Plugin::request_process(plugin);
+        loaded
+    })
+}
+
+unsafe fn state_load_inner(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
     clap_abi::ffi_guard(false, || {
         // Main thread, possibly while `process` runs: decodes here and hands
         // each pad over through its mailbox, never touching `audio`.

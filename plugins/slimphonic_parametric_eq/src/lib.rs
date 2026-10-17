@@ -680,6 +680,7 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
+        const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
         let host = Plugin::host_of(plugin);
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
@@ -856,7 +857,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
         }
 
-        CLAP_PROCESS_CONTINUE
+        // Nothing here outlasts its input by more than its filters'
+        // ringing: once input and output are quiet, the host may stop
+        // calling until input returns.
+        CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
     })
 }
 

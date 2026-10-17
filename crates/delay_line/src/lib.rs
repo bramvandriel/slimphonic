@@ -280,11 +280,36 @@ impl Lfo {
             .rem_euclid(std::f32::consts::TAU);
         v
     }
+
+    /// Moves the phase on by `frames` ticks at once: a plugin the host let
+    /// sleep catching its LFO up on the time it slept.
+    pub fn advance(&mut self, frames: u64, rate_hz: f32, sample_rate: f32) {
+        if sample_rate <= 0.0 || !rate_hz.is_finite() {
+            return;
+        }
+        let tau = std::f64::consts::TAU;
+        let step = tau * rate_hz as f64 / sample_rate as f64;
+        self.phase = (self.phase as f64 + step * frames as f64).rem_euclid(tau) as f32;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `advance` lands where the phase is after that many ticks' time
+    /// (exactly, where a second of `f32` ticks drifts by about 1e-2).
+    #[test]
+    fn an_lfo_advanced_at_once_lands_on_the_phase_of_that_time() {
+        let (mut ticked, mut advanced) = (Lfo::new(1.0), Lfo::new(1.0));
+        for _ in 0..48_000 {
+            ticked.tick(0.35, 48_000.0);
+        }
+        advanced.advance(48_000, 0.35, 48_000.0);
+        let exact = (1.0 + std::f64::consts::TAU * 0.35).sin() as f32;
+        assert!((advanced.tick(0.35, 48_000.0) - exact).abs() < 1e-5);
+        assert!((ticked.tick(0.35, 48_000.0) - exact).abs() < 2e-2);
+    }
 
     /// `read_int` and `sum_of_squares` agree with a plain modulo walk
     /// at every write position, across the wrap.

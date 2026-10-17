@@ -100,8 +100,8 @@ mod voice;
 use chaos_osc::Calibrations;
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, host_extension, request_callback, returns_true, write_c_string, Instance,
-    ParamSpec, PluginInfo, PluginParams,
+    advance_phase, does_nothing, host_extension, request_callback, returns_true, write_c_string,
+    Instance, ParamSpec, PluginInfo, PluginParams, SleepGap,
 };
 use comb::{CombLines, CombSettings};
 use dsp::{pow2, FadeSettings, MixFadeSettings, NoiseSlope, MIX_FADE_SEMITONES};
@@ -252,6 +252,10 @@ struct AudioState {
     notes_started: u64,
     /// The one LFO's phase (0..1): free-running, shared by every voice.
     lfo_phase: f64,
+    /// The frames the host let the synth sleep (it returns
+    /// `CLAP_PROCESS_SLEEP` once every voice is idle), which the LFO
+    /// catches up on so it runs on as if processed (`SleepGap`).
+    sleep_gap: SleepGap,
     /// The LFO's value per frame of the current block.
     lfo_buf: Box<[f64]>,
     /// Per frame of the current block, the pitch ratio of the LFO's
@@ -300,6 +304,7 @@ impl AudioState {
             voices: [Voice::default(); VOICE_SLOTS],
             notes_started: 0,
             lfo_phase: 0.0,
+            sleep_gap: SleepGap::default(),
             lfo_buf: vec![0.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             vibrato_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
             filter_lfo_buf: vec![1.0; MAX_BLOCK_FRAMES].into_boxed_slice(),
@@ -400,6 +405,7 @@ impl AudioState {
         self.voices = [Voice::default(); VOICE_SLOTS];
         self.notes_started = 0;
         self.lfo_phase = 0.0;
+        self.sleep_gap.forget();
         self.pitch_bend = 0.0;
         self.mod_wheel = 0.0;
         self.rng = XorShift64Star::new(UNISON_PHASE_SEED);
@@ -473,6 +479,7 @@ unsafe extern "C" fn plugin_activate(
         let audio = Plugin::audio_of(plugin);
         audio.calibrations = Some(calibrations);
         audio.sample_rate = sample_rate;
+        audio.sleep_gap.forget();
         // The combs' lines, here and never in `process` (up to 2 MiB at
         // 48 kHz, 4 at 96).
         audio.comb_lines = CombLines::new(VOICE_SLOTS, sample_rate);
@@ -498,12 +505,23 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             panic!("test-triggered panic in process");
         }
         const CLAP_PROCESS_CONTINUE: i32 = 1;
+        const CLAP_PROCESS_SLEEP: i32 = 4;
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
 
         for (value, param) in inst.p.iter_mut().zip(&shared.params) {
             *value = f64::from_bits(param.load(Ordering::Relaxed));
+        }
+        // Asleep, the LFO ran on unheard: it picks up where it would be.
+        let slept = inst.sleep_gap.skipped(proc.steady_time, proc.frames_count);
+        if slept > 0 {
+            inst.lfo_phase = advance_phase(
+                inst.lfo_phase,
+                inst.p[PARAM_LFO_RATE],
+                inst.sample_rate_or_default(),
+                slept,
+            );
         }
         // Voice Mode may have moved and Voices been lowered between blocks
         // (a flush, the GUI).
@@ -578,7 +596,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
         }
         shared.request_voice_info_report();
-        CLAP_PROCESS_CONTINUE
+        // With every voice idle the output is exact silence until the next
+        // note: the host may stop calling `process` until then.
+        if inst.voices.iter().all(|v| v.env.is_idle()) {
+            CLAP_PROCESS_SLEEP
+        } else {
+            CLAP_PROCESS_CONTINUE
+        }
     })
 }
 

@@ -1116,6 +1116,7 @@ unsafe fn send_note_end(out_events: *const ClapOutputEvents, time: u32, note: u8
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
+        const CLAP_PROCESS_SLEEP: i32 = 4;
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let params = &shared.params;
@@ -1319,7 +1320,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         inst.finished_notes = finished_notes;
         shared.request_derive(inst, interp_quality);
 
-        CLAP_PROCESS_CONTINUE
+        // No voice left: exact silence until the next note, so the host may
+        // stop calling until then.
+        if inst.voice_pool.active_voice_count() == 0 {
+            CLAP_PROCESS_SLEEP
+        } else {
+            CLAP_PROCESS_CONTINUE
+        }
     })
 }
 
@@ -1586,7 +1593,17 @@ unsafe fn state_load_raw_pcm(inst: &Shared, stream: *const ClapIStream, frame_co
 /// far below a corrupt length's gigabytes.
 const MAX_STATE_PATH_BYTES: usize = 1 << 20;
 
+/// `clap.state.load`, then a `request_process`: a sleeping sampler takes
+/// the new sample from its mailbox at once, not at the next note.
 unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
+    clap_abi::ffi_guard(false, || {
+        let loaded = state_load_inner(plugin, stream);
+        Plugin::request_process(plugin);
+        loaded
+    })
+}
+
+unsafe fn state_load_inner(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
     clap_abi::ffi_guard(false, || {
         // Main thread, possibly while `process` runs: decodes here and hands
         // the result over through the mailbox, never touching `audio`.

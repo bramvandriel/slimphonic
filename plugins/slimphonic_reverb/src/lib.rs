@@ -17,6 +17,10 @@
 //!
 //! Main-thread callbacks (`state_load`, `params.*`) touch only the param
 //! atomics; the DSP state is the audio thread's alone (see `Instance`).
+//!
+//! `process` returns `CLAP_PROCESS_TAIL` with `clap.tail` answering how
+//! long the input can still be heard after it stopped (`tail_seconds`), so
+//! a host may stop processing a silent reverb once its tail has rung out.
 
 mod dsp;
 #[cfg(test)]
@@ -29,7 +33,8 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    does_nothing, returns_true, tail_frames, write_c_string, Instance, ParamSpec, PluginInfo,
+    PluginParams, PluginTail, SleepGap, TailCell,
 };
 use delay_line::DelayLine;
 use dsp::{
@@ -142,6 +147,66 @@ struct Shared {
     duck_amount_db: AtomicF32,
     duck_attack_ms: AtomicF32,
     duck_release_ms: AtomicF32,
+    /// `clap.tail`'s answer, worked out at `activate` and by every block.
+    tail: TailCell,
+}
+
+impl PluginTail for Shared {
+    fn tail(&self) -> &TailCell {
+        &self.tail
+    }
+}
+
+/// The longest the early reflections hold a sample (57 ms at the largest
+/// Size), with room to spare.
+const EARLY_REFLECTIONS_S: f64 = 0.2;
+/// How far above full scale the wet output may build up before it decays
+/// (a full-scale noise burst peaks about 7 dB over), and the -120 dBFS it
+/// decays to: the dB a tail has to fall.
+const TAIL_FALL_DB: f64 = 30.0 + 120.0;
+/// How fast the input diffusers ring down, in dB per second: each allpass
+/// keeps `DIFFUSER_ALLPASS_FEEDBACK` (0.5, 6 dB) per pass of its longest
+/// line (113 ms). The output falls at the slower of this and the tank.
+const DIFFUSER_FALL_DB_PER_S: f64 = 6.02 / 0.113;
+
+impl Shared {
+    /// How long after the input stopped the output can still be heard:
+    /// the predelay and the early reflections, then `TAIL_FALL_DB` at the
+    /// slower of the tank's fall (60 dB per RT60) and the input diffusers'
+    /// (a short Decay rings as long as they do), stretched while Shimmer
+    /// feeds the tank back, plus the duck's release (a ducked tail comes
+    /// back up once the input lets go). The host also waits for the output
+    /// to be quiet, so a tail longer than this is never cut
+    /// (`the_reported_tail_covers_the_ring_out` measures it).
+    fn tail_seconds(&self) -> f64 {
+        let predelay = self
+            .predelay_ms
+            .get()
+            .clamp(PREDELAY_MIN_MS as f32, PREDELAY_MAX_MS as f32) as f64
+            / 1000.0;
+        let rt60 = self
+            .decay_s
+            .get()
+            .clamp(DECAY_MIN_S as f32, DECAY_MAX_S as f32) as f64;
+        let shimmer = (self.shimmer_pct.get() / 100.0).clamp(0.0, 1.0) as f64;
+        let duck_release = if self.duck_amount_db.get() > 0.0 {
+            self.duck_release_ms
+                .get()
+                .clamp(DUCK_RELEASE_MIN_MS as f32, DUCK_RELEASE_MAX_MS as f32) as f64
+                / 1000.0
+        } else {
+            0.0
+        };
+        let fall_db_per_s = (60.0 / rt60).min(DIFFUSER_FALL_DB_PER_S);
+        predelay
+            + EARLY_REFLECTIONS_S
+            + TAIL_FALL_DB / fall_db_per_s * (1.0 + 3.0 * shimmer)
+            + duck_release
+    }
+
+    fn update_tail(&self, sample_rate: f64) {
+        self.tail.set(tail_frames(self.tail_seconds(), sample_rate));
+    }
 }
 
 impl PluginParams for Shared {
@@ -226,6 +291,9 @@ struct AudioState {
     /// one-sample feedback loop, inaudible and standard.
     shimmer_feedback: f32,
     ducker: Ducker,
+    /// The frames the host let the reverb sleep, which the modulation
+    /// catches up on so it runs on as if processed.
+    sleep_gap: SleepGap,
 
     predelay_smoother: biquad::OnePoleSmoother,
     size_smoother: biquad::OnePoleSmoother,
@@ -246,6 +314,7 @@ impl AudioState {
         self.pitch_shifter = PitchShifterUp::new(sr);
         self.shimmer_feedback = 0.0;
         self.ducker = Ducker::new(sr);
+        self.sleep_gap.forget();
         self.predelay_smoother = biquad::OnePoleSmoother::new(
             shared
                 .predelay_ms
@@ -277,6 +346,18 @@ impl AudioState {
         self.pitch_shifter.reset();
         self.shimmer_feedback = 0.0;
         self.ducker.reset();
+        self.sleep_gap.forget();
+    }
+
+    /// Catches the modulation up on the frames the host let the reverb
+    /// sleep (`SleepGap`).
+    fn catch_up(&mut self, shared: &Shared, frames: u64) {
+        let mod_rate = shared
+            .mod_rate_hz
+            .get()
+            .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
+        self.tank.advance_modulation(frames, mod_rate);
+        self.pitch_shifter.advance(frames);
     }
 
     /// The per-block DSP pass, a plain method so tests call it without FFI.
@@ -422,6 +503,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             duck_amount_db: default(PARAM_DUCK_AMOUNT_DB),
             duck_attack_ms: default(PARAM_DUCK_ATTACK_MS),
             duck_release_ms: default(PARAM_DUCK_RELEASE_MS),
+            tail: TailCell::default(),
         },
         AudioState {
             sample_rate: sample_rate as f64,
@@ -439,6 +521,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             pitch_shifter: PitchShifterUp::new(sample_rate),
             shimmer_feedback: 0.0,
             ducker: Ducker::new(sample_rate),
+            sleep_gap: SleepGap::default(),
             predelay_smoother: biquad::OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_PREDELAY_MS as usize].default as f32 * 0.001 * sample_rate,
                 PREDELAY_SMOOTH_MS,
@@ -489,7 +572,9 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        Plugin::audio_of(plugin).activate(Plugin::shared_of(plugin), sample_rate);
+        let shared = Plugin::shared_of(plugin);
+        Plugin::audio_of(plugin).activate(shared, sample_rate);
+        shared.update_tail(sample_rate);
         true
     })
 }
@@ -522,6 +607,7 @@ unsafe fn param_event(events: &ClapInputEvents, index: u32) -> Option<(u32, u32,
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
+        const CLAP_PROCESS_TAIL: i32 = 3;
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
@@ -543,6 +629,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 }
             }
             return CLAP_PROCESS_CONTINUE;
+        }
+        let slept = inst.sleep_gap.skipped(proc.steady_time, frame_count as u32);
+        if slept > 0 {
+            inst.catch_up(shared, slept);
         }
         let input = &*proc.audio_inputs;
         let output = &mut *proc.audio_outputs;
@@ -581,7 +671,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 &mut out_r[rendered..],
             );
         }
-        CLAP_PROCESS_CONTINUE
+        // After the block's param changes: the tail they leave.
+        shared.update_tail(inst.sample_rate);
+        CLAP_PROCESS_TAIL
     })
 }
 
@@ -597,6 +689,8 @@ unsafe extern "C" fn plugin_get_extension(
             &PARAMS_EXT as *const ClapPluginParams as *const c_void
         } else if id == CLAP_EXT_STATE {
             &STATE_EXT as *const ClapPluginState as *const c_void
+        } else if id == CLAP_EXT_TAIL {
+            &TAIL_EXT as *const ClapPluginTail as *const c_void
         } else {
             std::ptr::null()
         }
@@ -638,6 +732,10 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 // clap.params
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
+
+// clap.tail: see `Shared::tail_seconds`
+
+static TAIL_EXT: ClapPluginTail = Plugin::tail_ext();
 
 // clap.state: the same fixed-layout format as the Delay
 
@@ -945,6 +1043,64 @@ mod tests {
         let undamped = late_energy(0.0, 0.0);
         let damped = late_energy(90.0, 90.0);
         assert!(damped < undamped, "heavy HF+LF damping should leave less late-tail energy than no damping at all: damped={damped} undamped={undamped}");
+    }
+
+    /// `clap.tail` covers the ring-out: after a full-scale noise burst, the
+    /// wet output falls under -120 dBFS for good before the reported tail
+    /// ends, at short and long Decays and Sizes, with the longest Predelay
+    /// and undamped (the slowest decay). Measured 2026-10-17: a 0.5 s
+    /// Decay rings 2.5 s (the diffusers), 2.5 s for 5.1 s; the tails are
+    /// 3.2 and 6.7 s.
+    #[test]
+    fn the_reported_tail_covers_the_ring_out() {
+        const RATE: f64 = 48_000.0;
+        for (decay, size) in [
+            (0.5, SIZE_MIN),
+            (0.5, SIZE_MAX),
+            (2.5, 1.0),
+            (8.0, SIZE_MAX),
+        ] {
+            let mut inst = instance_with_params(
+                RATE,
+                &[
+                    (PARAM_DECAY_S, decay),
+                    (PARAM_MIX, 100.0),
+                    (PARAM_PREDELAY_MS, PREDELAY_MAX_MS),
+                    (PARAM_HF_DAMPING, 0.0),
+                    (PARAM_LF_DAMPING, 0.0),
+                    (PARAM_SIZE, size),
+                ],
+            );
+            inst.0.shared().update_tail(RATE);
+            let tail = inst.0.shared().tail.get() as usize;
+            let mut seed = 1u32;
+            let mut burst = vec![0.0f32; 4800];
+            for s in burst.iter_mut() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *s = (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
+            }
+            let (mut out_l, mut out_r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+            inst.process_block(&burst, &burst, &mut out_l, &mut out_r);
+            // From the burst's end, the last frame above the quiet line.
+            let silence = vec![0.0f32; 4800];
+            let mut last_loud = 0;
+            let total = tail + RATE as usize;
+            let mut at = 0;
+            while at < total {
+                inst.process_block(&silence, &silence, &mut out_l, &mut out_r);
+                for (i, (l, r)) in out_l.iter().zip(&out_r).enumerate() {
+                    if l.abs().max(r.abs()) > clap_plugin_support::QUIET_PEAK {
+                        last_loud = at + i;
+                    }
+                }
+                at += silence.len();
+            }
+            assert!(
+                last_loud < tail,
+                "decay {decay} s, size {size}: loud until frame {last_loud}, tail {tail}"
+            );
+            assert!(last_loud > 0, "decay {decay} s: the tail was heard at all");
+        }
     }
 }
 

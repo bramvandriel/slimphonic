@@ -165,5 +165,5 @@ params 52
   #51 id=51 name="Output Gain" module="" min=-24.0 max=12.0 default=-9.0 flags=0x20 value=-9.0
      text min/default/max: "-24.00" / "-9.00" / "12.00"
      text_to_value(text(default)) = -9.0
-process(silence) 1
-process(silence) after reset 1
+process(silence) 4
+process(silence) after reset 4

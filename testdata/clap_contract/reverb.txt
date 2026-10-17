@@ -1,11 +1,12 @@
 id com.slimphonic.reverb
 name Slim Reverb
 features audio-effect, reverb
-extensions clap.audio-ports, clap.params, clap.state
+extensions clap.audio-ports, clap.params, clap.state, clap.tail
 audio_ports in 1
   id=0 name="Input" flags=1 channels=2 type="stereo" in_place=0
 audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=0
+tail 310560
 params 15
   #0 id=0 name="Predelay" module="Space" min=0.0 max=200.0 default=20.0 flags=0x20 value=20.0
      text min/default/max: "0 ms" / "20 ms" / "200 ms"
@@ -62,5 +63,5 @@ state_after_first_min_last_max 128 bytes
     000000000000344000000000004050400000000000005940000000606666d63f
     0000000000003e4000000000000044400000000000002e400000000000000000
     0000000000003e4000000000000000000000000000001440000000000070a740
-process(silence) 1
-process(silence) after reset 1
+process(silence) 3
+process(silence) after reset 3

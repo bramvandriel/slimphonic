@@ -17,5 +17,5 @@ state_default 24 bytes
     4e4147500100000000000000000000000000000000000000
 state_after_first_min_last_max 24 bytes
     4e4147500100000000000000000000000000000000003840
-process(silence) 1
-process(silence) after reset 1
+process(silence) 2
+process(silence) after reset 2

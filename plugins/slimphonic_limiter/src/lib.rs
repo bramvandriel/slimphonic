@@ -246,9 +246,14 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     })
 }
 
+/// How close to its rest the gain must be before `process` lets the host
+/// sleep the plugin (`CLAP_PROCESS_CONTINUE_IF_NOT_QUIET`).
+const GAIN_AT_REST_DB: f32 = 0.01;
+
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
+        const CLAP_PROCESS_CONTINUE_IF_NOT_QUIET: i32 = 2;
         let host = Plugin::host_of(plugin);
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
@@ -368,7 +373,14 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
         }
 
-        CLAP_PROCESS_CONTINUE
+        // Once the gain is back at rest (no reduction), quiet in and out is
+        // all the host needs to stop calling; asleep mid-release, it would
+        // wake to a stale gain reduction.
+        if shared.last_gain_reduction_db.get().abs() <= GAIN_AT_REST_DB {
+            CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
+        } else {
+            CLAP_PROCESS_CONTINUE
+        }
     })
 }
 

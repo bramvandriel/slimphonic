@@ -138,5 +138,5 @@ state_after_first_min_last_max 296 bytes
     0000000000000000000000609ea0e63f000000000000f03f000000000000f03f
     000000000088c3400000000000000000000000609ea0e63f000000000000f03f
     0000000000003040
-process(silence) 1
-process(silence) after reset 1
+process(silence) 2
+process(silence) after reset 2

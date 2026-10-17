@@ -18,6 +18,9 @@
 //! - [`MiniCurveHost`] and [`curve_value`]: the shared plugin side of
 //!   `clap.mini-curve-display/3` (the host's extension, `observed`, a
 //!   change told as `changed` from `on_main_thread`);
+//! - the sleep side of `process` ([`is_quiet`], [`TailCell`] and
+//!   [`Instance::tail_ext`] for `clap.tail`, [`SleepGap`] for what slept,
+//!   [`request_process`] to be woken): see the `sleep` module;
 //! - [`request_callback`], [`host_extension`] and the state-path mapping
 //!   ([`abstract_state_path`], [`absolute_state_path`]): calls into the host,
 //!   null-safe ([`Instance::request_callback`] for the instance's own).
@@ -31,6 +34,7 @@ mod instance;
 mod main_thread;
 mod mini_curve;
 mod params;
+mod sleep;
 mod state;
 mod stream;
 
@@ -44,6 +48,10 @@ pub use instance::Instance;
 pub use main_thread::MainThreadCell;
 pub use mini_curve::{curve_value, MiniCurveHost};
 pub use params::{parse_leading_number, ParamSpec, PluginParams};
+pub use sleep::{
+    advance_phase, is_quiet, passes_to_fall, request_process, tail_frames, PluginTail, SleepGap,
+    TailCell, INFINITE_TAIL, QUIET_PEAK,
+};
 pub use state::{apply_f64_values, load_f64_params, read_f64_values, save_f64_params};
 pub use stream::{stream_read_exact, stream_write_all};
 

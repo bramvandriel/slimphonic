@@ -135,6 +135,17 @@ impl TestSynth {
 
     /// One block into `l`/`r` with `events`; allocates nothing.
     pub fn process(&self, l: &mut [f32], r: &mut [f32], events: &EventList) -> i32 {
+        self.process_at(l, r, events, -1)
+    }
+
+    /// `process` with the host's `steady_time` (-1: none).
+    pub fn process_at(
+        &self,
+        l: &mut [f32],
+        r: &mut [f32],
+        events: &EventList,
+        steady_time: i64,
+    ) -> i32 {
         let in_events = ClapInputEvents {
             ctx: events as *const EventList as *mut c_void,
             size: list_size,
@@ -153,7 +164,7 @@ impl TestSynth {
             constant_mask: 0,
         };
         let process = ClapProcess {
-            steady_time: -1,
+            steady_time,
             frames_count: l.len().min(r.len()) as u32,
             transport: std::ptr::null(),
             audio_inputs: std::ptr::null(),

@@ -125,6 +125,8 @@ unsafe fn query_ext_any<T>(
 
 #[cfg(test)]
 mod bundled_plugin_tests;
+#[cfg(test)]
+mod bundled_sleep_tests;
 
 #[cfg(test)]
 mod plugin_param_drift_tests {

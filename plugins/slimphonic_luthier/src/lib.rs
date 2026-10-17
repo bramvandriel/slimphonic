@@ -465,6 +465,7 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
+        const CLAP_PROCESS_SLEEP: i32 = 4;
         let _denormals = DenormalGuard::new();
         let shared = Plugin::shared_of(plugin);
         let audio = Plugin::audio_of(plugin);
@@ -586,7 +587,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         audio.emit_note_ends(proc.out_events, frame_count);
         audio.ask_residual(Plugin::host_of(plugin));
         shared.publish(&audio.instrument);
-        CLAP_PROCESS_CONTINUE
+        // Asleep (plan 26) the instrument writes silence until an event
+        // or a param wakes it: the host may stop calling until then.
+        if audio.instrument.is_asleep() {
+            CLAP_PROCESS_SLEEP
+        } else {
+            CLAP_PROCESS_CONTINUE
+        }
     })
 }
 
@@ -1009,6 +1016,8 @@ unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
         shared.residual.collect_retired();
         if let Some(table) = shared.design_residual() {
             shared.residual.offer(table);
+            // A sleeping instance takes it at its next block.
+            Plugin::request_process(plugin);
         }
     })
 }

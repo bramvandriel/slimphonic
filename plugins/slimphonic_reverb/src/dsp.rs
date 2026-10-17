@@ -220,6 +220,15 @@ impl Tank {
         }
     }
 
+    /// Moves every line's modulation on by `frames`, as `process` would
+    /// have: the time the host let the reverb sleep.
+    pub fn advance_modulation(&mut self, frames: u64, mod_rate_hz: f32) {
+        for line in &mut self.lines {
+            line.lfo
+                .advance(frames, mod_rate_hz * line.mod_rate_mult, self.sample_rate);
+        }
+    }
+
     /// One sample tick: inject the inputs (alternating channel and sign),
     /// read every line, Householder-mix, apply each line's RT60 gain,
     /// write back damped, and return the 8 raw line outputs for the
@@ -352,6 +361,12 @@ impl PitchShifterUp {
     pub fn reset(&mut self) {
         self.line.reset();
         self.phase = 0.0;
+    }
+
+    /// Moves the grains on by `frames`, as `process` would have.
+    pub fn advance(&mut self, frames: u64) {
+        let period = self.period_samples as f64;
+        self.phase = ((self.phase as f64 + frames as f64) % period) as f32;
     }
 }
 

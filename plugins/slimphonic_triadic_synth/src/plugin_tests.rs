@@ -84,7 +84,7 @@ fn render(blocks: &[EventList]) -> Vec<f32> {
     let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
     let mut out = Vec::new();
     for events in blocks {
-        assert_eq!(synth.process(&mut l, &mut r, events), CLAP_PROCESS_CONTINUE);
+        assert_ne!(synth.process(&mut l, &mut r, events), CLAP_PROCESS_ERROR);
         out.extend_from_slice(&l);
         out.extend_from_slice(&r);
     }
@@ -1017,4 +1017,62 @@ fn a_non_finite_param_value_is_dropped() {
             assert!(c.iter().chain(&d).all(|s| s.is_finite()));
         }
     }
+}
+
+/// Idle, the synth tells the host it may sleep: `SLEEP` while no voice
+/// sounds, `CONTINUE` from a note-on until its release has ended.
+#[test]
+fn it_sleeps_only_while_every_voice_is_idle() {
+    let synth = TestSynth::new();
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    let none = EventList::new(&[]);
+    assert_eq!(synth.process(&mut l, &mut r, &none), CLAP_PROCESS_SLEEP);
+    let on = EventList::new(&[Ev::On(60, 1.0)]);
+    assert_eq!(synth.process(&mut l, &mut r, &on), CLAP_PROCESS_CONTINUE);
+    let off = EventList::new(&[Ev::Off(60)]);
+    assert_eq!(synth.process(&mut l, &mut r, &off), CLAP_PROCESS_CONTINUE);
+    let mut status = CLAP_PROCESS_CONTINUE;
+    let mut blocks = 0;
+    while status == CLAP_PROCESS_CONTINUE && blocks < 10_000 {
+        status = synth.process(&mut l, &mut r, &none);
+        blocks += 1;
+    }
+    assert_eq!(status, CLAP_PROCESS_SLEEP, "asleep once released");
+    // What the host would render next, had it not slept: silence.
+    assert_eq!(synth.process(&mut l, &mut r, &none), CLAP_PROCESS_SLEEP);
+    assert!(l.iter().chain(&r).all(|&s| s == 0.0), "and silent");
+}
+
+/// The LFO runs on while the host lets the synth sleep: a note after a
+/// gap in `steady_time` sounds as it does after the same time processed.
+#[test]
+fn the_lfo_catches_up_on_the_time_it_slept() {
+    let patch = EventList::new(&[
+        Ev::Param(PARAM_LFO_RATE, 3.7),
+        Ev::Param(PARAM_LFO_PITCH_DEPTH, 80.0),
+        Ev::Param(PARAM_LFO_AMP_DEPTH, 60.0),
+    ]);
+    let none = EventList::new(&[]);
+    let note = EventList::new(&[Ev::On(57, 0.8)]);
+    let awake = TestSynth::new();
+    let sleeper = TestSynth::new();
+    let (mut l, mut r) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    awake.process_at(&mut l, &mut r, &patch, 0);
+    sleeper.process_at(&mut l, &mut r, &patch, 0);
+    // 37 blocks the one renders and the other sleeps through.
+    for block in 1..=37 {
+        awake.process_at(&mut l, &mut r, &none, (block * FRAMES) as i64);
+    }
+    let at = (38 * FRAMES) as i64;
+    let (mut l2, mut r2) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
+    for block in 0..20 {
+        let events = if block == 0 { &note } else { &none };
+        let t = at + (block * FRAMES) as i64;
+        awake.process_at(&mut l, &mut r, events, t);
+        sleeper.process_at(&mut l2, &mut r2, events, t);
+        for (a, b) in l.iter().chain(&r).zip(l2.iter().chain(&r2)) {
+            assert!((a - b).abs() < 1e-4, "block {block}: {a} against {b}");
+        }
+    }
+    assert!(l.iter().any(|s| s.abs() > 0.01), "the note sounds");
 }

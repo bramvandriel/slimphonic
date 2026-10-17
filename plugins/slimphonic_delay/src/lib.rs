@@ -16,13 +16,19 @@
 //!
 //! Main-thread callbacks (`state_load`, `params.*`) touch only the param
 //! atomics; the DSP state is the audio thread's alone (see `Instance`).
+//!
+//! `process` returns `CLAP_PROCESS_TAIL` with `clap.tail` answering how
+//! long the repeats last after the input stopped (`AudioState::tail`), so a
+//! host may stop processing it once they have died away; the gaps between
+//! repeats are why a tail, not the output going quiet, decides.
 
 mod dsp;
 
 use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, BUTTERWORTH_Q};
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    does_nothing, passes_to_fall, returns_true, tail_frames, write_c_string, Instance, ParamSpec,
+    PluginInfo, PluginParams, PluginTail, SleepGap, TailCell, INFINITE_TAIL,
 };
 use dsp::{soft_clip, DelayLine, Diffuser, Lfo};
 use std::ffi::{c_char, c_void, CStr};
@@ -195,7 +201,25 @@ struct Shared {
     mod_depth_pct: AtomicF32,
     diffusion_pct: AtomicF32,
     mix_pct: AtomicF32,
+    /// `clap.tail`'s answer, worked out at `activate` and by every block.
+    tail: TailCell,
 }
+
+impl PluginTail for Shared {
+    fn tail(&self) -> &TailCell {
+        &self.tail
+    }
+}
+
+/// The most the Diffusion's two allpasses can raise a frequency in the
+/// loop: each of these (Freeverb-style, `dsp::Allpass`) peaks at
+/// (2 + g) / (1 + g) for its feedback g of 0.5.
+const DIFFUSER_PEAK_GAIN: f64 = (2.5 / 1.5) * (2.5 / 1.5);
+/// How far the input may sit over full scale, and the -120 dBFS the
+/// repeats fall to: the dB a tail falls, before the loop's own build-up.
+const TAIL_FALL_DB: f64 = 10.0 + 120.0;
+/// Room for the diffusers' own ringing and the filters'.
+const TAIL_MARGIN_S: f64 = 0.05;
 
 impl PluginParams for Shared {
     const COUNT: u32 = TOTAL_PARAM_COUNT;
@@ -291,6 +315,9 @@ struct AudioState {
     /// Which line Ping-Pong feeds the input into: 0 left, 1 right, in
     /// between while ramping (`PING_PONG_SIDE_RAMP_MS`).
     ping_pong_side: f32,
+    /// The frames the host let the delay sleep, which the modulation
+    /// catches up on so it runs on as if processed.
+    sleep_gap: SleepGap,
 }
 
 impl AudioState {
@@ -317,11 +344,57 @@ impl AudioState {
             .feedback_smoother
             .snap((shared.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
         self.ping_pong_side = ping_pong_start_side(shared);
+        self.sleep_gap.forget();
     }
 
     fn deactivate(&mut self) {
         self.left.reset();
         self.right.reset();
+        self.sleep_gap.forget();
+    }
+
+    /// Catches the modulation up on the frames the host let the delay
+    /// sleep (`SleepGap`).
+    fn catch_up(&mut self, shared: &Shared, frames: u64) {
+        let sr = self.sample_rate as f32;
+        let mod_rate_hz = shared
+            .mod_rate_hz
+            .get()
+            .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
+        self.left.lfo.advance(frames, mod_rate_hz, sr);
+        self.right.lfo.advance(frames, mod_rate_hz, sr);
+    }
+
+    /// How long the repeats can be heard after the input stopped, in
+    /// frames (`clap.tail`): `TAIL_FALL_DB` plus what the loop builds up to
+    /// (1 / (1 - g) under a steady input) at the loop's gain per repeat,
+    /// one longest delay each, and one more for the first. The loop gain is
+    /// the larger Feedback (where it is gliding to, or from) times the most
+    /// Diffusion can raise a frequency; at 1 or more the tail is infinite
+    /// (the soft clip keeps such a loop ringing). The filters and the soft
+    /// clip only ever take gain away.
+    fn tail(&self, shared: &Shared) -> u32 {
+        let sr = self.sample_rate;
+        let longest = |c: &Channel| c.time_smoother.value().max(c.time_smoother.target()) as f64;
+        let delay_s =
+            longest(&self.left).max(longest(&self.right)) / sr + MAX_MOD_DEPTH_MS / 1000.0;
+        let feedback = |c: &Channel, pct: f32| {
+            c.feedback_smoother
+                .value()
+                .max((pct / 100.0).clamp(0.0, MAX_FEEDBACK)) as f64
+        };
+        let g = feedback(&self.left, shared.feedback_l_pct.get())
+            .max(feedback(&self.right, shared.feedback_r_pct.get()));
+        let diffusion = (shared.diffusion_pct.get() / 100.0).clamp(0.0, 1.0) as f64;
+        let loop_gain = g * (1.0 + diffusion * (DIFFUSER_PEAK_GAIN - 1.0));
+        if loop_gain >= 1.0 {
+            return INFINITE_TAIL;
+        }
+        let build_up_db = -20.0 * (1.0 - loop_gain).log10();
+        match passes_to_fall(loop_gain, TAIL_FALL_DB + build_up_db) {
+            Some(passes) => tail_frames((passes + 1) as f64 * delay_s + TAIL_MARGIN_S, sr),
+            None => INFINITE_TAIL,
+        }
     }
 
     /// One channel's target delay in samples from Sync/Time/Division and
@@ -518,6 +591,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             mod_depth_pct: default(PARAM_MOD_DEPTH),
             diffusion_pct: default(PARAM_DIFFUSION),
             mix_pct: default(PARAM_MIX),
+            tail: TailCell::default(),
         },
         AudioState {
             sample_rate: sample_rate as f64,
@@ -527,6 +601,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             right: Channel::new(sample_rate, std::f32::consts::FRAC_PI_2),
             mix_smoother: OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
             ping_pong_side: 0.0,
+            sleep_gap: SleepGap::default(),
         },
     )
 }
@@ -587,7 +662,10 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        Plugin::audio_of(plugin).activate(Plugin::shared_of(plugin), sample_rate);
+        let shared = Plugin::shared_of(plugin);
+        let audio = Plugin::audio_of(plugin);
+        audio.activate(shared, sample_rate);
+        shared.tail.set(audio.tail(shared));
         true
     })
 }
@@ -607,6 +685,7 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
+        const CLAP_PROCESS_TAIL: i32 = 3;
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
@@ -653,8 +732,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
+        let slept = inst.sleep_gap.skipped(proc.steady_time, frame_count as u32);
+        if slept > 0 {
+            inst.catch_up(shared, slept);
+        }
         inst.process_block(shared, in_l, in_r, out_l, out_r);
-        CLAP_PROCESS_CONTINUE
+        shared.tail.set(inst.tail(shared));
+        CLAP_PROCESS_TAIL
     })
 }
 
@@ -670,6 +754,8 @@ unsafe extern "C" fn plugin_get_extension(
             &PARAMS_EXT as *const ClapPluginParams as *const c_void
         } else if id == CLAP_EXT_STATE {
             &STATE_EXT as *const ClapPluginState as *const c_void
+        } else if id == CLAP_EXT_TAIL {
+            &TAIL_EXT as *const ClapPluginTail as *const c_void
         } else {
             std::ptr::null()
         }
@@ -711,6 +797,10 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 // clap.params
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
+
+// clap.tail: see `AudioState::tail`
+
+static TAIL_EXT: ClapPluginTail = Plugin::tail_ext();
 
 // clap.state: magic+version, then every param's f64 in id order.
 
@@ -1098,6 +1188,68 @@ mod tests {
                 "no echo expected at {ms} ms, got {e}"
             );
         }
+    }
+
+    /// `clap.tail` covers the repeats: after a full-scale noise burst,
+    /// the output falls under -120 dBFS for good before the reported tail
+    /// ends, gaps between repeats and all; with Ping-Pong and unequal
+    /// times, and with Diffusion raising the loop. A loop that can't fall
+    /// (Diffusion at full with the most Feedback) reports an infinite tail.
+    #[test]
+    fn the_reported_tail_covers_the_repeats() {
+        const RATE: f64 = 48_000.0;
+        let cases: [&[(u32, f64)]; 3] = [
+            &[(PARAM_FEEDBACK_L, 50.0), (PARAM_FEEDBACK_R, 50.0)],
+            &[
+                (PARAM_PING_PONG, 1.0),
+                (PARAM_TIME_L_MS, 120.0),
+                (PARAM_TIME_R_MS, 330.0),
+                (PARAM_FEEDBACK_L, 70.0),
+                (PARAM_FEEDBACK_R, 40.0),
+            ],
+            &[(PARAM_FEEDBACK_L, 30.0), (PARAM_DIFFUSION, 60.0)],
+        ];
+        for params in cases {
+            let mut all = vec![
+                (PARAM_SYNC, 0.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_TIME_L_MS, 300.0),
+                (PARAM_TIME_R_MS, 300.0),
+            ];
+            all.extend_from_slice(params);
+            let mut inst = instance_with_params(RATE, &all);
+            let tail = {
+                let (shared, audio) = inst.0.parts_mut();
+                audio.tail(shared) as usize
+            };
+            let mut seed = 7u32;
+            let mut burst = vec![0.0f32; 4800];
+            for s in burst.iter_mut() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *s = (seed >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
+            }
+            let (mut out_l, mut out_r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+            inst.process_block(&burst, &burst, &mut out_l, &mut out_r);
+            let silence = vec![0.0f32; 4800];
+            let (mut last_loud, mut at) = (0, 0);
+            while at < tail + RATE as usize {
+                inst.process_block(&silence, &silence, &mut out_l, &mut out_r);
+                for (i, (l, r)) in out_l.iter().zip(&out_r).enumerate() {
+                    if l.abs().max(r.abs()) > clap_plugin_support::QUIET_PEAK {
+                        last_loud = at + i;
+                    }
+                }
+                at += silence.len();
+            }
+            assert!(
+                last_loud > 0 && last_loud < tail,
+                "{params:?}: loud until {last_loud}, tail {tail}"
+            );
+        }
+        let mut inst =
+            instance_with_params(RATE, &[(PARAM_FEEDBACK_L, 100.0), (PARAM_DIFFUSION, 100.0)]);
+        let (shared, audio) = inst.0.parts_mut();
+        assert_eq!(audio.tail(shared), INFINITE_TAIL);
     }
 }
 
