@@ -160,7 +160,11 @@ conversation, not ad hoc descriptions like "the left panel":
   last slot, appended (`add_effect_to_chain_at`; the "+" picker appends).
   Every reference to a slot names its `EffectSlot::id`, so an insert or
   reorder retargets nothing; only the project file stores positions,
-  taken at save time. The pane returns its adds, removals and finished
+  taken at save time. A right-click anywhere on a slot (name, header,
+  curve, a row's label, empty space) opens its menu (Remove;
+  `slot_menu_target`, asked after the content is drawn), except on a knob,
+  whose right-click is its value box (`knob_took_right_click`).
+  The pane returns its adds, removals and finished
   reorder drags (`ChainEdits`) for the app to apply as undo steps. A
   slot's header promotes a control named "Mix" (else "Output") to a
   small unlabelled knob at its top right with Bypass (egui's radio

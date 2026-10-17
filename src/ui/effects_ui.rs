@@ -16,8 +16,8 @@ use super::plugin_facts::{draw_facts_line, plugin_facts, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     adsr_cluster_format, adsr_indices, commit_control_edit, effect_slot_curve_strip,
-    knob_control_ui, picker_popup, right_aligned_knob, tab_strip_styled, KnobFormat, KnobSize,
-    TabStyle, TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
+    knob_control_ui, knob_took_right_click, picker_popup, right_aligned_knob, tab_strip_styled,
+    KnobFormat, KnobSize, TabStyle, TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
@@ -2304,6 +2304,38 @@ struct ChainEdits {
 #[cfg(test)]
 const EFFECT_SLOT_RECTS_PROBE_ID: &str = "effect_slot_rects_probe";
 
+/// Where the test reads which slot's context menu showed this pass.
+#[cfg(test)]
+pub(crate) const EFFECT_SLOT_MENU_PROBE_ID: &str = "effect_slot_menu_probe";
+/// Where the test reads the last drawn slot's header knob.
+#[cfg(test)]
+pub(crate) const EFFECT_SLOT_HEADER_KNOB_PROBE_ID: &str = "effect_slot_header_knob_probe";
+
+/// The slot box's own response, read as right-clicked when this pass's
+/// right-click landed anywhere in `slot_rect` and no knob took it: the
+/// header label, curve strip, a row's label and the param list's scroll area
+/// sit on top of the box and would otherwise keep it from the menu.
+fn slot_menu_target(
+    ui: &egui::Ui,
+    box_response: &egui::Response,
+    slot_rect: egui::Rect,
+) -> egui::Response {
+    let mut target = box_response.clone();
+    let right_click_inside = ui.is_enabled()
+        && ui.input(|i| {
+            i.pointer.button_clicked(egui::PointerButton::Secondary)
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| slot_rect.contains(p))
+        });
+    if right_click_inside && !knob_took_right_click(ui.ctx()) {
+        // `context_menu` reads exactly these two (with the raw click).
+        target.clicked = true;
+        target.hovered = true;
+    }
+    target
+}
+
 /// Draws one effect chain as a row of slot boxes plus a trailing
 /// add-effect zone (a drop target and a button opening a picker of
 /// `available_effects`). Bypass and open act on the shared
@@ -2453,13 +2485,6 @@ fn draw_effect_chain_ui(
                                 m.data.insert_temp(reorder_start_id, order);
                             });
                         }
-                        drag_response.context_menu(|ui| {
-                            // Right-click for destructive actions, as elsewhere.
-                            if ui.button("Remove").clicked() {
-                                remove_idx = Some(i);
-                                ui.close_menu();
-                            }
-                        });
 
                         // Selection is just this frame's own border color
                         // changing to the owning track's accent (the same
@@ -2521,7 +2546,17 @@ fn draw_effect_chain_ui(
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                draw_header_controls(ui, slot, None);
+                                                let _header =
+                                                    draw_header_controls(ui, slot, None);
+                                                #[cfg(test)]
+                                                ui.ctx().data_mut(|d| {
+                                                    d.insert_temp(
+                                                        egui::Id::new(
+                                                            EFFECT_SLOT_HEADER_KNOB_PROBE_ID,
+                                                        ),
+                                                        _header.knob,
+                                                    )
+                                                });
                                             },
                                         );
                                     });
@@ -2605,6 +2640,21 @@ fn draw_effect_chain_ui(
                                 });
                             })
                             .response;
+                        // The menu answers a right-click anywhere on the box (header,
+                        // curve, a row's label, empty space), after the content so
+                        // a knob that took it for its value box keeps it.
+                        let menu_target = slot_menu_target(ui, &drag_response, slot_response.rect);
+                        menu_target.context_menu(|ui| {
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(egui::Id::new(EFFECT_SLOT_MENU_PROBE_ID), slot.id)
+                            });
+                            // Right-click for destructive actions, as elsewhere.
+                            if ui.button("Remove").clicked() {
+                                remove_idx = Some(i);
+                                ui.close_menu();
+                            }
+                        });
                         slot_spans.push(slot_response.rect.x_range());
                         slot_rows.get_or_insert(slot_response.rect.y_range());
                         if let Some(from) = dragging_slot {

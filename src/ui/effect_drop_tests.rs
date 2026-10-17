@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::{effect_drop_index, effect_drop_line_x, EFFECT_SLOT_RECTS_PROBE_ID};
+use super::{
+    effect_drop_index, effect_drop_line_x, EFFECT_SLOT_HEADER_KNOB_PROBE_ID,
+    EFFECT_SLOT_MENU_PROBE_ID, EFFECT_SLOT_RECTS_PROBE_ID,
+};
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::theme;
 use crate::{AnyPluginInfo, DragPayload, SlimphonicApp};
@@ -261,5 +264,92 @@ fn a_reorder_drag_is_one_undo_step() {
         assert_eq!(names(&app, idx), ["Gate", "Reverb"]);
         app.redo();
         assert_eq!(names(&app, idx), ["Reverb", "Gate"]);
+    });
+}
+
+/// A right-click (press, then release) at `pos`, then one idle frame; returns
+/// the slot whose context menu showed after it.
+fn right_click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) -> Option<u64> {
+    let probe = egui::Id::new(EFFECT_SLOT_MENU_PROBE_ID);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(app, ctx, vec![egui::Event::PointerMoved(pos), button(true)]);
+    frame(app, ctx, vec![button(false)]);
+    ctx.data_mut(|d| d.remove::<u64>(probe));
+    frame(app, ctx, Vec::new());
+    ctx.data(|d| d.get_temp::<u64>(probe))
+}
+
+/// Closes any open menu with a left click on empty pane space.
+fn click_away(app: &mut SlimphonicApp, ctx: &egui::Context) {
+    let away = egui::pos2(SCREEN.x - 20.0, SCREEN.y - 20.0);
+    frame(app, ctx, vec![egui::Event::PointerMoved(away), press(away)]);
+    frame(app, ctx, vec![release(away)]);
+    frame(app, ctx, Vec::new());
+}
+
+/// A right-click anywhere on an effect slot (its name, the header's empty
+/// middle, a parameter row's label, empty space low in the box) opens that
+/// slot's menu; a right-click on a knob is the knob's own value box.
+#[test]
+fn a_right_click_anywhere_on_a_slot_opens_its_menu() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_empty_instrument_track();
+        let chain = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
+        let slot_id = chain.effects.snapshot()[0].id;
+        app.select_track(idx);
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let rect = slot_rects(&ctx)[0];
+        let knob = ctx
+            .data(|d| {
+                d.get_temp::<Option<egui::Rect>>(egui::Id::new(EFFECT_SLOT_HEADER_KNOB_PROBE_ID))
+            })
+            .flatten()
+            .expect("the Reverb's header has its Mix knob");
+
+        assert_eq!(
+            right_click(&mut app, &ctx, knob.center()),
+            None,
+            "the knob's own"
+        );
+        click_away(&mut app, &ctx);
+
+        let points = [
+            ("name", rect.left_top() + egui::vec2(24.0, 10.0)),
+            (
+                "header middle",
+                egui::pos2(rect.center().x, rect.top() + 10.0),
+            ),
+            (
+                "a row's label",
+                egui::pos2(rect.left() + 14.0, rect.center().y),
+            ),
+            (
+                "low empty space",
+                rect.left_bottom() + egui::vec2(6.0, -4.0),
+            ),
+            (
+                "right edge",
+                egui::pos2(rect.right() - 3.0, rect.center().y),
+            ),
+        ];
+        for (what, pos) in points {
+            assert_eq!(right_click(&mut app, &ctx, pos), Some(slot_id), "{what}");
+            click_away(&mut app, &ctx);
+        }
+        assert_eq!(
+            chain.effects.snapshot().len(),
+            1,
+            "a menu alone removes nothing"
+        );
     });
 }

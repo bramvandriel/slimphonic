@@ -1574,6 +1574,17 @@ mod arc_angles_tests {
 /// content ran) doesn't also scroll while a hovered widget uses the
 /// wheel. Every frame while hovered, since the smoothed delta trails a
 /// wheel notch by several frames after `raw_scroll_delta` is spent.
+/// Where a knob notes the pass in which it took a right-click for its value box.
+const KNOB_RIGHT_CLICK_PASS_ID: &str = "knob_right_click_pass";
+
+/// Whether a knob took this pass's right-click (its value box), so a
+/// container with a right-click menu of its own, an effect slot, leaves it
+/// to the knob. Ask after the knobs are drawn.
+pub(crate) fn knob_took_right_click(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::new(KNOB_RIGHT_CLICK_PASS_ID))) == Some(pass)
+}
+
 pub(crate) fn claim_wheel(ui: &egui::Ui) {
     ui.ctx().input_mut(|i| i.smooth_scroll_delta.y = 0.0);
 }
@@ -1633,7 +1644,10 @@ fn knob_at_rect(
     let editing_id = id.with("editing");
     let buf_id = id.with("buf");
     if right_clicked {
+        let pass = ui.ctx().cumulative_pass_nr();
         ui.memory_mut(|m| {
+            m.data
+                .insert_temp(egui::Id::new(KNOB_RIGHT_CLICK_PASS_ID), pass);
             m.data.insert_temp(editing_id, true);
             m.data.insert_temp(buf_id, format.editable(*value));
         });
