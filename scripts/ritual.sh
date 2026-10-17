@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+# The before-commit ritual (CLAUDE.md, "Established conventions") as one
+# command, plus the safe rebuild of a committed .clap.
+#
+#   scripts/ritual.sh                      the app: build, test, clippy on stable
+#                                          and on +1.99.1 with warnings denied,
+#                                          fmt --check, then the release smoke run
+#   scripts/ritual.sh --no-smoke           the same without the smoke run
+#   scripts/ritual.sh --crate crates/fft   a crate as its own project: test,
+#   scripts/ritual.sh --plugin reverb      clippy (both toolchains), fmt --check;
+#                                          repeatable; add --app to run the app too
+#   scripts/ritual.sh rebuild-clap reverb  release-build a plugin and replace its
+#                                          committed .clap through X.clap.tmp + mv
+#
+# A plugin is named by its directory (slimphonic_reverb) or without the
+# prefix (reverb). Every step runs even after one fails; the last line is a
+# one-line summary and the exit status is non-zero if anything failed.
+#
+# Disk-light defaults, each overridable from the environment: no
+# incremental cache and no debug info in dev/test builds. A CARGO_TARGET_DIR
+# the caller set is honoured (else each project uses its own target/).
+#
+# Clippy denies warnings with `-- -D warnings` rather than RUSTFLAGS: the
+# same lints fail on this project's own code (dependencies are capped
+# either way), but the build cache the earlier steps made stays valid, so
+# clippy does not rebuild every dependency.
+set -uo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PINNED_TOOLCHAIN="1.99.1"
+SMOKE_SECS_TIMEOUT=30
+
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+export CARGO_PROFILE_TEST_DEBUG="${CARGO_PROFILE_TEST_DEBUG:-0}"
+
+usage() {
+    sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+die() {
+    echo "ritual: $*" >&2
+    exit 2
+}
+
+plugin_dir() {
+    local name="$1"
+    name="${name#plugins/}"
+    name="${name%/}"
+    [[ "$name" == slimphonic_* ]] || name="slimphonic_$name"
+    [[ -f "$REPO/plugins/$name/Cargo.toml" ]] || die "no plugin plugins/$name"
+    echo "$REPO/plugins/$name"
+}
+
+crate_dir() {
+    local path="${1%/}"
+    [[ "$path" == crates/* ]] || path="crates/$path"
+    [[ -f "$REPO/$path/Cargo.toml" ]] || die "no crate $path"
+    echo "$REPO/$path"
+}
+
+package_name() {
+    sed -n 's/^name = "\(.*\)"/\1/p' "$1/Cargo.toml" | head -n 1
+}
+
+rebuild_clap() {
+    local dir crate clap target so started
+    dir="$(plugin_dir "$1")"
+    crate="$(package_name "$dir")"
+    mapfile -t claps < <(cd "$dir" && ls ./*.clap 2>/dev/null)
+    [[ ${#claps[@]} -eq 1 ]] || die "expected exactly one committed .clap in $dir"
+    clap="${claps[0]#./}"
+    target="${CARGO_TARGET_DIR:-$dir/target}"
+    so="$target/release/lib$crate.so"
+    started=$SECONDS
+    echo "== rebuild-clap: $crate -> ${dir#"$REPO"/}/$clap"
+    (cd "$dir" && cargo build --release --quiet) || {
+        echo "ritual: rebuild-clap $crate FAILED (build)"
+        exit 1
+    }
+    [[ -f "$so" ]] || die "built, but $so is missing"
+    # Never cp onto the .clap itself: a running host has it mmap'd and
+    # dies with SIGBUS. Write beside it and rename over it.
+    cp "$so" "$dir/$clap.tmp" && mv "$dir/$clap.tmp" "$dir/$clap" || {
+        echo "ritual: rebuild-clap $crate FAILED (replace)"
+        exit 1
+    }
+    echo "ritual: rebuild-clap $crate OK ($clap replaced, $((SECONDS - started)) s); commit it with its source"
+    exit 0
+}
+
+if [[ "${1:-}" == "rebuild-clap" ]]; then
+    [[ $# -eq 2 ]] || die "usage: scripts/ritual.sh rebuild-clap <plugin>"
+    rebuild_clap "$2"
+fi
+
+projects=()
+run_app=0
+smoke=1
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --crate)
+            [[ $# -ge 2 ]] || die "--crate needs a path"
+            dir="$(crate_dir "$2")" || exit 2
+            projects+=("$dir")
+            shift 2
+            ;;
+        --plugin)
+            [[ $# -ge 2 ]] || die "--plugin needs a name"
+            dir="$(plugin_dir "$2")" || exit 2
+            projects+=("$dir")
+            shift 2
+            ;;
+        --app) run_app=1; shift ;;
+        --no-smoke) smoke=0; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown argument '$1' (see --help)" ;;
+    esac
+done
+[[ ${#projects[@]} -eq 0 ]] && run_app=1
+
+passed=()
+failed=()
+started=$SECONDS
+
+# step <label> <dir> <command...>: run one step, record its result.
+step() {
+    local label="$1" dir="$2"
+    shift 2
+    echo "== $label: $*"
+    if (cd "$dir" && "$@"); then
+        passed+=("$label")
+    else
+        failed+=("$label")
+        echo "!! $label failed"
+    fi
+}
+
+check_project() {
+    local dir="$1" name="$2" with_build="$3"
+    [[ "$with_build" == 1 ]] && step "$name build" "$dir" cargo build --quiet
+    step "$name test" "$dir" cargo test --quiet
+    step "$name clippy" "$dir" cargo clippy --quiet --all-targets -- -D warnings
+    step "$name clippy+$PINNED_TOOLCHAIN" "$dir" \
+        cargo "+$PINNED_TOOLCHAIN" clippy --quiet --all-targets -- -D warnings
+    step "$name fmt" "$dir" cargo fmt --check
+}
+
+smoke_run() {
+    local log
+    log="$(mktemp "${TMPDIR:-/tmp}/slimphonic-smoke.XXXXXX.log")"
+    # Built first, so the 30 s go to playing, the plugin scan and shutdown.
+    step "app release build" "$REPO" cargo build --release --quiet
+    echo "== app smoke: SLIMPHONIC_SMOKE=1 timeout $SMOKE_SECS_TIMEOUT cargo run --release (log: $log)"
+    # Redirected to a file, never piped: piping alongside `timeout` has
+    # dropped buffered stdout.
+    (cd "$REPO" && SLIMPHONIC_SMOKE=1 timeout "$SMOKE_SECS_TIMEOUT" \
+        cargo run --release --quiet >"$log" 2>&1)
+    local status=$?
+    grep -F '[smoke]' "$log"
+    if [[ $status -eq 0 ]] && grep -qF '[smoke] shutdown done' "$log" \
+        && grep -F '[smoke]' "$log" | grep -vqF 'shutdown done'; then
+        passed+=("app smoke")
+    else
+        failed+=("app smoke")
+        echo "!! app smoke failed (exit $status); the log's tail:"
+        tail -n 20 "$log"
+    fi
+}
+
+if [[ $run_app == 1 ]]; then
+    check_project "$REPO" app 1
+    [[ $smoke == 1 ]] && smoke_run
+fi
+for dir in "${projects[@]}"; do
+    check_project "$dir" "${dir#"$REPO"/}" 0
+done
+
+elapsed=$((SECONDS - started))
+if [[ ${#failed[@]} -eq 0 ]]; then
+    echo "ritual: OK, ${#passed[@]} steps passed in ${elapsed} s"
+    exit 0
+fi
+echo "ritual: FAILED: $(IFS=,; echo "${failed[*]}" | sed 's/,/, /g') (${#passed[@]} passed, ${elapsed} s)"
+exit 1
