@@ -316,8 +316,12 @@ struct AudioState {
     /// between while ramping (`PING_PONG_SIDE_RAMP_MS`).
     ping_pong_side: f32,
     /// The frames the host let the delay sleep, which the modulation
-    /// catches up on so it runs on as if processed.
+    /// catches up on as if it had run through the sleep
+    /// (`SleepGap`, from `steady_time`); a muted track or a dry bypass
+    /// doesn't advance `steady_time`, so the LFO waits out those as before.
     sleep_gap: SleepGap,
+    /// Set by `catch_up`: the next block's glides start on their targets.
+    snap_glides: bool,
 }
 
 impl AudioState {
@@ -363,6 +367,9 @@ impl AudioState {
             .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
         self.left.lfo.advance(frames, mod_rate_hz, sr);
         self.right.lfo.advance(frames, mod_rate_hz, sr);
+        // A change that woke it alone may have left a glide halfway; with
+        // nothing sounding since, it stands on its target, unheard.
+        self.snap_glides = true;
     }
 
     /// How long the repeats can be heard after the input stopped, in
@@ -456,6 +463,17 @@ impl AudioState {
             .set_target((shared.feedback_r_pct.get() / 100.0).clamp(0.0, MAX_FEEDBACK));
         self.mix_smoother
             .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+        if std::mem::take(&mut self.snap_glides) {
+            for s in [
+                &mut self.left.time_smoother,
+                &mut self.right.time_smoother,
+                &mut self.left.feedback_smoother,
+                &mut self.right.feedback_smoother,
+                &mut self.mix_smoother,
+            ] {
+                s.snap(s.target());
+            }
+        }
 
         // Tone coefficients recomputed once per block, not smoothed per
         // sample: a shape control, not an automation target. Kept 10Hz apart
@@ -602,6 +620,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             mix_smoother: OnePoleSmoother::new(0.0, MIX_SMOOTH_MS, sample_rate),
             ping_pong_side: 0.0,
             sleep_gap: SleepGap::default(),
+            snap_glides: false,
         },
     )
 }
@@ -1250,6 +1269,43 @@ mod tests {
             instance_with_params(RATE, &[(PARAM_FEEDBACK_L, 100.0), (PARAM_DIFFUSION, 100.0)]);
         let (shared, audio) = inst.0.parts_mut();
         assert_eq!(audio.tail(shared), INFINITE_TAIL);
+    }
+
+    /// A sleeping delay woken by a Time change alone processes a block or
+    /// so and sleeps again with the time still gliding; the glide must not
+    /// be heard on the next input after the sleep: after a sleep gap the
+    /// smoothers stand on their targets (nothing sounded meanwhile).
+    #[test]
+    fn after_a_sleep_the_smoothers_stand_on_their_targets() {
+        let mut inst = instance_with_params(
+            48_000.0,
+            &[
+                (PARAM_SYNC, 0.0),
+                (PARAM_TIME_L_MS, 300.0),
+                (PARAM_MIX, 30.0),
+            ],
+        );
+        let silence = vec![0.0f32; 256];
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        inst.process_block(&silence, &silence, &mut l, &mut r);
+        // The param that wakes it, one block, then the host sleeps it.
+        inst.set_value(PARAM_TIME_L_MS, 1500.0);
+        inst.set_value(PARAM_MIX, 80.0);
+        inst.set_value(PARAM_FEEDBACK_L, 70.0);
+        inst.process_block(&silence, &silence, &mut l, &mut r);
+        let (shared, audio) = inst.0.parts_mut();
+        assert_ne!(
+            audio.left.time_smoother.value(),
+            audio.left.time_smoother.target()
+        );
+        audio.catch_up(shared, 48_000);
+        inst.process_block(&silence, &silence, &mut l, &mut r);
+        let audio = inst.audio_mut();
+        let target = audio.left.time_smoother.target();
+        assert_eq!(audio.left.time_smoother.value(), target, "time");
+        assert!((target - 1500.0 * 48.0).abs() < 1.0);
+        assert_eq!(audio.mix_smoother.value(), 0.8, "mix");
+        assert_eq!(audio.left.feedback_smoother.value(), 0.7, "feedback");
     }
 }
 

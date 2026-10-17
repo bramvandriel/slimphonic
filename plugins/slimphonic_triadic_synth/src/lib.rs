@@ -254,7 +254,9 @@ struct AudioState {
     lfo_phase: f64,
     /// The frames the host let the synth sleep (it returns
     /// `CLAP_PROCESS_SLEEP` once every voice is idle), which the LFO
-    /// catches up on so it runs on as if processed (`SleepGap`).
+    /// catches up on as if it had run through the sleep
+    /// (`SleepGap`, from `steady_time`); a muted track or a dry bypass
+    /// doesn't advance `steady_time`, so the LFO waits out those as before.
     sleep_gap: SleepGap,
     /// The LFO's value per frame of the current block.
     lfo_buf: Box<[f64]>,
@@ -513,7 +515,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         for (value, param) in inst.p.iter_mut().zip(&shared.params) {
             *value = f64::from_bits(param.load(Ordering::Relaxed));
         }
-        // Asleep, the LFO ran on unheard: it picks up where it would be.
+        // The host let it sleep: the LFO picks up where it would be had it
+        // run through the sleep (not through a mute or bypass).
         let slept = inst.sleep_gap.skipped(proc.steady_time, proc.frames_count);
         if slept > 0 {
             inst.lfo_phase = advance_phase(

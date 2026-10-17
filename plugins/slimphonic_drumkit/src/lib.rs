@@ -32,7 +32,7 @@ use clap_abi::*;
 use clap_plugin_support::{
     absolute_state_path, abstract_state_path, does_nothing, host_extension, parse_leading_number,
     returns_true, stream_read_exact, stream_write_all, write_c_string, Instance, ParamSpec,
-    PluginInfo, PluginParams,
+    PluginInfo, PluginParams, SleepGap,
 };
 use resampling::{playback_ratio, AdsrParams, InterpolationQuality, VoicePool};
 use rt_handoff::Mailbox;
@@ -494,6 +494,9 @@ struct AudioState {
     /// ends on the final value).
     transients_changes: Vec<(u32, f32)>,
     warmth: warmth::Warmth,
+    /// The frames the host let the kit sleep: after it, Glue's envelope
+    /// stands where the silence would have taken it, not mid-release.
+    sleep_gap: SleepGap,
     /// See `voices_only`.
     #[cfg(test)]
     voices_only: bool,
@@ -543,6 +546,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             transients,
             transients_changes: Vec::with_capacity(TRANSIENTS_CHANGES_CAPACITY),
             warmth: warmth::Warmth::new(sample_rate as f32),
+            sleep_gap: SleepGap::default(),
             #[cfg(test)]
             voices_only: false,
             scratch_l: vec![0.0; MAX_BLOCK_FRAMES],
@@ -783,6 +787,7 @@ unsafe extern "C" fn plugin_activate(
             pad.voice_pool = VoicePool::new(PAD_VOICE_CAPACITY, audio.sample_rate as f32);
         }
         audio.compressor = compressor::Compressor::new(audio.sample_rate as f32);
+        audio.sleep_gap.forget();
         // Allocates the lookahead ring: activate, never the callback.
         audio.transients.set_sample_rate(audio.sample_rate as f32);
         inst.latency
@@ -804,6 +809,7 @@ unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
         audio.compressor.reset();
         audio.transients.reset();
         audio.warmth.reset();
+        audio.sleep_gap.forget();
     })
 }
 
@@ -815,6 +821,12 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
         let frame_count = (proc.frames_count as usize).min(MAX_BLOCK_FRAMES);
+
+        // Slept: Glue's envelope stands at the silence floor a sleep-free
+        // kit would have released to (its `reset` state).
+        if inst.sleep_gap.skipped(proc.steady_time, frame_count as u32) > 0 {
+            inst.compressor.reset();
+        }
 
         // Pad samples `load_pad` decoded on the main thread: installed by
         // swapping, the replaced ones handed back to be freed there.

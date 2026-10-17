@@ -483,7 +483,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         // and out is all the host needs to stop calling; asleep while still
         // open or closing, it would wake in a state silence had moved on from.
         let range_db = shared.params[PARAM_RANGE as usize].get();
-        if shared.last_gain_reduction_db.get() <= -range_db.abs() + GAIN_AT_REST_DB {
+        if (shared.last_gain_reduction_db.get() + range_db.abs()).abs() <= GAIN_AT_REST_DB {
             CLAP_PROCESS_CONTINUE_IF_NOT_QUIET
         } else {
             CLAP_PROCESS_CONTINUE

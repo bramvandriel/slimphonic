@@ -292,8 +292,12 @@ struct AudioState {
     shimmer_feedback: f32,
     ducker: Ducker,
     /// The frames the host let the reverb sleep, which the modulation
-    /// catches up on so it runs on as if processed.
+    /// catches up on as if it had run through the sleep
+    /// (`SleepGap`, from `steady_time`); a muted track or a dry bypass
+    /// doesn't advance `steady_time`, so the LFO waits out those as before.
     sleep_gap: SleepGap,
+    /// Set by `catch_up`: the next block's glides start on their targets.
+    snap_glides: bool,
 
     predelay_smoother: biquad::OnePoleSmoother,
     size_smoother: biquad::OnePoleSmoother,
@@ -358,6 +362,9 @@ impl AudioState {
             .clamp(MOD_RATE_MIN_HZ as f32, MOD_RATE_MAX_HZ as f32);
         self.tank.advance_modulation(frames, mod_rate);
         self.pitch_shifter.advance(frames);
+        // A change that woke it alone may have left a glide halfway; with
+        // nothing sounding since, it stands on its target, unheard.
+        self.snap_glides = true;
     }
 
     /// The per-block DSP pass, a plain method so tests call it without FFI.
@@ -383,6 +390,15 @@ impl AudioState {
             .set_target(shared.size.get().clamp(SIZE_MIN as f32, SIZE_MAX as f32));
         self.mix_smoother
             .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
+        if std::mem::take(&mut self.snap_glides) {
+            for s in [
+                &mut self.predelay_smoother,
+                &mut self.size_smoother,
+                &mut self.mix_smoother,
+            ] {
+                s.snap(s.target());
+            }
+        }
 
         let rt60 = shared
             .decay_s
@@ -522,6 +538,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             shimmer_feedback: 0.0,
             ducker: Ducker::new(sample_rate),
             sleep_gap: SleepGap::default(),
+            snap_glides: false,
             predelay_smoother: biquad::OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_PREDELAY_MS as usize].default as f32 * 0.001 * sample_rate,
                 PREDELAY_SMOOTH_MS,
@@ -1101,6 +1118,31 @@ mod tests {
             );
             assert!(last_loud > 0, "decay {decay} s: the tail was heard at all");
         }
+    }
+
+    /// After a sleep gap the Size, Predelay and Mix glides stand on their
+    /// targets, so a change that woke the reverb for a block and let it
+    /// sleep again mid-glide is not heard gliding on the next input.
+    #[test]
+    fn after_a_sleep_the_smoothers_stand_on_their_targets() {
+        let mut inst = instance_at(48_000.0);
+        let silence = vec![0.0f32; 256];
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        inst.set_value(PARAM_SIZE, SIZE_MAX);
+        inst.set_value(PARAM_PREDELAY_MS, 150.0);
+        inst.set_value(PARAM_MIX, 90.0);
+        inst.process_block(&silence, &silence, &mut l, &mut r);
+        let (shared, audio) = inst.0.parts_mut();
+        assert_ne!(audio.size_smoother.value(), audio.size_smoother.target());
+        audio.catch_up(shared, 48_000);
+        inst.process_block(&silence, &silence, &mut l, &mut r);
+        let (_, audio) = inst.0.parts_mut();
+        assert_eq!(audio.size_smoother.value(), SIZE_MAX as f32);
+        assert_eq!(
+            audio.predelay_smoother.value(),
+            audio.predelay_smoother.target()
+        );
+        assert_eq!(audio.mix_smoother.value(), 0.9);
     }
 }
 

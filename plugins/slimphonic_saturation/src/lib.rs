@@ -23,6 +23,7 @@ use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    SleepGap,
 };
 use dsp::{Character, CurveKind, OversamplingMode, RmsFollower, SaturationChannel};
 use std::ffi::{c_char, c_void, CStr};
@@ -283,9 +284,26 @@ struct AudioState {
     auto_gain_smoother: OnePoleSmoother,
     dry_rms: RmsFollower,
     wet_rms: RmsFollower,
+    /// The frames the host let the plugin sleep (`SleepGap`).
+    sleep_gap: SleepGap,
 }
 
 impl AudioState {
+    /// After the host let it sleep (quiet in and out, at least a tenth of
+    /// a second): Auto-Gain stands where the silence would have taken it
+    /// (both loudness followers empty, the ratio at its floor), not where
+    /// it was when the plugin stopped.
+    fn catch_up(&mut self, shared: &Shared) {
+        self.dry_rms.reset();
+        self.wet_rms.reset();
+        let rest = if shared.auto_gain.get() >= 0.5 {
+            dsp::AUTO_GAIN_MIN
+        } else {
+            1.0
+        };
+        self.auto_gain_smoother.snap(rest);
+    }
+
     fn activate(&mut self, shared: &Shared, sample_rate: f64) {
         self.sample_rate = sample_rate.max(1.0);
         let sr = self.sample_rate as f32;
@@ -304,6 +322,7 @@ impl AudioState {
         self.auto_gain_smoother = OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sr);
         self.dry_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
         self.wet_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
+        self.sleep_gap.forget();
         shared.latency.store(
             OversamplingMode::from_param(shared.oversampling.get()).latency_samples(),
             Ordering::Relaxed,
@@ -315,6 +334,7 @@ impl AudioState {
         self.right.reset();
         self.dry_rms.reset();
         self.wet_rms.reset();
+        self.sleep_gap.forget();
     }
 
     /// The per-block DSP pass, a plain method so tests call it without FFI.
@@ -513,6 +533,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             auto_gain_smoother: OnePoleSmoother::new(1.0, AUTO_GAIN_SMOOTH_MS, sample_rate),
             dry_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
             wet_rms: RmsFollower::new(sample_rate, RMS_TIME_CONSTANT_MS),
+            sleep_gap: SleepGap::default(),
         },
     )
 }
@@ -619,6 +640,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let out_l = std::slice::from_raw_parts_mut(*output.data32, frame_count);
         let out_r = std::slice::from_raw_parts_mut(*output.data32.add(1), frame_count);
 
+        if inst.sleep_gap.skipped(proc.steady_time, frame_count as u32) > 0 {
+            inst.catch_up(shared);
+        }
         inst.process_block(shared, in_l, in_r, out_l, out_r);
         // Nothing here outlasts its input by more than its filters'
         // ringing: once input and output are quiet, the host may stop
@@ -744,6 +768,25 @@ mod tests {
 
     fn slot_id(slot: usize, field: SlotField) -> u32 {
         PARAM_CUSTOM_SLOT_BASE + 3 * slot as u32 + field as u32
+    }
+
+    /// A tenth of silence leaves Auto-Gain partway down; after a sleep it
+    /// stands where the whole silence would have taken it (the floor),
+    /// as a plugin that never slept would on the next input.
+    #[test]
+    fn after_a_sleep_auto_gain_stands_where_the_silence_took_it() {
+        let mut inst = PluginInstance::new();
+        inst.set_value(PARAM_AUTO_GAIN, 1.0);
+        inst.activate(48_000.0);
+        let loud: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let quiet = vec![0.0f32; 4800];
+        let (mut l, mut r) = (vec![0.0f32; 4800], vec![0.0f32; 4800]);
+        inst.process_block(&loud, &loud, &mut l, &mut r);
+        inst.process_block(&quiet, &quiet, &mut l, &mut r);
+        let (shared, audio) = inst.0.parts_mut();
+        assert!(audio.auto_gain_smoother.value() > dsp::AUTO_GAIN_MIN + 0.01);
+        audio.catch_up(shared);
+        assert_eq!(audio.auto_gain_smoother.value(), dsp::AUTO_GAIN_MIN);
     }
 
     #[test]
