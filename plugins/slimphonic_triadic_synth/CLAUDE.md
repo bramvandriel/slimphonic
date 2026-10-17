@@ -34,7 +34,8 @@ Preset management"). The design, from its record (plan A and later):
   one list (T5, Bram's picks and order): Sine, Triangle, Block, Saw (the
   default), Saw-Block on all three, then on Osc 1 and 2 Rössler, Duffing,
   Lorenz, Hénon, Logistic and Noise last (Chua and the Standard map were
-  dropped). A chaos generator is one per voice, X left and Y right, Pan a
+  dropped). A chaos generator is one per voice, X left and Y right (levelled
+  to the middle, Duffing's turned 45°: `crates/chaos_osc`), Pan a
   balance, feeding cross-mod with its mid; Freedom is its tuned-to-free
   blend, and a basic waveform's skew (0 bit-identical). FM into a chaos
   target is pitch-neutral (Bram): the exponential bend, which averages

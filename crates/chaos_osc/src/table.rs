@@ -17,7 +17,7 @@
 //! the attractor and the full table its last iterates filled), nudged, at
 //! a random point of the cycle, so a reset iterates nothing.
 
-use crate::output::{OutputStage, Stats, StatsAcc};
+use crate::output::{OutputStage, Stats, StatsAcc, StereoBalance};
 use crate::ChaosOsc;
 use xorshift::XorShift64Star;
 
@@ -139,7 +139,7 @@ pub struct TableOsc<M: Map> {
 
 impl<M: Map> TableOsc<M> {
     /// Not started yet: [`ChaosOsc::reset`] picks the start.
-    pub(crate) fn new(fs: f64, calib: &'static MapCalib<M>) -> Self {
+    pub(crate) fn new(fs: f64, calib: &'static MapCalib<M>, balance: StereoBalance) -> Self {
         Self {
             map: M::default(),
             rng: XorShift64Star::new(1),
@@ -152,7 +152,7 @@ impl<M: Map> TableOsc<M> {
             segment: 0,
             replace_acc: 0.0,
             cycle_mul: 1.0,
-            out: OutputStage::new(fs),
+            out: OutputStage::new(fs, balance),
         }
     }
 
@@ -181,6 +181,7 @@ impl<M: Map> ChaosOsc for TableOsc<M> {
     fn set_freedom(&mut self, m: f64) {
         if m.is_finite() {
             self.m = m.clamp(0.0, 1.0);
+            self.out.set_freedom(self.m);
         }
     }
 

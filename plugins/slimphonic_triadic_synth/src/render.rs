@@ -655,7 +655,7 @@ impl Voice {
     }
 
     /// Chaos oscillator `o`'s frame, added to `out` at its Level and pan
-    /// (X left, Y right); returns its mid, (X + Y)/2, for the next
+    /// (its L and R); returns its mid, (L + R)/2, for the next
     /// oscillator's cross-mod. 0 while its generator isn't run.
     #[allow(clippy::too_many_arguments)]
     fn chaos_osc_sample(

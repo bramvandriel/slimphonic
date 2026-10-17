@@ -1,5 +1,6 @@
 //! Chaos oscillators: five chaotic systems played as stereo oscillators
-//! (normalized X to the left channel, Y to the right), plus the Triadic
+//! (normalized X to the left channel, Y to the right, levelled to sit in
+//! the middle; Duffing's turned 45°, see "Stereo"), plus the Triadic
 //! Synth's basic waveforms and what the same Freedom control does to them
 //! ([`basic`]: a phase-distortion skew, and for Noise a spectral slope),
 //! and the one list of them all ([`waveform`]: names, order, which
@@ -56,10 +57,29 @@
 //! 0.3 RMS (gain 0.25..4, updated every 16 samples), and a soft clip that
 //! reaches ±1 at ±3.
 //!
+//! # Stereo
+//!
+//! Before that stage each generator's two outputs go through its
+//! `StereoBalance` (`output.rs`, measured by `balance.rs` in [`prepare`]):
+//! both brought to the same K-weighted loudness (ITU-R BS.1770, the
+//! weighting Noise's slope is levelled by), measured at A2 and A4 and at
+//! Freedom 0, 0.5 and 1 and interpolated between those, so L and R are
+//! within 0.5 dB at any of them. Duffing's x and ẋ are then turned 45°,
+//! L = (a + b)/√2 and R = (a − b)/√2: ẋ is much the brighter (245 Hz RMS
+//! frequency against x's 144 at A2), so Duffing sounded panned right; x
+//! and ẋ don't correlate, so the turned pair is equally loud and equally
+//! bright on both sides and keeps its width. The others are not turned:
+//! Rössler's x and y are alike, Lorenz's raw x and y correlate (turning
+//! them would load the left), the maps' channels are the same kind of
+//! signal. Measured before, K-weighted L − R: Lorenz +1.1 dB tuned and
+//! −1.1 free, Duffing +0.7/−0.7; after, all within ±0.5 (Lorenz free at A2
+//! the widest, −0.48: its balance moves 0.7 dB between A2 and A4).
+//!
 //! # Starts
 //!
-//! [`prepare`] (about 0.13 s, once per process, never on the audio thread)
-//! runs every calibration and stores the starts a note begins from, all on
+//! [`prepare`] (about 0.14 s, once per process, never on the audio thread)
+//! runs every calibration, measures the stereo balances (one thread per
+//! generator) and stores the starts a note begins from, all on
 //! the attractor, so a note is tuned from its first cycle and a reset
 //! costs 0.1-0.16 µs: a flow's 256 points 7.38 orbits apart over its
 //! 2000-orbit RK4 calibration run; a map's 256 states, each with the table
@@ -80,6 +100,7 @@
 //! breakpoint, which the curve passes through without a jump.
 
 pub mod analysis;
+mod balance;
 pub mod basic;
 mod duffing;
 mod flow;
@@ -92,6 +113,7 @@ mod rossler;
 mod table;
 pub mod waveform;
 
+use balance::Balances;
 use duffing::DuffingCalib;
 use flow::{Calib, FlowOsc};
 use std::sync::OnceLock;
@@ -169,13 +191,28 @@ impl AnyChaos {
         seed: u64,
         calibrations: &'static Calibrations,
     ) -> Self {
+        let balances = calibrations.balances.get().unwrap_or(&Balances::IDENTITY);
+        Self::with_balances(kind, fs, freedom, seed, calibrations, balances)
+    }
+
+    /// [`Self::new`] through `balances`: the measurement's way in.
+    pub(crate) fn with_balances(
+        kind: Kind,
+        fs: f64,
+        freedom: f64,
+        seed: u64,
+        calibrations: &'static Calibrations,
+        balances: &Balances,
+    ) -> Self {
         let c = calibrations;
         let mut osc = match kind {
-            Kind::Lorenz => AnyChaos::Lorenz(FlowOsc::new(fs, &c.lorenz)),
-            Kind::Rossler => AnyChaos::Rossler(FlowOsc::new(fs, &c.rossler)),
-            Kind::Henon => AnyChaos::Henon(TableOsc::new(fs, &c.henon)),
-            Kind::Logistic => AnyChaos::Logistic(TableOsc::new(fs, &c.logistic)),
-            Kind::Duffing => AnyChaos::Duffing(duffing::DuffingOsc::new(fs, &c.duffing)),
+            Kind::Lorenz => AnyChaos::Lorenz(FlowOsc::new(fs, &c.lorenz, balances.lorenz)),
+            Kind::Rossler => AnyChaos::Rossler(FlowOsc::new(fs, &c.rossler, balances.rossler)),
+            Kind::Henon => AnyChaos::Henon(TableOsc::new(fs, &c.henon, balances.henon)),
+            Kind::Logistic => AnyChaos::Logistic(TableOsc::new(fs, &c.logistic, balances.logistic)),
+            Kind::Duffing => {
+                AnyChaos::Duffing(duffing::DuffingOsc::new(fs, &c.duffing, balances.duffing))
+            }
         };
         osc.set_freedom(freedom);
         osc.reset(seed);
@@ -239,7 +276,8 @@ impl ChaosOsc for AnyChaos {
 /// Every generator's one-time measurements: each one's output spread and
 /// the starts its notes begin from (on the attractor: the flows' along
 /// their orbit, the maps' a state with its filled table, Duffing's per drive
-/// level), plus the flows' mean orbit time. Only [`prepare`] makes them,
+/// level), plus the flows' mean orbit time and every generator's stereo
+/// balance (`balance.rs`). Only [`prepare`] makes them,
 /// so a generator, which needs them to be made, can never calibrate on the
 /// thread that makes it.
 pub struct Calibrations {
@@ -248,20 +286,29 @@ pub struct Calibrations {
     pub(crate) henon: MapCalib<henon::Henon>,
     pub(crate) logistic: MapCalib<logistic::Logistic>,
     pub(crate) duffing: DuffingCalib,
+    /// Measured by rendering the generators, so set just after the rest.
+    balances: OnceLock<Balances>,
 }
 
-/// Runs every generator's one-time calibration (about 0.1 s in all, once
+/// Runs every generator's one-time calibration (about 0.14 s in all, once
 /// per process; later calls return at once): call it off the audio thread,
 /// at load or activation, and hand the result to [`AnyChaos::new`].
 pub fn prepare() -> &'static Calibrations {
     static CALIBRATIONS: OnceLock<Calibrations> = OnceLock::new();
-    CALIBRATIONS.get_or_init(|| Calibrations {
+    let calibrations = CALIBRATIONS.get_or_init(|| Calibrations {
         lorenz: flow::calibrate(&lorenz::Lorenz),
         rossler: flow::calibrate(&rossler::Rossler),
         henon: table::calibrate(),
         logistic: table::calibrate(),
         duffing: duffing::calibrate(),
-    })
+        balances: OnceLock::new(),
+    });
+    // Every caller waits here until the balances are in, so no generator made
+    // after `prepare` returns plays without them.
+    calibrations
+        .balances
+        .get_or_init(|| balance::measure(calibrations));
+    calibrations
 }
 
 /// Calibrations run so far in this process (the tests prove only

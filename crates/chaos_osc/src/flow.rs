@@ -46,7 +46,7 @@
 //! next stored point, with the lag cleared, and the output crossfades into
 //! it over 2 ms (`OutputStage::crossfade_from_last`), so it never clicks.
 
-use crate::output::{OutputStage, Stats, StatsAcc};
+use crate::output::{OutputStage, Stats, StatsAcc, StereoBalance};
 use crate::ChaosOsc;
 use std::f64::consts::{PI, TAU};
 use xorshift::XorShift64Star;
@@ -238,7 +238,7 @@ pub struct FlowOsc<F: Flow> {
 
 impl<F: Flow> FlowOsc<F> {
     /// Not started yet: [`ChaosOsc::reset`] picks the start point.
-    pub(crate) fn new(fs: f64, calib: &'static Calib) -> Self {
+    pub(crate) fn new(fs: f64, calib: &'static Calib, balance: StereoBalance) -> Self {
         Self {
             flow: F::default(),
             calib,
@@ -252,7 +252,7 @@ impl<F: Flow> FlowOsc<F> {
             blend_countdown: 0,
             lag: 0.0,
             escapes: 0,
-            out: OutputStage::new(fs),
+            out: OutputStage::new(fs, balance),
         }
     }
 
@@ -310,6 +310,7 @@ impl<F: Flow> ChaosOsc for FlowOsc<F> {
         if m != self.m {
             self.m = m;
             self.blend_countdown = 0;
+            self.out.set_freedom(m);
         }
     }
 

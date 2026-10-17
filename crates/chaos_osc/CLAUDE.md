@@ -15,7 +15,17 @@
   else. Calibration is `prepare()`'s alone: it returns
   the `&'static Calibrations` every `AnyChaos::new` needs, so no
   generator can calibrate where it is made (the Triadic Synth calls it in
-  `activate`; the panel's scope on first use; about 135 ms, power-saver).
+  `activate`; the panel's scope on first use; about 140 ms, power-saver,
+  40 of it the stereo balances measured on one thread per generator).
+  Every generator sits in the middle (2026-10-17, Bram: Duffing sounded
+  panned right): its two outputs are levelled to equal K-weighted loudness
+  per Freedom (`balance.rs`, `output::StereoBalance`, measured at A2 and
+  A4, Freedom 0/0.5/1, interpolated), and Duffing's x and ẋ, much unlike
+  in brightness, are turned 45° (L = (x + ẋ)/√2, R = (x − ẋ)/√2), so both
+  channels carry both; L and R within 0.5 dB K-weighted and the mono sum
+  within 3 dB of the stereo energy for every generator
+  (`every_generator_sits_in_the_middle`; the crate doc's "Stereo" has the
+  numbers).
   It also stores each generator's starts on its attractor: 256 points
   spread over a flow's 2000-orbit calibration run (7.38 orbits apart), 256
   map states each with the 16-point table its iterates filled, and

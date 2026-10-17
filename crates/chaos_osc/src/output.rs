@@ -3,7 +3,7 @@
 //! whatever their regime; plus the short crossfade an escape guard's
 //! reseed plays through.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 /// The RMS per channel the AGC steers toward (a sine at 0.42 peak).
 pub const TARGET_RMS: f64 = 0.3;
@@ -24,6 +24,10 @@ const RESEED_FADE_SECONDS: f64 = 0.002;
 
 #[derive(Clone, Copy, Debug)]
 pub struct OutputStage {
+    balance: StereoBalance,
+    /// `balance` at `mix_freedom`.
+    mix: StereoMix,
+    mix_freedom: f64,
     dc_r: f64,
     x1: [f64; 2],
     y1: [f64; 2],
@@ -41,8 +45,11 @@ pub struct OutputStage {
 }
 
 impl OutputStage {
-    pub fn new(fs: f64) -> Self {
+    pub fn new(fs: f64, balance: StereoBalance) -> Self {
         Self {
+            balance,
+            mix: balance.at(0.0),
+            mix_freedom: 0.0,
             dc_r: 1.0 - TAU * DC_HZ / fs,
             x1: [0.0; 2],
             y1: [0.0; 2],
@@ -66,6 +73,14 @@ impl OutputStage {
         self.fade_left = 0;
     }
 
+    /// Follows the generator's Freedom (finite, 0..1) with the stereo mix.
+    pub fn set_freedom(&mut self, m: f64) {
+        if m != self.mix_freedom {
+            self.mix_freedom = m;
+            self.mix = self.balance.at(m);
+        }
+    }
+
     /// The generator jumped (an escape guard reseeded it): the next
     /// samples fade linearly from the last one handed out into the new
     /// signal, so the output never jumps.
@@ -74,9 +89,11 @@ impl OutputStage {
         self.fade_left = self.fade_len;
     }
 
-    /// `l`/`r` already normalized to about [`TARGET_RMS`].
+    /// The generator's two outputs, `a`/`b`, already normalized to about
+    /// [`TARGET_RMS`].
     #[inline]
-    pub fn process(&mut self, l: f64, r: f64) -> (f32, f32) {
+    pub fn process(&mut self, a: f64, b: f64) -> (f32, f32) {
+        let (l, r) = self.mix.apply(a, b);
         let mut out = [l, r];
         for (c, v) in out.iter_mut().enumerate() {
             let y = *v - self.x1[c] + self.dc_r * self.y1[c];
@@ -104,6 +121,66 @@ impl OutputStage {
         }
         self.last = sample;
         (sample[0], sample[1])
+    }
+}
+
+/// How a generator's two normalized outputs reach L and R, measured by
+/// `prepare` (`balance.rs`): each scaled so both are equally loud
+/// K-weighted at the Freedom played, then, for a pair whose two outputs
+/// differ in brightness, turned 45° (L = (a + b)/√2, R = (a − b)/√2), so
+/// both channels carry both and the image sits in the middle, its width
+/// from how little the two are alike. Energy-preserving either way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StereoBalance {
+    /// The two outputs' K-weighted levels (dB) at Freedom 0, 0.5 and 1.
+    levels_db: [[f64; 2]; 3],
+    rotate: bool,
+}
+
+impl StereoBalance {
+    /// As the generator makes them: what `prepare` measures through.
+    pub const IDENTITY: Self = Self {
+        levels_db: [[0.0; 2]; 3],
+        rotate: false,
+    };
+
+    pub fn new(levels_db: [[f64; 2]; 3], rotate: bool) -> Self {
+        Self { levels_db, rotate }
+    }
+
+    /// The mix at Freedom `m` (0..1): the levels interpolated linearly in
+    /// dB between the measured three, each output brought to their mean,
+    /// so the pair's total stays about where it was.
+    fn at(&self, m: f64) -> StereoMix {
+        let x = m.clamp(0.0, 1.0) * 2.0;
+        let i = (x as usize).min(1);
+        let t = x - i as f64;
+        let (a, b) = (self.levels_db[i], self.levels_db[i + 1]);
+        let levels = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        let mean = 0.5 * (levels[0] + levels[1]);
+        StereoMix {
+            gain: levels.map(|db| 10f64.powf((mean - db) / 20.0)),
+            rotate: self.rotate,
+        }
+    }
+}
+
+/// A [`StereoBalance`] at one Freedom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StereoMix {
+    gain: [f64; 2],
+    rotate: bool,
+}
+
+impl StereoMix {
+    #[inline]
+    fn apply(&self, a: f64, b: f64) -> (f64, f64) {
+        let (a, b) = (a * self.gain[0], b * self.gain[1]);
+        if self.rotate {
+            ((a + b) * FRAC_1_SQRT_2, (a - b) * FRAC_1_SQRT_2)
+        } else {
+            (a, b)
+        }
     }
 }
 
@@ -170,7 +247,7 @@ mod tests {
     /// on the new signal, every step on the straight line between.
     #[test]
     fn a_reseed_fades_from_the_last_sample_into_the_new_signal() {
-        let mut stage = OutputStage::new(48_000.0);
+        let mut stage = OutputStage::new(48_000.0, StereoBalance::IDENTITY);
         for i in 0..4_800 {
             stage.process((i as f64 * 0.05).sin() * 0.3, 0.0);
         }

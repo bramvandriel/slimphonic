@@ -363,3 +363,66 @@ fn a_flow_keeps_no_lag_it_cannot_work_off() {
         }
     }
 }
+
+/// Each channel's K-weighted level (dB) and the mono sum's level against
+/// the stereo energy (dB; 0 when L and R are uncorrelated, +3 when they
+/// are one signal, -inf when they cancel), over four notes, seconds
+/// 0.5..2.5 of each.
+fn balance(kind: Kind, f0: f64, m: f64) -> (f64, f64, f64, [f64; 2]) {
+    let k = loudness::KWeighting::new(FS);
+    let (mut el, mut er, mut es) = (0.0, 0.0, 0.0);
+    let (mut d2, mut x2) = ([0.0f64; 2], [0.0f64; 2]);
+    for seed in 1..=4 {
+        let out = render(kind, f0, m, seed, 2.5);
+        let l: Vec<f32> = out.iter().map(|s| s.0).collect();
+        let r: Vec<f32> = out.iter().map(|s| s.1).collect();
+        let (kl, kr) = (k.filter(&l), k.filter(&r));
+        for i in (FS * 0.5) as usize..out.len() {
+            el += kl[i] * kl[i];
+            er += kr[i] * kr[i];
+            es += (kl[i] + kr[i]) * (kl[i] + kr[i]);
+            for (c, x) in [&l, &r].into_iter().enumerate() {
+                let d = (x[i] - x[i - 1]) as f64;
+                d2[c] += d * d;
+                x2[c] += x[i] as f64 * x[i] as f64;
+            }
+        }
+    }
+    let db = |e: f64| 10.0 * e.log10();
+    // Each channel's RMS frequency, a brightness: fs/2π times the RMS
+    // slope over the RMS level.
+    let bright = [0, 1].map(|c| FS / std::f64::consts::TAU * (d2[c] / x2[c]).sqrt());
+    (db(el), db(er), db(es) - db(el + er), bright)
+}
+
+/// Every generator sits in the middle: K-weighted L and R within 0.5 dB
+/// at A2 and A4, tuned, halfway and free, and the mono sum within 3 dB of
+/// the stereo energy. Duffing, whose ẋ was much brighter than its x (245
+/// against 144 Hz at A2), has both channels equally bright too.
+#[test]
+fn every_generator_sits_in_the_middle() {
+    let mut report = String::new();
+    let mut failed = false;
+    for kind in Kind::ALL {
+        for f0 in [110.0, 440.0] {
+            for m in [0.0, 0.5, 1.0] {
+                let (l, r, mono, bright) = balance(kind, f0, m);
+                let uneven = kind == Kind::Duffing && (bright[0] / bright[1] - 1.0).abs() > 0.03;
+                let bad = (l - r).abs() > 0.5 || mono.abs() > 3.0 || uneven;
+                failed |= bad;
+                report += &format!(
+                    "{:<9} {f0:>4} Hz m {m}: L-R {:+.2} dB, mono {:+.2} dB, \
+                     brightness L {:.0} R {:.0} Hz{}\n",
+                    kind.name(),
+                    l - r,
+                    mono,
+                    bright[0],
+                    bright[1],
+                    if bad { "  <--" } else { "" }
+                );
+            }
+        }
+    }
+    println!("{report}");
+    assert!(!failed, "{report}");
+}

@@ -12,7 +12,7 @@
 //! the freedom range, and a reset takes one, seed-chosen, at the drive
 //! nearest its own.
 
-use crate::output::{OutputStage, Stats, StatsAcc};
+use crate::output::{OutputStage, Stats, StatsAcc, StereoBalance};
 use crate::ChaosOsc;
 use std::f64::consts::TAU;
 use xorshift::XorShift64Star;
@@ -177,7 +177,7 @@ pub struct DuffingOsc {
 
 impl DuffingOsc {
     /// Not started yet: [`ChaosOsc::reset`] picks the start.
-    pub(crate) fn new(fs: f64, calib: &'static DuffingCalib) -> Self {
+    pub(crate) fn new(fs: f64, calib: &'static DuffingCalib, balance: StereoBalance) -> Self {
         Self {
             fs,
             f0: 220.0,
@@ -189,7 +189,7 @@ impl DuffingOsc {
             last_sub: 0.0,
             calib,
             escapes: 0,
-            out: OutputStage::new(fs),
+            out: OutputStage::new(fs, balance),
         }
     }
 
@@ -251,6 +251,7 @@ impl ChaosOsc for DuffingOsc {
     fn set_freedom(&mut self, m: f64) {
         if m.is_finite() {
             self.gamma = gamma_at(m);
+            self.out.set_freedom(m.clamp(0.0, 1.0));
         }
     }
 
