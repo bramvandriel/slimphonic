@@ -1,0 +1,1624 @@
+//! The Export dialog (`plans/20261017.Export.md`, section 5): a modal in the
+//! main window (backdrop that swallows clicks, a centred non-resizable
+//! window) with four panes, a footer that turns into the progress and then
+//! the report, and the choices it remembers (`settings::ExportSettings`).
+//! The session side (starting, polling and cancelling a render) is
+//! `app_export.rs`; this file holds the state, the pure choice logic and the
+//! drawing.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui;
+
+use super::widgets::{
+    checkbox_ui, confirm_modal, pane_horizontal_margins, pill_button_sized, pill_width_for,
+    text_width, titled_pane, titled_pane_inner_width,
+};
+use crate::audio::{RenderPhase, RenderProgress, RenderedAudio, TailMode};
+use crate::export_pipeline::{
+    DitherMode, ExportFormat, ExportJob, ExportPhase, ExportRequest, ExportResult, ExportTags,
+    Normalise,
+};
+use crate::settings::ExportSettings;
+use crate::SlimphonicApp;
+
+/// The four format families the Format pane lights, each with its depth row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Family {
+    Wav,
+    Flac,
+    Mp3,
+    Ogg,
+}
+
+impl Family {
+    const ALL: [Family; 4] = [Family::Wav, Family::Flac, Family::Mp3, Family::Ogg];
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Family::Wav => "WAV",
+            Family::Flac => "FLAC",
+            Family::Mp3 => "MP3",
+            Family::Ogg => "OGG",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Family::Wav => "wav",
+            Family::Flac => "flac",
+            Family::Mp3 => "mp3",
+            Family::Ogg => "ogg",
+        }
+    }
+
+    /// The depth or quality choices: pill label and format.
+    fn options(self) -> &'static [(&'static str, ExportFormat)] {
+        match self {
+            Family::Wav => &[
+                ("16", ExportFormat::Wav16),
+                ("24", ExportFormat::Wav24),
+                ("32 float", ExportFormat::Wav32f),
+            ],
+            Family::Flac => &[("16", ExportFormat::Flac16), ("24", ExportFormat::Flac24)],
+            Family::Mp3 => &[
+                ("320 CBR", ExportFormat::Mp3Cbr320),
+                ("V0 VBR", ExportFormat::Mp3V0),
+                ("V2 VBR", ExportFormat::Mp3V2),
+            ],
+            Family::Ogg => &[
+                ("High", ExportFormat::OggQ8),
+                ("Medium", ExportFormat::OggQ5),
+            ],
+        }
+    }
+
+    fn default_format(self) -> ExportFormat {
+        match self {
+            Family::Wav => ExportFormat::Wav24,
+            Family::Flac => ExportFormat::Flac24,
+            Family::Mp3 => ExportFormat::Mp3Cbr320,
+            Family::Ogg => ExportFormat::OggQ8,
+        }
+    }
+}
+
+/// The id a format is remembered under.
+fn format_id(format: ExportFormat) -> &'static str {
+    match format {
+        ExportFormat::Wav16 => "wav16",
+        ExportFormat::Wav24 => "wav24",
+        ExportFormat::Wav32f => "wav32f",
+        ExportFormat::Flac16 => "flac16",
+        ExportFormat::Flac24 => "flac24",
+        ExportFormat::Mp3Cbr320 => "mp3_320",
+        ExportFormat::Mp3V0 => "mp3_v0",
+        ExportFormat::Mp3V2 => "mp3_v2",
+        ExportFormat::OggQ8 => "ogg_q8",
+        ExportFormat::OggQ5 => "ogg_q5",
+    }
+}
+
+/// The format `id` names, if it belongs to `family`.
+fn parse_format(family: Family, id: &str) -> Option<ExportFormat> {
+    family
+        .options()
+        .iter()
+        .map(|(_, f)| *f)
+        .find(|f| format_id(*f) == id)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RangeChoice {
+    WholeSong,
+    LoopRange,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum NormaliseChoice {
+    Off,
+    Peak,
+    Loudness,
+}
+
+/// The loudness targets the combo offers.
+const LOUDNESS_TARGETS: [f64; 3] = [-14.0, -16.0, -23.0];
+/// The sample rates beside the project's own.
+const RATE_CHOICES: [u32; 4] = [44_100, 48_000, 88_200, 96_000];
+/// MPEG-1 Layer III ends at 48 kHz (`export_pipeline`).
+const MP3_MAX_RATE: u32 = 48_000;
+
+/// What the session tells the dialog, collected before it borrows its state.
+pub(crate) struct ExportContext {
+    pub song_beats: f32,
+    /// The song's loop range `(start, end)` in beats, when one is set.
+    pub loop_range: Option<(f32, f32)>,
+    pub tempo_bpm: f32,
+    pub bar_beats: f32,
+    pub project_rate: u32,
+    pub project_name: String,
+    pub project_dir: Option<PathBuf>,
+    /// Why Export can't start now (`export_blocked_reason`).
+    pub blocked: Option<&'static str>,
+}
+
+/// Every choice the dialog holds. Range, file name and title are per
+/// dialog; the rest is remembered (`to_settings`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExportChoices {
+    pub range: RangeChoice,
+    pub tail: TailMode,
+    pub lit: [bool; 4],
+    pub depth: [ExportFormat; 4],
+    /// `None` is the project's rate.
+    pub sample_rate: Option<u32>,
+    pub high_quality: bool,
+    pub dither: DitherMode,
+    pub normalise: NormaliseChoice,
+    pub target_lufs: f64,
+    /// A folder the user chose; `None` is the default folder.
+    pub folder: Option<PathBuf>,
+    pub name: String,
+    pub title: String,
+    pub artist: String,
+}
+
+impl ExportChoices {
+    pub(crate) fn from_settings(settings: &ExportSettings, info: &ExportContext) -> Self {
+        let mut lit = [false; 4];
+        for family in Family::ALL {
+            lit[family.index()] = settings.families.iter().any(|f| f == family.id());
+        }
+        if !lit.iter().any(|l| *l) {
+            lit[Family::Wav.index()] = true;
+        }
+        let depth_ids = [&settings.wav, &settings.flac, &settings.mp3, &settings.ogg];
+        let depth = Family::ALL.map(|family| {
+            parse_format(family, depth_ids[family.index()]).unwrap_or(family.default_format())
+        });
+        let defaults = ExportSettings::default();
+        Self {
+            range: if info.loop_range.is_some() {
+                RangeChoice::LoopRange
+            } else {
+                RangeChoice::WholeSong
+            },
+            tail: if settings.tail == "cut" {
+                TailMode::Cut
+            } else {
+                TailMode::RingOut
+            },
+            lit,
+            depth,
+            sample_rate: settings.sample_rate.filter(|r| RATE_CHOICES.contains(r)),
+            high_quality: settings.high_quality,
+            dither: match settings.dither.as_str() {
+                "off" => DitherMode::Off,
+                "shaped" => DitherMode::TpdfNoiseShaped,
+                _ => DitherMode::Tpdf,
+            },
+            normalise: match settings.normalise.as_str() {
+                "peak" => NormaliseChoice::Peak,
+                "loudness" => NormaliseChoice::Loudness,
+                _ => NormaliseChoice::Off,
+            },
+            target_lufs: if LOUDNESS_TARGETS.contains(&settings.target_lufs) {
+                settings.target_lufs
+            } else {
+                defaults.target_lufs
+            },
+            folder: settings.folder.clone(),
+            name: info.project_name.clone(),
+            title: info.project_name.clone(),
+            artist: settings.artist.clone(),
+        }
+    }
+
+    pub(crate) fn to_settings(&self) -> ExportSettings {
+        ExportSettings {
+            families: Family::ALL
+                .iter()
+                .filter(|f| self.lit[f.index()])
+                .map(|f| f.id().to_string())
+                .collect(),
+            wav: format_id(self.depth[Family::Wav.index()]).to_string(),
+            flac: format_id(self.depth[Family::Flac.index()]).to_string(),
+            mp3: format_id(self.depth[Family::Mp3.index()]).to_string(),
+            ogg: format_id(self.depth[Family::Ogg.index()]).to_string(),
+            sample_rate: self.sample_rate,
+            tail: match self.tail {
+                TailMode::Cut => "cut",
+                TailMode::RingOut => "ring_out",
+            }
+            .to_string(),
+            high_quality: self.high_quality,
+            dither: match self.dither {
+                DitherMode::Off => "off",
+                DitherMode::Tpdf => "tpdf",
+                DitherMode::TpdfNoiseShaped => "shaped",
+            }
+            .to_string(),
+            normalise: match self.normalise {
+                NormaliseChoice::Off => "off",
+                NormaliseChoice::Peak => "peak",
+                NormaliseChoice::Loudness => "loudness",
+            }
+            .to_string(),
+            target_lufs: self.target_lufs,
+            folder: self.folder.clone(),
+            artist: self.artist.clone(),
+        }
+    }
+
+    /// The lit formats, in the pills' order.
+    pub(crate) fn formats(&self) -> Vec<ExportFormat> {
+        Family::ALL
+            .iter()
+            .filter(|f| self.lit[f.index()])
+            .map(|f| self.depth[f.index()])
+            .collect()
+    }
+
+    fn has_integer_format(&self) -> bool {
+        self.formats().iter().any(|f| f.integer_bits().is_some())
+    }
+
+    /// The range actually rendered: Loop only while a loop range is set.
+    pub(crate) fn effective_range(&self, info: &ExportContext) -> RangeChoice {
+        match (self.range, info.loop_range) {
+            (RangeChoice::LoopRange, Some(_)) => RangeChoice::LoopRange,
+            _ => RangeChoice::WholeSong,
+        }
+    }
+
+    pub(crate) fn range_beats(&self, info: &ExportContext) -> (f64, f64) {
+        match (self.effective_range(info), info.loop_range) {
+            (RangeChoice::LoopRange, Some((start, end))) => (start as f64, end as f64),
+            _ => (0.0, info.song_beats as f64),
+        }
+    }
+
+    pub(crate) fn rate(&self, info: &ExportContext) -> u32 {
+        self.sample_rate.unwrap_or(info.project_rate)
+    }
+
+    pub(crate) fn out_dir(&self, info: &ExportContext) -> PathBuf {
+        self.folder
+            .clone()
+            .unwrap_or_else(|| default_export_dir(info.project_dir.as_deref()))
+    }
+
+    pub(crate) fn request(&self, info: &ExportContext) -> ExportRequest {
+        let ceiling_dbtp = Normalise::DEFAULT_CEILING_DBTP;
+        ExportRequest {
+            formats: self.formats(),
+            sample_rate: self.rate(info),
+            dither: self.dither,
+            normalise: match self.normalise {
+                NormaliseChoice::Off => Normalise::Off,
+                NormaliseChoice::Peak => Normalise::Peak { ceiling_dbtp },
+                NormaliseChoice::Loudness => Normalise::Loudness {
+                    target_lufs: self.target_lufs,
+                    ceiling_dbtp,
+                },
+            },
+            tags: ExportTags {
+                title: self.title.clone(),
+                artist: self.artist.clone(),
+            },
+            out_dir: self.out_dir(info),
+            name: self.name.clone(),
+        }
+    }
+
+    /// Why Export is disabled, if it is.
+    pub(crate) fn blocked_reason(&self, info: &ExportContext) -> Option<String> {
+        if let Some(reason) = info.blocked {
+            return Some(reason.to_string());
+        }
+        let (start, end) = self.range_beats(info);
+        if end <= start {
+            return Some("Nothing to export: the song is empty.".to_string());
+        }
+        if !self.lit.iter().any(|l| *l) {
+            return Some("Light at least one format.".to_string());
+        }
+        let rate = self.rate(info);
+        self.formats()
+            .iter()
+            .find_map(|f| f.availability(rate).err())
+    }
+
+    /// "Bars 1-39 · 1:11 + tail · about 24 MB".
+    pub(crate) fn info_line(&self, info: &ExportContext) -> String {
+        let (start, end) = self.range_beats(info);
+        let bar = info.bar_beats.max(0.01) as f64;
+        let first = (start / bar).floor() as i64 + 1;
+        let last = ((end / bar - 1e-6).ceil() as i64).max(first);
+        let secs = (end - start).max(0.0) * 60.0 / info.tempo_bpm.max(1.0) as f64;
+        let tail = if self.tail == TailMode::RingOut {
+            " + tail"
+        } else {
+            ""
+        };
+        format!(
+            "Bars {first}-{last} · {}{tail} · about {}",
+            clock(secs),
+            megabytes(self.estimated_bytes(secs, info))
+        )
+    }
+
+    /// All the lit files together, from typical rates and compression.
+    fn estimated_bytes(&self, secs: f64, info: &ExportContext) -> f64 {
+        let rate = self.rate(info) as f64;
+        self.formats()
+            .iter()
+            .map(|f| {
+                let pcm = |bytes: f64| bytes * 2.0 * rate * secs;
+                match f {
+                    ExportFormat::Wav16 => pcm(2.0),
+                    ExportFormat::Wav24 => pcm(3.0),
+                    ExportFormat::Wav32f => pcm(4.0),
+                    ExportFormat::Flac16 => pcm(2.0) * 0.6,
+                    ExportFormat::Flac24 => pcm(3.0) * 0.6,
+                    ExportFormat::Mp3Cbr320 => 40_000.0 * secs,
+                    ExportFormat::Mp3V0 => 30_000.0 * secs,
+                    ExportFormat::Mp3V2 => 24_000.0 * secs,
+                    ExportFormat::OggQ8 => 32_000.0 * secs,
+                    ExportFormat::OggQ5 => 20_000.0 * secs,
+                }
+            })
+            .sum()
+    }
+
+    /// The extensions the files will carry: ".wav .mp3".
+    fn extensions(&self) -> String {
+        self.request_formats_written()
+            .iter()
+            .map(|f| format!(".{}", f.extension()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn request_formats_written(&self) -> Vec<ExportFormat> {
+        let mut seen: Vec<ExportFormat> = Vec::new();
+        for f in self.formats() {
+            if !seen.iter().any(|s| s.extension() == f.extension()) {
+                seen.push(f);
+            }
+        }
+        seen
+    }
+}
+
+/// `<project>/Exports`, or `~/Music/Slimphonic` for a project never saved.
+pub(crate) fn default_export_dir(project_dir: Option<&std::path::Path>) -> PathBuf {
+    if let Some(dir) = project_dir {
+        return dir.join("Exports");
+    }
+    dirs::audio_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Slimphonic")
+}
+
+/// 71 seconds as "1:11".
+fn clock(secs: f64) -> String {
+    let whole = secs.round().max(0.0) as u64;
+    format!("{}:{:02}", whole / 60, whole % 60)
+}
+
+fn megabytes(bytes: f64) -> String {
+    let mb = bytes / 1.0e6;
+    if mb < 10.0 {
+        format!("{mb:.1} MB")
+    } else {
+        format!("{mb:.0} MB")
+    }
+}
+
+/// 44100 as "44.1 kHz".
+fn khz(rate: u32) -> String {
+    if rate.is_multiple_of(1000) {
+        format!("{} kHz", rate / 1000)
+    } else {
+        format!("{:.1} kHz", rate as f64 / 1000.0)
+    }
+}
+
+/// The render running (stage one).
+pub(crate) struct RenderRun {
+    pub progress: Arc<RenderProgress>,
+    pub request: ExportRequest,
+    /// Plugins were switched to their offline mode (`prepare_render`).
+    pub offline_plugins: bool,
+    pub cancelling: bool,
+}
+
+/// The output stage running (stage two).
+pub(crate) struct ConvertRun {
+    pub job: ExportJob,
+    pub rendered: RenderedAudio,
+    pub lost_blocks: u64,
+    pub request: ExportRequest,
+    pub cancelling: bool,
+}
+
+/// How an export ended, for the footer.
+pub(crate) struct DoneReport {
+    pub result: Option<ExportResult>,
+    pub error: Option<String>,
+    pub lost_blocks: u64,
+    pub folder: PathBuf,
+}
+
+pub(crate) enum Stage {
+    Setup,
+    /// "Replace N files?" is up.
+    Replace(usize),
+    Rendering(RenderRun),
+    Converting(ConvertRun),
+    Done(DoneReport),
+}
+
+pub(crate) struct ExportDialog {
+    pub choices: ExportChoices,
+    pub stage: Stage,
+    /// A line above the buttons after a cancel or a render that did not start.
+    pub notice: Option<String>,
+    /// Rows whose content was wider than the pane this frame (a layout bug;
+    /// the tests keep it empty).
+    pub overflow: Vec<&'static str>,
+    /// The window's rect as last drawn.
+    pub window_rect: Option<egui::Rect>,
+}
+
+impl ExportDialog {
+    pub(crate) fn new(settings: &ExportSettings, info: &ExportContext) -> Self {
+        Self {
+            choices: ExportChoices::from_settings(settings, info),
+            stage: Stage::Setup,
+            notice: None,
+            overflow: Vec::new(),
+            window_rect: None,
+        }
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        matches!(self.stage, Stage::Rendering(_) | Stage::Converting(_))
+    }
+}
+
+/// What the footer asked for this frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Action {
+    Export,
+    CloseDialog,
+    CancelRun,
+    ChooseFolder,
+}
+
+/// The measured sizes the dialog is laid out from: every row's width is
+/// worked out from real text, and the widest sets the window's.
+struct Metrics {
+    label_w: f32,
+    pill_w: f32,
+    combo_w: f32,
+    target_w: f32,
+    edit_w: f32,
+    content_w: f32,
+    pane_w: f32,
+}
+
+const LABELS: [&str; 7] = [
+    "Range",
+    "Tail",
+    "Rate",
+    "Dither",
+    "Normalize",
+    "Folder",
+    "Title",
+];
+
+impl Metrics {
+    fn new(ui: &egui::Ui, choices: &ExportChoices, info: &ExportContext) -> Self {
+        let style = egui::TextStyle::Body;
+        let text = |s: &str| text_width(ui, s, style.clone());
+        let gap = ui.spacing().item_spacing.x;
+        let label_w = LABELS.iter().map(|l| text(l)).fold(0.0_f32, f32::max) + 8.0;
+        let pill_w = pill_width_for(
+            ui,
+            &[
+                "Whole song",
+                "Loop range",
+                "Ring out",
+                "Loudness",
+                "32 float",
+                "320 CBR",
+                "V0 VBR",
+                "V2 VBR",
+                "Medium",
+                "Shaped",
+            ],
+        );
+        let arrow = ui.spacing().icon_width + ui.spacing().button_padding.x * 2.0;
+        let combo_w = (text(&format!("Project ({})", khz(96_000))) + arrow).ceil();
+        let target_w = (text("-14 LUFS") + arrow).ceil();
+        let edit_w = 170.0;
+        let pills = |n: f32| n * pill_w + (n - 1.0) * gap;
+        let row = |content: f32| label_w + gap + content;
+        let check_w = ui.spacing().icon_width
+            + ui.spacing().icon_spacing
+            + text("High-quality render (plugins in offline mode)");
+        let longest_rate_note =
+            format!("Rendered at {}, converted to {}.", khz(88_200), khz(44_100));
+        let widest = [
+            row(pills(2.0)),
+            pills(4.0),
+            row(pills(3.0)),
+            row(combo_w),
+            text(&longest_rate_note),
+            check_w,
+            row(pills(3.0) + gap + target_w + gap + text("≤ -1 dBTP")),
+            row(200.0 + gap + text("Choose…") + 24.0),
+            row(edit_w + gap + text(".wav .flac .mp3 .ogg")),
+            row(edit_w + gap + text("Artist") + gap + edit_w),
+            text(
+                &choices
+                    .info_line(info)
+                    .replace(|c: char| c.is_ascii_digit(), "0"),
+            ) + 24.0,
+        ]
+        .into_iter()
+        .fold(0.0_f32, f32::max)
+        .ceil();
+        let pane_inner = titled_pane_inner_width(ui, "Quality", widest);
+        Self {
+            label_w,
+            pill_w,
+            combo_w,
+            target_w,
+            edit_w,
+            content_w: pane_inner,
+            pane_w: pane_inner + pane_horizontal_margins(),
+        }
+    }
+}
+
+/// One `label ... content` row. The label sits in a fixed column; content
+/// wider than the pane is recorded in `overflow`.
+fn labelled_row(
+    ui: &mut egui::Ui,
+    m: &Metrics,
+    overflow: &mut Vec<&'static str>,
+    name: &'static str,
+    label: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let limit = ui.cursor().left() + m.content_w + 0.5;
+    let rect = ui
+        .horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(m.label_w, ui.spacing().interact_size.y),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| ui.label(label),
+            );
+            add(ui);
+        })
+        .response
+        .rect;
+    if rect.right() > limit {
+        overflow.push(name);
+    }
+}
+
+/// A row of `m.pill_w` pills; a pill whose `enabled` entry is an error is
+/// greyed with that reason on hover. Returns the pill clicked.
+fn pill_choices(
+    ui: &mut egui::Ui,
+    m: &Metrics,
+    labels: &[&str],
+    lit: &[bool],
+    enabled: &[Result<(), String>],
+) -> Option<usize> {
+    let mut clicked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let ok = enabled.get(i).is_none_or(|e| e.is_ok());
+        let response = ui
+            .add_enabled_ui(ok, |ui| pill_button_sized(ui, label, lit[i], m.pill_w))
+            .inner;
+        let response = match enabled.get(i) {
+            Some(Err(reason)) => response.on_disabled_hover_text(reason),
+            _ => response,
+        };
+        if response.clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
+fn single_lit(count: usize, lit: usize) -> Vec<bool> {
+    (0..count).map(|i| i == lit).collect()
+}
+
+impl SlimphonicApp {
+    /// The session facts the dialog is built from.
+    pub(crate) fn export_context(&self) -> ExportContext {
+        ExportContext {
+            song_beats: self.song_length_beats(),
+            loop_range: self.song_loop.range.map(|r| (r.start(), r.end())),
+            tempo_bpm: self.tempo_bpm,
+            bar_beats: self.bar_beats(),
+            project_rate: self.audio.as_ref().map_or(48_000, |a| a.sample_rate),
+            project_name: self.project_name.clone(),
+            project_dir: self.project_dir.clone(),
+            blocked: self.export_blocked_reason(),
+        }
+    }
+
+    /// File > Export… and Ctrl+Shift+E.
+    pub(crate) fn open_export_dialog(&mut self) {
+        if self.export_dialog.is_some() {
+            return;
+        }
+        if let Some(reason) = self.export_blocked_reason() {
+            self.status_message = Some(reason.to_string());
+            return;
+        }
+        let info = self.export_context();
+        let settings = crate::settings::load_export_settings();
+        self.export_dialog = Some(ExportDialog::new(&settings, &info));
+    }
+
+    /// Ctrl+Shift+E, unless a text field has the keyboard.
+    pub(crate) fn handle_export_shortcut(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        let pressed =
+            ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::E));
+        if pressed {
+            self.open_export_dialog();
+        }
+    }
+
+    /// Once a frame, from the main window's update: advances a running
+    /// export, then draws the dialog if one is open.
+    pub(crate) fn draw_export_dialog(&mut self, ctx: &egui::Context) {
+        self.poll_export();
+        let Some(mut dlg) = self.export_dialog.take() else {
+            return;
+        };
+        let info = self.export_context();
+        crate::ui::window_placement::note_modal_dialog(ctx);
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("export_dialog_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(140));
+            });
+
+        // The replace prompt takes Escape for itself.
+        let mut action = None;
+        if let Stage::Replace(count) = dlg.stage {
+            let noun = if count == 1 { "file" } else { "files" };
+            let message = format!(
+                "{count} {noun} in {} already {}. Replace {}?",
+                dlg.choices.out_dir(&info).display(),
+                if count == 1 { "exists" } else { "exist" },
+                if count == 1 { "it" } else { "them" },
+            );
+            match confirm_modal(
+                ctx,
+                &format!("Replace {count} {noun}?"),
+                &message,
+                &["Replace", "Cancel"],
+                1,
+            ) {
+                Some(0) => action = Some(Action::Export),
+                Some(_) => dlg.stage = Stage::Setup,
+                None => {}
+            }
+            if action == Some(Action::Export) {
+                dlg.stage = Stage::Setup;
+                self.begin_export_from(&mut dlg, &info);
+                action = None;
+            }
+        } else if matches!(dlg.stage, Stage::Setup | Stage::Done(_))
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            action = Some(Action::CloseDialog);
+        }
+
+        let frame_action = self.draw_export_window(ctx, &mut dlg, &info);
+        action = action.or(frame_action);
+        let mut keep = true;
+        match action {
+            Some(Action::Export) => {
+                if let Some(reason) = dlg.choices.blocked_reason(&info) {
+                    dlg.notice = Some(reason);
+                } else {
+                    dlg.notice = None;
+                    let existing =
+                        crate::export_pipeline::existing_files(&dlg.choices.request(&info));
+                    if existing.is_empty() {
+                        self.begin_export_from(&mut dlg, &info);
+                    } else {
+                        dlg.stage = Stage::Replace(existing.len());
+                    }
+                }
+            }
+            Some(Action::CloseDialog) => keep = false,
+            Some(Action::CancelRun) => self.cancel_export_run(&mut dlg),
+            Some(Action::ChooseFolder) => {
+                let start = dlg.choices.out_dir(&info);
+                self.folder_picker = Some(super::FolderPicker::choosing_export_folder(&start));
+            }
+            None => {}
+        }
+        if dlg.is_running() || matches!(dlg.stage, Stage::Replace(_)) {
+            ctx.request_repaint();
+        }
+        if keep {
+            self.export_dialog = Some(dlg);
+        }
+    }
+
+    fn draw_export_window(
+        &mut self,
+        ctx: &egui::Context,
+        dlg: &mut ExportDialog,
+        info: &ExportContext,
+    ) -> Option<Action> {
+        let mut action = None;
+        let mut choose_folder = false;
+        let editable = matches!(dlg.stage, Stage::Setup);
+        let ExportDialog {
+            choices,
+            stage,
+            notice,
+            overflow,
+            window_rect,
+        } = dlg;
+        overflow.clear();
+        let shown = egui::Window::new("Export")
+            .id(egui::Id::new("export_dialog"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let m = Metrics::new(ui, choices, info);
+                ui.set_width(m.pane_w);
+                ui.add_enabled_ui(editable, |ui| {
+                    choose_folder = draw_panes(ui, &m, choices, info, overflow);
+                });
+                ui.add_space(4.0);
+                action = draw_footer(ui, &m, choices, info, stage, notice);
+            });
+        if let Some(shown) = shown {
+            *window_rect = Some(shown.response.rect);
+        }
+        if choose_folder {
+            action = Some(Action::ChooseFolder);
+        }
+        action
+    }
+}
+
+/// The four panes; true when Choose… was clicked.
+fn draw_panes(
+    ui: &mut egui::Ui,
+    m: &Metrics,
+    c: &mut ExportChoices,
+    info: &ExportContext,
+    overflow: &mut Vec<&'static str>,
+) -> bool {
+    let mut choose_folder = false;
+    let rate = c.rate(info);
+
+    titled_pane(ui, "Render", 0.0, Some(m.pane_w), |ui| {
+        if info.loop_range.is_some() {
+            labelled_row(ui, m, overflow, "range", "Range", |ui| {
+                let lit = single_lit(2, c.effective_range(info) as usize);
+                match pill_choices(ui, m, &["Whole song", "Loop range"], &lit, &[]) {
+                    Some(0) => c.range = RangeChoice::WholeSong,
+                    Some(_) => c.range = RangeChoice::LoopRange,
+                    None => {}
+                }
+            });
+        }
+        labelled_row(ui, m, overflow, "tail", "Tail", |ui| {
+            let lit = [c.tail == TailMode::RingOut, c.tail == TailMode::Cut];
+            match pill_choices(ui, m, &["Ring out", "Cut"], &lit, &[]) {
+                Some(0) => c.tail = TailMode::RingOut,
+                Some(_) => c.tail = TailMode::Cut,
+                None => {}
+            }
+        });
+        ui.weak(c.info_line(info));
+    });
+
+    titled_pane(ui, "Format", 0.0, Some(m.pane_w), |ui| {
+        let labels: Vec<&str> = Family::ALL.iter().map(|f| f.label()).collect();
+        let availability: Vec<Result<(), String>> = Family::ALL
+            .iter()
+            .map(|f| c.depth[f.index()].availability(rate))
+            .collect();
+        ui.horizontal(|ui| {
+            if let Some(i) = pill_choices(ui, m, &labels, &c.lit, &availability) {
+                c.lit[i] = !c.lit[i];
+            }
+        });
+        for family in Family::ALL {
+            if !c.lit[family.index()] {
+                continue;
+            }
+            let options = family.options();
+            labelled_row(ui, m, overflow, "depth", family.label(), |ui| {
+                let labels: Vec<&str> = options.iter().map(|(l, _)| *l).collect();
+                let current = options
+                    .iter()
+                    .position(|(_, f)| *f == c.depth[family.index()])
+                    .unwrap_or(0);
+                let unavailable: Vec<Result<(), String>> =
+                    options.iter().map(|(_, f)| f.availability(rate)).collect();
+                if let Some(i) = pill_choices(
+                    ui,
+                    m,
+                    &labels,
+                    &single_lit(options.len(), current),
+                    &unavailable,
+                ) {
+                    c.depth[family.index()] = options[i].1;
+                }
+            });
+        }
+        labelled_row(ui, m, overflow, "rate", "Rate", |ui| {
+            let selected = match c.sample_rate {
+                None => format!("Project ({})", khz(info.project_rate)),
+                Some(r) => khz(r),
+            };
+            egui::ComboBox::from_id_salt("export_rate")
+                .selected_text(selected)
+                .width(m.combo_w)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut c.sample_rate,
+                        None,
+                        format!("Project ({})", khz(info.project_rate)),
+                    );
+                    for r in RATE_CHOICES {
+                        ui.selectable_value(&mut c.sample_rate, Some(r), khz(r));
+                    }
+                });
+        });
+        if rate != info.project_rate {
+            ui.weak(format!(
+                "Rendered at {}, converted to {}.",
+                khz(info.project_rate),
+                khz(rate)
+            ));
+        }
+        if c.lit[Family::Mp3.index()] && rate > MP3_MAX_RATE {
+            ui.weak(format!("MP3 is written at {}.", khz(MP3_MAX_RATE)));
+        }
+    });
+
+    titled_pane(ui, "Quality", 0.0, Some(m.pane_w), |ui| {
+        checkbox_ui(
+            ui,
+            &mut c.high_quality,
+            "High-quality render (plugins in offline mode)",
+        )
+        .on_hover_text(
+            "Plugins that have a separate render quality use it, so the file may \
+                 sound slightly different from playback.",
+        );
+        if c.has_integer_format() {
+            labelled_row(ui, m, overflow, "dither", "Dither", |ui| {
+                let lit = single_lit(
+                    3,
+                    match c.dither {
+                        DitherMode::Off => 0,
+                        DitherMode::Tpdf => 1,
+                        DitherMode::TpdfNoiseShaped => 2,
+                    },
+                );
+                match pill_choices(ui, m, &["Off", "TPDF", "Shaped"], &lit, &[]) {
+                    Some(0) => c.dither = DitherMode::Off,
+                    Some(1) => c.dither = DitherMode::Tpdf,
+                    Some(_) => c.dither = DitherMode::TpdfNoiseShaped,
+                    None => {}
+                }
+            })
+        }
+        labelled_row(ui, m, overflow, "normalize", "Normalize", |ui| {
+            let lit = single_lit(3, c.normalise as usize);
+            match pill_choices(ui, m, &["Off", "Peak", "Loudness"], &lit, &[]) {
+                Some(0) => c.normalise = NormaliseChoice::Off,
+                Some(1) => c.normalise = NormaliseChoice::Peak,
+                Some(_) => c.normalise = NormaliseChoice::Loudness,
+                None => {}
+            }
+            if c.normalise == NormaliseChoice::Loudness {
+                egui::ComboBox::from_id_salt("export_target")
+                    .selected_text(format!("{} LUFS", c.target_lufs))
+                    .width(m.target_w)
+                    .show_ui(ui, |ui| {
+                        for t in LOUDNESS_TARGETS {
+                            ui.selectable_value(&mut c.target_lufs, t, format!("{t} LUFS"));
+                        }
+                    });
+            }
+            if c.normalise != NormaliseChoice::Off {
+                ui.weak(format!("≤ {} dBTP", Normalise::DEFAULT_CEILING_DBTP));
+            }
+        });
+    });
+
+    titled_pane(ui, "Output", 0.0, Some(m.pane_w), |ui| {
+        labelled_row(ui, m, overflow, "folder", "Folder", |ui| {
+            let button = ui.button("Choose…");
+            if button.clicked() {
+                choose_folder = true;
+            }
+            let path = c.out_dir(info).display().to_string();
+            let room = ui.available_width().max(0.0);
+            ui.add_sized(
+                egui::vec2(room.min(ui.spacing().interact_size.x * 20.0), 0.0),
+                egui::Label::new(path.clone()).truncate(),
+            )
+            .on_hover_text(path);
+        });
+        labelled_row(ui, m, overflow, "name", "Name", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(m.edit_w));
+            ui.weak(c.extensions());
+        });
+        labelled_row(ui, m, overflow, "title", "Title", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut c.title).desired_width(m.edit_w));
+            ui.label("Artist");
+            ui.add(egui::TextEdit::singleline(&mut c.artist).desired_width(m.edit_w));
+        });
+    });
+    choose_folder
+}
+
+/// The footer for the current stage; its button's action.
+fn draw_footer(
+    ui: &mut egui::Ui,
+    m: &Metrics,
+    c: &ExportChoices,
+    info: &ExportContext,
+    stage: &Stage,
+    notice: &Option<String>,
+) -> Option<Action> {
+    let mut action = None;
+    let buttons = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(m.pane_w, ui.spacing().interact_size.y),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| add(ui),
+        );
+    };
+    match stage {
+        Stage::Setup | Stage::Replace(_) => {
+            let reason = c.blocked_reason(info);
+            if let Some(text) = notice.as_ref().or(reason.as_ref()) {
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+            }
+            let ready = matches!(stage, Stage::Setup) && reason.is_none();
+            buttons(ui, &mut |ui| {
+                if ui.add_enabled(ready, egui::Button::new("Export")).clicked() {
+                    action = Some(Action::Export);
+                }
+                if ui.button("Cancel").clicked() {
+                    action = Some(Action::CloseDialog);
+                }
+            });
+        }
+        Stage::Rendering(run) => {
+            let progress = &run.progress;
+            let phase = match progress.phase() {
+                RenderPhase::RingingOut => "Letting the tail ring out…",
+                _ => "Rendering…",
+            };
+            progress_row(
+                ui,
+                m,
+                phase,
+                progress.fraction(),
+                Some(progress.speed()),
+                progress.paced_by(),
+            );
+            buttons(ui, &mut |ui| {
+                if ui
+                    .add_enabled(!run.cancelling, egui::Button::new("Cancel"))
+                    .clicked()
+                {
+                    action = Some(Action::CancelRun);
+                }
+            });
+        }
+        Stage::Converting(run) => {
+            let progress = run.job.progress();
+            let phase = match progress.phase {
+                ExportPhase::Measuring => "Measuring levels…".to_string(),
+                ExportPhase::Writing(f) => format!("Writing {}…", f.label()),
+                ExportPhase::Finishing => "Finishing…".to_string(),
+            };
+            progress_row(ui, m, &phase, progress.fraction, None, None);
+            buttons(ui, &mut |ui| {
+                if ui
+                    .add_enabled(!run.cancelling, egui::Button::new("Cancel"))
+                    .clicked()
+                {
+                    action = Some(Action::CancelRun);
+                }
+            });
+        }
+        Stage::Done(report) => {
+            draw_report(ui, report);
+            buttons(ui, &mut |ui| {
+                if ui.button("Close").clicked() {
+                    action = Some(Action::CloseDialog);
+                }
+            });
+        }
+    }
+    action
+}
+
+fn progress_row(
+    ui: &mut egui::Ui,
+    m: &Metrics,
+    phase: &str,
+    fraction: f32,
+    speed: Option<f64>,
+    paced_by: Option<&str>,
+) {
+    ui.label(phase);
+    ui.horizontal(|ui| {
+        let percent = (fraction * 100.0).round() as u32;
+        ui.add(
+            egui::ProgressBar::new(fraction)
+                .desired_width(m.pane_w * 0.6)
+                .text(format!("{percent} %")),
+        );
+        if let Some(speed) = speed {
+            ui.label(format!("{speed:.0}x realtime"));
+        }
+    });
+    if let Some(plugin) = paced_by {
+        ui.weak(format!(
+            "rendering at 1x: {plugin} can only run in real time"
+        ));
+    }
+}
+
+fn draw_report(ui: &mut egui::Ui, report: &DoneReport) {
+    let warn = ui.visuals().warn_fg_color;
+    if let Some(error) = &report.error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    let Some(result) = &report.result else {
+        return;
+    };
+    if let Some(error) = &result.error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+    let written: Vec<_> = result.files.iter().filter(|f| f.result.is_ok()).collect();
+    let longest = written
+        .iter()
+        .filter_map(|f| f.result.as_ref().ok())
+        .map(|w| w.frames as f64 / w.sample_rate.max(1) as f64)
+        .fold(0.0_f64, f64::max);
+    if !written.is_empty() {
+        let noun = if written.len() == 1 { "file" } else { "files" };
+        ui.label(format!(
+            "{} {noun} in {}   {}",
+            written.len(),
+            report.folder.display(),
+            long_clock(longest)
+        ));
+    }
+    for file in &result.files {
+        if let Err(why) = &file.result {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("{}: {why}", file.format.label()),
+            );
+        }
+    }
+    if let Some(m) = &result.measured {
+        ui.label(format!(
+            "Peak {:.1} dBFS · True peak {:.1} dBTP · {:.1} LUFS-I",
+            m.sample_peak_db, m.true_peak_dbtp, m.lufs
+        ));
+    }
+    if result.gain_db != 0.0 {
+        ui.label(format!("Normalised by {:+.1} dB.", result.gain_db));
+    }
+    if let Some(note) = &result.normalise_note {
+        ui.label(note);
+    }
+    for line in &result.warnings {
+        ui.colored_label(warn, line);
+    }
+    if report.lost_blocks > 0 {
+        ui.colored_label(
+            warn,
+            format!(
+                "{} blocks were lost while rendering (a plugin was busy): render again.",
+                report.lost_blocks
+            ),
+        );
+    }
+}
+
+/// 74.6 seconds as "1:14.6".
+fn long_clock(secs: f64) -> String {
+    let tenths = (secs * 10.0).round().max(0.0) as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio_backend::fake::FakeBackend;
+
+    fn info() -> ExportContext {
+        ExportContext {
+            song_beats: 4.0 * 38.0,
+            loop_range: None,
+            tempo_bpm: 120.0,
+            bar_beats: 4.0,
+            project_rate: 48_000,
+            project_name: "My Song".to_string(),
+            project_dir: Some(PathBuf::from("/tmp/My Song")),
+            blocked: None,
+        }
+    }
+
+    fn defaults() -> ExportChoices {
+        ExportChoices::from_settings(&ExportSettings::default(), &info())
+    }
+
+    #[test]
+    fn the_defaults_are_wav_24_tpdf_no_normalising_ring_out_in_the_exports_folder() {
+        let c = defaults();
+        assert_eq!(c.formats(), vec![ExportFormat::Wav24]);
+        assert_eq!(c.dither, DitherMode::Tpdf);
+        assert_eq!(c.normalise, NormaliseChoice::Off);
+        assert_eq!(c.tail, TailMode::RingOut);
+        assert_eq!(c.rate(&info()), 48_000);
+        assert!(c.high_quality);
+        assert_eq!(c.out_dir(&info()), PathBuf::from("/tmp/My Song/Exports"));
+        assert_eq!(c.name, "My Song");
+        assert_eq!(c.title, "My Song");
+    }
+
+    #[test]
+    fn an_unsaved_project_exports_into_the_music_folder() {
+        let dir = default_export_dir(None);
+        assert!(dir.ends_with("Slimphonic"), "{dir:?}");
+    }
+
+    #[test]
+    fn a_set_loop_range_is_the_default_range() {
+        let mut with_loop = info();
+        with_loop.loop_range = Some((8.0, 24.0));
+        let c = ExportChoices::from_settings(&ExportSettings::default(), &with_loop);
+        assert_eq!(c.range, RangeChoice::LoopRange);
+        assert_eq!(c.range_beats(&with_loop), (8.0, 24.0));
+        assert_eq!(defaults().range, RangeChoice::WholeSong);
+        assert_eq!(defaults().range_beats(&info()), (0.0, 152.0));
+    }
+
+    #[test]
+    fn the_info_line_names_the_bars_the_length_and_the_size() {
+        let line = defaults().info_line(&info());
+        assert!(
+            line.starts_with("Bars 1-38 · 1:16 + tail · about "),
+            "{line}"
+        );
+        let mut cut = defaults();
+        cut.tail = TailMode::Cut;
+        assert!(!cut.info_line(&info()).contains("tail"));
+    }
+
+    #[test]
+    fn settings_round_trip_all_but_the_range_the_name_and_the_title() {
+        crate::settings::with_temp_config_home(|| {
+            let mut c = defaults();
+            c.lit = [false, true, true, false];
+            c.depth[Family::Flac.index()] = ExportFormat::Flac16;
+            c.depth[Family::Mp3.index()] = ExportFormat::Mp3V0;
+            c.sample_rate = Some(44_100);
+            c.tail = TailMode::Cut;
+            c.high_quality = false;
+            c.dither = DitherMode::TpdfNoiseShaped;
+            c.normalise = NormaliseChoice::Loudness;
+            c.target_lufs = -16.0;
+            c.folder = Some(PathBuf::from("/tmp/elsewhere"));
+            c.artist = "Bram".to_string();
+            c.range = RangeChoice::LoopRange;
+            c.name = "Another".to_string();
+            c.title = "Other title".to_string();
+            crate::settings::save_export_settings(&c.to_settings()).unwrap();
+
+            let mut other = info();
+            other.project_name = "Fresh".to_string();
+            let loaded =
+                ExportChoices::from_settings(&crate::settings::load_export_settings(), &other);
+            assert_eq!(loaded.lit, c.lit);
+            assert_eq!(loaded.depth, c.depth);
+            assert_eq!(loaded.sample_rate, Some(44_100));
+            assert_eq!(loaded.tail, TailMode::Cut);
+            assert!(!loaded.high_quality);
+            assert_eq!(loaded.dither, DitherMode::TpdfNoiseShaped);
+            assert_eq!(loaded.normalise, NormaliseChoice::Loudness);
+            assert_eq!(loaded.target_lufs, -16.0);
+            assert_eq!(loaded.folder, Some(PathBuf::from("/tmp/elsewhere")));
+            assert_eq!(loaded.artist, "Bram");
+            assert_eq!(loaded.range, RangeChoice::WholeSong);
+            assert_eq!(loaded.name, "Fresh");
+            assert_eq!(loaded.title, "Fresh");
+        });
+    }
+
+    #[test]
+    fn an_unknown_remembered_id_falls_back_to_the_default() {
+        let settings = ExportSettings {
+            families: vec!["aiff".to_string()],
+            wav: "bogus".to_string(),
+            dither: "weird".to_string(),
+            ..Default::default()
+        };
+        let c = ExportChoices::from_settings(&settings, &info());
+        assert_eq!(c.formats(), vec![ExportFormat::Wav24]);
+        assert_eq!(c.dither, DitherMode::Tpdf);
+    }
+
+    #[test]
+    fn export_is_disabled_with_a_reason_when_nothing_is_lit_or_the_song_is_empty() {
+        let mut c = defaults();
+        assert_eq!(c.blocked_reason(&info()), None);
+        c.lit = [false; 4];
+        assert!(c.blocked_reason(&info()).unwrap().contains("format"));
+        let mut empty = info();
+        empty.song_beats = 0.0;
+        assert!(defaults().blocked_reason(&empty).unwrap().contains("empty"));
+        let mut recording = info();
+        recording.blocked = Some("Stop recording before exporting.");
+        assert_eq!(
+            defaults().blocked_reason(&recording).as_deref(),
+            Some("Stop recording before exporting.")
+        );
+    }
+
+    #[test]
+    fn toggling_a_format_adds_its_request_file_and_its_extension() {
+        let mut c = defaults();
+        c.lit[Family::Flac.index()] = true;
+        assert_eq!(c.extensions(), ".wav .flac");
+        let request = c.request(&info());
+        assert_eq!(request.target_paths().len(), 2);
+        assert!(request.target_paths()[1].ends_with("My Song.flac"));
+    }
+
+    fn run_frame(
+        ctx: &egui::Context,
+        app: &mut SlimphonicApp,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.draw_export_dialog(ctx));
+    }
+
+    fn test_app() -> SlimphonicApp {
+        let (backend, _driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        SlimphonicApp::new(crate::fonts::context(), Some(engine), None)
+    }
+
+    /// A one-bar song: 2 s at 120 bpm.
+    fn short_song_app() -> SlimphonicApp {
+        let mut app = test_app();
+        let idx = app.add_track(crate::InstrumentKind::Bus);
+        app.add_midi_clip_at(idx, 0.0);
+        assert!(app.song_length_beats() > 0.0);
+        app
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn every_row_fits_and_the_window_stays_on_the_narrowest_screen() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            app.song_loop.range = crate::loop_range::LoopRange::new(0.0, 2.0);
+            app.open_export_dialog();
+            // Everything lit, the longest notes showing.
+            {
+                let dlg = app.export_dialog.as_mut().unwrap();
+                dlg.choices.lit = [true; 4];
+                dlg.choices.sample_rate = Some(44_100);
+                dlg.choices.normalise = NormaliseChoice::Loudness;
+            }
+            let screen = egui::vec2(1024.0, 700.0);
+            for _ in 0..4 {
+                run_frame(&ctx, &mut app, screen, vec![]);
+            }
+            let dlg = app.export_dialog.as_ref().unwrap();
+            assert!(dlg.overflow.is_empty(), "rows too wide: {:?}", dlg.overflow);
+            let rect = dlg.window_rect.unwrap();
+            assert!(rect.min.x >= 0.0 && rect.max.x <= screen.x, "{rect:?}");
+            assert!(rect.min.y >= 0.0 && rect.max.y <= screen.y, "{rect:?}");
+            eprintln!("export dialog width {}", rect.width());
+        });
+    }
+
+    #[test]
+    fn lighting_a_format_shows_its_row_and_the_window_grows_to_fit() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            app.open_export_dialog();
+            let screen = egui::vec2(1024.0, 900.0);
+            for _ in 0..3 {
+                run_frame(&ctx, &mut app, screen, vec![]);
+            }
+            let before = app.export_dialog.as_ref().unwrap().window_rect.unwrap();
+            app.export_dialog.as_mut().unwrap().choices.lit[Family::Flac.index()] = true;
+            for _ in 0..3 {
+                run_frame(&ctx, &mut app, screen, vec![]);
+            }
+            let taller = app.export_dialog.as_ref().unwrap().window_rect.unwrap();
+            assert!(
+                taller.height() > before.height() + 10.0,
+                "{before:?} {taller:?}"
+            );
+            assert_eq!(taller.width(), before.width());
+            app.export_dialog.as_mut().unwrap().choices.lit[Family::Flac.index()] = false;
+            for _ in 0..3 {
+                run_frame(&ctx, &mut app, screen, vec![]);
+            }
+            let back = app.export_dialog.as_ref().unwrap().window_rect.unwrap();
+            assert_eq!(back.height(), before.height());
+        });
+    }
+
+    #[test]
+    fn the_dither_row_shows_only_with_an_integer_format() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            app.open_export_dialog();
+            let screen = egui::vec2(1024.0, 900.0);
+            let height = |app: &mut SlimphonicApp| {
+                for _ in 0..3 {
+                    run_frame(&ctx, app, screen, vec![]);
+                }
+                app.export_dialog
+                    .as_ref()
+                    .unwrap()
+                    .window_rect
+                    .unwrap()
+                    .height()
+            };
+            let with_dither = height(&mut app);
+            app.export_dialog.as_mut().unwrap().choices.depth[Family::Wav.index()] =
+                ExportFormat::Wav32f;
+            assert!(height(&mut app) < with_dither - 10.0);
+        });
+    }
+
+    #[test]
+    fn ctrl_shift_e_opens_the_dialog_and_escape_closes_it() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            assert!(app.export_dialog.is_none());
+            let both = egui::Modifiers {
+                command: true,
+                ctrl: true,
+                shift: true,
+                ..Default::default()
+            };
+            let input = egui::RawInput {
+                modifiers: both,
+                events: vec![key(egui::Key::E, both)],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.handle_export_shortcut(ctx));
+            assert!(app.export_dialog.is_some());
+            run_frame(
+                &ctx,
+                &mut app,
+                egui::vec2(1024.0, 900.0),
+                vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+            );
+            assert!(app.export_dialog.is_none());
+        });
+    }
+
+    #[test]
+    fn export_does_not_open_while_recording() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = short_song_app();
+            app.recording = true;
+            app.open_export_dialog();
+            assert!(app.export_dialog.is_none());
+            assert!(app.status_message.is_some());
+        });
+    }
+
+    /// Frames until the export is over (done or back at setup), at most
+    /// `limit` of them.
+    fn pump(ctx: &egui::Context, app: &mut SlimphonicApp) {
+        for _ in 0..4000 {
+            run_frame(ctx, app, egui::vec2(1024.0, 900.0), vec![]);
+            let dlg = app.export_dialog.as_ref().unwrap();
+            if !dlg.is_running() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the export did not finish");
+    }
+
+    fn temp_out(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic-export-ui-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn start_with(app: &mut SlimphonicApp, out: &std::path::Path, formats: &[Family]) {
+        app.open_export_dialog();
+        let dlg = app.export_dialog.as_mut().unwrap();
+        dlg.choices.lit = Family::ALL.map(|f| formats.contains(&f));
+        dlg.choices.depth[Family::Wav.index()] = ExportFormat::Wav24;
+        dlg.choices.depth[Family::Flac.index()] = ExportFormat::Flac16;
+        dlg.choices.tail = TailMode::Cut;
+        dlg.choices.folder = Some(out.to_path_buf());
+        dlg.choices.name = "short".to_string();
+    }
+
+    fn click_export(ctx: &egui::Context, app: &mut SlimphonicApp) {
+        // Find the Export button by pressing it: the footer's rect is the
+        // window's bottom-right area.
+        let screen = egui::vec2(1024.0, 900.0);
+        for _ in 0..3 {
+            run_frame(ctx, app, screen, vec![]);
+        }
+        app.export_action_for_test(Action::Export);
+        run_frame(ctx, app, screen, vec![]);
+    }
+
+    impl SlimphonicApp {
+        fn export_action_for_test(&mut self, action: Action) {
+            let mut dlg = self.export_dialog.take().unwrap();
+            let info = self.export_context();
+            match action {
+                Action::Export => {
+                    let existing =
+                        crate::export_pipeline::existing_files(&dlg.choices.request(&info));
+                    if existing.is_empty() {
+                        self.begin_export_from(&mut dlg, &info);
+                    } else {
+                        dlg.stage = Stage::Replace(existing.len());
+                    }
+                }
+                Action::CancelRun => self.cancel_export_run(&mut dlg),
+                _ => {}
+            }
+            self.export_dialog = Some(dlg);
+        }
+    }
+
+    #[test]
+    fn exporting_a_short_song_as_wav_and_flac_writes_both_files_and_restores_everything() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            let out = temp_out("both");
+            start_with(&mut app, &out, &[Family::Wav, Family::Flac]);
+            click_export(&ctx, &mut app);
+            assert!(app.export_dialog.as_ref().unwrap().is_running());
+            pump(&ctx, &mut app);
+
+            let dlg = app.export_dialog.as_ref().unwrap();
+            let Stage::Done(report) = &dlg.stage else {
+                panic!("not done: {:?}", dlg.notice);
+            };
+            let result = report.result.as_ref().expect("a result");
+            assert!(result.all_written(), "{result:?}");
+            let wav = out.join("short.wav");
+            let flac = out.join("short.flac");
+            assert!(wav.is_file() && flac.is_file());
+            let frames = (48_000.0 * 60.0 / 120.0 * app.song_length_beats() as f64) as u64;
+            let written = result.files[0].result.as_ref().unwrap();
+            assert_eq!(written.frames, frames);
+            let read = audio_decode::AudioFileDecoder::open(&flac).unwrap();
+            drop(read);
+            // Only the two files are left: no temp folder, no .part.
+            let left: Vec<_> = std::fs::read_dir(&out)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(left.len(), 2, "{left:?}");
+            // The transport and the stream are back.
+            let audio = app.audio.as_ref().unwrap();
+            assert!(!audio.is_rendering());
+            assert!(audio.has_stream());
+            assert!(!app.playing);
+            std::fs::remove_dir_all(&out).ok();
+        });
+    }
+
+    #[test]
+    fn cancelling_mid_render_leaves_no_files() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            let out = temp_out("cancel");
+            start_with(&mut app, &out, &[Family::Wav]);
+            click_export(&ctx, &mut app);
+            assert!(app.export_dialog.as_ref().unwrap().is_running());
+            app.export_action_for_test(Action::CancelRun);
+            pump(&ctx, &mut app);
+            let dlg = app.export_dialog.as_ref().unwrap();
+            assert!(matches!(dlg.stage, Stage::Setup), "back at setup");
+            assert!(dlg.notice.is_some());
+            let leftovers = std::fs::read_dir(&out).map_or(0, |d| d.count());
+            assert_eq!(leftovers, 0);
+            assert!(app.audio.as_ref().unwrap().has_stream());
+            std::fs::remove_dir_all(&out).ok();
+        });
+    }
+
+    #[test]
+    fn an_existing_target_asks_before_replacing() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            let out = temp_out("replace");
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join("short.wav"), b"old").unwrap();
+            start_with(&mut app, &out, &[Family::Wav]);
+            click_export(&ctx, &mut app);
+            let dlg = app.export_dialog.as_ref().unwrap();
+            assert!(matches!(dlg.stage, Stage::Replace(1)));
+            assert!(!app.audio.as_ref().unwrap().is_rendering());
+            assert_eq!(std::fs::read(out.join("short.wav")).unwrap(), b"old");
+            std::fs::remove_dir_all(&out).ok();
+        });
+    }
+}

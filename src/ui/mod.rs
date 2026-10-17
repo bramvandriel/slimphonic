@@ -17,6 +17,7 @@ mod compressor_ui;
 mod delay_ui;
 mod drumkit_ui;
 mod effects_ui;
+pub(crate) mod export_ui;
 mod file_browser;
 mod gate_ui;
 pub(crate) mod generator_ui;

@@ -60,6 +60,8 @@ enum PickerMode {
     Open,
     /// Save everything currently open into a folder.
     SaveAs,
+    /// Choose the folder an export writes into.
+    ExportFolder,
 }
 
 /// The folder-navigation window for New/Open/Save As, built in-app so
@@ -83,6 +85,23 @@ impl FolderPicker {
             .unwrap_or_else(|| PathBuf::from("."));
         Self {
             mode,
+            current_dir,
+            new_folder_name: String::new(),
+            selected: None,
+        }
+    }
+}
+
+impl FolderPicker {
+    /// The Export dialog's "Choose…": starts at `start`, or the nearest
+    /// existing folder above it (the default folder is made on demand).
+    pub(crate) fn choosing_export_folder(start: &std::path::Path) -> Self {
+        let current_dir = start
+            .ancestors()
+            .find(|d| d.is_dir())
+            .map_or_else(|| PathBuf::from("."), |d| d.to_path_buf());
+        Self {
+            mode: PickerMode::ExportFolder,
             current_dir,
             new_folder_name: String::new(),
             selected: None,
@@ -145,6 +164,7 @@ impl SlimphonicApp {
                     // be an exception, which read as "the spacebar sometimes
                     // doesn't control playback".
                     let space_toggled = !ctx.wants_keyboard_input()
+                        && self.export_dialog.is_none()
                         && ctx.input(|i| i.key_pressed(egui::Key::Space));
                     let counting_in = self.audio.as_ref().is_some_and(|a| a.is_counting_in());
                     let (icon, hover) = play_button_face(self.playing || counting_in);
@@ -461,8 +481,16 @@ impl SlimphonicApp {
                 self.folder_picker = picker(PickerMode::SaveAs);
                 ui.close_menu();
             }
-            if ui.button("Export…").clicked() {
-                self.status_message = Some("Export isn't implemented yet.".to_string());
+            let blocked = self.export_blocked_reason();
+            let export = ui
+                .add_enabled(blocked.is_none(), egui::Button::new("Export…"))
+                .on_hover_text("Render the song to audio files (Ctrl+Shift+E)");
+            let export = match blocked {
+                Some(reason) => export.on_disabled_hover_text(reason),
+                None => export,
+            };
+            if export.clicked() {
+                self.open_export_dialog();
                 ui.close_menu();
             }
 
@@ -873,6 +901,7 @@ impl SlimphonicApp {
             PickerMode::New => "New Project — Choose an Empty Folder",
             PickerMode::Open => "Open Project",
             PickerMode::SaveAs => "Save Project As — Choose an Empty Folder",
+            PickerMode::ExportFolder => "Export — Choose a Folder",
         };
         // Open acts on the highlighted project, else on the folder being
         // shown (if that's a project itself); New/Save As on the shown
@@ -902,6 +931,7 @@ impl SlimphonicApp {
             ),
             PickerMode::New => ("Use This Folder".to_string(), true, None),
             PickerMode::SaveAs => (format!("Save Into \"{target_name}\""), true, None),
+            PickerMode::ExportFolder => (format!("Export Into \"{target_name}\""), true, None),
         };
         let builder = egui::ViewportBuilder::default()
             .with_title(title)
@@ -973,6 +1003,11 @@ impl SlimphonicApp {
                         );
                         if let Err(e) = self.open_project(dir) {
                             self.report_open_failure(&name, e);
+                        }
+                    }
+                    PickerMode::ExportFolder => {
+                        if let Some(dlg) = &mut self.export_dialog {
+                            dlg.choices.folder = Some(dir);
                         }
                     }
                     PickerMode::SaveAs => {

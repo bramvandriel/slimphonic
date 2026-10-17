@@ -1227,6 +1227,8 @@ struct SlimphonicApp {
     /// The open project folder; `None` = scratch.
     project_dir: Option<PathBuf>,
     folder_picker: Option<ui::FolderPicker>,
+    /// The Export dialog while it is open (`ui/export_ui.rs`).
+    export_dialog: Option<ui::export_ui::ExportDialog>,
     /// The "unsaved changes, quit anyway?" dialog is showing.
     quit_dialog_open: bool,
     /// Why the last project open failed, shown in a dialog until
@@ -1484,6 +1486,7 @@ impl SlimphonicApp {
             duplicating_instance: None,
             project_dir: None,
             folder_picker: None,
+            export_dialog: None,
             quit_dialog_open: false,
             open_failure: None,
             quit_allowed: false,
@@ -1842,6 +1845,7 @@ impl eframe::App for SlimphonicApp {
                 self.redo();
             }
         }
+        self.handle_export_shortcut(ctx);
         self.handle_rename_shortcut(ctx);
         self.handle_group_shortcuts(ctx);
         self.handle_reset_heights_shortcut(ctx);
@@ -2005,6 +2009,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_web_inspector(ctx);
 
         self.draw_folder_picker_window(ctx);
+        self.draw_export_dialog(ctx);
         self.draw_sample_library_manager_window(ctx);
         let (effects_space_toggled, recorder_actions) = self.draw_effect_windows(ctx);
         self.apply_editor_close_policy(ctx, close_editor);

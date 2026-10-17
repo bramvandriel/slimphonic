@@ -73,6 +73,70 @@ struct SettingsFile {
     /// The user's own category per plugin (`PluginKey` string to `PluginCategory` id).
     #[serde(default)]
     plugin_categories: std::collections::BTreeMap<String, String>,
+    /// The Export dialog's remembered choices.
+    #[serde(default)]
+    export: ExportSettings,
+}
+
+/// What the Export dialog remembers between sessions (`plans/20261017.Export.md`
+/// section 3): every choice but the range, the file name and the title. Plain
+/// ids rather than the pipeline's enums, so the file does not follow their
+/// Rust names; the dialog (`ui/export_ui.rs`) turns them back and falls to the
+/// default for an id it does not know.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ExportSettings {
+    /// The lit format families: `wav`, `flac`, `mp3`, `ogg`.
+    pub families: Vec<String>,
+    /// Each family's depth or quality, as an `ExportFormat` id.
+    pub wav: String,
+    pub flac: String,
+    pub mp3: String,
+    pub ogg: String,
+    /// `None` is the project's rate.
+    pub sample_rate: Option<u32>,
+    /// `ring_out` or `cut`.
+    pub tail: String,
+    pub high_quality: bool,
+    /// `off`, `tpdf` or `shaped`.
+    pub dither: String,
+    /// `off`, `peak` or `loudness`.
+    pub normalise: String,
+    pub target_lufs: f64,
+    /// A folder the user chose; `None` is the project's `Exports` folder.
+    pub folder: Option<PathBuf>,
+    pub artist: String,
+}
+
+impl Default for ExportSettings {
+    fn default() -> Self {
+        Self {
+            families: vec!["wav".to_string()],
+            wav: "wav24".to_string(),
+            flac: "flac24".to_string(),
+            mp3: "mp3_320".to_string(),
+            ogg: "ogg_q8".to_string(),
+            sample_rate: None,
+            tail: "ring_out".to_string(),
+            high_quality: true,
+            dither: "tpdf".to_string(),
+            normalise: "off".to_string(),
+            target_lufs: -14.0,
+            folder: None,
+            artist: String::new(),
+        }
+    }
+}
+
+pub(crate) fn load_export_settings() -> ExportSettings {
+    read_settings_or_default().export
+}
+
+/// Replaces the Export choices, leaving other settings untouched.
+pub(crate) fn save_export_settings(export: &ExportSettings) -> Result<(), String> {
+    let mut file = read_settings_for_update();
+    file.export = export.clone();
+    write_settings_file(&file)
 }
 
 /// The user's per-plugin preferences as the file holds them: the two visibility lists and

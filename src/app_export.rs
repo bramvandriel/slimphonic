@@ -1,6 +1,10 @@
 //! Export (`plans/20261017.Export.md`): the session side of an offline
-//! render. The engine half is `audio::render`; the dialog comes later.
+//! render. The engine half is `audio::render`; the dialog is
+//! `ui/export_ui.rs`, which holds the state these methods advance.
 
+use crate::audio::{RenderError, RenderJob};
+use crate::export_pipeline::{ExportJob, ExportSource};
+use crate::ui::export_ui::{ConvertRun, DoneReport, ExportContext, ExportDialog, RenderRun, Stage};
 use crate::SlimphonicApp;
 
 /// What `prepare_render` found.
@@ -20,15 +24,12 @@ impl SlimphonicApp {
     /// cycle's dry blocks never reach the file. The master clip's 8x is the
     /// engine's own (`begin_render`). Call `restore_after_render` once
     /// `poll_render` reported the end, however it ended.
-    // The Export dialog (plan unit E5) is the first caller.
-    #[allow(dead_code)]
     pub(crate) fn prepare_render(&mut self) -> RenderPrep {
         self.switch_plugins_render_mode(true)
     }
 
     /// Export, after `AudioEngine::poll_render`: every plugin back to
     /// real-time mode. A plugin that never went offline is left alone.
-    #[allow(dead_code)]
     pub(crate) fn restore_after_render(&mut self) {
         self.switch_plugins_render_mode(false);
     }
@@ -70,10 +71,147 @@ impl SlimphonicApp {
         prep
     }
 
+    /// Export clicked and confirmed: stops the transport, hides the plugin
+    /// editors, switches the plugins offline (High-quality render) and starts
+    /// the render. A render that cannot start leaves the dialog at setup with
+    /// the reason.
+    pub(crate) fn begin_export_from(&mut self, dlg: &mut ExportDialog, info: &ExportContext) {
+        let request = dlg.choices.request(info);
+        let (start_beats, end_beats) = dlg.choices.range_beats(info);
+        // Remembered whether or not the render goes through.
+        if let Err(e) = crate::settings::save_export_settings(&dlg.choices.to_settings()) {
+            eprintln!("[export] settings not saved: {e}");
+        }
+        if let Err(e) = std::fs::create_dir_all(&request.out_dir) {
+            dlg.notice = Some(format!(
+                "Could not create {}: {e}",
+                request.out_dir.display()
+            ));
+            return;
+        }
+        self.stop_all();
+        self.close_editor();
+        let offline_plugins = dlg.choices.high_quality;
+        let paced_by = if offline_plugins {
+            self.prepare_render().paced_by
+        } else {
+            None
+        };
+        let job = RenderJob {
+            start_beats,
+            end_beats,
+            tail: dlg.choices.tail,
+            temp_dir: crate::audio::render_temp_dir(&request.out_dir),
+            paced_by,
+        };
+        let started = match self.audio.as_mut() {
+            Some(audio) => audio.begin_render(job),
+            None => Err("There is no audio engine to render with.".to_string()),
+        };
+        match started {
+            Ok(progress) => {
+                dlg.notice = None;
+                dlg.stage = Stage::Rendering(RenderRun {
+                    progress,
+                    request,
+                    offline_plugins,
+                    cancelling: false,
+                });
+            }
+            Err(e) => {
+                if offline_plugins {
+                    self.restore_after_render();
+                }
+                dlg.notice = Some(e);
+                dlg.stage = Stage::Setup;
+            }
+        }
+    }
+
+    /// The Cancel button while a render or the output stage runs.
+    pub(crate) fn cancel_export_run(&mut self, dlg: &mut ExportDialog) {
+        match &mut dlg.stage {
+            Stage::Rendering(run) => {
+                run.progress.cancel();
+                run.cancelling = true;
+            }
+            Stage::Converting(run) => {
+                run.job.cancel();
+                run.cancelling = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Once a frame: moves a running export on, from the render to the
+    /// output stage to the report.
+    pub(crate) fn poll_export(&mut self) {
+        let Some(mut dlg) = self.export_dialog.take() else {
+            return;
+        };
+        dlg.stage = match std::mem::replace(&mut dlg.stage, Stage::Setup) {
+            Stage::Rendering(run) => self.poll_render_stage(&mut dlg, run),
+            Stage::Converting(run) => Self::poll_convert_stage(&mut dlg, run),
+            other => other,
+        };
+        self.export_dialog = Some(dlg);
+    }
+
+    fn poll_render_stage(&mut self, dlg: &mut ExportDialog, run: RenderRun) -> Stage {
+        let folder = run.request.out_dir.clone();
+        let Some(end) = self.audio.as_mut().and_then(|audio| audio.poll_render()) else {
+            return Stage::Rendering(run);
+        };
+        if run.offline_plugins {
+            self.restore_after_render();
+        }
+        if let Some(e) = &end.stream_error {
+            self.status_message = Some(format!("The audio device could not be reopened: {e}"));
+        }
+        let lost_blocks = end.lost_blocks();
+        match end.result {
+            Ok(rendered) => {
+                let job = ExportJob::start(run.request.clone(), ExportSource::from(&rendered));
+                Stage::Converting(ConvertRun {
+                    job,
+                    rendered,
+                    lost_blocks,
+                    request: run.request,
+                    cancelling: false,
+                })
+            }
+            Err(RenderError::Cancelled) => {
+                dlg.notice = Some("Export cancelled.".to_string());
+                Stage::Setup
+            }
+            Err(RenderError::Failed(why)) => Stage::Done(DoneReport {
+                result: None,
+                error: Some(format!("The render failed: {why}")),
+                lost_blocks,
+                folder,
+            }),
+        }
+    }
+
+    fn poll_convert_stage(dlg: &mut ExportDialog, mut run: ConvertRun) -> Stage {
+        let Some(result) = run.job.poll() else {
+            return Stage::Converting(run);
+        };
+        run.rendered.remove_files();
+        if result.cancelled {
+            dlg.notice = Some("Export cancelled.".to_string());
+            return Stage::Setup;
+        }
+        Stage::Done(DoneReport {
+            result: Some(result),
+            error: None,
+            lost_blocks: run.lost_blocks,
+            folder: run.request.out_dir,
+        })
+    }
+
     /// Why Export can't start now, if it can't: a take records (or the
     /// Record button would start one), which a render would cut off.
-    // The File menu's Export item (plan unit E5) is the first caller.
-    #[allow(dead_code)]
     pub(crate) fn export_blocked_reason(&self) -> Option<&'static str> {
         if self.recording || self.take_running() {
             return Some("Stop recording before exporting.");

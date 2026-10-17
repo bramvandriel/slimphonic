@@ -17,8 +17,6 @@ use crate::instrument::Instrument;
 mod dropouts;
 mod metronome;
 mod preview;
-// Export's dialog (plan unit E5) is the first caller outside the tests.
-#[allow(dead_code)]
 mod render;
 mod schedule;
 #[cfg(test)]

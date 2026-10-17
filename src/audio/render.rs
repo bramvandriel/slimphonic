@@ -141,6 +141,7 @@ impl RenderPhase {
     }
 
     /// The render thread is done with it.
+    #[allow(dead_code)] // the stems unit (E6) is its first reader
     pub fn is_over(self) -> bool {
         matches!(self, Self::Done | Self::Cancelled | Self::Failed)
     }
@@ -194,6 +195,7 @@ impl RenderProgress {
     }
 
     /// The range's length in frames (the tail's isn't known in advance).
+    #[allow(dead_code)] // the stems unit (E6) is its first reader
     pub fn range_frames(&self) -> u64 {
         self.range_frames
     }
@@ -238,13 +240,17 @@ pub struct RenderedAudio {
     pub channels: u16,
     /// The file's length: the range plus the tail.
     pub frames: u64,
+    #[allow(dead_code)]
     pub range_frames: u64,
     /// Plugin latency trimmed off the start.
+    #[allow(dead_code)]
     pub latency_frames: u32,
+    #[allow(dead_code)]
     pub elapsed: Duration,
 }
 
 impl RenderedAudio {
+    #[allow(dead_code)] // the stems unit (E6) is its first reader
     pub fn tail_frames(&self) -> u64 {
         self.frames - self.range_frames
     }
@@ -629,6 +635,7 @@ impl AudioEngine {
 
     /// Blocks until the running render ends, then `poll_render`'s result;
     /// `None` when none runs.
+    #[allow(dead_code)] // the stems unit (E6) is its first reader
     pub fn wait_render(&mut self) -> Option<RenderEnd> {
         while self.is_rendering() {
             if let Some(end) = self.poll_render() {
