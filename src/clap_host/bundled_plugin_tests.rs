@@ -726,13 +726,12 @@ mod drumkit_hosting_tests {
 
         let (_instrument, controls) = instantiate_instrument(&info, 48_000, 512)
             .expect("hosting our own plugin through our own host must succeed");
-        // 16 pads x (Volume, Pan, Tune, Choke Group, Note-Off Stops Sample,
-        // the envelope's eight and its Envelope switch) + Glue + Warmth +
-        // Transients.
+        // 16 pads x (Volume, Pan, Tune, Choke Group, Mode and the
+        // envelope's eight) + Glue + Warmth + Transients.
         assert_eq!(
             controls.len(),
-            227,
-            "expected 227 total parameters, got {}: {:?}",
+            211,
+            "expected 211 total parameters, got {}: {:?}",
             controls.len(),
             controls.iter().map(|c| c.name()).collect::<Vec<_>>()
         );
@@ -750,7 +749,7 @@ mod drumkit_hosting_tests {
         assert!(controls
             .iter()
             .any(|c| c.has_name("Pad 16 Release Tension")));
-        assert!(controls.iter().any(|c| c.has_name("Pad 16 Envelope")));
+        assert!(controls.iter().any(|c| c.has_name("Pad 16 Mode")));
     }
 
     #[test]
@@ -929,7 +928,7 @@ mod drumkit_hosting_tests {
     }
 
     #[test]
-    fn note_off_stops_a_pad_only_when_its_own_setting_is_on() {
+    fn note_off_stops_a_pad_only_in_gate_or_envelope() {
         let wav = temp_wav("note_off", 48_000, 48_000);
         let blocks = |kit: &mut Box<dyn crate::instrument::Instrument>| {
             (0..6)
@@ -953,21 +952,26 @@ mod drumkit_hosting_tests {
             (blocks(&mut kept), blocks(&mut released))
         };
 
-        // Default (off): note-off is a no-op, the pad is a one-shot.
+        // Run (the default): note-off is a no-op, the pad plays to its end.
         let (kept, released) = with_and_without_note_off(&[]);
         assert!(
             kept == released,
-            "with \"Note-Off Stops Sample\" off (the default), note-off must NOT stop the pad — \
-             it's a one-shot"
+            "in Run (the default), note-off must NOT stop the pad"
         );
 
-        // With the setting on, note-off stops it at once.
-        let (kept, stopped) = with_and_without_note_off(&[("Pad 1 Note-Off Stops Sample", 1.0)]);
-        assert_stopped_at_once(
-            &kept,
-            &stopped,
-            "with \"Note-Off Stops Sample\" on, note-off stops the pad at once",
-        );
+        // Gate and Envelope (at its defaults, Gate's 3 ms release): the
+        // note-off fades the pad out, so the kit falls silent while the
+        // held one still sounds.
+        for (mode, value) in [("Gate", 1.0), ("Envelope", 2.0)] {
+            let (kept, stopped) = with_and_without_note_off(&[("Pad 1 Mode", value)]);
+            let peak = |b: &[f32]| b.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            let (kept_end, stopped_end) = (peak(&kept[5]), peak(&stopped[5]));
+            assert!(kept_end > 0.1, "{mode}: the held pad sounds: {kept_end}");
+            assert!(
+                stopped_end < 0.01 * kept_end,
+                "{mode}: the released pad stopped: {stopped_end}"
+            );
+        }
 
         std::fs::remove_file(&wav).ok();
     }

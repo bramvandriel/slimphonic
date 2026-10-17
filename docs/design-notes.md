@@ -61,26 +61,33 @@ Letters are chronological. **Done** (`plans/done/`):
   import. One sample per pad, no velocity layers. Since 2026-10-01 the
   Warmth is `crates/warmth` (level-matched; the old `saturation::warm`
   got up to +13 dB louder on pink noise). Since 2026-10-11 every pad has
-  its own AHDSR (`crates/envelope`, eight params per pad appended after
-  the rest), applied only with that pad's automatable "Envelope" switch
-  on (one more param per pad, appended; state version 5, older versions
-  load with it off). Off, the default, the pad plays the fixed envelope
-  it always had, whatever the knobs say (proved bit for bit against the
-  old voice and the old binary); on, Attack/Hold/Decay/Sustain shape a
-  one-shot and Release acts with "Note-off stops sample" on (0 cuts at
-  once, as off does); choke groups still cut. Param events land on their
-  own frame. The panel: pads 10 % larger (61.6 px), the panes as tall as
+  its own AHDSR (`crates/envelope`, eight params per pad). Since
+  2026-10-17 (Bram: samples always played to the end, even at Release 0)
+  one automatable, stepped Mode per pad (`PadMode`, three pills in Pad
+  Settings) replaces the "Note-off stops sample" and "Envelope" switches:
+  the cause was that two switches had to be on together, the Envelope
+  switch alone shaped a one-shot that ignored note-off, so its Release
+  knob did nothing. Run (default) plays to the end, bit for bit as before;
+  Gate stops on note-off through a fixed envelope (A 0, D 0, S 100 %,
+  R 3 ms, no click); Envelope shows the knobs, whose defaults are Gate's,
+  and releases over its Release (0 is the envelope's 1 ms shortest
+  stage, never a hard cut). Choke groups still cut at once. State version
+  7; versions 2-6 load with their switches mapped (note-off stops: Gate,
+  with the Envelope switch too: Envelope, else Run). Pressing a pad with
+  the mouse is note-on, releasing it note-off. A sample dropped on a pad
+  selects it; renaming a pad keeps every pad in place (the field is drawn
+  in a child `Ui` inside the tile). Param events land on their own
+  frame. The panel: pads 10 % larger (61.6 px), the panes as tall as
   the grid; Pad Settings has volume/pan/tune as one row of labelled
-  knobs, then the Envelope checkbox and the envelope through the shared
-  `draw_adsr_knob_cluster`, inside `add_enabled_ui` so the knobs stay in
-  place but greyed and inert while it is off; the top button reads "Browse for sample N";
+  knobs, then the Mode pills and, in Envelope, the envelope through the
+  shared `draw_adsr_knob_cluster`; the top button reads "Browse for sample N";
   pad numbers in the panes' label grey; the window is measured from a
   layout pass (`drumkit_ui::measure_panel_size`). Also since 2026-10-11
   the bus runs Glue, then Transients (`transient_core::DrumPunch`, one
-  automatable param appended last, stored 0-100 with 50 neutral and drawn as a centred knob reading -100 % .. +100 %; state version 6,
-  version 5 loads it neutral; since 2026-10-17 the knob's whole travel is
-  a fifth of `DrumPunch`'s, 0.4..0.6 (`punch_amount`: what -20..+20 % was;
-  neutral still exactly 0.5); landing on its own frame), then Warmth
+  automatable param, stored 0-100 with 50 neutral and drawn as a centred knob reading -100 % .. +100 %;
+  since 2026-10-17 the knob's whole travel is a fifth of `DrumPunch`'s,
+  0.4..0.6 (`punch_amount`: what -20..+20 % was; neutral still exactly
+  0.5); landing on its own frame), then Warmth
   (Warmth used to run before Glue). Transients always runs, so the kit
   reports its 72-sample lookahead through `clap.latency`; at 50 % it is
   the old output through the LR4 all-pass at 150 Hz, delayed (no level

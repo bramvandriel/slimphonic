@@ -1,8 +1,9 @@
 //! The bundled Drum Kit's dedicated editor panel. A 4x4 pad grid (MIDI
 //! notes 36..=51), each pad colored by its choke group via
-//! `name_color::choke_group_color`; click-and-hold previews, click
-//! selects and shows the pad's settings (its envelope, with its on/off
-//! switch, among them) in the middle pane; the third pane holds the
+//! `name_color::choke_group_color`; pressing a pad plays it until the
+//! button is released, a click selects it and shows its settings (its
+//! Mode, Run / Gate / Envelope, and in Envelope its envelope) in the
+//! middle pane; the third pane holds the
 //! kit's output bus in its signal order: Glue, Transients, Warmth. A sample loads onto the selected pad
 //! through "Browse for sample N", or is dragged from the Browser or the
 //! OS file manager straight onto a pad (`RawInput::hovered_files`/
@@ -19,7 +20,7 @@ use super::effects_ui::AppDrag;
 use super::list_click::long_pressed;
 use super::widgets::db_format;
 use super::widgets::{adsr_cluster_format, draw_adsr_knob_cluster, AdsrLabels, ADSR_PARAM_NAMES};
-use super::widgets::{control_checkbox, BrowseDialog};
+use super::widgets::{control_pill_row, BrowseDialog, PillLook, PillSpec, PILL_SPACING};
 use super::widgets::{
     knob_column, knob_control_ui, label_and_right_knobs, pan_knob_control_ui, right_aligned_knob,
     titled_pane, warmth_knob, InlineRename, KnobFormat, KnobSize, RenameEvent, ADSR_KNOB_SPACING,
@@ -48,17 +49,19 @@ const SLOT_TUNE: usize = 2;
 const SLOT_CHOKE_GROUP: usize = 3;
 const GLUE_PARAM_ID: usize = PAD_COUNT * SLOTS_PER_PAD;
 const WARMTH_PARAM_ID: usize = GLUE_PARAM_ID + 1;
-const CHOKE_ON_RELEASE_BASE_ID: usize = WARMTH_PARAM_ID + 1;
+/// Each pad's Mode (stepped, `MODE_NAMES`): what a note-off does.
+const MODE_BASE_ID: usize = WARMTH_PARAM_ID + 1;
 /// Each pad's eight envelope params, in `widgets::ADSR_PARAM_NAMES`
-/// order, from here on.
-const ENVELOPE_BASE_ID: usize = CHOKE_ON_RELEASE_BASE_ID + PAD_COUNT;
+/// order, from here on; played only in Envelope mode.
+const ENVELOPE_BASE_ID: usize = MODE_BASE_ID + PAD_COUNT;
 const ENVELOPE_SLOTS_PER_PAD: usize = 8;
-/// Each pad's Envelope switch: off, the pad plays its fixed envelope and
-/// the knobs don't apply.
-const ENVELOPE_ON_BASE_ID: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
 /// The bus's Transients knob, 0..100 % with 50 neutral.
-const TRANSIENTS_PARAM_ID: usize = ENVELOPE_ON_BASE_ID + PAD_COUNT;
+const TRANSIENTS_PARAM_ID: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
 const PARAM_COUNT: usize = TRANSIENTS_PARAM_ID + 1;
+/// The Mode's values, in order (the plugin's `PadMode`).
+const MODE_NAMES: [&str; 3] = ["Run", "Gate", "Envelope"];
+/// The Mode value that plays the pad's own envelope.
+const MODE_ENVELOPE: usize = 2;
 
 /// The ids of `pad`'s envelope params, in `ADSR_PARAM_NAMES` order: what
 /// `draw_adsr_knob_cluster` takes.
@@ -70,7 +73,7 @@ fn envelope_indices(pad: usize) -> [usize; ENVELOPE_SLOTS_PER_PAD] {
 /// linear (the envelopes' time knobs), for
 /// `effects_ui::panel_knob_formats`.
 pub(crate) fn tapered_knob_format(index: usize) -> Option<KnobFormat> {
-    if !(ENVELOPE_BASE_ID..ENVELOPE_ON_BASE_ID).contains(&index) {
+    if !(ENVELOPE_BASE_ID..TRANSIENTS_PARAM_ID).contains(&index) {
         return None;
     }
     adsr_cluster_format((index - ENVELOPE_BASE_ID) % ENVELOPE_SLOTS_PER_PAD)
@@ -91,25 +94,22 @@ pub(crate) fn probe_controls() -> Vec<crate::effects::EffectControl> {
     specs.push(("Glue".to_string(), 0.0, 100.0, 0.0));
     specs.push(("Warmth".to_string(), 0.0, 100.0, 0.0));
     for pad in 1..=PAD_COUNT {
-        specs.push((format!("Pad {pad} Note-Off Stops Sample"), 0.0, 1.0, 0.0));
+        specs.push((format!("Pad {pad} Mode"), 0.0, 2.0, 0.0));
     }
     let envelope = [
         (0.0, 32_000.0, 0.0),
         (-1.0, 1.0, 0.0),
         (0.0, 4_000.0, 0.0),
-        (0.0, 32_000.0, 50.0),
+        (0.0, 32_000.0, 0.0),
         (-1.0, 1.0, 0.0),
         (0.0, 1.0, 1.0),
-        (0.0, 32_000.0, 0.0),
+        (0.0, 32_000.0, 3.0),
         (-1.0, 1.0, 0.0),
     ];
     for pad in 1..=PAD_COUNT {
         for (name, (min, max, default)) in ADSR_PARAM_NAMES.iter().zip(envelope) {
             specs.push((format!("Pad {pad} {name}"), min, max, default));
         }
-    }
-    for pad in 1..=PAD_COUNT {
-        specs.push((format!("Pad {pad} Envelope"), 0.0, 1.0, 0.0));
     }
     specs.push(("Transients".to_string(), 0.0, 100.0, 50.0));
     super::panel_probe::probe_controls_from(specs)
@@ -616,7 +616,8 @@ fn next_choke_group_selectable(handle: &Arc<InstrumentHandle>, pad: usize, used:
 }
 
 /// The middle pane: the selected pad's Volume/Pan/Tune (one row of
-/// knobs), Choke Group, note-off behaviour and envelope with its switch.
+/// knobs), Choke Group, then its Mode as three pills (Run, Gate,
+/// Envelope) with the envelope's knobs below them in Envelope.
 fn draw_pad_settings_pane(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize) {
     titled_pane(
         ui,
@@ -704,43 +705,61 @@ fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad:
     });
     ui.separator();
 
-    if let Some(choke) = handle.controls.get(CHOKE_ON_RELEASE_BASE_ID + pad) {
-        control_checkbox(ui, choke, "Note-off stops sample").on_hover_text(
-            "Off (default): the pad always plays the full sample, like a real drum machine \
-             one-shot.\nOn: releasing the key stops it, fading over the envelope's Release \
-             (rel) when the Envelope is on, else at once — useful for a hi-hat/cymbal you \
-             want to choke by hand.",
-        );
+    // A build of the kit from before pads had a Mode has none to show.
+    if handle.controls.len() < PARAM_COUNT {
+        return;
     }
-    ui.separator();
-
-    // A build of the kit from before pads had an Envelope switch has none
-    // to show.
-    if handle.controls.len() >= PARAM_COUNT {
-        let on = &handle.controls[ENVELOPE_ON_BASE_ID + pad];
-        control_checkbox(ui, on, "Envelope").on_hover_text(
-            "Off (default): the pad plays its sample as is, at full level.\nOn: the knobs \
-             below shape each hit.",
-        );
-        // Off, the knobs stay in place (no jump) but greyed out and
-        // inert: a disabled `Ui` fades their paint and takes no input.
+    draw_mode_pills(ui, &handle.controls[MODE_BASE_ID + pad]);
+    // The knobs only mean something in Envelope; they are drawn last, so
+    // nothing below them moves when they come and go.
+    if pad_mode(handle, pad) == MODE_ENVELOPE {
         let salt = egui::Id::new(("drumkit_pad_envelope", Arc::as_ptr(handle) as usize, pad));
-        ui.add_enabled_ui(envelope_on(handle, pad), |ui| {
-            draw_adsr_knob_cluster(
-                ui,
-                handle,
-                &envelope_indices(pad),
-                salt.value() as usize,
-                AdsrLabels::Short,
-                1.0,
-            );
-        });
+        draw_adsr_knob_cluster(
+            ui,
+            handle,
+            &envelope_indices(pad),
+            salt.value() as usize,
+            AdsrLabels::Short,
+            1.0,
+        );
     }
 }
 
-/// Whether `pad`'s Envelope switch is on.
-fn envelope_on(handle: &Arc<InstrumentHandle>, pad: usize) -> bool {
-    handle.controls[ENVELOPE_ON_BASE_ID + pad].value.get() >= 0.5
+/// What each Mode pill says on hover, in `MODE_NAMES` order.
+const MODE_HELP: [&str; 3] = [
+    "Run (default): the pad plays its whole sample, whatever the key does, like a drum \
+     machine's one-shot.",
+    "Gate: the sample stops when the key is released (a 3 ms fade, no click): a hi-hat or \
+     cymbal you choke by hand.",
+    "Envelope: the knobs below shape each hit, and releasing the key fades it over the \
+     Release (rel). They start at Gate's settings.",
+];
+
+/// The selected pad's Mode as three pills filling the pane's width: Run,
+/// Gate, Envelope.
+fn draw_mode_pills(ui: &mut egui::Ui, mode: &crate::effects::EffectControl) {
+    let pills: Vec<PillSpec> = MODE_NAMES
+        .iter()
+        .zip(MODE_HELP)
+        .enumerate()
+        .map(|(value, (&label, hover))| PillSpec {
+            value,
+            label,
+            hover: Some(hover),
+        })
+        .collect();
+    let gaps = PILL_SPACING * (MODE_NAMES.len() - 1) as f32;
+    let width = ((ui.available_width() - gaps) / MODE_NAMES.len() as f32).floor();
+    control_pill_row(ui, mode, &pills, width, PILL_SPACING, PillLook::Neutral);
+}
+
+/// `pad`'s Mode, as an index into `MODE_NAMES`.
+fn pad_mode(handle: &Arc<InstrumentHandle>, pad: usize) -> usize {
+    (handle.controls[MODE_BASE_ID + pad]
+        .value
+        .get()
+        .round()
+        .clamp(0.0, 2.0)) as usize
 }
 
 /// Volume, pan and tune side by side, each label over its knob, as the
@@ -1371,13 +1390,16 @@ mod layout_tests {
         handle
     }
 
-    /// Pad Settings, with everything now in it (the Envelope switch and the
-    /// pad's envelope), fits beside the grid: no taller than the pads, no
-    /// wider than the pane; the switch sits between the note-off switch
-    /// and the envelope's knobs.
+    /// Pad Settings, with everything in it (the Mode pills and, in
+    /// Envelope, the pad's envelope), fits beside the grid: no taller than
+    /// the pads, no wider than the pane; the three pills sit on one row,
+    /// none cut short, above the envelope's knobs.
     #[test]
     fn pad_settings_content_fits_its_pane() {
         let handle = handle_with_groups();
+        handle.controls[MODE_BASE_ID]
+            .value
+            .set(MODE_ENVELOPE as f32);
         let (mut pane, mut content) = (egui::Rect::NOTHING, egui::Rect::NOTHING);
         let ctx = crate::fonts::context();
         let out = ctx.run(Default::default(), |ctx| {
@@ -1432,13 +1454,25 @@ mod layout_tests {
                 .unwrap_or_else(|| panic!("{text:?} is drawn: {texts:?}"))
                 .1
         };
-        let switch = rect_of("Envelope");
+        let pills = MODE_NAMES.map(rect_of);
+        for (name, pill) in MODE_NAMES.iter().zip(pills) {
+            assert!(
+                pill.max.x <= inner_right,
+                "{name} runs to {pill:?}, past {inner_right}"
+            );
+            assert!(
+                pill.min.y < pills[0].max.y && pill.max.y > pills[0].min.y,
+                "one row: {pills:?}"
+            );
+            assert!(pill.max.y <= rect_of("atk").min.y, "above the knobs");
+        }
         assert!(
-            switch.max.x <= inner_right,
-            "the switch runs to {switch:?}, past {inner_right}"
+            texts
+                .iter()
+                .filter(|(t, ..)| MODE_NAMES.contains(&t.as_str()))
+                .all(|(.., elided)| !elided),
+            "no pill cut short"
         );
-        assert!(rect_of("Note-off stops sample").max.y <= switch.min.y);
-        assert!(switch.max.y <= rect_of("atk").min.y);
     }
 
     /// The pad tiles are 10 % larger than the 56 px they were, both panes
@@ -1471,7 +1505,8 @@ mod layout_tests {
                 if square && fill != egui::Color32::TRANSPARENT && !pads.contains(&rect) {
                     pads.push(rect);
                 }
-                if fill == accent {
+                // A selected pill shares the accent; a pane is far taller.
+                if fill == accent && rect.height() > 2.0 * PILL_HEIGHT {
                     panes.push(rect);
                 }
             });
@@ -1892,41 +1927,52 @@ mod pad_settings_tests {
     }
 
     /// The sample button names the selected pad; Pad Settings shows the
-    /// Envelope switch (no sample file name) and the envelope's knobs below
-    /// it.
+    /// three Mode pills (no sample file name), and the envelope's knobs
+    /// only once the pad is in Envelope.
     #[test]
-    fn the_panel_names_the_selected_pad_and_shows_its_envelope_switch() {
+    fn the_panel_names_the_selected_pad_and_shows_its_mode() {
         let handle = probe_handle();
         let texts = texts_with_pad_selected(&handle, 9);
         // Pane headings paint in capitals.
-        for want in [
-            "Browse for sample 10",
-            "PAD 10 SETTINGS",
-            "Envelope",
-            "volume",
-            "atk",
-            "rel",
-        ] {
+        for want in ["Browse for sample 10", "PAD 10 SETTINGS", "volume"]
+            .into_iter()
+            .chain(MODE_NAMES)
+        {
             assert!(texts.iter().any(|t| t == want), "{want:?} in {texts:?}");
         }
-        for gone in ["Load Sample", "No sample"] {
-            assert!(!texts.iter().any(|t| t.contains(gone)), "{texts:?}");
+        for gone in [
+            "Load Sample",
+            "No sample",
+            "atk",
+            "rel",
+            "Note-off stops sample",
+        ] {
+            assert!(!texts.iter().any(|t| t.contains(gone)), "{gone}: {texts:?}");
+        }
+        handle.controls[MODE_BASE_ID + 9]
+            .value
+            .set(MODE_ENVELOPE as f32);
+        let texts = texts_with_pad_selected(&handle, 9);
+        for want in ["atk", "rel"] {
+            assert!(texts.iter().any(|t| t == want), "{want:?} in {texts:?}");
         }
         assert_eq!(browse_sample_label(0), "Browse for sample 1");
     }
 
     /// Pad Settings for `pad` drawn over a frame per entry of `frames`,
-    /// each frame's events fed in: the switch's rect, the hold knob's
-    /// response and whether its typed-value editor is open, after the last.
+    /// each frame's events fed in: each Mode pill's rect, and the hold
+    /// knob's response (if it was drawn) and whether its typed-value editor
+    /// is open, after the last.
     fn pad_settings_frames(
         handle: &Arc<InstrumentHandle>,
         pad: usize,
         frames: impl IntoIterator<Item = Vec<egui::Event>>,
-    ) -> (egui::Rect, egui::Response, bool) {
+    ) -> ([egui::Rect; 3], Option<egui::Response>, bool) {
         let ctx = crate::fonts::context();
-        let mut switch = egui::Rect::NOTHING;
+        let mut pills = [egui::Rect::NOTHING; 3];
         let salt = egui::Id::new(("drumkit_pad_envelope", Arc::as_ptr(handle) as usize, pad));
         let hold_id = egui::Id::new((salt.value() as usize, "hold"));
+        let mut hold = None;
         for events in std::iter::once(vec![]).chain(frames) {
             let input = egui::RawInput {
                 events,
@@ -1937,24 +1983,27 @@ mod pad_settings_tests {
                     pad_settings_contents(ui, handle, pad);
                 });
             });
-            fn find(shape: &egui::Shape) -> Option<egui::Rect> {
+            fn find(shape: &egui::Shape, text: &str) -> Option<egui::Rect> {
                 match shape {
-                    egui::Shape::Vec(v) => v.iter().find_map(find),
-                    egui::Shape::Text(t) if t.galley.text() == "Envelope" => {
+                    egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, text)),
+                    egui::Shape::Text(t) if t.galley.text() == text => {
                         Some(t.visual_bounding_rect())
                     }
                     _ => None,
                 }
             }
-            switch = out
-                .shapes
-                .iter()
-                .find_map(|c| find(&c.shape))
-                .expect("the switch is drawn");
+            for (pill, name) in pills.iter_mut().zip(MODE_NAMES) {
+                *pill = out
+                    .shapes
+                    .iter()
+                    .find_map(|c| find(&c.shape, name))
+                    .expect("the pill is drawn");
+            }
+            // Only a response drawn this frame counts.
+            hold = ctx.read_response(hold_id);
         }
-        let hold = ctx.read_response(hold_id).expect("the hold knob is drawn");
         let editing = ctx.memory(|m| m.data.get_temp::<bool>(hold_id.with("editing")));
-        (switch, hold, editing.unwrap_or(false))
+        (pills, hold, editing.unwrap_or(false))
     }
 
     fn click_at(pos: egui::Pos2) -> Vec<Vec<egui::Event>> {
@@ -1972,44 +2021,45 @@ mod pad_settings_tests {
         ]
     }
 
-    /// The switch is the selected pad's own: clicking it turns that pad's
-    /// envelope on, and only that pad's; clicking again turns it off.
+    /// The pills set the selected pad's own Mode, and only that pad's;
+    /// the envelope's knobs come with Envelope and go with Run or Gate.
     #[test]
-    fn the_envelope_switch_follows_the_selected_pad() {
+    fn the_mode_pills_follow_the_selected_pad() {
         let handle = probe_handle();
-        let switch_of = |pad: usize| handle.controls[ENVELOPE_ON_BASE_ID + pad].value.get();
-        let (rect, ..) = pad_settings_frames(&handle, 9, []);
-        pad_settings_frames(&handle, 9, click_at(rect.center()));
-        assert_eq!(switch_of(9), 1.0, "pad 10's envelope is on");
-        assert!(
-            (0..PAD_COUNT)
-                .filter(|&p| p != 9)
-                .all(|p| switch_of(p) == 0.0),
-            "no other pad's"
-        );
-        let (_, hold, _) = pad_settings_frames(&handle, 9, []);
-        assert!(hold.enabled, "its knobs come alive");
+        let mode_of = |pad: usize| handle.controls[MODE_BASE_ID + pad].value.get();
+        let (pills, hold, _) = pad_settings_frames(&handle, 9, []);
+        assert!(hold.is_none(), "no knobs in Run");
+        for (index, pill) in pills.iter().enumerate().rev() {
+            let (_, hold, _) = pad_settings_frames(&handle, 9, click_at(pill.center()));
+            assert_eq!(mode_of(9), index as f32, "{}", MODE_NAMES[index]);
+            assert!(
+                (0..PAD_COUNT)
+                    .filter(|&p| p != 9)
+                    .all(|p| mode_of(p) == 0.0),
+                "no other pad's"
+            );
+            assert_eq!(
+                hold.is_some(),
+                index == MODE_ENVELOPE,
+                "{}",
+                MODE_NAMES[index]
+            );
+        }
         let (_, hold, _) = pad_settings_frames(&handle, 2, []);
-        assert!(!hold.enabled, "pad 3's stay off");
-        pad_settings_frames(&handle, 9, click_at(rect.center()));
-        assert_eq!(switch_of(9), 0.0, "and off again");
+        assert!(hold.is_none(), "pad 3's knobs aren't shown");
     }
 
-    /// With the switch off the envelope's knobs are drawn where they always
-    /// are but disabled: a wheel over one leaves it alone, and right-click
-    /// opens no value editor; on, the same wheel moves it.
+    /// In Envelope the knobs are live: a wheel over Hold moves it and a
+    /// right-click opens its value editor.
     #[test]
-    fn envelope_knobs_are_disabled_while_the_switch_is_off() {
+    fn envelope_knobs_work_in_envelope_mode() {
         let handle = probe_handle();
+        handle.controls[MODE_BASE_ID + 4]
+            .value
+            .set(MODE_ENVELOPE as f32);
         let hold = &handle.controls[envelope_indices(4)[2]];
-        let wheel = || egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, 5.0),
-            modifiers: egui::Modifiers::NONE,
-        };
-        let (_, off, _) = pad_settings_frames(&handle, 4, []);
-        assert!(!off.enabled);
-        let at = off.rect.center();
+        let (_, knob, _) = pad_settings_frames(&handle, 4, []);
+        let at = knob.expect("drawn in Envelope").rect.center();
         let right_click = |pressed| egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Secondary,
@@ -2018,29 +2068,30 @@ mod pad_settings_tests {
         };
         let events = vec![
             vec![egui::Event::PointerMoved(at)],
-            vec![wheel()],
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 5.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
             vec![right_click(true)],
             vec![right_click(false)],
             vec![],
         ];
-        let (_, after, editing) = pad_settings_frames(&handle, 4, events.clone());
-        assert_eq!(hold.value.get(), 0.0, "the wheel did nothing");
-        assert!(!editing, "no value editor");
-        assert_eq!(after.rect, off.rect, "the knob didn't move");
-
-        handle.controls[ENVELOPE_ON_BASE_ID + 4].value.set(1.0);
-        let (_, on, editing) = pad_settings_frames(&handle, 4, events);
-        assert!(on.enabled);
-        assert_eq!(on.rect, off.rect, "same place on or off");
+        let (_, knob, editing) = pad_settings_frames(&handle, 4, events);
+        assert!(knob.unwrap().enabled);
         assert!(hold.value.get() > 0.0, "the wheel moved it");
         assert!(editing, "right-click opens the value editor");
     }
-
     /// The envelope knobs are the selected pad's own, and their time knobs
     /// keep the taper `panel_knob_formats` seeds at load.
     #[test]
     fn the_envelope_knobs_are_the_selected_pads() {
         let handle = probe_handle();
+        for pad in [0, 3] {
+            handle.controls[MODE_BASE_ID + pad]
+                .value
+                .set(MODE_ENVELOPE as f32);
+        }
         let _ = texts_with_pad_selected(&handle, 3);
         let attack = |pad: usize| {
             handle.controls[envelope_indices(pad)[0]]

@@ -1,4 +1,4 @@
-//! The bundled Drum Kit, a CLAP instrument in Rust: 16 one-shot sample
+//! The bundled Drum Kit, a CLAP instrument in Rust: 16 sample
 //! pads (MIDI notes 36..=51, pad 1 = note 36), each with volume/pan/
 //! tune/choke group and an AHDSR envelope (`crates/envelope`, through
 //! `resampling`'s voices), summed through Glue (`compressor`), then
@@ -7,16 +7,16 @@
 //! travel is a fifth of the punch's, `punch_amount`), then Warmth
 //! (`warmth::Warmth`, level-matched). No native GUI;
 //! `ui/drumkit_ui.rs` draws the panel. One sample per pad, no velocity
-//! layers (deferred). A pad's envelope applies only with its "Envelope"
-//! switch on; off (the default) it plays the fixed envelope every pad had
-//! before (full level until the sample ends). Note-off is per pad: a
-//! one-shot by default (with the envelope on, its Attack, Hold, Decay and
-//! Sustain shape the hit, which plays until the sample ends), or
-//! "Note-off stops sample" releases it over the pad's Release with the
-//! envelope on, and otherwise cuts it at once; a choke group or
-//! `CLAP_EVENT_NOTE_CHOKE` always cuts it. Note and param events are
-//! bucketed by sample offset and the block rendered in segments between
-//! them, so each lands on its own frame.
+//! layers (deferred). What a note-off does is each pad's Mode
+//! (`PadMode`): Run (the default) plays the sample to its end whatever the
+//! key does, with the fixed envelope every pad had before it had a choice
+//! (full level until the sample ends); Gate stops it when the key is
+//! released, through a fixed envelope (Attack 0, Decay 0, Sustain 100 %,
+//! Release 3 ms, so it never clicks); Envelope plays the pad's own AHDSR
+//! and releases over its Release (0 is the envelope's shortest stage,
+//! 1 ms). A choke group or `CLAP_EVENT_NOTE_CHOKE` always cuts a pad at
+//! once. Note and param events are bucketed by sample offset and the
+//! block rendered in segments between them, so each lands on its own frame.
 //!
 //! Real-time safety: every parameter is an atomic. A pad's sample is
 //! decoded on the main thread (`load_pad`) and handed to `process`
@@ -59,11 +59,8 @@ const PAD_VOICE_CAPACITY: usize = 4;
 const PAD_VOICE_NOTE: u8 = 0;
 
 // Params: pad params are interleaved (`pad_index * 4 + slot`); Glue and
-// Warmth follow, then each pad's Note-Off Stops Sample, then each pad's
-// envelope (`ENVELOPE_BASE_ID + pad_index * 8 + slot`), then each pad's
-// Envelope on/off switch (`ENVELOPE_ON_BASE_ID + pad_index`), then the
-// bus's Transients. Appended rather than interleaved so the ids before
-// them stay where older states put them (`state_load`).
+// Warmth follow, then each pad's Mode, then each pad's envelope
+// (`ENVELOPE_BASE_ID + pad_index * 8 + slot`), then the bus's Transients.
 
 const SLOT_VOLUME_DB: u32 = 0;
 const SLOT_PAN: u32 = 1;
@@ -72,28 +69,16 @@ const SLOT_CHOKE_GROUP: u32 = 3;
 const SLOTS_PER_PAD: u32 = 4;
 const GLUE_PARAM_ID: u32 = (PAD_COUNT as u32) * SLOTS_PER_PAD;
 const WARMTH_PARAM_ID: u32 = GLUE_PARAM_ID + 1;
-/// One bool param per pad, appended after `WARMTH_PARAM_ID`; see the
-/// module doc on note-off behavior.
-const CHOKE_ON_RELEASE_BASE_ID: u32 = WARMTH_PARAM_ID + 1;
+/// One stepped param per pad, a `PadMode`: what its note-off does.
+const MODE_BASE_ID: u32 = WARMTH_PARAM_ID + 1;
 /// Each pad's eight envelope params, in `ENVELOPE_SLOTS` order (the
 /// host's `ADSR_PARAM_NAMES` order, so its shared knob cluster finds
-/// them by name).
-const ENVELOPE_BASE_ID: u32 = CHOKE_ON_RELEASE_BASE_ID + PAD_COUNT as u32;
+/// them by name). Played only in `PadMode::Envelope`.
+const ENVELOPE_BASE_ID: u32 = MODE_BASE_ID + PAD_COUNT as u32;
 const ENVELOPE_SLOTS_PER_PAD: u32 = 8;
-/// One bool param per pad: whether its envelope applies (`PadParams::
-/// envelope_on`).
-const ENVELOPE_ON_BASE_ID: u32 = ENVELOPE_BASE_ID + PAD_COUNT as u32 * ENVELOPE_SLOTS_PER_PAD;
 /// The bus's Transients knob, 0..100 % with 50 neutral (`DrumPunch`).
-const TRANSIENTS_PARAM_ID: u32 = ENVELOPE_ON_BASE_ID + PAD_COUNT as u32;
+const TRANSIENTS_PARAM_ID: u32 = ENVELOPE_BASE_ID + PAD_COUNT as u32 * ENVELOPE_SLOTS_PER_PAD;
 const TOTAL_PARAM_COUNT: u32 = TRANSIENTS_PARAM_ID + 1;
-/// How many params a version 2 or 3 state holds: everything before the
-/// envelopes.
-const PARAM_COUNT_WITHOUT_ENVELOPES: u32 = ENVELOPE_BASE_ID;
-/// How many params a version 4 state holds: everything before the
-/// Envelope switches.
-const PARAM_COUNT_WITHOUT_ENVELOPE_SWITCH: u32 = ENVELOPE_ON_BASE_ID;
-/// How many params a version 5 state holds: everything before Transients.
-const PARAM_COUNT_WITHOUT_TRANSIENTS: u32 = TRANSIENTS_PARAM_ID;
 
 const ENV_ATTACK: u32 = 0;
 const ENV_ATTACK_TENSION: u32 = 1;
@@ -106,21 +91,80 @@ const ENV_RELEASE_TENSION: u32 = 7;
 
 /// `(name, min, max, default)` per envelope slot. Times in milliseconds
 /// on the Sampler's ranges (what the shared knob cluster assumes). The
-/// defaults are also the fixed envelope a pad plays with its Envelope
-/// switch off, exactly as the Drum Kit did before it had one: a 1 ms attack (`crates/envelope`'s shortest stage, which an
-/// Attack of 0 runs at), full level until the sample ends (Sustain 100 %,
-/// so the Decay is inaudible until Sustain comes down), and a Release of
-/// 0, which cuts a "Note-off stops sample" pad at once.
+/// defaults are Gate's envelope (`GATE_ADSR`), so switching a pad to
+/// Envelope starts from what Gate plays: Attack 0 (`crates/envelope`'s
+/// shortest stage, 1 ms), no Decay, Sustain 100 %, a 3 ms Release.
 const ENVELOPE_SLOTS: [(&str, f64, f64, f64); ENVELOPE_SLOTS_PER_PAD as usize] = [
     ("Attack", 0.0, 32_000.0, 0.0),
     ("Attack Tension", -1.0, 1.0, 0.0),
     ("Hold", 0.0, 4_000.0, 0.0),
-    ("Decay", 0.0, 32_000.0, 50.0),
+    ("Decay", 0.0, 32_000.0, 0.0),
     ("Decay Tension", -1.0, 1.0, 0.0),
     ("Sustain", 0.0, 1.0, 1.0),
-    ("Release", 0.0, 32_000.0, 0.0),
+    ("Release", 0.0, 32_000.0, GATE_RELEASE_MS),
     ("Release Tension", -1.0, 1.0, 0.0),
 ];
+
+/// Gate's release: long enough that stopping a loud sample mid-cycle
+/// doesn't click (a 3 ms linear fade), short enough to read as a stop.
+const GATE_RELEASE_MS: f64 = 3.0;
+
+/// The envelope a Run hit plays: exactly what every pad played before it
+/// had an envelope, kept fixed so Run stays bit for bit as it was (a
+/// 1 ms attack, then full level until the sample ends).
+const RUN_ADSR: AdsrParams = AdsrParams {
+    attack_secs: 0.0,
+    attack_tension: 0.0,
+    hold_secs: 0.0,
+    decay_secs: 0.05,
+    decay_tension: 0.0,
+    sustain_level: 1.0,
+    release_secs: 0.0,
+    release_tension: 0.0,
+};
+
+/// The envelope a Gate hit plays: full level while the key is held, a
+/// 3 ms fade once it is released.
+const GATE_ADSR: AdsrParams = AdsrParams {
+    attack_secs: 0.0,
+    attack_tension: 0.0,
+    hold_secs: 0.0,
+    decay_secs: 0.0,
+    decay_tension: 0.0,
+    sustain_level: 1.0,
+    release_secs: GATE_RELEASE_MS as f32 / 1000.0,
+    release_tension: 0.0,
+};
+
+/// What a pad does with a note-off, its Mode param's value (`0..=2`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PadMode {
+    /// Plays the sample to its end; a note-off changes nothing.
+    Run,
+    /// Stops the sample on note-off, through `GATE_ADSR`.
+    Gate,
+    /// Plays the pad's own envelope and releases it on note-off.
+    Envelope,
+}
+
+/// The Mode param's value names, in value order.
+const PAD_MODE_NAMES: [&str; 3] = ["Run", "Gate", "Envelope"];
+
+impl PadMode {
+    /// The mode a param value stands for: rounded, anything out of range
+    /// (or NaN) the nearest end, NaN Run.
+    fn from_value(value: f32) -> Self {
+        match value.round() {
+            v if v >= 2.0 => Self::Envelope,
+            v if v >= 1.0 => Self::Gate,
+            _ => Self::Run,
+        }
+    }
+
+    fn value(self) -> f32 {
+        self as u8 as f32
+    }
+}
 
 const VOLUME_MIN_DB: f64 = -60.0;
 const VOLUME_MAX_DB: f64 = 12.0;
@@ -175,7 +219,7 @@ fn sample_display_name(path: &str) -> String {
 
 /// `id`'s `(pad index, envelope slot)` when it is an envelope param.
 fn envelope_param(id: u32) -> Option<(usize, u32)> {
-    (ENVELOPE_BASE_ID..ENVELOPE_ON_BASE_ID)
+    (ENVELOPE_BASE_ID..TRANSIENTS_PARAM_ID)
         .contains(&id)
         .then(|| {
             let offset = id - ENVELOPE_BASE_ID;
@@ -186,18 +230,24 @@ fn envelope_param(id: u32) -> Option<(usize, u32)> {
         })
 }
 
+/// `id`'s pad index when it is a pad's Mode param.
+fn mode_param(id: u32) -> Option<usize> {
+    (MODE_BASE_ID..ENVELOPE_BASE_ID)
+        .contains(&id)
+        .then(|| (id - MODE_BASE_ID) as usize)
+}
+
 /// Every parameter's description, by id: four per pad, Glue and Warmth,
-/// each pad's Note-Off Stops Sample, then each pad's envelope, then each
-/// pad's Envelope switch.
+/// each pad's Mode, then each pad's envelope, then Transients.
 fn param_spec(id: u32) -> Option<ParamSpec> {
-    if (ENVELOPE_ON_BASE_ID..TRANSIENTS_PARAM_ID).contains(&id) {
-        let pad = id - ENVELOPE_ON_BASE_ID + 1;
-        // Automatable, unlike Note-Off Stops Sample: switching the shape
-        // in and out is a performance move.
+    if let Some(pad) = mode_param(id) {
+        let pad = pad + 1;
+        // Automatable: letting a pad ring out or stop with the key is a
+        // performance move.
         return Some(
-            ParamSpec::new("", 0.0, 1.0, 0.0)
+            ParamSpec::new("", 0.0, 2.0, PadMode::Run.value() as f64)
                 .stepped()
-                .with_name(format!("Pad {pad} Envelope"))
+                .with_name(format!("Pad {pad} Mode"))
                 .with_module(format!("Pad {pad}")),
         );
     }
@@ -218,17 +268,6 @@ fn param_spec(id: u32) -> Option<ParamSpec> {
     }
     if id == TRANSIENTS_PARAM_ID {
         return Some(ParamSpec::new("Transients", 0.0, 100.0, NEUTRAL_TRANSIENTS));
-    }
-    if (CHOKE_ON_RELEASE_BASE_ID..ENVELOPE_BASE_ID).contains(&id) {
-        let pad = id - CHOKE_ON_RELEASE_BASE_ID + 1;
-        // Not automatable — same reasoning as `SLOT_CHOKE_GROUP` below:
-        // a structural playback-mode choice, not a performance knob.
-        return Some(
-            ParamSpec::new("", 0.0, 1.0, 0.0)
-                .with_flags(CLAP_PARAM_IS_STEPPED)
-                .with_name(format!("Pad {pad} Note-Off Stops Sample"))
-                .with_module(format!("Pad {pad}")),
-        );
     }
     if id >= TOTAL_PARAM_COUNT {
         return None;
@@ -267,13 +306,10 @@ struct PadParams {
     pan: AtomicF32,
     tune_semitones: AtomicF32,
     choke_group: AtomicF32,
-    /// `0.0` = one-shot (note-off is a no-op); `>= 0.5` = note-off
-    /// releases this pad (`PadVoice::release`).
-    choke_on_release: AtomicF32,
+    /// A `PadMode`'s value (`PadMode::value`), always a whole `0..=2`.
+    mode: AtomicF32,
     /// The envelope, in `ENVELOPE_SLOTS` order and units.
     envelope: [AtomicF32; ENVELOPE_SLOTS_PER_PAD as usize],
-    /// `>= 0.5`: `envelope` applies; else the fixed default envelope does.
-    envelope_on: AtomicF32,
 }
 
 impl PadParams {
@@ -283,9 +319,8 @@ impl PadParams {
             pan: AtomicF32::new(0.0),
             tune_semitones: AtomicF32::new(0.0),
             choke_group: AtomicF32::new(0.0),
-            choke_on_release: AtomicF32::new(0.0),
+            mode: AtomicF32::new(PadMode::Run.value()),
             envelope: std::array::from_fn(|slot| AtomicF32::new(ENVELOPE_SLOTS[slot].3 as f32)),
-            envelope_on: AtomicF32::new(0.0),
         }
     }
 
@@ -293,17 +328,17 @@ impl PadParams {
         self.envelope[slot as usize].get()
     }
 
-    fn envelope_on(&self) -> bool {
-        self.envelope_on.get() >= 0.5
+    fn mode(&self) -> PadMode {
+        PadMode::from_value(self.mode.get())
     }
 
-    /// The envelope a hit starts with: the pad's own with its switch on,
-    /// else the fixed default one.
+    /// The envelope a hit starts with: the mode's fixed one, or the pad's
+    /// own in Envelope.
     fn envelope_params(&self) -> AdsrParams {
-        if self.envelope_on() {
-            adsr_params(|slot| self.envelope_value(slot))
-        } else {
-            adsr_params(|slot| ENVELOPE_SLOTS[slot as usize].3 as f32)
+        match self.mode() {
+            PadMode::Run => RUN_ADSR,
+            PadMode::Gate => GATE_ADSR,
+            PadMode::Envelope => adsr_params(|slot| self.envelope_value(slot)),
         }
     }
 }
@@ -379,14 +414,13 @@ impl PadVoice {
         self.voice_pool.choke(PAD_VOICE_NOTE);
     }
 
-    /// A note-off on a "Note-off stops sample" pad: its hits fade over the
-    /// pad's Release with its envelope on, else stop at once (what every
-    /// pad did before it had an envelope, and what a Release of 0 does).
+    /// A note-off: nothing in Run; in Gate and Envelope the pad's hits
+    /// enter their envelope's Release, each with the envelope it started
+    /// with (a Release of 0 is the envelope's 1 ms shortest stage, never a
+    /// hard cut).
     fn release(&mut self, params: &PadParams) {
-        if params.envelope_on() && params.envelope_value(ENV_RELEASE) > 0.0 {
+        if params.mode() != PadMode::Run {
             self.voice_pool.note_off(PAD_VOICE_NOTE, true);
-        } else {
-            self.choke();
         }
     }
 }
@@ -614,9 +648,8 @@ impl PluginParams for Shared {
         if let Some((pad, slot)) = envelope_param(id) {
             return Some(shared.pads[pad].envelope_value(slot) as f64);
         }
-        if (ENVELOPE_ON_BASE_ID..TRANSIENTS_PARAM_ID).contains(&id) {
-            let pad = &shared.pads[(id - ENVELOPE_ON_BASE_ID) as usize];
-            return Some(pad.envelope_on.get() as f64);
+        if let Some(pad) = mode_param(id) {
+            return Some(shared.pads[pad].mode.get() as f64);
         }
         if id == GLUE_PARAM_ID {
             return Some(shared.glue_amount.get() as f64);
@@ -626,10 +659,6 @@ impl PluginParams for Shared {
         }
         if id == TRANSIENTS_PARAM_ID {
             return Some(shared.transients_amount.get() as f64);
-        }
-        if (CHOKE_ON_RELEASE_BASE_ID..ENVELOPE_BASE_ID).contains(&id) {
-            let pad = shared.pads.get((id - CHOKE_ON_RELEASE_BASE_ID) as usize)?;
-            return Some(pad.choke_on_release.get() as f64);
         }
         let pad = shared.pads.get((id / SLOTS_PER_PAD) as usize)?;
         Some(match id % SLOTS_PER_PAD {
@@ -649,9 +678,8 @@ impl PluginParams for Shared {
             shared.pads[pad].envelope[slot as usize].set(v.clamp(min as f32, max as f32));
             return;
         }
-        if (ENVELOPE_ON_BASE_ID..TRANSIENTS_PARAM_ID).contains(&id) {
-            let pad = &shared.pads[(id - ENVELOPE_ON_BASE_ID) as usize];
-            pad.envelope_on.set(if v >= 0.5 { 1.0 } else { 0.0 });
+        if let Some(pad) = mode_param(id) {
+            shared.pads[pad].mode.set(PadMode::from_value(v).value());
             return;
         }
         if id == GLUE_PARAM_ID {
@@ -670,12 +698,6 @@ impl PluginParams for Shared {
                 v
             };
             shared.transients_amount.set(v.clamp(0.0, 100.0));
-            return;
-        }
-        if (CHOKE_ON_RELEASE_BASE_ID..ENVELOPE_BASE_ID).contains(&id) {
-            if let Some(pad) = shared.pads.get((id - CHOKE_ON_RELEASE_BASE_ID) as usize) {
-                pad.choke_on_release.set(if v >= 0.5 { 1.0 } else { 0.0 });
-            }
             return;
         }
         let Some(pad) = shared.pads.get((id / SLOTS_PER_PAD) as usize) else {
@@ -703,14 +725,8 @@ impl PluginParams for Shared {
         Some(
             if id == GLUE_PARAM_ID || id == WARMTH_PARAM_ID || id == TRANSIENTS_PARAM_ID {
                 format!("{value:.0}%")
-            } else if (CHOKE_ON_RELEASE_BASE_ID..ENVELOPE_BASE_ID).contains(&id)
-                || (ENVELOPE_ON_BASE_ID..TRANSIENTS_PARAM_ID).contains(&id)
-            {
-                if value >= 0.5 {
-                    "On".to_string()
-                } else {
-                    "Off".to_string()
-                }
+            } else if mode_param(id).is_some() {
+                PAD_MODE_NAMES[PadMode::from_value(value as f32) as usize].to_string()
             } else {
                 match id % SLOTS_PER_PAD {
                     SLOT_VOLUME_DB => format!("{value:+.1} dB"),
@@ -730,8 +746,17 @@ impl PluginParams for Shared {
     }
 
     /// The leading number, except Sustain, shown as a percent of its
-    /// `0..1` range, reads one back the same way.
+    /// `0..1` range, reads one back the same way, and a Mode reads its
+    /// name (any case) or its number.
     fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        if mode_param(id).is_some() {
+            if let Some(index) = PAD_MODE_NAMES
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(text.trim()))
+            {
+                return Some(index as f64);
+            }
+        }
         let value = parse_leading_number(text)?;
         Some(match envelope_param(id) {
             Some((_, ENV_SUSTAIN)) => value / 100.0,
@@ -913,13 +938,9 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                     let sample_rate = inst.sample_rate;
                     inst.pads[pad_index].trigger(&shared.pads[pad_index], sample_rate, velocity);
                 }
-                // A no-op unless this pad's own "Note-off stops sample" is
-                // on — see this file's own top-of-file doc comment.
+                // A no-op in Run, the pad's default (`PadMode`).
                 PadEvent::NoteOff { pad_index } => {
-                    let params = &shared.pads[pad_index];
-                    if params.choke_on_release.get() >= 0.5 {
-                        inst.pads[pad_index].release(params);
-                    }
+                    inst.pads[pad_index].release(&shared.pads[pad_index]);
                 }
                 PadEvent::Param { id, value } => {
                     shared.set_value(id, value);
@@ -1257,20 +1278,67 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 // clap.state: magic + version + every param's f64 in id order + each
 // pad's sample path then its own name (each a u32 length + UTF-8, empty =
 // none). The path goes through the host's `com.slimphonic.state-paths`
-// both ways (as is without it), so a project can hold the samples. Version 5 had no Transients, version 4 no Envelope switches,
-// version 3 no envelopes and version 2 no names either; all still load
-// (missing params at their defaults: the switch off and Transients
-// neutral, which play as those versions' defaults did, up to the
-// Transients stage's all-pass and delay), so older projects keep their
-// kits.
+// both ways (as is without it), so a project can hold the samples.
+// Versions 2-6 had two switches per pad where version 7 has the Mode
+// (`params_from_older_state` maps them); version 2 had no names either.
 
 const STATE_MAGIC: u32 = 0x444B_5453; // "STKD" little-endian, a
                                       // recognizable, unlikely-to-collide tag
-const STATE_VERSION: u32 = 6;
-const STATE_VERSION_WITHOUT_TRANSIENTS: u32 = 5;
-const STATE_VERSION_WITHOUT_ENVELOPE_SWITCH: u32 = 4;
-const STATE_VERSION_WITHOUT_ENVELOPES: u32 = 3;
+const STATE_VERSION: u32 = 7;
 const STATE_VERSION_WITHOUT_NAMES: u32 = 2;
+
+/// Where versions 2-6 kept what version 7 moved: each pad's "Note-Off
+/// Stops Sample" at the Mode's ids, the envelopes where they still are,
+/// then (version 5 on) each pad's Envelope switch, then (version 6)
+/// Transients.
+const OLD_NOTE_OFF_STOPS_BASE_ID: u32 = MODE_BASE_ID;
+const OLD_ENVELOPE_SWITCH_BASE_ID: u32 = TRANSIENTS_PARAM_ID;
+const OLD_TRANSIENTS_PARAM_ID: u32 = OLD_ENVELOPE_SWITCH_BASE_ID + PAD_COUNT as u32;
+
+/// How many params a version 2-6 state holds, `None` for any other.
+fn older_state_param_count(version: u32) -> Option<u32> {
+    match version {
+        2 | 3 => Some(ENVELOPE_BASE_ID),
+        4 => Some(OLD_ENVELOPE_SWITCH_BASE_ID),
+        5 => Some(OLD_TRANSIENTS_PARAM_ID),
+        6 => Some(OLD_TRANSIENTS_PARAM_ID + 1),
+        _ => None,
+    }
+}
+
+/// Every param's value, in id order, from a version 2-6 state's `old`
+/// values: the shared ids as saved, the rest at their defaults, and each
+/// pad's Mode from its two switches: Gate for "Note-off stops sample"
+/// (which cut at once), Envelope for that with the Envelope switch on too,
+/// else Run (an Envelope switch alone shaped a one-shot, which Run plays
+/// without the shape).
+fn params_from_older_state(old: &[f64]) -> Vec<f64> {
+    let on = |id: u32| old.get(id as usize).is_some_and(|&v| v >= 0.5);
+    (0..TOTAL_PARAM_COUNT)
+        .map(|id| {
+            if let Some(pad) = mode_param(id) {
+                let pad = pad as u32;
+                let mode = match (
+                    on(OLD_NOTE_OFF_STOPS_BASE_ID + pad),
+                    on(OLD_ENVELOPE_SWITCH_BASE_ID + pad),
+                ) {
+                    (false, _) => PadMode::Run,
+                    (true, false) => PadMode::Gate,
+                    (true, true) => PadMode::Envelope,
+                };
+                return mode.value() as f64;
+            }
+            let saved_at = if id == TRANSIENTS_PARAM_ID {
+                OLD_TRANSIENTS_PARAM_ID
+            } else {
+                id
+            };
+            old.get(saved_at as usize)
+                .copied()
+                .unwrap_or_else(|| param_spec(id).map_or(0.0, |spec| spec.default))
+        })
+        .collect()
+}
 
 /// Writes `text` as a u32 length plus its UTF-8 bytes.
 ///
@@ -1348,28 +1416,27 @@ unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIS
         let version = u32::from_le_bytes(header[4..8].try_into().unwrap());
         let saved_params = match version {
             STATE_VERSION => TOTAL_PARAM_COUNT,
-            STATE_VERSION_WITHOUT_TRANSIENTS => PARAM_COUNT_WITHOUT_TRANSIENTS,
-            STATE_VERSION_WITHOUT_ENVELOPE_SWITCH => PARAM_COUNT_WITHOUT_ENVELOPE_SWITCH,
-            STATE_VERSION_WITHOUT_ENVELOPES | STATE_VERSION_WITHOUT_NAMES => {
-                PARAM_COUNT_WITHOUT_ENVELOPES
-            }
             // An unrecognized/future format — decline rather than misread it.
-            _ => return false,
+            _ => match older_state_param_count(version) {
+                Some(count) => count,
+                None => return false,
+            },
         };
         if magic != STATE_MAGIC {
             return false;
         }
-        for id in 0..TOTAL_PARAM_COUNT {
-            let value = if id < saved_params {
-                let mut buf = [0u8; 8];
-                if !stream_read_exact(stream, &mut buf) {
-                    return false;
-                }
-                f64::from_le_bytes(buf)
-            } else {
-                // Not in an older state: the default, which plays as it did.
-                param_spec(id).map_or(0.0, |spec| spec.default)
-            };
+        let mut saved = Vec::with_capacity(saved_params as usize);
+        for _ in 0..saved_params {
+            let mut buf = [0u8; 8];
+            if !stream_read_exact(stream, &mut buf) {
+                return false;
+            }
+            saved.push(f64::from_le_bytes(buf));
+        }
+        if version != STATE_VERSION {
+            saved = params_from_older_state(&saved);
+        }
+        for (id, value) in (0..TOTAL_PARAM_COUNT).zip(saved) {
             inst.set_value(id, value);
         }
         for pad_index in 0..PAD_COUNT {
@@ -2149,8 +2216,6 @@ mod handoff_tests {
     /// A Drum Kit whose first pad holds a second of noise, installed by one
     /// `process`.
     fn kit_with_noise() -> clap_test_host::TestPlugin {
-        let dir = temp_dir("sample_accurate");
-        let wav = dir.join("noise.wav");
         let mut seed = 0x1234_5678u32;
         let samples: Vec<i16> = (0..48_000)
             .map(|_| {
@@ -2158,7 +2223,21 @@ mod handoff_tests {
                 (seed >> 17) as i16
             })
             .collect();
-        write_wav_samples(&wav, &samples);
+        kit_with_samples("noise", &samples)
+    }
+
+    /// A Drum Kit whose first pad holds a second at full scale, a constant:
+    /// its output is the gain the voice applies.
+    fn kit_with_dc() -> clap_test_host::TestPlugin {
+        kit_with_samples("dc", &[i16::MAX; 48_000])
+    }
+
+    /// A Drum Kit whose first pad holds `samples` (48 kHz mono), installed
+    /// by one `process`.
+    fn kit_with_samples(tag: &str, samples: &[i16]) -> clap_test_host::TestPlugin {
+        let dir = temp_dir(&format!("sample_accurate_{tag}"));
+        let wav = dir.join(format!("{tag}.wav"));
+        write_wav_samples(&wav, samples);
         let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
         let path = wav.to_str().unwrap();
         assert!(unsafe { drumkit_pad_load(plugin.ptr(), 0, path.as_ptr(), path.len() as u32) });
@@ -2224,27 +2303,33 @@ mod handoff_tests {
         assert_eq!(whole, split);
     }
 
-    /// An envelope change lands on its own frame: a hit after it in the
-    /// same block plays with the new envelope, one before it with the old.
+    /// A Mode or envelope change lands on its own frame: a hit or a
+    /// note-off after it in the same block plays with the new setting, one
+    /// before it with the old.
     #[test]
-    fn an_envelope_change_lands_on_its_own_frame() {
-        use clap_test_host::TimedEvent::{On, Param};
+    fn mode_and_envelope_changes_land_on_their_own_frame() {
+        use clap_test_host::TimedEvent::{Off, On, Param};
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let pad = FIRST_PAD_NOTE as i16;
         let attack = envelope_id(0, ENV_ATTACK);
-        let switch = ENVELOPE_ON_BASE_ID;
+        let release = envelope_id(0, ENV_RELEASE);
+        let mode = MODE_BASE_ID;
         let (whole, split) = clap_test_host::whole_and_split(
             kit_with_noise,
-            &[Param(0, switch, 1.0)],
+            &[Param(0, mode, 2.0)],
             &[
                 On(30, pad, 0.8),
                 Param(60, attack, 40.0),
                 On(110, pad, 0.6),
-                Param(150, switch, 0.0),
+                Param(120, release, 2.0),
+                Off(130, pad),
+                Param(150, mode, 0.0),
                 On(170, pad, 0.7),
-                Param(200, attack, 0.0),
-                Param(220, switch, 1.0),
-                On(240, pad, 0.5),
+                Param(180, mode, 1.0),
+                Off(190, pad),
+                On(200, pad, 0.9),
+                Param(220, mode, 2.0),
+                Off(240, pad),
             ],
         );
         assert_eq!(whole, split);
@@ -2292,17 +2377,15 @@ mod handoff_tests {
         bus: Vec<f32>,
     }
 
-    /// Pad 1 of `kit_with_noise` hit at velocity 0.8 in block 0 and, when
-    /// `off_at` is `Some((block, frame))`, released there, over `blocks`
-    /// 256-frame blocks: the kit's render, and the same hit rendered
-    /// straight through a `VoicePool` with `PRE_ENVELOPE_ADSR` (a note-off
-    /// choking it as the kit's did before it had an envelope), without and
-    /// with the bus. With `with_bus` false the kit leaves its bus out
+    /// Pad 1 of `kit_with_noise` hit at velocity 0.8 in block 0 and
+    /// released at frame 77 of block 40, over `blocks` 256-frame blocks:
+    /// the kit's render, and the same hit rendered straight through a
+    /// `VoicePool` with `PRE_ENVELOPE_ADSR` (which ignores the note-off, as
+    /// every pad did by default before it had a Mode), without and with
+    /// the bus. With `with_bus` false the kit leaves its bus out
     /// (`voices_only`).
     fn kit_and_pre_envelope_render(
         blocks: usize,
-        choke_on_release: bool,
-        off_at: Option<(usize, u32)>,
         params: &[(u32, f64)],
         with_bus: bool,
     ) -> KitAndReference {
@@ -2311,11 +2394,6 @@ mod handoff_tests {
         if !with_bus {
             voices_only(&plugin);
         }
-        set_param(
-            &plugin,
-            CHOKE_ON_RELEASE_BASE_ID,
-            if choke_on_release { 1.0 } else { 0.0 },
-        );
         for &(id, value) in params {
             set_param(&plugin, id, value);
         }
@@ -2324,9 +2402,9 @@ mod handoff_tests {
             .sample
             .clone()
             .unwrap();
-        let channel = |channel| sample_asset::SampleAssetChannel {
+        let left = sample_asset::SampleAssetChannel {
             asset: &sample,
-            channel,
+            channel: 0,
         };
         let mut reference = VoicePool::new(PAD_VOICE_CAPACITY, 48_000.0);
         let ratio = playback_ratio(0, 0, false, 0.0, 0.0);
@@ -2337,26 +2415,17 @@ mod handoff_tests {
         let (mut kit, mut voice, mut bus) = (Vec::new(), Vec::new(), Vec::new());
         for block in 0..blocks {
             let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
-            let off = off_at.filter(|(b, _)| *b == block).map(|(_, f)| f);
-            let events: Vec<_> = (block == 0)
-                .then_some(On(0, pad, 0.8))
-                .into_iter()
-                .chain(off.map(|frame| Off(frame, pad)))
-                .collect();
-            plugin.process_timed(None, &mut l, &mut r, &events);
+            let events: &[_] = match block {
+                0 => &[On(0, pad, 0.8)],
+                40 => &[Off(77, pad)],
+                _ => &[],
+            };
+            plugin.process_timed(None, &mut l, &mut r, events);
             kit.extend_from_slice(&l);
 
             let (mut ref_l, mut ref_r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
-            let split = off.map_or(256, |frame| frame as usize);
-            let (left, right) = (channel(0), channel(0));
             let quality = InterpolationQuality::Cubic;
-            let (head_l, tail_l) = ref_l.split_at_mut(split);
-            let (head_r, tail_r) = ref_r.split_at_mut(split);
-            reference.render_stereo(&left, &right, quality, head_l, head_r);
-            if off.is_some() && choke_on_release {
-                reference.choke(PAD_VOICE_NOTE);
-            }
-            reference.render_stereo(&left, &right, quality, tail_l, tail_r);
+            reference.render_stereo(&left, &left, quality, &mut ref_l, &mut ref_r);
             voice.extend_from_slice(&ref_l);
             transients.process_stereo(&mut ref_l, &mut ref_r);
             bus.extend_from_slice(&ref_l);
@@ -2378,67 +2447,47 @@ mod handoff_tests {
         ]
     }
 
-    /// A pad's voice plays a hit exactly as the Drum Kit's did before it
-    /// had an envelope, bit for bit, at the default envelope with the
-    /// switch on, and with the switch off (the default) whatever the
-    /// envelope knobs say: through the whole one-second sample and past
-    /// its end, ignoring a note-off as a one-shot, and cut at the
-    /// note-off's frame with "Note-off stops sample" on (a Release of 0, or
-    /// any Release while off). The voice is checked alone, then the kit's
-    /// whole output against that old voice through the bus at its
-    /// defaults, also bit for bit: the bus's Transients stage, neutral, is
-    /// the one change a default kit has (an all-pass and its delay,
+    /// Run (the default) plays a hit exactly as the Drum Kit did before it
+    /// had an envelope, bit for bit, whatever the envelope knobs say:
+    /// through the whole one-second sample and past its end, ignoring an
+    /// early note-off. The voice is checked alone, then the kit's whole
+    /// output against that old voice through the bus at its defaults, also
+    /// bit for bit: the bus's Transients stage, neutral, is the one change
+    /// a default kit has (an all-pass and its delay,
     /// `transients_at_half_are_an_all_pass_and_the_lookahead`).
     #[test]
-    fn the_default_envelope_plays_exactly_as_before() {
+    fn run_plays_to_the_end_exactly_as_before() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let cases: [(&str, Vec<(u32, f64)>); 3] = [
-            ("defaults, switch off", vec![]),
-            ("defaults, switch on", vec![(ENVELOPE_ON_BASE_ID, 1.0)]),
-            ("knobs moved, switch off", moved_envelope_knobs()),
+        let cases: [(&str, Vec<(u32, f64)>); 2] = [
+            ("defaults", vec![]),
+            ("knobs moved", moved_envelope_knobs()),
         ];
         for (case, params) in &cases {
-            let one_shot = |with_bus| {
-                kit_and_pre_envelope_render(200, false, Some((40, 77)), params, with_bus)
-            };
-            let r = one_shot(false);
+            let r = kit_and_pre_envelope_render(200, params, false);
             assert!(
                 r.kit.iter().any(|s| s.abs() > 0.01),
                 "the hit sounds: {case}"
             );
+            // The note-off at 10 317 changes nothing: still sounding near
+            // the sample's end (48 000), silent past it.
+            assert!(peak(&r.kit, 47_000..48_000) > 0.01, "rings on: {case}");
             assert!(
                 r.kit[190 * 256..].iter().all(|&s| s == 0.0),
                 "and ends: {case}"
             );
-            assert_eq!(r.kit, r.voice, "one-shot: {case}");
-            let r = one_shot(true);
-            assert_eq!(r.kit, r.bus, "one-shot through the bus: {case}");
-
-            let stops =
-                |with_bus| kit_and_pre_envelope_render(60, true, Some((40, 77)), params, with_bus);
-            let r = stops(false);
-            let cut = 40 * 256 + 77;
-            assert!(r.kit[cut - 256..cut].iter().any(|s| s.abs() > 0.01));
-            assert!(
-                r.kit[cut..].iter().all(|&s| s == 0.0),
-                "cut at the note-off: {case}"
-            );
-            assert_eq!(r.kit, r.voice, "note-off stops sample: {case}");
-            let r = stops(true);
-            assert_eq!(
-                r.kit, r.bus,
-                "note-off stops sample, through the bus: {case}"
-            );
+            assert_eq!(r.kit, r.voice, "run: {case}");
+            let r = kit_and_pre_envelope_render(200, params, true);
+            assert_eq!(r.kit, r.bus, "run through the bus: {case}");
         }
     }
 
-    /// The same moved knobs do shape the hit once the switch is on.
+    /// The same moved knobs do shape the hit once the pad is in Envelope.
     #[test]
-    fn the_envelope_switch_turns_the_knobs_on() {
+    fn envelope_mode_turns_the_knobs_on() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mut on = moved_envelope_knobs();
-        on.push((ENVELOPE_ON_BASE_ID, 1.0));
-        let r = kit_and_pre_envelope_render(60, false, None, &on, false);
+        on.push((MODE_BASE_ID, 2.0));
+        let r = kit_and_pre_envelope_render(40, &on, false);
         let (kit, old) = (r.kit, r.voice);
         // 48 frames is 1 ms: the 30 ms attack has barely begun.
         assert!(peak(&kit, 0..48) < 0.1 * peak(&old, 0..48));
@@ -2453,33 +2502,47 @@ mod handoff_tests {
         out[frames].iter().fold(0.0, |m, s| m.max(s.abs()))
     }
 
-    /// Pad 1 of `kit_with_noise`, its envelope switched on, with `params`
-    /// set, hit in block 0 and released at frame 2560 (block 10): its
-    /// voice's left channel over 40 blocks, the bus left out.
-    fn render_pad(params: &[(u32, f64)]) -> Vec<f32> {
+    /// Where `render_pad_of` sends its note-off: frame 2 560 (block 10).
+    const RENDER_PAD_OFF: usize = 2_560;
+
+    /// Pad 1 of `kit`, in `mode` with `params` set, hit at full velocity
+    /// in block 0 and, with `release`, released at `RENDER_PAD_OFF`: its
+    /// voice's left channel over `blocks` blocks, the bus left out.
+    fn render_pad_of(
+        kit: clap_test_host::TestPlugin,
+        mode: PadMode,
+        params: &[(u32, f64)],
+        release: bool,
+        blocks: usize,
+    ) -> Vec<f32> {
         use clap_test_host::TimedEvent::{Off, On};
-        let plugin = kit_with_noise();
-        voices_only(&plugin);
-        set_param(&plugin, ENVELOPE_ON_BASE_ID, 1.0);
+        voices_only(&kit);
+        set_param(&kit, MODE_BASE_ID, mode.value() as f64);
         for &(id, value) in params {
-            set_param(&plugin, id, value);
+            set_param(&kit, id, value);
         }
         let pad = FIRST_PAD_NOTE as i16;
         let mut out = Vec::new();
-        for block in 0..40 {
+        for block in 0..blocks {
             let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
             let events: &[_] = match block {
                 0 => &[On(0, pad, 1.0)],
-                10 => &[Off(0, pad)],
+                10 if release => &[Off(0, pad)],
                 _ => &[],
             };
-            plugin.process_timed(None, &mut l, &mut r, events);
+            kit.process_timed(None, &mut l, &mut r, events);
             out.extend_from_slice(&l);
         }
         out
     }
 
-    /// Attack, Decay and Sustain shape a one-shot hit: a 20 ms attack
+    /// `render_pad_of` on `kit_with_noise` in Envelope, released, over 40
+    /// blocks.
+    fn render_pad(params: &[(u32, f64)]) -> Vec<f32> {
+        render_pad_of(kit_with_noise(), PadMode::Envelope, params, true, 40)
+    }
+
+    /// Attack, Decay and Sustain shape a hit in Envelope: a 20 ms attack
     /// starts quiet, and a 10 ms decay to Sustain 0 leaves silence.
     #[test]
     fn attack_decay_and_sustain_shape_a_hit() {
@@ -2499,40 +2562,172 @@ mod handoff_tests {
         assert!(short[560..].iter().all(|&s| s == 0.0), "then nothing");
     }
 
-    /// With "Note-off stops sample" on, a Release fades the hit out over its
-    /// time instead of cutting it; as a one-shot the Release does nothing.
-    #[test]
-    fn release_fades_a_released_pad_and_leaves_a_one_shot_alone() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let release = (envelope_id(0, ENV_RELEASE), 20.0);
-        let stops = (CHOKE_ON_RELEASE_BASE_ID, 1.0);
-        let plain = render_pad(&[]);
-        let faded = render_pad(&[stops, release]);
-        let off = 2_560;
-        assert_eq!(faded[..off], plain[..off], "untouched before the note-off");
-        // Halfway through the 20 ms (960 frame) release: quieter, not silent.
-        let mid = peak(&faded, off + 400..off + 560) / peak(&plain, off + 400..off + 560);
-        assert!(mid > 0.3 && mid < 0.7, "half way down: {mid}");
-        assert!(faded[off + 961..].iter().all(|&s| s == 0.0), "silent after");
-
-        let one_shot = render_pad(&[release]);
-        assert_eq!(one_shot, plain, "a one-shot ignores the note-off");
+    /// The largest step between neighbouring samples of `out` over
+    /// `frames`: on a constant sample, how hard the gain moves.
+    fn largest_step(out: &[f32], frames: std::ops::Range<usize>) -> f32 {
+        out[frames]
+            .windows(2)
+            .fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
     }
 
-    /// The envelope and its switch round-trip through a saved state, and
-    /// version 3 and 4 states (before envelopes, before the switch) load
-    /// their params where they were and the rest at the defaults: the
-    /// switch off.
+    /// Run ignores an early note-off: the render with one is the render
+    /// without, bit for bit, and the sample sounds to its end.
     #[test]
-    fn envelopes_round_trip_and_an_older_state_gets_the_defaults() {
+    fn run_ignores_an_early_note_off() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let released = render_pad_of(kit_with_noise(), PadMode::Run, &[], true, 200);
+        let held = render_pad_of(kit_with_noise(), PadMode::Run, &[], false, 200);
+        assert_eq!(released, held);
+        assert!(
+            peak(&released, 47_000..48_000) > 0.01,
+            "to the sample's end"
+        );
+        assert!(
+            released[48_001..].iter().all(|&s| s == 0.0),
+            "and no further"
+        );
+    }
+
+    /// Gate plays the sample as Run does while the key is held, and on
+    /// note-off fades it out over 3 ms (144 frames at 48 kHz): silent after,
+    /// and on a full-scale constant sample no step between two samples
+    /// over 1/120 of full scale, where a cut would step by all of it.
+    #[test]
+    fn gate_stops_within_3_ms_of_note_off_without_a_click() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let off = RENDER_PAD_OFF;
+        let gate = render_pad_of(kit_with_noise(), PadMode::Gate, &[], true, 40);
+        let run = render_pad_of(kit_with_noise(), PadMode::Run, &[], true, 40);
+        assert_eq!(gate[..off], run[..off], "as Run while held");
+        assert!(
+            peak(&gate, off - 256..off) > 0.1,
+            "sounding at the note-off"
+        );
+        assert!(
+            gate[off + 145..].iter().all(|&s| s == 0.0),
+            "silent 3 ms on"
+        );
+
+        let dc = render_pad_of(kit_with_dc(), PadMode::Gate, &[], true, 40);
+        assert!(
+            (dc[off - 1] - 1.0).abs() < 1e-3,
+            "full scale: {}",
+            dc[off - 1]
+        );
+        let step = largest_step(&dc, off - 1..off + 146);
+        assert!(step < 1.0 / 120.0, "largest step {step}");
+    }
+
+    /// Envelope follows its own Release: 0 stops within the envelope's
+    /// 1 ms shortest stage without a hard cut (no step over 1/40 of full
+    /// scale), a long one keeps the hit sounding well into it and ends it
+    /// on time.
+    #[test]
+    fn envelope_release_0_stops_cleanly_and_a_long_one_rings() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let off = RENDER_PAD_OFF;
+        let instant = [(envelope_id(0, ENV_RELEASE), 0.0)];
+        let stopped = render_pad_of(kit_with_noise(), PadMode::Envelope, &instant, true, 40);
+        let run = render_pad_of(kit_with_noise(), PadMode::Run, &[], true, 40);
+        assert_eq!(stopped[..off], run[..off], "untouched before the note-off");
+        assert!(
+            stopped[off + 49..].iter().all(|&s| s == 0.0),
+            "silent 1 ms on"
+        );
+        let dc = render_pad_of(kit_with_dc(), PadMode::Envelope, &instant, true, 40);
+        let step = largest_step(&dc, off - 1..off + 50);
+        assert!(step < 1.0 / 40.0, "largest step {step}");
+
+        // A 500 ms (24 000 frame) linear release: half way down at 250 ms.
+        let long = [(envelope_id(0, ENV_RELEASE), 500.0)];
+        let dc = render_pad_of(kit_with_dc(), PadMode::Envelope, &long, true, 120);
+        let half = dc[off + 12_000];
+        assert!((half - 0.5).abs() < 0.01, "half way down: {half}");
+        assert!(dc[off + 23_000] > 0.0, "still sounding near the end");
+        assert!(dc[off + 24_001..].iter().all(|&s| s == 0.0), "silent after");
+    }
+
+    /// The default envelope is Gate's: Envelope at its defaults plays
+    /// exactly what Gate does.
+    #[test]
+    fn the_default_envelope_is_gates() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let gate = render_pad_of(kit_with_noise(), PadMode::Gate, &[], true, 20);
+        let envelope = render_pad_of(kit_with_noise(), PadMode::Envelope, &[], true, 20);
+        assert_eq!(gate, envelope);
+    }
+
+    /// A choke group still cuts a Gate or Envelope pad at once.
+    #[test]
+    fn a_choke_group_still_cuts_a_gated_pad() {
+        use clap_test_host::TimedEvent::On;
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        for mode in [PadMode::Gate, PadMode::Envelope] {
+            let kit = kit_with_noise();
+            voices_only(&kit);
+            set_param(&kit, MODE_BASE_ID, mode.value() as f64);
+            set_param(&kit, envelope_id(0, ENV_RELEASE), 500.0);
+            for pad in 0..2 {
+                set_param(&kit, pad * SLOTS_PER_PAD + SLOT_CHOKE_GROUP, 1.0);
+            }
+            let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+            let first = FIRST_PAD_NOTE as i16;
+            let events = [On(0, first, 1.0), On(100, first + 1, 1.0)];
+            kit.process_timed(None, &mut l, &mut r, &events);
+            assert!(peak(&l, 0..100) > 0.1, "{mode:?}: sounding");
+            // Pad 2 is empty, so all that could sound is pad 1.
+            assert!(l[100..].iter().all(|&s| s == 0.0), "{mode:?}: cut");
+        }
+    }
+
+    /// `reset` returns the pads to their start-up state: with a hit
+    /// releasing over a long Release when it comes, the kit renders after
+    /// it exactly as a fresh one does.
+    #[test]
+    fn reset_returns_the_pads_to_their_start_up_state() {
+        use clap_test_host::TimedEvent::{Off, On};
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let setup = |kit: &clap_test_host::TestPlugin| {
+            voices_only(kit);
+            set_param(kit, MODE_BASE_ID, 2.0);
+            set_param(kit, envelope_id(0, ENV_RELEASE), 800.0);
+        };
+        let pad = FIRST_PAD_NOTE as i16;
+        let render = |kit: &clap_test_host::TestPlugin| {
+            let mut out = Vec::new();
+            for block in 0..20 {
+                let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+                let events: &[_] = match block {
+                    0 => &[On(10, pad, 0.9)],
+                    4 => &[Off(50, pad)],
+                    _ => &[],
+                };
+                kit.process_timed(None, &mut l, &mut r, events);
+                out.extend_from_slice(&l);
+            }
+            out
+        };
+        let used = kit_with_noise();
+        setup(&used);
+        render(&used);
+        used.reset();
+        let fresh = kit_with_noise();
+        setup(&fresh);
+        assert_eq!(render(&used), render(&fresh));
+    }
+
+    /// The Mode and the envelope round-trip through a saved state.
+    #[test]
+    fn modes_and_envelopes_round_trip() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let plugin = Plugin::new();
         let shared = unsafe { super::Plugin::shared_of(plugin.ptr) };
-        shared.set_value(ENVELOPE_ON_BASE_ID + 3, 1.0);
-        shared.set_value(ENVELOPE_ON_BASE_ID + 15, 1.0);
+        shared.set_value(MODE_BASE_ID + 3, 2.0);
+        shared.set_value(MODE_BASE_ID + 15, 1.0);
         shared.set_value(envelope_id(3, ENV_DECAY), 250.0);
         shared.set_value(envelope_id(15, ENV_RELEASE_TENSION), -0.5);
         shared.set_value(SLOTS_PER_PAD + SLOT_VOLUME_DB, -9.0);
+        shared.set_value(TRANSIENTS_PARAM_ID, 85.0);
         let saved = plugin.save_state();
 
         let reloaded = Plugin::new();
@@ -2541,45 +2736,97 @@ mod handoff_tests {
         for id in 0..TOTAL_PARAM_COUNT {
             assert_eq!(loaded.value(id), shared.value(id), "param {id}");
         }
-        assert_eq!(loaded.value(ENVELOPE_ON_BASE_ID + 3), Some(1.0));
-        let defaults = new_instance(std::ptr::null());
-
-        // The same kit as a version 4 state: no switches.
-        let mut v4 = STATE_MAGIC.to_le_bytes().to_vec();
-        v4.extend_from_slice(&STATE_VERSION_WITHOUT_ENVELOPE_SWITCH.to_le_bytes());
-        for id in 0..PARAM_COUNT_WITHOUT_ENVELOPE_SWITCH {
-            v4.extend_from_slice(&shared.value(id).unwrap().to_le_bytes());
-        }
-        v4.extend_from_slice(&saved[8 + 8 * TOTAL_PARAM_COUNT as usize..]);
-        assert!(reloaded.state_load(&v4));
-        for id in 0..TOTAL_PARAM_COUNT {
-            let expected = if id < PARAM_COUNT_WITHOUT_ENVELOPE_SWITCH {
-                shared.value(id)
-            } else {
-                defaults.shared().value(id)
-            };
-            assert_eq!(loaded.value(id), expected, "param {id}");
-        }
-        assert_eq!(loaded.value(ENVELOPE_ON_BASE_ID + 3), Some(0.0), "off");
-
-        // The same kit as a version 3 state: no envelope params.
-        let mut v3 = STATE_MAGIC.to_le_bytes().to_vec();
-        v3.extend_from_slice(&STATE_VERSION_WITHOUT_ENVELOPES.to_le_bytes());
-        for id in 0..PARAM_COUNT_WITHOUT_ENVELOPES {
-            v3.extend_from_slice(&shared.value(id).unwrap().to_le_bytes());
-        }
-        v3.extend_from_slice(&saved[8 + 8 * TOTAL_PARAM_COUNT as usize..]);
-        assert!(reloaded.state_load(&v3));
-        for id in 0..TOTAL_PARAM_COUNT {
-            let expected = if id < PARAM_COUNT_WITHOUT_ENVELOPES {
-                shared.value(id)
-            } else {
-                defaults.shared().value(id)
-            };
-            assert_eq!(loaded.value(id), expected, "param {id}");
-        }
+        assert_eq!(loaded.value(MODE_BASE_ID + 3), Some(2.0));
     }
 
+    /// A version 6 state (two switches per pad, Transients after them)
+    /// loads its shared params where they were, Transients from its old
+    /// place, and each pad's Mode from its switches; a version 3 state
+    /// (before envelopes) gets the envelopes' and Transients' defaults.
+    #[test]
+    fn an_older_state_maps_its_switches_to_modes() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let source = Plugin::new();
+        let saved = source.save_state();
+        let tail = &saved[8 + 8 * TOTAL_PARAM_COUNT as usize..];
+        let defaults = new_instance(std::ptr::null());
+        let default_of = |id: u32| defaults.shared().value(id).unwrap();
+
+        let mut old: Vec<f64> = (0..OLD_TRANSIENTS_PARAM_ID + 1)
+            .map(|id| {
+                if id < TOTAL_PARAM_COUNT {
+                    default_of(id)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        old[(SLOTS_PER_PAD + SLOT_VOLUME_DB) as usize] = -9.0;
+        for pad in [3, 5] {
+            old[(OLD_NOTE_OFF_STOPS_BASE_ID + pad) as usize] = 1.0;
+        }
+        for pad in [3, 7] {
+            old[(OLD_ENVELOPE_SWITCH_BASE_ID + pad) as usize] = 1.0;
+        }
+        old[envelope_id(3, ENV_DECAY) as usize] = 250.0;
+        old[OLD_TRANSIENTS_PARAM_ID as usize] = 85.0;
+        let blob = |version: u32, count: u32| {
+            let mut blob = STATE_MAGIC.to_le_bytes().to_vec();
+            blob.extend_from_slice(&version.to_le_bytes());
+            for value in &old[..count as usize] {
+                blob.extend_from_slice(&value.to_le_bytes());
+            }
+            blob.extend_from_slice(tail);
+            blob
+        };
+
+        let loaded_plugin = Plugin::new();
+        let loaded = unsafe { super::Plugin::shared_of(loaded_plugin.ptr) };
+        assert!(loaded_plugin.state_load(&blob(6, OLD_TRANSIENTS_PARAM_ID + 1)));
+        let mode = |pad: u32| loaded.value(MODE_BASE_ID + pad).unwrap();
+        assert_eq!(mode(3), 2.0, "both switches: Envelope");
+        assert_eq!(mode(5), 1.0, "note-off stops alone: Gate");
+        assert_eq!(mode(7), 0.0, "the envelope alone: Run");
+        assert_eq!(mode(0), 0.0, "neither: Run");
+        assert_eq!(loaded.value(SLOTS_PER_PAD + SLOT_VOLUME_DB), Some(-9.0));
+        assert_eq!(loaded.value(envelope_id(3, ENV_DECAY)), Some(250.0));
+        assert_eq!(loaded.value(TRANSIENTS_PARAM_ID), Some(85.0));
+
+        assert!(loaded_plugin.state_load(&blob(3, ENVELOPE_BASE_ID)));
+        assert_eq!(mode(5), 1.0, "Gate");
+        assert_eq!(mode(3), 1.0, "no Envelope switch yet: Gate");
+        assert_eq!(loaded.value(SLOTS_PER_PAD + SLOT_VOLUME_DB), Some(-9.0));
+        for id in ENVELOPE_BASE_ID..TOTAL_PARAM_COUNT {
+            assert_eq!(loaded.value(id), Some(default_of(id)), "param {id}");
+        }
+        assert!(!loaded_plugin.state_load(&blob(8, 0)), "a future version");
+    }
+
+    /// The Mode reads and writes its names, and any value lands on a mode.
+    #[test]
+    fn mode_values_and_names() {
+        let id = MODE_BASE_ID + 4;
+        assert_eq!(Shared::value_to_text(id, 0.0).as_deref(), Some("Run"));
+        assert_eq!(Shared::value_to_text(id, 1.0).as_deref(), Some("Gate"));
+        assert_eq!(Shared::value_to_text(id, 2.0).as_deref(), Some("Envelope"));
+        assert_eq!(Shared::text_to_value(id, "gate"), Some(1.0));
+        assert_eq!(Shared::text_to_value(id, "Envelope"), Some(2.0));
+        assert_eq!(Shared::text_to_value(id, "2"), Some(2.0));
+        let spec = param_spec(id).unwrap();
+        assert_eq!((spec.min, spec.max, spec.default), (0.0, 2.0, 0.0));
+        let kit = new_instance(std::ptr::null());
+        let cases = [
+            (-3.0, 0.0),
+            (0.4, 0.0),
+            (1.6, 2.0),
+            (9.0, 2.0),
+            (f64::NAN, 0.0),
+        ];
+        for (value, want) in cases {
+            kit.shared().set_value(id, value);
+            assert_eq!(kit.shared().value(id), Some(want), "{value}");
+        }
+    }
     /// A Drum Kit whose first pad holds a kick-like hit: a 60 Hz sine
     /// with a noise click, decaying over 300 ms, installed by one
     /// `process`.
@@ -2762,37 +3009,6 @@ mod handoff_tests {
         let fresh = kit_with_kick();
         set_param(&fresh, TRANSIENTS_PARAM_ID, 90.0);
         assert_eq!(render_hits(&used, 60), render_hits(&fresh, 60));
-    }
-
-    /// Transients round-trips through a saved state, and a version 5 state
-    /// (before it) loads its params where they were and Transients
-    /// neutral.
-    #[test]
-    fn transients_round_trip_and_a_version_5_state_gets_neutral() {
-        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let plugin = Plugin::new();
-        let shared = unsafe { super::Plugin::shared_of(plugin.ptr) };
-        shared.set_value(TRANSIENTS_PARAM_ID, 85.0);
-        shared.set_value(ENVELOPE_ON_BASE_ID + 2, 1.0);
-        shared.set_value(WARMTH_PARAM_ID, 30.0);
-        let saved = plugin.save_state();
-
-        let reloaded = Plugin::new();
-        assert!(reloaded.state_load(&saved));
-        let loaded = unsafe { super::Plugin::shared_of(reloaded.ptr) };
-        assert_eq!(loaded.value(TRANSIENTS_PARAM_ID), Some(85.0));
-
-        let mut v5 = STATE_MAGIC.to_le_bytes().to_vec();
-        v5.extend_from_slice(&STATE_VERSION_WITHOUT_TRANSIENTS.to_le_bytes());
-        for id in 0..PARAM_COUNT_WITHOUT_TRANSIENTS {
-            v5.extend_from_slice(&shared.value(id).unwrap().to_le_bytes());
-        }
-        v5.extend_from_slice(&saved[8 + 8 * TOTAL_PARAM_COUNT as usize..]);
-        assert!(reloaded.state_load(&v5));
-        for id in 0..PARAM_COUNT_WITHOUT_TRANSIENTS {
-            assert_eq!(loaded.value(id), shared.value(id), "param {id}");
-        }
-        assert_eq!(loaded.value(TRANSIENTS_PARAM_ID), Some(NEUTRAL_TRANSIENTS));
     }
 
     /// A hand-run measurement: what the neutral stage does to a kick's
