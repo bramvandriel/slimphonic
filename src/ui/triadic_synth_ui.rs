@@ -109,6 +109,11 @@ const SCOPE_BAR_GAP: f32 = 3.0;
 const MIN_BLOCK_SIDE: f32 = 48.0;
 /// How often an animated display asks for a frame: about 30 fps.
 const SCOPE_FRAME: std::time::Duration = std::time::Duration::from_millis(33);
+/// The same while the audio engine is busy (`audio_load::is_busy`, the CPU
+/// light at 70 % until it falls under 50 %): 10 fps, since an editor's
+/// repaints are the whole app's. The trace keeps its speed (it advances by
+/// wall time), only in coarser steps.
+const SCOPE_FRAME_BUSY: std::time::Duration = std::time::Duration::from_millis(100);
 /// Salts for the invisible measurement passes, so their widget ids never
 /// collide with the real draws of the same content.
 const WIDTH_PROBE_SALT: usize = 0x8542_79C1;
@@ -558,8 +563,13 @@ fn osc_display_block(
                 paint_phosphor_xy(&painter, rects.screen, &scope.ring, scope.gain, accent);
             });
             if focused {
+                let frame = if super::audio_load::is_busy(ui.ctx()) {
+                    SCOPE_FRAME_BUSY
+                } else {
+                    SCOPE_FRAME
+                };
                 ui.ctx()
-                    .request_repaint_after(repaint_delay_for(SCOPE_FRAME, predicted_dt));
+                    .request_repaint_after(repaint_delay_for(frame, predicted_dt));
             }
         }
     }

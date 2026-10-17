@@ -541,6 +541,55 @@ fn the_scope_animates_only_while_the_editor_has_focus() {
     );
 }
 
+/// While the audio engine is busy (the CPU light at 70 % and over) the
+/// scope asks for frames at 10 fps, not 30, and keeps doing so until the
+/// load falls under 50 %; each slower frame still advances the trace by
+/// the time that passed, so it keeps its speed.
+#[test]
+fn the_scope_drops_to_ten_fps_while_the_audio_engine_is_busy() {
+    use crate::ui::audio_load;
+    let mut h = Harness::new();
+    h.control("Osc 1 Waveform").value.set(5.0 + 3.0); // Lorenz
+    let delay = |out: &egui::FullOutput| out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    let is_fast = |d: std::time::Duration| d <= SCOPE_FRAME * 2;
+    let is_slow = |d: std::time::Duration| d >= SCOPE_FRAME_BUSY && d < SCOPE_FRAME_BUSY * 2;
+    let made = |h: &Harness| {
+        let cell = h.scope_cell(1);
+        let guard = cell.lock().unwrap();
+        guard.as_ref().map_or(0, ChaosScope::points_made)
+    };
+    let out = h.frame(vec![]);
+    assert!(is_fast(delay(&out)), "calm: {:?}", delay(&out));
+
+    // The light publishes before the panel draws, as in the app.
+    for (load, slow) in [
+        (95.0, true),
+        (60.0, true),
+        (51.0, true),
+        (45.0, false),
+        (69.0, false),
+    ] {
+        audio_load::publish(&h.ctx, load);
+        let out = h.frame(vec![]);
+        let d = delay(&out);
+        assert_eq!(is_slow(d), slow, "{load} %: {d:?}");
+        assert_eq!(is_fast(d), !slow, "{load} %: {d:?}");
+    }
+
+    // A 10 fps frame advances the trace by its 0.1 s, not a capped step.
+    audio_load::publish(&h.ctx, 95.0);
+    h.frame(vec![]);
+    let before = made(&h);
+    h.time += 0.1 - FRAME_SECS; // `frame` adds the rest
+    h.frame(vec![]);
+    let per_tenth = 0.1 * scope::CYCLES_PER_SECOND * 48_000.0 / scope::REFERENCE_HZ / 3.0;
+    let step = (made(&h) - before) as f64;
+    assert!(
+        (step - per_tenth).abs() <= 1.0,
+        "{step} points, a tenth of a second {per_tenth:.1}"
+    );
+}
+
 /// The panes' shared sizes are measured on the panel's first frame and
 /// never again, and a fresh measurement in a smaller window with other
 /// values (chaos waveforms, a unison stack, FM, the wheel) gives the same

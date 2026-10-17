@@ -749,6 +749,7 @@ impl SlimphonicApp {
             .map(|a| a.take_cpu_load_peak_percent())
             .unwrap_or(0.0);
         let held_cpu_load = self.cpu_load_peak_hold.update(cpu_load, cpu_dt);
+        super::audio_load::publish(ui.ctx(), held_cpu_load);
         let cpu_fill = name_color::cpu_load_color(held_cpu_load / 100.0);
         let cpu_overloaded = held_cpu_load >= 100.0;
 

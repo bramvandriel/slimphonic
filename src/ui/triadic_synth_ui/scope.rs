@@ -28,8 +28,10 @@ pub(super) const CYCLES_PER_SECOND: f64 = 3.0;
 /// The phosphor's length: about four cycles.
 pub(super) const RING_POINTS: usize = 288;
 /// The longest step one draw advances: after a pause (the window hidden,
-/// or frames slow) the trace resumes instead of racing to catch up.
-pub(super) const MAX_STEP_SECS: f64 = 0.1;
+/// or frames slow) the trace resumes instead of racing to catch up. Above
+/// the 10 fps frame a busy audio engine asks for (about 0.12 s with the
+/// frame's own time), so the trace keeps its speed then.
+pub(super) const MAX_STEP_SECS: f64 = 0.15;
 /// A fresh generator runs this long before its first points are kept,
 /// so its AGC has settled and the trace starts whole.
 const WARM_UP_SAMPLES: usize = 4_800;
