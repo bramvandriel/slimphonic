@@ -304,11 +304,11 @@ fn apply_preset(shape: &ShapeControls, preset: &ShapePreset) {
 
 /// One Rate period of the level curve over that cycle's audio: the
 /// output light grey in front of a dark grey backdrop, which is the
-/// sidechain signal when Audio mode detects off one and the input
-/// otherwise. The audio is drawn like a scope: left to right as the
-/// cycle plays, each column overwritten when the next cycle (a new beat
-/// in Sync mode, a new detected transient in Audio mode) reaches it. The
-/// curve on top is the
+/// sidechain signal whenever one is connected, in either trigger mode
+/// (`CycleWaveform::backdrop`), and the input otherwise. The audio is
+/// drawn like a scope: left to right as the cycle plays, each column
+/// overwritten when the next cycle (a new beat in Sync mode, a new
+/// detected transient in Audio mode) reaches it. The curve on top is the
 /// shape editor (`draw_shape_editor`).
 fn draw_cycle_view(
     ui: &mut egui::Ui,
@@ -331,16 +331,10 @@ fn draw_cycle_view(
         let buckets = (plot.width().round() as usize).max(1);
         let slice = tap.read_since(wave.last_stamp(), effects::SPECTRUM_RING_CAPACITY);
         wave.advance(buckets, &slice, reading);
-        let audio_mode = find(c, "Trigger Mode").is_some_and(|m| m.value.get() >= 0.5);
-        let backdrop = if audio_mode && tap.sidechain_connected() {
-            &wave.sidechain[..]
-        } else {
-            &wave.pre[..]
-        };
         waveform_peaks_ui(
             ui,
             plot,
-            backdrop,
+            wave.backdrop(tap.sidechain_connected()),
             name_color::lighten_toward_white(visuals.panel_fill, BACKDROP_LIGHTEN),
         );
         waveform_peaks_ui(
@@ -439,6 +433,17 @@ struct CycleWaveform {
 }
 
 impl CycleWaveform {
+    /// What the cycle view draws behind the output: the sidechain whenever
+    /// one is connected, whichever trigger mode (in Sync mode it shows the
+    /// kick the duck is lined up with), else the input.
+    fn backdrop(&self, sidechain_connected: bool) -> &[(f32, f32)] {
+        if sidechain_connected {
+            &self.sidechain
+        } else {
+            &self.pre
+        }
+    }
+
     /// The stamp to read the tap's new frames after.
     fn last_stamp(&self) -> u64 {
         self.last_stamp
@@ -1233,5 +1238,87 @@ mod probe_vs_plugin_tests {
             "Slim Wummsgeber",
             &super::probe_controls(),
         );
+    }
+}
+
+#[cfg(test)]
+mod backdrop_tests {
+    use super::*;
+
+    const FRAMES: usize = 256;
+
+    /// A slot with a sidechain tap that has had one block: the input at
+    /// 0.1, the sidechain (when `connected`) at 0.8, the output at 0.3,
+    /// published with the envelope halfway through a 1000-frame cycle.
+    fn fed_slot(connected: bool) -> Arc<effects::EffectSlot> {
+        let tap = effects::SpectrumTap::with_sidechain();
+        let slot = effects::EffectSlot::new(
+            "Wummsgeber".to_string(),
+            crate::plugin_source::PluginSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            probe_controls(),
+            Box::new(effects::NoopEffect),
+            Some(tap.clone()),
+        );
+        let block = |value: f32| vec![value; FRAMES * 2];
+        tap.capture_pre(&block(0.1), 2);
+        let sidechain = block(0.8);
+        tap.capture_sidechain(connected.then_some(&sidechain[..]), FRAMES, 2);
+        tap.push_post(&block(0.3), 2);
+        slot.readouts.set_envelope_phase(Some((0.5, 1000.0)));
+        slot.readouts.publish_envelope_stamp(tap.frames_pushed());
+        slot
+    }
+
+    /// The tallest bar the cycle view paints in `color`, as a share of
+    /// the plot's half height.
+    fn tallest_in(slot: &Arc<effects::EffectSlot>, color: egui::Color32) -> f32 {
+        let ctx = crate::fonts::context();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_cycle_view(ui, &slot.controls, slot, 0, 400.0);
+            });
+        });
+        let half_height = (CYCLE_VIEW_HEIGHT - 2.0 * PLOT_INSET) * 0.5 - 1.0;
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == color => Some(r.rect.height()),
+                _ => None,
+            })
+            .fold(0.0, f32::max)
+            / half_height
+    }
+
+    fn backdrop_color() -> egui::Color32 {
+        let visuals = crate::fonts::context().style().visuals.clone();
+        name_color::lighten_toward_white(visuals.panel_fill, BACKDROP_LIGHTEN)
+    }
+
+    /// In Sync mode (the default), a connected sidechain is drawn behind
+    /// the output in the darker colour; without one, the input is.
+    #[test]
+    fn a_connected_sidechain_is_the_backdrop_in_sync_mode() {
+        let sync = fed_slot(true);
+        let mode = find(&sync.controls, "Trigger Mode").expect("Trigger Mode");
+        assert!(mode.value.get() < 0.5, "Sync");
+        let tallest = tallest_in(&sync, backdrop_color());
+        assert!((tallest - 0.8).abs() < 0.02, "the sidechain: {tallest}");
+        let unrouted = tallest_in(&fed_slot(false), backdrop_color());
+        assert!((unrouted - 0.1).abs() < 0.02, "the input: {unrouted}");
+    }
+
+    /// The choice itself never asks the trigger mode.
+    #[test]
+    fn the_backdrop_is_the_sidechain_whenever_connected() {
+        let wave = CycleWaveform {
+            pre: vec![(-0.1, 0.1)],
+            sidechain: vec![(-0.8, 0.8)],
+            ..Default::default()
+        };
+        assert_eq!(wave.backdrop(true), &[(-0.8, 0.8)]);
+        assert_eq!(wave.backdrop(false), &[(-0.1, 0.1)]);
     }
 }

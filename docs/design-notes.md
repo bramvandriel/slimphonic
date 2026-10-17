@@ -134,9 +134,10 @@ Letters are chronological. **Done** (`plans/done/`):
   Ten curated shapes (`wummsgeber_core::PRESETS`, the first the default)
   sit on a thumbnail strip above it, and one Mix knob (0 to -40 dB,
   stored as a positive amount) sets how deep level 0 ducks. In Audio
-  mode a played-out cycle holds unity until the next hit, and the cycle
-  view draws the sidechain behind the output (`SpectrumTap::
-  with_sidechain`). Deferred: multiband. Since 2026-10-17 the level curve,
+  mode a played-out cycle holds unity until the next hit. The cycle view
+  draws the sidechain behind the output, darker, whenever one is
+  connected, in either mode (`SpectrumTap::with_sidechain`; Audio mode
+  only until 2026-10-17), else the input. Deferred: multiband. Since 2026-10-17 the level curve,
   one cycle with Mix applied, is also its effect slot's mini curve
   (`plugins/slimphonic_wummsgeber/src/mini_curve.rs`): a static
   `clap.mini-curve-display/3` time series (the draft has no kind for a
