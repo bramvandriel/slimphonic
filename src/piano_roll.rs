@@ -1303,13 +1303,6 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 let delta = cur - press;
                 // Alt disables snapping for the drag, read every frame.
                 let effective_snap = *snap_enabled && !ui.input(|i| i.modifiers.alt);
-                let snap_or_raw = |beat: f32| {
-                    if effective_snap {
-                        snap(beat, SnapGrid::new(*grid_division, meter))
-                    } else {
-                        beat
-                    }
-                };
                 match state {
                     DragState::Resize {
                         notes: resize_notes,
@@ -1351,13 +1344,24 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
 
                             let delta_beats = delta.x / grid_rect.width() * view.visible_beats();
                             let delta_rows = (delta.y / ROW_H).round() as i32;
+                            let starts = if move_x {
+                                let originals: Vec<(u64, f32)> =
+                                    move_set.iter().map(|(id, s, _)| (*id, *s)).collect();
+                                move_starts(
+                                    &originals,
+                                    delta_beats,
+                                    SnapGrid::new(*grid_division, meter),
+                                    effective_snap,
+                                )
+                            } else {
+                                Vec::new()
+                            };
                             for (id, orig_start, orig_note) in &move_set {
                                 if let Some(n) = notes.iter_mut().find(|n| n.id == *id) {
-                                    n.start_beat = if move_x {
-                                        snap_or_raw((*orig_start + delta_beats).max(0.0))
-                                    } else {
-                                        *orig_start
-                                    };
+                                    n.start_beat = starts
+                                        .iter()
+                                        .find(|(sid, _)| sid == id)
+                                        .map_or(*orig_start, |(_, s)| *s);
                                     n.note = if move_y {
                                         (*orig_note as i32 - delta_rows)
                                             .clamp(LOW_NOTE as i32, HIGH_NOTE as i32)

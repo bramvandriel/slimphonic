@@ -12,6 +12,44 @@ pub(super) fn snap(beat: f32, grid: SnapGrid) -> f32 {
     span_edit::snap(beat, grid, true).max(0.0)
 }
 
+/// New starts for notes being moved by `delta_beats` from their original
+/// `(id, start)`. One note snaps its own start to the grid. A group moves
+/// by one shared delta snapped to whole grid steps (from 0, so bar lines
+/// count too), so notes off the grid stay off it by the same offset and
+/// keep their formation. The delta stops where the earliest note reaches
+/// clip start. `snap_enabled` false: the raw delta.
+pub(super) fn move_starts(
+    originals: &[(u64, f32)],
+    delta_beats: f32,
+    grid: SnapGrid,
+    snap_enabled: bool,
+) -> Vec<(u64, f32)> {
+    if let [(id, start)] = originals {
+        let target = (*start + delta_beats).max(0.0);
+        let target = if snap_enabled {
+            snap(target, grid)
+        } else {
+            target
+        };
+        return vec![(*id, target)];
+    }
+    let delta = if snap_enabled {
+        span_edit::snap(delta_beats, grid, true)
+    } else {
+        delta_beats
+    };
+    let earliest = originals
+        .iter()
+        .map(|(_, s)| *s)
+        .fold(f32::INFINITY, f32::min);
+    let delta = if earliest.is_finite() {
+        delta.max(-earliest)
+    } else {
+        delta
+    };
+    originals.iter().map(|(id, s)| (*id, *s + delta)).collect()
+}
+
 /// Pure resize math for a note's left edge: the start moves, the end
 /// stays fixed. Floored at one grid division (or the nearer snap point,
 /// `span_edit::min_length_to`) while snapped, else at
@@ -376,6 +414,47 @@ pub(super) mod tests {
         // Snapping off, the end follows the pointer.
         let out = resize_selection_result(&notes, 1, ResizeEdge::Right, 0.53, g(4), false);
         assert!((out[0].2 - 1.53).abs() < 1e-6);
+    }
+
+    /// Starts on a 1/32 offset moved with a 1/4 grid keep every pairwise
+    /// distance and move by a multiple of 1/4; Alt moves freely; a lone
+    /// note lands on the grid; undo is the originals.
+    #[test]
+    fn a_group_moves_by_a_grid_delta_and_keeps_its_formation() {
+        let orig = [(1, 1.03125), (2, 1.5), (3, 2.28125)];
+        for raw in [0.4_f32, 0.9, 1.3, -0.6, 3.77] {
+            let out = move_starts(&orig, raw, g(1), true);
+            let d = out[0].1 - orig[0].1;
+            assert!((d / 1.0 - (d / 1.0).round()).abs() < 1e-5, "step {d}");
+            for i in 0..3 {
+                for j in 0..3 {
+                    let before = orig[i].1 - orig[j].1;
+                    let after = out[i].1 - out[j].1;
+                    assert!((before - after).abs() < 1e-5);
+                }
+            }
+        }
+        let g4 = move_starts(&orig, 0.4, g(4), true);
+        assert!(((g4[0].1 - orig[0].1) * 4.0).fract().abs() < 1e-5);
+        let free = move_starts(&orig, 0.43, g(4), false);
+        assert!((free[1].1 - 1.93).abs() < 1e-5);
+        assert!((free[0].1 - orig[0].1 - 0.43).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_group_stops_at_clip_start_without_changing_formation() {
+        let orig = [(1, 0.25), (2, 1.03125)];
+        let out = move_starts(&orig, -5.0, g(4), true);
+        assert_eq!(out[0].1, 0.0);
+        assert!((out[1].1 - 0.78125).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_lone_note_still_snaps_its_own_start() {
+        let out = move_starts(&[(1, 1.03125)], 0.4, g(4), true);
+        assert_eq!(out[0].1, 1.5);
+        let free = move_starts(&[(1, 1.03125)], 0.4, g(4), false);
+        assert!((free[0].1 - 1.43125).abs() < 1e-6);
     }
 
     pub(in crate::piano_roll) fn note(id: u64, note: u8, start: f32, len: f32) -> MidiNote {
