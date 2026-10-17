@@ -64,9 +64,12 @@ Preset management"). The design, from its record (plan A and later):
   48 kHz, slowed to 3 cycles a second, every third sample into a
   288-point phosphor ring (about four cycles) drawn as segments that fade
   with age; it advances only while drawn in the focused editor window (by
-  wall time, at most 0.1 s a step) and asks for frames at about 30 fps
+  wall time, at most 0.15 s a step) and asks for frames at about 30 fps
   only then (Bram: an editor is an immediate viewport, so its repaints
-  are the whole app's); unfocused it holds its last frame. The panes'
+  are the whole app's), 10 fps while the audio engine is busy (the CPU
+  light's reading from 70 % until it falls under 50 %, `ui/audio_load.rs`,
+  which the light publishes each frame); unfocused it holds its last
+  frame. The panes'
   shared sizes are measured once per panel (`panel_layout`). A basic waveform
   is one still cycle with its skew, Noise a still stretch with its slope
   (the bar reads "Slope" for Noise: white, pink at 50 %, brown at 100 %,
@@ -121,17 +124,18 @@ Preset management"). The design, from its record (plan A and later):
   block; bit-identical to before. `bench_triadic_synth_voices` prices 16
   voices from C3 and C6 (and note-on bursts) against a baseline: the
   heaviest basic patch (Osc 3 unison 7 fed by stacked FM, all skewed)
-  is about 36 % of a 256-frame block in power-saver. Voices (review
+  is about 36 % of a 256-frame block in power-saver (33 % balanced). Voices (review
   T4, Bram: a Voices param, no per-voice cost budget): a "Voices" param
-  (1-16, default 16, the panel's "max voices" knob under the LFO) caps
+  (1-16, default 8 since the 2026-10-17 speed pass, the factory presets
+  keeping their own; the panel's "max voices" knob under the LFO) caps
   how many sound; a note past it steals the quietest released voice,
   else the oldest held one, and the stolen voice fades out over 3 ms
   (`STEAL_FADE_SECS`) in its own slot (32 slots for 16 voices) while
   the new note starts on its frame, so a steal never clicks; lowering
   Voices fades the excess out the same way. A key struck again while
   its note is held fades that note (one held voice per key; note-off is
-  by key), a released one rings on. `clap.voice-info` reports Voices of
-  16 and calls `changed` from `on_main_thread` when it moves.
+  by key), a released one rings on. `clap.voice-info` reports Voices out
+  of 16 and calls `changed` from `on_main_thread` when it moves.
   Glide and Voice Mode (2026-10-17, `plans/20261017.TriadicGlide.md`,
   Bram: two controls, as nearly every synth has them, rather than a glide
   that forces one voice): Glide (0-2 s, the ADSR-time taper, off below
@@ -167,3 +171,44 @@ Preset management"). The design, from its record (plan A and later):
   Bram owns the presets and tunes them by ear: the generator only adds new
   ones (a file that exists is kept) and, in its migration mode
   (`add_missing_params_to_triadic_presets`), params missing from a file.
+  Speed pass (2026-10-17, Bram's list): a section that does nothing runs
+  no code, bit for bit as before (`ab_triadic_synth`, 0 differing samples
+  in all 38 scenarios, three of which switch Levels, Amounts, LFO depths
+  and Filter Type on and off under held notes). A basic oscillator nobody
+  hears or reads (`BlockSettings::basic_runs`: Level 0 and the next one
+  not reading its signal) only moves its phases on, its stack copies'
+  too (`Voice::skip_basic_osc`, `ModChain::skip_stacked`), so it comes
+  back where it would have been; Noise with a slope keeps filter state
+  and always runs (`Shape::keeps_state`). A route at Amount 0 runs no
+  modulation code (`mod_active`: FM adds 0, AM scales by exactly 1); RM
+  at 0 silences its target, which then runs nothing. Unison 1 takes a
+  single-voice path. All three LFO depths at 0 (or no voice sounding):
+  only the LFO's phase moves, no sine, no tremolo. A voice not on a comb
+  keeps the comb mix fade's clock without its offset. Filter Off already
+  ran nothing, and a chaos generator only runs while heard or modulating
+  (it keeps running under a route at Amount 0: its state would otherwise
+  jump when the mod wheel brings the route in). `bench_triadic_synth_
+  voices` (balanced, 16 voices pinned, µs per 256-frame block, against
+  the build before, interleaved): default saw 104 against 172, a "sections
+  off" patch (Osc 2 and a 7-voice Osc 3 at Level 0, FM routes at 0, LFO at
+  depth 0, filter Off) 146 against 1005, saw + LFO + LP 202 against 278,
+  the combs 1.2x, Lorenz 1+2 509 against 536, the heaviest patch (Osc 3
+  unison 7 fed FM 1>2>3, all skewed: everything heard) 1778 against 1768,
+  unchanged. Tried and dropped, measured no faster (or slower): an inline
+  exact `ceil` in the flows' and Duffing's substep count (libm's is a call
+  on baseline x86-64; Lorenz went 1.05x to 0.96x), caching `f0/fs` in the
+  generators, caching the skew's per-split divisions. Not built, with
+  numbers: two voices' generators in lockstep as f64x2 (running two
+  generators interleaved gains 1-3 %, so the code is throughput-bound,
+  not latency-bound; the Lorenz integrator core is 10 of its 48 ns a
+  sample and 5.8 ns a lane as f64x2, so at most about 8 % of a chaos
+  voice, while lanes need masks for differing substep counts, the
+  Freedom blend's `ln`/`exp`, Duffing's `sin_cos` and escapes, and the
+  synth renders a voice at a time); voices on `clap.thread-pool`
+  (`thread_pool.rs`'s `bench_thread_pool_coordination`: 13-15 µs a job
+  to wake the parked workers, 37 worst, paid per rendered sub-block, so
+  it only pays above about 3 µs a voice, and the heaviest patch would go
+  from about 1780 to 450-940 µs, worst cases twice the median; but the
+  audio thread then waits on other threads finishing their tasks, and
+  each voice would need its own output buffer summed in voice order to
+  stay bit for bit: not done, for Bram to decide).

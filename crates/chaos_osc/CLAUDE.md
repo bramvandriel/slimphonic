@@ -55,7 +55,13 @@
   2.6 dB above white's, brown's 9), about 1.3 skewed saws' CPU (nothing
   at m = 0). It needs a `NoiseState` per stream, so an oscillator's block
   settings are a `Shape` (skew plus slope), the one code the synth and
-  the panel's noise display both play. The crate's top doc comment is
+  the panel's noise display both play; `Shape::keeps_state` says whether a
+  waveform's samples change that state (Noise with a slope only), so a
+  caller may skip drawing anything else and lose nothing. CPU (2026-10-17
+  speed pass, the Triadic CLAUDE.md has the numbers): `f64` throughout,
+  one out-of-line `AnyChaos::next` call per sample; an inline `ceil`,
+  cached `f0/fs` and cached skew divisions measured no faster, and two
+  generators in f64x2 lockstep would save at most about 8 %. The crate's top doc comment is
   the one place for each generator's equations, tuning, Freedom law (with
   numbers), level, starts, step sizes and escape guards. In short: the
   flows (Rössler, Lorenz) are tuned by phase-time integration (the

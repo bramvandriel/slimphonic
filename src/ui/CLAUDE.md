@@ -236,7 +236,10 @@ draws the audio tap's pre/post peaks over two seconds and the plugin's own
 applied gain from the gain-trace ring on `PluginReadouts`, 256 blocks of one
 packed atomic each), `triadic_synth_ui.rs` (with `triadic_synth_ui/scope.rs`: what
 an oscillator's display shows, a basic waveform's or Noise's still
-`StaticTrace` and the live `ChaosScope`), `wummsgeber_ui.rs` — each dispatched by plugin
+`StaticTrace` and the live `ChaosScope`, which drops from 30 to 10 fps while
+`audio_load::is_busy`: the CPU light's reading, published by the light each
+frame into the context's memory, busy from 70 % until under 50 %),
+`wummsgeber_ui.rs` — each dispatched by plugin
 id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
 and `effects_ui::BundledInstrumentKind` (a hosted third-party plugin,
 or `slimphonic_portable_gain`, falls back to a generic slider panel
