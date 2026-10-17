@@ -23,3 +23,16 @@ cell, any length) with `ui/widgets/note_selector.rs`'s two-box note picker
 `project.rs`'s `GeneratorData` is the hand-mapped schema (rates, modes
 and phase as strings, steps as 16-character strings), validated into
 `LoadWarnings`.
+
+## Map
+
+| File | Owns |
+|---|---|
+| `midi_generator.rs` | The generator primitive: `Generator`, kinds, `Phase`, edits; rendering as a pure function of parameters and bar length. |
+| `midi_generator/schrittmacher.rs` | Schrittmacher: 8 rows of up to 16 steps, own rate and length per row, solo/mute law, row operations. |
+| `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind and what every kind's panel shares. Also in `src/ui/CLAUDE.md`. |
+| `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight rows. Also in `src/ui/CLAUDE.md`. |
+| `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/ui/CLAUDE.md`. |
+| `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/ui/CLAUDE.md`. |
+| `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells with click, right-click and drag editing. Also in `src/ui/CLAUDE.md`. |
+

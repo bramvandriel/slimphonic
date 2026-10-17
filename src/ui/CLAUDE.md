@@ -5,6 +5,98 @@ agreed ones (also listed in the root `CLAUDE.md`). The second half holds
 the egui lessons from `StyleGuideAndTips.md`, under their old numbers:
 read them before building or fixing a panel.
 
+## Map
+
+Paths are relative to `src/`.
+
+### Regions and panels
+
+| File | Owns |
+|---|---|
+| `ui/audio_input_ui.rs` | The Recording track's input dialog: source and channel picking, arm mode. |
+| `ui/audio_load.rs` | Engine busy/calm state from the CPU light's load, published per frame so scopes can ease off. |
+| `ui/automation_targets_ui.rs` | The Automation track's targets dialog: an Element > Plugin > Parameter tree and the current targets. |
+| `ui/automation_ui.rs` | The automation clip editor window: ruler, fixed 0..100% grid, point and line editing. |
+| `ui/compressor_ui.rs` | Slim Compressor's dedicated editor panel. |
+| `ui/delay_ui.rs` | The Delay's dedicated editor panel (Time, Feedback, Filter, Character, Output). |
+| `ui/drumkit_ui.rs` | The Drum Kit's editor panel: a 4x4 pad grid coloured by choke group. |
+| `ui/effects_ui.rs` | The Filters & Effects pane, the effect-chain widget and the instrument/effect plugin wrapper windows. |
+| `ui/file_browser.rs` | The Browser: Samples, Instruments, Effects, Clips tabs, directory state and plugin-discovery helpers. |
+| `ui/gate_ui.rs` | The Gate's editor panel: 12 params around the transfer-curve graph and meters. |
+| `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind, `GeneratorPanelCtx`, edits returned. Also in `src/midi_generator/CLAUDE.md`. |
+| `ui/icons.rs` | The app's icon glyphs, named once, each checked to draw under the app's fonts. |
+| `ui/limiter_ui.rs` | The Limiter's editor panel, with LUFS metering. |
+| `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`). |
+| `ui/luthier_ui.rs` | Slim Luthier's dedicated panel: walnut and brass variant of the Triadic Synth vocabulary. |
+| `ui/mixer.rs` | The Mixer: one strip per track plus Master, pan/volume knobs, routing endpoints and rope cables. |
+| `ui/mod.rs` | The `ui` module root: declares each panel's submodule. |
+| `ui/panel_probe.rs` | What bundled panels measure themselves with: synthetic control lists, throwaway effect slots, headless sizing. |
+| `ui/parametric_eq_ui.rs` | The Parametric EQ's panel: response graph with a draggable token per band, readout, Output Gain. |
+| `ui/plugin_facts.rs` | The wrapper window's facts line (format, version, licence), resolved from scan and catalogue. |
+| `ui/preset_ui.rs` | The preset bar (Init/Load/Save) and its dialogs, shared by every instrument panel with presets. |
+| `ui/recorder_ui.rs` | The Recorder's editor panel: state controls and a waveform view of the take. |
+| `ui/reverb_ui.rs` | The Reverb's editor panel: Space, Character and Output panes. |
+| `ui/sampler_ui.rs` | The Sampler's editor panel: AHDSR cluster, waveform view with loop markers, envelope overlay. |
+| `ui/saturation_ui.rs` | The Saturation's panel: Character pills, curve view, custom curve. |
+| `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight step rows. Also in `src/midi_generator/CLAUDE.md`. |
+| `ui/timeline.rs` | The timeline cluster shared by lanes and piano roll: `TimelineView`, zoom, pan, ruler, playhead. |
+| `ui/top_bar.rs` | The Top menu (transport, tempo, signature, grid, buffer, MIDI port), the Status bar and the New/Open folder picker. |
+| `ui/tracks.rs` | The Tracks pane: track list, ruler, shared timeline, placed-clip drag and resize. |
+| `ui/transient_shaper_ui.rs` | Slim Transient Shaper's panel: scrolling scope, then Detect, Shape and Out panes. |
+| `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. |
+| `ui/web_inspector.rs` | The Web catalogue inspector: one entry's details in its own OS window. |
+| `ui/web_tab.rs` | The Browser's Web tab: catalogue rows with install state, acting only through `WebCatalog` mutators. |
+| `ui/window_placement.rs` | Where an editor window opens: the one placement rule (`window_top_left`, `clamp_on_screen`). |
+| `ui/wummsgeber_ui.rs` | The Wummsgeber's panel: preset thumbnails strip and the editable cycle view. |
+| `fonts.rs` | The app's fonts (DejaVu Sans Condensed, Mono) and text-style sizes; the headless measuring context. |
+| `name_color.rs` | A stable colour derived from a name (`color_for_name`), and the swatch grid. |
+| `piano_roll.rs` | The piano roll editor windows: toolbar, note grid, lower lane, loop ruler, shortcuts help. |
+| `theme.rs` | The colour palette from `config/palette.json` and the two `egui::Visuals` (DAW, plugin). |
+| `track_layout.rs` | Track heights and the once-per-frame layout pass that places every row. |
+
+### Widgets
+
+| File | Owns |
+|---|---|
+| `ui/widgets/buttons.rs` | Small shared controls: the drag ghost, undo/redo buttons, DAW toggle button. |
+| `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, combo, checkbox. |
+| `ui/widgets/dynamics.rs` | The transfer-curve graph, gain-reduction meter and waveform overlay of Gate, Compressor, Limiter. |
+| `ui/widgets/inline_rename.rs` | `InlineRename`: the one in-place rename field every renamable thing uses. |
+| `ui/widgets/knob.rs` | The hand-drawn knob: drag, scroll and double-click-to-type editing; `KnobSize`, `KnobFormat`, AHDSR cluster. |
+| `ui/widgets/mini_curve.rs` | A plugin's mini curve display as a strip across an effect slot. |
+| `ui/widgets/mod.rs` | The widgets module root: re-exports the cross-panel widgets. |
+| `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/midi_generator/CLAUDE.md`. |
+| `ui/widgets/panes.rs` | Panes, pane headings, pill buttons and rows, label-knob rows, the neutral checkbox. |
+| `ui/widgets/param_curve.rs` | A free-drawn curve stored as plugin params (point count plus time/value/tension per slot). |
+| `ui/widgets/pill_scrollbar.rs` | A scrollbar bound to one plugin param: a pill in a dark gutter, stepped or continuous. |
+| `ui/widgets/popups.rs` | Picker and dialog popups, and the computer-keyboard root/scale picker. |
+| `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells: click cycles, right-click clears, drag sets velocity. Also in `src/midi_generator/CLAUDE.md`. |
+| `ui/widgets/tabs.rs` | The notebook tab strip: tabs open at the bottom on one baseline. |
+| `ui/widgets/waveform.rs` | The waveform view (peaks, markers, regions, tempo grid) shared by Sampler and Recorder, plus the envelope overlay. |
+| `ui/widgets/xy_scope.rs` | A small oscilloscope screen: XY phosphor trace from a ring (`PhosphorRing`) and a line trace. |
+
+### Submodules and tests
+
+| File | Owns |
+|---|---|
+| `piano_roll/edit_ops.rs` | The piano roll's pure note operations (quantize, glue, legato, chop, paste, duplicate, shift, resize). |
+| `ui/effect_drop_tests.rs` | Test-only: where an effect dropped on the Filters & Effects pane lands, rule and real pane. |
+| `ui/file_browser/instrument_grouping_tests.rs` | Test-only: the Instruments tab's category grouping through the real Browser and catalogue. |
+| `ui/luthier_ui/canvas.rs` | The Luthier top view's canvas: cabinet, holes, bridge, strings, rattles and mics drawn from the plugin's params. |
+| `ui/luthier_ui/ruler.rs` | The Luthier string ruler under the canvas: the selected string as a strip with centimetre ticks. |
+| `ui/luthier_ui/top_view.rs` | The Luthier top view's gestures: palette row, canvas clicks, drags, scrolls, context menu, info line. |
+| `ui/native_gui_live_tests.rs` | Test-only, live (ignored; needs a display and the real Vital): a native plugin GUI docks and stays mapped in its wrapper. |
+| `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
+| `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |
+| `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
+| `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
+| `ui/tracks/reorder.rs` | The track reorder drag's target: slot under the pointer, insertion line or drop-into mark. |
+| `ui/tracks/row.rs` | One Tracks-pane row: background, header, lane, whole-row drop and reorder checks (`RowCtx`). |
+| `ui/tracks/ruler_tests.rs` | Test-only: the Tracks ruler's loop-range gestures through the real pane, one undo step each. |
+| `ui/triadic_synth_ui/display_tests.rs` | Test-only: the oscillator display blocks' geometry, scrollbar edits and scope ring. |
+| `ui/triadic_synth_ui/scope.rs` | What an oscillator display shows: a static waveform cycle, noise, or a live chaos phosphor trace. |
+| `ui/window_level_live_tests.rs` | Test-only, live (ignored; needs an X server and window manager): editor window level above or below the main window. |
+
 ## Fonts
 
 - **GUI:** `egui` + `eframe` — immediate-mode, self-contained (X11/
