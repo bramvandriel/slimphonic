@@ -520,12 +520,30 @@ pub struct ClapPluginRecorderControl {
 
 pub const CLAP_EXT_DYNAMICS_METER: &[u8] = b"com.slimphonic.dynamics.meter\0";
 
-/// `gain_reduction_db`: the current smoothed reduction in dB, averaged
-/// across channels, always `<= 0.0`.
+/// One meter reading. A plugin may write only `gain_reduction_db`: the
+/// caller fills the struct with `Default` first, so the later fields read
+/// as "not reported" from a plugin built before they existed.
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct ClapDynamicsMeter {
+    /// The current smoothed reduction in dB, averaged across channels,
+    /// always `<= 0.0`.
     pub gain_reduction_db: f32,
+    /// The detector's linked level in dB (before the gain curve), the
+    /// block's highest; `f32::NEG_INFINITY` = not reported.
+    pub input_level_db: f32,
+    /// The automatic makeup gain in dB; `0.0` = none.
+    pub makeup_db: f32,
+}
+
+impl Default for ClapDynamicsMeter {
+    fn default() -> Self {
+        Self {
+            gain_reduction_db: 0.0,
+            input_level_db: f32::NEG_INFINITY,
+            makeup_db: 0.0,
+        }
+    }
 }
 
 #[repr(C)]

@@ -128,6 +128,20 @@ pub(crate) fn heading_rules_in(
     crate::ui::widgets::assert_heading_rules_fit_their_panes(&out.shapes, accent)
 }
 
+/// Every shape `draw` paints in one headless frame (the last pass's),
+/// flattened out of their clip rects.
+#[cfg(test)]
+pub(crate) fn painted_shapes(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<egui::Shape> {
+    let ctx = crate::fonts::context();
+    let out = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+    });
+    out.shapes
+        .into_iter()
+        .map(|clipped| clipped.shape)
+        .collect()
+}
+
 /// Asserts that every control in `probe` exists, by name, on the bundled
 /// plugin `plugin_name` (instantiated for real through the CLAP host)
 /// with the same range and default: a panel's measured size and its

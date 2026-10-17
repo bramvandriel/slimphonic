@@ -29,6 +29,11 @@ pub struct PluginReadouts {
     sampler_playhead: AtomicF32Opt,
     /// `None` when the plugin has no meter extension (stored as NaN).
     gain_reduction_db: AtomicF32Opt,
+    /// The detector's level (dB) and the automatic makeup (dB) from the
+    /// same meter; `None` when the plugin doesn't report them (a meter
+    /// built before they existed leaves them at the struct's defaults).
+    input_level_db: AtomicF32Opt,
+    makeup_db: AtomicF32Opt,
     /// A cyclic envelope's phase and cycle length in samples, as the
     /// plugin last reported them; `None` without the envelope-phase
     /// extension (stored as NaN). Audio thread only: the GUI reads the
@@ -513,6 +518,24 @@ impl PluginReadouts {
 
     pub fn set_gain_reduction_db(&self, v: Option<f32>) {
         self.gain_reduction_db.set(v);
+    }
+
+    pub fn input_level_db(&self) -> Option<f32> {
+        self.input_level_db.get()
+    }
+
+    pub fn set_input_level_db(&self, v: Option<f32>) {
+        self.input_level_db.set(v);
+    }
+
+    /// `None` also for a makeup of exactly 0 dB, which the meter
+    /// extension cannot tell from "not reported".
+    pub fn makeup_db(&self) -> Option<f32> {
+        self.makeup_db.get()
+    }
+
+    pub fn set_makeup_db(&self, v: Option<f32>) {
+        self.makeup_db.set(v);
     }
 
     /// The envelope's phase as of the end of one block, paired with that

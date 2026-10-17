@@ -47,6 +47,8 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             db_range: GRAPH_DB_RANGE,
             // The meter reads full at the gate's own Range.
             meter_max_db: range.value.get().clamp(1.0, METER_MAX_DB),
+            show_level_dot: false,
+            show_makeup: false,
         }),
         _ => None,
     };
@@ -112,7 +114,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     })
 }
 
-fn probe_controls() -> Vec<effects::EffectControl> {
+pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Threshold", -80.0, 0.0, -40.0),
         ("Range", 0.0, 80.0, 80.0),

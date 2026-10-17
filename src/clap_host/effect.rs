@@ -435,6 +435,11 @@ impl ClapEffect {
             let ok = unsafe { ((*ext).get)(plugin_ptr, &mut meter) };
             self.readouts
                 .set_gain_reduction_db(ok.then_some(meter.gain_reduction_db));
+            let level = meter.input_level_db;
+            self.readouts
+                .set_input_level_db((ok && level != f32::NEG_INFINITY).then_some(level));
+            self.readouts
+                .set_makeup_db((ok && meter.makeup_db != 0.0).then_some(meter.makeup_db));
         }
         if let Some(ext) = self.core.envelope_phase_ext {
             let mut reading = ClapEnvelopePhase::default();

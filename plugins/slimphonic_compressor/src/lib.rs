@@ -33,11 +33,12 @@
 
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    does_nothing, parse_leading_number, returns_true, write_c_string, Instance, ParamSpec,
+    PluginInfo, PluginParams,
 };
 use dynamics_core::{
-    amount_to_ratio, ChannelGain, DetectorMode, DynamicsProcessor, GainComputer, GainMode,
-    LevelMatchedMakeup, LookaheadBuffer, COMPRESSOR_CHARACTERS,
+    amount_to_ratio, linear_to_db, ChannelGain, DetectorMode, DynamicsProcessor, GainComputer,
+    GainMode, LevelMatchedMakeup, LookaheadBuffer, COMPRESSOR_CHARACTERS,
 };
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -125,6 +126,10 @@ struct Shared {
     /// The average (L/R) reduction the previous block settled at, read by
     /// the meter (main thread) and the sleep decision.
     last_gain_reduction_db: AtomicF32,
+    /// The previous block's highest linked detector level (dB) and its
+    /// last makeup (dB), for the panel's level dot and makeup readout.
+    last_input_level_db: AtomicF32,
+    last_makeup_db: AtomicF32,
     /// The latency, published by `activate` for `latency.get` (main
     /// thread); constant per sample rate.
     latency: AtomicU32,
@@ -171,6 +176,24 @@ impl PluginParams for Shared {
             _ => return None,
         })
     }
+
+    /// The switches also take their names back (any case); everything
+    /// else reads its leading number.
+    fn text_to_value(id: u32, text: &str) -> Option<f64> {
+        let text = text.trim();
+        let named = |names: &[&str]| {
+            names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(text))
+                .map(|i| i as f64)
+        };
+        match id {
+            PARAM_CHARACTER => named(&CHARACTER_NAMES),
+            PARAM_SIDECHAIN | PARAM_IGNORE_BASS => named(&["Off", "On"]),
+            _ => None,
+        }
+        .or_else(|| parse_leading_number(text))
+    }
 }
 
 /// One output frame from [`AudioState::frame`].
@@ -179,8 +202,9 @@ struct Frame {
     /// The L/R average reduction (dB, `<= 0`).
     gain_reduction_db: f32,
     /// The makeup applied (linear gain).
-    #[cfg_attr(not(test), allow(dead_code))]
     makeup: f32,
+    /// The louder channel's linked detector level (dB) this frame.
+    input_level_db: f32,
 }
 
 /// What only the audio-thread callbacks touch (see `Instance::audio_of`).
@@ -339,6 +363,7 @@ impl AudioState {
             ),
             gain_reduction_db: (gain_l.gain_db + gain_r.gain_db) * 0.5,
             makeup,
+            input_level_db: self.processor.linked_level_db(),
         }
     }
 
@@ -365,6 +390,8 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         Shared {
             params,
             last_gain_reduction_db: AtomicF32::new(0.0),
+            last_input_level_db: AtomicF32::new(f32::NEG_INFINITY),
+            last_makeup_db: AtomicF32::new(0.0),
             latency: AtomicU32::new(0),
         },
         AudioState::new(48_000.0),
@@ -482,6 +509,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         let mut event_idx = 0;
         let mut segment_start = 0usize;
         let mut gain_reduction_db = 0.0;
+        let mut input_level_db = f32::NEG_INFINITY;
+        let mut makeup = 1.0;
         loop {
             let mut any_applied = false;
             while event_idx < inst.events.len()
@@ -509,6 +538,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 );
                 (out_l[i], out_r[i]) = frame.out;
                 gain_reduction_db = frame.gain_reduction_db;
+                input_level_db = input_level_db.max(frame.input_level_db);
+                makeup = frame.makeup;
             }
             segment_start = segment_end;
             if segment_start >= frame_count {
@@ -516,6 +547,8 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
             }
         }
         shared.last_gain_reduction_db.set(gain_reduction_db);
+        shared.last_input_level_db.set(input_level_db);
+        shared.last_makeup_db.set(linear_to_db(makeup));
 
         // Once the gain is back at rest (no reduction), quiet in and out is
         // all the host needs to stop calling; asleep mid-release, it would
@@ -544,7 +577,8 @@ unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
 }
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
-// com.slimphonic.dynamics.meter: reports `last_gain_reduction_db`
+// com.slimphonic.dynamics.meter: reports `last_gain_reduction_db`,
+// `last_input_level_db` and `last_makeup_db`
 
 unsafe extern "C" fn dynamics_meter_get(
     plugin: *const ClapPlugin,
@@ -554,7 +588,12 @@ unsafe extern "C" fn dynamics_meter_get(
         if out.is_null() {
             return false;
         }
-        (*out).gain_reduction_db = Plugin::shared_of(plugin).last_gain_reduction_db.get();
+        let shared = Plugin::shared_of(plugin);
+        *out = ClapDynamicsMeter {
+            gain_reduction_db: shared.last_gain_reduction_db.get(),
+            input_level_db: shared.last_input_level_db.get(),
+            makeup_db: shared.last_makeup_db.get(),
+        };
         true
     })
 }
@@ -711,3 +750,6 @@ mod start_tests;
 
 #[cfg(test)]
 mod level_tests;
+
+#[cfg(test)]
+mod meter_tests;

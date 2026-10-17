@@ -24,7 +24,7 @@ table and whatever extensions are its own.
 
 | Plugin | Owns |
 |---|---|
-| `plugins/slimphonic_compressor/` | The bundled Compressor, a CLAP effect on `dynamics_core`: an upper-knee curve, program-dependent release, level-matched makeup, a fixed 10 ms lookahead. |
+| `plugins/slimphonic_compressor/` | The bundled Compressor, a CLAP effect on `dynamics_core`: an upper-knee curve, program-dependent release, level-matched makeup, a fixed 10 ms lookahead; the only meter that also reports its detector level and makeup (`ClapDynamicsMeter`). |
 | `plugins/slimphonic_delay/` | The bundled stereo Delay, a CLAP effect on `biquad`, `delay_line` and `mix_law`. |
 | `plugins/slimphonic_drumkit/` | The bundled Drum Kit, a CLAP instrument: 16 sample pads (notes 36..=51) with envelope, choke groups and Glue. |
 | `plugins/slimphonic_gate/` | The bundled Gate/Expander, a CLAP effect on `dynamics_core` plus `HysteresisGate`, with a dynamics meter extension. |

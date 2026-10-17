@@ -56,6 +56,8 @@ pub(crate) fn draw_panel(
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
             meter_max_db: METER_MAX_DB,
+            show_level_dot: false,
+            show_makeup: false,
         }),
         _ => None,
     };
@@ -224,7 +226,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     })
 }
 
-fn probe_controls() -> Vec<effects::EffectControl> {
+pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Ceiling", -3.0, 0.0, -0.3),
         ("Release", 1.0, 2000.0, 100.0),

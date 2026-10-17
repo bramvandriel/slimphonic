@@ -472,6 +472,9 @@ mod gate_hosting_tests {
             .gain_reduction_db()
             .expect("Slim Gate must implement com.slimphonic.dynamics.meter");
         assert!(gain_reduction_db < -20.0, "expected the meter to report substantial gain reduction once the gate settled closed, got {gain_reduction_db}");
+        // The Gate writes only the reduction: the later fields stay unreported.
+        assert_eq!(clap_effect.readouts().input_level_db(), None);
+        assert_eq!(clap_effect.readouts().makeup_db(), None);
     }
 
     /// The gate must follow the sidechain port, not the main buffer:
@@ -590,6 +593,53 @@ mod compressor_hosting_tests {
             contrast_db < 10.0,
             "expected real compression of a 20 dB contrast, got {contrast_db} dB (loud {loud}, quiet {quiet})"
         );
+    }
+
+    /// The meter's detector level and makeup reach the readouts after a
+    /// process, for the panel's level dot and "auto" readout.
+    #[test]
+    fn the_readouts_get_the_input_level_and_the_makeup() {
+        let info = find_compressor();
+        let sample_rate = 48_000u32;
+        let (mut effect, controls) = instantiate(&info, sample_rate, 512)
+            .expect("hosting our own plugin through our own host must succeed");
+        let set = |name: &str, v: f32| {
+            controls
+                .iter()
+                .find(|c| c.has_name(name))
+                .unwrap_or_else(|| panic!("no control {name}"))
+                .value
+                .set(v)
+        };
+        set("Threshold", -30.0);
+        set("Amount", 75.0);
+        let mut block = vec![0.0f32; 512 * 2];
+        let mut frame = 0usize;
+        for _ in 0..200 {
+            for pair in block.chunks_mut(2) {
+                let s = 0.5 * (std::f32::consts::TAU * 1000.0 * frame as f32 / 48_000.0).sin();
+                pair.fill(s);
+                frame += 1;
+            }
+            effect.process(&mut block, 2, sample_rate);
+        }
+        let readouts = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .unwrap()
+            .readouts();
+        let level = readouts
+            .input_level_db()
+            .expect("the Compressor reports its level");
+        let sine_rms_db = 20.0 * (0.5f32 / std::f32::consts::SQRT_2).log10();
+        assert!(
+            (level - sine_rms_db).abs() < 0.5,
+            "level {level} vs {sine_rms_db}"
+        );
+        let makeup = readouts
+            .makeup_db()
+            .expect("the Compressor reports its makeup");
+        assert!(makeup > 1.0, "makeup {makeup}");
     }
 
     #[test]

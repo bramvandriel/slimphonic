@@ -710,6 +710,9 @@ pub struct DynamicsProcessor {
     fast_start_divisor: f32,
     /// The attack last set, which the fast attack divides.
     attack_secs: f32,
+    /// The louder channel's linked level (dB) from the last
+    /// [`Self::process_stereo`], for a level meter.
+    linked_level_db: f32,
 }
 
 /// One channel's result from [`DynamicsProcessor::process_stereo`]: the
@@ -735,6 +738,7 @@ impl DynamicsProcessor {
             fast_start_samples: 0,
             fast_start_divisor: 1.0,
             attack_secs: 0.01,
+            linked_level_db: linear_to_db(0.0),
         }
     }
 
@@ -812,6 +816,13 @@ impl DynamicsProcessor {
         self.envelope_r.reset();
         self.sidechain_filter_l.reset();
         self.sidechain_filter_r.reset();
+        self.linked_level_db = linear_to_db(0.0);
+    }
+
+    /// The louder channel's detected, linked level in dB (what the gain
+    /// curve was read at) from the last [`Self::process_stereo`].
+    pub fn linked_level_db(&self) -> f32 {
+        self.linked_level_db
     }
 
     /// Processes one stereo pair of detector input and returns each
@@ -828,8 +839,10 @@ impl DynamicsProcessor {
         let level_l = self.detector_l.process(filtered_l);
         let level_r = self.detector_r.process(filtered_r);
         let (linked_l, linked_r) = link_levels(level_l, level_r, self.stereo_link);
-        let target_l = self.computer.gain_db(linear_to_db(linked_l));
-        let target_r = self.computer.gain_db(linear_to_db(linked_r));
+        let (level_l_db, level_r_db) = (linear_to_db(linked_l), linear_to_db(linked_r));
+        self.linked_level_db = level_l_db.max(level_r_db);
+        let target_l = self.computer.gain_db(level_l_db);
+        let target_r = self.computer.gain_db(level_r_db);
         let signal_samples = self.signal_samples();
         let (smoothed_l, smoothed_r) = if signal_samples < self.fast_start_samples {
             (
@@ -1390,6 +1403,17 @@ mod tests {
         let (gl, gr) = p.process_stereo(0.001, 0.001); // well under -20dB
         assert!(gl.gain_db.abs() < 1e-3, "got {}", gl.gain_db);
         assert!(gr.gain_db.abs() < 1e-3, "got {}", gr.gain_db);
+    }
+
+    #[test]
+    fn dynamics_processor_reports_the_louder_linked_level_it_read_the_curve_at() {
+        let sample_rate = 48_000.0;
+        let mut p = DynamicsProcessor::new(GainMode::Compress, sample_rate);
+        p.stereo_link = 0.0;
+        p.process_stereo(0.1, 0.5);
+        assert!((p.linked_level_db() - linear_to_db(0.5)).abs() < 1e-3);
+        p.reset();
+        assert_eq!(p.linked_level_db(), linear_to_db(0.0));
     }
 
     // --- The RMS detector's bias-corrected start ------------------------

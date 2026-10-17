@@ -72,6 +72,8 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             size: GRAPH_SIZE,
             db_range: GRAPH_DB_RANGE,
             meter_max_db: METER_MAX_DB,
+            show_level_dot: true,
+            show_makeup: true,
         }),
         _ => None,
     };
@@ -189,6 +191,127 @@ mod taper_tests {
             draw_panel(ui, &slot);
         });
         assert_eq!(rules, 4);
+    }
+}
+
+#[cfg(test)]
+mod readout_tests {
+    use super::*;
+    use crate::ui::panel_probe::painted_shapes;
+    use crate::ui::widgets::LEVEL_DOT_RADIUS;
+    use dynamics_core::GainComputer;
+
+    fn level_dots(shapes: &[egui::Shape]) -> Vec<egui::Pos2> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Circle(c) if c.radius == LEVEL_DOT_RADIUS => Some(c.center),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn texts(shapes: &[egui::Shape]) -> Vec<String> {
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_level_dot_rides_the_curve_and_the_makeup_reads_under_it() {
+        let slot = probe_effect_slot("Compressor", probe_controls());
+        slot.readouts.set_input_level_db(Some(-10.0));
+        slot.readouts.set_makeup_db(Some(3.44));
+        let shapes = painted_shapes(|ui| {
+            draw_panel(ui, &slot);
+        });
+        // The graph's background: the one rect exactly the graph's size.
+        let graph = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Rect(r) if r.rect.size() == GRAPH_SIZE => Some(r.rect),
+                _ => None,
+            })
+            .expect("the graph's background");
+        let mut computer = GainComputer::new(
+            GainMode::Compress,
+            -20.0,
+            amount_to_ratio(0.5),
+            COMPRESSOR_CHARACTERS[0].knee_db,
+        );
+        computer.knee = Knee::Upper;
+        let (lo, hi) = (*GRAPH_DB_RANGE.start(), *GRAPH_DB_RANGE.end());
+        let out_db = -10.0 + computer.gain_db(-10.0);
+        let expected = egui::pos2(
+            graph.left() + (-10.0 - lo) / (hi - lo) * graph.width(),
+            graph.bottom() - (out_db - lo) / (hi - lo) * graph.height(),
+        );
+        let dots = level_dots(&shapes);
+        assert_eq!(dots.len(), 1, "{dots:?}");
+        assert!(
+            (dots[0] - expected).length() < 0.5,
+            "{:?} vs {expected:?}",
+            dots[0]
+        );
+        assert!(texts(&shapes).iter().any(|t| t == "auto +3.4 dB"));
+    }
+
+    #[test]
+    fn without_a_reported_level_there_is_no_dot_and_the_makeup_reads_zero() {
+        let slot = probe_effect_slot("Compressor", probe_controls());
+        let shapes = painted_shapes(|ui| {
+            draw_panel(ui, &slot);
+        });
+        assert!(level_dots(&shapes).is_empty());
+        assert!(texts(&shapes).iter().any(|t| t == "auto 0.0 dB"));
+    }
+
+    #[test]
+    fn a_level_below_the_graph_hides_the_dot() {
+        let slot = probe_effect_slot("Compressor", probe_controls());
+        slot.readouts.set_input_level_db(Some(-90.0));
+        let shapes = painted_shapes(|ui| {
+            draw_panel(ui, &slot);
+        });
+        assert!(level_dots(&shapes).is_empty());
+    }
+
+    #[test]
+    fn the_gate_and_limiter_panels_paint_no_dot_and_no_makeup() {
+        type Draw = fn(&mut egui::Ui, &Arc<effects::EffectSlot>);
+        let gate: Draw = |ui, slot| {
+            crate::ui::gate_ui::draw_panel(ui, slot);
+        };
+        let limiter: Draw = |ui, slot| {
+            crate::ui::limiter_ui::draw_panel(ui, slot, 48_000);
+        };
+        for (name, controls, draw) in [
+            ("Gate", crate::ui::gate_ui::probe_controls(), gate),
+            ("Limiter", crate::ui::limiter_ui::probe_controls(), limiter),
+        ] {
+            let slot = probe_effect_slot(name, controls);
+            slot.readouts.set_input_level_db(Some(-10.0));
+            slot.readouts.set_makeup_db(Some(3.4));
+            let shapes = painted_shapes(|ui| draw(ui, &slot));
+            assert!(level_dots(&shapes).is_empty(), "{name}");
+            assert!(
+                !texts(&shapes).iter().any(|t| t.starts_with("auto")),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_makeup_text_has_one_decimal_and_a_sign_unless_zero() {
+        use crate::ui::widgets::makeup_readout_text;
+        assert_eq!(makeup_readout_text(3.44), "auto +3.4 dB");
+        assert_eq!(makeup_readout_text(0.0), "auto 0.0 dB");
+        assert_eq!(makeup_readout_text(0.04), "auto 0.0 dB");
+        assert_eq!(makeup_readout_text(12.0), "auto +12.0 dB");
     }
 }
 

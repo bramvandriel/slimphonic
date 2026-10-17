@@ -57,10 +57,16 @@ enum TransferCurveHandle {
 /// the curve isn't linear in ratio at a fixed screen position.
 const RATIO_DRAG_PIXELS_PER_UNIT: f32 = 6.0;
 
+/// The live level dot's radius on [`transfer_curve_graph`]'s curve.
+pub(crate) const LEVEL_DOT_RADIUS: f32 = 3.5;
+
 /// A static input-vs-output dB transfer curve for `computer` with a
 /// draggable threshold marker and ratio marker, a square plot over
-/// `db_range`. Mutates `computer` (caller-owned scratch rebuilt from the
-/// live params every frame) and returns whether anything changed.
+/// `db_range`, and a dot riding the curve at `level_db` (the detector's
+/// level) when that is inside the range. Mutates `computer` (caller-owned
+/// scratch rebuilt from the live params every frame) and returns whether
+/// anything changed, and the graph's rect.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn transfer_curve_graph(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -69,7 +75,8 @@ pub(crate) fn transfer_curve_graph(
     db_range: std::ops::RangeInclusive<f32>,
     threshold_range: std::ops::RangeInclusive<f32>,
     ratio_range: std::ops::RangeInclusive<f32>,
-) -> bool {
+    level_db: Option<f32>,
+) -> (bool, egui::Rect) {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     // Owned colors up front: `drag_point_2d` needs `&mut ui`.
     let strong_text_color = ui.visuals().strong_text_color();
@@ -115,6 +122,9 @@ pub(crate) fn transfer_curve_graph(
         db_min
     };
     let ratio_pos = egui::pos2(to_x(ratio_x_db), to_y(output_db(ratio_x_db)));
+    let level_pos = level_db
+        .filter(|db| db_range.contains(db))
+        .map(|db| egui::pos2(to_x(db), to_y(output_db(db))));
 
     let grabbed = drag_point_2d(
         ui,
@@ -165,6 +175,10 @@ pub(crate) fn transfer_curve_graph(
 
     ui.painter()
         .rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, border_color));
+    // Under the handles, so a dot sitting on the threshold never hides it.
+    if let Some(pos) = level_pos {
+        ui.painter().circle_filled(pos, LEVEL_DOT_RADIUS, accent);
+    }
     for (pos, weight) in [(threshold_pos, 1.0), (ratio_pos, 0.7)] {
         ui.painter()
             .circle_filled(pos, 4.0, accent.gamma_multiply(weight));
@@ -172,7 +186,19 @@ pub(crate) fn transfer_curve_graph(
             .circle_stroke(pos, 4.0, egui::Stroke::new(1.0_f32, strong_text_color));
     }
 
-    changed
+    (changed, rect)
+}
+
+/// The text size of the dynamics graph's and meter's own readouts.
+const DYNAMICS_READOUT_FONT_SIZE: f32 = 9.0;
+
+/// The makeup readout's text: one decimal, signed unless it is zero.
+pub(crate) fn makeup_readout_text(makeup_db: f32) -> String {
+    if makeup_db.abs() < 0.05 {
+        "auto 0.0 dB".to_string()
+    } else {
+        format!("auto {makeup_db:+.1} dB")
+    }
 }
 
 /// Ballistics for [`gain_reduction_meter`]: a short hold, a quick decay.
@@ -227,7 +253,7 @@ pub(crate) fn gain_reduction_meter(
         rect.center_top() + egui::vec2(0.0, 2.0),
         egui::Align2::CENTER_TOP,
         format!("-{held_reduction_db:.1} dB"),
-        egui::FontId::proportional(9.0),
+        egui::FontId::proportional(DYNAMICS_READOUT_FONT_SIZE),
         visuals.strong_text_color(),
     );
 }
@@ -354,6 +380,11 @@ pub(crate) struct DynamicsGraph<'a> {
     pub(crate) db_range: std::ops::RangeInclusive<f32>,
     /// How much reduction reads as "full" on the meter.
     pub(crate) meter_max_db: f32,
+    /// A dot on the curve at the plugin's live detector level.
+    pub(crate) show_level_dot: bool,
+    /// The plugin's automatic makeup, in the graph's lower right corner
+    /// (inside the graph, so the top row keeps its measured height).
+    pub(crate) show_makeup: bool,
 }
 
 /// The transfer-curve graph plus the gain-reduction meter. The graph
@@ -387,7 +418,26 @@ pub(crate) fn dynamics_graph_and_meter(
         .map_or(graph.fixed_ratio..=graph.fixed_ratio, |r| {
             as_ratio(r.min())..=as_ratio(r.max())
         });
-    let changed = transfer_curve_graph(
+    let dt = ui.input(|i| i.stable_dt);
+    // The meter's ballistics, so the dot jumps up with a hit and falls
+    // back slowly enough to read.
+    let level_db = if graph.show_level_dot {
+        slot.readouts.input_level_db().map(|level_db| {
+            ui.memory_mut(|m| {
+                m.data
+                    .get_temp_mut_or_insert_with(egui::Id::new((salt, "level_dot")), || {
+                        metering::PeakHold::new(
+                            GAIN_REDUCTION_METER_HOLD_SECONDS,
+                            GAIN_REDUCTION_METER_DECAY_DB_PER_SECOND,
+                        )
+                    })
+                    .update(level_db, dt)
+            })
+        })
+    } else {
+        None
+    };
+    let (changed, graph_rect) = transfer_curve_graph(
         ui,
         egui::Id::new((salt, "graph")),
         graph.size,
@@ -395,7 +445,18 @@ pub(crate) fn dynamics_graph_and_meter(
         graph.db_range.clone(),
         graph.threshold.min()..=graph.threshold.max(),
         ratio_range,
+        level_db,
     );
+    if graph.show_makeup {
+        let makeup_db = slot.readouts.makeup_db().unwrap_or(0.0);
+        ui.painter().text(
+            graph_rect.right_bottom() - egui::vec2(4.0, 3.0),
+            egui::Align2::RIGHT_BOTTOM,
+            makeup_readout_text(makeup_db),
+            egui::FontId::proportional(DYNAMICS_READOUT_FONT_SIZE),
+            ui.visuals().strong_text_color(),
+        );
+    }
     if changed {
         parameters::apply_user_edit(graph.threshold, computer.threshold_db);
         if let Some(ratio) = graph.ratio {
@@ -408,7 +469,6 @@ pub(crate) fn dynamics_graph_and_meter(
         }
     }
 
-    let dt = ui.input(|i| i.stable_dt);
     let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
     gain_reduction_meter(
         ui,

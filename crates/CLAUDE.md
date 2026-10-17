@@ -68,7 +68,11 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `clap_abi` / `vst3_abi` — the raw, hand-transcribed C/COM ABI structs
   both hosts (`clap_host.rs`/`vst3_host.rs`) *and* every bundled Rust
   CLAP plugin build against — one shared, byte-for-byte-correct
-  source of truth for the wire format, not copied per plugin.
+  source of truth for the wire format, not copied per plugin. Our own
+  extensions grow by appending fields the caller pre-fills with
+  `Default` (`ClapDynamicsMeter` gained `input_level_db` and
+  `makeup_db`, which only the Compressor writes), so a plugin built
+  against the old struct still works unrebuilt.
 - `clap_plugin_support` — what every bundled Rust plugin builds on,
   one layer above `clap_abi`: `Instance<Shared, AudioState>` (the
   object behind `plugin_data`, with the one `Sync` argument for the

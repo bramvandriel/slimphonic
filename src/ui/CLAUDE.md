@@ -17,7 +17,7 @@ Paths are relative to `src/`.
 | `ui/audio_load.rs` | Engine busy/calm state from the CPU light's load, published per frame so scopes can ease off. |
 | `ui/automation_targets_ui.rs` | The Automation track's targets dialog: an Element > Plugin > Parameter tree and the current targets. |
 | `ui/automation_ui.rs` | The automation clip editor window: ruler, fixed 0..100% grid, point and line editing. |
-| `ui/compressor_ui.rs` | Slim Compressor's dedicated editor panel. |
+| `ui/compressor_ui.rs` | Slim Compressor's dedicated editor panel; its graph shows a live level dot on the curve and the "auto +x.x dB" makeup in its corner (`DynamicsGraph::show_level_dot`/`show_makeup`, off for Gate and Limiter). |
 | `ui/delay_ui.rs` | The Delay's dedicated editor panel (Time, Feedback, Filter, Character, Output). |
 | `ui/drumkit_ui.rs` | The Drum Kit's editor panel: a 4x4 pad grid coloured by choke group. |
 | `ui/effects_ui.rs` | The Filters & Effects pane, the effect-chain widget and the instrument/effect plugin wrapper windows. |

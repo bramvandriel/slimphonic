@@ -853,10 +853,13 @@ Letters are chronological. **Done** (`plans/done/`):
   -40/-25/-10, Amount 0..100 %): pink within +0.37 dB, sine 0.00, drums
   within -0.08. Cost (`bench_clap_host`, balanced profile, interleaved):
   20.7 µs per 256-frame block still against 14.2 before, mostly the
-  makeup's four K-weighting filters. Not done (later, after Bram has
-  played with it): the
-  graph's drag handles, live level dot and "auto +x dB" readout, a movable
-  Ignore Bass frequency and a sidechain listen.
+  makeup's four K-weighting filters. The panel then got a live level dot
+  on the curve (the block's highest linked detector level, held like the
+  reduction meter) and an "auto +x.x dB" makeup readout in the graph's
+  corner, both from two fields appended to `ClapDynamicsMeter`; the
+  graph's handles already dragged Threshold and Amount, and Character,
+  Sidechain and Ignore Bass take their names as typed text. Not done: a
+  movable Ignore Bass frequency and a sidechain listen.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

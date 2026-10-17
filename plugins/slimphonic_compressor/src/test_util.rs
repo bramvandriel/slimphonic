@@ -43,6 +43,8 @@ pub(crate) fn direct(params: &[(u32, f64)]) -> (Shared, AudioState) {
     let shared = Shared {
         params: std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32)),
         last_gain_reduction_db: AtomicF32::new(0.0),
+        last_input_level_db: AtomicF32::new(f32::NEG_INFINITY),
+        last_makeup_db: AtomicF32::new(0.0),
         latency: AtomicU32::new(0),
     };
     for &(id, v) in params {
