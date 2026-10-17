@@ -59,7 +59,14 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `compressor` / `dynamics_core` — `compressor` is an older, small
   bus-compressor core; `dynamics_core` is the newer shared core behind
   the three real Dynamics plugins (Gate, Compressor, Limiter) — check
-  which one a given plugin actually depends on before assuming.
+  which one a given plugin actually depends on before assuming. Only the
+  Compressor uses its RMS detector, which is bias-corrected from a reset
+  or a silence (it reads the true level from 1 ms on, the old reading bit
+  for bit once settled); `DynamicsProcessor::set_fast_start` (off by
+  default) attacks faster for the first moments of signal.
+  The Compressor's Lookahead (on by default) delays its audio 10 ms
+  through `LookaheadBuffer` and turns the fast start on (3x for 9 ms); the
+  Gate and Limiter use Peak detection and their own lookahead knob.
 - `crossover` — the Linkwitz-Riley 4th-order two-band split
   (`Lr4Crossover`, `StereoLr4` for a pair sharing one frequency; 0.006 dB
   flat when the bands are summed, retunable mid-stream with its state

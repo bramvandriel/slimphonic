@@ -1,8 +1,23 @@
 //! The bundled Compressor, a CLAP effect built directly on
 //! `dynamics_core::DynamicsProcessor::process_stereo` (no hysteresis
 //! state machine needed): detect, curve, smooth, makeup, mix.
-//! Implements `clap.state` and `com.slimphonic.dynamics.meter`. The
-//! external-sidechain port is declared and handled honestly.
+//! Implements `clap.state`, `clap.latency` and
+//! `com.slimphonic.dynamics.meter`. The external-sidechain port is
+//! declared and handled honestly.
+//!
+//! Lookahead (on by default) delays the audio, dry and wet alike, by
+//! `LOOKAHEAD_SECS` behind the detector, reported through `clap.latency`,
+//! and for the first `FAST_START_SECS` of signal after a reset or a
+//! silence the attack runs `FAST_START_ATTACK_DIVISOR` times as fast
+//! (`DynamicsProcessor::set_fast_start`): with the RMS detector's
+//! bias-corrected start, the reduction is in place when the first
+//! transient reaches the output instead of building up over it. Never
+//! louder than settled is the rule; a first drum hit may come out softer
+//! (it is attacked as if held), so the fast start is the gentlest one
+//! that keeps a held sine within 1 dB of settled (`start_tests::
+//! fast_start_sweep`). Turning
+//! it on or off changes the latency, so `process` asks the host for a
+//! restart, as the Limiter's Lookahead does.
 //!
 //! Rebuild after editing:
 //!   cargo build --release
@@ -19,8 +34,11 @@ use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
-use dynamics_core::{DetectorMode, DynamicsProcessor, GainComputer, GainMode, MakeupGain};
+use dynamics_core::{
+    DetectorMode, DynamicsProcessor, GainComputer, GainMode, LookaheadBuffer, MakeupGain,
+};
 use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -42,7 +60,8 @@ const PARAM_SIDECHAIN_HP: u32 = 9;
 const PARAM_SIDECHAIN_LP: u32 = 10;
 const PARAM_EXTERNAL_SIDECHAIN: u32 = 11;
 const PARAM_STEREO_LINK: u32 = 12;
-const PARAM_COUNT: u32 = 13;
+const PARAM_LOOKAHEAD: u32 = 13;
+const PARAM_COUNT: u32 = 14;
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Threshold", -60.0, 0.0, -20.0),
@@ -58,6 +77,7 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Sidechain LP", 200.0, 20_000.0, 20_000.0),
     ParamSpec::new("External Sidechain", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::new("Stereo Link", 0.0, 100.0, 100.0),
+    ParamSpec::new("Lookahead", 0.0, 1.0, 1.0).stepped(),
 ];
 
 const MAX_BLOCK_FRAMES: usize = 8192;
@@ -66,6 +86,21 @@ const AUTO_RELEASE_SLOW_MS: f32 = 800.0;
 /// How much reduction (dB) counts as fully engaged for Auto Release's
 /// blend.
 const AUTO_RELEASE_FULLY_ENGAGED_DB: f32 = 18.0;
+/// How far the audio runs behind the detector with Lookahead on: as long
+/// as the default Attack, so a transient's reduction is in place when it
+/// arrives.
+const LOOKAHEAD_SECS: f32 = 0.010;
+/// The longest lookahead in samples, at 384 kHz.
+const MAX_LOOKAHEAD_SAMPLES: u32 = 3840;
+/// How long the attack runs fast after a reset or a silence, with
+/// Lookahead on. With the divisor below, the gentlest pair that keeps a
+/// 0 dBFS 1 kHz sine at most +1 dB over settled in every 10 ms of its
+/// first 50 ms (+0.85 dB); gentler leaves the first drum hit less soft.
+const FAST_START_SECS: f32 = 0.009;
+/// How many times as fast the attack runs then.
+const FAST_START_ATTACK_DIVISOR: f32 = 3.0;
+/// The detector's RMS window.
+const RMS_WINDOW_MS: f32 = 5.0;
 
 /// What both threads touch: atomics only.
 struct Shared {
@@ -73,6 +108,9 @@ struct Shared {
     /// The average (L/R) reduction the previous block settled at: Auto
     /// Release's feedback signal, and read by the meter (main thread).
     last_gain_reduction_db: AtomicF32,
+    /// The latency in effect, published by `activate` and `process` for
+    /// `latency.get` (main thread).
+    latency: AtomicU32,
 }
 
 impl PluginParams for Shared {
@@ -99,7 +137,7 @@ impl PluginParams for Shared {
             PARAM_RATIO => format!("{value:.1}:1"),
             PARAM_MIX | PARAM_STEREO_LINK => format!("{value:.0}%"),
             PARAM_SIDECHAIN_HP | PARAM_SIDECHAIN_LP => format!("{value:.0} Hz"),
-            PARAM_AUTO_RELEASE | PARAM_AUTO_MAKEUP | PARAM_EXTERNAL_SIDECHAIN => {
+            PARAM_AUTO_RELEASE | PARAM_AUTO_MAKEUP | PARAM_EXTERNAL_SIDECHAIN | PARAM_LOOKAHEAD => {
                 if value >= 0.5 {
                     "On".to_string()
                 } else {
@@ -117,6 +155,8 @@ struct AudioState {
     processor: DynamicsProcessor,
     sidechain_hp_applied_hz: f32,
     sidechain_lp_applied_hz: f32,
+    lookahead_l: LookaheadBuffer,
+    lookahead_r: LookaheadBuffer,
     /// This block's own `(time, param_id, value)` events, bucketed once
     /// up front -- persisted and `clear()`-ed (never reallocated) each
     /// `plugin_process` call.
@@ -151,6 +191,20 @@ impl AudioState {
         };
         self.processor.stereo_link = shared.params[PARAM_STEREO_LINK as usize].get() / 100.0;
 
+        let lookahead = shared.params[PARAM_LOOKAHEAD as usize].get() >= 0.5;
+        let delay = if lookahead {
+            ((LOOKAHEAD_SECS * self.sample_rate).round() as u32).min(MAX_LOOKAHEAD_SAMPLES)
+        } else {
+            0
+        };
+        self.lookahead_l.set_delay_samples(delay);
+        self.lookahead_r.set_delay_samples(delay);
+        self.processor.set_fast_start(
+            if lookahead { FAST_START_SECS } else { 0.0 },
+            FAST_START_ATTACK_DIVISOR,
+            self.sample_rate,
+        );
+
         let hp_hz = shared.params[PARAM_SIDECHAIN_HP as usize].get();
         if (hp_hz - self.sidechain_hp_applied_hz).abs() > f32::EPSILON {
             self.sidechain_hp_applied_hz = hp_hz;
@@ -174,6 +228,16 @@ impl AudioState {
                 .set_low_pass(engaged.then_some(lp_hz), self.sample_rate);
         }
     }
+
+    fn current_latency_samples(&self) -> u32 {
+        self.lookahead_l.delay_samples()
+    }
+
+    fn reset(&mut self) {
+        self.processor.reset();
+        self.lookahead_l.reset();
+        self.lookahead_r.reset();
+    }
 }
 
 /// The instance behind `plugin_data`: `Shared` for every callback,
@@ -184,18 +248,26 @@ fn new_instance(host: *const ClapHost) -> Plugin {
     let sample_rate = 48_000.0;
     let params = std::array::from_fn(|i| AtomicF32::new(PARAM_SPECS[i].default as f32));
     let mut processor = DynamicsProcessor::new(GainMode::Compress, sample_rate);
-    processor.set_detector_mode(DetectorMode::Rms { window_ms: 5.0 }, sample_rate);
+    processor.set_detector_mode(
+        DetectorMode::Rms {
+            window_ms: RMS_WINDOW_MS,
+        },
+        sample_rate,
+    );
     Instance::new(
         host,
         Shared {
             params,
             last_gain_reduction_db: AtomicF32::new(0.0),
+            latency: AtomicU32::new(0),
         },
         AudioState {
             sample_rate,
             processor,
             sidechain_hp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_HP as usize].default as f32,
             sidechain_lp_applied_hz: PARAM_SPECS[PARAM_SIDECHAIN_LP as usize].default as f32,
+            lookahead_l: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
+            lookahead_r: LookaheadBuffer::new(MAX_LOOKAHEAD_SAMPLES),
             events: Vec::new(),
         },
     )
@@ -214,23 +286,32 @@ unsafe extern "C" fn plugin_activate(
         let inst = Plugin::audio_of(plugin);
         inst.sample_rate = sample_rate.max(1.0) as f32;
         inst.processor = DynamicsProcessor::new(GainMode::Compress, inst.sample_rate);
-        inst.processor
-            .set_detector_mode(DetectorMode::Rms { window_ms: 5.0 }, inst.sample_rate);
+        inst.processor.set_detector_mode(
+            DetectorMode::Rms {
+                window_ms: RMS_WINDOW_MS,
+            },
+            inst.sample_rate,
+        );
         inst.sidechain_hp_applied_hz = f32::NAN;
         inst.sidechain_lp_applied_hz = f32::NAN;
+        inst.reset();
         inst.apply_derived_state(shared);
+        shared
+            .latency
+            .store(inst.current_latency_samples(), Ordering::Relaxed);
         true
     })
 }
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
-        Plugin::audio_of(plugin).processor.reset();
+        Plugin::audio_of(plugin).reset();
     })
 }
 
 unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const ClapProcess) -> i32 {
     clap_abi::guarded_process(plugin, process, || {
         const CLAP_PROCESS_CONTINUE: i32 = 1;
+        let host = Plugin::host_of(plugin);
         let shared = Plugin::shared_of(plugin);
         let inst = Plugin::audio_of(plugin);
         let proc = &*process;
@@ -256,7 +337,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
         // Re-derived every block: param changes from `state_load`/`flush`
         // (main thread) only write the atomics.
+        let latency_before = inst.current_latency_samples();
         inst.apply_derived_state(shared);
+        let latency = inst.current_latency_samples();
+        shared.latency.store(latency, Ordering::Relaxed);
+        if latency != latency_before && !host.is_null() {
+            ((*host).request_restart)(host);
+        }
 
         if proc.audio_outputs_count == 0 || frame_count == 0 {
             return CLAP_PROCESS_CONTINUE;
@@ -328,10 +415,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 let makeup_linear = dynamics_core::db_to_linear(
                     inst.processor.makeup.resolve_db(&inst.processor.computer),
                 );
-                let wet_l = main_l[i] * gain_l.gain_linear * makeup_linear;
-                let wet_r = main_r[i] * gain_r.gain_linear * makeup_linear;
-                out_l[i] = main_l[i] * (1.0 - mix) + wet_l * mix;
-                out_r[i] = main_r[i] * (1.0 - mix) + wet_r * mix;
+                // Dry and wet both delayed, so Mix blends them in phase.
+                let dry_l = inst.lookahead_l.process(main_l[i]);
+                let dry_r = inst.lookahead_r.process(main_r[i]);
+                let wet_l = dry_l * gain_l.gain_linear * makeup_linear;
+                let wet_r = dry_r * gain_r.gain_linear * makeup_linear;
+                out_l[i] = dry_l * (1.0 - mix) + wet_l * mix;
+                out_r[i] = dry_r * (1.0 - mix) + wet_r * mix;
             }
             segment_start = segment_end;
             if segment_start >= frame_count {
@@ -346,9 +436,18 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 // clap.state
 
 const STATE_MAGIC: u32 = 0x434d_5052; // "CMPR"
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
+
+// clap.latency
+
+unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
+    })
+}
+static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
 // com.slimphonic.dynamics.meter: reports `last_gain_reduction_db`
 
@@ -381,6 +480,8 @@ unsafe extern "C" fn plugin_get_extension(
             &PARAMS_EXT as *const ClapPluginParams as *const c_void
         } else if id == CLAP_EXT_DYNAMICS_METER {
             &DYNAMICS_METER_EXT as *const ClapPluginDynamicsMeter as *const c_void
+        } else if id == CLAP_EXT_LATENCY {
+            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
         } else if id == CLAP_EXT_STATE {
             &STATE_EXT as *const ClapPluginState as *const c_void
         } else {
@@ -506,3 +607,6 @@ mod thread_safety_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod start_tests;

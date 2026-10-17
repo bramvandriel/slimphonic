@@ -1,7 +1,7 @@
 //! Slim Compressor's own dedicated editor panel — same "plugin-id
 //! dispatch, shared widgets from `ui/widgets/`, house visual
 //! language" shape as `ui/gate_ui.rs`; see that file's own top-of-file
-//! doc comment for the reasoning this one doesn't repeat. All 13 params
+//! doc comment for the reasoning this one doesn't repeat. All 14 params
 //! (`plugins/slimphonic_compressor/src/lib.rs`'s own `PARAM_*`
 //! constants) looked up by name.
 
@@ -12,8 +12,8 @@ use eframe::egui;
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{
     control_toggle_pill, dynamics_knob as knob, dynamics_sidechain_pane, dynamics_top_row,
-    measure_dynamics_panel, titled_pane, DynamicsGraph, KnobFormat, DYNAMICS_METER_SIZE,
-    PANEL_ROW_GAP, PILL_WIDTH,
+    measure_dynamics_panel, pill_width_for, titled_pane, DynamicsGraph, KnobFormat,
+    DYNAMICS_METER_SIZE, PANEL_ROW_GAP, PILL_WIDTH,
 };
 use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -76,12 +76,23 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 
 fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Envelope", 0.0, None, |ui| {
-        if let Some(ctrl) = find(c, "Auto Release") {
-            control_toggle_pill(ui, ctrl, "Auto", PILL_WIDTH).on_hover_text(
-                "Program-dependent release — faster for light reduction, slower once heavily \
-                 engaged",
-            );
-        }
+        // Lookahead (the attack side) first, then Auto (the release's).
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Lookahead") {
+                let width = pill_width_for(ui, &["Lookahead"]);
+                control_toggle_pill(ui, ctrl, "Lookahead", width).on_hover_text(
+                    "Delay the audio 10 ms behind the detector (reported as latency), so the \
+                     reduction is in place when a transient arrives, and attack the first 9 ms \
+                     after silence three times as fast: no loud first moments",
+                );
+            }
+            if let Some(ctrl) = find(c, "Auto Release") {
+                control_toggle_pill(ui, ctrl, "Auto", PILL_WIDTH).on_hover_text(
+                    "Program-dependent release — faster for light reduction, slower once \
+                     heavily engaged",
+                );
+            }
+        });
         ui.horizontal(|ui| {
             knob(ui, c, salt, "Attack", "Attack", ms_format(1), 2.4);
             knob(ui, c, salt, "Release", "Release", ms_format(0), 2.4);
@@ -131,6 +142,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Sidechain LP", 200.0, 20_000.0, 20_000.0),
         ("External Sidechain", 0.0, 1.0, 0.0),
         ("Stereo Link", 0.0, 100.0, 100.0),
+        ("Lookahead", 0.0, 1.0, 1.0),
     ])
 }
 

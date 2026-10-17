@@ -97,7 +97,8 @@ Letters are chronological. **Done** (`plans/done/`):
   also the whole output, bit for bit, against the old voice through a
   neutral `DrumPunch`. Cost: about 5.5 µs per 256-frame block.
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
-  hysteresis/hold state machine), Compressor (auto release) and Limiter
+  hysteresis/hold state machine), Compressor (auto release; lookahead and
+  a bias-corrected start, 20261017) and Limiter
   (true peak, lookahead, dither); shared transfer-curve graph and
   gain-reduction meter widgets; `com.slimphonic.dynamics.meter`.
 - **R. Saturation** — `crates/waveshaping` (five ADAA-antialiased
@@ -742,6 +743,38 @@ Letters are chronological. **Done** (`plans/done/`):
   song_to_content_beat`). Colour: derived from the palette's `playhead`
   (`theme::loop_range_colors`: edges in it, band 30 %, lane tint 7 %).
   Left out: a Loop on/off button and loop recording (takes per pass).
+- **20261017. Compressor start** (`plans/20261017.CompressorStart.md`) —
+  Bram: the Compressor's first moments after Play or a silence were loud.
+  Not a reset bug: from silence it starts at 0 dB reduction, its 5 ms RMS
+  reads low while it fills, and the 10 ms attack needs 30-40 ms to catch
+  up, with makeup at full value at once (a drum loop over a bass note
+  with makeup +9 peaked at +10.0 dBFS in its first 200 ms against +5.5
+  settled). Bram chose A + C + D: (A) `dynamics_core::LevelDetector`'s RMS
+  divides its mean square by the weight it has seen, `1 - c^n`, floored
+  at 1 ms, counted from a reset or a mean square under -120 dBFS; settled,
+  it is the old reading bit for bit; only the Compressor uses RMS. (C) A
+  Lookahead switch, on by default: the audio, dry and wet, runs 10 ms
+  behind the detector, reported through `clap.latency`; flipping it asks
+  for a host restart, the Limiter's way, which re-reads the latency. (D)
+  With Lookahead on, the first 9 ms of signal after a reset or silence
+  attack three times as fast (`DynamicsProcessor::set_fast_start`). Off is
+  the old Compressor plus A. The rule (Bram): never louder than settled; a
+  soft first hit is acceptable. A first hit is attacked as if held, so it
+  comes out softer than the same hit a bar later (a settled run meets each
+  hit with the normal attack), and no setting gets both a held note and a
+  drum hit within 1 dB; 3x for 9 ms is the gentlest pair that keeps a
+  0 dBFS 1 kHz sine at most +1 dB over settled in every 10 ms of its first
+  50 ms (`start_tests::fast_start_sweep`; 4x for 15 ms left the first drum
+  hit 4.0 dB soft, this 3.3). Measured with `start_tests::start_numbers`
+  (peak per 10 ms window over the same window a bar later, before -> now):
+  the sine +12.8/+5.8/+2.3 -> +0.85/+0.34/+0.15 dB in 0-30 ms; a sparse
+  drum loop +1.4/+0.5/+0.2 -> -3.3/-1.2/-0.7; the loop over a bass note
+  +4.4/+1.4/+0.5 -> -2.0/-0.8/-0.5, its first 200 ms with makeup +9 at
+  +10.0 dBFS against +5.5 settled before, +0.2 against +2.2 now. Lookahead
+  also changes the transient character (the settled loop peaks 3-4 dB
+  lower). 1:1 is now an exact pass (`GainComputer::gain_db` returns 0 at
+  ratio 1), and `LookaheadBuffer` reads its integer tap with `read_int`
+  (bit for bit the same; the Gate and Limiter benefit when next rebuilt).
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

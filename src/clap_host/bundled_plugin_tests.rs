@@ -66,7 +66,7 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         ),
         (
             bundled("slimphonic_compressor", "compressor.clap"),
-            13,
+            14,
             names(&[
                 "Threshold",
                 "Ratio",
@@ -81,6 +81,7 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
                 "Sidechain LP",
                 "External Sidechain",
                 "Stereo Link",
+                "Lookahead",
             ]),
         ),
         (
@@ -610,10 +611,11 @@ mod compressor_hosting_tests {
         let mut block = vec![0.0f32; 512 * 2];
         block.fill(0.9);
         effect.process(&mut block, 2, sample_rate);
+        // Frame 500, past the 480-frame lookahead the dry path runs behind.
         assert!(
-            (block[0] - 0.9).abs() < 1e-4,
+            (block[1000] - 0.9).abs() < 1e-4,
             "Mix=0 should leave the signal bit-for-bit dry, got {}",
-            block[0]
+            block[1000]
         );
     }
 }
