@@ -710,6 +710,9 @@ mod glide_tests;
 #[cfg(test)]
 mod unison_diag;
 
+#[cfg(test)]
+mod loudness_diag;
+
 /// A panic inside `process` is contained by `clap_abi::guarded_process`
 /// instead of aborting the host.
 #[cfg(test)]
