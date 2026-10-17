@@ -74,8 +74,9 @@ The host side of this section is in `src/clap_host/CLAUDE.md`.
   `process`), `host_extension::<T>(host, CLAP_EXT_...)` (from `init` on;
   cache the pointer there). A host `changed` that is `[main-thread]` (a
   mini curve, voice info, note names) is sent from `on_main_thread`,
-  after `process` set a flag and asked for the callback once (the EQ's
-  `mini_curve.rs`). Before this crate every plugin
+  after `process` set a flag and asked for the callback once (for a mini
+  curve that is `MiniCurveHost`, used by the EQ's and the Wummsgeber's
+  `mini_curve.rs`; `curve_value` is the shared value scale). Before this crate every plugin
   carried its own copy of all of it, and one (Luthier) had no panic
   guards at all.
 - **A bundled plugin hands data to `process()` through `rt_handoff::

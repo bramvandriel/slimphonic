@@ -136,7 +136,17 @@ Letters are chronological. **Done** (`plans/done/`):
   stored as a positive amount) sets how deep level 0 ducks. In Audio
   mode a played-out cycle holds unity until the next hit, and the cycle
   view draws the sidechain behind the output (`SpectrumTap::
-  with_sidechain`). Deferred: multiband.
+  with_sidechain`). Deferred: multiband. Since 2026-10-17 the level curve,
+  one cycle with Mix applied, is also its effect slot's mini curve
+  (`plugins/slimphonic_wummsgeber/src/mini_curve.rs`): a static
+  `clap.mini-curve-display/3` time series (the draft has no kind for a
+  level over one repeating cycle; a time series' window is here one
+  cycle), x one cycle across, y the linear gain on the host's range
+  (Slimphonic suggests 0..1), so a deeper Mix reads as a deeper dip;
+  `changed` on a Mix or shape edit in `process`, a flush or a state load.
+  No playhead: the draft has no marker, and a dynamic curve would mean a
+  30 Hz re-render for one line. The bookkeeping it shares with the EQ's
+  curve is `clap_plugin_support::MiniCurveHost`.
 - **T./U. Threading review** — the checklist and the audit; every
   finding fixed except the process-wide VST3 library dedupe (harmless).
 - **Y. Mixer Volume/Pan as plugin parameters** — the addressing change

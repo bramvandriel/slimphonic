@@ -14,10 +14,16 @@
 //! callbacks (`state_load`, `params.*`, the meter and phase getters) touch
 //! only atomics (see `Shared`).
 //!
+//! The level curve, one cycle with Mix applied, is also offered to the
+//! host as a `clap.mini-curve-display/3` time series (`mini_curve.rs`), so
+//! its effect slot shows the duck.
+//!
 //! Rebuild after editing (never `cp` straight over the `.clap`: a running
 //! host has it mapped and dies with SIGBUS; a rename swaps it safely):
 //!   cargo build --release
 //!   cp target/release/libslimphonic_wummsgeber.so wummsgeber.clap.tmp && mv wummsgeber.clap.tmp wummsgeber.clap
+
+mod mini_curve;
 
 use biquad::OnePoleSmoother;
 use clap_abi::*;
@@ -173,9 +179,28 @@ struct Shared {
     /// block, for `com.slimphonic.envelope.phase`.
     last_phase: AtomicF32,
     last_cycle_samples: AtomicF32,
+    /// The `clap.mini-curve-display` state.
+    curve: clap_plugin_support::MiniCurveHost,
 }
 
 impl Shared {
+    /// The shape's live point slots as raw `(time, level, tension)`, in a
+    /// stack array (never allocates), and how many are live.
+    fn raw_shape(&self) -> ([(f32, f32, f32); MAX_SHAPE_POINTS], usize) {
+        let count = (self.params[PARAM_SHAPE_POINTS as usize].get().round() as usize)
+            .clamp(MIN_SHAPE_POINTS, MAX_SHAPE_POINTS);
+        let mut raw = [(0.0f32, 0.0f32, 0.0f32); MAX_SHAPE_POINTS];
+        for (slot, point) in raw.iter_mut().enumerate().take(count) {
+            let get = |field| self.params[shape_param_id(slot, field) as usize].get();
+            *point = (
+                get(ShapeField::Time),
+                get(ShapeField::Level),
+                get(ShapeField::Tension),
+            );
+        }
+        (raw, count)
+    }
+
     fn audio_trigger_mode(&self) -> bool {
         self.params[PARAM_TRIGGER_MODE as usize].get() >= 0.5
     }
@@ -257,18 +282,7 @@ impl AudioState {
             .round()
             .clamp(0.0, 5.0) as u32;
         self.engine.cycle_beats = cycle_beats_for_rate_index(rate_index);
-        // A stack array, so rebuilding the shape never allocates.
-        let count = (shared.params[PARAM_SHAPE_POINTS as usize].get().round() as usize)
-            .clamp(MIN_SHAPE_POINTS, MAX_SHAPE_POINTS);
-        let mut raw = [(0.0f32, 0.0f32, 0.0f32); MAX_SHAPE_POINTS];
-        for (slot, point) in raw.iter_mut().enumerate().take(count) {
-            let get = |field| shared.params[shape_param_id(slot, field) as usize].get();
-            *point = (
-                get(ShapeField::Time),
-                get(ShapeField::Level),
-                get(ShapeField::Tension),
-            );
-        }
+        let (raw, count) = shared.raw_shape();
         self.engine.set_points(&raw[..count]);
         self.engine.mix_db = shared.params[PARAM_MIX as usize].get();
         self.engine.trigger.set_params(
@@ -296,6 +310,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             last_gain_reduction_db: AtomicF32::new(0.0),
             last_phase: AtomicF32::new(0.0),
             last_cycle_samples: AtomicF32::new(0.0),
+            curve: clap_plugin_support::MiniCurveHost::new(),
         },
         AudioState {
             sample_rate,
@@ -348,6 +363,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         if !proc.in_events.is_null() {
             let ev_list = &*proc.in_events;
             let n = (ev_list.size)(proc.in_events);
+            let mut curve_moved = false;
             for i in 0..n {
                 let header = (ev_list.get)(proc.in_events, i);
                 if header.is_null()
@@ -358,6 +374,10 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 }
                 let ev = &*(header as *const ClapEventParamValue);
                 shared.set_value(ev.param_id, ev.value);
+                curve_moved |= mini_curve::moves_curve(ev.param_id);
+            }
+            if curve_moved {
+                mini_curve::note_changed(plugin);
             }
         }
         // Re-derived every block: param changes from `state_load`/`flush`
@@ -495,7 +515,20 @@ const STATE_MAGIC: u32 = 0x5755_4D53; // "WUMS"
 /// fail cleanly rather than land its values on the wrong params.
 const STATE_VERSION: u32 = 4;
 
-static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
+/// The generic f64 state, with `load` also marking the curve (a preset
+/// loaded into a bypassed slot).
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    load: state_load,
+    ..Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>()
+};
+
+unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
+    let loaded = (Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>().load)(plugin, stream);
+    if loaded {
+        clap_abi::ffi_guard((), || mini_curve::note_changed(plugin));
+    }
+    loaded
+}
 
 // com.slimphonic.dynamics.meter: reports `last_gain_reduction_db`
 
@@ -554,6 +587,8 @@ unsafe extern "C" fn plugin_get_extension(
             &ENVELOPE_PHASE_EXT as *const ClapPluginEnvelopePhase as *const c_void
         } else if id == CLAP_EXT_STATE {
             &STATE_EXT as *const ClapPluginState as *const c_void
+        } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
+            &mini_curve::MINI_CURVE_EXT as *const ClapPluginMiniCurveDisplay as *const c_void
         } else {
             std::ptr::null()
         }
@@ -622,7 +657,37 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 
 // clap.params
 
-static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
+/// The generic `clap.params`, with `flush` also marking the curve: a
+/// bypassed slot gets its param changes through `flush` alone, with no
+/// `process` to notice the shape moved.
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    flush: params_flush,
+    ..Plugin::params_ext()
+};
+
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    out_events: *const ClapOutputEvents,
+) {
+    (Plugin::params_ext().flush)(plugin, in_events, out_events);
+    clap_abi::ffi_guard((), || {
+        if in_events.is_null() {
+            return;
+        }
+        let list = &*in_events;
+        let moved = (0..(list.size)(in_events)).any(|i| {
+            let header = (list.get)(in_events, i);
+            !header.is_null()
+                && (*header).space_id == CLAP_CORE_EVENT_SPACE_ID
+                && (*header).event_type == CLAP_EVENT_PARAM_VALUE
+                && mini_curve::moves_curve((*(header as *const ClapEventParamValue)).param_id)
+        });
+        if moved {
+            mini_curve::note_changed(plugin);
+        }
+    })
+}
 
 // Descriptor, factory, entry point
 
@@ -643,7 +708,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
     ClapPlugin {
         desc,
         plugin_data: new_instance(host).into_plugin_data(),
-        init: returns_true,
+        init: plugin_init,
         destroy: Plugin::destroy,
         activate: plugin_activate,
         deactivate: does_nothing,
@@ -652,8 +717,19 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         reset: plugin_reset,
         process: plugin_process,
         get_extension: plugin_get_extension,
-        on_main_thread: does_nothing,
+        on_main_thread: plugin_on_main_thread,
     }
+}
+
+unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
+    clap_abi::ffi_guard(false, || {
+        mini_curve::init(plugin);
+        true
+    })
+}
+
+unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || mini_curve::on_main_thread(plugin))
 }
 
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);

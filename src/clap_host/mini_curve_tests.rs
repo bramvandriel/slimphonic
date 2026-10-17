@@ -214,12 +214,21 @@ fn get_hints_answers_the_host_ranges_per_kind() {
     ] {
         assert!(ask(kind, &mut hints), "kind {kind}");
     }
-    for kind in [
-        CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_UNSPECIFIED,
+    assert!(ask(
         CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES,
-        77,
-        -1,
-    ] {
+        &mut hints
+    ));
+    assert_eq!(
+        hints,
+        ClapMiniCurveDisplayCurveHints {
+            x_min: 0.0,
+            x_max: 1.0,
+            y_min: 0.0,
+            y_max: 1.0
+        },
+        "one window across, linear gain up"
+    );
+    for kind in [CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_UNSPECIFIED, 77, -1] {
         assert!(!ask(kind, &mut hints), "kind {kind}");
     }
     assert!(!unsafe {

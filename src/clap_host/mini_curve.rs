@@ -29,7 +29,11 @@ pub(crate) const DYNAMIC_RENDER_INTERVAL: Duration = Duration::from_millis(33);
 
 /// The axis ranges this host draws a curve kind with, as `get_hints`
 /// answers them; `None` for a kind whose ranges are the plugin's own
-/// (unspecified, a time series' y).
+/// (unspecified). A time series' window spans the strip whatever its
+/// length, so its x is 0..1 (one window, a ducker's one cycle); its y is
+/// the plugin's own by the draft, and this host suggests linear gain,
+/// 0..1 (silence at the bottom, unity at the top), which a level-over-time
+/// curve such as the Wummsgeber's takes and another may ignore.
 pub(crate) fn axis_hints(kind: i32) -> Option<ClapMiniCurveDisplayCurveHints> {
     let (x_min, x_max, y_min, y_max) = match kind {
         CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE => (20.0, 20_000.0, -18.0, 18.0),
@@ -38,6 +42,7 @@ pub(crate) fn axis_hints(kind: i32) -> Option<ClapMiniCurveDisplayCurveHints> {
         }
         CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TRANSFER_CURVE => (-60.0, 0.0, -60.0, 0.0),
         CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_REDUCTION => (0.0, 4.0, -24.0, 0.0),
+        CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES => (0.0, 1.0, 0.0, 1.0),
         _ => return None,
     };
     Some(ClapMiniCurveDisplayCurveHints {

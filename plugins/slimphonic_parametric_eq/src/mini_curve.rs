@@ -6,10 +6,11 @@
 //! (in `process`, a `params.flush` or a state load), the curve is marked dirty and the host asked for
 //! `on_main_thread` (`request_callback`, once until served), which tells
 //! the host `changed` (`[main-thread]`), and only while it observes the
-//! curve: observing again invalidates the curve anyway.
+//! curve: observing again invalidates the curve anyway. That bookkeeping
+//! is `clap_plugin_support::MiniCurveHost`, shared with the Wummsgeber.
 
 use super::*;
-use std::sync::atomic::AtomicPtr;
+use clap_plugin_support::curve_value;
 
 /// The axis ranges used when the host doesn't answer `get_hints`.
 const DEFAULT_HINTS: ClapMiniCurveDisplayCurveHints = ClapMiniCurveDisplayCurveHints {
@@ -19,67 +20,26 @@ const DEFAULT_HINTS: ClapMiniCurveDisplayCurveHints = ClapMiniCurveDisplayCurveH
     y_max: 18.0,
 };
 
-/// The curve's state in `Shared`.
-pub(crate) struct CurveShared {
-    /// The host's `clap.mini-curve-display/3`, looked up in `init`; null
-    /// without one.
-    host_ext: AtomicPtr<ClapHostMiniCurveDisplay>,
-    /// The host's `set_observed`.
-    observed: AtomicBool,
-    /// A band moved since the host was last told (`process` sets it,
-    /// `on_main_thread` takes it).
-    dirty: AtomicBool,
-}
-
-impl CurveShared {
-    pub(crate) fn new() -> Self {
-        Self {
-            host_ext: AtomicPtr::new(std::ptr::null_mut()),
-            observed: AtomicBool::new(false),
-            dirty: AtomicBool::new(false),
-        }
-    }
-
-    fn host_ext(&self) -> Option<&'static ClapHostMiniCurveDisplay> {
-        // SAFETY: set once in `init` from the host, which outlives us.
-        unsafe { self.host_ext.load(Ordering::Acquire).as_ref() }
-    }
-}
-
-/// `init`: looks up the host's extension and says the curve is static
-/// (the draft asks the plugin to state it). Main thread.
+/// `init`: looks up the host's extension and says the curve is static.
+/// Main thread.
 ///
 /// # Safety
 /// `plugin` is a live EQ instance.
 pub(crate) unsafe fn init(plugin: *const ClapPlugin) {
-    let host = Plugin::host_of(plugin);
-    let Some(ext) = host_extension::<ClapHostMiniCurveDisplay>(host, CLAP_EXT_MINI_CURVE_DISPLAY)
-    else {
-        return;
-    };
-    let curve = &Plugin::shared_of(plugin).curve;
-    curve.host_ext.store(
-        ext as *const ClapHostMiniCurveDisplay as *mut ClapHostMiniCurveDisplay,
-        Ordering::Release,
-    );
-    (ext.set_dynamic)(host, false);
+    Plugin::shared_of(plugin)
+        .curve
+        .init(Plugin::host_of(plugin));
 }
 
 /// When a band or the Output Gain moved (`process`, `params.flush`, a
-/// state load; either thread): marks the curve dirty and, the first time,
-/// asks for `on_main_thread`. Wait-free; only while the host has the
-/// extension and observes the curve.
+/// state load; either thread): `MiniCurveHost::note_changed`.
 ///
 /// # Safety
 /// `plugin` is a live EQ instance.
 pub(crate) unsafe fn note_moved(plugin: *const ClapPlugin) {
-    let curve = &Plugin::shared_of(plugin).curve;
-    if curve.host_ext().is_some()
-        && curve.observed.load(Ordering::Relaxed)
-        && !curve.dirty.swap(true, Ordering::AcqRel)
-    {
-        Plugin::request_callback(plugin);
-    }
+    Plugin::shared_of(plugin)
+        .curve
+        .note_changed(Plugin::host_of(plugin));
 }
 
 /// `on_main_thread`: tells the host the curve changed, if it did and the
@@ -88,15 +48,9 @@ pub(crate) unsafe fn note_moved(plugin: *const ClapPlugin) {
 /// # Safety
 /// `plugin` is a live EQ instance; main thread.
 pub(crate) unsafe fn on_main_thread(plugin: *const ClapPlugin) {
-    let curve = &Plugin::shared_of(plugin).curve;
-    if curve.dirty.swap(false, Ordering::AcqRel) && curve.observed.load(Ordering::Relaxed) {
-        if let Some(ext) = curve.host_ext() {
-            (ext.changed)(
-                Plugin::host_of(plugin),
-                CLAP_MINI_CURVE_DISPLAY_CURVE_CHANGED,
-            );
-        }
-    }
+    Plugin::shared_of(plugin)
+        .curve
+        .on_main_thread(Plugin::host_of(plugin));
 }
 
 /// Every band that isn't Off, from its atomics, as the curve takes it.
@@ -134,16 +88,6 @@ pub(crate) fn curve_freq(hints: &ClapMiniCurveDisplayCurveHints, i: usize, n: us
     (lo * (hi / lo).powf(t)) as f32
 }
 
-/// `db` on the host's scale: 1 at `y_min` to 65534 at `y_max`, clamped to
-/// the edges; NaN is 0, not drawn.
-pub(crate) fn curve_value(hints: &ClapMiniCurveDisplayCurveHints, db: f32) -> u16 {
-    if db.is_nan() || hints.y_max <= hints.y_min {
-        return 0;
-    }
-    let t = ((f64::from(db) - hints.y_min) / (hints.y_max - hints.y_min)).clamp(0.0, 1.0);
-    (1.0 + t * 65533.0).round() as u16
-}
-
 /// The total response (bands plus Output Gain) at each of `freqs`, in dB.
 pub(crate) fn response_db(shared: &Shared, freqs: &[f32]) -> Vec<f32> {
     let mut db = vec![0.0; freqs.len()];
@@ -178,21 +122,12 @@ unsafe extern "C" fn render(
             return 0;
         }
         let shared = Plugin::shared_of(plugin);
-        let mut hints = DEFAULT_HINTS;
-        if let Some(ext) = shared.curve.host_ext() {
-            let host = Plugin::host_of(plugin);
-            let mut asked = DEFAULT_HINTS;
-            if (ext.get_hints)(
-                host,
-                CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE as u32,
-                &mut asked,
-            ) && asked.x_min > 0.0
-                && asked.x_max > asked.x_min
-                && asked.y_max > asked.y_min
-            {
-                hints = asked;
-            }
-        }
+        let hints = shared.curve.hints(
+            Plugin::host_of(plugin),
+            CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE,
+            DEFAULT_HINTS,
+            |asked| asked.x_min > 0.0 && asked.x_max > asked.x_min && asked.y_max > asked.y_min,
+        );
         let n = curve.values_count as usize;
         let freqs: Vec<f32> = (0..n).map(|i| curve_freq(&hints, i, n)).collect();
         let db = response_db(shared, &freqs);
@@ -207,12 +142,7 @@ unsafe extern "C" fn render(
 
 unsafe extern "C" fn set_observed(plugin: *const ClapPlugin, observed: bool) {
     clap_abi::ffi_guard((), || {
-        let curve = &Plugin::shared_of(plugin).curve;
-        curve.observed.store(observed, Ordering::Relaxed);
-        if observed {
-            // Observing invalidates the curve on the host's side.
-            curve.dirty.store(false, Ordering::Relaxed);
-        }
+        Plugin::shared_of(plugin).curve.set_observed(observed)
     })
 }
 

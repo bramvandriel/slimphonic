@@ -6238,6 +6238,68 @@ mod mini_curve_slot_tests {
         assert_eq!(moved, expected_eq_curve(&slot, sample_rate, n));
     }
 
+    /// The bundled Wummsgeber in a slot draws one cycle of its level as a
+    /// time series on this host's axes (linear gain, 0..1): its default
+    /// shape starts ducked to level 20 at -12 dB Mix, rises to unity, and
+    /// its full duck sits near -12 dB. A deeper Mix from the host, once
+    /// delivered, is told through `on_main_thread` and redrawn deeper.
+    #[test]
+    fn the_wummsgeber_slot_draws_its_cycle_and_follows_mix() {
+        let info = crate::clap_host::scan_plugins()
+            .into_iter()
+            .find(|p| p.plugin_id == crate::BUNDLED_WUMMSGEBER_ID)
+            .expect("wummsgeber.clap is committed");
+        let ctx = crate::fonts::context();
+        let mut app = crate::SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::Bus);
+        let handle = app.tracks[idx].track.clone();
+        let chain = &handle.effects;
+        app.add_effect_to_chain(chain, &AnyPluginInfo::from_arc(Arc::new(info)));
+        let slot = chain.snapshot()[0].clone();
+        let hints =
+            crate::clap_host::axis_hints(clap_abi::CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES)
+                .expect("time-series axes");
+        let gain_of =
+            |value: u16| hints.y_min + f64::from(value - 1) / 65533.0 * (hints.y_max - hints.y_min);
+
+        strips();
+        draw(&ctx, chain);
+        let (_, strip) = strips()[0];
+        let n = (strip.width() * ctx.pixels_per_point()).round() as usize;
+        let (curve, renders) = eq_curve(&slot, &ctx, n);
+        assert_eq!(renders, 1);
+        let gains: Vec<f64> = curve.iter().map(|&v| gain_of(v)).collect();
+        let lowest = gains.iter().copied().fold(f64::MAX, f64::min);
+        let highest = gains.iter().copied().fold(f64::MIN, f64::max);
+        assert!(
+            (lowest - 10f64.powf(-0.98 * 12.0 / 20.0)).abs() < 0.01,
+            "{lowest}"
+        );
+        assert!((highest - 1.0).abs() < 1e-3, "unity: {highest}");
+        assert!(gains[0] < 0.4, "starts ducked: {}", gains[0]);
+
+        slot.controls
+            .iter()
+            .find(|c| c.has_name("Mix"))
+            .expect("Mix")
+            .value
+            .set(40.0);
+        slot.with_clap_effect_mut(|effect| {
+            crate::audio_role::run_as_audio_role(|| {
+                effect.flush_pending_params_offline();
+                let mut block = vec![0.0f32; 2 * 64];
+                crate::effects::Effect::process(effect, &mut block, 2, 44_100);
+            })
+        });
+        app.service_plugin_callbacks();
+        app.retire_unseen_mini_curves(ctx.cumulative_pass_nr());
+        draw(&ctx, chain);
+        let (deeper, renders) = eq_curve(&slot, &ctx, n);
+        assert_eq!(renders, 2, "rendered again, once");
+        let lowest = deeper.iter().map(|&v| gain_of(v)).fold(f64::MAX, f64::min);
+        assert!(lowest < 0.02, "-40 dB at the bottom: {lowest}");
+    }
+
     /// A strip scrolled out of view is laid out but never asks for the
     /// curve: nothing observed, nothing rendered.
     #[test]

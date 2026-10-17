@@ -40,6 +40,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   description per parameter), the magic/version/f64-per-param state
   format, the stream and C-string helpers, the null-safe host calls
   (`request_callback`/`Instance::request_callback`, `host_extension`,
+  `MiniCurveHost` and `curve_value` for a `clap.mini-curve-display/3`
+  curve,
   `abstract_state_path`/`absolute_state_path` for a state that names
   files),
   and `single_plugin_entry!` (descriptor, factory, `clap_entry`), all
@@ -49,7 +51,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   plugin through its real C ABI, plus the shared concurrency test
   (`process` on one thread while another saves/loads state and reads
   params and latency). It offers `clap.voice-info` and
-  `clap.mini-curve-display/3` host side, counting their `changed` calls
+  `clap.mini-curve-display/3` host side (axes for a gain response and a
+  time series, each narrower than the app's), counting their `changed` calls
   (and any made off the main thread). The Rust plugins run it in-crate; the app's
   `clap_host/concurrency_tests.rs` runs it on every committed `.clap`
   as the host loads it.

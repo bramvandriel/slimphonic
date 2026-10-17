@@ -4,7 +4,8 @@
 //! more threads, the way the app's host does. A dev-dependency only.
 //! The host also offers `clap.voice-info`, whose `changed` calls it
 //! counts per instance, noting any made off the main thread, and
-//! `clap.mini-curve-display/3` ([`TEST_CURVE_HINTS`] for a gain response;
+//! `clap.mini-curve-display/3` ([`TEST_CURVE_HINTS`] for a gain response,
+//! [`TEST_TIME_SERIES_HINTS`] for a time series;
 //! `changed` counted the same way, `set_dynamic` recorded).
 //!
 //! [`process_while_loading_states`] is the shared concurrency test every
@@ -56,8 +57,7 @@ static HOST_VOICE_INFO: ClapHostVoiceInfo = ClapHostVoiceInfo {
     changed: host_voice_info_changed,
 };
 
-/// The axis ranges the test host answers for a gain response (the only
-/// kind it answers): a narrower dB range than the app's, so a test sees
+/// The axis ranges the test host answers for a gain response: a narrower dB range than the app's, so a test sees
 /// the plugin honour the host's.
 pub const TEST_CURVE_HINTS: ClapMiniCurveDisplayCurveHints = ClapMiniCurveDisplayCurveHints {
     x_min: 20.0,
@@ -66,15 +66,29 @@ pub const TEST_CURVE_HINTS: ClapMiniCurveDisplayCurveHints = ClapMiniCurveDispla
     y_max: 12.0,
 };
 
+/// The axis ranges the test host answers for a time series: one window
+/// across and linear gain up to 2, so unity sits halfway (the app's goes
+/// up to 1), and a test sees the plugin honour the host's.
+pub const TEST_TIME_SERIES_HINTS: ClapMiniCurveDisplayCurveHints = ClapMiniCurveDisplayCurveHints {
+    x_min: 0.0,
+    x_max: 1.0,
+    y_min: 0.0,
+    y_max: 2.0,
+};
+
 unsafe extern "C" fn host_curve_get_hints(
     _: *const ClapHost,
     kind: u32,
     hints: *mut ClapMiniCurveDisplayCurveHints,
 ) -> bool {
-    if hints.is_null() || kind != CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE as u32 {
+    if hints.is_null() {
         return false;
     }
-    *hints = TEST_CURVE_HINTS;
+    *hints = match i32::try_from(kind) {
+        Ok(CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_GAIN_RESPONSE) => TEST_CURVE_HINTS,
+        Ok(CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TIME_SERIES) => TEST_TIME_SERIES_HINTS,
+        _ => return false,
+    };
     true
 }
 

@@ -35,8 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 // Raw FFI layout lives in `crates/clap_abi`.
 use clap_abi::*;
 use clap_plugin_support::{
-    does_nothing, host_extension, returns_true, write_c_string, Instance, ParamSpec, PluginInfo,
-    PluginParams,
+    does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
 };
 
 // Band layout, defaults, and parameter identity
@@ -277,7 +276,7 @@ struct Shared {
     /// thread), which computes the response the audio path runs.
     sample_rate: AtomicF32,
     /// The `clap.mini-curve-display` state.
-    curve: mini_curve::CurveShared,
+    curve: clap_plugin_support::MiniCurveHost,
 }
 
 impl Shared {
@@ -594,7 +593,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             }),
             output_gain_db: AtomicF32::new(0.0),
             sample_rate: AtomicF32::new(48_000.0),
-            curve: mini_curve::CurveShared::new(),
+            curve: clap_plugin_support::MiniCurveHost::new(),
         },
         AudioState {
             sample_rate: 48_000.0,

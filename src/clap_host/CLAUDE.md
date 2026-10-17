@@ -71,7 +71,9 @@ parameter sync, the shared modules, diagnosing a segfault) is in
   so an opened or undone project reads as saved; not an undo point),
   and `clap.mini-curve-display/3` (draft; `clap_host/mini_curve.rs`):
   the host answers `get_hints` with its own axis ranges per curve kind
-  (`axis_hints`: a gain response is 20 Hz-20 kHz, ±18 dB), owns the value
+  (`axis_hints`: a gain response is 20 Hz-20 kHz, ±18 dB; a time series
+  is one window across, 0..1, with linear gain 0..1 suggested for its y,
+  which the Wummsgeber's level curve takes), owns the value
   buffers (at most 4 curves, one `u16` per physical pixel, reallocated
   only on a resize) and reads back only its own buffers and clamped
   counts; `changed` is the `ATTENTION_CURVE` bit and `set_dynamic` an

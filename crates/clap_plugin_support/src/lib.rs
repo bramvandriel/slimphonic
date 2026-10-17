@@ -15,6 +15,9 @@
 //! - [`MainThreadCell`]: main-thread-only state (a GUI) inside the shared
 //!   state;
 //! - [`single_plugin_entry!`]: the descriptor, factory and `clap_entry`;
+//! - [`MiniCurveHost`] and [`curve_value`]: the shared plugin side of
+//!   `clap.mini-curve-display/3` (the host's extension, `observed`, a
+//!   change told as `changed` from `on_main_thread`);
 //! - [`request_callback`], [`host_extension`] and the state-path mapping
 //!   ([`abstract_state_path`], [`absolute_state_path`]): calls into the host,
 //!   null-safe ([`Instance::request_callback`] for the instance's own).
@@ -26,6 +29,7 @@ mod entry;
 mod host;
 mod instance;
 mod main_thread;
+mod mini_curve;
 mod params;
 mod state;
 mod stream;
@@ -38,6 +42,7 @@ pub use entry::{
 pub use host::{absolute_state_path, abstract_state_path, host_extension, request_callback};
 pub use instance::Instance;
 pub use main_thread::MainThreadCell;
+pub use mini_curve::{curve_value, MiniCurveHost};
 pub use params::{parse_leading_number, ParamSpec, PluginParams};
 pub use state::{apply_f64_values, load_f64_params, read_f64_values, save_f64_params};
 pub use stream::{stream_read_exact, stream_write_all};
