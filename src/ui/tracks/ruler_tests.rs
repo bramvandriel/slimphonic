@@ -193,13 +193,80 @@ fn close(a: f32, b: f32) -> bool {
 #[test]
 fn a_click_sets_the_start_position_and_seeks() {
     let (mut app, driver, ctx) = app();
+    app.snap_enabled = false;
     let pos = at(&mut app, &ctx, 5.3);
     click_with(&mut app, &ctx, egui::PointerButton::Primary, pos);
-    assert!(close(app.transport_start.start_beat, 5.3), "unsnapped");
+    assert!(
+        close(app.transport_start.start_beat, 5.3),
+        "exact with Snap off"
+    );
     assert!(driver.pump(512));
     assert!(close(app.audio.as_ref().unwrap().playhead_beats(), 5.3));
     assert!(app.song_loop.range.is_none(), "a click makes no range");
     assert!(app.app_undo_stack.is_empty(), "a click is no undo step");
+}
+
+#[test]
+fn a_click_snaps_to_the_nearest_grid_line_with_snap_on() {
+    let (mut app, _driver, ctx) = app();
+    let pos = at(&mut app, &ctx, 5.3);
+    click_with(&mut app, &ctx, egui::PointerButton::Primary, pos);
+    assert!(close(app.transport_start.start_beat, 5.0));
+    let pos = at(&mut app, &ctx, 5.7);
+    click_with(&mut app, &ctx, egui::PointerButton::Primary, pos);
+    assert!(close(app.transport_start.start_beat, 6.0));
+}
+
+#[test]
+fn a_click_snaps_to_a_bar_line_between_grid_lines_in_seven_eight() {
+    let (mut app, _driver, ctx) = app();
+    app.time_sig_num = 7;
+    app.time_sig_den = 8;
+    app.grid_division = 1;
+    // A 7/8 bar is 3.5 quarters: bar lines at 3.5 and 7.0.
+    let pos = at(&mut app, &ctx, 3.45);
+    click_with(&mut app, &ctx, egui::PointerButton::Primary, pos);
+    assert!(
+        close(app.transport_start.start_beat, 3.5),
+        "{}",
+        app.transport_start.start_beat
+    );
+}
+
+#[test]
+fn a_click_with_snap_off_stays_exact() {
+    let (mut app, _driver, ctx) = app();
+    app.snap_enabled = false;
+    let pos = at(&mut app, &ctx, 5.3);
+    click_with(&mut app, &ctx, egui::PointerButton::Primary, pos);
+    assert!(close(app.transport_start.start_beat, 5.3));
+}
+
+#[test]
+fn an_alt_click_bypasses_snap() {
+    let (mut app, _driver, ctx) = app();
+    let pos = at(&mut app, &ctx, 5.3);
+    let alt = egui::Modifiers::ALT;
+    let t0 = now(&ctx) + 1.0;
+    frame_at(
+        &mut app,
+        &ctx,
+        t0,
+        alt,
+        vec![
+            egui::Event::PointerMoved(pos),
+            button(egui::PointerButton::Primary, pos, true, alt),
+        ],
+    );
+    frame_at(
+        &mut app,
+        &ctx,
+        t0 + 0.05,
+        alt,
+        vec![button(egui::PointerButton::Primary, pos, false, alt)],
+    );
+    frame_at(&mut app, &ctx, t0 + 0.1, alt, Vec::new());
+    assert!(close(app.transport_start.start_beat, 5.3));
 }
 
 #[test]
@@ -277,14 +344,14 @@ fn a_body_drag_moves_the_range() {
 #[test]
 fn a_drag_under_the_minimum_is_a_click() {
     let (mut app, driver, ctx) = app();
-    // Both ends snap onto beat 4: no range, a click at the press.
+    // Both ends snap onto beat 4: no range, a click at the press, snapped.
     let (from, to) = (at(&mut app, &ctx, 4.1), at(&mut app, &ctx, 4.4));
     assert!(to.x - from.x > 6.0, "far enough for egui to call it a drag");
     drag(&mut app, &ctx, from, to);
     assert_eq!(bounds(&app), None);
-    assert!(close(app.transport_start.start_beat, 4.1));
+    assert!(close(app.transport_start.start_beat, 4.0), "snapped");
     assert!(driver.pump(512));
-    assert!(close(app.audio.as_ref().unwrap().playhead_beats(), 4.1));
+    assert!(close(app.audio.as_ref().unwrap().playhead_beats(), 4.0));
     assert!(app.app_undo_stack.is_empty(), "no undo step");
 }
 

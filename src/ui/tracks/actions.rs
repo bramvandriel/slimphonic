@@ -87,8 +87,13 @@ pub(super) struct TracksPaneActions {
 impl SlimphonicApp {
     /// Applies the ruler's frame: a range gesture's checkpoint, range and
     /// end in that order, then a click (also a create drag that ended under
-    /// the minimum, its range reverted first), then a removal.
-    fn apply_ruler_output(&mut self, ruler: crate::ui::timeline::RulerOutput) {
+    /// the minimum, its range reverted first) snapped like any gesture
+    /// (Snap on, Alt free), then a removal.
+    fn apply_ruler_output(
+        &mut self,
+        ruler: crate::ui::timeline::RulerOutput,
+        effective_snap: bool,
+    ) {
         if let Some(gesture) = ruler.range {
             if gesture.begin {
                 self.begin_loop_range_edit();
@@ -107,6 +112,7 @@ impl SlimphonicApp {
             }
         }
         if let Some(beat) = ruler.click_at {
+            let beat = crate::span_edit::snap(beat, self.snap_grid(), effective_snap).max(0.0);
             self.click_ruler_at(beat);
         }
         if ruler.remove_range {
@@ -173,7 +179,7 @@ impl SlimphonicApp {
         if let Some(id) = toggle_fold {
             self.toggle_group_fold(id);
         }
-        self.apply_ruler_output(ruler);
+        self.apply_ruler_output(ruler, effective_snap);
         if let Some((idx, drop_lane_rect)) = drop_target {
             if let Some(payload) = self.dragging.take() {
                 let beat = pointer_pos

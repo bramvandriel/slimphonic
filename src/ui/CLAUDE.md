@@ -99,7 +99,7 @@ conversation, not ad hoc descriptions like "the left panel":
   then the timeline lane. Deliberately not called "Sequencer."
   Above the rows, the ruler (`ui/timeline.rs`'s `draw_ruler`, returning a
   `RulerOutput` the pane applies after its row loop): a click sets the
-  start position and moves the playhead there, unsnapped (no drag-scrub);
+  start position and moves the playhead there, snapped while Snap is on (Alt free; no drag-scrub);
   a drag on an empty spot creates the song's loop range (`RangeCreate`,
   snapped, Alt free; a drag that ends under the clips' minimum is a
   click), on its edge resizes it and on its body moves it, through the

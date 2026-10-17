@@ -694,7 +694,7 @@ Letters are chronological. **Done** (`plans/done/`):
   moves it, a right-click removes it (no context menu, no Loop button, no
   Ctrl+L; `enabled` stays in the model, always on); every gesture is one
   app undo step and the range is saved, the start position is neither. A
-  ruler click sets the **start position** (unsnapped) and moves the
+  ruler click sets the **start position** (snapped to the grid and bars while Snap is on, Alt free) and moves the
   playhead; a range edit sets it to the range start (and the playhead
   while not playing); Play plays from the playhead, Pause keeps both, the
   first Stop returns to the start position and a second to 0

@@ -280,7 +280,7 @@ pub(crate) fn paint_pinned_handle(
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct RulerOutput {
     /// A click (or a create drag that ended under the minimum): the start
-    /// position and the playhead go here, unsnapped.
+    /// position and the playhead go here (the pane snaps it).
     pub click_at: Option<f32>,
     /// This frame's part of a loop range gesture.
     pub range: Option<RangeGesture>,

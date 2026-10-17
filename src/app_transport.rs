@@ -273,7 +273,7 @@ impl SlimphonicApp {
         self.playhead_beats = beat;
     }
 
-    /// A click on the Tracks pane's ruler at `beat` (unsnapped): the start
+    /// A click on the Tracks pane's ruler at `beat` (already snapped by the caller): the start
     /// position and the playhead go there (`TransportStart::click`).
     pub(crate) fn click_ruler_at(&mut self, beat: f32) {
         let at = self.transport_start.click(beat, self.playing);
