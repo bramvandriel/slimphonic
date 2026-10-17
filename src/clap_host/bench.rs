@@ -720,6 +720,29 @@ fn steal(block: usize, synth: &mut dyn crate::instrument::Instrument, _: &[Effec
     }
 }
 
+/// `chords`, with the sections a voice skips while they do nothing
+/// switched on and off under held notes every 5 blocks: Osc 2 and 3's
+/// Levels, both cross-mod Amounts, the three LFO depths, and Filter Type
+/// through Off, LP and C1. A skipped section must come back exactly where
+/// it would have been.
+fn sections_toggling(
+    block: usize,
+    synth: &mut dyn crate::instrument::Instrument,
+    controls: &[EffectControl],
+) {
+    chords(block, synth, controls);
+    let on = (block / 5) % 2 == 1;
+    let pick = |value: f32| if on { value } else { 0.0 };
+    set_control(controls, "Osc 2 Level", pick(0.6));
+    set_control(controls, "Osc 3 Level", pick(0.4));
+    set_control(controls, "Mod Osc 1 -> Osc 2 Amount", pick(0.5));
+    set_control(controls, "Mod Osc 2 -> Osc 3 Amount", pick(0.7));
+    set_control(controls, "LFO Pitch Depth", pick(40.0));
+    set_control(controls, "LFO Filter Depth", pick(30.0));
+    set_control(controls, "LFO Amp Depth", pick(50.0));
+    set_control(controls, "Filter Type", [0.0, 1.0, 4.0][(block / 7) % 3]);
+}
+
 /// `chords`, with every control moving each block (waveforms, filter and
 /// cross-mod types included), and a transport-stop reset at block 400.
 fn everything_moving(
@@ -743,6 +766,9 @@ fn render_synth(
 ) -> Vec<f32> {
     let info = plugin_info(path);
     let (mut synth, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("synth loads");
+    // The scenarios' 16-note chords and steals are written for 16 voices,
+    // whatever the Voices default.
+    set_control(&controls, "Voices", 16.0);
     for &(name, value) in preset {
         set_control(&controls, name, value);
     }
@@ -770,6 +796,8 @@ fn synth16_subject(
 ) -> Subject<'static> {
     let info = plugin_info(path);
     let (mut synth, controls) = instantiate_instrument(&info, 48_000, FRAMES).expect("synth loads");
+    // All 16, whatever the Voices default.
+    set_control(&controls, "Voices", 16.0);
     for &(name, value) in preset {
         set_control(&controls, name, value);
     }
@@ -836,8 +864,21 @@ fn bench_triadic_synth_voices() {
         ("Osc 2 Waveform", 2.0),
         ("Osc 2 Level", 0.7),
     ];
+    // Sections set up but doing nothing: Osc 2 and a 7-voice Osc 3 at
+    // Level 0, both routes FM at Amount 0, the LFO running at depth 0, the
+    // filter Off with its controls set.
+    let sections_off: Vec<(&str, f32)> = vec![
+        ("Osc 2 Waveform", 1.0),
+        ("Osc 3 Unison Voices", 7.0),
+        ("Mod Osc 1 -> Osc 2 Type", 1.0),
+        ("Mod Osc 2 -> Osc 3 Type", 1.0),
+        ("LFO Rate", 5.0),
+        ("Filter Cutoff", 1500.0),
+        ("Filter Resonance", 50.0),
+    ];
     let patches: Vec<VoicesPatch> = vec![
         ("default saw", Vec::new(), None, 16),
+        ("sections off", sections_off, None, 16),
         ("saw + LFO + LP", lfo_lp, None, 16),
         ("3 saws, uni 7", unison7, None, 16),
         ("+ FM 1>2>3, skew", SYNTH_STACKED_FM_SKEW.to_vec(), None, 16),
@@ -1122,6 +1163,52 @@ fn ab_triadic_synth() {
         "full patch, all moving".into(),
         SYNTH_FULL_PATCH.to_vec(),
         everything_moving,
+    ));
+    // Sections skipped while they do nothing, switched on under held notes:
+    // FM into a 5-voice stack, RM (silent at Amount 0) with pink Noise
+    // feeding it, and AM into a chaos target with a sloped Noise source.
+    let toggled = |kind: f32| -> Vec<(&'static str, f32)> {
+        vec![
+            ("Osc 2 Waveform", 1.0),
+            ("Osc 3 Waveform", 2.0),
+            ("Osc 3 Unison Voices", 5.0),
+            ("Mod Osc 1 -> Osc 2 Type", kind),
+            ("Mod Osc 2 -> Osc 3 Type", kind),
+            ("Osc 1 Freedom", 0.3),
+            ("LFO Rate", 5.0),
+            ("Filter Cutoff", 1500.0),
+            ("Filter Resonance", 60.0),
+        ]
+    };
+    scenarios.push((
+        "sections toggling, FM".into(),
+        toggled(1.0),
+        sections_toggling,
+    ));
+    scenarios.push((
+        "sections toggling, RM, pink".into(),
+        [
+            toggled(3.0),
+            vec![
+                ("Osc 1 Waveform", wave(OscWave::Basic(BasicWave::Noise))),
+                ("Osc 1 Freedom", 0.5),
+            ],
+        ]
+        .concat(),
+        sections_toggling,
+    ));
+    scenarios.push((
+        "sections toggling, AM, chaos".into(),
+        [
+            toggled(2.0),
+            vec![
+                ("Osc 1 Waveform", wave(OscWave::Basic(BasicWave::Noise))),
+                ("Osc 1 Freedom", 0.7),
+                ("Osc 2 Waveform", wave(OscWave::Chaos(Kind::Rossler))),
+            ],
+        ]
+        .concat(),
+        sections_toggling,
     ));
 
     const BLOCKS: usize = 600;

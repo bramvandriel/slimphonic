@@ -322,8 +322,15 @@ impl MixFade {
     /// [`Self::offset`], then advances by `dt` seconds.
     pub fn next_offset(&mut self, s: &MixFadeSettings, dt: f32) -> f64 {
         let offset = self.offset(s);
-        self.elapsed += dt;
+        self.advance(dt);
         offset
+    }
+
+    /// Advances by `dt` seconds without reading the offset: a voice not
+    /// running a comb keeps the fade's clock as [`Self::next_offset`] would.
+    #[inline]
+    pub fn advance(&mut self, dt: f32) {
+        self.elapsed += dt;
     }
 }
 

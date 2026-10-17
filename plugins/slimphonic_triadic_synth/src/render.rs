@@ -103,6 +103,17 @@ pub(crate) struct BlockSettings {
     stacked_mod: [bool; NUM_OSC],
     /// A chaos oscillator is only run while it is heard or modulates.
     pub(crate) chaos_needed: [bool; NUM_OSC],
+    /// A basic oscillator draws samples only while it is heard or the next
+    /// one reads its signal; otherwise its phases just move on (see
+    /// `Voice::skip_basic_osc`).
+    basic_runs: [bool; NUM_OSC],
+    /// Per target, a route that does something: a type, and an Amount
+    /// other than 0 unless it is RM (which silences at 0).
+    mod_active: [bool; NUM_OSC],
+    /// Per stack target, its modulator copies include Noise with a slope,
+    /// whose state must move every sample, so the stack draws them even
+    /// with its route at 0.
+    stack_keeps_state: [bool; NUM_OSC],
     /// Per chaos target under FM, the bend's peak in octaves (at a
     /// modulator of ±1), 0 without FM.
     fm_octaves: [f64; NUM_OSC],
@@ -171,9 +182,31 @@ impl AudioState {
     /// The LFO's value for each of the block's first `frames` frames.
     /// Advanced once per output frame here, not per voice, or it would run
     /// faster with every voice sounding.
+    ///
+    /// With every depth at 0, or no voice sounding, nothing reads the
+    /// values, so only the phase moves (by the same steps, so a depth
+    /// turned up later picks the LFO up exactly where it would have been).
     fn advance_lfo(&mut self, frames: usize) {
         let sr = self.sample_rate_or_default();
         let lfo_rate = self.p[PARAM_LFO_RATE];
+        let p = &self.p;
+        let read = [
+            PARAM_LFO_PITCH_DEPTH,
+            PARAM_LFO_FILTER_DEPTH,
+            PARAM_LFO_AMP_DEPTH,
+        ]
+        .iter()
+        .any(|&id| p[id] != 0.0)
+            && self.voices.iter().any(|v| !v.env.is_idle());
+        if !read {
+            for _ in 0..frames {
+                self.lfo_phase += lfo_rate / sr;
+                if self.lfo_phase >= 1.0 {
+                    self.lfo_phase -= 1.0;
+                }
+            }
+            return;
+        }
         for value in &mut self.lfo_buf[..frames] {
             *value = (self.lfo_phase * 2.0 * std::f64::consts::PI).sin();
             self.lfo_phase += lfo_rate / sr;
@@ -307,6 +340,36 @@ impl AudioState {
             chaos[o].is_some()
                 && (osc_levels[o] > 0.0 || (o + 1 < NUM_OSC && mod_type_into[o + 1] != 0))
         });
+        // A route at Amount 0 changes nothing for FM (a phase offset of 0)
+        // or AM (a scale of exactly 1), so it runs no modulation code; RM at
+        // 0 scales its target by 0, which silences it.
+        let mod_active: [bool; NUM_OSC] = std::array::from_fn(|o| {
+            mod_type_into[o] != 0 && (mod_amount_into[o] != 0.0 || mod_type_into[o] == MOD_RM)
+        });
+        let mod_silences: [bool; NUM_OSC] =
+            std::array::from_fn(|o| mod_type_into[o] == MOD_RM && mod_amount_into[o] == 0.0);
+        // Noise with a slope keeps filter state per sample, so it always
+        // runs (white Noise and the other waveforms are pure functions of
+        // the phase), and so does a stack whose modulator copies include it.
+        let keeps_state: [bool; NUM_OSC] = std::array::from_fn(|o| match wave[o] {
+            OscWave::Basic(w) => shape[o].keeps_state(w),
+            OscWave::Chaos(_) => false,
+        });
+        let stack_keeps_state: [bool; NUM_OSC] = std::array::from_fn(|o| {
+            stacked_mod[o]
+                && (keeps_state[o - 1] || (o > 1 && mod_type_into[o - 1] != 0 && keeps_state[0]))
+        });
+        // The next oscillator reads this one's signal (`osc_raw`) only for
+        // a route that does something to a target that isn't silenced and
+        // isn't a stack (a stack plays its own copies).
+        let read_by_next = |o: usize| {
+            o + 1 < NUM_OSC && mod_active[o + 1] && !mod_silences[o + 1] && !stacked_mod[o + 1]
+        };
+        let basic_runs: [bool; NUM_OSC] = std::array::from_fn(|o| {
+            keeps_state[o]
+                || stack_keeps_state[o]
+                || (!mod_silences[o] && (osc_levels[o] > 0.0 || read_by_next(o)))
+        });
 
         let fm_octaves: [f64; NUM_OSC] = std::array::from_fn(|o| {
             if chaos[o].is_some() && mod_type_into[o] == MOD_FM {
@@ -349,6 +412,9 @@ impl AudioState {
             osc_levels,
             stacked_mod,
             chaos_needed,
+            basic_runs,
+            mod_active,
+            stack_keeps_state,
             fm_octaves,
             fm_sine_mean: fm_octaves.map(|c| bessel_i0(c * std::f64::consts::LN_2)),
             fm_mean_coef: 1.0 - (-1.0 / (FM_MEAN_SECS * sr)).exp(),
@@ -442,6 +508,8 @@ impl Voice {
             osc_dt: osc_dts(freq, block),
             kind: block.mod_type_into,
             amount: block.mod_amount_into,
+            active: block.mod_active,
+            keeps_state: block.stack_keeps_state,
         };
         let mut keytrack_ratio = keytrack(self.pitch, block);
         // The comb follows the note and the first oscillator heard, with the
@@ -486,7 +554,13 @@ impl Voice {
             if self.filter_mix != block.filter_mix || self.filter_mix_follow != block.filter_mix {
                 self.slew_filter_mix(block);
             }
-            let mix_offset = self.mix_fade.next_offset(&block.mix_fade, block.dt);
+            // Only a comb reads the mix fade; the other kinds keep its clock.
+            let mix_offset = if matches!(self.filter_kind, FilterKind::Comb(_)) {
+                self.mix_fade.next_offset(&block.mix_fade, block.dt)
+            } else {
+                self.mix_fade.advance(block.dt);
+                0.0
+            };
             let filter_lfo = || {
                 frames
                     .filter_lfo
@@ -552,12 +626,16 @@ impl Voice {
                 sample_r = dry_r + gate * (sample_r - dry_r);
             }
 
-            // Tremolo: 1 at the LFO's peak, 1 - depth at its trough.
-            let lfo_unipolar = lfo_value * 0.5 + 0.5;
-            let amp_mod = (1.0 - block.lfo_amp_depth_frac * (1.0 - lfo_unipolar)) as f32;
-
-            let mut voice_l = sample_l * level * self.velocity * amp_mod;
-            let mut voice_r = sample_r * level * self.velocity * amp_mod;
+            let mut voice_l = sample_l * level * self.velocity;
+            let mut voice_r = sample_r * level * self.velocity;
+            if block.lfo_amp_depth_frac != 0.0 {
+                // Tremolo: 1 at the LFO's peak, 1 - depth at its trough
+                // (exactly 1 at depth 0, so skipped there).
+                let lfo_unipolar = lfo_value * 0.5 + 0.5;
+                let amp_mod = (1.0 - block.lfo_amp_depth_frac * (1.0 - lfo_unipolar)) as f32;
+                voice_l *= amp_mod;
+                voice_r *= amp_mod;
+            }
             if self.steal_left > 0 {
                 // Linear to silence; the last frame is 1/n, then idle.
                 let fade = (self.steal_left as f32 / block.steal_frames).min(1.0);
@@ -672,9 +750,13 @@ impl Voice {
                 OscWave::Chaos(_) => {
                     self.chaos_osc_sample(o, block, chain, modulator, freq, vibrato_ratio, &mut out)
                 }
-                OscWave::Basic(wave) => {
+                OscWave::Basic(wave) if block.basic_runs[o] => {
                     let osc = BasicOsc { o, wave };
                     self.basic_osc_sample(osc, block, chain, modulator, vibrato_ratio, &mut out)
+                }
+                OscWave::Basic(_) => {
+                    self.skip_basic_osc(o, block, chain, vibrato_ratio);
+                    0.0
                 }
             };
         }
@@ -700,7 +782,7 @@ impl Voice {
             _ => return 0.0,
         };
         let (mut bend, mut am_rm_scale) = (0.0, 1.0);
-        if block.mod_type_into[o] != 0 {
+        if chain.active[o] {
             (bend, am_rm_scale) = chain.terms(o, modulator);
         }
         let mut f0 = freq * block.osc_ratio[o] * vibrato_ratio;
@@ -750,17 +832,44 @@ impl Voice {
     ) -> f32 {
         let (mut phase_mod, mut am_rm_scale) = (0.0, 1.0);
         let stacked = block.stacked_mod[o];
-        if block.mod_type_into[o] != 0 && !stacked {
+        if chain.active[o] && !stacked {
             (phase_mod, am_rm_scale) = chain.terms(o, modulator);
         }
         let lvl = block.osc_levels[o];
+        if block.unison_n[o] == 1 && !stacked {
+            // One voice: no detune ratio, gain scale or per-voice pan to
+            // apply (each exactly 1 or the oscillator's own, so the same
+            // bits as the stack's loop gives).
+            let voice_dt = chain.osc_dt[o] * vibrato_ratio;
+            let raw = chain.shape[o].sample(
+                wave,
+                self.phases[o][0] + phase_mod,
+                voice_dt,
+                &mut self.noise[o],
+            ) * am_rm_scale as f32;
+            if lvl > 0.0 {
+                let g = lvl as f32;
+                out.0 += raw * g * block.unison_gain_l[o][0] as f32;
+                out.1 += raw * g * block.unison_gain_r[o][0] as f32;
+            }
+            self.phases[o][0] += voice_dt;
+            // As the loop's sum starting from 0 (a -0.0 comes out +0.0).
+            return 0.0 + raw;
+        }
         let gain_scale = block.unison_gain_scale[o] as f32;
         let mut mono_sum = 0.0f32;
         for k in 0..block.unison_n[o] {
             if stacked {
                 let rate = block.unison_ratio[o][k] * vibrato_ratio;
-                let m = chain.stacked(o, &mut self.mod_phases[o][k], &mut self.mod_noise[k], rate);
-                (phase_mod, am_rm_scale) = chain.terms(o, m);
+                let mod_phases = &mut self.mod_phases[o][k];
+                if chain.active[o] || chain.keeps_state[o] {
+                    let m = chain.stacked(o, mod_phases, &mut self.mod_noise[k], rate);
+                    (phase_mod, am_rm_scale) = chain.terms(o, m);
+                } else {
+                    // A route at Amount 0: the copies' phases move on, the
+                    // voice plays unmodulated, as `terms` would leave it.
+                    chain.skip_stacked(o, mod_phases, rate);
+                }
             }
             let voice_dt = chain.osc_dt[o] * block.unison_ratio[o][k] * vibrato_ratio;
             // Noise is never stacked (Osc 3 has no Noise), so one slope
@@ -781,6 +890,27 @@ impl Voice {
         }
         mono_sum
     }
+
+    /// A basic oscillator nobody hears or reads (`BlockSettings::
+    /// basic_runs`): its phases, and its stack's modulator copies', move on
+    /// by the steps its samples would have taken, so it comes back exactly
+    /// where it would have been when it is heard again. Nothing else of it
+    /// has state (Noise with a slope always runs).
+    fn skip_basic_osc(
+        &mut self,
+        o: usize,
+        block: &BlockSettings,
+        chain: &ModChain,
+        vibrato_ratio: f64,
+    ) {
+        for k in 0..block.unison_n[o] {
+            if block.stacked_mod[o] {
+                let rate = block.unison_ratio[o][k] * vibrato_ratio;
+                chain.skip_stacked(o, &mut self.mod_phases[o][k], rate);
+            }
+            self.phases[o][k] += chain.osc_dt[o] * block.unison_ratio[o][k] * vibrato_ratio;
+        }
+    }
 }
 
 /// A basic oscillator: which one, and its waveform.
@@ -798,6 +928,10 @@ struct ModChain {
     /// Per target oscillator (Osc 1's is always 0).
     kind: [i32; NUM_OSC],
     amount: [f64; NUM_OSC],
+    /// `BlockSettings::mod_active`: the route into `o` does something.
+    active: [bool; NUM_OSC],
+    /// `BlockSettings::stack_keeps_state`: a stack's copies must be drawn.
+    keeps_state: [bool; NUM_OSC],
 }
 
 impl ModChain {
@@ -835,9 +969,17 @@ impl ModChain {
         let (phase_mod, am_rm_scale) = match basic(0) {
             Some(wave) if src > 0 && self.kind[src] != 0 => {
                 let dt = self.osc_dt[0] * rate;
-                let m = self.shape[0].sample(wave, phases[0], dt, &mut noise[0]);
+                // A route at Amount 0 leaves the copy of Osc 2 as it is:
+                // only the phase moves (unless the copy of Osc 1 keeps
+                // Noise state).
+                let terms = if self.active[src] || self.shape[0].keeps_state(wave) {
+                    let m = self.shape[0].sample(wave, phases[0], dt, &mut noise[0]);
+                    self.terms(src, m)
+                } else {
+                    (0.0, 1.0)
+                };
                 phases[0] += dt;
-                self.terms(src, m)
+                terms
             }
             _ => (0.0, 1.0),
         };
@@ -848,5 +990,18 @@ impl ModChain {
         let m = self.shape[src].sample(wave, phases[src] + phase_mod, dt, &mut noise[src]);
         phases[src] += dt;
         m * am_rm_scale as f32
+    }
+
+    /// What [`Self::stacked`] does to `phases`, drawing nothing: for a
+    /// stack whose route does nothing, or that isn't heard.
+    fn skip_stacked(&self, o: usize, phases: &mut [f64; 2], rate: f64) {
+        let is_basic = |i: usize| matches!(self.wave[i], OscWave::Basic(_));
+        let src = o - 1;
+        if is_basic(0) && src > 0 && self.kind[src] != 0 {
+            phases[0] += self.osc_dt[0] * rate;
+        }
+        if is_basic(src) {
+            phases[src] += self.osc_dt[src] * rate;
+        }
     }
 }

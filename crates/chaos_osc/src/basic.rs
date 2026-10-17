@@ -345,6 +345,14 @@ impl NoiseSlope {
         slope
     }
 
+    /// True when [`Self::process`] runs the filter, so a stream's
+    /// [`NoiseState`] changes with every sample; at m = 0 it passes the
+    /// white sample through and leaves the state alone.
+    #[inline]
+    pub fn keeps_state(&self) -> bool {
+        self.m > 0.0
+    }
+
     /// Remade only if `m` or `fs` changed.
     pub fn update(&mut self, m: f64, fs: f64) {
         if slope_freedom(m) != self.m || fs != self.fs {
@@ -427,6 +435,14 @@ impl Shape {
             skew: Skew::new(m),
             slope: NoiseSlope::new(m, fs),
         }
+    }
+
+    /// True when [`Self::sample`] of `waveform` changes its `noise` state:
+    /// Noise with a slope (white Noise and the rest are pure functions of
+    /// the phase).
+    #[inline]
+    pub fn keeps_state(&self, waveform: BasicWave) -> bool {
+        waveform == BasicWave::Noise && self.slope.keeps_state()
     }
 
     /// `noise` is this stream's slope state, touched only by Noise.
