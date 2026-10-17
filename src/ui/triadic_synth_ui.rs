@@ -1387,7 +1387,7 @@ mod output_pane_regression_probe {
             ("Filter Fade Out Semitones", -48.0, 48.0, 0.0),
             ("Voice Mode", 0.0, 2.0, 0.0),
             ("Glide", 0.0, 2000.0, 0.0),
-            ("Voices", 1.0, 16.0, 16.0),
+            ("Voices", 1.0, 16.0, 8.0),
         ]
         .into_iter()
         .map(|(name, min, max, default)| {

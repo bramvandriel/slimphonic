@@ -842,6 +842,8 @@ fn a_chaos_chord_note_on_block_costs_about_a_later_block() {
             Ev::Param(osc_wave(1), chaos_wave(kind)),
             Ev::Param(osc_freedom(1), 0.5),
             Ev::Param(osc_level(1), 0.7),
+            // Every note its own voice, none stolen.
+            Ev::Param(PARAM_VOICES, MAX_VOICES as f64),
         ]);
         let setup = EventList::new(&patch);
         let (mut best, mut worst, mut at_best) = (f64::MAX, 0.0f64, (0.0, 0.0));

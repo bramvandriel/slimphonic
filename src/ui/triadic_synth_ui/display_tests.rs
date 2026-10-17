@@ -652,11 +652,11 @@ fn the_voices_knob_fits_the_output_pane_and_steps_whole_voices() {
     assert!(panel.contains_rect(voices), "{voices:?} outside {panel:?}");
 
     let control = h.control("Voices");
-    assert_eq!(control.value.get(), 16.0);
+    assert_eq!(control.value.get(), 8.0);
     // A drag down turns it down, to a whole number of voices.
     h.drag(voices.center(), voices.center() + egui::vec2(0.0, 40.0));
     let value = h.control("Voices").value.get();
-    assert!((1.0..16.0).contains(&value), "{value}");
+    assert!((1.0..8.0).contains(&value), "{value}");
     assert_eq!(value, value.round(), "whole voices");
 }
 
@@ -708,13 +708,13 @@ fn the_voice_mode_pills_glide_and_a_greyed_voices_knob() {
     assert_eq!(h.control("Voice Mode").value.get(), 1.0);
     // Greyed and inert: a drag leaves Voices alone.
     h.drag(voices.center(), voices.center() + egui::vec2(0.0, 40.0));
-    assert_eq!(h.control("Voices").value.get(), 16.0);
+    assert_eq!(h.control("Voices").value.get(), 8.0);
     h.click(legato.center());
     assert_eq!(h.control("Voice Mode").value.get(), 2.0);
     h.click(poly.center());
     assert_eq!(h.control("Voice Mode").value.get(), 0.0);
     h.drag(voices.center(), voices.center() + egui::vec2(0.0, 40.0));
-    assert!(h.control("Voices").value.get() < 16.0);
+    assert!(h.control("Voices").value.get() < 8.0);
 }
 
 /// The Output pane's content, voice controls included, fits the three Osc

@@ -74,7 +74,8 @@ fn sine_patch(voices: f64) -> Vec<(u32, Ev)> {
 #[test]
 fn stealing_takes_the_quietest_released_voice_before_any_held_one() {
     let synth = TestSynth::new();
-    let chord: Vec<Ev> = (40..56).map(|k| Ev::On(k, 1.0)).collect();
+    let mut chord = vec![Ev::Param(PARAM_VOICES, MAX_VOICES as f64)];
+    chord.extend((40..56).map(|k| Ev::On(k, 1.0)));
     let mut blocks = vec![at0(&chord), at0(&[Ev::Off(45)])];
     blocks.extend(empty_blocks(1));
     blocks.push(at0(&[Ev::Off(50)]));
@@ -105,7 +106,8 @@ fn stealing_takes_the_quietest_released_voice_before_any_held_one() {
 #[test]
 fn with_every_voice_held_stealing_takes_the_oldest() {
     let synth = TestSynth::new();
-    let mut blocks: Vec<Vec<(u32, Ev)>> = (40..56).map(|k| at0(&[Ev::On(k, 1.0)])).collect();
+    let mut blocks = vec![at0(&[Ev::Param(PARAM_VOICES, MAX_VOICES as f64)])];
+    blocks.extend((40..56).map(|k| at0(&[Ev::On(k, 1.0)])));
     // 40 (slot 0) ends; 70 takes slot 0 as the newest note.
     blocks.push(at0(&[Ev::Off(40)]));
     blocks.extend(empty_blocks(60));
@@ -239,7 +241,7 @@ fn voice_info_reports_the_voices_param_out_of_sixteen() {
     assert_eq!(
         plugin.voice_info(),
         Some(ClapVoiceInfo {
-            voice_count: 16,
+            voice_count: 8,
             voice_capacity: 16,
             flags: 0,
         })

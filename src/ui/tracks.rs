@@ -4713,7 +4713,7 @@ mod central_panel_smoke_tests {
 
     /// An Instrument track whose plugin implements `clap.voice-info` opens
     /// its name-button menu with the voices line (the Sampler: Polyphony
-    /// 64 of 128 allocated; the Triadic Synth: Voices 16 of 16); a track
+    /// 64 of 128 allocated; the Triadic Synth: Voices 8 of 16); a track
     /// with no plugin (a Bus) doesn't.
     #[test]
     fn instrument_menu_opens_with_the_voices_line_only_with_voice_info() {
@@ -4735,7 +4735,7 @@ mod central_panel_smoke_tests {
         );
         assert_eq!(
             track_voices_line(&app.tracks[synth]).map(|(label, _)| label),
-            Some("16 voices".to_string())
+            Some("voices 8/16".to_string())
         );
         assert_eq!(track_voices_line(&app.tracks[bus]), None);
 
@@ -4747,7 +4747,7 @@ mod central_panel_smoke_tests {
         let synth_name = truncate_label(&app.tracks[synth].name, NAME_MAX_CHARS);
         assert_eq!(
             name_menu_head(&mut app, &synth_name),
-            ["16 voices", "Change color"]
+            ["voices 8/16", "Change color"]
         );
         let bus_name = truncate_label(&app.tracks[bus].name, NAME_MAX_CHARS);
         assert_eq!(name_menu_head(&mut app, &bus_name), ["Change color"]);

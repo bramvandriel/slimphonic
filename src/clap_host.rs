@@ -756,7 +756,7 @@ mod gui_host_callback_tests {
         let voices = main.voice_info().expect("the synth implements voice-info");
         assert_eq!(
             (voices.voice_count, voices.voice_capacity, voices.flags),
-            (16, 16, 0)
+            (8, 16, 0)
         );
         controls
             .iter()

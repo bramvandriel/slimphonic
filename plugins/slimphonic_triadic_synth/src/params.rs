@@ -9,6 +9,9 @@ use crate::comb::CombKind;
 
 /// The Voices param's maximum: what `clap.voice-info` calls the capacity.
 pub(crate) const MAX_VOICES: usize = 16;
+/// The Voices param's default (Bram: 8, half the capacity, so a fresh
+/// patch costs half the CPU at most; a preset carries its own).
+pub(crate) const DEFAULT_VOICES: usize = 8;
 pub(crate) const NUM_OSC: usize = 3;
 /// Oscillators that can play a chaos generator: Osc 1 and 2.
 pub(crate) const NUM_CHAOS_OSC: usize = 2;
@@ -293,7 +296,7 @@ pub(crate) static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     ParamSpec::new("Osc 1 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::new("Osc 2 Freedom", 0.0, 1.0, 0.0),
     ParamSpec::new("Osc 3 Freedom", 0.0, 1.0, 0.0),
-    ParamSpec::new("Voices", 1.0, MAX_VOICES as f64, MAX_VOICES as f64).stepped(),
+    ParamSpec::new("Voices", 1.0, MAX_VOICES as f64, DEFAULT_VOICES as f64).stepped(),
     ParamSpec::new("Filter Mix", 0.0, 100.0, 100.0),
     ParamSpec::new("Glide", 0.0, MAX_GLIDE_MS, 0.0),
     ParamSpec::new("Voice Mode", 0.0, 2.0, 0.0).stepped(),
