@@ -906,9 +906,11 @@ fn triadic_factory_presets_render_at_sane_levels() {
         assert!(out.iter().all(|s| s.is_finite()), "{path:?}: not finite");
         let l = level(&out);
         assert!(l.peak_db <= -1.0, "{path:?}: peak {:.2} dBFS", l.peak_db);
+        // Presets are tuned by ear (Bram) and may sit a little above Init; the peak
+        // check above is what guards against clipping.
         let relative = l.rms_db - init_level.rms_db;
         assert!(
-            (-12.0..=0.0).contains(&relative),
+            (-12.0..=3.0).contains(&relative),
             "{path:?}: loudest 400 ms {:.1} dB from Init's",
             relative
         );
