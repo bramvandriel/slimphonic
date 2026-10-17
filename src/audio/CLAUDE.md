@@ -8,6 +8,37 @@ hold for every change that touches code the audio thread runs, wherever it
 sits (the plugin hosts, the bundled plugins, the readouts the GUI draws).
 Recording and input capture: `src/audio_input/CLAUDE.md`.
 
+## Map
+
+| File | Owns |
+|---|---|
+| `atomic_value.rs` | `AtomicF32`: lock-free f32 shared between the GUI writer and the audio-thread reader. |
+| `audio.rs` | The mixer: `AudioEngine`, `mix_callback`, `EngineProcess`, transport, master mix, stream handling and rebuilds. |
+| `audio/bus_routing_tests.rs` | Test-only: engine mixing and bus routing tests against test instruments; hosts the submodules below. |
+| `audio/bus_routing_tests/engine_backend_tests.rs` | Test-only: `AudioEngine` on the fake backend: stream open, rebuild, events, the frame clock. |
+| `audio/bus_routing_tests/loop_range_tests.rs` | Test-only: where a playing block wraps at the loop range, what plays after, and the range handover. |
+| `audio/bus_routing_tests/sample_clip_tests.rs` | Test-only: sample clips through the bundled Sampler sounding from the right frame at starts, seeks, wraps. |
+| `audio/dropouts.rs` | `DropoutCounters`, `DropoutSnapshot`: every way the audio thread loses a block, counted. |
+| `audio/metronome.rs` | The master bus's metronome click generator and where its clicks fall in a block. |
+| `audio/preview.rs` | `PreviewPlayer` (Browser sample audition) and `PreviewStream` (streamed preview ring). |
+| `audio/schedule.rs` | `PlacedMidiNote`, `PlacedSampleNote`, `SortedNotes`: placed notes as the audio thread sees them; per-block scheduling. |
+| `audio/test_signal.rs` | Test signal whose every stretch names its source position, and `locate`, which finds that position in rendered audio. |
+| `audio/track_graph.rs` | `TrackGraph`, `GraphRoutes`: the track list and all connections, published to the audio thread as one value. |
+| `audio/track_handle.rs` | `TrackHandle`: the per-track state both threads share; the live-event ring's entry points. |
+| `audio_backend/cpal_pulse.rs` | `CpalPulseBackend`: output through cpal (ALSA), inputs through libpulse; the default backend. |
+| `audio_backend/cpal_pulse/pulse_input.rs` | `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
+| `audio_backend/fake.rs` | Test-only: `FakeBackend`, `FakeDriver`, `FakeInputBackend`: scripted streams and captures the test pumps block by block. |
+| `audio_backend/mod.rs` | The backend seam: `AudioBackend`, `Process`, `DuplexBlock`, `StreamEvents`; nothing else names a platform audio API. |
+| `live_events.rs` | `LiveEvent`, `LiveEventQueue`, `LiveTiming`: wait-free ring delivering live note/controller events to the audio thread. |
+| `lock.rs` | `LockIgnorePoison`, `AudioMutex`, `StructuralGuard`: poison-tolerant locks; `try_lock_audio` versus `lock_structural`. |
+| `loop_range.rs` | `LoopRange`, `SongLoop`, `TransportStart`: the song's loop range as a placed clip with no content. |
+| `metering.rs` | Allocation-free peak, RMS, A-weighted and momentary-LUFS measurement, plus VU ballistics. |
+| `oversampling.rs` | `ChannelOversampler`: 2/4/8x oversampled hard clip for the master bus, halfband FIR stages. |
+| `plugin_readouts.rs` | `PluginReadouts`, `EnvelopeReading`, `ATTENTION_*` flags: lock-free per-plugin readouts and attention bits for the GUI. |
+| `published.rs` | `Published<T>`: GUI-built value handed to the audio thread through a mailbox, with publish-if-changed. |
+| `rt_priority.rs` | Real-time thread priority (`RtRole`, `RtStatus`) and the FTZ/DAZ denormal mode for threads that render audio. |
+| `transport_fields.rs` | `MusicalFields`: bar/beat/meter fields a plugin wants from the transport, shared by CLAP and VST3. |
+
 ## Real-time rules
 
 Rules that actually hold in this codebase, not just aspirations:

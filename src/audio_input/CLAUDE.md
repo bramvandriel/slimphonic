@@ -7,6 +7,26 @@ Loaded when a file under `src/audio_input/` is read. It also covers
 (JACK next): `docs/design-notes.md`, "20260927. JACK and recording
 robustness".
 
+## Map
+
+| File | Owns |
+|---|---|
+| `app_inputs.rs` | Model glue for a Recording track's input and each take's life (`TakeStart`, `ActiveTake`); prose in `docs/session-model.md`. |
+| `audio_input.rs` | `InputSource`, `InputChannels`, feedback-risk checks: the backend-agnostic input traits and device registry. |
+| `audio_input/capture_core.rs` | `CaptureCore`, `History`: one track's tap on a capture device; monitor and take rings, loss counters. |
+| `audio_input/device_capture.rs` | `CaptureDevice`, `DeviceTap`, `DeviceProducer`: one capture thread per device feeding a tap per bound track. |
+| `audio_input/monitor_rate.rs` | `MonitorReader`: rate control of a tap's monitor ring against input/output clock drift. |
+| `audio_input/monitor_rate/tests.rs` | Test-only: monitor ring rate control against scripted drift. |
+| `clock_drift.rs` | `DriftFit`, `RelativeDrift`, `relative_drift`: clock drift between the output and each capture device. |
+| `clock_drift/live_tests.rs` | Test-only, ignored: live measurement of capture-device drift and capture-time steadiness on this machine. |
+| `clock_drift/tests.rs` | Test-only: drift fitting tests, and the `Jitter` source other tests share. |
+| `take_drift.rs` | `FitMark`, `DriftReading`, `reading`: drift correction of a take's frames on the no-JACK fallback. |
+| `take_drift/tests.rs` | Test-only: take drift correction. |
+| `take_timing.rs` | `TransportStamps`, `StartAnchor`, `StopAnchor`, `resolve_start`: frame-stamped take start and stop on the device clock. |
+| `take_writer.rs` | `TakeWriter`, `TakeSink`: writes a Recording track's input to a WAV in `samples/`; take naming and numbering. |
+| `take_writer/compare.rs` | Test-only, ignored: by-hand check that two takes recorded together are aligned. |
+
+
 - `audio_input.rs` (a Sample track's external input: the
   `AudioInputBackend`/`InputCapture` traits; `DeviceRegistry`/`CaptureDevice`,
   one capture thread per device whose blocks feed a `DeviceTap` per bound

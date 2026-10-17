@@ -6,6 +6,37 @@ and `src/vst3_host/CLAUDE.md` (VST3); LADSPA is small enough to sit here.
 The audio-half/main-thread-half split, `Published`, `AudioMutex` and the
 other real-time rules are in the root `CLAUDE.md`, "Architecture".
 
+## Map
+
+| File | Owns |
+|---|---|
+| `audio_role.rs` | `run_as_audio_role`: runs a plugin's audio-thread call off the main thread when no audio thread processes it. |
+| `automation_override.rs` | The automation-override epoch: a user-touched parameter is left alone by automation for the rest of a pass. |
+| `effects.rs` | Format-agnostic insert-effect chain (`MAX_CHAIN_LEN`), `Effect` slots, `BundledEffectKind`, sidechain source. |
+| `fd_waker.rs` | One process-wide epoll thread waking the GUI when a watched plugin or GUI fd is ready. |
+| `instrument.rs` | `Instrument` trait and `TransportInfo`: the per-block interface every hosted instrument is rendered through. |
+| `ladspa.rs` | LADSPA host: `scan_plugins`, `LadspaPluginInfo`, instantiate as an `effects::Effect`. |
+| `param_mirror.rs` | `ParamMirror`: host-side parameter values and per-block delivery shared by the CLAP and VST3 audio halves. |
+| `parameters.rs` | `Parameter`, `ParameterOwner`, `ParameterId`: one way to discover and address every automatable value. |
+| `plugin_callback_guard.rs` | `ThreadGate`, `OnceSet`: main-thread check with a once-only warning, and the panic catch, for host callbacks. |
+| `plugin_category.rs` | `PluginCategory`: instrument kind for the Browser's groups; override, catalogue row, metadata, in that order. |
+| `plugin_files.rs` | `ProjectFiles`: maps files a plugin's state names between their place and the project folder. |
+| `plugin_format.rs` | `PluginFormat`, `FormatSpec`: the format registry the format-neutral code reads instead of naming a format. |
+| `plugin_gui.rs` | `NativeGui` trait: the format-agnostic native-GUI surface, `RestartContext`, `RestartReport`. |
+| `plugin_key.rs` | `PluginKey`: the one stable plugin identity (`clap:`, `vst3:`, `ladspa:`), parsed and printed. |
+| `plugin_library.rs` | Opening a plugin's shared library eagerly, never unloading CLAP/VST3, and the module entry lock. |
+| `plugin_lifecycle.rs` | `PluginLifecycle`: the inactive/active/processing gate for whether the audio thread may call the plugin. |
+| `plugin_log.rs` | `LogQueue`, `LogReporter`: lock-free queue for messages a plugin logs through the host from `process()`. |
+| `plugin_prefs.rs` | `PluginPrefs`, `HiddenBy`: per-plugin hide and category preferences, looked up across format aliases. |
+| `plugin_readouts.rs` | `PluginReadouts`: lock-free readouts a plugin publishes for the GUI (also listed in `src/audio/CLAUDE.md`). |
+| `plugin_restart.rs` | Format-neutral plugin restart: suspend handshake, main-thread driver, restart-loop limiter. |
+| `plugin_run_loop.rs` | The run loop plugins hook timers and fds into, shared by CLAP timer/fd support and VST3 `IRunLoop`. |
+| `plugin_sleep.rs` | `SleepTracker`, `SleepHint`: when the audio half may stop calling a quiet plugin's `process`. |
+| `plugin_source.rs` | `PluginSource`, `SavedPluginState`, `Instantiated`: a loaded plugin's identity and saved state, any format. |
+| `presets.rs` | `PresetFile`, preset extensions and categories: one JSON file per preset, name-keyed parameters. |
+| `taper.rs` | `Taper`: maps a knob's 0..1 travel onto a parameter's native value. |
+| `thread_pool.rs` | `ThreadPool`: fixed worker pool behind CLAP `thread-pool`. |
+
 ## The formats and the layers above and below them
 
 - **LADSPA** (`ladspa.rs`) — effects only (the format has no note/MIDI
