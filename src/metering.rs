@@ -416,6 +416,151 @@ impl PeakHold {
     }
 }
 
+/// How far back the CPU popup's per-plugin average looks.
+pub const CPU_AVERAGE_WINDOW_SECONDS: f32 = 1.0;
+/// The window's resolution: it is kept as this many equal time buckets,
+/// plus the one filling now.
+const AVERAGE_BUCKETS: usize = 32;
+
+/// The time-weighted mean of a reading over the last `window` seconds,
+/// fed once per GUI frame with that frame's reading and length. Until a
+/// whole window has been fed it is the mean over what has been seen.
+/// Fixed size: feeding it never allocates. The oldest whole bucket counts
+/// only for the part still inside the window, so the span averaged is
+/// exactly the window once full.
+#[derive(Clone)]
+pub struct WindowedAverage {
+    bucket_seconds: f32,
+    /// Reading x seconds, and seconds, per bucket; `current` is filling.
+    sums: [f32; AVERAGE_BUCKETS + 1],
+    spans: [f32; AVERAGE_BUCKETS + 1],
+    current: usize,
+    /// Whole buckets behind `current` holding data (up to `AVERAGE_BUCKETS`).
+    whole: usize,
+}
+
+impl WindowedAverage {
+    pub fn new(window_seconds: f32) -> Self {
+        Self {
+            bucket_seconds: window_seconds.max(1e-3) / AVERAGE_BUCKETS as f32,
+            sums: [0.0; AVERAGE_BUCKETS + 1],
+            spans: [0.0; AVERAGE_BUCKETS + 1],
+            current: 0,
+            whole: 0,
+        }
+    }
+
+    /// Feeds `value`, held for `dt_seconds`; returns the mean over the
+    /// window (`value` itself while nothing has been timed yet).
+    pub fn update(&mut self, value: f32, dt_seconds: f32) -> f32 {
+        let mut left = dt_seconds.max(0.0);
+        while left > 0.0 {
+            let room = self.bucket_seconds - self.spans[self.current];
+            let take = left.min(room);
+            self.sums[self.current] += value * take;
+            self.spans[self.current] += take;
+            left -= take;
+            if self.spans[self.current] >= self.bucket_seconds * (1.0 - 1e-4) {
+                self.current = (self.current + 1) % self.sums.len();
+                self.sums[self.current] = 0.0;
+                self.spans[self.current] = 0.0;
+                self.whole = (self.whole + 1).min(AVERAGE_BUCKETS);
+            }
+        }
+        self.mean().unwrap_or(value)
+    }
+
+    /// The mean so far, `None` before any time has been fed.
+    pub fn mean(&self) -> Option<f32> {
+        let n = self.sums.len();
+        let (mut sum, mut span) = (self.sums[self.current], self.spans[self.current]);
+        for back in 1..=self.whole {
+            let i = (self.current + n - back) % n;
+            // The oldest of a full window lies partly outside it by as much
+            // as the current bucket has filled.
+            let weight = if back == AVERAGE_BUCKETS {
+                1.0 - self.spans[self.current] / self.bucket_seconds
+            } else {
+                1.0
+            };
+            sum += self.sums[i] * weight;
+            span += self.spans[i] * weight;
+        }
+        (span > 0.0).then(|| sum / span)
+    }
+
+    /// Forgets everything: the window grows from nothing again.
+    pub fn reset(&mut self) {
+        self.sums = [0.0; AVERAGE_BUCKETS + 1];
+        self.spans = [0.0; AVERAGE_BUCKETS + 1];
+        self.current = 0;
+        self.whole = 0;
+    }
+}
+
+#[cfg(test)]
+mod windowed_average_tests {
+    use super::*;
+
+    const FRAME: f32 = 1.0 / 60.0;
+
+    fn feed(avg: &mut WindowedAverage, value: f32, seconds: f32) -> f32 {
+        let frames = (seconds / FRAME).round() as usize;
+        let mut last = value;
+        for _ in 0..frames {
+            last = avg.update(value, FRAME);
+        }
+        last
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.05
+    }
+
+    /// Half a second at 10 %, then 30 %: the mean over the last second.
+    #[test]
+    fn it_averages_a_series_over_the_last_second() {
+        let mut avg = WindowedAverage::new(CPU_AVERAGE_WINDOW_SECONDS);
+        assert!(close(feed(&mut avg, 10.0, 0.5), 10.0));
+        // 0.5 s of 10 and 0.5 s of 30.
+        assert!(close(feed(&mut avg, 30.0, 0.5), 20.0));
+        // 0.25 s of 10 left in the window, 0.75 s of 30.
+        let v = feed(&mut avg, 30.0, 0.25);
+        assert!(close(v, 25.0), "{v}");
+        // The 10s have left the window.
+        assert!(close(feed(&mut avg, 30.0, 0.5), 30.0));
+        // A spike of one frame moves a one-second mean by 1/60 of itself.
+        let v = avg.update(90.0, FRAME);
+        assert!(close(v, 31.0), "{v}");
+    }
+
+    /// Before a whole second has passed it is the mean of what was seen,
+    /// not diluted by the empty rest of the window.
+    #[test]
+    fn the_window_grows_from_nothing() {
+        let mut avg = WindowedAverage::new(CPU_AVERAGE_WINDOW_SECONDS);
+        assert_eq!(avg.mean(), None);
+        assert_eq!(avg.update(40.0, 0.0), 40.0, "no time yet: the reading");
+        assert!(close(avg.update(40.0, FRAME), 40.0));
+        assert!(close(avg.update(20.0, FRAME), 30.0));
+        // A long frame counts for its length.
+        let v = avg.update(10.0, 0.1);
+        assert!(
+            close(v, (40.0 * FRAME + 20.0 * FRAME + 1.0) / (2.0 * FRAME + 0.1)),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn a_reset_forgets_everything() {
+        let mut avg = WindowedAverage::new(CPU_AVERAGE_WINDOW_SECONDS);
+        feed(&mut avg, 80.0, 2.0);
+        avg.reset();
+        assert_eq!(avg.mean(), None);
+        assert!(close(avg.update(5.0, FRAME), 5.0));
+    }
+}
+
 /// Maps dB to a 0..1 meter fraction, linear in dB between `dark_at_db`
 /// and `full_at_db`; non-finite reads as 0.
 pub fn vu_fraction(level_db: f32, dark_at_db: f32, full_at_db: f32) -> f32 {

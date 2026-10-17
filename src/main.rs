@@ -1303,9 +1303,9 @@ struct SlimphonicApp {
     audio_settings_popup_open: bool,
     /// Ballistics for the top bar's CPU light.
     cpu_load_peak_hold: metering::PeakHold,
-    /// Per-plugin CPU ballistics for the CPU dropdown, keyed by a stable
-    /// id; rebuilt when the dropdown opens.
-    plugin_cpu_peak_holds: std::collections::HashMap<String, metering::PeakHold>,
+    /// Each plugin's CPU load averaged over the last second for the CPU
+    /// dropdown, keyed by a stable id; only kept while it is open.
+    plugin_cpu_averages: std::collections::HashMap<String, metering::WindowedAverage>,
     audio_error: Option<String>,
     midi: midi::MidiManager,
 
@@ -1508,7 +1508,7 @@ impl SlimphonicApp {
                 metering::CPU_LOAD_HOLD_SECONDS,
                 metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND,
             ),
-            plugin_cpu_peak_holds: std::collections::HashMap::new(),
+            plugin_cpu_averages: std::collections::HashMap::new(),
             audio,
             audio_error,
             midi,

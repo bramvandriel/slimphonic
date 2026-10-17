@@ -26,6 +26,30 @@ struct PluginCpuReading {
     raw_percent: f32,
 }
 
+/// The CPU dropdown's rows: each plugin's reading (its peak over the frame)
+/// folded into its mean over the last second (`averages`, one per plugin,
+/// made the first frame it shows), as `(label, percent)`, highest first.
+fn cpu_popup_rows(
+    averages: &mut std::collections::HashMap<String, metering::WindowedAverage>,
+    readings: Vec<PluginCpuReading>,
+    dt: f32,
+) -> Vec<(String, f32)> {
+    let mut rows: Vec<(String, f32)> = readings
+        .into_iter()
+        .map(|r| {
+            let mean = averages
+                .entry(r.id)
+                .or_insert_with(|| {
+                    metering::WindowedAverage::new(metering::CPU_AVERAGE_WINDOW_SECONDS)
+                })
+                .update(r.raw_percent, dt);
+            (r.label, mean)
+        })
+        .collect();
+    rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    rows
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum PickerMode {
     /// Start a fresh, empty project in a folder.
@@ -740,9 +764,8 @@ impl SlimphonicApp {
     }
 
     /// The CPU light as a button: its dropdown breaks the aggregate down
-    /// per plugin, sorted by load. Each row has its own `PeakHold` in
-    /// `plugin_cpu_peak_holds`, only touched while the popup is open
-    /// (cleared on every open).
+    /// per plugin, sorted by load, each its mean over the last second
+    /// (`cpu_popup_rows`); the means start over every time it opens.
     fn draw_cpu_button(&mut self, ui: &mut egui::Ui) {
         let popup_id = ui.make_persistent_id("cpu_dropdown_popup");
         let cpu_dt = ui.input(|i| i.stable_dt);
@@ -765,7 +788,7 @@ impl SlimphonicApp {
             let was_open = ui.memory(|m| m.is_popup_open(popup_id));
             ui.memory_mut(|m| m.toggle_popup(popup_id));
             if !was_open {
-                self.plugin_cpu_peak_holds.clear();
+                self.plugin_cpu_averages.clear();
                 // Nothing drains these while the popup is closed, so they
                 // hold the peak since it was last open; start fresh.
                 let _ = self.take_plugin_cpu_peaks();
@@ -781,6 +804,10 @@ impl SlimphonicApp {
         .on_hover_text(format!("CPU load: {held_cpu_load:.0}%"));
 
         let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+        if !is_open {
+            // Closed: the next open averages from nothing.
+            self.plugin_cpu_averages.clear();
+        }
         egui::popup::popup_below_widget(
             ui,
             popup_id,
@@ -793,23 +820,7 @@ impl SlimphonicApp {
                 if readings.is_empty() {
                     ui.weak("No plugins loaded.");
                 }
-                let mut rows: Vec<(String, f32)> = readings
-                    .into_iter()
-                    .map(|r| {
-                        let held = self
-                            .plugin_cpu_peak_holds
-                            .entry(r.id)
-                            .or_insert_with(|| {
-                                metering::PeakHold::new(
-                                    metering::CPU_LOAD_HOLD_SECONDS,
-                                    metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND,
-                                )
-                            })
-                            .update(r.raw_percent, cpu_dt);
-                        (r.label, held)
-                    })
-                    .collect();
-                rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                let rows = cpu_popup_rows(&mut self.plugin_cpu_averages, readings, cpu_dt);
                 egui::ScrollArea::vertical()
                     .max_height(280.0)
                     .show(ui, |ui| {
@@ -829,7 +840,7 @@ impl SlimphonicApp {
                 self.draw_dropout_section(ui);
             },
         );
-        // Keep each row's `PeakHold` decaying while the popup is open.
+        // Keep each row's mean moving while the popup is open.
         if is_open {
             ui.ctx().request_repaint();
         }
@@ -1303,5 +1314,127 @@ mod quit_tests {
         assert!(!app.has_unsaved_work());
         app.add_empty_instrument_track();
         assert!(app.has_unsaved_work());
+    }
+}
+
+#[cfg(test)]
+mod cpu_popup_tests {
+    use super::{cpu_popup_rows, PluginCpuReading};
+    use crate::SlimphonicApp;
+    use eframe::egui;
+    use std::collections::HashMap;
+
+    const FRAME: f32 = 1.0 / 60.0;
+
+    fn readings(a: f32, b: f32) -> Vec<PluginCpuReading> {
+        let reading = |id: &str, raw_percent| PluginCpuReading {
+            id: id.to_string(),
+            label: id.to_string(),
+            raw_percent,
+        };
+        vec![reading("a", a), reading("b", b)]
+    }
+
+    /// Each row is its plugin's mean over the last second: the first frame
+    /// shows the readings as they are, then each mean covers what has been
+    /// seen (the window growing to a second), and the rows sort by it.
+    #[test]
+    fn each_row_is_its_plugins_mean_over_the_last_second() {
+        let mut averages = HashMap::new();
+        let rows = cpu_popup_rows(&mut averages, readings(10.0, 0.0), FRAME);
+        assert_eq!(rows, vec![("a".to_string(), 10.0), ("b".to_string(), 0.0)]);
+        // Half a second of b at 0, then half a second at 40: a mean of 20.
+        let mut rows = Vec::new();
+        for _ in 1..30 {
+            cpu_popup_rows(&mut averages, readings(10.0, 0.0), FRAME);
+        }
+        for _ in 0..30 {
+            rows = cpu_popup_rows(&mut averages, readings(10.0, 40.0), FRAME);
+        }
+        assert_eq!(rows[0].0, "b", "sorted by the mean");
+        assert!((rows[0].1 - 20.0).abs() < 0.05, "{rows:?}");
+        assert!((rows[1].1 - 10.0).abs() < 1e-4, "{rows:?}");
+        // Another full second at 40: the zeros have left the window.
+        for _ in 0..60 {
+            rows = cpu_popup_rows(&mut averages, readings(10.0, 40.0), FRAME);
+        }
+        assert!((rows[0].1 - 40.0).abs() < 0.05, "{rows:?}");
+    }
+
+    /// Where the frame painted the text `wanted`.
+    fn text_rect(output: &egui::FullOutput, wanted: &str) -> Option<egui::Rect> {
+        fn find(shape: &egui::Shape, wanted: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == wanted => Some(t.visual_bounding_rect()),
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, wanted)),
+                _ => None,
+            }
+        }
+        output.shapes.iter().find_map(|c| find(&c.shape, wanted))
+    }
+
+    /// The means are kept only while the popup is open: closing it forgets
+    /// them, so the next open starts its window from nothing.
+    #[test]
+    fn closing_the_popup_forgets_the_means() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            let idx = app.add_track(crate::InstrumentKind::Bus);
+            let track = app.tracks[idx].track.clone();
+            let gate = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins/slimphonic_gate/gate.clap");
+            let info = crate::clap_host::plugins_in_file(&gate)
+                .expect("the bundled plugin scans")
+                .remove(0);
+            app.add_effect_to_chain(
+                &track.effects,
+                &crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info)),
+            );
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 800.0));
+            let mut time = 0.0;
+            let mut frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+                time += f64::from(FRAME);
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| app.draw_top_bar(ctx))
+            };
+            let click = |pos| {
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                [
+                    vec![egui::Event::PointerMoved(pos), button(true)],
+                    vec![button(false)],
+                ]
+            };
+            let output = frame(&mut app, Vec::new());
+            let cpu = text_rect(&output, "CPU").expect("the CPU button").center();
+            for events in click(cpu) {
+                frame(&mut app, events);
+            }
+            for _ in 0..3 {
+                frame(&mut app, Vec::new());
+            }
+            assert_eq!(
+                app.plugin_cpu_averages.len(),
+                1,
+                "the Gate's mean, while open"
+            );
+
+            // A click outside closes it.
+            for events in click(egui::pos2(800.0, 700.0)) {
+                frame(&mut app, events);
+            }
+            frame(&mut app, Vec::new());
+            assert!(app.plugin_cpu_averages.is_empty(), "forgotten on close");
+        });
     }
 }

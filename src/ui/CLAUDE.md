@@ -30,7 +30,11 @@ conversation, not ad hoc descriptions like "the left panel":
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
-  keyed off the project's sample rate). Play/Pause pauses
+  keyed off the project's sample rate). The CPU light is a button whose
+  dropdown lists each plugin's load as its mean over the last second
+  (`cpu_popup_rows`, `metering::WindowedAverage` on the per-frame peaks the
+  plugins already publish; the window grows from nothing on open and is
+  forgotten on close), then the dropout counters. Play/Pause pauses
   in place and plays on from there; Space plays, and while playing (or
   counting in) is the Stop button (`toggle_playback_by_space`); Stop, always enabled, returns the
   playhead to the start position (a second Stop, to the song start) and
