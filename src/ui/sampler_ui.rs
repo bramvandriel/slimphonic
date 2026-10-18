@@ -1,28 +1,32 @@
-//! The bundled Sampler's dedicated editor panel: the Envelope toggle and
-//! AHDSR cluster, the waveform view (dim original trace, edit-applied
-//! trace on top, loop markers, playhead, envelope overlay, tempo grid)
-//! and plain controls for everything else. Every control reads/writes
-//! the same `EffectControl` atomics as the generic panel, looked up by
-//! exact param name, so a missing control just hides its row. Zoom/pan
-//! reuse `ui/timeline.rs`'s helpers with seconds as the unit.
+//! The bundled Sampler's dedicated editor panel, in titled panes: a
+//! "Browse for Sample" pill; a row ENVELOPE | PITCH | OUTPUT; the
+//! waveform view (info strip, dim original trace, edit-applied trace on
+//! top, loop markers and crossfade, playhead, envelope overlay, tempo
+//! grid, scrollbar); a row SAMPLE | LOOP | STRETCH. Every pane of a row
+//! is as tall as the row's tallest, knobs on its floor, and both rows end
+//! level with the display, so the panel never changes size. Every control
+//! reads/writes the same `EffectControl` atomics as the generic panel,
+//! looked up by exact param name. Zoom/pan reuse `ui/timeline.rs`'s
+//! helpers with seconds as the unit.
 
 use crate::lock::LockIgnorePoison;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use eframe::egui;
 
 use crate::effects::find_control;
 
-use super::widgets::db_format;
+use super::panel_probe::{invisible_probe, probe_controls_from, PROBE_SALT};
 use super::widgets::{
-    adsr_indices, checkbox_ui, commit_control_edit, compute_waveform_peaks_with,
-    draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points,
-    labeled_knob_control_sized, pan_knob_control_ui, waveform_peaks_ui, waveform_playhead_ui,
-    waveform_region_ui, AdsrLabels, KnobFormat, KnobSize,
-};
-use super::widgets::{
-    control_checkbox, control_combo, control_toggle_button, waveform_scrollbar, WaveView,
+    adsr_indices, button_pill, compute_waveform_peaks_with, control_note_selector, control_pills,
+    db_format, draw_adsr_knob_cluster, envelope_curve_overlay_ui, envelope_curve_points,
+    inactive_look, indexed_pills, knob_column, labeled_knob_control_sized, pan_knob_control_ui,
+    percent_of_control, pill_width_for, push_to_floor, stretch_last, text_width, titled_pane,
+    titled_pane_inner_width, toggle_pill, waveform_peaks_ui, waveform_playhead_ui,
+    waveform_region_ui, waveform_scrollbar, widget_state_scope, AdsrLabels, BrowseDialog,
+    KnobFormat, KnobSize, PillLook, WaveView, WidgetState, FINE_FORMAT, PANEL_ROW_GAP, PILL_HEIGHT,
+    PILL_SPACING, PUSH_TO_FLOOR_SLACK, STEP_FORMAT,
 };
 use crate::{effects, name_color, theme, InstrumentHandle};
 
@@ -59,19 +63,47 @@ const ZERO_CROSSING_SEARCH_RADIUS: usize = 2000;
 /// A decode target for the waveform only; the exact rate doesn't affect
 /// the plot.
 const WAVEFORM_DECODE_SAMPLE_RATE: u32 = 48_000;
-/// The Envelope/AHDSR row's fixed height, whether or not the cluster is
-/// drawn, so toggling it never reflows the rows below.
-const ADSR_ROW_HEIGHT: f32 = 56.0;
 /// Column width per knob for the full-word labels ("Sustain", "Gain"),
 /// passed explicitly: widening the shared default once grew
 /// TriadicSynth's measured window.
 const SAMPLER_KNOB_WIDTH_FACTOR: f32 = 1.8;
-/// The 5-slot cluster's width (`5 * L * factor + 4 * 3px`), for
-/// right-aligning via a spacer; a `right_to_left` wrapper reordered the
-/// cluster's own knobs.
-const ADSR_CLUSTER_WIDTH: f32 = 264.0;
-/// The single Gain knob's width at `KnobSize::L`.
-const GAIN_KNOB_WIDTH: f32 = 50.4;
+/// Room either side of a knob label wider than its column's minimum.
+const KNOB_LABEL_ROOM: f32 = 4.0;
+/// The Root selector's box height: a framed box, not a pill, so a little
+/// shorter than one (and centred against the Key track pill beside it).
+const ROOT_SELECTOR_HEIGHT: f32 = PILL_HEIGHT - 2.0;
+/// Salt offset for the floor rows' own measuring runs (`on_floor`), which
+/// also run inside the row probes (StyleGuide section 3).
+const FLOOR_PROBE_SALT: usize = 0x0f10_0e00;
+/// The waveform's text when nothing is loaded.
+const EMPTY_TEXT: &str = "No sample \u{2014} browse or drop one on the track";
+
+/// The loop modes' pill labels, in param value order (0..=3).
+const LOOP_MODE_LABELS: [&str; 4] = ["Off", "Forward", "Ping-Pong", "Until rel."];
+const INTERPOLATION_LABELS: [&str; 3] = ["None", "Cubic", "Sinc"];
+/// The Sample pane's toggles: (param, pill label, hover), two per row.
+const SAMPLE_TOGGLES: [(&str, &str, &str); 4] = [
+    ("Reverse", "Reverse", "Play the sample backwards"),
+    (
+        "Swap Stereo",
+        "Swap",
+        "Swap Stereo: the left and right channels trade places",
+    ),
+    (
+        "Remove DC Offset",
+        "Remove DC",
+        "Remove DC Offset: centre the waveform on zero",
+    ),
+    (
+        "Normalize",
+        "Normalize",
+        "Peak-normalize to -0.1 dBFS (a stored RMS setting reads as on until toggled)",
+    ),
+];
+const GRID_LABEL: &str = "Grid";
+const START_ZERO_LABEL: &str = "Start\u{2192}0";
+const END_ZERO_LABEL: &str = "End\u{2192}0";
+const BROWSE_LABEL: &str = "Browse for Sample";
 
 /// The edit-control values that change the effective trace, so it's only
 /// re-read through `SampleAsset::read_edited` when one changes. Output
@@ -194,6 +226,17 @@ fn ensure_waveform_cache(
     cache.applied_view = Some(view);
 }
 
+/// Picks a sample file inside the open Browse dialog: the Drum Kit's
+/// picker for real, a stub in tests (no file system walk headless).
+type SamplePicker = fn(&mut egui::Ui, egui::Id) -> Option<PathBuf>;
+
+fn pick_sample_file(ui: &mut egui::Ui, dir_id: egui::Id) -> Option<PathBuf> {
+    super::drumkit_ui::pick_sample(ui, dir_id, "sampler_sample_browser_scroll")
+}
+
+/// Draws the panel; returns a sample file picked through "Browse for
+/// Sample", which the caller loads exactly as a drop on the track
+/// (`SlimphonicApp::load_wav_as_sampler`, deferred: it needs the app).
 pub(crate) fn draw_sampler_panel(
     ui: &mut egui::Ui,
     handle: &Arc<InstrumentHandle>,
@@ -201,122 +244,506 @@ pub(crate) fn draw_sampler_panel(
     waveform_cache: &mut WaveformCache,
     tempo_bpm: f32,
     meter: crate::time_signature::TimeSignature,
-) {
+) -> Option<PathBuf> {
+    draw_panel(
+        ui,
+        handle,
+        track,
+        waveform_cache,
+        tempo_bpm,
+        meter,
+        pick_sample_file,
+    )
+    .1
+}
+
+/// What the panes need from the instrument.
+struct Panes<'a> {
+    handle: &'a Arc<InstrumentHandle>,
+    salt: usize,
+    has_sample: bool,
+}
+
+impl Panes<'_> {
+    fn control(&self, name: &str) -> Option<&effects::EffectControl> {
+        find_control(&self.handle.controls, name)
+    }
+
+    fn is_on(&self, name: &str) -> bool {
+        self.control(name).is_some_and(|c| c.value.get() >= 0.5)
+    }
+
+    fn loop_on(&self) -> bool {
+        self.control("Loop Mode")
+            .is_some_and(|c| c.value.get().round() as i32 != 0)
+    }
+}
+
+/// The rows' natural pane widths and heights, measured on the probe
+/// controls (never the live ones: StyleGuide section 14), and the width
+/// both rows and the display share.
+struct RowSizes {
+    top: [f32; 3],
+    top_height: f32,
+    bottom: [f32; 3],
+    bottom_height: f32,
+    width: f32,
+}
+
+impl RowSizes {
+    fn measure(ui: &mut egui::Ui, salt: usize) -> Self {
+        let handle = probe_handle();
+        let mut probe = invisible_probe(ui, ("sampler_rows_probe", salt));
+        let p = Panes {
+            handle: &handle,
+            salt: salt.wrapping_add(PROBE_SALT),
+            has_sample: false,
+        };
+        let top = [
+            envelope_pane(&mut probe, &p, 0.0, None),
+            pitch_pane(&mut probe, &p, 0.0, None),
+            output_pane(&mut probe, &p, 0.0, None),
+        ];
+        let bottom = [
+            sample_pane(&mut probe, &p, 0.0, None),
+            loop_pane(&mut probe, &p, 0.0, None, false).0,
+            stretch_pane(&mut probe, 0.0, None),
+        ];
+        let widths = |rects: [egui::Rect; 3]| rects.map(|r| r.width());
+        let height = |rects: [egui::Rect; 3]| {
+            rects.iter().map(|r| r.height()).fold(0.0, f32::max) + PUSH_TO_FLOOR_SLACK
+        };
+        let row_width = |w: [f32; 3]| w.iter().sum::<f32>() + 2.0 * PANEL_ROW_GAP;
+        let (top_w, bottom_w) = (widths(top), widths(bottom));
+        Self {
+            top: top_w,
+            top_height: height(top),
+            bottom: bottom_w,
+            bottom_height: height(bottom),
+            width: row_width(top_w).max(row_width(bottom_w)).ceil(),
+        }
+    }
+
+    /// A row's pane widths with its last pane stretched to `width`.
+    fn stretched(&self, widths: [f32; 3]) -> [f32; 3] {
+        let w = stretch_last(&widths, self.width, PANEL_ROW_GAP);
+        [w[0], w[1], w[2]]
+    }
+}
+
+/// The whole panel, with `picker` filling the Browse dialog. Returns the
+/// drawn size and a picked sample file.
+#[allow(clippy::too_many_arguments)]
+fn draw_panel(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    cache: &mut WaveformCache,
+    tempo_bpm: f32,
+    meter: crate::time_signature::TimeSignature,
+    picker: SamplePicker,
+) -> (egui::Vec2, Option<PathBuf>) {
     let sample_path = handle.sample_path.lock_ignore_poison().clone();
-    ensure_waveform_cache(waveform_cache, handle, &sample_path);
-
-    let adsr_indices = adsr_indices(&handle.controls);
+    ensure_waveform_cache(cache, handle, &sample_path);
     let salt = Arc::as_ptr(handle) as usize;
+    let scope = ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+        let sizes = RowSizes::measure(ui, salt);
+        let picked = browse_for_sample(ui, handle, picker);
+        let p = Panes {
+            handle,
+            salt,
+            has_sample: cache.asset.is_some(),
+        };
 
-    let gain = find_control(&handle.controls, "Output Gain");
-    if let Some(envelope_active) = find_control(&handle.controls, "Envelope") {
-        // A fixed-height row reserved without a visible frame, so toggling
-        // Envelope can't reflow anything below.
-        let row_size = egui::vec2(ui.available_width(), ADSR_ROW_HEIGHT);
-        let row_layout = egui::Layout::left_to_right(egui::Align::TOP);
-        ui.allocate_ui_with_layout(row_size, row_layout, |ui| {
-            // Manual gaps: ambient `item_spacing.x` pushed Gain past the edge.
-            ui.spacing_mut().item_spacing.x = 0.0;
-            control_toggle_button(ui, envelope_active, "Envelope", "Envelope").on_hover_text(
-                "Shows and enables AHDSR envelope shaping; off plays the entire sample at full \
-                 level regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping \
-                 never chokes it early)",
-            );
-            let active = envelope_active.value.get() >= 0.5;
-
-            // Gain flush right; the cluster centered in the space left.
-            // Plain spacers, see `ADSR_CLUSTER_WIDTH`.
-            let remaining = ui.available_width();
-            if active {
-                let middle = (remaining - GAIN_KNOB_WIDTH).max(0.0);
-                let side_gap = ((middle - ADSR_CLUSTER_WIDTH) / 2.0).max(0.0);
-                ui.add_space(side_gap);
-                if let Some(indices) = &adsr_indices {
-                    draw_adsr_knob_cluster(
-                        ui,
-                        handle,
-                        indices,
-                        salt,
-                        AdsrLabels::Full,
-                        SAMPLER_KNOB_WIDTH_FACTOR,
-                    );
-                }
-                ui.add_space(side_gap);
-            } else {
-                ui.add_space((remaining - GAIN_KNOB_WIDTH).max(0.0));
-            }
-            if let Some(gain) = gain {
-                labeled_knob_control_sized(
-                    ui,
-                    "Gain",
-                    (Arc::as_ptr(handle), "gain_top"),
-                    gain,
-                    KnobSize::L,
-                    db_format(1),
-                    SAMPLER_KNOB_WIDTH_FACTOR,
-                );
-            }
-        });
-        ui.separator();
-    } else {
-        // No "Envelope" control: always show the cluster.
+        let top = sizes.stretched(sizes.top);
         ui.horizontal(|ui| {
-            if let Some(indices) = &adsr_indices {
+            envelope_pane(ui, &p, sizes.top_height, Some(top[0]));
+            pitch_pane(ui, &p, sizes.top_height, Some(top[1]));
+            output_pane(ui, &p, sizes.top_height, Some(top[2]));
+        });
+
+        draw_display(
+            ui,
+            &p,
+            track.sampler_playhead(),
+            cache,
+            sample_path.as_deref(),
+            sizes.width,
+            tempo_bpm,
+            meter,
+        );
+
+        let bottom = sizes.stretched(sizes.bottom);
+        let clicks = ui
+            .horizontal(|ui| {
+                sample_pane(ui, &p, sizes.bottom_height, Some(bottom[0]));
+                let clicks = loop_pane(
+                    ui,
+                    &p,
+                    sizes.bottom_height,
+                    Some(bottom[1]),
+                    cache.snap_to_grid,
+                )
+                .1;
+                stretch_pane(ui, sizes.bottom_height, Some(bottom[2]));
+                clicks
+            })
+            .inner;
+        apply_loop_clicks(&p, cache, clicks);
+        picked
+    });
+    (scope.response.rect.size(), scope.inner)
+}
+
+/// The "Browse for Sample" pill and its dialog (the Drum Kit's
+/// `BrowseDialog`); the file picked this frame, if any.
+fn browse_for_sample(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+    picker: SamplePicker,
+) -> Option<PathBuf> {
+    let dialog = BrowseDialog::new(ui, "sampler_sample_browser");
+    if super::drumkit_ui::plain_pill_button(ui, BROWSE_LABEL, 0.0)
+        .on_hover_text("Pick a sample file to load, the same as dropping it on the track")
+        .clicked()
+    {
+        dialog.toggle(ui);
+    }
+    // Salted with the handle: two Sampler editors can each have one open.
+    let viewport_id =
+        egui::ViewportId::from_hash_of(("sampler_sample_browser", Arc::as_ptr(handle) as usize));
+    let dir_id = ui.id().with("sampler_sample_browser_dir");
+    dialog.show(ui, viewport_id, "Browse for Sample", |ui| {
+        picker(ui, dir_id)
+    })
+}
+
+/// Draws `add` (handed the salt to use) on the floor of `ui`'s remaining
+/// height, its height measured first by an invisible run of `add`.
+fn on_floor(ui: &mut egui::Ui, salt: usize, add: impl Fn(&mut egui::Ui, usize)) {
+    let mut probe = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(ui.available_rect_before_wrap())
+            .layout(*ui.layout())
+            .invisible(),
+    );
+    add(&mut probe, salt.wrapping_add(FLOOR_PROBE_SALT));
+    let height = probe.min_rect().height();
+    push_to_floor(ui, height, |ui| add(ui, salt));
+}
+
+/// A knob column's width: the knob's at `SAMPLER_KNOB_WIDTH_FACTOR`, or
+/// the label's with a little room, whichever is wider (a wider label
+/// would wrap).
+fn knob_width(ui: &egui::Ui, label: &str, size: KnobSize) -> f32 {
+    (text_width(ui, label, egui::TextStyle::Body) + 2.0 * KNOB_LABEL_ROOM)
+        .max(size.px() * SAMPLER_KNOB_WIDTH_FACTOR)
+        .ceil()
+}
+
+/// A labelled knob over `ctrl`, the bipolar (centre-origin) one with
+/// `bipolar`: Coarse and Fine read as untouched at 0 the way Pan does.
+fn knob(
+    ui: &mut egui::Ui,
+    label: &str,
+    salt: impl std::hash::Hash,
+    ctrl: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+    bipolar: bool,
+) {
+    let width = knob_width(ui, label, size);
+    if bipolar {
+        knob_column(ui, label, width, |ui| {
+            pan_knob_control_ui(ui, egui::Id::new(salt), ctrl, size, format)
+        });
+    } else {
+        labeled_knob_control_sized(ui, label, salt, ctrl, size, format, width / size.px());
+    }
+}
+
+/// Each pane below is `height` tall (`0.0`: its content's height) and
+/// `width` wide (`None`: its content's width); each returns its rect.
+fn envelope_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
+    titled_pane(ui, "Envelope", height, width, |ui| {
+        if let Some(on) = p.control("Envelope") {
+            toggle_pill(ui, on, "On", pill_width_for(ui, &["On"])).on_hover_text(
+                "Enables AHDSR envelope shaping; off plays the entire sample at full level \
+                 regardless of the AHDSR knobs, ignoring note-off (a MIDI note stopping never \
+                 chokes it early)",
+            );
+        }
+        // No "Envelope" control: the envelope always applies.
+        let state = WidgetState::active_if(p.control("Envelope").is_none() || p.is_on("Envelope"));
+        let Some(indices) = adsr_indices(&p.handle.controls) else {
+            return;
+        };
+        on_floor(ui, p.salt, |ui, salt| {
+            widget_state_scope(ui, state, |ui| {
                 draw_adsr_knob_cluster(
                     ui,
-                    handle,
-                    indices,
+                    p.handle,
+                    &indices,
                     salt,
                     AdsrLabels::Full,
                     SAMPLER_KNOB_WIDTH_FACTOR,
                 );
+            });
+        });
+    })
+    .0
+}
+
+fn pitch_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
+    titled_pane(ui, "Pitch", height, width, |ui| {
+        ui.horizontal(|ui| {
+            if let Some(root) = p.control("Root Key") {
+                // The plugin ignores Root while Key track is off.
+                let tracking =
+                    p.control("Keyboard Tracking").is_none() || p.is_on("Keyboard Tracking");
+                ui.vertical(|ui| {
+                    ui.add_space((PILL_HEIGHT - ROOT_SELECTOR_HEIGHT) / 2.0);
+                    widget_state_scope(ui, WidgetState::active_if(tracking), |ui| {
+                        control_note_selector(
+                            ui,
+                            egui::Id::new((p.salt, "root_key")),
+                            root,
+                            egui::vec2(root_selector_width(ui), ROOT_SELECTOR_HEIGHT),
+                        );
+                    });
+                })
+                .response
+                .on_hover_text("Root: the note that plays the sample at its own pitch");
             }
-            if let Some(gain) = gain {
-                labeled_knob_control_sized(
+            if let Some(tracking) = p.control("Keyboard Tracking") {
+                toggle_pill(
                     ui,
-                    "Gain",
-                    (Arc::as_ptr(handle), "gain_top"),
-                    gain,
-                    KnobSize::L,
-                    db_format(1),
-                    SAMPLER_KNOB_WIDTH_FACTOR,
+                    tracking,
+                    "Key track",
+                    pill_width_for(ui, &["Key track"]),
+                )
+                .on_hover_text(
+                    "Keyboard Tracking: each key plays the sample transposed from Root; \
+                         off, every key plays it at its own pitch",
                 );
             }
         });
-        ui.separator();
-    }
-
-    draw_waveform_and_loop_section(ui, handle, track, waveform_cache, tempo_bpm, meter);
-    ui.separator();
-
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        draw_pitch_and_voice_controls(ui, handle);
-    });
+        on_floor(ui, p.salt, |ui, salt| {
+            ui.horizontal(|ui| {
+                if let Some(c) = p.control("Coarse Tune") {
+                    knob(
+                        ui,
+                        "Coarse",
+                        (salt, "coarse"),
+                        c,
+                        KnobSize::M,
+                        STEP_FORMAT,
+                        true,
+                    );
+                }
+                if let Some(c) = p.control("Fine Tune") {
+                    knob(
+                        ui,
+                        "Fine",
+                        (salt, "fine"),
+                        c,
+                        KnobSize::M,
+                        FINE_FORMAT,
+                        true,
+                    );
+                }
+            });
+        });
+    })
+    .0
 }
 
-/// A labeled knob whose column is as wide as the label or the knob,
-/// unlike `labeled_knob_control_sized`'s fixed-width column. Safe here because
-/// it always sits in a width-bounded row. Always the bipolar/centered
-/// arc (`pan_knob_ui`), not a flag: its only two callers are Coarse/
-/// Fine Tune, both symmetric around a 0 = "no tuning" default the same
-/// way Pan is symmetric around 0 = center, so an untouched knob reads
-/// as genuinely untouched (an empty ring) rather than showing a
-/// misleading half-swept arc at its default value.
-fn auto_width_knob(
+/// The Root selector's width: its two boxes, a pitch class and an octave
+/// digit, as the Schrittmacher measures them.
+fn root_selector_width(ui: &egui::Ui) -> f32 {
+    let width = |text: &str| text_width(ui, text, egui::TextStyle::Body).ceil();
+    let widest = ["C#", "D#", "G#", "A#"]
+        .map(width)
+        .into_iter()
+        .fold(0.0, f32::max);
+    widest + width("8") + 2.0 * ui.spacing().button_padding.x.min(8.0) + 10.0
+}
+
+/// Interpolation on top; Gain, the big knob, on the floor at the pane's
+/// right edge.
+fn output_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
+    titled_pane(ui, "Output", height, width, |ui| {
+        if let Some(c) = p.control("Interpolation") {
+            let pills = indexed_pills(&INTERPOLATION_LABELS);
+            let w = pill_width_for(ui, &INTERPOLATION_LABELS);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = PILL_SPACING;
+                control_pills(ui, c, &pills, w, PillLook::Neutral);
+            })
+            .response
+            .on_hover_text("Interpolation: how the sample is read between its own frames");
+        }
+        // The content's own width so far, before the floor row adds to it.
+        let content_width = ui.min_rect().width();
+        let inner = width.map(|w| w - super::widgets::pane_horizontal_margins());
+        on_floor(ui, p.salt, |ui, salt| {
+            ui.horizontal(|ui| {
+                let Some(gain) = p.control("Output Gain") else {
+                    return;
+                };
+                let knob_w = knob_width(ui, "Gain", KnobSize::L);
+                let row = inner.unwrap_or(content_width).max(knob_w);
+                ui.add_space(row - knob_w);
+                knob(
+                    ui,
+                    "Gain",
+                    (salt, "gain"),
+                    gain,
+                    KnobSize::L,
+                    db_format(1),
+                    false,
+                );
+            });
+        });
+    })
+    .0
+}
+
+/// Reverse, Swap, Remove DC and Normalize: two toggles a row.
+fn sample_pane(ui: &mut egui::Ui, p: &Panes, height: f32, width: Option<f32>) -> egui::Rect {
+    titled_pane(ui, "Sample", height, width, |ui| {
+        let labels = SAMPLE_TOGGLES.map(|(_, label, _)| label);
+        let w = pill_width_for(ui, &labels);
+        for pair in SAMPLE_TOGGLES.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = PILL_SPACING;
+                for (name, label, hover) in pair {
+                    if let Some(c) = p.control(name) {
+                        toggle_pill(ui, c, label, w).on_hover_text(*hover);
+                    }
+                }
+            });
+        }
+    })
+    .0
+}
+
+/// What the Loop pane's buttons asked for this frame.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct LoopClicks {
+    grid: bool,
+    start_to_zero: bool,
+    end_to_zero: bool,
+}
+
+/// The loop mode as a 2x2 pill grid; Grid, Start→0 and End→0; Xfade on
+/// the floor. With Loop Off everything but the mode is inactive, and
+/// Start/End→0 without a sample too.
+fn loop_pane(
     ui: &mut egui::Ui,
-    label: &str,
-    salt: impl std::hash::Hash,
-    control: &effects::EffectControl,
-    size: KnobSize,
-    format: KnobFormat,
-) {
-    // Plain `ui.vertical`, not `vertical_centered`: `Align::Center` in an
-    // unbounded column made egui report the whole row as used, so each
-    // knob floated oddly. `Align::Min` needs no frame.
-    ui.vertical(|ui| {
-        ui.label(label);
-        pan_knob_control_ui(ui, egui::Id::new(salt), control, size, format);
+    p: &Panes,
+    height: f32,
+    width: Option<f32>,
+    snap_to_grid: bool,
+) -> (egui::Rect, LoopClicks) {
+    let loop_on = WidgetState::active_if(p.loop_on());
+    let snaps_on = WidgetState::active_if(p.loop_on() && p.has_sample);
+    let (rect, clicks) = titled_pane(ui, "Loop", height, width, |ui| {
+        let mut clicks = LoopClicks::default();
+        if let Some(mode) = p.control("Loop Mode") {
+            let w = pill_width_for(ui, &LOOP_MODE_LABELS);
+            let pills = indexed_pills(&LOOP_MODE_LABELS);
+            for pair in pills.chunks(2) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = PILL_SPACING;
+                    control_pills(ui, mode, pair, w, PillLook::Neutral);
+                });
+            }
+        }
+        let w = pill_width_for(ui, &[GRID_LABEL, START_ZERO_LABEL, END_ZERO_LABEL]);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = PILL_SPACING;
+            widget_state_scope(ui, loop_on, |ui| {
+                clicks.grid = button_pill(ui, GRID_LABEL, snap_to_grid, w)
+                    .on_hover_text(
+                        "Snap dragged loop markers to the nearest beat of the tempo grid \
+                         (independent of the main window's Snap to Grid)",
+                    )
+                    .clicked();
+            });
+            widget_state_scope(ui, snaps_on, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = PILL_SPACING;
+                    clicks.start_to_zero = button_pill(ui, START_ZERO_LABEL, false, w)
+                        .on_hover_text("Move Loop Start to the nearest zero crossing")
+                        .clicked();
+                    clicks.end_to_zero = button_pill(ui, END_ZERO_LABEL, false, w)
+                        .on_hover_text("Move Loop End to the nearest zero crossing")
+                        .clicked();
+                });
+            });
+        });
+        if let Some(xfade) = p.control("Loop Crossfade") {
+            on_floor(ui, p.salt, |ui, salt| {
+                widget_state_scope(ui, loop_on, |ui| {
+                    knob(
+                        ui,
+                        "Xfade",
+                        (salt, "xfade"),
+                        xfade,
+                        KnobSize::M,
+                        percent_of_control(xfade),
+                        false,
+                    );
+                })
+            });
+        }
+        clicks
     });
+    (rect, clicks)
+}
+
+/// Room for time-stretching later: the heading alone.
+fn stretch_pane(ui: &mut egui::Ui, height: f32, width: Option<f32>) -> egui::Rect {
+    let content = titled_pane_inner_width(ui, "Stretch", 0.0);
+    titled_pane(ui, "Stretch", height, width, |ui| {
+        ui.allocate_exact_size(egui::vec2(content, 0.0), egui::Sense::hover());
+    })
+    .0
+}
+
+/// Applies the Loop pane's clicks: the Grid snap is the panel's own
+/// (independent of the transport's), Start/End→0 move a loop point to
+/// the nearest zero crossing of the edit-applied sample.
+fn apply_loop_clicks(p: &Panes, cache: &mut WaveformCache, clicks: LoopClicks) {
+    if clicks.grid {
+        cache.snap_to_grid = !cache.snap_to_grid;
+    }
+    let (Some(loop_start), Some(loop_end), Some(asset)) = (
+        p.control("Loop Start"),
+        p.control("Loop End"),
+        cache.asset.as_ref(),
+    ) else {
+        return;
+    };
+    let frame_count = asset.frame_count();
+    if frame_count == 0 {
+        return;
+    }
+    let start = loop_start.value.get().clamp(0.0, 1.0);
+    let end = loop_end.value.get().clamp(0.0, 1.0);
+    let snapped = |frac: f32| {
+        let from = (frac * frame_count as f32).round() as usize;
+        let at = sample_asset::snap_to_zero_crossing(asset, 0, from, ZERO_CROSSING_SEARCH_RADIUS);
+        (at as f32 / frame_count as f32).clamp(0.0, 1.0)
+    };
+    if clicks.start_to_zero {
+        crate::parameters::apply_user_edit(loop_start, snapped(start).min(end));
+    }
+    if clicks.end_to_zero {
+        crate::parameters::apply_user_edit(loop_end, snapped(end).max(start));
+    }
 }
 
 /// Rounds a whole-sample position to the nearest tempo-grid beat;
@@ -331,23 +758,31 @@ fn snap_frac_to_grid(whole_frac: f32, total_secs: f32, tempo_bpm: f32) -> f32 {
     (snapped_secs / total_secs).clamp(0.0, 1.0)
 }
 
-/// The waveform (original dimmed, edited on top), Loop Mode, the two
-/// loop markers and crossfade region, a playhead and the envelope
-/// overlay. Loop params are already `0.0..=1.0` fractions of the sample,
-/// the plot's own x-axis.
+/// The info strip (file name, length), the waveform `width` wide (the
+/// original dimmed, edited on top), the loop markers and crossfade
+/// region, the envelope overlay, a playhead, and the scrollbar. Loop
+/// params are `0.0..=1.0` fractions of the sample, the plot's own x-axis.
 #[allow(clippy::too_many_arguments)]
-fn draw_waveform_and_loop_section(
+fn draw_display(
     ui: &mut egui::Ui,
-    handle: &Arc<InstrumentHandle>,
-    track: &Arc<crate::audio::TrackHandle>,
+    p: &Panes,
+    playhead: Option<f32>,
     cache: &mut WaveformCache,
+    sample_path: Option<&Path>,
+    width: f32,
     tempo_bpm: f32,
     meter: crate::time_signature::TimeSignature,
 ) {
     let total_secs = cache_total_secs(cache);
+    info_strip(
+        ui,
+        sample_path.filter(|_| cache.asset.is_some()),
+        total_secs,
+        width,
+    );
     let view = WaveView::begin(
         ui,
-        ui.available_width(),
+        width,
         total_secs,
         &mut cache.scroll_secs,
         &mut cache.visible_secs,
@@ -355,7 +790,7 @@ fn draw_waveform_and_loop_section(
     let plot_rect = view.rect;
 
     if cache.raw_peaks.is_empty() {
-        view.empty_text(ui, "No sample loaded");
+        view.empty_text(ui, EMPTY_TEXT);
     } else {
         view.tempo_grid(ui, tempo_bpm, meter);
         waveform_peaks_ui(
@@ -368,48 +803,54 @@ fn draw_waveform_and_loop_section(
             ui,
             plot_rect,
             &cache.edited_peaks,
-            // Plain light grey, not the plugin's own accent -- `inactive.
-            // fg_stroke` is the exact field the accent takeover
-            // repurposes for knob rings/pill borders, so this picked up
-            // the accent as an unwanted side effect. `noninteractive.
-            // fg_stroke` is never touched by that takeover.
+            // Plain light grey, not the plugin's accent: `inactive.fg_stroke`
+            // is what the accent takeover repurposes for knob rings and pill
+            // borders; `noninteractive.fg_stroke` is never touched by it.
             ui.visuals().widgets.noninteractive.fg_stroke.color,
         );
     }
 
-    // The scrollbar/zoom indicator under the waveform.
-    if total_secs > 0.0 {
-        waveform_scrollbar(
-            ui,
-            ui.available_width(),
-            (Arc::as_ptr(handle), "waveform_scrollbar"),
-            total_secs,
-            cache.visible_secs,
-            &mut cache.scroll_secs,
-        );
-    }
+    // Always reserved, so loading a sample never changes the panel's size.
+    waveform_scrollbar(
+        ui,
+        width,
+        (Arc::as_ptr(p.handle), "waveform_scrollbar"),
+        total_secs,
+        cache.visible_secs,
+        &mut cache.scroll_secs,
+    );
 
+    let colors = theme::palette();
     let (Some(loop_start), Some(loop_end), Some(crossfade)) = (
-        find_control(&handle.controls, "Loop Start"),
-        find_control(&handle.controls, "Loop End"),
-        find_control(&handle.controls, "Loop Crossfade"),
+        p.control("Loop Start"),
+        p.control("Loop End"),
+        p.control("Loop Crossfade"),
     ) else {
         return;
     };
-
     let mut start = loop_start.value.get().clamp(0.0, 1.0);
     let mut end = loop_end.value.get().clamp(0.0, 1.0);
     let loop_len = (end - start).max(0.0);
     let crossfade_frac = crossfade.value.get().clamp(0.0, 1.0) * loop_len;
+    let loop_on = p.loop_on();
+    // With Loop Off the markers and crossfade are grey and inert.
+    let grey = inactive_look(ui.visuals()).text;
+    let (marker_color, region_color) = if loop_on {
+        (
+            colors.loop_point,
+            colors.waveform_selected.gamma_multiply(0.5),
+        )
+    } else {
+        (grey, grey.gamma_multiply(0.3))
+    };
 
-    let colors = theme::palette();
     if loop_len > 0.0 && crossfade_frac > 0.0 {
         waveform_region_ui(
             ui,
             plot_rect,
             view.visible_frac_of(end - crossfade_frac),
             view.visible_frac_of(end),
-            colors.waveform_selected.gamma_multiply(0.5),
+            region_color,
         );
     }
 
@@ -417,10 +858,9 @@ fn draw_waveform_and_loop_section(
     // not stretched to the sample; Release starts as Decay ends since a
     // static preview has no note-off. Anchored at the sample's start and
     // mapped like the grid, so zoom/pan move it in step.
-    let envelope_on =
-        find_control(&handle.controls, "Envelope").is_none_or(|c| c.value.get() >= 0.5);
+    let envelope_on = p.control("Envelope").is_none() || p.is_on("Envelope");
     if envelope_on && total_secs > 0.0 {
-        if let Some(params) = read_adsr_params(handle) {
+        if let Some(params) = read_adsr_params(p.handle) {
             let visible_points = envelope_visible_points(
                 params,
                 view.scroll_secs,
@@ -436,27 +876,31 @@ fn draw_waveform_and_loop_section(
         }
     }
 
-    let start_id = egui::Id::new((Arc::as_ptr(handle), "loop_start_marker"));
-    let end_id = egui::Id::new((Arc::as_ptr(handle), "loop_end_marker"));
-    if let Some(dragged) = view.marker(ui, start_id, start, colors.loop_point, "Loop Start (drag)")
-    {
-        start = dragged;
-        if cache.snap_to_grid {
-            start = snap_frac_to_grid(start, total_secs, tempo_bpm);
+    let start_id = egui::Id::new((Arc::as_ptr(p.handle), "loop_start_marker"));
+    let end_id = egui::Id::new((Arc::as_ptr(p.handle), "loop_end_marker"));
+    // In a child over the plot, never allocated: a scope's allocation
+    // would add a row gap only while Loop is Off.
+    let mut markers = ui.new_child(egui::UiBuilder::new().max_rect(plot_rect));
+    widget_state_scope(&mut markers, WidgetState::active_if(loop_on), |ui| {
+        if let Some(dragged) = view.marker(ui, start_id, start, marker_color, "Loop Start (drag)") {
+            start = dragged;
+            if cache.snap_to_grid {
+                start = snap_frac_to_grid(start, total_secs, tempo_bpm);
+            }
+            crate::parameters::apply_user_edit(loop_start, start.min(end));
         }
-        crate::parameters::apply_user_edit(loop_start, start.min(end));
-    }
-    if let Some(dragged) = view.marker(ui, end_id, end, colors.loop_point, "Loop End (drag)") {
-        end = dragged;
-        if cache.snap_to_grid {
-            end = snap_frac_to_grid(end, total_secs, tempo_bpm);
+        if let Some(dragged) = view.marker(ui, end_id, end, marker_color, "Loop End (drag)") {
+            end = dragged;
+            if cache.snap_to_grid {
+                end = snap_frac_to_grid(end, total_secs, tempo_bpm);
+            }
+            crate::parameters::apply_user_edit(loop_end, end.max(start));
         }
-        crate::parameters::apply_user_edit(loop_end, end.max(start));
-    }
+    });
 
     // A live playhead from the plugin's playhead extension; repaint
     // continuously while a voice is active.
-    if let Some(position) = track.sampler_playhead() {
+    if let Some(position) = playhead {
         let position_visible = view.visible_frac_of(position);
         if WaveView::in_view(position_visible) {
             waveform_playhead_ui(ui, plot_rect, position_visible, colors.playhead);
@@ -464,88 +908,94 @@ fn draw_waveform_and_loop_section(
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(33));
     }
+}
 
-    ui.horizontal(|ui| {
-        if let Some(loop_mode) = find_control(&handle.controls, "Loop Mode") {
-            ui.label("Loop:");
-            let labels = ["Off", "Forward", "Ping-Pong", "Until Release"];
-            control_combo(
-                ui,
-                (Arc::as_ptr(handle), "loop_mode"),
-                loop_mode,
-                &labels,
-                None,
-            );
-        }
-        ui.add_space(12.0);
-        ui.label("Crossfade:");
-        let before = crossfade.value.get();
-        let mut v = before;
-        let resp = ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(true));
-        commit_control_edit(crossfade, &resp, before, v);
-        ui.add_space(12.0);
-        // The Sampler's own snap toggle, independent of the transport's.
-        checkbox_ui(ui, &mut cache.snap_to_grid, "Snap to Grid").on_hover_text(
-            "Snap dragged loop markers to the nearest beat of the tempo grid above — \
-             independent of the main window's own Snap to Grid",
+/// One text line `width` wide over the waveform: the file name left, its
+/// length right; reserved empty with nothing loaded.
+fn info_strip(ui: &mut egui::Ui, path: Option<&Path>, total_secs: f32, width: f32) {
+    let height = ui.text_style_height(&egui::TextStyle::Body);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let Some(path) = path else {
+        return;
+    };
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let length = format!("{total_secs:.2} s");
+    let length_width = text_width(ui, &length, egui::TextStyle::Body);
+    ui.painter().text(
+        rect.right_center(),
+        egui::Align2::RIGHT_CENTER,
+        length,
+        font.clone(),
+        color,
+    );
+    // The name cut to the room left of the length.
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut job = egui::text::LayoutJob::simple_singleline(name.into_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((width - length_width - 8.0).max(0.0));
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(rect.left_top(), galley, color);
+}
+
+/// The panel's whole size, laid out once headless on the probe controls
+/// (`StyleGuideAndTips.md` section 5), plus the safety margin. Constant:
+/// nothing in the panel changes size with its values or a sample.
+pub(crate) fn measure_panel_size() -> egui::Vec2 {
+    static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
+    super::panel_probe::measure_once(&MEASURED, |ui| {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let mut cache = WaveformCache::default();
+        let (size, _) = draw_panel(
+            ui,
+            &handle,
+            &track,
+            &mut cache,
+            120.0,
+            Default::default(),
+            pick_sample_file,
         );
-    });
+        size + egui::Vec2::splat(super::panel_probe::MEASURED_SIZE_SAFETY_MARGIN)
+    })
+}
 
-    // Zero-crossing snap per loop marker, through the edit-applied view.
-    if let Some(asset) = &cache.asset {
-        let frame_count = asset.frame_count();
-        if frame_count > 0 {
-            ui.horizontal(|ui| {
-                if ui.small_button("Snap Start to Zero-Crossing").clicked() {
-                    let from = (start * frame_count as f32).round() as usize;
-                    let snapped = sample_asset::snap_to_zero_crossing(
-                        asset,
-                        0,
-                        from,
-                        ZERO_CROSSING_SEARCH_RADIUS,
-                    );
-                    crate::parameters::apply_user_edit(
-                        loop_start,
-                        (snapped as f32 / frame_count as f32)
-                            .clamp(0.0, 1.0)
-                            .min(end),
-                    );
-                }
-                if ui.small_button("Snap End to Zero-Crossing").clicked() {
-                    let from = (end * frame_count as f32).round() as usize;
-                    let snapped = sample_asset::snap_to_zero_crossing(
-                        asset,
-                        0,
-                        from,
-                        ZERO_CROSSING_SEARCH_RADIUS,
-                    );
-                    crate::parameters::apply_user_edit(
-                        loop_end,
-                        (snapped as f32 / frame_count as f32)
-                            .clamp(0.0, 1.0)
-                            .max(start),
-                    );
-                }
-            });
-        }
-    }
+/// A handle around `probe_controls`, for measuring and testing the panel.
+fn probe_handle() -> Arc<InstrumentHandle> {
+    super::panel_probe::probe_instrument_handle(
+        crate::BUNDLED_SAMPLER_ID,
+        "Sampler",
+        probe_controls(),
+    )
+}
 
-    ui.horizontal(|ui| {
-        if let Some(c) = find_control(&handle.controls, "Reverse") {
-            control_checkbox(ui, c, "Reverse");
-        }
-        if let Some(c) = find_control(&handle.controls, "Swap Stereo") {
-            control_checkbox(ui, c, "Swap Stereo");
-        }
-        if let Some(c) = find_control(&handle.controls, "Remove DC Offset") {
-            control_checkbox(ui, c, "Remove DC Offset");
-        }
-        if let Some(c) = find_control(&handle.controls, "Normalize") {
-            // A plain on/off toggle: RMS is hidden; "on" means Peak, and a
-            // stored RMS reads as on until toggled.
-            control_checkbox(ui, c, "Normalize");
-        }
-    });
+/// The params the panel draws, as the plugin declares them (Polyphony and
+/// Start Offset stay on the Generic tab).
+fn probe_controls() -> Vec<effects::EffectControl> {
+    probe_controls_from([
+        ("Root Key", 0.0, 127.0, 60.0),
+        ("Keyboard Tracking", 0.0, 1.0, 1.0),
+        ("Coarse Tune", -48.0, 48.0, 0.0),
+        ("Fine Tune", -100.0, 100.0, 0.0),
+        ("Interpolation", 0.0, 2.0, 1.0),
+        ("Attack", 0.0, 32_000.0, 5.0),
+        ("Attack Tension", -1.0, 1.0, 0.0),
+        ("Hold", 0.0, 4_000.0, 0.0),
+        ("Decay", 0.0, 32_000.0, 50.0),
+        ("Decay Tension", -1.0, 1.0, 0.0),
+        ("Sustain", 0.0, 1.0, 1.0),
+        ("Release", 0.0, 32_000.0, 50.0),
+        ("Release Tension", -1.0, 1.0, 0.0),
+        ("Loop Mode", 0.0, 3.0, 0.0),
+        ("Loop Start", 0.0, 1.0, 0.0),
+        ("Loop End", 0.0, 1.0, 1.0),
+        ("Loop Crossfade", 0.0, 1.0, 0.0),
+        ("Reverse", 0.0, 1.0, 0.0),
+        ("Swap Stereo", 0.0, 1.0, 0.0),
+        ("Remove DC Offset", 0.0, 1.0, 0.0),
+        ("Normalize", 0.0, 2.0, 0.0),
+        ("Output Gain", -12.0, 6.0, 0.0),
+        ("Envelope", 0.0, 1.0, 1.0),
+    ])
 }
 
 /// Converts the envelope's real configured shape into the plot's
@@ -591,114 +1041,459 @@ fn read_adsr_params(handle: &InstrumentHandle) -> Option<resampling::AdsrParams>
     })
 }
 
-fn draw_pitch_and_voice_controls(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>) {
-    // Coarse/Fine Tune on their own row above Root Key, via
-    // `auto_width_knob` (labels wider than an `M` knob's column).
-    ui.horizontal(|ui| {
-        if let Some(c) = find_control(&handle.controls, "Coarse Tune") {
-            auto_width_knob(
-                ui,
-                "Coarse",
-                (Arc::as_ptr(handle), "coarse_tune"),
-                c,
-                KnobSize::M,
-                KnobFormat::Raw {
-                    decimals: 0,
-                    suffix: " st",
-                },
-            );
-        }
-        if let Some(c) = find_control(&handle.controls, "Fine Tune") {
-            auto_width_knob(
-                ui,
-                "Fine",
-                (Arc::as_ptr(handle), "fine_tune"),
-                c,
-                KnobSize::M,
-                KnobFormat::Raw {
-                    decimals: 0,
-                    suffix: "\u{a2}",
-                },
-            );
-        }
-    });
-    ui.horizontal(|ui| {
-        if let Some(c) = find_control(&handle.controls, "Root Key") {
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new("Root Key").truncate());
-                let mut value = c.value.get();
-                if super::widgets::note_name_slider_ui(ui, &mut value, c.min(), c.max()).changed() {
-                    crate::parameters::apply_user_edit(c, value);
-                }
-            });
-        }
-        if let Some(c) = find_control(&handle.controls, "Keyboard Tracking") {
-            control_checkbox(ui, c, "Keyboard Tracking");
-        }
-    });
-    // Polyphony is deliberately not shown: a CPU-safety ceiling, still a
-    // real automatable param underneath.
-    ui.horizontal(|ui| {
-        if let Some(c) = find_control(&handle.controls, "Interpolation") {
-            ui.vertical(|ui| {
-                ui.label("Interpolation");
-                const INTERPOLATION_COMBO_WIDTH: f32 = 90.0;
-                control_combo(
-                    ui,
-                    (Arc::as_ptr(handle), "interp"),
-                    c,
-                    &["None", "Cubic", "Sinc"],
-                    Some(INTERPOLATION_COMBO_WIDTH),
-                );
-            });
-        }
-    });
-}
-
 #[cfg(test)]
-mod panel_edit_tests {
+mod panel_tests {
     use super::*;
+    use crate::ui::panel_probe::{find_text, walk};
+    use crate::ui::widgets::{PANE_MARGIN, WAVEFORM_EDITOR_HEIGHT};
 
-    /// A non-knob panel edit (a checkbox click, through real pointer
-    /// events) is a user edit like any knob: it latches the automation
-    /// override, so automation leaves the value alone for the pass.
-    #[test]
-    fn a_checkbox_click_latches_the_automation_override() {
-        let control = effects::EffectControl::new(
-            "Reverse".to_string(),
-            Arc::new(crate::atomic_value::AtomicF32::new(0.0)),
-            0.0,
-            1.0,
-            0.0,
-        );
-        let ctx = crate::fonts::context();
-        let rect = std::cell::Cell::new(egui::Rect::NOTHING);
-        let frame = |events: Vec<egui::Event>| {
+    /// A Sampler panel in a big window, driven frame by frame.
+    struct Harness {
+        ctx: egui::Context,
+        handle: Arc<InstrumentHandle>,
+        track: Arc<crate::audio::TrackHandle>,
+        cache: WaveformCache,
+        picker: SamplePicker,
+        time: f64,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            Self {
+                ctx: crate::fonts::context(),
+                handle: probe_handle(),
+                track: crate::audio::TrackHandle::new(1),
+                cache: WaveformCache::default(),
+                picker: |_, _| None,
+                time: 0.0,
+            }
+        }
+
+        /// With a synthetic one-second stereo sample "loaded": the handle
+        /// names it and the cache holds it, so nothing is decoded.
+        fn loaded() -> Self {
+            let mut h = Self::new();
+            let path = PathBuf::from("/nonexistent/a_sample.wav");
+            *h.handle.sample_path.lock_ignore_poison() = Some(path.clone());
+            h.cache.path = Some(path);
+            let samples = (0..96_000)
+                .map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5)
+                .collect();
+            h.cache.asset = Some(sample_asset::SampleAsset::new(2, 48_000, samples));
+            h.cache.visible_secs = 1.0;
+            h
+        }
+
+        fn set(&self, name: &str, value: f32) {
+            find_control(&self.handle.controls, name)
+                .unwrap()
+                .value
+                .set(value);
+        }
+
+        fn get(&self, name: &str) -> f32 {
+            find_control(&self.handle.controls, name)
+                .unwrap()
+                .value
+                .get()
+        }
+
+        fn run(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, Option<PathBuf>) {
+            self.time += 0.05;
             let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(2000.0, 1500.0),
+                )),
+                time: Some(self.time),
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
+            let mut picked = None;
+            let (handle, track, cache, picker) =
+                (&self.handle, &self.track, &mut self.cache, self.picker);
+            let out = self.ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let scope = ui.scope(|ui| control_checkbox(ui, &control, "Reverse"));
-                    rect.set(scope.response.rect);
+                    let (_, p) =
+                        draw_panel(ui, handle, track, cache, 120.0, Default::default(), picker);
+                    picked = picked.take().or(p);
                 });
             });
-        };
-        frame(Vec::new());
-        assert!(!control.is_automation_overridden());
-        let at = rect.get().center();
-        let button = |pressed| egui::Event::PointerButton {
+            (out, picked)
+        }
+
+        fn shapes(&mut self) -> Vec<egui::epaint::ClippedShape> {
+            self.run(Vec::new()).0.shapes
+        }
+
+        /// A click at `at`: a hover, then the press and the release on
+        /// frames of their own (StyleGuide 8). What the frames picked.
+        fn click(&mut self, at: egui::Pos2) -> Option<PathBuf> {
+            let mut picked = self.run(vec![egui::Event::PointerMoved(at)]).1;
+            for pressed in [true, false] {
+                picked = picked.or(self.run(vec![button(at, pressed)]).1);
+            }
+            picked
+        }
+
+        /// A primary drag from `from` by `delta`, a frame per step.
+        fn drag(&mut self, from: egui::Pos2, delta: egui::Vec2) {
+            self.run(vec![egui::Event::PointerMoved(from)]);
+            self.run(vec![button(from, true)]);
+            for step in 1..=4 {
+                let at = from + delta * (step as f32 / 4.0);
+                self.run(vec![egui::Event::PointerMoved(at)]);
+            }
+            self.run(vec![button(from + delta, false)]);
+        }
+
+        fn scroll(&mut self, at: egui::Pos2) {
+            self.run(vec![egui::Event::PointerMoved(at)]);
+            self.run(vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+    }
+
+    fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn text(shapes: &[egui::epaint::ClippedShape], t: &str) -> egui::Rect {
+        find_text(shapes, t).unwrap_or_else(|| panic!("no text {t:?}"))
+    }
+
+    /// The pane plates (accent-filled, taller than a pill), top row first,
+    /// each row left to right.
+    fn plates(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
+        let accent = crate::fonts::context().style().visuals.selection.bg_fill;
+        let mut plates = Vec::new();
+        for s in shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if r.fill == accent && r.rect.height() > 40.0 {
+                        plates.push(r.rect);
+                    }
+                }
+            });
+        }
+        plates.sort_by(|a, b| {
+            (a.top().round(), a.left())
+                .partial_cmp(&(b.top().round(), b.left()))
+                .unwrap()
+        });
+        assert_eq!(plates.len(), 6, "{plates:?}");
+        plates
+    }
+
+    /// The waveform plot's frame.
+    fn waveform_frame(shapes: &[egui::epaint::ClippedShape]) -> egui::Rect {
+        let mut frame = None;
+        for s in shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if r.rect.height() == WAVEFORM_EDITOR_HEIGHT {
+                        frame = Some(r.rect);
+                    }
+                }
+            });
+        }
+        frame.expect("the waveform frame")
+    }
+
+    /// The knob face (the black disc) nearest under `label`.
+    fn knob_under(shapes: &[egui::epaint::ClippedShape], label: egui::Rect) -> egui::Rect {
+        let mut best: Option<egui::Rect> = None;
+        for s in shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Circle(c) = shape {
+                    let near = |at: egui::Pos2| (at - label.center()).length();
+                    if c.fill == egui::Color32::BLACK
+                        && c.center.y > label.bottom()
+                        && best.is_none_or(|b| near(c.center) < near(b.center()))
+                    {
+                        best = Some(egui::Rect::from_center_size(
+                            c.center,
+                            egui::Vec2::splat(2.0 * c.radius),
+                        ));
+                    }
+                }
+            });
+        }
+        best.expect("a knob under the label")
+    }
+
+    /// The knob widget's rect around its face, at `size`.
+    fn knob_rect(face: egui::Rect, size: KnobSize) -> egui::Rect {
+        egui::Rect::from_center_size(face.center(), egui::Vec2::splat(size.px()))
+    }
+
+    #[test]
+    fn the_headings_read_envelope_pitch_output_then_sample_loop_stretch() {
+        let shapes = Harness::new().shapes();
+        for row in [
+            ["ENVELOPE", "PITCH", "OUTPUT"],
+            ["SAMPLE", "LOOP", "STRETCH"],
+        ] {
+            let rects = row.map(|t| text(&shapes, t));
+            assert!(rects[0].right() < rects[1].left(), "{row:?}");
+            assert!(rects[1].right() < rects[2].left(), "{row:?}");
+            assert!(rects.iter().all(|r| (r.top() - rects[0].top()).abs() < 0.5));
+        }
+        let wave = waveform_frame(&shapes);
+        assert!(text(&shapes, "ENVELOPE").bottom() < wave.top());
+        assert!(text(&shapes, "SAMPLE").top() > wave.bottom());
+        assert!(text(&shapes, BROWSE_LABEL).bottom() < text(&shapes, "ENVELOPE").top());
+    }
+
+    /// Each row's panes are one height, and both rows start and end where
+    /// the waveform does, with or without a sample and whatever the
+    /// toggles say.
+    #[test]
+    fn each_rows_panes_are_one_height_and_the_rows_end_level_with_the_display() {
+        for loaded in [false, true] {
+            for (envelope, loop_mode, tracking) in [(1.0, 0.0, 1.0), (0.0, 1.0, 0.0)] {
+                let mut h = if loaded {
+                    Harness::loaded()
+                } else {
+                    Harness::new()
+                };
+                h.set("Envelope", envelope);
+                h.set("Loop Mode", loop_mode);
+                h.set("Keyboard Tracking", tracking);
+                let shapes = h.shapes();
+                let plates = plates(&shapes);
+                let wave = waveform_frame(&shapes);
+                for row in plates.chunks(3) {
+                    for pane in row {
+                        assert!((pane.height() - row[0].height()).abs() < 0.5, "{row:?}");
+                        assert!((pane.top() - row[0].top()).abs() < 0.5, "{row:?}");
+                    }
+                    assert!(
+                        (row[0].left() - wave.left()).abs() < 0.5,
+                        "{row:?} {wave:?}"
+                    );
+                    assert!(
+                        (row[2].right() - wave.right()).abs() < 0.5,
+                        "{row:?} {wave:?}"
+                    );
+                }
+                assert!(plates[0].bottom() < wave.top() && wave.bottom() < plates[3].top());
+            }
+        }
+    }
+
+    /// Gain is Output's rightmost knob, and a big one.
+    #[test]
+    fn gain_is_the_rightmost_and_biggest_knob_of_output() {
+        let shapes = Harness::new().shapes();
+        let output = plates(&shapes)[2];
+        let gain = knob_under(&shapes, text(&shapes, "Gain"));
+        assert!(output.contains(gain.center()));
+        let mut faces = Vec::new();
+        for s in &shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Circle(c) = shape {
+                    if c.fill == egui::Color32::BLACK && output.contains(c.center) {
+                        faces.push(c.center.x);
+                    }
+                }
+            });
+        }
+        assert!(
+            faces.iter().all(|x| *x <= gain.center().x + 0.5),
+            "{faces:?}"
+        );
+        let coarse = knob_under(&shapes, text(&shapes, "Coarse"));
+        assert!(gain.width() > coarse.width(), "{gain:?} vs {coarse:?}");
+        // At the pane's right edge: it is stretched or not, Gain ends there.
+        let gap = output.right() - PANE_MARGIN - knob_rect(gain, KnobSize::L).right();
+        assert!((0.0..=12.0).contains(&gap), "{gap}");
+    }
+
+    #[test]
+    fn every_pill_is_borderless() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let mut cache = WaveformCache::default();
+        // Browse, On, Key track, 3 interpolation, 4 sample, 4 loop
+        // modes, Grid, Start→0, End→0.
+        crate::ui::panel_probe::assert_pills_are_borderless(17, |ui| {
+            draw_panel(
+                ui,
+                &handle,
+                &track,
+                &mut cache,
+                120.0,
+                Default::default(),
+                |_, _| None,
+            );
+        });
+    }
+
+    /// The top row's knobs share one floor, and Xfade sits on the Loop
+    /// pane's.
+    #[test]
+    fn the_knobs_sit_on_their_panes_floors() {
+        let shapes = Harness::new().shapes();
+        let bottom = |label: &str, size: KnobSize| {
+            knob_rect(knob_under(&shapes, text(&shapes, label)), size).bottom()
         };
-        frame(vec![egui::Event::PointerMoved(at)]);
-        frame(vec![button(true)]);
-        frame(vec![button(false)]);
-        assert_eq!(control.value.get(), 1.0, "the click toggled it");
-        assert!(control.is_automation_overridden());
+        let hold = bottom("Hold", KnobSize::L);
+        for (label, size) in [
+            ("Gain", KnobSize::L),
+            ("Coarse", KnobSize::M),
+            ("Fine", KnobSize::M),
+        ] {
+            assert!((bottom(label, size) - hold).abs() <= 0.5, "{label} vs Hold");
+        }
+        let plates = plates(&shapes);
+        let floor = |pane: egui::Rect| pane.bottom() - PANE_MARGIN - PUSH_TO_FLOOR_SLACK;
+        assert!(
+            (hold - floor(plates[0])).abs() <= 0.5,
+            "{hold} vs {plates:?}"
+        );
+        let xfade = bottom("Xfade", KnobSize::M);
+        assert!(
+            (xfade - floor(plates[4])).abs() <= 0.5,
+            "{xfade} vs {plates:?}"
+        );
+    }
+
+    /// The Loop Start marker's grab spot: just right of its line, low in
+    /// the plot.
+    fn start_marker(shapes: &[egui::epaint::ClippedShape]) -> egui::Pos2 {
+        let wave = waveform_frame(shapes);
+        egui::pos2(wave.left() + 3.0, wave.top() + 20.0)
+    }
+
+    /// With Loop Off, Xfade and the loop markers are inert; with a loop
+    /// mode on, both move.
+    #[test]
+    fn with_loop_off_xfade_and_the_markers_are_inert() {
+        for (mode, live) in [(0.0, false), (1.0, true)] {
+            let mut h = Harness::loaded();
+            h.set("Loop Mode", mode);
+            let shapes = h.shapes();
+            let xfade = knob_under(&shapes, text(&shapes, "Xfade")).center();
+            h.drag(xfade, egui::vec2(0.0, -40.0));
+            assert_eq!(h.get("Loop Crossfade") != 0.0, live, "Xfade, mode {mode}");
+            let marker = start_marker(&shapes);
+            h.drag(marker, egui::vec2(60.0, 0.0));
+            assert_eq!(h.get("Loop Start") != 0.0, live, "marker, mode {mode}");
+        }
+    }
+
+    /// With Envelope off the cluster (Hold, a plain knob of it) is inert
+    /// while On stays live.
+    #[test]
+    fn with_envelope_off_the_cluster_is_inert_and_on_stays_live() {
+        let mut h = Harness::new();
+        h.set("Envelope", 0.0);
+        let shapes = h.shapes();
+        let hold = knob_under(&shapes, text(&shapes, "Hold")).center();
+        h.drag(hold, egui::vec2(0.0, -40.0));
+        assert_eq!(h.get("Hold"), 0.0, "inert");
+        h.click(text(&shapes, "On").center());
+        assert_eq!(h.get("Envelope"), 1.0, "On switched it back on");
+        h.drag(hold, egui::vec2(0.0, -40.0));
+        assert_ne!(h.get("Hold"), 0.0, "live again");
+    }
+
+    /// With Key track off Root is inert (the plugin ignores it then).
+    #[test]
+    fn with_key_track_off_root_is_inert() {
+        for (tracking, live) in [(0.0, false), (1.0, true)] {
+            let mut h = Harness::new();
+            h.set("Keyboard Tracking", tracking);
+            let shapes = h.shapes();
+            h.scroll(text(&shapes, "C").center());
+            assert_eq!(h.get("Root Key") != 60.0, live, "tracking {tracking}");
+        }
+    }
+
+    /// A click on "Browse for Sample" opens the dialog, and the file
+    /// picked in it comes back as the load action (no real dialog here:
+    /// the picker is a stub).
+    #[test]
+    fn browse_for_sample_returns_the_picked_file_as_a_load_action() {
+        let mut h = Harness::new();
+        h.picker = |_, _| Some(PathBuf::from("/samples/kick.wav"));
+        let shapes = h.shapes();
+        assert_eq!(h.run(Vec::new()).1, None, "nothing until clicked");
+        let mut picked = h.click(text(&shapes, BROWSE_LABEL).center());
+        picked = picked.or(h.run(Vec::new()).1);
+        assert_eq!(picked, Some(PathBuf::from("/samples/kick.wav")));
+        assert_eq!(h.run(Vec::new()).1, None, "the dialog closed on the pick");
+    }
+
+    /// `measure_panel_size` is the drawn panel's size, which no toggle or
+    /// sample changes.
+    #[test]
+    fn the_measured_size_is_the_drawn_size_in_every_state() {
+        use crate::ui::panel_probe::{probe_frame, MEASURED_SIZE_SAFETY_MARGIN};
+        let measured = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+        let states: [(bool, &[(&str, f32)]); 4] = [
+            (false, &[]),
+            (true, &[]),
+            (true, &[("Envelope", 0.0), ("Loop Mode", 2.0)]),
+            (false, &[("Keyboard Tracking", 0.0), ("Loop Mode", 3.0)]),
+        ];
+        for (loaded, settings) in states {
+            let mut h = if loaded {
+                Harness::loaded()
+            } else {
+                Harness::new()
+            };
+            for (name, value) in settings {
+                h.set(name, *value);
+            }
+            let drawn = probe_frame(|ui| {
+                draw_panel(
+                    ui,
+                    &h.handle,
+                    &h.track,
+                    &mut h.cache,
+                    120.0,
+                    Default::default(),
+                    |_, _| None,
+                )
+                .0
+            });
+            assert!(
+                (drawn - measured).length() < 0.5,
+                "{loaded} {settings:?}: {drawn:?} vs {measured:?}"
+            );
+        }
+    }
+
+    /// A pill click through the real panel is a user edit like any knob:
+    /// it latches the automation override.
+    #[test]
+    fn a_toggle_pill_click_latches_the_automation_override() {
+        let mut h = Harness::new();
+        let shapes = h.shapes();
+        let reverse = find_control(&h.handle.controls, "Reverse").unwrap();
+        assert!(!reverse.is_automation_overridden());
+        h.click(text(&shapes, "Reverse").center());
+        let reverse = find_control(&h.handle.controls, "Reverse").unwrap();
+        assert_eq!(reverse.value.get(), 1.0, "the click toggled it");
+        assert!(reverse.is_automation_overridden());
+    }
+
+    #[test]
+    fn the_probe_matches_the_bundled_plugin() {
+        crate::ui::panel_probe::assert_probe_matches_bundled_plugin(
+            "Slim Sampler",
+            &probe_controls(),
+        );
     }
 }
 

@@ -808,7 +808,7 @@ fn draw_pad_mix_knobs(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: us
 
 /// `file_browser::draw_sample_picker` with its folder kept in egui memory
 /// under `dir_id`; the file picked this frame, if any.
-fn pick_sample(
+pub(crate) fn pick_sample(
     ui: &mut egui::Ui,
     dir_id: egui::Id,
     scroll_salt: impl std::hash::Hash,
@@ -857,7 +857,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
 /// A "Browse for..." button: the standard borderless `button_pill`, as
 /// wide as its label with a button's padding, never narrower than
 /// `min_width`.
-fn plain_pill_button(ui: &mut egui::Ui, text: &str, min_width: f32) -> egui::Response {
+pub(crate) fn plain_pill_button(ui: &mut egui::Ui, text: &str, min_width: f32) -> egui::Response {
     let label = super::widgets::text_width(ui, text, egui::TextStyle::Button);
     let width = (label + 2.0 * ui.spacing().button_padding.x).max(min_width);
     button_pill(ui, text, false, width)

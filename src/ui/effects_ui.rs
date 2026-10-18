@@ -1864,6 +1864,7 @@ fn draw_instrument_panel(
     drumkit_drag_resolved: &mut bool,
     force_generic: bool,
     facts: &PluginFacts,
+    sampler_browse: &mut Option<PathBuf>,
 ) {
     let kind = (!force_generic)
         .then(|| BundledInstrumentKind::from_plugin_id(handle.plugin_id()))
@@ -1879,7 +1880,7 @@ fn draw_instrument_panel(
             );
         }
         Some(BundledInstrumentKind::Sampler) => {
-            super::sampler_ui::draw_sampler_panel(
+            *sampler_browse = super::sampler_ui::draw_sampler_panel(
                 ui,
                 handle,
                 track,
@@ -4030,10 +4031,8 @@ fn draw_instrument_window(
                 wrapper_window_size(content).into()
             }
             Some(BundledInstrumentKind::Sampler) => {
-                // The Sampler's panel: envelope row, waveform view
-                // with its rows, and the pitch/tune rows, without
-                // pre-scrolling.
-                [520.0, 360.0 + WRAPPER_BAR_HEIGHT]
+                let content = super::sampler_ui::measure_panel_size();
+                wrapper_window_size(content).into()
             }
             Some(BundledInstrumentKind::DrumKit) => {
                 // The Drum Kit's panel, from its layout constants.
@@ -4115,6 +4114,9 @@ fn draw_instrument_window(
         .then_some(dragging_wav_path.as_deref())
         .flatten();
     let mut generic_drag_resolved: Option<PathBuf> = None;
+    // A file picked through the Sampler's "Browse for Sample": loaded
+    // like a drop on the editor (`generic_sample_drops`).
+    let mut sampler_browse: Option<PathBuf> = None;
     // Translated into this viewport's own local space from
     // *inside* its own `show_viewport_immediate` closure below,
     // since only there is its own current outer rect known —
@@ -4363,6 +4365,7 @@ fn draw_instrument_window(
                                     &mut drumkit_drag_resolved,
                                     effective_tab == crate::WrapperTab::Generic,
                                     &facts,
+                                    &mut sampler_browse,
                                 )
                             },
                         );
@@ -4462,7 +4465,7 @@ fn draw_instrument_window(
         track.hide_editor(ctx.input(|i| i.time));
     }
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
-    outcome.generic_drop = generic_drag_resolved;
+    outcome.generic_drop = generic_drag_resolved.or(sampler_browse);
     outcome.gui_scale_picked = gui_scale_picked;
     outcome.keys_to_plugin_picked = keys_to_plugin_picked;
     outcome

@@ -37,7 +37,7 @@ Paths are relative to `src/`.
 | `ui/preset_ui.rs` | The preset bar (Init/Load/Save) and its dialogs, shared by every instrument panel with presets. |
 | `ui/recorder_ui.rs` | The Recorder's editor panel: state controls and a waveform view of the take. |
 | `ui/reverb_ui.rs` | The Reverb's editor panel: Space, Character and Output panes. |
-| `ui/sampler_ui.rs` | The Sampler's editor panel: AHDSR cluster, waveform view with loop markers, envelope overlay. |
+| `ui/sampler_ui.rs` | The Sampler's editor panel: Browse for Sample, panes Envelope, Pitch, Output over the waveform view (loop markers, envelope overlay), Sample, Loop, Stretch under it; measured size. |
 | `ui/saturation_ui.rs` | The Saturation's panel: Character pills, curve view, custom curve. |
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight step rows. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/timeline.rs` | The timeline cluster shared by lanes and piano roll: `TimelineView`, zoom, pan, ruler, playhead. |
@@ -61,7 +61,7 @@ Paths are relative to `src/`.
 | File | Owns |
 |---|---|
 | `ui/widgets/buttons.rs` | Small shared controls: the drag ghost, undo/redo buttons, DAW toggle button. |
-| `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, combo, checkbox. |
+| `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value. |
 | `ui/widgets/dynamics.rs` | The transfer-curve graph, gain-reduction meter and waveform overlay of Gate, Compressor, Limiter. |
 | `ui/widgets/inline_rename.rs` | `InlineRename`: the one in-place rename field every renamable thing uses. |
 | `ui/widgets/knob.rs` | The hand-drawn knob: drag, scroll and double-click-to-type editing; `KnobSize`, `KnobFormat`, AHDSR cluster. |
@@ -432,7 +432,7 @@ row: background, header, lane, whole-row drop checks, over a `RowCtx`),
 and `reorder.rs` (the reorder drag's drop slot and the drop itself). **Shared
 widgets** beyond the knob: `widgets/tabs.rs` (the notebook `tab_strip`),
 `control_widgets.rs` (widgets bound to one plugin param: choice pills, on/off
-pills and buttons, a combo, a checkbox) and `param_curve.rs` (a free-drawn
+pills, a note selector, a drag value) and `param_curve.rs` (a free-drawn
 curve stored as plugin params, the Saturation's Custom curve and the
 Wummsgeber's shape). `span_edit.rs` is the time-span editing clips and
 piano-roll notes share (snap a beat to the grid, the shortest span, moving one
@@ -948,7 +948,8 @@ extract, don't reimplement":
   beats while they can't act, the Drum Kit's next-choke-group square
   until it can start a group, and the Luthier's unplaced string pills,
   its "-"/"+" at the fewest/most, a greyed pane's per-string rows and
-  the Top view's full chips.
+  the Top view's full chips, and the Sampler's envelope cluster (Envelope
+  off), Root (Key track off) and loop controls and markers (Loop Off).
 - **The standard pill for a button or toggle is `widgets::button_pill`**
   (`toggle_pill` for an on/off param): borderless, the Triadic Synth's
   Off/FM/AM/RM look (`PillLook::Neutral`). Every bundled effect panel

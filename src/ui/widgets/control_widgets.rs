@@ -1,13 +1,12 @@
 //! Widgets bound to one plugin param: choice pills and pill rows, on/off
-//! pills and buttons, a choice combo and a checkbox. Each reads the
+//! pills, a note selector and a drag value. Each reads the
 //! param, draws, and writes a click through `parameters::apply_user_edit`,
 //! so every panel's toggle latches automation the same way.
 
 use eframe::egui;
 
 use super::{
-    button_pill, checkbox_ui, commit_control_edit, daw_toggle_button, pill_button_lit,
-    pill_button_look, PillLit, PillLook,
+    button_pill, commit_control_edit, pill_button_lit, pill_button_look, PillLit, PillLook,
 };
 use crate::effects::EffectControl;
 use crate::parameters;
@@ -164,84 +163,9 @@ pub(crate) fn toggle_pill(
     response
 }
 
-/// A button for an on/off param, showing `on_label` or `off_label`
-/// (`daw_toggle_button`: the theme's accent fill with white text while
-/// on, never the grey-until-hovered text of a filled `egui::Button`). As
-/// wide as the wider label, so it doesn't change width when flipped.
-pub(crate) fn control_toggle_button(
-    ui: &mut egui::Ui,
-    ctrl: &EffectControl,
-    on_label: &str,
-    off_label: &str,
-) -> egui::Response {
-    let on = ctrl.value.get() >= 0.5;
-    let label_width = [on_label, off_label]
-        .iter()
-        .map(|label| super::text_width(ui, label, egui::TextStyle::Button))
-        .fold(0.0, f32::max);
-    let size = egui::vec2(
-        label_width + 2.0 * ui.spacing().button_padding.x,
-        ui.spacing().interact_size.y,
-    );
-    let fill = ui.visuals().selection.bg_fill;
-    let response = daw_toggle_button(
-        ui,
-        size,
-        on,
-        if on { on_label } else { off_label },
-        None,
-        fill,
-    );
-    if response.clicked() {
-        parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-    }
-    response
-}
-
-/// A stepped param as an `egui::ComboBox` over `labels`; `width`
-/// overrides the closed button's width.
-pub(crate) fn control_combo(
-    ui: &mut egui::Ui,
-    id_salt: impl std::hash::Hash,
-    ctrl: &EffectControl,
-    labels: &[&str],
-    width: Option<f32>,
-) -> egui::Response {
-    let mut current = ctrl.value.get().round() as usize;
-    let text = labels.get(current).copied().unwrap_or("?");
-    let mut combo = egui::ComboBox::from_id_salt(id_salt).selected_text(text);
-    if let Some(width) = width {
-        combo = combo.width(width);
-    }
-    combo
-        .show_ui(ui, |ui| {
-            for (i, label) in labels.iter().enumerate() {
-                if ui.selectable_value(&mut current, i, *label).changed() {
-                    parameters::apply_user_edit(ctrl, i as f32);
-                }
-            }
-        })
-        .response
-}
-
-/// An on/off param as a checkbox (`checkbox_ui`'s neutral label).
-pub(crate) fn control_checkbox(
-    ui: &mut egui::Ui,
-    ctrl: &EffectControl,
-    label: &str,
-) -> egui::Response {
-    let mut on = ctrl.value.get() >= 0.5;
-    let response = checkbox_ui(ui, &mut on, label);
-    if response.changed() {
-        parameters::apply_user_edit(ctrl, if on { 1.0 } else { 0.0 });
-    }
-    response
-}
-
 /// `ctrl` (a MIDI note, within its own range) as the two-box
 /// [`note_selector_edit`], committed as a user edit (latches automation).
 /// The gesture edge of a change this frame, if any.
-#[allow(dead_code)] // first user: the Sampler pane (next unit)
 pub(crate) fn control_note_selector(
     ui: &mut egui::Ui,
     id: egui::Id,

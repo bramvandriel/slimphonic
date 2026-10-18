@@ -126,10 +126,20 @@ pub(crate) fn waveform_marker_ui(
         handle_center,
         egui::vec2(HANDLE_SIZE * 2.0, plot_rect.height()),
     );
-    let response = ui
-        .interact(grab_rect, id, egui::Sense::drag())
-        .on_hover_text(label)
-        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    // Inert inside an inactive scope: its cover can't reach a marker,
+    // which interacts outside the scope's own rect.
+    let live = super::takes_raw_input(ui);
+    let sense = if live {
+        egui::Sense::drag()
+    } else {
+        egui::Sense::hover()
+    };
+    let mut response = ui.interact(grab_rect, id, sense);
+    if live {
+        response = response
+            .on_hover_text(label)
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    }
 
     let mut changed = false;
     if response.dragged() {
@@ -142,7 +152,7 @@ pub(crate) fn waveform_marker_ui(
     }
 
     let painter = ui.painter();
-    let stroke_color = if response.hovered() || response.dragged() {
+    let stroke_color = if live && (response.hovered() || response.dragged()) {
         ui.visuals().strong_text_color()
     } else {
         color
@@ -492,21 +502,6 @@ pub(crate) fn envelope_curve_overlay_ui(
     ui.painter()
         .with_clip_rect(plot_rect.expand(stroke.width))
         .add(egui::Shape::line(pts, stroke));
-}
-
-/// A slider over a MIDI note number, handle only, with the note name
-/// ("C4", "D#4") as a plain label beside it.
-pub(crate) fn note_name_slider_ui(
-    ui: &mut egui::Ui,
-    value: &mut f32,
-    min: f32,
-    max: f32,
-) -> egui::Response {
-    let response = ui.add(egui::Slider::new(value, min..=max).show_value(false));
-    ui.label(crate::midi_clip::note_name(
-        value.round().clamp(0.0, 127.0) as u8
-    ));
-    response
 }
 
 #[cfg(test)]
