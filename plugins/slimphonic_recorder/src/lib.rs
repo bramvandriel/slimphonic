@@ -510,6 +510,10 @@ struct AudioState {
     /// before anything newer, so the WAV keeps every later sample at its
     /// real position: silence exactly where audio was lost.
     owed_silence: u64,
+    /// The Input Mode latched when the take started: the file's channel
+    /// count is fixed then, so the param changing mid-take applies from
+    /// the next take.
+    take_mode: InputMode,
 }
 
 /// Zeros to push owed silence from, `MAX_BLOCK_FRAMES` stereo frames at a
@@ -544,6 +548,7 @@ impl AudioState {
     /// counter, bumps `start_count`.
     fn start_take(&mut self, shared: &Shared) {
         let mode = InputMode::from_param_value(shared.input_mode.get());
+        self.take_mode = mode;
         shared
             .capture
             .take_channels
@@ -624,6 +629,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             was_recording: false,
             scratch: Vec::with_capacity(MAX_BLOCK_FRAMES * 2),
             owed_silence: 0,
+            take_mode: InputMode::Stereo,
         },
     )
 }
@@ -749,7 +755,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         }
 
         if should_record {
-            let mode = InputMode::from_param_value(shared.input_mode.get());
+            let mode = inst.take_mode;
             inst.scratch.clear();
             match mode {
                 InputMode::Stereo => {
@@ -1261,5 +1267,39 @@ mod capture_tests {
             let v = (first + k as u32) as f32;
             assert_eq!(frame, [v, v + 0.5], "frame {k}");
         }
+    }
+
+    /// The channel count is fixed when a take starts: switching to a mono
+    /// mode mid-take leaves that file stereo, and the next take is mono.
+    #[test]
+    fn an_input_mode_change_mid_take_applies_from_the_next_take() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("latch");
+        let plugin = Plugin::new(&dir);
+        plugin.shared().set_value(PARAM_ARM, 1.0);
+        let (mut l, mut r) = (vec![0.25f32; 256], vec![-0.5f32; 256]);
+        plugin.process(&mut l, &mut r, true);
+        plugin.shared().set_value(PARAM_INPUT_MODE, 1.0);
+        plugin.process(&mut l, &mut r, true);
+        plugin.shared().set_value(PARAM_ARM, 0.0);
+        plugin.process(&mut l, &mut r, true);
+        let first = plugin.wait_for_take();
+        assert_eq!(first.len(), 512 * 2, "still two channels");
+        assert!(
+            first.chunks(2).all(|f| f == [0.25, -0.5]),
+            "the stereo input"
+        );
+
+        *plugin.shared().capture.last_take_path.lock().unwrap() = None;
+        plugin.process(&mut l, &mut r, false);
+        plugin.shared().set_value(PARAM_ARM, 1.0);
+        plugin.process(&mut l, &mut r, true);
+        plugin.shared().set_value(PARAM_ARM, 0.0);
+        plugin.process(&mut l, &mut r, true);
+        let second = plugin.wait_for_take();
+        assert_eq!(second.len(), 256, "the next take is mono");
+        assert!(second.iter().all(|&v| v == -0.125), "the sum of both sides");
+        drop(plugin);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

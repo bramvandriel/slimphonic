@@ -106,6 +106,18 @@ struct TakeView {
 /// state. Acceptable for now; a per-slot field would be mechanical.
 static TAKE_VIEW: Mutex<Option<TakeView>> = Mutex::new(None);
 
+/// Tests that draw the whole panel read and write `TAKE_VIEW`; they hold
+/// this for their whole run and set the view they need first.
+#[cfg(test)]
+static TAKE_VIEW_TESTS: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+fn lock_take_view_tests() -> std::sync::MutexGuard<'static, ()> {
+    let guard = TAKE_VIEW_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    *TAKE_VIEW.lock_ignore_poison() = None;
+    guard
+}
+
 /// (Re)decodes `path` if it names a different take (discarding edits),
 /// then re-buckets peaks if the view changed.
 fn ensure_take_view(view: &mut Option<TakeView>, path: &Path) {
@@ -1067,14 +1079,17 @@ fn draw_record_pane(
             );
         });
         if let Some(mode) = find_control(cx.controls, "Input Mode") {
-            control_pill_row(
-                ui,
-                mode,
-                &INPUT_MODE_PILLS,
-                mode_width,
-                PILL_SPACING,
-                PillLook::Neutral,
-            );
+            // The take's channel count is fixed when it starts.
+            widget_state_scope(ui, WidgetState::active_if(!cx.recording()), |ui| {
+                control_pill_row(
+                    ui,
+                    mode,
+                    &INPUT_MODE_PILLS,
+                    mode_width,
+                    PILL_SPACING,
+                    PillLook::Neutral,
+                );
+            });
         }
         push_to_floor(ui, PILL_HEIGHT, |ui| {
             draw_capture_status(ui, cx.status, content_width, colors);
@@ -1590,6 +1605,7 @@ mod take_toolbar_tests {
 
     #[test]
     fn undo_in_the_take_toolbar_completes_and_undoes() {
+        let _serial = lock_take_view_tests();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let wav = std::env::temp_dir().join(format!(
@@ -1663,6 +1679,7 @@ mod pill_tests {
     /// Take, Selection, Load and Snap) is a standard borderless pill.
     #[test]
     fn every_pill_is_borderless() {
+        let _serial = lock_take_view_tests();
         let slot = probe_effect_slot("Recorder", probe_controls());
         super::super::panel_probe::assert_pills_are_borderless(26, |ui| draw(ui, &slot));
     }
@@ -1671,6 +1688,7 @@ mod pill_tests {
     /// nothing; with Punch In on it sets the beat to the playhead.
     #[test]
     fn now_is_inactive_while_its_punch_is_off() {
+        let _serial = lock_take_view_tests();
         for enabled in [false, true] {
             let slot = probe_effect_slot("Recorder", probe_controls());
             let pin = find_control(&slot.controls, "Punch In Enabled").unwrap();
@@ -1912,6 +1930,26 @@ mod pane_tests {
             let label = capture_label(20.0);
             assert_eq!(click(&mut panel, &label), !recording);
             assert_eq!(panel.action.is_some(), !recording, "recording: {recording}");
+        }
+    }
+
+    /// While a take records the Input Mode pills are inactive (a click
+    /// changes nothing); otherwise a click sets the mode.
+    #[test]
+    fn input_mode_is_inert_while_recording() {
+        for recording in [true, false] {
+            let mut panel = Panel::new(None);
+            panel.status = Some(crate::plugin_readouts::RecorderReadout {
+                state: if recording { 2 } else { 0 },
+                frames_captured: 0,
+                peak_level: 0.0,
+                overrun_count: 0,
+                pre_roll_seconds: 20.0,
+            });
+            click(&mut panel, "Sum");
+            let mode = find_control(&panel.slot.controls, "Input Mode").unwrap();
+            let want = if recording { 0.0 } else { 1.0 };
+            assert_eq!(mode.value.get(), want, "recording: {recording}");
         }
     }
 
