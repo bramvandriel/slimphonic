@@ -42,6 +42,10 @@ pub(crate) fn draw_drag_ghost(
 
 /// Wide enough that the glyph is never clipped, whatever the button padding.
 const UNDO_REDO_MIN_SIZE: egui::Vec2 = egui::vec2(24.0, 18.0);
+/// The pair's own tight padding and gap: a wrapper window's top row also
+/// holds the tabs, the sidechain picker and the header knob.
+const UNDO_REDO_PADDING: egui::Vec2 = egui::vec2(4.0, 1.0);
+const UNDO_REDO_GAP: f32 = 2.0;
 
 /// An editor window's ↩/↪ toolbar buttons plus Ctrl+Z / Ctrl+Y (and
 /// Ctrl+Shift+Z) over its own `EditHistory`. Returns the state to
@@ -77,20 +81,27 @@ pub(crate) fn undo_redo_request(
                 || (ctrl && i.key_pressed(egui::Key::Y)),
         )
     });
-    let undo_clicked = ui
-        .add_enabled(
-            can_undo,
-            egui::Button::new(icons::UNDO).min_size(UNDO_REDO_MIN_SIZE),
-        )
-        .on_hover_text("Undo (Ctrl+Z)")
-        .clicked();
-    let redo_clicked = ui
-        .add_enabled(
-            can_redo,
-            egui::Button::new(icons::REDO).min_size(UNDO_REDO_MIN_SIZE),
-        )
-        .on_hover_text("Redo (Ctrl+Y)")
-        .clicked();
+    let (undo_clicked, redo_clicked) = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = UNDO_REDO_PADDING;
+            ui.spacing_mut().item_spacing.x = UNDO_REDO_GAP;
+            let undo = ui
+                .add_enabled(
+                    can_undo,
+                    egui::Button::new(icons::UNDO).min_size(UNDO_REDO_MIN_SIZE),
+                )
+                .on_hover_text("Undo (Ctrl+Z)")
+                .clicked();
+            let redo = ui
+                .add_enabled(
+                    can_redo,
+                    egui::Button::new(icons::REDO).min_size(UNDO_REDO_MIN_SIZE),
+                )
+                .on_hover_text("Redo (Ctrl+Y)")
+                .clicked();
+            (undo, redo)
+        })
+        .inner;
     if (undo_key || undo_clicked) && can_undo {
         Some(UndoStep::Undo)
     } else if (redo_key || redo_clicked) && can_redo {
@@ -201,6 +212,31 @@ mod tests {
                 );
                 assert!(r.rect.width() >= super::UNDO_REDO_MIN_SIZE.x);
                 assert!(r.rect.height() <= crate::ui::widgets::TAB_STRIP_HEIGHT);
+            });
+        });
+    }
+
+    /// The pair stays compact (it used to take about 100 px of a wrapper
+    /// window's top row and push the header knob onto the redo button).
+    #[test]
+    fn the_pair_is_narrow_and_close_together() {
+        let ctx = crate::fonts::context();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                // The app's breathing room widens every button's padding.
+                ui.spacing_mut().button_padding.x = 16.0;
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let rect = ui
+                    .horizontal(|ui| {
+                        super::undo_redo_request(ui, true, true, false);
+                    })
+                    .response
+                    .rect;
+                assert!(
+                    rect.width() <= 2.0 * 28.0 + super::UNDO_REDO_GAP,
+                    "{}",
+                    rect.width()
+                );
             });
         });
     }
