@@ -3178,6 +3178,7 @@ mod engine_backend_tests;
 mod loop_range_tests;
 mod render_tests;
 mod sample_clip_tests;
+mod sync_latency_tests;
 
 /// A stereo signal that changes every frame (`left`/`right` of the frame
 /// index), added scaled by the render's gains as the CLAP/VST3 hosts do.

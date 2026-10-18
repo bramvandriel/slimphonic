@@ -660,6 +660,11 @@ pub struct EffectSlot {
     /// without locking `processor`. Set before the slot can be published
     /// and refreshed through `native_gui` (`refresh_latency`).
     pub latency: AtomicU32,
+    /// Delays this slot's sidechain tap to line up with the slot's own
+    /// audio (see `EffectChain::process`). Sized when a source is chosen,
+    /// so the audio thread never allocates; audio thread only, a `Mutex`
+    /// to keep the slot `Sync`.
+    sidechain_delay: Mutex<Option<crate::audio::stereo_delay::StereoDelay>>,
 }
 
 static NEXT_EFFECT_ID: AtomicU64 = AtomicU64::new(0);
@@ -752,6 +757,7 @@ impl EffectSlot {
             context_menu_supported,
             native_gui: Mutex::new(native_gui),
             latency: AtomicU32::new(latency),
+            sidechain_delay: Mutex::new(None),
         })
     }
 
@@ -995,6 +1001,10 @@ impl EffectSlot {
     /// makes a plugin that follows the choice agree
     /// ([`SIDECHAIN_FOLLOWS_SOURCE_PARAM`]).
     pub fn set_sidechain_source(&self, id: Option<u64>) {
+        if id.is_some() {
+            let fresh = crate::audio::stereo_delay::StereoDelay::new();
+            *self.sidechain_delay.lock_ignore_poison() = Some(fresh);
+        }
         self.sidechain_source
             .store(id.unwrap_or(NO_SIDECHAIN_SOURCE), Ordering::Relaxed);
         self.sidechain_source_cleared
@@ -1484,6 +1494,29 @@ pub struct EffectChain {
     /// The last `AudioEngine::panic` generation `apply_panic` reset the
     /// whole chain for; audio thread.
     panic_applied: AtomicU64,
+    /// Blocks in which a slot's sidechain source was later than the slot's
+    /// own audio (or than `MAX_ALIGN_FRAMES` could hold), so the tap could
+    /// not be lined up and the slot took it as it was.
+    pub sidechain_misaligned_blocks: AtomicU64,
+}
+
+/// How late a chain's input is against the song, for `EffectChain::process`.
+#[derive(Clone, Copy)]
+pub struct InputLateness {
+    /// The input's latency in samples: the instrument, the paths routed in.
+    pub frames: u32,
+    /// Frames since the loop last wrapped, `u64::MAX` if it has not since
+    /// the last seek or start (see `TransportInfo::delayed`).
+    pub frames_since_wrap: u64,
+}
+
+impl InputLateness {
+    /// An input that is on time (tests).
+    #[cfg(test)]
+    pub const NONE: Self = Self {
+        frames: 0,
+        frames_since_wrap: u64::MAX,
+    };
 }
 
 impl EffectChain {
@@ -1493,7 +1526,49 @@ impl EffectChain {
             gui_slots: Mutex::new(Vec::new()),
             last_total_latency: AtomicU32::new(0),
             panic_applied: AtomicU64::new(0),
+            sidechain_misaligned_blocks: AtomicU64::new(0),
         }
+    }
+
+    /// Audio thread: how late the audio is at the input of the slot `slot_id`
+    /// (`input_frames` for the chain plus every slot before it that is not
+    /// passed dry); `None` if the slot is not in the chain or the chain is
+    /// busy.
+    pub fn latency_before_slot(&self, slot_id: u64, input_frames: u32) -> Option<u32> {
+        let slots = self.slots.try_lock_audio().ok()?;
+        let mut late = input_frames;
+        for slot in slots.iter() {
+            if slot.id == slot_id {
+                return Some(late);
+            }
+            if !slot.passes_dry() {
+                late = late.saturating_add(slot.latency.load(Ordering::Relaxed));
+            }
+        }
+        None
+    }
+
+    /// Audio thread: how many samples the chain's input has to wait so the
+    /// sidechain of every slot arrives no later than its own audio: the
+    /// largest amount by which a source's latency (`source_latency(id)`)
+    /// exceeds the audio's at that slot. 0 when no slot needs it.
+    pub fn sidechain_wait(
+        &self,
+        input_frames: u32,
+        source_latency: impl Fn(u64) -> Option<u32>,
+    ) -> u32 {
+        let Ok(slots) = self.slots.try_lock_audio() else {
+            return 0;
+        };
+        let mut late = input_frames;
+        let mut wait = 0;
+        for slot in slots.iter().filter(|slot| !slot.passes_dry()) {
+            if let Some(source_late) = slot.sidechain_source().and_then(&source_latency) {
+                wait = wait.max(source_late.saturating_sub(late));
+            }
+            late = late.saturating_add(slot.latency.load(Ordering::Relaxed));
+        }
+        wait
     }
 
     /// The chain as the GUI last edited it (a clone of the `Arc`s). GUI
@@ -1623,8 +1698,18 @@ impl EffectChain {
     }
 
     /// `sidechain_lookup(source_track_id, scratch)` fills `scratch` with
-    /// that track's latest block and returns whether it did; `scratch` is
+    /// that track's latest block and returns how late that block is
+    /// against the song (`None` if it could not fill it); `scratch` is
     /// caller-owned and reused so nothing allocates here.
+    ///
+    /// `lateness` is how late the chain's input is. Each slot gets the
+    /// transport the audio it receives belongs to (`TransportInfo::delayed`
+    /// by the input plus the slots before it, not passed dry), and its
+    /// sidechain tap is delayed by the difference between the two, so the
+    /// detector hears the source at the moment the slot's own audio does.
+    /// A source later than the audio cannot be waited for here (the
+    /// caller makes the input wait, `sidechain_wait`); if one still is, the
+    /// tap is used as it is and `sidechain_misaligned_blocks` counts it.
     ///
     /// Returns how many `try_lock`s missed this block (the whole chain, or
     /// one slot, passed the signal through dry), for the caller to add to
@@ -1638,8 +1723,9 @@ impl EffectChain {
         sample_rate: u32,
         transport: &crate::instrument::TransportInfo,
         playhead_samples: u64,
+        lateness: InputLateness,
         sidechain_scratch: &mut Vec<f32>,
-        sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> bool,
+        sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> Option<u32>,
     ) -> u32 {
         let mut missed = 0;
         if let Ok(slots) = self.slots.try_lock_audio() {
@@ -1649,21 +1735,40 @@ impl EffectChain {
                 .checked_div(channels)
                 .map(|frames| frames as f64 / sample_rate.max(1) as f64)
                 .unwrap_or(0.0);
+            let mut late = lateness.frames;
             for slot in slots.iter() {
                 if slot.passes_dry() {
                     slot.deliver_pending_params();
                     continue;
                 }
+                let slot_late = late;
+                late = late.saturating_add(slot.latency.load(Ordering::Relaxed));
                 if let Some(tap) = &slot.spectrum_tap {
                     tap.capture_pre(buffer, channels);
                 }
                 let mut processed = false;
                 if let Ok(mut processor) = slot.processor.try_lock_audio() {
                     processed = true;
-                    processor.set_transport(transport, playhead_samples);
-                    let has_sidechain = slot
+                    if slot_late == 0 {
+                        processor.set_transport(transport, playhead_samples);
+                    } else {
+                        let delayed =
+                            transport.delayed(slot_late, sample_rate, lateness.frames_since_wrap);
+                        processor.set_transport(&delayed, delayed.playhead_samples);
+                    }
+                    let source_late = slot
                         .sidechain_source()
-                        .is_some_and(|id| sidechain_lookup(id, sidechain_scratch));
+                        .and_then(|id| sidechain_lookup(id, sidechain_scratch));
+                    let has_sidechain = source_late.is_some();
+                    if let Some(source_late) = source_late {
+                        self.align_sidechain(
+                            slot,
+                            sidechain_scratch,
+                            channels,
+                            slot_late,
+                            source_late,
+                        );
+                    }
                     let sidechain = has_sidechain.then_some(sidechain_scratch.as_slice());
                     if let Some(tap) = &slot.spectrum_tap {
                         tap.capture_sidechain(sidechain, buffer.len() / channels.max(1), channels);
@@ -1701,6 +1806,29 @@ impl EffectChain {
             missed += 1;
         }
         missed
+    }
+
+    /// Delays the tap in `scratch` by how much later the slot's audio is
+    /// than the tap (`slot_late - source_late`).
+    fn align_sidechain(
+        &self,
+        slot: &EffectSlot,
+        scratch: &mut [f32],
+        channels: usize,
+        slot_late: u32,
+        source_late: u32,
+    ) {
+        use crate::audio::stereo_delay::MAX_ALIGN_FRAMES;
+        let wanted = slot_late.saturating_sub(source_late) as usize;
+        if source_late > slot_late || wanted > MAX_ALIGN_FRAMES {
+            self.sidechain_misaligned_blocks
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        if let Ok(mut delay) = slot.sidechain_delay.try_lock_ignore_poison() {
+            if let Some(delay) = delay.as_mut() {
+                delay.process(scratch, channels, wanted);
+            }
+        }
     }
 }
 
@@ -1791,8 +1919,9 @@ mod sidechain_tests {
                 48_000,
                 &transport,
                 0,
+                InputLateness::NONE,
                 &mut scratch,
-                &mut |_, _| false,
+                &mut |_, _| None,
             )
         };
         assert_eq!(process(&chain), 0);
@@ -1849,13 +1978,13 @@ mod sidechain_tests {
         let mut buffer = vec![0.0f32; 8];
         let mut scratch = Vec::new();
         let source_signal = vec![0.5f32; 8];
-        let mut lookup = |id: u64, scratch: &mut Vec<f32>| -> bool {
+        let mut lookup = |id: u64, scratch: &mut Vec<f32>| -> Option<u32> {
             if id != 42 {
-                return false;
+                return None;
             }
             scratch.clear();
             scratch.extend_from_slice(&source_signal);
-            true
+            Some(0)
         };
         chain.process(
             &mut buffer,
@@ -1863,6 +1992,7 @@ mod sidechain_tests {
             48_000,
             &transport,
             0,
+            InputLateness::NONE,
             &mut scratch,
             &mut lookup,
         );
@@ -1912,7 +2042,7 @@ mod sidechain_tests {
         };
         let mut buffer = vec![0.0f32; 8];
         let mut scratch = Vec::new();
-        let mut lookup = |_id: u64, _scratch: &mut Vec<f32>| -> bool {
+        let mut lookup = |_id: u64, _scratch: &mut Vec<f32>| -> Option<u32> {
             panic!("the lookup must never be called for a slot with no sidechain_source")
         };
         chain.process(
@@ -1921,6 +2051,7 @@ mod sidechain_tests {
             48_000,
             &transport,
             0,
+            InputLateness::NONE,
             &mut scratch,
             &mut lookup,
         );
@@ -1944,15 +2075,15 @@ mod sidechain_tests {
             ..Default::default()
         };
         let source_signal = vec![0.25f32; 1024];
-        let mut lookup = |id: u64, scratch: &mut Vec<f32>| -> bool {
+        let mut lookup = |id: u64, scratch: &mut Vec<f32>| -> Option<u32> {
             if id != 7 {
-                return false;
+                return None;
             }
             if scratch.len() != source_signal.len() {
                 scratch.resize(source_signal.len(), 0.0);
             }
             scratch.copy_from_slice(&source_signal);
-            true
+            Some(0)
         };
         let mut scratch = Vec::new();
 
@@ -1964,6 +2095,7 @@ mod sidechain_tests {
             48_000,
             &transport,
             0,
+            InputLateness::NONE,
             &mut scratch,
             &mut lookup,
         );
@@ -1978,6 +2110,7 @@ mod sidechain_tests {
                 48_000,
                 &transport,
                 0,
+                InputLateness::NONE,
                 &mut scratch,
                 &mut lookup,
             );
@@ -2023,21 +2156,30 @@ mod sidechain_tests {
             .flat_map(|i| [i as f32, i as f32 + 2.0])
             .collect();
         let connected = std::cell::Cell::new(true);
-        let mut lookup = |id: u64, scratch: &mut Vec<f32>| -> bool {
+        let mut lookup = |id: u64, scratch: &mut Vec<f32>| -> Option<u32> {
             if id != 9 || !connected.get() {
-                return false;
+                return None;
             }
             if scratch.len() != source.len() {
                 scratch.resize(source.len(), 0.0);
             }
             scratch.copy_from_slice(&source);
-            true
+            Some(0)
         };
         let mut scratch = Vec::new();
         let mut buffer = vec![0.5f32; FRAMES * 2];
-        let mut run = |lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> bool| {
+        let mut run = |lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> Option<u32>| {
             buffer.fill(0.5);
-            chain.process(&mut buffer, 2, 48_000, &transport, 0, &mut scratch, lookup)
+            chain.process(
+                &mut buffer,
+                2,
+                48_000,
+                &transport,
+                0,
+                InputLateness::NONE,
+                &mut scratch,
+                lookup,
+            )
         };
         run(&mut lookup);
         let before = alloc_counter::thread_alloc_count();

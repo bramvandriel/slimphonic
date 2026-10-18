@@ -230,8 +230,9 @@ fn effect_subject(path: &Path, moving: bool, preset: &[(&str, f32)]) -> Subject<
             48_000,
             &transport,
             (block * FRAMES) as u64,
+            crate::effects::InputLateness::NONE,
             &mut scratch,
-            &mut |_, _| false,
+            &mut |_, _| None,
         );
     })
 }
@@ -1502,8 +1503,9 @@ fn idle_effect_subject(path: &Path, idle_after: usize, sleep: bool) -> Subject<'
             48_000,
             &transport,
             (block * FRAMES) as u64,
+            crate::effects::InputLateness::NONE,
             &mut scratch,
-            &mut |_, _| false,
+            &mut |_, _| None,
         );
     };
     let mut out = vec![0.0f32; FRAMES * 2];

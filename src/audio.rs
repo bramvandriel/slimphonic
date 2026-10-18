@@ -19,6 +19,7 @@ mod metronome;
 mod preview;
 mod render;
 mod schedule;
+pub(crate) mod stereo_delay;
 #[cfg(test)]
 pub(crate) mod test_signal;
 mod track_graph;
@@ -1038,6 +1039,7 @@ fn compute_latency_compensation(
     let mut incoming_max_latency = vec![0u32; n];
     let mut effective_latency = vec![0u32; n];
     let mut compensation = vec![0u32; n];
+    let mut sidechain_wait = vec![0u32; n];
     compute_latency_compensation_into(
         own_latency,
         order,
@@ -1046,6 +1048,8 @@ fn compute_latency_compensation(
         &mut incoming_max_latency,
         &mut effective_latency,
         &mut compensation,
+        &mut sidechain_wait,
+        &mut |_, _, _| 0,
     );
     compensation
 }
@@ -1060,6 +1064,12 @@ fn compute_latency_compensation(
 /// to the latest path into master. One delay per track: a track feeding
 /// tracks with different input latencies, or a track *and* master, is
 /// aligned for the latest of its destinations only (a known limitation).
+///
+/// `wait_for(track, incoming_max_latency, effective_latency_so_far)` says how
+/// long a track's input has to wait for the sidechain sources of its
+/// effects (they come before it in `order`); the answer is kept in
+/// `sidechain_wait` and counts as part of the track's latency.
+#[allow(clippy::too_many_arguments)]
 fn compute_latency_compensation_into(
     own_latency: &[u32],
     order: &[usize],
@@ -1068,9 +1078,14 @@ fn compute_latency_compensation_into(
     incoming_max_latency: &mut [u32],
     effective_latency: &mut [u32],
     compensation: &mut [u32],
+    sidechain_wait: &mut [u32],
+    wait_for: &mut dyn FnMut(usize, u32, &[u32]) -> u32,
 ) -> u32 {
     for &i in order {
-        effective_latency[i] = own_latency[i].saturating_add(incoming_max_latency[i]);
+        sidechain_wait[i] = wait_for(i, incoming_max_latency[i], effective_latency);
+        effective_latency[i] = own_latency[i]
+            .saturating_add(incoming_max_latency[i])
+            .saturating_add(sidechain_wait[i]);
         for &j in &out_edges[i] {
             incoming_max_latency[j] = incoming_max_latency[j].max(effective_latency[i]);
         }
@@ -1277,6 +1292,12 @@ struct RoutingScratch {
     incoming_max_latency: Vec<u32>,
     effective_latency: Vec<u32>,
     compensation: Vec<u32>,
+    /// How long each track's input waits for the sidechain sources of its
+    /// effects (`compute_latency_compensation_into`).
+    sidechain_wait: Vec<u32>,
+    /// Frames since the loop last wrapped, as of the end of the previous
+    /// block; `u64::MAX` after a seek or start and while stopped.
+    frames_since_wrap: u64,
     /// Per-track deferred note emission (see `queue_onset`): the
     /// note-offs swept this block and the onsets found, each with its
     /// intra-block offset, emitted to the instrument only once both
@@ -1341,6 +1362,8 @@ impl RoutingScratch {
             incoming_max_latency: Vec::with_capacity(tracks),
             effective_latency: Vec::with_capacity(tracks),
             compensation: Vec::with_capacity(tracks),
+            sidechain_wait: Vec::with_capacity(tracks),
+            frames_since_wrap: u64::MAX,
             note_offs: Vec::with_capacity(NOTES_RESERVED),
             note_ons: Vec::with_capacity(NOTES_RESERVED),
             master_gain_curve: Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES),
@@ -1387,6 +1410,8 @@ impl RoutingScratch {
         self.effective_latency.resize(n, 0);
         self.effective_latency.fill(0);
         self.compensation.resize(n, 0);
+        self.sidechain_wait.resize(n, 0);
+        self.sidechain_wait.fill(0);
         self.order.clear();
         self.queue.clear();
         self.automation_writes.clear();
@@ -1557,13 +1582,21 @@ fn mix_callback(
                 track.rescale_note_off_deadlines(ratio);
             }
         }
-        apply_track_automation(shared, tracks, &mut scratch.routing, &clock);
-        send_clip_automation(shared, tracks, &mut scratch.routing, &clock);
+        // Planned first: automation on a slot is read at the song position
+        // its audio carries, which needs the latencies.
         let master_path_latency =
             plan_routing(tracks, &graph.routes, &mut scratch.routing, output, &clock);
         shared
             .master_path_latency
             .store(master_path_latency, Ordering::Relaxed);
+        apply_track_automation(
+            shared,
+            tracks,
+            &mut scratch.routing,
+            &clock,
+            master_path_latency,
+        );
+        send_clip_automation(shared, tracks, &mut scratch.routing, &clock);
         render_tracks(
             shared,
             tracks,
@@ -1644,6 +1677,9 @@ struct BlockClock {
     song_pos_beats: f64,
     override_epoch: u64,
     transport: crate::instrument::TransportInfo,
+    /// Frames from the loop's last wrap to the start of this block, or
+    /// `u64::MAX` (see `TransportInfo::delayed`).
+    frames_since_wrap: u64,
 }
 
 /// `mix_callback`'s first phase: applies a pending Stop/seek, reads the
@@ -1761,6 +1797,19 @@ fn begin_block(
     };
     routing_scratch.wrap_to_range = plan.latch;
     let wrap_at = plan.wrap_at;
+    // How long ago the loop wrapped, for the transport a latent path sees.
+    let frames_since_wrap = if seeked || started || !is_playing {
+        u64::MAX
+    } else if wrap_at == Some(0) {
+        0
+    } else {
+        routing_scratch.frames_since_wrap
+    };
+    routing_scratch.frames_since_wrap = match wrap_at {
+        _ if !is_playing => u64::MAX,
+        Some(w) if w > 0 => (frame_count as u64).saturating_sub(w as u64),
+        _ => frames_since_wrap.saturating_add(frame_count as u64),
+    };
     // A new pass through the song (a loop wrap, a Stop reset, a fresh Play)
     // hands every parameter the user took over back to automation: one
     // counter bump, no control visited.
@@ -1809,6 +1858,7 @@ fn begin_block(
         system_time_ns: block_start_ns.min(i64::MAX as u64) as i64,
     };
     BlockClock {
+        frames_since_wrap,
         frame_count,
         live_timing,
         seeked,
@@ -1956,6 +2006,7 @@ fn apply_track_automation(
     tracks: &[Arc<TrackHandle>],
     routing_scratch: &mut RoutingScratch,
     clock: &BlockClock,
+    master_path_latency: u32,
 ) {
     let EngineShared {
         automation_tracks,
@@ -1964,7 +2015,6 @@ fn apply_track_automation(
     } = shared;
     let BlockClock {
         is_playing,
-        song_pos_beats,
         stop_offset,
         ..
     } = *clock;
@@ -1977,6 +2027,20 @@ fn apply_track_automation(
                 let Some(target) = auto_track.target else {
                     continue;
                 };
+                // A slot's parameter is read where its audio is in the song,
+                // so a ramp lands with the sound it shapes.
+                let late = slot_input_latency(
+                    shared,
+                    tracks,
+                    &routing_scratch.incoming_max_latency,
+                    &routing_scratch.sidechain_wait,
+                    master_path_latency,
+                    target,
+                );
+                let song_pos_beats = clock
+                    .transport
+                    .delayed(late, clock.sr64 as u32, clock.frames_since_wrap)
+                    .song_pos_beats;
                 let Some(value_percent) =
                     crate::automation::evaluate_track(auto_track, song_pos_beats as f32)
                 else {
@@ -2061,6 +2125,40 @@ fn apply_track_automation(
                 }
             }
         }
+    }
+}
+
+/// How late the audio is at the input of the effect slot a parameter
+/// belongs to (0 for anything that is not a slot): the track's instrument
+/// and incoming paths, its sidechain wait, and the slots before it.
+fn slot_input_latency(
+    shared: &EngineShared,
+    tracks: &[Arc<TrackHandle>],
+    incoming_max_latency: &[u32],
+    sidechain_wait: &[u32],
+    master_path_latency: u32,
+    target: crate::parameters::ParameterId,
+) -> u32 {
+    let crate::parameters::ParameterId::PluginParam(owner, _) = target;
+    match owner {
+        crate::parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
+            let Some(i) = tracks.iter().position(|t| t.id() == track_id) else {
+                return 0;
+            };
+            let base = tracks[i]
+                .instrument_latency()
+                .saturating_add(incoming_max_latency.get(i).copied().unwrap_or(0))
+                .saturating_add(sidechain_wait.get(i).copied().unwrap_or(0));
+            tracks[i]
+                .effects
+                .latency_before_slot(slot_id, base)
+                .unwrap_or(0)
+        }
+        crate::parameters::ParameterOwner::MasterEffect(slot_id) => shared
+            .master_effects
+            .latency_before_slot(slot_id, master_path_latency)
+            .unwrap_or(0),
+        _ => 0,
     }
 }
 
@@ -2158,6 +2256,7 @@ fn plan_routing(
         incoming_max_latency,
         effective_latency,
         compensation,
+        sidechain_wait,
         master_gain_curve,
         last_master_gain,
         ..
@@ -2228,6 +2327,15 @@ fn plan_routing(
             .instrument_latency()
             .saturating_add(track.effects.total_latency_samples());
     }
+    // A track whose effect keys on a slower track waits for it: the tap
+    // is as late as the source's effective latency.
+    let mut wait_for = |i: usize, incoming: u32, effective: &[u32]| -> u32 {
+        let base = tracks[i].instrument_latency().saturating_add(incoming);
+        tracks[i].effects.sidechain_wait(base, |id| {
+            let j = tracks.iter().position(|t| t.id() == id)?;
+            effective.get(j).copied()
+        })
+    };
     let master_arrival = compute_latency_compensation_into(
         own_latency,
         order,
@@ -2236,6 +2344,8 @@ fn plan_routing(
         incoming_max_latency,
         effective_latency,
         compensation,
+        sidechain_wait,
+        &mut wait_for,
     );
 
     // Clear every incoming-routing accumulator; several tracks can feed
@@ -2257,18 +2367,23 @@ fn plan_routing(
 /// scratch is enough: slots run strictly in sequence, and the topological
 /// order guarantees the source's tap for this block is already written
 /// (Master runs after every track).
-fn copy_sidechain_tap(tracks: &[Arc<TrackHandle>], source_id: u64, scratch: &mut Vec<f32>) -> bool {
-    let Some(track) = tracks.iter().find(|t| t.id() == source_id) else {
-        return false;
-    };
-    let Ok(tap) = track.sidechain_tap.try_lock_ignore_poison() else {
-        return false;
-    };
+///
+/// Returns how late the tap is against the song: the source's effective
+/// latency, since the tap is taken after its effects and before the
+/// compensation delay.
+fn copy_sidechain_tap(
+    tracks: &[Arc<TrackHandle>],
+    effective_latency: &[u32],
+    source_id: u64,
+    scratch: &mut Vec<f32>,
+) -> Option<u32> {
+    let index = tracks.iter().position(|t| t.id() == source_id)?;
+    let tap = tracks[index].sidechain_tap.try_lock_ignore_poison().ok()?;
     if scratch.len() != tap.len() {
         scratch.resize(tap.len(), 0.0);
     }
     scratch.copy_from_slice(&tap);
-    true
+    Some(effective_latency.get(index).copied().unwrap_or(0))
 }
 
 /// Renders every track in `plan_routing`'s order: instrument, live
@@ -2301,6 +2416,10 @@ fn render_tracks(
         direct_to_master_gain,
         order,
         compensation,
+        sidechain_wait,
+        incoming_max_latency,
+        effective_latency,
+        frames_since_wrap: _,
         note_offs,
         note_ons,
         master_gain_curve,
@@ -2323,8 +2442,8 @@ fn render_tracks(
         stop_offset,
         ..
     } = *clock;
-    let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> bool {
-        copy_sidechain_tap(tracks, source_id, scratch)
+    let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> Option<u32> {
+        copy_sidechain_tap(tracks, effective_latency, source_id, scratch)
     };
 
     for &i in order.iter() {
@@ -2499,12 +2618,26 @@ fn render_tracks(
 
         // Insert effects run on the combined signal — post-gain,
         // pre-mix — before it's forwarded onward.
+        // A slower sidechain source: the whole input waits for it.
+        if sidechain_wait[i] > 0 {
+            if let Ok(mut wait) = track.sidechain_wait.try_lock_ignore_poison() {
+                wait.process(track_scratch, out_channels, sidechain_wait[i] as usize);
+            }
+        }
+        let input_late = track
+            .instrument_latency()
+            .saturating_add(incoming_max_latency[i])
+            .saturating_add(sidechain_wait[i]);
         let missed = track.effects.process(
             track_scratch,
             out_channels,
             sample_rate,
             &transport,
             effective_base,
+            crate::effects::InputLateness {
+                frames: input_late,
+                frames_since_wrap: clock.frames_since_wrap,
+            },
             sidechain_scratch,
             &mut sidechain_lookup,
         );
@@ -2674,14 +2807,22 @@ fn render_master(
     master_effects.apply_panic(panic_generation);
     // Master inserts, on the summed mix; a slot's sidechain source is any
     // track, whose tap this block is already current.
+    // The Master's input is as late as the latest path into it. A source
+    // later than that is not waited for (nothing downstream needs the
+    // alignment more than the mix does); the chain counts it.
+    let effective_latency = &routing_scratch.effective_latency;
     let missed = master_effects.process(
         output,
         out_channels,
         sample_rate,
         &transport,
         effective_base,
+        crate::effects::InputLateness {
+            frames: shared.master_path_latency.load(Ordering::Relaxed),
+            frames_since_wrap: clock.frames_since_wrap,
+        },
         sidechain_scratch,
-        &mut |source_id, scratch| copy_sidechain_tap(tracks, source_id, scratch),
+        &mut |source_id, scratch| copy_sidechain_tap(tracks, effective_latency, source_id, scratch),
     );
     DropoutCounters::add(&dropouts.lost_effect_lock, missed);
 

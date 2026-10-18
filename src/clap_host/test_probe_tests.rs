@@ -675,8 +675,9 @@ fn the_slot_bypass_drives_the_probe_s_own_bypass_param() {
                 48_000,
                 &transport(),
                 0,
+                crate::effects::InputLateness::NONE,
                 &mut scratch,
-                &mut |_, _| false,
+                &mut |_, _| None,
             );
         });
     };

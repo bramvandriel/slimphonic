@@ -1057,8 +1057,9 @@ mod save_flush_tests {
                         48_000,
                         &transport,
                         0,
+                        crate::effects::InputLateness::NONE,
                         &mut scratch,
-                        &mut |_, _| false,
+                        &mut |_, _| None,
                     );
                     heartbeat.fetch_add(1, Ordering::Relaxed);
                     std::thread::sleep(std::time::Duration::from_millis(1));
@@ -1104,8 +1105,9 @@ mod save_flush_tests {
                 44_100,
                 &transport,
                 0,
+                crate::effects::InputLateness::NONE,
                 &mut scratch,
-                &mut |_, _| false,
+                &mut |_, _| None,
             )
         });
         assert_eq!(missed, 0);

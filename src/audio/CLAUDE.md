@@ -23,6 +23,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/preview.rs` | `PreviewPlayer` (Browser sample audition) and `PreviewStream` (streamed preview ring). |
 | `audio/schedule.rs` | `PlacedMidiNote`, `PlacedSampleNote`, `SortedNotes`: placed notes as the audio thread sees them; per-block scheduling. |
 | `audio/test_signal.rs` | Test signal whose every stretch names its source position, and `locate`, which finds that position in rendered audio. |
+| `audio/stereo_delay.rs` | `StereoDelay`: preallocated whole-sample delay for sidechain alignment. |
 | `audio/track_graph.rs` | `TrackGraph`, `GraphRoutes`: the track list and all connections, published to the audio thread as one value. |
 | `audio/track_handle.rs` | `TrackHandle`: the per-track state both threads share; the live-event ring's entry points. |
 | `audio_backend/cpal_pulse.rs` | `CpalPulseBackend`: output through cpal (ALSA), inputs through libpulse; the default backend. |
@@ -227,6 +228,15 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   or not, leaves it `oversampling::latency_frames` late: 7, 11, 13 frames at
   2x, 4x, 8x, which Export's trim includes). The output stream
   is 32-bit float, so there is no master-bus dither.
+- A slot behind latency sees the song position its audio carries: the
+  chain gets the input's lateness (instrument + `incoming_max_latency` +
+  sidechain wait) and shifts the transport per slot
+  (`TransportInfo::delayed`, also the automation read for a slot's
+  parameter). A sidechain tap is as late as its source's effective
+  latency; the consumer's input waits for a slower source
+  (`sidechain_wait`, a real latency of that track), a faster one is
+  delayed per slot (`stereo_delay.rs`). Master never waits; a late source
+  there is counted (`sidechain_misaligned_blocks`).
 
 ## The engine's own files and neighbours
 

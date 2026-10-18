@@ -1,0 +1,75 @@
+//! A whole-sample delay over interleaved audio, sized once so the audio
+//! thread never allocates: what lines a sidechain tap up with the audio
+//! it keys (`EffectSlot::sidechain_delay`) and what makes a track wait
+//! for a slower sidechain source (`TrackHandle::sidechain_wait`).
+
+/// Longest delay either use needs, in frames (about 340 ms at 48 kHz); a
+/// longer request plays at this and is counted.
+pub(crate) const MAX_ALIGN_FRAMES: usize = 16_384;
+
+/// Channels 0 and 1 of an interleaved buffer, each through its own line;
+/// other channels pass untouched, like the track compensation delay.
+pub(crate) struct StereoDelay {
+    left: delay_line::DelayLine,
+    right: delay_line::DelayLine,
+}
+
+impl StereoDelay {
+    pub(crate) fn new() -> Self {
+        Self {
+            left: delay_line::DelayLine::new(MAX_ALIGN_FRAMES + 8),
+            right: delay_line::DelayLine::new(MAX_ALIGN_FRAMES + 8),
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.left.reset();
+        self.right.reset();
+    }
+
+    /// Delays `buffer` by exactly `delay_frames` (at most `MAX_ALIGN_FRAMES`),
+    /// writing every frame so the history is right when the delay changes.
+    pub(crate) fn process(&mut self, buffer: &mut [f32], channels: usize, delay_frames: usize) {
+        if channels == 0 {
+            return;
+        }
+        // `read_int(1)` is the sample just written.
+        let tap = delay_frames.min(MAX_ALIGN_FRAMES) + 1;
+        for frame in buffer.chunks_exact_mut(channels) {
+            self.left.write(frame[0]);
+            frame[0] = self.left.read_int(tap);
+            if channels >= 2 {
+                self.right.write(frame[1]);
+                frame[1] = self.right.read_int(tap);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delays_both_channels_by_exactly_the_requested_frames() {
+        let mut delay = StereoDelay::new();
+        let mut buffer = vec![0.0; 16];
+        buffer[0] = 1.0;
+        buffer[1] = -1.0;
+        delay.process(&mut buffer, 2, 3);
+        assert_eq!((buffer[6], buffer[7]), (1.0, -1.0));
+        assert_eq!(buffer.iter().filter(|s| **s != 0.0).count(), 2);
+    }
+
+    #[test]
+    fn a_delay_across_two_blocks_keeps_its_history() {
+        let mut delay = StereoDelay::new();
+        let mut first = vec![0.0; 8];
+        first[6] = 1.0;
+        delay.process(&mut first, 2, 2);
+        let mut second = vec![0.0; 8];
+        delay.process(&mut second, 2, 2);
+        // Frame 3 of the first block, delayed by 2, is frame 1 of the next.
+        assert_eq!(second[2], 1.0);
+    }
+}

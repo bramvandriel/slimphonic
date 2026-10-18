@@ -86,6 +86,10 @@ pub struct TrackHandle {
     /// allocate). See `mix_callback`'s pre-pass. Audio thread only.
     pub(super) compensation_delay_l: Mutex<delay_line::DelayLine>,
     pub(super) compensation_delay_r: Mutex<delay_line::DelayLine>,
+    /// Holds the track's input back until the slowest sidechain source of
+    /// its effects arrives (`EffectChain::sidechain_wait`). Audio thread
+    /// only.
+    pub(super) sidechain_wait: Mutex<super::stereo_delay::StereoDelay>,
     /// The instrument's highest per-block CPU load since the GUI last took
     /// it, as a percentage of the block's real-time budget.
     pub(super) instrument_cpu_load: AtomicF32,
@@ -263,6 +267,7 @@ impl TrackHandle {
             compensation_delay_r: Mutex::new(delay_line::DelayLine::new(
                 MAX_COMPENSATION_SAMPLES + 8,
             )),
+            sidechain_wait: Mutex::new(super::stereo_delay::StereoDelay::new()),
             instrument_cpu_load: AtomicF32::new(0.0),
             gui_supported_cache: Default::default(),
             native_gui: Mutex::new(None),
@@ -816,6 +821,7 @@ impl TrackHandle {
     pub(super) fn clear_compensation_delays(&self) {
         self.compensation_delay_l.lock_ignore_poison().reset();
         self.compensation_delay_r.lock_ignore_poison().reset();
+        self.sidechain_wait.lock_ignore_poison().reset();
     }
 
     /// Loads `buffer` into the instrument via `clap.state` (the bundled

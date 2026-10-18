@@ -27,6 +27,40 @@ pub struct TransportInfo {
     pub system_time_ns: i64,
 }
 
+impl TransportInfo {
+    /// The transport as audio `upstream_frames` late sees it: the song
+    /// position that audio carries at the start of the block, so a
+    /// tempo-synced effect fed by a latent path lands on the beat at the
+    /// output. Only while playing; a stopped transport has no position to
+    /// line up. Before the song start the beat position goes negative
+    /// (the audio there is silence, and a plugin counting beats keeps a
+    /// continuous clock); the sample position saturates at 0.
+    ///
+    /// `frames_since_wrap` is how long ago the loop wrapped (`u64::MAX`
+    /// when nothing wrapped since the last seek or start): the part of
+    /// the delayed audio that is older than the wrap carries the
+    /// pre-wrap position, near the loop end. The rest of that one block
+    /// still runs on past the loop end in the plugin's own count.
+    pub fn delayed(&self, upstream_frames: u32, sample_rate: u32, frames_since_wrap: u64) -> Self {
+        if !self.playing || upstream_frames == 0 {
+            return *self;
+        }
+        let beats_per_frame = self.tempo_bpm as f64 / 60.0 / sample_rate.max(1) as f64;
+        let mut beats = self.song_pos_beats - upstream_frames as f64 * beats_per_frame;
+        let mut samples = self.playhead_samples as i64 - upstream_frames as i64;
+        let loop_beats = self.loop_end_beats - self.loop_start_beats;
+        if loop_beats > 0.0 && beats_per_frame > 0.0 && frames_since_wrap < upstream_frames as u64 {
+            beats += loop_beats;
+            samples += (loop_beats / beats_per_frame).round() as i64;
+        }
+        Self {
+            song_pos_beats: beats,
+            playhead_samples: samples.max(0) as u64,
+            ..*self
+        }
+    }
+}
+
 /// Anything that can be plugged into a track's instrument slot. Every
 /// instrument is a real CLAP (or VST3) plugin.
 pub trait Instrument: Send {

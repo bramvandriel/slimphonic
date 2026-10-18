@@ -376,13 +376,14 @@ mod parametric_eq_hosting_tests {
         };
         let block = || {
             let mut buffer = vec![0.0f32; 512 * 2];
-            let mut no_sidechain = |_: u64, _: &mut Vec<f32>| false;
+            let mut no_sidechain = |_: u64, _: &mut Vec<f32>| None;
             chain.process(
                 &mut buffer,
                 2,
                 48_000,
                 &crate::instrument::TransportInfo::default(),
                 0,
+                crate::effects::InputLateness::NONE,
                 &mut Vec::new(),
                 &mut no_sidechain,
             );
@@ -1409,7 +1410,7 @@ mod wummsgeber_hosting_tests {
         chain.edit(|slots| slots.push(slot.clone()));
         let mut scratch = Vec::new();
         let mut buffer = vec![0.1f32; 512 * 2];
-        let mut no_sidechain = |_: u64, _: &mut Vec<f32>| false;
+        let mut no_sidechain = |_: u64, _: &mut Vec<f32>| None;
         let mut last = 0;
         for block in 1..=5u64 {
             let transport = crate::instrument::TransportInfo {
@@ -1426,6 +1427,7 @@ mod wummsgeber_hosting_tests {
                 48_000,
                 &transport,
                 0,
+                crate::effects::InputLateness::NONE,
                 &mut scratch,
                 &mut no_sidechain,
             );

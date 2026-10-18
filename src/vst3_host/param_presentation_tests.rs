@@ -42,8 +42,9 @@ fn chain_block(chain: &EffectChain) {
             48_000,
             &TransportInfo::default(),
             0,
+            crate::effects::InputLateness::NONE,
             &mut scratch,
-            &mut |_, _| false,
+            &mut |_, _| None,
         );
     });
 }
