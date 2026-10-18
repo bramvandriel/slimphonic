@@ -56,6 +56,11 @@
 //! that on the main thread (`request_callback`, then `on_main_thread`),
 //! and calls `clap_host_params.rescan(INFO)` if the host offers it.
 //!
+//! `clap.render` is the support crate's helper: a mode change while active
+//! asks the host to restart the probe, and the activation after it (asked for only when that parameter is above 0) reports
+//! the "Render Latency" parameter's samples through `clap.latency` while
+//! the mode is offline (0 otherwise).
+//!
 //! The "Restart Trigger" parameter going from below 0.5 to at or above it
 //! in `process` or `params.flush` calls `host.request_restart` (thread-
 //! safe), once per rising edge; a state load moves the edge without asking.
@@ -64,7 +69,7 @@ use clap_abi::*;
 use clap_plugin_support::{
     apply_f64_values, does_nothing, parse_leading_number, read_f64_values, returns_true,
     save_f64_params, stream_read_exact, stream_write_all, write_c_string, Instance, ParamSpec,
-    PluginInfo, PluginParams,
+    PluginInfo, PluginParams, PluginRender, RenderMode,
 };
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -88,7 +93,12 @@ pub const PARAM_RENAME_TRIGGER: u32 = 7;
 pub const PARAM_RESTART_TRIGGER: u32 = 8;
 /// At or above 0.5, `clap.render` reports a hard real-time requirement.
 pub const PARAM_HARD_REALTIME: u32 = 9;
-const PARAM_COUNT: u32 = 10;
+/// Samples of latency the probe reports while the host renders offline
+/// (`clap.render`), from the activation after the switch.
+pub const PARAM_RENDER_LATENCY: u32 = 10;
+/// The largest Render Latency.
+pub const MAX_RENDER_LATENCY: f64 = 48_000.0;
+const PARAM_COUNT: u32 = 11;
 
 const SHAPE_NAME: &str = "Shape";
 const SHAPE_NAME_RENAMED: &str = "Shape (renamed)";
@@ -111,6 +121,14 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::in_module("Probe/Control", "Rename Trigger", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::in_module("Probe/Control", "Restart Trigger", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::in_module("Probe/Control", "Hard Realtime", 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::in_module(
+        "Probe/Control",
+        "Render Latency",
+        0.0,
+        MAX_RENDER_LATENCY,
+        0.0,
+    )
+    .stepped(),
 ];
 
 /// What `clap.tail` reports.
@@ -244,6 +262,10 @@ struct Shared {
     call_count: AtomicU32,
     /// A `process` has been logged since the last `clap.render.set`.
     process_logged: AtomicBool,
+    /// The host's render mode and whether the probe is activated.
+    render: RenderMode,
+    /// What `clap.latency` reports: set at each activation.
+    latency: AtomicU32,
 }
 
 impl Shared {
@@ -258,6 +280,8 @@ impl Shared {
             calls: std::array::from_fn(|_| AtomicU8::new(0)),
             call_count: AtomicU32::new(0),
             process_logged: AtomicBool::new(true),
+            render: RenderMode::default(),
+            latency: AtomicU32::new(0),
         }
     }
 
@@ -307,6 +331,29 @@ impl Shared {
             return SHAPE_NAME_RENAMED.to_string();
         }
         PARAM_SPECS[id as usize].name.to_string()
+    }
+}
+
+impl PluginRender for Shared {
+    fn render_mode(&self) -> &RenderMode {
+        &self.render
+    }
+
+    fn has_hard_realtime_requirement(&self) -> bool {
+        self.value(PARAM_HARD_REALTIME).unwrap_or(0.0) >= 0.5
+    }
+
+    fn render_mode_needs_restart(&self) -> bool {
+        self.value(PARAM_RENDER_LATENCY).unwrap_or(0.0) >= 1.0
+    }
+
+    fn render_mode_set(&self, offline: bool) {
+        self.note_call(if offline {
+            CALL_RENDER_OFFLINE
+        } else {
+            CALL_RENDER_REALTIME
+        });
+        self.process_logged.store(false, Ordering::Relaxed);
     }
 }
 
@@ -377,13 +424,25 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
 
 unsafe extern "C" fn plugin_activate(plugin: *const ClapPlugin, _: f64, _: u32, _: u32) -> bool {
     clap_abi::ffi_guard(false, || {
-        Plugin::shared_of(plugin).note_call(CALL_ACTIVATE);
+        let shared = Plugin::shared_of(plugin);
+        shared.note_call(CALL_ACTIVATE);
+        let extra = if shared.render.is_offline() {
+            shared.value(PARAM_RENDER_LATENCY).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        shared.latency.store(extra as u32, Ordering::Relaxed);
+        shared.render.set_active(true);
         true
     })
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
-    clap_abi::ffi_guard((), || Plugin::shared_of(plugin).note_call(CALL_DEACTIVATE))
+    clap_abi::ffi_guard((), || {
+        let shared = Plugin::shared_of(plugin);
+        shared.render.set_active(false);
+        shared.note_call(CALL_DEACTIVATE)
+    })
 }
 
 unsafe extern "C" fn plugin_start_processing(plugin: *const ClapPlugin) -> bool {
@@ -680,34 +739,17 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// clap.render
+// clap.render, clap.latency
 
-unsafe extern "C" fn render_has_hard_realtime_requirement(plugin: *const ClapPlugin) -> bool {
-    clap_abi::ffi_guard(false, || {
-        Plugin::shared_of(plugin)
-            .value(PARAM_HARD_REALTIME)
-            .unwrap_or(0.0)
-            >= 0.5
+static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
+
+unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
     })
 }
 
-unsafe extern "C" fn render_set(plugin: *const ClapPlugin, mode: i32) -> bool {
-    clap_abi::ffi_guard(false, || {
-        let shared = Plugin::shared_of(plugin);
-        shared.note_call(if mode == CLAP_RENDER_OFFLINE {
-            CALL_RENDER_OFFLINE
-        } else {
-            CALL_RENDER_REALTIME
-        });
-        shared.process_logged.store(false, Ordering::Relaxed);
-        true
-    })
-}
-
-static RENDER_EXT: ClapPluginRender = ClapPluginRender {
-    has_hard_realtime_requirement: render_has_hard_realtime_requirement,
-    set: render_set,
-};
+static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
 // clap.tail
 
@@ -808,6 +850,8 @@ unsafe extern "C" fn plugin_get_extension(
             &STATE_EXT as *const ClapPluginState as *const c_void
         } else if id == CLAP_EXT_RENDER {
             &RENDER_EXT as *const ClapPluginRender as *const c_void
+        } else if id == CLAP_EXT_LATENCY {
+            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
         } else if id == CLAP_EXT_TAIL {
             &TAIL_EXT as *const ClapPluginTail as *const c_void
         } else {

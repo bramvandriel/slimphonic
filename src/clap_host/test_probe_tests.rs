@@ -12,7 +12,7 @@ const RECORD_BLOCK: u16 = 0xF001;
 const RECORD_BYTES: usize = 60;
 const RECORD_TRANSPORT: u16 = 0xF003;
 /// The f64-per-parameter state header: magic, version, 10 parameters.
-const STATE_HEADER_BYTES: usize = 8 + 10 * 8;
+const STATE_HEADER_BYTES: usize = 8 + 11 * 8;
 
 pub(crate) fn probe_info() -> ClapPluginInfo {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -98,11 +98,11 @@ fn the_host_loads_the_probe_by_path_as_an_effect_and_as_an_instrument() {
     assert_eq!(info.plugin_id, PROBE_ID);
     assert!(!info.is_instrument(), "declared as an effect");
     let (effect, controls) = instantiate(&info, 48_000, 512).expect("loads as an effect");
-    assert_eq!(controls.len(), 10);
+    assert_eq!(controls.len(), 11);
     drop(effect);
     let (_instrument, controls) =
         instantiate_instrument(&info, 48_000, 512).expect("loads as an instrument too");
-    assert_eq!(controls.len(), 10);
+    assert_eq!(controls.len(), 11);
 }
 
 #[test]
@@ -799,6 +799,7 @@ struct ProbeRig {
     app: crate::SlimphonicApp,
     slot: Arc<crate::effects::EffectSlot>,
     hard_realtime: crate::effects::EffectControl,
+    render_latency: crate::effects::EffectControl,
 }
 
 fn probe_rig() -> ProbeRig {
@@ -817,6 +818,11 @@ fn probe_rig() -> ProbeRig {
         .find(|c| c.has_name("Hard Realtime"))
         .expect("the probe's Hard Realtime")
         .clone();
+    let render_latency = controls
+        .iter()
+        .find(|c| c.has_name("Render Latency"))
+        .expect("the probe's Render Latency")
+        .clone();
     let slot = crate::effects::EffectSlot::new(
         "Probe".to_string(),
         crate::plugin_source::PluginSource::Clap {
@@ -832,6 +838,7 @@ fn probe_rig() -> ProbeRig {
         app,
         slot,
         hard_realtime,
+        render_latency,
     }
 }
 
@@ -954,4 +961,113 @@ fn a_hard_realtime_plugin_paces_the_render_and_is_named() {
     );
     rig.app.restore_after_render();
     assert_eq!(rig.calls().len(), loaded.len(), "nothing to restore");
+}
+
+/// One render of the rig's song: returns the latency trimmed off the file.
+fn render_once(rig: &mut ProbeRig, name: &str) -> u32 {
+    let prep = rig.app.prepare_render();
+    let job = rig.job(name, prep.paced_by);
+    let audio = rig.app.audio.as_mut().unwrap();
+    audio.begin_render(job).expect("the render starts");
+    let end = audio.wait_render().expect("a render ran");
+    let rendered = end.result.expect("rendered");
+    let latency = rendered.latency_frames;
+    rendered.remove_files();
+    rig.app.restore_after_render();
+    latency
+}
+
+/// A probe that changes its latency for the render is restarted inside
+/// `prepare_render`, before the render's first block, so the trim already
+/// includes it; `restore_after_render` restarts it back.
+#[test]
+fn a_plugin_that_changes_latency_for_the_render_is_restarted_before_it() {
+    let mut rig = probe_rig();
+    let plain = render_once(&mut rig, "latency-plain");
+    rig.render_latency.value.set(300.0);
+    let loaded = rig.calls();
+
+    let prep = rig.app.prepare_render();
+    assert_eq!(prep.note, None);
+    // The cycle's warm-up block is the first `process` after the switch.
+    let restart = [
+        CALL_STOP,
+        CALL_DEACTIVATE,
+        CALL_ACTIVATE,
+        CALL_START,
+        CALL_PROCESS,
+    ];
+    let mut expected = vec![CALL_RENDER_OFFLINE];
+    expected.extend(restart);
+    assert_eq!(
+        rig.calls()[loaded.len()..],
+        expected[..],
+        "restarted at once"
+    );
+    assert_eq!(
+        rig.slot.latency.load(std::sync::atomic::Ordering::Relaxed),
+        300
+    );
+
+    let job = rig.job("latency-restart", prep.paced_by);
+    let audio = rig.app.audio.as_mut().unwrap();
+    audio.begin_render(job).expect("the render starts");
+    let end = audio.wait_render().expect("a render ran");
+    let rendered = end.result.expect("rendered");
+    assert_eq!(rendered.latency_frames, plain + 300);
+    rendered.remove_files();
+    assert_eq!(
+        rig.calls()[loaded.len()..],
+        expected[..],
+        "the render adds no restart of its own"
+    );
+
+    assert_eq!(rig.app.restore_after_render(), None);
+    assert_eq!(
+        rig.slot.latency.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "the live latency is back"
+    );
+    let tail: Vec<u8> = rig.calls()[loaded.len() + expected.len()..].to_vec();
+    let mut back = vec![CALL_RENDER_REALTIME];
+    back.extend(restart);
+    assert_eq!(tail, back);
+}
+
+/// With nothing to change in the plugin's latency it asks for no restart.
+#[test]
+fn a_plugin_that_keeps_its_latency_is_not_restarted_for_the_render() {
+    let mut rig = probe_rig();
+    let loaded = rig.calls();
+    rig.app.prepare_render();
+    assert_eq!(rig.calls()[loaded.len()..], [CALL_RENDER_OFFLINE]);
+    rig.app.restore_after_render();
+    assert_eq!(
+        rig.calls()[loaded.len()..],
+        [CALL_RENDER_OFFLINE, CALL_RENDER_REALTIME]
+    );
+}
+
+/// A plugin whose restart cannot run (its audio lock stays busy) is named,
+/// and the render goes ahead.
+#[test]
+fn a_plugin_that_cannot_finish_its_restart_is_named_and_the_render_runs() {
+    let mut rig = probe_rig();
+    rig.render_latency.value.set(300.0);
+    rig.calls();
+
+    let prep = {
+        let _busy = rig.slot.processor.try_lock_audio().expect("free");
+        rig.app.prepare_render()
+    };
+    assert_eq!(
+        prep.note.as_deref(),
+        Some("Probe did not finish restarting for the render.")
+    );
+    let job = rig.job("latency-stuck", prep.paced_by);
+    let audio = rig.app.audio.as_mut().unwrap();
+    audio.begin_render(job).expect("the render starts");
+    let end = audio.wait_render().expect("a render ran");
+    end.result.expect("rendered").remove_files();
+    assert_eq!(rig.app.restore_after_render(), None);
 }

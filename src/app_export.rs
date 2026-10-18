@@ -14,7 +14,14 @@ pub(crate) struct RenderPrep {
     /// `clap.render`): the render must pace itself at 1x for it
     /// (`audio::RenderJob::paced_by`).
     pub paced_by: Option<String>,
+    /// Plugins that were still restarting when the wait ran out (the
+    /// render goes ahead anyway), for the Export footer.
+    pub note: Option<String>,
 }
+
+/// The longest the switch waits, in all, for the plugins' restarts a mode
+/// change asked for.
+const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl SlimphonicApp {
     /// Export, before `AudioEngine::begin_render` and with the transport
@@ -30,8 +37,9 @@ impl SlimphonicApp {
 
     /// Export, after `AudioEngine::poll_render`: every plugin back to
     /// real-time mode. A plugin that never went offline is left alone.
-    pub(crate) fn restore_after_render(&mut self) {
-        self.switch_plugins_render_mode(false);
+    /// Returns the note `RenderPrep::note` carries.
+    pub(crate) fn restore_after_render(&mut self) -> Option<String> {
+        self.switch_plugins_render_mode(false).note
     }
 
     fn switch_plugins_render_mode(&mut self, offline: bool) -> RenderPrep {
@@ -68,7 +76,60 @@ impl SlimphonicApp {
                 );
             }
         }
+        prep.note = self.finish_pending_restarts();
         prep
+    }
+
+    /// A plugin that changes its latency for the render asks the host to
+    /// restart it (CLAP `request_restart`); the per-frame pass would run
+    /// that later, perhaps after the render began. Runs the pending ones
+    /// here instead, through the same path, for at most `RESTART_WAIT`.
+    /// The names of those still pending, as a note.
+    fn finish_pending_restarts(&mut self) -> Option<String> {
+        let started = std::time::Instant::now();
+        loop {
+            self.service_plugin_callbacks();
+            let pending = self.plugins_awaiting_restart();
+            if pending.is_empty() {
+                return None;
+            }
+            if started.elapsed() >= RESTART_WAIT {
+                return Some(format!(
+                    "{} did not finish restarting for the render.",
+                    pending.join(", ")
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn plugins_awaiting_restart(&self) -> Vec<String> {
+        use crate::plugin_readouts::ATTENTION_RESTART;
+        let mut names = Vec::new();
+        let slot_pending = |names: &mut Vec<String>, slot: &crate::effects::EffectSlot| {
+            if slot.readouts.attention_pending() & ATTENTION_RESTART != 0 {
+                names.push(slot.display_name.clone());
+            }
+        };
+        for track in &self.tracks {
+            if track.track.instrument_readouts().attention_pending() & ATTENTION_RESTART != 0 {
+                names.push(
+                    track
+                        .slot
+                        .handle()
+                        .map_or_else(|| track.name.clone(), |handle| handle.display_name.clone()),
+                );
+            }
+            for slot in track.track.effects.snapshot() {
+                slot_pending(&mut names, &slot);
+            }
+        }
+        if let Some(audio) = &self.audio {
+            for slot in audio.master_effects.snapshot() {
+                slot_pending(&mut names, &slot);
+            }
+        }
+        names
     }
 
     /// Export clicked and confirmed: stops the transport, hides the plugin
@@ -92,8 +153,11 @@ impl SlimphonicApp {
         self.stop_all();
         self.close_editor();
         let offline_plugins = dlg.choices.high_quality;
+        let mut restart_note = None;
         let paced_by = if offline_plugins {
-            self.prepare_render().paced_by
+            let prep = self.prepare_render();
+            restart_note = prep.note;
+            prep.paced_by
         } else {
             None
         };
@@ -113,7 +177,7 @@ impl SlimphonicApp {
         };
         match started {
             Ok(progress) => {
-                dlg.notice = None;
+                dlg.notice = restart_note;
                 dlg.stage = Stage::Rendering(RenderRun {
                     progress,
                     request,
@@ -166,7 +230,9 @@ impl SlimphonicApp {
             return Stage::Rendering(run);
         };
         if run.offline_plugins {
-            self.restore_after_render();
+            if let Some(note) = self.restore_after_render() {
+                self.status_message = Some(note);
+            }
         }
         if let Some(e) = &end.stream_error {
             self.status_message = Some(format!("The audio device could not be reopened: {e}"));

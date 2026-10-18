@@ -21,6 +21,8 @@
 //! - the sleep side of `process` ([`is_quiet`], [`TailCell`] and
 //!   [`Instance::tail_ext`] for `clap.tail`, [`SleepGap`] for what slept,
 //!   [`request_process`] to be woken): see the `sleep` module;
+//! - [`PluginRender`], [`RenderMode`] and [`Instance::render_ext`] for
+//!   `clap.render`, restarting the plugin when Export switches its mode;
 //! - [`request_callback`], [`host_extension`] and the state-path mapping
 //!   ([`abstract_state_path`], [`absolute_state_path`]): calls into the host,
 //!   null-safe ([`Instance::request_callback`] for the instance's own).
@@ -34,6 +36,7 @@ mod instance;
 mod main_thread;
 mod mini_curve;
 mod params;
+mod render;
 mod sleep;
 mod state;
 mod stream;
@@ -48,6 +51,7 @@ pub use instance::Instance;
 pub use main_thread::MainThreadCell;
 pub use mini_curve::{curve_value, MiniCurveHost};
 pub use params::{parse_leading_number, ParamSpec, PluginParams};
+pub use render::{PluginRender, RenderMode};
 pub use sleep::{
     advance_phase, is_quiet, passes_to_fall, request_process, tail_frames, PluginTail, SleepGap,
     TailCell, INFINITE_TAIL, QUIET_PEAK,

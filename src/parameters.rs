@@ -429,7 +429,7 @@ mod target_filter_tests {
             .collect();
         assert_eq!(
             indices,
-            [0, 3, 4, 6, 7, 8, 9],
+            [0, 3, 4, 6, 7, 8, 9, 10],
             "Hidden (1), Read Only (2) and the flagless Steps (5) are out; the rest keep their index"
         );
     }

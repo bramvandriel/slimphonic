@@ -375,7 +375,6 @@ impl PluginReadouts {
     }
 
     /// The `ATTENTION_*` bits owed, without clearing them.
-    #[cfg(test)]
     pub fn attention_pending(&self) -> u32 {
         self.attention.load(Ordering::Acquire)
     }

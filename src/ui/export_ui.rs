@@ -1431,6 +1431,9 @@ fn draw_footer(
                 Some(progress.speed()),
                 progress.paced_by(),
             );
+            if let Some(text) = notice {
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+            }
             buttons(ui, &mut |ui| {
                 if ui
                     .add_enabled(!run.cancelling, egui::Button::new("Cancel"))
