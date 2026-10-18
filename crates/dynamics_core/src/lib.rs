@@ -71,35 +71,6 @@ pub fn ratio_to_amount(ratio: f32) -> f32 {
 /// How much of the 1:1 slope a full Amount takes away (20:1 at 100 %).
 const AMOUNT_SLOPE_SPAN: f32 = 0.95;
 
-/// One of the Compressor's Characters: how its curve, stereo link and
-/// detector are set. Shared with the app so its graph draws the same
-/// knee.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct CompressorCharacter {
-    /// The upper knee's width ([`Knee::Upper`]).
-    pub knee_db: f32,
-    /// [`link_levels`]' amount.
-    pub stereo_link: f32,
-    /// The RMS detector's window.
-    pub rms_window_ms: f32,
-}
-
-/// The Compressor's Characters by index: 0 Smooth (a wide knee, fully
-/// linked, a 5 ms RMS), 1 Punchy (a 3 dB knee that bites, half linked, a
-/// 1 ms RMS).
-pub const COMPRESSOR_CHARACTERS: [CompressorCharacter; 2] = [
-    CompressorCharacter {
-        knee_db: 12.0,
-        stereo_link: 1.0,
-        rms_window_ms: 5.0,
-    },
-    CompressorCharacter {
-        knee_db: 3.0,
-        stereo_link: 0.5,
-        rms_window_ms: 1.0,
-    },
-];
-
 impl GainComputer {
     pub fn new(mode: GainMode, threshold_db: f32, ratio: f32, knee_db: f32) -> Self {
         Self {
@@ -437,15 +408,6 @@ impl LevelDetector {
         *self = Self::new(mode, sample_rate);
     }
 
-    /// Switches to an RMS window of `window_ms`, keeping the reading and
-    /// its start count: a window change mid-signal is not a new start.
-    pub fn set_rms_window(&mut self, window_ms: f32, sample_rate: f32) {
-        let fresh = Self::new(DetectorMode::Rms { window_ms }, sample_rate);
-        self.mode = fresh.mode;
-        self.rms_coeff = fresh.rms_coeff;
-        self.rms_weight_floor = fresh.rms_weight_floor;
-    }
-
     pub fn reset(&mut self) {
         self.rms_state = 0.0;
         self.rms_unseen = 1.0;
@@ -634,10 +596,12 @@ impl SidechainFilter {
         }
     }
 
-    /// `Some(freq_hz)` engages the high-pass; `None` disengages it.
+    /// `Some(freq_hz)` engages the high-pass; `None` disengages it. A
+    /// new frequency for an engaged filter keeps its state, so a moving
+    /// knob doesn't restart the detector's input.
     pub fn set_high_pass(&mut self, freq_hz: Option<f32>, sample_rate: f32) {
-        self.high_pass = freq_hz.map(|f| {
-            Biquad::new(BiquadCoeffs::from_params(
+        let coeffs = |f| {
+            BiquadCoeffs::from_params(
                 &FilterParams {
                     kind: FilterKind::HighPass,
                     freq_hz: f,
@@ -645,8 +609,12 @@ impl SidechainFilter {
                     q: SIDECHAIN_FILTER_Q,
                 },
                 sample_rate,
-            ))
-        });
+            )
+        };
+        match (freq_hz, &mut self.high_pass) {
+            (Some(f), Some(filter)) => filter.set_coeffs(coeffs(f)),
+            (freq_hz, high_pass) => *high_pass = freq_hz.map(|f| Biquad::new(coeffs(f))),
+        }
     }
 
     pub fn set_low_pass(&mut self, freq_hz: Option<f32>, sample_rate: f32) {
@@ -787,12 +755,6 @@ impl DynamicsProcessor {
     /// slow_db`]).
     pub fn slow_envelope_db(&self) -> Option<f32> {
         self.envelope_l.slow_db()
-    }
-
-    /// [`LevelDetector::set_rms_window`] on both channels.
-    pub fn set_rms_window(&mut self, window_ms: f32, sample_rate: f32) {
-        self.detector_l.set_rms_window(window_ms, sample_rate);
-        self.detector_r.set_rms_window(window_ms, sample_rate);
     }
 
     pub fn set_detector_mode(&mut self, mode: DetectorMode, sample_rate: f32) {
@@ -1591,6 +1553,24 @@ mod tests {
                 fresh.process_stereo(0.8, 0.8).0.gain_db
             );
         }
+    }
+
+    /// A new frequency for an engaged high-pass changes its coefficients
+    /// but keeps its state: the next output is not a fresh filter's.
+    #[test]
+    fn moving_the_high_pass_keeps_its_state() {
+        let mut moved = SidechainFilter::new();
+        moved.set_high_pass(Some(40.0), SR);
+        for i in 0..480 {
+            moved.process((i as f32 * 0.05).sin());
+        }
+        moved.set_high_pass(Some(200.0), SR);
+        let mut fresh = SidechainFilter::new();
+        fresh.set_high_pass(Some(200.0), SR);
+        let x = (480.0f32 * 0.05).sin();
+        assert_ne!(moved.process(x), fresh.process(x));
+        moved.set_high_pass(None, SR);
+        assert_eq!(moved.process(0.25), 0.25, "disengaged passes");
     }
 
     // --- Upper knee ---------------------------------------------------------

@@ -97,8 +97,8 @@ Letters are chronological. **Done** (`plans/done/`):
   also the whole output, bit for bit, against the old voice through a
   neutral `DrumPunch`. Cost: about 5.5 µs per 256-frame block.
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
-  hysteresis/hold state machine), Compressor (since 20261017 eight params:
-  an upper knee, program-dependent release, level-matched makeup, a fixed
+  hysteresis/hold state machine), Compressor (since 20261018 nine params:
+  an upper knee with a Knee knob, program-dependent release, level-matched makeup, a fixed
   lookahead and a bias-corrected start; see "20261017. Simple
   Compressor") and Limiter
   (true peak, lookahead, dither); shared transfer-curve graph and
@@ -860,8 +860,39 @@ Letters are chronological. **Done** (`plans/done/`):
   reduction meter) and an "auto +x.x dB" makeup readout in the graph's
   corner, both from two fields appended to `ClapDynamicsMeter`; the
   graph's handles already dragged Threshold and Amount, and Character,
-  Sidechain and Ignore Bass take their names as typed text. Not done: a
-  movable Ignore Bass frequency and a sidechain listen.
+  Sidechain and Ignore Bass take their names as typed text.
+  v3 (Bram, 2026-10-18, after playing it): Character went and a Knee knob
+  came back (0..24 dB, default 12, the upper knee); link fixed at 100 %,
+  RMS window fixed at 5 ms. Nine params, state version 4: Threshold,
+  Amount, Knee, Attack, Release, Mix, Ignore Bass, Bass Freq (40..400 Hz,
+  default 120, the detector high-pass whichever signal drives it; moving
+  it keeps the filter's state, `SidechainFilter::set_high_pass`, which the
+  Gate's SC HP knob gets too) and a hidden, non-automatable "Sidechain".
+  No Sidechain toggle: the sidechain is on exactly when the wrapper's
+  dropdown names a source. The host fills the sidechain port with silence
+  without one, so the plugin can't tell; `EffectSlot::set_sidechain_source`
+  writes the hidden param (1 with a source, 0 without) for any plugin with
+  a hidden param of that name (`effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`,
+  the convention a bundled plugin uses; the Gate's own pill may adopt it).
+  Every path goes through it: the dropdown, project load (after the
+  plugin state, so the two agree; a dropped link sets it to 0), undo of a
+  removed slot, and a deleted source track (`disconnect_sidechains_from`).
+  Undoing a track deletion still doesn't reconnect a surviving slot's
+  sidechain (it never did). Panel: panes Compress (Thres, Amount, Knee),
+  Envelope (Attack over Release, label-left rows), Sidechain (Ignore Bass,
+  then a Bass freq row with room kept while off; greyed and inert without
+  a source) and Output (Mix); the graph is as wide as the Compress pane
+  (an in-frame probe on the probe controls); 486x275 measured became
+  476x241. The waveform overlay (`WaveformOverlay`, Gate/Limiter/
+  Saturation unchanged with `PLAIN`) shows three times the window (it
+  scrolls a third as fast), the input delayed by the slot's latency so a
+  1:1 setting draws both traces on top of each other, and the plugin's
+  gain from the existing per-block gain ring (`PluginReadouts::
+  gain_trace`, already filled for every tapped slot with a meter) in the
+  accent, 0 dB at the top edge to -24 dB at the bottom. The transfer curve
+  is also a `clap.mini-curve-display/3` transfer curve (input -60..0 dB
+  across, output -60..0 dB up, no makeup), so the Filters & Effects slot
+  draws it with no app change. Not done: a sidechain listen.
 - **20261017. Export** (`plans/20261017.Export.md`) — Bram's ask: File >
   Export. Decided (Bram, all recommended answers): one renderer, the live
   engine on an offline stream, at the project rate; several formats from

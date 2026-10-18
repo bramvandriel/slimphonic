@@ -1304,10 +1304,7 @@ impl SlimphonicApp {
         for other in &self.tracks {
             for slot in other.track.effects.snapshot().iter() {
                 if slot.sidechain_source() == Some(track_id) {
-                    slot.sidechain_source.store(
-                        effects::NO_SIDECHAIN_SOURCE,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
+                    slot.set_sidechain_source(None);
                     slot.sidechain_source_cleared
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     cleared_sidechain_names.push(slot.display_name.clone());

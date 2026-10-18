@@ -188,3 +188,57 @@ pub(crate) fn assert_probe_matches_bundled_plugin(
         mismatches.join("\n")
     );
 }
+
+// Test support: finding what a panel painted.
+
+#[cfg(test)]
+pub(crate) fn walk<'a>(shape: &'a egui::Shape, f: &mut impl FnMut(&'a egui::Shape)) {
+    match shape {
+        egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, f)),
+        other => f(other),
+    }
+}
+
+/// The rect of the text shape whose text is exactly `text`.
+#[cfg(test)]
+pub(crate) fn find_text(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<egui::Rect> {
+    let mut found = None;
+    for s in shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Text(t) = shape {
+                if t.galley.text() == text {
+                    found = Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                }
+            }
+        });
+    }
+    found
+}
+
+/// The knob face (the black disc) right of `label` on the label's row.
+#[cfg(test)]
+pub(crate) fn knob_beside(
+    shapes: &[egui::epaint::ClippedShape],
+    label: egui::Rect,
+) -> Option<egui::Rect> {
+    let mut best: Option<egui::Rect> = None;
+    for s in shapes {
+        walk(&s.shape, &mut |shape| {
+            if let egui::Shape::Circle(c) = shape {
+                if c.fill == egui::Color32::BLACK
+                    && c.center.x > label.right()
+                    && (c.center.y - label.center().y).abs() < 4.0
+                    && best.is_none_or(|b| c.center.x < b.center().x)
+                {
+                    // The nearest to the right: other panes' knobs
+                    // can share the row's height.
+                    best = Some(egui::Rect::from_center_size(
+                        c.center,
+                        egui::Vec2::splat(2.0 * c.radius),
+                    ));
+                }
+            }
+        });
+    }
+    best
+}

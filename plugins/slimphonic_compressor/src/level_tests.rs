@@ -1,5 +1,6 @@
 //! What the knobs do to the level: the makeup keeps it put, the
-//! sidechain ducks, Character sets the knee, link and detector.
+//! sidechain ducks, Knee shapes the curve, Bass Freq the detector's
+//! high-pass.
 
 use super::test_util::*;
 use super::*;
@@ -93,49 +94,90 @@ fn sidechain_on_never_adds_makeup() {
     assert!(off.abs() < 0.5, "{off}");
 }
 
+/// Knee sets the upper knee's width, and the channels are always fully
+/// linked: a loud left channel pulls the quiet right one down all the way.
 #[test]
-fn character_sets_the_knee_link_and_detector_window() {
-    for (character, knee, link) in [(0.0, 12.0, 1.0), (1.0, 3.0, 0.5)] {
-        let (_, state) = direct(&[(PARAM_CHARACTER, character)]);
-        assert_eq!(state.processor.computer.knee_db, knee);
+fn knee_sets_the_curves_knee_and_the_channels_stay_linked() {
+    for knee in [0.0, 6.0, 24.0] {
+        let (_, state) = direct(&[(PARAM_KNEE, knee)]);
+        assert_eq!(state.processor.computer.knee_db, knee as f32);
         assert_eq!(state.processor.computer.knee, dynamics_core::Knee::Upper);
-        assert_eq!(state.processor.stereo_link, link);
+        assert_eq!(state.processor.stereo_link, 1.0);
     }
-    // The 1 ms window reads a step up sooner than the 5 ms one: 2 ms
-    // after a quiet tone jumps by 20 dB reaches the detector (9 ms behind
-    // the input once started), Punchy reduces further.
-    let mut x = sine(0.05, 1000.0, 0.5);
-    x.extend(sine(0.5, 1000.0, 0.011));
-    let reduction = |character: f64| {
-        let (shared, mut state) = direct(&[(PARAM_CHARACTER, character), (PARAM_ATTACK, 0.1)]);
-        let mix = shared.params[PARAM_MIX as usize].get() / 100.0;
-        x.iter()
-            .map(|&s| state.frame((s, s), (s, s), mix, false).gain_reduction_db)
-            .last()
-            .unwrap()
-    };
-    assert!(reduction(1.0) < reduction(0.0) - 1.0);
-}
-
-/// Smooth links the channels fully, Punchy halfway: a loud left channel
-/// pulls the quiet right one down all the way, or part of it.
-#[test]
-fn character_links_the_channels_fully_or_halfway() {
     let left = sine(0.9, 1000.0, 0.5);
     let right = sine(0.01, 1000.0, 0.5);
-    let gains = |character: f64| {
-        let (_, mut state) = direct(&[(PARAM_CHARACTER, character)]);
-        let mut last = (0.0, 0.0);
-        for (&l, &r) in left.iter().zip(&right) {
-            let (gl, gr) = state.detect(l, r);
-            last = (gl.gain_db, gr.gain_db);
+    let (_, mut state) = direct(&[]);
+    let mut last = (0.0, 0.0);
+    for (&l, &r) in left.iter().zip(&right) {
+        let (gl, gr) = state.detect(l, r);
+        last = (gl.gain_db, gr.gain_db);
+    }
+    assert_eq!(last.0, last.1);
+    assert!(last.0 < -1.0, "{last:?}");
+}
+
+/// At Knee 0 the curve is a hard corner at the threshold: exactly 1:1 up
+/// to it, the full Amount slope right after it.
+#[test]
+fn at_knee_0_the_curve_is_a_hard_corner_at_the_threshold() {
+    let c = transfer_curve(-20.0, 50.0, 0.0);
+    let out = |x: f32| x + c.gain_db(x);
+    assert_eq!(c.gain_db(-20.0), 0.0);
+    assert_eq!(c.gain_db(-20.001), 0.0);
+    let slope = 1.0 / amount_to_ratio(0.5);
+    for d in [0.01, 1.0, 10.0] {
+        assert!(
+            ((out(-20.0 + d) - -20.0) / d - slope).abs() < 1e-3,
+            "{d} dB above"
+        );
+    }
+}
+
+/// At the default Knee 12 the curve is the v2 plan's table (the Smooth
+/// Character's), to a hundredth of a dB.
+#[test]
+fn at_knee_12_the_curve_matches_the_table() {
+    assert_eq!(PARAM_SPECS[PARAM_KNEE as usize].default, 12.0);
+    let inputs = [-30.0, -20.0, -17.0, -14.0, -8.0, -4.0, 0.0];
+    let table: [(f32, [f32; 7]); 4] = [
+        (25.0, [-30.0, -20.0, -17.09, -14.36, -9.43, -6.38, -3.32]),
+        (50.0, [-30.0, -20.0, -17.18, -14.71, -10.85, -8.75, -6.65]),
+        (75.0, [-30.0, -20.0, -17.27, -15.07, -12.27, -11.12, -9.97]),
+        (
+            100.0,
+            [-30.0, -20.0, -17.36, -15.43, -13.70, -13.50, -13.30],
+        ),
+    ];
+    for (amount, outputs) in table {
+        let c = transfer_curve(-20.0, amount, 12.0);
+        for (x, want) in inputs.iter().zip(outputs) {
+            let got = x + c.gain_db(*x);
+            assert!((got - want).abs() <= 0.0051, "{amount} at {x}: {got}");
         }
-        last
-    };
-    let (l, r) = gains(0.0);
-    assert_eq!(l, r);
-    let (l, r) = gains(1.0);
-    assert!(l < r - 1.0 && r < -1.0, "{l} {r}");
+    }
+}
+
+/// Across the Knee range the slope is 1 at the threshold and the Amount's
+/// at the knee's top, from both sides.
+#[test]
+fn the_slope_is_continuous_at_both_knee_edges_across_the_range() {
+    let h = 1e-2;
+    for knee in [1.0, 6.0, 12.0, 24.0] {
+        for amount in [50.0, 100.0] {
+            let c = transfer_curve(-30.0, amount, knee);
+            let out = |x: f32| x + c.gain_db(x);
+            let slope = |a: f32, b: f32| (out(b) - out(a)) / (b - a);
+            let s = 1.0 / amount_to_ratio(amount / 100.0);
+            for (edge, want) in [(-30.0, 1.0), (-30.0 + knee, s)] {
+                for got in [slope(edge - h, edge), slope(edge, edge + h)] {
+                    assert!(
+                        (got - want).abs() < 0.05,
+                        "{knee} {amount} at {edge}: {got}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -150,13 +192,45 @@ fn ignore_bass_keeps_a_low_note_from_driving_the_reduction() {
     assert!(reduction(1.0) > reduction(0.0) + 3.0);
 }
 
+/// Bass Freq moves the detector's high-pass: a 60 Hz tone drives less
+/// reduction with it at 120 Hz than at 40 Hz, and with Ignore Bass off it
+/// does nothing.
+#[test]
+fn bass_freq_moves_the_detectors_high_pass() {
+    let x = sine(0.9, 60.0, 1.0);
+    let reduction = |ignore: f64, hz: f64| {
+        let (shared, mut state) = direct(&[(PARAM_IGNORE_BASS, ignore), (PARAM_BASS_FREQ, hz)]);
+        run_direct(&shared, &mut state, &x, None);
+        state.processor.slow_envelope_db().unwrap()
+    };
+    assert!(reduction(1.0, 120.0) > reduction(1.0, 40.0) + 3.0);
+    assert_eq!(reduction(0.0, 120.0), reduction(0.0, 40.0));
+}
+
+/// The Sidechain switch is the host's, set from its sidechain-source
+/// choice: hidden, stepped and not automatable.
+#[test]
+fn the_sidechain_param_is_hidden_and_not_automatable() {
+    let spec = &PARAM_SPECS[PARAM_SIDECHAIN as usize];
+    assert_eq!(spec.name, "Sidechain");
+    assert_ne!(spec.flags & CLAP_PARAM_IS_HIDDEN, 0);
+    assert_ne!(spec.flags & CLAP_PARAM_IS_STEPPED, 0);
+    assert_eq!(spec.flags & CLAP_PARAM_IS_AUTOMATABLE, 0);
+    for (id, spec) in PARAM_SPECS.iter().enumerate() {
+        if id as u32 != PARAM_SIDECHAIN {
+            assert_eq!(spec.flags & CLAP_PARAM_IS_HIDDEN, 0, "{}", spec.name);
+            assert_ne!(spec.flags & CLAP_PARAM_IS_AUTOMATABLE, 0, "{}", spec.name);
+        }
+    }
+}
+
 #[test]
 fn the_param_texts_read_as_the_panel_shows_them() {
     let text = |id, v| Shared::value_to_text(id, v).unwrap();
     assert_eq!(text(PARAM_AMOUNT, 50.0), "50 % ~1.9:1");
     assert_eq!(text(PARAM_AMOUNT, 100.0), "100 % ~20.0:1");
-    assert_eq!(text(PARAM_CHARACTER, 0.0), "Smooth");
-    assert_eq!(text(PARAM_CHARACTER, 1.0), "Punchy");
-    assert_eq!(PARAM_SPECS[PARAM_SIDECHAIN as usize].name, "Sidechain");
+    assert_eq!(text(PARAM_KNEE, 12.0), "12.0 dB");
+    assert_eq!(text(PARAM_BASS_FREQ, 120.0), "120 Hz");
     assert_eq!(PARAM_SPECS[PARAM_IGNORE_BASS as usize].name, "Ignore Bass");
+    assert_eq!(PARAM_SPECS[PARAM_BASS_FREQ as usize].name, "Bass Freq");
 }

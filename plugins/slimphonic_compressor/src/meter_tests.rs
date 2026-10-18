@@ -55,8 +55,6 @@ fn before_any_audio_the_meter_reports_no_level() {
 #[test]
 fn the_switches_read_their_names_back_in_any_case() {
     let parse = |id, text: &str| Shared::text_to_value(id, text);
-    assert_eq!(parse(PARAM_CHARACTER, "smooth"), Some(0.0));
-    assert_eq!(parse(PARAM_CHARACTER, "PUNCHY"), Some(1.0));
     for id in [PARAM_SIDECHAIN, PARAM_IGNORE_BASS] {
         assert_eq!(parse(id, " on "), Some(1.0));
         assert_eq!(parse(id, "Off"), Some(0.0));

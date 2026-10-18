@@ -803,6 +803,8 @@ impl SlimphonicApp {
             match track_ids.get(&source) {
                 Some(id) => slot.set_sidechain_source(Some(*id)),
                 None => {
+                    // So a plugin following the choice agrees it has none.
+                    slot.set_sidechain_source(None);
                     warnings.push(
                         "an effect's sidechain source track no longer exists; sidechain link dropped"
                             .to_string(),

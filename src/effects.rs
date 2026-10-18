@@ -10,6 +10,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// every block by the audio thread); real ids start at 0.
 pub const NO_SIDECHAIN_SOURCE: u64 = u64::MAX;
 
+/// The convention a bundled plugin uses to follow the wrapper's Sidechain
+/// dropdown: a hidden, stepped param by this name, which
+/// `EffectSlot::set_sidechain_source` sets to 1 with a source and 0
+/// without. The host feeds the sidechain port silence when no source is
+/// chosen, so the plugin could not tell otherwise (the Compressor).
+pub const SIDECHAIN_FOLLOWS_SOURCE_PARAM: &str = "Sidechain";
+
 use crate::atomic_value::AtomicF32;
 use crate::plugin_source::PluginSource;
 use crate::taper::Taper;
@@ -984,11 +991,21 @@ impl EffectSlot {
         (id != NO_SIDECHAIN_SOURCE).then_some(id)
     }
 
+    /// Sets (or clears) the track feeding this slot's sidechain, and
+    /// makes a plugin that follows the choice agree
+    /// ([`SIDECHAIN_FOLLOWS_SOURCE_PARAM`]).
     pub fn set_sidechain_source(&self, id: Option<u64>) {
         self.sidechain_source
             .store(id.unwrap_or(NO_SIDECHAIN_SOURCE), Ordering::Relaxed);
         self.sidechain_source_cleared
             .store(false, Ordering::Relaxed);
+        if let Some(control) = self
+            .controls
+            .iter()
+            .find(|c| c.has_name(SIDECHAIN_FOLLOWS_SOURCE_PARAM) && c.flags().hidden())
+        {
+            control.value.set(if id.is_some() { 1.0 } else { 0.0 });
+        }
     }
 
     /// Tests only: runs `f` on the CLAP effect, holding its lock.

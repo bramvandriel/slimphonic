@@ -1,45 +1,48 @@
 id com.slimphonic.compressor
 name Slim Compressor
 features audio-effect, compressor
-extensions clap.audio-ports, clap.params, clap.state, clap.latency, com.slimphonic.dynamics.meter
+extensions clap.audio-ports, clap.params, clap.state, clap.latency, com.slimphonic.dynamics.meter, clap.mini-curve-display/3
 audio_ports in 2
   id=0 name="Input" flags=1 channels=2 type="stereo" in_place=0
   id=1 name="Sidechain" flags=0 channels=2 type="stereo" in_place=4294967295
 audio_ports out 1
   id=0 name="Output" flags=1 channels=2 type="stereo" in_place=0
 latency 480
-params 8
+params 9
   #0 id=0 name="Threshold" module="" min=-60.0 max=0.0 default=-20.0 flags=0x20 value=-20.0
      text min/default/max: "-60.0 dB" / "-20.0 dB" / "+0.0 dB"
      text_to_value(text(default)) = -20.0
   #1 id=1 name="Amount" module="" min=0.0 max=100.0 default=50.0 flags=0x20 value=50.0
      text min/default/max: "0 % ~1.0:1" / "50 % ~1.9:1" / "100 % ~20.0:1"
      text_to_value(text(default)) = 50.0
-  #2 id=2 name="Attack" module="" min=0.1 max=100.0 default=10.0 flags=0x20 value=10.0
+  #2 id=2 name="Knee" module="" min=0.0 max=24.0 default=12.0 flags=0x20 value=12.0
+     text min/default/max: "0.0 dB" / "12.0 dB" / "24.0 dB"
+     text_to_value(text(default)) = 12.0
+  #3 id=3 name="Attack" module="" min=0.1 max=100.0 default=10.0 flags=0x20 value=10.0
      text min/default/max: "0.1 ms" / "10.0 ms" / "100.0 ms"
      text_to_value(text(default)) = 10.0
-  #3 id=3 name="Release" module="" min=20.0 max=2000.0 default=150.0 flags=0x20 value=150.0
+  #4 id=4 name="Release" module="" min=20.0 max=2000.0 default=150.0 flags=0x20 value=150.0
      text min/default/max: "20.0 ms" / "150.0 ms" / "2000.0 ms"
      text_to_value(text(default)) = 150.0
-  #4 id=4 name="Mix" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
+  #5 id=5 name="Mix" module="" min=0.0 max=100.0 default=100.0 flags=0x20 value=100.0
      text min/default/max: "0%" / "100%" / "100%"
      text_to_value(text(default)) = 100.0
-  #5 id=5 name="Character" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
-     text min/default/max: "Smooth" / "Smooth" / "Punchy"
-     text_to_value(text(default)) = 0.0
-  #6 id=6 name="Sidechain" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #6 id=6 name="Ignore Bass" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-  #7 id=7 name="Ignore Bass" module="" min=0.0 max=1.0 default=0.0 flags=0x21 value=0.0
+  #7 id=7 name="Bass Freq" module="" min=40.0 max=400.0 default=120.0 flags=0x20 value=120.0
+     text min/default/max: "40 Hz" / "120 Hz" / "400 Hz"
+     text_to_value(text(default)) = 120.0
+  #8 id=8 name="Sidechain" module="" min=0.0 max=1.0 default=0.0 flags=0x5 value=0.0
      text min/default/max: "Off" / "Off" / "On"
      text_to_value(text(default)) = 0.0
-state_default 72 bytes
-    52504d430300000000000000000034c000000000000049400000000000002440
-    0000000000c06240000000000000594000000000000000000000000000000000
-    0000000000000000
-state_after_first_min_last_max 72 bytes
-    52504d43030000000000000000004ec000000000000049400000000000002440
-    0000000000c06240000000000000594000000000000000000000000000000000
-    000000000000f03f
+state_default 80 bytes
+    52504d430400000000000000000034c000000000000049400000000000002840
+    00000000000024400000000000c0624000000000000059400000000000000000
+    0000000000005e400000000000000000
+state_after_first_min_last_max 80 bytes
+    52504d43040000000000000000004ec000000000000049400000000000002840
+    00000000000024400000000000c0624000000000000059400000000000000000
+    0000000000005e40000000000000f03f
 process(silence) 2
 process(silence) after reset 2

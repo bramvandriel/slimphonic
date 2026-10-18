@@ -137,7 +137,7 @@ fn the_latency_is_a_constant_10_ms_and_at_mix_0_the_output_is_the_input_delayed(
     assert!(out[480..] == x[..x.len() - 480]);
     for (id, v) in [
         (PARAM_ATTACK, 0.1),
-        (PARAM_CHARACTER, 1.0),
+        (PARAM_KNEE, 0.0),
         (PARAM_SIDECHAIN, 1.0),
     ] {
         p.flush_values(&[(id, v)]);
@@ -147,13 +147,13 @@ fn the_latency_is_a_constant_10_ms_and_at_mix_0_the_output_is_the_input_delayed(
 }
 
 #[test]
-fn amount_0_passes_the_input_delayed_bit_for_bit_in_both_characters() {
-    for character in [0.0, 1.0] {
-        let p = plugin(&[(PARAM_AMOUNT, 0.0), (PARAM_CHARACTER, character)]);
+fn amount_0_passes_the_input_delayed_bit_for_bit_at_any_knee() {
+    for knee in [0.0, 12.0, 24.0] {
+        let p = plugin(&[(PARAM_AMOUNT, 0.0), (PARAM_KNEE, knee)]);
         let x = drums_and_bass(1);
         let out = render(&p, &x);
         let bad = out[480..].iter().zip(&x).position(|(a, b)| a != b);
-        assert!(bad.is_none(), "{character}: {bad:?}");
+        assert!(bad.is_none(), "{knee}: {bad:?}");
     }
 }
 

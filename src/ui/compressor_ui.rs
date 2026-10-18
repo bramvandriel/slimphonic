@@ -1,9 +1,17 @@
 //! Slim Compressor's own dedicated editor panel — same "plugin-id
 //! dispatch, shared widgets from `ui/widgets/`, house visual
 //! language" shape as `ui/gate_ui.rs`; see that file's own top-of-file
-//! doc comment for the reasoning this one doesn't repeat. All 8 params
+//! doc comment for the reasoning this one doesn't repeat. Its params
 //! (`plugins/slimphonic_compressor/src/lib.rs`'s own `PARAM_*`
 //! constants) looked up by name.
+//!
+//! Top row: the transfer curve (as wide as the Compress pane under it),
+//! the gain-reduction meter, then the waveform overlay: input and output
+//! aligned through the plugin's latency, its gain in the accent over
+//! them, three times the Gate's window. Panes: Compress, Envelope,
+//! Sidechain (greyed and inert until the wrapper's dropdown names a
+//! sidechain source; the plugin follows that choice through its hidden
+//! "Sidechain" param, `effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`), Output.
 
 use std::sync::Arc;
 
@@ -11,16 +19,16 @@ use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
 use super::widgets::{
-    control_pill_row, control_toggle_pill, dynamics_knob as knob, dynamics_top_row, indexed_pills,
-    measure_dynamics_panel, pill_width_for, titled_pane, DynamicsGraph, KnobFormat, PillLook,
-    DYNAMICS_METER_SIZE, PANEL_ROW_GAP, PILL_SPACING,
+    control_toggle_pill, dynamics_knob as knob, dynamics_top_row_with, label_knob_row,
+    label_knob_row_width, measure_dynamics_panel, titled_pane, titled_pane_inner_width,
+    DynamicsGraph, KnobFormat, KnobSize, WaveformOverlay, DYNAMICS_METER_SIZE,
+    DYNAMICS_TOP_ROW_HEIGHT, DYNAMICS_WAVEFORM_WINDOW_SAMPLES, PANEL_ROW_GAP,
 };
 use super::widgets::{db_format, PERCENT_FORMAT};
 use crate::effects;
 use crate::effects::find_control as find;
-use dynamics_core::{amount_to_ratio, GainMode, Knee, COMPRESSOR_CHARACTERS};
+use dynamics_core::{amount_to_ratio, GainMode, Knee};
 
-const GRAPH_SIZE: egui::Vec2 = egui::vec2(220.0, 150.0);
 /// The Compressor's own reasonable dB span for the transfer-curve
 /// graph's x/y axes — Threshold's own range is -60..0.
 const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -60.0..=0.0;
@@ -29,13 +37,32 @@ const GRAPH_DB_RANGE: std::ops::RangeInclusive<f32> = -60.0..=0.0;
 /// Gate's own Range param), so this is a reasonable ceiling for the
 /// meter's own display range, not a real limit on the DSP.
 const METER_MAX_DB: f32 = 30.0;
+/// The Knee the graph draws when the plugin lacks the param.
+const DEFAULT_KNEE_DB: f32 = 12.0;
 
-/// The external-sidechain switch: its param name and pill label.
-const SIDECHAIN_LABEL: &str = "Sidechain";
+/// The waveform overlay: three times the Gate's window (it scrolls a
+/// third as fast), the input delayed by the plugin's 10 ms lookahead so
+/// the two traces sit on top of each other, and the gain from 0 dB at
+/// the top to -24 dB at the bottom.
+const OVERLAY: WaveformOverlay = WaveformOverlay {
+    window_samples: 3 * DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
+    align_to_latency: true,
+    gain_floor_db: Some(-24.0),
+};
+
 /// The sidechain high-pass switch: its param name and pill label.
 const IGNORE_BASS_LABEL: &str = "Ignore Bass";
-/// Character's values by index (`COMPRESSOR_CHARACTERS`).
-const CHARACTER_LABELS: [&str; 2] = ["Smooth", "Punchy"];
+/// The high-pass frequency's param name and its row's label.
+const BASS_FREQ_PARAM: &str = "Bass Freq";
+const BASS_FREQ_LABEL: &str = "Bass freq";
+/// Envelope's rows: (param, label, format).
+const ENVELOPE_ROWS: [(&str, KnobFormat); 2] =
+    [("Attack", ATTACK_FORMAT), ("Release", RELEASE_FORMAT)];
+const ENVELOPE_KNOB: KnobSize = KnobSize::M;
+const BASS_FREQ_KNOB: KnobSize = KnobSize::S;
+/// Salt offset for the in-frame probe that measures the Compress pane
+/// (StyleGuide section 3).
+const PROBE_SALT: usize = 0x5a17_c0de;
 
 const ATTACK_FORMAT: KnobFormat = KnobFormat::LogRaw {
     decimals: 1,
@@ -52,14 +79,27 @@ const AMOUNT_FORMAT: KnobFormat = KnobFormat::Mapped {
     from_number: |v| v,
 };
 
+/// The transfer-curve graph's size: the Compress pane's width (measured
+/// on the probe controls, never the live ones: StyleGuide section 14),
+/// the top row's height.
+fn graph_size(ui: &mut egui::Ui, salt: usize) -> egui::Vec2 {
+    let mut probe = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(ui.available_rect_before_wrap())
+            .layout(egui::Layout::left_to_right(egui::Align::Min))
+            .invisible(),
+    );
+    let controls = probe_controls();
+    let width = draw_compress_pane(&mut probe, &controls, salt.wrapping_add(PROBE_SALT)).width();
+    egui::vec2(width, DYNAMICS_TOP_ROW_HEIGHT)
+}
+
 pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
-    let character = find(c, "Character").map_or(0, |ctrl| {
-        (ctrl.value.get().round().max(0.0) as usize).min(COMPRESSOR_CHARACTERS.len() - 1)
-    });
+    let knee_db = find(c, "Knee").map_or(DEFAULT_KNEE_DB, |k| k.value.get());
     let graph = match (find(c, "Threshold"), find(c, "Amount")) {
         (Some(threshold), Some(amount)) => Some(DynamicsGraph {
             mode: GainMode::Compress,
@@ -67,9 +107,9 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             ratio: Some(amount),
             ratio_is_amount: true,
             fixed_ratio: 1.0,
-            knee_db: COMPRESSOR_CHARACTERS[character].knee_db,
+            knee_db,
             knee: Knee::Upper,
-            size: GRAPH_SIZE,
+            size: graph_size(ui, salt),
             db_range: GRAPH_DB_RANGE,
             meter_max_db: METER_MAX_DB,
             show_level_dot: true,
@@ -77,62 +117,105 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
         }),
         _ => None,
     };
-    dynamics_top_row(ui, slot, salt, graph, |_| {});
+    dynamics_top_row_with(ui, slot, salt, graph, OVERLAY, |_| {});
+    let has_source = slot.sidechain_source().is_some();
     ui.horizontal(|ui| {
         draw_compress_pane(ui, c, salt);
         draw_envelope_pane(ui, c, salt);
-        draw_out_pane(ui, c, salt);
-        draw_sidechain_pane(ui, c);
+        draw_sidechain_pane(ui, c, salt, has_source);
+        draw_output_pane(ui, c, salt);
     })
     .response
     .rect
     .size()
 }
 
-fn draw_compress_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+/// Returns the pane's rect.
+fn draw_compress_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) -> egui::Rect {
     titled_pane(ui, "Compress", 0.0, None, |ui| {
-        if let Some(ctrl) = find(c, "Character") {
-            let width = pill_width_for(ui, &CHARACTER_LABELS);
-            let pills = indexed_pills(&CHARACTER_LABELS);
-            control_pill_row(ui, ctrl, &pills, width, PILL_SPACING, PillLook::Accent);
-        }
         ui.horizontal(|ui| {
-            knob(ui, c, salt, "Threshold", "Threshold", db_format(1), 2.4);
+            knob(ui, c, salt, "Threshold", "Thres", db_format(1), 2.4);
             knob(ui, c, salt, "Amount", "Amount", AMOUNT_FORMAT, 2.8);
+            knob(ui, c, salt, "Knee", "Knee", db_format(1), 2.4);
         });
-    });
+    })
+    .0
 }
 
 fn draw_envelope_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+    let labels = ENVELOPE_ROWS.map(|(name, _)| name);
+    let width = titled_pane_inner_width(
+        ui,
+        "Envelope",
+        label_knob_row_width(ui, &labels, ENVELOPE_KNOB),
+    );
     titled_pane(ui, "Envelope", 0.0, None, |ui| {
-        ui.horizontal(|ui| {
-            knob(ui, c, salt, "Attack", "Attack", ATTACK_FORMAT, 2.4);
-            knob(ui, c, salt, "Release", "Release", RELEASE_FORMAT, 2.4);
+        for (name, format) in ENVELOPE_ROWS {
+            if let Some(control) = find(c, name) {
+                label_knob_row(
+                    ui,
+                    name,
+                    (salt, name),
+                    control,
+                    ENVELOPE_KNOB,
+                    format,
+                    width,
+                );
+            }
+        }
+    });
+}
+
+/// Ignore Bass, and under it the Bass freq row while it is on (its room
+/// kept while off, so the panel never changes size). Greyed and inert
+/// without a sidechain source, heading included.
+fn draw_sidechain_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    has_source: bool,
+) {
+    let width = titled_pane_inner_width(
+        ui,
+        "Sidechain",
+        label_knob_row_width(ui, &[IGNORE_BASS_LABEL, BASS_FREQ_LABEL], BASS_FREQ_KNOB),
+    );
+    ui.add_enabled_ui(has_source, |ui| {
+        titled_pane(ui, "Sidechain", 0.0, None, |ui| {
+            let ignore_bass = find(c, IGNORE_BASS_LABEL);
+            if let Some(ctrl) = ignore_bass {
+                control_toggle_pill(ui, ctrl, IGNORE_BASS_LABEL, width).on_hover_text(
+                    "Keep the detector from hearing below Bass freq, so a bass line or a \
+                     kick doesn't pump the rest of the mix",
+                );
+            }
+            let on = ignore_bass.is_some_and(|ctrl| ctrl.value.get() >= 0.5);
+            match find(c, BASS_FREQ_PARAM).filter(|_| on) {
+                Some(control) => {
+                    label_knob_row(
+                        ui,
+                        BASS_FREQ_LABEL,
+                        (salt, BASS_FREQ_PARAM),
+                        control,
+                        BASS_FREQ_KNOB,
+                        KnobFormat::Frequency,
+                        width,
+                    );
+                }
+                None => {
+                    ui.allocate_exact_size(
+                        egui::vec2(width, BASS_FREQ_KNOB.px()),
+                        egui::Sense::hover(),
+                    );
+                }
+            }
         });
     });
 }
 
-fn draw_out_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
-    titled_pane(ui, "Out", 0.0, None, |ui| {
+fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
+    titled_pane(ui, "Output", 0.0, None, |ui| {
         knob(ui, c, salt, "Mix", "Mix", PERCENT_FORMAT, 2.0);
-    });
-}
-
-fn draw_sidechain_pane(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
-    titled_pane(ui, "Sidechain", 0.0, None, |ui| {
-        let width = pill_width_for(ui, &[SIDECHAIN_LABEL, IGNORE_BASS_LABEL]);
-        if let Some(ctrl) = find(c, SIDECHAIN_LABEL) {
-            control_toggle_pill(ui, ctrl, SIDECHAIN_LABEL, width).on_hover_text(
-                "Detect from the external sidechain input instead of the main signal; \
-                 no makeup then, so ducking gets quieter",
-            );
-        }
-        if let Some(ctrl) = find(c, IGNORE_BASS_LABEL) {
-            control_toggle_pill(ui, ctrl, IGNORE_BASS_LABEL, width).on_hover_text(
-                "Keep the detector from hearing below about 120 Hz, so a bass line or a \
-                 kick doesn't pump the rest of the mix",
-            );
-        }
     });
 }
 
@@ -143,14 +226,17 @@ pub(crate) fn tapered_knob_format(name: &str) -> Option<KnobFormat> {
     match name {
         "Attack" => Some(ATTACK_FORMAT),
         "Release" => Some(RELEASE_FORMAT),
+        BASS_FREQ_PARAM => Some(KnobFormat::Frequency),
         _ => None,
     }
 }
 
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
-    measure_dynamics_panel(&MEASURED, GRAPH_SIZE.x + DYNAMICS_METER_SIZE.x, |ui| {
-        draw_panel(ui, &probe_effect_slot("Compressor", probe_controls()))
+    measure_dynamics_panel(&MEASURED, 0.0, |ui| {
+        let top_row = graph_size(ui, 0).x + DYNAMICS_METER_SIZE.x;
+        let lower = draw_panel(ui, &probe_effect_slot("Compressor", probe_controls()));
+        egui::vec2(lower.x.max(top_row), lower.y)
     })
 }
 
@@ -158,12 +244,13 @@ fn probe_controls() -> Vec<effects::EffectControl> {
     probe_controls_from([
         ("Threshold", -60.0, 0.0, -20.0),
         ("Amount", 0.0, 100.0, 50.0),
+        ("Knee", 0.0, 24.0, 12.0),
         ("Attack", 0.1, 100.0, 10.0),
         ("Release", 20.0, 2000.0, 150.0),
         ("Mix", 0.0, 100.0, 100.0),
-        ("Character", 0.0, 1.0, 0.0),
-        (SIDECHAIN_LABEL, 0.0, 1.0, 0.0),
         (IGNORE_BASS_LABEL, 0.0, 1.0, 0.0),
+        (BASS_FREQ_PARAM, 40.0, 400.0, 120.0),
+        (effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM, 0.0, 1.0, 0.0),
     ])
 }
 
@@ -187,6 +274,8 @@ mod taper_tests {
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {
         let slot = probe_effect_slot("Compressor", probe_controls());
+        // With a source, so the Sidechain pane is drawn in full colour.
+        slot.set_sidechain_source(Some(1));
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
             draw_panel(ui, &slot);
         });
@@ -230,10 +319,11 @@ mod readout_tests {
             draw_panel(ui, &slot);
         });
         // The graph's background: the one rect exactly the graph's size.
+        let size = crate::ui::panel_probe::probe_frame(|ui| graph_size(ui, 0));
         let graph = shapes
             .iter()
             .find_map(|s| match s {
-                egui::Shape::Rect(r) if r.rect.size() == GRAPH_SIZE => Some(r.rect),
+                egui::Shape::Rect(r) if (r.rect.size() - size).length() < 0.01 => Some(r.rect),
                 _ => None,
             })
             .expect("the graph's background");
@@ -241,7 +331,7 @@ mod readout_tests {
             GainMode::Compress,
             -20.0,
             amount_to_ratio(0.5),
-            COMPRESSOR_CHARACTERS[0].knee_db,
+            DEFAULT_KNEE_DB,
         );
         computer.knee = Knee::Upper;
         let (lo, hi) = (*GRAPH_DB_RANGE.start(), *GRAPH_DB_RANGE.end());
@@ -325,4 +415,254 @@ mod probe_vs_plugin_tests {
             &super::probe_controls(),
         );
     }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::ui::panel_probe::{find_text, knob_beside, walk};
+
+    fn screen() -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(3000.0, 2000.0),
+            )),
+            ..Default::default()
+        }
+    }
+
+    /// Runs the panel once in a big window with `events`; returns the
+    /// frame's output and the lower row's size `draw_panel` reported.
+    fn run_panel(
+        ctx: &egui::Context,
+        slot: &Arc<effects::EffectSlot>,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, egui::Vec2) {
+        let mut size = egui::Vec2::ZERO;
+        let out = ctx.run(egui::RawInput { events, ..screen() }, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                size = draw_panel(ui, slot);
+            });
+        });
+        (out, size)
+    }
+
+    fn slot() -> Arc<effects::EffectSlot> {
+        probe_effect_slot("Compressor", probe_controls())
+    }
+
+    /// The pane plates (accent-filled, taller than a pill), left to right.
+    fn plates(out: &egui::FullOutput, accent: egui::Color32) -> Vec<egui::Rect> {
+        let mut plates = Vec::new();
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if r.fill == accent && r.rect.height() > 40.0 {
+                        plates.push(r.rect);
+                    }
+                }
+            });
+        }
+        plates.sort_by(|a, b| a.left().total_cmp(&b.left()));
+        plates
+    }
+
+    #[test]
+    fn the_panes_read_compress_envelope_sidechain_output() {
+        let ctx = crate::fonts::context();
+        let (out, _) = run_panel(&ctx, &slot(), Vec::new());
+        let xs: Vec<f32> = ["COMPRESS", "ENVELOPE", "SIDECHAIN", "OUTPUT"]
+            .iter()
+            .map(|t| {
+                find_text(&out.shapes, t)
+                    .unwrap_or_else(|| panic!("{t}"))
+                    .left()
+            })
+            .collect();
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
+        assert!(find_text(&out.shapes, "Thres").is_some());
+        assert!(find_text(&out.shapes, "Knee").is_some());
+        assert!(find_text(&out.shapes, "OUT").is_none());
+    }
+
+    /// Attack above Release, each label left of its knob on its row, the
+    /// knobs on one right edge.
+    #[test]
+    fn the_envelope_rows_put_the_label_left_and_the_knob_right() {
+        let ctx = crate::fonts::context();
+        let (out, _) = run_panel(&ctx, &slot(), Vec::new());
+        let rows: Vec<(egui::Rect, egui::Rect)> = ["Attack", "Release"]
+            .iter()
+            .map(|name| {
+                let label = find_text(&out.shapes, name).unwrap();
+                let knob = knob_beside(&out.shapes, label).unwrap();
+                assert!(label.right() < knob.left(), "{name}");
+                assert!((label.center().y - knob.center().y).abs() < 2.0, "{name}");
+                (label, knob)
+            })
+            .collect();
+        assert!(
+            rows[0].0.bottom() <= rows[1].0.top(),
+            "Attack above Release"
+        );
+        assert!((rows[0].1.right() - rows[1].1.right()).abs() < 0.5);
+    }
+
+    /// Clicks the "Ignore Bass" pill (press and release on two frames).
+    fn click_ignore_bass(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) {
+        let (out, _) = run_panel(ctx, slot, Vec::new());
+        let at = find_text(&out.shapes, IGNORE_BASS_LABEL).unwrap().center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run_panel(ctx, slot, vec![egui::Event::PointerMoved(at)]);
+        run_panel(ctx, slot, vec![button(true)]);
+        run_panel(ctx, slot, vec![button(false)]);
+    }
+
+    /// The Sidechain title's text shape, and the Compress title's.
+    fn titles(out: &egui::FullOutput) -> (egui::epaint::TextShape, egui::epaint::TextShape) {
+        let mut found = (None, None);
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    match t.galley.text() {
+                        "SIDECHAIN" => found.0 = Some(t.clone()),
+                        "COMPRESS" => found.1 = Some(t.clone()),
+                        _ => {}
+                    }
+                }
+            });
+        }
+        (found.0.unwrap(), found.1.unwrap())
+    }
+
+    /// Without a sidechain source the pane is greyed (its title drawn
+    /// unlike the other panes') and a click on Ignore Bass does nothing;
+    /// with one it looks like the others and the click switches it on.
+    #[test]
+    fn the_sidechain_pane_is_inert_without_a_source_and_works_with_one() {
+        let look = |t: &egui::epaint::TextShape| (t.opacity_factor, t.fallback_color);
+        let ignore_bass = |slot: &Arc<effects::EffectSlot>| {
+            effects::find_control(&slot.controls, IGNORE_BASS_LABEL)
+                .unwrap()
+                .value
+                .get()
+        };
+
+        let ctx = crate::fonts::context();
+        let slot = slot();
+        let (out, _) = run_panel(&ctx, &slot, Vec::new());
+        let (sidechain, compress) = titles(&out);
+        assert_ne!(look(&sidechain), look(&compress), "greyed");
+        click_ignore_bass(&ctx, &slot);
+        assert_eq!(ignore_bass(&slot), 0.0, "inert");
+
+        let ctx = crate::fonts::context();
+        let slot = super::slot_with_source();
+        let (out, _) = run_panel(&ctx, &slot, Vec::new());
+        let (sidechain, compress) = titles(&out);
+        assert_eq!(look(&sidechain), look(&compress), "like the others");
+        click_ignore_bass(&ctx, &slot);
+        assert_eq!(ignore_bass(&slot), 1.0, "switched on");
+    }
+
+    /// The Bass freq row shows only with Ignore Bass on, and the panel is
+    /// the same size either way.
+    #[test]
+    fn the_bass_freq_row_shows_with_ignore_bass_and_the_size_holds() {
+        let ctx = crate::fonts::context();
+        let slot = super::slot_with_source();
+        let (off, off_size) = run_panel(&ctx, &slot, Vec::new());
+        assert!(find_text(&off.shapes, BASS_FREQ_LABEL).is_none());
+        effects::find_control(&slot.controls, IGNORE_BASS_LABEL)
+            .unwrap()
+            .value
+            .set(1.0);
+        let (on, on_size) = run_panel(&ctx, &slot, Vec::new());
+        let label = find_text(&on.shapes, BASS_FREQ_LABEL).expect("the Bass freq row");
+        let knob = knob_beside(&on.shapes, label).expect("its knob");
+        assert!(label.right() < knob.left());
+        let pill = find_text(&on.shapes, IGNORE_BASS_LABEL).unwrap();
+        assert!(pill.bottom() < label.top(), "under Ignore Bass");
+        assert_eq!(on_size, off_size);
+    }
+
+    /// The transfer-curve graph is exactly as wide as the Compress pane
+    /// under it, and starts where it starts.
+    #[test]
+    fn the_graph_is_as_wide_as_the_compress_pane() {
+        let ctx = crate::fonts::context();
+        let (out, _) = run_panel(&ctx, &slot(), Vec::new());
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let compress = plates(&out, accent)
+            .into_iter()
+            .find(|p| p.contains(find_text(&out.shapes, "COMPRESS").unwrap().center()))
+            .expect("the Compress pane");
+        let mut graph = None;
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if r.rect.height() == DYNAMICS_TOP_ROW_HEIGHT
+                        && (r.rect.left() - compress.left()).abs() < 0.5
+                        && r.rect.bottom() < compress.top()
+                    {
+                        graph = Some(r.rect);
+                    }
+                }
+            });
+        }
+        let graph = graph.expect("the graph's background over the Compress pane");
+        assert!(
+            (graph.width() - compress.width()).abs() < 0.5,
+            "{graph:?} {compress:?}"
+        );
+    }
+
+    /// `measure_panel_size` is the drawn panel's size (plus the safety
+    /// margin): the top row over the panes, as wide as the panes or the
+    /// graph and meter, whichever is wider.
+    #[test]
+    fn the_measured_size_is_the_drawn_panels() {
+        use crate::ui::panel_probe::{probe_frame, MEASURED_SIZE_SAFETY_MARGIN};
+        let (drawn, lower, top_row) = probe_frame(|ui| {
+            let top_row = graph_size(ui, 0).x + DYNAMICS_METER_SIZE.x;
+            let mut lower = egui::Vec2::ZERO;
+            let rect = ui.scope(|ui| lower = draw_panel(ui, &slot())).response.rect;
+            (rect.size(), lower, top_row)
+        });
+        let measured = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+        assert!(
+            (measured.y - drawn.y).abs() < 0.5,
+            "{measured:?} vs {drawn:?}"
+        );
+        assert!(
+            (measured.x - lower.x.max(top_row)).abs() < 0.5,
+            "{measured:?}"
+        );
+        assert!(measured.x >= top_row);
+    }
+
+    /// The overlay scrolls three times slower than the Gate's and lines
+    /// its input up with the output.
+    #[test]
+    fn the_overlay_scrolls_three_times_slower_than_the_gates() {
+        let slower = WaveformOverlay {
+            window_samples: 3 * WaveformOverlay::PLAIN.window_samples,
+            align_to_latency: true,
+            gain_floor_db: Some(-24.0),
+        };
+        assert_eq!(OVERLAY, slower);
+    }
+}
+
+#[cfg(test)]
+fn slot_with_source() -> Arc<effects::EffectSlot> {
+    let slot = probe_effect_slot("Compressor", probe_controls());
+    slot.set_sidechain_source(Some(1));
+    slot
 }

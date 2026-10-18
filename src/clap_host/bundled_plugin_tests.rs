@@ -66,16 +66,17 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         ),
         (
             bundled("slimphonic_compressor", "compressor.clap"),
-            8,
+            9,
             names(&[
                 "Threshold",
                 "Amount",
+                "Knee",
                 "Attack",
                 "Release",
                 "Mix",
-                "Character",
-                "Sidechain",
                 "Ignore Bass",
+                "Bass Freq",
+                "Sidechain",
             ]),
         ),
         (

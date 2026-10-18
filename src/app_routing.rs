@@ -781,4 +781,56 @@ mod tests {
             .connect_route(rig.y, RouteTarget::Track(rig.b), 100.0));
         rig.app.graceful_shutdown_plugins();
     }
+
+    /// The Compressor follows the slot's sidechain source through its
+    /// hidden "Sidechain" param: choosing a source sets it to 1, clearing
+    /// it to 0; undoing the slot's removal brings back both the source and
+    /// the 1, and deleting the source track clears it.
+    #[test]
+    fn the_compressors_hidden_sidechain_param_follows_the_source() {
+        let Some(info) = crate::clap_host::scan_plugins()
+            .into_iter()
+            .find(|p| p.name == "Slim Compressor")
+        else {
+            eprintln!("skipping: Slim Compressor not found by scan_plugins");
+            return;
+        };
+        let mut rig = rig();
+        let handle = rig.app.tracks[idx(&rig.app, rig.y)].track.clone();
+        rig.app.add_effect_to_chain(
+            &handle.effects,
+            &crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info)),
+        );
+        let flag = || {
+            let slot = handle.effects.snapshot()[0].clone();
+            let control = crate::effects::find_control(
+                &slot.controls,
+                crate::effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM,
+            )
+            .expect("the Compressor has the hidden Sidechain param");
+            assert!(control.flags().hidden());
+            (slot.sidechain_source(), control.value.get())
+        };
+        assert_eq!(flag(), (None, 0.0));
+        handle.effects.snapshot()[0].set_sidechain_source(Some(rig.b));
+        assert_eq!(flag(), (Some(rig.b), 1.0));
+        handle.effects.snapshot()[0].set_sidechain_source(None);
+        assert_eq!(flag(), (None, 0.0));
+
+        // Removing the slot and undoing that rebuilds it with both.
+        handle.effects.snapshot()[0].set_sidechain_source(Some(rig.b));
+        let slot_id = handle.effects.snapshot()[0].id;
+        rig.app
+            .remove_effect(crate::EffectChainId::Track(rig.y), slot_id);
+        assert!(handle.effects.snapshot().is_empty());
+        rig.app.undo();
+        assert_eq!(flag(), (Some(rig.b), 1.0));
+
+        rig.app.remove_track(idx(&rig.app, rig.b));
+        assert_eq!(flag(), (None, 0.0));
+        assert!(handle.effects.snapshot()[0]
+            .sidechain_source_cleared
+            .load(std::sync::atomic::Ordering::Relaxed));
+        rig.app.graceful_shutdown_plugins();
+    }
 }

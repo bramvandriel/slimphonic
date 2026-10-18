@@ -24,7 +24,7 @@ table and whatever extensions are its own.
 
 | Plugin | Owns |
 |---|---|
-| `plugins/slimphonic_compressor/` | The bundled Compressor, a CLAP effect on `dynamics_core`: an upper-knee curve, program-dependent release, level-matched makeup, a fixed 10 ms lookahead; the only meter that also reports its detector level and makeup (`ClapDynamicsMeter`). |
+| `plugins/slimphonic_compressor/` | The bundled Compressor, a CLAP effect on `dynamics_core`: an upper-knee curve with a Knee knob, program-dependent release, level-matched makeup, a fixed 10 ms lookahead, its transfer curve as a mini curve (`mini_curve.rs`); the only meter that also reports its detector level and makeup (`ClapDynamicsMeter`); a hidden "Sidechain" param the host sets from its sidechain-source dropdown (`effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`). |
 | `plugins/slimphonic_delay/` | The bundled stereo Delay, a CLAP effect on `biquad`, `delay_line` and `mix_law`. |
 | `plugins/slimphonic_drumkit/` | The bundled Drum Kit, a CLAP instrument: 16 sample pads (notes 36..=51) with envelope, choke groups and Glue. |
 | `plugins/slimphonic_gate/` | The bundled Gate/Expander, a CLAP effect on `dynamics_core` plus `HysteresisGate`, with a dynamics meter extension. |
@@ -151,8 +151,8 @@ The host side of this section is in `src/clap_host/CLAUDE.md`.
   cache the pointer there). A host `changed` that is `[main-thread]` (a
   mini curve, voice info, note names) is sent from `on_main_thread`,
   after `process` set a flag and asked for the callback once (for a mini
-  curve that is `MiniCurveHost`, used by the EQ's and the Wummsgeber's
-  `mini_curve.rs`; `curve_value` is the shared value scale). Before this crate every plugin
+  curve that is `MiniCurveHost`, used by the EQ's, the Wummsgeber's and
+  the Compressor's `mini_curve.rs`; `curve_value` is the shared value scale). Before this crate every plugin
   carried its own copy of all of it, and one (Luthier) had no panic
   guards at all.
 - **A bundled plugin hands data to `process()` through `rt_handoff::

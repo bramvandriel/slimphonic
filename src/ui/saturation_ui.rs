@@ -29,7 +29,7 @@ use super::widgets::{control_pills, control_toggle_pill, indexed_pills, PillLook
 use super::widgets::{db_format, io_graph_frame, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_waveform_overlay_ui, edit_param_curve, labeled_knob_control_sized, pill_width_for,
-    titled_pane, KnobFormat, KnobSize, ParamCurve, PILL_SPACING,
+    titled_pane, KnobFormat, KnobSize, ParamCurve, WaveformOverlay, PILL_SPACING,
 };
 use crate::{effects, theme};
 
@@ -117,7 +117,15 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
                     ui.allocate_ui_with_layout(
                         waveform_size,
                         egui::Layout::top_down(egui::Align::Min),
-                        |ui| dynamics_waveform_overlay_ui(ui, VIEW_HEIGHT, tap),
+                        |ui| {
+                            dynamics_waveform_overlay_ui(
+                                ui,
+                                VIEW_HEIGHT,
+                                slot,
+                                tap,
+                                WaveformOverlay::PLAIN,
+                            )
+                        },
                     );
                 }
                 None => {

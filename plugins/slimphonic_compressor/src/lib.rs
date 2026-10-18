@@ -1,17 +1,23 @@
 //! The bundled Compressor, a CLAP effect built directly on
 //! `dynamics_core::DynamicsProcessor::process_stereo`: detect, curve,
 //! smooth, level-matched makeup, mix. Implements `clap.state`,
-//! `clap.latency` and `com.slimphonic.dynamics.meter`. The
+//! `clap.latency`, `com.slimphonic.dynamics.meter` and
+//! `clap.mini-curve-display/3` (its transfer curve, `mini_curve.rs`). The
 //! external-sidechain port is declared and handled honestly.
 //!
-//! Eight params, made to just work: Threshold is where the curve leaves
-//! 1:1, and Amount steepens it above an upper knee
-//! (`GainComputer::upper_knee`), so turning it up never lowers the knee.
-//! Release is program-dependent (a slow follower beside the knob's one,
+//! Made to just work: Threshold is where the curve leaves 1:1, and Amount
+//! steepens it above an upper knee Knee dB wide (`GainComputer::
+//! upper_knee`), so turning it up never lowers the knee. Release is
+//! program-dependent (a slow follower beside the knob's one,
 //! `ProgramDependentEnvelope`). The makeup is always on and level-matched
 //! (`LevelMatchedMakeup`, off with the Sidechain, so ducking gets
-//! quieter). Character picks the knee, link and detector window
-//! (`COMPRESSOR_CHARACTERS`).
+//! quieter). Stereo is fully linked and the RMS detector's window fixed.
+//!
+//! The hidden "Sidechain" param is not the user's: the host sets it to
+//! follow its sidechain-source dropdown (Slimphonic's
+//! `effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`), since the host fills the
+//! sidechain port with silence when no source is chosen and the plugin
+//! could not tell the two apart.
 //!
 //! The audio, dry and wet alike, always runs `LOOKAHEAD_SECS` behind,
 //! reported through a constant `clap.latency`. For the first moments of
@@ -38,10 +44,12 @@ use clap_plugin_support::{
 };
 use dynamics_core::{
     amount_to_ratio, linear_to_db, ChannelGain, DetectorMode, DynamicsProcessor, GainComputer,
-    GainMode, LevelMatchedMakeup, LookaheadBuffer, COMPRESSOR_CHARACTERS,
+    GainMode, LevelMatchedMakeup, LookaheadBuffer,
 };
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
+
+mod mini_curve;
 
 /// `#[cfg(test)]`-only counting allocator (`crates/alloc_counter`).
 #[cfg(test)]
@@ -52,30 +60,32 @@ static ALLOC_COUNTER: alloc_counter::CountingAllocator = alloc_counter::Counting
 
 const PARAM_THRESHOLD: u32 = 0;
 const PARAM_AMOUNT: u32 = 1;
-const PARAM_ATTACK: u32 = 2;
-const PARAM_RELEASE: u32 = 3;
-const PARAM_MIX: u32 = 4;
-const PARAM_CHARACTER: u32 = 5;
-const PARAM_SIDECHAIN: u32 = 6;
-const PARAM_IGNORE_BASS: u32 = 7;
-const PARAM_COUNT: u32 = 8;
+const PARAM_KNEE: u32 = 2;
+const PARAM_ATTACK: u32 = 3;
+const PARAM_RELEASE: u32 = 4;
+const PARAM_MIX: u32 = 5;
+const PARAM_IGNORE_BASS: u32 = 6;
+const PARAM_BASS_FREQ: u32 = 7;
+const PARAM_SIDECHAIN: u32 = 8;
+const PARAM_COUNT: u32 = 9;
 
-/// The external-sidechain switch's name.
+/// The external-sidechain switch's name; hidden and not automatable, the
+/// host sets it from its sidechain-source choice (see the module doc).
 const SIDECHAIN_NAME: &str = "Sidechain";
 /// The sidechain high-pass switch's name.
 const IGNORE_BASS_NAME: &str = "Ignore Bass";
-/// Character's values by index (`COMPRESSOR_CHARACTERS`).
-const CHARACTER_NAMES: [&str; 2] = ["Smooth", "Punchy"];
 
 static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::new("Threshold", -60.0, 0.0, -20.0),
     ParamSpec::new("Amount", 0.0, 100.0, 50.0),
+    ParamSpec::new("Knee", 0.0, 24.0, 12.0),
     ParamSpec::new("Attack", 0.1, 100.0, 10.0),
     ParamSpec::new("Release", 20.0, 2000.0, 150.0),
     ParamSpec::new("Mix", 0.0, 100.0, 100.0),
-    ParamSpec::new("Character", 0.0, 1.0, 0.0).stepped(),
-    ParamSpec::new(SIDECHAIN_NAME, 0.0, 1.0, 0.0).stepped(),
     ParamSpec::new(IGNORE_BASS_NAME, 0.0, 1.0, 0.0).stepped(),
+    ParamSpec::new("Bass Freq", 40.0, 400.0, 120.0),
+    ParamSpec::new(SIDECHAIN_NAME, 0.0, 1.0, 0.0)
+        .with_flags(CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_HIDDEN),
 ];
 
 const MAX_BLOCK_FRAMES: usize = 8192;
@@ -91,8 +101,8 @@ const SETTLED_DETECTOR_LOOKAHEAD_SECS: f32 = 0.001;
 /// The detector's delay grows by one sample every this many samples:
 /// its input slows to half speed for the move rather than standing still.
 const DETECTOR_DELAY_STEP: u32 = 2;
-/// Ignore Bass: the sidechain high-pass (2nd order).
-const IGNORE_BASS_HZ: f32 = 120.0;
+/// The RMS detector's window.
+const RMS_WINDOW_MS: f32 = 5.0;
 
 /// How long the fast start runs (seconds of signal after a reset or a
 /// silence): the detector reads the full lookahead ahead meanwhile.
@@ -133,14 +143,22 @@ struct Shared {
     /// The latency, published by `activate` for `latency.get` (main
     /// thread); constant per sample rate.
     latency: AtomicU32,
+    /// The mini curve's host bookkeeping (`mini_curve.rs`).
+    curve: clap_plugin_support::MiniCurveHost,
 }
 
 fn is_on(value: f64) -> bool {
     value >= 0.5
 }
 
-fn character_index(value: f64) -> usize {
-    (value.round().max(0.0) as usize).min(COMPRESSOR_CHARACTERS.len() - 1)
+/// The upper-knee curve the Threshold, Amount and Knee values make, as
+/// `process` and the mini curve both use it.
+fn transfer_curve(threshold_db: f32, amount_percent: f32, knee_db: f32) -> GainComputer {
+    GainComputer::upper_knee(
+        threshold_db,
+        amount_to_ratio(amount_percent / 100.0),
+        knee_db,
+    )
 }
 
 impl PluginParams for Shared {
@@ -167,9 +185,10 @@ impl PluginParams for Shared {
                 let ratio = amount_to_ratio(value as f32 / 100.0);
                 format!("{value:.0} % ~{ratio:.1}:1")
             }
+            PARAM_KNEE => format!("{value:.1} dB"),
             PARAM_ATTACK | PARAM_RELEASE => format!("{value:.1} ms"),
             PARAM_MIX => format!("{value:.0}%"),
-            PARAM_CHARACTER => CHARACTER_NAMES[character_index(value)].to_string(),
+            PARAM_BASS_FREQ => format!("{value:.0} Hz"),
             PARAM_SIDECHAIN | PARAM_IGNORE_BASS => {
                 if is_on(value) { "On" } else { "Off" }.to_string()
             }
@@ -188,7 +207,6 @@ impl PluginParams for Shared {
                 .map(|i| i as f64)
         };
         match id {
-            PARAM_CHARACTER => named(&CHARACTER_NAMES),
             PARAM_SIDECHAIN | PARAM_IGNORE_BASS => named(&["Off", "On"]),
             _ => None,
         }
@@ -224,10 +242,9 @@ struct AudioState {
     /// Counts samples between the detector delay's steps.
     detector_step_phase: u32,
     fast_start_samples: u32,
-    /// What the detector and sidechain filter are set to, so a change
-    /// rebuilds them only once.
-    applied_character: Option<usize>,
-    applied_ignore_bass: Option<bool>,
+    /// The detector high-pass's frequency (`None`: Ignore Bass off), so
+    /// a change sets it only once.
+    applied_high_pass: Option<Option<f32>>,
     /// This block's own `(time, param_id, value)` events, bucketed once
     /// up front -- persisted and `clear()`-ed (never reallocated) each
     /// `plugin_process` call.
@@ -239,10 +256,11 @@ impl AudioState {
         let mut processor = DynamicsProcessor::new(GainMode::Compress, sample_rate);
         processor.set_detector_mode(
             DetectorMode::Rms {
-                window_ms: COMPRESSOR_CHARACTERS[0].rms_window_ms,
+                window_ms: RMS_WINDOW_MS,
             },
             sample_rate,
         );
+        processor.stereo_link = 1.0;
         processor.set_program_dependent_release(true);
         let audio_delay =
             ((LOOKAHEAD_SECS * sample_rate).round() as u32).min(MAX_LOOKAHEAD_SAMPLES);
@@ -263,8 +281,7 @@ impl AudioState {
             settled_detector_delay: audio_delay.saturating_sub(settled_lookahead),
             detector_step_phase: 0,
             fast_start_samples: 0,
-            applied_character: Some(0),
-            applied_ignore_bass: Some(false),
+            applied_high_pass: Some(None),
             events: Vec::new(),
         }
     }
@@ -274,18 +291,11 @@ impl AudioState {
     fn apply_derived_state(&mut self, shared: &Shared) {
         let param = |id: u32| shared.params[id as usize].get();
         let sr = self.sample_rate;
-        let character_idx = character_index(param(PARAM_CHARACTER) as f64);
-        let character = COMPRESSOR_CHARACTERS[character_idx];
-        if self.applied_character != Some(character_idx) {
-            self.applied_character = Some(character_idx);
-            self.processor.set_rms_window(character.rms_window_ms, sr);
-        }
-        self.processor.computer = GainComputer::upper_knee(
+        self.processor.computer = transfer_curve(
             param(PARAM_THRESHOLD),
-            amount_to_ratio(param(PARAM_AMOUNT) / 100.0),
-            character.knee_db,
+            param(PARAM_AMOUNT),
+            param(PARAM_KNEE),
         );
-        self.processor.stereo_link = character.stereo_link;
 
         let attack_secs = param(PARAM_ATTACK) / 1000.0;
         self.processor
@@ -294,12 +304,16 @@ impl AudioState {
         self.processor.set_fast_start(fast_secs, divisor, sr);
         self.fast_start_samples = (fast_secs.max(0.0) * sr).round() as u32;
 
-        let ignore_bass = is_on(param(PARAM_IGNORE_BASS) as f64);
-        if self.applied_ignore_bass != Some(ignore_bass) {
-            self.applied_ignore_bass = Some(ignore_bass);
-            let hz = ignore_bass.then_some(IGNORE_BASS_HZ);
-            self.processor.sidechain_filter_l.set_high_pass(hz, sr);
-            self.processor.sidechain_filter_r.set_high_pass(hz, sr);
+        // Whichever signal drives the detector, main or sidechain.
+        let high_pass = is_on(param(PARAM_IGNORE_BASS) as f64).then(|| param(PARAM_BASS_FREQ));
+        if self.applied_high_pass != Some(high_pass) {
+            self.applied_high_pass = Some(high_pass);
+            self.processor
+                .sidechain_filter_l
+                .set_high_pass(high_pass, sr);
+            self.processor
+                .sidechain_filter_r
+                .set_high_pass(high_pass, sr);
         }
     }
 
@@ -393,6 +407,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             last_input_level_db: AtomicF32::new(f32::NEG_INFINITY),
             last_makeup_db: AtomicF32::new(0.0),
             latency: AtomicU32::new(0),
+            curve: clap_plugin_support::MiniCurveHost::new(),
         },
         AudioState::new(48_000.0),
     )
@@ -412,8 +427,7 @@ unsafe extern "C" fn plugin_activate(
         let events = std::mem::take(&mut inst.events);
         *inst = AudioState::new(sample_rate.max(1.0) as f32);
         inst.events = events;
-        inst.applied_character = None;
-        inst.applied_ignore_bass = None;
+        inst.applied_high_pass = None;
         inst.apply_derived_state(shared);
         inst.reset();
         shared
@@ -445,6 +459,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
         if !proc.in_events.is_null() {
             let ev_list = &*proc.in_events;
             let n = (ev_list.size)(proc.in_events);
+            let mut curve_moved = false;
             for i in 0..n {
                 let header = (ev_list.get)(proc.in_events, i);
                 if header.is_null()
@@ -455,9 +470,13 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
                 }
                 let ev = &*(header as *const ClapEventParamValue);
                 shared.set_value(ev.param_id, ev.value);
+                curve_moved |= mini_curve::moves_curve(ev.param_id);
                 inst.events.push(((*header).time, ev.param_id, ev.value));
             }
             inst.events.sort_by_key(|&(time, _, _)| time);
+            if curve_moved {
+                mini_curve::note_changed(plugin);
+            }
         }
         // Re-derived every block: param changes from `state_load`/`flush`
         // (main thread) only write the atomics.
@@ -564,9 +583,22 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 // clap.state
 
 const STATE_MAGIC: u32 = 0x434d_5052; // "CMPR"
-const STATE_VERSION: u32 = 3;
+const STATE_VERSION: u32 = 4;
 
-static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
+/// The generic f64 state, with `load` also marking the curve (a state
+/// loaded into a bypassed slot).
+static STATE_EXT: ClapPluginState = ClapPluginState {
+    load: state_load,
+    ..Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>()
+};
+
+unsafe extern "C" fn state_load(plugin: *const ClapPlugin, stream: *const ClapIStream) -> bool {
+    let loaded = (Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>().load)(plugin, stream);
+    if loaded {
+        clap_abi::ffi_guard((), || mini_curve::note_changed(plugin));
+    }
+    loaded
+}
 
 // clap.latency
 
@@ -618,6 +650,8 @@ unsafe extern "C" fn plugin_get_extension(
             &LATENCY_EXT as *const ClapPluginLatency as *const c_void
         } else if id == CLAP_EXT_STATE {
             &STATE_EXT as *const ClapPluginState as *const c_void
+        } else if id == CLAP_EXT_MINI_CURVE_DISPLAY {
+            &mini_curve::MINI_CURVE_EXT as *const ClapPluginMiniCurveDisplay as *const c_void
         } else {
             std::ptr::null()
         }
@@ -684,7 +718,36 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
 
 // clap.params
 
-static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
+/// The generic `clap.params`, with `flush` also marking the curve: a
+/// bypassed slot gets its param changes through `flush` alone.
+static PARAMS_EXT: ClapPluginParams = ClapPluginParams {
+    flush: params_flush,
+    ..Plugin::params_ext()
+};
+
+unsafe extern "C" fn params_flush(
+    plugin: *const ClapPlugin,
+    in_events: *const ClapInputEvents,
+    out_events: *const ClapOutputEvents,
+) {
+    (Plugin::params_ext().flush)(plugin, in_events, out_events);
+    clap_abi::ffi_guard((), || {
+        if in_events.is_null() {
+            return;
+        }
+        let list = &*in_events;
+        let moved = (0..(list.size)(in_events)).any(|i| {
+            let header = (list.get)(in_events, i);
+            !header.is_null()
+                && (*header).space_id == CLAP_CORE_EVENT_SPACE_ID
+                && (*header).event_type == CLAP_EVENT_PARAM_VALUE
+                && mini_curve::moves_curve((*(header as *const ClapEventParamValue)).param_id)
+        });
+        if moved {
+            mini_curve::note_changed(plugin);
+        }
+    })
+}
 
 // Descriptor, factory, entry point
 
@@ -704,7 +767,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
     ClapPlugin {
         desc,
         plugin_data: new_instance(host).into_plugin_data(),
-        init: returns_true,
+        init: plugin_init,
         destroy: Plugin::destroy,
         activate: plugin_activate,
         deactivate: does_nothing,
@@ -713,8 +776,19 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         reset: plugin_reset,
         process: plugin_process,
         get_extension: plugin_get_extension,
-        on_main_thread: does_nothing,
+        on_main_thread: plugin_on_main_thread,
     }
+}
+
+unsafe extern "C" fn plugin_init(plugin: *const ClapPlugin) -> bool {
+    clap_abi::ffi_guard(false, || {
+        mini_curve::init(plugin);
+        true
+    })
+}
+
+unsafe extern "C" fn plugin_on_main_thread(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || mini_curve::on_main_thread(plugin))
 }
 
 clap_plugin_support::single_plugin_entry!(info: PLUGIN_INFO, create: new_plugin);

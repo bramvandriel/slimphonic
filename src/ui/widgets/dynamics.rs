@@ -260,34 +260,121 @@ pub(crate) fn gain_reduction_meter(
 
 /// Samples shown by [`dynamics_waveform_overlay_ui`], about 170ms at
 /// 48kHz: a "what's happening right now" strip.
-const DYNAMICS_WAVEFORM_WINDOW_SAMPLES: usize = 8192;
+pub(crate) const DYNAMICS_WAVEFORM_WINDOW_SAMPLES: usize = 8192;
 
-/// The dim-original + accent-processed waveform overlay for a dynamics
-/// panel, from `tap`'s most recent pre/post audio.
+/// How a dynamics panel's waveform overlay reads: its window and, for a
+/// panel that wants them, the input aligned with the output and the
+/// plugin's own gain drawn over both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WaveformOverlay {
+    /// Samples across the strip: more scroll slower.
+    pub(crate) window_samples: usize,
+    /// Delay the input trace by the slot's latency, so a 1:1 setting
+    /// draws input and output on top of each other.
+    pub(crate) align_to_latency: bool,
+    /// Draw the plugin's applied gain (`PluginReadouts::gain_trace`) in
+    /// the accent, 0 dB at the top edge down to this many dB (negative)
+    /// at the bottom.
+    pub(crate) gain_floor_db: Option<f32>,
+}
+
+impl WaveformOverlay {
+    /// The Gate's and Limiter's: the latest window, no alignment, no gain.
+    pub(crate) const PLAIN: Self = Self {
+        window_samples: DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
+        align_to_latency: false,
+        gain_floor_db: None,
+    };
+}
+
+/// The overlay's input and output columns (min/max per bucket) and, when
+/// asked, its gain line (dB per bucket), from `slice` (the tap's newest
+/// frames, oldest first): the output's newest `window` frames, the input
+/// `latency` frames earlier so it lines up with what the plugin made of
+/// it. Missing older frames are silent.
+pub(crate) fn overlay_columns(
+    slice: &effects::SpectrumSlice,
+    window: usize,
+    latency: usize,
+    buckets: usize,
+    gain_trace: Option<&plugin_readouts::GainTrace>,
+) -> OverlayColumns {
+    let len = slice.pre.len().min(slice.post.len());
+    // Frame `i` of the window (0 oldest) is `back` frames before the newest.
+    let at = |lane: &[f32], i: usize, extra: usize| {
+        let back = window - 1 - i + extra;
+        if back < len {
+            lane[len - 1 - back]
+        } else {
+            0.0
+        }
+    };
+    let pre = compute_waveform_peaks_with(window, 1, buckets, |_ch, frame| {
+        at(&slice.pre, frame as usize, latency)
+    });
+    let post = compute_waveform_peaks_with(window, 1, buckets, |_ch, frame| {
+        at(&slice.post, frame as usize, 0)
+    });
+    let gain =
+        gain_trace.map(|trace| scope_line_to(trace, slice.newest_stamp, window as u64, buckets));
+    OverlayColumns { pre, post, gain }
+}
+
+/// What [`overlay_columns`] works out: min/max per bucket of the input
+/// and the output, and the gain (dB) per bucket when asked.
+pub(crate) struct OverlayColumns {
+    pub(crate) pre: Vec<(f32, f32)>,
+    pub(crate) post: Vec<(f32, f32)>,
+    pub(crate) gain: Option<Vec<f32>>,
+}
+
+/// The dim-original + grey-processed waveform overlay for a dynamics
+/// panel, from `slot`'s tap's most recent pre/post audio, read as
+/// `overlay` says.
 pub(crate) fn dynamics_waveform_overlay_ui(
     ui: &mut egui::Ui,
     height: f32,
+    slot: &effects::EffectSlot,
     tap: &effects::SpectrumTap,
+    overlay: WaveformOverlay,
 ) {
-    let mut pre = vec![0.0f32; DYNAMICS_WAVEFORM_WINDOW_SAMPLES];
-    let mut post = vec![0.0f32; DYNAMICS_WAVEFORM_WINDOW_SAMPLES];
-    tap.copy_latest(&mut pre, &mut post);
-
     let response = waveform_frame_ui(ui, height);
     let rect = response.rect;
     let bucket_count = (rect.width().round() as usize).max(1);
-    let pre_peaks = compute_waveform_peaks_with(
-        DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
-        1,
-        bucket_count,
-        |_ch, frame| pre[frame as usize],
-    );
-    let post_peaks = compute_waveform_peaks_with(
-        DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
-        1,
-        bucket_count,
-        |_ch, frame| post[frame as usize],
-    );
+    let OverlayColumns {
+        pre: pre_peaks,
+        post: post_peaks,
+        gain,
+    } = if overlay == WaveformOverlay::PLAIN {
+        let window = overlay.window_samples;
+        let mut pre = vec![0.0f32; window];
+        let mut post = vec![0.0f32; window];
+        tap.copy_latest(&mut pre, &mut post);
+        let peaks = |lane: &[f32]| {
+            compute_waveform_peaks_with(window, 1, bucket_count, |_ch, frame| lane[frame as usize])
+        };
+        OverlayColumns {
+            pre: peaks(&pre),
+            post: peaks(&post),
+            gain: None,
+        }
+    } else {
+        // A dry-bypassed slot isn't delayed.
+        let latency = if overlay.align_to_latency && !slot.passes_dry() {
+            slot.latency.load(std::sync::atomic::Ordering::Relaxed) as usize
+        } else {
+            0
+        };
+        let slice = tap.read_since(0, overlay.window_samples + latency);
+        let trace = overlay.gain_floor_db.map(|_| slot.readouts.gain_trace());
+        overlay_columns(
+            &slice,
+            overlay.window_samples,
+            latency,
+            bucket_count,
+            trace.as_ref(),
+        )
+    };
     waveform_peaks_ui(
         ui,
         rect,
@@ -304,6 +391,28 @@ pub(crate) fn dynamics_waveform_overlay_ui(
         // so fixing it here fixes all five at once.
         ui.visuals().widgets.noninteractive.fg_stroke.color,
     );
+    if let (Some(line), Some(floor_db)) = (gain, overlay.gain_floor_db) {
+        let points: Vec<egui::Pos2> = scope_step_points(&line)
+            .into_iter()
+            .map(|(x, db)| {
+                egui::pos2(
+                    rect.left() + x * rect.width(),
+                    gain_line_y(rect, db, floor_db),
+                )
+            })
+            .collect();
+        ui.painter().add(egui::Shape::line(
+            points,
+            egui::Stroke::new(1.5_f32, ui.visuals().selection.bg_fill),
+        ));
+    }
+}
+
+/// Where the overlay's gain line sits for `db` of gain: the top edge at
+/// 0 dB, the bottom at `floor_db`, clamped inside the strip.
+pub(crate) fn gain_line_y(rect: egui::Rect, db: f32, floor_db: f32) -> f32 {
+    let t = (db / floor_db).clamp(0.0, 1.0);
+    rect.top() + 1.0 + t * (rect.height() - 2.0)
 }
 
 // The sections the Gate, Compressor and Limiter panels share: each
@@ -490,6 +599,18 @@ pub(crate) fn dynamics_top_row(
     graph: Option<DynamicsGraph>,
     extra: impl FnOnce(&mut egui::Ui),
 ) {
+    dynamics_top_row_with(ui, slot, salt, graph, WaveformOverlay::PLAIN, extra);
+}
+
+/// [`dynamics_top_row`] with the waveform overlay read as `overlay` says.
+pub(crate) fn dynamics_top_row_with(
+    ui: &mut egui::Ui,
+    slot: &effects::EffectSlot,
+    salt: usize,
+    graph: Option<DynamicsGraph>,
+    overlay: WaveformOverlay,
+    extra: impl FnOnce(&mut egui::Ui),
+) {
     ui.horizontal(|ui| {
         if let Some(graph) = &graph {
             dynamics_graph_and_meter(ui, slot, salt, graph);
@@ -498,7 +619,7 @@ pub(crate) fn dynamics_top_row(
         if let Some(tap) = &slot.spectrum_tap {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                dynamics_waveform_overlay_ui(ui, DYNAMICS_TOP_ROW_HEIGHT, tap);
+                dynamics_waveform_overlay_ui(ui, DYNAMICS_TOP_ROW_HEIGHT, slot, tap, overlay);
             });
         }
     });
@@ -925,5 +1046,126 @@ mod scroll_scope_tests {
             ScrollScopeState::padded(&state.pre).len(),
             SCROLL_SCOPE_BUCKETS
         );
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    /// A tap's slice: `pre` a falling-and-rising test signal, `post` the
+    /// same `latency` frames later (a plugin passing it 1:1).
+    fn delayed_pass(len: usize, latency: usize) -> effects::SpectrumSlice {
+        let pre: Vec<f32> = (0..len)
+            .map(|i| (i as f32 * 0.013).sin() * (i as f32 * 0.0007).cos())
+            .collect();
+        let post = (0..len)
+            .map(|i| if i >= latency { pre[i - latency] } else { 0.0 })
+            .collect();
+        effects::SpectrumSlice {
+            pre,
+            post,
+            sidechain: Vec::new(),
+            newest_stamp: len as u64,
+        }
+    }
+
+    /// Delayed by the latency, a 1:1 plugin's input column is its output
+    /// column, bucket for bucket; not delayed, they drift apart.
+    #[test]
+    fn with_the_latency_the_input_and_output_columns_coincide() {
+        let (window, latency) = (3 * DYNAMICS_WAVEFORM_WINDOW_SAMPLES, 480);
+        let slice = delayed_pass(window + latency, latency);
+        let aligned = overlay_columns(&slice, window, latency, 300, None);
+        assert_eq!(aligned.pre, aligned.post);
+        assert!(aligned.gain.is_none());
+        let unaligned = overlay_columns(&slice, window, 0, 300, None);
+        assert_ne!(unaligned.pre, unaligned.post);
+    }
+
+    /// Fewer frames than the window: the older end is silent, the newest
+    /// frames sit at the right.
+    #[test]
+    fn a_short_history_is_silent_at_the_left() {
+        let slice = delayed_pass(1000, 0);
+        let pre = overlay_columns(&slice, 4000, 0, 4, None).pre;
+        assert_eq!(pre[0], (0.0, 0.0));
+        assert_ne!(pre[3], (0.0, 0.0));
+    }
+
+    #[test]
+    fn the_gain_line_runs_from_0_db_at_the_top_to_the_floor_at_the_bottom() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(100.0, 102.0));
+        assert_eq!(gain_line_y(rect, 0.0, -24.0), 21.0);
+        assert_eq!(gain_line_y(rect, -12.0, -24.0), 71.0);
+        assert_eq!(gain_line_y(rect, -24.0, -24.0), 121.0);
+        assert_eq!(gain_line_y(rect, -40.0, -24.0), 121.0, "clamped");
+        assert_eq!(gain_line_y(rect, 3.0, -24.0), 21.0, "clamped");
+    }
+
+    /// A slot reducing a steady 12 dB: the overlay draws its gain as a
+    /// line in the accent, halfway down a 0..-24 dB strip, across it.
+    #[test]
+    fn the_gain_is_drawn_in_the_accent_at_its_height() {
+        let tap = effects::SpectrumTap::new();
+        let slot = effects::EffectSlot::new(
+            "Compressor".to_string(),
+            crate::plugin_source::PluginSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            Vec::new(),
+            Box::new(effects::NoopEffect),
+            Some(tap.clone()),
+        );
+        let block = vec![0.5f32; 2 * 256];
+        for _ in 0..40 {
+            tap.capture_pre(&block, 2);
+            tap.push_post(&block, 2);
+            slot.readouts.push_gain(tap.frames_pushed(), -12.0);
+        }
+        let overlay = WaveformOverlay {
+            window_samples: 8192,
+            align_to_latency: true,
+            gain_floor_db: Some(-24.0),
+        };
+        let height = 120.0;
+        let ctx = crate::fonts::context();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.set_width(300.0);
+                dynamics_waveform_overlay_ui(ui, height, &slot, &tap, overlay);
+            });
+        });
+        let accent = ctx.style().visuals.selection.bg_fill;
+        let mut frame = None;
+        let mut lines = Vec::new();
+        for clipped in &out.shapes {
+            match &clipped.shape {
+                egui::Shape::Rect(r) if r.rect.height() == height => frame = Some(r.rect),
+                egui::Shape::Path(p)
+                    if p.stroke.color == egui::epaint::ColorMode::Solid(accent) =>
+                {
+                    lines.push(p.points.clone())
+                }
+                _ => {}
+            }
+        }
+        let frame = frame.expect("the overlay's frame");
+        assert_eq!(lines.len(), 1, "one gain line");
+        let want = gain_line_y(frame, -12.0, -24.0);
+        // The newest blocks (the right part) all reduce by 12 dB.
+        let right: Vec<&egui::Pos2> = lines[0].iter().filter(|p| p.x > frame.center().x).collect();
+        assert!(!right.is_empty());
+        assert!(right.iter().all(|p| (p.y - want).abs() < 0.01), "{right:?}");
+    }
+
+    #[test]
+    fn the_plain_overlay_draws_no_gain() {
+        let plain = WaveformOverlay {
+            window_samples: 8192,
+            align_to_latency: false,
+            gain_floor_db: None,
+        };
+        assert_eq!(WaveformOverlay::PLAIN, plain);
     }
 }

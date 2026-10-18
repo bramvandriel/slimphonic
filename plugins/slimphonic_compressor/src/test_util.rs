@@ -46,13 +46,13 @@ pub(crate) fn direct(params: &[(u32, f64)]) -> (Shared, AudioState) {
         last_input_level_db: AtomicF32::new(f32::NEG_INFINITY),
         last_makeup_db: AtomicF32::new(0.0),
         latency: AtomicU32::new(0),
+        curve: clap_plugin_support::MiniCurveHost::new(),
     };
     for &(id, v) in params {
         shared.set_value(id, v);
     }
     let mut state = AudioState::new(SR as f32);
-    state.applied_character = None;
-    state.applied_ignore_bass = None;
+    state.applied_high_pass = None;
     state.apply_derived_state(&shared);
     state.reset();
     (shared, state)
