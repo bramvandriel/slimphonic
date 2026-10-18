@@ -2163,42 +2163,6 @@ fn draw_effect_editor_window(
                     ui.add_space(WRAPPER_BAR_GAP);
                     draw_sidechain_picker(ui, slot, owner, track_picker);
                 }
-
-                // `clap.preset-load`: a path field plus Load button (no
-                // preset-discovery browser); the outcome shows beside it.
-                if slot.preset_load_supported {
-                    ui.add_space(WRAPPER_BAR_GAP);
-                    let path_id = egui::Id::new(("preset_load_path", slot.id));
-                    let status_id = egui::Id::new(("preset_load_status", slot.id));
-                    let mut path = ui
-                        .memory(|m| m.data.get_temp::<String>(path_id))
-                        .unwrap_or_default();
-                    ui.add(
-                        egui::TextEdit::singleline(&mut path)
-                            .hint_text("preset file path...")
-                            .desired_width(180.0),
-                    );
-                    if ui.button("Load").clicked() {
-                        let trimmed = path.trim().to_string();
-                        if !trimmed.is_empty() {
-                            slot.with_clap_main_thread(|m| m.load_preset(&trimmed));
-                        }
-                    }
-                    ui.memory_mut(|m| m.data.insert_temp(path_id, path));
-                    if let Some(result) = slot
-                        .with_clap_main_thread(|m| m.take_preset_result())
-                        .flatten()
-                    {
-                        let text = match result {
-                            Ok(()) => "Preset loaded.".to_string(),
-                            Err(msg) => format!("Preset load failed: {msg}"),
-                        };
-                        ui.memory_mut(|m| m.data.insert_temp(status_id, text));
-                    }
-                    if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
-                        ui.label(bar_text(status));
-                    }
-                }
                 if host_panel_shown {
                     ui.add_space(WRAPPER_BAR_GAP);
                     undo_step = super::widgets::undo_redo_request(
@@ -4280,43 +4244,6 @@ fn draw_instrument_window(
                         param_undo.can_redo(),
                         !ctx.wants_keyboard_input(),
                     );
-                }
-
-                // `clap.preset-load`, as in the effect wrapper.
-                if track_handle.instrument_preset_load_supported() {
-                    ui.add_space(WRAPPER_BAR_GAP);
-                    let path_id = egui::Id::new(("preset_load_path", track.id));
-                    let status_id = egui::Id::new(("preset_load_status", track.id));
-                    let mut path = ui
-                        .memory(|m| m.data.get_temp::<String>(path_id))
-                        .unwrap_or_default();
-                    ui.add(
-                        egui::TextEdit::singleline(&mut path)
-                            .hint_text("preset file path...")
-                            .desired_width(180.0),
-                    );
-                    if ui.button("Load").clicked() {
-                        let trimmed = path.trim().to_string();
-                        if !trimmed.is_empty() {
-                            track_handle.with_clap_main_thread(|main| main.load_preset(&trimmed));
-                        }
-                    }
-                    ui.memory_mut(|m| m.data.insert_temp(path_id, path));
-                    if let Some(result) = track_handle
-                        .with_native_gui_mut(|gui| {
-                            gui.as_clap_main_mut().and_then(|g| g.take_preset_result())
-                        })
-                        .flatten()
-                    {
-                        let text = match result {
-                            Ok(()) => "Preset loaded.".to_string(),
-                            Err(msg) => format!("Preset load failed: {msg}"),
-                        };
-                        ui.memory_mut(|m| m.data.insert_temp(status_id, text));
-                    }
-                    if let Some(status) = ui.memory(|m| m.data.get_temp::<String>(status_id)) {
-                        ui.label(bar_text(status));
-                    }
                 }
             });
         });
@@ -7637,6 +7564,43 @@ mod gui_scale_tests {
             click(&ctx, &mut app, 2.2, pill.center());
             assert!(!app.web_catalog.prefs.keys_to_plugin(&key), "and back");
         });
+    }
+
+    /// The host keeps `clap.preset-load`, but the bar no longer draws a path
+    /// field or a Load button for it.
+    #[test]
+    fn the_effect_bar_draws_no_preset_path_field_or_load_button_for_a_preset_load_plugin() {
+        let state = Arc::new(FakeState::default());
+        {
+            let mut answers = state.answers.lock_ignore_poison();
+            answers.push(c"clap.gui");
+            answers.push(c"clap.preset-load/2");
+        }
+        state.gui_embeddable.store(true, Ordering::Relaxed);
+        let (processor, controls) = fake_effect(state.clone(), "Fake");
+        let slot = effects::EffectSlot::new(
+            "Fake".to_string(),
+            crate::plugin_source::PluginSource::Clap {
+                path: "/nowhere/fake.clap".into(),
+                plugin_id: "com.slimphonic.fake".to_string(),
+            },
+            controls,
+            processor,
+            None,
+        );
+        assert!(slot.preset_load_supported, "the fake declares preset-load");
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let bus = app.add_track(crate::InstrumentKind::Bus);
+        app.tracks[bus]
+            .track
+            .effects
+            .edit(|chain| chain.push(slot.clone()));
+        slot.show_editor.store(true, Ordering::Relaxed);
+        let ctx = crate::fonts::context();
+        frame(&ctx, &mut app, 1.0, vec![]);
+        let out = frame(&ctx, &mut app, 1.0, vec![]);
+        assert_eq!(text_rect(&out, "Load"), None, "no Load button");
+        assert_eq!(text_rect(&out, "preset file path..."), None, "no path hint");
     }
 
     /// Runs `play_effect_wrapper_keys` in one frame at `time`.

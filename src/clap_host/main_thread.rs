@@ -366,6 +366,8 @@ impl ClapMainThread {
     }
 
     /// The result of the last `load_preset`, once.
+    // kept for a future Browser preset drop (Bram, 2026-10-18)
+    #[allow(dead_code)]
     pub fn take_preset_result(&mut self) -> Option<Result<(), String>> {
         unsafe { self.core.gui_host() }.pending_preset_result.take()
     }
@@ -405,6 +407,8 @@ impl ClapMainThread {
 
     /// See `ClapPluginCore::load_preset`. Always the user's pick, so an
     /// accepted load counts as an unsaved change.
+    // kept for a future Browser preset drop (Bram, 2026-10-18)
+    #[allow(dead_code)]
     pub fn load_preset(&self, path: &str) -> bool {
         let accepted = self.core.load_preset(path);
         if accepted {

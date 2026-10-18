@@ -534,6 +534,8 @@ impl TrackHandle {
         self.readouts.lock_ignore_poison().luthier()
     }
 
+    // kept for a future Browser preset drop (Bram, 2026-10-18)
+    #[allow(dead_code)]
     /// See `instrument_preset_load_supported`.
     pub fn instrument_preset_load_supported(&self) -> bool {
         self.instrument_preset_load_supported

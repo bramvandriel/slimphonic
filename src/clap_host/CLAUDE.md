@@ -131,6 +131,9 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 
 From implementing `clap.latency`+PDC, `clap.tail`, `clap.note-ports`,
 `clap.thread-pool`, `clap.context-menu`, `clap.preset-load`, and
+
+`clap.preset-load` is host-supported (`load_preset`, `take_preset_result`) but no
+wrapper bar offers it now; it waits for a Browser preset drop or picker.
 `clap.undo` in one pass.
 
 - **Fetch the actual C header before writing an FFI struct, every

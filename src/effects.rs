@@ -650,6 +650,8 @@ pub struct EffectSlot {
     /// follows a CLAP restart that changes the plugin's ports
     /// (`service_restart`), so it is an atomic.
     pub has_sidechain_port: AtomicBool,
+    // kept for a future Browser preset drop (Bram, 2026-10-18)
+    #[allow(dead_code)]
     pub preset_load_supported: bool,
     pub context_menu_supported: bool,
     /// The plugin's main-thread half (`plugin_gui::NativeGui`: a CLAP
