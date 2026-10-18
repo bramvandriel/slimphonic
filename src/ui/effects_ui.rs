@@ -2019,7 +2019,7 @@ fn draw_effect_editor_window(
                                     super::limiter_ui::draw_panel(ui, slot, sample_rate);
                                 }
                                 K::Wummsgeber => {
-                                    super::wummsgeber_ui::draw_panel(ui, slot, grid);
+                                    super::wummsgeber_ui::draw_panel(ui, slot, grid, tempo_bpm);
                                 }
                                 K::Saturation => {
                                     super::saturation_ui::draw_panel(ui, slot);

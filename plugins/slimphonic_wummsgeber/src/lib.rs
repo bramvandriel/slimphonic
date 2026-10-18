@@ -67,7 +67,10 @@ const PARAM_SHAPE_POINTS: u32 = 6;
 /// next id and its Tension the one after. Slots at or past the live
 /// count are ignored.
 const PARAM_SHAPE_BASE: u32 = 7;
-const PARAM_COUNT: u32 = PARAM_SHAPE_BASE + 3 * MAX_SHAPE_POINTS as u32;
+/// Plays the whole curve later, in percent of the cycle (never earlier:
+/// an Audio-mode hit can't be anticipated, and Sync behaves the same).
+const PARAM_OFFSET: u32 = PARAM_SHAPE_BASE + 3 * MAX_SHAPE_POINTS as u32;
+const PARAM_COUNT: u32 = PARAM_OFFSET + 1;
 
 /// Which field of a point slot a shape param id addresses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -137,6 +140,7 @@ fn param_spec(id: u32) -> Option<ParamSpec> {
             DEFAULT_SHAPE.len() as f64,
             true,
         ),
+        PARAM_OFFSET => spec("Offset", 0.0, 50.0, 0.0, false),
         _ => {
             let (slot, field) = shape_param(id)?;
             let (time, level, tension) = default_shape_slot(slot);
@@ -240,6 +244,7 @@ impl PluginParams for Shared {
                 }
             }
             PARAM_SMOOTH | PARAM_RETRIGGER_GUARD => format!("{value:.1} ms"),
+            PARAM_OFFSET => format!("{value:.1}%"),
             _ => match shape_param(id) {
                 // A plain fraction of the cycle, so `text_to_value` reads it
                 // straight back.
@@ -285,6 +290,8 @@ impl AudioState {
         let (raw, count) = shared.raw_shape();
         self.engine.set_points(&raw[..count]);
         self.engine.mix_db = shared.params[PARAM_MIX as usize].get();
+        self.engine.offset_cycles =
+            (shared.params[PARAM_OFFSET as usize].get() / 100.0).clamp(0.0, 0.5);
         self.engine.trigger.set_params(
             shared.params[PARAM_SENSITIVITY as usize].get(),
             shared.params[PARAM_SMOOTH as usize].get(),
@@ -513,7 +520,7 @@ unsafe extern "C" fn plugin_process(plugin: *const ClapPlugin, process: *const C
 const STATE_MAGIC: u32 = 0x5755_4D53; // "WUMS"
 /// Bumped whenever the param list changes: a blob of another layout must
 /// fail cleanly rather than land its values on the wrong params.
-const STATE_VERSION: u32 = 4;
+const STATE_VERSION: u32 = 5;
 
 /// The generic f64 state, with `load` also marking the curve (a preset
 /// loaded into a bypassed slot).
@@ -824,6 +831,39 @@ mod mix_and_state_tests {
         shared.set_value(shape_param_id(0, ShapeField::Level), 0.0);
         audio.apply_derived_state(shared);
         assert!((audio.engine.reduction_db_at_phase(0.5) + 30.0).abs() < 1e-4);
+    }
+
+    /// Offset cannot go below zero.
+    #[test]
+    fn offset_param_never_goes_earlier() {
+        let spec = param_spec(PARAM_OFFSET).unwrap();
+        assert_eq!(spec.min, 0.0);
+        let mut instance = new_instance(std::ptr::null());
+        let (shared, audio) = instance.parts_mut();
+        shared.set_value(PARAM_OFFSET, -20.0);
+        audio.apply_derived_state(shared);
+        assert_eq!(audio.engine.offset_cycles, 0.0);
+    }
+
+    /// The Offset param is a percentage of the cycle in the engine, and
+    /// it moves a flat-then-low curve's low part later.
+    #[test]
+    fn offset_param_reaches_the_engine() {
+        let mut instance = new_instance(std::ptr::null());
+        let (shared, audio) = instance.parts_mut();
+        shared.set_value(PARAM_MIX, 30.0);
+        shared.set_value(PARAM_SHAPE_POINTS, 3.0);
+        for (slot, level) in [(0, 100.0), (1, 0.0), (2, 100.0)] {
+            shared.set_value(shape_param_id(slot, ShapeField::Level), level);
+            shared.set_value(shape_param_id(slot, ShapeField::Tension), 0.0);
+        }
+        shared.set_value(shape_param_id(1, ShapeField::Time), 0.5);
+        shared.set_value(PARAM_OFFSET, 25.0);
+        audio.apply_derived_state(shared);
+        assert_eq!(audio.engine.offset_cycles, 0.25);
+        // The dip, at 0.5 on the stored curve, now sits at 0.75.
+        assert!((audio.engine.reduction_db_at_phase(0.75) + 30.0).abs() < 1e-3);
+        assert!((audio.engine.reduction_db_at_phase(0.5) + 15.0).abs() < 1e-3);
     }
 
     /// Every param survives `clap.state` through the real C ABI.

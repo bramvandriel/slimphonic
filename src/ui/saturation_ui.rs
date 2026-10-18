@@ -275,6 +275,7 @@ fn draw_custom_curve(
         snap: None,
         min_time_gap: MIN_POINT_GAP,
         linked_end_values: false,
+        wrap_period: None,
         // Ids are slots, `0..len`.
         new_point_id: curve.read().len() as u64,
     };

@@ -430,6 +430,7 @@ fn handle_point_and_curve_interaction(
         snap,
         min_time_gap: 0.01,
         linked_end_values: false,
+        wrap_period: None,
         new_point_id: clip.next_point_id,
     };
     let history = &mut clip.history;
@@ -489,6 +490,12 @@ pub(crate) struct CurveEditRules {
     /// Dragging either end point moves the other end's value with it: a
     /// repeating cycle whose ends differ would jump at every wrap.
     pub(crate) linked_end_values: bool,
+    /// The curve is a cycle drawn shifted and wrapped across the grid's
+    /// edges (so `time_to_x` is not monotone) and `x_to_time` returns
+    /// the time modulo this period: a dragged point takes the time's
+    /// image closest to the room between its neighbors, so crossing the
+    /// seam never makes it jump to the far neighbor.
+    pub(crate) wrap_period: Option<f32>,
     /// The id a point added this frame gets.
     pub(crate) new_point_id: u64,
 }
@@ -630,7 +637,15 @@ fn edit_curve_points_with(
     if let Some(point_id) = grabbed_point {
         if response.dragged_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
-                let time = snap_time((mapping.x_to_time)(pos.x), rules.snap);
+                let mut time = snap_time((mapping.x_to_time)(pos.x), rules.snap);
+                if let (Some(period), Some(index)) = (rules.wrap_period, index_of(points, point_id))
+                {
+                    let lo = index.checked_sub(1).map_or(0.0, |i| points[i].time_beats);
+                    let hi = points
+                        .get(index + 1)
+                        .map_or(f32::INFINITY, |p| p.time_beats);
+                    time = nearest_period_image(time, lo, hi, period);
+                }
                 let value = snap_value((mapping.y_to_value)(pos.y), rules.snap.is_some());
                 let pin_last = rules.end_times == EndPointTimes::Pinned;
                 move_curve_point(points, point_id, time, value, rules.min_time_gap, pin_last);
@@ -654,11 +669,12 @@ fn edit_curve_points_with(
     let left_id: u64 = ui
         .memory(|m| m.data.get_temp(segment_key))
         .unwrap_or_else(|| {
-            let seg = points.windows(2).find(|w| {
-                let x0 = time_to_x(w[0].time_beats);
-                let x1 = time_to_x(w[1].time_beats);
-                press_pos.x >= x0 && press_pos.x <= x1
-            });
+            // By time, not x: a wrapped cycle's segment can run across
+            // the grid's edge.
+            let press_time = (mapping.x_to_time)(press_pos.x);
+            let seg = points
+                .windows(2)
+                .find(|w| press_time >= w[0].time_beats && press_time <= w[1].time_beats);
             let resolved = seg.map(|w| w[0].id).unwrap_or(first_id);
             ui.memory_mut(|m| m.data.insert_temp(segment_key, resolved));
             resolved
@@ -674,6 +690,16 @@ fn edit_curve_points_with(
         return index_of(points, left_id).map(|index| CurveEdit::Bent { index });
     }
     None
+}
+
+/// `time` or its image one period earlier or later, whichever lies
+/// closest to `lo..=hi`.
+fn nearest_period_image(time: f32, lo: f32, hi: f32, period: f32) -> f32 {
+    let gap = |t: f32| (lo - t).max(t - hi).max(0.0);
+    [time, time - period, time + period]
+        .into_iter()
+        .min_by(|a, b| gap(*a).total_cmp(&gap(*b)))
+        .unwrap_or(time)
 }
 
 /// What a click on a curve grid landed on, for `list_click`'s
@@ -761,6 +787,11 @@ pub(crate) fn curve_distance(
     for w in points.windows(2) {
         let pts = segment_screen_points(&w[0], &w[1], beat_to_x, value_to_y);
         for pair in pts.windows(2) {
+            // A step back in x is a cycle wrapping across the grid's
+            // edge, not a line to hit.
+            if pair[1].x < pair[0].x {
+                continue;
+            }
             best = best.min(distance_point_to_segment(pos, pair[0], pair[1]));
         }
     }

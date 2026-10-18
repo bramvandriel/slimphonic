@@ -3,8 +3,8 @@
 //! cycle view (the level curve over one Rate period of audio, drawn from
 //! the left edge each cycle, and edited in place with the automation
 //! clip editor's own gestures, over the main window's grid with its own
-//! Snap toggle) and the shared gain-reduction meter.
-//! Bottom row: Trigger, Rate, Output, Grid.
+//! Snap toggle).
+//! Bottom row: Trigger, Rate, Timing, Output.
 
 use std::sync::Arc;
 
@@ -14,9 +14,7 @@ use crate::effects::find_control as find;
 use crate::plugin_readouts::EnvelopeReading;
 use wummsgeber_core::{ShapePreset, MAX_SHAPE_POINTS, MIN_SHAPE_POINTS, PRESETS};
 
-use super::automation_ui::{
-    paint_curve, segment_screen_points, CurveEditRules, CurveMapping, EndPointTimes,
-};
+use super::automation_ui::{segment_screen_points, CurveEditRules, CurveMapping, EndPointTimes};
 use super::panel_probe::{
     measure_once, probe_controls_from, probe_effect_slot, probe_frame, MEASURED_SIZE_SAFETY_MARGIN,
 };
@@ -26,8 +24,8 @@ use super::widgets::{
     control_pill_row, control_pills, pill_button_look, PillLook, PillSpec, PANEL_ROW_GAP,
 };
 use super::widgets::{
-    edit_param_curve, gain_reduction_meter, knob_control_ui, pill_width_for, titled_pane,
-    waveform_peaks_ui, KnobFormat, KnobSize, ParamCurve, PILL_HEIGHT, PILL_SPACING,
+    edit_param_curve, knob_control_ui, pill_width_for, titled_pane, waveform_peaks_ui, KnobFormat,
+    KnobSize, ParamCurve, PILL_HEIGHT, PILL_SPACING,
 };
 use crate::automation::AutomationPoint;
 use crate::span_edit::SnapGrid;
@@ -37,7 +35,6 @@ use crate::{effects, name_color, parameters, theme};
 /// Taller than the controls row's panes, so the curve's points have room
 /// to be placed precisely.
 const CYCLE_VIEW_HEIGHT: f32 = 160.0;
-const METER_SIZE: egui::Vec2 = egui::vec2(28.0, CYCLE_VIEW_HEIGHT);
 /// The top rows' least width: the controls row's width back when the
 /// Shape pane held four knobs (509 px measured), so the curve editor
 /// keeps that room now the controls row is narrower.
@@ -50,6 +47,15 @@ const PLOT_INSET: f32 = 6.0;
 const MIN_POINT_GAP: f32 = 0.005;
 const SHAPE_HINT: &str = "Drag a point · double-click the line to add · right-click to remove · \
                           drag the line to bend · hold Alt to place freely while Snap is on";
+const OFFSET_HINT: &str = "Offset: plays the curve, and moves the grid under it, later by \
+                           this part of the cycle";
+const OFFSET_FORMAT: KnobFormat = KnobFormat::Raw {
+    decimals: 1,
+    suffix: "%",
+};
+/// The Snap pill is narrower than its label's usual pill room: the Offset
+/// knob shares the row.
+const SNAP_PILL_WIDTH: f32 = 36.0;
 const SNAP_HINT: &str = "Snap points to the grid: the Tracks pane's grid over the cycle in Sync \
                          mode, sixteenths of the cycle in Audio mode (hold Alt to place freely)";
 /// Audio mode's cycle starts on a hit, not on the song's grid, so its grid
@@ -98,13 +104,14 @@ pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
     grid: SnapGrid,
+    tempo_bpm: f32,
 ) -> egui::Vec2 {
     let c = &slot.controls;
     let salt = Arc::as_ptr(slot) as usize;
     ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
 
     // The preset strip and the cycle view span the controls row below
-    // them (the cycle view less the meter).
+    // them.
     let top_width = controls_row_width().max(MIN_TOP_ROW_WIDTH);
     let (strip, _) = ui.allocate_exact_size(
         egui::vec2(top_width, PRESET_STRIP_HEIGHT),
@@ -113,18 +120,16 @@ pub(crate) fn draw_panel(
     if let Some(shape) = shape_controls(c) {
         draw_preset_strip(ui, strip, &shape, salt);
     }
-    let cycle_width = top_width - METER_SIZE.x - PANEL_ROW_GAP;
     let cycle_grid = CycleGrid::for_controls(c, grid);
     let top = ui
         .horizontal(|ui| {
-            draw_cycle_view(ui, c, slot, salt, cycle_width, cycle_grid);
-            draw_meter(ui, c, slot, salt);
+            draw_cycle_view(ui, c, slot, salt, top_width, cycle_grid);
         })
         .response
         .rect;
     let bottom = ui
         .horizontal(|ui| {
-            draw_controls_row(ui, c, salt);
+            draw_controls_row(ui, c, salt, cycle_ms(c, tempo_bpm));
         })
         .response
         .rect;
@@ -137,6 +142,7 @@ fn draw_controls_row(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
     salt: usize,
+    cycle_ms: Option<f32>,
 ) -> [egui::Rect; 4] {
     let layout = pane_layout();
     let fixed = |i: usize| PaneSize {
@@ -146,8 +152,8 @@ fn draw_controls_row(
     [
         draw_trigger_pane(ui, c, salt, fixed(0)),
         draw_rate_pane(ui, c, fixed(1)),
-        draw_output_pane(ui, c, salt, fixed(2)),
-        draw_grid_pane(ui, salt, fixed(3)),
+        draw_timing_pane(ui, c, salt, cycle_ms, fixed(2)),
+        draw_output_pane(ui, c, salt, fixed(3)),
     ]
 }
 
@@ -181,8 +187,8 @@ fn pane_layout() -> &'static PaneLayout {
                 [
                     draw_trigger_pane(ui, &controls, 0, natural),
                     draw_rate_pane(ui, &controls, natural),
+                    draw_timing_pane(ui, &controls, 0, None, natural),
                     draw_output_pane(ui, &controls, 0, natural),
-                    draw_grid_pane(ui, 0, natural),
                 ]
             })
             .inner
@@ -204,7 +210,7 @@ fn controls_row_width() -> f32 {
         let controls = probe_controls();
         ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
         ui.horizontal(|ui| {
-            draw_controls_row(ui, &controls, 0);
+            draw_controls_row(ui, &controls, 0, None);
         })
         .response
         .rect
@@ -356,8 +362,14 @@ fn draw_cycle_view(
         .rect_filled(rect, 2.0, visuals.extreme_bg_color);
     let plot = rect.shrink(PLOT_INSET);
     let grid_visuals = cycle_grid_visuals();
+    let offset = curve_offset(c);
     for (phase, kind) in grid.lines() {
-        let x = plot.left() + phase * plot.width();
+        // The grid rides with the curve; with a shift, the cycle's two
+        // edge lines meet at one place.
+        if offset != 0.0 && phase >= 1.0 {
+            continue;
+        }
+        let x = plot.left() + shifted_phase(phase, offset) * plot.width();
         paint_grid_line(ui.painter(), x, rect.y_range(), kind, &grid_visuals);
     }
 
@@ -393,13 +405,48 @@ fn draw_cycle_view(
     }
 
     if let Some(shape) = shape_controls(c) {
-        draw_shape_editor(ui, rect, &shape, salt, grid);
+        draw_shape_editor(ui, rect, &shape, salt, grid, offset);
     }
     ui.painter().rect_stroke(
         rect,
         2.0,
         egui::Stroke::new(1.0_f32, visuals.widgets.noninteractive.bg_stroke.color),
     );
+}
+
+/// The curve's delay as a fraction of the cycle: the Offset param.
+fn curve_offset(c: &[effects::EffectControl]) -> f32 {
+    let offset = find(c, "Offset").map_or(0.0, |o| o.value.get() / 100.0);
+    if offset.is_finite() {
+        offset.clamp(0.0, 0.5)
+    } else {
+        0.0
+    }
+}
+
+/// Where the cycle's phase `t` shows on the canvas, as a fraction of its
+/// width: `offset` later, wrapping around the edges. A zero offset keeps
+/// `0` and `1` on their own edges.
+fn shifted_phase(t: f32, offset: f32) -> f32 {
+    let shown = t + offset;
+    if shown > 1.0 {
+        shown - 1.0
+    } else if shown < 0.0 {
+        shown + 1.0
+    } else {
+        shown
+    }
+}
+
+/// The cycle phase shown at `canvas` (a fraction of the canvas width),
+/// the inverse of `shifted_phase`.
+fn unshifted_phase(canvas: f32, offset: f32) -> f32 {
+    let canvas = canvas.clamp(0.0, 1.0);
+    if offset == 0.0 {
+        canvas
+    } else {
+        (canvas - offset).rem_euclid(1.0)
+    }
 }
 
 /// The plugin's shape params: "Shape Points" plus one Time/Level/Tension
@@ -430,10 +477,11 @@ fn draw_shape_editor(
     shape: &ShapeControls,
     salt: usize,
     grid: CycleGrid,
+    offset: f32,
 ) {
     let plot = rect.shrink(PLOT_INSET);
-    let time_to_x = |t: f32| plot.left() + t * plot.width();
-    let x_to_time = |x: f32| ((x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
+    let time_to_x = |t: f32| plot.left() + shifted_phase(t, offset) * plot.width();
+    let x_to_time = |x: f32| unshifted_phase((x - plot.left()) / plot.width().max(1.0), offset);
     let value_to_y = |v: f32| plot.bottom() - v / 100.0 * plot.height();
     let y_to_value =
         |y: f32| ((plot.bottom() - y) / plot.height().max(1.0) * 100.0).clamp(0.0, 100.0);
@@ -451,13 +499,82 @@ fn draw_shape_editor(
             .then(|| grid.snap_grid()),
         min_time_gap: MIN_POINT_GAP,
         linked_end_values: true,
+        wrap_period: (offset != 0.0).then_some(1.0),
         // Ids are slots, `0..len`.
         new_point_id: shape.read().len() as u64,
     };
     let id = egui::Id::new((salt, "shape_editor"));
     let (response, points) = edit_param_curve(ui, id, rect, shape, &mapping, &rules);
-    paint_curve(ui.painter(), &points, &time_to_x, &value_to_y);
+    paint_wrapped_curve(ui.painter(), plot, &points, offset, &value_to_y);
     response.on_hover_text(SHAPE_HINT);
+}
+
+/// `line` (x never decreasing) cut to `lo..=hi`, with points exactly on
+/// the cut; `None` when none of it is inside.
+fn clip_line_to_x(line: &[egui::Pos2], lo: f32, hi: f32) -> Option<Vec<egui::Pos2>> {
+    let mut out: Vec<egui::Pos2> = Vec::new();
+    for pair in line.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if b.x < lo || a.x > hi {
+            continue;
+        }
+        let span = b.x - a.x;
+        let at = |f: f32| a + (b - a) * f;
+        let (from, to) = if span > 0.0 {
+            (
+                at(((lo - a.x) / span).max(0.0)),
+                at(((hi - a.x) / span).min(1.0)),
+            )
+        } else {
+            (a, b)
+        };
+        if out.last() != Some(&from) {
+            out.push(from);
+        }
+        out.push(to);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The shape drawn `offset` of a cycle later in `plot`, the part pushed
+/// past one edge continuing from the other, so the line runs on across
+/// an edge with no point there. The points are drawn whole at their
+/// wrapped place.
+fn paint_wrapped_curve(
+    painter: &egui::Painter,
+    plot: egui::Rect,
+    points: &[AutomationPoint],
+    offset: f32,
+    value_to_y: &impl Fn(f32) -> f32,
+) {
+    let color = crate::theme::palette().waveform_selected;
+    let width = plot.width();
+    let unwrapped_x = |t: f32| plot.left() + (t + offset) * width;
+    for pair in points.windows(2) {
+        let line = segment_screen_points(&pair[0], &pair[1], &unwrapped_x, value_to_y);
+        for turn in [-1.0, 0.0, 1.0] {
+            let moved: Vec<egui::Pos2> = line
+                .iter()
+                .map(|p| egui::pos2(p.x + turn * width, p.y))
+                .collect();
+            if let Some(visible) = clip_line_to_x(&moved, plot.left(), plot.right()) {
+                painter.add(egui::Shape::line(
+                    visible,
+                    egui::Stroke::new(2.0_f32, color),
+                ));
+            }
+        }
+    }
+    for point in points {
+        let x = plot.left() + shifted_phase(point.time_beats, offset) * width;
+        let center = egui::pos2(x, value_to_y(point.value));
+        painter.circle_filled(center, 4.0, color);
+        painter.circle_stroke(
+            center,
+            4.0,
+            egui::Stroke::new(1.0_f32, egui::Color32::WHITE),
+        );
+    }
 }
 
 /// One cycle's min/max waveform per pixel column, for input (`pre`),
@@ -554,27 +671,6 @@ impl CycleWaveform {
         }
         self.last_stamp = self.last_stamp.max(placeable);
     }
-}
-
-fn draw_meter(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    slot: &Arc<effects::EffectSlot>,
-    salt: usize,
-) {
-    let mix = find(c, "Mix")
-        .map(|m| m.value.get())
-        .unwrap_or(wummsgeber_core::DEFAULT_MIX_DB);
-    let dt = ui.input(|i| i.stable_dt);
-    let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
-    gain_reduction_meter(
-        ui,
-        egui::Id::new((salt, "meter")),
-        METER_SIZE,
-        reduction_db,
-        mix.abs().max(1.0),
-        dt,
-    );
 }
 
 /// Sync or Audio, plus the one detector setting worth exposing: how loud
@@ -680,18 +776,54 @@ fn draw_output_pane(
     .0
 }
 
-/// The cycle view's own Snap toggle: lit while on (off by default). Its
-/// state is the panel's, not the plugin's: nothing plays differently.
-fn draw_grid_pane(ui: &mut egui::Ui, salt: usize, size: PaneSize) -> egui::Rect {
-    titled_pane(ui, "Grid", size.min_height, size.width, |ui| {
-        let on = snap_enabled(ui.ctx(), salt);
-        let width = pill_width_for(ui, &["Snap"]);
-        if pill_button_look(ui, "Snap", on, width, PillLook::Accent)
-            .on_hover_text(SNAP_HINT)
-            .clicked()
-        {
-            set_snap_enabled(ui.ctx(), salt, !on);
-        }
+/// The cycle's length in ms at `tempo_bpm`, if the tempo is known.
+fn cycle_ms(c: &[effects::EffectControl], tempo_bpm: f32) -> Option<f32> {
+    let rate = find(c, "Rate").map_or(2.0, |r| r.value.get());
+    let beats = wummsgeber_core::cycle_beats_for_rate_index(rate.round().max(0.0) as u32);
+    (tempo_bpm.is_finite() && tempo_bpm > 0.0).then(|| beats * 60_000.0 / tempo_bpm)
+}
+
+/// The Offset knob's hover: what it does, then its value as a percentage
+/// and, when the tempo is known, in ms.
+fn offset_hover(percent: f32, cycle_ms: Option<f32>) -> String {
+    let value = match cycle_ms {
+        Some(ms) => format!("{percent:.1} % · {:.0} ms", percent / 100.0 * ms),
+        None => format!("{percent:.1} %"),
+    };
+    format!("{OFFSET_HINT}\n{value}")
+}
+
+/// The curve's Offset knob (unlabelled; its value shows on hover and
+/// drag) and the cycle view's own Snap toggle: lit while on (off by
+/// default). Snap's state is the panel's, not the plugin's: nothing
+/// plays differently.
+fn draw_timing_pane(
+    ui: &mut egui::Ui,
+    c: &[effects::EffectControl],
+    salt: usize,
+    cycle_ms: Option<f32>,
+    size: PaneSize,
+) -> egui::Rect {
+    titled_pane(ui, "Timing", size.min_height, size.width, |ui| {
+        ui.horizontal(|ui| {
+            if let Some(ctrl) = find(c, "Offset") {
+                knob_control_ui(
+                    ui,
+                    egui::Id::new((salt, "offset")),
+                    ctrl,
+                    KnobSize::M,
+                    OFFSET_FORMAT,
+                )
+                .on_hover_text(offset_hover(ctrl.value.get(), cycle_ms));
+            }
+            let on = snap_enabled(ui.ctx(), salt);
+            if pill_button_look(ui, "Snap", on, SNAP_PILL_WIDTH, PillLook::Accent)
+                .on_hover_text(SNAP_HINT)
+                .clicked()
+            {
+                set_snap_enabled(ui.ctx(), salt, !on);
+            }
+        });
     })
     .0
 }
@@ -769,7 +901,7 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     measure_once(&MEASURED, |ui| {
         let slot = probe_effect_slot("Wummsgeber", probe_controls());
         let grid = SnapGrid::new(4, TimeSignature::COMMON);
-        draw_panel(ui, &slot, grid) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+        draw_panel(ui, &slot, grid, 120.0) + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
     })
 }
 
@@ -793,6 +925,7 @@ fn probe_controls() -> Vec<effects::EffectControl> {
             200.0,
             wummsgeber_core::DEFAULT_RETRIGGER_GUARD_MS,
         ),
+        ("Offset", 0.0, 50.0, 0.0),
         (
             "Shape Points",
             MIN_SHAPE_POINTS as f32,
@@ -988,7 +1121,7 @@ mod pane_layout_tests {
     }
 
     fn row(controls: &[effects::EffectControl]) -> [egui::Rect; 4] {
-        headless(|ui| draw_controls_row(ui, controls, 0))
+        headless(|ui| draw_controls_row(ui, controls, 0, None))
     }
 
     #[test]
@@ -1023,7 +1156,7 @@ mod pane_layout_tests {
     fn every_pane_fits_its_title() {
         let rects = row(&probe_controls());
         let title_widths = headless(|ui| {
-            ["Trigger", "Rate", "Output", "Grid"].map(|title| {
+            ["Trigger", "Rate", "Timing", "Output"].map(|title| {
                 ui.painter()
                     .layout_no_wrap(
                         title.to_uppercase(),
@@ -1038,6 +1171,43 @@ mod pane_layout_tests {
         for (rect, title) in rects.iter().zip(title_widths) {
             assert!(rect.width() >= title + margins, "{rect:?} vs title {title}");
         }
+    }
+
+    /// The bottom row reads Trigger, Rate, Timing, Output, left to right.
+    #[test]
+    fn the_panes_read_trigger_rate_timing_output() {
+        let ctx = crate::fonts::context();
+        let controls = probe_controls();
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| draw_controls_row(ui, &controls, 0, None));
+            });
+        });
+        let mut titles: Vec<(f32, String)> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.pos.x, t.galley.text().to_string())),
+                _ => None,
+            })
+            .filter(|(_, text)| {
+                ["TRIGGER", "RATE", "TIMING", "OUTPUT", "GRID"]
+                    .contains(&text.to_uppercase().as_str())
+            })
+            .collect();
+        titles.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let names: Vec<String> = titles.into_iter().map(|t| t.1.to_uppercase()).collect();
+        assert_eq!(names, ["TRIGGER", "RATE", "TIMING", "OUTPUT"]);
+    }
+
+    /// With no meter beside it, the cycle view takes the panel's whole
+    /// width, and the panel is as wide as its rows.
+    #[test]
+    fn the_panel_is_as_wide_as_its_rows_with_no_meter() {
+        let slot = probe_effect_slot("Wummsgeber", probe_controls());
+        let size =
+            probe_frame(|ui| draw_panel(ui, &slot, SnapGrid::new(4, TimeSignature::COMMON), 120.0));
+        assert_eq!(size.x, controls_row_width().max(MIN_TOP_ROW_WIDTH));
     }
 
     /// Every preset's name fits under its thumbnail.
@@ -1079,7 +1249,7 @@ mod pane_layout_tests {
     fn every_heading_rule_fits_inside_its_pane() {
         let slot = probe_effect_slot("Wummsgeber", probe_controls());
         let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
-            draw_panel(ui, &slot, SnapGrid::new(4, TimeSignature::COMMON));
+            draw_panel(ui, &slot, SnapGrid::new(4, TimeSignature::COMMON), 120.0);
         });
         assert_eq!(rules, 4);
     }
@@ -1126,7 +1296,12 @@ mod shape_editor_tests {
         modifiers: egui::Modifiers,
         /// What each frame draws: the shape editor at `RECT`, or the
         /// preset strip at `STRIP`.
-        view: fn(&mut egui::Ui, &ShapeControls),
+        view: fn(&mut egui::Ui, &ShapeControls, f32),
+        /// The curve's offset, a fraction of the cycle, as the Offset
+        /// param says it.
+        offset: f32,
+        /// What the last frame painted.
+        shapes: Vec<egui::epaint::ClippedShape>,
     }
 
     impl Harness {
@@ -1136,13 +1311,17 @@ mod shape_editor_tests {
                 controls: probe_controls(),
                 time: 0.0,
                 modifiers: egui::Modifiers::NONE,
-                view: |ui, shape| draw_shape_editor(ui, RECT, shape, 0, QUARTER_CYCLE),
+                view: |ui, shape, offset| {
+                    draw_shape_editor(ui, RECT, shape, 0, QUARTER_CYCLE, offset)
+                },
+                offset: 0.0,
+                shapes: Vec::new(),
             }
         }
 
         fn presets() -> Self {
             Self {
-                view: |ui, shape| draw_preset_strip(ui, STRIP, shape, 0),
+                view: |ui, shape, _| draw_preset_strip(ui, STRIP, shape, 0),
                 ..Self::new()
             }
         }
@@ -1178,13 +1357,14 @@ mod shape_editor_tests {
                     ..Default::default()
                 };
                 let controls = &self.controls;
-                let view = self.view;
-                let _ = self.ctx.run(input, |ctx| {
+                let (view, offset) = (self.view, self.offset);
+                let out = self.ctx.run(input, |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let shape = shape_controls(controls).unwrap();
-                        view(ui, &shape);
+                        view(ui, &shape, offset);
                     });
                 });
+                self.shapes = out.shapes;
             }
         }
 
@@ -1266,7 +1446,7 @@ mod shape_editor_tests {
         }
     }
 
-    /// The Grid pane's Snap pill flips the panel's Snap state.
+    /// The Timing pane's Snap pill flips the panel's Snap state.
     #[test]
     fn the_snap_pill_toggles_snap() {
         let ctx = crate::fonts::context();
@@ -1278,7 +1458,7 @@ mod shape_editor_tests {
             };
             let out = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    draw_grid_pane(ui, 7, PaneSize::default());
+                    draw_timing_pane(ui, &probe_controls(), 7, None, PaneSize::default());
                 });
             });
             out.shapes
@@ -1300,6 +1480,130 @@ mod shape_editor_tests {
         frame(vec![press(egui::PointerButton::Primary, false, at)]);
         assert!(snap_enabled(&ctx, 7));
         assert!(!snap_enabled(&ctx, 8), "per slot");
+    }
+
+    /// The editor and the grid at `offset` of a cycle.
+    fn shifted(offset: f32) -> Harness {
+        Harness {
+            offset,
+            ..Harness::new()
+        }
+    }
+
+    /// The x of every point of every line the last frame painted.
+    fn painted_xs(h: &Harness) -> Vec<f32> {
+        h.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Path(path) => Some(path.points.iter().map(|p| p.x)),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    /// With a shift, the curve runs on across the canvas edge: it has line
+    /// points exactly on both edges though no stored point sits there.
+    #[test]
+    fn a_shifted_curve_is_drawn_across_both_edges() {
+        let mut h = shifted(0.3);
+        h.frames(vec![]);
+        let plot = RECT.shrink(PLOT_INSET);
+        let xs = painted_xs(&h);
+        let (lo, hi) = xs
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        assert!((lo - plot.left()).abs() < 1e-3, "left edge {lo}");
+        assert!((hi - plot.right()).abs() < 1e-3, "right edge {hi}");
+        // No stored point sits on a canvas edge.
+        for p in h.points().iter().skip(1).take(4) {
+            let shown = shifted_phase(p.0, 0.3);
+            assert!(shown > 0.0 && shown < 1.0, "{shown}");
+        }
+    }
+
+    /// The grid lines ride with the curve: each moves by the offset and
+    /// wraps, the two edge lines meeting at the shift.
+    #[test]
+    fn the_grid_lines_move_by_the_offset() {
+        let shown: Vec<f32> = QUARTER_CYCLE
+            .lines()
+            .map(|(phase, _)| shifted_phase(phase, 0.1))
+            .collect();
+        let expected = [0.1, 0.35, 0.6, 0.85, 0.1];
+        assert_eq!(shown.len(), expected.len());
+        for (a, b) in shown.iter().zip(expected) {
+            assert!((a - b).abs() < 1e-5, "{shown:?}");
+        }
+        let unshifted: Vec<f32> = QUARTER_CYCLE
+            .lines()
+            .map(|(phase, _)| shifted_phase(phase, 0.0))
+            .collect();
+        assert_eq!(unshifted, [0.0, 0.25, 0.5, 0.75, 1.0]);
+    }
+
+    /// With Snap on, a point dropped near a drawn (shifted) grid line is
+    /// stored at that line less the offset, and draws on the line.
+    #[test]
+    fn a_snapped_point_lands_on_a_drawn_grid_line_and_is_stored_unshifted() {
+        let mut h = shifted(0.1);
+        set_snap_enabled(&h.ctx, 0, true);
+        // Classic's third point, stored at 0.21, shown at 0.31.
+        h.drag(pos_of(0.31, 72.0), pos_of(0.37, 50.0));
+        let (time, level, _) = h.points()[2];
+        assert_near(time, 0.25, "stored time: the line at 0.35 less the offset");
+        assert_eq!(level, 50.0);
+        let plot = RECT.shrink(PLOT_INSET);
+        let x = plot.left() + shifted_phase(time, 0.1) * plot.width();
+        assert!((x - pos_of(0.35, 50.0).x).abs() < 0.5);
+    }
+
+    /// A double-click on the line where it has wrapped over the edge adds
+    /// a point stored at the screen phase less the offset.
+    #[test]
+    fn a_point_can_be_created_on_the_wrapped_part_near_the_edge() {
+        for (screen, stored) in [(0.02, 0.72), (0.98, 0.68)] {
+            let mut h = shifted(0.3);
+            // The flat top, stored 0.40..0.96, shows from 0.70 over the edge
+            // to 0.26.
+            h.click(pos_of(screen, 100.0), egui::PointerButton::Primary, 2);
+            let points = h.points();
+            assert_eq!(points.len(), 7, "at {screen}: {points:?}");
+            assert_near(points[4].0, stored, "stored time");
+            assert_near(points[4].1, 100.0, "level");
+        }
+    }
+
+    /// Dragging a point past the canvas edge stops at it: the pointer is
+    /// held inside the canvas, and the point never leaves its stored
+    /// neighbors, so the stored order never changes.
+    #[test]
+    fn a_point_dragged_over_the_canvas_edge_stays_between_its_neighbours() {
+        let mut h = shifted(0.3);
+        // Stored 0.21 shows at 0.51; drag far past the right edge.
+        h.drag(pos_of(0.51, 72.0), pos_of(1.5, 72.0));
+        let times: Vec<f32> = h.points().iter().map(|p| p.0).collect();
+        assert_eq!(times.len(), 6);
+        assert!(times.windows(2).all(|w| w[0] < w[1]), "{times:?}");
+        assert_near(times[2], 0.395, "held against the next neighbour");
+        // And over the seam (the cycle's start, shown at 0.3): the point
+        // does not jump to the far neighbour.
+        let mut h = shifted(0.3);
+        h.drag(pos_of(0.51, 72.0), pos_of(0.29, 72.0));
+        let times: Vec<f32> = h.points().iter().map(|p| p.0).collect();
+        assert!(times[2] > 0.06 && times[2] < 0.40, "{times:?}");
+        assert!(times[2] < 0.1, "held at the near neighbour: {times:?}");
+    }
+
+    /// The Offset knob reads its percentage, and the milliseconds when the
+    /// tempo is known.
+    #[test]
+    fn the_offset_hover_shows_percent_and_milliseconds() {
+        let ms = cycle_ms(&probe_controls(), 120.0).unwrap();
+        assert_eq!(ms, 500.0, "1/4 at 120 bpm");
+        assert!(offset_hover(12.5, Some(ms)).ends_with("12.5 % · 62 ms"));
+        assert!(offset_hover(12.5, None).ends_with("12.5 %"));
+        assert_eq!(cycle_ms(&probe_controls(), 0.0), None);
     }
 
     #[test]

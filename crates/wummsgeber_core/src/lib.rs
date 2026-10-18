@@ -339,6 +339,9 @@ pub struct WummsgeberEngine {
     /// The "Mix": how many dB a level of `0` ducks by, a positive amount
     /// (`12.0` ducks to -12 dB); `100` is always unity.
     pub mix_db: f32,
+    /// The curve's delay as a fraction of the cycle (`0.0..=0.5`): the
+    /// whole curve plays that much later, in both trigger modes.
+    pub offset_cycles: f32,
     /// A virtual song position (beats) kept advancing while stopped; see
     /// `advance_free_running`.
     free_song_pos_beats: f64,
@@ -370,6 +373,7 @@ impl WummsgeberEngine {
             points,
             point_count,
             mix_db: DEFAULT_MIX_DB,
+            offset_cycles: 0.0,
             free_song_pos_beats: 0.0,
             trigger: TransientTrigger::new(),
             audio_triggered_elapsed_beats: f64::MAX / 2.0, // starts "long since recovered"
@@ -388,8 +392,12 @@ impl WummsgeberEngine {
 
     /// The phase since the last transient, clamped to `1.0`.
     pub fn audio_triggered_phase(&self) -> f32 {
-        let cycle = self.cycle_beats.max(0.001) as f64;
-        (self.audio_triggered_elapsed_beats / cycle).min(1.0) as f32
+        self.audio_triggered_elapsed_cycles().min(1.0) as f32
+    }
+
+    /// Cycles since the last transient, not clamped.
+    fn audio_triggered_elapsed_cycles(&self) -> f64 {
+        self.audio_triggered_elapsed_beats / self.cycle_beats.max(0.001) as f64
     }
 
     /// Advances the audio-triggered clock by one sample's beats; call
@@ -406,10 +414,14 @@ impl WummsgeberEngine {
     /// duck that recovers to unity passes the signal untouched between
     /// hits, and a curve that ends low (Decay) keeps trimming until the
     /// next one.
+    ///
+    /// The offset delays the cycle: until it has passed, the level is the
+    /// held end level.
     pub fn audio_triggered_reduction_db(&self) -> f32 {
         let points = self.points();
         let body = &points[..points.len() - 1];
-        let level = curve::evaluate_curve(body, self.audio_triggered_phase())
+        let phase = (self.audio_triggered_elapsed_cycles() - self.offset_cycles as f64).min(1.0);
+        let level = curve::evaluate_curve(body, if phase < 0.0 { 1.0 } else { phase as f32 })
             .unwrap_or(100.0)
             .clamp(0.0, 100.0);
         -(1.0 - level / 100.0) * self.mix_db.max(0.0)
@@ -446,6 +458,16 @@ impl WummsgeberEngine {
         (song_pos_beats.rem_euclid(cycle) / cycle) as f32
     }
 
+    /// Where on the stored curve the cycle's `phase` reads: the curve
+    /// sits `offset_cycles` later, wrapping around the cycle's ends.
+    fn curve_phase(&self, phase: f32) -> f32 {
+        if self.offset_cycles == 0.0 {
+            phase
+        } else {
+            (phase - self.offset_cycles).rem_euclid(1.0)
+        }
+    }
+
     /// The linear gain at `phase`: the reduction as a factor.
     pub fn gain_linear_at_phase(&self, phase: f32) -> f32 {
         10f32.powf(self.reduction_db_at_phase(phase) / 20.0)
@@ -455,7 +477,7 @@ impl WummsgeberEngine {
     /// meter should show. A level of `100` is no reduction, `0` the full
     /// `-mix_db`.
     pub fn reduction_db_at_phase(&self, phase: f32) -> f32 {
-        -(1.0 - self.level_at_phase(phase) / 100.0) * self.mix_db.max(0.0)
+        -(1.0 - self.level_at_phase(self.curve_phase(phase)) / 100.0) * self.mix_db.max(0.0)
     }
 
     /// Convenience: `gain_linear_at_phase(phase_at(song_pos_beats))`.
@@ -867,5 +889,66 @@ mod tests {
     #[test]
     fn a_kick_tail_rippling_around_the_threshold_does_not_retrigger() {
         assert_eq!(triggers_for_four_kicks(3.0, 0.0), 4);
+    }
+
+    fn classic_engine(offset_cycles: f32) -> WummsgeberEngine {
+        let mut engine = WummsgeberEngine::new();
+        engine.cycle_beats = 1.0;
+        engine.mix_db = 24.0;
+        engine.offset_cycles = offset_cycles;
+        engine
+    }
+
+    /// Sync: an offset of x plays the whole curve x of a cycle later,
+    /// wrapping at the ends; an offset of 0 is the curve untouched.
+    #[test]
+    fn sync_offset_moves_the_curve_later_by_that_fraction_of_a_cycle() {
+        let plain = classic_engine(0.0);
+        let shifted = classic_engine(0.3);
+        for i in 0..200 {
+            let phase = i as f32 / 200.0;
+            let later = (phase + 0.3).rem_euclid(1.0);
+            assert!(
+                (shifted.reduction_db_at_phase(later) - plain.reduction_db_at_phase(phase)).abs()
+                    < 1e-3,
+                "phase {phase}"
+            );
+        }
+        for i in 0..=100 {
+            let phase = i as f32 / 100.0;
+            let untouched = -(1.0 - plain.level_at_phase(phase) / 100.0) * plain.mix_db;
+            assert_eq!(
+                plain.reduction_db_at_phase(phase).to_bits(),
+                untouched.to_bits()
+            );
+        }
+    }
+
+    /// Audio: a positive offset delays the hit's curve by that much and
+    /// holds the end level until then; a negative one reads as zero.
+    #[test]
+    fn audio_offset_delays_the_triggered_curve_and_a_negative_one_reads_as_zero() {
+        let at = |engine: &mut WummsgeberEngine, elapsed: f64| {
+            engine.audio_triggered_elapsed_beats = elapsed;
+            engine.audio_triggered_reduction_db()
+        };
+        let mut plain = classic_engine(0.0);
+        let mut delayed = classic_engine(0.25);
+        let held = at(&mut plain, 5.0);
+        for i in 0..100 {
+            let elapsed = i as f64 / 100.0;
+            assert!((at(&mut delayed, elapsed + 0.25) - at(&mut plain, elapsed)).abs() < 1e-4);
+            // Sync: the same fraction of the cycle, the other way round.
+            assert!(
+                (delayed.reduction_db_at_phase((elapsed as f32 + 0.25).rem_euclid(1.0))
+                    - plain.reduction_db_at_phase(elapsed as f32))
+                .abs()
+                    < 1e-3
+            );
+        }
+        for elapsed in [0.0, 0.1, 0.2499] {
+            assert_eq!(at(&mut delayed, elapsed), held, "waiting at {elapsed}");
+        }
+        assert_eq!(at(&mut delayed, 5.0), held);
     }
 }
