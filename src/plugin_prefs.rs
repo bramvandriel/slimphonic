@@ -57,7 +57,7 @@ pub(crate) struct PluginPrefs {
     overrides: HashMap<PluginKey, PluginCategory>,
     /// The user's native-GUI scale per plugin, in percent.
     gui_scales: HashMap<PluginKey, u16>,
-    /// Plugins whose wrapper's "⌨ DAW" toggle is off: letters, digits and Space go to the
+    /// Plugins whose wrapper's keyboard pill is selected: letters, digits and Space go to the
     /// plugin's own GUI.
     keys_to_plugin: HashSet<PluginKey>,
     /// Saved rows this build can't read (a key or a category from a newer build), written back
@@ -293,14 +293,14 @@ impl PluginPrefs {
         self.save()
     }
 
-    /// Whether the plugin's wrapper takes letters, digits and Space for the DAW (the
-    /// "⌨ DAW" toggle; on unless the user turned it off for this plugin).
-    pub(crate) fn keys_to_daw(&self, key: &PluginKey) -> bool {
-        !self.contains(&self.keys_to_plugin, key)
+    /// Whether the plugin's wrapper hands letters, digits and Space to the plugin's own GUI
+    /// (its keyboard pill selected: "typing here"); off, the DAW takes them.
+    pub(crate) fn keys_to_plugin(&self, key: &PluginKey) -> bool {
+        self.contains(&self.keys_to_plugin, key)
     }
 
-    /// Sets the plugin's "⌨ DAW" toggle for both of its keys, saved at once.
-    pub(crate) fn set_keys_to_daw(&mut self, key: &PluginKey, to_daw: bool) -> Result<(), String> {
+    /// Sets the plugin's keyboard pill for both of its keys, saved at once.
+    pub(crate) fn set_keys_to_plugin(&mut self, key: &PluginKey, on: bool) -> Result<(), String> {
         let keys: Vec<PluginKey> = std::iter::once(key.clone())
             .chain(self.aliases.alias(key))
             .collect();
@@ -309,7 +309,7 @@ impl PluginPrefs {
             let text = k.to_string();
             self.unread.keys_to_plugin.retain(|t| *t != text);
         }
-        if !to_daw {
+        if on {
             self.keys_to_plugin.insert(key.clone());
         }
         self.save()
@@ -549,19 +549,25 @@ mod tests {
         });
     }
 
-    /// The wrapper's "⌨ DAW" toggle is the app's, saved under the plugin's key in the
-    /// settings file: turned off on the VST3 row it holds for the CLAP row, a fresh start
-    /// reads it back, and turning it on again on the CLAP row removes the row.
+    /// The wrapper's keyboard pill is the app's, saved under the plugin's key in the settings
+    /// file: selected on the VST3 row it holds for the CLAP row, a fresh start reads it back,
+    /// and deselecting it on the CLAP row removes the row.
     #[test]
     fn keys_to_the_plugin_are_saved_per_plugin_and_hold_for_its_other_format() {
         crate::settings::with_temp_config_home(|| {
             let mut first = prefs();
             let vst3 = surge_vst3("");
             let clap = clap(SURGE_CLAP, &["instrument"]);
-            assert!(first.keys_to_daw(&clap.key()), "keys to the DAW by default");
-            first.set_keys_to_daw(&vst3.key(), false).unwrap();
-            assert!(!first.keys_to_daw(&clap.key()));
-            assert!(first.keys_to_daw(&clap_key("org.x.y")), "only that plugin");
+            assert!(
+                !first.keys_to_plugin(&clap.key()),
+                "keys to the DAW by default"
+            );
+            first.set_keys_to_plugin(&vst3.key(), true).unwrap();
+            assert!(first.keys_to_plugin(&clap.key()));
+            assert!(
+                !first.keys_to_plugin(&clap_key("org.x.y")),
+                "only that plugin"
+            );
             let file = crate::settings::load_plugin_prefs();
             assert_eq!(
                 file.keys_to_plugin,
@@ -571,9 +577,9 @@ mod tests {
 
             let mut restarted = prefs();
             restarted.apply_saved(&file);
-            assert!(!restarted.keys_to_daw(&vst3.key()));
-            restarted.set_keys_to_daw(&clap.key(), true).unwrap();
-            assert!(restarted.keys_to_daw(&vst3.key()));
+            assert!(restarted.keys_to_plugin(&vst3.key()));
+            restarted.set_keys_to_plugin(&clap.key(), false).unwrap();
+            assert!(!restarted.keys_to_plugin(&vst3.key()));
             assert!(crate::settings::load_plugin_prefs()
                 .keys_to_plugin
                 .is_empty());

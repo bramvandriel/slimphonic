@@ -1106,6 +1106,81 @@ fn gui_scale_pill(
     })
 }
 
+/// The padding either side of a lone glyph on a pill: a glyph has no letters
+/// to crowd, so it skips the breathing room a label gets, which keeps the
+/// keyboard pill clear of the Mix knob in the narrowest native wrapper.
+const GLYPH_PILL_PAD: f32 = 6.0;
+
+/// The wrapper bar's keyboard pill, just the keyboard glyph: selected
+/// ("typing here"), letters, digits and Space go to the plugin's own GUI;
+/// unselected, the DAW grabs them (`embedded_gui::KeyGrab::for_wrapper`).
+/// Only while the Native tab shows a plugin's own GUI (`native_shown`): our
+/// own panels are drawn in-process and need no grab. Lit in the wrapper's
+/// `accent`, as the open tab's label. Whether it was clicked this frame.
+fn keyboard_pill(
+    ui: &mut egui::Ui,
+    native_shown: bool,
+    typing_here: bool,
+    accent: egui::Color32,
+) -> Option<egui::Response> {
+    if !native_shown {
+        return None;
+    }
+    let width = super::widgets::pill_width_padded(
+        ui,
+        &[icons::KEYBOARD],
+        &egui::FontId::proportional(crate::UI_FONT_SIZE),
+        2.0 * GLYPH_PILL_PAD,
+        super::widgets::PILL_WIDTH,
+    );
+    let response = ui
+        .scope(|ui| {
+            ui.visuals_mut().selection.bg_fill = accent;
+            super::widgets::button_pill(ui, icons::KEYBOARD, typing_here, width)
+        })
+        .inner;
+    Some(response.on_hover_text(
+        "Selected: typing here. Letters, digits, Space and Escape go to the \
+         plugin's own window (e.g. to name a preset).\n\
+         Not selected: the DAW takes the keys. Letters and digits play notes \
+         from the computer keyboard and Space plays and stops, even while the \
+         plugin's own window has focus.\n\
+         Ctrl+Space always plays and stops. Remembered for this plugin.",
+    ))
+}
+
+/// Plays a frame's grabbed letters and digits (`RoutedKeys::notes`) on
+/// `targets` through the computer keyboard's mapping (`keyboard`: root and
+/// scale). They are raw X11 events from the plugin GUI's own connection,
+/// where auto-repeat arrives as release+press pairs (`HeldKeys` absorbs them).
+fn play_grabbed_keys(
+    ctx: &egui::Context,
+    held: &mut crate::computer_keyboard::HeldKeys,
+    notes: &[(egui::Key, bool)],
+    keyboard: (u8, crate::computer_keyboard::KeyboardScale),
+    targets: &[Arc<crate::audio::TrackHandle>],
+) {
+    let now = ctx.input(|i| i.time);
+    for &(key, pressed) in notes {
+        if pressed {
+            let note = crate::computer_keyboard::note_for_physical_key(key, keyboard.0, keyboard.1);
+            if let Some(note) = held.press(key, note) {
+                targets.iter().for_each(|t| t.note_on(note, 100));
+            }
+        } else {
+            held.release(key, now);
+        }
+    }
+    for note in held.due_offs(now) {
+        targets.iter().for_each(|t| t.note_off(note));
+    }
+    if held.has_pending_release() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+            crate::computer_keyboard::RELEASE_GRACE_SECS,
+        ));
+    }
+}
+
 /// Throws a plugin's native GUI away so that it is created anew, at a new
 /// scale, once the recreate cooldown the caller starts is over: the plugin's
 /// GUI first, then its companion window, like every teardown.
@@ -1967,6 +2042,7 @@ fn draw_effect_editor_window(
     facts: &PluginFacts,
     // The user's scale for this plugin's native GUI (`native_gui_scale`).
     gui_scale_choice: Option<u16>,
+    keys: EffectWindowKeys,
 ) -> EffectWindowOutcome {
     if !slot.show_editor.load(Ordering::Relaxed) {
         return EffectWindowOutcome::default();
@@ -2023,6 +2099,9 @@ fn draw_effect_editor_window(
     let mut undo_step = None;
     let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
     let mut gui_scale_picked = None;
+    let mut keys_to_plugin_picked = None;
+    let mut playing_keys = false;
+    let mut notes = Vec::new();
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
         window_placements.observe(
             placement_key,
@@ -2063,6 +2142,11 @@ fn draw_effect_editor_window(
                 }
                 gui_scale_picked = gui_scale_pill(ui, slot.id, native_shown, gui_scale_choice)
                     .and_then(|pill| pill.picked);
+                if let Some(pill) = keyboard_pill(ui, native_shown, keys.to_plugin, accent) {
+                    if pill.clicked() {
+                        keys_to_plugin_picked = Some(!keys.to_plugin);
+                    }
+                }
                 external_window_button(ctx, ui, &access, &slot.display_name);
                 if slot.has_sidechain_port() {
                     ui.add_space(WRAPPER_BAR_GAP);
@@ -2219,15 +2303,28 @@ fn draw_effect_editor_window(
                     },
                 );
                 // Keys grabbed by the embedded GUI arrive on its own X11 event
-                // queue (drained by `pump()`), never via `ctx.input`. An effect
-                // plays no notes, so its letters always stay the plugin's.
+                // queue (drained by `pump()`), never via `ctx.input`. With its
+                // keys to the DAW the letters play notes, which the caller sends
+                // where the computer keyboard plays (`play_effect_wrapper_keys`).
                 if let Some(gui) = embedded_gui.as_mut() {
-                    gui.set_key_grab(crate::embedded_gui::KeyGrab::for_wrapper(true, false));
+                    // As the instrument wrapper: once the app has lost the
+                    // focus a held note's release never reaches the grab.
+                    let own_app_focused = keys.main_window_focused
+                        || ctx.input(|i| i.focused)
+                        || gui.has_input_focus();
+                    playing_keys = keys.keyboard_as_midi && own_app_focused && !keys.to_plugin;
+                    gui.set_key_grab(crate::embedded_gui::KeyGrab::for_wrapper(
+                        keys.to_plugin,
+                        playing_keys,
+                    ));
                     let routed = gui.route_keys(|key| {
                         slot.with_native_gui_mut(|g| g.key_event(key))
                             .unwrap_or(false)
                     });
                     space_toggled |= routed.transport;
+                    if playing_keys {
+                        notes = routed.notes;
+                    }
                 }
             });
         });
@@ -2261,7 +2358,20 @@ fn draw_effect_editor_window(
         space_toggled,
         recorder_action,
         gui_scale_picked,
+        keys_to_plugin_picked,
+        playing_keys,
+        notes,
     }
+}
+
+/// What an effect wrapper's key grab is decided from.
+#[derive(Clone, Copy, Debug, Default)]
+struct EffectWindowKeys {
+    /// The plugin's keyboard pill is selected (`PluginPrefs::keys_to_plugin`).
+    to_plugin: bool,
+    /// The computer keyboard plays notes (the app's toggle).
+    keyboard_as_midi: bool,
+    main_window_focused: bool,
 }
 
 /// What one effect editor window decided this frame, applied by the caller.
@@ -2271,6 +2381,12 @@ struct EffectWindowOutcome {
     recorder_action: Option<crate::RecorderPanelAction>,
     /// The scale pill's pick (`Some(None)`: Auto); the GUI is already destroyed.
     gui_scale_picked: Option<Option<u16>>,
+    /// The keyboard pill's new state, saved for the plugin by the caller.
+    keys_to_plugin_picked: Option<bool>,
+    /// The window's grab takes the playing letters this frame.
+    playing_keys: bool,
+    /// The letter and digit (key, pressed) events it grabbed for notes.
+    notes: Vec<(egui::Key, bool)>,
 }
 
 /// The wrapper bar's "Sidechain: [source]" dropdown: which track routed
@@ -3438,8 +3554,20 @@ impl SlimphonicApp {
         let mut recorder_actions = Vec::new();
         // `clap.undo`: collected while borrowed, applied after.
         let mut undo_events = Vec::new();
-        // The scale pills' picks, saved after the loops.
+        // The scale and keyboard pills' picks, saved after the loops.
         let mut scale_picks = Vec::new();
+        let mut keys_picks = Vec::new();
+        // The letters the effect wrappers grabbed for notes, played after.
+        let mut playing_keys = false;
+        let mut notes = Vec::new();
+        let prefs = &self.web_catalog.prefs;
+        let (keyboard_as_midi, main_window_focused) =
+            (self.keyboard_as_midi_enabled, self.main_window_focused);
+        let keys_for = |slot: &effects::EffectSlot| EffectWindowKeys {
+            to_plugin: slot.source.key().is_some_and(|k| prefs.keys_to_plugin(&k)),
+            keyboard_as_midi,
+            main_window_focused,
+        };
         // The sidechain dropdowns' source list, built once.
         let track_picker = sidechain_picks(&self.tracks);
         let grid = self.snap_grid();
@@ -3473,12 +3601,18 @@ impl SlimphonicApp {
                     slot.source
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
+                    keys_for(slot),
                 );
                 space_toggled |= outcome.space_toggled;
                 recorder_actions.extend(outcome.recorder_action);
                 if let Some(pick) = outcome.gui_scale_picked {
                     scale_picks.push((slot.source.key(), pick));
                 }
+                if let Some(on) = outcome.keys_to_plugin_picked {
+                    keys_picks.push((slot.source.key(), on));
+                }
+                playing_keys |= outcome.playing_keys;
+                notes.extend(outcome.notes);
                 if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
                     undo_events.extend(events);
                 }
@@ -3508,12 +3642,18 @@ impl SlimphonicApp {
                     slot.source
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
+                    keys_for(slot),
                 );
                 space_toggled |= outcome.space_toggled;
                 recorder_actions.extend(outcome.recorder_action);
                 if let Some(pick) = outcome.gui_scale_picked {
                     scale_picks.push((slot.source.key(), pick));
                 }
+                if let Some(on) = outcome.keys_to_plugin_picked {
+                    keys_picks.push((slot.source.key(), on));
+                }
+                playing_keys |= outcome.playing_keys;
+                notes.extend(outcome.notes);
                 if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
                     undo_events.extend(events);
                 }
@@ -3523,7 +3663,47 @@ impl SlimphonicApp {
         for (key, pick) in scale_picks {
             self.apply_gui_scale_pick(ctx, key, pick);
         }
+        for (key, on) in keys_picks {
+            self.apply_keys_to_plugin_pick(key, on);
+        }
+        self.play_effect_wrapper_keys(ctx, playing_keys, &notes);
         (space_toggled, recorder_actions)
+    }
+
+    /// Plays the letters an effect wrapper grabbed from its plugin's own GUI
+    /// where the computer keyboard plays notes (`live_input_targets`), as the
+    /// instrument wrapper plays its own track. `playing`: an effect wrapper
+    /// takes the playing keys this frame. When none does, or the target
+    /// tracks change, the held notes end on the tracks they went to.
+    fn play_effect_wrapper_keys(
+        &mut self,
+        ctx: &egui::Context,
+        playing: bool,
+        notes: &[(egui::Key, bool)],
+    ) {
+        let targets = if playing {
+            self.live_input_targets()
+        } else {
+            Vec::new()
+        };
+        let old = &self.effect_wrapper_note_targets;
+        let changed =
+            targets.len() != old.len() || targets.iter().zip(old).any(|(a, b)| !Arc::ptr_eq(a, b));
+        if changed {
+            for note in self.effect_wrapper_held_notes.release_all() {
+                old.iter().for_each(|t| t.note_off(note));
+            }
+            self.effect_wrapper_note_targets = targets;
+        }
+        if !self.effect_wrapper_note_targets.is_empty() {
+            play_grabbed_keys(
+                ctx,
+                &mut self.effect_wrapper_held_notes,
+                notes,
+                (self.keyboard_root, self.keyboard_scale),
+                &self.effect_wrapper_note_targets,
+            );
+        }
     }
 
     /// A wrapper's scale pill picked `percent` (`None`: Auto) for the plugin
@@ -3541,6 +3721,17 @@ impl SlimphonicApp {
         };
         if let Err(e) = self.web_catalog.prefs.set_gui_scale(&key, percent) {
             self.status_message = Some(format!("Could not save the plugin scale: {e}"));
+        }
+    }
+
+    /// A wrapper's keyboard pill was clicked for the plugin with `key`:
+    /// remembered for the plugin (`on`: typing here).
+    fn apply_keys_to_plugin_pick(&mut self, key: Option<crate::plugin_key::PluginKey>, on: bool) {
+        let Some(key) = key else {
+            return;
+        };
+        if let Err(e) = self.web_catalog.prefs.set_keys_to_plugin(&key, on) {
+            self.status_message = Some(format!("Could not save the keys setting: {e}"));
         }
     }
 
@@ -3605,7 +3796,7 @@ impl SlimphonicApp {
         let mut generic_sample_drops: Vec<(usize, PathBuf)> = Vec::new();
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
-        // The scale pills' and "⌨ DAW" toggles' picks, saved after the loop.
+        // The scale and keyboard pills' picks, saved after the loop.
         let mut scale_picks = Vec::new();
         let mut keys_picks = Vec::new();
         let frame = InstrumentWindowFrame {
@@ -3641,19 +3832,15 @@ impl SlimphonicApp {
                 let key = track.slot.handle().and_then(|h| h.source.key());
                 scale_picks.push((key, pick));
             }
-            if let Some(to_daw) = outcome.keys_to_daw_picked {
-                if let Some(key) = track.slot.handle().and_then(|h| h.source.key()) {
-                    keys_picks.push((key, to_daw));
-                }
+            if let Some(on) = outcome.keys_to_plugin_picked {
+                keys_picks.push((track.slot.handle().and_then(|h| h.source.key()), on));
             }
         }
         for (key, pick) in scale_picks {
             self.apply_gui_scale_pick(ctx, key, pick);
         }
-        for (key, to_daw) in keys_picks {
-            if let Err(e) = self.web_catalog.prefs.set_keys_to_daw(&key, to_daw) {
-                self.status_message = Some(format!("Could not save the keys setting: {e}"));
-            }
+        for (key, on) in keys_picks {
+            self.apply_keys_to_plugin_pick(key, on);
         }
         if space_toggled {
             self.toggle_playback_by_space();
@@ -3701,7 +3888,7 @@ struct InstrumentWindowFrame<'a> {
     plugins: &'a [AnyPluginInfo],
     catalog: &'a crate::web_catalog::manifest::Catalog,
     /// Each plugin's native-GUI scale (`PluginPrefs::gui_scale`) and
-    /// "⌨ DAW" toggle (`PluginPrefs::keys_to_daw`).
+    /// keyboard pill (`PluginPrefs::keys_to_plugin`).
     prefs: &'a crate::plugin_prefs::PluginPrefs,
 }
 
@@ -3718,8 +3905,8 @@ struct WindowOutcome {
     status: Option<String>,
     /// The scale pill's pick (`Some(None)`: Auto); the GUI is already destroyed.
     gui_scale_picked: Option<Option<u16>>,
-    /// The "⌨ DAW" toggle's new state, saved for the plugin after the loop.
-    keys_to_daw_picked: Option<bool>,
+    /// The keyboard pill's new state, saved for the plugin after the loop.
+    keys_to_plugin_picked: Option<bool>,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -3804,7 +3991,9 @@ fn draw_instrument_window(
     let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
     let plugin_key = track.slot.handle().and_then(|h| h.source.key());
     let gui_scale_choice = plugin_key.as_ref().and_then(|key| prefs.gui_scale(key));
-    let keys_to_daw = plugin_key.as_ref().is_none_or(|key| prefs.keys_to_daw(key));
+    let keys_to_plugin = plugin_key
+        .as_ref()
+        .is_some_and(|key| prefs.keys_to_plugin(key));
     let gui_scale = native_gui_scale(gui_scale_choice, ctx.pixels_per_point());
     let native_size_hint = if gui_supported {
         native_size_hint(ctx, viewport_id, any_gui_destroyed_at, || {
@@ -3893,7 +4082,7 @@ fn draw_instrument_window(
     let wrapper_tab = &mut track.wrapper_tab;
     let embedded_gui = &mut track.embedded_gui;
     let gui_hidden_since = &mut track.gui_hidden_since;
-    let mut keys_to_daw_picked = None;
+    let mut keys_to_plugin_picked = None;
     let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
     // The engine's handle, named apart from the GUI-side `track`.
     let track_handle = &track.track;
@@ -4060,29 +4249,9 @@ fn draw_instrument_window(
                 gui_scale_picked = gui_scale_pill(ui, viewport_id, native_shown, gui_scale_choice)
                     .and_then(|pill| pill.picked);
                 external_window_button(ctx, ui, &NativeGuiAccess(&**track_handle), &slot_label);
-                // Letters, digits and Space reach the DAW even while the plugin's
-                // own GUI has X11 focus (grabbed), or the plugin, to type into it.
-                // Only a real native GUI can steal that focus; our own panels are
-                // drawn in-process.
-                if gui_supported {
-                    ui.add_space(6.0);
-                    // Framed even while off, so it reads on the bar's grey fill.
-                    let keys =
-                        egui::Button::new(format!("{} DAW", icons::KEYBOARD)).selected(keys_to_daw);
-                    if ui
-                        .add(keys)
-                        .on_hover_text(
-                            "On: letters and digits play this track from the \
-                             computer keyboard and Space plays and stops, even \
-                             while the plugin's own GUI has focus.\n\
-                             Off: letters, digits and Space go to the plugin's \
-                             own GUI (e.g. to name a preset).\n\
-                             Ctrl+Space always plays and stops.\n\
-                             Remembered for this plugin.",
-                        )
-                        .clicked()
-                    {
-                        keys_to_daw_picked = Some(!keys_to_daw);
+                if let Some(pill) = keyboard_pill(ui, native_shown, keys_to_plugin, accent) {
+                    if pill.clicked() {
+                        keys_to_plugin_picked = Some(!keys_to_plugin);
                     }
                 }
                 if host_panel_shown {
@@ -4234,7 +4403,7 @@ fn draw_instrument_window(
                     main_window_focused || ctx.input(|i| i.focused) || gui.has_input_focus();
                 let playing_keys = keyboard_as_midi_enabled && own_app_focused;
                 gui.set_key_grab(crate::embedded_gui::KeyGrab::for_wrapper(
-                    keys_to_daw,
+                    keys_to_plugin,
                     playing_keys,
                 ));
                 // Grabbed keys arrive on the GUI's own X11 event queue, never
@@ -4246,32 +4415,13 @@ fn draw_instrument_window(
                 });
                 outcome.space_toggled |= routed.transport;
                 if playing_keys {
-                    // Raw X11 events from the plugin GUI's own
-                    // connection, where auto-repeat arrives as
-                    // release+press pairs (`HeldKeys` absorbs them).
-                    let now = ctx.input(|i| i.time);
-                    for (key, pressed) in routed.notes {
-                        if pressed {
-                            let note = crate::computer_keyboard::note_for_physical_key(
-                                key,
-                                keyboard_root,
-                                keyboard_scale,
-                            );
-                            if let Some(note) = wrapper_keyboard_held_notes.press(key, note) {
-                                track_handle.note_on(note, 100);
-                            }
-                        } else {
-                            wrapper_keyboard_held_notes.release(key, now);
-                        }
-                    }
-                    for note in wrapper_keyboard_held_notes.due_offs(now) {
-                        track_handle.note_off(note);
-                    }
-                    if wrapper_keyboard_held_notes.has_pending_release() {
-                        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                            crate::computer_keyboard::RELEASE_GRACE_SECS,
-                        ));
-                    }
+                    play_grabbed_keys(
+                        ctx,
+                        wrapper_keyboard_held_notes,
+                        &routed.notes,
+                        (keyboard_root, keyboard_scale),
+                        std::slice::from_ref(track_handle),
+                    );
                 } else if !wrapper_keyboard_held_notes.is_empty() {
                     for note in wrapper_keyboard_held_notes.release_all() {
                         track_handle.note_off(note);
@@ -4298,7 +4448,7 @@ fn draw_instrument_window(
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
     outcome.generic_drop = generic_drag_resolved;
     outcome.gui_scale_picked = gui_scale_picked;
-    outcome.keys_to_daw_picked = keys_to_daw_picked;
+    outcome.keys_to_plugin_picked = keys_to_plugin_picked;
     outcome
 }
 
@@ -4676,6 +4826,7 @@ mod sidechain_picker_tests {
                 &mut placements,
                 &PluginFacts::default(),
                 None,
+                EffectWindowKeys::default(),
             );
         };
         let combo_rect = |ctx: &egui::Context| {
@@ -6193,6 +6344,7 @@ mod wrapper_consistency_tests {
                     &mut placements,
                     facts,
                     None,
+                    EffectWindowKeys::default(),
                 );
             }));
         }
@@ -7265,13 +7417,16 @@ mod gui_scale_tests {
         });
     }
 
-    /// The "⌨ DAW" toggle is an app setting under the plugin's key, never the project's.
+    /// The keyboard pill is an app setting under the plugin's key, never the project's.
     #[test]
     fn keys_to_the_plugin_are_saved_in_the_settings_not_the_project() {
         crate::settings::with_temp_config_home(|| {
             let (mut app, _state, _slot) = app_with_fake_gui();
             let key = crate::plugin_key::PluginKey::parse(FAKE_KEY).unwrap();
-            app.web_catalog.prefs.set_keys_to_daw(&key, false).unwrap();
+            app.web_catalog
+                .prefs
+                .set_keys_to_plugin(&key, true)
+                .unwrap();
             assert_eq!(
                 crate::settings::load_plugin_prefs().keys_to_plugin,
                 [FAKE_KEY.to_string()]
@@ -7301,9 +7456,11 @@ mod gui_scale_tests {
     }
 
     /// The effect wrapper's bar with a native GUI shown, `width` wide: the tabs,
-    /// the scale pill, and the Mix knob flush right, as `draw_effect_editor_window`
-    /// lays them out. Returns the pill's and the knob's rects.
-    fn native_bar(width: f32) -> (egui::Rect, egui::Rect) {
+    /// the scale pill, the keyboard pill and the Mix knob flush right, as
+    /// `draw_effect_editor_window` lays them out (undo/redo shows only with our
+    /// own panel, never beside these pills). Returns the scale pill's, the
+    /// keyboard pill's and the knob's rects.
+    fn native_bar(width: f32) -> [egui::Rect; 3] {
         let slot = probe_effect_slot(
             "Fx",
             probe_controls_from([("Drive", 0.0, 1.0, 0.5), ("Mix", 0.0, 1.0, 0.5)]),
@@ -7331,6 +7488,9 @@ mod gui_scale_tests {
                             );
                             ui.add_space(WRAPPER_BAR_GAP);
                             let pill = gui_scale_pill(ui, 1u64, true, Some(125)).unwrap();
+                            let keys = keyboard_pill(ui, true, true, egui::Color32::RED)
+                                .unwrap()
+                                .rect;
                             let knob = ui
                                 .with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -7338,7 +7498,7 @@ mod gui_scale_tests {
                                 )
                                 .inner
                                 .expect("the Mix knob");
-                            rects = Some((pill.rect, knob));
+                            rects = Some([pill.rect, keys, knob]);
                         });
                     });
                 },
@@ -7351,10 +7511,17 @@ mod gui_scale_tests {
     /// at 1.5 plus the panel margins: the pill and the knob stay apart, both
     /// inside the bar's height.
     #[test]
-    fn the_scale_pill_and_the_mix_knob_do_not_overlap_in_a_narrow_wrapper() {
+    fn the_scale_pill_keyboard_pill_and_mix_knob_do_not_overlap_in_a_narrow_wrapper() {
         let width = wrapper_size_for_native((480, 320), 1.5).x;
-        let (pill, knob) = native_bar(width);
-        assert!(pill.right() + 4.0 <= knob.left(), "{pill:?} {knob:?}");
+        let [pill, keys, knob] = native_bar(width);
+        for (left, right) in [(pill, keys), (keys, knob)] {
+            assert!(left.right() + 4.0 <= right.left(), "{left:?} {right:?}");
+        }
+        assert!(keys.height() <= TAB_STRIP_HEIGHT, "{keys:?}");
+        assert!(
+            keys.width() >= text_width_in_pill(icons::KEYBOARD),
+            "measured: {keys:?}"
+        );
         assert!(knob.right() <= width, "{knob:?} in {width}");
         assert!(pill.height() <= TAB_STRIP_HEIGHT, "{pill:?}");
         assert!(
@@ -7376,6 +7543,133 @@ mod gui_scale_tests {
             });
         });
         w
+    }
+
+    /// The keyboard pill is the standard borderless pill with the keyboard glyph
+    /// and nothing else on it, lit in the wrapper's accent while typing here.
+    #[test]
+    fn the_keyboard_pill_is_borderless_shows_only_the_glyph_and_lights_in_the_accent() {
+        let accent = egui::Color32::from_rgb(200, 40, 90);
+        for typing_here in [false, true] {
+            crate::ui::panel_probe::assert_pills_are_borderless(1, |ui| {
+                keyboard_pill(ui, true, typing_here, accent);
+            });
+            let shapes = crate::ui::panel_probe::painted_shapes(|ui| {
+                keyboard_pill(ui, true, typing_here, accent);
+            });
+            let mut texts = Vec::new();
+            let mut lit = false;
+            for shape in &shapes {
+                crate::ui::panel_probe::walk(shape, &mut |shape| match shape {
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                    egui::Shape::Rect(r) => lit |= r.fill == accent,
+                    _ => {}
+                });
+            }
+            assert_eq!(texts, [icons::KEYBOARD]);
+            assert_eq!(lit, typing_here, "accent only while typing here");
+        }
+        let ctx = crate::fonts::context();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(keyboard_pill(ui, false, false, accent).is_none());
+            });
+        });
+    }
+
+    /// The whole effect window: its bar shows the keyboard pill on the Native
+    /// tab (none on Generic), and a click selects it for the plugin, saved in the
+    /// settings under the plugin's key. The frames run inside a recreate
+    /// cooldown, so no X11 window is made.
+    #[test]
+    fn clicking_an_effect_s_keyboard_pill_hands_its_keys_to_the_plugin() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let (mut app, _state, slot) = app_with_fake_gui();
+            let key = crate::plugin_key::PluginKey::parse(FAKE_KEY).unwrap();
+            *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
+            let out = frame(&ctx, &mut app, 1.0, vec![]);
+            assert_eq!(text_rect(&out, icons::KEYBOARD), None, "not on Generic");
+
+            *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Native);
+            app.any_gui_destroyed_at = Some(2.0);
+            frame(&ctx, &mut app, 2.0, vec![]);
+            let out = frame(&ctx, &mut app, 2.0, vec![]);
+            let pill = text_rect(&out, icons::KEYBOARD).expect("the pill on the Native tab");
+            assert!(
+                !app.web_catalog.prefs.keys_to_plugin(&key),
+                "the DAW's by default"
+            );
+            click(&ctx, &mut app, 2.1, pill.center());
+            assert!(app.web_catalog.prefs.keys_to_plugin(&key));
+            assert_eq!(
+                crate::settings::load_plugin_prefs().keys_to_plugin,
+                [FAKE_KEY.to_string()]
+            );
+            click(&ctx, &mut app, 2.2, pill.center());
+            assert!(!app.web_catalog.prefs.keys_to_plugin(&key), "and back");
+        });
+    }
+
+    /// Runs `play_effect_wrapper_keys` in one frame at `time`.
+    fn effect_keys(app: &mut SlimphonicApp, time: f64, playing: bool, notes: &[(egui::Key, bool)]) {
+        let ctx = crate::fonts::context();
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.play_effect_wrapper_keys(ctx, playing, notes)
+        });
+    }
+
+    fn live_events(app: &SlimphonicApp, idx: usize) -> Vec<crate::live_events::LiveEvent> {
+        std::iter::from_fn(|| app.tracks[idx].track.pop_live_event()).collect()
+    }
+
+    /// A letter an effect wrapper grabbed with its keys to the DAW plays the
+    /// focus track's instrument, as the computer keyboard does in the main
+    /// window; it ends when the wrapper stops taking the playing keys, and a
+    /// focus change mid-hold ends it on the track it went to.
+    #[test]
+    fn an_effect_wrapper_s_grabbed_letter_plays_the_focus_track_and_ends_cleanly() {
+        use crate::live_events::LiveEvent::{NoteOff, NoteOn};
+        let (mut app, _state, _slot) = app_with_fake_gui();
+        let piano = app.add_empty_instrument_track();
+        let organ = app.add_empty_instrument_track();
+        app.selection = crate::Selection::single(app.tracks[piano].id);
+        let note = crate::computer_keyboard::note_for_physical_key(
+            egui::Key::Z,
+            app.keyboard_root,
+            app.keyboard_scale,
+        )
+        .unwrap();
+
+        effect_keys(&mut app, 1.0, true, &[(egui::Key::Z, true)]);
+        assert_eq!(
+            live_events(&app, piano),
+            [NoteOn {
+                note,
+                velocity: 100
+            }]
+        );
+        effect_keys(&mut app, 1.1, false, &[]);
+        assert_eq!(live_events(&app, piano), [NoteOff { note }]);
+
+        effect_keys(&mut app, 2.0, true, &[(egui::Key::Z, true)]);
+        app.selection = crate::Selection::single(app.tracks[organ].id);
+        effect_keys(&mut app, 2.1, true, &[]);
+        assert_eq!(
+            live_events(&app, piano),
+            [
+                NoteOn {
+                    note,
+                    velocity: 100
+                },
+                NoteOff { note }
+            ]
+        );
+        assert!(live_events(&app, organ).is_empty(), "never sent there");
     }
 
     #[test]

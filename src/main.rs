@@ -757,7 +757,7 @@ struct Track {
     /// `GUI_DESTROY_AFTER_HIDDEN_SECS` with the window closed.
     gui_hidden_since: Option<f64>,
     /// Physical key -> the exact note it sent while the plugin's own
-    /// native GUI had focus and its "⌨ DAW" toggle was on -- the
+    /// native GUI had focus and its keyboard pill was not selected -- the
     /// wrapper-focused counterpart of `SlimphonicApp::keyboard_held_
     /// notes`, kept separate because it targets *this* track
     /// specifically rather than whichever track the Tracks pane has
@@ -1034,6 +1034,13 @@ struct SlimphonicApp {
     /// separately from `selection` so switching tracks mid-hold
     /// can release notes on the *old* tracks rather than stranding them.
     keyboard_target_tracks: Vec<Arc<audio::TrackHandle>>,
+    /// The keys sounding a note from an effect wrapper's grab: the letters
+    /// typed while an effect's own native GUI has the focus, with its keys
+    /// going to the DAW. Apart from `keyboard_held_notes`, which ends its
+    /// notes whenever the main window loses the focus.
+    effect_wrapper_held_notes: computer_keyboard::HeldKeys,
+    /// The tracks `effect_wrapper_held_notes` were sent to.
+    effect_wrapper_note_targets: Vec<Arc<audio::TrackHandle>>,
     master_volume: f32,
     master_pan: f32,
     /// The Master strip's VU meters and loudness chart.
@@ -1394,6 +1401,8 @@ impl SlimphonicApp {
                 .map(|(_, scale)| scale)
                 .unwrap_or(computer_keyboard::KeyboardScale::Major),
             keyboard_held_notes: Default::default(),
+            effect_wrapper_held_notes: Default::default(),
+            effect_wrapper_note_targets: Vec::new(),
             keyboard_target_tracks: Vec::new(),
             master_volume: DEFAULT_VOLUME,
             master_pan: 50.0,

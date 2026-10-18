@@ -319,9 +319,13 @@ conversation, not ad hoc descriptions like "the left panel":
   editor policy; the host never grabs Escape from a docked native GUI, so Escape typed into it reaches the plugin
   alone and not us). What the wrapper grabs from a docked GUI (`embedded_gui::KeyGrab`):
   Ctrl+Space always, as the transport; bare Space, and the letters and digits while the
-  computer keyboard plays notes, only while the instrument wrapper's "⌨ DAW" toggle is on
-  (remembered per plugin, `PluginPrefs::keys_to_daw`; off, they go to the plugin, to type a
-  preset name); an effect wrapper has no toggle and grabs Space but never letters. A VST3
+  computer keyboard plays notes, unless the bar's keyboard pill is selected ("typing here":
+  `keyboard_pill`, a `button_pill` showing only the ⌨ glyph, lit in the owner's accent,
+  shown with a native GUI on the Native tab, remembered per plugin,
+  `PluginPrefs::keys_to_plugin`; selected, they go to the plugin, to type a preset name).
+  Instrument and effect wrappers alike: an instrument's grabbed letters play its own track,
+  an effect's play where the computer keyboard plays (`play_effect_wrapper_keys`, the focus
+  track's MIDI destination, `live_input_targets`), both through `play_grabbed_keys`. A VST3
   view is offered each grabbed key first (`onKeyDown`) and keeps the ones it consumes
   (`docs/plugin-hosting.md`, "Keys in a native GUI"). Both
   wrappers take their tabs from `wrapper_first_tab`:

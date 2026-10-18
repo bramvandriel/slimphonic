@@ -129,16 +129,16 @@ pub struct KeyGrab {
 }
 
 impl KeyGrab {
-    /// `keys_to_daw`: the wrapper's "⌨ DAW" toggle (per plugin,
-    /// `PluginPrefs::keys_to_daw`); off, letters, digits and Space go to the
-    /// plugin, so a name can be typed into it. `playing_keys`: the computer
+    /// `typing_here`: the wrapper's keyboard pill is selected (per plugin,
+    /// `PluginPrefs::keys_to_plugin`), so letters, digits and Space go to the
+    /// plugin and a name can be typed into it. `playing_keys`: the computer
     /// keyboard plays notes right now (the feature is on and this app has
     /// the focus); letters are only taken from the plugin for that.
-    pub fn for_wrapper(keys_to_daw: bool, playing_keys: bool) -> Self {
+    pub fn for_wrapper(typing_here: bool, playing_keys: bool) -> Self {
         Self {
-            space: keys_to_daw,
+            space: !typing_here,
             ctrl_space: true,
-            alphanumerics: keys_to_daw && playing_keys,
+            alphanumerics: !typing_here && playing_keys,
         }
     }
 }
@@ -388,7 +388,7 @@ mod linux {
             };
             // A plugin's default until its wrapper says otherwise: keys to
             // the DAW, no notes playing.
-            gui.set_key_grab(super::KeyGrab::for_wrapper(true, false));
+            gui.set_key_grab(super::KeyGrab::for_wrapper(false, false));
             gui.conn.flush().map_err(|e| e.to_string())?;
             Ok(gui)
         }
@@ -868,9 +868,9 @@ mod tests {
     }
 
     #[test]
-    fn keys_to_the_plugin_free_space_and_letters_but_keep_ctrl_space() {
+    fn typing_here_frees_space_and_letters_but_keeps_ctrl_space() {
         for playing_keys in [false, true] {
-            let grab = KeyGrab::for_wrapper(false, playing_keys);
+            let grab = KeyGrab::for_wrapper(true, playing_keys);
             assert!(!grab.space, "Space types into the plugin");
             assert!(!grab.alphanumerics, "so do letters and digits");
             assert!(grab.ctrl_space, "Ctrl+Space stays the transport");
@@ -878,16 +878,16 @@ mod tests {
     }
 
     #[test]
-    fn keys_to_the_daw_grab_space_ctrl_space_and_the_playing_letters() {
+    fn by_default_the_daw_grabs_space_ctrl_space_and_the_playing_letters() {
         assert_eq!(
-            KeyGrab::for_wrapper(true, true),
+            KeyGrab::for_wrapper(false, true),
             KeyGrab {
                 space: true,
                 ctrl_space: true,
                 alphanumerics: true,
             }
         );
-        let idle = KeyGrab::for_wrapper(true, false);
+        let idle = KeyGrab::for_wrapper(false, false);
         assert!(idle.space && idle.ctrl_space);
         assert!(
             !idle.alphanumerics,
