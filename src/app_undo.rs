@@ -127,8 +127,9 @@ struct TrackSnap {
 
 /// One effect slot at a checkpoint: which plugin, and the settings that
 /// ride on the slot. A slot whose id survives a restore is kept as it is
-/// (only its position follows the checkpoint); these fields only rebuild
-/// one that is gone.
+/// (only its position follows the checkpoint, and a sidechain link a track
+/// deletion cleared comes back); these fields only rebuild one that is
+/// gone.
 struct EffectSnap {
     id: u64,
     source: PluginSource,
@@ -420,7 +421,21 @@ impl SlimphonicApp {
         let mut slots = Vec::with_capacity(target.len());
         for entry in target {
             match live.iter().find(|s| s.id == entry.id) {
-                Some(slot) => slots.push(slot.clone()),
+                Some(slot) => {
+                    // A deleted track took this slot's sidechain source
+                    // with it (`disconnect_sidechains_from`); the checkpoint
+                    // brings the track back, so the link comes back too.
+                    // Only then: a source picked after the checkpoint stays.
+                    let cleared = slot
+                        .sidechain_source_cleared
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    if cleared && slot.sidechain_source().is_none() {
+                        if let Some(source) = entry.sidechain_source {
+                            slot.set_sidechain_source(Some(source));
+                        }
+                    }
+                    slots.push(slot.clone());
+                }
                 None => slots.extend(self.rebuild_effect_slot(entry.into_restored())),
             }
         }

@@ -1298,11 +1298,19 @@ impl SlimphonicApp {
     }
 
     /// Clears (and flags) every effect slot's sidechain tap on
-    /// `track_id`, for a track about to go away; returns the slots' names.
+    /// `track_id`, Master's chain included, for a track about to go away;
+    /// returns the slots' names. Undo links a flagged slot again
+    /// (`restore_chain`).
     pub(crate) fn disconnect_sidechains_from(&self, track_id: u64) -> Vec<String> {
+        let master = self.audio.as_ref().map(|a| a.master_effects.snapshot());
+        let chains = self
+            .tracks
+            .iter()
+            .map(|t| t.track.effects.snapshot())
+            .chain(master);
         let mut cleared_sidechain_names: Vec<String> = Vec::new();
-        for other in &self.tracks {
-            for slot in other.track.effects.snapshot().iter() {
+        for slots in chains {
+            for slot in &slots {
                 if slot.sidechain_source() == Some(track_id) {
                     slot.set_sidechain_source(None);
                     slot.sidechain_source_cleared
@@ -1311,7 +1319,6 @@ impl SlimphonicApp {
                 }
             }
         }
-        // Master's chain never gets a sidechain source, so only tracks'.
         cleared_sidechain_names
     }
 

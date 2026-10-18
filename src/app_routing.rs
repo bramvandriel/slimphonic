@@ -786,6 +786,58 @@ mod tests {
     /// hidden "Sidechain" param: choosing a source sets it to 1, clearing
     /// it to 0; undoing the slot's removal brings back both the source and
     /// the 1, and deleting the source track clears it.
+    /// Deleting a track clears every sidechain it fed, Master's chain
+    /// included, and undoing the deletion links them again; redo clears
+    /// them once more.
+    #[test]
+    fn deleting_a_sidechain_source_clears_it_everywhere_and_undo_relinks_it() {
+        crate::settings::with_temp_config_home(|| {
+            let (backend, _driver) =
+                crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+            let user = app.add_track(InstrumentKind::Bus);
+            let source = app.add_track(InstrumentKind::Bus);
+            let source_id = app.tracks[source].id;
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins/slimphonic_gate/gate.clap");
+            let info = std::sync::Arc::new(
+                crate::clap_host::plugins_in_file(&path)
+                    .expect("the bundled gate scans")
+                    .remove(0),
+            );
+            let master = app.audio.as_ref().unwrap().master_effects.clone();
+            let track = app.tracks[user].track.clone();
+            app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(info.clone()));
+            app.add_effect_to_chain(&track.effects, &crate::AnyPluginInfo::from_arc(info));
+            let slots = || {
+                [
+                    master.snapshot()[0].clone(),
+                    track.effects.snapshot()[0].clone(),
+                ]
+            };
+            let links = || {
+                slots().map(|slot| {
+                    let cleared = slot
+                        .sidechain_source_cleared
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    (slot.sidechain_source(), cleared)
+                })
+            };
+            for slot in slots() {
+                slot.set_sidechain_source(Some(source_id));
+            }
+
+            app.remove_track(source);
+            assert_eq!(links(), [(None, true); 2]);
+            app.undo();
+            assert_eq!(links(), [(Some(source_id), false); 2]);
+            app.redo();
+            assert_eq!(links(), [(None, true); 2]);
+            app.graceful_shutdown_plugins();
+        });
+    }
+
     #[test]
     fn the_compressors_hidden_sidechain_param_follows_the_source() {
         let Some(info) = crate::clap_host::scan_plugins()
