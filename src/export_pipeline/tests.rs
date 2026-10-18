@@ -263,16 +263,17 @@ fn float_output_is_the_gained_source_bit_for_bit_and_never_dithered() {
 }
 
 #[test]
-fn the_fast_path_copies_the_master_byte_for_byte() {
+fn the_fast_path_copies_the_master_samples_bit_for_bit() {
     let dir = temp_dir("fast");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 5000));
     let req = request(&dir, &[ExportFormat::Wav32f], RATE);
     let result = run_export(&req, &source.clone().into());
     assert!(result.all_written());
-    assert_eq!(
-        std::fs::read(&result.files[0].path).unwrap(),
-        std::fs::read(&source.path).unwrap()
+    let (out, master) = (
+        audio_decode::decode_audio_file(&result.files[0].path).unwrap(),
+        audio_decode::decode_audio_file(&source.path).unwrap(),
     );
+    assert_eq!(out.samples, master.samples);
     assert!(!part_path(&result.files[0].path).exists());
     std::fs::remove_dir_all(dir).ok();
 }
@@ -377,6 +378,7 @@ fn tags_are_written_to_every_container() {
     let dir = temp_dir("tags");
     let source = source_of(&dir, &sine(-12.0, 1000.0, RATE, 24_000));
     for format in [
+        ExportFormat::Wav32f,
         ExportFormat::Wav16,
         ExportFormat::Wav24,
         ExportFormat::Flac24,
@@ -402,6 +404,31 @@ fn tags_are_written_to_every_container() {
             "{format:?}: {tags:?}"
         );
     }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn wav32f_tags_survive_the_written_path_and_untagged_still_decodes() {
+    let dir = temp_dir("tags32");
+    let source = source_of(&dir, &sine(-12.0, 1000.0, RATE, 24_000));
+    let mut normalised = request(&dir, &[ExportFormat::Wav32f], RATE);
+    normalised.normalise = Normalise::Peak { ceiling_dbtp: -1.0 };
+    let other_rate = request(&dir, &[ExportFormat::Wav32f], 44_100);
+    for req in [normalised, other_rate] {
+        let result = run_export(&req, &source.clone().into());
+        result.files[0].result.as_ref().unwrap();
+        let tags = read_tags(&result.files[0].path);
+        for want in ["Short Title", "Some Artist"] {
+            assert!(
+                tags.iter().any(|t| t.trim_end_matches('\0') == want),
+                "{want}: {tags:?}"
+            );
+        }
+    }
+    let mut bare = request(&dir, &[ExportFormat::Wav32f], RATE);
+    bare.tags = ExportTags::default();
+    let result = run_export(&bare, &source.clone().into());
+    audio_decode::decode_audio_file(&result.files[0].path).unwrap();
     std::fs::remove_dir_all(dir).ok();
 }
 

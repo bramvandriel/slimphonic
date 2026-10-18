@@ -6,7 +6,7 @@
 //! mid-recording still leaves a playable file up to the last flush.
 
 use std::fs::File;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// Every header this crate writes is this long; sample data follows it.
@@ -123,6 +123,19 @@ pub fn pcm_header_bytes(
     tags: &WavTags,
 ) -> Vec<u8> {
     assert!(bits == 16 || bits == 24, "PCM depth {bits}");
+    tagged_header_bytes(FORMAT_PCM, channels, sample_rate, bits, data_bytes, tags)
+}
+
+/// [`pcm_header_bytes`] for any format tag; 32-bit float uses it for a
+/// header with tags before `data` (symphonia ignores a `LIST` after it).
+fn tagged_header_bytes(
+    format: u16,
+    channels: u16,
+    sample_rate: u32,
+    bits: u16,
+    data_bytes: u64,
+    tags: &WavTags,
+) -> Vec<u8> {
     let block_align: u16 = channels * (bits / 8);
     let list = tags.list_chunk();
     let after_riff_size = 4 + 24 + list.len() as u64 + 8 + data_bytes + (data_bytes & 1);
@@ -131,7 +144,7 @@ pub fn pcm_header_bytes(
     h.extend_from_slice(&(after_riff_size.min(u32::MAX as u64) as u32).to_le_bytes());
     h.extend_from_slice(b"WAVEfmt ");
     h.extend_from_slice(&16u32.to_le_bytes());
-    h.extend_from_slice(&FORMAT_PCM.to_le_bytes());
+    h.extend_from_slice(&format.to_le_bytes());
     h.extend_from_slice(&channels.to_le_bytes());
     h.extend_from_slice(&sample_rate.to_le_bytes());
     h.extend_from_slice(&(sample_rate * block_align as u32).to_le_bytes());
@@ -141,6 +154,52 @@ pub fn pcm_header_bytes(
     h.extend_from_slice(b"data");
     h.extend_from_slice(&(data_bytes.min(u32::MAX as u64) as u32).to_le_bytes());
     h
+}
+
+/// Copies the 32-bit float WAV `src` (as [`WavFile`] writes it) to `dst`
+/// with `tags` ahead of its `data` chunk, the audio bytes unchanged.
+pub fn copy_float_wav_with_tags(src: &Path, dst: &Path, tags: &WavTags) -> std::io::Result<()> {
+    let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_owned());
+    let mut input = File::open(src)?;
+    let len = input.metadata()?.len();
+    let mut head = [0u8; 12];
+    input.read_exact(&mut head)?;
+    if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
+        return Err(bad("not a RIFF/WAVE file"));
+    }
+    let mut at = 12u64;
+    let mut format = None;
+    while at + 8 <= len {
+        let mut ch = [0u8; 8];
+        input.seek(SeekFrom::Start(at))?;
+        input.read_exact(&mut ch)?;
+        let size = u32::from_le_bytes([ch[4], ch[5], ch[6], ch[7]]) as u64;
+        if &ch[..4] == b"fmt " && size >= 16 {
+            let mut f = [0u8; 16];
+            input.read_exact(&mut f)?;
+            let word = |i: usize| u16::from_le_bytes([f[i], f[i + 1]]);
+            let rate = u32::from_le_bytes([f[4], f[5], f[6], f[7]]);
+            if word(0) != FORMAT_IEEE_FLOAT || word(14) != 32 {
+                return Err(bad("not a 32-bit float WAV"));
+            }
+            format = Some((word(2), rate));
+        } else if &ch[..4] == b"data" {
+            let (channels, rate) = format.ok_or_else(|| bad("data before fmt"))?;
+            let size = size.min(len - (at + 8));
+            let mut out = std::io::BufWriter::new(File::create(dst)?);
+            let header = tagged_header_bytes(FORMAT_IEEE_FLOAT, channels, rate, 32, size, tags);
+            out.write_all(&header)?;
+            let mut data = input.take(size);
+            std::io::copy(&mut data, &mut out)?;
+            if size & 1 == 1 {
+                out.write_all(&[0])?;
+            }
+            out.flush()?;
+            return out.into_inner().map_err(|e| e.into_error())?.sync_all();
+        }
+        at += 8 + size + (size & 1);
+    }
+    Err(bad("no data chunk"))
 }
 
 /// Appends `samples` (clamped to the range of `bits`) to `out` as
@@ -181,10 +240,12 @@ pub fn write_wav_pcm(
     w.flush()
 }
 
-/// An integer PCM WAV being written: samples are appended as they come
-/// and [`finish`](Self::finish) fixes the header's sizes.
+/// A PCM or 32-bit float WAV with tags being written: samples are
+/// appended as they come and [`finish`](Self::finish) fixes the header's
+/// sizes. Unlike [`WavFile`] the header is not crash-safe while open.
 pub struct PcmWavFile {
     file: File,
+    float: bool,
     channels: u16,
     sample_rate: u32,
     bits: u16,
@@ -205,9 +266,34 @@ impl PcmWavFile {
     ) -> std::io::Result<Self> {
         let mut file = File::create(path)?;
         file.write_all(&pcm_header_bytes(channels, sample_rate, bits, 0, tags))?;
+        Ok(Self::new(file, false, channels, sample_rate, bits, tags))
+    }
+
+    /// A 32-bit float file, written with [`append_f32`](Self::append_f32).
+    pub fn create_float(
+        path: &Path,
+        channels: u16,
+        sample_rate: u32,
+        tags: &WavTags,
+    ) -> std::io::Result<Self> {
+        let mut file = File::create(path)?;
+        let header = tagged_header_bytes(FORMAT_IEEE_FLOAT, channels, sample_rate, 32, 0, tags);
+        file.write_all(&header)?;
+        Ok(Self::new(file, true, channels, sample_rate, 32, tags))
+    }
+
+    fn new(
+        file: File,
+        float: bool,
+        channels: u16,
+        sample_rate: u32,
+        bits: u16,
+        tags: &WavTags,
+    ) -> Self {
         let own = |t: Option<&str>| t.map(str::to_owned);
-        Ok(Self {
+        Self {
             file,
+            float,
             channels,
             sample_rate,
             bits,
@@ -216,7 +302,7 @@ impl PcmWavFile {
             software: own(tags.software),
             data_bytes: 0,
             scratch: Vec::new(),
-        })
+        }
     }
 
     /// Whole frames appended so far.
@@ -226,8 +312,22 @@ impl PcmWavFile {
 
     /// Appends interleaved samples.
     pub fn append_samples(&mut self, samples: &[i32]) -> std::io::Result<()> {
+        assert!(!self.float, "append_samples on a float file");
         self.scratch.clear();
         push_pcm(&mut self.scratch, samples, self.bits);
+        self.file.write_all(&self.scratch)?;
+        self.data_bytes += self.scratch.len() as u64;
+        Ok(())
+    }
+
+    /// Appends interleaved float samples to a file made by
+    /// [`create_float`](Self::create_float).
+    pub fn append_f32(&mut self, samples: &[f32]) -> std::io::Result<()> {
+        assert!(self.float, "append_f32 on an integer file");
+        self.scratch.clear();
+        for s in samples {
+            self.scratch.extend_from_slice(&s.to_le_bytes());
+        }
         self.file.write_all(&self.scratch)?;
         self.data_bytes += self.scratch.len() as u64;
         Ok(())
@@ -244,7 +344,13 @@ impl PcmWavFile {
             artist: self.artist.as_deref(),
             software: self.software.as_deref(),
         };
-        let header = pcm_header_bytes(
+        let format = if self.float {
+            FORMAT_IEEE_FLOAT
+        } else {
+            FORMAT_PCM
+        };
+        let header = tagged_header_bytes(
+            format,
             self.channels,
             self.sample_rate,
             self.bits,
@@ -550,6 +656,50 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[1].1.len(), 9);
         assert_eq!(bytes.len() % 2, 0);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn a_tagged_float_copy_keeps_the_audio_bit_exact_and_puts_list_before_data() {
+        let samples: Vec<f32> = (0..3001).map(|n| (n as f32 * 0.37).sin() * 0.9).collect();
+        let src = temp("copy_src");
+        let dst = temp("copy_dst");
+        write_wav_f32(&src, 1, 44_100, &samples).unwrap();
+        copy_float_wav_with_tags(&src, &dst, &TAGS).unwrap();
+        let bytes = std::fs::read(&dst).unwrap();
+        let parts = chunks(&bytes);
+        let ids: Vec<_> = parts.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, [*b"fmt ", *b"LIST", *b"data"]);
+        assert_eq!(info(&parts[1].1).len(), 3);
+        let (a, b) = (
+            audio_decode::decode_audio_file(&src).unwrap(),
+            audio_decode::decode_audio_file(&dst).unwrap(),
+        );
+        assert_eq!(a.samples, b.samples);
+        assert_eq!(b.sample_rate, 44_100);
+        // No tags: the plain file back, byte for byte.
+        copy_float_wav_with_tags(&src, &dst, &WavTags::default()).unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), std::fs::read(&dst).unwrap());
+        std::fs::remove_file(src).ok();
+        std::fs::remove_file(dst).ok();
+    }
+
+    #[test]
+    fn a_streamed_tagged_float_file_decodes_bit_exact_with_its_tags_first() {
+        let samples: Vec<f32> = (0..2000).map(|n| (n as f32 * 0.11).cos() * 0.8).collect();
+        let path = temp("float_streamed");
+        let mut file = PcmWavFile::create_float(&path, 2, 48_000, &TAGS).unwrap();
+        for chunk in samples.chunks(77) {
+            file.append_f32(chunk).unwrap();
+        }
+        assert_eq!(file.frames_written(), 1000);
+        file.finish().unwrap();
+        let parts = chunks(&std::fs::read(&path).unwrap());
+        assert_eq!(&parts[1].0, b"LIST");
+        assert_eq!(&parts[2].0, b"data");
+        let back = audio_decode::decode_audio_file(&path).unwrap();
+        assert_eq!(back.samples, samples);
+        assert_eq!(back.sample_rate, 48_000);
         std::fs::remove_file(path).ok();
     }
 

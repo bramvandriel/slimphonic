@@ -202,7 +202,9 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
 - `xorshift` — the one public seeded RNG (`XorShift64Star`, a zero seed
   replaced), for anything a test must pin or a randomize button needs;
   `physmod_core` and `dither` still carry private ones.
-- `wav_writer` — float WAV output: `write_wav_f32` (one shot) and
+- `wav_writer` — float WAV output: `write_wav_f32` (one shot),
+  `copy_float_wav_with_tags` and `PcmWavFile::create_float` (tags go
+  before `data`: symphonia ignores a `LIST` after it), and
   `WavFile`, the crash-safe streaming writer (header re-flushed
   periodically) the take writer and the Recorder plugin record through.
 - `waveshaping` — the Saturation plugin's own ADAA/oversampled curve

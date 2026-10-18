@@ -22,7 +22,7 @@ use resampling::SampleRateConverter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use wav_writer::{PcmWavFile, WavFile, WavTags};
+use wav_writer::{copy_float_wav_with_tags, PcmWavFile, WavTags};
 
 /// The tag the files carry as their writing software.
 const SOFTWARE: &str = concat!("Slimphonic ", env!("CARGO_PKG_VERSION"));
@@ -744,7 +744,7 @@ impl Quantiser {
 
 /// Where one output's samples go.
 enum Sink<'a> {
-    WavFloat(WavFile, Vec<u8>),
+    WavFloat(PcmWavFile),
     WavPcm(PcmWavFile),
     Encoder(sndfile::Writer<'a>),
 }
@@ -762,13 +762,6 @@ fn write_output(
     let out_rate = format.effective_rate(request.sample_rate);
     let expected = resampling::output_len(source.frames, source.sample_rate, out_rate);
 
-    // Same bytes in, same bytes out: a plain copy.
-    if format == ExportFormat::Wav32f && gain == 1.0 && out_rate == source.sample_rate {
-        std::fs::copy(&source.path, part)?;
-        control.done.fetch_add(source.frames, Ordering::Relaxed);
-        return Ok(source.frames);
-    }
-
     let title = Some(request.tags.title.as_str());
     let artist = Some(request.tags.artist.as_str());
     let wav_tags = WavTags {
@@ -776,16 +769,26 @@ fn write_output(
         artist,
         software: Some(SOFTWARE),
     };
+
+    // Same bytes in, same bytes out: a plain copy, then the tags.
+    if format == ExportFormat::Wav32f && gain == 1.0 && out_rate == source.sample_rate {
+        copy_float_wav_with_tags(&source.path, part, &wav_tags)?;
+        control.done.fetch_add(source.frames, Ordering::Relaxed);
+        return Ok(source.frames);
+    }
+
     let lib_tags = sndfile::Tags {
         title,
         artist,
         software: Some(SOFTWARE),
     };
     let mut sink = match (format, format.encoding()) {
-        (ExportFormat::Wav32f, _) => Sink::WavFloat(
-            WavFile::create(part, source.channels, out_rate)?,
-            Vec::new(),
-        ),
+        (ExportFormat::Wav32f, _) => Sink::WavFloat(PcmWavFile::create_float(
+            part,
+            source.channels,
+            out_rate,
+            &wav_tags,
+        )?),
         (_, None) => Sink::WavPcm(PcmWavFile::create(
             part,
             source.channels,
@@ -816,7 +819,7 @@ fn write_output(
     let mut emit = |sink: &mut Sink, samples: &[f32]| -> Result<(), Stop> {
         frames_out += (samples.len() / channels) as u64;
         match sink {
-            Sink::WavFloat(file, scratch) => file.append_samples(samples, scratch)?,
+            Sink::WavFloat(file) => file.append_f32(samples)?,
             Sink::WavPcm(file) => {
                 let q = quantiser.as_mut().expect("integer output has a quantiser");
                 q.quantise(samples, &mut ints);
@@ -862,11 +865,7 @@ fn write_output(
     // On an error the sink drops here, closing the file; the caller deletes it.
     finished?;
     match sink {
-        Sink::WavFloat(mut file, _) => {
-            file.flush_header()?;
-            file.sync()?;
-        }
-        Sink::WavPcm(file) => file.finish()?,
+        Sink::WavFloat(file) | Sink::WavPcm(file) => file.finish()?,
         Sink::Encoder(writer) => writer.finish().map_err(Stop::Failed)?,
     }
     if matches!(format.encoding(), Some(e) if e.is_mp3()) {
