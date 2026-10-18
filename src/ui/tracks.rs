@@ -136,7 +136,9 @@ pub(crate) enum RowDropTarget {
 /// side (`on_lane`) or its header side; `None` means the row neither lights
 /// up nor accepts it. An Automation track takes only automation clips: it
 /// has no instrument and no effect chain. Every other kind takes an effect
-/// (or instrument plugin) anywhere on the row; a Bus has no lane, so a
+/// anywhere on the row, and every kind but a Bus or Group an instrument
+/// plugin (one would turn the bus into an Instrument track still holding
+/// its members); a Bus has no lane, so a
 /// sample never lands there, and a Group's lane takes MIDI clips only
 /// while `accepts_midi`. A reorder or routing cable is handled elsewhere.
 pub(crate) fn row_drop_target(
@@ -150,7 +152,9 @@ pub(crate) fn row_drop_target(
         return (on_lane && accepted).then_some(RowDropTarget::Lane);
     }
     match payload {
-        DragPayload::Plugin(_) => (!automation).then_some(RowDropTarget::WholeRow),
+        DragPayload::Plugin(plugin) => (!automation
+            && !(plugin.is_instrument() && track_kind.is_bus_like()))
+        .then_some(RowDropTarget::WholeRow),
         // A Browser sample lands only on a Samples or Recording track's
         // lane (Bram 2026-10-10): never on an Instrument, Automation, Bus or
         // Group row, where it used to load into the track's Sampler.
@@ -3056,6 +3060,41 @@ mod row_drop_target_tests {
                 ..Default::default()
             },
         )))
+    }
+
+    /// An instrument plugin loads onto a track's instrument slot, which a
+    /// Bus or Group doesn't have: dropping one there would turn it into an
+    /// Instrument track still holding its members.
+    #[test]
+    fn an_instrument_never_lights_a_bus_or_group() {
+        let instrument = DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
+            crate::clap_host::ClapPluginInfo {
+                path: "x.clap".into(),
+                plugin_id: "x".into(),
+                name: "X".into(),
+                vendor: String::new(),
+                features: vec!["instrument".into()],
+                ..Default::default()
+            },
+        )));
+        for on_lane in [false, true] {
+            for kind in [TrackKind::Bus, TrackKind::Group, TrackKind::Automation] {
+                assert_eq!(
+                    row_drop_target(kind, false, &instrument, on_lane),
+                    None,
+                    "{kind:?}"
+                );
+            }
+            assert_eq!(
+                row_drop_target(TrackKind::Instrument, false, &instrument, on_lane),
+                Some(RowDropTarget::WholeRow)
+            );
+            assert_eq!(
+                row_drop_target(TrackKind::Group, false, &effect(), on_lane),
+                Some(RowDropTarget::WholeRow),
+                "an effect still lands on a Group"
+            );
+        }
     }
 
     #[test]

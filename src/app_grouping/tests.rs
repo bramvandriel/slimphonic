@@ -987,3 +987,52 @@ fn a_folded_group_that_loses_its_only_member_unfolds() {
     let row = layout.rows().iter().find(|r| r.id == ids[0]).unwrap();
     assert_eq!(row.state, crate::track_layout::HeightState::Standard);
 }
+
+/// Bram's crash (2026-10-18): an instrument dropped on a Group turned it
+/// into an Instrument track still holding its members, and the next
+/// hierarchy check (on deleting it) panicked. Loading an instrument onto a
+/// Group or Bus is refused and changes nothing.
+#[test]
+fn an_instrument_is_never_loaded_onto_a_group_or_bus() {
+    let (mut app, ids) = app_with(3);
+    let g = group(&mut app, &[ids[0]]);
+    for target in [g, ids[1]] {
+        let idx = app.tracks.iter().position(|t| t.id == target).unwrap();
+        let kind = app.tracks[idx].kind;
+        app.change_instrument_to_clap_plugin(idx, std::path::Path::new("x.clap"), "x", "X");
+        assert_eq!(app.tracks[idx].kind, kind, "still a {kind:?}");
+        assert!(app.app_undo_stack.is_empty(), "no undo step for a refusal");
+        assert_eq!(
+            crate::track_hierarchy::check_invariants(&app.tracks),
+            Ok(())
+        );
+    }
+}
+
+/// Deleting a Group while a member's editor is open: the member's removal
+/// waits a frame for its window to close, and the Group's must wait behind
+/// it, or the member is left pointing at a missing parent (a hierarchy
+/// panic in debug builds).
+#[test]
+fn deleting_a_group_whose_member_has_its_editor_open_keeps_the_hierarchy() {
+    let (mut app, ids) = app_with(3);
+    let g = group(&mut app, &[ids[0], ids[2]]);
+    let member = app.tracks.iter().position(|t| t.id == ids[2]).unwrap();
+    app.tracks[member].show_editor = true;
+    let doomed = crate::track_hierarchy::close_over_subtrees(&app.tracks, &[g]);
+    app.delete_tracks(&doomed, false);
+    assert!(app.tracks.iter().any(|t| t.id == g), "the Group waits too");
+    // The next frame finishes them, in order.
+    for id in std::mem::take(&mut app.pending_track_removal) {
+        if let Some(idx) = app.tracks.iter().position(|t| t.id == id) {
+            app.finish_remove_track(idx);
+        }
+    }
+    for id in doomed {
+        assert!(app.tracks.iter().all(|t| t.id != id), "{id} deleted");
+    }
+    assert_eq!(
+        crate::track_hierarchy::check_invariants(&app.tracks),
+        Ok(())
+    );
+}

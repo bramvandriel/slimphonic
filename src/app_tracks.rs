@@ -1145,6 +1145,15 @@ impl SlimphonicApp {
         source: &PluginSource,
         display_name: &str,
     ) {
+        // A Bus or Group has no instrument: loading one would turn it into
+        // an Instrument track still holding its members.
+        if let Some(track) = self.tracks.get(idx).filter(|t| t.kind.is_bus_like()) {
+            self.status_message = Some(format!(
+                "{} is a {:?}: drop an instrument on an Instrument track.",
+                track.name, track.kind
+            ));
+            return;
+        }
         self.push_app_undo();
         self.stash_outgoing_instrument_state(idx);
         let display_name = Self::strip_slim_prefix(display_name);
@@ -1193,9 +1202,15 @@ impl SlimphonicApp {
         for slot in self.tracks[idx].track.effects.snapshot() {
             self.stash_outgoing_effect(crate::EffectChainId::Track(id), &slot);
         }
-        if self.tracks[idx].show_editor {
-            self.tracks[idx].close_editor();
-            self.any_gui_destroyed_at = Some(self.ui_time);
+        // Once one removal of this frame waits, every later one waits behind
+        // it in order: a group delete removes children before their parent,
+        // and the parent going now with a child still pending would leave
+        // that child pointing at a missing parent.
+        if self.tracks[idx].show_editor || !self.pending_track_removal.is_empty() {
+            if self.tracks[idx].show_editor {
+                self.tracks[idx].close_editor();
+                self.any_gui_destroyed_at = Some(self.ui_time);
+            }
             self.pending_track_removal.push(self.tracks[idx].id);
             self.status_message = Some("Removing instrument…".to_string());
             return;
