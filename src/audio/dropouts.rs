@@ -39,14 +39,17 @@ pub struct DropoutCounters {
     /// cycle. Not a lost block (no lock was missed), so not in
     /// `dropout_total`; counted by the GUI thread.
     pub plugin_restarts: AtomicU64,
+    /// A live MIDI event the recorder never got: the capture queue was
+    /// full (the GUI stopped draining it). The sound was unaffected.
+    pub midi_capture_dropped: AtomicU64,
 }
 
 /// A `DropoutCounters` reading: each counter's name and value, in a fixed
 /// order.
-pub type DropoutSnapshot = [(&'static str, u64); 10];
+pub type DropoutSnapshot = [(&'static str, u64); 11];
 
 impl DropoutCounters {
-    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 10] {
+    pub(super) fn named(&self) -> [(&'static str, &AtomicU64); 11] {
         [
             ("overrun_blocks", &self.overrun_blocks),
             ("xruns", &self.xruns),
@@ -58,6 +61,7 @@ impl DropoutCounters {
             ("monitor_overflows", &self.monitor_overflows),
             ("monitor_starved", &self.monitor_starved),
             ("plugin_restarts", &self.plugin_restarts),
+            ("midi_capture_dropped", &self.midi_capture_dropped),
         ]
     }
 

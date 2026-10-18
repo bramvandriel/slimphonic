@@ -51,9 +51,28 @@ pub(crate) struct TransportStamps {
     pub latest_lateness: u64,
     pub play_start_lateness: u64,
     pub play_stop_lateness: u64,
+    /// `live_events::now_ns` when the latest block started: the anchor
+    /// that maps a live event's arrival time to a song beat.
+    pub latest_block_start_ns: u64,
 }
 
-const FIELDS: usize = 12;
+impl TransportStamps {
+    /// The song beat under wall-clock time `now_ns` (`live_events::now_ns`),
+    /// reckoned from the latest block's start at the song position it
+    /// renders, at `tempo_bpm` and `rate`. `None` before any block or while
+    /// stopped. Ignores a loop wrap between the block and `now_ns`.
+    #[allow(dead_code)] // the recorder maps a CC's arrival with it (a later unit)
+    pub(crate) fn beat_at_ns(&self, now_ns: u64, tempo_bpm: f32, rate: u32) -> Option<f64> {
+        if self.latest_block_start_ns == 0 || !self.latest_playing {
+            return None;
+        }
+        let elapsed_ns = now_ns as i128 - self.latest_block_start_ns as i128;
+        let samples = self.latest_song_sample as f64 + elapsed_ns as f64 * rate as f64 / 1e9;
+        Some(samples.max(0.0) / rate.max(1) as f64 / 60.0 * tempo_bpm as f64)
+    }
+}
+
+const FIELDS: usize = 13;
 
 /// [`TransportStamps`] behind a seqlock: the audio callback writes one per
 /// block with plain atomic stores (no lock, no allocation, never waits),
@@ -79,7 +98,7 @@ impl TransportStampCell {
     /// playing after one that wasn't is a play start; the reverse a stop.
     /// `lateness` is the live master lateness, in output frames: what the
     /// block renders is heard that many frames after `frame`. The only
-    /// writer.
+    /// writer. `block_start_ns` is `live_events::now_ns` at the block start.
     pub(crate) fn publish_block(
         &self,
         frame: u64,
@@ -87,6 +106,7 @@ impl TransportStampCell {
         song_sample: u64,
         playing: bool,
         lateness: u64,
+        block_start_ns: u64,
     ) {
         let mut s = self.load_fields();
         let lateness = if playing { lateness } else { 0 };
@@ -105,6 +125,7 @@ impl TransportStampCell {
         s.latest_frames = frames;
         s.latest_song_sample = song_sample;
         s.latest_playing = playing;
+        s.latest_block_start_ns = block_start_ns;
 
         let seq = self.seq.load(Ordering::Relaxed);
         self.seq.store(seq + 1, Ordering::Relaxed);
@@ -146,6 +167,7 @@ impl TransportStampCell {
             latest_lateness: v[9],
             play_start_lateness: v[10],
             play_stop_lateness: v[11],
+            latest_block_start_ns: v[12],
         }
     }
 }
@@ -164,6 +186,7 @@ fn to_array(s: &TransportStamps) -> [u64; FIELDS] {
         s.latest_lateness,
         s.play_start_lateness,
         s.play_stop_lateness,
+        s.latest_block_start_ns,
     ]
 }
 
@@ -266,15 +289,15 @@ mod tests {
     #[test]
     fn the_cell_records_play_starts_and_stops_at_their_blocks() {
         let cell = TransportStampCell::default();
-        cell.publish_block(0, 256, 0, false, 5);
-        cell.publish_block(256, 256, 1000, true, 20);
-        cell.publish_block(512, 256, 1256, true, 30);
+        cell.publish_block(0, 256, 0, false, 5, 1_000);
+        cell.publish_block(256, 256, 1000, true, 20, 2_000);
+        cell.publish_block(512, 256, 1256, true, 30, 3_000);
         let s = cell.read();
         assert_eq!((s.play_starts, s.play_start_frame), (1, 256));
         assert_eq!(s.play_start_song_sample, 1000);
         assert_eq!((s.latest_frame, s.latest_song_sample), (512, 1256));
         assert!(s.latest_playing);
-        cell.publish_block(768, 128, 0, false, 30);
+        cell.publish_block(768, 128, 0, false, 30, 4_000);
         let s = cell.read();
         assert_eq!((s.play_stops, s.play_stop_frame), (1, 768));
         assert_eq!(s.play_starts, 1, "a stop is no start");
@@ -286,6 +309,39 @@ mod tests {
             ),
             (20, 30, 0),
             "stopped blocks carry no lateness; a stop keeps the last playing one"
+        );
+    }
+
+    #[test]
+    fn block_start_ns_round_trips() {
+        let cell = TransportStampCell::default();
+        cell.publish_block(0, 256, 0, true, 0, 123_456_789);
+        assert_eq!(cell.read().latest_block_start_ns, 123_456_789);
+        cell.publish_block(256, 256, 256, true, 0, 987_654_321);
+        let s = cell.read();
+        assert_eq!(s.latest_block_start_ns, 987_654_321);
+        assert_eq!(s.latest_frame, 256, "the other fields keep their slots");
+        assert_eq!(s.play_starts, 1);
+    }
+
+    #[test]
+    fn beat_at_ns_maps_an_arrival_inside_the_block() {
+        let cell = TransportStampCell::default();
+        // 120 BPM at 48 kHz: one beat is 24 000 samples. The block renders
+        // from beat 4 (96 000 samples) and started at t = 10 s.
+        cell.publish_block(0, 512, 96_000, true, 0, 10_000_000_000);
+        let s = cell.read();
+        let at = |ns| s.beat_at_ns(ns, 120.0, 48_000).unwrap();
+        assert!((at(10_000_000_000) - 4.0).abs() < 1e-9);
+        // 500 ms later: one beat at 120 BPM.
+        assert!((at(10_500_000_000) - 5.0).abs() < 1e-9);
+        assert!(at(9_500_000_000) < 4.0, "an arrival before the block");
+        cell.publish_block(512, 512, 0, false, 0, 11_000_000_000);
+        assert_eq!(cell.read().beat_at_ns(11, 120.0, 48_000), None, "stopped");
+        assert_eq!(
+            TransportStamps::default().beat_at_ns(5, 120.0, 48_000),
+            None,
+            "no block yet"
         );
     }
 
@@ -304,6 +360,7 @@ mod tests {
             latest_lateness: 11,
             play_start_lateness: 7,
             play_stop_lateness: 3,
+            latest_block_start_ns: 0,
         };
         assert_eq!(resolve_start(StartAnchor::PlayStart { after: 3 }, &s), None);
         assert_eq!(

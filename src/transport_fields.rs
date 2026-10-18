@@ -60,7 +60,7 @@ impl TransportInfo {
             time_sig_den: self.time_sig_den,
             playing: self.playing,
             recording: self.recording,
-            looping: self.loop_end_beats > self.loop_start_beats && !self.recording,
+            looping: self.loop_end_beats > self.loop_start_beats && !self.no_wrap,
             song_pos_beats: self.song_pos_beats,
             playhead_samples: self.playhead_samples,
             bar_beats,
@@ -135,24 +135,32 @@ mod tests {
         assert!(!info(4, 4, 3.0, 0.0).musical_fields().looping);
     }
 
-    /// While a take records the engine never wraps: the loop is inactive,
-    /// its range still carried.
+    /// The loop is active exactly while the engine wraps: inactive while
+    /// an audio take runs (its range still carried), active while only a
+    /// MIDI take runs inside its range, both of which are `recording`.
     #[test]
-    fn the_loop_is_inactive_while_recording() {
+    fn looping_follows_no_wrap() {
         let t = TransportInfo {
             loop_start_beats: 4.0,
             recording: true,
+            no_wrap: true,
             ..info(4, 4, 6.0, 8.0)
         };
         let m = t.musical_fields();
         assert!(!m.looping && m.recording);
         assert_eq!((m.loop_start_beats, m.loop_end_beats), (4.0, 8.0));
         let m = TransportInfo {
+            no_wrap: false,
+            ..t
+        }
+        .musical_fields();
+        assert!(m.looping && m.recording, "a MIDI take looping in its range");
+        let m = TransportInfo {
             recording: false,
             ..t
         }
         .musical_fields();
-        assert!(m.looping);
+        assert!(!m.looping, "no_wrap alone holds the loop off");
     }
 
     #[test]

@@ -2275,10 +2275,12 @@ fn live_events_reach_the_instrument_at_their_arrival_offsets() {
             velocity: 100,
         },
         prev + 2 * ms,
+        crate::live_events::LiveSource::NONE,
     );
     track.live_events.push_at(
         crate::live_events::LiveEvent::NoteOff { note: 60 },
         prev + 7 * ms,
+        crate::live_events::LiveSource::NONE,
     );
     let timing = crate::live_events::LiveTiming {
         prev_block_start_ns: prev,
@@ -2286,7 +2288,11 @@ fn live_events_reach_the_instrument_at_their_arrival_offsets() {
         frames: 512,
     };
     let mut slot = track.instrument.lock_for_test();
-    track.drain_live_events(slot.as_mut().unwrap().as_mut(), &timing);
+    track.drain_live_events(
+        slot.as_mut().unwrap().as_mut(),
+        &timing,
+        &crate::live_events::BlockCapture::NONE,
+    );
     drop(slot);
     assert_eq!(
         *events.lock_ignore_poison(),
@@ -3176,6 +3182,7 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
 
 mod engine_backend_tests;
 mod loop_range_tests;
+mod midi_capture_tests;
 mod render_tests;
 mod sample_clip_tests;
 mod sync_latency_tests;
@@ -3548,7 +3555,7 @@ fn a_block_s_transport_carries_the_loop_and_the_recording_flag() {
     assert!(!first.recording);
 
     shared.song_end_beats.set(64.0);
-    shared.recording.store(true, Ordering::Relaxed);
+    shared.audio_take.store(true, Ordering::Relaxed);
     let second = begin_block(&shared, &mut routing, 48_000, 256, 0).transport;
     assert_eq!(
         (second.loop_start_beats, second.loop_end_beats),
@@ -3627,10 +3634,16 @@ fn the_live_event_drain_marks_events_live() {
         LiveEvent::PitchBend(9000),
         LiveEvent::ControlChange { cc: 1, value: 5 },
     ] {
-        handle.live_events.push_at(event, 1);
+        handle
+            .live_events
+            .push_at(event, 1, crate::live_events::LiveSource::NONE);
     }
     let mut seen = Seen::default();
-    handle.drain_live_events(&mut seen, &crate::live_events::LiveTiming::IMMEDIATE);
+    handle.drain_live_events(
+        &mut seen,
+        &crate::live_events::LiveTiming::IMMEDIATE,
+        &crate::live_events::BlockCapture::NONE,
+    );
     assert_eq!(
         seen.0,
         [("on", true), ("off", true), ("pb", true), ("cc", true)]

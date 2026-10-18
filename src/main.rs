@@ -14,6 +14,7 @@ mod app_export;
 mod app_grouping;
 mod app_inputs;
 mod app_midi;
+mod app_midi_record;
 mod app_midi_sync;
 mod app_plugin_host;
 mod app_project_io;

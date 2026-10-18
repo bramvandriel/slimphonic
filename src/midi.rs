@@ -294,6 +294,45 @@ fn set_targets(targets: &Mutex<LiveTargets>, tracks: Vec<Arc<TrackHandle>>) {
     }
 }
 
+/// A channel-voice message split into its status class, channel and two
+/// data bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ParsedMidi {
+    /// The status byte without its channel nibble (0x80, 0x90, 0xB0, 0xE0, ...).
+    status: u8,
+    /// Wire channel, 0..=15.
+    channel: u8,
+    data1: u8,
+    data2: u8,
+}
+
+/// `None` for a message shorter than the three bytes every handled kind has.
+fn parse_message(message: &[u8]) -> Option<ParsedMidi> {
+    if message.len() < 3 {
+        return None;
+    }
+    Some(ParsedMidi {
+        status: message[0] & 0xF0,
+        channel: message[0] & 0x0F,
+        data1: message[1],
+        data2: message[2],
+    })
+}
+
+/// Where `msg` goes, each destination with the source tag its events carry.
+/// Today every current target hears everything and nothing is recordable
+/// (`LiveSource::NONE`); this is the one place a per-device or per-channel
+/// destination is decided.
+fn route<'a>(
+    targets: &'a LiveTargets,
+    _msg: &ParsedMidi,
+) -> impl Iterator<Item = (Arc<TrackHandle>, crate::live_events::LiveSource)> + 'a {
+    targets
+        .tracks
+        .iter()
+        .map(|track| (track.clone(), crate::live_events::LiveSource::NONE))
+}
+
 /// Parses a raw message and forwards note on/off, pitch bend and CC to
 /// every active track. Note-on with velocity 0 is a note-off.
 fn handle_midi_message(
@@ -302,12 +341,15 @@ fn handle_midi_message(
     last_event: &Mutex<Option<(u8, bool)>>,
     ctx: &egui::Context,
 ) {
-    if message.len() < 3 {
+    let Some(msg) = parse_message(message) else {
         return;
-    }
-    let status = message[0] & 0xF0;
-    let note = message[1];
-    let velocity = message[2];
+    };
+    let ParsedMidi {
+        status,
+        data1: note,
+        data2: velocity,
+        ..
+    } = msg;
 
     if status == 0x90 || status == 0x80 {
         let is_on = status == 0x90 && velocity > 0;
@@ -321,14 +363,14 @@ fn handle_midi_message(
             *held = status == 0x90 && velocity > 0;
         }
     }
-    for track in targets.tracks.iter() {
+    for (track, source) in route(&targets, &msg) {
         match status {
-            0x90 if velocity > 0 => track.note_on(note, velocity),
-            0x80 | 0x90 => track.note_off(note),
+            0x90 if velocity > 0 => track.note_on_from(source, note, velocity),
+            0x80 | 0x90 => track.note_off_from(source, note),
             // Pitch bend: LSB then MSB into the 14-bit range.
-            0xE0 => track.pitch_bend(((velocity as u16) << 7) | note as u16),
+            0xE0 => track.pitch_bend_from(source, ((velocity as u16) << 7) | note as u16),
             // Hardware CC, forwarded raw.
-            0xB0 => track.control_change(note, velocity),
+            0xB0 => track.control_change_from(source, note, velocity),
             _ => {}
         }
     }
@@ -391,6 +433,30 @@ mod tests {
     fn send(targets: &Mutex<LiveTargets>, message: &[u8]) {
         let last_event = Mutex::new(None);
         handle_midi_message(message, targets, &last_event, &egui::Context::default());
+    }
+
+    #[test]
+    fn route_yields_every_target_with_no_source() {
+        let (a, _) = recording_track();
+        let (b, _) = recording_track();
+        let targets = targets_of(vec![a.clone(), b.clone()]);
+        let msg = parse_message(&[0x93, 60, 100]).unwrap();
+        assert_eq!(
+            msg,
+            ParsedMidi {
+                status: 0x90,
+                channel: 3,
+                data1: 60,
+                data2: 100
+            }
+        );
+        let routed: Vec<_> = route(&targets, &msg).collect();
+        assert_eq!(routed.len(), 2);
+        assert!(Arc::ptr_eq(&routed[0].0, &a) && Arc::ptr_eq(&routed[1].0, &b));
+        assert!(routed
+            .iter()
+            .all(|(_, source)| *source == crate::live_events::LiveSource::NONE));
+        assert_eq!(parse_message(&[0x90, 60]), None, "too short");
     }
 
     /// A key held across a retarget is released on the track that started

@@ -30,6 +30,127 @@ pub enum LiveEvent {
     ControlChange { cc: u8, value: u8 },
 }
 
+/// Who produced a live event, for the recorder. `device` 0 is "not
+/// recordable" (the piano roll's keys, a pad click, a test note, a clip
+/// audition): the audio thread captures only events with a device.
+/// `record_lane` is the track whose clip receives the event when it
+/// differs from the track that plays it (a Group's id, set on exactly
+/// one of its fan-out copies so a Group clip gets each note once).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveSource {
+    pub device: u16,
+    pub channel: u8,
+    pub record_lane: Option<u64>,
+}
+
+impl LiveSource {
+    pub const NONE: LiveSource = LiveSource {
+        device: 0,
+        channel: 0,
+        record_lane: None,
+    };
+}
+
+/// What `drain_live_events` needs of a block to date a delivered event on
+/// the song's timeline: built once per block by `mix_callback` from what it
+/// already computed.
+#[derive(Clone, Copy)]
+pub struct BlockCapture<'a> {
+    /// Where the block's song time starts (`BlockClock::effective_base`).
+    pub base_sample: u64,
+    /// Frame at which the loop wraps inside the block, if it does.
+    pub wrap_at: Option<u32>,
+    /// Where song time continues after the wrap.
+    pub loop_start_sample: u64,
+    pub tempo_bpm: f64,
+    pub sample_rate: u32,
+    /// The engine's output frame at the block start.
+    pub frame_clock: u64,
+    pub playing: bool,
+    /// Where captured events go; `None` captures nothing (a block rendered
+    /// outside the engine).
+    pub sink: Option<CaptureSink<'a>>,
+}
+
+/// The engine-wide capture queue and the counter for a push that finds it
+/// full.
+#[derive(Clone, Copy)]
+pub struct CaptureSink<'a> {
+    pub queue: &'a CaptureQueue,
+    pub dropped: &'a std::sync::atomic::AtomicU64,
+}
+
+/// One engine-wide queue, drained by the GUI each frame.
+pub type CaptureQueue = rt_handoff::BoundedMpsc<CapturedEvent, CAPTURE_CAPACITY>;
+pub const CAPTURE_CAPACITY: usize = 8192;
+
+impl BlockCapture<'_> {
+    /// A block that captures nothing.
+    #[cfg(test)]
+    pub const NONE: BlockCapture<'static> = BlockCapture {
+        base_sample: 0,
+        wrap_at: None,
+        loop_start_sample: 0,
+        tempo_bpm: 120.0,
+        sample_rate: 48_000,
+        frame_clock: 0,
+        playing: false,
+        sink: None,
+    };
+
+    /// The song sample under frame `offset` of the block: after a wrap
+    /// the song continues from the loop start.
+    pub fn song_sample_at(&self, offset: u32) -> u64 {
+        match self.wrap_at {
+            Some(w) if offset >= w => self.loop_start_sample + (offset - w) as u64,
+            _ => self.base_sample + offset as u64,
+        }
+    }
+
+    pub fn beat_at(&self, offset: u32) -> f64 {
+        self.song_sample_at(offset) as f64 / self.sample_rate.max(1) as f64 / 60.0 * self.tempo_bpm
+    }
+
+    /// Audio thread: hands a delivered, recordable event to the recorder.
+    /// `lane_default` is the delivering track; a full queue is counted,
+    /// never waited on.
+    pub fn capture(&self, event: LiveEvent, source: LiveSource, lane_default: u64, offset: u32) {
+        let Some(sink) = self.sink else { return };
+        if source.device == 0 {
+            return;
+        }
+        let captured = CapturedEvent {
+            event,
+            lane: source.record_lane.unwrap_or(lane_default),
+            device: source.device,
+            channel: source.channel,
+            song_beat: self.beat_at(offset),
+            frame_clock: self.frame_clock + offset as u64,
+            playing: self.playing,
+        };
+        if !sink.queue.try_push(captured) {
+            sink.dropped
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// A live event the recorder gets: delivered to a track at `song_beat`
+/// (what was heard, one block after the key).
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // read by the recorder (the next unit)
+pub struct CapturedEvent {
+    pub event: LiveEvent,
+    /// The track whose clip records it.
+    pub lane: u64,
+    pub device: u16,
+    pub channel: u8,
+    pub song_beat: f64,
+    pub frame_clock: u64,
+    /// False while the transport was stopped.
+    pub playing: bool,
+}
+
 /// Nanoseconds on the monotonic clock (`CLOCK_MONOTONIC`, the clock
 /// `Instant` uses): every live event is stamped with it on arrival, and
 /// the callback with it at each block's start, so an event lands at the
@@ -83,8 +204,8 @@ impl LiveTiming {
 const CAPACITY: usize = 1024;
 
 pub struct LiveEventQueue {
-    /// Each event with its arrival time (`now_ns`).
-    slots: Box<[UnsafeCell<(LiveEvent, u64)>]>,
+    /// Each event with its arrival time (`now_ns`) and its source.
+    slots: Box<[UnsafeCell<(LiveEvent, u64, LiveSource)>]>,
     /// Next slot to read; written by the consumer only.
     head: AtomicUsize,
     /// Next slot to write; written by producers only, under `producer`.
@@ -107,8 +228,8 @@ impl Default for LiveEventQueue {
 
 impl LiveEventQueue {
     pub fn new() -> Self {
-        let slots: Vec<UnsafeCell<(LiveEvent, u64)>> = (0..CAPACITY)
-            .map(|_| UnsafeCell::new((LiveEvent::NoteOff { note: 0 }, 0)))
+        let slots: Vec<UnsafeCell<(LiveEvent, u64, LiveSource)>> = (0..CAPACITY)
+            .map(|_| UnsafeCell::new((LiveEvent::NoteOff { note: 0 }, 0, LiveSource::NONE)))
             .collect();
         Self {
             slots: slots.into_boxed_slice(),
@@ -122,12 +243,18 @@ impl LiveEventQueue {
     /// Producer side (MIDI thread, GUI), stamped with the arrival time
     /// now. Never blocks the audio thread; producers only wait on each
     /// other.
+    #[cfg(test)]
     pub fn push(&self, event: LiveEvent) {
-        self.push_at(event, now_ns());
+        self.push_from(event, LiveSource::NONE);
     }
 
-    /// `push` with an explicit arrival time (`now_ns`).
-    pub fn push_at(&self, event: LiveEvent, t_ns: u64) {
+    /// `push` for an event a recordable device produced.
+    pub fn push_from(&self, event: LiveEvent, source: LiveSource) {
+        self.push_at(event, now_ns(), source);
+    }
+
+    /// `push` with an explicit arrival time (`now_ns`) and source.
+    pub fn push_at(&self, event: LiveEvent, t_ns: u64, source: LiveSource) {
         let _guard = self.producer.lock_ignore_poison();
         let tail = self.tail.load(Ordering::Relaxed);
         let head = self.head.load(Ordering::Acquire);
@@ -135,17 +262,17 @@ impl LiveEventQueue {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         }
-        unsafe { *self.slots[tail % CAPACITY].get() = (event, t_ns) };
+        unsafe { *self.slots[tail % CAPACITY].get() = (event, t_ns, source) };
         self.tail.store(tail.wrapping_add(1), Ordering::Release);
     }
 
     /// Consumer side — see the module doc for who may call this.
     pub fn pop(&self) -> Option<LiveEvent> {
-        self.pop_timed().map(|(event, _)| event)
+        self.pop_timed().map(|(event, _, _)| event)
     }
 
-    /// `pop` with the event's arrival time.
-    pub fn pop_timed(&self) -> Option<(LiveEvent, u64)> {
+    /// `pop` with the event's arrival time and source.
+    pub fn pop_timed(&self) -> Option<(LiveEvent, u64, LiveSource)> {
         let head = self.head.load(Ordering::Relaxed);
         let tail = self.tail.load(Ordering::Acquire);
         if head == tail {
@@ -208,6 +335,7 @@ mod tests {
                 velocity: 1,
             },
             42,
+            LiveSource::NONE,
         );
         let before = now_ns();
         q.push(LiveEvent::NoteOff { note: 1 });
@@ -219,10 +347,11 @@ mod tests {
                     note: 1,
                     velocity: 1
                 },
-                42
+                42,
+                LiveSource::NONE
             ))
         );
-        let (_, t) = q.pop_timed().unwrap();
+        let (_, t, _) = q.pop_timed().unwrap();
         assert!((before..=after).contains(&t), "stamped on push");
     }
 

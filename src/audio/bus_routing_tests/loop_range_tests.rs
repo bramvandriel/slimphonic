@@ -217,16 +217,113 @@ fn a_wrap_ends_notes_at_its_frame_and_starts_and_chases_the_range_start() {
 #[test]
 fn recording_plays_past_the_range_and_the_song_end_until_it_stops() {
     let harness = playing(16.0, 4.0, 8.0, 6.0);
-    harness.recording.store(true, Ordering::Relaxed);
+    harness.audio_take.store(true, Ordering::Relaxed);
     let mut last = playhead(&harness);
     while playhead(&harness) < 20 * BEAT {
         harness.render_frames(4096);
         assert_eq!(playhead(&harness), last + 4096, "no wrap while recording");
         last = playhead(&harness);
     }
-    harness.recording.store(false, Ordering::Relaxed);
+    harness.audio_take.store(false, Ordering::Relaxed);
     harness.render_frames(4096);
     assert_eq!(playhead(&harness), 4 * BEAT + 4096);
+}
+
+/// The wrap rule for every combination of takes and where a MIDI take began.
+#[test]
+fn no_wrap_rule() {
+    for bits in 0..8u8 {
+        let (audio, midi, in_range) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+        let expected = match (audio, midi, in_range) {
+            (true, _, _) => true,
+            (false, true, false) => true,
+            (false, true, true) => false,
+            (false, false, _) => false,
+        };
+        assert_eq!(no_wrap(audio, midi, in_range), expected, "{bits:03b}");
+    }
+}
+
+/// An audio take plays on past the range and the song end, with or
+/// without a MIDI take beside it.
+#[test]
+fn audio_take_never_wraps() {
+    for midi in [false, true] {
+        let harness = playing(16.0, 4.0, 8.0, 5.0);
+        harness.audio_take.store(true, Ordering::Relaxed);
+        harness.midi_take.store(midi, Ordering::Relaxed);
+        let mut last = playhead(&harness);
+        while playhead(&harness) < 20 * BEAT {
+            harness.render_frames(4096);
+            assert_eq!(playhead(&harness), last + 4096, "midi take: {midi}");
+            last = playhead(&harness);
+        }
+    }
+}
+
+/// A MIDI-only take overdubs inside the range it began in, and never
+/// wraps anywhere else: not past the range, not at the song end without
+/// one, not once an audio take joins.
+#[test]
+fn midi_take_wraps_only_inside_the_range_it_started_in() {
+    // Began inside the range: wraps at its end, pass after pass.
+    let harness = playing(16.0, 4.0, 8.0, 5.0);
+    harness.midi_take.store(true, Ordering::Relaxed);
+    let (from, to) = first_wrap(&harness, 4096, 4 * BEAT, 200);
+    assert_eq!(from, 8 * BEAT);
+    assert!(to < 5 * BEAT);
+    let (from, _) = first_wrap(&harness, 4096, 4 * BEAT, 200);
+    assert_eq!(from, 8 * BEAT, "the second pass wraps too");
+
+    // An audio take joining ends the overdub: on past the range.
+    harness.audio_take.store(true, Ordering::Relaxed);
+    let mut last = playhead(&harness);
+    while playhead(&harness) < 20 * BEAT {
+        harness.render_frames(4096);
+        assert_eq!(playhead(&harness), last + 4096, "audio joined");
+        last = playhead(&harness);
+    }
+
+    // Began past the range: plays on, never into the range.
+    let harness = playing(16.0, 4.0, 8.0, 10.0);
+    harness.midi_take.store(true, Ordering::Relaxed);
+    let mut last = playhead(&harness);
+    while playhead(&harness) < 20 * BEAT {
+        harness.render_frames(4096);
+        assert_eq!(playhead(&harness), last + 4096, "started past the range");
+        last = playhead(&harness);
+    }
+
+    // No range: not even at the song end.
+    let harness = playing(16.0, 0.0, 16.0, 0.0);
+    harness.midi_take.store(true, Ordering::Relaxed);
+    let mut last = playhead(&harness);
+    while playhead(&harness) < 20 * BEAT {
+        harness.render_frames(4096);
+        assert_eq!(playhead(&harness), last + 4096, "no range");
+        last = playhead(&harness);
+    }
+}
+
+/// The memory of where a take began ends with the take.
+#[test]
+fn a_new_midi_take_judges_the_range_afresh() {
+    let harness = playing(16.0, 4.0, 8.0, 5.0);
+    harness.midi_take.store(true, Ordering::Relaxed);
+    first_wrap(&harness, 4096, 4 * BEAT, 200);
+    harness.midi_take.store(false, Ordering::Relaxed);
+    harness.render_frames(256);
+    harness.post_seek(10.0);
+    harness.midi_take.store(true, Ordering::Relaxed);
+    let mut last = {
+        harness.render_frames(256);
+        playhead(&harness)
+    };
+    while playhead(&harness) < 20 * BEAT {
+        harness.render_frames(4096);
+        assert_eq!(playhead(&harness), last + 4096);
+        last = playhead(&harness);
+    }
 }
 
 /// A take stopping between the range end and the song end: on to the song
@@ -234,11 +331,11 @@ fn recording_plays_past_the_range_and_the_song_end_until_it_stops() {
 #[test]
 fn a_take_stopping_past_the_range_end_plays_on_to_the_song_end() {
     let harness = playing(16.0, 4.0, 8.0, 6.0);
-    harness.recording.store(true, Ordering::Relaxed);
+    harness.audio_take.store(true, Ordering::Relaxed);
     while playhead(&harness) < 10 * BEAT {
         harness.render_frames(4096);
     }
-    harness.recording.store(false, Ordering::Relaxed);
+    harness.audio_take.store(false, Ordering::Relaxed);
     let (from, _) = first_wrap(&harness, 4096, 4 * BEAT, 200);
     assert_eq!(from, 16 * BEAT);
 }

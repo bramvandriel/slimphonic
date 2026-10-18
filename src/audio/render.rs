@@ -698,7 +698,9 @@ impl AudioEngine {
         if self.active_render.is_some() {
             return Err("A render is already running.".to_string());
         }
-        if self.shared.recording.load(Ordering::Relaxed) {
+        if self.shared.audio_take.load(Ordering::Relaxed)
+            || self.shared.midi_take.load(Ordering::Relaxed)
+        {
             return Err("Stop recording before exporting.".to_string());
         }
         let rate = self.sample_rate;

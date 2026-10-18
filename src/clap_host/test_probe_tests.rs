@@ -461,6 +461,7 @@ fn an_effect_gets_the_same_transport_fields_as_an_instrument() {
         song_pos_beats: 7.5,
         loop_end_beats: 24.0,
         recording: true,
+        no_wrap: true,
         ..transport()
     };
     effect.set_transport(&t, 0);

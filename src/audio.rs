@@ -176,11 +176,17 @@ pub(crate) struct EngineShared {
     /// `transport_stamps`' play-start count when the GUI last started the
     /// transport: the start a take armed with it waits for.
     play_request_base: AtomicU64,
-    /// A take is running (written by the GUI's `update_recording`, read
-    /// once per block into the plugins' transport as `IS_RECORDING`). The
-    /// transport never wraps while it is set: it plays on past the loop
+    /// An audio take is running (written by the GUI's `update_recording`,
+    /// read once per block into the plugins' transport as `IS_RECORDING`).
+    /// The transport never wraps while it is set: it plays on past the loop
     /// range and the song end until Stop.
-    recording: AtomicBool,
+    audio_take: AtomicBool,
+    /// A MIDI take is running. It wraps only at a loop range it started
+    /// inside (`schedule::no_wrap`).
+    midi_take: AtomicBool,
+    /// Live events a recordable device produced, as delivered to a track
+    /// (`live_events::CapturedEvent`): the audio thread pushes, the GUI drains.
+    captured: Arc<crate::live_events::CaptureQueue>,
     dropouts: DropoutCounters,
     /// Bumped by `stop` (and `reset_all_and_wait`) to ask for every
     /// instrument to be reset; the callback resets each track whose
@@ -253,7 +259,9 @@ impl EngineShared {
             output_timing: FrameTiming::default(),
             transport_stamps: TransportStampCell::default(),
             play_request_base: AtomicU64::new(0),
-            recording: AtomicBool::new(false),
+            audio_take: AtomicBool::new(false),
+            midi_take: AtomicBool::new(false),
+            captured: Arc::new(crate::live_events::CaptureQueue::new()),
             dropouts: DropoutCounters::default(),
             reset_generation: AtomicU64::new(0),
             panic_generation: AtomicU64::new(0),
@@ -376,14 +384,26 @@ impl AudioEngine {
         self.shared.output_timing.fit()
     }
 
-    /// Tells plugins whether a take is running (`CLAP_TRANSPORT_IS_RECORDING`).
-    pub(crate) fn set_recording(&self, recording: bool) {
-        self.shared.recording.store(recording, Ordering::Relaxed);
+    /// Tells the engine which kinds of take run: plugins see either as
+    /// `CLAP_TRANSPORT_IS_RECORDING`, and the wrap rule differs
+    /// (`schedule::no_wrap`).
+    pub(crate) fn set_take_flags(&self, audio: bool, midi: bool) {
+        self.shared.audio_take.store(audio, Ordering::Relaxed);
+        self.shared.midi_take.store(midi, Ordering::Relaxed);
     }
 
     #[cfg(test)]
     pub(crate) fn is_recording(&self) -> bool {
-        self.shared.recording.load(Ordering::Relaxed)
+        self.shared.audio_take.load(Ordering::Relaxed)
+            || self.shared.midi_take.load(Ordering::Relaxed)
+    }
+
+    #[allow(dead_code)] // called by the recorder (the next unit)
+    /// GUI thread: moves every captured live event into `out`, oldest first.
+    pub(crate) fn drain_captured(&self, out: &mut Vec<crate::live_events::CapturedEvent>) {
+        while let Some(event) = self.shared.captured.pop() {
+            out.push(event);
+        }
     }
 
     /// The play-start count before the GUI's latest transport start: a
@@ -1014,7 +1034,7 @@ pub(crate) fn test_block_transport(
     let mut routing = RoutingScratch::new();
     shared.song_end_beats.set(song_end);
     shared.loop_range.store(range.0, range.1);
-    shared.recording.store(recording, Ordering::Relaxed);
+    shared.audio_take.store(recording, Ordering::Relaxed);
     shared.playing.store(true, Ordering::Relaxed);
     begin_block(&shared, &mut routing, 48_000, 256, 0);
     shared.post_seek(seek_beats);
@@ -1336,6 +1356,12 @@ struct RoutingScratch {
     last_loop_range: Option<Option<u64>>,
     /// The previous block ran with a take (no wrap).
     was_no_wrap: bool,
+    /// A MIDI take began while a loop range was set and the pass was
+    /// heading for its end: the take may keep wrapping there. Cleared when
+    /// no take runs.
+    started_in_range: bool,
+    /// The previous block ran with a MIDI take.
+    was_midi_take: bool,
 }
 
 impl RoutingScratch {
@@ -1378,6 +1404,8 @@ impl RoutingScratch {
             wrap_to_range: true,
             last_loop_range: None,
             was_no_wrap: false,
+            started_in_range: false,
+            was_midi_take: false,
         }
     }
 
@@ -1538,6 +1566,7 @@ fn mix_callback(
         clock.effective_base,
         clock.is_playing,
         heard_lateness(shared),
+        clock.transport.system_time_ns as u64,
     );
     scratch.next_out_frame += frame_count as u64;
     scratch.clock_out.process_block(
@@ -1716,7 +1745,8 @@ fn begin_block(
         pending_seek,
         reset_generation,
         panic_generation,
-        recording,
+        audio_take,
+        midi_take,
         ..
     } = shared;
     // Live events land one block after they arrived (see `LiveTiming`).
@@ -1770,15 +1800,36 @@ fn begin_block(
         sr64,
         frame_count,
     );
-    let recording = recording.load(Ordering::Relaxed);
+    let audio_take = audio_take.load(Ordering::Relaxed);
+    let midi_take = midi_take.load(Ordering::Relaxed);
+    let recording = audio_take || midi_take;
     // A render plays straight through, as a take does.
     let rendering = shared.render.is_active();
-    let no_wrap = recording || rendering;
     let started = is_playing && !routing_scratch.was_playing;
+    let range_key = loop_samples.valid.then(|| loop_range.load_bits());
+    // The pass a MIDI take begins in decides whether it may loop: only a
+    // range it started inside, with the pass heading for the range end.
+    // The latch is judged as the re-decision below would leave it.
+    if !recording {
+        routing_scratch.started_in_range = false;
+    } else if midi_take && !routing_scratch.was_midi_take {
+        let relatch = seeked || started || routing_scratch.last_loop_range != Some(range_key);
+        let latched = if relatch {
+            base_sample < loop_samples.end
+        } else {
+            routing_scratch.wrap_to_range
+        };
+        // The GUI pushes (0, song end) for "no range": that is no range.
+        let real_range = loop_samples.valid
+            && !(loop_samples.start == 0 && loop_samples.end == loop_samples.song_end);
+        routing_scratch.started_in_range = real_range && latched;
+    }
+    routing_scratch.was_midi_take = midi_take;
+    let no_wrap =
+        schedule::no_wrap(audio_take, midi_take, routing_scratch.started_in_range) || rendering;
     // Where this pass ends is latched (`wrap_to_range`), and re-decided
     // from the playhead only when the playhead or the range moved for
     // another reason than playing on.
-    let range_key = loop_samples.valid.then(|| loop_range.load_bits());
     if seeked
         || started
         || routing_scratch.last_loop_range != Some(range_key)
@@ -1865,6 +1916,7 @@ fn begin_block(
         loop_start_beats,
         loop_end_beats,
         recording,
+        no_wrap,
         playhead_samples: effective_base,
         frame_clock: out_frame,
         system_time_ns: block_start_ns.min(i64::MAX as u64) as i64,
@@ -2457,6 +2509,20 @@ fn render_tracks(
     let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> Option<u32> {
         copy_sidechain_tap(tracks, effective_latency, source_id, scratch)
     };
+    // What a delivered live event needs to be dated on the song's timeline.
+    let capture = crate::live_events::BlockCapture {
+        base_sample: effective_base,
+        wrap_at,
+        loop_start_sample: loop_start,
+        tempo_bpm: tempo64,
+        sample_rate: sr64 as u32,
+        frame_clock: transport.frame_clock,
+        playing: is_playing,
+        sink: Some(crate::live_events::CaptureSink {
+            queue: &shared.captured,
+            dropped: &dropouts.midi_capture_dropped,
+        }),
+    };
 
     for &i in order.iter() {
         let track = &tracks[i];
@@ -2511,7 +2577,7 @@ fn render_tracks(
                 if rendering {
                     track.live_events.discard_all();
                 } else {
-                    track.drain_live_events(instrument.as_mut(), &live_timing);
+                    track.drain_live_events(instrument.as_mut(), &live_timing, &capture);
                 }
                 // Piano-roll/sample-clip playback, sample-accurate:
                 // every onset and note-off inside this block reaches

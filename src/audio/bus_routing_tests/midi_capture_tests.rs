@@ -1,0 +1,215 @@
+//! The audio-thread capture of live MIDI events for the recorder
+//! (`live_events::BlockCapture`, `TrackHandle::drain_live_events`): which
+//! delivered events are captured, with what lane and at which song beat.
+//! 120 BPM at 48 kHz unless a test says otherwise: one beat is 24 000
+//! samples, 1 ms is 48 frames.
+
+use super::*;
+use crate::live_events::{
+    BlockCapture, CaptureQueue, CaptureSink, CapturedEvent, LiveEvent, LiveSource, LiveTiming,
+};
+use std::sync::atomic::AtomicU64;
+
+const PREV: u64 = 5_000_000_000;
+const MS: u64 = 1_000_000;
+
+fn tagged(device: u16, lane: Option<u64>) -> LiveSource {
+    LiveSource {
+        device,
+        channel: 2,
+        record_lane: lane,
+    }
+}
+
+fn track_with_instrument(id: u64) -> Arc<TrackHandle> {
+    let track = TrackHandle::new(id);
+    track.set_instrument(Some(Box::new(OffsetTrackingInstrument {
+        events: Arc::new(Mutex::new(Vec::new())),
+    })));
+    track
+}
+
+/// A capture queue with its drop counter, and the block capturing into it.
+struct Rig {
+    queue: CaptureQueue,
+    dropped: AtomicU64,
+}
+
+impl Rig {
+    fn new() -> Self {
+        Self {
+            queue: CaptureQueue::new(),
+            dropped: AtomicU64::new(0),
+        }
+    }
+
+    fn block(&self, base_sample: u64, tempo_bpm: f64) -> BlockCapture<'_> {
+        BlockCapture {
+            base_sample,
+            wrap_at: None,
+            loop_start_sample: 0,
+            tempo_bpm,
+            sample_rate: 48_000,
+            frame_clock: 1_000,
+            playing: true,
+            sink: Some(CaptureSink {
+                queue: &self.queue,
+                dropped: &self.dropped,
+            }),
+        }
+    }
+
+    fn captured(&self) -> Vec<CapturedEvent> {
+        std::iter::from_fn(|| self.queue.pop()).collect()
+    }
+}
+
+fn drain(track: &TrackHandle, capture: &BlockCapture) {
+    let timing = LiveTiming {
+        prev_block_start_ns: PREV,
+        sample_rate: 48_000,
+        frames: 2048,
+    };
+    let mut slot = track.instrument.lock_for_test();
+    track.drain_live_events(slot.as_mut().unwrap().as_mut(), &timing, capture);
+}
+
+fn note(n: u8) -> LiveEvent {
+    LiveEvent::NoteOn {
+        note: n,
+        velocity: 90,
+    }
+}
+
+#[test]
+fn captured_event_lands_at_song_beat_across_mid_block_wrap() {
+    let rig = Rig::new();
+    let track = track_with_instrument(7);
+    // Offsets 480, 960 and 1440 frames; the block wraps at 900 back to
+    // sample 48 000 (beat 2).
+    for (n, ms) in [(60, 10), (61, 20), (62, 30)] {
+        track
+            .live_events
+            .push_at(note(n), PREV + ms * MS, tagged(1, None));
+    }
+    let capture = BlockCapture {
+        wrap_at: Some(900),
+        loop_start_sample: 48_000,
+        ..rig.block(100_000, 120.0)
+    };
+    drain(&track, &capture);
+    let beats: Vec<f64> = rig.captured().iter().map(|c| c.song_beat).collect();
+    let expected = [100_480.0, 48_060.0, 48_540.0].map(|s| s / 24_000.0);
+    assert_eq!(beats.len(), 3);
+    for (got, want) in beats.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-9, "{got} vs {want}");
+    }
+}
+
+#[test]
+fn captured_beat_follows_tempo_change() {
+    let rig = Rig::new();
+    let track = track_with_instrument(7);
+    for tempo in [120.0, 240.0] {
+        track.live_events.push_at(note(60), PREV, tagged(1, None));
+        drain(&track, &rig.block(48_000, tempo));
+    }
+    let beats: Vec<f64> = rig.captured().iter().map(|c| c.song_beat).collect();
+    assert_eq!(beats, vec![2.0, 4.0], "one second in, at each tempo");
+}
+
+#[test]
+fn group_event_captured_once() {
+    let rig = Rig::new();
+    let (a, b) = (track_with_instrument(1), track_with_instrument(2));
+    // The Group fan-out: one copy carries the Group's id as its lane, the
+    // other is not recordable.
+    a.live_events.push_at(note(60), PREV, tagged(1, Some(99)));
+    b.live_events.push_at(note(60), PREV, LiveSource::NONE);
+    drain(&a, &rig.block(0, 120.0));
+    drain(&b, &rig.block(0, 120.0));
+    let captured = rig.captured();
+    assert_eq!(captured.len(), 1);
+    assert_eq!((captured[0].lane, captured[0].device), (99, 1));
+    assert_eq!(captured[0].channel, 2);
+    assert_eq!(captured[0].event, note(60));
+}
+
+#[test]
+fn a_tagged_event_without_a_lane_records_on_its_own_track() {
+    let rig = Rig::new();
+    let track = track_with_instrument(5);
+    track.live_events.push_at(note(60), PREV, tagged(3, None));
+    drain(&track, &rig.block(0, 120.0));
+    assert_eq!(rig.captured()[0].lane, 5);
+}
+
+#[test]
+fn untagged_producers_are_not_captured() {
+    let rig = Rig::new();
+    let track = track_with_instrument(7);
+    track.note_on(60, 100);
+    track.note_off(60);
+    track.pitch_bend(9000);
+    track.control_change(1, 5);
+    drain(&track, &rig.block(0, 120.0));
+    assert!(rig.captured().is_empty());
+    assert_eq!(rig.dropped.load(Ordering::Relaxed), 0);
+
+    track.note_on_from(tagged(1, None), 60, 100);
+    track.note_off_from(tagged(1, None), 60);
+    track.pitch_bend_from(tagged(1, None), 9000);
+    track.control_change_from(tagged(1, None), 1, 5);
+    drain(&track, &rig.block(0, 120.0));
+    assert_eq!(rig.captured().len(), 4, "the `_from` family is captured");
+}
+
+#[test]
+fn capture_overflow_counts_drops() {
+    let rig = Rig::new();
+    let track = track_with_instrument(7);
+    // The live queue holds 1024; drain it in rounds until the capture
+    // queue (8192) has overflowed.
+    for _ in 0..9 {
+        for _ in 0..1000 {
+            track.live_events.push_at(note(60), PREV, tagged(1, None));
+        }
+        drain(&track, &rig.block(0, 120.0));
+    }
+    assert_eq!(rig.captured().len(), crate::live_events::CAPTURE_CAPACITY);
+    assert_eq!(
+        rig.dropped.load(Ordering::Relaxed),
+        9000 - crate::live_events::CAPTURE_CAPACITY as u64
+    );
+}
+
+/// Through the engine's callback: the block's transport reaches the
+/// captured event, and a stopped transport captures too.
+#[test]
+fn stopped_transport_captures_with_playing_false() {
+    let track = track_with_instrument(7);
+    let harness = MixHarness::new(vec![track.clone()]);
+    track.live_events.push_at(note(60), 1, tagged(1, None));
+    harness.render_frames(256);
+    let mut out = Vec::new();
+    harness_drain(&harness, &mut out);
+    assert_eq!(out.len(), 1);
+    assert!(!out[0].playing);
+    assert_eq!((out[0].lane, out[0].frame_clock), (7, 0));
+
+    harness.playing.store(true, Ordering::Relaxed);
+    track.live_events.push_at(note(61), 1, tagged(1, None));
+    harness.render_frames(256);
+    out.clear();
+    harness_drain(&harness, &mut out);
+    assert_eq!(out.len(), 1);
+    assert!(out[0].playing);
+    assert_eq!(out[0].frame_clock, 256, "the second block's first frame");
+    assert_eq!(counter(&harness, "midi_capture_dropped"), 0);
+}
+
+fn harness_drain(harness: &MixHarness, out: &mut Vec<CapturedEvent>) {
+    while let Some(event) = harness.shared.captured.pop() {
+        out.push(event);
+    }
+}

@@ -543,7 +543,7 @@ impl SlimphonicApp {
                 && !self.takes_held_off.contains(&track.id)
         });
         if starts {
-            audio.set_recording(true);
+            audio.set_take_flags(true, false);
         }
     }
 
@@ -643,7 +643,7 @@ impl SlimphonicApp {
         // Every way a take ends (Stop, disarm, a failed writer, a lost
         // device) leaves it stopping or gone, so one pass here covers them.
         if let Some(audio) = &self.audio {
-            audio.set_recording(self.take_running());
+            audio.set_take_flags(self.take_running(), false);
         }
     }
 

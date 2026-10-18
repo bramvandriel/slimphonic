@@ -564,7 +564,7 @@ fn a_cancelled_render_removes_its_file_and_brings_the_stream_back() {
 #[test]
 fn recording_blocks_a_render() {
     let (mut engine, driver) = fake_engine();
-    engine.set_recording(true);
+    engine.set_take_flags(true, false);
     let dir = TempDir::new("recording");
     assert!(engine
         .begin_render(job(0.0, 1.0, TailMode::Cut, &dir))

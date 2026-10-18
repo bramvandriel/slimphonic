@@ -659,9 +659,16 @@ impl TrackHandle {
     /// Live (MIDI-thread or GUI) note-on: lights the note immediately
     /// and queues it for the audio thread — never locks `instrument`.
     pub fn note_on(&self, note: u8, velocity: u8) {
+        self.note_on_from(crate::live_events::LiveSource::NONE, note, velocity);
+    }
+
+    /// `note_on` for a recordable device (`LiveSource`).
+    pub fn note_on_from(&self, source: crate::live_events::LiveSource, note: u8, velocity: u8) {
         self.mark_note_on(note);
-        self.live_events
-            .push(crate::live_events::LiveEvent::NoteOn { note, velocity });
+        self.live_events.push_from(
+            crate::live_events::LiveEvent::NoteOn { note, velocity },
+            source,
+        );
     }
 
     /// Test hook: the oldest live event not yet drained by the callback.
@@ -671,9 +678,13 @@ impl TrackHandle {
     }
 
     pub fn note_off(&self, note: u8) {
+        self.note_off_from(crate::live_events::LiveSource::NONE, note);
+    }
+
+    pub fn note_off_from(&self, source: crate::live_events::LiveSource, note: u8) {
         self.mark_note_off(note);
         self.live_events
-            .push(crate::live_events::LiveEvent::NoteOff { note });
+            .push_from(crate::live_events::LiveEvent::NoteOff { note }, source);
     }
 
     /// Audio thread, for a track not rendered this block: see
@@ -696,10 +707,12 @@ impl TrackHandle {
         &self,
         instrument: &mut dyn Instrument,
         timing: &crate::live_events::LiveTiming,
+        capture: &crate::live_events::BlockCapture,
     ) {
         use crate::live_events::LiveEvent;
-        while let Some((event, t_ns)) = self.live_events.pop_timed() {
+        while let Some((event, t_ns, source)) = self.live_events.pop_timed() {
             let offset = timing.offset(t_ns);
+            capture.capture(event, source, self.id, offset);
             match event {
                 LiveEvent::NoteOn { note, velocity } => {
                     instrument.note_on_at(note, velocity, 0, offset, true)
@@ -724,21 +737,35 @@ impl TrackHandle {
 
     /// A live pitch wheel from `midi::handle_midi_message`. Takes pitch
     /// bend over from clip-bound automation for the rest of the pass.
+    #[allow(dead_code)] // the untagged family: only tests call it since the router tags
     pub fn pitch_bend(&self, value_14bit: u16) {
+        self.pitch_bend_from(crate::live_events::LiveSource::NONE, value_14bit);
+    }
+
+    pub fn pitch_bend_from(&self, source: crate::live_events::LiveSource, value_14bit: u16) {
         self.controller_override[CONTROLLER_SLOTS - 1]
             .store(crate::automation_override::current(), Ordering::Relaxed);
-        self.live_events
-            .push(crate::live_events::LiveEvent::PitchBend(value_14bit));
+        self.live_events.push_from(
+            crate::live_events::LiveEvent::PitchBend(value_14bit),
+            source,
+        );
     }
 
     /// A live MIDI CC from a hardware controller (`midi::handle_midi_message`).
     /// Takes CC `cc` over from clip-bound automation for the rest of the
     /// pass.
+    #[allow(dead_code)] // the untagged family: only tests call it since the router tags
     pub fn control_change(&self, cc: u8, value: u8) {
+        self.control_change_from(crate::live_events::LiveSource::NONE, cc, value);
+    }
+
+    pub fn control_change_from(&self, source: crate::live_events::LiveSource, cc: u8, value: u8) {
         self.controller_override[(cc & 0x7f) as usize]
             .store(crate::automation_override::current(), Ordering::Relaxed);
-        self.live_events
-            .push(crate::live_events::LiveEvent::ControlChange { cc, value });
+        self.live_events.push_from(
+            crate::live_events::LiveEvent::ControlChange { cc, value },
+            source,
+        );
     }
 
     /// Hard-silences `instrument` (release tails included) and forgets
@@ -939,6 +966,7 @@ impl TrackHandle {
             self.drain_live_events(
                 instrument.as_mut(),
                 &crate::live_events::LiveTiming::IMMEDIATE,
+                &crate::live_events::BlockCapture::NONE,
             );
             let transport = crate::instrument::TransportInfo {
                 tempo_bpm: 120.0,

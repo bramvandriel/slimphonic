@@ -55,6 +55,7 @@ fn the_context_carries_tempo_signature_positions_and_loop() {
     // Recording: the engine never wraps, so the cycle is valid but not
     // active.
     t.recording = true;
+    t.no_wrap = true;
     let c = process_context(&t, 5, 48_000.0);
     assert_eq!(
         c.state,
