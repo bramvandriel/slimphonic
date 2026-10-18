@@ -114,9 +114,10 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   shared with the app's graph), the program-dependent release
   (`ProgramDependentEnvelope`: a second follower 10x slower in attack and
   release beside the knob's, the deeper wins; off, the plain follower bit
-  for bit) and `LevelMatchedMakeup` (K-weighted in/out power over 3 s,
-  clamped 0..18 dB, unslewed for its first 50 ms, then 20 dB/s, frozen
-  below -70 dBFS). The Gate and Limiter keep the centred knee, Peak
+  for bit) and `LevelMatchedMakeup` (minus the applied reduction in dB,
+  averaged weighted by K-weighted input power over 1.5 s, 0.2 s for 3 s
+  after `follow_change`; clamped 0..18 dB, unslewed for its first 50 ms,
+  then 40 dB/s, frozen below -70 dBFS). The Gate and Limiter keep the centred knee, Peak
   detection and their own lookahead knob, bit for bit as before.
 - `crossover` — the Linkwitz-Riley 4th-order two-band split
   (`Lr4Crossover`, `StereoLr4` for a pair sharing one frequency; 0.006 dB

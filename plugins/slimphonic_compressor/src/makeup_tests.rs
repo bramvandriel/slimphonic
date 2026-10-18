@@ -1,0 +1,166 @@
+//! How fast the level-matched makeup follows a knob move, and that it
+//! holds still on steady material.
+
+use super::test_util::*;
+use super::*;
+
+/// Where each step starts and ends: (Threshold, Amount, Knee).
+type Settings = (f64, f64, f64);
+
+/// The knob moves the makeup must follow, each raising the reduction:
+/// Threshold and Amount together, then each of Threshold, Amount and
+/// Knee alone.
+const STEPS: [(Settings, Settings); 4] = [
+    ((-10.0, 50.0, 12.0), (-40.0, 100.0, 12.0)),
+    ((-20.0, 50.0, 12.0), (-40.0, 50.0, 12.0)),
+    ((-30.0, 25.0, 12.0), (-30.0, 100.0, 12.0)),
+    ((-30.0, 75.0, 24.0), (-30.0, 75.0, 0.0)),
+];
+
+/// The first step backwards: the reduction itself then takes seconds to
+/// release (program-dependent release), so the makeup can't be settled
+/// within one; printed by [`makeup_step_numbers`], not asserted.
+const BACK: (Settings, Settings) = ((-40.0, 100.0, 12.0), (-10.0, 50.0, 12.0));
+
+/// How long a run settles before the step, and how long it runs after.
+const BEFORE_SECS: f32 = 4.0;
+const AFTER_SECS: f32 = 6.0;
+
+fn set(shared: &Shared, state: &mut AudioState, (threshold, amount, knee): Settings) {
+    shared.set_value(PARAM_THRESHOLD, threshold);
+    shared.set_value(PARAM_AMOUNT, amount);
+    shared.set_value(PARAM_KNEE, knee);
+    state.apply_derived_state(shared);
+}
+
+/// A run of `x` at `from` that steps to `to` at `BEFORE_SECS`: its
+/// output and makeup (dB) per sample.
+fn step_run(x: &[f32], from: Settings, to: Settings) -> (Vec<f32>, Vec<f32>) {
+    let step_at = (BEFORE_SECS * SR as f32) as usize;
+    let (shared, mut state) = direct(&[]);
+    set(&shared, &mut state, from);
+    let (mut out, mut makeup) = run_direct(&shared, &mut state, &x[..step_at], None);
+    set(&shared, &mut state, to);
+    let (o, m) = run_direct(&shared, &mut state, &x[step_at..], None);
+    out.extend(o);
+    makeup.extend(m);
+    (out, makeup)
+}
+
+/// The makeup (dB) after a step from `from` to `to` at `BEFORE_SECS`,
+/// minus the makeup of a run at `to` all along at the same sample: per
+/// sample from the step on (positive: short of settled).
+fn shortfall_after_step(x: &[f32], from: Settings, to: Settings) -> Vec<f32> {
+    let step_at = (BEFORE_SECS * SR as f32) as usize;
+    let (_, stepped) = step_run(x, from, to);
+    let (shared, mut state) = direct(&[]);
+    set(&shared, &mut state, to);
+    let (_, settled) = run_direct(&shared, &mut state, x, None);
+    settled[step_at..]
+        .iter()
+        .zip(&stepped[step_at..])
+        .map(|(s, m)| s - m)
+        .collect()
+}
+
+/// The step-response signals: pink noise at -20 dBFS RMS and drums with
+/// digital silence between the hits.
+fn step_signals() -> [(&'static str, Vec<f32>); 2] {
+    let secs = BEFORE_SECS + AFTER_SECS;
+    [
+        ("pink", pink_noise(0.1, secs)),
+        ("sparse drums", sparse_drums(secs)),
+    ]
+}
+
+/// Prints the shortfall after each step at 0.25/0.5/1/2/4 s:
+/// `cargo test --release makeup_step_numbers -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn makeup_step_numbers() {
+    for (name, x) in &step_signals() {
+        for (from, to) in STEPS.into_iter().chain([BACK]) {
+            let short = shortfall_after_step(x, from, to);
+            let at: Vec<f32> = [0.25, 0.5, 1.0, 2.0, 4.0]
+                .map(|s| short[(s * SR as f32) as usize])
+                .to_vec();
+            let worst_after_1s = short[SR..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            println!(
+                "[makeup] {name} {from:?} -> {to:?}: short {at:+.2?} dB, worst after 1 s {worst_after_1s:.2}"
+            );
+            let (out, _) = step_run(x, from, to);
+            let step_at = (BEFORE_SECS * SR as f32) as usize + 480;
+            let level: Vec<f32> = [0.0, 0.25, 0.5, 1.0, 2.0, 4.0]
+                .map(|s| {
+                    let a = step_at + (s * SR as f32) as usize;
+                    let r = a..a + SR / 4;
+                    k_weighted_db(&out, r.clone()) - k_weighted_db(x, r.start - 480..r.end - 480)
+                })
+                .to_vec();
+            println!(
+                "[makeup]   output minus input, 250 ms from 0/0.25/0.5/1/2/4 s: {level:+.2?} dB"
+            );
+        }
+    }
+    for (name, x, params) in pumping_cases() {
+        println!(
+            "[makeup] {name}: peak-to-peak {:.2} dB",
+            makeup_swing(&x, &params)
+        );
+    }
+}
+
+/// Within a second of a knob move that raises the reduction the makeup
+/// is within 1 dB of where a run at the new settings has it, on noise and
+/// on drums with silence between the hits.
+#[test]
+fn the_makeup_arrives_within_1_db_a_second_after_a_knob_move() {
+    for (name, x) in &step_signals() {
+        for (from, to) in STEPS {
+            let short = shortfall_after_step(x, from, to);
+            let worst = short[SR..].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(worst <= 1.0, "{name} {from:?} -> {to:?}: off by {worst}");
+        }
+    }
+}
+
+/// On a steady drum loop the settled makeup moves less than 1 dB over
+/// four seconds, at the default settings and at Threshold -40, Amount
+/// 100 % (the loop 12 dB down there, so the makeup stays under its cap).
+#[test]
+fn a_steady_drum_loop_moves_the_makeup_less_than_1_db() {
+    for (name, x, params) in pumping_cases().into_iter().take(2) {
+        let swing = makeup_swing(&x, &params);
+        assert!(swing < 1.0, "{name}: {swing} dB");
+    }
+}
+
+/// Param ids and values, as [`direct`] takes them.
+type Params = Vec<(u32, f64)>;
+
+/// The settled makeup's peak-to-peak (dB) over the last four seconds.
+fn makeup_swing(x: &[f32], params: &[(u32, f64)]) -> f32 {
+    let (shared, mut state) = direct(params);
+    let (_, makeup) = run_direct(&shared, &mut state, x, None);
+    let tail = &makeup[makeup.len() - 4 * SR..];
+    max_of(tail) - min_of(tail)
+}
+
+/// The steady drum loop at the default settings and, 12 dB down, at
+/// Threshold -40, Amount 100 %; then, printed only, the loop at full
+/// level there (the makeup pinned at its cap) and the sparse drums, whose
+/// silences restart the makeup on every hit.
+fn pumping_cases() -> Vec<(&'static str, Vec<f32>, Params)> {
+    let heavy = vec![(PARAM_THRESHOLD, -40.0), (PARAM_AMOUNT, 100.0)];
+    vec![
+        ("drums default", drum_loop(5), vec![]),
+        (
+            "drums -12 dB at -40/100",
+            drum_loop(5).iter().map(|s| 0.25 * s).collect(),
+            heavy.clone(),
+        ),
+        ("drums at -40/100", drum_loop(5), heavy.clone()),
+        ("sparse drums default", sparse_drums(10.0), vec![]),
+        ("sparse drums -40/100", sparse_drums(10.0), heavy),
+    ]
+}

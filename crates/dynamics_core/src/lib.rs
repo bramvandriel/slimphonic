@@ -464,46 +464,87 @@ pub fn link_levels(l: f32, r: f32, link_amount: f32) -> (f32, f32) {
 }
 
 /// Output compensation that keeps a compressor's output as loud as its
-/// input: the ratio of the K-weighted power going in to the power coming
-/// out (before makeup), each averaged over a one-pole of
-/// [`MAKEUP_TAU_SECS`], clamped to `0..=`[`MAKEUP_MAX_DB`] dB. Worked in
-/// linear gain (the slew as a ratio per sample), so the audio thread pays
-/// for a square root per sample, not a log and a power.
+/// input: minus the gain reduction it applies (dB), averaged with the
+/// K-weighted input power as the weight, so the loud moments the ear
+/// judges level by count and quiet tails don't. The reading is clamped to
+/// `0..=`[`MAKEUP_MAX_DB`] dB. Averaging the reduction itself rather than
+/// the output's power settles as fast as the reduction does: no slow
+/// output average has to wash out first.
 ///
-/// Both averages start from 0 after a [`Self::restart`] and so carry the
-/// same weight `1 - c^n` after `n` samples: their ratio is already the
-/// bias-corrected one, an unbiased reading from the first sample on.
-/// For the first [`MAKEUP_START_SECS`] of signal the makeup is that
-/// reading directly; after it, the makeup moves toward the reading by at
-/// most [`MAKEUP_SLEW_DB_PER_SEC`]. Below [`MAKEUP_FREEZE_MEAN_SQUARE`]
-/// of K-weighted input (over a 10 ms average) nothing is measured and
-/// the makeup holds, so a fade or a pause can't drive it.
+/// The average forgets over [`MAKEUP_TAU_SECS`], so a drum loop's hits
+/// don't move the makeup; after [`Self::follow_change`] (a knob that
+/// shapes the reduction moved) it forgets over [`MAKEUP_FOLLOW_TAU_SECS`]
+/// for [`MAKEUP_FOLLOW_SECS`] of signal, so the makeup arrives within a
+/// second instead of several.
+///
+/// The average starts from 0 after a [`Self::restart`] and so carries
+/// weight `1 - c^n` after `n` samples in both its sums: their ratio is
+/// already the bias-corrected one, an unbiased reading from the first
+/// sample on. For the first [`MAKEUP_START_SECS`] of signal the makeup is
+/// that reading directly; after it, the makeup moves toward the reading
+/// by at most [`MAKEUP_SLEW_DB_PER_SEC`]. Below
+/// [`MAKEUP_FREEZE_MEAN_SQUARE`] of K-weighted input (over a 10 ms
+/// average) nothing is measured and the makeup holds, so a fade or a
+/// pause can't drive it.
 #[derive(Clone, Copy)]
 pub struct LevelMatchedMakeup {
     k_in: [KWeighting; 2],
-    k_out: [KWeighting; 2],
-    /// The two power averages; f64, since a 3 s one-pole's step is below
-    /// f32's resolution of its own state.
-    power_in: f64,
-    power_out: f64,
+    average: WeightedReduction,
     coeff: f64,
+    follow_coeff: f64,
+    /// Measured samples left to forget at the follow time constant.
+    follow_samples_left: u32,
+    follow_samples: u32,
     gate_mean_square: f32,
     gate_coeff: f32,
     start_samples: u32,
     /// Measured samples since the last restart (saturating).
     measured: u32,
-    /// The largest per-sample gain ratio the slew allows.
-    max_step: f32,
-    max_gain: f32,
+    /// The largest per-sample move the slew allows (dB).
+    max_step_db: f32,
+    makeup_db: f32,
     makeup: f32,
 }
 
-/// The averaging time of [`LevelMatchedMakeup`]'s two powers.
-pub const MAKEUP_TAU_SECS: f32 = 3.0;
+/// A power-weighted one-pole average of the reduction (dB): the weight's
+/// average and the weighted reduction's; f64, as a one-pole this slow
+/// steps below f32's resolution of its own state.
+#[derive(Clone, Copy, Default)]
+struct WeightedReduction {
+    weight: f64,
+    weighted: f64,
+}
+
+impl WeightedReduction {
+    fn process(&mut self, weight: f64, gain_db: f64, coeff: f64) {
+        self.weight = weight + coeff * (self.weight - weight);
+        let weighted = weight * gain_db;
+        self.weighted = weighted + coeff * (self.weighted - weighted);
+    }
+
+    /// The makeup this average asks for (dB, unclamped).
+    fn reading_db(&self) -> f64 {
+        if self.weight > 0.0 {
+            -self.weighted / self.weight
+        } else {
+            0.0
+        }
+    }
+}
+
+/// The averaging time of [`LevelMatchedMakeup`]'s reading: long enough
+/// that a drum loop's hits don't move the makeup.
+pub const MAKEUP_TAU_SECS: f32 = 1.5;
+/// The averaging time after [`LevelMatchedMakeup::follow_change`]:
+/// short enough to settle within a second of a knob move.
+pub const MAKEUP_FOLLOW_TAU_SECS: f32 = 0.2;
+/// How long the follow time constant runs after a change.
+pub const MAKEUP_FOLLOW_SECS: f32 = 3.0;
 /// How far [`LevelMatchedMakeup`] may lift the output.
 pub const MAKEUP_MAX_DB: f32 = 18.0;
-/// How fast the makeup may move once its start is over.
-pub const MAKEUP_SLEW_DB_PER_SEC: f32 = 20.0;
+/// How fast the makeup may move once its start is over: the whole range
+/// in under half a second.
+pub const MAKEUP_SLEW_DB_PER_SEC: f32 = 40.0;
 /// How long after a restart the makeup follows its reading unslewed.
 pub const MAKEUP_START_SECS: f32 = 0.05;
 /// Below this K-weighted mean square (-70 dBFS) the makeup is frozen.
@@ -513,65 +554,81 @@ const MAKEUP_GATE_SECS: f32 = 0.01;
 impl LevelMatchedMakeup {
     pub fn new(sample_rate: f32) -> Self {
         let sr = sample_rate.max(1.0);
+        let coeff = |tau: f32| (-1.0 / (tau as f64 * sr as f64)).exp();
         Self {
             k_in: [KWeighting::new(sr); 2],
-            k_out: [KWeighting::new(sr); 2],
-            power_in: 0.0,
-            power_out: 0.0,
-            coeff: (-1.0 / (MAKEUP_TAU_SECS as f64 * sr as f64)).exp(),
+            average: WeightedReduction::default(),
+            coeff: coeff(MAKEUP_TAU_SECS),
+            follow_coeff: coeff(MAKEUP_FOLLOW_TAU_SECS),
+            follow_samples_left: 0,
+            follow_samples: (MAKEUP_FOLLOW_SECS * sr).round() as u32,
             gate_mean_square: 0.0,
             gate_coeff: time_to_coeff(MAKEUP_GATE_SECS, sr),
             start_samples: (MAKEUP_START_SECS * sr).round() as u32,
             measured: 0,
-            max_step: db_to_linear(MAKEUP_SLEW_DB_PER_SEC / sr),
-            max_gain: db_to_linear(MAKEUP_MAX_DB),
+            max_step_db: MAKEUP_SLEW_DB_PER_SEC / sr,
+            makeup_db: 0.0,
             makeup: 1.0,
         }
     }
 
     /// Back to the start: no makeup, nothing measured.
     pub fn restart(&mut self) {
-        for k in self.k_in.iter_mut().chain(self.k_out.iter_mut()) {
+        for k in self.k_in.iter_mut() {
             k.reset();
         }
-        self.power_in = 0.0;
-        self.power_out = 0.0;
+        self.average = WeightedReduction::default();
+        self.follow_samples_left = 0;
         self.gate_mean_square = 0.0;
         self.measured = 0;
+        self.makeup_db = 0.0;
         self.makeup = 1.0;
+    }
+
+    /// A knob that shapes the reduction moved: forget faster for a while
+    /// (see the type's notes).
+    pub fn follow_change(&mut self) {
+        self.follow_samples_left = self.follow_samples;
     }
 
     /// The makeup in dB now.
     pub fn makeup_db(&self) -> f32 {
-        linear_to_db(self.makeup)
+        self.makeup_db
     }
 
-    /// Measures one stereo frame of input and of output before makeup,
-    /// and returns the makeup (linear gain, `>= 1`) to apply to that
-    /// output frame.
-    pub fn process(&mut self, in_l: f32, in_r: f32, out_l: f32, out_r: f32) -> f32 {
+    /// Measures one stereo input frame and the gain (dB, `<= 0` when
+    /// reducing) applied to it, and returns the makeup (linear gain,
+    /// `>= 1`) to apply to that frame's output.
+    pub fn process(&mut self, in_l: f32, in_r: f32, gain_db: f32) -> f32 {
         let (il, ir) = (self.k_in[0].process(in_l), self.k_in[1].process(in_r));
-        let (ol, or) = (self.k_out[0].process(out_l), self.k_out[1].process(out_r));
         let in_square = 0.5 * (il * il + ir * ir);
         self.gate_mean_square =
             flush_denormal(in_square + self.gate_coeff * (self.gate_mean_square - in_square));
         if self.gate_mean_square < MAKEUP_FREEZE_MEAN_SQUARE {
             return self.makeup;
         }
-        let out_square = 0.5 * (ol * ol + or * or);
-        self.power_in = in_square as f64 + self.coeff * (self.power_in - in_square as f64);
-        self.power_out = out_square as f64 + self.coeff * (self.power_out - out_square as f64);
-        self.measured = self.measured.saturating_add(1);
-        let reading = if self.power_out > 0.0 {
-            ((self.power_in / self.power_out).sqrt() as f32).clamp(1.0, self.max_gain)
+        let coeff = if self.follow_samples_left > 0 {
+            self.follow_samples_left -= 1;
+            self.follow_coeff
         } else {
-            self.max_gain
+            self.coeff
         };
-        self.makeup = if self.measured <= self.start_samples {
+        self.average
+            .process(in_square as f64, gain_db as f64, coeff);
+        let reading = (self.average.reading_db() as f32).clamp(0.0, MAKEUP_MAX_DB);
+        self.measured = self.measured.saturating_add(1);
+        let makeup_db = if self.measured <= self.start_samples {
             reading
         } else {
-            reading.clamp(self.makeup / self.max_step, self.makeup * self.max_step)
+            reading.clamp(
+                self.makeup_db - self.max_step_db,
+                self.makeup_db + self.max_step_db,
+            )
         };
+        if makeup_db != self.makeup_db {
+            self.makeup_db = makeup_db;
+            self.makeup = db_to_linear(makeup_db);
+        }
         self.makeup
     }
 }
@@ -1736,9 +1793,10 @@ mod tests {
 
     // --- LevelMatchedMakeup ---------------------------------------------------
 
-    /// One frame through `m`; the makeup in dB after it.
-    fn makeup_step(m: &mut LevelMatchedMakeup, x: f32, y: f32) -> f32 {
-        m.process(x, x, y, y);
+    /// One frame of `x` reduced by `gain_db` through `m`; the makeup in
+    /// dB after it.
+    fn makeup_step(m: &mut LevelMatchedMakeup, x: f32, gain_db: f32) -> f32 {
+        m.process(x, x, gain_db);
         m.makeup_db()
     }
 
@@ -1747,21 +1805,20 @@ mod tests {
     }
 
     #[test]
-    fn the_makeup_reads_the_lost_level_back() {
+    fn the_makeup_reads_the_reduction_back() {
         let mut m = LevelMatchedMakeup::new(SR);
-        let g = db_to_linear(-6.0);
         let mut db = 0.0;
         for i in 0..(SR as usize) {
-            db = makeup_step(&mut m, tone(i), g * tone(i));
+            db = makeup_step(&mut m, tone(i), -6.0);
         }
         assert!((db - 6.0).abs() < 0.01, "{db}");
     }
 
     #[test]
-    fn equal_input_and_output_make_exactly_0_db() {
+    fn no_reduction_makes_exactly_0_db() {
         let mut m = LevelMatchedMakeup::new(SR);
         for i in 0..48_000 {
-            assert_eq!(m.process(tone(i), -tone(i), tone(i), -tone(i)), 1.0);
+            assert_eq!(m.process(tone(i), -tone(i), 0.0), 1.0);
         }
     }
 
@@ -1770,53 +1827,99 @@ mod tests {
         let mut m = LevelMatchedMakeup::new(SR);
         let mut db = 0.0;
         for i in 0..48_000 {
-            db = makeup_step(&mut m, tone(i), 0.01 * tone(i));
+            db = makeup_step(&mut m, tone(i), -40.0);
         }
         assert!((db - MAKEUP_MAX_DB).abs() < 1e-4, "{db}");
         let mut m = LevelMatchedMakeup::new(SR);
         for i in 0..48_000 {
-            db = makeup_step(&mut m, tone(i), 2.0 * tone(i));
+            db = makeup_step(&mut m, tone(i), 6.0);
         }
         assert_eq!(db, 0.0);
     }
 
-    /// Unslewed at the start (right from the first 50 ms), then at most
-    /// 20 dB/s.
+    /// The loud moments decide: a quiet stretch (30 dB down, well above
+    /// the freeze) with no reduction barely pulls the makeup from the
+    /// loud stretch's 10 dB.
     #[test]
-    fn the_makeup_starts_on_its_reading_then_moves_at_20_db_per_second() {
+    fn the_reduction_is_weighted_by_the_input_power() {
         let mut m = LevelMatchedMakeup::new(SR);
-        let g = db_to_linear(-6.0);
+        let mut db = 0.0;
+        for i in 0..48_000 {
+            let (x, gain_db) = if (i / 4800) % 2 == 0 {
+                (tone(i), -10.0)
+            } else {
+                (0.03 * tone(i), 0.0)
+            };
+            db = makeup_step(&mut m, x, gain_db);
+        }
+        assert!(db > 9.9 && db <= 10.0, "{db}");
+    }
+
+    /// Unslewed at the start (right from the first 50 ms), then at most
+    /// 40 dB/s (from 60 ms, when the gate has opened and 50 ms of signal
+    /// are measured).
+    #[test]
+    fn the_makeup_starts_on_its_reading_then_moves_at_40_db_per_second() {
+        let mut m = LevelMatchedMakeup::new(SR);
         let mut db = 0.0;
         for i in 0..(0.05 * SR) as usize {
-            db = makeup_step(&mut m, tone(i), g * tone(i));
+            db = makeup_step(&mut m, tone(i), -6.0);
         }
         assert!((db - 6.0).abs() < 0.05, "{db}");
-        let g = db_to_linear(-12.0);
-        let start = (0.05 * SR) as usize;
+        for i in (0.05 * SR) as usize..(0.06 * SR) as usize {
+            db = makeup_step(&mut m, tone(i), -6.0);
+        }
+        m.follow_change();
+        let start = (0.06 * SR) as usize;
         for i in start..start + (0.1 * SR) as usize {
             let before = db;
-            db = makeup_step(&mut m, tone(i), g * tone(i));
+            db = makeup_step(&mut m, tone(i), -18.0);
             assert!(db - before <= MAKEUP_SLEW_DB_PER_SEC / SR + 1e-5);
         }
-        assert!(db < 6.0 + 2.0 + 0.01, "{db}");
+        assert!(db < 6.0 + 4.0 + 0.01, "{db}");
+    }
+
+    /// A 12 dB step in the reduction after three steady seconds: with
+    /// `follow_change` the makeup is within 1 dB a second later; without
+    /// it, still several dB short.
+    #[test]
+    fn after_follow_change_the_makeup_arrives_within_a_second() {
+        let short_after_1_s = |follow: bool| {
+            let mut m = LevelMatchedMakeup::new(SR);
+            let steady = 3 * SR as usize;
+            for i in 0..steady {
+                m.process(tone(i), tone(i), -3.0);
+            }
+            if follow {
+                m.follow_change();
+            }
+            let mut db = 0.0;
+            for i in steady..steady + SR as usize {
+                db = makeup_step(&mut m, tone(i), -15.0);
+            }
+            15.0 - db
+        };
+        let followed = short_after_1_s(true);
+        assert!((0.0..1.0).contains(&followed), "{followed}");
+        let steady = short_after_1_s(false);
+        assert!(steady > 3.0, "{steady}");
     }
 
     #[test]
     fn below_minus_70_db_the_makeup_holds() {
         let mut m = LevelMatchedMakeup::new(SR);
-        let g = db_to_linear(-6.0);
         for i in 0..48_000 {
-            m.process(tone(i), tone(i), g * tone(i), g * tone(i));
+            m.process(tone(i), tone(i), -6.0);
         }
         // The 10 ms gate average takes a moment to fall.
         let quiet = |i: usize| 1e-5 * tone(i);
         for i in 0..4800 {
-            m.process(quiet(i), quiet(i), quiet(i), quiet(i));
+            m.process(quiet(i), quiet(i), 0.0);
         }
         let held = m.makeup_db();
         assert!((held - 6.0).abs() < 0.01, "{held}");
         for i in 0..48_000 {
-            assert_eq!(makeup_step(&mut m, quiet(i), quiet(i)), held);
+            assert_eq!(makeup_step(&mut m, quiet(i), 0.0), held);
         }
     }
 
@@ -1824,14 +1927,14 @@ mod tests {
     fn a_restart_equals_a_fresh_estimator() {
         let mut used = LevelMatchedMakeup::new(SR);
         for i in 0..48_000 {
-            used.process(tone(i), tone(i), 0.5 * tone(i), 0.5 * tone(i));
+            used.process(tone(i), tone(i), -6.0);
         }
+        used.follow_change();
         used.restart();
         let mut fresh = LevelMatchedMakeup::new(SR);
-        let g = db_to_linear(-3.0);
-        for i in 0..48_000 {
-            let (a, b) = (tone(i), g * tone(i));
-            assert_eq!(used.process(a, a, b, b), fresh.process(a, a, b, b));
+        for i in 0..96_000 {
+            let a = tone(i);
+            assert_eq!(used.process(a, a, -3.0), fresh.process(a, a, -3.0));
         }
     }
 }

@@ -893,6 +893,25 @@ Letters are chronological. **Done** (`plans/done/`):
   is also a `clap.mini-curve-display/3` transfer curve (input -60..0 dB
   across, output -60..0 dB up, no makeup), so the Filters & Effects slot
   draws it with no app change. Not done: a sidechain listen.
+  Makeup that follows the knobs (Bram, 2026-10-18: turning Thres down
+  or Amount up left the track ~16 dB quieter, still 6.6 dB short after
+  7.5 s, under the 3 s power average): `LevelMatchedMakeup` now averages
+  the applied reduction in dB, weighted by K-weighted input power (quiet
+  tails and silence don't count), over 1.5 s; a move of a knob that
+  shapes the reduction (Threshold, Amount, Knee, Attack, Release, Ignore
+  Bass, Bass Freq) calls `follow_change`, which forgets over 0.2 s for the
+  next 3 s; slew 40 dB/s; clamp, freeze, restart and bias-corrected start
+  as before; Sidechain still exactly 0 dB. A plain 0.3 s average either
+  missed the second or moved a drum loop's makeup 1.3 dB. Pink noise
+  -10/50 -> -40/100, shortfall at 0.25/0.5/1/2/4 s: 14.8/14.3/13.4/11.6/8.5
+  dB before, 5.5/2.0/0.6/0.4/0.2 after (`makeup_tests::
+  makeup_step_numbers`); steady drum loop settled peak-to-peak 0.11 dB at
+  the defaults, 0.30 at -40/100 (12 dB down). The reverse move is held
+  by the release itself (the reduction still ~5 dB a second later), the
+  output up to 1.5 dB over the input meanwhile. Settled level (`level_
+  numbers`): pink within +0.33 dB, sine 0.00, drums within -0.23, every
+  existing test unchanged; cost the same (balanced, interleaved:
+  23.9 µs still, 18.4 moving, against 23.6/18.9).
 - **20261017. Export** (`plans/20261017.Export.md`) — Bram's ask: File >
   Export. Decided (Bram, all recommended answers): one renderer, the live
   engine on an offline stream, at the project rate; several formats from

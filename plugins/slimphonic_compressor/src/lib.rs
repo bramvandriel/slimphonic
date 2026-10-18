@@ -130,6 +130,18 @@ fn fast_start_for(attack_secs: f32) -> (f32, f32) {
     )
 }
 
+/// The params that change how much the reduction is: a move of one is a
+/// move the makeup follows fast (`LevelMatchedMakeup::follow_change`).
+const REDUCTION_KNOBS: [u32; 7] = [
+    PARAM_THRESHOLD,
+    PARAM_AMOUNT,
+    PARAM_KNEE,
+    PARAM_ATTACK,
+    PARAM_RELEASE,
+    PARAM_IGNORE_BASS,
+    PARAM_BASS_FREQ,
+];
+
 /// What both threads touch: atomics only.
 struct Shared {
     params: [AtomicF32; PARAM_COUNT as usize],
@@ -245,6 +257,8 @@ struct AudioState {
     /// The detector high-pass's frequency (`None`: Ignore Bass off), so
     /// a change sets it only once.
     applied_high_pass: Option<Option<f32>>,
+    /// [`REDUCTION_KNOBS`] as last applied (`None` before the first).
+    applied_reduction_knobs: Option<[f32; REDUCTION_KNOBS.len()]>,
     /// This block's own `(time, param_id, value)` events, bucketed once
     /// up front -- persisted and `clear()`-ed (never reallocated) each
     /// `plugin_process` call.
@@ -282,6 +296,7 @@ impl AudioState {
             detector_step_phase: 0,
             fast_start_samples: 0,
             applied_high_pass: Some(None),
+            applied_reduction_knobs: None,
             events: Vec::new(),
         }
     }
@@ -291,6 +306,11 @@ impl AudioState {
     fn apply_derived_state(&mut self, shared: &Shared) {
         let param = |id: u32| shared.params[id as usize].get();
         let sr = self.sample_rate;
+        let knobs = REDUCTION_KNOBS.map(param);
+        if self.applied_reduction_knobs.is_some_and(|k| k != knobs) {
+            self.makeup.follow_change();
+        }
+        self.applied_reduction_knobs = Some(knobs);
         self.processor.computer = transfer_curve(
             param(PARAM_THRESHOLD),
             param(PARAM_AMOUNT),
@@ -365,17 +385,18 @@ impl AudioState {
         let dry_r = self.audio_r.process(main.1);
         let wet_l = dry_l * gain_l.gain_linear;
         let wet_r = dry_r * gain_r.gain_linear;
+        let gain_reduction_db = (gain_l.gain_db + gain_r.gain_db) * 0.5;
         let makeup = if external {
             1.0
         } else {
-            self.makeup.process(dry_l, dry_r, wet_l, wet_r)
+            self.makeup.process(dry_l, dry_r, gain_reduction_db)
         };
         Frame {
             out: (
                 dry_l * (1.0 - mix) + wet_l * makeup * mix,
                 dry_r * (1.0 - mix) + wet_r * makeup * mix,
             ),
-            gain_reduction_db: (gain_l.gain_db + gain_r.gain_db) * 0.5,
+            gain_reduction_db,
             makeup,
             input_level_db: self.processor.linked_level_db(),
         }
@@ -827,3 +848,6 @@ mod level_tests;
 
 #[cfg(test)]
 mod meter_tests;
+
+#[cfg(test)]
+mod makeup_tests;

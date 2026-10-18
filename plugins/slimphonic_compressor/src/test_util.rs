@@ -219,3 +219,28 @@ pub(crate) fn max_of(v: &[f32]) -> f32 {
 pub(crate) fn min_of(v: &[f32]) -> f32 {
     v.iter().cloned().fold(f32::MAX, f32::min)
 }
+
+/// Kick and snare at 120 BPM, alternating, with exact zeros between the
+/// hits (each hit over by 300 ms, the beat 500 ms): material whose
+/// silences restart the detector and the makeup.
+pub(crate) fn sparse_drums(secs: f32) -> Vec<f32> {
+    let mut noise = noise_source(0xdead_beef);
+    let beat = SR / 2;
+    (0..(secs * SR as f32) as usize)
+        .map(|i| {
+            let t = (i % beat) as f32 / SR as f32;
+            if (i / beat).is_multiple_of(2) {
+                if t < 0.3 {
+                    let hz = 50.0 + 100.0 * (-t * 30.0).exp();
+                    0.7 * (std::f32::consts::TAU * hz * t).sin() * (-t * 12.0).exp()
+                } else {
+                    0.0
+                }
+            } else if t < 0.15 {
+                0.4 * noise() * (-t * 25.0).exp()
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
