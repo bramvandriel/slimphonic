@@ -742,7 +742,7 @@ pub(crate) fn dynamics_sidechain_pane(
 ) {
     titled_pane(ui, "Sidechain", 0.0, None, |ui| {
         if let Some(ctrl) = effects::find_control(controls, "External Sidechain") {
-            control_toggle_pill(ui, ctrl, "Ext", PILL_WIDTH).on_hover_text(
+            toggle_pill(ui, ctrl, "Ext", PILL_WIDTH).on_hover_text(
                 "Detect from the external sidechain input instead of the main signal",
             );
         }

@@ -916,12 +916,20 @@ extract, don't reimplement":
   black `extreme_bg_color`), so nothing inert stands out. The scope covers its
   content with one click-and-drag area, so nothing in it is clicked,
   dragged or hovered; a widget reading raw `ui.input` asks
-  `takes_raw_input` (the knob's right-click does).
+  `takes_raw_input` (the knob's right-click does). The cover's id is the
+  scope's `unique_id`: `ui.id()` is the same for sibling scopes, and two
+  covers sharing it clash and let clicks through. Inactive today: the
+  Compressor's Sidechain pane without a source, the EQ's Gain knob for a
+  band type without gain, and the Recorder's action buttons and punch
+  beats while they can't act.
 - **The standard pill for a button or toggle is `widgets::button_pill`**
   (`toggle_pill` for an on/off param): borderless, the Triadic Synth's
-  Off/FM/AM/RM look (`PillLook::Neutral`). New panels use it; the
-  bordered `pill_button_sized`/`control_toggle_pill` are what older
-  panels still use until Bram has judged the Compressor's.
+  Off/FM/AM/RM look (`PillLook::Neutral`). Every bundled effect panel
+  uses it, its choice rows (`control_pills`, `control_pill_row`) pass
+  `PillLook::Neutral`, and its fades are inactive scopes; a panel test
+  `every_pill_is_borderless` (`panel_probe::assert_pills_are_borderless`)
+  holds each to it. The bordered `pill_button_sized`/`control_toggle_pill`
+  and `PillLook::Accent` remain only in instrument panels.
 - **Every audio-frequency knob uses `KnobFormat::Frequency`**, never
   `Raw { suffix: " Hz" }`: equal rotation per octave (20 Hz..20 kHz is
   ten octaves at a tenth of a turn each), Hz/kHz display, "2.5k" typed

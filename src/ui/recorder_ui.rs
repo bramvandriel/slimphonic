@@ -19,15 +19,32 @@ use eframe::egui;
 use crate::effects::find_control;
 
 use super::widgets::{
-    checkbox_ui, compute_waveform_peaks_with, heat_color, waveform_peaks_ui, waveform_region_ui,
+    button_pill, compute_waveform_peaks_with, heat_color, pill_width_padded, toggle_pill,
+    waveform_peaks_ui, waveform_region_ui, widget_state_scope, WidgetState,
 };
 use super::widgets::{
-    control_checkbox, control_combo, control_drag_value, control_toggle_button, tab_strip,
-    waveform_scrollbar, WaveView, TAB_STRIP_HEIGHT, WAVEFORM_MIN_VISIBLE_SECS,
+    control_combo, control_drag_value, tab_strip, waveform_scrollbar, WaveView, TAB_STRIP_HEIGHT,
+    WAVEFORM_MIN_VISIBLE_SECS,
 };
 use crate::{effects, theme};
 
 const INPUT_MODE_LABELS: [&str; 4] = ["Stereo", "Mono (Sum)", "Mono (Left)", "Mono (Right)"];
+
+/// A pill just wide enough for the widest of `labels` with a button's
+/// padding: the toolbar rows hold many and must fit the window.
+fn pill_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    pill_width_padded(ui, labels, &font, 2.0 * ui.spacing().button_padding.x, 0.0)
+}
+
+/// The standard borderless pill for an action button, sized to `label`;
+/// inactive (greyed like a bypassed slot, ignoring clicks) unless `active`.
+fn action_pill(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    widget_state_scope(ui, WidgetState::active_if(active), |ui| {
+        let width = pill_width(ui, &[label]);
+        button_pill(ui, label, false, width)
+    })
+}
 const WAVEFORM_BUCKET_COUNT: usize = 512;
 /// How far a selection must sit from the full range before "Selection"
 /// differs from "Sample"; below this the button stays disabled.
@@ -559,7 +576,14 @@ fn draw_arm_row(
 ) {
     ui.horizontal(|ui| {
         if let Some(arm) = find_control(&slot.controls, "Arm") {
-            control_toggle_button(ui, arm, "Armed", "Arm").on_hover_text(
+            // As wide as the wider label, so it doesn't change width when flipped.
+            let on = arm.value.get() >= 0.5;
+            let width = pill_width(ui, &["Armed", "Arm"]);
+            let response = button_pill(ui, if on { "Armed" } else { "Arm" }, on, width);
+            if response.clicked() {
+                crate::parameters::apply_user_edit(arm, if on { 0.0 } else { 1.0 });
+            }
+            response.on_hover_text(
                 "Arm to record whatever's flowing through this chain slot the next time \
                  playback starts (or immediately, if it's already playing). Stays armed across \
                  multiple play/stop cycles — each one becomes its own take — until you disarm \
@@ -660,11 +684,11 @@ fn draw_punch_rows(ui: &mut egui::Ui, slot: &effects::EffectSlot, playhead_beats
         find_control(&slot.controls, "Punch Out Beat"),
     ) {
         ui.horizontal(|ui| {
-            control_checkbox(ui, pin_en, "Punch In");
+            let width = pill_width(ui, &["Punch Out"]);
+            toggle_pill(ui, pin_en, "Punch In", width);
             let on = pin_en.value.get() >= 0.5;
             control_drag_value(ui, pin_beat, on, beat_drag_value);
-            if ui
-                .add_enabled(on, egui::Button::new("Now"))
+            if action_pill(ui, "Now", on)
                 .on_hover_text("Set to the current playhead position")
                 .clicked()
             {
@@ -676,11 +700,11 @@ fn draw_punch_rows(ui: &mut egui::Ui, slot: &effects::EffectSlot, playhead_beats
             "Recording won't start before this song position, even while armed and playing.",
         );
         ui.horizontal(|ui| {
-            control_checkbox(ui, pout_en, "Punch Out");
+            let width = pill_width(ui, &["Punch Out"]);
+            toggle_pill(ui, pout_en, "Punch Out", width);
             let on = pout_en.value.get() >= 0.5;
             control_drag_value(ui, pout_beat, on, beat_drag_value);
-            if ui
-                .add_enabled(on, egui::Button::new("Now"))
+            if action_pill(ui, "Now", on)
                 .on_hover_text("Set to the current playhead position")
                 .clicked()
             {
@@ -702,7 +726,8 @@ fn draw_capture_button(
     // "Capture": the plugin keeps a rolling pre-roll regardless of arm
     // state, so this grabs audio retroactively.
     let pre_roll_seconds = status.map(|s| s.pre_roll_seconds).unwrap_or(0.0);
-    if ui.button(format!("{} Capture last {pre_roll_seconds:.0}s", icons::RECORD)).on_hover_text("Grab whatever's already flowed through this slot in the last several seconds, right now — no need to have armed beforehand.").clicked() {
+    let label = format!("{} Capture last {pre_roll_seconds:.0}s", icons::RECORD);
+    if action_pill(ui, &label, true).on_hover_text("Grab whatever's already flowed through this slot in the last several seconds, right now — no need to have armed beforehand.").clicked() {
         let ok = slot.with_clap_main_thread(|main| main.capture_now()).unwrap_or(false);
         if !ok {
             *action = Some(crate::RecorderPanelAction::ShowError("Can't capture right now — a normal take is already recording.".to_string()));
@@ -750,7 +775,11 @@ fn draw_take_view(
             {
                 tv.view_mode = [ViewMode::Waveform, ViewMode::Spectrogram][i];
             }
-            checkbox_ui(ui, &mut tv.snap_to_zero_crossing, "Snap to zero crossing");
+            let snap = "Snap to zero crossing";
+            let width = pill_width(ui, &[snap]);
+            if button_pill(ui, snap, tv.snap_to_zero_crossing, width).clicked() {
+                tv.snap_to_zero_crossing = !tv.snap_to_zero_crossing;
+            }
             if tv.dirty {
                 ui.colored_label(colors.status_error, "(unsaved edits)");
             }
@@ -935,42 +964,28 @@ fn draw_edit_toolbar(
     ui.horizontal(|ui| {
         ui.label("Edit selection:");
         let mut do_op: Option<EditOp> = None;
-        if ui
-            .add_enabled(has_narrowed_selection, egui::Button::new("Trim"))
+        if action_pill(ui, "Trim", has_narrowed_selection)
             .on_hover_text("Keep only the selection, discard the rest.")
             .clicked()
         {
             do_op = Some(EditOp::Trim);
         }
-        if ui
-            .add_enabled(has_narrowed_selection, egui::Button::new("Delete"))
+        if action_pill(ui, "Delete", has_narrowed_selection)
             .on_hover_text("Remove the selection, splicing the remainder together.")
             .clicked()
         {
             do_op = Some(EditOp::Delete);
         }
-        if ui
-            .add_enabled(has_narrowed_selection, egui::Button::new("Silence"))
-            .clicked()
-        {
+        if action_pill(ui, "Silence", has_narrowed_selection).clicked() {
             do_op = Some(EditOp::Silence);
         }
-        if ui
-            .add_enabled(has_narrowed_selection, egui::Button::new("Fade In"))
-            .clicked()
-        {
+        if action_pill(ui, "Fade In", has_narrowed_selection).clicked() {
             do_op = Some(EditOp::FadeIn);
         }
-        if ui
-            .add_enabled(has_narrowed_selection, egui::Button::new("Fade Out"))
-            .clicked()
-        {
+        if action_pill(ui, "Fade Out", has_narrowed_selection).clicked() {
             do_op = Some(EditOp::FadeOut);
         }
-        if ui
-            .add_enabled(has_narrowed_selection, egui::Button::new("Reverse"))
-            .clicked()
-        {
+        if action_pill(ui, "Reverse", has_narrowed_selection).clicked() {
             do_op = Some(EditOp::Reverse);
         }
         if let Some(op) = do_op {
@@ -982,39 +997,28 @@ fn draw_edit_toolbar(
     ui.horizontal(|ui| {
         let gain_id = egui::Id::new((Arc::as_ptr(slot), "recorder_gain_db"));
         let mut gain_db = ui.data(|d| d.get_temp::<f32>(gain_id)).unwrap_or(0.0);
-        ui.add_enabled(
-            has_narrowed_selection,
-            egui::DragValue::new(&mut gain_db).speed(0.5).suffix(" dB"),
-        );
+        widget_state_scope(ui, WidgetState::active_if(has_narrowed_selection), |ui| {
+            ui.add(egui::DragValue::new(&mut gain_db).speed(0.5).suffix(" dB"))
+        });
         ui.data_mut(|d| d.insert_temp(gain_id, gain_db));
-        if ui
-            .add_enabled(has_narrowed_selection, egui::Button::new("Apply Gain"))
-            .clicked()
-        {
+        if action_pill(ui, "Apply Gain", has_narrowed_selection).clicked() {
             if let Some(tv) = take.as_mut() {
                 apply_edit(tv, EditOp::Gain(gain_db));
             }
         }
-        if ui
-            .add_enabled(has_undo, egui::Button::new("Undo"))
-            .clicked()
-        {
+        if action_pill(ui, "Undo", has_undo).clicked() {
             if let Some(tv) = take.as_mut() {
                 undo(tv);
             }
         }
-        if ui
-            .add_enabled(is_dirty, egui::Button::new("Save Edited Take"))
-            .clicked()
-        {
+        if action_pill(ui, "Save Edited Take", is_dirty).clicked() {
             if let Some(tv) = take.as_mut() {
                 if let Err(e) = save_take(tv) {
                     *action = Some(crate::RecorderPanelAction::ShowError(e));
                 }
             }
         }
-        if ui
-            .add_enabled(is_dirty || has_undo, egui::Button::new("Revert"))
+        if action_pill(ui, "Revert", is_dirty || has_undo)
             .on_hover_text("Discard all in-memory edits, reloading the take fresh from disk.")
             .clicked()
         {
@@ -1047,8 +1051,7 @@ fn draw_hitpoint_row(
                 .text(""),
         );
         ui.data_mut(|d| d.insert_temp(thresh_id, threshold));
-        if ui
-            .add_enabled(has_take, egui::Button::new("Detect Hitpoints"))
+        if action_pill(ui, "Detect Hitpoints", has_take)
             .on_hover_text("Find transients (attack onsets) in the take, marked on the waveform.")
             .clicked()
         {
@@ -1059,8 +1062,7 @@ fn draw_hitpoint_row(
             }
         }
         ui.label(format!("{} found", *hitpoint_count));
-        if ui
-            .add_enabled(*hitpoint_count > 0, egui::Button::new("Slice at Hitpoints"))
+        if action_pill(ui, "Slice at Hitpoints", *hitpoint_count > 0)
             .on_hover_text("Add every inter-hitpoint span to the sample library as its own slice.")
             .clicked()
         {
@@ -1090,7 +1092,7 @@ fn draw_send_to_library(
     let has_take = last_take.is_some();
     ui.horizontal(|ui| {
         ui.label("Send to library:");
-        if ui.add_enabled(has_take, egui::Button::new("Sample")).on_hover_text("Add the whole last take to the sample library.").clicked() {
+        if action_pill(ui, "Sample", has_take).on_hover_text("Add the whole last take to the sample library.").clicked() {
             if let Some(path) = last_take {
                 let guard = &mut *take;
                 let result = guard.as_mut().map(ensure_saved).unwrap_or(Ok(()));
@@ -1100,7 +1102,7 @@ fn draw_send_to_library(
                 });
             }
         }
-        if ui.add_enabled(has_narrowed_selection, egui::Button::new("Selection")).on_hover_text("Trim to the selected region (drag the markers above) and add just that part to the sample library.").clicked() {
+        if action_pill(ui, "Selection", has_narrowed_selection).on_hover_text("Trim to the selected region (drag the markers above) and add just that part to the sample library.").clicked() {
             let guard = &mut *take;
             if let Some(tv) = guard.as_mut() {
                 *action = Some(match export_selection(&tv.asset, current_selection, output_dir, "Recording selection") {
@@ -1131,7 +1133,7 @@ fn draw_load_into_cursor(
         } else {
             "Load take onto a Sample track"
         };
-        if ui.button(label).on_hover_text("Loads it into the cursor — click any Sample track's lane afterward to place it there (and add it to the sample library).").clicked() {
+        if action_pill(ui, label, true).on_hover_text("Loads it into the cursor — click any Sample track's lane afterward to place it there (and add it to the sample library).").clicked() {
             let guard = &mut *take;
             if let Some(tv) = guard.as_mut() {
                 let result = if has_narrowed_selection { export_selection(&tv.asset, current_selection, output_dir, "Recording selection") } else { ensure_saved(tv).map(|_| tv.path.clone()) };
@@ -1252,5 +1254,85 @@ mod take_toolbar_tests {
             .recv_timeout(std::time::Duration::from_secs(20))
             .expect("clicking Undo must not hang the panel (TAKE_VIEW re-locked while held)");
         assert!(undone, "the click undid the edit");
+    }
+}
+
+#[cfg(test)]
+mod pill_tests {
+    use super::*;
+
+    fn punch_slot() -> Arc<effects::EffectSlot> {
+        super::super::panel_probe::probe_effect_slot(
+            "Recorder",
+            super::super::panel_probe::probe_controls_from([
+                ("Arm", 0.0, 1.0, 0.0),
+                ("Input Mode", 0.0, 3.0, 0.0),
+                ("Punch In Enabled", 0.0, 1.0, 0.0),
+                ("Punch In Beat", 0.0, 100_000.0, 0.0),
+                ("Punch Out Enabled", 0.0, 1.0, 0.0),
+                ("Punch Out Beat", 0.0, 100_000.0, 0.0),
+            ]),
+        )
+    }
+
+    fn draw(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
+        let meter = crate::time_signature::TimeSignature::COMMON;
+        draw_panel(ui, slot, None, 120.0, meter, 8.0, false);
+    }
+
+    /// Arm, Punch In, Punch Out, both Nows and Capture are standard
+    /// borderless pills.
+    #[test]
+    fn every_pill_is_borderless() {
+        let slot = punch_slot();
+        super::super::panel_probe::assert_pills_are_borderless(6, |ui| draw(ui, &slot));
+    }
+
+    /// Punch In's "Now" is inactive while Punch In is off: a click sets
+    /// nothing; with Punch In on it sets the beat to the playhead.
+    #[test]
+    fn now_is_inactive_while_its_punch_is_off() {
+        for enabled in [false, true] {
+            let slot = punch_slot();
+            let pin = find_control(&slot.controls, "Punch In Enabled").unwrap();
+            pin.value.set(if enabled { 1.0 } else { 0.0 });
+            let ctx = crate::fonts::context();
+            let frame = |events: Vec<egui::Event>| {
+                ctx.run(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| draw(ui, &slot));
+                    },
+                )
+            };
+            let out = frame(Vec::new());
+            // The first "Now" drawn is Punch In's.
+            let mut now = None;
+            for s in &out.shapes {
+                super::super::panel_probe::walk(&s.shape, &mut |shape| {
+                    if let egui::Shape::Text(t) = shape {
+                        if t.galley.text() == "Now" && now.is_none() {
+                            now = Some(t.visual_bounding_rect().center());
+                        }
+                    }
+                });
+            }
+            let at = now.expect("Punch In's Now");
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(at)]);
+            frame(vec![button(true)]);
+            frame(vec![button(false)]);
+            let beat = find_control(&slot.controls, "Punch In Beat").unwrap();
+            let expected = if enabled { 8.0 } else { 0.0 };
+            assert_eq!(beat.value.get(), expected, "Punch In on: {enabled}");
+        }
     }
 }

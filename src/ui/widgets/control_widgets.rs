@@ -254,8 +254,9 @@ pub(crate) fn control_checkbox(
     response
 }
 
-/// `ctrl` as an `egui::DragValue` (shaped by `configure`), enabled or
-/// not, committed as a user edit (a drag latches it user-controlled).
+/// `ctrl` as an `egui::DragValue` (shaped by `configure`), active or
+/// inactive (`super::widget_state_scope`: greyed and inert, not faded),
+/// committed as a user edit (a drag latches it user-controlled).
 pub(crate) fn control_drag_value(
     ui: &mut egui::Ui,
     ctrl: &EffectControl,
@@ -264,7 +265,9 @@ pub(crate) fn control_drag_value(
 ) -> egui::Response {
     let before = ctrl.value.get();
     let mut value = before;
-    let response = ui.add_enabled(enabled, configure(egui::DragValue::new(&mut value)));
+    let response = super::widget_state_scope(ui, super::WidgetState::active_if(enabled), |ui| {
+        ui.add(configure(egui::DragValue::new(&mut value)))
+    });
     commit_control_edit(ctrl, &response, before, value);
     response
 }

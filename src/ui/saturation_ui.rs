@@ -25,7 +25,7 @@ use super::panel_probe::{
     invisible_probe, measure_once, probe_controls_from, probe_effect_slot,
     MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
-use super::widgets::{control_pills, control_toggle_pill, indexed_pills, PillLook, PANEL_ROW_GAP};
+use super::widgets::{control_pills, indexed_pills, PillLook, PANEL_ROW_GAP};
 use super::widgets::{db_format, io_graph_frame, PERCENT_FORMAT};
 use super::widgets::{
     dynamics_waveform_overlay_ui, edit_param_curve, labeled_knob_control_sized, pill_width_for,
@@ -151,7 +151,7 @@ fn draw_character_band(ui: &mut egui::Ui, ctrl: &effects::EffectControl, width: 
     pills[CUSTOM_CHARACTER as usize] =
         pills[CUSTOM_CHARACTER as usize].with_hover("A curve you draw yourself, in the view below");
     ui.spacing_mut().item_spacing.x = PILL_SPACING;
-    control_pills(ui, ctrl, &pills, pill_width, PillLook::Accent);
+    control_pills(ui, ctrl, &pills, pill_width, PillLook::Neutral);
 }
 
 /// The panel's width: the controls row's natural width, or the Character
@@ -284,8 +284,8 @@ fn draw_custom_curve(
     response.on_hover_text(CUSTOM_HINT);
 }
 
-/// A pill toggle for a 0/1 param, `width` wide (never narrower than its
-/// label needs).
+/// The standard toggle pill for a 0/1 param, `width` wide but never
+/// narrower than the widest toggle label, with its hint.
 fn toggle_pill(
     ui: &mut egui::Ui,
     ctrl: &effects::EffectControl,
@@ -294,7 +294,7 @@ fn toggle_pill(
     width: f32,
 ) -> egui::Rect {
     let width = width.max(pill_width_for(ui, &TOGGLE_LABELS));
-    control_toggle_pill(ui, ctrl, label, width)
+    super::widgets::toggle_pill(ui, ctrl, label, width)
         .on_hover_text(hint)
         .rect
 }
@@ -579,6 +579,14 @@ mod tests {
             assert!(text + 4.0 <= pill, "{label}: {text} px in a {pill} px pill");
         }
         assert_eq!(CHARACTER_LABELS[CUSTOM_CHARACTER as usize], "Custom");
+    }
+
+    #[test]
+    fn every_pill_is_borderless() {
+        let slot = probe_effect_slot("Saturation", probe_controls());
+        crate::ui::panel_probe::assert_pills_are_borderless(CHARACTER_LABELS.len() + 2, |ui| {
+            draw_panel(ui, &slot);
+        });
     }
 
     #[test]

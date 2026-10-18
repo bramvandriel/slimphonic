@@ -17,10 +17,10 @@ use crate::effects::find_control as find;
 use super::panel_probe::{
     invisible_probe, measure_once, probe_controls_from, MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
+use super::widgets::toggle_pill;
 use super::widgets::{
-    control_pill_row, control_toggle_pill, indexed_pills, knob_column, knob_control_ui,
-    labeled_knob_control_sized, titled_pane, KnobFormat, KnobSize, PillLook, PANEL_ROW_GAP,
-    PILL_SPACING, PILL_WIDTH,
+    control_pill_row, indexed_pills, knob_column, knob_control_ui, labeled_knob_control_sized,
+    titled_pane, KnobFormat, KnobSize, PillLook, PANEL_ROW_GAP, PILL_SPACING, PILL_WIDTH,
 };
 use super::widgets::{ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -137,7 +137,7 @@ fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
             &indexed_pills(&["Free", "Sync"]),
             PILL_WIDTH,
             PILL_SPACING,
-            PillLook::Accent,
+            PillLook::Neutral,
         );
         let is_synced = sync.value.get() >= 0.5;
 
@@ -195,8 +195,8 @@ fn time_knob(
     });
 }
 
-/// Ping-Pong under the "Feedback" title: a single toggle via
-/// `pill_button_sized` at its own wider width, since "Ping-Pong" doesn't
+/// Ping-Pong under the "Feedback" title: a single `toggle_pill` at its
+/// own wider width, since "Ping-Pong" doesn't
 /// fit `PILL_WIDTH`.
 const PING_PONG_PILL_WIDTH: f32 = 64.0;
 const PING_PONG_HOVER: &str =
@@ -211,8 +211,7 @@ fn draw_feedback_pane(
 ) -> egui::Rect {
     titled_pane(ui, "Feedback", min_height, None, |ui| {
         if let Some(ctrl) = find(c, "Ping-Pong") {
-            control_toggle_pill(ui, ctrl, "Ping-Pong", PING_PONG_PILL_WIDTH)
-                .on_hover_text(PING_PONG_HOVER);
+            toggle_pill(ui, ctrl, "Ping-Pong", PING_PONG_PILL_WIDTH).on_hover_text(PING_PONG_HOVER);
         }
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "Feedback L") {
@@ -614,6 +613,14 @@ mod taper_tests {
             draw_panel_contents(ui, &controls, 1);
         });
         assert_eq!(rules, 5);
+    }
+
+    #[test]
+    fn every_pill_is_borderless() {
+        let controls = probe_controls();
+        crate::ui::panel_probe::assert_pills_are_borderless(3, |ui| {
+            draw_panel_contents(ui, &controls, 1);
+        });
     }
 }
 

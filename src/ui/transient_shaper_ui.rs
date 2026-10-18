@@ -15,9 +15,9 @@ use super::panel_probe::{
     PROBE_SALT,
 };
 use super::widgets::{
-    control_toggle_pill, draw_scroll_scope, dynamics_scroll_scope, label_knob_row_width,
-    label_knob_row_with, pill_width_for, titled_pane, titled_pane_inner_width,
-    with_scroll_scope_state, KnobFormat, KnobSize, ScrollScopeState, PANEL_ROW_GAP, PERCENT_FORMAT,
+    draw_scroll_scope, dynamics_scroll_scope, label_knob_row_width, label_knob_row_with,
+    pill_width_for, titled_pane, titled_pane_inner_width, toggle_pill, with_scroll_scope_state,
+    KnobFormat, KnobSize, ScrollScopeState, PANEL_ROW_GAP, PERCENT_FORMAT,
 };
 use crate::effects;
 use crate::effects::find_control as find;
@@ -347,13 +347,13 @@ fn draw_out_pane(
     };
     draw_rows_pane(ui, c, salt, pane, min_height, |ui| {
         if let Some(auto_level) = find(c, "Auto level") {
-            control_toggle_pill(ui, auto_level, "Auto level", pill_width).on_hover_text(
+            toggle_pill(ui, auto_level, "Auto level", pill_width).on_hover_text(
                 "Auto level: keeps the overall loudness close to unchanged (over about \
                  300 ms), so the gains change the shape without changing the level",
             );
         }
         if let Some(ceiling) = find(c, "Ceiling") {
-            control_toggle_pill(ui, ceiling, "Ceiling", pill_width).on_hover_text(
+            toggle_pill(ui, ceiling, "Ceiling", pill_width).on_hover_text(
                 "Ceiling: a soft ceiling at 0 dBFS starting at -6 dB. A safety net, \
                  not a limiter",
             );
@@ -434,6 +434,14 @@ mod taper_tests {
             draw_panel(ui, &slot);
         });
         assert_eq!(rules, 3);
+    }
+
+    #[test]
+    fn every_pill_is_borderless() {
+        let slot = probe_effect_slot("Transient Shaper", probe_controls());
+        crate::ui::panel_probe::assert_pills_are_borderless(2, |ui| {
+            draw_panel(ui, &slot);
+        });
     }
 
     #[test]

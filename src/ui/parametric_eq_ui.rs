@@ -20,7 +20,7 @@ use super::panel_probe::{measure_once, probe_controls_from, MEASURED_SIZE_SAFETY
 use super::widgets::db_format;
 use super::widgets::{
     drag_axis_value, heat_color, knob_column, knob_control_ui, knob_control_ui_in_range,
-    labeled_knob_control_sized, KnobFormat, KnobSize,
+    labeled_knob_control_sized, widget_state_scope, KnobFormat, KnobSize, WidgetState,
 };
 
 const BAND_COUNT: usize = 7;
@@ -1460,7 +1460,10 @@ fn draw_band_readout(
                 KnobFormat::Frequency,
                 BAND_KNOB_WIDTH_FACTOR,
             );
-            ui.add_enabled_ui(values.kind.uses_gain(), |ui| {
+            // Inactive (the bypassed-slot look, no input) for a type
+            // without gain.
+            let gain_state = WidgetState::active_if(values.kind.uses_gain());
+            widget_state_scope(ui, gain_state, |ui| {
                 labeled_knob_control_sized(
                     ui,
                     "Gain",
@@ -1607,6 +1610,126 @@ mod band_tests {
 
 #[cfg(test)]
 mod analyzer_tests;
+
+#[cfg(test)]
+mod gain_state_tests {
+    use super::*;
+
+    const ACCENT: egui::Color32 = egui::Color32::from_rgb(250, 10, 200);
+
+    /// Every shape one frame of the readout of band 0 paints, after
+    /// `events`, with the accent where a plugin panel has it.
+    fn readout_frame(
+        ctx: &egui::Context,
+        controls: &[EffectControl],
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::Shape> {
+        let out = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.visuals_mut().selection.bg_fill = ACCENT;
+                    ui.set_width(PANEL_WIDTH);
+                    draw_band_readout(ui, 0, controls, 0, read_band(controls, 0));
+                });
+            },
+        );
+        let mut flat = Vec::new();
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| flat.push(shape.clone()));
+        }
+        flat
+    }
+
+    /// The Gain column: its title's rect and its knob face's centre.
+    fn gain_column(shapes: &[egui::Shape]) -> (egui::Rect, egui::Pos2) {
+        let title = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == "Gain" => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .expect("the Gain title");
+        let knob = shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Circle(c)
+                    if c.fill == egui::Color32::BLACK
+                        && (c.center.x - title.center().x).abs() < 3.0
+                        && c.center.y > title.bottom() =>
+                {
+                    Some(c.center)
+                }
+                _ => None,
+            })
+            .expect("the Gain knob");
+        (title, knob)
+    }
+
+    /// Whether anything in the Gain column paints the accent.
+    fn gain_column_accented(shapes: &[egui::Shape]) -> bool {
+        let (title, knob) = gain_column(shapes);
+        let half = KnobSize::L.px();
+        let column = egui::Rect::from_x_y_ranges(
+            title.center().x - half..=title.center().x + half,
+            title.top()..=knob.y + half,
+        );
+        shapes.iter().any(|shape| {
+            let accented = match shape {
+                egui::Shape::Path(p) => {
+                    matches!(p.stroke.color, egui::epaint::ColorMode::Solid(c) if c == ACCENT)
+                }
+                egui::Shape::Circle(c) => c.fill == ACCENT || c.stroke.color == ACCENT,
+                egui::Shape::LineSegment { stroke, .. } => {
+                    matches!(stroke.color, egui::epaint::ColorMode::Solid(c) if c == ACCENT)
+                }
+                _ => false,
+            };
+            accented && column.intersects(shape.visual_bounding_rect())
+        })
+    }
+
+    /// A band type without gain (Low Pass) draws its Gain knob inactive:
+    /// no accent, and a drag leaves the gain alone; a Peaking band's
+    /// Gain knob is accented and takes the drag.
+    #[test]
+    fn the_gain_knob_is_inactive_for_a_type_without_gain() {
+        for (kind, active) in [
+            (BandType::Filter(FilterKind::LowPass), false),
+            (BandType::Filter(FilterKind::Peaking), true),
+        ] {
+            let controls = probe_controls();
+            band_control(&controls, 0, SLOT_TYPE)
+                .value
+                .set(kind.to_param_value());
+            band_control(&controls, 0, SLOT_GAIN).value.set(3.0);
+            let ctx = crate::fonts::context();
+            let shapes = readout_frame(&ctx, &controls, Vec::new());
+            assert_eq!(gain_column_accented(&shapes), active, "{}", kind.label());
+            let (_, knob) = gain_column(&shapes);
+            let up = knob - egui::vec2(0.0, 40.0);
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            for events in [
+                vec![egui::Event::PointerMoved(knob)],
+                vec![button(knob, true)],
+                vec![egui::Event::PointerMoved(up)],
+                vec![button(up, false)],
+            ] {
+                readout_frame(&ctx, &controls, events);
+            }
+            let moved = band_control(&controls, 0, SLOT_GAIN).value.get() != 3.0;
+            assert_eq!(moved, active, "{}: the drag", kind.label());
+        }
+    }
+}
 
 #[cfg(test)]
 mod panel_height_probe {

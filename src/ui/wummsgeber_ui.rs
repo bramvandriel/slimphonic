@@ -21,7 +21,7 @@ use super::panel_probe::{
 use super::timeline::paint_grid_line;
 use super::widgets::db_format;
 use super::widgets::{
-    control_pill_row, control_pills, pill_button_look, PillLook, PillSpec, PANEL_ROW_GAP,
+    button_pill, control_pill_row, control_pills, PillLook, PillSpec, PANEL_ROW_GAP,
 };
 use super::widgets::{
     edit_param_curve, knob_control_ui, pill_width_for, titled_pane, waveform_peaks_ui, KnobFormat,
@@ -699,7 +699,7 @@ fn draw_trigger_pane(
                          this track's own input, if none is set)",
                     ),
                 ];
-                control_pills(ui, ctrl, &pills, width, PillLook::Accent);
+                control_pills(ui, ctrl, &pills, width, PillLook::Neutral);
             }
             if let Some(ctrl) = find(c, "Sensitivity") {
                 let knob = KnobSize::M.px();
@@ -738,7 +738,7 @@ fn draw_rate_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], size: PaneSiz
                 &pills,
                 RATE_PILL_WIDTH,
                 PILL_SPACING,
-                PillLook::Accent,
+                PillLook::Neutral,
             );
         }
     })
@@ -817,7 +817,7 @@ fn draw_timing_pane(
                 .on_hover_text(offset_hover(ctrl.value.get(), cycle_ms));
             }
             let on = snap_enabled(ui.ctx(), salt);
-            if pill_button_look(ui, "Snap", on, SNAP_PILL_WIDTH, PillLook::Accent)
+            if button_pill(ui, "Snap", on, SNAP_PILL_WIDTH)
                 .on_hover_text(SNAP_HINT)
                 .clicked()
             {
@@ -1252,6 +1252,14 @@ mod pane_layout_tests {
             draw_panel(ui, &slot, SnapGrid::new(4, TimeSignature::COMMON), 120.0);
         });
         assert_eq!(rules, 4);
+    }
+
+    #[test]
+    fn every_pill_is_borderless() {
+        let slot = probe_effect_slot("Wummsgeber", probe_controls());
+        crate::ui::panel_probe::assert_pills_are_borderless(2 + RATE_PILLS.len() + 1, |ui| {
+            draw_panel(ui, &slot, SnapGrid::new(4, TimeSignature::COMMON), 120.0);
+        });
     }
 }
 

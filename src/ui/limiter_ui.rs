@@ -10,11 +10,11 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
-use super::widgets::{
-    control_toggle_pill, dynamics_knob as knob, dynamics_top_row, measure_dynamics_panel,
-    titled_pane, DynamicsGraph, DYNAMICS_METER_SIZE, PANEL_ROW_GAP, PILL_WIDTH,
-};
 use super::widgets::{db_format, ms_format, PERCENT_FORMAT};
+use super::widgets::{
+    dynamics_knob as knob, dynamics_top_row, measure_dynamics_panel, titled_pane, toggle_pill,
+    DynamicsGraph, DYNAMICS_METER_SIZE, PANEL_ROW_GAP, PILL_WIDTH,
+};
 use crate::effects;
 use crate::effects::find_control as find;
 use crate::theme;
@@ -168,7 +168,7 @@ fn draw_shape_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
 fn draw_release_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     titled_pane(ui, "Release", 0.0, None, |ui| {
         if let Some(ctrl) = find(c, "Auto Release") {
-            control_toggle_pill(ui, ctrl, "Auto", PILL_WIDTH).on_hover_text(
+            toggle_pill(ui, ctrl, "Auto", PILL_WIDTH).on_hover_text(
                 "Program-dependent release, adapting to transient vs. sustained material",
             );
         }
@@ -183,13 +183,13 @@ fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
     titled_pane(ui, "Detection", 0.0, None, |ui| {
         ui.horizontal(|ui| {
             if let Some(ctrl) = find(c, "True Peak") {
-                control_toggle_pill(ui, ctrl, "TP", PILL_WIDTH).on_hover_text(
+                toggle_pill(ui, ctrl, "TP", PILL_WIDTH).on_hover_text(
                     "True Peak (inter-sample) detection — costs a little CPU, catches overs a \
                      sample-peak reading would miss",
                 );
             }
             if let Some(ctrl) = find(c, "Delta Monitor") {
-                control_toggle_pill(ui, ctrl, "Δ", PILL_WIDTH)
+                toggle_pill(ui, ctrl, "Δ", PILL_WIDTH)
                     .on_hover_text("Delta Monitor — listen to only what's being removed");
             }
         });
@@ -200,7 +200,7 @@ fn draw_detection_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: us
 fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], _salt: usize) {
     titled_pane(ui, "Dither", 0.0, None, |ui| {
         if let Some(ctrl) = find(c, "Dither") {
-            control_toggle_pill(ui, ctrl, "On", PILL_WIDTH).on_hover_text(
+            toggle_pill(ui, ctrl, "On", PILL_WIDTH).on_hover_text(
                 "TPDF dither, added just before output — relevant right before a final \
                  bit-depth-reducing export",
             );
@@ -211,7 +211,7 @@ fn draw_output_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], _salt: usiz
             } else {
                 "16-bit"
             };
-            control_toggle_pill(ui, ctrl, label, PILL_WIDTH)
+            toggle_pill(ui, ctrl, label, PILL_WIDTH)
                 .on_hover_text("Target bit depth the dither noise is shaped for");
         }
     });
@@ -243,6 +243,14 @@ pub(crate) fn probe_controls() -> Vec<effects::EffectControl> {
 #[cfg(test)]
 mod heading_tests {
     use super::*;
+
+    #[test]
+    fn every_pill_is_borderless() {
+        let slot = probe_effect_slot("Limiter", probe_controls());
+        crate::ui::panel_probe::assert_pills_are_borderless(5, |ui| {
+            draw_panel(ui, &slot, 48_000);
+        });
+    }
 
     #[test]
     fn every_heading_rule_fits_inside_its_pane() {

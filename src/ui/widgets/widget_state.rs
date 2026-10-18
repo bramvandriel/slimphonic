@@ -128,7 +128,9 @@ pub(crate) fn widget_state_scope<R>(
                     let _inactive = InactiveDepthGuard::enter();
                     add_contents(ui)
                 };
-                let id = ui.id().with("inactive_cover");
+                // `ui.id()` is the same for every scope in one parent; two
+                // covers sharing it would clash and let clicks through.
+                let id = ui.unique_id().with("inactive_cover");
                 ui.interact(ui.min_rect(), id, egui::Sense::click_and_drag());
                 ret
             })
@@ -355,6 +357,40 @@ mod tests {
             assert_eq!(knob.value.get() != 0.5, active, "{state:?}: the drag");
             assert_eq!(pill.value.get() == 1.0, active, "{state:?}: the click");
         }
+    }
+
+    /// Two inactive scopes side by side each keep their own cover: no
+    /// id clash (egui marks one with red rects) and neither takes a click.
+    #[test]
+    fn two_inactive_scopes_in_one_row_both_ignore_a_click() {
+        let ctx = crate::fonts::context();
+        let pills = [level_control(), level_control()];
+        for p in &pills {
+            p.value.set(0.0);
+        }
+        let rects = Cell::new([egui::Rect::NOTHING; 2]);
+        let mut draw = |ui: &mut egui::Ui| {
+            ui.horizontal(|ui| {
+                let mut r = [egui::Rect::NOTHING; 2];
+                for (i, pill) in pills.iter().enumerate() {
+                    r[i] = widget_state_scope(ui, WidgetState::Inactive, |ui| {
+                        super::super::toggle_pill(ui, pill, "Ignore", 60.0).rect
+                    });
+                }
+                rects.set(r);
+            });
+        };
+        let out = frame(&ctx, Vec::new(), &mut draw);
+        let clash = shapes(&out)
+            .iter()
+            .any(|s| matches!(s, egui::Shape::Rect(r) if r.stroke.color == egui::Color32::RED));
+        assert!(!clash, "an id clash");
+        for rect in rects.get() {
+            for events in gesture(rect.center(), rect.center()) {
+                frame(&ctx, events, &mut draw);
+            }
+        }
+        assert!(pills.iter().all(|p| p.value.get() == 0.0));
     }
 
     /// The pill's background rect, the only rect it paints.

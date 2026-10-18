@@ -142,6 +142,30 @@ pub(crate) fn painted_shapes(mut draw: impl FnMut(&mut egui::Ui)) -> Vec<egui::S
         .collect()
 }
 
+/// Asserts `draw` paints at least `at_least` pills (rects `PILL_HEIGHT`
+/// tall) in one headless frame and none of them with a border: every
+/// panel's pills are the standard borderless `button_pill` look.
+#[cfg(test)]
+pub(crate) fn assert_pills_are_borderless(at_least: usize, draw: impl FnMut(&mut egui::Ui)) {
+    let mut pills = Vec::new();
+    for shape in painted_shapes(draw) {
+        walk(&shape, &mut |shape| {
+            if let egui::Shape::Rect(r) = shape {
+                if r.rect.height() == crate::ui::widgets::PILL_HEIGHT {
+                    pills.push(*r);
+                }
+            }
+        });
+    }
+    let bordered: Vec<_> = pills.iter().filter(|r| r.stroke.width > 0.0).collect();
+    assert!(bordered.is_empty(), "bordered pills: {bordered:?}");
+    assert!(
+        pills.len() >= at_least,
+        "{} pills, expected at least {at_least}",
+        pills.len()
+    );
+}
+
 /// Asserts that every control in `probe` exists, by name, on the bundled
 /// plugin `plugin_name` (instantiated for real through the CLAP host)
 /// with the same range and default: a panel's measured size and its

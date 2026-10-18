@@ -155,6 +155,14 @@ mod taper_tests {
         });
         assert_eq!(rules, 4);
     }
+
+    #[test]
+    fn every_pill_is_borderless() {
+        let slot = probe_effect_slot("Gate", probe_controls());
+        crate::ui::panel_probe::assert_pills_are_borderless(1, |ui| {
+            draw_panel(ui, &slot);
+        });
+    }
 }
 
 #[cfg(test)]
