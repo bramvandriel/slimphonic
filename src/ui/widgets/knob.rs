@@ -1633,13 +1633,15 @@ fn knob_at_rect(
     }
 
     // `secondary_clicked()` doesn't reliably fire for a `click_and_drag`
-    // interact here; check the raw pointer event against the rect. Raw
-    // input ignores a disabled or inactive `Ui`, so that is checked here too.
+    // interact here; check the raw pointer event instead. Raw input ignores
+    // a disabled or inactive `Ui`, so that is checked here too. The pointer
+    // must be on this knob and on no widget above it (`hovered`, not
+    // `contains_pointer`, which every overlapping widget reports): a
+    // nested knob's inner (tension) knob covers part of the outer one, and
+    // a right-click there is the inner knob's alone.
     let right_clicked = super::takes_raw_input(ui)
         && ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
-        && ui
-            .input(|i| i.pointer.interact_pos())
-            .is_some_and(|p| rect.contains(p));
+        && response.hovered();
 
     let editing_id = id.with("editing");
     let buf_id = id.with("buf");
@@ -2458,5 +2460,96 @@ mod ring_layer_tests {
             arc < rim && rim < pointer,
             "arc {arc}, rim {rim}, pointer {pointer}"
         );
+    }
+}
+
+#[cfg(test)]
+mod nested_right_click_tests {
+    use super::*;
+
+    /// Draws one nested knob pair at a fixed spot and returns the two
+    /// knobs' rects.
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>) -> (egui::Rect, egui::Rect) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut rects = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (mut outer, mut inner) = (0.5, 0.5);
+                let (o, i) = nested_knob_ui(
+                    ui,
+                    egui::Id::new("outer"),
+                    &mut outer,
+                    0.0,
+                    1.0,
+                    KnobSize::L,
+                    0.5,
+                    KnobFormat::Raw {
+                        decimals: 2,
+                        suffix: "",
+                    },
+                    egui::Id::new("inner"),
+                    &mut inner,
+                    0.0,
+                    1.0,
+                    KnobSize::S,
+                    0.5,
+                    KnobFormat::Raw {
+                        decimals: 2,
+                        suffix: "",
+                    },
+                    egui::Color32::RED,
+                );
+                rects = (o.rect, i.rect);
+            });
+        });
+        rects
+    }
+
+    fn editing(ctx: &egui::Context, id: &str) -> bool {
+        ctx.memory(|m| {
+            m.data
+                .get_temp(egui::Id::new(id).with("editing"))
+                .unwrap_or(false)
+        })
+    }
+
+    fn right_click(ctx: &egui::Context, pos: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(ctx, vec![egui::Event::PointerMoved(pos)]);
+        frame(ctx, vec![button(true)]);
+        frame(ctx, vec![button(false)]);
+        frame(ctx, vec![]);
+    }
+
+    /// A right-click on the inner (tension) knob opens only its value box;
+    /// one on the outer knob's ring, outside the inner one, opens only the
+    /// outer box.
+    #[test]
+    fn a_right_click_on_the_inner_knob_opens_only_its_value_box() {
+        let ctx = crate::fonts::context();
+        let (outer, inner) = frame(&ctx, vec![]);
+        assert!(outer.contains_rect(inner));
+        right_click(&ctx, inner.center());
+        assert!(editing(&ctx, "inner"));
+        assert!(!editing(&ctx, "outer"));
+
+        let ctx = crate::fonts::context();
+        let (outer, inner) = frame(&ctx, vec![]);
+        let ring = egui::pos2(outer.center().x, (outer.top() + inner.top()) / 2.0);
+        right_click(&ctx, ring);
+        assert!(editing(&ctx, "outer"));
+        assert!(!editing(&ctx, "inner"));
     }
 }
