@@ -23,6 +23,9 @@ Paths are relative to `src/`.
 | `app_inputs.rs` | A Recording track's external input: connect/disconnect, async open, and each take's life (armed, timed, written, placed). |
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. |
+| `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |
+| `app_midi_links.rs` | Controller links on the session: the mailbox drained per frame into knob moves, the Latch automation recorder. |
+| `app_midi_record.rs` | MIDI recording, GUI side: captured events become per-track takes that Stop turns into clips in one undo step. |
 | `app_midi/destination_tests.rs` | Test-only: the MIDI destination reaching the same instruments from every site, on a single track and a Group. |
 | `app_midi/generator_tests.rs` | Test-only: a generator clip through the session model (create, edit, undo, play, save/load). |
 | `app_midi_sync.rs` | External MIDI clock sync, session side: mode switching from the BPM menu and applying a followed clock. |
@@ -55,9 +58,14 @@ Paths are relative to `src/`.
 | `edit_history.rs` | A per-editor undo/redo over whole-state snapshots, shared by the piano roll and the automation editor. |
 | `load_safety.rs` | Loading untrusted content: `LoadWarnings` (primary) and `load_guarded` (`catch_unwind` backstop). |
 | `lock_discipline_tests.rs` | Test-only: proof that the GUI never takes an audio lock and structural edits hold one only for a pointer swap. |
-| `midi.rs` | MIDI device I/O via `midir`: `MidiManager`, port names, live-input targets (no `//!` head). |
+| `midi.rs` | Several MIDI inputs via `midir`: `MidiManager` (one connection per enabled device, hotplug poll, the computer keyboard as device 1), the divert of linked CCs, per-device activity text (no `//!` head). |
+| `midi/devices.rs` | The device registry: stable `DeviceId`s, indices never reused, enabled defaults, the pure hotplug diff. |
+| `midi/held.rs` | Which notes are down per device and channel and the tracks each went to, so a note-off follows its note-on. |
+| `midi/routing.rs` | Where a live event goes: `LiveRoutes` (pool and claims, built per frame), `Half`, the MIDI thread's pure `route`. |
 | `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote`, clip-bound automation lanes, note naming. |
 | `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes as real `.mid` files. |
+| `midi_links.rs` | Controller links, the pure half: CC reading (absolute or three relative encodings), percent per message, the last-moved CC tracker. |
+| `midi_take.rs` | A MIDI take and its pure rules: when it starts, bar bounds, the clip lane a controller feeds, naming. |
 | `midi_sync.rs` | External tempo/transport sync over MIDI clock: sync modes and settings (`SyncMode`, `MidiSyncSettings`). |
 | `midi_sync/clock_out.rs` | Audio-thread half of "Send MIDI clock": which messages a block produces, on which frame, into a fixed ring. |
 | `midi_sync/follow.rs` | "Follow MIDI clock": a midir input measuring tempo and queueing transport commands for the GUI thread. |
@@ -73,7 +81,7 @@ Paths are relative to `src/`.
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; the hand-written schema types (`ProjectFile`, `TrackData`). |
 | `routing_graph.rs` | The routing graph's one cycle check (`would_create_cycle`) and `reroute_around`. |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview (`PreviewDecoder`, prefetch window). |
-| `settings.rs` | App-level settings persisted across restarts, independent of any project (sample roots, last MIDI port, recent projects). |
+| `settings.rs` | App-level settings persisted across restarts, independent of any project (sample roots, the MIDI device registry, recent projects). |
 | `span_edit.rs` | Time-span editing shared by clips and piano-roll notes: grid snapping, minimum span, edge moves. |
 | `time_signature.rs` | The meter, and the one place a time signature becomes a length in quarter-note beats. |
 | `track_hierarchy.rs` | The track hierarchy derived from each track's `parent_id`: `HierarchyNode` and the invariants every edit keeps. |
@@ -339,9 +347,8 @@ and none checks `TrackKind::Group` itself:
 
 - clip playback (`publish_midi_notes`: each placing track's notes go to its
   destination, in track order; a Group's own handle gets none),
-- live input (`live_input_targets`: the focus track's destination, so a
-  Bus, Samples or Recording track gets no live notes, and the MIDI
-  activity readout names notes after the first of them),
+- live input (the pool is the focus track's destination, so a Bus, Samples
+  or Recording track gets no live notes; see "Live input" below),
 - the clip audition and the piano roll's keys (`ClipPreview::handles`,
   `step_held_piano_key`) and the track dropdown's "Group X (n
   instruments)" label (`preview_target_label`),
@@ -354,6 +361,88 @@ and none checks `TrackKind::Group` itself:
 `accepts_midi_clips` is `!midi_destination(..).is_empty()`, and
 `SlimphonicApp::midi_destination_handles(id)` (`app_midi::
 destination_handles`) gives the live-event handles.
+
+### Live input
+
+Notes and controllers from a MIDI device or the computer keyboard reach
+tracks through one route table, never through a per-device target list.
+
+- **The pool.** Every enabled device is in the pool, and the pool is the
+  MIDI destination of the focus track plus that of every "Record now"
+  track (a track claiming a device half is left out of it). The computer
+  keyboard is device 1 (`midi::devices::KEYBOARD_INDEX`, channel 0,
+  through `KeyboardNotes`), so both keyboard paths and a hardware keyboard
+  take the same route.
+- **Claims.** `Track::midi_claims` (saved in `TrackData`, snapshotted for
+  undo) lists `<device> all/keys/pads` entries (`midi::routing::Half`; pads
+  are channel 10), chosen in the instrument wrapper bar's "Claim MIDI"
+  dropdown (one undo step per check). A claiming track hears only its
+  claims, whatever has focus, and records them without the focus too
+  (`midi_lane_is_target`). Several tracks may claim one half and all hear
+  it; a half nobody claims stays in the pool. An absent device yields no
+  route, so a claimed track is silent rather than falling back to the pool.
+- **One table, one filter.** `app_tracks::live_routes` builds a
+  `midi::routing::LiveRoutes` once a frame on the GUI (pool, claims, the
+  linked CCs); each `Destination` is a handle plus its `LiveSource`
+  (device, channel, `record_lane`). A Group fans out to its instruments but
+  carries one recording copy (the first unmuted, unclaimed child, tagged
+  with the Group's lane), so a Group clip gets each note once. The MIDI
+  thread's `routing::route` is pure and only filters that table by device
+  and channel; it allocates nothing it did not get.
+- **Held notes.** `midi/held.rs` keeps, per device and channel, the tracks
+  each note-on went to, so the note-off goes where its note-on went even
+  after a focus or claim change; a note-off with no record is dropped. An
+  unplugged device's chord is closed at the next hotplug poll
+  (`MidiManager::poll_hotplug`, once a frame, throttled: idle, or 250 ms
+  while a take runs).
+- **Devices.** `midi/devices.rs`: a `DeviceId` is the port name minus its
+  trailing client:port numbers (` #2` for an identical twin), so it
+  survives a replug; the registry hands out stable indices (never reused
+  for another device, the keyboard being 1), remembers absent devices and
+  is saved as `midi_devices` in `settings.json` with each enabled flag.
+  ALSA software ports (clients under 16 or from 128 up) are off until the
+  user enables them. The Top menu's device list shows presence, errors and
+  the enable switch, and Reassign moves a vanished device's claims and
+  links to another (`rewrite_device`).
+- **Linked CCs** are diverted on the MIDI thread before any ring, so a
+  linked controller never reaches an instrument ("Controller links",
+  below).
+
+### Takes
+
+An audio take and a MIDI take are one concept with two media:
+
+| | Audio take | MIDI take |
+|---|---|---|
+| Starts | Record on, playing, an armed Recording track | Record on, playing, the track is a target (focus or claim), or "Record now"; the first event instantiates it |
+| Decides | `update_recording` (`app_inputs.rs`) | `wants_midi_take` (`midi_take.rs`), driven by `app_midi_record.rs` |
+| Aligned to | The first frame heard (`take_timing.rs` stamps) | The delivery frame, one block after the key (`CapturedEvent::song_beat`) |
+| Runs | `take_writer` streaming a WAV | Events collected into a `MidiTake`; the clip drawn live |
+| Lives in | `active_takes` | `midi_takes` (keyed by the lane's track id) |
+| Stop | Asynchronous finish (the writer closes), one undo step per take | Synchronous `finish_recording`, one undo step for every take and automation clip together |
+| Loop | Never wraps | Overdubs inside the range the take started in; no wrap once an audio take runs or when it started outside the range |
+| Row | The armed pulse (`RowCtx::will_record`), then the growing take box, for both media | |
+
+Pause ends takes like Stop; an empty Stop pushes no undo step; a focus
+change never ends a take (only a track no longer being a target, a
+punch-out, Stop or the track's deletion does).
+
+The MIDI side in detail: the audio thread, while delivering a live event
+in `drain_live_events`, pushes a `CapturedEvent` (tagged by its
+`LiveSource`; the untagged producers are not captured) into the
+engine-wide `BoundedMpsc`; when full it counts `midi_capture_dropped`.
+The GUI drains it each frame (`drain_captured`). The first note-on on a
+lane starts the take; a note-off alone does not, and a key held at the
+start is recorded from the clip's start. Bounds are rounded to whole bars
+(`take_bounds`, `overdub_bounds` on a wrap). At Stop the take becomes a
+library `MidiClip` named "<Track> take N" (`take_name`) plus an instance on
+the lane (a Group's id for a Group), through `push_library_midi_clip`,
+which import shares. Controllers that no link takes go to clip-bound lanes
+of the same clip (`lane_target_for`; CC 1 is `ModWheel`, pitch bend its
+own lane), as automation clips in percent. "Record now" in the Instrument
+and Group name menu starts a take with the Record button off and settles
+when the transport stops (`record_now_settles`). Nothing is quantized on
+input; Alt+Q in the piano roll does that afterwards.
 
 ## Automation
 
@@ -420,6 +509,48 @@ mechanism (see `plans/D.Automation.md` for the full design):
   the clip to a different instrument track re-routes it for free,
   since it was never bound to a specific track/plugin in the first
   place.
+
+### Recording automation from a linked knob
+
+A linked knob moved during a take is recorded as Latch automation: from
+its first move to Stop the parameter is held as user-controlled
+(`EffectControl::set_user_controlled`, held across a loop wrap so the
+recording is not overwritten by the pass), and `automation::record_points`
+turns the dated samples into curve points, adding hold points so a step
+stays a step and dropping only exact repeats. A later pass over the same
+span wins (a drop in the sample beat starts a pass, which deletes earlier
+samples inside its span). The clip goes to a Linked Automation Track whose
+only target is that parameter, found or created without moving the
+selection (`add_automation_for(parent, select)`, or
+`add_top_level_automation` for Master); `automation::replace_span` trims
+the instances already there, never the library clips, and a track shared
+by several targets is warned about and not reused. At Stop the parameter
+returns to its pre-take value, and the whole of it is one undo step with
+the MIDI clips (`finish_automation_takes`, called from `finish_recording`).
+
+### Controller links
+
+A `midi_links::ControllerLink` binds one hardware CC (device, channel, cc)
+to a parameter (`target`), 1-to-N (one CC may drive several). Its `mode`
+is absolute (the knob jumps) or relative, in one of three encodings (two's
+complement, binary offset, sign bit; `detect_mode` guesses from a wiggle).
+Links are saved in the project (`ControllerLinkData`; inactive ones are
+not), undoable, and go inactive when the target plugin is replaced or the
+track is deleted (`drop_targets_matching` calls `deactivate_links_matching`
+and says so in the Status bar); an unplugged device is not "inactive".
+
+On the MIDI thread a linked CC is diverted into a mailbox (`LinkedCcEvent`)
+before any track ring, so a linked CC never reaches the instrument as raw
+CC. Once a frame the GUI drains it and moves the knob with
+`parameters::apply_edit(control, percent, touch: false)`, in taper percent
+(a frequency knob sweeps equal octaves per step) and without taking "last
+touched". The same thread tracks the last-moved CC (a burst of two messages
+within a second); the last tweaked knob and that CC form the pending pair.
+The Status bar shows "param (track · plugin) ← device CC n", the Link
+button next to it (always) opens the Links dialog (the pending pair with
+Link, then every link with Remove / mode / Relink), and Ctrl+L links the
+pair at once. A linked knob carries a 4 px accent dot
+(`widgets::knob::draw_link_marker`).
 
 ## Project file format (`project.rs`)
 
@@ -502,8 +633,12 @@ state the plugin takes wins over `params`, a refused one is a warning.
   behind, and the routes a Group membership change leads to)
 - `load_safety.rs` (`LoadWarnings`/`load_guarded`, the two primitives every
   foreign-content load path now uses — see the root `CLAUDE.md`, "Established conventions")
-- `midi.rs` (device I/O via `midir`, separate from `midi_file.rs`'s on-disk
-  `.mid` round-trip; its port lists leave out this process's own ports)
+- `midi.rs` + `midi/` (device I/O via `midir`, separate from `midi_file.rs`'s on-disk
+  `.mid` round-trip; its port lists leave out this process's own ports; one
+  connection per enabled device, the registry, held notes and the route
+  filter in `midi/`, see "Live input")
+- `midi_take.rs`, `midi_links.rs` (the pure rules of MIDI takes and controller
+  links; their session glue is `app_midi_record.rs`, `app_midi_links.rs`)
 - `midi_sync.rs` + `midi_sync/` (MIDI clock follow and send: the least-squares
   tempo estimator and display hysteresis, the follow connection, the
   audio-thread `ClockGenerator` that puts each 24-ppqn tick on its exact frame
@@ -512,5 +647,5 @@ state the plugin takes wins over `params`, a refused one is a warning.
   resumes at the next sixteenth), and the sender thread that sends it when
   that frame is heard; Ableton Link deliberately not offered, it needs the C++
   library)
-- `settings.rs` (the on-disk app-settings file — last MIDI port, etc. —
+- `settings.rs` (the on-disk app-settings file — the MIDI device registry, etc. —
   separate from `project.rs`'s per-project one)

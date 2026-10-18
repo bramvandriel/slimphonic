@@ -14,6 +14,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware track drop, Add Automation. | `docs/session-model.md` |
 | `app_inputs.rs` | Model glue for a Recording track's external input: connect, async open, and each take's life from armed to placed. | `docs/session-model.md` |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. | `docs/session-model.md` |
+| `app_midi_links.rs` | Controller links on the session: a hardware CC bound to a parameter, drained per frame into knob moves, plus the Latch recorder. | `docs/session-model.md` |
+| `app_midi_record.rs` | MIDI recording, GUI side: captured live events become per-track takes that Stop turns into library clips in one undo step. | `docs/session-model.md` |
 | `app_midi_sync.rs` | Session side of external MIDI clock sync: switching modes and applying a followed clock through the transport paths. | `docs/session-model.md` |
 | `app_plugin_host.rs` | Per-frame host services for hosted plugins: main-thread callbacks, ready run-loop fds, the `clap.log` drain, track naming. | `docs/session-model.md` |
 | `app_project_io.rs` | Project new/open/save plus the sample-folder housekeeping that runs on save. | `docs/session-model.md` |
@@ -51,7 +53,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote`, clip-bound automation lanes, per-clip view state. | `docs/session-model.md` |
 | `midi_file.rs` | A minimal Standard MIDI File codec (Type 0) for round-tripping clips as real `.mid` files. | `docs/session-model.md` |
 | `midi_generator.rs` | MIDI generators: clip content computed from a small parameter set, with rendered notes as a cache. | `src/midi_generator/CLAUDE.md` |
-| `midi.rs` | `MidiManager`: MIDI device input/output ports via `midir`. | `docs/session-model.md` |
+| `midi.rs` | `MidiManager`: several MIDI input devices via `midir` with hotplug, the computer keyboard as device 1, and the linked-CC divert. | `docs/session-model.md` |
+| `midi_links.rs` | Controller links, the pure half: absolute or relative CC reading, percent per message, the last-moved CC tracker. | `docs/session-model.md` |
 | `midi_sync.rs` | External tempo/transport sync over MIDI clock: internal, follow, and send modes. | `docs/session-model.md` |
 | `name_color.rs` | A stable OKLCH color derived purely from a name, so a clip's color matches everywhere. | `docs/session-model.md` |
 | `oversampling.rs` | Oversampled hard clipping for the master bus (2/4/8x halfband FIR up/down). | `src/audio/CLAUDE.md` |
@@ -75,6 +78,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `plugin_sleep.rs` | When a hosted plugin may sleep: the audio half stops calling `process` while the plugin needs nothing. | `docs/plugin-hosting.md` |
 | `plugin_source.rs` | `PluginSource` and `SavedPluginState`: a loaded plugin's identity and saved state, whatever its format. | `docs/plugin-hosting.md` |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, shared by every bundled instrument. | `docs/plugin-hosting.md` |
+| `midi_take.rs` | A MIDI take: what one track's recorder collects between its first note-on and Stop, and the pure rules around it. | `docs/session-model.md` |
 | `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`. | `docs/session-model.md` |
 | `published.rs` | `Published<T>`: GUI-built values handed to the audio thread through a mailbox, with no shared lock. | `src/audio/CLAUDE.md` |
 | `routing_graph.rs` | The routing graph's one cycle check and the reroute a deleted Bus leaves behind. | `docs/session-model.md` |
@@ -104,7 +108,7 @@ Submodules of the same-named file in the table above, unless noted.
 |---|---|---|
 | `app_grouping/` | Tests for grouping and linked automation (`app_grouping.rs`). | `docs/session-model.md` |
 | `app_inputs/` | Tests for take alignment (`app_inputs.rs`). | `docs/session-model.md` |
-| `app_midi/` | Tests for clip destinations and generators (`app_midi.rs`). | `docs/session-model.md` |
+| `app_midi/` | Tests for clip destinations, generators and device claims (`app_midi.rs`). | `docs/session-model.md` |
 | `app_project_io/` | Tests for project bypass handling (`app_project_io.rs`). | `docs/session-model.md` |
 | `app_samples/` | Tests for sample playback (`app_samples.rs`). | `docs/session-model.md` |
 | `app_tracks/` | Tests for the editor-window policy, hidden editors and parameter rescans (`app_tracks.rs`). | `docs/session-model.md` |
@@ -115,6 +119,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `audio_input/` | Capture internals: capture core, device capture, monitor-rate handling. | `src/audio_input/CLAUDE.md` |
 | `clap_host/` | CLAP host internals: effect, instrument, params, GUI, restart, sleep, scan, host extensions, tests. | `src/clap_host/CLAUDE.md` |
 | `clock_drift/` | Tests for clock drift measurement (`clock_drift.rs`). | `src/audio_input/CLAUDE.md` |
+| `midi/` | The MIDI device registry, held-note table and live-event routing (`midi.rs`). | `docs/session-model.md` |
 | `midi_generator/` | The Schrittmacher step-sequencer generator. | `src/midi_generator/CLAUDE.md` |
 | `midi_sync/` | MIDI clock tempo measurement, follow, send and clock-out (`midi_sync.rs`). | `docs/session-model.md` |
 | `piano_roll/` | Piano-roll note edit operations (`piano_roll.rs`). | `src/ui/CLAUDE.md` |

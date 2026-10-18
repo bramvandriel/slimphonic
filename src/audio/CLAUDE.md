@@ -30,7 +30,7 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio_backend/cpal_pulse/pulse_input.rs` | `PulseInputBackend`: one libpulse record stream and capture thread per source, shared by bound tracks. |
 | `audio_backend/fake.rs` | Test-only: `FakeBackend`, `FakeDriver`, `FakeInputBackend`: scripted streams and captures the test pumps block by block. |
 | `audio_backend/mod.rs` | The backend seam: `AudioBackend`, `Process`, `DuplexBlock`, `StreamEvents`; nothing else names a platform audio API. |
-| `live_events.rs` | `LiveEvent`, `LiveEventQueue`, `LiveTiming`: wait-free ring delivering live note/controller events to the audio thread. |
+| `live_events.rs` | `LiveEvent`, `LiveEventQueue`, `LiveTiming`: wait-free ring delivering live note/controller events to the audio thread; `LiveSource` tags each event with its device, channel and recording lane, and `BlockCapture`/`CapturedEvent` date it for the MIDI recorder. |
 | `lock.rs` | `LockIgnorePoison`, `AudioMutex`, `StructuralGuard`: poison-tolerant locks; `try_lock_audio` versus `lock_structural`. |
 | `loop_range.rs` | `LoopRange`, `SongLoop`, `TransportStart`: the song's loop range as a placed clip with no content. |
 | `metering.rs` | Allocation-free peak, RMS, A-weighted and momentary-LUFS measurement, plus VU ballistics. |
@@ -162,6 +162,15 @@ stopped (`take_timing::TransportStampCell`, a seqlock of plain
 atomics): what frame-exact takes are resolved from. Real-time-safety
 rules: those under "Real-time rules" above, plus these engine-only ones:
 
+- **The capture queue.** `drain_live_events` pushes a `CapturedEvent` for every live event
+  whose `LiveSource` is recordable, at the moment it is delivered to the instrument, dated
+  by `BlockCapture::beat_at` (across a mid-block wrap too) into one engine-wide
+  `rt_handoff::BoundedMpsc` (`live_events::CaptureQueue`). The push allocates nothing and
+  never waits: a full queue drops the event and counts `midi_capture_dropped`. The GUI
+  drains it once a frame (`drain_captured`). Each block's stamp carries `block_start_ns`
+  and the previous block's, so `TransportStampCell::beat_at_ns` can date an arrival that
+  falls before an unseen wrap.
+
 - **The loop wraps to a range, at its exact frame.** The GUI pushes
   the song end (`set_song_end_beats`) and the loop range
   (`set_loop_range`: both ends packed in one `AtomicU64`,
@@ -177,12 +186,15 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   song end. A range that is NaN, negative, empty or shorter than the
   block in samples is ignored (`LoopSamples::resolve`). After a wrap
   the scheduler chases notes and sample clips that span the range
-  start (`schedule_block`). While a take runs (`set_recording`) the
-  transport never wraps; it plays on past the range and the song end.
+  start (`schedule_block`). While an audio take runs, or a MIDI take that
+  began outside the loop range, the transport never wraps (`set_take_flags(audio, midi)`,
+  `schedule::no_wrap(audio, midi, started_in_range)`, `started_in_range` needing a real
+  range); a MIDI take that began inside it overdubs and the loop keeps wrapping.
   Plugins get the cycle this block plays (`TransportInfo::
   loop_start_beats`/`loop_end_beats`: the range, or its start to the
-  song end past it), reported inactive while a take runs (CLAP
-  `IS_LOOP_ACTIVE` off; VST3 `kCycleValid` without `kCycleActive`).
+  song end past it), reported inactive while the transport does not wrap
+  (`TransportInfo::no_wrap` clears `looping`: CLAP `IS_LOOP_ACTIVE` off; VST3 `kCycleValid`
+  without `kCycleActive`).
   MIDI clock out relocates to the range start at a wrap, and the
   metronome clicks the song's beat units on each side of a wrap.
 - **Render mode** (`audio/render.rs`, Export): `AudioEngine::

@@ -1363,3 +1363,46 @@ Added the same evening: a `manual-link` entry
   infinite tail or an event output never sleeps), and every format waits 1.0 s of quiet. A
   non-resizable VST3 view that asked for a size before attach gets one `onSize` after it
   (RipplerX). Smoke runs hold a machine-wide lock and only the managing session runs them.
+- **20261018. MIDI recording, devices and controller links**
+  (`plans/20261018.MidiRecording.md`) — Bram's ask: record MIDI, use several
+  MIDI devices at once, and link a hardware knob to a parameter and record its
+  moves as automation. Research verdicts: always-on retrospective capture is
+  the most praised recording feature anywhere (kept for later), and the least
+  fiddly start is recording onto the selected track without arming (Logic);
+  Cubase's per-port "include in All MIDI Inputs" flag shaped the claims, and
+  FL's "link the last tweaked" is the one Bram likes for knobs.
+  Decided: the focus track records, no arm button, and the first event
+  instantiates the clip; the loop overdubs while only MIDI records and the
+  transport stops wrapping once audio does; bounds round to bars; the take is
+  placed and stays; every unlinked controller goes to clip lanes; several
+  devices share a pool that follows the focus, and a track may claim a device
+  half (`<Device> all/keys/pads`) from the wrapper bar's "Claim MIDI"; linking
+  is "link the last tweaked" (Ctrl+L at once, the Link button opens the
+  dialog), 1-to-N, saved, undoable; automation is Latch onto a Linked
+  Automation Track, replacing the span; a linked CC is never also raw CC;
+  absolute encoders jump and relative encoders are read as relative; no
+  quantize on input; the armed pulse and growing take box are the only
+  indicators (no record dot). Shipped, one unit each: R1 the capture queue
+  (`LiveSource`, `CapturedEvent`, `BlockCapture`), `set_take_flags` and the
+  no-wrap rule; R2 MIDI takes (`midi_take.rs`, `app_midi_record.rs`); R3 the
+  pulse and take box for both media, "Record now", "Overdub"; D1 the
+  multi-device `MidiManager` (registry, held table, hotplug poll, device list);
+  D2 claims and the pure `route` over a per-frame `LiveRoutes`; M1a the links
+  model and the MIDI-thread divert; M1b the Link button, Status bar readout,
+  Links dialog and knob dot; M2 Latch recording of linked knobs with
+  `automation::record_points`/`replace_span`; R4 the docs (`docs/session-model.md`
+  "Live input", "Takes", "Controller links").
+  Deviations worth remembering: a track claiming a connected device records
+  without the focus (it would otherwise play unrecorded); later-pass-wins is
+  pass detection in `record_points` (a drop in the sample beat), not a stable
+  sort; inactive links are not saved; the Link button always opens the dialog
+  (it manages existing links too); a focus change never ends a MIDI take;
+  a recorded parameter returns to its pre-take value at Stop; only a present
+  device yields a claim route, so an absent claimed device means silence, not
+  the pool; the claim list closes on every pick. Deferred: retrospective
+  capture (C1), Replace mode (O1), the Focus bank and right-click link (M3),
+  pad-channel learn (D3), device identity by USB path for identical twins
+  (D4), count-in pickups (R5), a multi-select overlay for the claim list,
+  `midi_sync` on the registry, and
+  `next_index` being max+1, which lets a forgotten highest-index device's index
+  be reused.

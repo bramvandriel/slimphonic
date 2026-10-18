@@ -27,6 +27,7 @@ Paths are relative to `src/`.
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind, `GeneratorPanelCtx`, edits returned. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/icons.rs` | The app's icon glyphs, named once, each checked to draw under the app's fonts. |
 | `ui/limiter_ui.rs` | The Limiter's editor panel, with LUFS metering. |
+| `ui/links_ui.rs` | The controller-link UI: the Status bar readout, the Links dialog and Ctrl+L; formats, draws, returns `LinkAction`s. |
 | `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`). |
 | `ui/luthier_ui.rs` | Slim Luthier's dedicated panel: walnut and brass variant of the Triadic Synth vocabulary. |
 | `ui/mixer.rs` | The Mixer: one strip per track plus Master, pan/volume knobs, routing endpoints and rope cables. |
@@ -41,7 +42,7 @@ Paths are relative to `src/`.
 | `ui/saturation_ui.rs` | The Saturation's panel: Character pills, curve view, custom curve. |
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight step rows. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/timeline.rs` | The timeline cluster shared by lanes and piano roll: `TimelineView`, zoom, pan, ruler, playhead. |
-| `ui/top_bar.rs` | The Top menu (transport, tempo, signature, grid, buffer, MIDI port), the Status bar and the New/Open folder picker. |
+| `ui/top_bar.rs` | The Top menu (transport, tempo, signature, grid, buffer, MIDI device list), the Status bar (link readout and Link button) and the New/Open folder picker. |
 | `ui/tracks.rs` | The Tracks pane: track list, ruler, shared timeline, placed-clip drag and resize. |
 | `ui/transient_shaper_ui.rs` | Slim Transient Shaper's panel: scrolling scope, then Detect, Shape and Out panes. |
 | `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. |
@@ -94,7 +95,7 @@ Paths are relative to `src/`.
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
 | `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
 | `ui/tracks/reorder.rs` | The track reorder drag's target: slot under the pointer, insertion line or drop-into mark. |
-| `ui/tracks/row.rs` | One Tracks-pane row: background, header, lane, whole-row drop and reorder checks (`RowCtx`). |
+| `ui/tracks/row.rs` | One Tracks-pane row: background, header, lane, whole-row drop and reorder checks (`RowCtx`, `will_record`), the shared take box. |
 | `ui/tracks/ruler_tests.rs` | Test-only: the Tracks ruler's loop-range gestures through the real pane, one undo step each. |
 | `ui/triadic_synth_ui/display_tests.rs` | Test-only: the oscillator display blocks' geometry, scrollbar edits and scope ring. |
 | `ui/triadic_synth_ui/scope.rs` | What an oscillator display shows: a static waveform cycle, noise, or a live chaos phosphor trace. |
@@ -138,10 +139,15 @@ conversation, not ad hoc descriptions like "the left panel":
   silences everything (`stop_all`: the clip preview, a MIDI device's held
   notes, and `AudioEngine::panic`, which at the next block resets every
   instrument with CC 120/123 on all 16 channels and resets every effect,
-  Master's too; LADSPA has no reset).
+  Master's too; LADSPA has no reset). The MIDI button (a fixed 150 px, `MIDI_BUTTON_WIDTH`) opens the device list: every device
+  with its enable switch, presence, connect error and a Reassign for an absent one (rows "to <device>").
 - **Status bar** (`TopBottomPanel::top`, id `"feedback_row"`) — full
   width, 22px, directly below the Top menu. Transient feedback only:
-  load/connect errors, live drag-and-drop status. Not a right-click
+  load/connect errors, live drag-and-drop status, and the controller-link
+  readout ("param (track · plugin) ← device CC n", greyed while half of the
+  pair is missing) with the Link button, left of the note monitor
+  (`ui/links_ui.rs`; the Link button always opens the Links dialog, Ctrl+L
+  links the pending pair at once). Not a right-click
   menu — that's a separate, unrelated concept (context menus on tracks/
   clips).
 - **Browser** (`SidePanel::left`, id `"file_browser"`, `ui/
@@ -246,6 +252,12 @@ conversation, not ad hoc descriptions like "the left panel":
   Removing the last instrument hides the lane but keeps the clips.
   A generator clip's lane box shows ▦ before its name; a double-click
   opens the generator's editor, never the piano roll.
+  A row that will record shows the armed pulse (`RowCtx::will_record`, audio or MIDI: an armed Recording
+  track, or an Instrument/Group that is the focus or claims a device while Record is on, or has "Record
+  now"); once a take runs it draws the growing take box (`take_box_rect`) and, for MIDI, the note
+  silhouette (`note_silhouette_rects`), the same shapes for both media. "Overdub" is labelled on a
+  looping MIDI take. The Instrument and Group name menu has "Record now" (`docs/session-model.md`,
+  "Takes").
 - **Mixer** (`SidePanel::right`, id `"mixer"`, `ui/mixer.rs`) — fixed
   width, always visible. One row per track, vertically aligned with the
   Tracks region's rows: both panes place every row from the one layout
@@ -311,6 +323,10 @@ conversation, not ad hoc descriptions like "the left panel":
   edge (`wrapper_tab_strip` on `tab_strip_styled`); the tabs are filled
   with the window's background (the open one's label in the accent), bar
   labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel.
+  An instrument's bar has a "Claim MIDI: [summary]" dropdown between Generic and the menu and
+  undo/redo buttons (`claim_devices`, `bar_picker`): one check per (device, half), `all`, `keys` or
+  `pads`, each pick one undo step and closing the list (the track then hears only its claims;
+  `docs/session-model.md`, "Live input").
   The accent (the open tab's label, the bar's knob, the panel or Generic tab) is the
   owner's: an instrument's track colour; for an effect, bundled or not, the colour of the
   track whose chain holds it, Master's selection accent on Master, the same one its slot
@@ -326,7 +342,7 @@ conversation, not ad hoc descriptions like "the left panel":
   `PluginPrefs::keys_to_plugin`; selected, they go to the plugin, to type a preset name).
   Instrument and effect wrappers alike: an instrument's grabbed letters play its own track,
   an effect's play where the computer keyboard plays (`play_effect_wrapper_keys`, the focus
-  track's MIDI destination, `live_input_targets`), both through `play_grabbed_keys`. A VST3
+  track's MIDI destination, `live_routes`), both through `play_grabbed_keys`. A VST3
   view is offered each grabbed key first (`onKeyDown`) and keeps the ones it consumes
   (`docs/plugin-hosting.md`, "Keys in a native GUI"). Both
   wrappers take their tabs from `wrapper_first_tab`:
