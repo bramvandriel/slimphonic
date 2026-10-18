@@ -149,6 +149,7 @@ pub(crate) fn takes_raw_input(ui: &egui::Ui) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::panel_probe::shape_colours;
 
     #[test]
     fn the_inactive_visuals_are_the_inactive_look() {
@@ -205,29 +206,6 @@ mod tests {
             crate::ui::panel_probe::walk(&s.shape, &mut |shape| flat.push(shape.clone()));
         }
         flat
-    }
-
-    /// Every colour a shape strokes or fills with.
-    fn colours(shape: &egui::Shape) -> Vec<egui::Color32> {
-        let path = |stroke: &egui::epaint::PathStroke| match stroke.color {
-            egui::epaint::ColorMode::Solid(c) if stroke.width > 0.0 => vec![c],
-            _ => vec![],
-        };
-        match shape {
-            egui::Shape::LineSegment { stroke, .. } => path(stroke),
-            egui::Shape::Path(p) => [path(&p.stroke), vec![p.fill]].concat(),
-            egui::Shape::Circle(c) => vec![c.fill, c.stroke.color],
-            egui::Shape::Rect(r) => vec![r.fill, r.stroke.color],
-            egui::Shape::Text(t) => t
-                .galley
-                .job
-                .sections
-                .iter()
-                .map(|s| s.format.color)
-                .chain([t.fallback_color])
-                .collect(),
-            _ => vec![],
-        }
     }
 
     /// The heading's title colour and its rule's colour.
@@ -307,7 +285,7 @@ mod tests {
             });
             let accented = shapes(&out)
                 .iter()
-                .any(|shape| colours(shape).contains(&ACCENT));
+                .any(|shape| shape_colours(shape).contains(&ACCENT));
             assert_eq!(accented, state == WidgetState::Active, "{state:?}");
         }
     }
@@ -468,7 +446,9 @@ mod tests {
         let pane = visuals.widgets.noninteractive.bg_fill;
         let distance = (luminance(rect.fill) - luminance(pane)).abs();
         assert!(distance > 0.0 && distance <= 16.0, "{distance}");
-        assert!(!shapes(&out).iter().any(|s| colours(s).contains(&ACCENT)));
+        assert!(!shapes(&out)
+            .iter()
+            .any(|s| shape_colours(s).contains(&ACCENT)));
     }
 
     /// Inactive and selected, the pill is the pane's edge grey with a
@@ -482,7 +462,9 @@ mod tests {
         assert_eq!(text, look.selected_pill_text);
         assert_ne!(text, egui::Color32::WHITE);
         assert_ne!(text, ACCENT);
-        assert!(!shapes(&out).iter().any(|s| colours(s).contains(&ACCENT)));
+        assert!(!shapes(&out)
+            .iter()
+            .any(|s| shape_colours(s).contains(&ACCENT)));
     }
 
     /// The pane's plate, the rect behind its fill showing down the left
@@ -527,7 +509,9 @@ mod tests {
                     let pane = visuals.widgets.noninteractive.bg_fill;
                     let lighter = luminance(edge) - luminance(pane);
                     assert!(lighter > 0.0 && lighter <= 32.0, "{lighter}");
-                    assert!(!shapes(&out).iter().any(|s| colours(s).contains(&ACCENT)));
+                    assert!(!shapes(&out)
+                        .iter()
+                        .any(|s| shape_colours(s).contains(&ACCENT)));
                 }
             }
         }

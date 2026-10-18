@@ -11,9 +11,8 @@ use super::generator_ui::{GeneratorPanelCtx, PanelOutput};
 use super::icons;
 use super::preset_ui::{preset_bar, BarSnapshot, PresetHost, PresetTarget};
 use super::widgets::{
-    daw_toggle_button, knob_ui, note_selector_edit, pill_button_look, pill_width_for, step_row,
-    step_row_size, text_width, titled_pane, undo_redo_request, KnobFormat, KnobSize, PillLook,
-    StepRowStyle,
+    button_pill, daw_toggle_button, knob_ui, note_selector_edit, pill_width_for, step_row,
+    step_row_size, text_width, titled_pane, undo_redo_request, KnobFormat, KnobSize, StepRowStyle,
 };
 use crate::load_safety::LoadWarnings;
 use crate::midi_clip::MidiClip;
@@ -217,14 +216,8 @@ fn top_bars(
                 "Each step sounds for its whole duration; a run of steps is one note",
             ),
         ] {
-            if pill_button_look(
-                ui,
-                label,
-                ed.working.mode == mode,
-                pulse_width,
-                PillLook::Accent,
-            )
-            .on_hover_text(hover)
+            if button_pill(ui, label, ed.working.mode == mode, pulse_width)
+                .on_hover_text(hover)
             .clicked()
             {
                 ed.change(GestureEdge::Instant, |w| w.mode = mode);
@@ -249,14 +242,8 @@ fn top_bars(
                 "Step 1 sits on the song's bar 1: a clip placed anywhere picks the running pattern up",
             ),
         ] {
-            if pill_button_look(
-                ui,
-                label,
-                ed.working.phase == phase,
-                phase_width,
-                PillLook::Accent,
-            )
-            .on_hover_text(hover)
+            if button_pill(ui, label, ed.working.phase == phase, phase_width)
+                .on_hover_text(hover)
             .clicked()
             {
                 ed.change(GestureEdge::Instant, |w| w.phase = phase);

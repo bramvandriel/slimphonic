@@ -63,12 +63,12 @@ mod top_view;
 
 use super::panel_probe::{measure_once, probe_frame_styled, MEASURED_SIZE_SAFETY_MARGIN};
 use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
-use super::widgets::{control_pill_row, control_toggle_pill, indexed_pills, PillLook};
 use super::widgets::{
-    knob_control_ui, pan_knob_control_ui, percent_of_control, pill_button_sized, step_fine_knobs,
-    step_fine_width, titled_pane, KnobFormat, KnobSize, FINE_FORMAT, PILL_HEIGHT, PILL_SPACING,
-    STEP_FORMAT,
+    button_pill, knob_control_ui, pan_knob_control_ui, percent_of_control, step_fine_knobs,
+    step_fine_width, titled_pane, widget_state_scope, KnobFormat, KnobSize, WidgetState,
+    FINE_FORMAT, PILL_HEIGHT, PILL_SPACING, STEP_FORMAT,
 };
+use super::widgets::{control_pill_row, indexed_pills, PillLook};
 use super::widgets::{pane_heading, pill_row, pill_width_padded, styled_pane, text_width};
 use crate::effects;
 use crate::plugin_readouts::LuthierReadout;
@@ -1373,7 +1373,9 @@ fn knob_row(ui: &mut egui::Ui, row: &KnobRow, cx: Ctx<'_>) {
             match shown {
                 Some((knob, control)) => {
                     let enabled = cx.live || !knob.param.per_selection();
-                    ui.add_enabled_ui(enabled, |ui| knob_column(ui, knob, control, width, cx));
+                    widget_state_scope(ui, WidgetState::active_if(enabled), |ui| {
+                        knob_column(ui, knob, control, width, cx)
+                    });
                 }
                 None => {
                     ui.allocate_space(egui::vec2(width, 1.0));
@@ -1388,14 +1390,14 @@ fn knob_row(ui: &mut egui::Ui, row: &KnobRow, cx: Ctx<'_>) {
 fn choice_pills(ui: &mut egui::Ui, control: &effects::EffectControl, labels: &[&str]) {
     let width = pill_width(ui, labels);
     let pills = indexed_pills(labels);
-    control_pill_row(ui, control, &pills, width, PILL_SPACING, PillLook::Accent);
+    control_pill_row(ui, control, &pills, width, PILL_SPACING, PillLook::Neutral);
 }
 
 /// One pill for an on/off choice param (label shown either way; lit when
 /// on).
 fn toggle_pill(ui: &mut egui::Ui, control: &effects::EffectControl, label: &str) {
     let width = pill_width(ui, &[label]);
-    control_toggle_pill(ui, control, label, width);
+    super::widgets::toggle_pill(ui, control, label, width);
 }
 
 const SELECTOR_LABELS: [&str; MAX_RATTLES] = ["1", "2", "3", "4"];
@@ -1456,16 +1458,14 @@ fn selector_pills(
         for (i, label) in labels.iter().enumerate() {
             let placed = placed[i];
             let overridden = selector == Selector::Sympathetic && sym_overridden(controls, i);
-            let resp = ui
-                .add_enabled_ui(placed, |ui| {
-                    let resp = pill_button_sized(ui, label, placed && *selected == i, width);
-                    if overridden {
-                        resp.on_hover_text(SYM_OVERRIDE_TIP)
-                    } else {
-                        resp
-                    }
-                })
-                .inner;
+            let resp = widget_state_scope(ui, WidgetState::active_if(placed), |ui| {
+                let resp = button_pill(ui, label, placed && *selected == i, width);
+                if overridden {
+                    resp.on_hover_text(SYM_OVERRIDE_TIP)
+                } else {
+                    resp
+                }
+            });
             if overridden {
                 let dot = resp.rect.right_top() + egui::vec2(-4.0, 4.0);
                 ui.painter()
@@ -1483,13 +1483,12 @@ fn selector_pills(
         }
         ui.add_space(COLUMN_PADDING);
         let small = pill_width(ui, &[REMOVE_LABEL, ADD_LABEL]);
-        let remove = ui
-            .add_enabled_ui(count > selector.fewest(), |ui| {
-                pill_button_sized(ui, REMOVE_LABEL, false, small)
-                    .on_hover_text(format!("Remove the last {}", selector.noun()))
-                    .clicked()
-            })
-            .inner;
+        let can_remove = WidgetState::active_if(count > selector.fewest());
+        let remove = widget_state_scope(ui, can_remove, |ui| {
+            button_pill(ui, REMOVE_LABEL, false, small)
+                .on_hover_text(format!("Remove the last {}", selector.noun()))
+                .clicked()
+        });
         if remove && count > selector.fewest() {
             match control {
                 Some(c) => {
@@ -1515,13 +1514,12 @@ fn selector_pills(
                 }
             }
         }
-        let add = ui
-            .add_enabled_ui(count < selector.most(), |ui| {
-                pill_button_sized(ui, ADD_LABEL, false, small)
-                    .on_hover_text(format!("Add a {}", selector.noun()))
-                    .clicked()
-            })
-            .inner;
+        let can_add = WidgetState::active_if(count < selector.most());
+        let add = widget_state_scope(ui, can_add, |ui| {
+            button_pill(ui, ADD_LABEL, false, small)
+                .on_hover_text(format!("Add a {}", selector.noun()))
+                .clicked()
+        });
         if add && count < selector.most() {
             match control {
                 Some(c) => {
@@ -1703,9 +1701,8 @@ fn pane_contents(ui: &mut egui::Ui, pane: &Pane, cx: Ctx<'_>, selection: &mut Se
             .iter()
             .filter(|r| !r.workshop && !(r.basic_only && cx.workshop));
         for row in basic {
-            ui.add_enabled_ui(live || !pills_per_string(row), |ui| {
-                draw_pill_row(ui, row, cx, selection)
-            });
+            let state = WidgetState::active_if(live || !pills_per_string(row));
+            widget_state_scope(ui, state, |ui| draw_pill_row(ui, row, cx, selection));
         }
         for row in pane.rows.iter().filter(|r| !r.workshop) {
             knob_row(ui, row, cx);
@@ -1718,9 +1715,8 @@ fn pane_contents(ui: &mut egui::Ui, pane: &Pane, cx: Ctx<'_>, selection: &mut Se
             ui.label(egui::RichText::new("WORKSHOP").small().color(BRASS));
         }
         for row in pane.pills.iter().filter(|r| r.workshop) {
-            ui.add_enabled_ui(live || !pills_per_string(row), |ui| {
-                draw_pill_row(ui, row, cx, selection)
-            });
+            let state = WidgetState::active_if(live || !pills_per_string(row));
+            widget_state_scope(ui, state, |ui| draw_pill_row(ui, row, cx, selection));
         }
         for row in pane.rows.iter().filter(|r| r.workshop) {
             knob_row(ui, row, cx);
@@ -2102,7 +2098,7 @@ fn top_strip(
         }
         ui.add_space(COLUMN_PADDING);
         let width = pill_width(ui, &[WORKSHOP_LABEL]);
-        if pill_button_sized(ui, WORKSHOP_LABEL, *workshop, width)
+        if button_pill(ui, WORKSHOP_LABEL, *workshop, width)
             .on_hover_text("Show every pane's detail rows and the Key/Vel sliders")
             .clicked()
         {
@@ -3504,6 +3500,121 @@ mod tests {
             }
             let file = concat!(env!("CARGO_MANIFEST_DIR"), "/target/live/luthier_panel_");
             std::fs::write(format!("{file}{name}.txt"), text).unwrap();
+        }
+    }
+
+    /// Every pill (Quality, Workshop, the choice rows, the selectors, the
+    /// Top view's chips) is a standard borderless pill, Workshop off and on.
+    #[test]
+    fn every_pill_is_borderless() {
+        let controls = controls();
+        for workshop in [false, true] {
+            crate::ui::panel_probe::assert_pills_are_borderless(10, |ui| {
+                let mut shown = workshop;
+                let mut selection = Selection::default();
+                draw_panel(ui, &controls, None, 0, None, &mut shown, &mut selection);
+            });
+        }
+    }
+
+    /// The excited strings' "3" is inactive while two strings are placed:
+    /// no hover tint, and a click doesn't select it; placed, the click
+    /// selects it.
+    #[test]
+    fn a_string_pill_is_inactive_until_its_string_is_placed() {
+        use crate::ui::panel_probe::{accent_frame, find_text, hover_and_click, paints_accent_in};
+        for count in [2, 3] {
+            let controls = controls();
+            let strings = find(&controls, "Strings").unwrap();
+            strings.value.set(Selector::Excited.value_for(count));
+            let ctx = crate::fonts::context();
+            let mut selected = 0;
+            let mut draw =
+                |ui: &mut egui::Ui| selector_pills(ui, Selector::Excited, &controls, &mut selected);
+            let out = accent_frame(&ctx, Vec::new(), &mut draw);
+            let pill = find_text(&out.shapes, "3").expect("the third string's pill");
+            let shapes = hover_and_click(&ctx, pill.center(), &mut draw);
+            let placed = count == 3;
+            assert_eq!(paints_accent_in(&shapes, pill), placed, "{count} strings");
+            // The inactive look's pill grey, not egui's disabled fade.
+            let grey = crate::ui::widgets::inactive_look(&ctx.style().visuals).pill;
+            let greyed = shapes.iter().any(|shape| {
+                matches!(shape, egui::Shape::Rect(r) if r.rect.contains(pill.center()) && r.fill == grey)
+            });
+            assert_eq!(greyed, !placed, "{count} strings");
+            assert_eq!(selected, if placed { 2 } else { 0 }, "{count} strings");
+        }
+    }
+
+    /// "-" is inactive at one string and "+" at the most: no hover tint,
+    /// and a click leaves the count; in between, both act.
+    #[test]
+    fn minus_and_plus_are_inactive_at_the_fewest_and_the_most_strings() {
+        use crate::ui::panel_probe::{accent_frame, find_text, hover_and_click, paints_accent_in};
+        for (count, label, after) in [
+            (1, REMOVE_LABEL, 1),
+            (2, REMOVE_LABEL, 1),
+            (MAX_EXCITED, ADD_LABEL, MAX_EXCITED),
+            (MAX_EXCITED - 1, ADD_LABEL, MAX_EXCITED),
+        ] {
+            let controls = controls();
+            let strings = find(&controls, "Strings").unwrap();
+            strings.value.set(Selector::Excited.value_for(count));
+            let ctx = crate::fonts::context();
+            let mut selected = 0;
+            let mut draw =
+                |ui: &mut egui::Ui| selector_pills(ui, Selector::Excited, &controls, &mut selected);
+            let out = accent_frame(&ctx, Vec::new(), &mut draw);
+            let pill = find_text(&out.shapes, label).expect("the pill");
+            let shapes = hover_and_click(&ctx, pill.center(), &mut draw);
+            let acts = count != after;
+            assert_eq!(paints_accent_in(&shapes, pill), acts, "{label} at {count}");
+            let now = Selector::Excited.count(strings.value.get());
+            assert_eq!(now, after, "{label} at {count}");
+        }
+    }
+
+    /// With one mic and mic 2 selected, the Mics pane's per-mic rows are
+    /// inactive: the pattern pills and the per-mic knobs paint no accent
+    /// and a click on a pattern leaves it; with two mics the click sets
+    /// it and the knobs draw their arcs.
+    #[test]
+    fn a_greyed_panes_per_mic_pills_and_knobs_are_inactive() {
+        use crate::ui::panel_probe::{accent_frame, find_text, hover_and_click, paints_accent_in};
+        for mics in [1, 2] {
+            let controls = controls();
+            let mics_control = find(&controls, "Mics").unwrap();
+            mics_control.value.set(Selector::Mic.value_for(mics));
+            let sel = Selection {
+                mic: 1,
+                ..Selection::default()
+            };
+            let pattern = find(&controls, &Name::Mic("pattern").resolve(sel)).unwrap();
+            pattern.value.set(0.0);
+            let cx = Ctx {
+                controls: &controls,
+                readout: None,
+                workshop: false,
+                sel,
+                salt: 0,
+                live: true,
+            };
+            let ctx = crate::fonts::context();
+            let mut selection = sel;
+            let mut draw = |ui: &mut egui::Ui| pane_contents(ui, &MIC_PANE, cx, &mut selection);
+            let out = accent_frame(&ctx, Vec::new(), &mut draw);
+            let pill = find_text(&out.shapes, lp::PATTERN_LABELS[1]).expect("the pattern pill");
+            let shapes = hover_and_click(&ctx, pill.center(), &mut draw);
+            let live = mics == 2;
+            // The pattern row and everything under it: the setups (unlit
+            // here) and the per-mic knobs.
+            let below = egui::Rect::everything_below(pill.top());
+            assert_eq!(paints_accent_in(&shapes, below), live, "{mics} mics");
+            assert_eq!(
+                pattern.value.get(),
+                if live { 1.0 } else { 0.0 },
+                "{mics} mics"
+            );
         }
     }
 }

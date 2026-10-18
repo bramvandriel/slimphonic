@@ -239,6 +239,97 @@ pub(crate) fn find_text(shapes: &[egui::epaint::ClippedShape], text: &str) -> Op
     found
 }
 
+/// Every colour a shape strokes or fills with.
+#[cfg(test)]
+pub(crate) fn shape_colours(shape: &egui::Shape) -> Vec<egui::Color32> {
+    let path = |stroke: &egui::epaint::PathStroke| match stroke.color {
+        egui::epaint::ColorMode::Solid(c) if stroke.width > 0.0 => vec![c],
+        _ => vec![],
+    };
+    match shape {
+        egui::Shape::LineSegment { stroke, .. } => path(stroke),
+        egui::Shape::Path(p) => [path(&p.stroke), vec![p.fill]].concat(),
+        egui::Shape::Circle(c) => vec![c.fill, c.stroke.color],
+        egui::Shape::Rect(r) => vec![r.fill, r.stroke.color],
+        egui::Shape::Text(t) => t
+            .galley
+            .job
+            .sections
+            .iter()
+            .map(|s| s.format.color)
+            .chain([t.fallback_color])
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// The accent [`accent_frame`] puts in `selection.bg_fill`: a colour no
+/// theme uses, so any shape painted in it (or its hover tint) is the
+/// accent.
+#[cfg(test)]
+pub(crate) const PROBE_ACCENT: egui::Color32 = egui::Color32::from_rgb(250, 10, 200);
+
+/// One frame of `draw` in `ctx` with `events`, [`PROBE_ACCENT`] in
+/// `selection.bg_fill` as a plugin panel has its accent.
+#[cfg(test)]
+pub(crate) fn accent_frame(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    draw: &mut impl FnMut(&mut egui::Ui),
+) -> egui::FullOutput {
+    ctx.run(
+        egui::RawInput {
+            events,
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.visuals_mut().selection.bg_fill = PROBE_ACCENT;
+                draw(ui);
+            });
+        },
+    )
+}
+
+/// Hovers `at` and clicks it, a press and its release on separate
+/// [`accent_frame`]s (StyleGuide 8); returns the hovered frame's shapes,
+/// flattened, where an active pill under the pointer shows its hover tint.
+#[cfg(test)]
+pub(crate) fn hover_and_click(
+    ctx: &egui::Context,
+    at: egui::Pos2,
+    draw: &mut impl FnMut(&mut egui::Ui),
+) -> Vec<egui::Shape> {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let hovered = accent_frame(ctx, vec![egui::Event::PointerMoved(at)], draw);
+    accent_frame(ctx, vec![button(true)], draw);
+    accent_frame(ctx, vec![button(false)], draw);
+    accent_frame(ctx, Vec::new(), draw);
+    let mut flat = Vec::new();
+    for s in &hovered.shapes {
+        walk(&s.shape, &mut |shape| flat.push(shape.clone()));
+    }
+    flat
+}
+
+/// Whether a shape touching `rect` paints [`PROBE_ACCENT`] or its hover
+/// tint (`theme::muted_accent`).
+#[cfg(test)]
+pub(crate) fn paints_accent_in(shapes: &[egui::Shape], rect: egui::Rect) -> bool {
+    let tint = crate::theme::muted_accent(PROBE_ACCENT);
+    shapes.iter().any(|shape| {
+        shape.visual_bounding_rect().intersects(rect)
+            && shape_colours(shape)
+                .iter()
+                .any(|c| *c == PROBE_ACCENT || *c == tint)
+    })
+}
+
 /// The knob face (the black disc) right of `label` on the label's row.
 #[cfg(test)]
 pub(crate) fn knob_beside(

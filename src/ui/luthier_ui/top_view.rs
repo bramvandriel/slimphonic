@@ -17,7 +17,9 @@ use physmod_core::params as lp;
 
 use super::canvas::{self, Inspected, Layout, Model, Target, View, CANVAS_SIZE};
 use crate::effects::{find_control, EffectControl};
-use crate::ui::widgets::{pill_button_sized, pill_row, pill_width_padded, PILL_SPACING};
+use crate::ui::widgets::{
+    button_pill, pill_row, pill_width_padded, widget_state_scope, WidgetState, PILL_SPACING,
+};
 
 /// A mic snaps to the other mic's mirror image and to the centre line
 /// within this many points (Shift drags free).
@@ -440,21 +442,19 @@ fn palette_row(
         ui.spacing_mut().item_spacing.x = PILL_SPACING;
         let rattle_label = format!("+ Rattle {rattles}/{}", lp::MAX_RATTLES);
         let room = rattles < lp::MAX_RATTLES;
-        let resp = ui
-            .add_enabled_ui(room, |ui| {
-                pill_button_sized(
-                    ui,
-                    &rattle_label,
-                    false,
-                    pill_width_padded(ui, &[RATTLE_CHIP], &body, pad, 0.0),
-                )
-            })
-            .inner
-            .on_hover_text(if room {
-                "Add a rattle (click), or drag it onto the board"
-            } else {
-                "All four rattles are in: remove one first"
-            });
+        let resp = widget_state_scope(ui, WidgetState::active_if(room), |ui| {
+            button_pill(
+                ui,
+                &rattle_label,
+                false,
+                pill_width_padded(ui, &[RATTLE_CHIP], &body, pad, 0.0),
+            )
+        })
+        .on_hover_text(if room {
+            "Add a rattle (click), or drag it onto the board"
+        } else {
+            "All four rattles are in: remove one first"
+        });
         chip_gesture(
             ui,
             controls,
@@ -466,21 +466,19 @@ fn palette_row(
             room,
         );
         let can_add_mic = !model.two_mics;
-        let resp = ui
-            .add_enabled_ui(can_add_mic, |ui| {
-                pill_button_sized(
-                    ui,
-                    MIC_CHIP,
-                    false,
-                    pill_width_padded(ui, &[MIC_CHIP], &body, pad, 0.0),
-                )
-            })
-            .inner
-            .on_hover_text(if can_add_mic {
-                "Add the second mic (click: where it last stood), or drag it into place"
-            } else {
-                "Both mics are in: right-click mic 2 to remove it"
-            });
+        let resp = widget_state_scope(ui, WidgetState::active_if(can_add_mic), |ui| {
+            button_pill(
+                ui,
+                MIC_CHIP,
+                false,
+                pill_width_padded(ui, &[MIC_CHIP], &body, pad, 0.0),
+            )
+        })
+        .on_hover_text(if can_add_mic {
+            "Add the second mic (click: where it last stood), or drag it into place"
+        } else {
+            "Both mics are in: right-click mic 2 to remove it"
+        });
         chip_gesture(
             ui,
             controls,
@@ -1188,5 +1186,44 @@ pub(super) mod tests {
         rig.click(at);
         rig.key(egui::Key::Escape);
         assert_eq!(rig.inspected, Inspected::Cabinet);
+    }
+
+    /// With all four rattles in, "+ Rattle 4/4" is inactive, and with
+    /// both mics "+ Mic 2" is: no hover tint, and a click adds nothing;
+    /// with room, the click adds one.
+    #[test]
+    fn the_chips_are_inactive_once_there_is_no_room() {
+        use crate::ui::panel_probe::{accent_frame, find_text, hover_and_click, paints_accent_in};
+        for full in [false, true] {
+            let controls = all_controls();
+            for i in 0..lp::MAX_RATTLES {
+                let on = control(&controls, lp::rattle_param(i, lp::rattle::ON)).unwrap();
+                on.value.set(if full || i > 0 { 1.0 } else { 0.0 });
+            }
+            let mics = control(&controls, lp::MICS).unwrap();
+            mics.value.set(if full { 1.0 } else { 0.0 });
+            let rattles = || {
+                (0..lp::MAX_RATTLES)
+                    .filter(|&i| {
+                        let on = control(&controls, lp::rattle_param(i, lp::rattle::ON));
+                        on.unwrap().value.get() >= 0.5
+                    })
+                    .count()
+            };
+            let before = rattles();
+            let ctx = crate::fonts::context();
+            let (mut string, mut inspected) = (0, Inspected::Cabinet);
+            let mut draw =
+                |ui: &mut egui::Ui| top_view(ui, &controls, &mut string, &mut inspected, true, 1);
+            let rattle_label = format!("+ Rattle {before}/{}", lp::MAX_RATTLES);
+            for label in [rattle_label.as_str(), MIC_CHIP] {
+                let out = accent_frame(&ctx, Vec::new(), &mut draw);
+                let chip = find_text(&out.shapes, label).expect("the chip");
+                let shapes = hover_and_click(&ctx, chip.center(), &mut draw);
+                assert_eq!(paints_accent_in(&shapes, chip), !full, "{label}");
+            }
+            assert_eq!(rattles(), if full { before } else { before + 1 });
+            assert_eq!(mics.value.get(), 1.0, "two mics either way");
+        }
     }
 }

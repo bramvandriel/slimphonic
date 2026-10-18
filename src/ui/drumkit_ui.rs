@@ -20,11 +20,13 @@ use super::effects_ui::AppDrag;
 use super::list_click::long_pressed;
 use super::widgets::db_format;
 use super::widgets::{adsr_cluster_format, draw_adsr_knob_cluster, AdsrLabels, ADSR_PARAM_NAMES};
-use super::widgets::{control_pill_row, BrowseDialog, PillLook, PillSpec, PILL_SPACING};
+use super::widgets::{
+    button_pill, control_pill_row, BrowseDialog, PillLook, PillSpec, PILL_SPACING,
+};
 use super::widgets::{
     knob_column, knob_control_ui, label_and_right_knobs, pan_knob_control_ui, right_aligned_knob,
-    titled_pane, warmth_knob, InlineRename, KnobFormat, KnobSize, RenameEvent, ADSR_KNOB_SPACING,
-    PILL_HEIGHT,
+    titled_pane, warmth_knob, widget_state_scope, InlineRename, KnobFormat, KnobSize, RenameEvent,
+    WidgetState, ADSR_KNOB_SPACING,
 };
 use crate::load_safety::LoadWarnings;
 use crate::{name_color, truncate_label, InstrumentHandle};
@@ -557,7 +559,8 @@ pub(crate) fn draw_panel(
 
 /// One Choke Group picker option: a small square in the group's color
 /// with a centered letter, the same language as the pad grid; `selected`
-/// draws a brighter border.
+/// draws a brighter border. Inside an inactive `widget_state_scope` it
+/// drops the group's colour for the inactive pill grey, so it reads inert.
 const CHOKE_GROUP_BUTTON_SIZE: f32 = 22.0;
 /// The outline of a selected pad or choke-group button, and of an
 /// unselected one.
@@ -585,15 +588,24 @@ fn choke_group_button(
     } else {
         UNSELECTED_OUTLINE
     };
+    let (fill, text) = if WidgetState::current() == WidgetState::Inactive {
+        let visuals = ui.visuals();
+        (
+            super::widgets::inactive_look(visuals).pill,
+            visuals.text_color(),
+        )
+    } else {
+        (color, egui::Color32::WHITE)
+    };
     let painter = ui.painter();
-    painter.rect_filled(rect, 4.0, color);
+    painter.rect_filled(rect, 4.0, fill);
     painter.rect_stroke(rect, 4.0, border);
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         letter.to_string(),
         egui::FontId::proportional(12.0),
-        egui::Color32::WHITE,
+        text,
     );
     response
 }
@@ -685,7 +697,7 @@ fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad:
                         .unwrap_or_default()
                 )
             };
-            ui.add_enabled_ui(next_enabled, |ui| {
+            widget_state_scope(ui, WidgetState::active_if(next_enabled), |ui| {
                 if choke_group_button(
                     ui,
                     name_color::choke_group_color(next),
@@ -846,20 +858,13 @@ pub(crate) fn measure_panel_size() -> egui::Vec2 {
     })
 }
 
-/// A borderless "Browse for..." button at the standard pill height
-/// (`PILL_HEIGHT`, same as TriadicSynth's own pill buttons) with plain
-/// light-grey text rather than the plugin's own accent -- an ordinary
-/// `egui::Button`'s text reads `inactive.fg_stroke.color`, the field the
-/// accent takeover repurposes for knob rings/pill borders, so it picked
-/// up the accent as an unwanted side effect. The no-border look itself
-/// (egui's own default `inactive.bg_stroke` is already zero-width) is
-/// unchanged and was explicitly liked as-is.
+/// A "Browse for..." button: the standard borderless `button_pill`, as
+/// wide as its label with a button's padding, never narrower than
+/// `min_width`.
 fn plain_pill_button(ui: &mut egui::Ui, text: &str, min_width: f32) -> egui::Response {
-    let neutral = ui.visuals().widgets.noninteractive.fg_stroke.color;
-    ui.add(
-        egui::Button::new(egui::RichText::new(text).color(neutral))
-            .min_size(egui::vec2(min_width, PILL_HEIGHT)),
-    )
+    let label = super::widgets::text_width(ui, text, egui::TextStyle::Button);
+    let width = (label + 2.0 * ui.spacing().button_padding.x).max(min_width);
+    button_pill(ui, text, false, width)
 }
 
 /// The "Browse for a Drum Kit…" button and its folder browser dialog
@@ -1374,6 +1379,18 @@ mod pad_rename_tests {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+    use crate::ui::widgets::PILL_HEIGHT;
+
+    /// The Mode pills and both Browse buttons are standard borderless
+    /// pills.
+    #[test]
+    fn every_pill_is_borderless() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        crate::ui::panel_probe::assert_pills_are_borderless(5, |ui| {
+            draw_panel(ui, &handle, &track, None, None);
+        });
+    }
 
     /// `probe_handle` with four choke groups in use, so the picker shows
     /// its most squares on one row (None, A-D, and the next new group).
@@ -1667,6 +1684,35 @@ mod next_choke_group_selectable_tests {
     fn the_very_first_group_is_always_selectable() {
         let handle = handle_with_choke_groups(&[]);
         assert!(next_choke_group_selectable(&handle, 0, &[]));
+    }
+
+    /// Pad 2 alone in C: the next group's square (D) is inactive, painted
+    /// without its colour, and a click leaves pad 2 in C; once pad 3
+    /// shares C, D shows its colour and a click moves pad 2 into it.
+    #[test]
+    fn the_next_group_square_is_inactive_until_it_can_start_a_group() {
+        use crate::ui::panel_probe::{accent_frame, find_text, hover_and_click, shape_colours};
+        for shared in [false, true] {
+            let mut groups = vec![(0, 1), (1, 2), (2, 3)];
+            if shared {
+                groups.push((3, 3));
+            }
+            let handle = handle_with_choke_groups(&groups);
+            let ctx = crate::fonts::context();
+            let mut draw = |ui: &mut egui::Ui| pad_settings_contents(ui, &handle, 2);
+            let out = accent_frame(&ctx, Vec::new(), &mut draw);
+            let letter = name_color::choke_group_letter(4).to_string();
+            let square = find_text(&out.shapes, &letter).expect("the next group's square");
+            let shapes = hover_and_click(&ctx, square.center(), &mut draw);
+            let colour = name_color::choke_group_color(4);
+            let coloured = shapes.iter().any(|shape| {
+                shape.visual_bounding_rect().intersects(square)
+                    && shape_colours(shape).contains(&colour)
+            });
+            assert_eq!(coloured, shared, "shared: {shared}");
+            let expected = if shared { 4 } else { 3 };
+            assert_eq!(choke_group_of(&handle, 2), expected, "shared: {shared}");
+        }
     }
 }
 

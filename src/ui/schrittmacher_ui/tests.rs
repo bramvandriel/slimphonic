@@ -481,6 +481,23 @@ fn the_piano_roll_window_loop_draws_a_generator_editor_and_applies_its_edits() {
 
 // ----------------------------------------------------------------------- sizing
 
+/// Pulse, Gate and both phase pills are standard borderless pills.
+#[test]
+fn every_pill_is_borderless() {
+    let mut window = Window::new();
+    let panel = window.panel;
+    let clip_id = window.clip_id;
+    let clip = window
+        .app
+        .midi_library
+        .iter_mut()
+        .find(|c| c.id == clip_id)
+        .unwrap();
+    crate::ui::panel_probe::assert_pills_are_borderless(4, |ui| {
+        generator_ui::window_body(ui, clip, &panel);
+    });
+}
+
 #[test]
 fn the_panel_fits_its_measured_size_and_never_balloons() {
     for scale in [1.0_f32, 1.25, 1.5, 2.0] {

@@ -832,7 +832,7 @@ pub(crate) fn pill_width_for(ui: &egui::Ui, labels: &[&str]) -> f32 {
     pill_width_padded(ui, labels, &font, 2.0 * room, PILL_WIDTH)
 }
 
-/// A row of `width`-wide pills in the current layout, `lit` the one
+/// A row of `width`-wide [`button_pill`]s in the current layout, `lit` the one
 /// shown selected, `tips` the hover text of each (a shorter slice leaves
 /// the rest without). Returns the pill clicked this frame.
 pub(crate) fn pill_row(
@@ -844,7 +844,7 @@ pub(crate) fn pill_row(
 ) -> Option<usize> {
     let mut clicked = None;
     for (i, label) in labels.iter().enumerate() {
-        let mut response = pill_button_sized(ui, label, lit == Some(i), width);
+        let mut response = button_pill(ui, label, lit == Some(i), width);
         if let Some(tip) = tips.get(i) {
             response = response.on_hover_text(*tip);
         }

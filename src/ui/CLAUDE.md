@@ -920,16 +920,20 @@ extract, don't reimplement":
   scope's `unique_id`: `ui.id()` is the same for sibling scopes, and two
   covers sharing it clash and let clicks through. Inactive today: the
   Compressor's Sidechain pane without a source, the EQ's Gain knob for a
-  band type without gain, and the Recorder's action buttons and punch
-  beats while they can't act.
+  band type without gain, the Recorder's action buttons and punch
+  beats while they can't act, the Drum Kit's next-choke-group square
+  until it can start a group, and the Luthier's unplaced string pills,
+  its "-"/"+" at the fewest/most, a greyed pane's per-string rows and
+  the Top view's full chips.
 - **The standard pill for a button or toggle is `widgets::button_pill`**
   (`toggle_pill` for an on/off param): borderless, the Triadic Synth's
   Off/FM/AM/RM look (`PillLook::Neutral`). Every bundled effect panel
   uses it, its choice rows (`control_pills`, `control_pill_row`) pass
   `PillLook::Neutral`, and its fades are inactive scopes; a panel test
   `every_pill_is_borderless` (`panel_probe::assert_pills_are_borderless`)
-  holds each to it. The bordered `pill_button_sized`/`control_toggle_pill`
-  and `PillLook::Accent` remain only in instrument panels.
+  holds each to it, as it does the Drum Kit, Luthier and Schrittmacher.
+  The bordered `pill_button_sized` and `PillLook::Accent` remain only in
+  the Export dialog.
 - **Every audio-frequency knob uses `KnobFormat::Frequency`**, never
   `Raw { suffix: " Hz" }`: equal rotation per octave (20 Hz..20 kHz is
   ten octaves at a tenth of a turn each), Hz/kHz display, "2.5k" typed

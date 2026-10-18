@@ -164,22 +164,6 @@ pub(crate) fn toggle_pill(
     response
 }
 
-/// A pill for an on/off param, `width` wide, with an accent border: lit
-/// while on, a click flips it. New panels use [`toggle_pill`].
-pub(crate) fn control_toggle_pill(
-    ui: &mut egui::Ui,
-    ctrl: &EffectControl,
-    label: &str,
-    width: f32,
-) -> egui::Response {
-    let on = ctrl.value.get() >= 0.5;
-    let response = pill_button_look(ui, label, on, width, PillLook::Accent);
-    if response.clicked() {
-        parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
-    }
-    response
-}
-
 /// A button for an on/off param, showing `on_label` or `off_label`
 /// (`daw_toggle_button`: the theme's accent fill with white text while
 /// on, never the grey-until-hovered text of a filled `egui::Button`). As
