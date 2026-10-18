@@ -554,6 +554,10 @@ mod titled_pane_tests {
     }
 }
 
+/// What [`push_to_floor`] leaves under its content: a pane whose own
+/// content fills it exactly ends this much above the floor once pushed.
+pub(crate) const PUSH_TO_FLOOR_SLACK: f32 = 1.0;
+
 /// Pushes `add_contents` to the floor of the remaining vertical space
 /// with a plain `add_space` gap. Not `Layout::bottom_up`: a bottom-up
 /// region over-reports its height by ~10px in this egui version (probed
@@ -563,7 +567,7 @@ pub(crate) fn push_to_floor(
     content_height: f32,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
-    let gap = (ui.available_height() - content_height - 1.0).max(0.0);
+    let gap = (ui.available_height() - content_height - PUSH_TO_FLOOR_SLACK).max(0.0);
     ui.add_space(gap);
     add_contents(ui);
 }

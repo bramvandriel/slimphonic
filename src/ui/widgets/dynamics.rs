@@ -496,10 +496,10 @@ pub(crate) struct DynamicsGraph<'a> {
     pub(crate) show_makeup: bool,
 }
 
-/// The transfer-curve graph plus the gain-reduction meter. The graph
-/// edits a scratch `GainComputer` rebuilt from the live params each frame
-/// and pushes a dragged threshold (and ratio, unless fixed) back.
-pub(crate) fn dynamics_graph_and_meter(
+/// The transfer-curve graph: it edits a scratch `GainComputer` rebuilt
+/// from the live params each frame and pushes a dragged threshold (and
+/// ratio, unless fixed) back.
+fn dynamics_graph(
     ui: &mut egui::Ui,
     slot: &effects::EffectSlot,
     salt: usize,
@@ -577,7 +577,16 @@ pub(crate) fn dynamics_graph_and_meter(
             parameters::apply_user_edit(ratio, value);
         }
     }
+}
 
+/// The gain-reduction meter, read from the plugin's own reduction.
+fn dynamics_meter(
+    ui: &mut egui::Ui,
+    slot: &effects::EffectSlot,
+    salt: usize,
+    graph: &DynamicsGraph,
+) {
+    let dt = ui.input(|i| i.stable_dt);
     let reduction_db = slot.readouts.gain_reduction_db().unwrap_or(0.0);
     gain_reduction_meter(
         ui,
@@ -587,6 +596,17 @@ pub(crate) fn dynamics_graph_and_meter(
         graph.meter_max_db,
         dt,
     );
+}
+
+/// Left to right, what a dynamics panel's top row holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TopRowOrder {
+    /// The graph, the meter beside it, `extra`, then the overlay filling
+    /// the rest (the Gate's and Limiter's).
+    MeterBesideGraph,
+    /// The graph, `extra`, the overlay, then the meter at the far right
+    /// (the Compressor's).
+    MeterLast,
 }
 
 /// A dynamics panel's top row: the graph and meter (when `graph` is
@@ -599,28 +619,50 @@ pub(crate) fn dynamics_top_row(
     graph: Option<DynamicsGraph>,
     extra: impl FnOnce(&mut egui::Ui),
 ) {
-    dynamics_top_row_with(ui, slot, salt, graph, WaveformOverlay::PLAIN, extra);
+    dynamics_top_row_with(
+        ui,
+        slot,
+        salt,
+        graph,
+        WaveformOverlay::PLAIN,
+        TopRowOrder::MeterBesideGraph,
+        extra,
+    );
 }
 
-/// [`dynamics_top_row`] with the waveform overlay read as `overlay` says.
+/// [`dynamics_top_row`] with the waveform overlay read as `overlay` says
+/// and the meter placed as `order` says.
 pub(crate) fn dynamics_top_row_with(
     ui: &mut egui::Ui,
     slot: &effects::EffectSlot,
     salt: usize,
     graph: Option<DynamicsGraph>,
     overlay: WaveformOverlay,
+    order: TopRowOrder,
     extra: impl FnOnce(&mut egui::Ui),
 ) {
+    let meter_last = order == TopRowOrder::MeterLast;
     ui.horizontal(|ui| {
         if let Some(graph) = &graph {
-            dynamics_graph_and_meter(ui, slot, salt, graph);
+            dynamics_graph(ui, slot, salt, graph);
+            if !meter_last {
+                dynamics_meter(ui, slot, salt, graph);
+            }
         }
         extra(ui);
         if let Some(tap) = &slot.spectrum_tap {
+            // Room left at the right for the meter when it comes last.
+            let meter_room = match &graph {
+                Some(_) if meter_last => DYNAMICS_METER_SIZE.x + ui.spacing().item_spacing.x,
+                _ => 0.0,
+            };
             ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
+                ui.set_width((ui.available_width() - meter_room).max(0.0));
                 dynamics_waveform_overlay_ui(ui, DYNAMICS_TOP_ROW_HEIGHT, slot, tap, overlay);
             });
+        }
+        if let Some(graph) = graph.as_ref().filter(|_| meter_last) {
+            dynamics_meter(ui, slot, salt, graph);
         }
     });
 }

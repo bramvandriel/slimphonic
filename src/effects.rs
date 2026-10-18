@@ -1046,8 +1046,9 @@ impl EffectSlot {
 }
 
 /// Mono samples of history `SpectrumRing` keeps — well over the
-/// analyzer's STFT window.
-pub const SPECTRUM_RING_CAPACITY: usize = 1 << 15;
+/// analyzer's STFT window and the Compressor's overlay window plus its
+/// latency (about 1 s at 48 kHz).
+pub const SPECTRUM_RING_CAPACITY: usize = 1 << 16;
 
 /// A fixed-capacity ring of (pre, post) mono sample pairs, plus a
 /// sidechain sample per pair for a tap made `with_sidechain`: the GUI's
