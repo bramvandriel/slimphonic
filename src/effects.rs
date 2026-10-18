@@ -204,7 +204,7 @@ impl ControlRange {
     }
 
     /// `value_percent` (0..100 of the knob's travel) to the value.
-    fn value_at_percent(&self, value_percent: f32) -> f32 {
+    pub(crate) fn value_at_percent(&self, value_percent: f32) -> f32 {
         self.taper()
             .value_at(value_percent / 100.0, self.min(), self.max())
     }
@@ -407,6 +407,10 @@ pub struct EffectControl {
     /// rest of that pass, so a value the user left stays put until the
     /// song loops, stops or starts again.
     pub override_epoch: Arc<AtomicU64>,
+    /// Whether a controller link drives this control (`app_midi_links`),
+    /// set by the link list so a panel's knob, which knows only its
+    /// control, can show it.
+    pub linked: Arc<AtomicBool>,
 }
 
 impl EffectControl {
@@ -418,6 +422,7 @@ impl EffectControl {
             user_controlled: Arc::new(AtomicBool::new(false)),
             gesture_seq: Arc::new(AtomicU32::new(0)),
             override_epoch: Arc::new(AtomicU64::new(crate::automation_override::NOT_OVERRIDDEN)),
+            linked: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -491,6 +496,15 @@ impl EffectControl {
         } else {
             self.min()
         }
+    }
+
+    pub fn set_linked(&self, linked: bool) {
+        self.linked.store(linked, Ordering::Relaxed);
+    }
+
+    #[allow(dead_code)] // M1b's entry point
+    pub fn is_linked(&self) -> bool {
+        self.linked.load(Ordering::Relaxed)
     }
 
     pub fn is_user_controlled(&self) -> bool {

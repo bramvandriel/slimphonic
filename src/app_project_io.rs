@@ -251,6 +251,7 @@ impl SlimphonicApp {
         }
         self.pending_track_removal.clear();
         self.midi_library.clear();
+        self.links.clear();
         self.selection = crate::Selection::None;
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
@@ -775,39 +776,7 @@ impl SlimphonicApp {
         // Resolved only now, after every chain and Master's have loaded:
         // an effect-slot target needs its slot's fresh id.
         for (owner_idx, target) in pending_automation_targets {
-            // An immediately-invoked closure gives `?` an `Option` scope.
-            let resolve_owner =
-                |owner: project::ParameterOwnerData| -> Option<parameters::ParameterOwner> {
-                    match owner {
-                        project::ParameterOwnerData::TrackStrip { track_id } => track_ids
-                            .get(&track_id)
-                            .map(|id| parameters::ParameterOwner::TrackStrip(*id)),
-                        project::ParameterOwnerData::Instrument { track_id } => track_ids
-                            .get(&track_id)
-                            .map(|id| parameters::ParameterOwner::Instrument(*id)),
-                        project::ParameterOwnerData::TrackEffect {
-                            track_id,
-                            slot_index,
-                        } => {
-                            let id = *track_ids.get(&track_id)?;
-                            let track = self.tracks.iter().find(|t| t.id == id)?;
-                            let slot_id = track.track.effects.snapshot().get(slot_index)?.id;
-                            Some(parameters::ParameterOwner::TrackEffect(track.id, slot_id))
-                        }
-                        project::ParameterOwnerData::MasterEffect { slot_index } => {
-                            let slot_id = self
-                                .audio
-                                .as_ref()?
-                                .master_effects
-                                .snapshot()
-                                .get(slot_index)?
-                                .id;
-                            Some(parameters::ParameterOwner::MasterEffect(slot_id))
-                        }
-                    }
-                };
-            let resolved = resolve_owner(target.owner)
-                .map(|owner| parameters::ParameterId::PluginParam(owner, target.param_index));
+            let resolved = self.target_from_data(&target, &track_ids);
             match (self.tracks.get_mut(owner_idx), resolved) {
                 (Some(track), Some(id)) => track.automation_targets.push(id),
                 _ => {
@@ -818,6 +787,34 @@ impl SlimphonicApp {
                 }
             }
         }
+
+        for data in project_file.links {
+            let Some(mode) = crate::midi_links::LinkMode::from_id(&data.mode) else {
+                warnings.push(format!(
+                    "a controller link on '{}' CC {} names the unknown mode '{}'; link dropped",
+                    data.device, data.cc, data.mode
+                ));
+                continue;
+            };
+            let Some(target) = self.target_from_data(&data.target, &track_ids) else {
+                warnings.push(format!(
+                    "a controller link on '{}' CC {} points at a parameter that no longer resolves; link dropped",
+                    data.device, data.cc
+                ));
+                continue;
+            };
+            // A device that isn't plugged in loads as is: `live_routes`
+            // leaves it out until the device appears.
+            self.links.push(crate::midi_links::ControllerLink {
+                device: crate::midi::DeviceId::new(data.device),
+                channel: data.channel.min(15),
+                cc: data.cc.min(127),
+                target,
+                mode,
+                active: true,
+            });
+        }
+        self.links_dirty = true;
 
         for (slot, source) in pending_sidechain_sources {
             match track_ids.get(&source) {
@@ -890,6 +887,89 @@ impl SlimphonicApp {
                 .unwrap_or_else(|| "Project ready.".to_string()),
         );
         Ok(())
+    }
+
+    /// A parameter as the project file names it (tracks by id, effect slots
+    /// by position); `None` when its track or slot is gone. Automation
+    /// targets and controller links share it.
+    pub(crate) fn target_to_data(
+        &self,
+        target: parameters::ParameterId,
+    ) -> Option<project::AutomationTargetData> {
+        let has_track = |id: u64| self.tracks.iter().any(|t| t.id == id);
+        let parameters::ParameterId::PluginParam(owner, param_index) = target;
+        let owner_data =
+            match owner {
+                parameters::ParameterOwner::TrackStrip(track_id) => has_track(track_id)
+                    .then_some(project::ParameterOwnerData::TrackStrip { track_id }),
+                parameters::ParameterOwner::Instrument(track_id) => has_track(track_id)
+                    .then_some(project::ParameterOwnerData::Instrument { track_id }),
+                parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
+                    let track = self.tracks.iter().find(|t| t.id == track_id)?;
+                    let slot_index = track
+                        .track
+                        .effects
+                        .snapshot()
+                        .iter()
+                        .position(|s| s.id == slot_id)?;
+                    Some(project::ParameterOwnerData::TrackEffect {
+                        track_id,
+                        slot_index,
+                    })
+                }
+                parameters::ParameterOwner::MasterEffect(slot_id) => {
+                    let slot_index = self
+                        .audio
+                        .as_ref()?
+                        .master_effects
+                        .snapshot()
+                        .iter()
+                        .position(|s| s.id == slot_id)?;
+                    Some(project::ParameterOwnerData::MasterEffect { slot_index })
+                }
+            };
+        owner_data.map(|owner| project::AutomationTargetData { owner, param_index })
+    }
+
+    /// The inverse of `target_to_data`; `track_ids` maps a saved track id
+    /// to the one it got in this session. Call it once every chain,
+    /// Master's included, has loaded: a slot target needs the slot's fresh id.
+    pub(crate) fn target_from_data(
+        &self,
+        target: &project::AutomationTargetData,
+        track_ids: &std::collections::HashMap<u64, u64>,
+    ) -> Option<parameters::ParameterId> {
+        let owner = match target.owner {
+            project::ParameterOwnerData::TrackStrip { track_id } => {
+                parameters::ParameterOwner::TrackStrip(*track_ids.get(&track_id)?)
+            }
+            project::ParameterOwnerData::Instrument { track_id } => {
+                parameters::ParameterOwner::Instrument(*track_ids.get(&track_id)?)
+            }
+            project::ParameterOwnerData::TrackEffect {
+                track_id,
+                slot_index,
+            } => {
+                let id = *track_ids.get(&track_id)?;
+                let track = self.tracks.iter().find(|t| t.id == id)?;
+                let slot_id = track.track.effects.snapshot().get(slot_index)?.id;
+                parameters::ParameterOwner::TrackEffect(track.id, slot_id)
+            }
+            project::ParameterOwnerData::MasterEffect { slot_index } => {
+                let slot_id = self
+                    .audio
+                    .as_ref()?
+                    .master_effects
+                    .snapshot()
+                    .get(slot_index)?
+                    .id;
+                parameters::ParameterOwner::MasterEffect(slot_id)
+            }
+        };
+        Some(parameters::ParameterId::PluginParam(
+            owner,
+            target.param_index,
+        ))
     }
 
     /// Writes `project.json` to `project_dir`, copying referenced samples
@@ -1035,41 +1115,6 @@ impl SlimphonicApp {
         // Tracks by id, effect slots by position. A target whose
         // track/slot is gone is dropped.
         let has_track = |id: u64| self.tracks.iter().any(|t| t.id == id);
-        let automation_target_data =
-            |target: parameters::ParameterId| -> Option<project::AutomationTargetData> {
-                let parameters::ParameterId::PluginParam(owner, param_index) = target;
-                let owner_data = match owner {
-                    parameters::ParameterOwner::TrackStrip(track_id) => has_track(track_id)
-                        .then_some(project::ParameterOwnerData::TrackStrip { track_id }),
-                    parameters::ParameterOwner::Instrument(track_id) => has_track(track_id)
-                        .then_some(project::ParameterOwnerData::Instrument { track_id }),
-                    parameters::ParameterOwner::TrackEffect(track_id, slot_id) => {
-                        let track = self.tracks.iter().find(|t| t.id == track_id)?;
-                        let slot_index = track
-                            .track
-                            .effects
-                            .snapshot()
-                            .iter()
-                            .position(|s| s.id == slot_id)?;
-                        Some(project::ParameterOwnerData::TrackEffect {
-                            track_id,
-                            slot_index,
-                        })
-                    }
-                    parameters::ParameterOwner::MasterEffect(slot_id) => {
-                        let slot_index = self
-                            .audio
-                            .as_ref()?
-                            .master_effects
-                            .snapshot()
-                            .iter()
-                            .position(|s| s.id == slot_id)?;
-                        Some(project::ParameterOwnerData::MasterEffect { slot_index })
-                    }
-                };
-                owner_data.map(|owner| project::AutomationTargetData { owner, param_index })
-            };
-
         // Same for a route's destination track.
         let route_targets_data = |route_targets: &[RouteEdge]| -> Vec<project::RouteEdgeData> {
             route_targets
@@ -1191,7 +1236,7 @@ impl SlimphonicApp {
                 automation_targets: track
                     .automation_targets
                     .iter()
-                    .filter_map(|&t| automation_target_data(t))
+                    .filter_map(|&t| self.target_to_data(t))
                     .collect(),
                 automation_instances,
                 instrument,
@@ -1220,6 +1265,22 @@ impl SlimphonicApp {
             automation_library: automation_library_data,
             master_effects: master_effects_data,
             tracks: track_data,
+            // An inactive link lost its target; saving it would aim it at
+            // whatever plugin now has that parameter number.
+            links: self
+                .links
+                .iter()
+                .filter(|link| link.active)
+                .filter_map(|link| {
+                    Some(project::ControllerLinkData {
+                        device: link.device.as_str().to_string(),
+                        channel: link.channel,
+                        cc: link.cc,
+                        target: self.target_to_data(link.target)?,
+                        mode: link.mode.id().to_string(),
+                    })
+                })
+                .collect(),
         };
 
         // Sweeps whatever a removed/replaced plugin instance's earlier save

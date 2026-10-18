@@ -14,6 +14,7 @@ mod app_export;
 mod app_grouping;
 mod app_inputs;
 mod app_midi;
+mod app_midi_links;
 mod app_midi_record;
 mod app_midi_sync;
 mod app_plugin_host;
@@ -52,6 +53,7 @@ mod midi;
 mod midi_clip;
 mod midi_file;
 mod midi_generator;
+mod midi_links;
 mod midi_sync;
 mod midi_take;
 mod name_color;
@@ -1012,6 +1014,13 @@ struct SlimphonicApp {
     /// The last automatable parameter the user tweaked (see
     /// `parameters.rs`). Not yet surfaced in the UI.
     last_touched_parameter: Option<parameters::LastTouchedParameter>,
+    /// Hardware CCs bound to parameters (`app_midi_links.rs`).
+    links: Vec<midi_links::ControllerLink>,
+    /// The links or the controls they point at changed: the controls'
+    /// `linked` flags are refreshed in the next frame's `update_links`.
+    links_dirty: bool,
+    /// How many dropped linked-CC messages the status line already told of.
+    linked_cc_dropped_reported: u64,
     /// Round-robin position of `poll_plugin_params`.
     param_poll_cursor: usize,
     /// `ui_time` of `poll_plugin_params`' last round-robin share.
@@ -1399,6 +1408,9 @@ impl SlimphonicApp {
             web_catalog,
             automation_target_names: Vec::new(),
             last_touched_parameter: None,
+            links: Vec::new(),
+            links_dirty: false,
+            linked_cc_dropped_reported: 0,
             param_poll_cursor: 0,
             param_poll_last_round_robin: f64::NEG_INFINITY,
             project_name: "Untitled Project".to_string(),
@@ -1729,6 +1741,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_web_catalog();
         self.update_recording();
         self.update_midi_recording();
+        self.update_links();
         // Resolve a pending last-touched-parameter signal (see
         // `parameters.rs`).
         if let Some(pending) = parameters::take_pending_touch() {

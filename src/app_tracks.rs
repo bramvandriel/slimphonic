@@ -396,7 +396,22 @@ impl SlimphonicApp {
                 }
             }
         }
-        LiveRoutes { pool, claims }
+        let mut links: Vec<(u16, u8, u8)> = self
+            .links
+            .iter()
+            .filter(|l| l.active)
+            .filter_map(|l| {
+                let index = self.midi.devices().present_index_of(&l.device)?;
+                Some((index, l.channel, l.cc))
+            })
+            .collect();
+        links.sort_unstable();
+        links.dedup();
+        LiveRoutes {
+            pool,
+            claims,
+            links,
+        }
     }
 
     /// The handles of the pool, for tests that only ask where the focus goes.

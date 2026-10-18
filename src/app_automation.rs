@@ -629,6 +629,7 @@ impl SlimphonicApp {
             }
             track.automation_targets = kept;
         }
+        self.deactivate_links_matching(&matches);
         dropped
     }
 

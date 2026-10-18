@@ -4,6 +4,7 @@ pub(crate) mod routing;
 
 use crate::lock::LockIgnorePoison;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -16,6 +17,9 @@ use devices::{PortSource, KEYBOARD_INDEX};
 use held::{HeldNotes, Released};
 use routing::LiveRoutes;
 
+use crate::midi_links::{LastMoved, LastMovedCc, LinkedCcEvent};
+use rt_handoff::BoundedMpsc;
+
 /// Where live input goes, and which notes it has started there. They share
 /// one lock so a note-on, a note-off and a retarget can't interleave and
 /// leave a note sounding on a track that no longer hears its release.
@@ -23,6 +27,44 @@ use routing::LiveRoutes;
 struct LiveTargets {
     routes: LiveRoutes,
     held: HeldNotes,
+    /// The CC that moved last, linked or not: the Link button's pending
+    /// half (`midi_links`).
+    last_moved: Option<LastMoved>,
+    inbox: Arc<LinkInbox>,
+}
+
+/// Where the MIDI thread leaves what the GUI reads about controller links.
+#[derive(Default)]
+struct LinkInbox {
+    /// Linked CC messages, drained once per frame.
+    queue: BoundedMpsc<LinkedCcEvent, 1024>,
+    /// Messages the full queue refused, since the start.
+    dropped: AtomicU64,
+    moved: Mutex<Option<LastMovedCc>>,
+}
+
+impl LinkInbox {
+    /// A linked message for the GUI; a full queue drops it and counts.
+    fn push(&self, event: LinkedCcEvent) {
+        if !self.queue.try_push(event) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl LiveTargets {
+    /// Feeds the last-moved tracker with a CC message and publishes it
+    /// once it counts as moved.
+    fn track_cc(&mut self, device: u16, channel: u8, cc: u8, value: u8) {
+        let now_ns = crate::live_events::now_ns();
+        match &mut self.last_moved {
+            Some(moved) if moved.is(device, channel, cc) => moved.push(value, now_ns),
+            other => *other = Some(LastMoved::new(device, channel, cc, value, now_ns)),
+        }
+        if let Some(moved) = self.last_moved.as_ref().filter(|m| m.moved()) {
+            *self.inbox.moved.lock_ignore_poison() = Some(moved.snapshot());
+        }
+    }
 }
 
 impl LiveTargets {
@@ -48,7 +90,7 @@ impl LiveTargets {
     /// Ends the notes of devices no claim covers: a claimed chord keeps
     /// sounding through a focus change.
     fn release_pool_notes(&mut self) {
-        let Self { routes, held } = self;
+        let Self { routes, held, .. } = self;
         Self::send_offs(held.release_where(|key| !routes.is_claimed(key.0, key.1)));
     }
 
@@ -113,6 +155,7 @@ type LastEvents = Mutex<HashMap<u16, (u8, bool, Instant)>>;
 /// or every instrument in a focused Group).
 pub struct MidiManager {
     targets: Arc<Mutex<LiveTargets>>,
+    inbox: Arc<LinkInbox>,
     /// Open connections by device index.
     connections: HashMap<u16, midir::MidiInputConnection<()>>,
     devices: DeviceRegistry,
@@ -131,7 +174,9 @@ pub struct MidiManager {
 impl MidiManager {
     pub fn new(ctx: egui::Context) -> Self {
         let targets = Arc::new(Mutex::new(LiveTargets::default()));
+        let inbox = targets.lock_ignore_poison().inbox.clone();
         Self {
+            inbox,
             keyboard: KeyboardNotes {
                 targets: targets.clone(),
             },
@@ -152,6 +197,24 @@ impl MidiManager {
         set_routes(&self.targets, routes);
     }
 
+    /// The next linked CC message the MIDI thread diverted, oldest first.
+    pub(crate) fn pop_linked_cc(&self) -> Option<LinkedCcEvent> {
+        self.inbox.queue.pop()
+    }
+
+    /// Linked CC messages lost to a full mailbox since the start.
+    pub(crate) fn linked_cc_dropped(&self) -> u64 {
+        self.inbox.dropped.load(Ordering::Relaxed)
+    }
+
+    #[allow(dead_code)] // M1b's entry point
+    /// The CC that moved last, if it did within the last 30 s; the
+    /// Link button's pending half.
+    pub(crate) fn last_moved_cc(&self) -> Option<LastMovedCc> {
+        let moved = (*self.inbox.moved.lock_ignore_poison())?;
+        (!moved.expired(crate::live_events::now_ns())).then_some(moved)
+    }
+
     /// Test hook: `tracks` as the whole pool, no claims.
     #[cfg(test)]
     pub(crate) fn set_active_tracks(&self, tracks: Vec<Arc<TrackHandle>>) {
@@ -161,6 +224,7 @@ impl MidiManager {
                 .map(|t| routing::Destination::recordable(t, None))
                 .collect(),
             claims: Vec::new(),
+            links: Vec::new(),
         });
     }
 
@@ -527,10 +591,23 @@ fn handle_midi_message(
                 track.pitch_bend_from(source, ((velocity as u16) << 7) | note as u16);
             }
         }
-        // Hardware CC, forwarded raw.
+        // Hardware CC: a controller link takes it (the GUI moves the
+        // knob; no track also hears it raw), any other goes to the tracks.
         0xB0 => {
-            for (track, source) in routing::route(&targets.routes, device, channel) {
-                track.control_change_from(source, note, velocity);
+            targets.track_cc(device, channel, note, velocity);
+            if targets.routes.is_linked(device, channel, note) {
+                targets.inbox.push(LinkedCcEvent {
+                    device,
+                    channel,
+                    cc: note,
+                    value: velocity,
+                    now_ns: crate::live_events::now_ns(),
+                });
+                ctx.request_repaint();
+            } else {
+                for (track, source) in routing::route(&targets.routes, device, channel) {
+                    track.control_change_from(source, note, velocity);
+                }
             }
         }
         _ => {}
@@ -552,6 +629,7 @@ mod tests {
                 .map(|t| routing::Destination::recordable(t, None))
                 .collect(),
             claims: Vec::new(),
+            links: Vec::new(),
         }
     }
 

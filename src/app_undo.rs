@@ -34,6 +34,8 @@ pub(crate) struct DirtySnapshot {
     /// Sample and automation clips' "Change color" picks, by id.
     clip_colors: Vec<(char, u64, String)>,
     automation_library: Vec<AutomationClipFingerprint>,
+    /// (device, channel, cc, target, mode, active) of every controller link.
+    links: Vec<(String, u8, u8, String, String, bool)>,
 }
 
 /// An automation clip as the dirty fingerprint sees it: id, name, length
@@ -114,6 +116,7 @@ pub(crate) struct AppSnapshot {
     loop_range: Option<crate::loop_range::LoopRange>,
     /// Master's effect chain, in order; empty with no stream.
     master_effects: Vec<EffectSnap>,
+    links: Vec<crate::midi_links::ControllerLink>,
 }
 
 struct TrackSnap {
@@ -339,6 +342,7 @@ impl SlimphonicApp {
                 .as_ref()
                 .map(|a| snapshot_chain(&a.master_effects))
                 .unwrap_or_default(),
+            links: self.links.clone(),
         }
     }
 
@@ -571,6 +575,8 @@ impl SlimphonicApp {
     /// restores them fully.
     pub(crate) fn restore_snapshot(&mut self, snapshot: AppSnapshot, outgoing: &mut AppSnapshot) {
         self.song_loop.range = snapshot.loop_range;
+        self.links = snapshot.links;
+        self.links_dirty = true;
         let mut old_tracks: HashMap<u64, Track> =
             self.tracks.drain(..).map(|t| (t.id, t)).collect();
         let mut stash_outgoing = |id: u64, state: Option<SavedPluginState>| {
@@ -933,6 +939,20 @@ impl SlimphonicApp {
                             .iter()
                             .map(|p| (p.time_beats, p.value, p.tension))
                             .collect(),
+                    )
+                })
+                .collect(),
+            links: self
+                .links
+                .iter()
+                .map(|l| {
+                    (
+                        l.device.as_str().to_string(),
+                        l.channel,
+                        l.cc,
+                        format!("{:?}", l.target),
+                        l.mode.id().to_string(),
+                        l.active,
                     )
                 })
                 .collect(),

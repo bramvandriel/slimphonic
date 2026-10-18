@@ -182,9 +182,17 @@ impl PartialEq for Destination {
 pub(crate) struct LiveRoutes {
     pub pool: Vec<Destination>,
     pub claims: Vec<(u16, Half, Destination)>,
+    /// `(device index, wire channel, cc)` of every CC a controller link
+    /// takes: diverted to the GUI before any track hears it.
+    pub links: Vec<(u16, u8, u8)>,
 }
 
 impl LiveRoutes {
+    /// Whether a controller link takes this CC.
+    pub(crate) fn is_linked(&self, device: u16, channel: u8, cc: u8) -> bool {
+        self.links.contains(&(device, channel, cc))
+    }
+
     /// Whether some track claims the part of `device` that `channel0` is in.
     pub(crate) fn is_claimed(&self, device: u16, channel0: u8) -> bool {
         self.claims
@@ -266,6 +274,7 @@ mod tests {
         let routes = LiveRoutes {
             pool: vec![Destination::recordable(focus.clone(), None)],
             claims: vec![claim(KEYS, Half::All, &other)],
+            links: Vec::new(),
         };
         let got = reached(&routes, PAD, 0);
         assert_eq!(got.len(), 1);
@@ -280,6 +289,7 @@ mod tests {
         let routes = LiveRoutes {
             pool: vec![Destination::recordable(focus.clone(), None)],
             claims: vec![claim(PAD, Half::Pads, &drums)],
+            links: Vec::new(),
         };
         let pads = reached(&routes, PAD, 9);
         assert_eq!(pads.len(), 1);
@@ -295,6 +305,7 @@ mod tests {
         let routes = LiveRoutes {
             pool: vec![Destination::recordable(focus, None)],
             claims: vec![claim(PAD, Half::Keys, &a), claim(PAD, Half::Keys, &b)],
+            links: Vec::new(),
         };
         let got = reached(&routes, PAD, 0);
         assert_eq!(got.len(), 2);
@@ -307,6 +318,7 @@ mod tests {
         let routes = LiveRoutes {
             pool: vec![Destination::recordable(focus, None)],
             claims: vec![claim(PAD, Half::All, &a)],
+            links: Vec::new(),
         };
         for channel in [0, 9] {
             let got = reached(&routes, PAD, channel);
@@ -321,6 +333,7 @@ mod tests {
         let mut routes = LiveRoutes {
             pool: vec![Destination::recordable(focus.clone(), None)],
             claims: Vec::new(),
+            links: Vec::new(),
         };
         assert!(Arc::ptr_eq(&reached(&routes, KEYBOARD_INDEX, 0)[0], &focus));
         routes
@@ -359,6 +372,7 @@ mod tests {
                 Destination::unrecorded(b),
             ],
             claims: Vec::new(),
+            links: Vec::new(),
         };
         let sources: Vec<_> = route(&routes, PAD, 2).map(|(_, s)| s).collect();
         assert_eq!(sources[0].device, PAD);

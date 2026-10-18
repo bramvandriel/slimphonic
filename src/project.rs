@@ -41,6 +41,21 @@ pub struct ProjectFile {
     /// `TrackData::effects` for the per-track equivalent.
     pub master_effects: Vec<EffectSlotData>,
     pub tracks: Vec<TrackData>,
+    /// Hardware CCs bound to parameters (`midi_links.rs`).
+    #[serde(default)]
+    pub links: Vec<ControllerLinkData>,
+}
+
+/// One controller link as saved: the device's stable id, the CC, the
+/// target the way an Automation track names it, and the mode as
+/// `"absolute"`, `"relative-twos"`, `"relative-offset"` or `"relative-sign"`.
+#[derive(Serialize, Deserialize, Debug)]
+pub struct ControllerLinkData {
+    pub device: String,
+    pub channel: u8,
+    pub cc: u8,
+    pub target: AutomationTargetData,
+    pub mode: String,
 }
 
 /// The loop range `[start, end)` in song beats.
@@ -897,6 +912,16 @@ mod tests {
                     audio_input: AudioInputData::None,
                 },
             ],
+            links: vec![ControllerLinkData {
+                device: "Pad:Pad MIDI 1".to_string(),
+                channel: 0,
+                cc: 74,
+                target: AutomationTargetData {
+                    owner: ParameterOwnerData::TrackStrip { track_id: 1 },
+                    param_index: 0,
+                },
+                mode: "absolute".to_string(),
+            }],
         };
 
         write(&dir, &file).unwrap();
@@ -929,6 +954,8 @@ mod tests {
         assert_eq!(read_back.sample_library[0].name, "Kick");
         assert_eq!(read_back.sample_library[0].path, "samples/kick.wav");
         assert_eq!(read_back.tracks.len(), 2);
+        assert_eq!(read_back.links.len(), 1);
+        assert_eq!(read_back.links[0].cc, 74);
         assert_eq!(read_back.tracks[0].name, "0. Sampler");
         assert_eq!(read_back.tracks[0].kind, "instrument");
         assert_eq!(read_back.tracks[0].sample_instances.len(), 1);

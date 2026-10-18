@@ -260,6 +260,7 @@ pub(crate) fn list_parameters(
 /// failed. `id`/`at` have no consumer yet (the tracking half of
 /// "automate what I just touched").
 #[allow(dead_code)]
+#[derive(Clone)]
 pub(crate) struct LastTouchedParameter {
     pub id: Option<ParameterId>,
     pub display_name: String,
@@ -292,9 +293,86 @@ thread_local! {
 /// the touch. Latched first: an automation pass landing between a write
 /// and a later latch would overwrite a one-shot edit.
 pub(crate) fn apply_user_edit(control: &effects::EffectControl, value: f32) {
+    apply_edit(control, value, true);
+}
+
+/// `apply_user_edit`, with the touch optional: a hardware controller moves
+/// a linked knob without becoming "the last touched parameter", so turning
+/// it never steals the pending Link pair.
+pub(crate) fn apply_edit(control: &effects::EffectControl, value: f32, touch: bool) {
     control.latch_automation_override();
     control.value.set(value);
-    record_control_touch(control);
+    if touch {
+        record_control_touch(control);
+    }
+}
+
+/// The control `id` names, if its track or slot still exists.
+pub(crate) fn control_of(
+    tracks: &[Track],
+    master_effects: Option<&effects::EffectChain>,
+    id: ParameterId,
+) -> Option<effects::EffectControl> {
+    let ParameterId::PluginParam(owner, index) = id;
+    let in_slot = |slots: &[Arc<effects::EffectSlot>], slot_id: u64| {
+        slots
+            .iter()
+            .find(|s| s.id == slot_id)
+            .and_then(|s| s.controls.get(index).cloned())
+    };
+    match owner {
+        ParameterOwner::TrackStrip(track_id) => {
+            let track = tracks.iter().find(|t| t.id == track_id)?;
+            match index {
+                strip::VOLUME => Some(track.track.volume_control.clone()),
+                strip::PAN => Some(track.track.pan_control.clone()),
+                strip::INPUT_GAIN => Some(track.track.input_gain_control.clone()),
+                strip::INPUT_PAN => Some(track.track.input_pan_control.clone()),
+                _ => None,
+            }
+        }
+        ParameterOwner::Instrument(track_id) => {
+            let track = tracks.iter().find(|t| t.id == track_id)?;
+            match &track.slot {
+                InstrumentSlot::Plugin(handle) => handle.controls.get(index).cloned(),
+                InstrumentSlot::Empty => None,
+            }
+        }
+        ParameterOwner::TrackEffect(track_id, slot_id) => {
+            let track = tracks.iter().find(|t| t.id == track_id)?;
+            in_slot(&track.track.effects.snapshot(), slot_id)
+        }
+        ParameterOwner::MasterEffect(slot_id) => in_slot(&master_effects?.snapshot(), slot_id),
+    }
+}
+
+/// Every control in the session, for a pass that has to reach them all.
+pub(crate) fn for_each_control(
+    tracks: &[Track],
+    master_effects: Option<&effects::EffectChain>,
+    mut f: impl FnMut(&effects::EffectControl),
+) {
+    for track in tracks {
+        for ctl in [
+            &track.track.volume_control,
+            &track.track.pan_control,
+            &track.track.input_gain_control,
+            &track.track.input_pan_control,
+        ] {
+            f(ctl);
+        }
+        if let InstrumentSlot::Plugin(handle) = &track.slot {
+            handle.controls.iter().for_each(&mut f);
+        }
+        for slot in track.track.effects.snapshot().iter() {
+            slot.controls.iter().for_each(&mut f);
+        }
+    }
+    if let Some(master_effects) = master_effects {
+        for slot in master_effects.snapshot().iter() {
+            slot.controls.iter().for_each(&mut f);
+        }
+    }
 }
 
 /// Records `control` as the last-touched parameter. Last write wins.
