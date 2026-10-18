@@ -197,6 +197,10 @@ pub(super) struct FakeState {
     pub view: Mutex<Option<FakeViewConfig>>,
     /// The view's size, as `getSize` answers it.
     pub view_size: Mutex<(i32, i32)>,
+    /// The size the view's content is laid out at: what `createView` made
+    /// it, then every `onSize` (a JUCE editor's wrapper component follows
+    /// only the host's `onSize`, not its own `resizeView`).
+    pub drawn_size: Mutex<(i32, i32)>,
     /// The frame the view was handed (`setFrame`), and references held on
     /// the view.
     view_frame: AtomicUsize,
@@ -218,6 +222,9 @@ pub(super) struct FakeViewConfig {
     /// From inside `onSize`, asks `resizeView` for 10 px more each way
     /// (logged with the frame's answer).
     pub resize_from_on_size: bool,
+    /// A JUCE 8 editor's way: asks `resizeView` for its size when the
+    /// content scale changes it and again from inside `attached`.
+    pub juce_resize: bool,
 }
 
 impl FakeViewConfig {
@@ -228,6 +235,18 @@ impl FakeViewConfig {
             content_scale: false,
             step: 1,
             resize_from_on_size: false,
+            juce_resize: false,
+        }
+    }
+
+    /// A fixed-size JUCE editor (RipplerX): grows by the content scale and
+    /// asks `resizeView` for it, before and from inside `attached`.
+    pub(super) fn juce_fixed(size: (i32, i32)) -> Self {
+        Self {
+            resizable: false,
+            content_scale: true,
+            juce_resize: true,
+            ..Self::resizable(size)
         }
     }
 }
@@ -294,6 +313,18 @@ impl FakeState {
         let frame = self.view_frame.load(Ordering::SeqCst) as *mut c_void;
         assert!(!frame.is_null(), "no frame set on the view");
         unsafe { request_resize(frame, size) }
+    }
+
+    /// `resizeView` for the size `getSize` answers, logged with the
+    /// frame's answer and `when`; nothing without a frame.
+    unsafe fn request_own_size(&self, when: &str) {
+        let frame = self.view_frame.load(Ordering::SeqCst) as *mut c_void;
+        if frame.is_null() {
+            return;
+        }
+        let size = *self.view_size.lock().unwrap();
+        let answer = request_resize(frame, size);
+        self.note(&format!("view.resizeView {when} = {answer}"));
     }
 
     /// What a noisy plugin does through the host's handler while loading.
@@ -1181,6 +1212,7 @@ unsafe extern "C" fn ctrl_create_view(this: *mut c_void, _: *const u8) -> *mut c
     };
     state.note("controller.createView");
     *state.view_size.lock().unwrap() = config.size;
+    *state.drawn_size.lock().unwrap() = config.size;
     state.view_refs.store(1, Ordering::SeqCst);
     Box::into_raw(Box::new(FakeView {
         view: &VIEW_VTBL,
@@ -1278,7 +1310,12 @@ unsafe extern "C" fn view_platform(_: *mut c_void, _: *const u8) -> TResult {
     K_RESULT_TRUE
 }
 unsafe extern "C" fn view_attached(this: *mut c_void, _: *mut c_void, _: *const u8) -> TResult {
-    view_at(this, 0).state.call("view.attached")
+    let v = view_at(this, 0);
+    let result = v.state.call("view.attached");
+    if v.config.juce_resize {
+        v.state.request_own_size("from attached");
+    }
+    result
 }
 unsafe extern "C" fn view_removed(this: *mut c_void) -> TResult {
     view_at(this, 0).state.call("view.removed")
@@ -1306,6 +1343,7 @@ unsafe extern "C" fn view_on_size(this: *mut c_void, rect: *mut ViewRect) -> TRe
     let (w, h) = ((*rect).right - (*rect).left, (*rect).bottom - (*rect).top);
     v.state.note(&format!("view.onSize({w}x{h})"));
     *v.state.view_size.lock().unwrap() = (w, h);
+    *v.state.drawn_size.lock().unwrap() = (w, h);
     if v.config.resize_from_on_size {
         let frame = v.state.view_frame.load(Ordering::SeqCst) as *mut c_void;
         let answer = request_resize(frame, (w + 10, h + 10));
@@ -1394,6 +1432,9 @@ unsafe extern "C" fn scale_set(this: *mut c_void, factor: f32) -> TResult {
         (w as f32 * factor).round() as i32,
         (h as f32 * factor).round() as i32,
     );
+    if v.config.juce_resize {
+        v.state.request_own_size("from setContentScaleFactor");
+    }
     K_RESULT_TRUE
 }
 static SCALE_VTBL: IPlugViewContentScaleSupportVtbl = IPlugViewContentScaleSupportVtbl {

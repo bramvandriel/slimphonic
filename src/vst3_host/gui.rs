@@ -626,7 +626,8 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         self.sizing().size.get()
     }
 
-    /// `attached`, then the size the host chose before it, if any.
+    /// `attached`, then one `onSize` for the size the host chose or the
+    /// plugin asked for before it, if any (always for a resizable view).
     fn embed(&mut self, x11_window: u64) -> bool {
         let Some(view) = self.editor.view else {
             return false;
@@ -644,12 +645,15 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         };
         if attached {
             self.sizing().attached.set(true);
-            // A resizable view always hears its size once attached, even one
-            // it asked for itself before: a JUCE editor sizes its window only
-            // on `onSize`, and a recreated Surge XT view, whose `resizeView`
-            // already matched, otherwise drew 1/1.5 of itself at 1.5x.
+            // A resizable view always hears its size once attached, and so
+            // does any view whose `resizeView` was granted before (or from
+            // inside) `attached`: a JUCE editor sizes its content only on
+            // `onSize`, so a recreated Surge XT view drew 1/1.5 of itself at
+            // 1.5x, and a fixed-size RipplerX drew its unscaled editor in
+            // the top-left of a black, scaled frame.
+            let owed = self.sizing().on_size_owed.replace(false);
             let resizable = self.editor.resizable;
-            if std::mem::take(&mut self.editor.size_on_attach) || resizable {
+            if std::mem::take(&mut self.editor.size_on_attach) || resizable || owed {
                 if let Some(size) = self.sizing().size.get() {
                     if !unsafe { self.sizing().on_size(size) } {
                         self.editor.resize_refused = true;

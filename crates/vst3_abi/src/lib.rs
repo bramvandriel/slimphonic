@@ -677,8 +677,8 @@ pub struct IPlugFrame {
 // `attached` and on a change), as a CLAP plugin gets `clap.gui`'s
 // `set_scale`; view sizes stay physical pixels on X11. The plugin then
 // reports its scaled size through `getSize` (before `attached`) or
-// `IPlugFrame::resizeView`. JUCE editors on Linux multiply it with the
-// desktop scale they read themselves, as they do CLAP's.
+// `IPlugFrame::resizeView`. A JUCE editor on Linux, hosted, starts at
+// scale 1.0 and follows only this factor, as it follows CLAP's.
 
 pub const IID_IPLUG_VIEW_CONTENT_SCALE_SUPPORT: TUid =
     tuid(0x65ED9690, 0x8AC44525, 0x8AADEF7A, 0x72EA703F);

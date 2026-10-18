@@ -152,6 +152,56 @@ fn a_fixed_size_view_is_only_resized_by_itself() {
     drop_all(&state, core, gui);
 }
 
+/// A fixed-size JUCE editor (RipplerX) grows by the content scale and asks
+/// `resizeView` for it before and from inside `attached`, both granted
+/// while unattached; its content follows only `onSize`, so it hears the
+/// scaled size once right after `attached`, matching the wrapper's size.
+#[test]
+fn a_fixed_size_juce_view_scaled_before_attached_hears_its_size_once_attached() {
+    let (state, core, mut gui) = with_view(FakeViewConfig::juce_fixed((650, 485)));
+    assert_eq!(gui.create(1.5), Some((975, 728)));
+    assert!(!gui.can_resize());
+    assert!(on_sizes(&state).is_empty(), "{:?}", view_calls(&state));
+    assert!(gui.embed(0));
+    let calls = view_calls(&state);
+    assert!(
+        calls.contains(&format!("view.resizeView from attached = {K_RESULT_TRUE}")),
+        "{calls:?}"
+    );
+    assert_eq!(on_sizes(&state), ["view.onSize(975x728)"], "{calls:?}");
+    let attached = calls.iter().position(|c| c == "view.attached").unwrap();
+    let on_size = calls
+        .iter()
+        .position(|c| c == "view.onSize(975x728)")
+        .unwrap();
+    assert!(attached < on_size, "{calls:?}");
+    assert_eq!(*state.drawn_size.lock().unwrap(), (975, 728));
+    assert_eq!(
+        gui.create(1.5),
+        Some((975, 728)),
+        "what the wrapper sizes to"
+    );
+    assert_eq!(gui.take_pending_resize(), Some((975, 728)));
+    // Paid once: the host still never resizes it.
+    assert_eq!(gui.set_size(600, 400), None);
+    assert_eq!(on_sizes(&state).len(), 1, "{:?}", view_calls(&state));
+    drop_all(&state, core, gui);
+}
+
+/// A resizable JUCE editor asking `resizeView` before and during
+/// `attached` still hears exactly one `onSize` after it, not one per ask.
+#[test]
+fn a_resizable_juce_view_hears_one_on_size_after_attached() {
+    let mut view = FakeViewConfig::juce_fixed((400, 300));
+    view.resizable = true;
+    let (state, core, mut gui) = with_view(view);
+    assert_eq!(gui.create(1.5), Some((600, 450)));
+    assert!(gui.embed(0));
+    assert_eq!(on_sizes(&state), ["view.onSize(600x450)"]);
+    assert_eq!(*state.drawn_size.lock().unwrap(), (600, 450));
+    drop_all(&state, core, gui);
+}
+
 /// The display scale goes out once, before the size is read and before
 /// `attached`, and the size read is the scaled one, not scaled again. A
 /// view without the interface is never asked.

@@ -514,9 +514,10 @@ mod surge_xt_hosting_tests {
     /// scale once), then attaches, answers a host resize within the
     /// request, and takes focus changes. Measured 2026-10-16 on a 144-dpi
     /// X11 display: 1597x995 at 1.0, 2396x1493 at 1.5, the same as Surge
-    /// XT's CLAP through `set_scale`; JUCE multiplies the host's factor
-    /// with the desktop scale it reads itself (`Xft.dpi`), so at 1.0 it is
-    /// already 1.5 times its logical size. Needs a display; the companion
+    /// XT's CLAP through `set_scale`. A hosted JUCE editor on Linux reads
+    /// no desktop scale, it follows only the host's factor; Surge's extra
+    /// 1.5 is its own first-run auto zoom (175% here), times ours at 1.5
+    /// makes about 2.25 its logical size. Needs a display; the companion
     /// window stays unmapped.
     #[test]
     #[ignore = "needs Surge XT's VST3 and an X11 display"]

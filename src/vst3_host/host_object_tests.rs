@@ -1801,21 +1801,21 @@ fn a_restart_from_another_thread_sets_its_bits_and_is_served() {
 }
 
 /// `IHostApplication` answers `IPlugInterfaceSupport` with exactly the
-/// interfaces the host implements, and `createInstance` honours `iid` and
-/// makes attribute lists too.
+/// interfaces the host implements (not the run loop, which only a frame
+/// offers), and `createInstance` honours `iid` and makes attribute lists too.
 #[test]
 fn host_application_answers_interface_support_and_creates_objects() {
     unsafe {
         let app = new_host_application_raw("Test VST3");
         let support = qi(app, &IID_IPLUG_INTERFACE_SUPPORT).expect("IPlugInterfaceSupport");
         let vtbl = &*(*(support as *const *const IPlugInterfaceSupportVtbl));
-        for yes in [IID_ICOMPONENT_HANDLER, IID_IPLUG_FRAME, IID_LINUX_IRUN_LOOP] {
+        for yes in [IID_ICOMPONENT_HANDLER, IID_IPLUG_FRAME] {
             assert_eq!(
                 (vtbl.is_plug_interface_supported)(support, &yes),
                 K_RESULT_TRUE
             );
         }
-        for no in [IID_IEDIT_CONTROLLER, IID_IPLUG_VIEW] {
+        for no in [IID_IEDIT_CONTROLLER, IID_IPLUG_VIEW, IID_LINUX_IRUN_LOOP] {
             assert_eq!(
                 (vtbl.is_plug_interface_supported)(support, &no),
                 K_RESULT_FALSE

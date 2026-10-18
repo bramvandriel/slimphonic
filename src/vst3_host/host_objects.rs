@@ -489,8 +489,9 @@ unsafe extern "C" fn ha_create_instance(
 
 /// The interfaces this host implements: what `isPlugInterfaceSupported`
 /// answers `kResultTrue` for (the host application and its support
-/// object, messages, attribute lists, the component handlers, the frame
-/// and its run loop).
+/// object, messages, attribute lists, the component handlers, the frame).
+/// Not `Linux::IRunLoop`: only a view's frame offers it, the host
+/// application does not, and a plugin told yes here would look for it there.
 fn host_implements(iid: &TUid) -> bool {
     [
         IID_IHOST_APPLICATION,
@@ -500,7 +501,6 @@ fn host_implements(iid: &TUid) -> bool {
         IID_ICOMPONENT_HANDLER,
         IID_ICOMPONENT_HANDLER2,
         IID_IPLUG_FRAME,
-        IID_LINUX_IRUN_LOOP,
     ]
     .contains(iid)
 }
@@ -892,6 +892,10 @@ pub(super) struct ViewSizing {
     in_on_size: Cell<bool>,
     /// A size the plugin asked for, for the wrapper window to follow; taken once.
     pub(super) pending_resize: Cell<Option<(u32, u32)>>,
+    /// A `resizeView` was granted before `attached` returned (a JUCE editor
+    /// asks on a content scale and again from inside `attached`): its
+    /// `onSize` is still owed, paid once right after `attached`.
+    pub(super) on_size_owed: Cell<bool>,
 }
 
 impl ViewSizing {
@@ -902,6 +906,7 @@ impl ViewSizing {
             size: Cell::new(None),
             in_on_size: Cell::new(false),
             pending_resize: Cell::new(None),
+            on_size_owed: Cell::new(false),
         }
     }
 
@@ -911,6 +916,7 @@ impl ViewSizing {
         self.attached.set(false);
         self.size.set(None);
         self.pending_resize.set(None);
+        self.on_size_owed.set(false);
     }
 
     /// `onSize(size)` on the attached view; a `resizeView` the plugin makes
@@ -1064,7 +1070,8 @@ unsafe extern "C" fn frame_resize_view(
 
 /// `resizeView` (spec: the host resizes its window, then calls `onSize`).
 /// Granted and recorded for the wrapper window to follow; an attached view
-/// gets `onSize` at once, unless that is its size already. A call from
+/// gets `onSize` at once, unless that is its size already, one not yet
+/// attached right after `attached` (`on_size_owed`). A call from
 /// inside an `onSize` the host is making is refused: the plugin answering
 /// the host's size with a size of its own would otherwise recurse.
 fn resize_view_on_main_thread(
@@ -1085,6 +1092,9 @@ fn resize_view_on_main_thread(
     if sizing.size.get() != Some(size) && sizing.attached.get() {
         // SAFETY: `view` is the live view while `attached` is set.
         unsafe { sizing.on_size(size) };
+    }
+    if !sizing.attached.get() {
+        sizing.on_size_owed.set(true);
     }
     sizing.size.set(Some(size));
     K_RESULT_TRUE

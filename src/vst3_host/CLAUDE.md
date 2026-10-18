@@ -139,11 +139,15 @@ shared run loop and fd waker are described with CLAP in
   watches included) through `Vst3Gui`, the editor sized like CLAP's
   (`gui.rs`, `host_objects::ViewSizing`): `setContentScaleFactor(pixels_per_
   point)` before `getSize` and on a change (sizes stay physical pixels; a
-  JUCE editor multiplies it with the desktop scale it reads itself, exactly
-  as its CLAP does with `set_scale`: Surge XT opens 2396x1493 at 1.5 on a
-  144-dpi display, 1597x995 at 1.0), `canResize` deciding whether the wrapper
+  hosted JUCE editor on Linux starts at 1.0 and follows only this factor,
+  as its CLAP follows `set_scale`: Surge XT opens 2396x1493 at 1.5 on a
+  144-dpi display, 1597x995 at 1.0, the rest being Surge's own first-run
+  auto zoom), `canResize` deciding whether the wrapper
   resizes it (`checkSizeConstraint`, then `onSize` only for a changed size,
-  never before `attached`; a size chosen before it goes out right after), a
+  never before `attached`; a size chosen before it, or a `resizeView` granted
+  before or during `attached` (`ViewSizing::on_size_owed`; a fixed-size JUCE
+  editor such as RipplerX asks on the scale and from inside `attached`, and
+  lays its content out only on `onSize`), goes out once right after), a
   `resizeView` granted on the main thread with one `onSize` and recorded for
   the wrapper, refused from inside the host's own `onSize`, and `onFocus` on a
   change of the wrapper's focus (`NativeGui::set_focus`; hidden counts as
