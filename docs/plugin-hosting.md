@@ -133,6 +133,25 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   status line. The limiter (`RestartLimiter::admit_or_report`), the
   notice and the counter are the same for both formats.
 
+## Render mode (Export's "High-quality render")
+
+`app_export::prepare_render` switches every hosted plugin to offline mode
+before an Export render and `restore_after_render` back after it (CLAP
+`clap.render`, VST3 `kOffline` through the restart cycle; a CLAP plugin
+with `has_hard_realtime_requirement` stays real time and the render is
+paced at 1x). A plugin that changes its latency for the render asks for a
+restart; both switches then service pending restarts at once
+(`finish_pending_restarts`, the per-frame pass looped for up to
+`RESTART_WAIT`, 1 s), so delay compensation and the Export trim see the
+render-time latency. One still restarting is named in the Export footer
+(after: the Status bar) and the render goes on. Our own plugins opt in
+with `clap_plugin_support::render` (`Instance::render_ext`,
+`RenderMode::is_offline` read at activation, a restart asked when the mode
+changes while active): Saturation runs 4x instead of 2x, Portable Gain,
+Drum Kit's Warmth, the Transient Shaper's Drive and Clip and the Delay's
+feedback clip 2x (`waveshaping::OfflineOversampler2x`, 63 taps, 31
+samples); the rule is in `plugins/CLAUDE.md`.
+
 ## Sleeping plugins
 
 A plugin that says it needn't be processed is left asleep until

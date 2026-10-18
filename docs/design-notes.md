@@ -976,6 +976,23 @@ Letters are chronological. **Done** (`plans/done/`):
   container's frame count, so an Ogg loop re-imports at its exact length
   (Vorbis's last packet decodes whole, past the final granule position).
   Open: a 32-bit float WAV carries no INFO tags; Wrap tail (E8) and Export MIDI (E9) are later asks.
+- **20261018. RenderQuality** (`plans/20261018.RenderQuality.md`) — Bram's
+  ask: our nonlinear plugins at a higher quality when Export renders, with
+  the Export dialog's "High-quality render" checkbox as the one control (no
+  per-plugin switch; Luthier left as is; no whole-project 2x/4x render, a
+  niche technique that changes the sound). Shipped: R1, Export restarts
+  plugins whose latency changes for the render before it starts
+  (`finish_pending_restarts`) and `clap_plugin_support::render`; R2a, every
+  Slim nonlinearity band-limited in playback too (ADAA on the Delay's
+  feedback clip and the Shaper's Clip, 7-16 dB less aliasing; the rule in
+  `plugins/CLAUDE.md`), Saturation's Oversampling param removed (2x
+  playback, 4x export); R2b, 2x in export for Portable Gain, Warmth (Drum
+  Kit, Shaper Drive), the Shaper's Clip and the Delay's feedback clip
+  through a 63-tap `OfflineOversampler2x` (10-28 dB less aliasing; the
+  15-tap one reached under 10), the Delay's read position moved so echo
+  times stay put; the Triadic's nonlinearities are per voice or in the comb
+  loop and stay. Open: `Oversampler2x` reports 7 samples where its true
+  delay is 6.5 (Saturation half a sample off).
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

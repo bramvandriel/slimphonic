@@ -1221,8 +1221,9 @@ fn draw_panes(
         "High-quality render (plugins in offline mode)",
     )
     .on_hover_text(
-        "Plugins that have a separate render quality use it, so the file may \
-         sound slightly different from playback.",
+        "Plugins that have a separate render quality use it, and our own \
+         plugins oversample their distortion more, so the file may sound \
+         slightly different from playback. Off: the file matches playback.",
     );
     let integer = c.has_integer_format();
     row(ui, m, probe, "dither", name_label("Dither"), |ui| {
