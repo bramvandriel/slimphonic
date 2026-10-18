@@ -20,6 +20,7 @@ use super::widgets::{
     KnobFormat, KnobSize, TabStyle, TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
+use super::wrapper_overlay::BarLayer;
 use crate::clap_host::ClapMenuItem;
 use crate::param_undo::{GestureInput, ParamUndo};
 use crate::{
@@ -735,7 +736,7 @@ fn draw_header_controls(
     slot: &effects::EffectSlot,
     accent: Option<egui::Color32>,
 ) -> HeaderRects {
-    let knob = draw_header_knob(ui, slot, accent);
+    let knob = draw_header_knob(ui, slot, accent, BarLayer::Plain);
     let bypass = bypass_radio(ui, slot.is_bypassed());
     if bypass.clicked() {
         slot.toggle_bypass_by_user();
@@ -769,6 +770,7 @@ fn draw_header_knob(
     ui: &mut egui::Ui,
     slot: &effects::EffectSlot,
     accent: Option<egui::Color32>,
+    layer: BarLayer,
 ) -> Option<egui::Rect> {
     header_knob_index(&slot.controls).map(|index| {
         let control = &slot.controls[index];
@@ -791,7 +793,7 @@ fn draw_header_knob(
                 control.name(),
                 format.display(control.value.get())
             );
-            response.on_hover_text(text).rect
+            super::wrapper_overlay::hover_text(response, layer, text).rect
         };
         match accent {
             Some(accent) => {
@@ -1044,6 +1046,8 @@ struct ScalePill {
     rect: egui::Rect,
     /// A choice other than `current`: `Some(None)` is Auto.
     picked: Option<Option<u16>>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    popup_id: egui::Id,
 }
 
 /// The wrapper bar's native-GUI scale pill: the current choice
@@ -1058,6 +1062,7 @@ fn gui_scale_pill(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash,
     native_shown: bool,
+    layer: BarLayer,
     current: Option<u16>,
 ) -> Option<ScalePill> {
     if !native_shown {
@@ -1072,37 +1077,37 @@ fn gui_scale_pill(
     let popup_id = ui.make_persistent_id(("gui_scale_popup", id_salt));
     let open = ui.memory(|m| m.is_popup_open(popup_id));
     let display = (ui.ctx().pixels_per_point() * 100.0).round();
-    let response = super::widgets::button_pill(ui, &gui_scale_label(current), open, width)
-        .on_hover_text(format!(
+    let response = super::wrapper_overlay::hover_text(
+        super::widgets::button_pill(ui, &gui_scale_label(current), open, width),
+        layer,
+        format!(
             "The scale this plugin draws its own window at, remembered for this \
              plugin. Auto follows the display scale ({display} %); some plugins \
              zoom on top of it themselves (Surge XT)."
-        ));
+        ),
+    );
     if response.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
-    let picked = picker_popup(ui, popup_id, &response, width, |ui| {
-        let mut picked = None;
-        for (choice, label) in crate::plugin_prefs::GUI_SCALE_CHOICES.iter().zip(&labels) {
+    let items: Vec<(String, bool)> = crate::plugin_prefs::GUI_SCALE_CHOICES
+        .iter()
+        .zip(&labels)
+        .map(|(choice, label)| {
             let text = if choice.is_none() {
                 format!("{label} ({display} %)")
             } else {
                 label.clone()
             };
-            if ui
-                .add(egui::Button::new(text).selected(*choice == current))
-                .clicked()
-            {
-                picked = Some(*choice);
-            }
-        }
-        picked
-    })
-    .flatten()
-    .filter(|choice| *choice != current);
+            (text, *choice == current)
+        })
+        .collect();
+    let picked = super::wrapper_overlay::bar_picker(ui, layer, popup_id, &response, width, &items)
+        .map(|i| crate::plugin_prefs::GUI_SCALE_CHOICES[i])
+        .filter(|choice| *choice != current);
     Some(ScalePill {
         rect: response.rect,
         picked,
+        popup_id,
     })
 }
 
@@ -1120,6 +1125,7 @@ const GLYPH_PILL_PAD: f32 = 6.0;
 fn keyboard_pill(
     ui: &mut egui::Ui,
     native_shown: bool,
+    layer: BarLayer,
     typing_here: bool,
     accent: egui::Color32,
 ) -> Option<egui::Response> {
@@ -1139,7 +1145,9 @@ fn keyboard_pill(
             super::widgets::button_pill(ui, icons::KEYBOARD, typing_here, width)
         })
         .inner;
-    Some(response.on_hover_text(
+    Some(super::wrapper_overlay::hover_text(
+        response,
+        layer,
         "Selected: typing here. Letters, digits, Space and Escape go to the \
          plugin's own window (e.g. to name a preset).\n\
          Not selected: the DAW takes the keys. Letters and digits play notes \
@@ -2109,11 +2117,12 @@ fn draw_effect_editor_window(
         );
         // Above the main window while the app is in use, like the
         // instrument editor; sent only on a change.
-        let gui_focused = slot
+        let (gui_embedded, gui_focused) = slot
             .embedded_gui
             .lock_ignore_poison()
             .as_mut()
-            .is_some_and(|gui| gui.has_input_focus());
+            .map_or((false, false), |gui| (true, gui.has_input_focus()));
+        let layer = BarLayer::for_wrapper(native_shown && gui_embedded, gui_focused);
         super::window_placement::note_window_focus(ctx, ctx.input(|i| i.focused) || gui_focused);
         let level = super::window_placement::editor_window_level(ctx);
         let level_id = egui::Id::new("effect_window_level_sent").with(viewport_id);
@@ -2140,9 +2149,10 @@ fn draw_effect_editor_window(
                 if native_shown {
                     ui.add_space(WRAPPER_BAR_GAP);
                 }
-                gui_scale_picked = gui_scale_pill(ui, slot.id, native_shown, gui_scale_choice)
-                    .and_then(|pill| pill.picked);
-                if let Some(pill) = keyboard_pill(ui, native_shown, keys.to_plugin, accent) {
+                gui_scale_picked =
+                    gui_scale_pill(ui, slot.id, native_shown, layer, gui_scale_choice)
+                        .and_then(|pill| pill.picked);
+                if let Some(pill) = keyboard_pill(ui, native_shown, layer, keys.to_plugin, accent) {
                     if pill.clicked() {
                         keys_to_plugin_picked = Some(!keys.to_plugin);
                     }
@@ -2200,7 +2210,7 @@ fn draw_effect_editor_window(
                 // Flush right, level with the tabs; the strip above sets the row's height.
                 // No Bypass here: that stays on the slot in the Filters & Effects pane.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    draw_header_knob(ui, slot, Some(accent));
+                    draw_header_knob(ui, slot, Some(accent), layer);
                 });
             });
         });
@@ -4229,6 +4239,11 @@ fn draw_instrument_window(
         }
         // The wrapper bar: `wrapper_first_tab` beside Generic, as in the effect
         // wrapper, or Generic alone for a plugin with neither a GUI nor a panel of ours.
+        // A docked GUI covers anything egui paints below the bar.
+        let layer = match embedded_gui.as_mut() {
+            Some(gui) => BarLayer::for_wrapper(native_shown, gui.has_input_focus()),
+            None => BarLayer::Plain,
+        };
         wrapper_bar_panel(ctx, "instrument_wrapper_bar").show(ctx, |ui| {
             let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
                 track.track.with_native_gui_mut(|g| f(g));
@@ -4246,10 +4261,11 @@ fn draw_instrument_window(
                 if native_shown {
                     ui.add_space(WRAPPER_BAR_GAP);
                 }
-                gui_scale_picked = gui_scale_pill(ui, viewport_id, native_shown, gui_scale_choice)
-                    .and_then(|pill| pill.picked);
+                gui_scale_picked =
+                    gui_scale_pill(ui, viewport_id, native_shown, layer, gui_scale_choice)
+                        .and_then(|pill| pill.picked);
                 external_window_button(ctx, ui, &NativeGuiAccess(&**track_handle), &slot_label);
-                if let Some(pill) = keyboard_pill(ui, native_shown, keys_to_plugin, accent) {
+                if let Some(pill) = keyboard_pill(ui, native_shown, layer, keys_to_plugin, accent) {
                     if pill.clicked() {
                         keys_to_plugin_picked = Some(!keys_to_plugin);
                     }
@@ -7487,14 +7503,23 @@ mod gui_scale_tests {
                                 egui::Color32::RED,
                             );
                             ui.add_space(WRAPPER_BAR_GAP);
-                            let pill = gui_scale_pill(ui, 1u64, true, Some(125)).unwrap();
-                            let keys = keyboard_pill(ui, true, true, egui::Color32::RED)
-                                .unwrap()
-                                .rect;
+                            let pill =
+                                gui_scale_pill(ui, 1u64, true, BarLayer::Plain, Some(125)).unwrap();
+                            let keys =
+                                keyboard_pill(ui, true, BarLayer::Plain, true, egui::Color32::RED)
+                                    .unwrap()
+                                    .rect;
                             let knob = ui
                                 .with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| draw_header_knob(ui, &slot, Some(egui::Color32::RED)),
+                                    |ui| {
+                                        draw_header_knob(
+                                            ui,
+                                            &slot,
+                                            Some(egui::Color32::RED),
+                                            BarLayer::Plain,
+                                        )
+                                    },
                                 )
                                 .inner
                                 .expect("the Mix knob");
@@ -7552,10 +7577,10 @@ mod gui_scale_tests {
         let accent = egui::Color32::from_rgb(200, 40, 90);
         for typing_here in [false, true] {
             crate::ui::panel_probe::assert_pills_are_borderless(1, |ui| {
-                keyboard_pill(ui, true, typing_here, accent);
+                keyboard_pill(ui, true, BarLayer::Plain, typing_here, accent);
             });
             let shapes = crate::ui::panel_probe::painted_shapes(|ui| {
-                keyboard_pill(ui, true, typing_here, accent);
+                keyboard_pill(ui, true, BarLayer::Plain, typing_here, accent);
             });
             let mut texts = Vec::new();
             let mut lit = false;
@@ -7572,7 +7597,7 @@ mod gui_scale_tests {
         let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(keyboard_pill(ui, false, false, accent).is_none());
+                assert!(keyboard_pill(ui, false, BarLayer::Plain, false, accent).is_none());
             });
         });
     }
@@ -7672,12 +7697,144 @@ mod gui_scale_tests {
         assert!(live_events(&app, organ).is_empty(), "never sent there");
     }
 
+    /// One frame of a bare scale pill (current 100 %) on `layer` with `events`.
+    fn scale_frame(
+        ctx: &egui::Context,
+        layer: BarLayer,
+        events: Vec<egui::Event>,
+    ) -> (ScalePill, egui::FullOutput) {
+        let mut pill = None;
+        let out = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    pill = gui_scale_pill(ui, 1u64, true, layer, Some(100));
+                });
+            },
+        );
+        (pill.expect("the pill"), out)
+    }
+
+    fn press(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]
+    }
+
+    /// Opens the picker with a click on the pill; the frame after.
+    fn open_picker(ctx: &egui::Context, layer: BarLayer) -> (ScalePill, egui::FullOutput) {
+        let (pill, _) = scale_frame(ctx, layer, vec![]);
+        scale_frame(ctx, layer, press(pill.rect.center(), true));
+        scale_frame(ctx, layer, press(pill.rect.center(), false));
+        scale_frame(ctx, layer, vec![])
+    }
+
+    fn overlay_shown(ctx: &egui::Context, popup_id: egui::Id) -> bool {
+        let overlay = super::super::wrapper_overlay::overlay_id(popup_id);
+        ctx.memory(|m| {
+            m.areas()
+                .is_visible(&egui::LayerId::new(egui::Order::Tooltip, overlay))
+        })
+    }
+
+    fn popup_shown(ctx: &egui::Context, popup_id: egui::Id) -> bool {
+        ctx.memory(|m| {
+            m.areas()
+                .is_visible(&egui::LayerId::new(egui::Order::Foreground, popup_id))
+        })
+    }
+
+    const DOCKED: BarLayer = BarLayer::Overlay {
+        plugin_focused: false,
+    };
+
+    /// Above a docked GUI the picker opens in the overlay window, never as
+    /// egui's popup under the plugin; otherwise it is the plain popup.
+    #[test]
+    fn the_scale_picker_opens_in_the_overlay_above_a_docked_gui_and_as_a_popup_otherwise() {
+        let ctx = crate::fonts::context();
+        let (pill, out) = open_picker(&ctx, DOCKED);
+        assert!(overlay_shown(&ctx, pill.popup_id));
+        assert!(!popup_shown(&ctx, pill.popup_id));
+        assert!(text_rect(&out, "125 %").is_some(), "the choices");
+
+        let ctx = crate::fonts::context();
+        let (pill, out) = open_picker(&ctx, BarLayer::Plain);
+        assert!(popup_shown(&ctx, pill.popup_id));
+        assert!(!overlay_shown(&ctx, pill.popup_id));
+        assert!(text_rect(&out, "125 %").is_some(), "the choices");
+    }
+
+    /// A click on a choice in the overlay picks it and closes the overlay.
+    #[test]
+    fn picking_in_the_overlay_applies_the_scale_and_closes_it() {
+        let ctx = crate::fonts::context();
+        let (_, out) = open_picker(&ctx, DOCKED);
+        let item = text_rect(&out, "125 %").unwrap().center();
+        let (pill, _) = scale_frame(&ctx, DOCKED, press(item, true));
+        assert_eq!(pill.picked, None, "a press alone picks nothing");
+        let (pill, _) = scale_frame(&ctx, DOCKED, press(item, false));
+        assert_eq!(pill.picked, Some(Some(125)));
+        scale_frame(&ctx, DOCKED, vec![]);
+        assert!(!ctx.memory(|m| m.is_popup_open(pill.popup_id)));
+        assert!(!overlay_shown(&ctx, pill.popup_id));
+    }
+
+    /// Escape, a press elsewhere in the wrapper and a click into the plugin GUI
+    /// while open (it takes the focus) each close the overlay without a pick;
+    /// focus still in the plugin when the picker opens does not.
+    #[test]
+    fn the_overlay_picker_closes_on_escape_a_press_elsewhere_and_the_plugin_s_focus() {
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let focused = BarLayer::Overlay {
+            plugin_focused: true,
+        };
+        let cases: [(BarLayer, Vec<egui::Event>); 3] = [
+            (DOCKED, vec![escape]),
+            (DOCKED, press(egui::pos2(300.0, 300.0), true)),
+            (focused, vec![]),
+        ];
+        for (layer, events) in cases {
+            let ctx = crate::fonts::context();
+            let (pill, _) = open_picker(&ctx, DOCKED);
+            assert!(ctx.memory(|m| m.is_popup_open(pill.popup_id)));
+            let (pill, _) = scale_frame(&ctx, layer, events);
+            assert_eq!(pill.picked, None);
+            assert!(!ctx.memory(|m| m.is_popup_open(pill.popup_id)));
+            scale_frame(&ctx, DOCKED, vec![]);
+            assert!(!overlay_shown(&ctx, pill.popup_id));
+        }
+
+        let ctx = crate::fonts::context();
+        let (pill, _) = open_picker(&ctx, focused);
+        for _ in 0..2 {
+            scale_frame(&ctx, focused, vec![]);
+        }
+        assert!(ctx.memory(|m| m.is_popup_open(pill.popup_id)));
+        assert!(overlay_shown(&ctx, pill.popup_id));
+    }
+
     #[test]
     fn no_pill_without_a_native_gui_shown() {
         let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(gui_scale_pill(ui, 1u64, false, None).is_none());
+                assert!(gui_scale_pill(ui, 1u64, false, BarLayer::Plain, None).is_none());
             });
         });
     }

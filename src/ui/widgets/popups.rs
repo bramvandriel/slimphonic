@@ -37,17 +37,20 @@ pub(crate) fn picker_popup_with<R>(
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
     egui::popup_below_widget(ui, popup_id, anchor, close_behavior, |ui| {
-        // egui's own (private) menu style, so the items read as menu
-        // entries rather than buttons.
-        let style = ui.style_mut();
-        style.spacing.button_padding = egui::vec2(2.0, 0.0);
-        style.visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
-        style.visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
-        style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
-        style.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+        apply_menu_style(ui.style_mut());
         ui.set_min_width(min_width);
         add_contents(ui)
     })
+}
+
+/// egui's own (private) menu style, so a picker's items read as menu
+/// entries rather than buttons.
+pub(crate) fn apply_menu_style(style: &mut egui::Style) {
+    style.spacing.button_padding = egui::vec2(2.0, 0.0);
+    style.visuals.widgets.active.bg_stroke = egui::Stroke::NONE;
+    style.visuals.widgets.hovered.bg_stroke = egui::Stroke::NONE;
+    style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
 }
 
 /// A popup's title: strong text over a separator.

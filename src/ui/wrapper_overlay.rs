@@ -1,0 +1,334 @@
+//! The plugin wrapper bar's picker and hover texts above a docked native GUI.
+//! A docked GUI is an X11 child window over the wrapper's own GL surface, so
+//! anything egui paints below the bar lands under it, unseen. While one is
+//! docked the bar draws them in a small borderless, always-on-top OS window
+//! of its own (`overlay_window`); otherwise they stay egui's popup and tooltip.
+
+use eframe::egui;
+
+/// Where a wrapper bar draws its picker and hover texts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BarLayer {
+    /// egui's own popup and tooltip, in the wrapper's window.
+    Plain,
+    /// An OS window of their own, above the docked plugin GUI.
+    /// `plugin_focused`: the plugin GUI has the input focus; a click into it
+    /// while the picker is open closes the picker.
+    Overlay { plugin_focused: bool },
+}
+
+impl BarLayer {
+    /// `native_docked`: the Native tab shows a plugin GUI embedded in the wrapper.
+    pub(super) fn for_wrapper(native_docked: bool, plugin_focused: bool) -> Self {
+        if native_docked {
+            Self::Overlay { plugin_focused }
+        } else {
+            Self::Plain
+        }
+    }
+}
+
+/// Between a bar control and the overlay under it.
+const OVERLAY_GAP: f32 = 4.0;
+
+/// The overlay's own id for the picker or hover text `id`: its viewport and,
+/// headless (an embedded viewport), its area.
+pub(super) fn overlay_id(id: egui::Id) -> egui::Id {
+    id.with("wrapper_overlay")
+}
+
+/// `response`'s hover text on `layer`. The overlay shows after egui's own
+/// tooltip delay, below the control, and lets the pointer through.
+pub(super) fn hover_text(
+    response: egui::Response,
+    layer: BarLayer,
+    text: impl Into<String>,
+) -> egui::Response {
+    if layer == BarLayer::Plain {
+        return response.on_hover_text(text.into());
+    }
+    let ctx = response.ctx.clone();
+    let since_id = response.id.with("overlay_hover_since");
+    if !response.hovered() || ctx.input(|i| i.pointer.any_down()) {
+        ctx.data_mut(|d| d.remove::<f64>(since_id));
+        return response;
+    }
+    let now = ctx.input(|i| i.time);
+    let since = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(since_id, || now));
+    let delay = f64::from(ctx.style().interaction.tooltip_delay);
+    if now - since < delay {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(delay - (now - since)));
+        return response;
+    }
+    let text = text.into();
+    let font = egui::TextStyle::Body.resolve(&ctx.style());
+    let wrap = ctx.style().spacing.tooltip_width;
+    let galley = ctx.fonts(|f| f.layout(text.clone(), font, egui::Color32::WHITE, wrap));
+    // A point of slack, so the label never wraps one word early.
+    let size = galley.size() + egui::vec2(1.0, 0.0);
+    let anchor = response.rect.left_bottom() + egui::vec2(0.0, OVERLAY_GAP);
+    overlay_window(
+        &ctx,
+        response.id,
+        anchor,
+        size,
+        OverlayKind::Tooltip,
+        |ui| {
+            ui.label(text);
+        },
+    );
+    response
+}
+
+/// `widgets::picker_popup` on `layer`: one entry per `(label, selected)` in
+/// `items`, below `anchor`, at least `min_width` wide, open while `popup_id`
+/// is egui's open popup. Returns the entry picked. The overlay closes on a
+/// pick, on Escape, on a press anywhere else in the wrapper and when the
+/// plugin GUI takes the focus while it is open.
+pub(super) fn bar_picker(
+    ui: &egui::Ui,
+    layer: BarLayer,
+    popup_id: egui::Id,
+    anchor: &egui::Response,
+    min_width: f32,
+    items: &[(String, bool)],
+) -> Option<usize> {
+    let BarLayer::Overlay { plugin_focused } = layer else {
+        return super::widgets::picker_popup(ui, popup_id, anchor, min_width, |ui| {
+            picker_rows(ui, items)
+        })
+        .flatten();
+    };
+    let ctx = ui.ctx();
+    if !ctx.memory(|m| m.is_popup_open(popup_id)) {
+        return None;
+    }
+    // Headless the overlay is an area in this window; a press there is its own.
+    let shown = ctx.memory(|m| m.area_rect(overlay_id(popup_id)));
+    let pressed_elsewhere = ctx.input(|i| {
+        i.pointer.primary_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !anchor.rect.contains(p) && !shown.is_some_and(|r| r.contains(p)))
+    });
+    // Only a click into the plugin while open closes it: X11 focus may stay
+    // in the plugin after a click on the pill, which must not close it at once.
+    let focus_id = popup_id.with("plugin_focused_while_open");
+    let was_focused = ctx.data_mut(|d| {
+        let was = d.get_temp::<bool>(focus_id);
+        d.insert_temp(focus_id, plugin_focused);
+        was
+    });
+    let focus_taken = plugin_focused && was_focused == Some(false);
+    let mut close = focus_taken || pressed_elsewhere || consume_escape(ctx);
+    let mut picked = None;
+    if !close {
+        let mut style = (*ctx.style()).clone();
+        super::widgets::apply_menu_style(&mut style);
+        let size = picker_size(ctx, &style, items, min_width);
+        let anchor_pos = anchor.rect.left_bottom() + egui::vec2(0.0, OVERLAY_GAP);
+        let out = overlay_window(
+            ctx,
+            popup_id,
+            anchor_pos,
+            size,
+            OverlayKind::Dropdown,
+            |ui| {
+                *ui.style_mut() = style.clone();
+                let picked = picker_rows(ui, items);
+                (picked, consume_escape(ui.ctx()))
+            },
+        );
+        if let Some((pick, escape)) = out {
+            picked = pick;
+            close = pick.is_some() || escape;
+        }
+    }
+    if close {
+        ctx.memory_mut(|m| m.close_popup());
+        ctx.data_mut(|d| d.remove::<bool>(focus_id));
+    }
+    picked
+}
+
+/// The picker's entries, full width; the one clicked.
+fn picker_rows(ui: &mut egui::Ui, items: &[(String, bool)]) -> Option<usize> {
+    let mut picked = None;
+    for (i, (label, selected)) in items.iter().enumerate() {
+        let entry = egui::Button::new(label.as_str())
+            .selected(*selected)
+            .min_size(egui::vec2(ui.available_width(), 0.0));
+        if ui.add(entry).clicked() {
+            picked = Some(i);
+        }
+    }
+    picked
+}
+
+/// The picker's content size in `style` (the menu style): the widest label
+/// or `min_width`, one interact-size row per entry.
+fn picker_size(
+    ctx: &egui::Context,
+    style: &egui::Style,
+    items: &[(String, bool)],
+    min_width: f32,
+) -> egui::Vec2 {
+    let font = egui::TextStyle::Button.resolve(style);
+    let widest = ctx.fonts(|f| {
+        items
+            .iter()
+            .map(|(label, _)| {
+                f.layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
+                    .size()
+                    .x
+            })
+            .fold(0.0, f32::max)
+    });
+    let spacing = &style.spacing;
+    let rows = items.len() as f32;
+    egui::vec2(
+        (widest + 2.0 * spacing.button_padding.x).max(min_width),
+        rows * spacing.interact_size.y + (rows - 1.0).max(0.0) * spacing.item_spacing.y,
+    )
+}
+
+/// An Escape press in this viewport, taken so the editor's own Escape
+/// (`EditorEscape`) does not close the window with the picker.
+fn consume_escape(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlayKind {
+    Tooltip,
+    Dropdown,
+}
+
+/// Draws `add_contents`, `content_size` big, in a borderless always-on-top OS
+/// window whose content's top-left is `anchor` in the calling viewport's
+/// points. The builder is the same every frame while nothing moves, so egui
+/// sends the window no command after the first. Headless (an embedded
+/// viewport) it is an area at `anchor` instead. `None` only if egui ran no
+/// pass of it.
+fn overlay_window<R>(
+    ctx: &egui::Context,
+    id: egui::Id,
+    anchor: egui::Pos2,
+    content_size: egui::Vec2,
+    kind: OverlayKind,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    let id = overlay_id(id);
+    let frame = egui::Frame::popup(&ctx.style()).shadow(egui::epaint::Shadow::NONE);
+    let size =
+        content_size + frame.inner_margin.sum() + egui::Vec2::splat(2.0 * frame.stroke.width);
+    // The calling viewport's content origin on screen; unknown headless.
+    let origin = ctx
+        .input(|i| i.viewport().inner_rect)
+        .map_or(egui::Pos2::ZERO, |r| r.min);
+    let builder = egui::ViewportBuilder::default()
+        .with_title("")
+        .with_decorations(false)
+        .with_resizable(false)
+        .with_taskbar(false)
+        .with_active(false)
+        .with_window_level(egui::WindowLevel::AlwaysOnTop)
+        .with_window_type(match kind {
+            OverlayKind::Tooltip => egui::X11WindowType::Tooltip,
+            OverlayKind::Dropdown => egui::X11WindowType::DropdownMenu,
+        })
+        .with_mouse_passthrough(kind == OverlayKind::Tooltip)
+        .with_position(origin + anchor.to_vec2())
+        .with_inner_size(size);
+    let mut add_contents = Some(add_contents);
+    ctx.show_viewport_immediate(egui::ViewportId(id), builder, |ctx, class| {
+        let add = add_contents.take()?;
+        let inner = |ui: &mut egui::Ui| {
+            ui.set_width(content_size.x);
+            add(ui)
+        };
+        Some(if class == egui::ViewportClass::Embedded {
+            egui::Area::new(id)
+                .order(egui::Order::Tooltip)
+                .fixed_pos(anchor)
+                .show(ctx, |ui| frame.show(ui, inner).inner)
+                .inner
+        } else {
+            egui::CentralPanel::default()
+                .frame(frame)
+                .show(ctx, inner)
+                .inner
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_overlay_is_used_only_with_a_docked_native_gui() {
+        assert_eq!(BarLayer::for_wrapper(false, false), BarLayer::Plain);
+        assert_eq!(BarLayer::for_wrapper(false, true), BarLayer::Plain);
+        assert_eq!(
+            BarLayer::for_wrapper(true, true),
+            BarLayer::Overlay {
+                plugin_focused: true
+            }
+        );
+    }
+
+    /// One frame with a "Bar" button carrying a hover text on `layer`, the
+    /// pointer at `pos`; the button's rect and id.
+    fn hover_frame(
+        ctx: &egui::Context,
+        layer: BarLayer,
+        time: f64,
+        pos: egui::Pos2,
+    ) -> (egui::Rect, egui::Id) {
+        let input = egui::RawInput {
+            time: Some(time),
+            events: vec![egui::Event::PointerMoved(pos)],
+            ..Default::default()
+        };
+        let mut out = (egui::Rect::NOTHING, egui::Id::NULL);
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let response = ui.button("Bar");
+                out = (response.rect, response.id);
+                hover_text(response, layer, "What it does.");
+            });
+        });
+        out
+    }
+
+    fn overlay_visible(ctx: &egui::Context, id: egui::Id) -> bool {
+        let layer = egui::LayerId::new(egui::Order::Tooltip, overlay_id(id));
+        ctx.memory(|m| m.areas().is_visible(&layer))
+    }
+
+    /// Above a docked GUI the hover text shows in the overlay once the tooltip
+    /// delay is over, and goes with the pointer; on the plain layer it is
+    /// egui's own tooltip and no overlay.
+    #[test]
+    fn a_hover_text_shows_in_the_overlay_only_above_a_docked_gui() {
+        let overlay = BarLayer::Overlay {
+            plugin_focused: false,
+        };
+        let ctx = crate::fonts::context();
+        let (button, id) = hover_frame(&ctx, overlay, 0.0, egui::Pos2::ZERO);
+        hover_frame(&ctx, overlay, 0.1, button.center());
+        assert!(!overlay_visible(&ctx, id), "not before the delay");
+        hover_frame(&ctx, overlay, 2.0, button.center());
+        assert!(overlay_visible(&ctx, id));
+        hover_frame(&ctx, overlay, 2.1, egui::pos2(500.0, 500.0));
+        assert!(!overlay_visible(&ctx, id), "gone with the pointer");
+
+        let ctx = crate::fonts::context();
+        let (button, id) = hover_frame(&ctx, BarLayer::Plain, 0.0, egui::Pos2::ZERO);
+        for time in [0.1, 2.0] {
+            hover_frame(&ctx, BarLayer::Plain, time, button.center());
+        }
+        assert!(!overlay_visible(&ctx, id));
+    }
+}
