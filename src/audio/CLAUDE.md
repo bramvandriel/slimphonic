@@ -203,7 +203,12 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   frames (both read after the first playing block; `master_path_latency`
   is what `compute_latency_compensation_into` returns, stored per block),
   writes the range and the tail (`TailMode`) to a temporary float WAV,
-  and watches the cancel flag. `poll_render` (GUI, per frame) finishes:
+  and watches the cancel flag. Stems ride the same pass: `render_tracks`
+  copies each stem track's post-fader block, after its compensation
+  delay, into a preallocated `StemTaps` buffer (in `RenderMode`, the
+  callback only `try_lock`s it); the sink writes one temp file per stem,
+  trimmed by `master_path_latency` alone, and the ring-out ends only when
+  the master and every stem are quiet. `poll_render` (GUI, per frame) finishes:
   the render thread joined, render mode off, the transport stopped where
   it was with every plugin reset, the device stream rebuilt, the dropout
   counters' growth reported. Meanwhile the transport commands are

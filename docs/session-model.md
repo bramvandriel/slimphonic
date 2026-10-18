@@ -16,6 +16,7 @@ Paths are relative to `src/`.
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport. |
 | `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate. |
+| `app_export.rs` | Export, session side: what blocks it, plugins into and out of offline mode around a render, starting and polling the render and the output pipeline (`export_pipeline.rs`). |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware drop, Add Automation. |
 | `app_grouping/link_tests.rs` | Test-only: Linked Automation Tracks through the real app (Add Automation, restricted targets, drops, deletes). |
 | `app_grouping/tests.rs` | Test-only: Group Track grouping, ungrouping, dissolving, drops, delete dialog, mute/solo, shortcuts. |

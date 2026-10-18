@@ -108,6 +108,9 @@ one area file your files belong to; do not read the rest of `docs/`.
   only crates it added. Downloads and archives go through the system `curl`,
   `tar`, `unzip`, `ar` and `7z`, all run by `web_catalog/tools.rs`, the only
   file that names `Command` (a test greps `src/` for it).
+- **Export encoders:** FLAC, MP3 and OGG through the system's
+  `libsndfile.so.1`, dlopened by `src/sndfile.rs` (the only file that names
+  it); without it only WAV is offered. WAV is our own `wav_writer`.
 
 ## Architecture
 
@@ -192,6 +195,8 @@ descriptions like "the left panel". Each region in full: `src/ui/CLAUDE.md`.
   or Master's effect chain.
 - **Plugin wrapper window** (`ui/effects_ui.rs`) — the instrument and
   effect editor windows.
+- **Export dialog** (`ui/export_ui.rs`) — File > Export… (Ctrl+Shift+E):
+  a modal over the main window; renders offline and writes the files.
 
 ## Established conventions
 

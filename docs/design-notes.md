@@ -860,10 +860,6 @@ Letters are chronological. **Done** (`plans/done/`):
   graph's handles already dragged Threshold and Amount, and Character,
   Sidechain and Ignore Bass take their names as typed text. Not done: a
   movable Ignore Bass frequency and a sidechain listen.
-- `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
-
-**Open:**
-
 - **20261017. Export** (`plans/20261017.Export.md`) — Bram's ask: File >
   Export. Decided (Bram, all recommended answers): one renderer, the live
   engine on an offline stream, at the project rate; several formats from
@@ -875,7 +871,7 @@ Letters are chronological. **Done** (`plans/done/`):
   default), never for float, MP3 or OGG; normalise off by default, a true
   peak above -1 dBTP on a lossy file only warns; exports in
   `<project>/Exports/`; Ctrl+Shift+E; MIDI export later, its own item.
-  Units E0-E7 in order. **E1 done (offline render core):**
+  Shipped 2026-10-18, units E0-E7. **E1 (offline render core):**
   `audio_backend::offline::OfflineStream` (its own normal-priority thread
   pumping blocks at full speed into an `OfflineSink`, synthetic times, no
   inputs), the engine's render mode (`audio::render`: no loop wrap, no
@@ -896,8 +892,54 @@ Letters are chronological. **Done** (`plans/done/`):
   transport command and stream rebuild is refused or ignored, the
   watchdog stands aside, `is_playing` reads false and `playhead_beats` the
   position it returns to. `SlimphonicApp::export_blocked_reason`: a
-  running take or the Record button blocks Export. Next: E2 (plugins in
-  offline mode, master clip 8x).
+  running take or the Record button blocks Export.
+  **E2 (plugin offline mode):** `clap.render` bound (`set(OFFLINE)` before,
+  `REALTIME` after, from `app_export::prepare_render`/`restore_after_render`);
+  a plugin with `has_hard_realtime_requirement` stays real time and makes
+  the render run paced at 1x (`OfflineStream::set_paced`, named in the
+  footer); VST3 gets `kOffline` through the existing suspend-handshake
+  restart cycle (`Vst3Gui::switch_render_mode`, not counted as a restart)
+  and in every block's `ProcessData`; the master clip runs 8x during a
+  render (`ActiveRender::clip_factor_before` restores it, also on cancel).
+  The clip is not in delay compensation: only clipping blocks pass its
+  halfband filters, which shift them a few frames (existing, live too).
+  **E3 (DSP crates):** `crates/loudness` (BS.1770-4 integrated loudness
+  with both gates, 4x true peak, sample peak; EBU 3341 cases within 0.03 LU;
+  K-weighting from `biquad::k_weighting_coeffs`, the one design the
+  Compressor also uses; `metering::KWeighting` re-exports it),
+  `resampling::SampleRateConverter` (Kaiser-sinc batch SRC, about -127 dB
+  stopband, flat to 20 kHz; `take_drift` shares the kernel, bit for bit
+  as before), `dither::NoiseShapedQuantiser` (TPDF plus a 9-tap F-weighted
+  error-feedback shaper for 16-bit), `wav_writer` 16/24-bit PCM with a
+  `LIST/INFO` chunk. **E4 (output pipeline):** `src/sndfile.rs`, the only
+  file naming libsndfile (dlopened once; per-format availability through
+  `sf_format_check`, a missing library greys out FLAC/MP3/OGG, < 1.1 only
+  MP3; tags before the first write, compression level before bitrate mode,
+  FLAC written as integers from our own quantiser, every write's frame count
+  and `sf_close` checked; our own ID3v2.3 tag prepended to MP3s, since
+  libsndfile writes ID3v2 only for fields over 30 characters);
+  `src/export_pipeline.rs`: measure, then per output gain, SRC (MP3 capped
+  at 48 kHz), dither only for integer PCM, encode to `.part` and rename
+  once every output finished; normalise Peak or Loudness (never past the
+  true-peak ceiling, the note says where it stopped); a lossy file with a
+  true peak above -1 dBTP warns. `audio_decode` decodes gapless, so a
+  re-imported MP3 lines up. **E5 (dialog):** `ui/export_ui.rs`, File >
+  Export… and Ctrl+Shift+E: a modal with Render, Format, Quality and Output
+  panes, hidden rows that don't apply, a replace prompt, progress with
+  speed and cancel, and a done report (peak, true peak, LUFS-I, warnings);
+  `settings::ExportSettings` remembers all but range, file name and title;
+  Space doesn't start the transport while it is open. **E6 (stems):** one
+  file per checked track (`<name> - 03 Bass.wav`), its post-fader output
+  tapped after its compensation delay (`StemTaps`, preallocated, handed over
+  in `RenderMode`), from the same pass as the master; a stem is trimmed by
+  the Master path latency only, the tail ends when the master and every
+  stem are quiet, stems are never normalised. They sum to the master before
+  the Master pan's -3 dB centre law. Open: an Ogg re-import keeps Vorbis's
+  last block (about 13 ms past the container's length); a 32-bit float WAV
+  carries no INFO tags; Wrap tail (E8) and Export MIDI (E9) are later asks.
+- `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
+
+**Open:**
 
 - **20260925. Luthier** — the physically modelled string instrument; its
   status and open items: `crates/physmod_core/CLAUDE.md`.
