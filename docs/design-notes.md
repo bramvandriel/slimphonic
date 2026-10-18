@@ -991,8 +991,11 @@ Letters are chronological. **Done** (`plans/done/`):
   through a 63-tap `OfflineOversampler2x` (10-28 dB less aliasing; the
   15-tap one reached under 10), the Delay's read position moved so echo
   times stay put; the Triadic's nonlinearities are per voice or in the comb
-  loop and stay. Open: `Oversampler2x` reports 7 samples where its true
-  delay is 6.5 (Saturation half a sample off).
+  loop and stay. `Oversampler2x` keeps the output sample on the input's
+  grid (exactly 7 samples; it kept the one half a sample later, 6.5
+  against the 7 reported) and `Oversampler4x` holds one 2x-rate sample
+  between its stages (exactly 11), so Saturation's reported latency is
+  exact.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

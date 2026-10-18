@@ -550,13 +550,12 @@ pub struct Oversampler<const TAPS: usize, const ON_GRID: bool> {
     down: HalfbandFilter<TAPS>,
 }
 
-/// The playback oversampler: 15-tap halfbands, cheap, 7 samples of latency.
-pub type Oversampler2x = Oversampler<HALFBAND_TAPS, false>;
+/// The playback oversampler: 15-tap halfbands, cheap, exactly 7 samples of
+/// latency (the output sample kept is the one on the input's own grid; the
+/// other one, half a sample later, made it 6.5 against the 7 reported).
+pub type Oversampler2x = Oversampler<HALFBAND_TAPS, true>;
 
-/// The offline-render oversampler: 63-tap halfbands, and the output sample
-/// kept is the one on the input's own grid, so its latency is exactly 31
-/// samples (`Oversampler2x` keeps the one half a sample later: its true
-/// delay is 6.5, not the 7 it reports).
+/// The offline-render oversampler: 63-tap halfbands, exactly 31 samples.
 pub type OfflineOversampler2x = Oversampler<OFFLINE_HALFBAND_TAPS, true>;
 
 impl<const TAPS: usize, const ON_GRID: bool> Oversampler<TAPS, ON_GRID> {
@@ -636,10 +635,14 @@ impl<const TAPS: usize, const ON_GRID: bool> Default for Oversampler<TAPS, ON_GR
     }
 }
 
-/// 4x oversampling: two nested [`Oversampler2x`] stages ("Heavy").
+/// 4x oversampling: two nested [`Oversampler2x`] stages, with one sample of
+/// delay at the 2x rate between them so the whole delay is a whole number
+/// of original-rate samples.
 pub struct Oversampler4x {
     outer: Oversampler2x,
     inner: Oversampler2x,
+    /// The one-sample delay at the 2x rate.
+    held: f32,
 }
 
 impl Oversampler4x {
@@ -647,24 +650,28 @@ impl Oversampler4x {
         Self {
             outer: Oversampler2x::new(),
             inner: Oversampler2x::new(),
+            held: 0.0,
         }
     }
 
     pub fn process(&mut self, x: f32, mut f: impl FnMut(f32) -> f32) -> f32 {
-        let inner = &mut self.inner;
-        self.outer.process(x, |s| inner.process(s, &mut f))
+        let (inner, held) = (&mut self.inner, &mut self.held);
+        self.outer.process(x, |s| {
+            let delayed = std::mem::replace(held, s);
+            inner.process(delayed, &mut f)
+        })
     }
 
     pub fn reset(&mut self) {
         self.outer.reset();
         self.inner.reset();
+        self.held = 0.0;
     }
 
-    /// The outer stage's delay is in original-rate samples; the inner runs
-    /// at 2x, so its delay counts half.
-    pub fn latency_samples() -> u32 {
-        (Oversampler2x::latency_samples() as f32 + Oversampler2x::latency_samples() as f32 / 2.0)
-            .round() as u32
+    /// The outer stage's delay is in original-rate samples; the inner
+    /// stage plus the one-sample hold run at 2x, so they count half.
+    pub const fn latency_samples() -> u32 {
+        Oversampler2x::latency_samples() + Oversampler2x::latency_samples().div_ceil(2)
     }
 }
 
@@ -1050,8 +1057,10 @@ mod oversampling_tests {
 
     #[test]
     fn the_offline_oversampler_s_impulse_comes_out_at_its_reported_latency() {
-        // `Oversampler2x`'s true delay is 6.5 samples against the 7 it reports.
-        assert_eq!(impulse_peak(&mut Oversampler2x::new()), 6);
+        assert_eq!(
+            impulse_peak(&mut Oversampler2x::new()),
+            Oversampler2x::latency_samples() as usize
+        );
         assert_eq!(
             impulse_peak(&mut OfflineOversampler2x::new()),
             OfflineOversampler2x::latency_samples() as usize
@@ -1138,6 +1147,36 @@ mod oversampling_tests {
             s
         });
         assert_eq!(calls, 2);
+    }
+
+    /// Each oversampler's impulse lands exactly on its reported latency,
+    /// a whole sample: a half-sample error would misalign delay
+    /// compensation by half a sample.
+    #[test]
+    fn the_playback_oversamplers_impulses_land_on_their_reported_latency() {
+        let peak = |process: &mut dyn FnMut(f32) -> f32| {
+            let out: Vec<f32> = (0..200)
+                .map(|n| process(if n == 20 { 1.0 } else { 0.0 }))
+                .collect();
+            let i = (0..out.len())
+                .max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()))
+                .unwrap();
+            // A delay on the grid puts the peak alone; half a sample off
+            // splits it over two equal neighbours.
+            (i - 20, (out[i - 1] - out[i + 1]).abs())
+        };
+        let mut os2 = Oversampler2x::new();
+        let (at, _) = peak(&mut |x| os2.process(x, |s| s));
+        assert_eq!(at, 7);
+        assert_eq!(Oversampler2x::latency_samples(), 7);
+        let mut os4 = Oversampler4x::new();
+        let (at, skew) = peak(&mut |x| os4.process(x, |s| s));
+        assert_eq!(at, Oversampler4x::latency_samples() as usize);
+        assert_eq!(Oversampler4x::latency_samples(), 11);
+        assert!(
+            skew < 0.05,
+            "symmetric around its peak, not half a sample off: {skew}"
+        );
     }
 
     #[test]
