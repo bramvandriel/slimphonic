@@ -16,11 +16,12 @@ use super::plugin_facts::{draw_facts_line, plugin_facts, PluginFacts};
 use super::tracks::{select_or_open, track_color, SelectOpen};
 use super::widgets::{
     adsr_cluster_format, adsr_indices, commit_control_edit, effect_slot_curve_strip,
-    knob_control_ui, knob_took_right_click, picker_popup, right_aligned_knob, tab_strip_styled,
-    KnobFormat, KnobSize, TabStyle, TAB_STRIP_HEIGHT, TAB_STROKE_WIDTH,
+    knob_control_ui_with_popups, knob_took_right_click, picker_popup, right_aligned_knob,
+    tab_strip_styled, KnobFormat, KnobPopups, KnobSize, TabStyle, TAB_STRIP_HEIGHT,
+    TAB_STROKE_WIDTH,
 };
 use super::window_placement::{EditorWindow, WindowPlacements};
-use super::wrapper_overlay::BarLayer;
+use super::wrapper_overlay::{BarLayer, PickerItem};
 use crate::clap_host::ClapMenuItem;
 use crate::param_undo::{GestureInput, ParamUndo};
 use crate::{
@@ -681,18 +682,114 @@ fn clap_global_menu(ui: &mut egui::Ui, call_main: MainThreadCall) {
 
 /// Right-click anywhere on a wrapper bar's free space opens the plugin's
 /// global menu, when it has the extension. Call before the bar's widgets
-/// so they stay on top and keep their own clicks.
+/// so they stay on top and keep their own clicks. On the overlay `layer`
+/// the menu opens at the click in the overlay window, above a docked GUI.
 fn wrapper_bar_global_menu(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash,
     supported: bool,
     call_main: MainThreadCall,
+    layer: BarLayer,
 ) {
     if !supported {
         return;
     }
-    let bar = ui.interact(ui.max_rect(), ui.id().with(id_salt), egui::Sense::click());
-    bar.context_menu(|ui| clap_global_menu(ui, call_main));
+    let id = ui.id().with(id_salt);
+    let bar = ui.interact(ui.max_rect(), id, egui::Sense::click());
+    let BarLayer::Overlay { plugin_focused } = layer else {
+        bar.context_menu(|ui| clap_global_menu(ui, call_main));
+        return;
+    };
+    let popup_id = id.with("overlay_menu");
+    let pos_id = popup_id.with("pos");
+    if bar.secondary_clicked() {
+        if let Some(pos) = bar.interact_pointer_pos() {
+            ui.ctx().data_mut(|d| d.insert_temp(pos_id, pos));
+            ui.memory_mut(|m| m.open_popup(popup_id));
+        }
+    }
+    if !ui.memory(|m| m.is_popup_open(popup_id)) {
+        return;
+    }
+    let Some(pos) = ui.ctx().data(|d| d.get_temp::<egui::Pos2>(pos_id)) else {
+        return;
+    };
+    let kind = clap_abi::CLAP_CONTEXT_MENU_TARGET_KIND_GLOBAL;
+    let mut entries = Vec::new();
+    with_clap_main(call_main, &mut |m| {
+        entries = m.context_menu_populate(kind, 0)
+    });
+    let (items, actions) = clap_menu_picker_items(&entries, ui.visuals());
+    let picked = super::wrapper_overlay::overlay_list(
+        ui.ctx(),
+        plugin_focused,
+        popup_id,
+        egui::Rect::NOTHING,
+        pos,
+        0.0,
+        &items,
+    );
+    if let Some(action_id) = picked.and_then(|i| actions[i]) {
+        with_clap_main(call_main, &mut |m| {
+            m.context_menu_perform(kind, 0, action_id);
+        });
+    }
+}
+
+/// A `clap.context-menu` item list as bar picker rows, flattened as
+/// `draw_clap_menu_items` draws it, with each row's action (`None` for a
+/// row only to read). A checked entry shows selected.
+fn clap_menu_picker_items(
+    items: &[ClapMenuItem],
+    visuals: &egui::Visuals,
+) -> (Vec<PickerItem>, Vec<Option<u32>>) {
+    let weak = visuals.weak_text_color();
+    let entry = |label: &str, enabled: bool, selected: bool| {
+        let text = egui::RichText::new(label);
+        if enabled {
+            PickerItem::new(text, selected)
+        } else {
+            PickerItem::new(text.color(weak), selected).inert()
+        }
+    };
+    let mut rows = Vec::new();
+    for item in items {
+        let row = match item {
+            ClapMenuItem::Entry {
+                label,
+                enabled,
+                action_id,
+            } => (entry(label, *enabled, false), enabled.then_some(*action_id)),
+            ClapMenuItem::CheckEntry {
+                label,
+                enabled,
+                checked,
+                action_id,
+            } => (
+                entry(label, *enabled, *checked),
+                enabled.then_some(*action_id),
+            ),
+            ClapMenuItem::Separator => (PickerItem::separator(), None),
+            ClapMenuItem::Title { title, enabled } => {
+                let text = egui::RichText::new(title.as_str()).strong();
+                let text = if *enabled { text } else { text.weak() };
+                (PickerItem::new(text, false).inert(), None)
+            }
+            ClapMenuItem::BeginSubmenu { label, enabled } => {
+                rows.push((PickerItem::separator(), None));
+                let text = egui::RichText::new(label.as_str()).italics().weak();
+                let text = if *enabled { text } else { text.strikethrough() };
+                (PickerItem::new(text, false).inert(), None)
+            }
+            ClapMenuItem::EndSubmenu => continue,
+        };
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        let text = egui::RichText::new("No plugin menu entries.").color(weak);
+        rows.push((PickerItem::new(text, false).inert(), None));
+    }
+    rows.into_iter().unzip()
 }
 
 /// The control an effect's header promotes to a knob, in this order of preference: "Mix",
@@ -780,13 +877,21 @@ fn draw_header_knob(
                 suffix: "",
             });
         let draw = |ui: &mut egui::Ui| {
+            // Above a docked GUI its readout and type-in box stay in the bar, left of
+            // it: the bar is the one place the plugin does not cover, and typing
+            // needs this window's keyboard focus, which an overlay window never takes.
+            let popups = match layer {
+                BarLayer::Plain => KnobPopups::Below,
+                BarLayer::Overlay { .. } => KnobPopups::Left,
+            };
             // A salt of its own: a bundled panel may draw this control too, in the same window.
-            let response = knob_control_ui(
+            let response = knob_control_ui_with_popups(
                 ui,
                 egui::Id::new(("header_knob", slot.id)),
                 control,
                 KnobSize::S,
                 format,
+                popups,
             );
             let text = format!(
                 "{}: {}",
@@ -1089,7 +1194,7 @@ fn gui_scale_pill(
     if response.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
-    let items: Vec<(String, bool)> = crate::plugin_prefs::GUI_SCALE_CHOICES
+    let items: Vec<PickerItem> = crate::plugin_prefs::GUI_SCALE_CHOICES
         .iter()
         .zip(&labels)
         .map(|(choice, label)| {
@@ -1098,7 +1203,7 @@ fn gui_scale_pill(
             } else {
                 label.clone()
             };
-            (text, *choice == current)
+            PickerItem::new(text, *choice == current)
         })
         .collect();
     let picked = super::wrapper_overlay::bar_picker(ui, layer, popup_id, &response, width, &items)
@@ -2141,6 +2246,7 @@ fn draw_effect_editor_window(
                 "effect_global_menu",
                 slot.context_menu_supported,
                 &call_main,
+                layer,
             );
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
@@ -2161,7 +2267,7 @@ fn draw_effect_editor_window(
                 external_window_button(ctx, ui, &access, &slot.display_name);
                 if slot.has_sidechain_port() {
                     ui.add_space(WRAPPER_BAR_GAP);
-                    draw_sidechain_picker(ui, slot, owner, track_picker);
+                    draw_sidechain_picker(ui, slot, owner, track_picker, layer);
                 }
                 if host_panel_shown {
                     ui.add_space(WRAPPER_BAR_GAP);
@@ -2369,12 +2475,14 @@ struct EffectWindowOutcome {
 /// routed in stays selected (it still feeds the detector, so a removed
 /// cable never silently changes the sound, and undoing the removal
 /// restores it), marked "(not routed)"; picking None or a routed track
-/// replaces it.
+/// replaces it. The list is a bar picker on `layer`, so it shows above a
+/// docked plugin GUI.
 fn draw_sidechain_picker(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
     owner: crate::RouteTarget,
     picks: &[SidechainPick],
+    layer: BarLayer,
 ) {
     let options = sidechain_options(picks, owner);
     let current = slot.sidechain_source();
@@ -2395,32 +2503,61 @@ fn draw_sidechain_picker(
         SidechainSelection::NotRouted(t) => not_routed_text(t),
     };
     ui.label(bar_text("Sidechain:"));
-    let combo = egui::ComboBox::from_id_salt(("sidechain_source", slot.id))
-        .width(SIDECHAIN_COMBO_WIDTH)
-        .truncate()
-        .selected_text(selected_text)
-        .show_ui(ui, |ui| {
-            let none = ui.selectable_label(current.is_none(), "None");
-            #[cfg(test)]
-            record_sidechain_probe(ui.ctx(), None, none.rect);
-            if none.clicked() {
-                slot.set_sidechain_source(None);
+    let popup_id = ui.make_persistent_id(("sidechain_source", slot.id));
+    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let combo = combo_button(ui, selected_text, open, SIDECHAIN_COMBO_WIDTH);
+    if combo.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    // "None", then each routed track (picked by index), then rows only to read.
+    let mut items = vec![PickerItem::new("None", current.is_none())];
+    items.extend(
+        options
+            .iter()
+            .map(|t| PickerItem::new(pick_text(t), current == Some(t.id))),
+    );
+    if let SidechainSelection::NotRouted(t) = selection {
+        items.push(PickerItem::new(not_routed_text(t), true).inert());
+    }
+    if options.is_empty() {
+        let weak = ui.visuals().weak_text_color();
+        items.push(
+            PickerItem::new(
+                egui::RichText::new("No track is routed into this one.").color(weak),
+                false,
+            )
+            .inert(),
+        );
+    }
+    let picked = super::wrapper_overlay::bar_picker(
+        ui,
+        layer,
+        popup_id,
+        &combo,
+        SIDECHAIN_COMBO_WIDTH,
+        &items,
+    );
+    match picked {
+        Some(0) => slot.set_sidechain_source(None),
+        Some(i) => {
+            if let Some(t) = options.get(i - 1) {
+                slot.set_sidechain_source(Some(t.id));
             }
-            for t in &options {
-                let entry = ui.selectable_label(current == Some(t.id), pick_text(t));
-                #[cfg(test)]
-                record_sidechain_probe(ui.ctx(), Some(t.id), entry.rect);
-                if entry.clicked() {
-                    slot.set_sidechain_source(Some(t.id));
-                }
-            }
-            if let SidechainSelection::NotRouted(t) = selection {
-                let _ = ui.selectable_label(true, not_routed_text(t));
-            }
-            if options.is_empty() {
-                ui.weak("No track is routed into this one.");
-            }
+        }
+        None => {}
+    }
+    #[cfg(test)]
+    {
+        let rows = ui.ctx().data(|d| {
+            d.get_temp::<Vec<egui::Rect>>(super::wrapper_overlay::row_probe_id(popup_id))
         });
+        if ui.memory(|m| m.is_popup_open(popup_id)) {
+            let ids = std::iter::once(None).chain(options.iter().map(|t| Some(t.id)));
+            for (entry, rect) in ids.zip(rows.unwrap_or_default()) {
+                record_sidechain_probe(ui.ctx(), entry, rect);
+            }
+        }
+    }
     let hover = match selection {
         SidechainSelection::NotRouted(t) => format!(
             "{} still feeds this sidechain but is no longer routed into this \
@@ -2435,8 +2572,8 @@ fn draw_sidechain_picker(
     };
     #[cfg(test)]
     ui.ctx()
-        .data_mut(|d| d.insert_temp(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID), combo.response.rect));
-    let combo_response = combo.response.on_hover_text(hover);
+        .data_mut(|d| d.insert_temp(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID), combo.rect));
+    let combo_response = super::wrapper_overlay::hover_text(combo, layer, hover);
     // The source was cleared because its track was deleted; the badge
     // stays until the dropdown is next opened.
     if slot.sidechain_source_cleared.load(Ordering::Relaxed) {
@@ -2444,10 +2581,59 @@ fn draw_sidechain_picker(
             slot.sidechain_source_cleared
                 .store(false, Ordering::Relaxed);
         } else {
-            ui.colored_label(warn, icons::WARNING)
-                .on_hover_text("The sidechain source track was deleted.");
+            super::wrapper_overlay::hover_text(
+                ui.colored_label(warn, icons::WARNING),
+                layer,
+                "The sidechain source track was deleted.",
+            );
         }
     }
+}
+
+/// A dropdown's closed look, `width` wide, as egui's combo box draws it:
+/// `text` at the left, truncated, and the arrow at the right; lit while
+/// its list is `open`.
+fn combo_button(ui: &mut egui::Ui, text: egui::RichText, open: bool, width: f32) -> egui::Response {
+    let height = ui.spacing().interact_size.y;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = if open {
+            ui.visuals().widgets.open
+        } else {
+            *ui.style().interact(&response)
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect.expand(visuals.expansion),
+            visuals.rounding,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+        );
+        let inner = rect.shrink2(ui.spacing().button_padding);
+        let icon = egui::Vec2::splat(ui.spacing().icon_width);
+        let galley = egui::WidgetText::from(text).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            inner.width() - ui.spacing().icon_spacing - icon.x,
+            egui::TextStyle::Button,
+        );
+        let text_pos = egui::Align2::LEFT_CENTER
+            .align_size_within_rect(galley.size(), inner)
+            .min;
+        painter.galley(text_pos, galley, visuals.text_color());
+        // egui's own combo arrow: a downward triangle in the icon's box.
+        let icon_rect = egui::Align2::RIGHT_CENTER.align_size_within_rect(icon, inner);
+        let arrow = egui::Rect::from_center_size(
+            icon_rect.center(),
+            egui::vec2(icon_rect.width() * 0.7, icon_rect.height() * 0.45),
+        );
+        painter.add(egui::Shape::convex_polygon(
+            vec![arrow.left_top(), arrow.right_top(), arrow.center_bottom()],
+            visuals.fg_stroke.color,
+            egui::Stroke::NONE,
+        ));
+    }
+    response
 }
 
 /// Tests only: where the dropdown and each of its entries (`None` = the
@@ -4218,7 +4404,13 @@ fn draw_instrument_window(
                 .track
                 .with_clap_main_thread(|m| m.context_menu_supported())
                 .unwrap_or(false);
-            wrapper_bar_global_menu(ui, "instrument_global_menu", menu_supported, &call_main);
+            wrapper_bar_global_menu(
+                ui,
+                "instrument_global_menu",
+                menu_supported,
+                &call_main,
+                layer,
+            );
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
                 if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
@@ -7804,5 +7996,367 @@ mod gui_scale_tests {
                 assert!(gui_scale_pill(ui, 1u64, false, BarLayer::Plain, None).is_none());
             });
         });
+    }
+
+    // The bar's other popups: the sidechain list, the plugin menu, the Mix knob's boxes.
+
+    const KICK_COLOR: egui::Color32 = egui::Color32::from_rgb(200, 60, 40);
+
+    /// A slot on track 1 ("Bass") with Kick routed into it and Hats routed
+    /// to Master, so Kick alone is listed.
+    fn sidechain_setup() -> (Arc<effects::EffectSlot>, Vec<SidechainPick>) {
+        let slot = probe_effect_slot("Fx", probe_controls_from([("Mix", 0.0, 100.0, 50.0)]));
+        let pick = |id, name: &str, color, routes_to| SidechainPick {
+            id,
+            name: name.to_string(),
+            color,
+            kind: crate::TrackKind::Instrument,
+            routes_to,
+        };
+        let picks = vec![
+            pick(1, "Bass", None, vec![RouteTarget::Master]),
+            pick(2, "Kick", Some(KICK_COLOR), vec![RouteTarget::Track(1)]),
+            pick(3, "Hats", None, vec![RouteTarget::Master]),
+        ];
+        (slot, picks)
+    }
+
+    /// One frame of a bare sidechain picker for track 1 on `layer`; its
+    /// popup id, the dropdown's rect and the frame's output.
+    fn sidechain_frame(
+        ctx: &egui::Context,
+        slot: &Arc<effects::EffectSlot>,
+        picks: &[SidechainPick],
+        layer: BarLayer,
+        events: Vec<egui::Event>,
+    ) -> (egui::Id, egui::Rect, egui::FullOutput) {
+        let mut popup_id = egui::Id::NULL;
+        let out = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    popup_id = ui.make_persistent_id(("sidechain_source", slot.id));
+                    draw_sidechain_picker(ui, slot, RouteTarget::Track(1), picks, layer);
+                });
+            },
+        );
+        let combo = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID)))
+            .expect("the dropdown");
+        (popup_id, combo, out)
+    }
+
+    /// Opens the sidechain list with a click on the dropdown; the frame after.
+    fn open_sidechain(
+        ctx: &egui::Context,
+        slot: &Arc<effects::EffectSlot>,
+        picks: &[SidechainPick],
+        layer: BarLayer,
+    ) -> (egui::Id, egui::FullOutput) {
+        let (_, combo, _) = sidechain_frame(ctx, slot, picks, layer, vec![]);
+        for pressed in [true, false] {
+            sidechain_frame(ctx, slot, picks, layer, press(combo.center(), pressed));
+        }
+        let (id, _, out) = sidechain_frame(ctx, slot, picks, layer, vec![]);
+        (id, out)
+    }
+
+    /// The colour `text` was laid out in.
+    fn text_color(out: &egui::FullOutput, text: &str) -> Option<egui::Color32> {
+        let mut found = None;
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == text {
+                        found = t.galley.job.sections.first().map(|s| s.format.color);
+                    }
+                }
+            });
+        }
+        found
+    }
+
+    /// Above a docked GUI the sidechain list opens in the overlay, Kick in its
+    /// track colour; otherwise it is egui's popup, as before.
+    #[test]
+    fn the_sidechain_list_opens_in_the_overlay_above_a_docked_gui_and_as_a_popup_otherwise() {
+        let (slot, picks) = sidechain_setup();
+        let ctx = crate::fonts::context();
+        let (popup_id, out) = open_sidechain(&ctx, &slot, &picks, DOCKED);
+        assert!(overlay_shown(&ctx, popup_id));
+        assert!(!popup_shown(&ctx, popup_id));
+        assert!(text_rect(&out, "Kick").is_some());
+        assert!(
+            text_rect(&out, "Hats").is_none(),
+            "not routed into this track"
+        );
+        assert_eq!(text_color(&out, "Kick"), Some(KICK_COLOR));
+
+        let ctx = crate::fonts::context();
+        let (popup_id, out) = open_sidechain(&ctx, &slot, &picks, BarLayer::Plain);
+        assert!(popup_shown(&ctx, popup_id));
+        assert!(!overlay_shown(&ctx, popup_id));
+        assert_eq!(text_color(&out, "Kick"), Some(KICK_COLOR));
+    }
+
+    /// A click on Kick in the overlay sets the source and closes the list; a
+    /// click on the "(not routed)" row picks nothing.
+    #[test]
+    fn picking_a_sidechain_source_in_the_overlay_sets_it_and_closes_it() {
+        let (slot, picks) = sidechain_setup();
+        let ctx = crate::fonts::context();
+        let (popup_id, out) = open_sidechain(&ctx, &slot, &picks, DOCKED);
+        let kick = text_rect(&out, "Kick").unwrap().center();
+        for pressed in [true, false] {
+            sidechain_frame(&ctx, &slot, &picks, DOCKED, press(kick, pressed));
+        }
+        assert_eq!(slot.sidechain_source(), Some(2));
+        sidechain_frame(&ctx, &slot, &picks, DOCKED, vec![]);
+        assert!(!ctx.memory(|m| m.is_popup_open(popup_id)));
+        assert!(!overlay_shown(&ctx, popup_id));
+
+        // Hats is selected but no longer routed in: its row is only to read.
+        slot.set_sidechain_source(Some(3));
+        let (popup_id, out) = open_sidechain(&ctx, &slot, &picks, DOCKED);
+        let row = text_rect(&out, "Hats (not routed)")
+            .expect("the row")
+            .center();
+        for pressed in [true, false] {
+            sidechain_frame(&ctx, &slot, &picks, DOCKED, press(row, pressed));
+        }
+        assert_eq!(slot.sidechain_source(), Some(3));
+        assert!(ctx.memory(|m| m.is_popup_open(popup_id)));
+    }
+
+    /// One frame of a bar-like strip with the plugin's global menu on
+    /// `layer` (a plugin with no entries); the menu's overlay id.
+    fn menu_frame(
+        ctx: &egui::Context,
+        layer: BarLayer,
+        events: Vec<egui::Event>,
+    ) -> (egui::Id, egui::FullOutput) {
+        let mut popup_id = egui::Id::NULL;
+        let out = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::TopBottomPanel::top("bar")
+                    .exact_height(32.0)
+                    .show(ctx, |ui| {
+                        popup_id = ui.id().with("menu").with("overlay_menu");
+                        let call_main =
+                            |_: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {};
+                        wrapper_bar_global_menu(ui, "menu", true, &call_main, layer);
+                    });
+            },
+        );
+        (popup_id, out)
+    }
+
+    fn right_click(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]
+    }
+
+    /// Above a docked GUI a right-click on the bar opens the plugin menu in the
+    /// overlay at the click, and Escape closes it; otherwise it is egui's
+    /// context menu.
+    #[test]
+    fn the_plugin_menu_opens_in_the_overlay_at_the_click_above_a_docked_gui() {
+        let at = egui::pos2(60.0, 12.0);
+        let ctx = crate::fonts::context();
+        menu_frame(&ctx, DOCKED, vec![]);
+        for pressed in [true, false] {
+            menu_frame(&ctx, DOCKED, right_click(at, pressed));
+        }
+        let (popup_id, out) = menu_frame(&ctx, DOCKED, vec![]);
+        assert!(overlay_shown(&ctx, popup_id));
+        let shown = ctx
+            .memory(|m| m.area_rect(super::super::wrapper_overlay::overlay_id(popup_id)))
+            .expect("the overlay");
+        assert_eq!(shown.min, at, "at the click");
+        assert!(text_rect(&out, "No plugin menu entries.").is_some());
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        menu_frame(&ctx, DOCKED, vec![escape]);
+        menu_frame(&ctx, DOCKED, vec![]);
+        assert!(!overlay_shown(&ctx, popup_id));
+
+        let ctx = crate::fonts::context();
+        menu_frame(&ctx, BarLayer::Plain, vec![]);
+        for pressed in [true, false] {
+            menu_frame(&ctx, BarLayer::Plain, right_click(at, pressed));
+        }
+        let (popup_id, out) = menu_frame(&ctx, BarLayer::Plain, vec![]);
+        assert!(!overlay_shown(&ctx, popup_id));
+        assert!(
+            text_rect(&out, "No plugin menu entries.").is_some(),
+            "egui's menu"
+        );
+    }
+
+    /// The overlay lists the menu as `draw_clap_menu_items` draws it: an
+    /// enabled entry carries its action, a disabled one and the headers none,
+    /// a submenu flattens to a separator and an italic header, a checked entry
+    /// shows selected.
+    #[test]
+    fn plugin_menu_rows_carry_their_actions_and_flatten_submenus() {
+        let items = [
+            ClapMenuItem::Title {
+                title: "Fake".into(),
+                enabled: true,
+            },
+            ClapMenuItem::Entry {
+                label: "Reset".into(),
+                enabled: true,
+                action_id: 7,
+            },
+            ClapMenuItem::Entry {
+                label: "Greyed".into(),
+                enabled: false,
+                action_id: 8,
+            },
+            ClapMenuItem::Separator,
+            ClapMenuItem::BeginSubmenu {
+                label: "More".into(),
+                enabled: true,
+            },
+            ClapMenuItem::CheckEntry {
+                label: "Oversample".into(),
+                enabled: true,
+                checked: true,
+                action_id: 9,
+            },
+            ClapMenuItem::EndSubmenu,
+        ];
+        let (rows, actions) = clap_menu_picker_items(&items, &egui::Visuals::dark());
+        assert_eq!(
+            rows.len(),
+            7,
+            "the submenu adds a separator, its end nothing"
+        );
+        assert_eq!(
+            actions,
+            [None, Some(7), None, None, None, None, Some(9)],
+            "Title, Reset, Greyed, separator, separator + More, Oversample"
+        );
+        let (rows, actions) = clap_menu_picker_items(&[], &egui::Visuals::dark());
+        assert_eq!((rows.len(), actions), (1, vec![None]), "the empty note");
+    }
+
+    /// One frame of a wrapper bar with the slot's header knob flush right on
+    /// `layer`; the bar's and the knob's rects.
+    fn knob_bar_frame(
+        ctx: &egui::Context,
+        slot: &effects::EffectSlot,
+        layer: BarLayer,
+        events: Vec<egui::Event>,
+    ) -> (egui::Rect, egui::Rect) {
+        let mut rects = (egui::Rect::NOTHING, egui::Rect::NOTHING);
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                let bar = wrapper_bar_panel(ctx, "bar").show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Tabs");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            draw_header_knob(ui, slot, None, layer)
+                        })
+                        .inner
+                    })
+                    .inner
+                });
+                rects = (bar.response.rect, bar.inner.expect("a Mix knob"));
+            },
+        );
+        rects
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// Above a docked GUI the Mix knob's type-in box opens inside the bar, left
+    /// of the knob, and a typed value with Enter sets the control; otherwise
+    /// the box opens below the knob, as before.
+    #[test]
+    fn the_header_knob_s_type_in_box_stays_in_the_bar_above_a_docked_gui() {
+        let slot = probe_effect_slot("Fx", probe_controls_from([("Mix", 0.0, 100.0, 50.0)]));
+        let edit_area = egui::Id::new(("header_knob", slot.id)).with("edit_area");
+        let ctx = crate::fonts::context();
+        let (bar, knob) = knob_bar_frame(&ctx, &slot, DOCKED, vec![]);
+        for pressed in [true, false] {
+            knob_bar_frame(&ctx, &slot, DOCKED, right_click(knob.center(), pressed));
+        }
+        knob_bar_frame(&ctx, &slot, DOCKED, vec![]);
+        let shown = ctx.memory(|m| m.area_rect(edit_area)).expect("the box");
+        assert!(bar.contains_rect(shown), "{shown:?} in {bar:?}");
+        assert!(shown.right() <= knob.left(), "left of the knob");
+        let mut typing = vec![key(egui::Key::End)];
+        typing.extend((0..8).map(|_| key(egui::Key::Backspace)));
+        typing.push(egui::Event::Text("40".into()));
+        knob_bar_frame(&ctx, &slot, DOCKED, typing);
+        knob_bar_frame(&ctx, &slot, DOCKED, vec![key(egui::Key::Enter)]);
+        knob_bar_frame(&ctx, &slot, DOCKED, vec![]);
+        assert!((slot.controls[0].value.get() - 40.0).abs() < 1e-3);
+
+        let ctx = crate::fonts::context();
+        let (_, knob) = knob_bar_frame(&ctx, &slot, BarLayer::Plain, vec![]);
+        for pressed in [true, false] {
+            knob_bar_frame(
+                &ctx,
+                &slot,
+                BarLayer::Plain,
+                right_click(knob.center(), pressed),
+            );
+        }
+        knob_bar_frame(&ctx, &slot, BarLayer::Plain, vec![]);
+        let shown = ctx.memory(|m| m.area_rect(edit_area)).expect("the box");
+        assert!(shown.top() >= knob.bottom(), "below the knob");
+    }
+
+    /// Above a docked GUI the Mix knob's live readout while dragging shows in
+    /// the bar, left of the knob.
+    #[test]
+    fn the_header_knob_s_drag_readout_stays_in_the_bar_above_a_docked_gui() {
+        let slot = probe_effect_slot("Fx", probe_controls_from([("Mix", 0.0, 100.0, 50.0)]));
+        let readout = egui::Id::new(("header_knob", slot.id)).with("value_popup");
+        let ctx = crate::fonts::context();
+        let (bar, knob) = knob_bar_frame(&ctx, &slot, DOCKED, vec![]);
+        let at = knob.center();
+        knob_bar_frame(&ctx, &slot, DOCKED, press(at, true));
+        for step in 1..4 {
+            let pos = at - egui::vec2(0.0, 4.0 * step as f32);
+            knob_bar_frame(&ctx, &slot, DOCKED, vec![egui::Event::PointerMoved(pos)]);
+        }
+        let shown = ctx.memory(|m| m.area_rect(readout)).expect("the readout");
+        assert!(bar.contains_rect(shown), "{shown:?} in {bar:?}");
+        assert!(shown.right() <= knob.left(), "left of the knob");
     }
 }

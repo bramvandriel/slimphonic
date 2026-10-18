@@ -348,6 +348,17 @@ pub(crate) fn declare_knob_taper(control: &effects::EffectControl, format: KnobF
     }
 }
 
+/// Where a knob shows its live value readout and its type-in box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum KnobPopups {
+    /// Below the knob, over whatever lies there.
+    #[default]
+    Below,
+    /// To the knob's left, centred on it: a wrapper bar's knob while a docked
+    /// plugin GUI covers everything below the bar.
+    Left,
+}
+
 /// The one way to draw a knob bound to an `EffectControl`: `knob_ui`
 /// plus the touch and user-controlled hooks the automation pass relies
 /// on, and (`stepped_knob_control`) a stepped `format`'s own floor-to-a-
@@ -359,6 +370,18 @@ pub(crate) fn knob_control_ui(
     size: KnobSize,
     format: KnobFormat,
 ) -> egui::Response {
+    knob_control_ui_with_popups(ui, id, control, size, format, KnobPopups::Below)
+}
+
+/// `knob_control_ui` with its value readout and type-in box at `popups`.
+pub(crate) fn knob_control_ui_with_popups(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    control: &effects::EffectControl,
+    size: KnobSize,
+    format: KnobFormat,
+    popups: KnobPopups,
+) -> egui::Response {
     // Every caller of `knob_control_ui` is plugin-panel code, running
     // inside a `theme::plugin_visuals(accent)` scope — the accent is
     // already sitting in `selection.bg_fill`, so this reads it straight
@@ -368,7 +391,7 @@ pub(crate) fn knob_control_ui(
     declare_knob_taper(control, format);
     let (resp, before, after) = if format.is_stepped() {
         stepped_knob_control(ui, id, control, |ui, raw, min, top| {
-            knob_ui(
+            knob_ui_with_popups(
                 ui,
                 id,
                 raw,
@@ -379,12 +402,13 @@ pub(crate) fn knob_control_ui(
                 format,
                 PLUGIN_KNOB_FILL,
                 ring_accent,
+                popups,
             )
         })
     } else {
         let before = control.value.get();
         let mut v = before;
-        let resp = knob_ui(
+        let resp = knob_ui_with_popups(
             ui,
             id,
             &mut v,
@@ -395,6 +419,7 @@ pub(crate) fn knob_control_ui(
             format,
             PLUGIN_KNOB_FILL,
             ring_accent,
+            popups,
         );
         (resp, before, v)
     };
@@ -1131,6 +1156,36 @@ pub(crate) fn knob_ui(
     fill: Option<egui::Color32>,
     ring_accent: Option<egui::Color32>,
 ) -> egui::Response {
+    knob_ui_with_popups(
+        ui,
+        id,
+        value,
+        min,
+        max,
+        size,
+        default,
+        format,
+        fill,
+        ring_accent,
+        KnobPopups::Below,
+    )
+}
+
+/// `knob_ui` with its value readout and type-in box at `popups`.
+#[allow(clippy::too_many_arguments)]
+fn knob_ui_with_popups(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    size: KnobSize,
+    default: f32,
+    format: KnobFormat,
+    fill: Option<egui::Color32>,
+    ring_accent: Option<egui::Color32>,
+    popups: KnobPopups,
+) -> egui::Response {
     let size = size.px();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     knob_at_rect(
@@ -1147,6 +1202,7 @@ pub(crate) fn knob_ui(
             ring_accent,
             centered: false,
         },
+        popups,
     )
 }
 
@@ -1187,6 +1243,7 @@ pub(crate) fn pan_knob_ui(
             ring_accent: Some(ring_accent),
             centered: true,
         },
+        KnobPopups::Below,
     )
 }
 
@@ -1251,6 +1308,7 @@ pub(crate) fn vu_knob_ui(
             ring_accent,
             centered: false,
         },
+        KnobPopups::Below,
     );
     if clipping {
         paint_clip_flicker(ui, rect, size, id);
@@ -1310,6 +1368,7 @@ pub(crate) fn vu_pan_knob_ui(
             ring_accent: Some(ring_accent),
             centered: true,
         },
+        KnobPopups::Below,
     );
     if clipping {
         paint_clip_flicker(ui, rect, size_px, id);
@@ -1465,6 +1524,7 @@ fn nested_knob_ui(
         outer_default,
         outer_format,
         face,
+        KnobPopups::Below,
     );
     let inner_rect =
         egui::Rect::from_center_size(outer_rect.center(), egui::vec2(inner_size, inner_size));
@@ -1478,6 +1538,7 @@ fn nested_knob_ui(
         inner_default,
         inner_format,
         face,
+        KnobPopups::Below,
     );
     (outer_response, inner_response)
 }
@@ -1592,8 +1653,8 @@ pub(crate) fn claim_wheel(ui: &egui::Ui) {
 /// The interactive/drawing guts of a knob at an allocated `rect`, so
 /// `nested_knob_ui` can place two around one center. Drag/scroll adjust
 /// with a live popup, double-click resets, right-click opens a text box
-/// (Enter confirms, clamped; Escape leaves it). `face` controls the paint
-/// only — see `KnobFace`.
+/// (Enter confirms, clamped; Escape leaves it), both at `popups`. `face`
+/// controls the paint only — see `KnobFace`.
 #[allow(clippy::too_many_arguments)]
 fn knob_at_rect(
     ui: &mut egui::Ui,
@@ -1605,6 +1666,7 @@ fn knob_at_rect(
     default: f32,
     format: KnobFormat,
     face: KnobFace,
+    popups: KnobPopups,
 ) -> egui::Response {
     let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
     let mut show_value_popup = false;
@@ -1657,33 +1719,46 @@ fn knob_at_rect(
 
     let editing: bool = ui.memory(|m| m.data.get_temp(editing_id).unwrap_or(false));
     let just_opened = right_clicked;
+    let popup_area = |name: &str| {
+        let area = egui::Area::new(id.with(name)).order(egui::Order::Foreground);
+        match popups {
+            KnobPopups::Below => area.fixed_pos(rect.left_bottom() + egui::vec2(0.0, 2.0)),
+            KnobPopups::Left => area
+                .pivot(egui::Align2::RIGHT_CENTER)
+                .fixed_pos(rect.left_center() - egui::vec2(4.0, 0.0)),
+        }
+    };
+    // Beside the knob the box must stay within its row: a thin margin.
+    let popup_frame = |style: &egui::Style| match popups {
+        KnobPopups::Below => egui::Frame::popup(style),
+        KnobPopups::Left => egui::Frame::popup(style)
+            .inner_margin(egui::Margin::same(1.0))
+            .shadow(egui::epaint::Shadow::NONE),
+    };
     if editing {
         let mut buf: String = ui.memory(|m| m.data.get_temp(buf_id).unwrap_or_default());
         let mut close_editing = false;
-        egui::Area::new(id.with("edit_area"))
-            .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 2.0))
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let text_response =
-                        ui.add(egui::TextEdit::singleline(&mut buf).desired_width(44.0));
-                    if just_opened {
-                        text_response.request_focus();
+        popup_area("edit_area").show(ui.ctx(), |ui| {
+            popup_frame(ui.style()).show(ui, |ui| {
+                let text_response =
+                    ui.add(egui::TextEdit::singleline(&mut buf).desired_width(44.0));
+                if just_opened {
+                    text_response.request_focus();
+                }
+                let confirmed =
+                    text_response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                if confirmed {
+                    if let Some(v) = format.parse(&buf, min, max) {
+                        *value = v;
+                        response.mark_changed();
                     }
-                    let confirmed =
-                        text_response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                    if confirmed {
-                        if let Some(v) = format.parse(&buf, min, max) {
-                            *value = v;
-                            response.mark_changed();
-                        }
-                        close_editing = true;
-                    } else if cancelled || (text_response.lost_focus() && !confirmed) {
-                        close_editing = true;
-                    }
-                });
+                    close_editing = true;
+                } else if cancelled || (text_response.lost_focus() && !confirmed) {
+                    close_editing = true;
+                }
             });
+        });
         ui.memory_mut(|m| {
             m.data.insert_temp(buf_id, buf);
             if close_editing {
@@ -1693,19 +1768,15 @@ fn knob_at_rect(
     } else if show_value_popup {
         // The live readout while dragging/scrolling; gone the instant that
         // stops.
-        egui::Area::new(id.with("value_popup"))
-            .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 2.0))
-            .order(egui::Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    // `Extend` keeps the label on one line; a value wider
-                    // than the Area's remembered width wrapped otherwise.
-                    ui.add(
-                        egui::Label::new(format.display(*value))
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                    );
-                });
+        popup_area("value_popup").show(ui.ctx(), |ui| {
+            popup_frame(ui.style()).show(ui, |ui| {
+                // `Extend` keeps the label on one line; a value wider
+                // than the Area's remembered width wrapped otherwise.
+                ui.add(
+                    egui::Label::new(format.display(*value)).wrap_mode(egui::TextWrapMode::Extend),
+                );
             });
+        });
     }
 
     let painter = ui.painter();

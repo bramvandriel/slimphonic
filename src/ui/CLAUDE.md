@@ -49,7 +49,7 @@ Paths are relative to `src/`.
 | `ui/web_tab.rs` | The Browser's Web tab: catalogue rows with install state, acting only through `WebCatalog` mutators. |
 | `ui/window_placement.rs` | Where an editor window opens: the one placement rule (`window_top_left`, `clamp_on_screen`). |
 | `ui/wummsgeber_ui.rs` | The Wummsgeber's panel: preset thumbnails strip and the editable cycle view. |
-| `ui/wrapper_overlay.rs` | The plugin wrapper bar's picker and hover texts in an always-on-top OS window of their own while a native GUI is docked (`BarLayer`), egui's popup and tooltip otherwise. |
+| `ui/wrapper_overlay.rs` | The plugin wrapper bar's pickers, plugin menu and hover texts in an always-on-top OS window of their own while a native GUI is docked (`BarLayer`), egui's popup and tooltip otherwise. |
 | `fonts.rs` | The app's fonts (DejaVu Sans Condensed, Mono) and text-style sizes; the headless measuring context. |
 | `name_color.rs` | A stable colour derived from a name (`color_for_name`), and the swatch grid. |
 | `piano_roll.rs` | The piano roll editor windows: toolbar, note grid, lower lane, loop ruler, shortcuts help. |
@@ -362,12 +362,16 @@ conversation, not ad hoc descriptions like "the left panel":
   waits for it too, `native_size_hint`) and the wrapper snaps to its new size.
   A docked native GUI is an X11 child window over the wrapper's GL surface, so an egui
   popup or tooltip below the bar would draw under it, unseen: while one is docked the
-  bar's scale picker and hover texts (scale pill, keyboard pill, Mix knob) draw in a small
-  borderless, always-on-top OS window of their own (`wrapper_overlay`: `BarLayer`,
-  `bar_picker`, `hover_text`; an area in the window when viewports are embedded, as in
-  tests), which closes on a pick, Escape, a press elsewhere in the wrapper or a click
-  into the plugin (it takes the focus). With our own panel or the Generic tab they stay
-  egui's popup and tooltip.
+  bar's scale picker, sidechain list, right-click plugin menu (at the click, submenus
+  flattened as in egui's) and hover texts (scale pill, keyboard pill, sidechain dropdown,
+  Mix knob) draw in a small borderless, always-on-top OS window of their own
+  (`wrapper_overlay`: `BarLayer`, `bar_picker`/`overlay_list` over `PickerItem` rows,
+  `hover_text`; an area in the window when viewports are embedded, as in tests), which
+  closes on a pick, Escape, a press elsewhere in the wrapper or a click into the plugin
+  (it takes the focus). The Mix knob's drag readout and type-in box move into the bar,
+  left of the knob (`KnobPopups::Left`): typing needs the wrapper's keyboard focus, which
+  the overlay never takes. With our own panel or the Generic tab they stay egui's popup,
+  menu and tooltip.
 
 Knobs have no native widget — hand-drawn with `egui::Painter`
 (`ui/widgets/`), driven by drag or scroll-to-adjust; double-click

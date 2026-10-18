@@ -1,4 +1,5 @@
-//! The plugin wrapper bar's picker and hover texts above a docked native GUI.
+//! The plugin wrapper bar's pickers, menu and hover texts above a docked
+//! native GUI.
 //! A docked GUI is an X11 child window over the wrapper's own GL surface, so
 //! anything egui paints below the bar lands under it, unseen. While one is
 //! docked the bar draws them in a small borderless, always-on-top OS window
@@ -80,26 +81,85 @@ pub(super) fn hover_text(
     response
 }
 
-/// `widgets::picker_popup` on `layer`: one entry per `(label, selected)` in
-/// `items`, below `anchor`, at least `min_width` wide, open while `popup_id`
-/// is egui's open popup. Returns the entry picked. The overlay closes on a
-/// pick, on Escape, on a press anywhere else in the wrapper and when the
-/// plugin GUI takes the focus while it is open.
+/// One row of a bar picker: an entry to pick, a row only to read (`inert`)
+/// or a separator line.
+#[derive(Clone)]
+pub(super) struct PickerItem {
+    text: egui::RichText,
+    selected: bool,
+    pickable: bool,
+    separator: bool,
+}
+
+impl PickerItem {
+    /// An entry to pick, shown highlighted while `selected`.
+    pub(super) fn new(text: impl Into<egui::RichText>, selected: bool) -> Self {
+        Self {
+            text: text.into(),
+            selected,
+            pickable: true,
+            separator: false,
+        }
+    }
+
+    /// The same row, only to read: a click on it picks nothing.
+    pub(super) fn inert(mut self) -> Self {
+        self.pickable = false;
+        self
+    }
+
+    /// A separator line between groups of rows.
+    pub(super) fn separator() -> Self {
+        Self {
+            separator: true,
+            ..Self::new("", false).inert()
+        }
+    }
+}
+
+/// `widgets::picker_popup` on `layer`: one row per item, below `anchor`, at
+/// least `min_width` wide, open while `popup_id` is egui's open popup. Returns
+/// the index of the entry picked.
 pub(super) fn bar_picker(
     ui: &egui::Ui,
     layer: BarLayer,
     popup_id: egui::Id,
     anchor: &egui::Response,
     min_width: f32,
-    items: &[(String, bool)],
+    items: &[PickerItem],
 ) -> Option<usize> {
     let BarLayer::Overlay { plugin_focused } = layer else {
         return super::widgets::picker_popup(ui, popup_id, anchor, min_width, |ui| {
-            picker_rows(ui, items)
+            picker_rows(ui, popup_id, items)
         })
         .flatten();
     };
-    let ctx = ui.ctx();
+    let pos = anchor.rect.left_bottom() + egui::vec2(0.0, OVERLAY_GAP);
+    overlay_list(
+        ui.ctx(),
+        plugin_focused,
+        popup_id,
+        anchor.rect,
+        pos,
+        min_width,
+        items,
+    )
+}
+
+/// `items` in the overlay with its content's top-left at `pos`, while
+/// `popup_id` is egui's open popup; the index of the entry picked. Closes on
+/// a pick, on Escape, on a press anywhere in the wrapper outside it and
+/// `keep_open` (the control that opened it) and when the plugin GUI takes
+/// the focus while it is open.
+pub(super) fn overlay_list(
+    ctx: &egui::Context,
+    plugin_focused: bool,
+    popup_id: egui::Id,
+    keep_open: egui::Rect,
+    pos: egui::Pos2,
+    min_width: f32,
+    items: &[PickerItem],
+) -> Option<usize> {
     if !ctx.memory(|m| m.is_popup_open(popup_id)) {
         return None;
     }
@@ -109,7 +169,7 @@ pub(super) fn bar_picker(
         i.pointer.primary_pressed()
             && i.pointer
                 .interact_pos()
-                .is_some_and(|p| !anchor.rect.contains(p) && !shown.is_some_and(|r| r.contains(p)))
+                .is_some_and(|p| !keep_open.contains(p) && !shown.is_some_and(|r| r.contains(p)))
     });
     // Only a click into the plugin while open closes it: X11 focus may stay
     // in the plugin after a click on the pill, which must not close it at once.
@@ -126,19 +186,11 @@ pub(super) fn bar_picker(
         let mut style = (*ctx.style()).clone();
         super::widgets::apply_menu_style(&mut style);
         let size = picker_size(ctx, &style, items, min_width);
-        let anchor_pos = anchor.rect.left_bottom() + egui::vec2(0.0, OVERLAY_GAP);
-        let out = overlay_window(
-            ctx,
-            popup_id,
-            anchor_pos,
-            size,
-            OverlayKind::Dropdown,
-            |ui| {
-                *ui.style_mut() = style.clone();
-                let picked = picker_rows(ui, items);
-                (picked, consume_escape(ui.ctx()))
-            },
-        );
+        let out = overlay_window(ctx, popup_id, pos, size, OverlayKind::Dropdown, |ui| {
+            *ui.style_mut() = style.clone();
+            let picked = picker_rows(ui, popup_id, items);
+            (picked, consume_escape(ui.ctx()))
+        });
         if let Some((pick, escape)) = out {
             picked = pick;
             close = pick.is_some() || escape;
@@ -151,44 +203,89 @@ pub(super) fn bar_picker(
     picked
 }
 
-/// The picker's entries, full width; the one clicked.
-fn picker_rows(ui: &mut egui::Ui, items: &[(String, bool)]) -> Option<usize> {
+/// The picker's rows, full width; the index of the entry clicked. Tests
+/// read where they were drawn under `row_probe_id(popup_id)`.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn picker_rows(ui: &mut egui::Ui, popup_id: egui::Id, items: &[PickerItem]) -> Option<usize> {
     let mut picked = None;
-    for (i, (label, selected)) in items.iter().enumerate() {
-        let entry = egui::Button::new(label.as_str())
-            .selected(*selected)
+    #[cfg(test)]
+    let mut rects = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        if item.separator {
+            let _separator = ui.separator();
+            #[cfg(test)]
+            rects.push(_separator.rect);
+            continue;
+        }
+        let sense = if item.pickable {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let entry = egui::Button::new(item.text.clone())
+            .selected(item.selected)
+            .sense(sense)
             .min_size(egui::vec2(ui.available_width(), 0.0));
-        if ui.add(entry).clicked() {
+        let response = ui.add(entry);
+        #[cfg(test)]
+        rects.push(response.rect);
+        if item.pickable && response.clicked() {
             picked = Some(i);
         }
     }
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(row_probe_id(popup_id), rects));
     picked
 }
 
+/// Tests only: where `popup_id`'s rows were drawn last, one rect per item.
+#[cfg(test)]
+pub(super) fn row_probe_id(popup_id: egui::Id) -> egui::Id {
+    popup_id.with("bar_picker_rows")
+}
+
 /// The picker's content size in `style` (the menu style): the widest label
-/// or `min_width`, one interact-size row per entry.
+/// or `min_width`; one interact-size row per entry, a separator's own
+/// spacing per separator.
 fn picker_size(
     ctx: &egui::Context,
     style: &egui::Style,
-    items: &[(String, bool)],
+    items: &[PickerItem],
     min_width: f32,
 ) -> egui::Vec2 {
     let font = egui::TextStyle::Button.resolve(style);
     let widest = ctx.fonts(|f| {
         items
             .iter()
-            .map(|(label, _)| {
-                f.layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
-                    .size()
-                    .x
+            .map(|item| {
+                f.layout_no_wrap(
+                    item.text.text().to_owned(),
+                    font.clone(),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x
             })
             .fold(0.0, f32::max)
     });
     let spacing = &style.spacing;
-    let rows = items.len() as f32;
+    // `egui::Separator`'s default spacing, its height in a vertical list.
+    const SEPARATOR_HEIGHT: f32 = 6.0;
+    let rows: f32 = items
+        .iter()
+        .map(|item| {
+            if item.separator {
+                SEPARATOR_HEIGHT
+            } else {
+                spacing.interact_size.y
+            }
+        })
+        .sum();
+    let gaps = (items.len() as f32 - 1.0).max(0.0) * spacing.item_spacing.y;
     egui::vec2(
         (widest + 2.0 * spacing.button_padding.x).max(min_width),
-        rows * spacing.interact_size.y + (rows - 1.0).max(0.0) * spacing.item_spacing.y,
+        rows + gaps,
     )
 }
 
