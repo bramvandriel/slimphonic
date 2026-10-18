@@ -544,9 +544,13 @@ impl LevelMatchedMakeup {
     }
 
     /// A knob that shapes the reduction moved: forget faster for a while
-    /// (see the type's notes).
+    /// (see the type's notes). Before anything is measured there is
+    /// nothing to forget, so a knob set before the first signal leaves the
+    /// start as a restart left it.
     pub fn follow_change(&mut self) {
-        self.follow_samples_left = self.follow_samples;
+        if self.measured > 0 {
+            self.follow_samples_left = self.follow_samples;
+        }
     }
 
     /// The makeup in dB now.
@@ -1870,6 +1874,23 @@ mod tests {
         for i in 0..96_000 {
             let a = tone(i);
             assert_eq!(used.process(a, a, -3.0), fresh.process(a, a, -3.0));
+        }
+    }
+
+    /// A knob set before the first signal (a project load, a host's flush)
+    /// has nothing to forget: the start is a fresh estimator's.
+    #[test]
+    fn a_follow_change_before_any_signal_changes_nothing() {
+        let mut changed = LevelMatchedMakeup::new(SR);
+        for _ in 0..480 {
+            changed.process(0.0, 0.0, 0.0);
+        }
+        changed.follow_change();
+        let mut fresh = LevelMatchedMakeup::new(SR);
+        for i in 0..96_000 {
+            let a = tone(i);
+            let g = if i % 9600 < 4800 { -3.0 } else { -9.0 };
+            assert_eq!(changed.process(a, a, g), fresh.process(a, a, g));
         }
     }
 }

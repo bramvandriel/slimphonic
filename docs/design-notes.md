@@ -926,6 +926,21 @@ Letters are chronological. **Done** (`plans/done/`):
   tests' pink and sine moved 6 dB down (-26 dBFS RMS), as -40/100 now
   asks 19 dB of the 18 dB makeup; the fast-start sweep still passes the
   current law everywhere (worst +0.79 dB, drums at Amount 100, Attack 3).
+  The makeup carries over a silence: the detector's silence rule still
+  restarts the gain path and the detector lookahead (so the plugin still
+  sleeps), but only `reset`/`activate` restarts the makeup, so every Play
+  still sounds the same. Sparse drums (`test_util::sparse_drums`, digital
+  silence between hits) had the makeup swing with every hit (peak-to-peak
+  5.3 dB at the defaults, 0..18 dB at -40/100); now 0.30 dB and 0.60 dB
+  (-40/100 with the drums 12 dB down), settled level +0.24 and +1.26 dB
+  over the input (the +1.26 is the makeup law's: a hit whose reduction
+  falls 20 dB over its decay comes out louder under a makeup matching the
+  power-weighted mean reduction in dB). A knob set before any signal no
+  longer opens the 3 s follow window (nothing to forget), which the
+  sample-0 silence restart used to clear. Open: after a knob move on
+  sparse drums the follow window (0.2 s, 3 s of measured signal, about
+  7 s of wall time there) tracks each hit's reduction, up to 3 dB from a
+  settled run for those seconds (`makeup_step_numbers`).
 - **20261017. Export** (`plans/20261017.Export.md`) — Bram's ask: File >
   Export. Decided (Bram, all recommended answers): one renderer, the live
   engine on an offline stream, at the project rate; several formats from

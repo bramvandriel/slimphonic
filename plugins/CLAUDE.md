@@ -114,7 +114,8 @@ Luthier's residual table). What each returns, and why:
   their gain is at rest (no reduction; the Gate fully closed), or a sleep
   mid-release would wake to a stale gain. (The Compressor's slow release
   follower would take seconds; a silence, -120 dBFS in its RMS detector,
-  resets its gain and makeup at once, as a `reset` does.) After a sleep the Saturation's
+  resets its gain at once, as a `reset` does; the makeup carries over it,
+  so it stands where it was after a sleep too.) After a sleep the Saturation's
   Auto-Gain and the Drum Kit's Glue envelope stand where the silence
   would have taken them. The host keeps every plugin awake a tenth of a
   second after any wake, which settles the short knob glides (5-15 ms).

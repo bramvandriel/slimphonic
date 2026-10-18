@@ -30,8 +30,10 @@
 //! detector's own delay grows, one sample every `DETECTOR_DELAY_STEP`
 //! samples, until it reads only `SETTLED_DETECTOR_LOOKAHEAD_SECS` ahead,
 //! so a slow attack lets a transient through again. A silence (the RMS
-//! detector's) counts as a reset: the gain, the makeup and the detector's
-//! lookahead start over, so every Play sounds the same.
+//! detector's) restarts the gain and the detector's lookahead; the makeup
+//! carries over it, so drums with silence between the hits keep one
+//! makeup. A reset (Stop, a fresh Play) restarts all three, so every Play
+//! sounds the same.
 //!
 //! Rebuild after editing: `scripts/ritual.sh rebuild-clap compressor`.
 //!
@@ -351,15 +353,17 @@ impl AudioState {
 
     /// One frame: the gains for this frame's detector input, then the
     /// detector's lookahead moved on. A silence (the detector starting
-    /// over) is a reset for the gain, the makeup and the lookahead.
+    /// over) is a reset for the gain and the lookahead, not the makeup.
     fn detect(&mut self, detector_l: f32, detector_r: f32) -> (ChannelGain, ChannelGain) {
         let in_l = self.detector_l.process(detector_l);
         let in_r = self.detector_r.process(detector_r);
         let (gain_l, gain_r) = self.processor.process_stereo(in_l, in_r);
         let signal_samples = self.processor.signal_samples();
         if signal_samples <= 1 {
+            // The makeup carries over a silence (it is frozen there
+            // anyway): restarting it here made it swing with every hit of
+            // drums with silence between them. A reset still restarts it.
             self.processor.reset_envelopes();
-            self.makeup.restart();
             self.detector_step_phase = 0;
             if self.detector_delay != 0 {
                 self.set_detector_delay(0);

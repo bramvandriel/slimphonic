@@ -104,22 +104,27 @@ fn a_reset_sounds_like_a_fresh_activate() {
     assert!(render(&used, &x) == fresh);
 }
 
-/// A silence is a reset: a run that played something else, then paused,
-/// then `x`, plays `x` bit for bit like a run reset into it.
+/// A silence restarts the gain path and carries the makeup: a run that
+/// played something else, then paused, then `x`, plays `x` bit for bit
+/// like a run reset into it and handed the first run's makeup as it stood
+/// at the end of the pause.
 #[test]
-fn after_a_silence_a_run_matches_a_reset_one_bit_for_bit() {
+fn after_a_silence_a_run_matches_a_reset_one_bit_for_bit_but_for_the_carried_makeup() {
     let x = drums_and_bass(3);
-    let reset_run = plugin(&[]);
-    render(&reset_run, &sine(0.9, 220.0, 0.5));
-    reset_run.reset();
-    let a = render(&reset_run, &x);
-    let continuous = plugin(&[]);
+    let (shared, mut continuous) = direct(&[]);
     let mut lead_in = sine(0.9, 220.0, 0.5);
     lead_in.extend(std::iter::repeat_n(0.0, SR / 2));
-    lead_in.extend_from_slice(&x);
-    let b = render(&continuous, &lead_in);
-    let b = &b[b.len() - x.len()..];
-    let bad = a.iter().zip(b).position(|(p, q)| p != q);
+    run_direct(&shared, &mut continuous, &lead_in, None);
+    let carried = continuous.makeup;
+    assert!(carried.makeup_db() > 1.0, "{}", carried.makeup_db());
+    let (b, _) = run_direct(&shared, &mut continuous, &x, None);
+
+    let (shared, mut reset_run) = direct(&[]);
+    run_direct(&shared, &mut reset_run, &sine(0.5, 110.0, 0.5), None);
+    reset_run.reset();
+    reset_run.makeup = carried;
+    let (a, _) = run_direct(&shared, &mut reset_run, &x, None);
+    let bad = a.iter().zip(&b).position(|(p, q)| p != q);
     assert!(bad.is_none(), "first difference at {bad:?}");
 }
 

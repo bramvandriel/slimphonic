@@ -222,7 +222,7 @@ pub(crate) fn min_of(v: &[f32]) -> f32 {
 
 /// Kick and snare at 120 BPM, alternating, with exact zeros between the
 /// hits (each hit over by 300 ms, the beat 500 ms): material whose
-/// silences restart the detector and the makeup.
+/// silences restart the detector (and carry the makeup).
 pub(crate) fn sparse_drums(secs: f32) -> Vec<f32> {
     let mut noise = noise_source(0xdead_beef);
     let beat = SR / 2;
