@@ -17,7 +17,7 @@ Paths are relative to `src/`.
 | `ui/audio_load.rs` | Engine busy/calm state from the CPU light's load, published per frame so scopes can ease off. |
 | `ui/automation_targets_ui.rs` | The Automation track's targets dialog: an Element > Plugin > Parameter tree and the current targets. |
 | `ui/automation_ui.rs` | The automation clip editor window: ruler, fixed 0..100% grid, point and line editing. |
-| `ui/compressor_ui.rs` | Slim Compressor's dedicated editor panel: graph as wide as the Compress pane, with a live level dot and the "auto +x.x dB" makeup (`DynamicsGraph::show_level_dot`/`show_makeup`, off for Gate and Limiter); a slower overlay with the input aligned through the latency and the gain in the accent (`WaveformOverlay`); panes Compress, Envelope, Sidechain (greyed without a source), Output. |
+| `ui/compressor_ui.rs` | Slim Compressor's dedicated editor panel: graph as wide as the Compress pane, with a live level dot and the "auto +x.x dB" makeup (`DynamicsGraph::show_level_dot`/`show_makeup`, off for Gate and Limiter); a slower overlay with the input aligned through the latency and the gain in the accent (`WaveformOverlay`); panes Compress, Envelope, Sidechain (inactive without a source, `titled_pane_in_state`; Ignore Bass is the standard `toggle_pill`), Output. |
 | `ui/delay_ui.rs` | The Delay's dedicated editor panel (Time, Feedback, Filter, Character, Output). |
 | `ui/drumkit_ui.rs` | The Drum Kit's editor panel: a 4x4 pad grid coloured by choke group. |
 | `ui/effects_ui.rs` | The Filters & Effects pane, the effect-chain widget and the instrument/effect plugin wrapper windows. |
@@ -74,6 +74,7 @@ Paths are relative to `src/`.
 | `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells: click cycles, right-click clears, drag sets velocity. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/widgets/tabs.rs` | The notebook tab strip: tabs open at the bottom on one baseline. |
 | `ui/widgets/waveform.rs` | The waveform view (peaks, markers, regions, tempo grid) shared by Sampler and Recorder, plus the envelope overlay. |
+| `ui/widgets/widget_state.rs` | `WidgetState` (active, inactive): the inactive look every standard widget shares with a bypassed effect slot (`inactive_look`, `widget_state_scope`). |
 | `ui/widgets/xy_scope.rs` | A small oscilloscope screen: XY phosphor trace from a ring (`PhosphorRing`) and a line trace. |
 
 ### Submodules and tests
@@ -892,6 +893,23 @@ extract, don't reimplement":
   `selectable_label`s on purpose: it is a view switch inside the
   analyzer's toolbar, beside its toggles, with no content pane opening
   under it for a tab to join.
+- **A widget that is off is inactive, not disabled** (Bram, 2026-10-18):
+  `widgets::widget_state_scope(ui, WidgetState::active_if(..), ..)`, or
+  `titled_pane_in_state` for a whole pane, never `add_enabled_ui`, whose
+  fade dims every colour toward the background. Inactive is exactly a
+  bypassed effect slot's look (`inactive_look`, which `effects_ui::slot_look`
+  also reads): the accent in `selection.bg_fill` becomes the text colour
+  (knob arcs, curves, a lit pill), every text the weak grey
+  (`override_text_color`, which also dims the knob outline), a heading's
+  title that grey and its rule the pane-border grey. The scope covers its
+  content with one click-and-drag area, so nothing in it is clicked,
+  dragged or hovered; a widget reading raw `ui.input` asks
+  `takes_raw_input` (the knob's right-click does).
+- **The standard pill for a button or toggle is `widgets::button_pill`**
+  (`toggle_pill` for an on/off param): borderless, the Triadic Synth's
+  Off/FM/AM/RM look (`PillLook::Neutral`). New panels use it; the
+  bordered `pill_button_sized`/`control_toggle_pill` are what older
+  panels still use until Bram has judged the Compressor's.
 - **Every audio-frequency knob uses `KnobFormat::Frequency`**, never
   `Raw { suffix: " Hz" }`: equal rotation per octave (20 Hz..20 kHz is
   ten octaves at a tenth of a turn each), Hz/kHz display, "2.5k" typed

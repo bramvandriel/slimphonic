@@ -1,0 +1,382 @@
+//! The two states every standard plugin-panel widget has: active (the
+//! default) and inactive. Inactive looks exactly like a bypassed effect
+//! slot in the Filters & Effects pane (`effects_ui::slot_look` builds its
+//! bypassed colours from [`inactive_look`], so the two cannot drift), not
+//! like egui's disabled fade, and takes no input.
+
+use std::cell::Cell;
+
+use eframe::egui;
+
+/// Whether a widget, or a whole pane of them, is in use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WidgetState {
+    #[default]
+    Active,
+    /// Greyed like a bypassed effect slot and inert.
+    Inactive,
+}
+
+impl WidgetState {
+    pub(crate) fn active_if(active: bool) -> Self {
+        if active {
+            Self::Active
+        } else {
+            Self::Inactive
+        }
+    }
+
+    /// The state of whatever is drawn now: inactive inside a
+    /// [`widget_state_scope`] that is.
+    pub(crate) fn current() -> Self {
+        Self::active_if(INACTIVE_DEPTH.with(Cell::get) == 0)
+    }
+}
+
+/// The inactive colours, read off the theme the way a bypassed slot reads
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InactiveLook {
+    /// A heading's rule: as plain as a pane's border.
+    pub(crate) underline: egui::Color32,
+    /// What replaces the accent: knob arcs, curves, a lit pill's fill.
+    pub(crate) accent: egui::Color32,
+    /// Every text, and through it the knobs' outline.
+    pub(crate) text: egui::Color32,
+}
+
+pub(crate) fn inactive_look(visuals: &egui::Visuals) -> InactiveLook {
+    InactiveLook {
+        underline: visuals.widgets.noninteractive.bg_stroke.color,
+        accent: visuals.text_color(),
+        text: visuals.weak_text_color(),
+    }
+}
+
+/// Puts [`inactive_look`] where the widgets read their colours: the
+/// accent in `selection.bg_fill` (knob arcs, pills), the text in
+/// `override_text_color` (labels, knob outlines).
+pub(crate) fn apply_inactive_visuals(visuals: &mut egui::Visuals) {
+    let look = inactive_look(visuals);
+    visuals.selection.bg_fill = look.accent;
+    visuals.override_text_color = Some(look.text);
+}
+
+thread_local! {
+    /// How many inactive scopes the GUI thread is drawing inside, so a
+    /// heading greys itself and a widget reading raw input stays out.
+    static INACTIVE_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Leaves one inactive scope on drop, so a panic can't leave the thread
+/// greyed.
+struct InactiveDepthGuard;
+
+impl InactiveDepthGuard {
+    fn enter() -> Self {
+        INACTIVE_DEPTH.with(|d| d.set(d.get() + 1));
+        Self
+    }
+}
+
+impl Drop for InactiveDepthGuard {
+    fn drop(&mut self) {
+        INACTIVE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+/// Draws `add_contents` in `state`. Active draws it straight into `ui`.
+/// Inactive draws it in a child `Ui` with [`apply_inactive_visuals`] and
+/// then covers it with one click-and-drag area, the topmost widget there,
+/// so nothing under it is clicked, dragged or hovered. Not
+/// `add_enabled_ui`: that fades every colour toward the background.
+pub(crate) fn widget_state_scope<R>(
+    ui: &mut egui::Ui,
+    state: WidgetState,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    match state {
+        WidgetState::Active => add_contents(ui),
+        WidgetState::Inactive => {
+            ui.scope(|ui| {
+                // Once: the look is read off the active theme.
+                if WidgetState::current() == WidgetState::Active {
+                    apply_inactive_visuals(ui.visuals_mut());
+                }
+                let ret = {
+                    let _inactive = InactiveDepthGuard::enter();
+                    add_contents(ui)
+                };
+                let id = ui.id().with("inactive_cover");
+                ui.interact(ui.min_rect(), id, egui::Sense::click_and_drag());
+                ret
+            })
+            .inner
+        }
+    }
+}
+
+/// Whether a widget may act on raw input (`ui.input`), which the
+/// inactive cover can't stop: the `Ui` is enabled and not inside an
+/// inactive [`widget_state_scope`].
+pub(crate) fn takes_raw_input(ui: &egui::Ui) -> bool {
+    ui.is_enabled() && WidgetState::current() == WidgetState::Active
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_inactive_visuals_are_the_inactive_look() {
+        let mut visuals = egui::Visuals::dark();
+        let look = inactive_look(&visuals);
+        apply_inactive_visuals(&mut visuals);
+        assert_eq!(visuals.selection.bg_fill, look.accent);
+        assert_eq!(visuals.override_text_color, Some(look.text));
+        assert_eq!(visuals.text_color(), look.text);
+    }
+
+    #[test]
+    fn the_state_is_inactive_only_inside_an_inactive_scope() {
+        crate::ui::panel_probe::probe_frame(|ui| {
+            assert_eq!(WidgetState::current(), WidgetState::Active);
+            widget_state_scope(ui, WidgetState::Inactive, |ui| {
+                assert_eq!(WidgetState::current(), WidgetState::Inactive);
+                assert!(!takes_raw_input(ui));
+                widget_state_scope(ui, WidgetState::Active, |_| {
+                    assert_eq!(WidgetState::current(), WidgetState::Inactive, "nested");
+                });
+            });
+            assert_eq!(WidgetState::current(), WidgetState::Active);
+            assert!(takes_raw_input(ui));
+        });
+    }
+
+    const ACCENT: egui::Color32 = egui::Color32::from_rgb(250, 10, 200);
+
+    /// One frame of `draw` with `events`, the accent in `selection.bg_fill`
+    /// as a plugin panel has it.
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        draw: &mut impl FnMut(&mut egui::Ui),
+    ) -> egui::FullOutput {
+        ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.visuals_mut().selection.bg_fill = ACCENT;
+                    draw(ui);
+                });
+            },
+        )
+    }
+
+    fn shapes(out: &egui::FullOutput) -> Vec<egui::Shape> {
+        let mut flat = Vec::new();
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| flat.push(shape.clone()));
+        }
+        flat
+    }
+
+    /// Every colour a shape strokes or fills with.
+    fn colours(shape: &egui::Shape) -> Vec<egui::Color32> {
+        let path = |stroke: &egui::epaint::PathStroke| match stroke.color {
+            egui::epaint::ColorMode::Solid(c) if stroke.width > 0.0 => vec![c],
+            _ => vec![],
+        };
+        match shape {
+            egui::Shape::LineSegment { stroke, .. } => path(stroke),
+            egui::Shape::Path(p) => [path(&p.stroke), vec![p.fill]].concat(),
+            egui::Shape::Circle(c) => vec![c.fill, c.stroke.color],
+            egui::Shape::Rect(r) => vec![r.fill, r.stroke.color],
+            egui::Shape::Text(t) => t
+                .galley
+                .job
+                .sections
+                .iter()
+                .map(|s| s.format.color)
+                .chain([t.fallback_color])
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    /// The heading's title colour and its rule's colour.
+    fn heading_colours(out: &egui::FullOutput) -> (egui::Color32, egui::Color32) {
+        let mut title = None;
+        let mut rule = None;
+        for shape in shapes(out) {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text() == "LEVELS" => {
+                    title = Some(t.galley.job.sections[0].format.color);
+                }
+                egui::Shape::LineSegment { stroke, .. } => {
+                    if let egui::epaint::ColorMode::Solid(c) = stroke.color {
+                        rule = Some(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (title.expect("the title"), rule.expect("the rule"))
+    }
+
+    #[test]
+    fn a_heading_drawn_inactive_paints_its_title_and_rule_in_the_inactive_greys() {
+        let ctx = crate::fonts::context();
+        for state in [WidgetState::Active, WidgetState::Inactive] {
+            let mut visuals = None;
+            let out = frame(&ctx, Vec::new(), &mut |ui| {
+                visuals = Some(ui.visuals().clone());
+                super::super::titled_pane_in_state(ui, "Levels", state, 0.0, None, |ui| {
+                    ui.label("content");
+                });
+            });
+            let visuals = visuals.unwrap();
+            let (title, rule) = heading_colours(&out);
+            let look = inactive_look(&visuals);
+            match state {
+                WidgetState::Active => {
+                    assert_eq!(title, visuals.strong_text_color());
+                    assert_eq!(rule, ACCENT);
+                }
+                WidgetState::Inactive => {
+                    assert_eq!(title, look.text);
+                    assert_eq!(rule, look.underline);
+                }
+            }
+        }
+    }
+
+    fn level_control() -> crate::effects::EffectControl {
+        crate::ui::panel_probe::probe_controls_from([("Level", 0.0, 1.0, 0.5)])
+            .pop()
+            .unwrap()
+    }
+
+    fn draw_knob(ui: &mut egui::Ui, control: &crate::effects::EffectControl) -> egui::Rect {
+        super::super::knob_control_ui(
+            ui,
+            egui::Id::new("state_test_knob"),
+            control,
+            super::super::KnobSize::M,
+            super::super::KnobFormat::Raw {
+                decimals: 2,
+                suffix: "",
+            },
+        )
+        .rect
+    }
+
+    #[test]
+    fn a_knob_drawn_inactive_paints_nothing_in_the_accent() {
+        let ctx = crate::fonts::context();
+        let control = level_control();
+        for state in [WidgetState::Active, WidgetState::Inactive] {
+            let out = frame(&ctx, Vec::new(), &mut |ui| {
+                widget_state_scope(ui, state, |ui| draw_knob(ui, &control));
+            });
+            let accented = shapes(&out)
+                .iter()
+                .any(|shape| colours(shape).contains(&ACCENT));
+            assert_eq!(accented, state == WidgetState::Active, "{state:?}");
+        }
+    }
+
+    /// Presses at `from`, moves to `to` and releases, one event a frame.
+    fn gesture(from: egui::Pos2, to: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        vec![
+            vec![egui::Event::PointerMoved(from)],
+            vec![button(from, true)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![button(to, false)],
+        ]
+    }
+
+    #[test]
+    fn inactive_content_ignores_a_drag_and_a_click() {
+        for state in [WidgetState::Active, WidgetState::Inactive] {
+            let ctx = crate::fonts::context();
+            let knob = level_control();
+            let pill = level_control();
+            pill.value.set(0.0);
+            let rects = Cell::new((egui::Rect::NOTHING, egui::Rect::NOTHING));
+            let mut draw = |ui: &mut egui::Ui| {
+                widget_state_scope(ui, state, |ui| {
+                    let knob_rect = draw_knob(ui, &knob);
+                    let pill_rect = super::super::toggle_pill(ui, &pill, "Ignore", 60.0).rect;
+                    rects.set((knob_rect, pill_rect));
+                });
+            };
+            frame(&ctx, Vec::new(), &mut draw);
+            let (knob_rect, pill_rect) = rects.get();
+            let up = knob_rect.center() - egui::vec2(0.0, 40.0);
+            for events in gesture(knob_rect.center(), up) {
+                frame(&ctx, events, &mut draw);
+            }
+            let at = pill_rect.center();
+            for events in gesture(at, at) {
+                frame(&ctx, events, &mut draw);
+            }
+            let active = state == WidgetState::Active;
+            assert_eq!(knob.value.get() != 0.5, active, "{state:?}: the drag");
+            assert_eq!(pill.value.get() == 1.0, active, "{state:?}: the click");
+        }
+    }
+
+    /// The pill's background rect, the only rect it paints.
+    fn pill_rect_shape(out: &egui::FullOutput) -> egui::epaint::RectShape {
+        let rects: Vec<_> = shapes(out)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r) if r.rect.height() == super::super::PILL_HEIGHT => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects.len(), 1, "{rects:?}");
+        rects[0]
+    }
+
+    #[test]
+    fn the_standard_pill_is_borderless_lit_in_the_accent_and_grey_when_inactive() {
+        let ctx = crate::fonts::context();
+        for state in [WidgetState::Active, WidgetState::Inactive] {
+            for selected in [false, true] {
+                let mut visuals = None;
+                let out = frame(&ctx, Vec::new(), &mut |ui| {
+                    visuals = Some(ui.visuals().clone());
+                    widget_state_scope(ui, state, |ui| {
+                        super::super::button_pill(ui, "Ignore", selected, 60.0);
+                    });
+                });
+                let visuals = visuals.unwrap();
+                let rect = pill_rect_shape(&out);
+                assert_eq!(rect.stroke.width, 0.0, "borderless");
+                let fill = match (state, selected) {
+                    (_, false) => visuals.extreme_bg_color,
+                    (WidgetState::Active, true) => ACCENT,
+                    (WidgetState::Inactive, true) => inactive_look(&visuals).accent,
+                };
+                assert_eq!(rect.fill, fill, "{state:?} selected {selected}");
+                if state == WidgetState::Inactive {
+                    assert!(
+                        !shapes(&out).iter().any(|s| colours(s).contains(&ACCENT)),
+                        "no accent anywhere, selected {selected}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -10,7 +10,7 @@
 //! latency, its gain in the accent over them, six times the Gate's
 //! window), then the gain-reduction meter at the far right. Panes, all
 //! as tall as the Envelope pane with their knobs on its floor: Compress,
-//! Envelope, Sidechain (greyed and inert until the wrapper's dropdown
+//! Envelope, Sidechain (inactive until the wrapper's dropdown
 //! names a sidechain source; the plugin follows that choice through its
 //! hidden "Sidechain" param, `effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM`),
 //! Output.
@@ -20,14 +20,14 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::panel_probe::{probe_controls_from, probe_effect_slot};
-use super::widgets::{
-    control_toggle_pill, dynamics_knob as knob, dynamics_top_row_with, label_knob_row,
-    label_knob_row_width, measure_dynamics_panel, push_to_floor, titled_pane,
-    titled_pane_inner_width, DynamicsGraph, KnobFormat, KnobSize, TopRowOrder, WaveformOverlay,
-    DYNAMICS_METER_SIZE, DYNAMICS_TOP_ROW_HEIGHT, DYNAMICS_WAVEFORM_WINDOW_SAMPLES, PANEL_ROW_GAP,
-    PUSH_TO_FLOOR_SLACK,
-};
 use super::widgets::{db_format, PERCENT_FORMAT};
+use super::widgets::{
+    dynamics_knob as knob, dynamics_top_row_with, label_knob_row, label_knob_row_width,
+    measure_dynamics_panel, push_to_floor, titled_pane, titled_pane_in_state,
+    titled_pane_inner_width, toggle_pill, DynamicsGraph, KnobFormat, KnobSize, TopRowOrder,
+    WaveformOverlay, WidgetState, DYNAMICS_METER_SIZE, DYNAMICS_TOP_ROW_HEIGHT,
+    DYNAMICS_WAVEFORM_WINDOW_SAMPLES, PANEL_ROW_GAP, PUSH_TO_FLOOR_SLACK,
+};
 use crate::effects;
 use crate::effects::find_control as find;
 use dynamics_core::{amount_to_ratio, GainMode, Knee};
@@ -247,7 +247,8 @@ fn draw_envelope_pane(
 
 /// Ignore Bass at the top, and on the floor the Bass freq row while it
 /// is on (its room kept while off, so the panel never changes size).
-/// Greyed and inert without a sidechain source, heading included.
+/// Inactive without a sidechain source (`WidgetState`: greyed like a
+/// bypassed effect slot, heading included, and inert).
 fn draw_sidechain_pane(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -260,41 +261,39 @@ fn draw_sidechain_pane(
         "Sidechain",
         label_knob_row_width(ui, &[IGNORE_BASS_LABEL, BASS_FREQ_LABEL], BASS_FREQ_KNOB),
     );
-    ui.add_enabled_ui(has_source, |ui| {
-        titled_pane(ui, "Sidechain", height, None, |ui| {
-            let ignore_bass = find(c, IGNORE_BASS_LABEL);
-            if let Some(ctrl) = ignore_bass {
-                control_toggle_pill(ui, ctrl, IGNORE_BASS_LABEL, width).on_hover_text(
-                    "Keep the detector from hearing below Bass freq, so a bass line or a \
-                     kick doesn't pump the rest of the mix",
-                );
-            }
-            let on = ignore_bass.is_some_and(|ctrl| ctrl.value.get() >= 0.5);
-            on_floor(ui, salt, |ui, salt| {
-                match find(c, BASS_FREQ_PARAM).filter(|_| on) {
-                    Some(control) => {
-                        label_knob_row(
-                            ui,
-                            BASS_FREQ_LABEL,
-                            (salt, BASS_FREQ_PARAM),
-                            control,
-                            BASS_FREQ_KNOB,
-                            KnobFormat::Frequency,
-                            width,
-                        );
-                    }
-                    None => {
-                        ui.allocate_exact_size(
-                            egui::vec2(width, BASS_FREQ_KNOB.px()),
-                            egui::Sense::hover(),
-                        );
-                    }
+    let state = WidgetState::active_if(has_source);
+    titled_pane_in_state(ui, "Sidechain", state, height, None, |ui| {
+        let ignore_bass = find(c, IGNORE_BASS_LABEL);
+        if let Some(ctrl) = ignore_bass {
+            toggle_pill(ui, ctrl, IGNORE_BASS_LABEL, width).on_hover_text(
+                "Keep the detector from hearing below Bass freq, so a bass line or a \
+                 kick doesn't pump the rest of the mix",
+            );
+        }
+        let on = ignore_bass.is_some_and(|ctrl| ctrl.value.get() >= 0.5);
+        on_floor(ui, salt, |ui, salt| {
+            match find(c, BASS_FREQ_PARAM).filter(|_| on) {
+                Some(control) => {
+                    label_knob_row(
+                        ui,
+                        BASS_FREQ_LABEL,
+                        (salt, BASS_FREQ_PARAM),
+                        control,
+                        BASS_FREQ_KNOB,
+                        KnobFormat::Frequency,
+                        width,
+                    );
                 }
-            });
-        })
-        .0
+                None => {
+                    ui.allocate_exact_size(
+                        egui::vec2(width, BASS_FREQ_KNOB.px()),
+                        egui::Sense::hover(),
+                    );
+                }
+            }
+        });
     })
-    .inner
+    .0
 }
 
 fn draw_output_pane(
@@ -616,29 +615,42 @@ mod layout_tests {
         run_panel(ctx, slot, vec![button(false)]);
     }
 
-    /// The Sidechain title's text shape, and the Compress title's.
-    fn titles(out: &egui::FullOutput) -> (egui::epaint::TextShape, egui::epaint::TextShape) {
-        let mut found = (None, None);
+    /// The Sidechain heading's title colour and its rule's colour.
+    fn sidechain_heading(out: &egui::FullOutput) -> (egui::Color32, egui::Color32) {
+        let mut title = None;
         for s in &out.shapes {
             walk(&s.shape, &mut |shape| {
                 if let egui::Shape::Text(t) = shape {
-                    match t.galley.text() {
-                        "SIDECHAIN" => found.0 = Some(t.clone()),
-                        "COMPRESS" => found.1 = Some(t.clone()),
-                        _ => {}
+                    if t.galley.text() == "SIDECHAIN" {
+                        let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                        title = Some((rect, t.galley.job.sections[0].format.color));
                     }
                 }
             });
         }
-        (found.0.unwrap(), found.1.unwrap())
+        let (rect, title) = title.expect("the Sidechain title");
+        let mut rule = None;
+        for s in &out.shapes {
+            walk(&s.shape, &mut |shape| {
+                if let egui::Shape::LineSegment { points, stroke } = shape {
+                    let under = points[0].y > rect.bottom() && points[0].y < rect.bottom() + 4.0;
+                    if under && (points[0].x - rect.left()).abs() < 0.5 {
+                        if let egui::epaint::ColorMode::Solid(c) = stroke.color {
+                            rule = Some(c);
+                        }
+                    }
+                }
+            });
+        }
+        (title, rule.expect("the Sidechain rule"))
     }
 
-    /// Without a sidechain source the pane is greyed (its title drawn
-    /// unlike the other panes') and a click on Ignore Bass does nothing;
-    /// with one it looks like the others and the click switches it on.
+    /// Without a sidechain source the pane is inactive: its title and rule
+    /// in a bypassed slot's greys, and a click on Ignore Bass does nothing;
+    /// with one its title is the other panes', its rule the accent, and
+    /// the click switches it on.
     #[test]
-    fn the_sidechain_pane_is_inert_without_a_source_and_works_with_one() {
-        let look = |t: &egui::epaint::TextShape| (t.opacity_factor, t.fallback_color);
+    fn the_sidechain_pane_is_inactive_without_a_source_and_works_with_one() {
         let ignore_bass = |slot: &Arc<effects::EffectSlot>| {
             effects::find_control(&slot.controls, IGNORE_BASS_LABEL)
                 .unwrap()
@@ -647,18 +659,21 @@ mod layout_tests {
         };
 
         let ctx = crate::fonts::context();
+        let visuals = ctx.style().visuals.clone();
+        let look = crate::ui::widgets::inactive_look(&visuals);
         let slot = slot();
         let (out, _) = run_panel(&ctx, &slot, Vec::new());
-        let (sidechain, compress) = titles(&out);
-        assert_ne!(look(&sidechain), look(&compress), "greyed");
+        assert_eq!(sidechain_heading(&out), (look.text, look.underline));
         click_ignore_bass(&ctx, &slot);
         assert_eq!(ignore_bass(&slot), 0.0, "inert");
 
         let ctx = crate::fonts::context();
         let slot = super::slot_with_source();
         let (out, _) = run_panel(&ctx, &slot, Vec::new());
-        let (sidechain, compress) = titles(&out);
-        assert_eq!(look(&sidechain), look(&compress), "like the others");
+        assert_eq!(
+            sidechain_heading(&out),
+            (visuals.strong_text_color(), visuals.selection.bg_fill)
+        );
         click_ignore_bass(&ctx, &slot);
         assert_eq!(ignore_bass(&slot), 1.0, "switched on");
     }

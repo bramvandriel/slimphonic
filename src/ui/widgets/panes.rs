@@ -249,6 +249,7 @@ pub(crate) struct PaneHeading {
     rule: egui::layers::ShapeIdx,
     left: f32,
     y: f32,
+    state: super::WidgetState,
 }
 
 /// Draws a pane heading — uppercase, letter-spaced, with a thin rule in
@@ -258,27 +259,42 @@ pub(crate) struct PaneHeading {
 /// `available_width()`: in a content-sized pane that is the window's,
 /// and the rule runs across the whole window. [`titled_pane`] heads a
 /// whole pane; a section inside one finishes its heading itself.
+///
+/// Inside an inactive [`super::widget_state_scope`] the title takes the
+/// inactive text grey and the rule the inactive underline grey
+/// ([`super::inactive_look`]); the strong text style ignores the scope's
+/// text override, so the heading copies it.
 pub(crate) fn pane_heading(ui: &mut egui::Ui, text: impl Into<String>) -> PaneHeading {
-    let resp = ui.label(pane_heading_text(text));
+    let state = super::WidgetState::current();
+    let mut text = pane_heading_text(text);
+    if state == super::WidgetState::Inactive {
+        // The scope has put the inactive text colour there already.
+        text = text.color(ui.visuals().text_color());
+    }
+    let resp = ui.label(text);
     let rule = ui.painter().add(egui::Shape::Noop);
     ui.add_space(PANE_HEADING_GAP);
     PaneHeading {
         rule,
         left: resp.rect.left(),
         y: resp.rect.bottom() + PANE_HEADING_RULE_OFFSET,
+        state,
     }
 }
 
 impl PaneHeading {
     /// Paints the rule from the heading's left edge to `right`.
     pub(crate) fn finish(self, ui: &egui::Ui, right: f32) {
-        let accent = ui.visuals().selection.bg_fill;
+        let color = match self.state {
+            super::WidgetState::Active => ui.visuals().selection.bg_fill,
+            super::WidgetState::Inactive => super::inactive_look(ui.visuals()).underline,
+        };
         ui.painter().set(
             self.rule,
             egui::Shape::hline(
                 self.left..=right.max(self.left),
                 self.y,
-                egui::Stroke::new(1.0_f32, accent),
+                egui::Stroke::new(1.0_f32, color),
             ),
         );
     }
@@ -304,16 +320,39 @@ pub(crate) fn titled_pane<R>(
     fixed_width: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, R) {
+    titled_pane_in_state(
+        ui,
+        title,
+        super::WidgetState::Active,
+        min_height,
+        fixed_width,
+        add_contents,
+    )
+}
+
+/// [`titled_pane`] in `state`: inactive, its heading, rule and content
+/// look like a bypassed effect slot and take no input
+/// ([`super::widget_state_scope`]); the pane's plate keeps its accent edge.
+pub(crate) fn titled_pane_in_state<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    state: super::WidgetState,
+    min_height: f32,
+    fixed_width: Option<f32>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, R) {
     let (rect, (heading, ret)) = styled_pane(ui, min_height, fixed_width, |ui| {
         ui.vertical(|ui| {
-            // So `ui.min_rect().width()` is the content width in a fixed-
-            // width pane too, for content that spans it.
-            if fixed_width.is_some() {
-                ui.set_min_width(ui.available_width());
-            }
-            let heading = pane_heading(ui, title);
-            let ret = add_contents(ui);
-            (heading, ret)
+            super::widget_state_scope(ui, state, |ui| {
+                // So `ui.min_rect().width()` is the content width in a
+                // fixed-width pane too, for content that spans it.
+                if fixed_width.is_some() {
+                    ui.set_min_width(ui.available_width());
+                }
+                let heading = pane_heading(ui, title);
+                let ret = add_contents(ui);
+                (heading, ret)
+            })
         })
         .inner
     });
@@ -570,6 +609,22 @@ pub(crate) fn push_to_floor(
     let gap = (ui.available_height() - content_height - PUSH_TO_FLOOR_SLACK).max(0.0);
     ui.add_space(gap);
     add_contents(ui);
+}
+
+/// The standard pill for a button or a two-state toggle in a plugin
+/// panel: borderless, the accent fill with white text while `selected`,
+/// the muted accent on hover, `extreme_bg_color` otherwise (the Triadic
+/// Synth's Off/FM/AM/RM look, [`PillLook::Neutral`]). Inside an inactive
+/// [`super::widget_state_scope`] it loses the accent and takes no input.
+/// New panels use this (or [`super::toggle_pill`] for an on/off param),
+/// not [`pill_button_sized`].
+pub(crate) fn button_pill(
+    ui: &mut egui::Ui,
+    text: &str,
+    selected: bool,
+    width: f32,
+) -> egui::Response {
+    pill_button_look(ui, text, selected, width, PillLook::Neutral)
 }
 
 /// A small hand-painted pill button `width` wide, with an accent border

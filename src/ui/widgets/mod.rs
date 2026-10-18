@@ -1,7 +1,8 @@
 //! Cross-panel widgets: the hand-drawn knob primitives (all funneling
 //! into `knob_at_rect`), `KnobSize`/`KnobFormat`, the AHDSR knob cluster,
 //! panes and pill buttons, waveform plots, the dynamics graph, the
-//! param-bound pill scrollbar and the XY scope screen.
+//! param-bound pill scrollbar, the XY scope screen, and the active/
+//! inactive state every standard widget has (`widget_state`).
 
 use std::sync::Arc;
 
@@ -34,6 +35,7 @@ mod popups;
 mod step_row;
 mod tabs;
 mod waveform;
+mod widget_state;
 mod xy_scope;
 
 pub(crate) use buttons::*;
@@ -49,4 +51,5 @@ pub(crate) use popups::*;
 pub(crate) use step_row::*;
 pub(crate) use tabs::*;
 pub(crate) use waveform::*;
+pub(crate) use widget_state::*;
 pub(crate) use xy_scope::*;

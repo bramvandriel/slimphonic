@@ -1634,8 +1634,8 @@ fn knob_at_rect(
 
     // `secondary_clicked()` doesn't reliably fire for a `click_and_drag`
     // interact here; check the raw pointer event against the rect. Raw
-    // input ignores a disabled `Ui`, so that is checked here too.
-    let right_clicked = ui.is_enabled()
+    // input ignores a disabled or inactive `Ui`, so that is checked here too.
+    let right_clicked = super::takes_raw_input(ui)
         && ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
         && ui
             .input(|i| i.pointer.interact_pos())

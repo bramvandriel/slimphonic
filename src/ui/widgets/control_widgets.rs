@@ -6,8 +6,8 @@
 use eframe::egui;
 
 use super::{
-    checkbox_ui, commit_control_edit, daw_toggle_button, pill_button_lit, pill_button_look,
-    PillLit, PillLook,
+    button_pill, checkbox_ui, commit_control_edit, daw_toggle_button, pill_button_lit,
+    pill_button_look, PillLit, PillLook,
 };
 use crate::effects::EffectControl;
 use crate::parameters;
@@ -147,8 +147,25 @@ pub(crate) fn control_pill_row(
     });
 }
 
-/// A pill for an on/off param, `width` wide: lit while on, a click flips
-/// it.
+/// The standard toggle for an on/off param: a [`super::button_pill`]
+/// `width` wide, lit while on, a click flips it. Borderless; inside an
+/// inactive [`super::widget_state_scope`] it greys and ignores clicks.
+pub(crate) fn toggle_pill(
+    ui: &mut egui::Ui,
+    ctrl: &EffectControl,
+    label: &str,
+    width: f32,
+) -> egui::Response {
+    let on = ctrl.value.get() >= 0.5;
+    let response = button_pill(ui, label, on, width);
+    if response.clicked() {
+        parameters::apply_user_edit(ctrl, if on { 0.0 } else { 1.0 });
+    }
+    response
+}
+
+/// A pill for an on/off param, `width` wide, with an accent border: lit
+/// while on, a click flips it. New panels use [`toggle_pill`].
 pub(crate) fn control_toggle_pill(
     ui: &mut egui::Ui,
     ctrl: &EffectControl,

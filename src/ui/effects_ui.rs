@@ -2333,11 +2333,13 @@ struct SlotLook {
 
 fn slot_look(bypassed: bool, accent: egui::Color32, visuals: &egui::Visuals) -> SlotLook {
     if bypassed {
+        // The inactive state every panel widget shares.
+        let look = crate::ui::widgets::inactive_look(visuals);
         SlotLook {
-            underline: visuals.widgets.noninteractive.bg_stroke.color,
-            curve: visuals.text_color(),
-            knob_accent: visuals.text_color(),
-            text: Some(visuals.weak_text_color()),
+            underline: look.underline,
+            curve: look.accent,
+            knob_accent: look.accent,
+            text: Some(look.text),
         }
     } else {
         SlotLook {
@@ -6376,6 +6378,22 @@ mod mini_curve_slot_tests {
         for c in [bypassed.curve, bypassed.knob_accent, bypassed.text.unwrap()] {
             assert!(c.r() == c.g() && c.g() == c.b(), "grey: {c:?}");
         }
+    }
+
+    /// A bypassed slot and an inactive panel widget grey the same way.
+    #[test]
+    fn a_bypassed_slot_looks_like_an_inactive_widget() {
+        let visuals = egui::Visuals::dark();
+        let look = crate::ui::widgets::inactive_look(&visuals);
+        let bypassed = slot_look(true, egui::Color32::from_rgb(250, 10, 200), &visuals);
+        assert_eq!(bypassed.underline, look.underline);
+        assert_eq!(bypassed.curve, look.accent);
+        assert_eq!(bypassed.knob_accent, look.accent);
+        assert_eq!(bypassed.text, Some(look.text));
+        let mut inactive = visuals.clone();
+        crate::ui::widgets::apply_inactive_visuals(&mut inactive);
+        assert_eq!(inactive.selection.bg_fill, bypassed.knob_accent);
+        assert_eq!(inactive.override_text_color, bypassed.text);
     }
 
     /// The app's per-frame service unobserves a curve no frame drew since
