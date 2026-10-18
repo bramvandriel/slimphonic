@@ -679,6 +679,18 @@ impl TrackHandle {
         self.live_events.pop()
     }
 
+    /// Test hook: the oldest live event with its source.
+    #[cfg(test)]
+    pub(crate) fn pop_live_event_timed(
+        &self,
+    ) -> Option<(
+        crate::live_events::LiveEvent,
+        u64,
+        crate::live_events::LiveSource,
+    )> {
+        self.live_events.pop_timed()
+    }
+
     pub fn note_off(&self, note: u8) {
         self.note_off_from(crate::live_events::LiveSource::NONE, note);
     }

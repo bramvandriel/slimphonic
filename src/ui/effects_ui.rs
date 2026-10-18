@@ -1272,20 +1272,21 @@ fn play_grabbed_keys(
     notes: &[(egui::Key, bool)],
     keyboard: (u8, crate::computer_keyboard::KeyboardScale),
     targets: &[Arc<crate::audio::TrackHandle>],
+    held_table: &crate::midi::KeyboardNotes,
 ) {
     let now = ctx.input(|i| i.time);
     for &(key, pressed) in notes {
         if pressed {
             let note = crate::computer_keyboard::note_for_physical_key(key, keyboard.0, keyboard.1);
             if let Some(note) = held.press(key, note) {
-                targets.iter().for_each(|t| t.note_on(note, 100));
+                held_table.note_on(targets, note, 100);
             }
         } else {
             held.release(key, now);
         }
     }
     for note in held.due_offs(now) {
-        targets.iter().for_each(|t| t.note_off(note));
+        held_table.note_off(note);
     }
     if held.has_pending_release() {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(
@@ -3852,7 +3853,7 @@ impl SlimphonicApp {
             targets.len() != old.len() || targets.iter().zip(old).any(|(a, b)| !Arc::ptr_eq(a, b));
         if changed {
             for note in self.effect_wrapper_held_notes.release_all() {
-                old.iter().for_each(|t| t.note_off(note));
+                self.midi.keyboard().note_off(note);
             }
             self.effect_wrapper_note_targets = targets;
         }
@@ -3863,6 +3864,7 @@ impl SlimphonicApp {
                 notes,
                 (self.keyboard_root, self.keyboard_scale),
                 &self.effect_wrapper_note_targets,
+                self.midi.keyboard(),
             );
         }
     }
@@ -3976,6 +3978,7 @@ impl SlimphonicApp {
             plugins: &self.available_plugins,
             catalog: &self.web_catalog.catalog,
             prefs: &self.web_catalog.prefs,
+            keyboard: self.midi.keyboard(),
         };
         let window_placements = &mut self.window_placements;
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
@@ -4051,6 +4054,8 @@ struct InstrumentWindowFrame<'a> {
     /// Each plugin's native-GUI scale (`PluginPrefs::gui_scale`) and
     /// keyboard pill (`PluginPrefs::keys_to_plugin`).
     prefs: &'a crate::plugin_prefs::PluginPrefs,
+    /// Where the computer keyboard's notes are recorded as held (device 1).
+    keyboard: &'a crate::midi::KeyboardNotes,
 }
 
 /// What one instrument editor window decided this frame, applied after
@@ -4095,6 +4100,7 @@ fn draw_instrument_window(
         plugins,
         catalog,
         prefs,
+        keyboard,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -4559,10 +4565,11 @@ fn draw_instrument_window(
                         &routed.notes,
                         (keyboard_root, keyboard_scale),
                         std::slice::from_ref(track_handle),
+                        keyboard,
                     );
                 } else if !wrapper_keyboard_held_notes.is_empty() {
                     for note in wrapper_keyboard_held_notes.release_all() {
-                        track_handle.note_off(note);
+                        keyboard.note_off(note);
                     }
                 }
             }
@@ -4571,7 +4578,7 @@ fn draw_instrument_window(
                 // keys still held -- release them rather than
                 // stranding a note.
                 for note in wrapper_keyboard_held_notes.release_all() {
-                    track_handle.note_off(note);
+                    keyboard.note_off(note);
                 }
             }
             None => {}

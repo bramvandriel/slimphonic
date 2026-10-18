@@ -27,9 +27,9 @@ struct SettingsFile {
     /// least once.
     #[serde(default)]
     default_preset_author: Option<String>,
-    /// The MIDI input port last selected, preferred at the next startup.
+    /// Every MIDI input device seen, with its enabled flag (`midi::devices`).
     #[serde(default)]
-    last_midi_port: Option<String>,
+    midi_devices: Vec<MidiDeviceSetting>,
     /// External sync (`midi_sync::SyncMode::id`) and each clock mode's
     /// port, from the BPM field's right-click menu.
     #[serde(default)]
@@ -635,15 +635,24 @@ pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> 
     write_settings_file(&file)
 }
 
-/// The last-selected MIDI port, if any.
-pub(crate) fn load_last_midi_port() -> Option<String> {
-    read_settings_or_default().last_midi_port
+/// One remembered MIDI input device: its stable id (`midi::devices::DeviceId`),
+/// whether it connects, and when it was last present.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MidiDeviceSetting {
+    pub id: String,
+    pub enabled: bool,
+    pub last_seen_unix: u64,
 }
 
-/// Saves the last-selected MIDI port, leaving other settings untouched.
-pub(crate) fn save_last_midi_port(port_name: &str) -> Result<(), String> {
+/// The remembered MIDI input devices.
+pub(crate) fn load_midi_devices() -> Vec<MidiDeviceSetting> {
+    read_settings_or_default().midi_devices
+}
+
+/// Replaces the remembered MIDI input devices, leaving other settings untouched.
+pub(crate) fn save_midi_devices(devices: &[MidiDeviceSetting]) -> Result<(), String> {
     let mut file = read_settings_for_update();
-    file.last_midi_port = Some(port_name.to_string());
+    file.midi_devices = devices.to_vec();
     write_settings_file(&file)
 }
 
@@ -816,6 +825,14 @@ pub(crate) fn with_temp_config_home<T>(f: impl FnOnce() -> T) -> T {
 mod tests {
     use super::*;
 
+    fn device_setting(id: &str, enabled: bool) -> MidiDeviceSetting {
+        MidiDeviceSetting {
+            id: id.to_string(),
+            enabled,
+            last_seen_unix: 1_700_000_000,
+        }
+    }
+
     #[test]
     fn missing_settings_file_loads_as_empty_not_an_error() {
         with_temp_config_home(|| {
@@ -850,7 +867,7 @@ mod tests {
     fn plugin_prefs_round_trip_without_clobbering_other_settings() {
         with_temp_config_home(|| {
             assert_eq!(load_plugin_prefs(), PluginPrefsState::default());
-            save_last_midi_port("Port A").unwrap();
+            save_midi_devices(&[device_setting("Port A", true)]).unwrap();
             let state = PluginPrefsState {
                 hidden: vec!["clap:com.example.a".into(), "ladspa:1773".into()],
                 unhidden: vec!["ladspa:2601".into()],
@@ -860,8 +877,8 @@ mod tests {
             };
             save_plugin_prefs(&state).unwrap();
             assert_eq!(load_plugin_prefs(), state);
-            assert_eq!(load_last_midi_port().as_deref(), Some("Port A"));
-            save_last_midi_port("Port B").unwrap();
+            assert_eq!(load_midi_devices(), vec![device_setting("Port A", true)]);
+            save_midi_devices(&[device_setting("Port B", true)]).unwrap();
             assert_eq!(
                 load_plugin_prefs(),
                 state,
@@ -910,9 +927,9 @@ mod tests {
                 send_port: Some("M4:M4 MIDI 1 16:0".to_string()),
             };
             save_midi_sync(&sync).expect("save should succeed");
-            save_last_midi_port("Keyboard").expect("save should succeed");
+            save_midi_devices(&[device_setting("Keyboard", true)]).expect("save should succeed");
             assert_eq!(load_midi_sync(), sync, "other settings don't clobber it");
-            assert_eq!(load_last_midi_port(), Some("Keyboard".to_string()));
+            assert_eq!(load_midi_devices(), vec![device_setting("Keyboard", true)]);
         });
     }
 
@@ -941,7 +958,7 @@ mod tests {
             let dir = settings_dir().unwrap();
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("settings.json"), "{ broken").unwrap();
-            save_last_midi_port("Port").unwrap();
+            save_midi_devices(&[device_setting("Port", true)]).unwrap();
             let backups: Vec<_> = std::fs::read_dir(&dir)
                 .unwrap()
                 .filter_map(|e| e.ok())
@@ -956,7 +973,7 @@ mod tests {
                 std::fs::read_to_string(backups[0].path()).unwrap(),
                 "{ broken"
             );
-            assert_eq!(load_last_midi_port().as_deref(), Some("Port"));
+            assert_eq!(load_midi_devices(), vec![device_setting("Port", true)]);
         });
     }
     #[test]
@@ -977,7 +994,7 @@ mod tests {
                 ..TrackLayoutConfig::DEFAULT
             };
             save_track_layout(&custom).unwrap();
-            save_last_midi_port("Some port").unwrap();
+            save_midi_devices(&[device_setting("Some port", true)]).unwrap();
             let mut warnings = crate::load_safety::LoadWarnings::default();
             assert_eq!(load_track_layout(&mut warnings), custom);
             assert!(warnings.into_status_message("x").is_none());
@@ -1030,45 +1047,41 @@ mod tests {
     }
 
     #[test]
-    fn missing_last_midi_port_loads_as_none() {
+    fn midi_devices_settings_round_trip() {
         with_temp_config_home(|| {
-            assert_eq!(load_last_midi_port(), None);
-        });
-    }
-
-    #[test]
-    fn last_midi_port_round_trips_through_save_and_load() {
-        with_temp_config_home(|| {
-            save_last_midi_port("Arturia KeyLab Essential").expect("save should succeed");
-            assert_eq!(
-                load_last_midi_port(),
-                Some("Arturia KeyLab Essential".to_string())
-            );
+            assert!(load_midi_devices().is_empty());
+            let devices = vec![
+                device_setting("Arturia KeyStep 32:Arturia KeyStep 32 MIDI 1", true),
+                device_setting("Midi Through:Midi Through Port-0", false),
+            ];
+            save_midi_devices(&devices).expect("save should succeed");
+            save_sample_libraries(&[]).expect("save should succeed");
+            assert_eq!(load_midi_devices(), devices, "other saves don't clobber it");
         });
     }
 
     /// Saving one setting must not clobber the other.
     #[test]
-    fn saving_sample_libraries_and_last_midi_port_dont_clobber_each_other() {
+    fn saving_sample_libraries_and_midi_devices_dont_clobber_each_other() {
         with_temp_config_home(|| {
-            save_last_midi_port("Keyboard A").expect("save should succeed");
+            save_midi_devices(&[device_setting("Keyboard A", true)]).expect("save should succeed");
             save_sample_libraries(&[SampleLibraryEntry {
                 name: "Drums".to_string(),
                 path: PathBuf::from("/home/user/Samples/Drums"),
             }])
             .expect("save should succeed");
             assert_eq!(
-                load_last_midi_port(),
-                Some("Keyboard A".to_string()),
-                "saving sample libraries shouldn't have erased the previously saved MIDI port"
+                load_midi_devices(),
+                vec![device_setting("Keyboard A", true)],
+                "saving sample libraries shouldn't have erased the previously saved MIDI devices"
             );
 
-            save_last_midi_port("Keyboard B").expect("save should succeed");
+            save_midi_devices(&[device_setting("Keyboard B", true)]).expect("save should succeed");
             let loaded = load_sample_libraries();
             assert_eq!(
                 loaded.len(),
                 1,
-                "saving the MIDI port shouldn't have erased the previously saved sample libraries"
+                "saving the MIDI devices shouldn't have erased the previously saved sample libraries"
             );
             assert_eq!(loaded[0].name, "Drums");
         });

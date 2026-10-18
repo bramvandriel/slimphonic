@@ -116,6 +116,8 @@ enum PickerAction {
 
 /// The Audio Settings popup's area id.
 const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
+/// Fixed, so the note readout inside it never shifts the buttons beside it.
+const MIDI_BUTTON_WIDTH: f32 = 150.0;
 
 impl SlimphonicApp {
     pub(crate) fn draw_top_bar(&mut self, ctx: &egui::Context) {
@@ -308,31 +310,7 @@ impl SlimphonicApp {
 
                     ui.separator();
 
-                    ui.label("MIDI In:");
-                    self.midi.auto_connect(self.preferred_midi_port.as_deref());
-                    let current = self
-                        .midi
-                        .connected_port_name()
-                        .unwrap_or("— none —")
-                        .to_string();
-                    egui::ComboBox::from_id_salt("midi_port_combo")
-                        .selected_text(current)
-                        .show_ui(ui, |ui| {
-                            let ports = self.midi.available_ports();
-                            if ports.is_empty() {
-                                ui.weak("No MIDI devices found");
-                            }
-                            for port in ports {
-                                let is_selected =
-                                    self.midi.connected_port_name() == Some(port.as_str());
-                                if ui.selectable_label(is_selected, &port).clicked() {
-                                    if let Err(e) = self.midi.select_port(&port) {
-                                        self.status_message =
-                                            Some(format!("MIDI connect failed: {e}"));
-                                    }
-                                }
-                            }
-                        });
+                    self.draw_midi_devices_button(ui);
 
                     ui.separator();
 
@@ -615,6 +593,78 @@ impl SlimphonicApp {
             ui.close_menu();
             self.choose_midi_sync(choice, &ui.ctx().clone());
         }
+    }
+
+    /// The MIDI device list: the button reads the most recent device's
+    /// note, the popup lists every known device with its enable box. Devices
+    /// connect by themselves (`MidiManager::poll_hotplug`).
+    fn draw_midi_devices_button(&mut self, ui: &mut egui::Ui) {
+        let activity = self.midi.device_activity();
+        let any_present = self.midi.devices().listed().iter().any(|e| e.present);
+        let text = match activity.first() {
+            Some((_, device, note)) => format!("{device} {note}"),
+            None => "MIDI".to_string(),
+        };
+        let button = ui
+            .add_sized(
+                [MIDI_BUTTON_WIDTH, ui.spacing().interact_size.y],
+                egui::Button::new(text).truncate(),
+            )
+            .on_hover_text(if any_present {
+                "MIDI input devices"
+            } else {
+                "MIDI: no devices"
+            });
+        if button.clicked() {
+            self.midi_devices_popup_open = !self.midi_devices_popup_open;
+        }
+        let mut open = self.midi_devices_popup_open;
+        let id = egui::Id::new("midi_devices_popup");
+        dialog_popup_with(ui, id, &mut open, &button, 260.0, |ui| {
+            *ui.style_mut() = (*ui.ctx().style()).clone();
+            popup_title(ui, "MIDI Devices");
+            // Collected first: the checkbox needs `&mut self.midi`.
+            let rows: Vec<_> = self
+                .midi
+                .devices()
+                .listed()
+                .iter()
+                .map(|e| (e.index, e.id.as_str().to_string(), e.enabled, e.present))
+                .collect();
+            if rows.is_empty() {
+                ui.weak("No MIDI devices found");
+            }
+            let mut toggled = None;
+            for (index, id, enabled, present) in rows {
+                ui.horizontal(|ui| {
+                    let mut on = enabled;
+                    if ui.checkbox(&mut on, "").changed() {
+                        toggled = Some((index, on));
+                    }
+                    let label = if present {
+                        egui::RichText::new(&id)
+                    } else {
+                        egui::RichText::new(format!("{id} (not connected)")).weak()
+                    };
+                    ui.label(label);
+                    if let Some(error) = self.midi.connect_error(index) {
+                        ui.colored_label(theme::palette().status_error, "failed")
+                            .on_hover_text(error);
+                    }
+                    if let Some((_, _, note)) = activity.iter().find(|(i, _, _)| *i == index) {
+                        ui.monospace(note);
+                    }
+                });
+            }
+            if let Some((index, on)) = toggled {
+                self.midi.set_enabled(index, on);
+            }
+            ui.separator();
+            ui.weak(
+                "Devices connect by themselves; claim one on a track from its instrument window",
+            );
+        });
+        self.midi_devices_popup_open = open;
     }
 
     fn draw_audio_settings_button(&mut self, ui: &mut egui::Ui) {

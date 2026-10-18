@@ -1,70 +1,125 @@
+mod devices;
+mod held;
+
 use crate::lock::LockIgnorePoison;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use eframe::egui;
 
 use crate::audio::TrackHandle;
+use crate::live_events::LiveSource;
+use devices::{DeviceRegistry, PortSource, KEYBOARD_INDEX};
+use held::{HeldNotes, Released};
 
 /// Where live input goes, and which notes it has started there. They share
 /// one lock so a note-on, a note-off and a retarget can't interleave and
 /// leave a note sounding on a track that no longer hears its release.
+#[derive(Default)]
 struct LiveTargets {
     tracks: Vec<Arc<TrackHandle>>,
-    held: [bool; 128],
-}
-
-impl Default for LiveTargets {
-    fn default() -> Self {
-        Self {
-            tracks: Vec::new(),
-            held: [false; 128],
-        }
-    }
+    held: HeldNotes,
 }
 
 impl LiveTargets {
-    /// Sends a note-off for every held note to the current tracks.
-    fn release_held(&mut self) {
-        for (note, held) in self.held.iter_mut().enumerate() {
-            if std::mem::take(held) {
-                for track in &self.tracks {
-                    track.note_off(note as u8);
-                }
+    /// Sends the note-offs for `released` to the tracks each note went to.
+    fn send_offs(released: Vec<Released>) {
+        for note in released {
+            let source = LiveSource {
+                device: note.device,
+                channel: note.channel,
+                record_lane: None,
+            };
+            for track in &note.handles {
+                track.note_off_from(source, note.note);
             }
+        }
+    }
+
+    /// Ends every held note, on the tracks it went to.
+    fn release_held(&mut self) {
+        Self::send_offs(self.held.release_all());
+    }
+
+    /// Ends every note `device` holds, and nobody else's.
+    fn release_device(&mut self, device: u16) {
+        Self::send_offs(self.held.release_device(device));
+    }
+}
+
+/// How fast the hotplug poll runs while idle, and while a take runs (a
+/// device that drops out mid-take must be noticed soon).
+const POLL_SECS_IDLE: f64 = 1.0;
+const POLL_SECS_RECORDING: f64 = 0.25;
+
+/// The computer keyboard's way into the held table (device 1): a note goes
+/// to the tracks it started on, whatever the focus did meanwhile.
+#[derive(Clone)]
+pub struct KeyboardNotes {
+    targets: Arc<Mutex<LiveTargets>>,
+}
+
+impl KeyboardNotes {
+    const SOURCE: LiveSource = LiveSource {
+        device: KEYBOARD_INDEX,
+        channel: 0,
+        record_lane: None,
+    };
+
+    pub fn note_on(&self, handles: &[Arc<TrackHandle>], note: u8, velocity: u8) {
+        let mut targets = self.targets.lock_ignore_poison();
+        targets.held.note_on(KEYBOARD_INDEX, 0, note, handles);
+        for track in handles {
+            track.note_on_from(Self::SOURCE, note, velocity);
+        }
+    }
+
+    pub fn note_off(&self, note: u8) {
+        let mut targets = self.targets.lock_ignore_poison();
+        for track in targets.held.note_off(KEYBOARD_INDEX, 0, note) {
+            track.note_off_from(Self::SOURCE, note);
         }
     }
 }
 
-/// Owns the live MIDI input connection and routes events to the active
-/// tracks: the focus track's MIDI destination (itself, or every
-/// instrument in a focused Group).
+/// The latest note event per device index, for the activity readouts.
+type LastEvents = Mutex<HashMap<u16, (u8, bool, Instant)>>;
+
+/// Owns one live MIDI input connection per enabled device and routes
+/// events to the active tracks: the focus track's MIDI destination (itself,
+/// or every instrument in a focused Group).
 pub struct MidiManager {
     targets: Arc<Mutex<LiveTargets>>,
-    connection: Option<midir::MidiInputConnection<()>>,
-    connected_port_name: Option<String>,
-    /// The latest note event, for the top bar's activity readout.
-    last_event: Arc<Mutex<Option<(u8, bool)>>>,
+    /// Open connections by device index.
+    connections: HashMap<u16, midir::MidiInputConnection<()>>,
+    devices: DeviceRegistry,
+    /// Why a device did not connect, by index.
+    connect_errors: HashMap<u16, String>,
+    last_events: Arc<LastEvents>,
     /// Lets the MIDI callback thread request a repaint.
     ctx: egui::Context,
     /// Port names seen on the last hotplug poll (`None` before the first).
     last_seen_ports: Option<Vec<String>>,
-    /// Connection history, oldest first; losing the current device falls
-    /// back to the most recent still-present entry.
-    connect_stack: Vec<String>,
-    /// Throttles `available_ports()` calls for hotplug polling.
+    /// Throttles `input_port_names()` calls for hotplug polling.
     last_poll_time: f64,
+    keyboard: KeyboardNotes,
 }
 
 impl MidiManager {
     pub fn new(ctx: egui::Context) -> Self {
+        let targets = Arc::new(Mutex::new(LiveTargets::default()));
         Self {
-            targets: Arc::new(Mutex::new(LiveTargets::default())),
-            connection: None,
-            connected_port_name: None,
-            last_event: Arc::new(Mutex::new(None)),
+            keyboard: KeyboardNotes {
+                targets: targets.clone(),
+            },
+            targets,
+            connections: HashMap::new(),
+            devices: DeviceRegistry::from_settings(&crate::settings::load_midi_devices()),
+            connect_errors: HashMap::new(),
+            last_events: Arc::new(Mutex::new(HashMap::new())),
             ctx,
             last_seen_ports: None,
-            connect_stack: Vec::new(),
             last_poll_time: 0.0,
         }
     }
@@ -75,122 +130,112 @@ impl MidiManager {
         set_targets(&self.targets, tracks);
     }
 
-    /// Test hook: `message` as if a connected device sent it.
-    #[cfg(test)]
-    pub(crate) fn receive_for_test(&self, message: &[u8]) {
-        handle_midi_message(message, &self.targets, &self.last_event, &self.ctx);
+    pub fn keyboard(&self) -> &KeyboardNotes {
+        &self.keyboard
     }
 
-    /// Ends every note a device still holds, e.g. one unplugged mid-chord,
-    /// or at the top bar's Stop.
+    /// Test hook: `message` as if device `device` sent it.
+    #[cfg(test)]
+    pub(crate) fn receive_from_for_test(&self, device: u16, message: &[u8]) {
+        handle_midi_message(device, message, &self.targets, &self.last_events, &self.ctx);
+    }
+
+    /// Test hook: `message` as if a hardware device (index 2) sent it.
+    #[cfg(test)]
+    pub(crate) fn receive_for_test(&self, message: &[u8]) {
+        self.receive_from_for_test(2, message);
+    }
+
+    /// Ends every note a device still holds, at the top bar's Stop.
     pub(crate) fn release_held_notes(&self) {
         self.targets.lock_ignore_poison().release_held();
     }
 
-    pub fn connected_port_name(&self) -> Option<&str> {
-        self.connected_port_name.as_deref()
+    pub(crate) fn devices(&self) -> &DeviceRegistry {
+        &self.devices
     }
 
-    /// Connects if nothing is connected yet: `preferred` (last session's
-    /// device) if present, else the first port that isn't a virtual
-    /// loopback.
-    pub fn auto_connect(&mut self, preferred: Option<&str>) {
-        if self.connected_port_name.is_some() {
-            return;
-        }
-        let ports = self.available_ports();
-        let best = preferred
-            .filter(|p| ports.iter().any(|port| port == p))
-            .map(str::to_string)
-            .or_else(|| {
-                ports
-                    .iter()
-                    .find(|p| !p.to_lowercase().contains("through"))
-                    .cloned()
-            })
-            .or_else(|| ports.first().cloned());
-        if let Some(name) = best {
-            let _ = self.select_port(&name);
-        }
+    pub(crate) fn connect_error(&self, index: u16) -> Option<&str> {
+        self.connect_errors.get(&index).map(String::as_str)
     }
 
-    /// Connects to `port_name`, records it in the history and persists it
-    /// as the last-selected device.
-    pub fn select_port(&mut self, port_name: &str) -> Result<(), String> {
-        self.connect(port_name)?;
-        if self.connect_stack.last().map(String::as_str) != Some(port_name) {
-            self.connect_stack.push(port_name.to_string());
-        }
-        let _ = crate::settings::save_last_midi_port(port_name);
-        Ok(())
-    }
-
-    /// Once a frame, throttled: a newly appeared port is auto-selected;
-    /// losing the current one falls back per `connect_stack`.
-    pub fn poll_hotplug(&mut self, now: f64) {
-        const POLL_INTERVAL_SECS: f64 = 1.0;
-        if now - self.last_poll_time < POLL_INTERVAL_SECS {
+    /// Once a frame, throttled: connects every enabled device that is
+    /// present, drops the ones that vanished (ending their held notes), and
+    /// remembers what it saw. `fast` while a take runs.
+    pub fn poll_hotplug(&mut self, now: f64, fast: bool) {
+        let interval = if fast {
+            POLL_SECS_RECORDING
+        } else {
+            POLL_SECS_IDLE
+        };
+        if now - self.last_poll_time < interval {
             return;
         }
         // Schedule the next poll explicitly; egui doesn't redraw on its own
         // while idle.
         self.ctx
-            .request_repaint_after(std::time::Duration::from_secs_f64(POLL_INTERVAL_SECS));
+            .request_repaint_after(std::time::Duration::from_secs_f64(interval));
         self.last_poll_time = now;
-        let current = self.available_ports();
-
-        if let Some(previous) = &self.last_seen_ports {
-            if let Some(newest) = current.iter().find(|p| !previous.contains(p)) {
-                let _ = self.select_port(newest);
-            }
-            let current_vanished = self
-                .connected_port_name
-                .as_deref()
-                .is_some_and(|c| !current.contains(&c.to_string()));
-            if current_vanished {
-                self.fall_back_from_disconnect(&current);
-            }
-        }
-
-        self.last_seen_ports = Some(current);
-    }
-
-    /// The current port vanished: pop the history to the most recent
-    /// still-present entry.
-    fn fall_back_from_disconnect(&mut self, current_ports: &[String]) {
-        self.connection = None;
-        self.release_held_notes();
-        self.connected_port_name = None;
-        if let Some(candidate) = pop_to_available(&mut self.connect_stack, current_ports) {
-            let _ = self.connect(&candidate);
+        if self.sync_ports(&devices::SystemPorts, unix_now()) {
+            self.persist();
         }
     }
 
-    /// The latest note event as text ("C5 ↓"), using the note names of
-    /// the first instrument live input reaches (the focus track's MIDI
-    /// destination, `SlimphonicApp::live_input_targets`), if it has them.
-    pub fn last_event_text(&self) -> Option<String> {
-        self.last_event.lock_ignore_poison().map(|(note, is_on)| {
-            let overrides = self
-                .targets
-                .lock_ignore_poison()
-                .tracks
-                .first()
-                .map(|t| t.note_names_cached())
-                .unwrap_or_default();
-            let label = crate::midi_clip::note_name_override(note, &overrides)
-                .map(str::to_string)
-                .unwrap_or_else(|| crate::midi_clip::note_name(note));
-            format!("{label} {}", if is_on { "↓" } else { "↑" })
-        })
+    /// Applies the current ports; true when the registry changed and wants
+    /// saving.
+    fn sync_ports(&mut self, source: &dyn PortSource, unix: u64) -> bool {
+        let ports = source.input_port_names();
+        let first = self.last_seen_ports.is_none();
+        let (added, removed) =
+            devices::hotplug_diff(self.last_seen_ports.as_deref().unwrap_or(&[]), &ports);
+        self.last_seen_ports = Some(ports.clone());
+        if !first && added.is_empty() && removed.is_empty() {
+            return false;
+        }
+        let (came, went) = self.devices.observe_ports(&ports);
+        for index in &went {
+            self.devices.mark_seen(*index, unix);
+            self.drop_connection(*index);
+        }
+        for index in &came {
+            self.devices.mark_seen(*index, unix);
+        }
+        let wanted: Vec<u16> = self
+            .devices
+            .entries()
+            .iter()
+            .filter(|e| e.present && e.enabled && e.index != KEYBOARD_INDEX)
+            .map(|e| e.index)
+            .filter(|i| !self.connections.contains_key(i))
+            .collect();
+        for index in wanted {
+            self.connect_device(index);
+        }
+        first || !came.is_empty() || !went.is_empty()
     }
 
-    /// Every available input port name (see `input_port_names`).
-    pub fn available_ports(&self) -> Vec<String> {
-        input_port_names()
+    /// Closes `index`'s connection and ends its held notes on the tracks
+    /// they went to; nobody else's notes are touched.
+    fn drop_connection(&mut self, index: u16) {
+        self.connections.remove(&index);
+        self.targets.lock_ignore_poison().release_device(index);
     }
 
-    pub fn connect(&mut self, port_name: &str) -> Result<(), String> {
+    fn connect_device(&mut self, index: u16) {
+        let Some(port_name) = self.devices.entry(index).and_then(|e| e.port_name.clone()) else {
+            return;
+        };
+        match self.connect(index, &port_name) {
+            Ok(()) => {
+                self.connect_errors.remove(&index);
+            }
+            Err(e) => {
+                self.connect_errors.insert(index, e);
+            }
+        }
+    }
+
+    fn connect(&mut self, index: u16, port_name: &str) -> Result<(), String> {
         let input =
             midir::MidiInput::new(&own_client_name("keys in")).map_err(|e| e.to_string())?;
         let ports = input.ports();
@@ -201,24 +246,96 @@ impl MidiManager {
             .clone();
 
         let targets = self.targets.clone();
-        let last_event = self.last_event.clone();
+        let last_events = self.last_events.clone();
         let ctx = self.ctx.clone();
         let connection = input
             .connect(
                 &port,
                 "slimphonic-input",
-                move |_stamp, message, _| handle_midi_message(message, &targets, &last_event, &ctx),
+                move |_stamp, message, _| {
+                    handle_midi_message(index, message, &targets, &last_events, &ctx)
+                },
                 (),
             )
             .map_err(|e| e.to_string())?;
-
-        // The replaced connection is closed by now; whatever it still held
-        // would never get its note-off.
-        drop(self.connection.replace(connection));
-        self.release_held_notes();
-        self.connected_port_name = Some(port_name.to_string());
+        self.connections.insert(index, connection);
         Ok(())
     }
+
+    /// The device list's checkbox: connects or disconnects at once, and
+    /// remembers the choice.
+    pub fn set_enabled(&mut self, index: u16, enabled: bool) {
+        let Some(entry) = self.devices.entry_mut(index) else {
+            return;
+        };
+        entry.enabled = enabled;
+        let present = entry.present;
+        if !enabled {
+            self.connect_errors.remove(&index);
+            self.drop_connection(index);
+        } else if present && !self.connections.contains_key(&index) {
+            self.connect_device(index);
+        }
+        self.persist();
+    }
+
+    fn persist(&self) {
+        let _ = crate::settings::save_midi_devices(&self.devices.to_settings());
+    }
+
+    /// Every device that has played a note, the most recent first, as
+    /// `(index, short label, "C5 ↓")`. Note names are the first
+    /// instrument live input reaches (the focus track's MIDI destination,
+    /// `SlimphonicApp::live_input_targets`), if it has them.
+    pub fn device_activity(&self) -> Vec<(u16, String, String)> {
+        let events = self.last_events.lock_ignore_poison().clone();
+        let overrides = self
+            .targets
+            .lock_ignore_poison()
+            .tracks
+            .first()
+            .map(|t| t.note_names_cached())
+            .unwrap_or_default();
+        activity_order(&events)
+            .into_iter()
+            .map(|(index, note, is_on)| {
+                let label = crate::midi_clip::note_name_override(note, &overrides)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| crate::midi_clip::note_name(note));
+                let text = format!("{label} {}", if is_on { "↓" } else { "↑" });
+                let device = self
+                    .devices
+                    .entry(index)
+                    .map(|e| e.id.short_label().to_string())
+                    .unwrap_or_default();
+                (index, device, text)
+            })
+            .collect()
+    }
+
+    /// The most recent device's readout ("Port-0 C5 ↓").
+    pub fn last_event_text(&self) -> Option<String> {
+        self.device_activity()
+            .into_iter()
+            .next()
+            .map(|(_, device, text)| format!("{device} {text}").trim_start().to_string())
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// `(device, note, is_on)` for each device's latest event, newest first.
+fn activity_order(events: &HashMap<u16, (u8, bool, Instant)>) -> Vec<(u16, u8, bool)> {
+    let mut all: Vec<_> = events.iter().collect();
+    all.sort_by(|a, b| b.1 .2.cmp(&a.1 .2).then(a.0.cmp(b.0)));
+    all.into_iter()
+        .map(|(device, (note, is_on, _))| (*device, *note, *is_on))
+        .collect()
 }
 
 /// The ALSA client name for one of this process's own MIDI connections.
@@ -266,20 +383,9 @@ fn without_own_ports(own_prefix: &str, names: impl Iterator<Item = String>) -> V
     names.filter(|n| !n.starts_with(own_prefix)).collect()
 }
 
-/// Pops `stack` to the first entry still in `current_ports`. A free
-/// function so it's testable without a MIDI backend.
-fn pop_to_available(stack: &mut Vec<String>, current_ports: &[String]) -> Option<String> {
-    while let Some(candidate) = stack.pop() {
-        if current_ports.contains(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
 /// Swaps in new live-input tracks. When they differ, the tracks about to
-/// stop being the target own whatever notes are still held, so they get
-/// their note-offs first; the same tracks again is a no-op.
+/// stop being the target still hold the notes they started, so those end
+/// first (on the tracks they went to); the same tracks again is a no-op.
 fn set_targets(targets: &Mutex<LiveTargets>, tracks: Vec<Arc<TrackHandle>>) {
     let mut guard = targets.lock_ignore_poison();
     let same = guard.tracks.len() == tracks.len()
@@ -319,26 +425,33 @@ fn parse_message(message: &[u8]) -> Option<ParsedMidi> {
     })
 }
 
-/// Where `msg` goes, each destination with the source tag its events carry.
-/// Today every current target hears everything and nothing is recordable
-/// (`LiveSource::NONE`); this is the one place a per-device or per-channel
-/// destination is decided.
+/// Where `msg` from `device` goes, each destination with the source tag its
+/// events carry. Today every current target hears everything; this is the
+/// one place a per-device or per-channel destination is decided.
 fn route<'a>(
     targets: &'a LiveTargets,
-    _msg: &ParsedMidi,
-) -> impl Iterator<Item = (Arc<TrackHandle>, crate::live_events::LiveSource)> + 'a {
+    device: u16,
+    msg: &ParsedMidi,
+) -> impl Iterator<Item = (Arc<TrackHandle>, LiveSource)> + 'a {
+    let source = LiveSource {
+        device,
+        channel: msg.channel,
+        record_lane: None,
+    };
     targets
         .tracks
         .iter()
-        .map(|track| (track.clone(), crate::live_events::LiveSource::NONE))
+        .map(move |track| (track.clone(), source))
 }
 
-/// Parses a raw message and forwards note on/off, pitch bend and CC to
-/// every active track. Note-on with velocity 0 is a note-off.
+/// Parses a raw message from `device` and forwards note on/off, pitch bend
+/// and CC to every active track. Note-on with velocity 0 is a note-off, and
+/// a note-off goes to the tracks its note-on went to.
 fn handle_midi_message(
+    device: u16,
     message: &[u8],
     targets: &Mutex<LiveTargets>,
-    last_event: &Mutex<Option<(u8, bool)>>,
+    last_events: &LastEvents,
     ctx: &egui::Context,
 ) {
     let Some(msg) = parse_message(message) else {
@@ -346,33 +459,52 @@ fn handle_midi_message(
     };
     let ParsedMidi {
         status,
+        channel,
         data1: note,
         data2: velocity,
-        ..
     } = msg;
 
     if status == 0x90 || status == 0x80 {
         let is_on = status == 0x90 && velocity > 0;
-        *last_event.lock_ignore_poison() = Some((note, is_on));
+        last_events
+            .lock_ignore_poison()
+            .insert(device, (note, is_on, Instant::now()));
         ctx.request_repaint();
     }
 
     let mut targets = targets.lock_ignore_poison();
-    if status == 0x90 || status == 0x80 {
-        if let Some(held) = targets.held.get_mut(note as usize) {
-            *held = status == 0x90 && velocity > 0;
+    let source = LiveSource {
+        device,
+        channel,
+        record_lane: None,
+    };
+    match status {
+        0x90 if velocity > 0 => {
+            let routed: Vec<_> = route(&targets, device, &msg).collect();
+            let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
+            targets.held.note_on(device, channel, note, &handles);
+            for (track, source) in routed {
+                track.note_on_from(source, note, velocity);
+            }
         }
-    }
-    for (track, source) in route(&targets, &msg) {
-        match status {
-            0x90 if velocity > 0 => track.note_on_from(source, note, velocity),
-            0x80 | 0x90 => track.note_off_from(source, note),
-            // Pitch bend: LSB then MSB into the 14-bit range.
-            0xE0 => track.pitch_bend_from(source, ((velocity as u16) << 7) | note as u16),
-            // Hardware CC, forwarded raw.
-            0xB0 => track.control_change_from(source, note, velocity),
-            _ => {}
+        0x80 | 0x90 => {
+            for track in targets.held.note_off(device, channel, note) {
+                track.note_off_from(source, note);
+            }
         }
+        // Pitch bend: LSB then MSB into the 14-bit range.
+        0xE0 => {
+            for (track, source) in route(&targets, device, &msg) {
+                track.pitch_bend_from(source, ((velocity as u16) << 7) | note as u16);
+            }
+        }
+        // Hardware CC, forwarded raw.
+        0xB0 => {
+            for (track, source) in route(&targets, device, &msg) {
+                track.control_change_from(source, note, velocity);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -390,6 +522,9 @@ mod tests {
             ..LiveTargets::default()
         }
     }
+
+    /// The device index the single-device tests send from.
+    const PAD: u16 = 2;
 
     /// Records every note-off.
     struct NoteOffRecordingInstrument {
@@ -430,13 +565,23 @@ mod tests {
         offs.lock_ignore_poison().clone()
     }
 
+    fn send_from(device: u16, targets: &Mutex<LiveTargets>, message: &[u8]) {
+        let last_events = Mutex::new(HashMap::new());
+        handle_midi_message(
+            device,
+            message,
+            targets,
+            &last_events,
+            &egui::Context::default(),
+        );
+    }
+
     fn send(targets: &Mutex<LiveTargets>, message: &[u8]) {
-        let last_event = Mutex::new(None);
-        handle_midi_message(message, targets, &last_event, &egui::Context::default());
+        send_from(PAD, targets, message);
     }
 
     #[test]
-    fn route_yields_every_target_with_no_source() {
+    fn route_yields_every_target_tagged_with_device_and_channel() {
         let (a, _) = recording_track();
         let (b, _) = recording_track();
         let targets = targets_of(vec![a.clone(), b.clone()]);
@@ -450,17 +595,21 @@ mod tests {
                 data2: 100
             }
         );
-        let routed: Vec<_> = route(&targets, &msg).collect();
+        let routed: Vec<_> = route(&targets, 5, &msg).collect();
         assert_eq!(routed.len(), 2);
         assert!(Arc::ptr_eq(&routed[0].0, &a) && Arc::ptr_eq(&routed[1].0, &b));
-        assert!(routed
-            .iter()
-            .all(|(_, source)| *source == crate::live_events::LiveSource::NONE));
+        let expected = LiveSource {
+            device: 5,
+            channel: 3,
+            record_lane: None,
+        };
+        assert!(routed.iter().all(|(_, source)| *source == expected));
         assert_eq!(parse_message(&[0x90, 60]), None, "too short");
     }
 
     /// A key held across a retarget is released on the track that started
-    /// it, and its later note-off goes to the new target only.
+    /// it; a retarget that bypasses `set_targets` still sends the
+    /// note-off to that track, not to the new target.
     #[test]
     fn a_held_note_is_released_on_the_old_track_when_the_target_changes() {
         let ((a, offs_a), (b, offs_b)) = (recording_track(), recording_track());
@@ -469,10 +618,21 @@ mod tests {
         set_targets(&targets, vec![b.clone()]);
         assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
         assert!(offs_after_render(&b, &offs_b).is_empty());
+        send(&targets, &[0x80, 60, 0]);
+        assert_eq!(offs_after_render(&a, &offs_a), vec![60], "once only");
+        assert!(offs_after_render(&b, &offs_b).is_empty());
+    }
 
+    #[test]
+    fn note_off_goes_where_the_note_on_went() {
+        let ((a, offs_a), (b, offs_b)) = (recording_track(), recording_track());
+        let targets = Mutex::new(targets_of(vec![a.clone()]));
+        send(&targets, &[0x90, 60, 100]);
+        targets.lock_ignore_poison().tracks = vec![b.clone()];
         send(&targets, &[0x80, 60, 0]);
         assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
-        assert_eq!(offs_after_render(&b, &offs_b), vec![60]);
+        assert!(offs_after_render(&b, &offs_b).is_empty());
+        assert!(targets.lock_ignore_poison().held.is_empty());
     }
 
     /// Every instrument of a focused Group is released on a switch.
@@ -557,14 +717,14 @@ mod tests {
             bends: bends.clone(),
         })));
         let active_tracks = Mutex::new(targets_of(vec![track]));
-        let last_event = Mutex::new(None);
+        let last_events = Mutex::new(HashMap::new());
         let ctx = egui::Context::default();
 
         // Status 0xE0 (channel 0), LSB 0x00, MSB 0x40 -> (0x40 << 7) | 0x00 = 8192, dead center.
-        handle_midi_message(&[0xE0, 0x00, 0x40], &active_tracks, &last_event, &ctx);
+        handle_midi_message(PAD, &[0xE0, 0x00, 0x40], &active_tracks, &last_events, &ctx);
         // A different channel (0xE3) should still be recognized — this
         // host doesn't filter by MIDI channel for any message kind.
-        handle_midi_message(&[0xE3, 0x7F, 0x7F], &active_tracks, &last_event, &ctx);
+        handle_midi_message(PAD, &[0xE3, 0x7F, 0x7F], &active_tracks, &last_events, &ctx);
 
         // Live events are queued for the audio thread, not applied
         // synchronously — a render drains them.
@@ -587,11 +747,12 @@ mod tests {
         };
         let ((a, bends_a), (b, bends_b)) = (make(), make());
         let active_tracks = Mutex::new(targets_of(vec![a.clone(), b.clone()]));
-        let last_event = Mutex::new(None);
+        let last_events = Mutex::new(HashMap::new());
         handle_midi_message(
+            PAD,
             &[0xE0, 0x00, 0x40],
             &active_tracks,
-            &last_event,
+            &last_events,
             &egui::Context::default(),
         );
         for (track, bends) in [(a, bends_a), (b, bends_b)] {
@@ -623,48 +784,102 @@ mod tests {
         assert!(own_client_name("clock out").starts_with(&own));
     }
 
-    #[test]
-    fn falls_back_to_the_immediately_previous_entry() {
-        let mut stack = s(&["Keyboard A", "Keyboard B"]);
-        // B (the connected device) vanished; A is still present.
-        let current = s(&["Keyboard A"]);
-        assert_eq!(
-            pop_to_available(&mut stack, &current),
-            Some("Keyboard A".to_string())
-        );
-        assert!(stack.is_empty());
+    fn captured(track: &TrackHandle) -> Vec<(crate::live_events::LiveEvent, LiveSource)> {
+        std::iter::from_fn(|| track.pop_live_event_timed())
+            .map(|(event, _, source)| (event, source))
+            .collect()
     }
 
     #[test]
-    fn skips_past_stale_entries_that_are_also_gone() {
-        // B and C vanished at once: fall back to A.
-        let mut stack = s(&["A", "B", "C"]);
-        let current = s(&["A"]);
-        assert_eq!(
-            pop_to_available(&mut stack, &current),
-            Some("A".to_string())
-        );
-        assert!(stack.is_empty());
+    fn events_carry_device_index_and_channel() {
+        let (track, offs) = recording_track();
+        let targets = Mutex::new(targets_of(vec![track.clone()]));
+        send_from(7, &targets, &[0x92, 60, 100]);
+        send_from(7, &targets, &[0x82, 60, 0]);
+        let sources = captured(&track);
+        let expected = LiveSource {
+            device: 7,
+            channel: 2,
+            record_lane: None,
+        };
+        assert_eq!(sources.len(), 2);
+        assert!(sources.iter().all(|(_, source)| *source == expected));
+        // The instrument still hears the release once the callback drains.
+        send_from(7, &targets, &[0x92, 61, 100]);
+        send_from(7, &targets, &[0x82, 61, 0]);
+        assert_eq!(offs_after_render(&track, &offs), vec![61]);
     }
 
     #[test]
-    fn empty_when_nothing_in_history_is_still_available() {
-        let mut stack = s(&["A", "B"]);
-        let current: Vec<String> = Vec::new();
-        assert_eq!(pop_to_available(&mut stack, &current), None);
-        assert!(stack.is_empty());
+    fn computer_keyboard_is_device_one() {
+        let ((a, _), (b, _)) = (recording_track(), recording_track());
+        let manager = MidiManager::new(egui::Context::default());
+        manager
+            .keyboard()
+            .note_on(std::slice::from_ref(&a), 64, 100);
+        // The focus moved before the key came up: the note ends where it went.
+        manager.set_active_tracks(vec![b.clone()]);
+        manager.keyboard().note_off(64);
+        let events = captured(&a);
+        assert_eq!(events.len(), 2);
+        assert!(events
+            .iter()
+            .all(|(_, source)| source.device == KEYBOARD_INDEX && source.channel == 0));
+        assert!(captured(&b).is_empty(), "the release followed the note");
     }
 
     #[test]
-    fn duplicate_non_consecutive_history_entries_dont_confuse_it() {
-        // A, B, A selected in turn; B vanishes: the top A wins.
-        let mut stack = s(&["A", "B", "A"]);
-        let current = s(&["A"]);
+    fn vanished_device_releases_exactly_its_notes_to_their_tracks() {
+        crate::settings::with_temp_config_home(|| {
+            let ((a, offs_a), (b, offs_b)) = (recording_track(), recording_track());
+            let mut manager = MidiManager::new(egui::Context::default());
+            let both = s(&["Pad:Pad MIDI 1 20:0", "Keys:Keys MIDI 1 21:0"]);
+            manager.sync_ports(&both, 100);
+            let (pad, keys) = (2, 3);
+            assert_eq!(
+                manager.devices().entry(keys).unwrap().id.as_str(),
+                "Keys:Keys MIDI 1"
+            );
+
+            manager.set_active_tracks(vec![a.clone()]);
+            manager.receive_from_for_test(pad, &[0x90, 36, 100]);
+            manager.set_active_tracks(vec![b.clone()]);
+            manager.receive_from_for_test(keys, &[0x90, 60, 100]);
+
+            manager.sync_ports(&s(&["Keys:Keys MIDI 1 21:0"]), 200);
+            assert!(!manager.devices().entry(pad).unwrap().present);
+            assert_eq!(manager.devices().entry(pad).unwrap().last_seen_unix, 200);
+            assert_eq!(offs_after_render(&a, &offs_a), vec![36]);
+            assert!(
+                offs_after_render(&b, &offs_b).is_empty(),
+                "the other device's note stays"
+            );
+
+            manager.receive_from_for_test(keys, &[0x80, 60, 0]);
+            assert_eq!(offs_after_render(&b, &offs_b), vec![60]);
+        });
+    }
+
+    #[test]
+    fn activity_readout_most_recent_first() {
+        let now = Instant::now();
+        let events: HashMap<u16, (u8, bool, Instant)> = [
+            (2, (60, true, now)),
+            (3, (62, false, now + std::time::Duration::from_millis(5))),
+            (4, (64, true, now + std::time::Duration::from_millis(2))),
+        ]
+        .into();
         assert_eq!(
-            pop_to_available(&mut stack, &current),
-            Some("A".to_string())
+            activity_order(&events),
+            vec![(3, 62, false), (4, 64, true), (2, 60, true)]
         );
-        // Only the top entry was popped.
-        assert_eq!(stack, s(&["A", "B"]));
+
+        let manager = MidiManager::new(egui::Context::default());
+        let track = TrackHandle::new(1);
+        manager.set_active_tracks(vec![track]);
+        assert_eq!(manager.last_event_text(), None);
+        manager.receive_from_for_test(2, &[0x90, 60, 100]);
+        let text = manager.last_event_text().unwrap();
+        assert!(text.ends_with("↓"), "{text}");
     }
 }

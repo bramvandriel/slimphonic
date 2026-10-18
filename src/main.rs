@@ -1323,6 +1323,8 @@ struct SlimphonicApp {
     /// here rather than through egui's single global popup slot, which
     /// the nested combo boxes evict.
     audio_settings_popup_open: bool,
+    /// The MIDI device list popup (`dialog_popup_with`).
+    midi_devices_popup_open: bool,
     /// Ballistics for the top bar's CPU light.
     cpu_load_peak_hold: metering::PeakHold,
     /// Each plugin's CPU load averaged over the last second for the CPU
@@ -1355,8 +1357,6 @@ struct SlimphonicApp {
     waveform_overview_worker: waveform_overview::WaveformOverviewWorker,
     /// A directory browser for importing `.mid` files.
     midi_browser: ui::FileBrowser,
-    /// The MIDI port from settings, read once at startup.
-    preferred_midi_port: Option<String>,
     /// External sync (MIDI clock in or out), from the BPM field's
     /// right-click menu; see `midi_sync.rs`/`app_midi_sync.rs`.
     midi_sync: midi_sync::MidiSync,
@@ -1368,15 +1368,8 @@ impl SlimphonicApp {
         audio: Option<audio::AudioEngine>,
         audio_error: Option<String>,
     ) -> Self {
-        let preferred_midi_port = settings::load_last_midi_port();
         let preferred_keyboard_root_scale = settings::load_computer_keyboard_root_scale();
-        #[cfg_attr(test, allow(unused_mut))]
-        let mut midi = midi::MidiManager::new(ctx);
-        // Skipped in tests: dozens of tests construct an app, and
-        // auto-connecting a real MIDI port persisted it as "last used" into
-        // the user's settings.
-        #[cfg(not(test))]
-        midi.auto_connect(preferred_midi_port.as_deref());
+        let midi = midi::MidiManager::new(ctx);
         // Tests keep the default sizes, whatever the user's settings say.
         let mut settings_warnings = load_safety::LoadWarnings::default();
         let track_layout_config = if cfg!(test) {
@@ -1536,6 +1529,7 @@ impl SlimphonicApp {
             editor_opened_this_frame: false,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             audio_settings_popup_open: false,
+            midi_devices_popup_open: false,
             cpu_load_peak_hold: metering::PeakHold::new(
                 metering::CPU_LOAD_HOLD_SECONDS,
                 metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND,
@@ -1554,7 +1548,6 @@ impl SlimphonicApp {
             preview_decoder: sample_preview::PreviewDecoder::new(),
             waveform_overview_worker: waveform_overview::WaveformOverviewWorker::new(),
             midi_browser: ui::FileBrowser::new(),
-            preferred_midi_port,
             // Tests stay off the user's real MIDI ports.
             midi_sync: midi_sync::MidiSync::new(if cfg!(test) {
                 Default::default()
@@ -1585,9 +1578,9 @@ impl SlimphonicApp {
     /// cut off a real MIDI keyboard's or a playing clip's own notes on
     /// that track. Called when the toggle switches off, the selected
     /// track changes mid-hold, or the main window loses keyboard focus.
-    fn release_all_held_keyboard_notes(&mut self, tracks: &[Arc<audio::TrackHandle>]) {
+    fn release_all_held_keyboard_notes(&mut self) {
         for note in self.keyboard_held_notes.release_all() {
-            tracks.iter().for_each(|t| t.note_off(note));
+            self.midi.keyboard().note_off(note);
         }
     }
 }
@@ -1721,7 +1714,10 @@ impl eframe::App for SlimphonicApp {
         self.poll_preview_decodes();
         self.waveform_overview_worker.set_context(ctx);
         self.poll_waveform_overviews();
-        self.midi.poll_hotplug(self.ui_time);
+        self.midi.poll_hotplug(
+            self.ui_time,
+            self.midi_take_running() || self.take_running(),
+        );
         self.poll_midi_sync(ctx);
         self.poll_input_sources();
         self.poll_pending_input_connects();
@@ -1890,8 +1886,7 @@ impl eframe::App for SlimphonicApp {
             // The tracks about to stop being the target -- not the new
             // ones -- own whatever notes are still held, so switching
             // tracks mid-hold never strands a note.
-            let old = std::mem::take(&mut self.keyboard_target_tracks);
-            self.release_all_held_keyboard_notes(&old);
+            self.release_all_held_keyboard_notes();
         }
         self.keyboard_target_tracks = keyboard_target.clone();
         let keyboard_eligible =
@@ -1903,8 +1898,7 @@ impl eframe::App for SlimphonicApp {
             // roll, taking it instead) -- any of which could otherwise
             // strand a note whose key-release event this handler will
             // never see.
-            let tracks = self.keyboard_target_tracks.clone();
-            self.release_all_held_keyboard_notes(&tracks);
+            self.release_all_held_keyboard_notes();
         } else if !keyboard_target.is_empty() {
             let tracks = keyboard_target;
             let now = ctx.input(|i| i.time);
@@ -1930,7 +1924,7 @@ impl eframe::App for SlimphonicApp {
                             self.keyboard_scale,
                         );
                         if let Some(note) = self.keyboard_held_notes.press(*key, note) {
-                            tracks.iter().for_each(|t| t.note_on(note, 100));
+                            self.midi.keyboard().note_on(&tracks, note, 100);
                         }
                     } else if !*pressed {
                         self.keyboard_held_notes.release(*key, now);
@@ -1938,7 +1932,7 @@ impl eframe::App for SlimphonicApp {
                 }
             });
             for note in self.keyboard_held_notes.due_offs(now) {
-                tracks.iter().for_each(|t| t.note_off(note));
+                self.midi.keyboard().note_off(note);
             }
             if self.keyboard_held_notes.has_pending_release() {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(
