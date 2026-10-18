@@ -266,6 +266,16 @@ follows only the host's scale, so plain JUCE plugins (RipplerX) want Auto;
 Surge XT adds its own first-run auto zoom on top of ours, so it opens too
 big at 1.5 on Auto: 100 % is the choice for it.
 
+## Keys in a native GUI
+
+A docked GUI's companion window grabs keys from it over X11 (`embedded_gui::KeyGrab`):
+Ctrl+Space always (the transport); bare Space and, while the computer keyboard plays notes,
+the letters and digits only while the instrument wrapper's "⌨ DAW" toggle is on, remembered
+per plugin (`PluginPrefs::keys_to_daw`, `plugin_keys_to_plugin` in the settings file, never
+the project); an effect's wrapper grabs Space and Ctrl+Space, never letters. A grabbed key is
+offered to the plugin first (`NativeGui::key_event`: VST3 `onKeyDown`/`onKeyUp`, CLAP has
+no key API) and the DAW acts only on a press the plugin did not consume (`KeyRouter`).
+
 ## The hosting abstractions and modules
 
 **The rest of `src/`** not named above: `effects.rs` (the `Effect`
@@ -295,9 +305,10 @@ summing in travel), never the raw value.
   `WebCatalog::prefs` holds: visibility,
   `hidden_by`/`partition_hidden`/`set_hidden`, and
   `category_of`/`set_category`, and the native-GUI scale
-  `gui_scale`/`set_gui_scale` (see "Native GUI scale"), all saved through one
+  `gui_scale`/`set_gui_scale` (see "Native GUI scale"), and the wrapper's
+  keys toggle `keys_to_daw`/`set_keys_to_daw`, all saved through one
   `settings::save_plugin_prefs` (`hidden_plugins`, `unhidden_plugins`,
-  `plugin_categories`, `plugin_gui_scales`); every map is looked up by the plugin's own key, then
+  `plugin_categories`, `plugin_gui_scales`, `plugin_keys_to_plugin`); every map is looked up by the plugin's own key, then
   its `FormatAliases` alias, so a setting on a VST3 row holds once its CLAP is
   listed)
 - `plugin_category.rs` (`PluginCategory`, the Instruments tab's ten groups;

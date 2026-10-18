@@ -755,15 +755,8 @@ struct Track {
     /// `SlimphonicApp::destroy_long_hidden_editors` tears it down after
     /// `GUI_DESTROY_AFTER_HIDDEN_SECS` with the window closed.
     gui_hidden_since: Option<f64>,
-    /// While the plugin's own native GUI has X11 focus, do plain
-    /// alphanumeric keystrokes reach the DAW (computer-keyboard-as-MIDI
-    /// on this track) instead of the plugin's own GUI? Defaults on --
-    /// most plugins have no use for typed text, and a special synth
-    /// that does can flip this off. Space always reaches the DAW either
-    /// way (`embedded_gui::EmbeddedPluginGui`'s own fixed grab).
-    wrapper_keys_to_daw: bool,
     /// Physical key -> the exact note it sent while the plugin's own
-    /// native GUI had focus and `wrapper_keys_to_daw` was on -- the
+    /// native GUI had focus and its "⌨ DAW" toggle was on -- the
     /// wrapper-focused counterpart of `SlimphonicApp::keyboard_held_
     /// notes`, kept separate because it targets *this* track
     /// specifically rather than whichever track the Tracks pane has
@@ -879,7 +872,6 @@ impl Track {
             wrapper_tab: None,
             embedded_gui: None,
             gui_hidden_since: None,
-            wrapper_keys_to_daw: true,
             wrapper_keyboard_held_notes: Default::default(),
             param_undo: Default::default(),
             editor_generation: 0,
@@ -939,7 +931,6 @@ impl Track {
         let destroyed = self.embedded_gui.take().is_some();
         self.gui_hidden_since = None;
         self.wrapper_tab = None;
-        self.wrapper_keys_to_daw = true;
         self.wrapper_keyboard_held_notes = Default::default();
         self.test_note_held = false;
         self.sampler_waveform_cache = Default::default();

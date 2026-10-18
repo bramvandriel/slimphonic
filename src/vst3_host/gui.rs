@@ -677,6 +677,32 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
         self.set_view_focus(focused);
     }
 
+    /// `onKeyDown` for a press, `onKeyUp` for a release, on an attached
+    /// view only; consumed when the view answers `kResultTrue` (VSTGUI
+    /// and iPlug2 views do for a key they use; JUCE's never does).
+    fn key_event(&mut self, key: crate::embedded_gui::GrabbedKey) -> bool {
+        let Some(view) = self.editor.view else {
+            return false;
+        };
+        if !self.sizing().attached.get() {
+            return false;
+        }
+        let Some(code) = super::key_map::vst3_key(key.key, key.modifiers) else {
+            return false;
+        };
+        // SAFETY: `view` is this GUI's live, attached view, on the main
+        // thread, as every other view call.
+        unsafe {
+            let view_vtbl = &*(*(view as *const *const IPlugViewVtbl));
+            let call = if key.pressed {
+                view_vtbl.on_key_down
+            } else {
+                view_vtbl.on_key_up
+            };
+            call(view, code.character, code.virtual_code, code.modifiers) == K_RESULT_TRUE
+        }
+    }
+
     fn can_resize(&mut self) -> bool {
         self.editor.resizable
     }

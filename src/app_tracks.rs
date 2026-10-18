@@ -3507,7 +3507,7 @@ mod instrument_swap_editor_tests {
     }
 
     /// The editor's per-plugin state all starts over, whatever the old
-    /// plugin's editor had: tab choice, keys pass-through, undo, and the
+    /// plugin's editor had: tab choice, undo, and the
     /// viewport itself.
     #[test]
     fn a_swap_resets_every_piece_of_editor_state() {
@@ -3518,7 +3518,6 @@ mod instrument_swap_editor_tests {
         assert_eq!(view.effective_tab, WrapperTab::Native, "our panel");
         let track = &mut app.tracks[idx];
         track.wrapper_tab = Some(WrapperTab::Generic);
-        track.wrapper_keys_to_daw = false;
         track.test_note_held = true;
         track.loaded_sample_id = Some(7);
         track.gui_hidden_since = Some(1.0);
@@ -3528,7 +3527,6 @@ mod instrument_swap_editor_tests {
         let track = &app.tracks[idx];
         assert_eq!(track.wrapper_tab, None);
         assert_eq!(track.gui_hidden_since, None);
-        assert!(track.wrapper_keys_to_daw);
         assert!(!track.test_note_held);
         assert_eq!(track.loaded_sample_id, None);
         assert!(track.embedded_gui.is_none());

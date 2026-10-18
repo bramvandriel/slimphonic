@@ -93,6 +93,7 @@ mod effect;
 mod gui;
 mod host_objects;
 mod instrument;
+mod key_map;
 mod load;
 mod midi_map;
 mod module;

@@ -14,7 +14,7 @@ shared run loop and fd waker are described with CLAP in
 | `vst3_host.rs` | The VST3 host's root: `Vst3Effect` and `Vst3Instrument` over the COM ABI in `crates/vst3_abi`, declares the submodules. |
 | `vst3_host/bus_layout.rs` | The VST3 bus model: `BusPlan` (`negotiate`, `activate_buses`) and preallocated `BusBuffers` handed to every `process`. |
 | `vst3_host/bus_tests.rs` | Test-only: the bus model against the fake plugin with configurable buses. |
-| `vst3_host/editor_tests.rs` | Test-only: the editor view's size, display scale and focus against the fake plugin's view. |
+| `vst3_host/editor_tests.rs` | Test-only: the editor view's size, display scale, focus and keys against the fake plugin's view. |
 | `vst3_host/effect.rs` | `Vst3Effect`, the audio half of a hosted VST3 effect, and `instantiate`. |
 | `vst3_host/fake_plugin.rs` | Test-only: a VST3 plugin written in the test (combined or split, call log, failure injection), loaded via `load_from_factory`. |
 | `vst3_host/gui.rs` | `Vst3Gui`, the main-thread half: controller, view, and VST3's param adoption rule (`reconcile_with_controller`). |
@@ -22,6 +22,7 @@ shared run loop and fd waker are described with CLAP in
 | `vst3_host/host_objects.rs` | The GUI-hosting host objects: `IHostApplication`, `IMessage`, `IAttributeList`, `IComponentHandler(2)`, `IPlugFrame`, `IRunLoop`. |
 | `vst3_host/instrument.rs` | `Vst3Instrument`, the audio half of a hosted VST3 instrument, and `instantiate_instrument`. |
 | `vst3_host/lifecycle_tests.rs` | Test-only: a plugin that is not processing is never called from the audio thread, whatever refused it. |
+| `vst3_host/key_map.rs` | A key as `IPlugView::onKeyDown`/`onKeyUp` take it: character, `VirtualKeyCodes`, `KeyModifier` (`vst3_key`). |
 | `vst3_host/load.rs` | `load_vst3`: the COM bring-up that `instantiate` and `instantiate_instrument` share (`LoadedVst3`, `Vst3Parts`). |
 | `vst3_host/midi_map.rs` | `MidiMap`: the `IMidiMapping` table, and hiding the parameters it names that nobody should see (JUCE's MIDI CC proxies). |
 | `vst3_host/midi_tests.rs` | Test-only: CC and pitch bend as parameter points, note channel, release velocity, `kIsLive`, queue bounds, hidden proxies. |
@@ -40,8 +41,8 @@ shared run loop and fd waker are described with CLAP in
 
 - **VST3** (`vst3_host.rs`, split into `vst3_host/`: `scan`, `load`,
   `plugin_core`, `process_objects`, `host_objects`, `gui`, `effect`,
-  `instrument`, `bus_layout`, `restart`, `midi_map`, `param_info`, `module`,
-  `module_info`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses and latency, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, value text both ways, and an editor view (`IPlugView` with content-scale support, resizable or not, size constraints, a `resizeView` from inside `onSize`), loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
+  `instrument`, `bus_layout`, `restart`, `midi_map`, `param_info`, `key_map`, `module`,
+  `module_info`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses and latency, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, value text both ways, and an editor view (`IPlugView` with content-scale support, resizable or not, size constraints, a `resizeView` from inside `onSize`, keys consumed or not), loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
   wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
   with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
   trait line above it, the param delivery (`param_mirror.rs`) and the
@@ -152,7 +153,11 @@ shared run loop and fd waker are described with CLAP in
   `resizeView` granted on the main thread with one `onSize` and recorded for
   the wrapper, refused from inside the host's own `onSize`, and `onFocus` on a
   change of the wrapper's focus (`NativeGui::set_focus`; hidden counts as
-  unfocused); the
+  unfocused), and every key the wrapper grabbed from the view offered to an
+  attached view first (`NativeGui::key_event`: `onKeyDown` for a press,
+  `onKeyUp` for a release, mapped by `key_map.rs`, Ctrl as `kCommandKey`; a
+  press answered `kResultTrue` is the plugin's, the DAW never acts on it; JUCE
+  never consumes, VSTGUI and iPlug2 do); the
   VST3 half of `plugin_gui::NativeGui`
   — the same trait a CLAP plugin's `clap.gui` state now also
   implements, so the wrapper window/companion-window machinery above

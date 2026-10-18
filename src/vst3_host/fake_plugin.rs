@@ -225,6 +225,9 @@ pub(super) struct FakeViewConfig {
     /// A JUCE 8 editor's way: asks `resizeView` for its size when the
     /// content scale changes it and again from inside `attached`.
     pub juce_resize: bool,
+    /// `onKeyDown` answers `kResultTrue` (a VSTGUI view using the key);
+    /// otherwise `kResultFalse`, as a JUCE view always does.
+    pub consumes_keys: bool,
 }
 
 impl FakeViewConfig {
@@ -236,6 +239,7 @@ impl FakeViewConfig {
             step: 1,
             resize_from_on_size: false,
             juce_resize: false,
+            consumes_keys: false,
         }
     }
 
@@ -1323,8 +1327,35 @@ unsafe extern "C" fn view_removed(this: *mut c_void) -> TResult {
 unsafe extern "C" fn view_unused_wheel(_: *mut c_void, _: f32) -> TResult {
     K_NOT_IMPLEMENTED
 }
-unsafe extern "C" fn view_unused_key(_: *mut c_void, _: Char16, _: i16, _: i16) -> TResult {
-    K_NOT_IMPLEMENTED
+unsafe extern "C" fn view_on_key_down(
+    this: *mut c_void,
+    key: Char16,
+    code: i16,
+    modifiers: i16,
+) -> TResult {
+    let v = view_at(this, 0);
+    v.state
+        .note(&format!("view.onKeyDown({key},{code},{modifiers})"));
+    if v.config.consumes_keys {
+        K_RESULT_TRUE
+    } else {
+        K_RESULT_FALSE
+    }
+}
+unsafe extern "C" fn view_on_key_up(
+    this: *mut c_void,
+    key: Char16,
+    code: i16,
+    modifiers: i16,
+) -> TResult {
+    let v = view_at(this, 0);
+    v.state
+        .note(&format!("view.onKeyUp({key},{code},{modifiers})"));
+    if v.config.consumes_keys {
+        K_RESULT_TRUE
+    } else {
+        K_RESULT_FALSE
+    }
 }
 unsafe extern "C" fn view_get_size(this: *mut c_void, rect: *mut ViewRect) -> TResult {
     let state = &view_at(this, 0).state;
@@ -1394,8 +1425,8 @@ static VIEW_VTBL: IPlugViewVtbl = IPlugViewVtbl {
     attached: view_attached,
     removed: view_removed,
     on_wheel: view_unused_wheel,
-    on_key_down: view_unused_key,
-    on_key_up: view_unused_key,
+    on_key_down: view_on_key_down,
+    on_key_up: view_on_key_up,
     get_size: view_get_size,
     on_size: view_on_size,
     on_focus: view_on_focus,

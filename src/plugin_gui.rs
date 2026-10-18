@@ -64,6 +64,12 @@ pub(crate) trait NativeGui: Send {
     /// frame the GUI shows; VST3 tells the view on a change (`onFocus`),
     /// CLAP has no such call. `hide` counts as losing it.
     fn set_focus(&mut self, _focused: bool) {}
+    /// A key the wrapper grabbed from this GUI, offered to the plugin
+    /// before the DAW acts on it; whether the plugin consumed it. VST3
+    /// passes it to the view's `onKeyDown`/`onKeyUp`; CLAP has no key API.
+    fn key_event(&mut self, _key: crate::embedded_gui::GrabbedKey) -> bool {
+        false
+    }
     /// Services whatever this GUI needs now (the plugin's run loop:
     /// timers and ready fds, `plugin_run_loop.rs`) and returns how soon it
     /// next needs servicing, `None` if no timer is scheduled. The wrapper

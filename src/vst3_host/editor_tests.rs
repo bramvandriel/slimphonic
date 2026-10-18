@@ -3,7 +3,8 @@
 //! call log: nothing reaches it before `attached` but what creating it
 //! needs, `onSize` only for a size that changed, a `resizeView` granted
 //! with one `onSize` and never recursing, the content scale before the
-//! size is read, and `onFocus` on a change only.
+//! size is read, `onFocus` on a change only, and grabbed keys offered
+//! to `onKeyDown` first.
 
 use super::fake_plugin::{load, FakeConfig, FakeState, FakeViewConfig};
 use super::*;
@@ -295,6 +296,93 @@ fn focus_changes_reach_an_attached_view_once_each() {
             "view.destroyed",
         ]
     );
+    drop_all(&state, core, gui);
+}
+
+/// The wrapper's grabbed keys, offered to the view as the wrapper offers them.
+fn route_through_view(
+    gui: &mut Vst3Gui,
+    events: &[(eframe::egui::Key, bool)],
+) -> crate::embedded_gui::RoutedKeys {
+    let events = events
+        .iter()
+        .map(|&(key, pressed)| crate::embedded_gui::GrabbedKey {
+            key,
+            pressed,
+            modifiers: eframe::egui::Modifiers::NONE,
+        });
+    crate::embedded_gui::KeyRouter::default().route(events, |key| gui.key_event(key))
+}
+
+/// A grabbed key goes to `onKeyDown` (its release to `onKeyUp`) first; a
+/// view that consumes it keeps it from the DAW: Space toggles no playback
+/// and a letter plays no note.
+#[test]
+fn a_key_the_view_consumes_never_reaches_the_daw() {
+    use eframe::egui::Key;
+    let (state, core, mut gui) = with_view(FakeViewConfig {
+        consumes_keys: true,
+        ..FakeViewConfig::resizable((400, 300))
+    });
+    gui.create(1.0);
+    assert!(gui.embed(0));
+    let routed = route_through_view(
+        &mut gui,
+        &[
+            (Key::Space, true),
+            (Key::Space, false),
+            (Key::A, true),
+            (Key::A, false),
+        ],
+    );
+    assert_eq!(routed, crate::embedded_gui::RoutedKeys::default());
+    let keys: Vec<_> = view_calls(&state)
+        .into_iter()
+        .filter(|c| c.contains("onKey"))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "view.onKeyDown(32,7,0)",
+            "view.onKeyUp(32,7,0)",
+            "view.onKeyDown(97,0,0)",
+            "view.onKeyUp(97,0,0)",
+        ]
+    );
+    gui.destroy();
+    drop_all(&state, core, gui);
+}
+
+/// A view that does not consume a key (a JUCE view never does) leaves it to
+/// the DAW: Space is the transport, a letter a note on and off.
+#[test]
+fn a_key_the_view_passes_on_reaches_the_daw() {
+    use eframe::egui::Key;
+    let (state, core, mut gui) = with_view(FakeViewConfig::resizable((400, 300)));
+    let before_attached = route_through_view(&mut gui, &[(Key::A, true)]);
+    assert_eq!(before_attached.notes, [(Key::A, true)], "no view yet");
+    gui.create(1.0);
+    assert!(gui.embed(0));
+    let routed = route_through_view(
+        &mut gui,
+        &[
+            (Key::Space, true),
+            (Key::Space, false),
+            (Key::A, true),
+            (Key::A, false),
+        ],
+    );
+    assert!(routed.transport);
+    assert_eq!(routed.notes, [(Key::A, true), (Key::A, false)]);
+    assert_eq!(
+        view_calls(&state)
+            .iter()
+            .filter(|c| c.contains("onKey"))
+            .count(),
+        4,
+        "every key offered first"
+    );
+    gui.destroy();
     drop_all(&state, core, gui);
 }
 

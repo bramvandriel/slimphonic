@@ -113,6 +113,99 @@ pub(crate) fn wm_class_is(value: &[u8], class: &str) -> bool {
     value.split(|&b| b == 0).nth(1) == Some(class.as_bytes())
 }
 
+/// Which keys a companion window grabs from the plugin GUI inside it. A
+/// grabbed key reaches the DAW, not the plugin's own toolkit (which reads
+/// keys over raw X11, never through egui); an ungrabbed one reaches the
+/// plugin while it has the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyGrab {
+    /// Bare Space (any lock-key state): the transport.
+    pub space: bool,
+    /// Ctrl+Space: the transport too, and always grabbed, so play/stop
+    /// works whatever the plugin GUI is doing.
+    pub ctrl_space: bool,
+    /// The 36 letters and digits: the computer-keyboard MIDI.
+    pub alphanumerics: bool,
+}
+
+impl KeyGrab {
+    /// `keys_to_daw`: the wrapper's "⌨ DAW" toggle (per plugin,
+    /// `PluginPrefs::keys_to_daw`); off, letters, digits and Space go to the
+    /// plugin, so a name can be typed into it. `playing_keys`: the computer
+    /// keyboard plays notes right now (the feature is on and this app has
+    /// the focus); letters are only taken from the plugin for that.
+    pub fn for_wrapper(keys_to_daw: bool, playing_keys: bool) -> Self {
+        Self {
+            space: keys_to_daw,
+            ctrl_space: true,
+            alphanumerics: keys_to_daw && playing_keys,
+        }
+    }
+}
+
+/// One grabbed key press or release, as the companion window read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrabbedKey {
+    pub key: eframe::egui::Key,
+    pub pressed: bool,
+    pub modifiers: eframe::egui::Modifiers,
+}
+
+/// What the DAW does with a frame's grabbed keys.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RoutedKeys {
+    /// Space or Ctrl+Space was pressed: toggle the transport.
+    pub transport: bool,
+    /// Letter and digit (key, pressed) events for the computer-keyboard MIDI.
+    pub notes: Vec<(eframe::egui::Key, bool)>,
+}
+
+/// Hands grabbed keys to the plugin first (VST3 `onKeyDown`/`onKeyUp`;
+/// CLAP has no key API and never takes one) and to the DAW only when the
+/// plugin did not consume the press. Ctrl+Space is never offered: it is
+/// always the transport. A consumed press's release stays the plugin's.
+#[derive(Debug, Default)]
+pub struct KeyRouter {
+    /// Keys whose press the plugin consumed, until their release.
+    consumed: Vec<eframe::egui::Key>,
+}
+
+impl KeyRouter {
+    /// Routes `events` in order; `offer` hands one to the plugin and says
+    /// whether it consumed it (only a press's answer counts).
+    pub fn route(
+        &mut self,
+        events: impl IntoIterator<Item = GrabbedKey>,
+        mut offer: impl FnMut(GrabbedKey) -> bool,
+    ) -> RoutedKeys {
+        use eframe::egui::Key;
+        let mut routed = RoutedKeys::default();
+        for event in events {
+            if event.key == Key::Space && event.modifiers.ctrl {
+                routed.transport |= event.pressed;
+                continue;
+            }
+            let consumed = offer(event);
+            if event.pressed {
+                if consumed {
+                    if !self.consumed.contains(&event.key) {
+                        self.consumed.push(event.key);
+                    }
+                    continue;
+                }
+            } else if let Some(i) = self.consumed.iter().position(|k| *k == event.key) {
+                self.consumed.swap_remove(i);
+                continue;
+            }
+            match event.key {
+                Key::Space => routed.transport |= event.pressed,
+                key => routed.notes.push((key, event.pressed)),
+            }
+        }
+        routed
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use eframe::egui;
@@ -200,20 +293,15 @@ mod linux {
         /// This connection's keycode for Space, if found (else the grab is
         /// skipped).
         space_keycode: Option<u8>,
-        /// Set by `pump()` on a grabbed Space press; see `take_space_pressed`.
-        space_pressed: bool,
         /// This connection's (keycode, key) pairs for `ALPHANUMERIC`,
         /// resolved once in `new()`.
         alphanumeric_keycodes: Vec<(u8, egui::Key)>,
-        /// Whether the alphanumeric grab is currently active --
-        /// `set_keys_to_daw`'s own last-applied value, so it can skip
-        /// redundant X11 round trips when called every frame with an
-        /// unchanged setting.
-        alphanumeric_grabbed: bool,
-        /// Alphanumeric press/release events seen since the last drain;
-        /// see `take_alphanumeric_events`. Only populated while
-        /// `alphanumeric_grabbed`.
-        alphanumeric_events: Vec<(egui::Key, bool)>,
+        /// The grabs in force, so `set_key_grab` called every frame with
+        /// an unchanged choice costs no X11 round trip.
+        grab: super::KeyGrab,
+        /// Grabbed presses and releases since the last `route_keys`.
+        key_events: Vec<super::GrabbedKey>,
+        router: super::KeyRouter,
         /// The last `has_input_focus` answer and when it was asked.
         focus_checked: Option<(std::time::Instant, bool)>,
         /// Wakes the GUI thread when a grabbed key arrives; see
@@ -276,36 +364,9 @@ mod linux {
             .map_err(|e| e.to_string())?;
             gui_debug!("companion {win_id:#x}: created");
 
-            // Grab a bare Space press on this window's whole subtree so it
-            // reaches the transport instead of the plugin's own toolkit
-            // (which receives keys over raw X11, never through egui). Four
-            // grabs because X11 needs an exact modifier match and NumLock/
-            // CapsLock add bits; not `ModMask::ANY`, so Shift/Ctrl/Alt+Space
-            // still reach the plugin.
             let space_keycode = space_keycode(&conn).ok().flatten();
-            if let Some(keycode) = space_keycode {
-                for extra in bare_modifier_combos() {
-                    let _ = conn.grab_key(
-                        false,
-                        win_id,
-                        extra,
-                        keycode,
-                        GrabMode::ASYNC,
-                        GrabMode::ASYNC,
-                    );
-                }
-            }
-
-            // The computer-keyboard-as-MIDI wrapper passthrough
-            // (`SlimphonicApp::keyboard_as_midi_enabled`'s own doc
-            // comment): grabbed the same way as Space, but toggle-able
-            // at runtime (`set_keys_to_daw`) and defaulting on, per
-            // `Track::wrapper_keys_to_daw`'s own default.
             let alphanumeric_keycodes = alphanumeric_keycodes(&conn);
-            grab_alphanumeric(&conn, win_id, &alphanumeric_keycodes, true);
-
-            conn.flush().map_err(|e| e.to_string())?;
-            Ok(Self {
+            let mut gui = Self {
                 conn,
                 win_id,
                 root,
@@ -314,37 +375,74 @@ mod linux {
                 docked_in: None,
                 dock_attempts: 0,
                 space_keycode,
-                space_pressed: false,
                 alphanumeric_keycodes,
-                alphanumeric_grabbed: true,
-                alphanumeric_events: Vec::new(),
+                grab: super::KeyGrab {
+                    space: false,
+                    ctrl_space: false,
+                    alphanumerics: false,
+                },
+                key_events: Vec::new(),
+                router: super::KeyRouter::default(),
                 focus_checked: None,
                 waker: None,
-            })
+            };
+            // A plugin's default until its wrapper says otherwise: keys to
+            // the DAW, no notes playing.
+            gui.set_key_grab(super::KeyGrab::for_wrapper(true, false));
+            gui.conn.flush().map_err(|e| e.to_string())?;
+            Ok(gui)
         }
 
-        /// Grabs or ungrabs the alphanumeric set on this window's whole
-        /// subtree -- a no-op if `enabled` already matches the current
-        /// state. Ungrabbing doesn't retroactively release notes already
-        /// held from earlier presses; the caller (`Track::wrapper_
-        /// keyboard_held_notes`) is responsible for that, the same way
-        /// `SlimphonicApp::release_all_held_keyboard_notes` covers the
-        /// main window's own equivalent transitions.
-        pub fn set_keys_to_daw(&mut self, enabled: bool) {
-            if enabled == self.alphanumeric_grabbed {
+        /// Grabs or releases each key set on this window's whole subtree,
+        /// only where `grab` differs from the grabs in force. Releasing
+        /// the letters doesn't release notes already held from them; the
+        /// caller (`Track::wrapper_keyboard_held_notes`) does that.
+        pub fn set_key_grab(&mut self, grab: super::KeyGrab) {
+            if grab == self.grab {
                 return;
             }
-            grab_alphanumeric(
-                &self.conn,
-                self.win_id,
-                &self.alphanumeric_keycodes,
-                enabled,
-            );
-            let _ = self.conn.flush();
-            self.alphanumeric_grabbed = enabled;
-            if !enabled {
-                self.alphanumeric_events.clear();
+            if let Some(keycode) = self.space_keycode {
+                if grab.space != self.grab.space {
+                    grab_keys(
+                        &self.conn,
+                        self.win_id,
+                        &[keycode],
+                        ModMask::from(0u16),
+                        grab.space,
+                    );
+                }
+                if grab.ctrl_space != self.grab.ctrl_space {
+                    grab_keys(
+                        &self.conn,
+                        self.win_id,
+                        &[keycode],
+                        ModMask::CONTROL,
+                        grab.ctrl_space,
+                    );
+                }
             }
+            if grab.alphanumerics != self.grab.alphanumerics {
+                let keycodes: Vec<u8> = self
+                    .alphanumeric_keycodes
+                    .iter()
+                    .map(|&(kc, _)| kc)
+                    .collect();
+                grab_keys(
+                    &self.conn,
+                    self.win_id,
+                    &keycodes,
+                    ModMask::from(0u16),
+                    grab.alphanumerics,
+                );
+            }
+            let _ = self.conn.flush();
+            // What arrived under a grab now gone is no longer the DAW's.
+            self.key_events.retain(|event| match event.key {
+                egui::Key::Space if event.modifiers.ctrl => grab.ctrl_space,
+                egui::Key::Space => grab.space,
+                _ => grab.alphanumerics,
+            });
+            self.grab = grab;
         }
 
         pub fn window_id(&self) -> u64 {
@@ -571,32 +669,29 @@ mod linux {
             self.shown = false;
         }
 
-        /// Drains our window's X11 events: the grabbed Space key, plus
-        /// whatever of the alphanumeric set is currently grabbed.
+        /// Drains our window's X11 events: the grabbed keys' presses and
+        /// releases, kept for `route_keys`.
         pub fn pump(&mut self) {
             while let Ok(Some(event)) = self.conn.poll_for_event() {
-                match event {
-                    Event::KeyPress(ev) => {
-                        if Some(ev.detail) == self.space_keycode {
-                            self.space_pressed = true;
-                        } else if let Some((_, key)) = self
-                            .alphanumeric_keycodes
-                            .iter()
-                            .find(|(kc, _)| *kc == ev.detail)
-                        {
-                            self.alphanumeric_events.push((*key, true));
-                        }
-                    }
-                    Event::KeyRelease(ev) => {
-                        if let Some((_, key)) = self
-                            .alphanumeric_keycodes
-                            .iter()
-                            .find(|(kc, _)| *kc == ev.detail)
-                        {
-                            self.alphanumeric_events.push((*key, false));
-                        }
-                    }
-                    _ => {}
+                let (ev, pressed) = match event {
+                    Event::KeyPress(ev) => (ev, true),
+                    Event::KeyRelease(ev) => (ev, false),
+                    _ => continue,
+                };
+                let key = if Some(ev.detail) == self.space_keycode {
+                    Some(egui::Key::Space)
+                } else {
+                    self.alphanumeric_keycodes
+                        .iter()
+                        .find(|(kc, _)| *kc == ev.detail)
+                        .map(|&(_, key)| key)
+                };
+                if let Some(key) = key {
+                    self.key_events.push(super::GrabbedKey {
+                        key,
+                        pressed,
+                        modifiers: modifiers_of(ev.state),
+                    });
                 }
             }
             if let Some(waker) = self.waker.as_mut() {
@@ -611,24 +706,30 @@ mod linux {
             }
         }
 
-        /// Whether the grabbed Space key was pressed since last asked
-        /// (cleared on read).
-        pub fn take_space_pressed(&mut self) -> bool {
-            std::mem::take(&mut self.space_pressed)
+        /// The grabbed keys since the last call, each offered to the
+        /// plugin first (`offer`: VST3 `onKeyDown`/`onKeyUp`), with what
+        /// the DAW does with the rest (`KeyRouter`). X11 sends auto-repeat
+        /// as release+press pairs (`HeldKeys` absorbs them for notes).
+        pub fn route_keys(
+            &mut self,
+            offer: impl FnMut(super::GrabbedKey) -> bool,
+        ) -> super::RoutedKeys {
+            let events = std::mem::take(&mut self.key_events);
+            self.router.route(events, offer)
         }
+    }
 
-        /// Alphanumeric (press, key) events seen since the last call
-        /// (cleared on read) -- `true` for a press, `false` for a
-        /// release. X11 doesn't flag auto-repeat the way egui's own
-        /// `Event::Key::repeat` does, so a long-held key can retrigger
-        /// a held note's on/off pair at the OS repeat rate rather than
-        /// sustaining cleanly; a known, minor rough edge specific to
-        /// this wrapper-focused path, not the main window's own
-        /// (`computer_keyboard`'s egui-event path, which doesn't have
-        /// it) -- not worth a new X11 extension (`XkbSetDetectable
-        /// AutoRepeat`) just to close it.
-        pub fn take_alphanumeric_events(&mut self) -> Vec<(egui::Key, bool)> {
-            std::mem::take(&mut self.alphanumeric_events)
+    /// An X11 key event's modifier state as egui's (Ctrl is also
+    /// `command` off macOS, as egui-winit reports it).
+    fn modifiers_of(state: x11rb::protocol::xproto::KeyButMask) -> egui::Modifiers {
+        use x11rb::protocol::xproto::KeyButMask;
+        let ctrl = state.contains(KeyButMask::CONTROL);
+        egui::Modifiers {
+            alt: state.contains(KeyButMask::MOD1),
+            ctrl,
+            shift: state.contains(KeyButMask::SHIFT),
+            mac_cmd: false,
+            command: ctrl,
         }
     }
 
@@ -701,13 +802,11 @@ mod linux {
         found
     }
 
-    /// The four "exact modifier" grabs `XGrabKey` needs for a bare
-    /// press to fire regardless of lock-key state (`NumLock`/
-    /// `CapsLock` each add a modifier bit X11 must match exactly) while
-    /// Shift/Ctrl/Alt combinations still reach the plugin untouched --
-    /// the same reasoning the original Space grab already used, now
-    /// shared with the alphanumeric grab below.
-    fn bare_modifier_combos() -> [ModMask; 4] {
+    /// The four lock-key states (`NumLock`/`CapsLock` each add a modifier
+    /// bit X11 must match exactly) a grab is made in, so it fires whatever
+    /// they are, while any modifier not asked for (Shift, Alt, ...) still
+    /// reaches the plugin untouched.
+    fn lock_combos() -> [ModMask; 4] {
         [
             ModMask::from(0u16),
             ModMask::LOCK,
@@ -717,29 +816,30 @@ mod linux {
     }
 
     /// Grabs (`grab: true`) or releases (`grab: false`) every key in
-    /// `keycodes` on `win_id`'s whole subtree, all four lock-key
-    /// combinations each. Best-effort like every other call in this
-    /// module -- a failed grab/ungrab just leaves that one key's
-    /// routing as it was.
-    fn grab_alphanumeric(
+    /// `keycodes` with exactly `modifiers` held, on `win_id`'s whole
+    /// subtree, in each lock-key state. Best-effort like every other call
+    /// in this module: a failed grab leaves that key's routing as it was.
+    fn grab_keys(
         conn: &RustConnection,
         win_id: u32,
-        keycodes: &[(u8, egui::Key)],
+        keycodes: &[u8],
+        modifiers: ModMask,
         grab: bool,
     ) {
-        for &(keycode, _) in keycodes {
-            for extra in bare_modifier_combos() {
+        for &keycode in keycodes {
+            for lock in lock_combos() {
+                let mask = modifiers | lock;
                 if grab {
                     let _ = conn.grab_key(
                         false,
                         win_id,
-                        extra,
+                        mask,
                         keycode,
                         GrabMode::ASYNC,
                         GrabMode::ASYNC,
                     );
                 } else {
-                    let _ = conn.ungrab_key(keycode, win_id, extra);
+                    let _ = conn.ungrab_key(keycode, win_id, mask);
                 }
             }
         }
@@ -765,6 +865,86 @@ mod tests {
             "stable across frames: a change recreates the window"
         );
         assert!(a.contains(&format!("-{}-", std::process::id())));
+    }
+
+    #[test]
+    fn keys_to_the_plugin_free_space_and_letters_but_keep_ctrl_space() {
+        for playing_keys in [false, true] {
+            let grab = KeyGrab::for_wrapper(false, playing_keys);
+            assert!(!grab.space, "Space types into the plugin");
+            assert!(!grab.alphanumerics, "so do letters and digits");
+            assert!(grab.ctrl_space, "Ctrl+Space stays the transport");
+        }
+    }
+
+    #[test]
+    fn keys_to_the_daw_grab_space_ctrl_space_and_the_playing_letters() {
+        assert_eq!(
+            KeyGrab::for_wrapper(true, true),
+            KeyGrab {
+                space: true,
+                ctrl_space: true,
+                alphanumerics: true,
+            }
+        );
+        let idle = KeyGrab::for_wrapper(true, false);
+        assert!(idle.space && idle.ctrl_space);
+        assert!(
+            !idle.alphanumerics,
+            "letters stay the plugin's while they play nothing"
+        );
+    }
+
+    fn grabbed(key: eframe::egui::Key, pressed: bool, ctrl: bool) -> GrabbedKey {
+        GrabbedKey {
+            key,
+            pressed,
+            modifiers: if ctrl {
+                eframe::egui::Modifiers::CTRL
+            } else {
+                eframe::egui::Modifiers::NONE
+            },
+        }
+    }
+
+    #[test]
+    fn ctrl_space_is_the_transport_and_never_offered_to_the_plugin() {
+        use eframe::egui::Key;
+        let mut offered = Vec::new();
+        let routed = KeyRouter::default().route(
+            [
+                grabbed(Key::Space, true, true),
+                grabbed(Key::Space, false, true),
+            ],
+            |key| {
+                offered.push(key);
+                true
+            },
+        );
+        assert!(routed.transport);
+        assert!(offered.is_empty());
+    }
+
+    #[test]
+    fn a_consumed_press_keeps_its_release_from_the_daw_across_frames() {
+        use eframe::egui::Key;
+        let mut router = KeyRouter::default();
+        let routed = router.route([grabbed(Key::A, true, false)], |_| true);
+        assert_eq!(routed, RoutedKeys::default());
+        // The release comes a frame later; the plugin's answer to it is
+        // ignored, and the DAW never sees it.
+        let routed = router.route([grabbed(Key::A, false, false)], |_| false);
+        assert_eq!(routed, RoutedKeys::default());
+        // The next press is offered afresh.
+        let routed = router.route(
+            [
+                grabbed(Key::A, true, false),
+                grabbed(Key::Space, true, false),
+            ],
+            |_| false,
+        );
+        assert_eq!(routed.notes, [(Key::A, true)]);
+        assert!(routed.transport);
     }
 
     #[test]
@@ -809,11 +989,8 @@ impl EmbeddedPluginGui {
         false
     }
     pub fn pump(&mut self) {}
-    pub fn take_space_pressed(&mut self) -> bool {
-        false
-    }
-    pub fn set_keys_to_daw(&mut self, _enabled: bool) {}
-    pub fn take_alphanumeric_events(&mut self) -> Vec<(eframe::egui::Key, bool)> {
-        Vec::new()
+    pub fn set_key_grab(&mut self, _grab: KeyGrab) {}
+    pub fn route_keys(&mut self, _offer: impl FnMut(GrabbedKey) -> bool) -> RoutedKeys {
+        RoutedKeys::default()
     }
 }

@@ -2216,13 +2216,16 @@ fn draw_effect_editor_window(
                         }
                     },
                 );
-                // A Space press grabbed by the embedded GUI arrives on its own
-                // X11 event queue (drained by `pump()`), never via `ctx.input`.
-                if embedded_gui
-                    .as_mut()
-                    .is_some_and(|w| w.take_space_pressed())
-                {
-                    space_toggled = true;
+                // Keys grabbed by the embedded GUI arrive on its own X11 event
+                // queue (drained by `pump()`), never via `ctx.input`. An effect
+                // plays no notes, so its letters always stay the plugin's.
+                if let Some(gui) = embedded_gui.as_mut() {
+                    gui.set_key_grab(crate::embedded_gui::KeyGrab::for_wrapper(true, false));
+                    let routed = gui.route_keys(|key| {
+                        slot.with_native_gui_mut(|g| g.key_event(key))
+                            .unwrap_or(false)
+                    });
+                    space_toggled |= routed.transport;
                 }
             });
         });
@@ -3595,8 +3598,9 @@ impl SlimphonicApp {
         let mut generic_sample_drops: Vec<(usize, PathBuf)> = Vec::new();
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
-        // The scale pills' picks, saved after the loop.
+        // The scale pills' and "⌨ DAW" toggles' picks, saved after the loop.
         let mut scale_picks = Vec::new();
+        let mut keys_picks = Vec::new();
         let frame = InstrumentWindowFrame {
             any_gui_destroyed_at,
             tempo_bpm,
@@ -3630,9 +3634,19 @@ impl SlimphonicApp {
                 let key = track.slot.handle().and_then(|h| h.source.key());
                 scale_picks.push((key, pick));
             }
+            if let Some(to_daw) = outcome.keys_to_daw_picked {
+                if let Some(key) = track.slot.handle().and_then(|h| h.source.key()) {
+                    keys_picks.push((key, to_daw));
+                }
+            }
         }
         for (key, pick) in scale_picks {
             self.apply_gui_scale_pick(ctx, key, pick);
+        }
+        for (key, to_daw) in keys_picks {
+            if let Err(e) = self.web_catalog.prefs.set_keys_to_daw(&key, to_daw) {
+                self.status_message = Some(format!("Could not save the keys setting: {e}"));
+            }
         }
         if space_toggled {
             self.toggle_playback_by_space();
@@ -3679,7 +3693,8 @@ struct InstrumentWindowFrame<'a> {
     /// What the wrapper's facts line is resolved from.
     plugins: &'a [AnyPluginInfo],
     catalog: &'a crate::web_catalog::manifest::Catalog,
-    /// Each plugin's native-GUI scale (`PluginPrefs::gui_scale`).
+    /// Each plugin's native-GUI scale (`PluginPrefs::gui_scale`) and
+    /// "⌨ DAW" toggle (`PluginPrefs::keys_to_daw`).
     prefs: &'a crate::plugin_prefs::PluginPrefs,
 }
 
@@ -3696,6 +3711,8 @@ struct WindowOutcome {
     status: Option<String>,
     /// The scale pill's pick (`Some(None)`: Auto); the GUI is already destroyed.
     gui_scale_picked: Option<Option<u16>>,
+    /// The "⌨ DAW" toggle's new state, saved for the plugin after the loop.
+    keys_to_daw_picked: Option<bool>,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -3778,11 +3795,9 @@ fn draw_instrument_window(
     // resize hop. The generic default fits the two-per-oscillator
     // layout plus the wrapper bar.
     let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
-    let gui_scale_choice = track
-        .slot
-        .handle()
-        .and_then(|h| h.source.key())
-        .and_then(|key| prefs.gui_scale(&key));
+    let plugin_key = track.slot.handle().and_then(|h| h.source.key());
+    let gui_scale_choice = plugin_key.as_ref().and_then(|key| prefs.gui_scale(key));
+    let keys_to_daw = plugin_key.as_ref().is_none_or(|key| prefs.keys_to_daw(key));
     let gui_scale = native_gui_scale(gui_scale_choice, ctx.pixels_per_point());
     let native_size_hint = if gui_supported {
         native_size_hint(ctx, viewport_id, any_gui_destroyed_at, || {
@@ -3871,7 +3886,7 @@ fn draw_instrument_window(
     let wrapper_tab = &mut track.wrapper_tab;
     let embedded_gui = &mut track.embedded_gui;
     let gui_hidden_since = &mut track.gui_hidden_since;
-    let wrapper_keys_to_daw = &mut track.wrapper_keys_to_daw;
+    let mut keys_to_daw_picked = None;
     let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
     // The engine's handle, named apart from the GUI-side `track`.
     let track_handle = &track.track;
@@ -4038,27 +4053,29 @@ fn draw_instrument_window(
                 gui_scale_picked = gui_scale_pill(ui, viewport_id, native_shown, gui_scale_choice)
                     .and_then(|pill| pill.picked);
                 external_window_button(ctx, ui, &NativeGuiAccess(&**track_handle), &slot_label);
-                // Alphanumeric keys reach the DAW's computer-keyboard-as-MIDI even while
-                // the plugin's own GUI has X11 focus (grabbed like Space). Only a real
-                // native GUI can steal that focus; our own panels are drawn in-process.
+                // Letters, digits and Space reach the DAW even while the plugin's
+                // own GUI has X11 focus (grabbed), or the plugin, to type into it.
+                // Only a real native GUI can steal that focus; our own panels are
+                // drawn in-process.
                 if gui_supported {
                     ui.add_space(6.0);
                     // Framed even while off, so it reads on the bar's grey fill.
-                    let keys = egui::Button::new(format!("{} DAW", icons::KEYBOARD))
-                        .selected(*wrapper_keys_to_daw);
+                    let keys =
+                        egui::Button::new(format!("{} DAW", icons::KEYBOARD)).selected(keys_to_daw);
                     if ui
                         .add(keys)
                         .on_hover_text(
-                            "On: alphanumeric keys play this track from the \
-                             computer keyboard, even while this window's own \
-                             native GUI has focus.\n\
-                             Off: alphanumeric keys go to the plugin's own GUI \
-                             (e.g. to type into it).\n\
-                             Space always goes to the DAW either way.",
+                            "On: letters and digits play this track from the \
+                             computer keyboard and Space plays and stops, even \
+                             while the plugin's own GUI has focus.\n\
+                             Off: letters, digits and Space go to the plugin's \
+                             own GUI (e.g. to name a preset).\n\
+                             Ctrl+Space always plays and stops.\n\
+                             Remembered for this plugin.",
                         )
                         .clicked()
                     {
-                        *wrapper_keys_to_daw = !*wrapper_keys_to_daw;
+                        keys_to_daw_picked = Some(!keys_to_daw);
                     }
                 }
                 if host_panel_shown {
@@ -4177,14 +4194,6 @@ fn draw_instrument_window(
         if ctx.input(|i| i.viewport().close_requested()) {
             close_requested = true;
         }
-        // A Space press grabbed by the embedded GUI arrives on its
-        // own event queue, never via `ctx.input`.
-        if embedded_gui
-            .as_mut()
-            .is_some_and(|w| w.take_space_pressed())
-        {
-            outcome.space_toggled = true;
-        }
         // Its own OS window. Ctrl+Space always reaches the main
         // transport, whatever has keyboard focus here.
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
@@ -4216,15 +4225,25 @@ fn draw_instrument_window(
                 // longer reaches this window's X11 grab) and rings on.
                 let own_app_focused =
                     main_window_focused || ctx.input(|i| i.focused) || gui.has_input_focus();
-                gui.set_keys_to_daw(
-                    *wrapper_keys_to_daw && keyboard_as_midi_enabled && own_app_focused,
-                );
-                if keyboard_as_midi_enabled && own_app_focused {
+                let playing_keys = keyboard_as_midi_enabled && own_app_focused;
+                gui.set_key_grab(crate::embedded_gui::KeyGrab::for_wrapper(
+                    keys_to_daw,
+                    playing_keys,
+                ));
+                // Grabbed keys arrive on the GUI's own X11 event queue, never
+                // via `ctx.input`; the plugin gets the first say (VST3).
+                let routed = gui.route_keys(|key| {
+                    track_handle
+                        .with_native_gui_mut(|g| g.key_event(key))
+                        .unwrap_or(false)
+                });
+                outcome.space_toggled |= routed.transport;
+                if playing_keys {
                     // Raw X11 events from the plugin GUI's own
                     // connection, where auto-repeat arrives as
                     // release+press pairs (`HeldKeys` absorbs them).
                     let now = ctx.input(|i| i.time);
-                    for (key, pressed) in gui.take_alphanumeric_events() {
+                    for (key, pressed) in routed.notes {
                         if pressed {
                             let note = crate::computer_keyboard::note_for_physical_key(
                                 key,
@@ -4272,6 +4291,7 @@ fn draw_instrument_window(
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
     outcome.generic_drop = generic_drag_resolved;
     outcome.gui_scale_picked = gui_scale_picked;
+    outcome.keys_to_daw_picked = keys_to_daw_picked;
     outcome
 }
 
@@ -7232,6 +7252,28 @@ mod gui_scale_tests {
             let project = std::fs::read_to_string(dir.join("project.json")).unwrap();
             assert!(
                 !project.contains("gui_scale"),
+                "an app setting, not the project's"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    /// The "⌨ DAW" toggle is an app setting under the plugin's key, never the project's.
+    #[test]
+    fn keys_to_the_plugin_are_saved_in_the_settings_not_the_project() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, _state, _slot) = app_with_fake_gui();
+            let key = crate::plugin_key::PluginKey::parse(FAKE_KEY).unwrap();
+            app.web_catalog.prefs.set_keys_to_daw(&key, false).unwrap();
+            assert_eq!(
+                crate::settings::load_plugin_prefs().keys_to_plugin,
+                [FAKE_KEY.to_string()]
+            );
+            let dir = tempfile_dir();
+            app.save_project_as(dir.clone()).unwrap();
+            let project = std::fs::read_to_string(dir.join("project.json")).unwrap();
+            assert!(
+                !project.contains("keys_to"),
                 "an app setting, not the project's"
             );
             let _ = std::fs::remove_dir_all(dir);

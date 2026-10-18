@@ -316,8 +316,14 @@ conversation, not ad hoc descriptions like "the left panel":
   uses (`effect_owner_accent`, read every frame, so a colour change shows next frame).
   An editor window stays open until a click in the
   Tracks pane, Escape or another editor opening (`app_tracks.rs`'s
-  editor policy; the host grabs only Space and the letter keys from a docked native GUI, so Escape typed into it reaches the plugin
-  alone and not us). Both
+  editor policy; the host never grabs Escape from a docked native GUI, so Escape typed into it reaches the plugin
+  alone and not us). What the wrapper grabs from a docked GUI (`embedded_gui::KeyGrab`):
+  Ctrl+Space always, as the transport; bare Space, and the letters and digits while the
+  computer keyboard plays notes, only while the instrument wrapper's "⌨ DAW" toggle is on
+  (remembered per plugin, `PluginPrefs::keys_to_daw`; off, they go to the plugin, to type a
+  preset name); an effect wrapper has no toggle and grabs Space but never letters. A VST3
+  view is offered each grabbed key first (`onKeyDown`) and keeps the ones it consumes
+  (`docs/plugin-hosting.md`, "Keys in a native GUI"). Both
   wrappers take their tabs from `wrapper_first_tab`:
   "Native" (the plugin's own GUI) or "Slimphonic" (a bundled plugin's
   panel), then "Generic"; Generic alone for a plugin with neither. A plugin whose GUI is a window of its own that can't be embedded (`NativeGui::external_window`: CLAP `clap.gui` floating-only on X11; an LV2 external UI next) gets a "❐ Plugin window" button on the bar instead (`external_window_button`): it opens and closes that window and shows it open while it is, the plugin closing it itself (CLAP `gui.closed`; `was_destroyed` is destroyed by the host) turning it off; while open the window comes and goes with its wrapper (`hide_editor` hides it, reopening the editor shows it) and is serviced like an embedded GUI. None of the CLAPs installed here (2026-10-16) is floating-only (`live_gui_apis_of_installed_plugins` lists them); the fake plugin's `clap.gui` is. The
