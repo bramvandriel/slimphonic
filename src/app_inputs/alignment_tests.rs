@@ -330,7 +330,7 @@ fn tracks_on_one_device_record_sample_identical_takes_placed_exactly() {
     rig.advance(60);
     rig.stop();
     let stamps = rig.stamps();
-    let (start, stop) = (stamps.play_start_frame, stamps.play_stop_frame);
+    let (start, stop) = (heard_start(&stamps), heard_stop(&stamps));
     let device = rig.device("m4");
     let stop_input = (stop as i64 + device.expected_delta()) as u64;
     assert_ne!(stop_input % IN_BLOCK as u64, 0, "the stop falls mid-block");
@@ -374,12 +374,12 @@ fn takes_on_two_devices_each_line_up_with_the_song() {
         assert_eq!(start_beat, 0.0);
         assert_eq!(
             samples.len() as u64,
-            stamps.play_stop_frame - stamps.play_start_frame
+            heard_stop(&stamps) - heard_start(&stamps)
         );
         assert!(samples
             .iter()
             .enumerate()
-            .all(|(k, &s)| s == ramp_at(device, stamps.play_start_frame + k as u64)));
+            .all(|(k, &s)| s == ramp_at(device, heard_start(&stamps) + k as u64)));
     }
     assert_ne!(
         rig.device("m4").expected_delta(),
@@ -409,10 +409,13 @@ fn a_take_started_while_playing_starts_at_the_latest_block() {
         crate::take_timing::song_samples_to_beats(song, RATE, rig.app.tempo_bpm)
     );
     let device = rig.device("m4");
-    assert_eq!(samples[0], ramp_at(device, before.latest_frame));
+    assert_eq!(
+        samples[0],
+        ramp_at(device, before.latest_frame + before.latest_lateness)
+    );
     assert_eq!(
         samples.len() as u64,
-        rig.stamps().play_stop_frame - before.latest_frame
+        heard_stop(&rig.stamps()) - before.latest_frame - before.latest_lateness
     );
 }
 
@@ -437,12 +440,12 @@ fn a_take_runs_on_past_the_song_end() {
     let device = rig.device("m4");
     assert_eq!(
         samples.len() as u64,
-        stamps.play_stop_frame - stamps.play_start_frame
+        heard_stop(&stamps) - heard_start(&stamps)
     );
     assert!(samples
         .iter()
         .enumerate()
-        .all(|(k, &s)| s == ramp_at(device, stamps.play_start_frame + k as u64)));
+        .all(|(k, &s)| s == ramp_at(device, heard_start(&stamps) + k as u64)));
 }
 
 /// How many samples `take` (starting at output frame `first_out`) lags
@@ -525,7 +528,7 @@ fn takes_on_drifting_devices_stay_aligned_over_ten_minutes() {
     );
     let ppm: Vec<Option<f64>> = ids.iter().map(|id| corrections[id]).collect();
     let stamps = rig.stamps();
-    let (start, stop) = (stamps.play_start_frame, stamps.play_stop_frame);
+    let (start, stop) = (heard_start(&stamps), heard_stop(&stamps));
     let played = (stop - start) as usize;
     assert!(played >= 600 * DRIFT_RATE as usize);
 
@@ -604,7 +607,7 @@ fn takes_on_two_devices_with_wandering_latency_start_together() {
     rig.record_from_stopped();
     rig.advance(40);
     rig.stop();
-    let start = rig.stamps().play_start_frame;
+    let start = heard_start(&rig.stamps());
     let mut errors = Vec::new();
     for (track, device) in [(on_m4[0], "m4"), (on_m4[1], "m4"), (on_mic, "mic")] {
         let (start_beat, samples) = rig.take(track);
@@ -695,4 +698,117 @@ fn a_disarm_past_the_song_end_jumps_to_the_range_start() {
     assert!((1.0..1.1).contains(&at), "back in the range: {at}");
     rig.stop();
     rig.take(track);
+}
+
+/// A pass-through reporting latency, standing in for a plugin that has
+/// some: only the reported latency matters to take timing.
+struct ReportsLatency;
+impl crate::effects::Effect for ReportsLatency {
+    fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+fn latent_slot(latency: u32) -> std::sync::Arc<crate::effects::EffectSlot> {
+    let slot = crate::effects::EffectSlot::new(
+        "Latency".to_string(),
+        crate::plugin_source::PluginSource::Ladspa {
+            path: std::path::PathBuf::new(),
+            index: 0,
+        },
+        Vec::new(),
+        Box::new(ReportsLatency),
+        None,
+    );
+    slot.latency
+        .store(latency, std::sync::atomic::Ordering::Relaxed);
+    slot
+}
+
+/// Where a take of a short play-through lands against what the performer
+/// heard: the first sample's offset from the input frame captured while
+/// output frame `play_start` was rendered, in frames, and the take's length
+/// less the frames played. With `lateness` frames between rendering and
+/// hearing, the song start is heard `lateness` frames after `play_start`.
+fn take_offset_frames(rig: &mut Rig, track: u64) -> (i64, i64) {
+    rig.advance(4);
+    rig.record_from_stopped();
+    rig.advance(40);
+    rig.stop();
+    let stamps = rig.stamps();
+    let (start_beat, samples) = rig.take(track);
+    assert_eq!(start_beat, 0.0, "placed at the song start");
+    let device = rig.device("m4");
+    (
+        samples[0] as i64 - ramp_at(device, stamps.play_start_frame) as i64,
+        samples.len() as i64 - (stamps.play_stop_frame - stamps.play_start_frame) as i64,
+    )
+}
+
+/// The default master clip alone (4x at 48 kHz) delays what is heard by 11
+/// frames: the take holds what was captured while song position 0 was heard.
+#[test]
+fn a_take_accounts_for_the_master_clips_delay() {
+    let mut rig = Rig::new("clip delay", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    let clip = crate::oversampling::latency_frames(rig.engine().oversampling_factor()) as i64;
+    assert_eq!(clip, 11);
+    assert_eq!(take_offset_frames(&mut rig, track), (clip, 0));
+}
+
+/// A latency effect on Master delays what is heard by its latency, on top
+/// of the clip's.
+#[test]
+fn a_take_accounts_for_the_master_chains_latency() {
+    let mut rig = Rig::new("master latency", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    rig.engine()
+        .master_effects
+        .edit(|slots| slots.push(latent_slot(480)));
+    rig.advance(4);
+    assert_eq!(take_offset_frames(&mut rig, track), (480 + 11, 0));
+}
+
+/// A latency effect on a track raises the path compensation every track
+/// is delayed to, so the master hears the song that much late.
+#[test]
+fn a_take_accounts_for_a_tracks_latency_through_path_compensation() {
+    let mut rig = Rig::new("track latency", vec![m4()]);
+    let track = rig.add_track("m4", 0);
+    let other = rig.app.add_track(crate::InstrumentKind::Bus);
+    rig.app.tracks[other]
+        .track
+        .effects
+        .edit(|slots| slots.push(latent_slot(300)));
+    rig.advance(4);
+    assert_eq!(take_offset_frames(&mut rig, track), (300 + 11, 0));
+}
+
+/// While stopped nothing is heard late: the stamps carry no lateness, and
+/// a take's stop anchor on the stopped transport is the plain block end.
+#[test]
+fn stamps_while_stopped_carry_no_lateness() {
+    let mut rig = Rig::new("stopped", vec![m4()]);
+    rig.engine()
+        .master_effects
+        .edit(|slots| slots.push(latent_slot(480)));
+    rig.advance(6);
+    let stamps = rig.stamps();
+    assert!(!stamps.latest_playing);
+    assert_eq!(stamps.latest_lateness, 0);
+    assert_eq!(
+        crate::take_timing::resolve_stop(crate::take_timing::StopAnchor::Now, &stamps),
+        Some(stamps.latest_frame + stamps.latest_frames)
+    );
+}
+
+/// The output frame where the latest play start is heard.
+fn heard_start(stamps: &TransportStamps) -> u64 {
+    stamps.play_start_frame + stamps.play_start_lateness
+}
+
+/// The output frame where the latest stop is heard.
+fn heard_stop(stamps: &TransportStamps) -> u64 {
+    stamps.play_stop_frame + stamps.play_stop_lateness
 }

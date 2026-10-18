@@ -44,9 +44,16 @@ pub(crate) struct TransportStamps {
     /// stop took effect (the first block no longer playing).
     pub play_stops: u64,
     pub play_stop_frame: u64,
+    /// How many output frames after a block's frame its audio is heard: the
+    /// master lateness (path compensation, Master chain, master clip) while
+    /// playing, 0 otherwise. The latest block's, the latest start block's,
+    /// and the last playing block's before the latest stop.
+    pub latest_lateness: u64,
+    pub play_start_lateness: u64,
+    pub play_stop_lateness: u64,
 }
 
-const FIELDS: usize = 9;
+const FIELDS: usize = 12;
 
 /// [`TransportStamps`] behind a seqlock: the audio callback writes one per
 /// block with plain atomic stores (no lock, no allocation, never waits),
@@ -70,17 +77,30 @@ impl TransportStampCell {
     /// Audio thread, once per rendered block: a block of `frames` output
     /// frames starting at `frame`, rendering from `song_sample`. A block
     /// playing after one that wasn't is a play start; the reverse a stop.
-    /// The only writer.
-    pub(crate) fn publish_block(&self, frame: u64, frames: u64, song_sample: u64, playing: bool) {
+    /// `lateness` is the live master lateness, in output frames: what the
+    /// block renders is heard that many frames after `frame`. The only
+    /// writer.
+    pub(crate) fn publish_block(
+        &self,
+        frame: u64,
+        frames: u64,
+        song_sample: u64,
+        playing: bool,
+        lateness: u64,
+    ) {
         let mut s = self.load_fields();
+        let lateness = if playing { lateness } else { 0 };
         if playing && !s.latest_playing {
             s.play_starts += 1;
             s.play_start_frame = frame;
             s.play_start_song_sample = song_sample;
+            s.play_start_lateness = lateness;
         } else if !playing && s.latest_playing {
             s.play_stops += 1;
             s.play_stop_frame = frame;
+            s.play_stop_lateness = s.latest_lateness;
         }
+        s.latest_lateness = lateness;
         s.latest_frame = frame;
         s.latest_frames = frames;
         s.latest_song_sample = song_sample;
@@ -123,6 +143,9 @@ impl TransportStampCell {
             play_start_song_sample: v[6],
             play_stops: v[7],
             play_stop_frame: v[8],
+            latest_lateness: v[9],
+            play_start_lateness: v[10],
+            play_stop_lateness: v[11],
         }
     }
 }
@@ -138,6 +161,9 @@ fn to_array(s: &TransportStamps) -> [u64; FIELDS] {
         s.play_start_song_sample,
         s.play_stops,
         s.play_stop_frame,
+        s.latest_lateness,
+        s.play_start_lateness,
+        s.play_stop_lateness,
     ]
 }
 
@@ -163,22 +189,27 @@ pub(crate) enum StopAnchor {
     Now,
 }
 
-/// `anchor`'s output frame and the song sample rendered there, once the
-/// stamps show it.
+/// `anchor`'s output frame and the song sample, once the stamps show it. The
+/// frame is where that song sample is *heard* (the rendered frame plus the
+/// block's master lateness), the one the capture clock is mapped from.
 pub(crate) fn resolve_start(anchor: StartAnchor, s: &TransportStamps) -> Option<(u64, u64)> {
     match anchor {
-        StartAnchor::PlayStart { after } => {
-            (s.play_starts > after).then_some((s.play_start_frame, s.play_start_song_sample))
-        }
-        StartAnchor::Now => Some((s.latest_frame, s.latest_song_sample)),
+        StartAnchor::PlayStart { after } => (s.play_starts > after).then_some((
+            s.play_start_frame + s.play_start_lateness,
+            s.play_start_song_sample,
+        )),
+        StartAnchor::Now => Some((s.latest_frame + s.latest_lateness, s.latest_song_sample)),
     }
 }
 
-/// `anchor`'s output frame, once the stamps show it.
+/// `anchor`'s output frame as heard (see [`resolve_start`]), once the stamps
+/// show it.
 pub(crate) fn resolve_stop(anchor: StopAnchor, s: &TransportStamps) -> Option<u64> {
     match anchor {
-        StopAnchor::PlayStop { after } => (s.play_stops > after).then_some(s.play_stop_frame),
-        StopAnchor::Now => Some(s.latest_frame + s.latest_frames),
+        StopAnchor::PlayStop { after } => {
+            (s.play_stops > after).then_some(s.play_stop_frame + s.play_stop_lateness)
+        }
+        StopAnchor::Now => Some(s.latest_frame + s.latest_frames + s.latest_lateness),
     }
 }
 
@@ -235,18 +266,27 @@ mod tests {
     #[test]
     fn the_cell_records_play_starts_and_stops_at_their_blocks() {
         let cell = TransportStampCell::default();
-        cell.publish_block(0, 256, 0, false);
-        cell.publish_block(256, 256, 1000, true);
-        cell.publish_block(512, 256, 1256, true);
+        cell.publish_block(0, 256, 0, false, 5);
+        cell.publish_block(256, 256, 1000, true, 20);
+        cell.publish_block(512, 256, 1256, true, 30);
         let s = cell.read();
         assert_eq!((s.play_starts, s.play_start_frame), (1, 256));
         assert_eq!(s.play_start_song_sample, 1000);
         assert_eq!((s.latest_frame, s.latest_song_sample), (512, 1256));
         assert!(s.latest_playing);
-        cell.publish_block(768, 128, 0, false);
+        cell.publish_block(768, 128, 0, false, 30);
         let s = cell.read();
         assert_eq!((s.play_stops, s.play_stop_frame), (1, 768));
         assert_eq!(s.play_starts, 1, "a stop is no start");
+        assert_eq!(
+            (
+                s.play_start_lateness,
+                s.play_stop_lateness,
+                s.latest_lateness
+            ),
+            (20, 30, 0),
+            "stopped blocks carry no lateness; a stop keeps the last playing one"
+        );
     }
 
     #[test]
@@ -261,19 +301,22 @@ mod tests {
             play_start_song_sample: 10,
             play_stops: 2,
             play_stop_frame: 600,
+            latest_lateness: 11,
+            play_start_lateness: 7,
+            play_stop_lateness: 3,
         };
         assert_eq!(resolve_start(StartAnchor::PlayStart { after: 3 }, &s), None);
         assert_eq!(
             resolve_start(StartAnchor::PlayStart { after: 2 }, &s),
-            Some((700, 10))
+            Some((707, 10))
         );
-        assert_eq!(resolve_start(StartAnchor::Now, &s), Some((900, 50)));
+        assert_eq!(resolve_start(StartAnchor::Now, &s), Some((911, 50)));
         assert_eq!(resolve_stop(StopAnchor::PlayStop { after: 2 }, &s), None);
-        assert_eq!(resolve_stop(StopAnchor::Now, &s), Some(1000));
+        assert_eq!(resolve_stop(StopAnchor::Now, &s), Some(1011));
         s.play_stops = 3;
         assert_eq!(
             resolve_stop(StopAnchor::PlayStop { after: 2 }, &s),
-            Some(600)
+            Some(603)
         );
     }
 

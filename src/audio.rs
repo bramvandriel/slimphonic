@@ -1537,6 +1537,7 @@ fn mix_callback(
         frame_count as u64,
         clock.effective_base,
         clock.is_playing,
+        heard_lateness(shared),
     );
     scratch.next_out_frame += frame_count as u64;
     scratch.clock_out.process_block(
@@ -1680,6 +1681,17 @@ struct BlockClock {
     /// Frames from the loop's last wrap to the start of this block, or
     /// `u64::MAX` (see `TransportInfo::delayed`).
     frames_since_wrap: u64,
+}
+
+/// How many output frames after a block's first frame its audio is heard:
+/// the path compensation (last block's plan), the Master chain and the
+/// master clip's fixed delay. Take timing maps a song position to the frame
+/// it is heard at with it.
+fn heard_lateness(shared: &EngineShared) -> u64 {
+    let factor = shared.oversampling_factor.load(Ordering::Relaxed);
+    shared.master_path_latency.load(Ordering::Relaxed) as u64
+        + shared.master_effects.total_latency_samples() as u64
+        + crate::oversampling::latency_frames(factor) as u64
 }
 
 /// `mix_callback`'s first phase: applies a pending Stop/seek, reads the
