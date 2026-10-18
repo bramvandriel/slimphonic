@@ -26,11 +26,12 @@ use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, MainThreadCell, ParamSpec, PluginInfo,
-    PluginParams,
+    PluginParams, PluginRender, RenderMode,
 };
 use std::ffi::{c_char, c_void, CStr};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use waveshaping::{Adaa, TanhSaturate};
+use waveshaping::{Adaa, OfflineOversampler2x, TanhSaturate};
 
 const PARAM_DRIVE_DB: u32 = 0;
 const PARAM_OUTPUT_DB: u32 = 1;
@@ -65,6 +66,16 @@ struct Shared {
     // the same atomics the audio thread reads: no locks, no queue.
     drive_db: Arc<AtomicF32>,
     output_db: Arc<AtomicF32>,
+    /// Export renders the saturation 2x oversampled (`clap.render`).
+    render: RenderMode,
+    /// What `clap.latency` reports: set at each activation.
+    latency: AtomicU32,
+}
+
+impl PluginRender for Shared {
+    fn render_mode(&self) -> &RenderMode {
+        &self.render
+    }
 }
 
 impl PluginParams for Shared {
@@ -104,6 +115,8 @@ struct AudioState {
 
     left: Adaa<TanhSaturate>,
     right: Adaa<TanhSaturate>,
+    /// The offline (2x) path, built at activation; `None` in playback.
+    oversampled: Option<[OfflineOversampler2x; 2]>,
     drive_smoother: OnePoleSmoother,
     output_smoother: OnePoleSmoother,
 }
@@ -114,6 +127,18 @@ impl AudioState {
         let sr = self.sample_rate as f32;
         self.left = Adaa::new(TanhSaturate);
         self.right = Adaa::new(TanhSaturate);
+        // Fixed until the next activation; a render-mode change asks the host for one.
+        let offline = shared.render.is_offline();
+        self.oversampled =
+            offline.then(|| [OfflineOversampler2x::new(), OfflineOversampler2x::new()]);
+        shared.latency.store(
+            if offline {
+                OfflineOversampler2x::latency_samples()
+            } else {
+                0
+            },
+            Ordering::Relaxed,
+        );
         self.drive_smoother = OnePoleSmoother::new(shared.drive_db.get(), DRIVE_SMOOTH_MS, sr);
         self.output_smoother = OnePoleSmoother::new(shared.output_db.get(), OUTPUT_SMOOTH_MS, sr);
     }
@@ -121,6 +146,9 @@ impl AudioState {
     fn deactivate(&mut self) {
         self.left.reset();
         self.right.reset();
+        if let Some(os) = &mut self.oversampled {
+            os.iter_mut().for_each(OfflineOversampler2x::reset);
+        }
     }
 
     fn process_block(
@@ -148,8 +176,18 @@ impl AudioState {
         for i in 0..n {
             let drive_linear = db_to_linear(self.drive_smoother.tick());
             let output_linear = db_to_linear(self.output_smoother.tick());
-            out_l[i] = self.left.process(in_l[i] * drive_linear) * output_linear;
-            out_r[i] = self.right.process(in_r[i] * drive_linear) * output_linear;
+            let (wet_l, wet_r) = match &mut self.oversampled {
+                None => (
+                    self.left.process(in_l[i] * drive_linear),
+                    self.right.process(in_r[i] * drive_linear),
+                ),
+                Some([os_l, os_r]) => (
+                    os_l.process(in_l[i] * drive_linear, |s| self.left.process(s)),
+                    os_r.process(in_r[i] * drive_linear, |s| self.right.process(s)),
+                ),
+            };
+            out_l[i] = wet_l * output_linear;
+            out_r[i] = wet_r * output_linear;
         }
     }
 }
@@ -171,11 +209,14 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             output_db: Arc::new(AtomicF32::new(
                 PARAM_SPECS[PARAM_OUTPUT_DB as usize].default as f32,
             )),
+            render: RenderMode::default(),
+            latency: AtomicU32::new(0),
         },
         AudioState {
             sample_rate: sample_rate as f64,
             left: Adaa::new(TanhSaturate),
             right: Adaa::new(TanhSaturate),
+            oversampled: None,
             drive_smoother: OnePoleSmoother::new(
                 PARAM_SPECS[PARAM_DRIVE_DB as usize].default as f32,
                 DRIVE_SMOOTH_MS,
@@ -225,13 +266,16 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        Plugin::audio_of(plugin).activate(Plugin::shared_of(plugin), sample_rate);
+        let shared = Plugin::shared_of(plugin);
+        Plugin::audio_of(plugin).activate(shared, sample_rate);
+        shared.render.set_active(true);
         true
     })
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
+        Plugin::shared_of(plugin).render.set_active(false);
         Plugin::audio_of(plugin).deactivate();
     })
 }
@@ -304,6 +348,10 @@ unsafe extern "C" fn plugin_get_extension(
             &PARAMS_EXT as *const ClapPluginParams as *const c_void
         } else if id == CLAP_EXT_STATE {
             &STATE_EXT as *const ClapPluginState as *const c_void
+        } else if id == CLAP_EXT_LATENCY {
+            &LATENCY_EXT as *const ClapPluginLatency as *const c_void
+        } else if id == CLAP_EXT_RENDER {
+            &RENDER_EXT as *const ClapPluginRender as *const c_void
         } else if id == CLAP_EXT_GUI {
             &gui::GUI_EXT as *const ClapPluginGui as *const c_void
         } else {
@@ -343,6 +391,20 @@ static AUDIO_PORTS_EXT: ClapPluginAudioPorts = ClapPluginAudioPorts {
     count: audio_ports_count,
     get: audio_ports_get,
 };
+
+// clap.latency: the oversamplers' delay while Export renders, else none
+
+unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
+    clap_abi::ffi_guard(0, || {
+        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
+    })
+}
+
+static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+
+// clap.render: 2x oversampling for Export
+
+static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
 
 // clap.params
 
@@ -478,6 +540,200 @@ mod thread_safety_tests {
             super::PLUGIN_ID,
             false,
             std::time::Duration::from_secs(1),
+        );
+    }
+}
+
+#[cfg(test)]
+mod playback_identity_tests {
+    use super::*;
+
+    #[test]
+    fn the_playback_output_is_bit_identical_to_the_one_before_oversampling_existed() {
+        let mut inst = PluginInstance::new();
+        inst.set_value(PARAM_DRIVE_DB, 18.0);
+        inst.set_value(PARAM_OUTPUT_DB, -3.0);
+        inst.activate(48_000.0);
+        let x: Vec<f32> = (0..4096)
+            .map(|i| (std::f32::consts::TAU * 1234.5 * i as f32 / 48_000.0).sin() * 0.6)
+            .collect();
+        let (mut l, mut r) = (vec![0.0f32; 4096], vec![0.0f32; 4096]);
+        for ((xi, li), ri) in x.chunks(256).zip(l.chunks_mut(256)).zip(r.chunks_mut(256)) {
+            inst.process_block(xi, xi, li, ri);
+        }
+        let hash = l.iter().chain(&r).fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+            (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
+        });
+        assert_eq!(hash, 0x82b3_06bf_d300_2ced);
+    }
+}
+
+#[cfg(test)]
+mod offline_render_tests {
+    use super::*;
+
+    const N: usize = 2048;
+
+    fn instance(offline: bool, drive_db: f64) -> PluginInstance {
+        let mut inst = PluginInstance::new();
+        inst.0.shared().render.set(offline);
+        inst.set_value(PARAM_DRIVE_DB, drive_db);
+        inst.activate(48_000.0);
+        inst
+    }
+
+    fn run(inst: &mut PluginInstance, x: &[f32]) -> Vec<f32> {
+        let mut out_l = vec![0.0f32; x.len()];
+        let mut out_r = vec![0.0f32; x.len()];
+        for ((xi, li), ri) in x
+            .chunks(256)
+            .zip(out_l.chunks_mut(256))
+            .zip(out_r.chunks_mut(256))
+        {
+            inst.process_block(xi, xi, li, ri);
+        }
+        out_l
+    }
+
+    /// Energy, in dB, of the harmonics (of a sine on DFT bin `k0`) above Nyquist, which fold
+    /// back into the band: pure aliasing. Coherent sampling, no window.
+    fn alias_energy_db(signal: &[f32], k0: usize) -> f64 {
+        let mut total = 0.0;
+        for h in 1..=60usize {
+            if h * k0 <= N / 2 {
+                continue;
+            }
+            let m = (h * k0) % N;
+            let k = if m > N / 2 { N - m } else { m };
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (i, &v) in signal.iter().enumerate() {
+                let a = -std::f64::consts::TAU * ((k * i) % N) as f64 / N as f64;
+                re += v as f64 * a.cos();
+                im += v as f64 * a.sin();
+            }
+            total += re * re + im * im;
+        }
+        10.0 * (total + 1e-30).log10()
+    }
+
+    #[test]
+    fn offline_aliasing_of_a_driven_high_tone_is_at_least_10_db_below_playback() {
+        // Bins 227, 331, 479 and 613 of 2048 at 48 kHz: 5.3, 7.7, 11.2 and 14.4 kHz.
+        for k0 in [227usize, 331, 479, 613] {
+            let x: Vec<f32> = (0..2 * N)
+                .map(|i| {
+                    (std::f64::consts::TAU * ((k0 * i) % N) as f64 / N as f64).sin() as f32 * 0.5
+                })
+                .collect();
+            let plain = run(&mut instance(false, 18.0), &x);
+            let over = run(&mut instance(true, 18.0), &x);
+            let (a, b) = (
+                alias_energy_db(&plain[N..], k0),
+                alias_energy_db(&over[N..], k0),
+            );
+            println!(
+                "portable gain alias bin {k0}: playback {a:.1} dB, 2x {b:.1} dB, gain {:.1} dB",
+                a - b
+            );
+            assert!(a - b >= 10.0, "bin {k0}: playback {a} dB vs 2x {b} dB");
+        }
+    }
+
+    #[test]
+    fn the_reported_latency_is_where_an_impulse_comes_out() {
+        let mut x = vec![0.0f32; 1024];
+        x[100] = 0.1;
+        for offline in [false, true] {
+            let mut inst = instance(offline, 0.0);
+            let reported = inst.0.shared().latency.load(Ordering::Relaxed) as usize;
+            let out = run(&mut inst, &x);
+            // First-order ADAA averages two samples, which leaves up to half a (here 2x)
+            // sample on the centroid.
+            let (num, den) = out
+                .iter()
+                .enumerate()
+                .fold((0.0f64, 0.0f64), |(n, d), (i, &v)| {
+                    let e = (v as f64).powi(2);
+                    (n + i as f64 * e, d + e)
+                });
+            let centroid = num / den;
+            assert!(
+                (centroid - (100 + reported) as f64).abs() <= 0.5,
+                "offline {offline}: centroid {centroid}, reported {reported}"
+            );
+            assert_eq!(
+                reported,
+                if offline {
+                    OfflineOversampler2x::latency_samples() as usize
+                } else {
+                    0
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn processing_offline_neither_allocates_nor_frees() {
+        let mut inst = instance(true, 12.0);
+        let x = vec![0.3f32; 1024];
+        let (mut l, mut r) = (vec![0.0f32; 1024], vec![0.0f32; 1024]);
+        inst.process_block(&x, &x, &mut l, &mut r);
+        let before = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        inst.process_block(&x, &x, &mut l, &mut r);
+        assert_eq!(
+            before,
+            (
+                alloc_counter::thread_alloc_count(),
+                alloc_counter::thread_free_count()
+            )
+        );
+    }
+
+    #[test]
+    fn a_render_mode_change_while_active_asks_the_host_to_restart_and_reports_the_new_latency() {
+        use clap_test_host::TestPlugin;
+        let plugin = TestPlugin::new(&super::clap_entry, super::PLUGIN_ID);
+        let render = unsafe { plugin.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }
+            .expect("the plugin supports clap.render");
+        assert_eq!(plugin.latency(), Some(0));
+        assert!(unsafe { (render.set)(plugin.ptr(), CLAP_RENDER_OFFLINE) });
+        assert_eq!(plugin.restart_requests(), 1);
+        unsafe {
+            let p = plugin.ptr();
+            ((*p).stop_processing)(p);
+            ((*p).deactivate)(p);
+            assert!(((*p).activate)(p, 48_000.0, 1, 8192));
+            assert!(((*p).start_processing)(p));
+        }
+        assert_eq!(
+            plugin.latency(),
+            Some(OfflineOversampler2x::latency_samples())
+        );
+    }
+
+    /// `cargo test --release bench_ -- --ignored --nocapture`: plain against oversampled,
+    /// interleaved in one process, ns per stereo frame.
+    #[test]
+    #[ignore]
+    fn bench_the_oversampled_gain_against_the_plain_one() {
+        let x: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let time = |offline: bool| {
+            let mut inst = instance(offline, 18.0);
+            let t = std::time::Instant::now();
+            std::hint::black_box(run(&mut inst, &x));
+            t.elapsed().as_nanos() as f64 / x.len() as f64
+        };
+        let (mut plain, mut over) = (f64::MAX, f64::MAX);
+        for _ in 0..7 {
+            plain = plain.min(time(false));
+            over = over.min(time(true));
+        }
+        println!(
+            "portable gain: plain {plain:.1} ns/frame, 2x {over:.1} ns/frame ({:.1}x)",
+            over / plain
         );
     }
 }

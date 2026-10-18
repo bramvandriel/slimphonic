@@ -61,6 +61,9 @@
 //! the "Render Latency" parameter's samples through `clap.latency` while
 //! the mode is offline (0 otherwise).
 //!
+//! The "Silent Latency" parameter's samples are added to `clap.latency` at
+//! once, never announced: only a host that polls sees the change.
+//!
 //! The "Restart Trigger" parameter going from below 0.5 to at or above it
 //! in `process` or `params.flush` calls `host.request_restart` (thread-
 //! safe), once per rising edge; a state load moves the edge without asking.
@@ -98,7 +101,11 @@ pub const PARAM_HARD_REALTIME: u32 = 9;
 pub const PARAM_RENDER_LATENCY: u32 = 10;
 /// The largest Render Latency.
 pub const MAX_RENDER_LATENCY: f64 = 48_000.0;
-const PARAM_COUNT: u32 = 11;
+/// Samples added to the reported latency the moment the value changes, with
+/// no `request_restart` and no `latency.changed`: the host only finds out
+/// by polling.
+pub const PARAM_SILENT_LATENCY: u32 = 11;
+const PARAM_COUNT: u32 = 12;
 
 const SHAPE_NAME: &str = "Shape";
 const SHAPE_NAME_RENAMED: &str = "Shape (renamed)";
@@ -124,6 +131,14 @@ static PARAM_SPECS: [ParamSpec; PARAM_COUNT as usize] = [
     ParamSpec::in_module(
         "Probe/Control",
         "Render Latency",
+        0.0,
+        MAX_RENDER_LATENCY,
+        0.0,
+    )
+    .stepped(),
+    ParamSpec::in_module(
+        "Probe/Control",
+        "Silent Latency",
         0.0,
         MAX_RENDER_LATENCY,
         0.0,
@@ -745,7 +760,9 @@ static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
     clap_abi::ffi_guard(0, || {
-        Plugin::shared_of(plugin).latency.load(Ordering::Relaxed)
+        let shared = Plugin::shared_of(plugin);
+        let silent = shared.value(PARAM_SILENT_LATENCY).unwrap_or(0.0) as u32;
+        shared.latency.load(Ordering::Relaxed) + silent
     })
 }
 

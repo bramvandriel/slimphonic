@@ -28,10 +28,12 @@ use biquad::{Biquad, BiquadCoeffs, FilterKind, FilterParams, OnePoleSmoother, BU
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, passes_to_fall, returns_true, tail_frames, write_c_string, Instance, ParamSpec,
-    PluginInfo, PluginParams, PluginTail, SleepGap, TailCell, INFINITE_TAIL,
+    PluginInfo, PluginParams, PluginRender, PluginTail, RenderMode, SleepGap, TailCell,
+    INFINITE_TAIL,
 };
 use dsp::{DelayLine, Diffuser, FeedbackClip, Lfo};
 use std::ffi::{c_char, c_void, CStr};
+use waveshaping::OfflineOversampler2x;
 
 // Musical divisions, parameter identity, defaults
 
@@ -157,6 +159,8 @@ struct Channel {
     high_cut: Biquad,
     diffuser: Diffuser,
     clip: FeedbackClip,
+    /// Export runs the clip 2x oversampled; built at activation.
+    clip_oversampler: Option<OfflineOversampler2x>,
     lfo: Lfo,
     time_smoother: OnePoleSmoother,
     feedback_smoother: OnePoleSmoother,
@@ -172,6 +176,7 @@ impl Channel {
             high_cut: Biquad::new(BiquadCoeffs::default()),
             diffuser: Diffuser::new(sample_rate),
             clip: FeedbackClip::default(),
+            clip_oversampler: None,
             lfo: Lfo::new(lfo_initial_phase),
             time_smoother: OnePoleSmoother::new(0.0, TIME_SMOOTH_MS, sample_rate),
             feedback_smoother: OnePoleSmoother::new(0.0, FEEDBACK_SMOOTH_MS, sample_rate),
@@ -184,6 +189,18 @@ impl Channel {
         self.high_cut.reset();
         self.diffuser.reset();
         self.clip.reset();
+        if let Some(os) = &mut self.clip_oversampler {
+            os.reset();
+        }
+    }
+
+    /// The clip through the oversampler when there is one, else straight.
+    #[inline]
+    fn clip(&mut self, x: f32, drive: f32) -> f32 {
+        match &mut self.clip_oversampler {
+            Some(os) => os.process(x, |s| self.clip.process(s, drive)),
+            None => self.clip.process(x, drive),
+        }
     }
 }
 
@@ -206,6 +223,14 @@ struct Shared {
     mix_pct: AtomicF32,
     /// `clap.tail`'s answer, worked out at `activate` and by every block.
     tail: TailCell,
+    /// Export runs the feedback clip 2x oversampled (`clap.render`).
+    render: RenderMode,
+}
+
+impl PluginRender for Shared {
+    fn render_mode(&self) -> &RenderMode {
+        &self.render
+    }
 }
 
 impl PluginTail for Shared {
@@ -333,6 +358,11 @@ impl AudioState {
         let sr = self.sample_rate as f32;
         self.left = Channel::new(sr, 0.0);
         self.right = Channel::new(sr, std::f32::consts::FRAC_PI_2);
+        // Fixed until the next activation; a render-mode change asks the host for one.
+        if shared.render.is_offline() {
+            self.left.clip_oversampler = Some(OfflineOversampler2x::new());
+            self.right.clip_oversampler = Some(OfflineOversampler2x::new());
+        }
         self.mix_smoother = OnePoleSmoother::new(
             (shared.mix_pct.get() / 100.0).clamp(0.0, 1.0),
             MIX_SMOOTH_MS,
@@ -523,6 +553,12 @@ impl AudioState {
             * (MAX_MOD_DEPTH_MS as f32 / 1000.0)
             * sr;
 
+        let clip_latency = if self.left.clip_oversampler.is_some() {
+            OfflineOversampler2x::latency_samples() as f32
+        } else {
+            0.0
+        };
+
         let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
         for i in 0..n {
             let base_delay_l = self
@@ -536,9 +572,11 @@ impl AudioState {
             let lfo_l = self.left.lfo.tick(mod_rate_hz, sr);
             let lfo_r = self.right.lfo.tick(mod_rate_hz, sr);
             // A floor well above 0: a delay crushed to ~0 by modulation reads
-            // as a comb filter, not a delay.
-            let eff_delay_l = (base_delay_l + lfo_l * mod_depth_samples).max(4.0);
-            let eff_delay_r = (base_delay_r + lfo_r * mod_depth_samples).max(4.0);
+            // as a comb filter, not a delay. The oversampler's latency is in
+            // the loop, so the line is read that much early and every repeat
+            // still lands on its time.
+            let eff_delay_l = (base_delay_l + lfo_l * mod_depth_samples - clip_latency).max(4.0);
+            let eff_delay_r = (base_delay_r + lfo_r * mod_depth_samples - clip_latency).max(4.0);
 
             let raw_l = self.left.delay.read(eff_delay_l);
             let raw_r = self.right.delay.read(eff_delay_r);
@@ -552,8 +590,8 @@ impl AudioState {
             let diffused_l = self.left.diffuser.process(filtered_l, diffusion);
             let diffused_r = self.right.diffuser.process(filtered_r, diffusion);
 
-            let tap_l = self.left.clip.process(diffused_l, drive);
-            let tap_r = self.right.clip.process(diffused_r, drive);
+            let tap_l = self.left.clip(diffused_l, drive);
+            let tap_r = self.right.clip(diffused_r, drive);
 
             let fb_l = self.left.feedback_smoother.tick();
             let fb_r = self.right.feedback_smoother.tick();
@@ -613,6 +651,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             diffusion_pct: default(PARAM_DIFFUSION),
             mix_pct: default(PARAM_MIX),
             tail: TailCell::default(),
+            render: RenderMode::default(),
         },
         AudioState {
             sample_rate: sample_rate as f64,
@@ -688,12 +727,14 @@ unsafe extern "C" fn plugin_activate(
         let audio = Plugin::audio_of(plugin);
         audio.activate(shared, sample_rate);
         shared.tail.set(audio.tail(shared));
+        shared.render.set_active(true);
         true
     })
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
+        Plugin::shared_of(plugin).render.set_active(false);
         Plugin::audio_of(plugin).deactivate();
     })
 }
@@ -778,11 +819,18 @@ unsafe extern "C" fn plugin_get_extension(
             &STATE_EXT as *const ClapPluginState as *const c_void
         } else if id == CLAP_EXT_TAIL {
             &TAIL_EXT as *const ClapPluginTail as *const c_void
+        } else if id == CLAP_EXT_RENDER {
+            &RENDER_EXT as *const ClapPluginRender as *const c_void
         } else {
             std::ptr::null()
         }
     })
 }
+
+// clap.render: the feedback clip 2x oversampled for Export, the read
+// position compensating its latency so no repeat moves
+
+static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
 
 // clap.audio-ports: one stereo input, one stereo output
 
@@ -1335,6 +1383,266 @@ mod thread_safety_tests {
             super::PLUGIN_ID,
             false,
             std::time::Duration::from_secs(1),
+        );
+    }
+}
+
+#[cfg(test)]
+mod playback_identity_tests {
+    use super::*;
+
+    #[test]
+    fn the_playback_output_is_bit_identical_to_the_one_before_oversampling_existed() {
+        let mut inst = PluginInstance::new();
+        for (id, v) in [
+            (PARAM_SYNC, 0.0),
+            (PARAM_TIME_L_MS, 37.0),
+            (PARAM_TIME_R_MS, 53.0),
+            (PARAM_FEEDBACK_L, 70.0),
+            (PARAM_FEEDBACK_R, 60.0),
+            (PARAM_DRIVE, 80.0),
+            (PARAM_MOD_DEPTH, 30.0),
+            (PARAM_DIFFUSION, 40.0),
+            (PARAM_MIX, 60.0),
+        ] {
+            inst.set_value(id, v);
+        }
+        inst.activate(48_000.0);
+        let x: Vec<f32> = (0..16_384)
+            .map(|i| {
+                let burst = if (i / 4096) % 2 == 0 { 0.8 } else { 0.0 };
+                burst * (std::f32::consts::TAU * 777.7 * i as f32 / 48_000.0).sin()
+            })
+            .collect();
+        let (mut l, mut r) = (vec![0.0f32; x.len()], vec![0.0f32; x.len()]);
+        for ((xi, li), ri) in x.chunks(256).zip(l.chunks_mut(256)).zip(r.chunks_mut(256)) {
+            inst.process_block(xi, xi, li, ri);
+        }
+        let hash = l.iter().chain(&r).fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+            (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
+        });
+        assert_eq!(hash, 0x7e8f_f4bc_f36d_5f36);
+    }
+}
+
+#[cfg(test)]
+mod offline_render_tests {
+    use super::*;
+
+    const N: usize = 2048;
+
+    fn instance(offline: bool, params: &[(u32, f64)]) -> PluginInstance {
+        let mut inst = PluginInstance::new();
+        inst.0.shared().render.set(offline);
+        for &(id, v) in params {
+            inst.set_value(id, v);
+        }
+        inst.activate(48_000.0);
+        inst
+    }
+
+    fn run(inst: &mut PluginInstance, x: &[f32]) -> Vec<f32> {
+        let (mut out_l, mut out_r) = (vec![0.0f32; x.len()], vec![0.0f32; x.len()]);
+        for ((xi, li), ri) in x
+            .chunks(256)
+            .zip(out_l.chunks_mut(256))
+            .zip(out_r.chunks_mut(256))
+        {
+            inst.process_block(xi, xi, li, ri);
+        }
+        out_l
+    }
+
+    /// Energy, in dB, of the harmonics (of a sine on DFT bin `k0`) above Nyquist, which fold
+    /// back into the band: pure aliasing. Coherent sampling, no window.
+    fn alias_energy_db(signal: &[f32], k0: usize) -> f64 {
+        let mut total = 0.0;
+        for h in 1..=60usize {
+            if h * k0 <= N / 2 {
+                continue;
+            }
+            let m = (h * k0) % N;
+            let k = if m > N / 2 { N - m } else { m };
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (i, &v) in signal.iter().enumerate() {
+                let a = -std::f64::consts::TAU * ((k * i) % N) as f64 / N as f64;
+                re += v as f64 * a.cos();
+                im += v as f64 * a.sin();
+            }
+            total += re * re + im * im;
+        }
+        10.0 * (total + 1e-30).log10()
+    }
+
+    #[test]
+    fn offline_aliasing_of_the_driven_clip_is_at_least_10_db_below_playback() {
+        // Bins 227, 331, 479 and 613 of 2048 at 48 kHz: 5.3, 7.7, 11.2 and 14.4 kHz.
+        for k0 in [227usize, 331, 479, 613] {
+            let x: Vec<f32> = (0..3 * N)
+                .map(|i| (std::f64::consts::TAU * ((k0 * i) % N) as f64 / N as f64).sin() as f32)
+                .collect();
+            // Wet only, no repeats, 5 ms, full Drive: the clip alone shapes the output.
+            let params = [
+                (PARAM_SYNC, 0.0),
+                (PARAM_MIX, 100.0),
+                (PARAM_TIME_L_MS, 5.0),
+                (PARAM_TIME_R_MS, 5.0),
+                (PARAM_FEEDBACK_L, 0.0),
+                (PARAM_FEEDBACK_R, 0.0),
+                (PARAM_DRIVE, 70.0),
+                (PARAM_MOD_DEPTH, 0.0),
+                (PARAM_HIGH_CUT_HZ, HIGH_CUT_MAX_HZ),
+            ];
+            let plain = run(&mut instance(false, &params), &x);
+            let over = run(&mut instance(true, &params), &x);
+            let (a, b) = (
+                alias_energy_db(&plain[2 * N..], k0),
+                alias_energy_db(&over[2 * N..], k0),
+            );
+            println!(
+                "delay alias bin {k0}: playback {a:.1} dB, 2x {b:.1} dB, gain {:.1} dB",
+                a - b
+            );
+            assert!(a - b >= 10.0, "bin {k0}: playback {a} dB vs 2x {b} dB");
+        }
+    }
+
+    /// The centroid of the energy in `out[from..to]`: where an echo sits, to a fraction of a
+    /// sample.
+    fn centroid(out: &[f32], from: usize, to: usize) -> f64 {
+        let (num, den) = (from..to).fold((0.0f64, 0.0f64), |(n, d), i| {
+            let e = (out[i] as f64).powi(2);
+            (n + i as f64 * e, d + e)
+        });
+        num / den
+    }
+
+    /// Where the repeats of an impulse sit (energy centroids), playback then offline.
+    fn repeat_times(drive: f64) -> Vec<(f64, f64)> {
+        // 20 ms (960 samples), 60 % feedback, an impulse small enough to stay in the clip's
+        // linear range; four repeats.
+        let mut x = vec![0.0f32; 5 * 960 + 400];
+        x[0] = 0.02;
+        let params = [
+            (PARAM_SYNC, 0.0),
+            (PARAM_MIX, 100.0),
+            (PARAM_TIME_L_MS, 20.0),
+            (PARAM_TIME_R_MS, 20.0),
+            (PARAM_FEEDBACK_L, 60.0),
+            (PARAM_FEEDBACK_R, 60.0),
+            (PARAM_DRIVE, drive),
+            (PARAM_MOD_DEPTH, 0.0),
+            (PARAM_HIGH_CUT_HZ, HIGH_CUT_MAX_HZ),
+        ];
+        let plain = run(&mut instance(false, &params), &x);
+        let over = run(&mut instance(true, &params), &x);
+        (1..=4usize)
+            .map(|repeat| {
+                let (from, to) = (repeat * 960 - 200, repeat * 960 + 200);
+                (centroid(&plain, from, to), centroid(&over, from, to))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn offline_repeats_land_on_exactly_the_same_times_as_in_playback_with_drive_off() {
+        for (repeat, (a, b)) in repeat_times(0.0).into_iter().enumerate() {
+            assert!((a - b).abs() < 0.01, "repeat {}: {a} vs {b}", repeat + 1);
+        }
+    }
+
+    /// With Drive on, each pass through the clip's ADAA delays a repeat by a fraction of a
+    /// sample (about 0.45 at the playback rate, 0.2 at 2x), so the offline repeats sit closer to
+    /// the nominal times than the playback ones, and drift by under a quarter sample a repeat.
+    #[test]
+    fn offline_repeats_with_drive_on_sit_closer_to_the_nominal_times_than_playback_s() {
+        let nominal = repeat_times(0.0);
+        for (i, ((a, b), (n, _))) in repeat_times(50.0).into_iter().zip(nominal).enumerate() {
+            let repeat = i + 1;
+            println!("repeat {repeat}: nominal {n:.2}, playback {a:.2}, 2x {b:.2}");
+            assert!(
+                b - n < a - n,
+                "repeat {repeat}: offline {b}, playback {a}, nominal {n}"
+            );
+            assert!(
+                (b - n).abs() < 0.25 * repeat as f64 + 0.1,
+                "repeat {repeat}: offline {b} vs nominal {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn processing_offline_neither_allocates_nor_frees() {
+        let mut inst = instance(
+            true,
+            &[
+                (PARAM_DRIVE, 70.0),
+                (PARAM_FEEDBACK_L, 60.0),
+                (PARAM_MIX, 50.0),
+            ],
+        );
+        let x = vec![0.3f32; 1024];
+        let (mut l, mut r) = (vec![0.0f32; 1024], vec![0.0f32; 1024]);
+        inst.process_block(&x, &x, &mut l, &mut r);
+        let before = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        inst.process_block(&x, &x, &mut l, &mut r);
+        assert_eq!(
+            before,
+            (
+                alloc_counter::thread_alloc_count(),
+                alloc_counter::thread_free_count()
+            )
+        );
+    }
+
+    #[test]
+    fn a_render_mode_change_while_active_asks_the_host_to_restart_and_keeps_the_latency_at_zero() {
+        use clap_test_host::TestPlugin;
+        let plugin = TestPlugin::new(&super::clap_entry, super::PLUGIN_ID);
+        let render = unsafe { plugin.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }
+            .expect("the plugin supports clap.render");
+        assert!(unsafe { (render.set)(plugin.ptr(), CLAP_RENDER_OFFLINE) });
+        assert_eq!(plugin.restart_requests(), 1);
+        unsafe {
+            let p = plugin.ptr();
+            ((*p).stop_processing)(p);
+            ((*p).deactivate)(p);
+            assert!(((*p).activate)(p, 48_000.0, 1, 8192));
+            assert!(((*p).start_processing)(p));
+        }
+        // The loop's oversampler is compensated in the read position: no latency to report.
+        assert_eq!(plugin.latency(), None);
+    }
+
+    /// `cargo test --release bench_ -- --ignored --nocapture`: plain against oversampled,
+    /// interleaved in one process, ns per stereo frame, Drive and feedback on.
+    #[test]
+    #[ignore]
+    fn bench_the_oversampled_delay_against_the_plain_one() {
+        let x: Vec<f32> = (0..96_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let params = [
+            (PARAM_DRIVE, 70.0),
+            (PARAM_FEEDBACK_L, 60.0),
+            (PARAM_FEEDBACK_R, 60.0),
+            (PARAM_MIX, 50.0),
+        ];
+        let time = |offline: bool| {
+            let mut inst = instance(offline, &params);
+            let t = std::time::Instant::now();
+            std::hint::black_box(run(&mut inst, &x));
+            t.elapsed().as_nanos() as f64 / x.len() as f64
+        };
+        let (mut plain, mut over) = (f64::MAX, f64::MAX);
+        for _ in 0..7 {
+            plain = plain.min(time(false));
+            over = over.min(time(true));
+        }
+        println!(
+            "delay: plain {plain:.1} ns/frame, 2x {over:.1} ns/frame ({:.1}x)",
+            over / plain
         );
     }
 }

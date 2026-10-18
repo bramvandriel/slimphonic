@@ -13,6 +13,7 @@
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
+    PluginRender, RenderMode,
 };
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -67,6 +68,14 @@ struct Shared {
     last_gain_db: AtomicF32,
     /// The latency in effect, published by `activate` for `latency.get` (main thread).
     latency: AtomicU32,
+    /// Export runs the Drive and the Clip 2x oversampled (`clap.render`).
+    render: RenderMode,
+}
+
+impl PluginRender for Shared {
+    fn render_mode(&self) -> &RenderMode {
+        &self.render
+    }
 }
 
 impl PluginParams for Shared {
@@ -150,6 +159,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             params,
             last_gain_db: AtomicF32::new(0.0),
             latency,
+            render: RenderMode::default(),
         },
         AudioState {
             sample_rate,
@@ -174,11 +184,20 @@ unsafe extern "C" fn plugin_activate(
         inst.sample_rate = sample_rate.max(1.0) as f32;
         // Allocates the lookahead ring: activate, never the callback.
         inst.shaper.set_sample_rate(inst.sample_rate);
+        // Fixed until the next activation; a render-mode change asks the host for one.
+        inst.shaper.set_oversampled(shared.render.is_offline());
         inst.apply_derived_state(shared);
         shared
             .latency
             .store(inst.shaper.latency_samples(), Ordering::Relaxed);
+        shared.render.set_active(true);
         true
+    })
+}
+
+unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || {
+        Plugin::shared_of(plugin).render.set_active(false);
     })
 }
 unsafe extern "C" fn plugin_reset(plugin: *const ClapPlugin) {
@@ -296,6 +315,10 @@ unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
 
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
+// clap.render: the Drive and the Clip 2x oversampled for Export
+
+static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
+
 // com.slimphonic.dynamics.meter: reports the signed high-band gain (a boost is positive)
 
 unsafe extern "C" fn dynamics_meter_get(
@@ -331,6 +354,8 @@ unsafe extern "C" fn plugin_get_extension(
             &STATE_EXT as *const ClapPluginState as *const c_void
         } else if id == CLAP_EXT_LATENCY {
             &LATENCY_EXT as *const ClapPluginLatency as *const c_void
+        } else if id == CLAP_EXT_RENDER {
+            &RENDER_EXT as *const ClapPluginRender as *const c_void
         } else {
             std::ptr::null()
         }
@@ -393,7 +418,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         init: returns_true,
         destroy: Plugin::destroy,
         activate: plugin_activate,
-        deactivate: does_nothing,
+        deactivate: plugin_deactivate,
         start_processing: returns_true,
         stop_processing: does_nothing,
         reset: plugin_reset,
@@ -426,4 +451,33 @@ mod thread_safety_tests {
             std::time::Duration::from_secs(1),
         );
     }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+    use clap_test_host::TestPlugin;
+
+    /// A render-mode change while active asks the host to restart, and the
+    /// restart reports the lookahead plus the Drive's and the Clip's oversamplers.
+    #[test]
+    fn a_render_mode_change_while_active_asks_the_host_to_restart_and_reports_the_new_latency() {
+        let plugin = TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let render = unsafe { plugin.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }
+            .expect("the plugin supports clap.render");
+        assert_eq!(plugin.latency(), Some(72));
+        assert!(unsafe { (render.set)(plugin.ptr(), CLAP_RENDER_OFFLINE) });
+        assert_eq!(plugin.restart_requests(), 1);
+        unsafe {
+            let p = plugin.ptr();
+            ((*p).stop_processing)(p);
+            ((*p).deactivate)(p);
+            assert!(((*p).activate)(p, 48_000.0, 1, 8192));
+            assert!(((*p).start_processing)(p));
+        }
+        assert_eq!(plugin.latency(), Some(72 + 2 * OFFLINE_OVERSAMPLER_LATENCY));
+    }
+
+    /// `waveshaping::OfflineOversampler2x`'s latency at 48 kHz (63 taps).
+    const OFFLINE_OVERSAMPLER_LATENCY: u32 = 31;
 }

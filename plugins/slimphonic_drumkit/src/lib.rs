@@ -32,7 +32,7 @@ use clap_abi::*;
 use clap_plugin_support::{
     absolute_state_path, abstract_state_path, does_nothing, host_extension, parse_leading_number,
     returns_true, stream_read_exact, stream_write_all, write_c_string, Instance, ParamSpec,
-    PluginInfo, PluginParams, SleepGap,
+    PluginInfo, PluginParams, PluginRender, RenderMode, SleepGap,
 };
 use resampling::{playback_ratio, AdsrParams, InterpolationQuality, VoicePool};
 use rt_handoff::Mailbox;
@@ -470,9 +470,12 @@ struct Shared {
     glue_amount: AtomicF32,
     warmth_amount: AtomicF32,
     transients_amount: AtomicF32,
-    /// `DrumPunch`'s lookahead at the rate `activate` last got, for
-    /// `latency.get` (main thread).
+    /// `DrumPunch`'s lookahead at the rate `activate` last got, plus
+    /// Warmth's oversampler while Export renders, for `latency.get` (main
+    /// thread).
     latency: AtomicU32,
+    /// Export runs Warmth 2x oversampled (`clap.render`).
+    render: RenderMode,
     /// The rate `activate` last got (`f64` bits), for main-thread callers.
     sample_rate_bits: AtomicU64,
     /// One per pad.
@@ -530,6 +533,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             warmth_amount: AtomicF32::new(0.0),
             transients_amount: AtomicF32::new(NEUTRAL_TRANSIENTS as f32),
             latency: AtomicU32::new(transients.latency_samples()),
+            render: RenderMode::default(),
             sample_rate_bits: AtomicU64::new(f64::to_bits(sample_rate)),
             swaps: (0..PAD_COUNT).map(|_| Mailbox::new()).collect(),
             pad_info: Mutex::new((0..PAD_COUNT).map(|_| PadInfo::default()).collect()),
@@ -637,6 +641,12 @@ impl Shared {
         for mailbox in &self.swaps {
             mailbox.collect_retired();
         }
+    }
+}
+
+impl PluginRender for Shared {
+    fn render_mode(&self) -> &RenderMode {
+        &self.render
     }
 }
 
@@ -790,13 +800,24 @@ unsafe extern "C" fn plugin_activate(
         audio.sleep_gap.forget();
         // Allocates the lookahead ring: activate, never the callback.
         audio.transients.set_sample_rate(audio.sample_rate as f32);
-        inst.latency
-            .store(audio.transients.latency_samples(), Ordering::Relaxed);
         audio.warmth.set_sample_rate(audio.sample_rate as f32);
+        // Fixed until the next activation; a render-mode change asks the host for one.
+        audio.warmth.set_oversampled(inst.render.is_offline());
+        inst.latency.store(
+            audio.transients.latency_samples() + audio.warmth.latency_samples(),
+            Ordering::Relaxed,
+        );
         // Pads loaded before activation; main thread, so collected at once.
         inst.install_pending_swaps(audio);
         inst.collect_retired();
+        inst.render.set_active(true);
         true
+    })
+}
+
+unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
+    clap_abi::ffi_guard((), || {
+        Plugin::shared_of(plugin).render.set_active(false);
     })
 }
 
@@ -1514,8 +1535,8 @@ static STATE_EXT: ClapPluginState = ClapPluginState {
     load: state_load,
 };
 
-// clap.latency: the Transients stage's lookahead, fixed for a sample rate
-// (set at activate)
+// clap.latency: the Transients stage's lookahead plus Warmth's oversampler
+// while Export renders, fixed for a rate and mode (set at activate)
 
 unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
     clap_abi::ffi_guard(0, || {
@@ -1524,6 +1545,10 @@ unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
 }
 
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
+
+// clap.render: Warmth 2x oversampled for Export
+
+static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
 
 unsafe extern "C" fn plugin_get_extension(
     _plugin: *const ClapPlugin,
@@ -1545,6 +1570,8 @@ unsafe extern "C" fn plugin_get_extension(
             &DRUMKIT_PAD_EXT as *const ClapPluginDrumkitPad as *const c_void
         } else if id == CLAP_EXT_LATENCY {
             &LATENCY_EXT as *const ClapPluginLatency as *const c_void
+        } else if id == CLAP_EXT_RENDER {
+            &RENDER_EXT as *const ClapPluginRender as *const c_void
         } else {
             std::ptr::null()
         }
@@ -1578,7 +1605,7 @@ fn new_plugin(host: *const ClapHost, desc: *const ClapPluginDescriptor) -> ClapP
         init: returns_true,
         destroy: Plugin::destroy,
         activate: plugin_activate,
-        deactivate: does_nothing,
+        deactivate: plugin_deactivate,
         start_processing: returns_true,
         stop_processing: does_nothing,
         reset: plugin_reset,
@@ -2157,6 +2184,228 @@ mod handoff_tests {
             live_before,
             "no PadSwap leaked"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A 70 Hz decaying kick on pad 0, a hit every 47 blocks of 256, the
+    /// whole bus on (Glue, Transients off-centre, Warmth).
+    fn kick_hits(plugin: &Plugin, kick: &str, warmth: f64, blocks: usize) -> Vec<(f32, f32)> {
+        assert!(plugin.load_pad(0, kick));
+        unsafe {
+            let shared = super::Plugin::shared_of(plugin.ptr);
+            shared.set_value(WARMTH_PARAM_ID, warmth);
+            shared.set_value(GLUE_PARAM_ID, 50.0);
+            shared.set_value(TRANSIENTS_PARAM_ID, 70.0);
+        }
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        let mut out = Vec::new();
+        for block in 0..blocks {
+            let keys: &[i16] = if block % 47 == 0 {
+                &[FIRST_PAD_NOTE as i16]
+            } else {
+                &[]
+            };
+            plugin.process_into(&mut l, &mut r, keys);
+            plugin.on_main_thread();
+            out.extend(l.iter().zip(&r).map(|(a, b)| (*a, *b)));
+        }
+        out
+    }
+
+    fn write_kick(dir: &std::path::Path) -> String {
+        let kick = dir.join("kick.wav");
+        let samples: Vec<i16> = (0..14_400)
+            .map(|i| {
+                let t = i as f32 / 48_000.0;
+                let s = (std::f32::consts::TAU * 70.0 * t).sin() * (-t / 0.08).exp();
+                (s * 0.9 * i16::MAX as f32) as i16
+            })
+            .collect();
+        write_wav_samples(&kick, &samples);
+        kick.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn the_playback_bus_is_bit_identical_to_the_one_before_oversampling_existed() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("identity");
+        let kick = write_kick(&dir);
+        let out = kick_hits(&Plugin::new(), &kick, 100.0, 300);
+        let hash = out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, (l, r)| {
+            let h = (h ^ l.to_bits() as u64).wrapping_mul(0x100_0000_01b3);
+            (h ^ r.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(hash, 0x2223_82ec_155c_f1cb);
+    }
+
+    /// What the host does for Export: the offline mode, then the restart
+    /// cycle that applies it.
+    fn go_offline(plugin: &Plugin) {
+        unsafe {
+            let p = plugin.ptr;
+            super::Plugin::shared_of(p).render.set(true);
+            ((*p).stop_processing)(p);
+            ((*p).deactivate)(p);
+            assert!(((*p).activate)(p, 48_000.0, 1, 512));
+            assert!(((*p).start_processing)(p));
+        }
+    }
+
+    /// Offline, Warmth's oversampler delays the whole bus (bypass included)
+    /// by exactly its latency, which `clap.latency` adds to the lookahead.
+    #[test]
+    fn offline_with_warmth_off_is_the_playback_bus_delayed_by_the_reported_difference() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("offline_delay");
+        let kick = write_kick(&dir);
+        let plain = Plugin::new();
+        let playback = kick_hits(&plain, &kick, 0.0, 300);
+        let offline = Plugin::new();
+        go_offline(&offline);
+        let rendered = kick_hits(&offline, &kick, 0.0, 300);
+        let latency = |p: &Plugin| unsafe {
+            super::Plugin::shared_of(p.ptr)
+                .latency
+                .load(Ordering::Relaxed) as usize
+        };
+        let extra = latency(&offline) - latency(&plain);
+        assert_eq!(extra, warmth::OVERSAMPLED_LATENCY as usize);
+        assert!(playback.iter().any(|s| s.0.abs() > 0.1), "a hit was heard");
+        for i in 0..playback.len() - extra {
+            assert_eq!(rendered[i + extra], playback[i], "frame {i}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With Warmth on, the offline render lines up with the playback one at
+    /// the reported extra latency (the lag of best fit).
+    #[test]
+    fn offline_with_warmth_on_lines_up_at_the_reported_latency() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("offline_lag");
+        let kick = write_kick(&dir);
+        let playback = kick_hits(&Plugin::new(), &kick, 100.0, 300);
+        let offline = Plugin::new();
+        go_offline(&offline);
+        let rendered = kick_hits(&offline, &kick, 100.0, 300);
+        let error_at = |lag: usize| -> f64 {
+            (0..playback.len() - 64)
+                .map(|i| (rendered[i + lag].0 - playback[i].0) as f64)
+                .map(|d| d * d)
+                .sum()
+        };
+        let best = (0..64usize)
+            .min_by(|&a, &b| error_at(a).total_cmp(&error_at(b)))
+            .unwrap();
+        assert_eq!(best, warmth::OVERSAMPLED_LATENCY as usize);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The oversampled Warmth neither allocates nor frees in `process`.
+    #[test]
+    fn offline_process_neither_allocates_nor_frees() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("offline_alloc");
+        let kick = write_kick(&dir);
+        let plugin = Plugin::new();
+        go_offline(&plugin);
+        kick_hits(&plugin, &kick, 100.0, 60);
+        let (mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256]);
+        // Warmed up by 60 blocks with a hit and its release; one more hit is counted.
+        let (allocs, frees) = (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count(),
+        );
+        for block in 0..100 {
+            let keys: &[i16] = if block % 7 == 0 {
+                &[FIRST_PAD_NOTE as i16]
+            } else {
+                &[]
+            };
+            plugin.process_into(&mut l, &mut r, keys);
+        }
+        assert_eq!(alloc_counter::thread_alloc_count(), allocs, "allocations");
+        assert_eq!(alloc_counter::thread_free_count(), frees, "frees");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A render-mode change while active asks the host to restart, and the
+    /// restart reports the longer latency.
+    #[test]
+    fn a_render_mode_change_while_active_asks_the_host_to_restart_and_reports_the_new_latency() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let plugin = clap_test_host::TestPlugin::new(&clap_entry, PLUGIN_ID);
+        let render = unsafe { plugin.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }
+            .expect("the plugin supports clap.render");
+        assert_eq!(plugin.latency(), Some(72));
+        assert!(unsafe { (render.set)(plugin.ptr(), CLAP_RENDER_OFFLINE) });
+        assert_eq!(plugin.restart_requests(), 1);
+        unsafe {
+            let p = plugin.ptr();
+            ((*p).stop_processing)(p);
+            ((*p).deactivate)(p);
+            assert!(((*p).activate)(p, 48_000.0, 1, 8192));
+            assert!(((*p).start_processing)(p));
+        }
+        assert_eq!(plugin.latency(), Some(72 + warmth::OVERSAMPLED_LATENCY));
+    }
+
+    /// A pad playing a steady tone at full Warmth: the offline render's
+    /// aliasing sits at least 10 dB under the playback one's.
+    #[test]
+    fn offline_warmth_aliases_at_least_10_db_less_than_playback() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        const N: usize = 2048;
+        let dir = temp_dir("offline_alias");
+        let tone_path = dir.join("tone.wav");
+        for k0 in [227usize, 331, 479, 613] {
+            // Bins of 2048 at 48 kHz: 5.3, 7.7, 11.2 and 14.4 kHz, four periods' worth long.
+            let samples: Vec<i16> = (0..8 * N)
+                .map(|i| {
+                    let ph = std::f64::consts::TAU * ((k0 * i) % N) as f64 / N as f64;
+                    (ph.sin() * 0.9 * i16::MAX as f64) as i16
+                })
+                .collect();
+            write_wav_samples(&tone_path, &samples);
+            let tone = tone_path.to_str().unwrap();
+            let render = |offline: bool| -> Vec<f32> {
+                let plugin = Plugin::new();
+                if offline {
+                    go_offline(&plugin);
+                }
+                kick_hits(&plugin, tone, 100.0, 40)
+                    .iter()
+                    .map(|s| s.0)
+                    .collect()
+            };
+            let alias = |x: &[f32]| -> f64 {
+                // Past the hit's start and the level follower's first moves, N whole periods.
+                let seg = &x[3 * N..4 * N];
+                let mut total = 0.0;
+                for h in 1..=60usize {
+                    if h * k0 <= N / 2 {
+                        continue;
+                    }
+                    let m = (h * k0) % N;
+                    let k = if m > N / 2 { N - m } else { m };
+                    let (mut re, mut im) = (0.0f64, 0.0f64);
+                    for (i, &v) in seg.iter().enumerate() {
+                        let a = -std::f64::consts::TAU * ((k * i) % N) as f64 / N as f64;
+                        re += v as f64 * a.cos();
+                        im += v as f64 * a.sin();
+                    }
+                    total += re * re + im * im;
+                }
+                10.0 * (total + 1e-30).log10()
+            };
+            let (a, b) = (alias(&render(false)), alias(&render(true)));
+            println!(
+                "drum kit alias bin {k0}: playback {a:.1} dB, 2x {b:.1} dB, gain {:.1} dB",
+                a - b
+            );
+            assert!(a - b >= 10.0, "bin {k0}: playback {a} dB vs 2x {b} dB");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

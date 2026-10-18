@@ -217,6 +217,8 @@ in a plugin's own signal path rather than the GUI layer above.
 
 Every nonlinear stage is band-limited: ADAA at minimum, in playback and export alike; oversampled where distortion is the point (Saturation: 2x playback, 4x export); more oversampling when rendering offline for Export (`clap.render`, `clap_plugin_support::render`). A raw nonlinearity needs a stated reason (Saturation's Crush). Delay's feedback clip (`FeedbackClip`) and the Transient Shaper's Clip (`transient_core`, `Adaa<SoftClipCubic>`) are the ADAA examples; first-order ADAA on a hard-driven clip lowers aliasing by roughly 7 to 16 dB, not more.
 
+Export's 2x path (R2b): `waveshaping::OfflineOversampler2x` (63-tap halfbands, exactly 31 samples of latency; `Oversampler2x`'s true delay is 6.5, not the 7 it reports), built at activation when `RenderMode::is_offline()`, nothing allocated in `process`. Portable Gain (around its `Adaa<TanhSaturate>`), Drum Kit and Transient Shaper's Drive (`Warmth::set_oversampled`, residual only; the dry part and the bypass are delayed by `LatencyDelay` to match), the Shaper's Clip, and Delay's feedback clip use it; each reports its latency through `clap.latency`, except Delay, which reads its line that much early so repeats keep their times. Triadic is unchanged: its only nonlinearities are per voice and inside the tuned comb loop, where oversampling detunes the comb. Alias gain against playback is 10 to 29 dB on 5.3, 7.7, 11.2 and 14.4 kHz tones (the 15-tap design reached 4 to 10).
+
 ## 18. Rebuilding a plugin the host may have loaded
 
 Never write a new `.clap` over the old file in place (`cp new.so X.clap`):

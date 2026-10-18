@@ -9,8 +9,8 @@ use crate::blocks::{
 use crate::{ATTACK_CAP_DB, HOP, LOOKAHEAD_MS, SUSTAIN_CAP_DB};
 use crossover::StereoLr4;
 use dynamics_core::db_to_linear;
-use warmth::Warmth;
-use waveshaping::{Adaa, SoftClipCubic};
+use warmth::{Warmth, OVERSAMPLED_LATENCY};
+use waveshaping::{Adaa, LatencyDelay, OfflineOversampler2x, SoftClipCubic};
 
 /// Samples processed between the per-sample pass and the Drive/Mix/Output pass; the dry
 /// copy for Mix lives on the stack at this size.
@@ -224,6 +224,10 @@ pub struct TransientShaper {
     /// Band-limits the Clip switch; one per channel, each with its own history.
     clip_l: Adaa<SoftClipCubic>,
     clip_r: Adaa<SoftClipCubic>,
+    /// The offline (2x) path: oversamplers around the Clip, and the delay
+    /// that keeps the output on the same latency when Clip is off.
+    clip_oversampled: Option<[OfflineOversampler2x; 2]>,
+    clip_delays: [LatencyDelay; 2],
 }
 
 impl TransientShaper {
@@ -233,7 +237,7 @@ impl TransientShaper {
         let sr = sample_rate.max(8000.0);
         let hop_rate = sr / HOP as f32;
         let delay = ((LOOKAHEAD_MS * 0.001 * sr).round() as usize).max(1);
-        let capacity = (delay + 1).next_power_of_two();
+        let capacity = (delay + OVERSAMPLED_LATENCY as usize + 1).next_power_of_two();
         Self {
             sample_rate: sr,
             params,
@@ -270,15 +274,28 @@ impl TransientShaper {
             out_prev: derived.out_gain,
             clip_l: Adaa::new(SoftClipCubic),
             clip_r: Adaa::new(SoftClipCubic),
+            clip_oversampled: None,
+            clip_delays: [LatencyDelay::default(); 2],
         }
     }
 
     /// Rebuilds everything for a new rate (allocates the delay ring: call at activate, not
-    /// from the audio callback) and keeps the parameters.
+    /// from the audio callback) and keeps the parameters and the oversampling option.
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         let params = self.params;
+        let oversampled = self.clip_oversampled.is_some();
         *self = Self::new(sample_rate);
         self.set_params(&params);
+        self.set_oversampled(oversampled);
+    }
+
+    /// Runs the Drive's saturation and the Clip 2x oversampled (an offline render), or the
+    /// plain path again; clears the state. Allocates nothing; call it at activation, as the
+    /// latency changes with it ([`Self::latency_samples`]).
+    pub fn set_oversampled(&mut self, on: bool) {
+        self.warmth.set_oversampled(on);
+        self.clip_oversampled =
+            on.then(|| [OfflineOversampler2x::new(), OfflineOversampler2x::new()]);
         self.reset();
     }
 
@@ -333,6 +350,10 @@ impl TransientShaper {
         self.shaping_peak_db = None;
         self.clip_l.reset();
         self.clip_r.reset();
+        if let Some(os) = &mut self.clip_oversampled {
+            os.iter_mut().for_each(OfflineOversampler2x::reset);
+        }
+        self.clip_delays.iter_mut().for_each(LatencyDelay::reset);
         self.ring.fill([0.0; 6]);
         self.write = 0;
         self.warmth.reset();
@@ -341,9 +362,18 @@ impl TransientShaper {
         self.out_prev = self.derived.out_gain;
     }
 
-    /// The lookahead in samples at the current rate.
+    /// The lookahead in samples at the current rate, plus one oversampler's latency for the
+    /// Drive and one for the Clip while oversampled.
     pub fn latency_samples(&self) -> u32 {
-        self.delay as u32
+        self.delay as u32 + self.warmth.latency_samples() + self.clip_latency()
+    }
+
+    fn clip_latency(&self) -> u32 {
+        if self.clip_oversampled.is_some() {
+            OVERSAMPLED_LATENCY
+        } else {
+            0
+        }
     }
 
     /// The high band's gain at the last hop in dB, Link's compensation included (a boost is
@@ -403,6 +433,7 @@ impl TransientShaper {
     fn process_chunk(&mut self, l: &mut [f32], r: &mut [f32]) {
         let mut dry_l = [0.0f32; CHUNK];
         let mut dry_r = [0.0f32; CHUNK];
+        let wet_extra = self.warmth.latency_samples() as usize;
         for i in 0..l.len() {
             let (xl, xr) = (l[i], r[i]);
             let (lo_l, hi_l) = self.crossover.l.split(xl);
@@ -418,8 +449,10 @@ impl TransientShaper {
             let (gl, gh) = (self.gain_low.advance(), self.gain_high.advance());
             l[i] = d[0] * gl + d[2] * gh;
             r[i] = d[1] * gl + d[3] * gh;
-            dry_l[i] = d[4];
-            dry_r[i] = d[5];
+            // The wet path gains the Drive's latency when oversampled; the dry waits for it.
+            let dry = self.ring[self.write.wrapping_sub(1 + self.delay + wet_extra) & self.mask];
+            dry_l[i] = dry[4];
+            dry_r[i] = dry[5];
         }
         self.warmth.process_stereo(l, r, self.derived.drive);
         self.finish(l, r, &dry_l, &dry_r);
@@ -444,13 +477,27 @@ impl TransientShaper {
                 (l[i] * wg + dry_l[i] * dg) * og,
                 (r[i] * wg + dry_r[i] * dg) * og,
             );
-            if clip {
-                yl = soft_clip(&mut self.clip_l, yl);
-                yr = soft_clip(&mut self.clip_r, yr);
-            } else {
+            if !clip {
                 // Switching on must not difference against a stale sample.
                 self.clip_l.reset();
                 self.clip_r.reset();
+            }
+            if let Some([os_l, os_r]) = &mut self.clip_oversampled {
+                // Always fed, so the filters are warm the moment Clip switches on; with Clip
+                // off the output is the exactly delayed signal, not the filtered one.
+                let (cl, cr) = (&mut self.clip_l, &mut self.clip_r);
+                let wet_l = os_l.process(yl, |s| if clip { soft_clip(cl, s) } else { s });
+                let wet_r = os_r.process(yr, |s| if clip { soft_clip(cr, s) } else { s });
+                let [dl, dr] = &mut self.clip_delays;
+                let (late_l, late_r) = (dl.push(yl), dr.push(yr));
+                (yl, yr) = if clip {
+                    (wet_l, wet_r)
+                } else {
+                    (late_l, late_r)
+                };
+            } else if clip {
+                yl = soft_clip(&mut self.clip_l, yl);
+                yr = soft_clip(&mut self.clip_r, yr);
             }
             l[i] = yl;
             r[i] = yr;

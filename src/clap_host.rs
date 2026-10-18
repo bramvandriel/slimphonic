@@ -1236,6 +1236,66 @@ mod latency_refresh_tests {
             "polled after the interval"
         );
     }
+
+    /// A plugin that changes its latency without a word (no restart, no
+    /// `latency.changed`) is only noticed by the poll: the slot keeps the old
+    /// number until `LATENCY_POLL_INTERVAL` has passed, an announcement
+    /// re-queries at once.
+    #[test]
+    fn a_silent_latency_change_waits_for_the_next_poll() {
+        let info = super::test_probe_tests::probe_info();
+        let (effect, controls) = instantiate(&info, 48_000, 256).expect("loads");
+        let silent = controls
+            .iter()
+            .position(|c| c.has_name("Silent Latency"))
+            .expect("the probe's Silent Latency");
+        let set = |effect: &mut Box<dyn Effect>, value: f32| {
+            controls[silent].value.set(value);
+            let mut block = vec![0.0f32; 256 * 2];
+            effect.process(&mut block, 2, 48_000);
+        };
+        let source = PluginSource::Clap {
+            path: info.path.clone(),
+            plugin_id: info.plugin_id.clone(),
+        };
+        let slot = EffectSlot::new("Probe".into(), source, controls.clone(), effect, None);
+        assert_eq!(
+            slot.latency.load(Ordering::Relaxed),
+            0,
+            "queried at creation"
+        );
+
+        // Held throughout, as the audio thread would.
+        let mut processor = slot.processor.lock_for_test();
+        set(&mut processor, 300.0);
+        slot.refresh_latency();
+        assert_eq!(
+            slot.latency.load(Ordering::Relaxed),
+            0,
+            "a silent change waits for the next poll"
+        );
+        std::thread::sleep(LATENCY_POLL_INTERVAL);
+        slot.refresh_latency();
+        assert_eq!(
+            slot.latency.load(Ordering::Relaxed),
+            300,
+            "polled after the interval"
+        );
+
+        set(&mut processor, 700.0);
+        slot.with_clap_main_thread(|main| {
+            main.core
+                .host_data
+                .readouts
+                .request_attention(crate::plugin_readouts::ATTENTION_LATENCY)
+        });
+        slot.refresh_latency();
+        assert_eq!(
+            slot.latency.load(Ordering::Relaxed),
+            700,
+            "an announced change is re-queried at once"
+        );
+    }
 }
 
 #[cfg(test)]

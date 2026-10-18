@@ -955,3 +955,181 @@ fn clip_adaa_stays_finite_for_huge_input() {
     let run = run_with(p(|q| q.clip = true), &x);
     assert!(run.out.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
 }
+
+#[test]
+fn the_playback_chain_is_bit_identical_to_the_one_before_oversampling_existed() {
+    let run = run_with(
+        p(|q| {
+            q.attack_pct = 60.0;
+            q.drive_pct = 70.0;
+            q.output_db = 9.0;
+            q.clip = true;
+        }),
+        &standard_scene(0.0),
+    );
+    let hash = run.out.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+        (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
+    });
+    assert_eq!(hash, 0x7c09_a054_8c93_2041);
+}
+
+fn run_oversampled(params: ShaperParams, input: &[f32]) -> Vec<f32> {
+    let mut s = TransientShaper::new(SR);
+    s.set_oversampled(true);
+    s.set_params(&params);
+    let mut l = input.to_vec();
+    let mut r = input.to_vec();
+    for (cl, cr) in l.chunks_mut(HOP).zip(r.chunks_mut(HOP)) {
+        s.process_stereo(cl, cr);
+    }
+    l
+}
+
+#[test]
+fn oversampled_latency_adds_one_oversampler_each_for_the_drive_and_the_clip() {
+    let mut s = TransientShaper::new(SR);
+    let plain = s.latency_samples();
+    s.set_oversampled(true);
+    assert_eq!(
+        s.latency_samples(),
+        plain + 2 * waveshaping::OfflineOversampler2x::latency_samples()
+    );
+    s.set_sample_rate(96_000.0);
+    assert_eq!(
+        s.latency_samples(),
+        144 + 2 * waveshaping::OfflineOversampler2x::latency_samples(),
+        "the option survives a new rate"
+    );
+    s.set_oversampled(false);
+    assert_eq!(s.latency_samples(), 144);
+}
+
+#[test]
+fn oversampled_mix_0_with_clip_off_is_the_exactly_delayed_input_at_the_reported_latency() {
+    let x = standard_scene(0.0);
+    for drive in [0.0, 60.0] {
+        let out = run_oversampled(
+            p(|q| {
+                q.mix_pct = 0.0;
+                q.drive_pct = drive;
+            }),
+            &x,
+        );
+        let mut s = TransientShaper::new(SR);
+        s.set_oversampled(true);
+        let d = s.latency_samples() as usize;
+        assert_eq!(&out[d..], &x[..x.len() - d], "drive {drive}");
+    }
+}
+
+#[test]
+fn an_impulse_through_the_oversampled_clip_comes_out_at_the_reported_latency() {
+    let mut x = vec![0.0f32; 2048];
+    x[100] = 0.2;
+    let mut s = TransientShaper::new(SR);
+    s.set_oversampled(true);
+    let d = s.latency_samples() as usize;
+    for drive in [0.0, 60.0] {
+        let out = run_oversampled(
+            p(|q| {
+                q.mix_pct = 0.0;
+                q.drive_pct = drive;
+                q.clip = true;
+            }),
+            &x,
+        );
+        let peak = (0..out.len())
+            .max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()))
+            .unwrap();
+        assert_eq!(peak, 100 + d, "drive {drive}");
+    }
+}
+
+#[test]
+fn oversampling_cuts_the_clip_s_aliasing_by_at_least_10_db() {
+    const N: usize = 2048;
+    for k0 in [227usize, 331, 479, 613] {
+        let x: Vec<f32> = (0..2 * N)
+            .map(|i| (TAU as f64 * ((k0 * i) % N) as f64 / N as f64).sin() as f32)
+            .collect();
+        let loud = p(|q| {
+            q.attack_pct = 0.0;
+            q.output_db = 12.0;
+            q.clip = true;
+        });
+        let plain = run_with(loud, &x).out;
+        let over = run_oversampled(loud, &x);
+        let (a, b) = (
+            alias_energy_db(&plain[N..], k0),
+            alias_energy_db(&over[N..], k0),
+        );
+        println!(
+            "shaper alias bin {k0}: playback {a:.1} dB, 2x {b:.1} dB, gain {:.1} dB",
+            a - b
+        );
+        assert!(a - b >= 10.0, "bin {k0}: playback {a} dB vs 2x {b} dB");
+    }
+}
+
+#[test]
+fn the_oversampled_chain_never_allocates_and_stays_finite() {
+    let x = standard_scene(0.0);
+    let mut s = TransientShaper::new(SR);
+    s.set_oversampled(true);
+    let mut l = x.clone();
+    let mut r = x.clone();
+    s.process_stereo(&mut l[..1000], &mut r[..1000]);
+    let before = (
+        alloc_counter::thread_alloc_count(),
+        alloc_counter::thread_free_count(),
+    );
+    for i in 0..20 {
+        s.set_params(&p(|q| {
+            q.drive_pct = 40.0;
+            q.clip = i % 2 == 0;
+        }));
+        s.process_stereo(&mut l[1000..5000], &mut r[1000..5000]);
+    }
+    s.reset();
+    assert_eq!(
+        before,
+        (
+            alloc_counter::thread_alloc_count(),
+            alloc_counter::thread_free_count()
+        )
+    );
+    assert!(l.iter().all(|v| v.is_finite()));
+}
+
+/// `cargo test --release bench_ -- --ignored --nocapture`: plain against oversampled, interleaved
+/// in one process, ns per stereo frame, Drive and Clip on.
+#[test]
+#[ignore]
+fn bench_the_oversampled_shaper_against_the_plain_one() {
+    let x = standard_scene(0.0);
+    let params = p(|q| {
+        q.drive_pct = 60.0;
+        q.clip = true;
+    });
+    let time = |oversampled: bool| {
+        let mut s = TransientShaper::new(SR);
+        s.set_oversampled(oversampled);
+        s.set_params(&params);
+        let (mut l, mut r) = (x.clone(), x.clone());
+        let t = std::time::Instant::now();
+        for (cl, cr) in l.chunks_mut(HOP * 32).zip(r.chunks_mut(HOP * 32)) {
+            s.process_stereo(cl, cr);
+        }
+        std::hint::black_box(&l);
+        t.elapsed().as_nanos() as f64 / l.len() as f64
+    };
+    let (mut plain, mut over) = (f64::MAX, f64::MAX);
+    for _ in 0..7 {
+        plain = plain.min(time(false));
+        over = over.min(time(true));
+    }
+    println!(
+        "shaper: plain {plain:.1} ns/frame, 2x {over:.1} ns/frame ({:.1}x)",
+        over / plain
+    );
+}

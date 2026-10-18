@@ -7,8 +7,25 @@ name = "alloc_counter"
 version = "0.1.0"
 
 [[package]]
+name = "biquad"
+version = "0.1.0"
+
+[[package]]
+name = "curve"
+version = "0.1.0"
+
+[[package]]
 name = "warmth"
 version = "0.1.0"
 dependencies = [
  "alloc_counter",
+ "waveshaping",
+]
+
+[[package]]
+name = "waveshaping"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "curve",
 ]

@@ -482,15 +482,19 @@ fn blackman_window(k: usize, n: usize) -> f32 {
 /// Odd tap count for the halfband design, the same 15-tap
 /// Blackman-windowed shape `src/oversampling.rs` uses.
 const HALFBAND_TAPS: usize = 15;
+/// The sharper design offline renders use: -6 dB at a quarter of the
+/// operating rate as ever, but a transition about 4x narrower, so the first
+/// images above Nyquist are really attenuated.
+const OFFLINE_HALFBAND_TAPS: usize = 63;
 
 /// A windowed-sinc halfband lowpass (cutoff at a quarter of the
 /// operating rate), normalized to exactly unity DC gain.
-fn design_halfband() -> [f32; HALFBAND_TAPS] {
-    let m = (HALFBAND_TAPS - 1) as f32 / 2.0;
-    let mut raw = [0.0f32; HALFBAND_TAPS];
+fn design_halfband<const TAPS: usize>() -> [f32; TAPS] {
+    let m = (TAPS - 1) as f32 / 2.0;
+    let mut raw = [0.0f32; TAPS];
     for (k, slot) in raw.iter_mut().enumerate() {
         let n = k as f32 - m;
-        *slot = 0.5 * sinc(0.5 * n) * blackman_window(k, HALFBAND_TAPS);
+        *slot = 0.5 * sinc(0.5 * n) * blackman_window(k, TAPS);
     }
     let sum: f32 = raw.iter().sum();
     for c in raw.iter_mut() {
@@ -503,23 +507,24 @@ fn design_halfband() -> [f32; HALFBAND_TAPS] {
 /// next to the waveshaping). Unity gain for a downsample stage; an
 /// upsample stage multiplies by 2 to restore the level zero-stuffing
 /// halves.
-struct HalfbandFilter {
-    coeffs: [f32; HALFBAND_TAPS],
-    delay: [f32; HALFBAND_TAPS],
+#[derive(Clone, Debug)]
+struct HalfbandFilter<const TAPS: usize> {
+    coeffs: [f32; TAPS],
+    delay: [f32; TAPS],
     pos: usize,
 }
 
-impl HalfbandFilter {
+impl<const TAPS: usize> HalfbandFilter<TAPS> {
     fn new() -> Self {
         Self {
             coeffs: design_halfband(),
-            delay: [0.0; HALFBAND_TAPS],
+            delay: [0.0; TAPS],
             pos: 0,
         }
     }
 
     fn process(&mut self, x: f32) -> f32 {
-        let n = HALFBAND_TAPS;
+        let n = TAPS;
         self.delay[self.pos] = x;
         let mut acc = 0.0;
         for (k, &c) in self.coeffs.iter().enumerate() {
@@ -531,7 +536,7 @@ impl HalfbandFilter {
     }
 
     fn reset(&mut self) {
-        self.delay = [0.0; HALFBAND_TAPS];
+        self.delay = [0.0; TAPS];
         self.pos = 0;
     }
 }
@@ -539,12 +544,22 @@ impl HalfbandFilter {
 /// 2x oversampling around a per-sample nonlinearity: zero-stuff and
 /// lowpass, apply `f` to both samples at the higher rate, lowpass and
 /// decimate.
-pub struct Oversampler2x {
-    up: HalfbandFilter,
-    down: HalfbandFilter,
+#[derive(Clone, Debug)]
+pub struct Oversampler<const TAPS: usize, const ON_GRID: bool> {
+    up: HalfbandFilter<TAPS>,
+    down: HalfbandFilter<TAPS>,
 }
 
-impl Oversampler2x {
+/// The playback oversampler: 15-tap halfbands, cheap, 7 samples of latency.
+pub type Oversampler2x = Oversampler<HALFBAND_TAPS, false>;
+
+/// The offline-render oversampler: 63-tap halfbands, and the output sample
+/// kept is the one on the input's own grid, so its latency is exactly 31
+/// samples (`Oversampler2x` keeps the one half a sample later: its true
+/// delay is 6.5, not the 7 it reports).
+pub type OfflineOversampler2x = Oversampler<OFFLINE_HALFBAND_TAPS, true>;
+
+impl<const TAPS: usize, const ON_GRID: bool> Oversampler<TAPS, ON_GRID> {
     pub fn new() -> Self {
         Self {
             up: HalfbandFilter::new(),
@@ -560,9 +575,14 @@ impl Oversampler2x {
         let w0 = f(s0);
         let w1 = f(s1);
         // Filter both (a decimating filter must see every sample), keep
-        // the second of each pair.
-        let _ = self.down.process(w0);
-        self.down.process(w1)
+        // one of each pair.
+        let y0 = self.down.process(w0);
+        let y1 = self.down.process(w1);
+        if ON_GRID {
+            y0
+        } else {
+            y1
+        }
     }
 
     pub fn reset(&mut self) {
@@ -571,13 +591,46 @@ impl Oversampler2x {
     }
 
     /// This stage's latency in original-rate samples: the two halfband
-    /// filters' group delays sum to `(HALFBAND_TAPS - 1) / 2`.
-    pub fn latency_samples() -> u32 {
-        (HALFBAND_TAPS as u32 - 1) / 2
+    /// filters' group delays sum to `(TAPS - 1) / 2`.
+    pub const fn latency_samples() -> u32 {
+        (TAPS as u32 - 1) / 2
     }
 }
 
-impl Default for Oversampler2x {
+const OFFLINE_LATENCY: usize = OfflineOversampler2x::latency_samples() as usize;
+
+/// A fixed delay of [`OfflineOversampler2x::latency_samples`] samples, to line
+/// a signal that skips the oversampler up with one that goes through it.
+#[derive(Clone, Copy, Debug)]
+pub struct LatencyDelay {
+    buf: [f32; OFFLINE_LATENCY],
+    pos: usize,
+}
+
+impl Default for LatencyDelay {
+    fn default() -> Self {
+        Self {
+            buf: [0.0; OFFLINE_LATENCY],
+            pos: 0,
+        }
+    }
+}
+
+impl LatencyDelay {
+    #[inline]
+    pub fn push(&mut self, x: f32) -> f32 {
+        let y = self.buf[self.pos];
+        self.buf[self.pos] = x;
+        self.pos = (self.pos + 1) % OFFLINE_LATENCY;
+        y
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl<const TAPS: usize, const ON_GRID: bool> Default for Oversampler<TAPS, ON_GRID> {
     fn default() -> Self {
         Self::new()
     }
@@ -983,6 +1036,61 @@ mod oversampling_tests {
             }
         }
         assert!(max_error < 0.05, "identity round-trip through Oversampler2x drifted too far from the delayed input, max_error={max_error}");
+    }
+
+    fn impulse_peak<const TAPS: usize, const G: bool>(os: &mut Oversampler<TAPS, G>) -> usize {
+        let out: Vec<f32> = (0..200)
+            .map(|n| os.process(if n == 20 { 1.0 } else { 0.0 }, |s| s))
+            .collect();
+        (0..out.len())
+            .max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()))
+            .unwrap()
+            - 20
+    }
+
+    #[test]
+    fn the_offline_oversampler_s_impulse_comes_out_at_its_reported_latency() {
+        // `Oversampler2x`'s true delay is 6.5 samples against the 7 it reports.
+        assert_eq!(impulse_peak(&mut Oversampler2x::new()), 6);
+        assert_eq!(
+            impulse_peak(&mut OfflineOversampler2x::new()),
+            OfflineOversampler2x::latency_samples() as usize
+        );
+    }
+
+    #[test]
+    fn the_offline_oversampler_passes_12_khz_where_the_playback_one_droops() {
+        let gain = |os: &mut dyn FnMut(f32) -> f32| {
+            let mut energy = 0.0f32;
+            for n in 0..2000 {
+                let x = (std::f32::consts::TAU * 12_000.0 * n as f32 / 48_000.0 + 0.5).sin();
+                let y = os(x);
+                if n > 500 {
+                    energy += y * y;
+                }
+            }
+            (2.0 * energy / 1500.0).sqrt()
+        };
+        let mut offline = OfflineOversampler2x::new();
+        let mut playback = Oversampler2x::new();
+        let (g_offline, g_playback) = (
+            gain(&mut |x| offline.process(x, |s| s)),
+            gain(&mut |x| playback.process(x, |s| s)),
+        );
+        assert!(g_offline > 0.99 && g_offline < 1.01, "{g_offline}");
+        assert!(g_playback < g_offline, "{g_playback}");
+    }
+
+    #[test]
+    fn a_latency_delay_delays_by_the_offline_latency() {
+        let mut delay = LatencyDelay::default();
+        let out: Vec<f32> = (0..100)
+            .map(|n| delay.push(if n == 5 { 1.0 } else { 0.0 }))
+            .collect();
+        assert_eq!(
+            out.iter().position(|&v| v == 1.0),
+            Some(5 + OfflineOversampler2x::latency_samples() as usize)
+        );
     }
 
     #[test]

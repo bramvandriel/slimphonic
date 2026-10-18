@@ -4884,11 +4884,12 @@ mod generic_control_list_tests {
                 (7, Stepped),
                 (8, Stepped),
                 (9, Stepped),
-                (10, Stepped)
+                (10, Stepped),
+                (11, Stepped)
             ],
             "index 1 (Hidden) is absent, every other row keeps its index"
         );
-        assert_eq!(controls.len(), 11);
+        assert_eq!(controls.len(), 12);
         assert_eq!(&*controls[1].name(), "Hidden");
         assert_eq!(&*controls[6].name(), "Shape");
     }

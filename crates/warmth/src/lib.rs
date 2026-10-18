@@ -21,6 +21,12 @@
 //!    gap between hits they decay together and the gain holds: no
 //!    pumping). Stereo-linked, so the image doesn't move.
 //!
+//! Offline renders can run the saturation 2x oversampled
+//! ([`Warmth::set_oversampled`]): the residual goes through
+//! `waveshaping::OfflineOversampler2x` and the rest of the signal is delayed to
+//! match, so the stage reports [`Warmth::latency_samples`] (0 otherwise)
+//! and the bypass delays by the same amount.
+//!
 //! Amount `0` is an exact bypass (output bit-identical to input). The
 //! amount is smoothed per sample, so a jumping knob or block-granular
 //! parameter events don't click. No allocation, no locks: safe on the
@@ -28,6 +34,11 @@
 //! voice), call [`Warmth::set_sample_rate`] at activate and
 //! [`Warmth::reset`] on a transport reset, and feed `amount` 0..1 per
 //! block; the host side draws it with `ui::widgets::warmth_knob`.
+
+use waveshaping::{LatencyDelay, OfflineOversampler2x};
+
+/// The latency of the oversampled stage, in samples.
+pub const OVERSAMPLED_LATENCY: u32 = OfflineOversampler2x::latency_samples();
 
 /// The knob's per-sample smoothing time constant.
 const AMOUNT_SMOOTH_MS: f32 = 20.0;
@@ -131,12 +142,38 @@ struct Channel {
 }
 
 impl Channel {
-    /// The tilted, saturated sample before make-up.
+    /// The tilted, saturated sample before make-up. `oversampled` carries
+    /// the 2x path's oversampler and the delay that lines the dry part up
+    /// with it.
     #[inline]
-    fn process(&mut self, x: f32, amount: f32, c: &Coeffs) -> f32 {
+    fn process(
+        &mut self,
+        x: f32,
+        amount: f32,
+        c: &Coeffs,
+        oversampled: Option<(&mut OfflineOversampler2x, &mut LatencyDelay)>,
+    ) -> f32 {
         self.tilt_lp += c.tilt * (x - self.tilt_lp);
         let t = x - TILT_DEPTH * amount * (x - self.tilt_lp);
 
+        let (shaped, dry) = match oversampled {
+            None => (self.residual(t, amount, c), t),
+            Some((os, delay)) => (
+                os.process(t, |s| self.residual(s, amount, c)),
+                delay.push(t),
+            ),
+        };
+
+        let blocked = shaped - self.dc_x1 + c.dc_pole * self.dc_y1;
+        self.dc_x1 = shaped;
+        self.dc_y1 = blocked;
+        dry + blocked
+    }
+
+    /// The nonlinear residual of `t` through first-order ADAA, scaled to
+    /// the unity-slope curve.
+    #[inline]
+    fn residual(&mut self, t: f32, amount: f32, c: &Coeffs) -> f32 {
         let drive = MAX_DRIVE * amount as f64;
         let u = drive * t as f64;
         let anti = residual_antiderivative(u, c.tanh_bias, c.slope);
@@ -152,16 +189,11 @@ impl Channel {
         self.anti_prev = anti;
         self.primed = true;
         // `f(u) / (drive·slope) == t + residual / (drive·slope)`.
-        let shaped = if drive > 1e-9 {
+        if drive > 1e-9 {
             (r / (drive * c.slope)) as f32
         } else {
             0.0
-        };
-
-        let blocked = shaped - self.dc_x1 + c.dc_pole * self.dc_y1;
-        self.dc_x1 = shaped;
-        self.dc_y1 = blocked;
-        t + blocked
+        }
     }
 
     /// The detector-weighted energies of a dry/wet pair.
@@ -188,6 +220,9 @@ pub struct Warmth {
     makeup: f64,
     /// Set while bypassed, so the state is reset once on entry.
     idle: bool,
+    /// The 2x path's oversamplers (one per channel), when on.
+    oversampled: Option<[OfflineOversampler2x; 2]>,
+    delays: [LatencyDelay; 2],
 }
 
 impl Warmth {
@@ -200,17 +235,50 @@ impl Warmth {
             wet_energy: 0.0,
             makeup: 1.0,
             idle: true,
+            oversampled: None,
+            delays: [LatencyDelay::default(); 2],
         }
     }
 
-    /// Re-derives the coefficients; the state is cleared too.
+    /// Re-derives the coefficients; the state is cleared too, the
+    /// oversampling option kept.
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        let oversampled = self.oversampled.is_some();
         *self = Self::new(sample_rate);
+        self.set_oversampled(oversampled);
+    }
+
+    /// Runs the saturation 2x oversampled (for an offline render), or back
+    /// to the plain path; clears the state. Nothing is allocated, but call
+    /// it at activation: the latency changes with it.
+    pub fn set_oversampled(&mut self, on: bool) {
+        self.oversampled = on.then(|| [OfflineOversampler2x::new(), OfflineOversampler2x::new()]);
+        self.reset();
+    }
+
+    /// The samples the output lags the input: [`OVERSAMPLED_LATENCY`] while
+    /// oversampled (bypass included), else 0.
+    pub fn latency_samples(&self) -> u32 {
+        if self.oversampled.is_some() {
+            OVERSAMPLED_LATENCY
+        } else {
+            0
+        }
     }
 
     /// Clears the filter, ADAA and follower state, and snaps the smoothed
     /// amount to 0 (it ramps back to the knob from there).
     pub fn reset(&mut self) {
+        self.reset_dsp();
+        self.delays = [LatencyDelay::default(); 2];
+    }
+
+    /// [`Self::reset`] without the latency delays, which the bypass keeps
+    /// running through.
+    fn reset_dsp(&mut self) {
+        if let Some(os) = &mut self.oversampled {
+            os.iter_mut().for_each(OfflineOversampler2x::reset);
+        }
         self.channels = [Channel::default(); 2];
         self.amount = 0.0;
         self.dry_energy = 0.0;
@@ -230,14 +298,23 @@ impl Warmth {
     pub fn process_stereo(&mut self, left: &mut [f32], right: &mut [f32], amount: f32) {
         let target = sanitize(amount);
         if self.bypassed(target) {
+            if self.oversampled.is_some() {
+                left.iter_mut().for_each(|s| *s = self.delays[0].push(*s));
+                right.iter_mut().for_each(|s| *s = self.delays[1].push(*s));
+            }
             return;
         }
         let c = self.coeffs;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let a = self.step_amount(target, &c);
             let (dry_l, dry_r) = (*l, *r);
-            let wet_l = self.channels[0].process(dry_l, a, &c);
-            let wet_r = self.channels[1].process(dry_r, a, &c);
+            let [d0, d1] = &mut self.delays;
+            let (os0, os1) = match &mut self.oversampled {
+                Some([a, b]) => (Some((a, d0)), Some((b, d1))),
+                None => (None, None),
+            };
+            let wet_l = self.channels[0].process(dry_l, a, &c, os0);
+            let wet_r = self.channels[1].process(dry_r, a, &c, os1);
             let (dry_el, wet_el) = self.channels[0].weighted_energy(dry_l, wet_l, &c);
             let (dry_er, wet_er) = self.channels[1].weighted_energy(dry_r, wet_r, &c);
             let g = self.step_makeup(dry_el + dry_er, wet_el + wet_er, a, &c);
@@ -250,13 +327,22 @@ impl Warmth {
     pub fn process_mono(&mut self, samples: &mut [f32], amount: f32) {
         let target = sanitize(amount);
         if self.bypassed(target) {
+            if self.oversampled.is_some() {
+                samples
+                    .iter_mut()
+                    .for_each(|s| *s = self.delays[0].push(*s));
+            }
             return;
         }
         let c = self.coeffs;
         for s in samples.iter_mut() {
             let a = self.step_amount(target, &c);
             let dry = *s;
-            let wet = self.channels[0].process(dry, a, &c);
+            let os = match &mut self.oversampled {
+                Some([os, _]) => Some((os, &mut self.delays[0])),
+                None => None,
+            };
+            let wet = self.channels[0].process(dry, a, &c, os);
             let (dry_e, wet_e) = self.channels[0].weighted_energy(dry, wet, &c);
             let g = self.step_makeup(dry_e, wet_e, a, &c);
             *s = wet * g;
@@ -268,7 +354,7 @@ impl Warmth {
     fn bypassed(&mut self, target: f32) -> bool {
         if target == 0.0 && self.amount <= SILENT_AMOUNT {
             if !self.idle {
-                self.reset();
+                self.reset_dsp();
             }
             return true;
         }

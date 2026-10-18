@@ -67,6 +67,9 @@ dependencies = [
 [[package]]
 name = "warmth"
 version = "0.1.0"
+dependencies = [
+ "waveshaping",
+]
 
 [[package]]
 name = "wav_writer"

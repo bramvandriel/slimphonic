@@ -358,3 +358,154 @@ fn hostile_input_stays_finite() {
     w.process_stereo(&mut l, &mut r, f32::NAN);
     assert!(l.iter().chain(&r).all(|v| v.is_finite()));
 }
+
+fn fnv1a(l: &[f32], r: &[f32]) -> u64 {
+    l.iter().chain(r).fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+        (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+#[test]
+fn the_playback_stage_is_bit_identical_to_the_one_before_oversampling_existed() {
+    let (mut l, mut r) = drum_loop(0.5, -1.0);
+    let mut w = Warmth::new(SR);
+    process_blocks(&mut w, &mut l, &mut r, 0.7);
+    // Hash of the output of the stage as it was before the option was added.
+    assert_eq!(fnv1a(&l, &r), 0x4e1c_cb3a_10aa_a56a);
+}
+
+const N: usize = 2048;
+const GAIN: f32 = 1.0;
+
+/// Energy, in dB, of the harmonics (of a sine on DFT bin `k0`) above
+/// Nyquist, which fold back into the band: pure aliasing. Coherent
+/// sampling, no window.
+fn alias_energy_db(signal: &[f32], k0: usize) -> f64 {
+    let mut total = 0.0;
+    for h in 1..=60usize {
+        if h * k0 <= N / 2 {
+            continue;
+        }
+        let m = (h * k0) % N;
+        let k = if m > N / 2 { N - m } else { m };
+        total += bin_magnitude(signal, k).powi(2);
+    }
+    10.0 * (total + 1e-30).log10()
+}
+
+fn coherent_sine(k0: usize) -> Vec<f32> {
+    (0..N)
+        .map(|i| (std::f64::consts::TAU * ((k0 * i) % N) as f64 / N as f64).sin() as f32)
+        .collect()
+}
+
+/// Runs `x` (both channels) through a stage settled at full amount, then
+/// returns the last `N` samples (a whole number of periods).
+fn settled_tone(oversampled: bool, x: &[f32]) -> Vec<f32> {
+    let mut w = Warmth::new(SR);
+    w.set_oversampled(oversampled);
+    let mut l: Vec<f32> = x.iter().cycle().take(N * 8).map(|v| v * GAIN).collect();
+    let mut r = l.clone();
+    process_blocks(&mut w, &mut l, &mut r, 1.0);
+    l[N * 7..].to_vec()
+}
+
+#[test]
+fn oversampling_cuts_the_aliasing_of_high_tones_by_at_least_10_db() {
+    // Bins 227, 331, 479 and 613 of 2048 at 48 kHz: 5.3, 7.7, 11.2 and 14.4 kHz.
+    for k0 in [227usize, 331, 479, 613] {
+        let x = coherent_sine(k0);
+        let plain = alias_energy_db(&settled_tone(false, &x), k0);
+        let over = alias_energy_db(&settled_tone(true, &x), k0);
+        println!(
+            "warmth alias bin {k0}: plain {plain:.1} dB, 2x {over:.1} dB, gain {:.1}",
+            plain - over
+        );
+        assert!(
+            plain - over >= 10.0,
+            "bin {k0}: plain {plain} dB vs 2x {over} dB"
+        );
+    }
+}
+
+/// Where the largest sample of `out` sits.
+fn peak_index(out: &[f32]) -> usize {
+    (0..out.len())
+        .max_by(|&a, &b| out[a].abs().total_cmp(&out[b].abs()))
+        .unwrap()
+}
+
+#[test]
+fn the_reported_latency_is_where_an_impulse_comes_out_active_or_bypassed() {
+    assert_eq!(Warmth::new(SR).latency_samples(), 0);
+    for amount in [0.0f32, 0.8] {
+        let mut w = Warmth::new(SR);
+        w.set_oversampled(true);
+        assert_eq!(w.latency_samples(), OVERSAMPLED_LATENCY);
+        let mut l = vec![0.0f32; 256];
+        l[10] = 0.5;
+        let mut r = l.clone();
+        w.process_stereo(&mut l, &mut r, amount);
+        assert_eq!(
+            peak_index(&l),
+            10 + OVERSAMPLED_LATENCY as usize,
+            "amount {amount}"
+        );
+        assert_eq!(
+            peak_index(&r),
+            10 + OVERSAMPLED_LATENCY as usize,
+            "amount {amount}"
+        );
+    }
+    let mut plain = Warmth::new(SR);
+    let mut l = vec![0.0f32; 64];
+    l[10] = 0.5;
+    plain.process_mono(&mut l, 0.8);
+    assert_eq!(peak_index(&l), 10);
+}
+
+#[test]
+fn the_oversampled_path_never_allocates_and_survives_a_sample_rate_change() {
+    let (mut l, mut r) = drum_loop(0.5, 0.0);
+    let mut mono = l.clone();
+    let mut w = Warmth::new(SR);
+    w.set_oversampled(true);
+    let before = alloc_events();
+    w.process_stereo(&mut l, &mut r, 0.7);
+    w.process_mono(&mut mono, 0.3);
+    w.process_stereo(&mut l, &mut r, 0.0);
+    w.reset();
+    assert_eq!(alloc_events(), before);
+    w.set_sample_rate(96_000.0);
+    assert_eq!(
+        w.latency_samples(),
+        OVERSAMPLED_LATENCY,
+        "the option is kept"
+    );
+}
+
+/// `cargo test --release bench_ -- --ignored --nocapture`: plain against oversampled, interleaved
+/// in one process, ns per stereo frame.
+#[test]
+#[ignore]
+fn bench_the_oversampled_stage_against_the_plain_one() {
+    let (src_l, src_r) = drum_loop(2.0, -1.0);
+    let time = |oversampled: bool| {
+        let mut w = Warmth::new(SR);
+        w.set_oversampled(oversampled);
+        let (mut l, mut r) = (src_l.clone(), src_r.clone());
+        let t = std::time::Instant::now();
+        process_blocks(&mut w, &mut l, &mut r, 0.7);
+        std::hint::black_box(&l);
+        t.elapsed().as_nanos() as f64 / l.len() as f64
+    };
+    let (mut plain, mut over) = (f64::MAX, f64::MAX);
+    for _ in 0..7 {
+        plain = plain.min(time(false));
+        over = over.min(time(true));
+    }
+    println!(
+        "warmth: plain {plain:.1} ns/frame, 2x {over:.1} ns/frame ({:.1}x)",
+        over / plain
+    );
+}

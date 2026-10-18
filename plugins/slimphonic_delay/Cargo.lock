@@ -30,6 +30,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "curve"
+version = "0.1.0"
+
+[[package]]
 name = "delay_line"
 version = "0.1.0"
 
@@ -48,4 +52,13 @@ dependencies = [
  "clap_test_host",
  "delay_line",
  "mix_law",
+ "waveshaping",
+]
+
+[[package]]
+name = "waveshaping"
+version = "0.1.0"
+dependencies = [
+ "biquad",
+ "curve",
 ]
