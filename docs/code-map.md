@@ -11,6 +11,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
 | `app_clip_preview.rs` | The standalone clip-audition transport: previewing a MIDI clip independent of the song transport. | `docs/session-model.md` |
 | `app_clips.rs` | Clip-placement operations shared by every kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate. | `docs/session-model.md` |
+| `app_export.rs` | Export's session side: the offline render's state, advanced for `ui/export_ui.rs`; the engine half is `audio::render`. | `docs/session-model.md` |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware track drop, Add Automation. | `docs/session-model.md` |
 | `app_inputs.rs` | Model glue for a Recording track's external input: connect, async open, and each take's life from armed to placed. | `docs/session-model.md` |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. | `docs/session-model.md` |
@@ -39,6 +40,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `edit_history.rs` | A per-editor undo/redo history over whole-state snapshots, shared by the piano roll and the automation editor. | `docs/session-model.md` |
 | `effects.rs` | The format-neutral insert-effect chain (`Effect`, `EffectChain`, `EffectSlot`, `EffectControl`) for LADSPA, CLAP and VST3. | `docs/plugin-hosting.md` |
 | `embedded_gui.rs` | Embeds a hosted plugin's native X11 GUI (CLAP or VST3) into a borderless companion window. | `src/clap_host/CLAUDE.md` |
+| `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |
 | `fd_waker.rs` | One process-wide thread that wakes the GUI when a watched fd (companion X11 connection, plugin run-loop fd) is ready. | `docs/plugin-hosting.md` |
 | `fonts.rs` | The app's fonts: DejaVu Sans Condensed, egui's emoji faces, DejaVu Sans Mono for code. | `src/ui/CLAUDE.md` |
 | `instrument.rs` | The format-neutral `Instrument` trait and `TransportInfo`, the per-block transport state. | `docs/plugin-hosting.md` |
@@ -85,6 +87,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `rt_priority.rs` | Real-time scheduling for audio threads and the per-thread denormal (FTZ/DAZ) mode. | `src/audio/CLAUDE.md` |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview, so arrow keys never wait on decode. | `docs/session-model.md` |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project. | `docs/session-model.md` |
+| `sndfile.rs` | The system libsndfile, dlopened: Export's FLAC, MP3 and Ogg encoder; the only file that names it. | `docs/session-model.md` |
 | `span_edit.rs` | Time-span editing shared by clips and piano-roll notes: grid snapping, minimum length, moving one edge. | `docs/session-model.md` |
 | `take_drift.rs` | Drift correction for takes on the no-JACK fallback. | `src/audio_input/CLAUDE.md` |
 | `take_timing.rs` | Frame-stamped take timing: exact start and stop frames on the capture device's own clock. | `src/audio_input/CLAUDE.md` |
@@ -118,6 +121,7 @@ Submodules of the same-named file in the table above, unless noted.
 | `audio_backend/` | The `AudioBackend` trait, the cpal/pulse implementation and the fake backend for tests. | `src/audio/CLAUDE.md` |
 | `audio_input/` | Capture internals: capture core, device capture, monitor-rate handling. | `src/audio_input/CLAUDE.md` |
 | `clap_host/` | CLAP host internals: effect, instrument, params, GUI, restart, sleep, scan, host extensions, tests. | `src/clap_host/CLAUDE.md` |
+| `export_pipeline/` | Tests for the export post stage (`export_pipeline.rs`). | `docs/session-model.md` |
 | `clock_drift/` | Tests for clock drift measurement (`clock_drift.rs`). | `src/audio_input/CLAUDE.md` |
 | `midi/` | The MIDI device registry, held-note table and live-event routing (`midi.rs`). | `docs/session-model.md` |
 | `midi_generator/` | The Schrittmacher step-sequencer generator. | `src/midi_generator/CLAUDE.md` |
