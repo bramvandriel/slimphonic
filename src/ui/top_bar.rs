@@ -826,6 +826,7 @@ impl SlimphonicApp {
             ui.memory_mut(|m| m.toggle_popup(popup_id));
             if !was_open {
                 self.plugin_cpu_averages.clear();
+                self.cpu_total_average.reset();
                 // Nothing drains these while the popup is closed, so they
                 // hold the peak since it was last open; start fresh.
                 let _ = self.take_plugin_cpu_peaks();
@@ -844,6 +845,7 @@ impl SlimphonicApp {
         if !is_open {
             // Closed: the next open averages from nothing.
             self.plugin_cpu_averages.clear();
+            self.cpu_total_average.reset();
         }
         egui::popup::popup_below_widget(
             ui,
@@ -852,7 +854,16 @@ impl SlimphonicApp {
             egui::popup::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
                 ui.set_min_width(280.0);
-                popup_title(ui, "CPU load by plugin");
+                let total = self.cpu_total_average.update(cpu_load, cpu_dt);
+                ui.horizontal(|ui| {
+                    ui.strong("CPU Load");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.strong(format!("{total:.1}%")).on_hover_text(
+                            "The engine's whole load, its mean over the last second",
+                        );
+                    });
+                });
+                ui.separator();
                 let readings = self.take_plugin_cpu_peaks();
                 if readings.is_empty() {
                     ui.weak("No plugins loaded.");
@@ -1508,13 +1519,21 @@ mod cpu_popup_tests {
             for events in click(cpu) {
                 frame(&mut app, events);
             }
+            let mut open = frame(&mut app, Vec::new());
             for _ in 0..3 {
-                frame(&mut app, Vec::new());
+                open = frame(&mut app, Vec::new());
             }
             assert_eq!(
                 app.plugin_cpu_averages.len(),
                 1,
                 "the Gate's mean, while open"
+            );
+            let title = text_rect(&open, "CPU Load").expect("the title");
+            let total = text_rect(&open, "0.0%").expect("the total, right-aligned");
+            assert!(total.left() > title.right(), "{title:?} {total:?}");
+            assert!(
+                app.cpu_total_average.mean().is_some(),
+                "the total's mean, while open"
             );
 
             // A click outside closes it.
@@ -1523,6 +1542,7 @@ mod cpu_popup_tests {
             }
             frame(&mut app, Vec::new());
             assert!(app.plugin_cpu_averages.is_empty(), "forgotten on close");
+            assert!(app.cpu_total_average.mean().is_none(), "the total too");
         });
     }
 }

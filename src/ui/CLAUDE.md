@@ -124,7 +124,8 @@ conversation, not ad hoc descriptions like "the left panel":
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
   keyed off the project's sample rate). The CPU light is a button whose
-  dropdown lists each plugin's load as its mean over the last second
+  dropdown is titled "CPU Load" with the engine's whole load at its right
+  (`cpu_total_average`, the same one-second mean), then lists each plugin's load as its mean over the last second
   (`cpu_popup_rows`, `metering::WindowedAverage` on the per-frame peaks the
   plugins already publish; the window grows from nothing on open and is
   forgotten on close; a plugin the host let sleep reads "sleeping",
