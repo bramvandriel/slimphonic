@@ -110,6 +110,12 @@ const ADAA_MIN_DELTA: f32 = 1e-4;
 /// antiderivative is `ln(cosh(g x)) / g^2`), one per feedback path. The
 /// gain is the current drive's for both samples of a difference, so a
 /// moving Drive stays continuous.
+///
+/// First-order ADAA delays what it clips by about half a sample, so with
+/// Drive on each repeat lands a fraction of a sample later than the last
+/// (about 0.45 sample per pass in playback, 0.2 at Export's 2x).
+/// Inaudible, and accepted as is (Bram, 2026-10-18): compensating it would
+/// make the read position depend on the drive.
 #[derive(Default)]
 pub struct FeedbackClip {
     x_prev: f32,
