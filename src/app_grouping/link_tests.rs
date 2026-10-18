@@ -53,8 +53,8 @@ fn add_automation_links_below_the_parents_children_on_each_kind() {
 
     for parent in [ins, sample, bus] {
         let before = (app.track_order(), app.selection.clone());
-        let first = app.add_automation_for(parent).expect("offered");
-        let second = app.add_automation_for(parent).expect("offered");
+        let first = app.add_automation_for(parent, true).expect("offered");
+        let second = app.add_automation_for(parent, true).expect("offered");
         for child in [first, second] {
             assert_eq!(track(&app, child).kind, TrackKind::Automation);
             assert_eq!(track(&app, child).parent_id, Some(parent));
@@ -74,7 +74,7 @@ fn add_automation_links_below_the_parents_children_on_each_kind() {
         app.app_undo_stack.clear();
     }
     // A Recording track takes none.
-    assert_eq!(app.add_automation_for(rec), None);
+    assert_eq!(app.add_automation_for(rec, true), None);
     assert!(app.app_undo_stack.is_empty());
     assert_eq!(add_automation_hover(TrackKind::Recording), None);
     assert_eq!(add_automation_hover(TrackKind::Automation), None);
@@ -94,9 +94,9 @@ fn add_automation_on_a_group_adds_a_free_last_child_routed_to_it() {
     let ins = new_id(app.add_empty_instrument_track(), &app);
     let other = new_id(app.add_track(InstrumentKind::Bus), &app);
     let g = app.group_tracks(&[ins]).unwrap();
-    let ins_auto = app.add_automation_for(ins).unwrap();
+    let ins_auto = app.add_automation_for(ins, true).unwrap();
     settle(&mut app);
-    let auto = app.add_automation_for(g).unwrap();
+    let auto = app.add_automation_for(g, true).unwrap();
     assert_eq!(app.track_order(), vec![g, ins, ins_auto, auto, other]);
     assert_eq!(track(&app, auto).parent_id, Some(g));
     assert_eq!(track(&app, auto).linked_to, None, "free");
@@ -121,8 +121,8 @@ fn a_linked_track_offers_and_takes_only_its_parents_parameters() {
     let mut app = fresh_app();
     let synth = new_id(app.add_track(InstrumentKind::TriadicSynth), &app);
     let bus = new_id(app.add_track(InstrumentKind::Bus), &app);
-    let linked = app.add_automation_for(synth).unwrap();
-    let bus_linked = app.add_automation_for(bus).unwrap();
+    let linked = app.add_automation_for(synth, true).unwrap();
+    let bus_linked = app.add_automation_for(bus, true).unwrap();
     let free = free_automation(&mut app, Vec::new());
     let params = parameters::list_parameters(&app.tracks, None);
     let owner_track = |p: &parameters::Parameter| {
@@ -227,8 +227,8 @@ fn deleting_a_parent_says_how_many_linked_tracks_go_and_undo_restores_all() {
     let mut app = fresh_app();
     let ins = new_id(app.add_empty_instrument_track(), &app);
     let keep = new_id(app.add_track(InstrumentKind::Bus), &app);
-    let a = app.add_automation_for(ins).unwrap();
-    let b = app.add_automation_for(ins).unwrap();
+    let a = app.add_automation_for(ins, true).unwrap();
+    let b = app.add_automation_for(ins, true).unwrap();
     settle(&mut app);
     let before = app.track_order();
     app.select_track(idx(&app, ins));
@@ -264,7 +264,7 @@ fn a_replaced_instrument_takes_its_targets_and_a_recording_track_frees_its_child
     let synth = new_id(app.add_track(InstrumentKind::TriadicSynth), &app);
     let other = new_id(app.add_track(InstrumentKind::Bus), &app);
     let on_instrument = ParameterId::PluginParam(ParameterOwner::Instrument(synth), 0);
-    let linked = app.add_automation_for(synth).unwrap();
+    let linked = app.add_automation_for(synth, true).unwrap();
     let li = idx(&app, linked);
     app.tracks[li].automation_targets = vec![on_instrument, volume(synth)];
     let free = free_automation(&mut app, vec![on_instrument, volume(other)]);
@@ -313,7 +313,7 @@ fn a_recording_track_in_a_group_frees_its_children_into_the_group() {
     let mut app = fresh_app();
     let ins = new_id(app.add_empty_instrument_track(), &app);
     let g = app.group_tracks(&[ins]).unwrap();
-    let linked = app.add_automation_for(ins).unwrap();
+    let linked = app.add_automation_for(ins, true).unwrap();
     app.change_instrument(idx(&app, ins), InstrumentKind::Recording);
     assert_eq!(track(&app, linked).parent_id, Some(g));
     assert_eq!(track(&app, linked).linked_to, None);
@@ -327,7 +327,7 @@ fn a_removed_effect_takes_the_targets_on_it() {
     let gone = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 7), 2);
     let stays = ParameterId::PluginParam(ParameterOwner::TrackEffect(bus, 8), 2);
     let master = ParameterId::PluginParam(ParameterOwner::MasterEffect(7), 0);
-    let linked = app.add_automation_for(bus).unwrap();
+    let linked = app.add_automation_for(bus, true).unwrap();
     let li = idx(&app, linked);
     app.tracks[li].automation_targets = vec![gone, stays];
     let free = free_automation(&mut app, vec![gone, master]);

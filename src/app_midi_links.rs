@@ -4,16 +4,70 @@
 //! automation curve, so a frequency knob sweeps equal octaves per step.
 //! The pure parts are `midi_links.rs`.
 
+use crate::automation::{self, SpanEdit, SpanInstance};
+use crate::clip_placement::{Placement, PlacementLength};
+use crate::effects::EffectControl;
 use crate::midi_links::{
     clamp_delta, percent_for_absolute, step_percent, ControllerLink, LastMovedCc, LinkMode,
 };
 use crate::parameters::{self, LastTouchedParameter, ParameterId, ParameterOwner};
-use crate::SlimphonicApp;
+use crate::{AutomationClipInstance, SlimphonicApp, TrackKind};
 
 /// The last-touched parameter and the last-moved CC stay pending this long.
 pub(crate) const PENDING_SECS: f64 = 30.0;
 
+/// One linked knob's moves during the running take (Latch, plan 5.4): kept
+/// from its first move until Stop, when they become an automation clip.
+pub(crate) struct AutomationTake {
+    /// The knob's position before the first move; it goes back there at
+    /// Stop, so a Play from the top sounds as before the take.
+    pub pre_take_percent: f32,
+    /// `(song beat, taper percent)` in the order they arrived; a later
+    /// loop pass follows the earlier one.
+    pub samples: Vec<(f64, f32)>,
+    /// Shares its cells with the live control.
+    pub control: EffectControl,
+    /// The furthest song beat seen, a move or the playhead: where the
+    /// clip ends.
+    pub last_beat: f64,
+}
+
+fn percent_of(control: &EffectControl) -> f32 {
+    100.0
+        * control
+            .range
+            .taper()
+            .position_of(control.value.get(), control.min(), control.max())
+}
+
 impl SlimphonicApp {
+    /// Whether recording is on: the Record button, or a track started with
+    /// "Record now". The MIDI and the automation recorder share it.
+    pub(crate) fn recording_is_on(&self) -> bool {
+        self.recording || !self.midi_record_now.is_empty()
+    }
+
+    /// Keeps the running automation takes' end on the playhead.
+    pub(crate) fn follow_playhead_for_automation(&mut self) {
+        if !self.playing || self.automation_takes.is_empty() {
+            return;
+        }
+        let Some(audio) = &self.audio else { return };
+        let now = f64::from(audio.playhead_beats());
+        for take in self.automation_takes.values_mut() {
+            take.last_beat = take.last_beat.max(now);
+        }
+    }
+
+    /// The song beat a message that arrived at `now_ns` was heard at, from
+    /// the callback's stamps; `None` while stopped.
+    fn beat_at_arrival(&self, now_ns: u64) -> Option<f64> {
+        let audio = self.audio.as_ref()?;
+        audio
+            .transport_stamps()
+            .beat_at_ns(now_ns, self.tempo_bpm, audio.sample_rate)
+    }
+
     /// The two halves of the Link button: the parameter the user touched
     /// last and the CC that moved last, both still fresh.
     pub(crate) fn pending_link_pair(&self) -> Option<(LastTouchedParameter, LastMovedCc)> {
@@ -128,6 +182,7 @@ impl SlimphonicApp {
     fn apply_linked_cc(&mut self, event: crate::midi_links::LinkedCcEvent) {
         let master = self.audio.as_ref().map(|a| &*a.master_effects);
         let devices = self.midi.devices();
+        let mut moved: Vec<(ParameterId, EffectControl, f32, f32)> = Vec::new();
         for link in &self.links {
             if !link.active
                 || (link.channel, link.cc) != (event.channel, event.cc)
@@ -150,7 +205,212 @@ impl SlimphonicApp {
                     (current + step_percent(steps)).clamp(0.0, 100.0)
                 }
             };
+            let before = percent_of(&ctl);
             parameters::apply_edit(&ctl, ctl.range.value_at_percent(percent), false);
+            moved.push((link.target, ctl, before, percent));
+        }
+        if self.recording_is_on() && self.playing {
+            if let Some(beat) = self.beat_at_arrival(event.now_ns) {
+                for (target, control, before, percent) in moved {
+                    self.record_knob_move(target, control, before, beat, percent);
+                }
+            }
+        }
+    }
+
+    /// One recorded move. The first one of a parameter keeps its pre-take
+    /// value and holds the parameter as the user's until Stop: a loop wrap
+    /// would otherwise hand it back to its old automation (plan 3.3).
+    fn record_knob_move(
+        &mut self,
+        target: ParameterId,
+        control: EffectControl,
+        before: f32,
+        beat: f64,
+        percent: f32,
+    ) {
+        let take = self.automation_takes.entry(target).or_insert_with(|| {
+            control.set_user_controlled(true);
+            AutomationTake {
+                pre_take_percent: before,
+                samples: Vec::new(),
+                control,
+                last_beat: beat,
+            }
+        });
+        take.samples.push((beat, percent));
+        take.last_beat = take.last_beat.max(beat);
+    }
+
+    /// The automation recorder's half of a Stop or punch-out: each moved
+    /// knob becomes one library clip from its first move's bar to the bar
+    /// after the stop, on a Linked Automation Track whose only target is
+    /// that parameter, replacing what lay under the span on every such
+    /// track; the knob goes back to its pre-take value and is released, so
+    /// the recording drives it on the next Play. Runs inside the caller's
+    /// undo step. Returns the clips made and warnings for the status line.
+    pub(crate) fn finish_automation_takes(&mut self) -> (usize, Vec<String>) {
+        let takes = std::mem::take(&mut self.automation_takes);
+        let mut made = 0;
+        let mut warnings = Vec::new();
+        for (target, take) in takes {
+            take.control
+                .value
+                .set(take.control.range.value_at_percent(take.pre_take_percent));
+            take.control.set_user_controlled(false);
+            if take.samples.is_empty() {
+                continue;
+            }
+            if self.place_recorded_automation(target, &take, &mut warnings) {
+                made += 1;
+            }
+        }
+        (made, warnings)
+    }
+
+    fn place_recorded_automation(
+        &mut self,
+        target: ParameterId,
+        take: &AutomationTake,
+        warnings: &mut Vec<String>,
+    ) -> bool {
+        let first = take.samples.iter().map(|s| s.0).fold(f64::MAX, f64::min);
+        let last = take
+            .samples
+            .iter()
+            .map(|s| s.0)
+            .fold(take.last_beat, f64::max);
+        let (start, end) = crate::midi_take::take_bounds(first, last, self.bar_beats());
+        let points = automation::record_points(
+            f64::from(start),
+            f64::from(end - start),
+            take.pre_take_percent,
+            &take.samples,
+        );
+        let master = self.audio.as_ref().map(|a| &*a.master_effects);
+        let display = parameters::list_parameters(&self.tracks, master)
+            .into_iter()
+            .find(|p| p.id == target)
+            .map_or_else(|| "Parameter".to_string(), |p| p.display_name);
+
+        // The track a child hangs under: the parameter's own track when it
+        // can take one, else none (a free top-level track).
+        let ParameterId::PluginParam(owner, _) = target;
+        let parent = owner.track_id().filter(|&p| {
+            self.kind_of(p)
+                .is_some_and(|k| k.accepts_child(TrackKind::Automation))
+        });
+        let exact = |app: &Self| -> Vec<usize> {
+            app.tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| {
+                    t.kind == TrackKind::Automation && t.automation_targets == [target]
+                })
+                .map(|(i, _)| i)
+                .collect()
+        };
+        for track in &self.tracks {
+            if track.kind == TrackKind::Automation
+                && track.automation_targets.len() > 1
+                && track.automation_targets.contains(&target)
+            {
+                warnings.push(format!(
+                    "{display}: automation on {} also drives other targets, left as is",
+                    track.name
+                ));
+            }
+        }
+        let mut exact_tracks = exact(self);
+        let home = exact_tracks
+            .iter()
+            .copied()
+            .find(|&i| self.tracks[i].parent_id == parent);
+        let home = match home {
+            Some(i) => i,
+            None => {
+                let id = match parent {
+                    Some(p) => self.add_automation_for(p, false),
+                    None => None,
+                }
+                .unwrap_or_else(|| self.add_top_level_automation(false));
+                let idx = self.tracks.iter().position(|t| t.id == id).unwrap_or(0);
+                self.tracks[idx].add_automation_target(target);
+                exact_tracks = exact(self);
+                idx
+            }
+        };
+        for &idx in &exact_tracks {
+            self.clear_automation_span(idx, start, end);
+        }
+        let clip_id = self.push_library_automation_clip(points, end - start);
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
+            clip.name = display;
+        }
+        self.create_automation_instance(home, clip_id, start);
+        true
+    }
+
+    /// Clears `[start, end)` of one Automation track's lane
+    /// (`automation::replace_span`): placements are removed, shortened or
+    /// split, never the library clips they share.
+    fn clear_automation_span(&mut self, track_idx: usize, start: f32, end: f32) {
+        let library = &self.automation_library;
+        let spans: Vec<SpanInstance> = self.tracks[track_idx]
+            .automation_instances
+            .iter()
+            .map(|inst| SpanInstance {
+                id: inst.id,
+                clip_id: inst.clip_id,
+                start: inst.placement.start_beat,
+                trim_start: inst.placement.trim_start,
+                length: inst.effective_length(library),
+            })
+            .collect();
+        for edit in automation::replace_span(&spans, start, end) {
+            match edit {
+                SpanEdit::Remove(id) => self.tracks[track_idx]
+                    .automation_instances
+                    .retain(|i| i.id != id),
+                SpanEdit::Set {
+                    id,
+                    start,
+                    trim_start,
+                    length,
+                } => {
+                    if let Some(inst) = self.tracks[track_idx]
+                        .automation_instances
+                        .iter_mut()
+                        .find(|i| i.id == id)
+                    {
+                        inst.placement = Placement {
+                            start_beat: start,
+                            trim_start,
+                            length: PlacementLength::Pinned(length),
+                        };
+                    }
+                }
+                SpanEdit::Add {
+                    clip_id,
+                    start,
+                    trim_start,
+                    length,
+                } => {
+                    let id = self.next_automation_instance_id;
+                    self.next_automation_instance_id += 1;
+                    self.tracks[track_idx]
+                        .automation_instances
+                        .push(AutomationClipInstance {
+                            id,
+                            clip_id,
+                            placement: Placement {
+                                start_beat: start,
+                                trim_start,
+                                length: PlacementLength::Pinned(length),
+                            },
+                        });
+                }
+            }
         }
     }
 }
@@ -480,5 +740,365 @@ mod tests {
             message.contains("76 controller messages were dropped"),
             "{message}"
         );
+    }
+}
+
+#[cfg(test)]
+mod automation_record_tests {
+    use super::*;
+    use crate::audio::AudioEngine;
+    use crate::audio_backend::fake::{FakeBackend, FakeDriver};
+    use crate::live_events::{CapturedEvent, LiveEvent};
+    use crate::midi::DeviceId;
+    use crate::midi_links::LinkedCcEvent;
+    use crate::parameters::strip;
+    use eframe::egui;
+
+    const PAD_PORT: &str = "Pad:Pad MIDI 1 20:0";
+    const CC: u8 = 74;
+    /// 120 BPM at 48 kHz: half a second a beat.
+    const BASE_NS: u64 = 1_000_000_000;
+    const BEAT_NS: u64 = 500_000_000;
+
+    struct Rig {
+        app: SlimphonicApp,
+        track: usize,
+        target: ParameterId,
+        _driver: FakeDriver,
+    }
+
+    fn rig() -> Rig {
+        let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
+        let engine = AudioEngine::with_backend(Box::new(backend)).unwrap();
+        let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+        app.midi.plug_for_test(&[PAD_PORT]);
+        let track = app.add_empty_instrument_track();
+        app.tracks[track].name = "Keys".to_string();
+        let target = ParameterId::PluginParam(
+            ParameterOwner::TrackStrip(app.tracks[track].id),
+            strip::VOLUME,
+        );
+        app.add_link(link_to(target, CC));
+        app.tempo_bpm = 120.0;
+        app.recording = true;
+        app.playing = true;
+        app.audio
+            .as_ref()
+            .unwrap()
+            .publish_stamp_for_test(0, BASE_NS);
+        app.update_midi_recording();
+        Rig {
+            app,
+            track,
+            target,
+            _driver: driver,
+        }
+    }
+
+    fn link_to(target: ParameterId, cc: u8) -> ControllerLink {
+        ControllerLink {
+            device: DeviceId::new("Pad:Pad MIDI 1"),
+            channel: 0,
+            cc,
+            target,
+            mode: LinkMode::Absolute,
+            active: true,
+        }
+    }
+
+    fn move_at(app: &mut SlimphonicApp, cc: u8, value: u8, now_ns: u64) {
+        // The engine registers its own sources first, so the pad's index
+        // is looked up.
+        let device = app
+            .midi
+            .devices()
+            .present_index_of(&DeviceId::new("Pad:Pad MIDI 1"))
+            .unwrap();
+        app.apply_linked_cc(LinkedCcEvent {
+            device,
+            channel: 0,
+            cc,
+            value,
+            now_ns,
+        });
+    }
+
+    /// `value` (0..127 on the CC) at song `beat` of the first block.
+    fn move_at_beat(app: &mut SlimphonicApp, value: u8, beat: u64) {
+        move_at(app, CC, value, BASE_NS + beat * BEAT_NS);
+    }
+
+    fn stop(app: &mut SlimphonicApp) {
+        app.playing = false;
+        app.update_midi_recording();
+    }
+
+    fn control(app: &SlimphonicApp, target: ParameterId) -> EffectControl {
+        let master = app.audio.as_ref().map(|a| &*a.master_effects);
+        parameters::control_of(&app.tracks, master, target).unwrap()
+    }
+
+    fn automation_tracks(app: &SlimphonicApp) -> Vec<usize> {
+        (0..app.tracks.len())
+            .filter(|&i| app.tracks[i].kind == TrackKind::Automation)
+            .collect()
+    }
+
+    #[test]
+    fn moves_are_recorded_at_their_song_beats() {
+        let mut r = rig();
+        move_at_beat(&mut r.app, 127, 5);
+        let take = &r.app.automation_takes[&r.target];
+        assert!((take.samples[0].0 - 5.0).abs() < 1e-6, "{:?}", take.samples);
+        assert!((take.samples[0].1 - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn move_while_stopped_records_nothing() {
+        let mut r = rig();
+        r.app.playing = false;
+        move_at_beat(&mut r.app, 100, 1);
+        assert!(r.app.automation_takes.is_empty());
+        let moved = control(&r.app, r.target);
+        assert!(
+            (percent_of(&moved) - 100.0 * 100.0 / 127.0).abs() < 0.01,
+            "still moves"
+        );
+        r.app.playing = true;
+        r.app.recording = false;
+        move_at_beat(&mut r.app, 90, 2);
+        assert!(r.app.automation_takes.is_empty(), "record off");
+    }
+
+    #[test]
+    fn knob_only_pass_still_records_automation() {
+        let mut r = rig();
+        move_at_beat(&mut r.app, 64, 1);
+        move_at_beat(&mut r.app, 127, 5);
+        stop(&mut r.app);
+        assert_eq!(r.app.automation_library.len(), 1);
+        assert!(r.app.midi_library.is_empty(), "no note was played");
+        let said = r.app.status_message.clone().unwrap_or_default();
+        assert!(said.contains("1 automation clip"), "{said}");
+    }
+
+    #[test]
+    fn new_linked_track_gets_the_target_and_no_selection_change() {
+        let mut r = rig();
+        let focus = r.app.selection.focus();
+        move_at_beat(&mut r.app, 64, 1);
+        stop(&mut r.app);
+        let tracks = automation_tracks(&r.app);
+        assert_eq!(tracks.len(), 1);
+        let new = &r.app.tracks[tracks[0]];
+        assert_eq!(new.linked_to, Some(r.app.tracks[r.track].id));
+        assert_eq!(new.automation_targets, vec![r.target]);
+        assert_eq!(new.automation_instances.len(), 1);
+        assert_eq!(r.app.selection.focus(), focus, "live input stays put");
+    }
+
+    #[test]
+    fn placement_on_exact_target_track() {
+        let mut r = rig();
+        let parent = r.app.tracks[r.track].id;
+        let existing = r.app.add_automation_for(parent, false).unwrap();
+        let idx = r.app.tracks.iter().position(|t| t.id == existing).unwrap();
+        assert!(r.app.tracks[idx].add_automation_target(r.target));
+        move_at_beat(&mut r.app, 64, 5);
+        stop(&mut r.app);
+        assert_eq!(automation_tracks(&r.app), vec![idx], "no second track");
+        let inst = &r.app.tracks[idx].automation_instances;
+        assert_eq!(inst.len(), 1);
+        assert_eq!(inst[0].placement.start_beat, 4.0, "the first move's bar");
+    }
+
+    #[test]
+    fn shared_target_track_is_warned_not_reused() {
+        let mut r = rig();
+        let parent = r.app.tracks[r.track].id;
+        let shared = r.app.add_automation_for(parent, false).unwrap();
+        let idx = r.app.tracks.iter().position(|t| t.id == shared).unwrap();
+        let pan = ParameterId::PluginParam(ParameterOwner::TrackStrip(parent), strip::PAN);
+        r.app.tracks[idx].add_automation_target(r.target);
+        r.app.tracks[idx].add_automation_target(pan);
+        move_at_beat(&mut r.app, 64, 1);
+        stop(&mut r.app);
+        assert_eq!(automation_tracks(&r.app).len(), 2, "a track of its own");
+        assert!(
+            r.app.tracks[idx].automation_instances.is_empty(),
+            "left as is"
+        );
+        let said = r.app.status_message.clone().unwrap_or_default();
+        assert!(
+            said.contains("also drives other targets, left as is"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn replace_trims_instances_not_library_clips() {
+        let mut r = rig();
+        let parent = r.app.tracks[r.track].id;
+        let existing = r.app.add_automation_for(parent, false).unwrap();
+        let idx = r.app.tracks.iter().position(|t| t.id == existing).unwrap();
+        r.app.tracks[idx].add_automation_target(r.target);
+        let old = r.app.push_library_automation_clip(Vec::new(), 16.0);
+        r.app.create_automation_instance(idx, old, 0.0);
+        move_at_beat(&mut r.app, 64, 5);
+        stop(&mut r.app);
+        let lane = &r.app.tracks[idx].automation_instances;
+        let spans: Vec<(f32, f32)> = lane
+            .iter()
+            .map(|i| {
+                (
+                    i.placement.start_beat,
+                    i.effective_length(&r.app.automation_library),
+                )
+            })
+            .collect();
+        assert!(spans.contains(&(0.0, 4.0)), "left part: {spans:?}");
+        assert!(spans.contains(&(8.0, 8.0)), "right part: {spans:?}");
+        assert!(spans.contains(&(4.0, 4.0)), "the recording: {spans:?}");
+        let clip = r
+            .app
+            .automation_library
+            .iter()
+            .find(|c| c.id == old)
+            .unwrap();
+        assert_eq!(clip.length_beats, 16.0, "the shared clip is untouched");
+        assert_eq!(r.app.automation_library.len(), 2);
+    }
+
+    #[test]
+    fn recorded_parameter_stays_user_controlled_across_a_wrap() {
+        let mut r = rig();
+        let ctl = control(&r.app, r.target);
+        let audio = r.app.audio.as_ref().unwrap();
+        audio.publish_stamp_for_test(6 * 24_000, BASE_NS);
+        move_at_beat(&mut r.app, 64, 0);
+        assert!(ctl.is_user_controlled());
+        // The wrap: the engine ends the override epoch and the next pass
+        // renders from beat 0.
+        crate::automation_override::advance();
+        assert!(ctl.is_automation_overridden(), "held, not handed back");
+        let audio = r.app.audio.as_ref().unwrap();
+        audio.publish_stamp_for_test(0, BASE_NS + 2 * BEAT_NS);
+        move_at(&mut r.app, CC, 100, BASE_NS + 3 * BEAT_NS);
+        let samples = &r.app.automation_takes[&r.target].samples;
+        assert_eq!(samples.len(), 2);
+        assert!(
+            samples[1].0 < samples[0].0,
+            "pass two follows pass one: {samples:?}"
+        );
+    }
+
+    #[test]
+    fn pre_take_value_restored_at_stop() {
+        let mut r = rig();
+        let ctl = control(&r.app, r.target);
+        ctl.value.set(ctl.range.value_at_percent(30.0));
+        move_at_beat(&mut r.app, 127, 1);
+        assert!((percent_of(&ctl) - 100.0).abs() < 0.01);
+        stop(&mut r.app);
+        assert!(
+            (percent_of(&ctl) - 30.0).abs() < 0.01,
+            "{}",
+            percent_of(&ctl)
+        );
+        let clip = &r.app.automation_library[0];
+        assert!((clip.points[0].value - 30.0).abs() < 0.01, "leading point");
+    }
+
+    #[test]
+    fn override_ends_at_stop_and_knob_follows() {
+        let mut r = rig();
+        let ctl = control(&r.app, r.target);
+        move_at_beat(&mut r.app, 127, 1);
+        assert!(ctl.is_user_controlled());
+        stop(&mut r.app);
+        assert!(!ctl.is_user_controlled());
+        // The engine's Stop reset ends the epoch's override too.
+        crate::automation_override::advance();
+        ctl.apply_automated_percent(80.0);
+        assert!((percent_of(&ctl) - 80.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn master_parameter_gets_free_track() {
+        let mut r = rig();
+        let slot = crate::effects::EffectSlot::new(
+            "Test Limiter".to_string(),
+            crate::plugin_source::PluginSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            vec![EffectControl::new(
+                "Ceiling".to_string(),
+                std::sync::Arc::new(crate::atomic_value::AtomicF32::new(0.5)),
+                0.0,
+                1.0,
+                0.5,
+            )],
+            Box::new(crate::effects::NoopEffect),
+            None,
+        );
+        let target = ParameterId::PluginParam(ParameterOwner::MasterEffect(slot.id), 0);
+        r.app
+            .audio
+            .as_ref()
+            .unwrap()
+            .master_effects
+            .edit(|s| s.push(slot));
+        r.app.add_link(link_to(target, CC + 1));
+        move_at(&mut r.app, CC + 1, 64, BASE_NS + BEAT_NS);
+        stop(&mut r.app);
+        let tracks = automation_tracks(&r.app);
+        assert_eq!(tracks.len(), 1);
+        let free = &r.app.tracks[tracks[0]];
+        assert_eq!((free.parent_id, free.linked_to), (None, None));
+        assert_eq!(free.automation_targets, vec![target]);
+        assert_eq!(free.automation_instances.len(), 1);
+    }
+
+    #[test]
+    fn midi_clip_and_automation_clip_share_one_undo_step() {
+        let mut r = rig();
+        let lane = r.app.tracks[r.track].id;
+        let note = |event, song_beat| CapturedEvent {
+            event,
+            lane,
+            device: 1,
+            channel: 0,
+            song_beat,
+            frame_clock: 0,
+            playing: true,
+        };
+        r.app.record_captured(
+            note(
+                LiveEvent::NoteOn {
+                    note: 60,
+                    velocity: 90,
+                },
+                1.0,
+            ),
+            None,
+        );
+        r.app
+            .record_captured(note(LiveEvent::NoteOff { note: 60 }, 2.0), None);
+        move_at_beat(&mut r.app, 64, 1);
+        let depth = r.app.app_undo_stack.len();
+        stop(&mut r.app);
+        assert_eq!(r.app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(r.app.midi_library.len(), 1);
+        assert_eq!(r.app.automation_library.len(), 1);
+        let said = r.app.status_message.clone().unwrap_or_default();
+        assert_eq!(said, "Keys take 1, 1 automation clip");
+        r.app.undo();
+        assert!(r
+            .app
+            .tracks
+            .iter()
+            .all(|t| { t.midi_instances.is_empty() && t.automation_instances.is_empty() }));
+        assert!(automation_tracks(&r.app).is_empty());
     }
 }

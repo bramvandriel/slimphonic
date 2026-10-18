@@ -392,6 +392,14 @@ impl AudioEngine {
         self.shared.midi_take.store(midi, Ordering::Relaxed);
     }
 
+    /// Writes one block's transport stamp by hand, as the callback would.
+    #[cfg(test)]
+    pub(crate) fn publish_stamp_for_test(&self, song_sample: u64, block_start_ns: u64) {
+        self.shared
+            .transport_stamps
+            .publish_block(0, 256, song_sample, true, 0, block_start_ns);
+    }
+
     #[cfg(test)]
     pub(crate) fn is_recording(&self) -> bool {
         self.shared.audio_take.load(Ordering::Relaxed)

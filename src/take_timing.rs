@@ -54,25 +54,36 @@ pub(crate) struct TransportStamps {
     /// `live_events::now_ns` when the latest block started: the anchor
     /// that maps a live event's arrival time to a song beat.
     pub latest_block_start_ns: u64,
+    /// The block before the latest: its start time and song sample, so an
+    /// arrival from before a loop wrap the GUI has not yet seen still maps
+    /// to the end of the range.
+    pub prev_block_start_ns: u64,
+    pub prev_song_sample: u64,
 }
 
 impl TransportStamps {
     /// The song beat under wall-clock time `now_ns` (`live_events::now_ns`),
     /// reckoned from the latest block's start at the song position it
     /// renders, at `tempo_bpm` and `rate`. `None` before any block or while
-    /// stopped. Ignores a loop wrap between the block and `now_ns`.
-    #[allow(dead_code)] // the recorder maps a CC's arrival with it (a later unit)
+    /// stopped. An arrival older than the latest block maps through the
+    /// previous block, which is what keeps it on the near side of a wrap.
     pub(crate) fn beat_at_ns(&self, now_ns: u64, tempo_bpm: f32, rate: u32) -> Option<f64> {
         if self.latest_block_start_ns == 0 || !self.latest_playing {
             return None;
         }
-        let elapsed_ns = now_ns as i128 - self.latest_block_start_ns as i128;
-        let samples = self.latest_song_sample as f64 + elapsed_ns as f64 * rate as f64 / 1e9;
+        let (anchor_ns, anchor_sample) =
+            if now_ns < self.latest_block_start_ns && self.prev_block_start_ns != 0 {
+                (self.prev_block_start_ns, self.prev_song_sample)
+            } else {
+                (self.latest_block_start_ns, self.latest_song_sample)
+            };
+        let elapsed_ns = now_ns as i128 - anchor_ns as i128;
+        let samples = anchor_sample as f64 + elapsed_ns as f64 * rate as f64 / 1e9;
         Some(samples.max(0.0) / rate.max(1) as f64 / 60.0 * tempo_bpm as f64)
     }
 }
 
-const FIELDS: usize = 13;
+const FIELDS: usize = 15;
 
 /// [`TransportStamps`] behind a seqlock: the audio callback writes one per
 /// block with plain atomic stores (no lock, no allocation, never waits),
@@ -120,6 +131,8 @@ impl TransportStampCell {
             s.play_stop_frame = frame;
             s.play_stop_lateness = s.latest_lateness;
         }
+        s.prev_block_start_ns = s.latest_block_start_ns;
+        s.prev_song_sample = s.latest_song_sample;
         s.latest_lateness = lateness;
         s.latest_frame = frame;
         s.latest_frames = frames;
@@ -168,6 +181,8 @@ impl TransportStampCell {
             play_start_lateness: v[10],
             play_stop_lateness: v[11],
             latest_block_start_ns: v[12],
+            prev_block_start_ns: v[13],
+            prev_song_sample: v[14],
         }
     }
 }
@@ -187,6 +202,8 @@ fn to_array(s: &TransportStamps) -> [u64; FIELDS] {
         s.play_start_lateness,
         s.play_stop_lateness,
         s.latest_block_start_ns,
+        s.prev_block_start_ns,
+        s.prev_song_sample,
     ]
 }
 
@@ -346,6 +363,30 @@ mod tests {
     }
 
     #[test]
+    fn arrival_before_an_unseen_wrap_maps_to_range_end() {
+        let cell = TransportStampCell::default();
+        // 120 BPM, 48 kHz: 24 000 samples a beat. The range is beats 0..8.
+        // A block starting at t = 10 s renders beat 7.9; the next block
+        // (t = 10.01 s) has wrapped and renders beat 0.
+        cell.publish_block(0, 512, 189_600, true, 0, 10_000_000_000);
+        cell.publish_block(512, 512, 0, true, 0, 10_010_000_000);
+        let s = cell.read();
+        let before = s.beat_at_ns(10_005_000_000, 120.0, 48_000).unwrap();
+        assert!((7.9..8.0).contains(&before), "{before}");
+        let after = s.beat_at_ns(10_012_000_000, 120.0, 48_000).unwrap();
+        assert!(after < 0.1, "{after}");
+    }
+
+    #[test]
+    fn the_previous_block_shifts_in_on_every_publish() {
+        let cell = TransportStampCell::default();
+        cell.publish_block(0, 256, 100, true, 0, 5);
+        cell.publish_block(256, 256, 356, true, 0, 9);
+        let s = cell.read();
+        assert_eq!((s.prev_block_start_ns, s.prev_song_sample), (5, 100));
+    }
+
+    #[test]
     fn anchors_resolve_once_the_stamps_show_them() {
         let mut s = TransportStamps {
             latest_frame: 900,
@@ -361,6 +402,8 @@ mod tests {
             play_start_lateness: 7,
             play_stop_lateness: 3,
             latest_block_start_ns: 0,
+            prev_block_start_ns: 0,
+            prev_song_sample: 0,
         };
         assert_eq!(resolve_start(StartAnchor::PlayStart { after: 3 }, &s), None);
         assert_eq!(

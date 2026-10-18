@@ -90,6 +90,7 @@ impl SlimphonicApp {
             self.record_captured(event, range);
         }
         self.follow_playhead(range);
+        self.follow_playhead_for_automation();
 
         let playing = self.playing;
         let stop_edge = self.midi_saw_playing && !playing;
@@ -165,7 +166,7 @@ impl SlimphonicApp {
 
     /// One captured event: into its lane's running take, else (a note-on)
     /// possibly the start of one, else remembered as a key held before.
-    fn record_captured(&mut self, event: CapturedEvent, range: Option<(f32, f32)>) {
+    pub(crate) fn record_captured(&mut self, event: CapturedEvent, range: Option<(f32, f32)>) {
         let key = |note: u8| (event.lane, event.device, event.channel, note);
         match event.event {
             LiveEvent::NoteOff { note } => {
@@ -237,6 +238,7 @@ impl SlimphonicApp {
         let beats_per_bar = self.bar_beats();
         let mut names = Vec::new();
         let mut automation_clips = 0;
+        let mut warnings = Vec::new();
         self.push_app_undo();
         self.within_last_undo_step(|app| {
             for take in takes {
@@ -244,7 +246,7 @@ impl SlimphonicApp {
                     names.push(name);
                 }
             }
-            automation_clips = app.finish_recorded_automation();
+            (automation_clips, warnings) = app.finish_automation_takes();
         });
         if names.is_empty() && automation_clips == 0 {
             self.cancel_pending_undo();
@@ -263,14 +265,11 @@ impl SlimphonicApp {
                 if automation_clips == 1 { "" } else { "s" }
             ));
         }
+        for warning in warnings {
+            line.push_str(". ");
+            line.push_str(&warning);
+        }
         self.status_message = Some(line);
-    }
-
-    /// The automation recorder's half of a Stop or punch-out, run in the
-    /// same undo step as the takes; returns how many automation clips it
-    /// made. Nothing records automation yet.
-    fn finish_recorded_automation(&mut self) -> usize {
-        0
     }
 
     /// One take into a library clip, placed at its start on its track.

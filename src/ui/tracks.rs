@@ -6073,7 +6073,7 @@ mod central_panel_smoke_tests {
         app.add_empty_instrument_track();
         app.add_automation_track();
         let group = app.group_tracks(&[inst]).expect("grouped");
-        let linked = app.add_automation_for(inst).expect("linked");
+        let linked = app.add_automation_for(inst, true).expect("linked");
         let ids = app.track_order();
         let (top_inst, free_auto) = (ids[3], ids[4]);
         assert_eq!(ids[..3], [group, inst, linked]);
@@ -6543,7 +6543,7 @@ mod central_panel_smoke_tests {
         let ins = app.tracks[0].id;
         let bus = app.add_track(InstrumentKind::Bus);
         app.tracks[bus].name = "Other bus".to_string();
-        let linked = app.add_automation_for(ins).unwrap();
+        let linked = app.add_automation_for(ins, true).unwrap();
         let free = app.add_automation_track();
         let free = app.tracks[free].id;
         let row_of = |app: &SlimphonicApp, id: u64| app.tracks.iter().position(|t| t.id == id);
@@ -7176,7 +7176,7 @@ mod central_panel_smoke_tests {
     fn the_fold_triangle_folds_a_tracks_linked_automation() {
         let (mut app, _, _) = empty_instruments(2);
         let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
-        let auto = app.add_automation_for(ids[0]).unwrap();
+        let auto = app.add_automation_for(ids[0], true).unwrap();
         let auto_row = app.tracks.iter().position(|t| t.id == auto).unwrap();
         let plain_row = app.tracks.iter().position(|t| t.id == ids[1]).unwrap();
         app.selection = crate::Selection::None;

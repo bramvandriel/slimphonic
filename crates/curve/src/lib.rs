@@ -87,15 +87,59 @@ pub fn evaluate_curve(points: &[CurvePoint], time: f32) -> Option<f32> {
     if time >= last.time {
         return Some(last.value);
     }
-    points
-        .windows(2)
-        .find(|w| time >= w[0].time && time < w[1].time)
-        .map(|w| interpolate(&w[0], &w[1], time))
+    let i = segment_index(|i| points[i].time, points.len(), time);
+    Some(interpolate(&points[i], &points[i + 1], time))
+}
+
+/// The segment `i` with `times(i) <= t < times(i + 1)` among `len`
+/// points sorted by time, by binary search (a dense recording is
+/// looked up once per audio block). Callers have already handled `t`
+/// outside the first and last point, so `1 <= len` and the result is
+/// at most `len - 2`.
+pub fn segment_index(times: impl Fn(usize) -> f32, len: usize, t: f32) -> usize {
+    // The first point after `t`, as `slice::partition_point` would find it.
+    let (mut lo, mut hi) = (0, len);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if times(mid) <= t {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo.saturating_sub(1).min(len.saturating_sub(2))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segment_index_matches_linear_scan() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        for _ in 0..200 {
+            let len = 2 + (next() * 30.0) as usize;
+            let mut times: Vec<f32> = (0..len).map(|_| (next() * 16.0).floor() / 2.0).collect();
+            times.sort_by(|a, b| a.total_cmp(b));
+            for _ in 0..50 {
+                let t = next() * 8.0;
+                if t <= times[0] || t >= times[len - 1] {
+                    continue;
+                }
+                let linear = times
+                    .windows(2)
+                    .position(|w| t >= w[0] && t < w[1])
+                    .unwrap();
+                assert_eq!(segment_index(|i| times[i], len, t), linear);
+            }
+        }
+    }
 
     fn point(id: u64, time: f32, value: f32, tension: f32) -> CurvePoint {
         CurvePoint {

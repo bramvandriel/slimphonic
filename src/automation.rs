@@ -50,10 +50,12 @@ pub(crate) fn evaluate_curve(points: &[AutomationPoint], time_beats: f32) -> Opt
     if time_beats >= last.time_beats {
         return Some(last.value);
     }
-    points
-        .windows(2)
-        .find(|w| time_beats >= w[0].time_beats && time_beats < w[1].time_beats)
-        .map(|w| curve::interpolate(&w[0].to_curve(), &w[1].to_curve(), time_beats))
+    let i = curve::segment_index(|i| points[i].time_beats, points.len(), time_beats);
+    Some(curve::interpolate(
+        &points[i].to_curve(),
+        &points[i + 1].to_curve(),
+        time_beats,
+    ))
 }
 
 /// A reusable automation curve in the project library.
@@ -174,9 +176,10 @@ impl AutomationLibraryClip {
 }
 
 /// A recorded stretch of knob or controller moves as a library curve:
-/// `samples` are `(song beat, percent)` in time order, `clip_start_beat` the
+/// `samples` are `(song beat, percent)` in recording order, `clip_start_beat` the
 /// song beat the clip's beat 0 sits on. The curve opens with
-/// `pre_take_percent` at 0 and closes at `clip_len_beats`; an exact repeat
+/// `pre_take_percent` at 0 and closes at `clip_len_beats`; samples may span
+/// several loop passes (see [`later_pass_wins`]); an exact repeat
 /// of the previous value adds nothing, and each change is preceded by a
 /// hold point carrying the old value (`HOLD_BEATS` earlier, tension 0), so
 /// the curve steps the way the hand moved instead of ramping from the last
@@ -188,6 +191,7 @@ pub(crate) fn record_points(
     samples: &[(f64, f32)],
 ) -> Vec<AutomationPoint> {
     let len = clip_len_beats.max(f64::from(HOLD_BEATS)) as f32;
+    let samples = &later_pass_wins(samples);
     let mut points: Vec<AutomationPoint> = Vec::new();
     let push = |points: &mut Vec<AutomationPoint>, time_beats: f32, value: f32| {
         points.push(AutomationPoint {
@@ -222,6 +226,108 @@ pub(crate) fn record_points(
         push(&mut points, len, last);
     }
     points
+}
+
+/// `samples` in recording order as one time-ordered list. A drop in the
+/// beat starts a new loop pass; where a later pass moved the knob (from its
+/// first sample to its last) the earlier passes' samples are dropped, so
+/// the later pass wins over its span and the earlier ones stand elsewhere.
+fn later_pass_wins(samples: &[(f64, f32)]) -> Vec<(f64, f32)> {
+    let mut merged: Vec<(f64, f32)> = Vec::with_capacity(samples.len());
+    let mut pass_start = 0;
+    let mut pass: Vec<(f64, f32)> = Vec::new();
+    let flush = |merged: &mut Vec<(f64, f32)>, pass: &mut Vec<(f64, f32)>| {
+        if let (Some(first), Some(last)) = (pass.first(), pass.last()) {
+            let (from, to) = (first.0, last.0);
+            merged.retain(|&(beat, _)| beat < from || beat > to);
+            merged.append(pass);
+            merged.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+    };
+    for (i, &sample) in samples.iter().enumerate() {
+        if i > pass_start && sample.0 < samples[i - 1].0 {
+            flush(&mut merged, &mut pass);
+            pass_start = i;
+        }
+        pass.push(sample);
+    }
+    flush(&mut merged, &mut pass);
+    merged
+}
+
+/// A placed instance as `replace_span` sees it: its library clip's length
+/// already folded into `length`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SpanInstance {
+    pub id: u64,
+    pub clip_id: u64,
+    pub start: f32,
+    pub trim_start: f32,
+    pub length: f32,
+}
+
+/// What to do to one placement so a recording owns `[start, end)`. The
+/// library clip is never touched: other placements share it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SpanEdit {
+    Remove(u64),
+    /// The placement becomes this window of its clip.
+    Set {
+        id: u64,
+        start: f32,
+        trim_start: f32,
+        length: f32,
+    },
+    /// A new placement of `clip_id`: the part of an instance that
+    /// reached past both ends of the span.
+    Add {
+        clip_id: u64,
+        start: f32,
+        trim_start: f32,
+        length: f32,
+    },
+}
+
+/// The edits that clear `[start, end)` of a lane: placements inside it are
+/// removed, one overlapping an edge is shortened to the part outside, and
+/// one covering the whole span is cut in two.
+pub(crate) fn replace_span(instances: &[SpanInstance], start: f32, end: f32) -> Vec<SpanEdit> {
+    let mut edits = Vec::new();
+    for inst in instances {
+        let (s, e) = (inst.start, inst.start + inst.length);
+        if e <= start || s >= end {
+            continue;
+        }
+        let keeps_left = s < start;
+        let keeps_right = e > end;
+        let right = (end, inst.trim_start + (end - s), e - end);
+        match (keeps_left, keeps_right) {
+            (false, false) => edits.push(SpanEdit::Remove(inst.id)),
+            (true, _) => {
+                edits.push(SpanEdit::Set {
+                    id: inst.id,
+                    start: s,
+                    trim_start: inst.trim_start,
+                    length: start - s,
+                });
+                if keeps_right {
+                    edits.push(SpanEdit::Add {
+                        clip_id: inst.clip_id,
+                        start: right.0,
+                        trim_start: right.1,
+                        length: right.2,
+                    });
+                }
+            }
+            (false, true) => edits.push(SpanEdit::Set {
+                id: inst.id,
+                start: right.0,
+                trim_start: right.1,
+                length: right.2,
+            }),
+        }
+    }
+    edits
 }
 
 /// How far before a recorded change its hold point sits: one 960th of a beat.
@@ -323,6 +429,126 @@ mod tests {
             let ids: std::collections::HashSet<u64> = points.iter().map(|p| p.id).collect();
             assert_eq!(ids.len(), points.len());
         }
+    }
+
+    fn timed(samples: &[(f64, f32)], pre: f32) -> Vec<(f32, f32)> {
+        record_points(0.0, 8.0, pre, samples)
+            .iter()
+            .map(|p| (p.time_beats, p.value))
+            .collect()
+    }
+
+    #[test]
+    fn points_land_at_song_beats() {
+        // The clip starts on bar 2 (song beat 4): a move at song beat 5.5
+        // sits 1.5 beats into it.
+        let points = record_points(4.0, 4.0, 0.0, &[(5.5, 40.0)]);
+        assert!(points
+            .iter()
+            .any(|p| p.time_beats == 1.5 && p.value == 40.0));
+    }
+
+    #[test]
+    fn hold_points_make_steps() {
+        let got = timed(&[(2.0, 80.0)], 20.0);
+        let hold = 1.0 / 960.0;
+        assert_eq!(
+            got,
+            vec![(0.0, 20.0), (2.0 - hold, 20.0), (2.0, 80.0), (8.0, 80.0)]
+        );
+    }
+
+    #[test]
+    fn thinning_drops_exact_repeats_only() {
+        let got = timed(&[(1.0, 50.0), (2.0, 50.0), (3.0, 50.5), (4.0, 50.5)], 50.0);
+        let values: Vec<f32> = got.iter().map(|p| p.1).collect();
+        assert_eq!(values, vec![50.0, 50.0, 50.5, 50.5], "{got:?}");
+    }
+
+    #[test]
+    fn clip_has_leading_pre_take_and_trailing_points() {
+        let got = timed(&[(3.0, 70.0)], 10.0);
+        assert_eq!(got.first(), Some(&(0.0, 10.0)));
+        assert_eq!(got.last(), Some(&(8.0, 70.0)));
+    }
+
+    #[test]
+    fn pass_two_wins_over_its_span() {
+        // Pass one moves at beats 1, 3 and 5; pass two (the beat drops back)
+        // moves at 2 and 4. Pass one's move at 3 lies inside pass two's
+        // span and goes; the ones at 1 and 5 stay.
+        let got = timed(
+            &[
+                (1.0, 10.0),
+                (3.0, 30.0),
+                (5.0, 50.0),
+                (2.0, 20.0),
+                (4.0, 40.0),
+            ],
+            0.0,
+        );
+        let at = |t: f32| got.iter().find(|p| p.0 == t).map(|p| p.1);
+        assert_eq!(at(1.0), Some(10.0));
+        assert_eq!(at(2.0), Some(20.0));
+        assert_eq!(at(3.0), None, "pass one's move under pass two is gone");
+        assert_eq!(at(4.0), Some(40.0));
+        assert_eq!(at(5.0), Some(50.0));
+        assert!(got.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    fn inst(id: u64, start: f32, length: f32) -> SpanInstance {
+        SpanInstance {
+            id,
+            clip_id: 100 + id,
+            start,
+            trim_start: 0.0,
+            length,
+        }
+    }
+
+    #[test]
+    fn replace_removes_inside_and_trims_edges() {
+        let edits = replace_span(
+            &[
+                inst(1, 0.0, 4.0),
+                inst(2, 6.0, 2.0),
+                inst(3, 9.0, 4.0),
+                inst(4, 20.0, 4.0),
+            ],
+            4.0,
+            10.0,
+        );
+        assert_eq!(
+            edits,
+            vec![
+                SpanEdit::Remove(2),
+                SpanEdit::Set {
+                    id: 3,
+                    start: 10.0,
+                    trim_start: 1.0,
+                    length: 3.0
+                },
+            ],
+            "instance 1 ends at the span, 4 starts after it"
+        );
+        let cut = replace_span(&[inst(1, 0.0, 12.0)], 4.0, 8.0);
+        assert_eq!(
+            cut,
+            vec![
+                SpanEdit::Set {
+                    id: 1,
+                    start: 0.0,
+                    trim_start: 0.0,
+                    length: 4.0
+                },
+                SpanEdit::Add {
+                    clip_id: 101,
+                    start: 8.0,
+                    trim_start: 8.0,
+                    length: 4.0
+                },
+            ]
+        );
     }
 
     fn point(id: u64, time_beats: f32, value: f32, tension: f32) -> AutomationPoint {

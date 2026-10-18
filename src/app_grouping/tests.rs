@@ -626,7 +626,7 @@ fn random_grouping_sequences_keep_the_invariants_and_every_track_audible() {
                     }
                 }
                 6 => {
-                    app.add_automation_for(pick(&mut rng));
+                    app.add_automation_for(pick(&mut rng), true);
                 }
                 7 => {
                     // A free Automation track on some track's Volume (or
@@ -808,7 +808,7 @@ fn a_linked_automation_track_collapses_and_folds_with_its_parent() {
     use HeightState::*;
     let (mut app, ids) = app_with(3);
     let g = group(&mut app, &[ids[0]]);
-    let auto = app.add_automation_for(ids[0]).unwrap();
+    let auto = app.add_automation_for(ids[0], true).unwrap();
     app.app_undo_stack.clear();
     let row = |app: &SlimphonicApp, id: u64| app.tracks.iter().position(|t| t.id == id).unwrap();
     // Minus on the linked track collapses both, and vice versa.
@@ -849,8 +849,8 @@ fn a_linked_automation_track_collapses_and_folds_with_its_parent() {
 fn a_track_folds_its_linked_automation_tracks() {
     use HeightState::*;
     let (mut app, ids) = app_with(3);
-    let a1 = app.add_automation_for(ids[0]).unwrap();
-    let a2 = app.add_automation_for(ids[0]).unwrap();
+    let a1 = app.add_automation_for(ids[0], true).unwrap();
+    let a2 = app.add_automation_for(ids[0], true).unwrap();
     let row = |app: &SlimphonicApp, id: u64| app.tracks.iter().position(|t| t.id == id).unwrap();
     app.app_undo_stack.clear();
     let before = drawn(&mut app);
@@ -877,14 +877,14 @@ fn a_track_folds_its_linked_automation_tracks() {
     assert!(track(&app, ids[0]).folded);
 
     // A Bus folds its own Linked Automation Track too.
-    let b = app.add_automation_for(ids[1]).unwrap();
+    let b = app.add_automation_for(ids[1], true).unwrap();
     assert!(app.toggle_fold(ids[1]));
     assert_eq!(drawn(&mut app)[row(&app, b)], Collapsed);
 
     // Deleting every linked track leaves nothing folded away.
     app.delete_tracks(&[a1, a2], false);
     assert!(!track(&app, ids[0]).folded, "holds nothing, so unfolded");
-    let a3 = app.add_automation_for(ids[0]).unwrap();
+    let a3 = app.add_automation_for(ids[0], true).unwrap();
     assert_eq!(
         drawn(&mut app)[row(&app, a3)],
         Standard,

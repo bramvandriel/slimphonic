@@ -1174,6 +1174,10 @@ struct SlimphonicApp {
     /// Tracks started with "Record now": they record MIDI whatever the
     /// Record button says, until the transport stops with no take running.
     midi_record_now: std::collections::HashSet<u64>,
+    /// Linked knobs moved during the running take, by parameter
+    /// (`app_midi_links.rs`): turned into automation clips at Stop.
+    automation_takes:
+        std::collections::HashMap<parameters::ParameterId, app_midi_links::AutomationTake>,
     /// Keys down before their take began, by (lane, device, channel, note):
     /// the song beat and velocity of the note-on. A take that starts while
     /// they are held records them from the clip's first beat.
@@ -1488,6 +1492,7 @@ impl SlimphonicApp {
             recording_saw_playing: false,
             midi_takes: std::collections::HashMap::new(),
             midi_record_now: std::collections::HashSet::new(),
+            automation_takes: std::collections::HashMap::new(),
             midi_held_before: std::collections::HashMap::new(),
             midi_saw_playing: false,
             midi_saw_recording: false,

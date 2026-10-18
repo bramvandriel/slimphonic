@@ -327,7 +327,7 @@ impl SlimphonicApp {
             self.apply_group_action(action, &ids);
         }
         if let Some(parent) = add_automation_for {
-            self.add_automation_for(parent);
+            self.add_automation_for(parent, true);
         }
         if let Some((idx, sample_id)) = open_sampler_for {
             self.set_sample_editor_target(idx, sample_id);

@@ -329,32 +329,50 @@ impl SlimphonicApp {
     /// undo step: on an Instrument, Samples or Bus track, a Linked
     /// Automation Track right below it and its earlier children; on a
     /// Group, a free Automation track as the Group's last track, its route
-    /// to Master going to the Group like any track joining it. The new
-    /// track is selected. Returns its id; `None` for a kind that takes no
-    /// automation child.
-    pub(crate) fn add_automation_for(&mut self, parent: u64) -> Option<u64> {
+    /// to Master going to the Group like any track joining it. With
+    /// `select` the new track is selected (the recorder passes false: it
+    /// must not move where live input goes). Returns its id; `None` for a
+    /// kind that takes no automation child.
+    pub(crate) fn add_automation_for(&mut self, parent: u64, select: bool) -> Option<u64> {
         let kind = self.kind_of(parent)?;
         if !kind.accepts_child(TrackKind::Automation) {
             return None;
         }
+        Some(self.add_automation_child(Some(parent), select))
+    }
+
+    /// A free Automation track at the end of the track list, under no
+    /// track: where the recorder puts automation of a parameter whose
+    /// owner has no track to hang a child on (Master's effects).
+    pub(crate) fn add_top_level_automation(&mut self, select: bool) -> u64 {
+        self.add_automation_child(None, select)
+    }
+
+    fn add_automation_child(&mut self, parent: Option<u64>, select: bool) -> u64 {
+        let kind = parent.and_then(|p| self.kind_of(p));
         let id = self.next_track_id;
         // The order with the new track right after `parent`'s subtree.
         let mut order = self.track_order();
-        let subtree = track_hierarchy::subtree(&self.tracks, parent);
-        let at = order
-            .iter()
-            .rposition(|t| subtree.contains(t))
-            .map_or(order.len(), |last| last + 1);
+        let at = match parent {
+            Some(parent) => {
+                let subtree = track_hierarchy::subtree(&self.tracks, parent);
+                order
+                    .iter()
+                    .rposition(|t| subtree.contains(t))
+                    .map_or(order.len(), |last| last + 1)
+            }
+            None => order.len(),
+        };
         order.insert(at, id);
-        let joins_group = kind == TrackKind::Group;
+        let joins_group = kind == Some(TrackKind::Group);
         self.as_one_undo_step(|app| {
             let name = app.unique_instrument_name("Automation");
             let idx = app.add_track_unpublished(name, id);
             let track = &mut app.tracks[idx];
             track.kind = TrackKind::Automation;
-            track.parent_id = Some(parent);
-            track.linked_to = kind.links_children().then_some(parent);
-            if joins_group {
+            track.parent_id = parent;
+            track.linked_to = parent.filter(|_| kind.is_some_and(|k| k.links_children()));
+            if let (true, Some(parent)) = (joins_group, parent) {
                 let change = MembershipChange {
                     track: id,
                     from: None,
@@ -371,9 +389,11 @@ impl SlimphonicApp {
             app.reorder_tracks(&order);
             app.publish_track_list();
             app.debug_check_hierarchy();
-            app.selection = Selection::single(id);
+            if select {
+                app.selection = Selection::single(id);
+            }
         });
-        Some(id)
+        id
     }
 
     /// A track menu's grouping entry on its targets `ids`.
