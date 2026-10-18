@@ -179,6 +179,20 @@ pub(crate) fn filled_curve_shapes(
         return Vec::new();
     }
     let fill = color.gamma_multiply(CURVE_FILL_SHARE);
+    vec![
+        egui::Shape::mesh(filled_area_mesh(points, floor_y, fill)),
+        egui::Shape::line(points.to_vec(), egui::Stroke::new(CURVE_LINE_WIDTH, color)),
+    ]
+}
+
+/// The area under `points` down to `floor_y` in `fill`, as one mesh: a
+/// quad per pair of points, vertices top-left, top-right, then the two
+/// on the floor.
+pub(crate) fn filled_area_mesh(
+    points: &[egui::Pos2],
+    floor_y: f32,
+    fill: egui::Color32,
+) -> egui::Mesh {
     let mut mesh = egui::Mesh::default();
     for pair in points.windows(2) {
         let (a, b) = (pair[0], pair[1]);
@@ -190,10 +204,7 @@ pub(crate) fn filled_curve_shapes(
         mesh.indices
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    vec![
-        egui::Shape::mesh(mesh),
-        egui::Shape::line(points.to_vec(), egui::Stroke::new(CURVE_LINE_WIDTH, color)),
-    ]
+    mesh
 }
 
 /// The y of a value `t` (0 at the bottom, 1 at full scale) in `rect`, with

@@ -295,12 +295,6 @@ impl WaveformOverlay {
 /// The amplitude overlay's floor when the overlay names none.
 const AMPLITUDE_FLOOR_DB: f32 = -48.0;
 
-/// A column's peak level (dBFS) from its min/max; silence is `-inf`,
-/// which [`gain_line_y`] puts at the bottom edge.
-fn column_level_db((lo, hi): (f32, f32)) -> f32 {
-    20.0 * (-lo).max(hi).log10()
-}
-
 /// The overlay's input and output columns (min/max per bucket) and, when
 /// asked, its gain line (dB per bucket), from `slice` (the tap's newest
 /// frames, oldest first): the output's newest `window` frames, the input
@@ -355,6 +349,35 @@ pub(crate) fn dynamics_waveform_overlay_ui(
     let response = waveform_frame_ui(ui, height);
     let rect = response.rect;
     let bucket_count = (rect.width().round() as usize).max(1);
+    let input_color = name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2);
+    // Plain grey, not the plugin's own accent -- same fix as
+    // Sampler's/Recorder's own waveform. Shared by every caller of this
+    // function (Gate/Compressor/Limiter/Wummsgeber/Saturation), so fixing
+    // it here fixes all five at once.
+    let output_color = ui.visuals().widgets.noninteractive.fg_stroke.color;
+    // A dry-bypassed slot isn't delayed.
+    let latency = if overlay.align_to_latency && !slot.passes_dry() {
+        slot.latency.load(std::sync::atomic::Ordering::Relaxed) as usize
+    } else {
+        0
+    };
+    let trace = overlay.gain_floor_db.map(|_| slot.readouts.gain_trace());
+    if overlay.amplitude {
+        let window = overlay.window_samples;
+        let frames = amplitude_column_frames(window, bucket_count);
+        // One column's worth more than the window: the leftmost column
+        // starts before it.
+        let slice = tap.read_since(0, window + latency + frames as usize);
+        let columns = amplitude_columns(&slice, window, latency, bucket_count, trace.as_ref());
+        let colors = AmplitudeColors {
+            input: input_color,
+            output: output_color,
+            gain: ui.visuals().selection.bg_fill,
+        };
+        let floor_db = overlay.gain_floor_db.unwrap_or(AMPLITUDE_FLOOR_DB);
+        amplitude_ui(ui, rect, &columns, window, floor_db, colors);
+        return;
+    }
     let OverlayColumns {
         pre: pre_peaks,
         post: post_peaks,
@@ -373,14 +396,7 @@ pub(crate) fn dynamics_waveform_overlay_ui(
             gain: None,
         }
     } else {
-        // A dry-bypassed slot isn't delayed.
-        let latency = if overlay.align_to_latency && !slot.passes_dry() {
-            slot.latency.load(std::sync::atomic::Ordering::Relaxed) as usize
-        } else {
-            0
-        };
         let slice = tap.read_since(0, overlay.window_samples + latency);
-        let trace = overlay.gain_floor_db.map(|_| slot.readouts.gain_trace());
         overlay_columns(
             &slice,
             overlay.window_samples,
@@ -389,27 +405,8 @@ pub(crate) fn dynamics_waveform_overlay_ui(
             trace.as_ref(),
         )
     };
-    let input_color = name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2);
-    // Plain grey, not the plugin's own accent -- same fix as
-    // Sampler's/Recorder's own waveform. Shared by every caller of this
-    // function (Gate/Compressor/Limiter/Wummsgeber/Saturation), so fixing
-    // it here fixes all five at once.
-    let output_color = ui.visuals().widgets.noninteractive.fg_stroke.color;
-    if overlay.amplitude {
-        let floor_db = overlay.gain_floor_db.unwrap_or(AMPLITUDE_FLOOR_DB);
-        amplitude_ui(
-            ui,
-            rect,
-            &pre_peaks,
-            &post_peaks,
-            floor_db,
-            input_color,
-            output_color,
-        );
-    } else {
-        waveform_peaks_ui(ui, rect, &pre_peaks, input_color);
-        waveform_peaks_ui(ui, rect, &post_peaks, output_color);
-    }
+    waveform_peaks_ui(ui, rect, &pre_peaks, input_color);
+    waveform_peaks_ui(ui, rect, &post_peaks, output_color);
     if let (Some(line), Some(floor_db)) = (gain, overlay.gain_floor_db) {
         let points: Vec<egui::Pos2> = scope_step_points(&line)
             .into_iter()
@@ -427,50 +424,161 @@ pub(crate) fn dynamics_waveform_overlay_ui(
     }
 }
 
-/// The amplitude overlay: the input's level per column filled from the
-/// bottom, the output's as a line over it. A filled output would hide the
-/// input wherever the makeup lifts the output above it; a line over the
-/// fill keeps both readable, the gap between them the gain.
+/// Frames per amplitude column: a whole number, so columns sit on fixed
+/// absolute frame positions.
+fn amplitude_column_frames(window: usize, columns: usize) -> u64 {
+    (window as u64 / columns.max(1) as u64).max(1)
+}
+
+/// The amplitude overlay's columns, binned on absolute frame positions:
+/// column `k` covers frames `k * frames .. (k + 1) * frames` (the tap's
+/// stamps), so a column's level is the same in every frame it is drawn
+/// in and only its x moves as it scrolls. The newest column may still be
+/// filling.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AmplitudeColumns {
+    /// Frames per column.
+    pub(crate) frames: u64,
+    /// The first column's index.
+    pub(crate) first: u64,
+    /// The stamp just past the newest frame: the window's right edge.
+    pub(crate) end: u64,
+    /// Peak level (dBFS, silence `-inf`) per column: the input `latency`
+    /// frames earlier, so it lines up with the output.
+    pub(crate) pre_db: Vec<f32>,
+    pub(crate) post_db: Vec<f32>,
+    /// The plugin's applied gain (dB) at each column's middle.
+    pub(crate) gain_db: Option<Vec<f32>>,
+}
+
+impl AmplitudeColumns {
+    /// Column `i`'s middle frame (the newest column's middle of what it
+    /// holds so far), as a stamp.
+    fn middle(&self, i: usize) -> f64 {
+        let lo = (self.first + i as u64) * self.frames;
+        let hi = (lo + self.frames).min(self.end);
+        (lo + hi) as f64 / 2.0
+    }
+}
+
+/// [`AmplitudeColumns`] for the newest `window` frames of `slice`
+/// (oldest first, its newest frame just before `slice.newest_stamp`),
+/// about `width` columns. Frames the slice doesn't hold are silent.
+pub(crate) fn amplitude_columns(
+    slice: &effects::SpectrumSlice,
+    window: usize,
+    latency: usize,
+    width: usize,
+    gain_trace: Option<&plugin_readouts::GainTrace>,
+) -> AmplitudeColumns {
+    let frames = amplitude_column_frames(window, width);
+    let end = slice.newest_stamp;
+    let first = end.saturating_sub(window as u64) / frames;
+    let last = end.saturating_sub(1) / frames;
+    let len = slice.pre.len().min(slice.post.len()) as u64;
+    let oldest = end.saturating_sub(len);
+    let peak_db = |lane: &[f32], from: u64, to: u64| {
+        let from = from.max(oldest);
+        let to = to.min(end);
+        let peak = (from..to)
+            .map(|at| lane[(at - oldest) as usize].abs())
+            .fold(0.0f32, f32::max);
+        20.0 * peak.log10()
+    };
+    let columns = if end == 0 { 0 } else { last - first + 1 };
+    let mut pre_db = Vec::with_capacity(columns as usize);
+    let mut post_db = Vec::with_capacity(columns as usize);
+    for k in first..first + columns {
+        let (lo, hi) = (k * frames, (k + 1) * frames);
+        post_db.push(peak_db(&slice.post, lo, hi));
+        let latency = latency as u64;
+        pre_db.push(peak_db(
+            &slice.pre,
+            lo.saturating_sub(latency),
+            hi.saturating_sub(latency),
+        ));
+    }
+    let mut columns = AmplitudeColumns {
+        frames,
+        first,
+        end,
+        pre_db,
+        post_db,
+        gain_db: None,
+    };
+    columns.gain_db = gain_trace.map(|trace| {
+        (0..columns.post_db.len())
+            .map(|i| gain_at(trace, columns.middle(i) as u64))
+            .collect()
+    });
+    columns
+}
+
+/// `values` (dB) clamped to `floor_db`, so silence sits on the floor,
+/// then each the mean of itself and its neighbours: a level that doesn't
+/// stair-step from column to column.
+fn smoothed_db(values: &[f32], floor_db: f32) -> Vec<f32> {
+    let clamped: Vec<f32> = values.iter().map(|&db| db.max(floor_db)).collect();
+    (0..clamped.len())
+        .map(|i| {
+            let around = &clamped[i.saturating_sub(1)..(i + 2).min(clamped.len())];
+            around.iter().sum::<f32>() / around.len() as f32
+        })
+        .collect()
+}
+
+/// The amplitude overlay's colours: the input's dim fill, the output's
+/// grey line and the gain in the accent.
+#[derive(Clone, Copy)]
+struct AmplitudeColors {
+    input: egui::Color32,
+    output: egui::Color32,
+    gain: egui::Color32,
+}
+
+/// The amplitude overlay as an area chart: the input's level one filled
+/// area from the bottom, the output's a line over it and the gain a line
+/// in the accent, each through the columns' middles at their scrolled
+/// x. A filled output would hide the input wherever the makeup lifts the
+/// output above it; a line over the fill keeps both readable, the gap
+/// between them the gain.
 fn amplitude_ui(
     ui: &mut egui::Ui,
     rect: egui::Rect,
-    pre: &[(f32, f32)],
-    post: &[(f32, f32)],
+    columns: &AmplitudeColumns,
+    window: usize,
     floor_db: f32,
-    input_color: egui::Color32,
-    output_color: egui::Color32,
+    colors: AmplitudeColors,
 ) {
-    let bottom = gain_line_y(rect, floor_db, floor_db);
-    let column = |i: usize, n: usize| {
-        (
-            rect.left() + i as f32 * rect.width() / n as f32,
-            rect.left() + (i + 1) as f32 * rect.width() / n as f32,
-        )
+    let painter = ui.painter().with_clip_rect(rect);
+    let end = columns.end as f64;
+    let x = |i: usize| {
+        let back = (end - columns.middle(i)) / window.max(1) as f64;
+        rect.right() - (back as f32) * rect.width()
     };
-    for (i, &peak) in pre.iter().enumerate() {
-        let y = gain_line_y(rect, column_level_db(peak), floor_db);
-        if y < bottom {
-            let (x0, x1) = column(i, pre.len());
-            ui.painter().rect_filled(
-                egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2(x1, bottom)),
-                0.0,
-                input_color,
-            );
-        }
-    }
-    let points: Vec<egui::Pos2> = post
-        .iter()
-        .enumerate()
-        .flat_map(|(i, &peak)| {
-            let y = gain_line_y(rect, column_level_db(peak), floor_db);
-            let (x0, x1) = column(i, post.len());
-            [egui::pos2(x0, y), egui::pos2(x1, y)]
-        })
-        .collect();
-    ui.painter().add(egui::Shape::line(
-        points,
-        egui::Stroke::new(1.5_f32, output_color),
+    let points = |values: &[f32]| -> Vec<egui::Pos2> {
+        smoothed_db(values, floor_db)
+            .into_iter()
+            .enumerate()
+            .map(|(i, db)| egui::pos2(x(i), gain_line_y(rect, db, floor_db)))
+            .collect()
+    };
+    let bottom = gain_line_y(rect, floor_db, floor_db);
+    painter.add(egui::Shape::mesh(super::filled_area_mesh(
+        &points(&columns.pre_db),
+        bottom,
+        colors.input,
+    )));
+    painter.add(egui::Shape::line(
+        points(&columns.post_db),
+        egui::Stroke::new(1.5_f32, colors.output),
     ));
+    if let Some(gain) = &columns.gain_db {
+        painter.add(egui::Shape::line(
+            points(gain),
+            egui::Stroke::new(1.5_f32, colors.gain),
+        ));
+    }
 }
 
 /// Where the overlay's gain line sits for `db` of gain: the top edge at
@@ -877,35 +985,42 @@ pub(crate) fn scope_line_to(
     window_frames: u64,
     buckets: usize,
 ) -> Vec<f32> {
-    let entries = &trace.entries;
     let start = end_frames.saturating_sub(window_frames);
     let span = end_frames - start;
     (0..buckets)
         .map(|b| {
-            let middle = start + (2 * b as u64 + 1) * span / (2 * buckets as u64);
-            let at = entries.partition_point(|&(stamp, _)| stamp < middle);
-            match (entries.first(), entries.get(at)) {
-                // Before the oldest block there is nothing to say, unless the
-                // ring is full: then older blocks were only overwritten, and
-                // the oldest value is the best known one.
-                (Some(&(first, db)), _) if middle <= first => {
-                    if entries.len() >= plugin_readouts::GAIN_TRACE_BLOCKS {
-                        db
-                    } else {
-                        0.0
-                    }
-                }
-                (_, Some(&(_, db))) => db,
-                // Just past the newest block (the trace snapshot is a frame older
-                // than the tap): its gain still holds. Far past it the plugin
-                // stopped reporting (transport stopped), so no stale bump.
-                (_, None) => entries
-                    .last()
-                    .filter(|&&(stamp, _)| middle - stamp <= SCROLL_SCOPE_HOLD_FRAMES)
-                    .map_or(0.0, |&(_, db)| db),
-            }
+            gain_at(
+                trace,
+                start + (2 * b as u64 + 1) * span / (2 * buckets as u64),
+            )
         })
         .collect()
+}
+
+/// The plugin's applied gain (dB) at frame stamp `at`, from its trace.
+fn gain_at(trace: &plugin_readouts::GainTrace, at: u64) -> f32 {
+    let entries = &trace.entries;
+    let next = entries.partition_point(|&(stamp, _)| stamp < at);
+    match (entries.first(), entries.get(next)) {
+        // Before the oldest block there is nothing to say, unless the
+        // ring is full: then older blocks were only overwritten, and
+        // the oldest value is the best known one.
+        (Some(&(first, db)), _) if at <= first => {
+            if entries.len() >= plugin_readouts::GAIN_TRACE_BLOCKS {
+                db
+            } else {
+                0.0
+            }
+        }
+        (_, Some(&(_, db))) => db,
+        // Just past the newest block (the trace snapshot is a frame older
+        // than the tap): its gain still holds. Far past it the plugin
+        // stopped reporting (transport stopped), so no stale bump.
+        (_, None) => entries
+            .last()
+            .filter(|&&(stamp, _)| at - stamp <= SCROLL_SCOPE_HOLD_FRAMES)
+            .map_or(0.0, |&(_, db)| db),
+    }
 }
 
 /// [`scope_line_to`] for the window ending at the trace's newest block.
@@ -1287,11 +1402,15 @@ mod overlay_tests {
         amplitude: true,
     };
 
-    /// What the overlay drew: its frame, the input's filled columns (top
-    /// edge y per column), the output line's points and the gain line's.
+    /// What the overlay drew: its frame, the input fill's top edge (one
+    /// point per column, from its one mesh), how many meshes and
+    /// input-coloured rects it painted, the output line's points and the
+    /// gain line's.
     struct Drawn {
         frame: egui::Rect,
-        input_tops: Vec<f32>,
+        input_tops: Vec<egui::Pos2>,
+        meshes: usize,
+        input_rects: usize,
         output: Vec<egui::Pos2>,
         gain: Vec<egui::Pos2>,
     }
@@ -1351,6 +1470,8 @@ mod overlay_tests {
         let mut drawn = Drawn {
             frame: egui::Rect::NOTHING,
             input_tops: Vec::new(),
+            meshes: 0,
+            input_rects: 0,
             output: Vec::new(),
             gain: Vec::new(),
         };
@@ -1358,8 +1479,16 @@ mod overlay_tests {
         for shape in &shapes {
             match shape {
                 egui::Shape::Rect(r) if r.rect.height() == 120.0 => drawn.frame = r.rect,
-                egui::Shape::Rect(r) if r.fill == input_color => {
-                    drawn.input_tops.push(r.rect.top())
+                egui::Shape::Rect(r) if r.fill == input_color => drawn.input_rects += 1,
+                egui::Shape::Mesh(m) => {
+                    drawn.meshes += 1;
+                    // Each quad's first vertex is its top left; the last
+                    // quad's second its top right.
+                    let quads: Vec<_> = m.vertices.chunks(4).collect();
+                    drawn.input_tops = quads.iter().map(|q| q[0].pos).collect();
+                    if let Some(q) = quads.last() {
+                        drawn.input_tops.push(q[1].pos);
+                    }
                 }
                 egui::Shape::Path(p)
                     if p.stroke.color == egui::epaint::ColorMode::Solid(output_color) =>
@@ -1386,9 +1515,14 @@ mod overlay_tests {
             .collect()
     }
 
+    /// A steady -12 dBFS sine: the input fill's top and the output line
+    /// run flat at the -12 dB height, the input one mesh and no
+    /// per-column rectangles.
     #[test]
     fn a_steady_minus_12_dbfs_sine_draws_both_levels_at_the_minus_12_db_height() {
         let (d, _) = draw_sine(AMPLITUDE, -12.0, 0.0);
+        assert_eq!(d.meshes, 1, "one filled area for the input");
+        assert_eq!(d.input_rects, 0, "no per-column rectangles");
         let want = gain_line_y(d.frame, -12.0, -48.0);
         let output = right_half(&d.output, d.frame);
         assert!(!output.is_empty());
@@ -1396,26 +1530,23 @@ mod overlay_tests {
             output.iter().all(|y| (y - want).abs() < 0.5),
             "{output:?} vs {want}"
         );
-        let n = d.input_tops.len();
-        assert!(n > 100, "{n} input columns");
-        let newest = &d.input_tops[n / 2..];
+        let input = right_half(&d.input_tops, d.frame);
+        assert!(input.len() > 100, "{} input points", input.len());
         assert!(
-            newest.iter().all(|y| (y - want).abs() < 0.5),
-            "{newest:?} vs {want}"
+            input.iter().all(|y| (y - want).abs() < 0.5),
+            "{input:?} vs {want}"
         );
     }
 
     /// At 1:1 (Amount 0) the output line runs along the input's top edge,
-    /// column for column.
+    /// point for point.
     #[test]
     fn at_1_to_1_the_input_and_output_levels_coincide() {
         let (d, _) = draw_sine(AMPLITUDE, -20.0, 0.0);
-        let n = d.input_tops.len();
-        let output: Vec<f32> = d.output.iter().step_by(2).map(|p| p.y).collect();
-        assert_eq!(output.len(), 300);
-        // Columns with history: those the input filled, the rightmost.
-        for (top, out) in d.input_tops.iter().zip(&output[300 - n..]) {
-            assert!((top - out).abs() < 1e-3, "{top} vs {out}");
+        assert_eq!(d.input_tops.len(), d.output.len());
+        assert!(d.output.len() >= 300, "{}", d.output.len());
+        for (top, out) in d.input_tops.iter().zip(&d.output) {
+            assert!((top.x - out.x).abs() < 1e-3 && (top.y - out.y).abs() < 1e-3);
         }
     }
 
@@ -1424,7 +1555,7 @@ mod overlay_tests {
     #[test]
     fn the_gain_line_sits_as_far_down_as_the_level_drops() {
         let (d, _) = draw_sine(AMPLITUDE, -6.0, -12.0);
-        let input = *d.input_tops.last().unwrap();
+        let input = *right_half(&d.input_tops, d.frame).last().unwrap();
         let output = *right_half(&d.output, d.frame).last().unwrap();
         let gain = *right_half(&d.gain, d.frame).last().unwrap();
         let top = gain_line_y(d.frame, 0.0, -48.0);
@@ -1433,6 +1564,35 @@ mod overlay_tests {
             "{gain} {output} {input}"
         );
         assert!((gain - gain_line_y(d.frame, -12.0, -48.0)).abs() < 0.01);
+    }
+
+    /// The same absolute frames give a column the same level whatever the
+    /// scroll: read again 37 frames later (not a column's multiple), every
+    /// complete column both reads hold is unchanged.
+    #[test]
+    fn a_columns_level_does_not_change_as_it_scrolls() {
+        let (window, latency, width) = (6 * DYNAMICS_WAVEFORM_WINDOW_SAMPLES, 480, 300);
+        let total = window + latency + 2000;
+        let signal = delayed_pass(total, latency);
+        let read = |end: usize| effects::SpectrumSlice {
+            pre: signal.pre[..end].to_vec(),
+            post: signal.post[..end].to_vec(),
+            sidechain: Vec::new(),
+            newest_stamp: end as u64,
+        };
+        let a = amplitude_columns(&read(total - 100), window, latency, width, None);
+        let b = amplitude_columns(&read(total - 63), window, latency, width, None);
+        assert_eq!(a.frames, b.frames);
+        assert_ne!(a.end % a.frames, b.end % b.frames, "a different scroll");
+        // Each read's newest column may still be filling.
+        let complete = |c: &AmplitudeColumns| c.first..c.first + c.post_db.len() as u64 - 1;
+        let shared: Vec<u64> = complete(&a).filter(|k| complete(&b).contains(k)).collect();
+        assert!(shared.len() > 200, "{}", shared.len());
+        for k in shared {
+            let (i, j) = ((k - a.first) as usize, (k - b.first) as usize);
+            assert_eq!(a.post_db[i], b.post_db[j], "column {k}");
+            assert_eq!(a.pre_db[i], b.pre_db[j], "column {k}");
+        }
     }
 
     /// The Gate's overlay still draws waveforms: bars that cross the
