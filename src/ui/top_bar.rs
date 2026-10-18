@@ -2,6 +2,7 @@
 //! port), the slim feedback row beneath it, and the New/Open folder-picker
 //! window those buttons launch.
 
+use super::links_ui::{draw_links_dialog, link_readout};
 use super::widgets::popup_title;
 use crate::ui::icons;
 use std::path::PathBuf;
@@ -359,28 +360,42 @@ impl SlimphonicApp {
                 });
             });
 
+        let (touched, moved) = self.pending_texts();
+        let links_view = self.links_view();
+        let mut link_action = None;
         // A slim row for transient feedback, separate from the bottom panel.
         egui::TopBottomPanel::top("feedback_row")
             .exact_height(22.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     // Right-aligned and claimed first so the left-aligned
-                    // messages get what's left. A temporary, dev-facing readout
-                    // of the last-touched parameter, plus the MIDI note
-                    // monitor (moved here from the menu bar above) --
-                    // `right_to_left` adds right-most first, so the monitor
-                    // goes in before the separator and "Last touched" to end
-                    // up reading, left to right, "Last touched: X | C4 ↓".
+                    // messages get what's left; `right_to_left` adds the
+                    // right-most first, so this reads, left to right,
+                    // "<pair readout> [Link] | C4 ↓".
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(event_text) = self.midi.last_event_text() {
                             ui.monospace(event_text);
                             ui.separator();
                         }
-                        let text = match &self.last_touched_parameter {
-                            Some(touch) => format!("Last touched: {}", touch.display_name),
-                            None => "Last touched: —".to_string(),
-                        };
-                        ui.weak(text);
+                        let (text, full) = link_readout(touched.as_deref(), moved.as_deref());
+                        let button = ui
+                            .add_enabled(full, egui::Button::new("Link"))
+                            .on_hover_text(
+                                "Link the last tweaked parameter to the hardware knob (Ctrl+L)",
+                            )
+                            .on_disabled_hover_text("Move a parameter, then a hardware knob");
+                        if button.clicked() {
+                            self.links_popup_open = !self.links_popup_open;
+                        }
+                        let mut open = self.links_popup_open;
+                        link_action =
+                            draw_links_dialog(ui, &button, &mut open, &links_view, moved.is_some());
+                        self.links_popup_open = open;
+                        if full {
+                            ui.label(text);
+                        } else {
+                            ui.weak(text);
+                        }
                     });
                     if let Some(msg) = &self.status_message {
                         ui.colored_label(theme::palette().status_error, msg);
@@ -435,6 +450,9 @@ impl SlimphonicApp {
                     }
                 });
             });
+        if let Some(action) = link_action {
+            self.apply_link_action(action);
+        }
     }
 
     /// The "File" dropdown: New/Open/Save/Export (a placeholder), then

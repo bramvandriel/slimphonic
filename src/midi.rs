@@ -207,7 +207,6 @@ impl MidiManager {
         self.inbox.dropped.load(Ordering::Relaxed)
     }
 
-    #[allow(dead_code)] // M1b's entry point
     /// The CC that moved last, if it did within the last 30 s; the
     /// Link button's pending half.
     pub(crate) fn last_moved_cc(&self) -> Option<LastMovedCc> {

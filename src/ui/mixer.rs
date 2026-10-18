@@ -88,6 +88,7 @@ pub(crate) fn strip_param_knob(
     if automated {
         draw_under_automation_ring(ui, &response, control);
     }
+    super::widgets::draw_link_marker(ui, &response, control, Some(theme::palette().daw_accent));
     response
 }
 

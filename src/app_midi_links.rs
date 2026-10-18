@@ -11,11 +11,9 @@ use crate::parameters::{self, LastTouchedParameter, ParameterId, ParameterOwner}
 use crate::SlimphonicApp;
 
 /// The last-touched parameter and the last-moved CC stay pending this long.
-#[allow(dead_code)] // the Link button reads it (M1b)
-const PENDING_SECS: f64 = 30.0;
+pub(crate) const PENDING_SECS: f64 = 30.0;
 
 impl SlimphonicApp {
-    #[allow(dead_code)] // M1b's entry point
     /// The two halves of the Link button: the parameter the user touched
     /// last and the CC that moved last, both still fresh.
     pub(crate) fn pending_link_pair(&self) -> Option<(LastTouchedParameter, LastMovedCc)> {
@@ -28,14 +26,12 @@ impl SlimphonicApp {
         Some((touched.clone(), moved))
     }
 
-    #[allow(dead_code)] // M1b's entry point
     /// Adds `link` as one undo step.
     pub(crate) fn add_link(&mut self, link: ControllerLink) {
         self.as_one_undo_step(|app| app.links.push(link));
         self.links_dirty = true;
     }
 
-    #[allow(dead_code)] // M1b's entry point
     pub(crate) fn remove_link(&mut self, index: usize) {
         if index >= self.links.len() {
             return;
@@ -46,7 +42,6 @@ impl SlimphonicApp {
         self.links_dirty = true;
     }
 
-    #[allow(dead_code)] // M1b's entry point
     pub(crate) fn set_link_mode(&mut self, index: usize, mode: LinkMode) {
         if self.links.get(index).is_none_or(|l| l.mode == mode) {
             return;
@@ -54,7 +49,6 @@ impl SlimphonicApp {
         self.as_one_undo_step(|app| app.links[index].mode = mode);
     }
 
-    #[allow(dead_code)] // M1b's entry point
     /// Points link `index` at another CC of `device`.
     pub(crate) fn relink(
         &mut self,

@@ -1339,6 +1339,8 @@ struct SlimphonicApp {
     audio_settings_popup_open: bool,
     /// The MIDI device list popup (`dialog_popup_with`).
     midi_devices_popup_open: bool,
+    /// The Links dialog (`dialog_popup_with`).
+    links_popup_open: bool,
     /// Ballistics for the top bar's CPU light.
     cpu_load_peak_hold: metering::PeakHold,
     /// Each plugin's CPU load averaged over the last second for the CPU
@@ -1547,6 +1549,7 @@ impl SlimphonicApp {
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             audio_settings_popup_open: false,
             midi_devices_popup_open: false,
+            links_popup_open: false,
             cpu_load_peak_hold: metering::PeakHold::new(
                 metering::CPU_LOAD_HOLD_SECONDS,
                 metering::CPU_LOAD_DECAY_PERCENT_PER_SECOND,
@@ -1884,6 +1887,7 @@ impl eframe::App for SlimphonicApp {
         self.handle_export_shortcut(ctx);
         self.handle_rename_shortcut(ctx);
         self.handle_group_shortcuts(ctx);
+        self.handle_link_shortcut(ctx);
         self.handle_reset_heights_shortcut(ctx);
 
         // Computer keyboard as a scale-locked MIDI keyboard

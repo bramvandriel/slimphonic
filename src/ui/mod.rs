@@ -23,6 +23,7 @@ mod gate_ui;
 pub(crate) mod generator_ui;
 pub(crate) mod icons;
 mod limiter_ui;
+pub(crate) mod links_ui;
 mod list_click;
 mod luthier_ui;
 mod mixer;

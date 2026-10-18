@@ -120,7 +120,6 @@ const DETECT_MIN_MESSAGES: usize = 4;
 /// cannot jump the knob.
 const MAX_STEPS: i32 = 8;
 const MOVED_WITHIN_NS: u64 = 1_000_000_000;
-#[allow(dead_code)] // M1b's entry point
 const EXPIRES_AFTER_NS: u64 = 30_000_000_000;
 const HISTORY: usize = 8;
 
@@ -212,7 +211,7 @@ impl LastMoved {
         self.len >= 2
     }
 
-    #[allow(dead_code)] // M1b's entry point
+    #[allow(dead_code)] // the tracker's own expiry; the GUI reads `LastMovedCc::expired`
     /// 30 s without this CC moving.
     pub(crate) fn expired(&self, now_ns: u64) -> bool {
         now_ns.saturating_sub(self.last_ns) > EXPIRES_AFTER_NS
@@ -241,7 +240,6 @@ pub(crate) struct LastMovedCc {
 }
 
 impl LastMovedCc {
-    #[allow(dead_code)] // M1b's entry point
     pub(crate) fn expired(&self, now_ns: u64) -> bool {
         now_ns.saturating_sub(self.since_ns) > EXPIRES_AFTER_NS
     }

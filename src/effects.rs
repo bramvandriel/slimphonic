@@ -502,7 +502,6 @@ impl EffectControl {
         self.linked.store(linked, Ordering::Relaxed);
     }
 
-    #[allow(dead_code)] // M1b's entry point
     pub fn is_linked(&self) -> bool {
         self.linked.load(Ordering::Relaxed)
     }

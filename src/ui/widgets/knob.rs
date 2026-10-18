@@ -427,7 +427,29 @@ pub(crate) fn knob_control_ui_with_popups(
     // drag edges latch too, so a drag held across a loop wrap still owns
     // the new pass.
     commit_control_edit(control, &resp, before, after);
+    draw_link_marker(ui, &resp, control, ring_accent);
     resp
+}
+
+/// The small accent dot (and hover) on a knob a hardware knob drives. It sits
+/// inside the knob's rect, so no layout moves.
+pub(crate) fn draw_link_marker(
+    ui: &egui::Ui,
+    knob: &egui::Response,
+    control: &effects::EffectControl,
+    accent: Option<egui::Color32>,
+) {
+    if !control.is_linked() {
+        return;
+    }
+    let dot = crate::ui::links_ui::link_dot_rect(knob.rect);
+    ui.painter().circle_filled(
+        dot.center(),
+        dot.width() / 2.0,
+        accent.unwrap_or(ui.visuals().selection.bg_fill),
+    );
+    knob.clone()
+        .on_hover_text("Linked to a hardware knob (Link button lists it)");
 }
 
 /// `knob_control_ui` over `min..=max` instead of the control's own range,
