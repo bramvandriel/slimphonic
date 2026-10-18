@@ -127,6 +127,31 @@ fn claimed_track_ignores_focus_and_pool() {
     });
 }
 
+/// Plan 3.2: a claiming track is a live-input target, so with Record on it
+/// records what it hears even while another track has the focus; an absent
+/// device makes the claim inactive and the track no target.
+#[test]
+fn claimed_track_is_a_recording_target_without_focus() {
+    crate::settings::with_temp_config_home(|| {
+        let mut app = app_with_ports(&[PAD_PORT, KEYS_PORT]);
+        let (a, b) = (instrument(&mut app, "A"), instrument(&mut app, "B"));
+        focus(&mut app, b);
+        let a_id = app.tracks[a].id;
+        assert!(!app.midi_lane_is_target(a_id), "unfocused, unclaimed");
+        claim(&mut app, a, "Pad:Pad MIDI 1", Half::All, true);
+        assert!(
+            app.midi_lane_is_target(a_id),
+            "a claimant records its device"
+        );
+        app.midi.plug_for_test(&[KEYS_PORT]);
+        sync(&app);
+        assert!(
+            !app.midi_lane_is_target(a_id),
+            "an absent device is no target"
+        );
+    });
+}
+
 #[test]
 fn absent_claimed_device_means_silence_not_pool() {
     crate::settings::with_temp_config_home(|| {

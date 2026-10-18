@@ -33,7 +33,20 @@ impl SlimphonicApp {
     /// Whether `lane` records MIDI when the Record button is on: the focus
     /// track, or one started with "Record now".
     pub(crate) fn midi_lane_is_target(&self, lane: u64) -> bool {
-        self.selection.focus() == Some(lane) || self.midi_record_now.contains(&lane)
+        self.selection.focus() == Some(lane)
+            || self.midi_record_now.contains(&lane)
+            || self.lane_has_active_claim(lane)
+    }
+
+    /// A track that claims a connected device hears it whatever has focus,
+    /// so it records it too: a claimed keyboard on an unfocused track must
+    /// not play without being recorded.
+    fn lane_has_active_claim(&self, lane: u64) -> bool {
+        self.tracks.iter().find(|t| t.id == lane).is_some_and(|t| {
+            t.midi_claims
+                .iter()
+                .any(|c| self.midi.devices().present_index_of(&c.device).is_some())
+        })
     }
 
     /// The Instrument and Group lanes that will record MIDI but have no
