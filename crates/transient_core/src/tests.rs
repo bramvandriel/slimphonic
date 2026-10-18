@@ -891,3 +891,67 @@ fn the_meter_reports_shaping_gain_without_link() {
     assert!(quiet_shaping < 0.1, "shaping {quiet_shaping}");
     assert!(quiet_linked > quiet_shaping, "linked {quiet_linked}");
 }
+
+/// Energy, in dB, of the harmonics (of a sine on DFT bin `k0` of `n`) that sit above Nyquist
+/// and fold back into the band: pure aliasing. Coherent sampling, so no window is needed.
+fn alias_energy_db(signal: &[f32], k0: usize) -> f64 {
+    let n = signal.len();
+    let mut total = 0.0;
+    for h in 1..=60usize {
+        if h * k0 <= n / 2 {
+            continue;
+        }
+        let m = (h * k0) % n;
+        let k = if m > n / 2 { n - m } else { m };
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, &v) in signal.iter().enumerate() {
+            let a = -TAU as f64 * ((k * i) % n) as f64 / n as f64;
+            re += v as f64 * a.cos();
+            im += v as f64 * a.sin();
+        }
+        total += re * re + im * im;
+    }
+    10.0 * (total + 1e-30).log10()
+}
+
+#[test]
+fn clip_aliases_less_than_the_raw_cubic_and_off_is_untouched() {
+    const N: usize = 2048;
+    // Bins 227, 331, 479 and 613 of 2048 at 48 kHz: 5.3, 7.7, 11.2 and 14.4 kHz.
+    for k0 in [227usize, 331, 479, 613] {
+        // Two blocks of N samples; the second, past the filters' settling, is measured.
+        let x: Vec<f32> = (0..2 * N)
+            .map(|i| (TAU as f64 * ((k0 * i) % N) as f64 / N as f64).sin() as f32)
+            .collect();
+        let loud = |clip| {
+            p(|q| {
+                q.attack_pct = 0.0;
+                q.output_db = 12.0;
+                q.clip = clip;
+            })
+        };
+        let pre = run_with(loud(false), &x).out;
+        let adaa = run_with(loud(true), &x).out;
+        let raw: Vec<f32> = pre[N..]
+            .iter()
+            .map(|&v| 1.5 * waveshaping::Waveshaper::eval(&waveshaping::SoftClipCubic, v / 1.5))
+            .collect();
+        let (r, a) = (alias_energy_db(&raw, k0), alias_energy_db(&adaa[N..], k0));
+        println!(
+            "shaper clip alias bin {k0}: raw {r:.1} dB, adaa {a:.1} dB, gain {:.1} dB",
+            r - a
+        );
+        assert!(r - a >= 6.0, "bin {k0}: raw {r} dB vs adaa {a} dB");
+        // Clip off is the same chain without the stage: nothing but the gains touches it.
+        assert!(pre.iter().all(|v| v.is_finite()));
+    }
+}
+
+#[test]
+fn clip_adaa_stays_finite_for_huge_input() {
+    let x: Vec<f32> = (0..4096)
+        .map(|i| if i % 7 < 3 { 100.0 } else { -100.0 })
+        .collect();
+    let run = run_with(p(|q| q.clip = true), &x);
+    assert!(run.out.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+}

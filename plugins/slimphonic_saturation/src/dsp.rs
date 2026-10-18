@@ -1,6 +1,6 @@
 //! The Saturation's per-channel DSP chain: the character curves plus a
 //! bitcrusher, wired into the Character selector, Custom Curve mode and
-//! the Drive/Tone/Mix/Output/Auto-Gain/Punish/Oversampling controls,
+//! the Drive/Tone/Mix/Output/Auto-Gain/Punish controls,
 //! built on the `waveshaping`/`biquad`/`curve`/`mix_law` crates.
 //!
 //! Character mapping: Tube = `AsymmetricTube`, Tape = `TanhSaturate`,
@@ -76,38 +76,27 @@ impl Character {
 
 pub(crate) const CHARACTER_COUNT: usize = 7;
 
+/// The fixed oversampling factor: 2x in playback, 4x when the host renders offline.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum OversamplingMode {
-    Off,
-    Light,
-    Heavy,
+pub(crate) enum Oversampling {
+    X2,
+    X4,
 }
 
-impl OversamplingMode {
-    pub(crate) fn from_param(v: f32) -> Self {
-        match v.round() as i32 {
-            0 => OversamplingMode::Off,
-            1 => OversamplingMode::Light,
-            _ => OversamplingMode::Heavy,
-        }
-    }
-
-    /// The inverse of `from_param`, tests only.
-    #[allow(dead_code)]
-    pub(crate) fn to_param(self) -> f32 {
-        match self {
-            OversamplingMode::Off => 0.0,
-            OversamplingMode::Light => 1.0,
-            OversamplingMode::Heavy => 2.0,
+impl Oversampling {
+    pub(crate) fn for_render(offline: bool) -> Self {
+        if offline {
+            Oversampling::X4
+        } else {
+            Oversampling::X2
         }
     }
 
     /// Added latency in samples at the non-oversampled rate.
     pub(crate) fn latency_samples(self) -> u32 {
         match self {
-            OversamplingMode::Off => 0,
-            OversamplingMode::Light => Oversampler2x::latency_samples(),
-            OversamplingMode::Heavy => Oversampler4x::latency_samples(),
+            Oversampling::X2 => Oversampler2x::latency_samples(),
+            Oversampling::X4 => Oversampler4x::latency_samples(),
         }
     }
 }
@@ -275,16 +264,15 @@ impl SaturationChannel {
 pub(crate) fn process_waveshaped(
     ch: &mut SaturationChannel,
     x: f32,
-    oversampling: OversamplingMode,
+    oversampling: Oversampling,
     needs_dc_block: bool,
 ) -> f32 {
     let waveshaped = match oversampling {
-        OversamplingMode::Off => ch.curve.process(x),
-        OversamplingMode::Light => {
+        Oversampling::X2 => {
             let SaturationChannel { curve, os2x, .. } = ch;
             os2x.process(x, |s| curve.process(s))
         }
-        OversamplingMode::Heavy => {
+        Oversampling::X4 => {
             let SaturationChannel { curve, os4x, .. } = ch;
             os4x.process(x, |s| curve.process(s))
         }

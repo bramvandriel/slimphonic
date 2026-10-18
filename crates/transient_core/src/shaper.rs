@@ -10,7 +10,7 @@ use crate::{ATTACK_CAP_DB, HOP, LOOKAHEAD_MS, SUSTAIN_CAP_DB};
 use crossover::StereoLr4;
 use dynamics_core::db_to_linear;
 use warmth::Warmth;
-use waveshaping::{SoftClipCubic, Waveshaper};
+use waveshaping::{Adaa, SoftClipCubic};
 
 /// Samples processed between the per-sample pass and the Drive/Mix/Output pass; the dry
 /// copy for Mix lives on the stack at this size.
@@ -221,6 +221,9 @@ pub struct TransientShaper {
     dry_prev: f32,
     wet_prev: f32,
     out_prev: f32,
+    /// Band-limits the Clip switch; one per channel, each with its own history.
+    clip_l: Adaa<SoftClipCubic>,
+    clip_r: Adaa<SoftClipCubic>,
 }
 
 impl TransientShaper {
@@ -265,6 +268,8 @@ impl TransientShaper {
             dry_prev: derived.dry_gain,
             wet_prev: derived.wet_gain,
             out_prev: derived.out_gain,
+            clip_l: Adaa::new(SoftClipCubic),
+            clip_r: Adaa::new(SoftClipCubic),
         }
     }
 
@@ -326,6 +331,8 @@ impl TransientShaper {
         self.last_gain_db = 0.0;
         self.shaping_db = 0.0;
         self.shaping_peak_db = None;
+        self.clip_l.reset();
+        self.clip_r.reset();
         self.ring.fill([0.0; 6]);
         self.write = 0;
         self.warmth.reset();
@@ -438,8 +445,12 @@ impl TransientShaper {
                 (r[i] * wg + dry_r[i] * dg) * og,
             );
             if clip {
-                yl = soft_clip(yl);
-                yr = soft_clip(yr);
+                yl = soft_clip(&mut self.clip_l, yl);
+                yr = soft_clip(&mut self.clip_r, yr);
+            } else {
+                // Switching on must not difference against a stale sample.
+                self.clip_l.reset();
+                self.clip_r.reset();
             }
             l[i] = yl;
             r[i] = yr;
@@ -448,8 +459,9 @@ impl TransientShaper {
     }
 }
 
-/// The cubic soft clip with its ceiling moved from 2/3 to exactly 1.0.
+/// The cubic soft clip with its ceiling moved from 2/3 to exactly 1.0, band-limited by ADAA.
 #[inline]
-fn soft_clip(x: f32) -> f32 {
-    1.5 * SoftClipCubic.eval(x / 1.5)
+fn soft_clip(adaa: &mut Adaa<SoftClipCubic>, x: f32) -> f32 {
+    // The clamp absorbs the difference quotient's rounding, which can land a hair past the ceiling.
+    (1.5 * adaa.process(x / 1.5)).clamp(-1.0, 1.0)
 }

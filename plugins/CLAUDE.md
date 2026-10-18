@@ -35,7 +35,7 @@ table and whatever extensions are its own.
 | `plugins/slimphonic_recorder/` | The bundled Recorder, a CLAP effect passing audio through while capturing it to a WAV when armed and playing. |
 | `plugins/slimphonic_reverb/` | The bundled algorithmic Reverb, a CLAP effect built on an 8-channel feedback delay network. |
 | `plugins/slimphonic_sampler/` | The bundled Sampler, a CLAP instrument on `resampling` and `sample_asset`; sample loaded through `clap.state`. |
-| `plugins/slimphonic_saturation/` | The bundled Saturation, a CLAP effect: seven character models with ADAA, optional oversampling, a free-drawn Custom curve. |
+| `plugins/slimphonic_saturation/` | The bundled Saturation, a CLAP effect: seven character models with ADAA, fixed oversampling (2x, 4x for Export), a free-drawn Custom curve. |
 | `plugins/slimphonic_test_probe/` | Test fixture: a CLAP plugin for the host tests, declaring the awkward parts of the spec and recording what the host does. |
 | `plugins/slimphonic_transient_shaper/` | The bundled Transient Shaper, a CLAP effect wrapping `transient_core`; reports latency and a gain meter. |
 | `plugins/slimphonic_triadic_synth/` | The bundled Triadic Synth, a CLAP instrument: three oscillators, cross-mod chain, unison, per-voice filter. |
@@ -212,6 +212,10 @@ in a plugin's own signal path rather than the GUI layer above.
   point above — smooth the *applied* gain value itself (not just the
   knob that sets its target), so the signal the plugin actually
   multiplies by never has a same-sample step discontinuity.
+
+## How Slim effects must sound: every nonlinearity is band-limited
+
+Every nonlinear stage is band-limited: ADAA at minimum, in playback and export alike; oversampled where distortion is the point (Saturation: 2x playback, 4x export); more oversampling when rendering offline for Export (`clap.render`, `clap_plugin_support::render`). A raw nonlinearity needs a stated reason (Saturation's Crush). Delay's feedback clip (`FeedbackClip`) and the Transient Shaper's Clip (`transient_core`, `Adaa<SoftClipCubic>`) are the ADAA examples; first-order ADAA on a hard-driven clip lowers aliasing by roughly 7 to 16 dB, not more.
 
 ## 18. Rebuilding a plugin the host may have loaded
 

@@ -31,7 +31,6 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         "Output",
         "Auto-Gain",
         "Punish",
-        "Oversampling",
         "Curve Points",
     ]);
     for point in 1..=16 {
@@ -114,7 +113,7 @@ fn every_bundled_effect_loads_and_exposes_its_declared_parameters() {
         ),
         (
             bundled("slimphonic_saturation", "saturation.clap"),
-            57,
+            56,
             saturation,
         ),
         (
@@ -1566,43 +1565,25 @@ mod saturation_hosting_tests {
         );
     }
 
-    /// `clap.latency` end to end: Off reports zero, Heavy nonzero.
+    /// `clap.latency` end to end: playback reports the 2x oversampler's latency.
     #[test]
     fn hosted_plugin_reports_latency_through_the_real_host_path() {
         let info = find_saturation();
         let sample_rate = 48_000u32;
-
-        let latency_for = |oversampling_value: f32| -> u32 {
-            let (mut effect, controls) = instantiate(&info, sample_rate, 512)
-                .expect("hosting our own plugin through our own host must succeed");
-            controls
-                .iter()
-                .find(|c| c.has_name("Oversampling"))
-                .unwrap()
-                .value
-                .set(oversampling_value);
-            let mut dummy = vec![0.0f32; 256];
-            effect.process(&mut dummy, 2, sample_rate);
-            let clap_effect = effect
-                .as_any_mut()
-                .downcast_mut::<ClapEffect>()
-                .expect("Saturation is a real ClapEffect");
-            crate::plugin_gui::NativeGui::query_latency(
-                clap_effect
-                    .main_thread_mut()
-                    .expect("not taken in this test"),
-            )
-        };
-
-        assert_eq!(
-            latency_for(0.0),
-            0,
-            "Oversampling Off should report zero latency"
+        let (mut effect, _controls) = instantiate(&info, sample_rate, 512)
+            .expect("hosting our own plugin through our own host must succeed");
+        let mut dummy = vec![0.0f32; 256];
+        effect.process(&mut dummy, 2, sample_rate);
+        let clap_effect = effect
+            .as_any_mut()
+            .downcast_mut::<ClapEffect>()
+            .expect("Saturation is a real ClapEffect");
+        let latency = crate::plugin_gui::NativeGui::query_latency(
+            clap_effect
+                .main_thread_mut()
+                .expect("not taken in this test"),
         );
-        assert!(
-            latency_for(2.0) > 0,
-            "Oversampling Heavy should report nonzero latency"
-        );
+        assert_eq!(latency, waveshaping::Oversampler2x::latency_samples());
     }
 }
 

@@ -1,8 +1,8 @@
 //! The Saturation's dedicated editor panel; params are looked up by
 //! name. Top: the Character band, one equal-width pill per curve type
 //! spanning the panel, Custom last. Middle: the curve view and the
-//! waveform, side by side at one height. Bottom: the Character,
-//! Oversampling and Output panes, one height, contents on one floor.
+//! waveform, side by side at one height. Bottom: the Character and
+//! Output panes, one height, contents on one floor.
 //!
 //! The curve view draws the real curve: the app depends on
 //! `crates/waveshaping`/`curve` directly, so the preview runs the same
@@ -33,9 +33,6 @@ use super::widgets::{
 };
 use crate::{effects, theme};
 
-/// Gap between the stacked Off/Light/Heavy pills (Bram: 4 px reads
-/// better than the shared pill spacing).
-const STACKED_PILL_GAP: f32 = 4.0;
 /// Room between two panes of the controls row.
 const PANE_GAP: f32 = PANEL_ROW_GAP + 4.0;
 /// The curve view's width; its height is `VIEW_HEIGHT`, shared with the
@@ -61,7 +58,6 @@ const CHARACTER_LABELS: [&str; 7] = [
 ];
 /// The Character param's value for the Custom curve (the last pill).
 const CUSTOM_CHARACTER: i32 = 6;
-const OVERSAMPLING_LABELS: [&str; 3] = ["Off", "Light", "Heavy"];
 /// The two toggles share one width, fitting the longer label.
 const TOGGLE_LABELS: [&str; 2] = ["Punish", "Auto-Gain"];
 
@@ -316,13 +312,9 @@ struct PaneSize {
 type PaneFn = fn(&mut egui::Ui, &[effects::EffectControl], usize, PaneSize) -> egui::Rect;
 
 /// The controls row's panes, left to right.
-const PANES: [PaneFn; 3] = [
-    draw_character_pane,
-    draw_oversampling_pane,
-    draw_output_pane,
-];
+const PANES: [PaneFn; 2] = [draw_character_pane, draw_output_pane];
 
-/// Character, Oversampling and Output, all as tall as the tallest, each
+/// Character and Output, both as tall as the tallest, each
 /// with its content on the shared floor; every pane's natural size comes
 /// from an invisible probe. Given `row_width`, the last pane widens to
 /// end the row there, flush with the band and the views above.
@@ -462,28 +454,6 @@ fn draw_output_pane(
     .0
 }
 
-/// Off, Light and Heavy stacked, all as wide as the heading.
-fn draw_oversampling_pane(
-    ui: &mut egui::Ui,
-    c: &[effects::EffectControl],
-    _salt: usize,
-    size: PaneSize,
-) -> egui::Rect {
-    titled_pane(ui, "Oversampling", size.height, size.width, |ui| {
-        ui.add_space(size.floor_gap);
-        if let Some(ctrl) = find(c, "Oversampling") {
-            let width = ui
-                .min_rect()
-                .width()
-                .max(pill_width_for(ui, &OVERSAMPLING_LABELS));
-            ui.spacing_mut().item_spacing.y = STACKED_PILL_GAP;
-            let pills = indexed_pills(&OVERSAMPLING_LABELS);
-            control_pills(ui, ctrl, &pills, width, PillLook::Accent);
-        }
-    })
-    .0
-}
-
 /// This panel's real measured content size.
 pub(crate) fn measure_panel_size() -> egui::Vec2 {
     static MEASURED: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
@@ -504,7 +474,6 @@ fn probe_controls() -> Vec<effects::EffectControl> {
         ("Output", -24.0, 24.0, 0.0),
         ("Auto-Gain", 0.0, 1.0, 0.0),
         ("Punish", 0.0, 1.0, 0.0),
-        ("Oversampling", 0.0, 2.0, 1.0),
         (
             "Curve Points",
             CUSTOM_CURVE_MIN_POINTS as f32,
@@ -530,11 +499,9 @@ mod tests {
     use super::super::widgets::PILL_HEIGHT;
     use super::*;
 
-    /// The pre-band panel's content height (measured on the old layout:
-    /// pills, 190 px curve view, panes), plus the 6 px the stacked
-    /// Oversampling pills (4 px apart) add to the controls row; the
-    /// layout must not grow past it.
-    const OLD_CONTENT_HEIGHT: f32 = 318.0 + 6.0;
+    /// The panel's content height (pills, 190 px curve view, the Character
+    /// and Output panes), measured; the layout must not grow past it.
+    const OLD_CONTENT_HEIGHT: f32 = 319.0;
 
     fn run_panel(ctx: &egui::Context, slot: &Arc<effects::EffectSlot>) -> egui::Vec2 {
         let mut size = egui::Vec2::ZERO;
@@ -614,14 +581,12 @@ mod tests {
     }
 
     #[test]
-    fn toggle_and_oversampling_pills_fit_their_labels() {
+    fn toggle_pills_fit_their_labels() {
         let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let toggle = pill_width_for(ui, &TOGGLE_LABELS);
-                let over = pill_width_for(ui, &OVERSAMPLING_LABELS);
                 assert!(toggle >= label_width("Auto-Gain") + 8.0);
-                assert!(over >= label_width("Heavy") + 8.0);
             });
         });
     }
@@ -678,9 +643,7 @@ mod tests {
                 .collect();
             let mut headings: Vec<(String, egui::Rect)> = texts
                 .into_iter()
-                .filter(|(text, _)| {
-                    ["CHARACTER", "OVERSAMPLING", "OUTPUT"].contains(&text.as_str())
-                })
+                .filter(|(text, _)| ["CHARACTER", "OUTPUT"].contains(&text.as_str()))
                 .collect();
             headings.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
             Self {
@@ -723,17 +686,17 @@ mod tests {
                 &painted.shapes,
                 painted.accent
             ),
-            3
+            2
         );
     }
 
-    /// Character, Oversampling, Output; one height, one floor, `PANE_GAP`
-    /// apart.
+    /// Character, Output; one height, one floor, `PANE_GAP` apart. No
+    /// Oversampling pane: the factor is fixed.
     #[test]
-    fn the_panes_run_character_oversampling_output_at_one_height() {
+    fn the_panes_run_character_output_at_one_height() {
         let painted = Painted::of_the_panel();
         let titles: Vec<&str> = painted.headings.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(titles, ["CHARACTER", "OVERSAMPLING", "OUTPUT"]);
+        assert_eq!(titles, ["CHARACTER", "OUTPUT"]);
         let panes: Vec<egui::Rect> = painted
             .headings
             .iter()
@@ -754,12 +717,11 @@ mod tests {
     }
 
     /// Punish and Auto-Gain span their pane's content width (the heading
-    /// rule's); the Oversampling pills are stacked, one width, the same
-    /// span; all contents end on one floor.
+    /// rule's) and end on one floor, the panes' content floor.
     #[test]
     fn the_buttons_span_their_panes_and_share_one_floor() {
         let painted = Painted::of_the_panel();
-        for label in ["Punish", "Auto-Gain", "Off", "Light", "Heavy"] {
+        for label in ["Punish", "Auto-Gain"] {
             let pill = painted.pill(label);
             let inner = inner(painted.pane_of(pill));
             assert!(
@@ -771,28 +733,16 @@ mod tests {
                 "{label}: {pill:?} in {inner:?}"
             );
         }
-        let (off, light, heavy) = (
-            painted.pill("Off"),
-            painted.pill("Light"),
-            painted.pill("Heavy"),
-        );
-        assert!((light.top() - off.bottom() - STACKED_PILL_GAP).abs() < 0.5);
-        assert!((heavy.top() - light.bottom() - STACKED_PILL_GAP).abs() < 0.5);
-        assert_eq!(off.width(), heavy.width());
-        let floor = heavy.bottom();
-        for label in ["Punish", "Auto-Gain"] {
+        let floor = painted.pill("Auto-Gain").bottom();
+        assert!((painted.pill("Punish").bottom() - floor).abs() < 0.5);
+        let pane = painted.pane_of(painted.pill("Auto-Gain"));
+        assert!(pane.bottom() - floor <= super::super::widgets::PANE_MARGIN + 1.0);
+        for gone in ["Off", "Light", "Heavy", "Oversampling"] {
             assert!(
-                (painted.pill(label).bottom() - floor).abs() < 0.5,
-                "{label}"
+                !painted.pills.iter().any(|(t, _)| t == gone),
+                "the Oversampling pane is gone: {gone}"
             );
         }
-        // The floor is the panes' content floor.
-        let pane = painted.pane_of(heavy);
-        assert!(pane.bottom() - floor <= super::super::widgets::PANE_MARGIN + 1.0);
-        assert!(
-            !painted.pills.iter().any(|(t, _)| t == "Oversampling"),
-            "the grey sub-heading is gone"
-        );
     }
 
     #[test]

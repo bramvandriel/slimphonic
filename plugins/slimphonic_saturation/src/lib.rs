@@ -1,8 +1,8 @@
 //! The bundled saturation/distortion effect, a CLAP effect in Rust built
 //! on `crates/waveshaping`/`biquad`/`curve`/`mix_law`. Seven character
 //! models (`dsp::Character`), the last a free-drawn Custom curve with a
-//! tension per segment, each ADAA-antialiased and optionally 2x/4x
-//! oversampled (except Crush). No `clap.gui`; `src/ui/saturation_ui.rs`
+//! tension per segment, each ADAA-antialiased and always oversampled
+//! (2x in playback, 4x when Export renders offline; except Crush). No `clap.gui`; `src/ui/saturation_ui.rs`
 //! is the panel.
 //!
 //! Rebuild after editing:
@@ -23,9 +23,9 @@ use biquad::OnePoleSmoother;
 use clap_abi::*;
 use clap_plugin_support::{
     does_nothing, returns_true, write_c_string, Instance, ParamSpec, PluginInfo, PluginParams,
-    SleepGap,
+    PluginRender, RenderMode, SleepGap,
 };
-use dsp::{Character, CurveKind, OversamplingMode, RmsFollower, SaturationChannel};
+use dsp::{Character, CurveKind, Oversampling, RmsFollower, SaturationChannel};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use waveshaping::{
@@ -42,15 +42,14 @@ const PARAM_MIX: u32 = 3;
 const PARAM_OUTPUT_DB: u32 = 4;
 const PARAM_AUTO_GAIN: u32 = 5;
 const PARAM_PUNISH: u32 = 6;
-const PARAM_OVERSAMPLING: u32 = 7;
 /// How many of the Custom curve's point slots are live
 /// (`CUSTOM_CURVE_MIN_POINTS..=CUSTOM_CURVE_MAX_POINTS`).
-const PARAM_CUSTOM_POINTS: u32 = 8;
+const PARAM_CUSTOM_POINTS: u32 = 7;
 /// Point slot `i`'s In (input level) is `PARAM_CUSTOM_SLOT_BASE + 3 * i`,
 /// its Out the next id and its Tension (the bend of the segment to the
 /// next point) the one after. Slots at or past the live count are
 /// ignored.
-const PARAM_CUSTOM_SLOT_BASE: u32 = 9;
+const PARAM_CUSTOM_SLOT_BASE: u32 = 8;
 const TOTAL_PARAM_COUNT: u32 = PARAM_CUSTOM_SLOT_BASE + 3 * CUSTOM_CURVE_MAX_POINTS as u32;
 
 /// Which field of a Custom curve point slot a param id addresses.
@@ -95,8 +94,6 @@ static PARAM_SPECS: [ParamSpec; PARAM_CUSTOM_SLOT_BASE as usize] = [
     ParamSpec::in_module("Output", "Output", OUTPUT_MIN_DB, OUTPUT_MAX_DB, 0.0),
     ParamSpec::in_module("Output", "Auto-Gain", 0.0, 1.0, 0.0).stepped(),
     ParamSpec::in_module("Character", "Punish", 0.0, 1.0, 0.0).stepped(),
-    // Light (index 1): real anti-aliasing out of the box.
-    ParamSpec::in_module("Advanced", "Oversampling", 0.0, 2.0, 1.0).stepped(),
     ParamSpec::in_module(
         "Custom Curve",
         "Curve Points",
@@ -146,6 +143,8 @@ struct Shared {
     /// The latency in effect, published by `activate` and `process` for
     /// `latency.get` (main thread).
     latency: AtomicU32,
+    /// Offline (Export) renders oversample 4x instead of 2x.
+    render: RenderMode,
     character: AtomicF32,
     drive_db: AtomicF32,
     tone: AtomicF32,
@@ -153,7 +152,6 @@ struct Shared {
     output_db: AtomicF32,
     auto_gain: AtomicF32,
     punish: AtomicF32,
-    oversampling: AtomicF32,
     custom_point_count: AtomicF32,
     /// Per point slot: In, Out, Tension.
     custom_slots: [[AtomicF32; 3]; CUSTOM_CURVE_MAX_POINTS],
@@ -187,6 +185,12 @@ impl Shared {
     }
 }
 
+impl PluginRender for Shared {
+    fn render_mode(&self) -> &RenderMode {
+        &self.render
+    }
+}
+
 impl PluginParams for Shared {
     const COUNT: u32 = TOTAL_PARAM_COUNT;
 
@@ -203,7 +207,6 @@ impl PluginParams for Shared {
             PARAM_OUTPUT_DB => self.output_db.set(value as f32),
             PARAM_AUTO_GAIN => self.auto_gain.set(value as f32),
             PARAM_PUNISH => self.punish.set(value as f32),
-            PARAM_OVERSAMPLING => self.oversampling.set(value as f32),
             PARAM_CUSTOM_POINTS => {
                 self.custom_point_count.set(value as f32);
                 self.bump_custom_curve_generation();
@@ -226,7 +229,6 @@ impl PluginParams for Shared {
             PARAM_OUTPUT_DB => self.output_db.get() as f64,
             PARAM_AUTO_GAIN => self.auto_gain.get() as f64,
             PARAM_PUNISH => self.punish.get() as f64,
-            PARAM_OVERSAMPLING => self.oversampling.get() as f64,
             PARAM_CUSTOM_POINTS => self.custom_point_count.get() as f64,
             _ => {
                 let (slot, field) = custom_slot_param(id)?;
@@ -251,11 +253,6 @@ impl PluginParams for Shared {
                     "Off".to_string()
                 }
             }
-            PARAM_OVERSAMPLING => match OversamplingMode::from_param(value as f32) {
-                OversamplingMode::Off => "Off".to_string(),
-                OversamplingMode::Light => "Light (2x)".to_string(),
-                OversamplingMode::Heavy => "Heavy (4x)".to_string(),
-            },
             PARAM_CUSTOM_POINTS => format!("{}", value.round() as i64),
             _ => return None,
         })
@@ -265,6 +262,8 @@ impl PluginParams for Shared {
 /// What only the audio-thread callbacks touch (see `Instance::audio_of`).
 struct AudioState {
     sample_rate: f64,
+    /// Fixed per activation (`activate`).
+    oversampling: Oversampling,
 
     left: SaturationChannel,
     right: SaturationChannel,
@@ -323,10 +322,11 @@ impl AudioState {
         self.dry_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
         self.wet_rms = RmsFollower::new(sr, RMS_TIME_CONSTANT_MS);
         self.sleep_gap.forget();
-        shared.latency.store(
-            OversamplingMode::from_param(shared.oversampling.get()).latency_samples(),
-            Ordering::Relaxed,
-        );
+        // Fixed until the next activation; a render-mode change asks the host for one.
+        self.oversampling = Oversampling::for_render(shared.render.is_offline());
+        shared
+            .latency
+            .store(self.oversampling.latency_samples(), Ordering::Relaxed);
     }
 
     fn deactivate(&mut self) {
@@ -396,11 +396,7 @@ impl AudioState {
         self.mix_smoother
             .set_target((shared.mix_pct.get() / 100.0).clamp(0.0, 1.0));
 
-        let oversampling = OversamplingMode::from_param(shared.oversampling.get());
-        // Zero unless oversampling is engaged.
-        shared
-            .latency
-            .store(oversampling.latency_samples(), Ordering::Relaxed);
+        let oversampling = self.oversampling;
         let needs_dc_block = character.needs_dc_block();
         let auto_gain_on = shared.auto_gain.get() >= 0.5;
 
@@ -496,6 +492,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         host,
         Shared {
             latency: AtomicU32::new(0),
+            render: RenderMode::default(),
             character: default(PARAM_CHARACTER),
             drive_db: default(PARAM_DRIVE_DB),
             tone: default(PARAM_TONE),
@@ -503,7 +500,6 @@ fn new_instance(host: *const ClapHost) -> Plugin {
             output_db: default(PARAM_OUTPUT_DB),
             auto_gain: default(PARAM_AUTO_GAIN),
             punish: default(PARAM_PUNISH),
-            oversampling: default(PARAM_OVERSAMPLING),
             custom_point_count: default(PARAM_CUSTOM_POINTS),
             custom_slots: std::array::from_fn(|slot| {
                 let (input, output, tension) = default_custom_curve_slot(slot);
@@ -513,6 +509,7 @@ fn new_instance(host: *const ClapHost) -> Plugin {
         },
         AudioState {
             sample_rate: sample_rate as f64,
+            oversampling: Oversampling::X2,
             left: SaturationChannel::new(sample_rate, default_kind),
             right: SaturationChannel::new(sample_rate, default_kind),
             current_curve_kind: default_kind,
@@ -581,13 +578,16 @@ unsafe extern "C" fn plugin_activate(
     _max_frames: u32,
 ) -> bool {
     clap_abi::ffi_guard(false, || {
-        Plugin::audio_of(plugin).activate(Plugin::shared_of(plugin), sample_rate);
+        let shared = Plugin::shared_of(plugin);
+        Plugin::audio_of(plugin).activate(shared, sample_rate);
+        shared.render.set_active(true);
         true
     })
 }
 
 unsafe extern "C" fn plugin_deactivate(plugin: *const ClapPlugin) {
     clap_abi::ffi_guard((), || {
+        Plugin::shared_of(plugin).render.set_active(false);
         Plugin::audio_of(plugin).deactivate();
     })
 }
@@ -665,6 +665,8 @@ unsafe extern "C" fn plugin_get_extension(
             &STATE_EXT as *const ClapPluginState as *const c_void
         } else if id == CLAP_EXT_LATENCY {
             &LATENCY_EXT as *const ClapPluginLatency as *const c_void
+        } else if id == CLAP_EXT_RENDER {
+            &RENDER_EXT as *const ClapPluginRender as *const c_void
         } else {
             std::ptr::null()
         }
@@ -713,6 +715,10 @@ unsafe extern "C" fn latency_get(plugin: *const ClapPlugin) -> u32 {
 
 static LATENCY_EXT: ClapPluginLatency = ClapPluginLatency { get: latency_get };
 
+// clap.render: 4x oversampling for Export
+
+static RENDER_EXT: ClapPluginRender = Plugin::render_ext();
+
 // clap.params
 
 static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
@@ -721,8 +727,8 @@ static PARAMS_EXT: ClapPluginParams = Plugin::params_ext();
 // id order
 
 const STATE_MAGIC: u32 = 0x5341_5455; // "SATU"
-/// 2: Custom became a Character and its curve free-drawn point slots.
-const STATE_VERSION: u32 = 2;
+/// 3: the Oversampling parameter was removed (fixed 2x, 4x for Export).
+const STATE_VERSION: u32 = 3;
 
 static STATE_EXT: ClapPluginState = Plugin::f64_state_ext::<STATE_MAGIC, STATE_VERSION>();
 
@@ -991,33 +997,66 @@ mod tests {
     }
 
     #[test]
-    fn oversampling_modes_all_produce_finite_output() {
-        for mode in 0..3 {
-            let mut inst = instance_with_params(
-                48_000.0,
-                &[
-                    (PARAM_OVERSAMPLING, mode as f64),
-                    (PARAM_DRIVE_DB, 20.0),
-                    (PARAM_CHARACTER, 4.0),
-                    (PARAM_MIX, 100.0),
-                ],
-            );
+    fn playback_latency_is_the_2x_oversamplers_and_offline_is_the_4x() {
+        let playback = instance_with_params(48_000.0, &[]);
+        assert_eq!(
+            playback.current_latency_samples(),
+            waveshaping::Oversampler2x::latency_samples()
+        );
+        let mut offline = PluginInstance::new();
+        assert!(
+            !offline.0.shared().render.set(true),
+            "not active yet: no restart"
+        );
+        offline.activate(48_000.0);
+        assert_eq!(
+            offline.current_latency_samples(),
+            waveshaping::Oversampler4x::latency_samples()
+        );
+        assert!(offline.current_latency_samples() > playback.current_latency_samples());
+    }
+
+    #[test]
+    fn oversampling_is_finite_at_both_factors() {
+        for offline in [false, true] {
+            let mut inst = PluginInstance::new();
+            inst.0.shared().render.set(offline);
+            for (id, v) in [
+                (PARAM_DRIVE_DB, 20.0),
+                (PARAM_CHARACTER, 4.0),
+                (PARAM_MIX, 100.0),
+            ] {
+                inst.set_value(id, v);
+            }
+            inst.activate(48_000.0);
             let (out_l, _) = run_sine(&mut inst, 2000.0, 48_000.0, 2048);
-            assert!(
-                out_l.iter().all(|s| s.is_finite()),
-                "oversampling mode {mode} produced non-finite output"
-            );
+            assert!(out_l.iter().all(|s| s.is_finite()), "offline {offline}");
         }
     }
 
     #[test]
-    fn latency_increases_with_oversampling_amount() {
-        let inst_off = instance_with_params(48_000.0, &[(PARAM_OVERSAMPLING, 0.0)]);
-        let inst_light = instance_with_params(48_000.0, &[(PARAM_OVERSAMPLING, 1.0)]);
-        let inst_heavy = instance_with_params(48_000.0, &[(PARAM_OVERSAMPLING, 2.0)]);
-        assert_eq!(inst_off.current_latency_samples(), 0);
-        assert!(inst_light.current_latency_samples() > 0);
-        assert!(inst_heavy.current_latency_samples() > inst_light.current_latency_samples());
+    fn a_render_mode_change_while_active_asks_the_host_to_restart_and_reports_the_new_latency() {
+        use clap_test_host::TestPlugin;
+        let plugin = TestPlugin::new(&super::clap_entry, super::PLUGIN_ID);
+        let render = unsafe { plugin.extension::<ClapPluginRender>(CLAP_EXT_RENDER) }
+            .expect("the plugin supports clap.render");
+        assert_eq!(
+            plugin.latency(),
+            Some(waveshaping::Oversampler2x::latency_samples())
+        );
+        assert!(unsafe { (render.set)(plugin.ptr(), CLAP_RENDER_OFFLINE) });
+        assert_eq!(plugin.restart_requests(), 1);
+        unsafe {
+            let p = plugin.ptr();
+            ((*p).stop_processing)(p);
+            ((*p).deactivate)(p);
+            assert!(((*p).activate)(p, 48_000.0, 1, 8192));
+            assert!(((*p).start_processing)(p));
+        }
+        assert_eq!(
+            plugin.latency(),
+            Some(waveshaping::Oversampler4x::latency_samples())
+        );
     }
 
     #[test]
@@ -1100,7 +1139,6 @@ mod tests {
             (slot_id(2, SlotField::Out), 1.0),
             (PARAM_DRIVE_DB, 0.0),
             (PARAM_MIX, 100.0),
-            (PARAM_OVERSAMPLING, 0.0),
         ]
     }
 

@@ -591,6 +591,17 @@ fn bench_clap_host() {
         effect_subject(p, false, &[("Character", 6.0)])
     });
     report("saturation", "custom", &m);
+    // The band-limited nonlinear stages, switched on.
+    let m = pair("slimphonic_delay", "delay.clap", &|p| {
+        effect_subject(p, false, &[("Drive", 100.0)])
+    });
+    report("delay", "drive", &m);
+    let m = pair(
+        "slimphonic_transient_shaper",
+        "transient_shaper.clap",
+        &|p| effect_subject(p, false, &[("Ceiling", 1.0)]),
+    );
+    report("transient_shaper", "ceiling", &m);
     let (dir, file) = ("slimphonic_triadic_synth", "triadic_synth.clap");
     for (label, moving) in [("still", false), ("moving", true)] {
         let m = pair(dir, file, &|p| synth_subject(p, moving, &[]));

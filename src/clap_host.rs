@@ -1182,26 +1182,27 @@ mod latency_refresh_tests {
     use crate::effects::EffectSlot;
     use crate::plugin_source::PluginSource;
 
-    /// The Saturation changes latency with its Oversampling param without
-    /// calling `latency.changed`, so the slot's atomic follows through the
-    /// main-thread half: right away when the plugin announces a change,
-    /// otherwise on the next poll. The processor is never locked.
+    /// The Limiter changes latency with its Lookahead param while it
+    /// processes and asks for a restart (it cannot call `latency.changed`
+    /// there), so the slot's atomic follows through the main-thread half,
+    /// whether the change was announced or only polled. The processor is
+    /// never locked.
     #[test]
-    fn a_slot_latency_follows_announced_and_silent_changes() {
+    fn a_slot_latency_follows_a_plugin_that_changes_it_while_processing() {
         let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("plugins/slimphonic_saturation/saturation.clap");
+            .join("plugins/slimphonic_limiter/limiter.clap");
         let info = plugins_in_file(&file)
             .unwrap_or_default()
             .into_iter()
             .next()
-            .expect("the bundled Saturation");
+            .expect("the bundled Limiter");
         let (mut effect, controls) = instantiate(&info, 48_000, 256).expect("loads");
-        let oversampling = controls
+        let lookahead = controls
             .iter()
-            .position(|c| c.has_name("Oversampling"))
-            .expect("an Oversampling param");
+            .position(|c| c.has_name("Lookahead"))
+            .expect("a Lookahead param");
         let heavy = |effect: &mut Box<dyn Effect>, value: f32| {
-            controls[oversampling].value.set(value);
+            controls[lookahead].value.set(value);
             let mut block = vec![0.0f32; 256 * 2];
             effect.process(&mut block, 2, 48_000);
         };
@@ -1210,22 +1211,12 @@ mod latency_refresh_tests {
             path: info.path.clone(),
             plugin_id: info.plugin_id.clone(),
         };
-        let slot = EffectSlot::new("Saturation".into(), source, controls.clone(), effect, None);
-        assert_eq!(
-            slot.latency.load(Ordering::Relaxed),
-            0,
-            "Off: queried at creation"
-        );
+        let slot = EffectSlot::new("Limiter".into(), source, controls.clone(), effect, None);
+        let low = slot.latency.load(Ordering::Relaxed);
 
         // Held throughout, as the audio thread would.
         let mut processor = slot.processor.lock_for_test();
-        heavy(&mut processor, 2.0);
-        slot.refresh_latency();
-        assert_eq!(
-            slot.latency.load(Ordering::Relaxed),
-            0,
-            "a silent change waits for the next poll"
-        );
+        heavy(&mut processor, 10.0);
         slot.with_clap_main_thread(|main| {
             main.core
                 .host_data
@@ -1234,14 +1225,14 @@ mod latency_refresh_tests {
         });
         slot.refresh_latency();
         let announced = slot.latency.load(Ordering::Relaxed);
-        assert!(announced > 0, "an announced change is re-queried at once");
+        assert!(announced > low, "an announced change is re-queried at once");
 
         heavy(&mut processor, 0.0);
         std::thread::sleep(LATENCY_POLL_INTERVAL);
         slot.refresh_latency();
         assert_eq!(
             slot.latency.load(Ordering::Relaxed),
-            0,
+            low,
             "polled after the interval"
         );
     }

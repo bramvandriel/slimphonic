@@ -30,7 +30,7 @@ use clap_plugin_support::{
     does_nothing, passes_to_fall, returns_true, tail_frames, write_c_string, Instance, ParamSpec,
     PluginInfo, PluginParams, PluginTail, SleepGap, TailCell, INFINITE_TAIL,
 };
-use dsp::{soft_clip, DelayLine, Diffuser, Lfo};
+use dsp::{DelayLine, Diffuser, FeedbackClip, Lfo};
 use std::ffi::{c_char, c_void, CStr};
 
 // Musical divisions, parameter identity, defaults
@@ -156,6 +156,7 @@ struct Channel {
     low_cut: Biquad,
     high_cut: Biquad,
     diffuser: Diffuser,
+    clip: FeedbackClip,
     lfo: Lfo,
     time_smoother: OnePoleSmoother,
     feedback_smoother: OnePoleSmoother,
@@ -170,6 +171,7 @@ impl Channel {
             low_cut: Biquad::new(BiquadCoeffs::default()),
             high_cut: Biquad::new(BiquadCoeffs::default()),
             diffuser: Diffuser::new(sample_rate),
+            clip: FeedbackClip::default(),
             lfo: Lfo::new(lfo_initial_phase),
             time_smoother: OnePoleSmoother::new(0.0, TIME_SMOOTH_MS, sample_rate),
             feedback_smoother: OnePoleSmoother::new(0.0, FEEDBACK_SMOOTH_MS, sample_rate),
@@ -181,6 +183,7 @@ impl Channel {
         self.low_cut.reset();
         self.high_cut.reset();
         self.diffuser.reset();
+        self.clip.reset();
     }
 }
 
@@ -549,8 +552,8 @@ impl AudioState {
             let diffused_l = self.left.diffuser.process(filtered_l, diffusion);
             let diffused_r = self.right.diffuser.process(filtered_r, diffusion);
 
-            let tap_l = soft_clip(diffused_l, drive);
-            let tap_r = soft_clip(diffused_r, drive);
+            let tap_l = self.left.clip.process(diffused_l, drive);
+            let tap_r = self.right.clip.process(diffused_r, drive);
 
             let fb_l = self.left.feedback_smoother.tick();
             let fb_r = self.right.feedback_smoother.tick();
