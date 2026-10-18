@@ -86,6 +86,14 @@ impl PluginPrefs {
         }
     }
 
+    /// A refreshed catalogue's part replaces the old one; the user's part stays.
+    pub(crate) fn replace_catalog(&mut self, catalog: &Catalog) {
+        let fresh = Self::from_catalog(catalog);
+        self.aliases = fresh.aliases;
+        self.editor_hidden = fresh.editor_hidden;
+        self.curated = fresh.curated;
+    }
+
     /// The user's part, as the settings file holds it; a key that does not parse or a
     /// category this build does not know is ignored here, and kept for the next save.
     pub(crate) fn apply_saved(&mut self, saved: &settings::PluginPrefsState) {

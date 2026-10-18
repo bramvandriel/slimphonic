@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::install::{self, InstallError, PlannedInstall, Record, Step, UninstallOutcome};
 use super::manifest::Snapshot;
+use super::refresh::{self, Outcome, RefreshSource};
 use super::tools::ToolCtx;
 use super::{github, images};
 
@@ -24,6 +25,9 @@ use super::{github, images};
 const DROP_JOIN_LIMIT: Duration = Duration::from_millis(1500);
 
 pub(crate) const STOPPED_UNEXPECTEDLY: &str = "the installer stopped unexpectedly";
+
+/// The catalogue refresh is a job about no entry; this names its slot in the bookkeeping.
+const CATALOGUE_JOB: &str = "catalogue";
 
 #[derive(Debug)]
 pub(crate) enum Request {
@@ -45,6 +49,12 @@ pub(crate) enum Request {
         owner: String,
         repo: String,
     },
+    /// The signed catalogue refresh (`refresh::fetch_and_check`).
+    CatalogRefresh {
+        source: RefreshSource,
+        /// The `generated_at` of the catalogue in use: only a newer one is taken.
+        current_generated_at: String,
+    },
     Shutdown,
     /// Kills the thread (a panic outside the per-job guard) to test the respawn.
     #[cfg(test)]
@@ -58,6 +68,7 @@ enum Lane {
     Package,
     Image,
     GitHub,
+    Catalogue,
 }
 
 impl Request {
@@ -68,6 +79,7 @@ impl Request {
             Request::Uninstall { record, .. } => Some((Lane::Package, &record.catalog_id)),
             Request::FetchImage { catalog_id, .. } => Some((Lane::Image, catalog_id)),
             Request::GitHubRefresh { catalog_id, .. } => Some((Lane::GitHub, catalog_id)),
+            Request::CatalogRefresh { .. } => Some((Lane::Catalogue, CATALOGUE_JOB)),
             Request::Shutdown => None,
             #[cfg(test)]
             Request::PanicOutsideGuard => Some((Lane::Package, "panic-outside-guard")),
@@ -119,6 +131,7 @@ pub(crate) enum Reply {
         catalog_id: String,
         reason: String,
     },
+    CatalogRefresh(Outcome),
     /// The thread ended without being asked to; the jobs it held follow as failures.
     Died,
 }
@@ -137,6 +150,7 @@ impl Reply {
             Reply::GitHub { catalog_id, .. } | Reply::GitHubFailed { catalog_id, .. } => {
                 Some((Lane::GitHub, catalog_id))
             }
+            Reply::CatalogRefresh(_) => Some((Lane::Catalogue, CATALOGUE_JOB)),
             Reply::Progress { .. } | Reply::Died => None,
         }
     }
@@ -250,6 +264,7 @@ impl WebCatalogWorker {
             self.backlog.push(match job.lane {
                 Lane::Image => Reply::ImageFailed { catalog_id, reason },
                 Lane::GitHub => Reply::GitHubFailed { catalog_id, reason },
+                Lane::Catalogue => Reply::CatalogRefresh(Outcome::Unreachable(reason)),
                 Lane::Package if job.uninstall => Reply::UninstallFailed { catalog_id, reason },
                 Lane::Package => Reply::InstallFailed {
                     catalog_id,
@@ -362,6 +377,26 @@ fn run(jobs: Receiver<Job>, replies: Sender<Reply>) {
                         reason: "the GitHub lookup crashed".into(),
                     },
                 });
+            }
+            Request::CatalogRefresh {
+                source,
+                current_generated_at,
+            } => {
+                let ctx = ToolCtx {
+                    path: source.tool_path.clone(),
+                    cancel,
+                };
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    refresh::fetch_and_check(
+                        &ctx,
+                        &source,
+                        &current_generated_at,
+                        env!("CARGO_PKG_VERSION"),
+                    )
+                }));
+                let outcome = result
+                    .unwrap_or_else(|_| Outcome::Unreachable("the catalogue check crashed".into()));
+                let _ = replies.send(Reply::CatalogRefresh(outcome));
             }
             Request::Install(plan) => {
                 let plan = *plan;

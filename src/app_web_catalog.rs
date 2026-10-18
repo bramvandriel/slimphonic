@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::load_safety::LoadWarnings;
 use crate::plugin_format::{PluginFormat, PluginScan};
@@ -25,6 +25,7 @@ use crate::web_catalog::manifest::{
     Catalog, Entry, FormatAliases, InstallKind, Snapshot, Validated,
 };
 use crate::web_catalog::probe::{Quarantine, QuarantineWatch};
+use crate::web_catalog::refresh::{self, Outcome, RefreshSource};
 use crate::web_catalog::tools::{self, Tool};
 use crate::web_catalog::worker::{Reply, Request, WebCatalogWorker};
 use crate::{settings, AnyPluginInfo, SlimphonicApp};
@@ -157,9 +158,17 @@ pub(crate) struct WebCatalog {
     github_refreshed: HashMap<String, Instant>,
     github_fetching: HashSet<String>,
     github_errors: HashMap<String, String>,
+    /// Where the signed catalogue refresh looks; `None` turns it off (tests, no cache folder).
+    refresh: Option<RefreshSource>,
+    /// The last check: the stamp file's time at start, then each request's.
+    refresh_last: Option<SystemTime>,
+    refresh_running: bool,
     /// The machine's answers for `plan_install`; tests replace it.
     plan_env: Box<dyn Fn() -> Result<PlanEnv, Refusal>>,
 }
+
+/// This build's version, the one a manifest's `min_app_version` is compared with.
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where a scan arms its markers: nowhere in a smoke run, which is a test that `timeout`
 /// kills, often mid-scan, and must not quarantine the developer's plugins when it is.
@@ -175,7 +184,25 @@ impl WebCatalog {
     /// The embedded catalogue, the saved records and the start-up housekeeping: leftovers of
     /// an install that died are swept, and the files whose load never finished are noted.
     pub(crate) fn new(warnings: &mut LoadWarnings) -> Self {
-        let catalog = Catalog::embedded(warnings);
+        let embedded = Catalog::embedded(warnings);
+        // Tests never read the developer's cache nor reach the network.
+        let refresh_source = if cfg!(test) {
+            None
+        } else {
+            RefreshSource::production()
+        };
+        let catalog = match &refresh_source {
+            Some(source) => {
+                match refresh::load_cached(source, &embedded.generated_at, APP_VERSION) {
+                    Ok(cached) => cached.unwrap_or(embedded),
+                    Err(why) => {
+                        eprintln!("Web catalogue: {why}; using the built-in one");
+                        embedded
+                    }
+                }
+            }
+            None => embedded,
+        };
         let quarantined = Quarantine::in_settings().map_or_else(Vec::new, |q| q.pending());
         // Dozens of tests build an app; none should sweep the developer's plugin folders.
         #[cfg(not(test))]
@@ -207,6 +234,8 @@ impl WebCatalog {
             Box::new(PlanEnv::real),
         );
         web.prefs.apply_saved(&settings::load_plugin_prefs());
+        web.refresh_last = refresh_source.as_ref().and_then(refresh::last_check);
+        web.refresh = refresh_source;
         web
     }
 
@@ -233,6 +262,9 @@ impl WebCatalog {
             github_refreshed: HashMap::new(),
             github_fetching: HashSet::new(),
             github_errors: HashMap::new(),
+            refresh: None,
+            refresh_last: None,
+            refresh_running: false,
             plan_env,
         }
     }
@@ -487,6 +519,67 @@ impl WebCatalog {
         matches!(self.images.get(catalog_id), Some(ImageSlot::Loading))
     }
 
+    /// The Web tab calls this as it draws: the signed catalogue check, at most once a day
+    /// (across runs, by the stamp file) and never two at once.
+    pub(crate) fn refresh_catalog_if_due(&mut self) {
+        let Some(source) = &self.refresh else { return };
+        let now = SystemTime::now();
+        if self.refresh_running || !refresh::due(self.refresh_last, now) {
+            return;
+        }
+        // Set before the answer: an unreachable server is not asked again every frame.
+        self.refresh_last = Some(now);
+        self.refresh_running = true;
+        self.worker.send(Request::CatalogRefresh {
+            source: source.clone(),
+            current_generated_at: self.catalog.generated_at.clone(),
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_refresh_source(&mut self, source: RefreshSource) {
+        self.refresh = Some(source);
+        self.refresh_last = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refresh_running(&self) -> bool {
+        self.refresh_running
+    }
+
+    /// Applies a check's outcome: only a verified catalogue replaces the one in use, whole.
+    fn apply_refresh(&mut self, outcome: Outcome) -> Option<WebEvent> {
+        self.refresh_running = false;
+        let refused = |why: &str| WebEvent::Failed {
+            catalog_id: String::new(),
+            reason: format!("Catalogue update refused: {why}"),
+        };
+        match outcome {
+            Outcome::Updated(text) => match crate::web_catalog::manifest::validate(&text) {
+                Ok(catalog) => {
+                    eprintln!(
+                        "Web catalogue: updated to the catalogue of {}",
+                        catalog.generated_at
+                    );
+                    self.prefs.replace_catalog(&catalog);
+                    self.catalog = catalog;
+                    None
+                }
+                Err(errors) => Some(refused(&errors.join("; "))),
+            },
+            Outcome::Refused(why) => Some(refused(&why)),
+            Outcome::UpToDate => None,
+            Outcome::Unsigned => {
+                eprintln!("Web catalogue: no signed catalogue is published; keeping this one");
+                None
+            }
+            Outcome::Unreachable(why) => {
+                eprintln!("Web catalogue: couldn't check for a newer catalogue: {why}");
+                None
+            }
+        }
+    }
+
     /// The Refresh button's click: two GitHub calls, unless one ran in the last 24 hours.
     pub(crate) fn refresh_github(&mut self, catalog_id: &str) {
         let Some(github) = self
@@ -612,6 +705,7 @@ impl WebCatalog {
                     self.github_fetching.remove(&catalog_id);
                     self.github_errors.insert(catalog_id, reason);
                 }
+                Reply::CatalogRefresh(outcome) => events.extend(self.apply_refresh(outcome)),
                 Reply::Died => {}
             }
         }

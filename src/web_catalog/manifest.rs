@@ -864,7 +864,7 @@ impl Checker {
 }
 
 /// `1.2.3` with numeric parts.
-fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
+pub(crate) fn parse_version(s: &str) -> Option<(u32, u32, u32)> {
     let mut parts = s.split('.').map(|p| p.parse::<u32>().ok());
     let v = (parts.next()??, parts.next()??, parts.next()??);
     parts.next().is_none().then_some(v)

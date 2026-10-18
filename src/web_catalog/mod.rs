@@ -11,6 +11,7 @@ pub(crate) mod images;
 pub(crate) mod install;
 pub(crate) mod manifest;
 pub(crate) mod probe;
+pub(crate) mod refresh;
 pub(crate) mod tools;
 pub(crate) mod worker;
 
@@ -24,5 +25,7 @@ mod image_tests;
 pub(crate) mod install_tests;
 #[cfg(test)]
 mod probe_tests;
+#[cfg(test)]
+pub(crate) mod refresh_tests;
 #[cfg(test)]
 pub(crate) mod tools_tests;

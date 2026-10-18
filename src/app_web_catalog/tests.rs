@@ -866,3 +866,67 @@ fn a_finished_scan_leaves_no_marker() {
         .any(|p| p.format() == PluginFormat::Clap && p.path() == delay));
     assert!(q.pending().is_empty());
 }
+
+mod catalogue_refresh {
+    use super::*;
+    use crate::web_catalog::refresh_tests::{bytes, fake, served, source, Serve};
+
+    /// An app on the embedded catalogue whose refresh reads from `fakes`, after one check.
+    fn checked(manifest: Serve, signature: Serve) -> (SlimphonicApp, TempDir) {
+        let dir = TempDir::new();
+        let fakes = fake(manifest, signature);
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.status_message = None;
+        app.web_catalog
+            .set_refresh_source(source(dir.path(), &fakes));
+        app.web_catalog.refresh_catalog_if_due();
+        assert!(app.web_catalog.refresh_running());
+        poll_until(&mut app, "the catalogue check", |w| !w.refresh_running());
+        (app, dir)
+    }
+
+    fn embedded_date() -> String {
+        Catalog::embedded(&mut LoadWarnings::default())
+            .generated_at
+            .clone()
+    }
+
+    #[test]
+    fn an_accepted_catalogue_update_replaces_the_catalogue_in_use() {
+        let (app, dir) = checked(served("newer.json"), served("newer.json.minisig"));
+        let catalog = &app.web_catalog.catalog;
+        assert_eq!(catalog.generated_at, "2099-01-01");
+        assert!(catalog.plugins.is_empty());
+        assert_eq!(catalog.hidden[0].key, "clap:org.example.refresh-fixture");
+        assert_eq!(
+            std::fs::read(dir.path().join("linux.json")).unwrap(),
+            bytes("newer.json")
+        );
+        assert_eq!(app.status_message, None);
+    }
+
+    #[test]
+    fn a_refused_catalogue_update_keeps_the_catalogue_and_says_so_on_the_status_bar() {
+        let (app, _dir) = checked(served("newer.json"), served("newer.json.other-key.minisig"));
+        assert_eq!(app.web_catalog.catalog.generated_at, embedded_date());
+        let message = app.status_message.as_deref().unwrap();
+        assert!(
+            message.starts_with("Catalogue update refused: "),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn an_unpublished_signature_keeps_the_catalogue_without_a_status_line() {
+        let (app, _dir) = checked(served("newer.json"), Serve::Status(404));
+        assert_eq!(app.web_catalog.catalog.generated_at, embedded_date());
+        assert_eq!(app.status_message, None);
+    }
+
+    #[test]
+    fn a_second_check_waits_a_day() {
+        let (mut app, _dir) = checked(served("newer.json"), Serve::Status(404));
+        app.web_catalog.refresh_catalog_if_due();
+        assert!(!app.web_catalog.refresh_running());
+    }
+}

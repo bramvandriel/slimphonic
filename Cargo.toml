@@ -26,6 +26,9 @@ dirs = "5"
 sha2 = "0.10"
 # Decodes the catalogue plugin images (web_catalog/images.rs); png + jpeg only.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Verifies the signed catalogue refresh (web_catalog/refresh.rs): minisign signatures,
+# Ed25519 + BLAKE2b in one crate with no dependencies. Exact pin: a signature checker.
+minisign-verify = "=0.3.0"
 
 # Shared DSP/ABI crates under crates/. Each is a standalone Cargo project
 # referenced by path, so the bundled plugins (separate projects) can build

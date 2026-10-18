@@ -30,6 +30,8 @@ its decisions: `docs/design-notes.md`, "20261009. Web plugin catalogue".
 | `src/web_catalog/mod.rs` | The module root of the Web catalogue; declares the submodules. |
 | `src/web_catalog/probe.rs` | Probing a downloaded plugin library in a child process (`SLIMPHONIC_PROBE`) so a crash only kills the child. |
 | `src/web_catalog/probe_tests.rs` | Test-only: `probe.rs` (no `//!` head). |
+| `src/web_catalog/refresh.rs` | The signed catalogue refresh: fetch `linux.json` + `.minisig`, verify against Bram's key, validate, cache, re-verify the cache at start. |
+| `src/web_catalog/refresh_tests.rs` | Test-only: `refresh.rs` against a fake `curl` and fixtures signed once by a throwaway key (`testdata/catalog_refresh/`). |
 | `src/web_catalog/tools.rs` | The one place that spawns external programs (`curl`, `tar`, `unzip`, `ar`, `7z`), every argument and output bounded. |
 | `src/web_catalog/tools_tests.rs` | Test-only: `tools.rs` argv, validation, parsers and `run()` against fake tools and real archives. |
 | `src/web_catalog/worker.rs` | The thread installs and uninstalls run on: requests in, replies out, no app state; no egui. |
@@ -109,6 +111,30 @@ checks it; no egui anywhere in it, each file one concern:
   worker, limits set before decoding; absent means the placeholder.
 - `github` — the inspector's Refresh: two unauthenticated API calls,
   once per 24 h, session memory only.
+- `refresh` — the signed catalogue refresh (C13). `PUBLIC_KEY` is Bram's minisign key
+  (id 97C258F2D52E3872; the secret key is offline with him). The Web tab's draw calls
+  `WebCatalog::refresh_catalog_if_due`: at most once a day across runs (the stamp file
+  `last-check`), the worker fetches `linux.json.minisig` then `linux.json` from
+  `raw.githubusercontent.com/bramvandriel/slimphonic-catalog/main/` (curl through `tools`,
+  1 KB and 2 MB caps). `check` takes it only if the signature verifies over the exact bytes
+  (prehashed or legacy), `validate` passes whole (any problem refuses, nothing is applied
+  partially), `min_app_version` is at most ours and `generated_at` is newer than the
+  catalogue in use (equal: up to date). The accepted pair is cached in
+  `~/.cache/slimphonic/web/catalog/` (`linux.json`, `linux.json.minisig`); at start
+  `WebCatalog::new` loads it only after `check` again, else the embedded catalogue. A 404 for
+  the signature (none published yet) and a network failure are one stderr line; a refusal is
+  one Status bar line, "Catalogue update refused: <reason>". A swap replaces the catalogue's
+  part of `PluginPrefs` (`replace_catalog`) and keeps the user's. Since `generated_at` is a
+  date, a second update on the same day reaches no app that already took the first.
+
+**Publishing a catalogue update (Bram).** In `~/Projects/slimphonic-catalog`, after
+`catalog_refresh.py` has written `linux.json`, run `minisign -Sm linux.json` (secret key
+`~/.minisign/minisign.key`), check with `minisign -Vm linux.json -P
+RWRyOC7V8ljCl6LjPEZvukjQk44YosUwsiTvHoJGaD8xVPvOJPII78/b`, then commit and push `linux.json`
+and `linux.json.minisig` in one commit (a `linux.json` whose signature is for other bytes is
+refused, with a Status bar line, by every app that checks before the pair is complete). Bump `generated_at` (a date): an
+equal one counts as up to date. Copy `linux.json` into this repo's `catalog/` as before: it
+is the embedded fallback.
 
 `catalog/linux.json` is the vendored manifest (57 entries, 23 editor's
 picks; 10 entries free closed source), synced from the catalogue repo (see the root `CLAUDE.md`, "Established conventions").

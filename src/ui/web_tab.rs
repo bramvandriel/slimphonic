@@ -406,6 +406,8 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, selected: bool, active: bool) -> (egui
 /// all" the closed-source ones under their own heading (`group_of`; flat while a filter is
 /// typed), then the over-size confirmation when one is pending.
 pub(super) fn draw_web_tab(ui: &mut egui::Ui, app: &mut SlimphonicApp) {
+    // The tab's first open of the day checks for a newer signed catalogue, in the background.
+    app.web_catalog.refresh_catalog_if_due();
     let filter = app.browser_filters.get(LeftTab::Web).to_string();
     let total = app.web_catalog.catalog.plugins.len();
     let picks = app

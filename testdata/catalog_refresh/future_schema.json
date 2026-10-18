@@ -1,0 +1,7 @@
+{
+  "schema_version": 2,
+  "generated_at": "2099-01-01",
+  "min_app_version": "0.1.0",
+  "plugins": [],
+  "hidden": [{"key": "clap:org.example.refresh-fixture", "name": "Refresh fixture"}]
+}

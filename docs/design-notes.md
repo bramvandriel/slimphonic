@@ -1281,9 +1281,15 @@ Letters are chronological. **Done** (`plans/done/`):
   quarantine marker, a path the entry did not record is never replaced,
   and files move by rename (a mapped library is never overwritten).
   GitHub now redirects release assets to `release-assets.
-  githubusercontent.com`, allowed beside `objects.`. Deferred: C13, a
-  minisign-signed runtime refresh from the catalogue repo (needs
-  Bram's key); sending the corrections in the repo's `upstream/` to
+  githubusercontent.com`, allowed beside `objects.`. C13 shipped
+  2026-10-18: a minisign-signed runtime refresh (`web_catalog/refresh.rs`,
+  `minisign-verify` 0.3.0) checks the catalogue repo's raw `linux.json`
+  + `.minisig` once a day when the Web tab opens, takes it only if the
+  signature verifies against Bram's key (97C258F2D52E3872, secret half
+  offline), it passes `validate`, its `min_app_version` fits and its
+  `generated_at` is newer; caches it and re-verifies the cache on every
+  start. No signature published is quiet; any refusal is one Status bar
+  line. Deferred: sending the corrections in the repo's `upstream/` to
   Open Audio Stack (no PRs yet, the token cannot fork); Windows/macOS
   manifests; root installs through PackageKit. Known quirks: DPF-Plugins'
   three plugins share MVerb's id; Six Sines' and Shortcircuit XT's VST3
