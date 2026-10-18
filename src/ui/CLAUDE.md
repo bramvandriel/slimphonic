@@ -309,7 +309,12 @@ conversation, not ad hoc descriptions like "the left panel":
   the window's top edge down to the tabs' baseline, which runs edge to
   edge (`wrapper_tab_strip` on `tab_strip_styled`); the tabs are filled
   with the window's background (the open one's label in the accent), bar
-  labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel. An editor window stays open until a click in the
+  labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel.
+  The accent (the open tab's label, the bar's knob, the panel or Generic tab) is the
+  owner's: an instrument's track colour; for an effect, bundled or not, the colour of the
+  track whose chain holds it, Master's selection accent on Master, the same one its slot
+  uses (`effect_owner_accent`, read every frame, so a colour change shows next frame).
+  An editor window stays open until a click in the
   Tracks pane, Escape or another editor opening (`app_tracks.rs`'s
   editor policy; the host grabs only Space and the letter keys from a docked native GUI, so Escape typed into it reaches the plugin
   alone and not us). Both

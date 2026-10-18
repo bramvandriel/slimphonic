@@ -23,24 +23,25 @@ use super::window_placement::{EditorWindow, WindowPlacements};
 use crate::clap_host::ClapMenuItem;
 use crate::param_undo::{GestureInput, ParamUndo};
 use crate::{
-    blend_color, effects, name_color, parameters, theme, truncate_label, AnyPluginInfo,
-    DragPayload, InstrumentHandle, InstrumentSlot, RouteTarget, SlimphonicApp,
+    blend_color, effects, parameters, theme, truncate_label, AnyPluginInfo, DragPayload,
+    InstrumentHandle, InstrumentSlot, RouteTarget, SlimphonicApp,
 };
 
 fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
 }
 
-/// An effect/filter's own identity color (`plans/2026-PluginLayout.md`
-/// section 2): its own display name, hashed -- safe to call on any
-/// plugin's name unconditionally, bundled or third-party, since
-/// `strip_slim_prefix` is a no-op on a name that doesn't start with
-/// "Slim ". An instrument's own accent is its owning track's color
-/// instead (`ui::tracks::track_color`, called directly at its one call
-/// site) -- no shared helper for that side since there's only the one
-/// call site today.
-fn effect_accent(display_name: &str) -> egui::Color32 {
-    name_color::color_for_name(SlimphonicApp::strip_slim_prefix(display_name))
+/// The accent of an effect slot's owner: the owning track's colour (the
+/// colour of its name pill), or the theme's selection accent for Master's
+/// chain, which has no colour of its own. The slot in the Filters &
+/// Effects pane and the slot's editor window both use it, so the window
+/// shows whose effect it is. An instrument's wrapper uses its track's
+/// colour the same way.
+pub(crate) fn effect_owner_accent(
+    track: Option<&crate::Track>,
+    visuals: &egui::Visuals,
+) -> egui::Color32 {
+    track.map(track_color).unwrap_or(visuals.selection.bg_fill)
 }
 
 /// Folds this frame's panel edits into the editor window's own undo
@@ -1811,6 +1812,8 @@ fn draw_effect_editor_window(
     any_gui_destroyed_at: Option<f64>,
     // Whose chain the slot sits on: a track or Master.
     owner: crate::RouteTarget,
+    // The owner's accent (`effect_owner_accent`): the bar and the panel.
+    accent: egui::Color32,
     track_picker: &[SidechainPick],
     window_placements: &mut WindowPlacements,
     facts: &PluginFacts,
@@ -1894,7 +1897,6 @@ fn draw_effect_editor_window(
             );
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                let accent = effect_accent(&slot.display_name);
                 if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
                     *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
                 }
@@ -1951,7 +1953,7 @@ fn draw_effect_editor_window(
                 // Flush right, level with the tabs; the strip above sets the row's height.
                 // No Bypass here: that stays on the slot in the Filters & Effects pane.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    draw_header_knob(ui, slot, Some(effect_accent(&slot.display_name)));
+                    draw_header_knob(ui, slot, Some(accent));
                 });
             });
         });
@@ -1960,12 +1962,10 @@ fn draw_effect_editor_window(
         }
         let values_before = ParamUndo::snapshot(&slot.controls);
         egui::CentralPanel::default().show(ctx, |ui| {
-            // Host-drawn panel content gets `theme::plugin_visuals()`; a
-            // plugin's own native GUI is unaffected. This effect's own
-            // identity color -- its own name, hashed (Master's chain uses
-            // the exact same rule; it has no "instrument" to fall back to).
+            // Host-drawn panel content gets `theme::plugin_visuals()` in
+            // the owner's accent; a plugin's own native GUI is unaffected.
             ui.scope(|ui| {
-                *ui.visuals_mut() = theme::plugin_visuals(effect_accent(&slot.display_name));
+                *ui.visuals_mut() = theme::plugin_visuals(accent);
                 draw_plugin_error(ui, &slot.readouts);
                 let mut embedded_gui = slot.embedded_gui.lock_ignore_poison();
                 let mut gui_hidden_since = slot.gui_hidden_since.lock_ignore_poison();
@@ -3045,14 +3045,11 @@ impl SlimphonicApp {
                 .and_then(|i| self.tracks.get(i))
                 .map(|c| blend_color(ctx.style().visuals.panel_fill, track_color(c), 0.15))
         };
-        // The selected effect slot's own outline color: the owning
-        // track's accent (same as its name button), or the theme's
-        // plain selection accent for Master, which has no name-derived
-        // color of its own.
-        let slot_selection_accent = shown_track
-            .and_then(|i| self.tracks.get(i))
-            .map(track_color)
-            .unwrap_or(ctx.style().visuals.selection.bg_fill);
+        // The slots' accent: the owner's, as in its editor windows.
+        let slot_selection_accent = effect_owner_accent(
+            shown_track.and_then(|i| self.tracks.get(i)),
+            &ctx.style().visuals,
+        );
 
         let panel_frame = egui::Frame::side_top_panel(&ctx.style());
         // Reverse the frame's inner margin so the tint reaches the pane's
@@ -3252,10 +3249,13 @@ impl SlimphonicApp {
         // The sidechain dropdowns' source list, built once.
         let track_picker = sidechain_picks(&self.tracks);
         let grid = self.snap_grid();
+        let visuals = ctx.style().visuals.clone();
         // The GUI mirror, never the audio thread's lock, so every open editor
         // is shown every frame (egui tears down a viewport skipped for even
         // one frame: visible flicker).
         for track in &mut self.tracks {
+            // Read every frame, so a colour change shows next frame.
+            let accent = effect_owner_accent(Some(track), &visuals);
             for slot in &track.track.effects.snapshot() {
                 let (toggled, action) = draw_effect_editor_window(
                     ctx,
@@ -3268,6 +3268,7 @@ impl SlimphonicApp {
                     self.playing,
                     any_gui_destroyed_at,
                     crate::RouteTarget::Track(track.id),
+                    accent,
                     &track_picker,
                     &mut self.window_placements,
                     &plugin_facts(
@@ -3296,6 +3297,7 @@ impl SlimphonicApp {
                     self.playing,
                     any_gui_destroyed_at,
                     crate::RouteTarget::Master,
+                    effect_owner_accent(None, &visuals),
                     &track_picker,
                     &mut self.window_placements,
                     &plugin_facts(
@@ -4025,6 +4027,105 @@ mod native_gui_live_tests;
 mod effect_drop_tests;
 
 #[cfg(test)]
+mod effect_owner_accent_tests {
+    use super::*;
+
+    /// An app on the fake backend, so Master has a chain.
+    fn app_on_fake() -> SlimphonicApp {
+        let (backend, _driver) = crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+        let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+        SlimphonicApp::new(crate::fonts::context(), Some(engine), None)
+    }
+
+    fn bundled_gate() -> crate::AnyPluginInfo {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_gate/gate.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .next()
+            .expect("the bundled Gate");
+        crate::AnyPluginInfo::from_arc(Arc::new(info))
+    }
+
+    /// The colour of the open tab's label (`tab`) in the effect windows the
+    /// app draws: the window's accent.
+    fn open_tab_colour(app: &mut SlimphonicApp, tab: &str) -> egui::Color32 {
+        let ctx = crate::fonts::context();
+        let mut out = None;
+        for _ in 0..2 {
+            out = Some(ctx.run(Default::default(), |ctx| {
+                let _ = app.draw_effect_windows(ctx);
+            }));
+        }
+        let mut colour = None;
+        for s in &out.unwrap().shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == tab {
+                        colour = Some(t.galley.job.sections[0].format.color);
+                    }
+                }
+            });
+        }
+        colour.expect("the open tab's label")
+    }
+
+    #[test]
+    fn a_track_effects_window_takes_the_tracks_colour_and_follows_a_change() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_on_fake();
+            let bass = app.add_track_with_name("Bass".into());
+            let handle = app.tracks[bass].track.clone();
+            app.add_effect_to_chain(&handle.effects, &bundled_gate());
+            let slot = handle.effects.snapshot()[0].clone();
+            slot.show_editor.store(true, Ordering::Relaxed);
+            let colour = track_color(&app.tracks[bass]);
+            assert_eq!(open_tab_colour(&mut app, "Slimphonic"), colour);
+            let picked = egui::Color32::from_rgb(20, 200, 90);
+            assert_ne!(picked, colour);
+            app.tracks[bass].color_override = Some(picked);
+            assert_eq!(open_tab_colour(&mut app, "Slimphonic"), picked);
+        });
+    }
+
+    #[test]
+    fn a_master_effects_window_takes_the_master_slots_accent() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_on_fake();
+            let master = app.audio.as_ref().unwrap().master_effects.clone();
+            app.add_effect_to_chain(&master, &bundled_gate());
+            master.snapshot()[0]
+                .show_editor
+                .store(true, Ordering::Relaxed);
+            let visuals = crate::fonts::context().style().visuals.clone();
+            let accent = visuals.selection.bg_fill;
+            assert_eq!(effect_owner_accent(None, &visuals), accent);
+            assert_eq!(open_tab_colour(&mut app, "Slimphonic"), accent);
+        });
+    }
+
+    #[test]
+    fn a_third_party_effects_window_takes_the_tracks_colour_too() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_on_fake();
+            let pad = app.add_track_with_name("Pad".into());
+            let slot = crate::ui::panel_probe::probe_effect_slot(
+                "Some LADSPA Echo",
+                crate::ui::panel_probe::probe_controls_from([("Delay", 0.0, 1.0, 0.5)]),
+            );
+            assert!(slot.source.bundled_kind().is_none());
+            slot.show_editor.store(true, Ordering::Relaxed);
+            app.tracks[pad].track.effects.edit(|slots| slots.push(slot));
+            assert_eq!(
+                open_tab_colour(&mut app, "Generic"),
+                track_color(&app.tracks[pad])
+            );
+        });
+    }
+}
+
+#[cfg(test)]
 mod native_gui_service_tests {
     use super::*;
     use std::time::Duration;
@@ -4286,6 +4387,7 @@ mod sidechain_picker_tests {
                 false,
                 None,
                 owner,
+                effect_owner_accent(None, &ctx.style().visuals),
                 &picks,
                 &mut placements,
                 &PluginFacts::default(),
@@ -5801,6 +5903,7 @@ mod wrapper_consistency_tests {
                     false,
                     None,
                     crate::RouteTarget::Master,
+                    effect_owner_accent(None, &ctx.style().visuals),
                     &[],
                     &mut placements,
                     facts,
