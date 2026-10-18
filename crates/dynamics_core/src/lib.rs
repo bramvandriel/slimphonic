@@ -21,28 +21,14 @@ pub enum GainMode {
     Expand,
 }
 
-/// Where a [`GainComputer`]'s soft knee sits around the threshold.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Knee {
-    /// Centred on the threshold, half below and half above (Gate,
-    /// Limiter): the curve bends away before the threshold.
-    #[default]
-    Centred,
-    /// Above the threshold only (`Compress` only; the Compressor): exactly
-    /// 1:1 at and below the threshold, the slope reaching `1 / ratio`
-    /// `knee_db` above it. Raising the ratio steepens the curve there
-    /// rather than lowering the knee.
-    Upper,
-}
-
 /// The static input-level (dB) to gain (dB) curve all three plugins are
 /// built from; pure and stateless, [`EnvelopeFollower`] adds time. Both
 /// centred-knee formulas are the standard soft-knee pair (Giannoulis,
 /// Massberg & Reiss); `Expand` is `Compress` reflected around the
 /// threshold, and both are continuous at both knee edges (tested). The
-/// upper knee ([`Knee::Upper`]) reduces by `(1 - 1/ratio) * f(x - T)`,
-/// `f(d)` being `0` at and below 0, `d^2 / 2W` inside the knee and
-/// `d - W/2` above it.
+/// knee is centred on the threshold, `W/2` either side, so above `T + W/2`
+/// the curve is the hard-knee line through the threshold whatever the
+/// knee: the knee width changes only the curvature.
 #[derive(Clone, Copy, Debug)]
 pub struct GainComputer {
     pub mode: GainMode,
@@ -51,9 +37,8 @@ pub struct GainComputer {
     /// [`GainMode`] deciding the direction, rather than overloading the
     /// sign.
     pub ratio: f32,
-    /// `0.0` = hard knee. Where it sits: [`Self::knee`].
+    /// `0.0` = hard knee.
     pub knee_db: f32,
-    pub knee: Knee,
 }
 
 /// The Compressor's Amount (`0.0..=1.0`) as a ratio: the slope above the
@@ -78,16 +63,6 @@ impl GainComputer {
             threshold_db,
             ratio: ratio.max(1.0),
             knee_db: knee_db.max(0.0),
-            knee: Knee::Centred,
-        }
-    }
-
-    /// Downward compression with the knee above the threshold only
-    /// ([`Knee::Upper`]).
-    pub fn upper_knee(threshold_db: f32, ratio: f32, knee_db: f32) -> Self {
-        Self {
-            knee: Knee::Upper,
-            ..Self::new(GainMode::Compress, threshold_db, ratio, knee_db)
         }
     }
 
@@ -97,28 +72,11 @@ impl GainComputer {
         if self.ratio == 1.0 {
             return 0.0;
         }
-        if self.knee == Knee::Upper && self.mode == GainMode::Compress {
-            return -self.upper_knee_reduction_db(input_db);
-        }
         let output_db = match self.mode {
             GainMode::Compress => self.compress_output_db(input_db),
             GainMode::Expand => self.expand_output_db(input_db),
         };
         output_db - input_db
-    }
-
-    /// [`Knee::Upper`]'s reduction (dB, `>= 0`); see this struct's doc.
-    fn upper_knee_reduction_db(&self, x: f32) -> f32 {
-        let d = x - self.threshold_db;
-        let w = self.knee_db;
-        let f = if d <= 0.0 {
-            return 0.0;
-        } else if d < w {
-            d * d / (2.0 * w)
-        } else {
-            d - w / 2.0
-        };
-        (1.0 - 1.0 / self.ratio) * f
     }
 
     /// Soft-knee downward compression, above `threshold_db`. See this
@@ -1630,40 +1588,42 @@ mod tests {
         assert_eq!(moved.process(0.25), 0.25, "disengaged passes");
     }
 
-    // --- Upper knee ---------------------------------------------------------
+    // --- Compressor's Amount -------------------------------------------------
 
-    fn upper(threshold: f32, amount: f32, knee: f32) -> GainComputer {
-        GainComputer::upper_knee(threshold, amount_to_ratio(amount), knee)
+    fn amount_curve(threshold: f32, amount: f32, knee: f32) -> GainComputer {
+        GainComputer::new(GainMode::Compress, threshold, amount_to_ratio(amount), knee)
     }
 
-    /// The plan's table: threshold -20 dB, a 12 dB knee (Smooth).
+    /// The knee is centred: past `T + W/2` every knee gives the hard-knee
+    /// line, bit for bit, so the knee changes only the curvature.
     #[test]
-    fn the_upper_knee_matches_the_curve_table_to_a_hundredth_of_a_db() {
-        let inputs = [-30.0, -20.0, -17.0, -14.0, -8.0, -4.0, 0.0];
-        let table: [(f32, [f32; 7]); 4] = [
-            (0.25, [-30.0, -20.0, -17.09, -14.36, -9.43, -6.38, -3.32]),
-            (0.50, [-30.0, -20.0, -17.18, -14.71, -10.85, -8.75, -6.65]),
-            (0.75, [-30.0, -20.0, -17.27, -15.07, -12.27, -11.12, -9.97]),
-            (1.00, [-30.0, -20.0, -17.36, -15.43, -13.70, -13.50, -13.30]),
-        ];
-        for (amount, outputs) in table {
-            let c = upper(-20.0, amount, 12.0);
-            for (x, want) in inputs.iter().zip(outputs) {
-                let got = x + c.gain_db(*x);
-                assert!(
-                    (got - want).abs() <= 0.005 + 1e-4,
-                    "{amount} at {x}: {got} vs {want}"
-                );
+    fn above_the_knee_every_knee_width_gives_the_same_output() {
+        for threshold in [-40.0, -20.0, -16.0] {
+            for amount in [0.25, 0.5, 1.0] {
+                let hard = amount_curve(threshold, amount, 0.0);
+                for knee in [6.0, 12.0, 24.0] {
+                    let c = amount_curve(threshold, amount, knee);
+                    let mut x = threshold + knee / 2.0 + 0.01;
+                    while x <= 0.0 {
+                        assert_eq!(
+                            c.gain_db(x),
+                            hard.gain_db(x),
+                            "{threshold} {amount} {knee} {x}"
+                        );
+                        x += 0.25;
+                    }
+                    assert_eq!(c.gain_db(0.0), hard.gain_db(0.0));
+                }
             }
         }
     }
 
     #[test]
-    fn the_upper_knee_never_reduces_at_or_below_the_threshold() {
+    fn below_the_knee_the_amount_never_reduces() {
         for amount in [0.0, 0.01, 0.5, 1.0] {
             for knee in [0.0, 3.0, 12.0] {
-                let c = upper(-20.0, amount, knee);
-                for x in [-300.0, -60.0, -20.5, -20.0] {
+                let c = amount_curve(-20.0, amount, knee);
+                for x in [-300.0, -60.0, -20.5 - knee / 2.0, -20.0 - knee / 2.0] {
                     assert_eq!(c.gain_db(x), 0.0, "{amount} {knee} {x}");
                 }
             }
@@ -1673,8 +1633,8 @@ mod tests {
     #[test]
     fn amount_0_is_exactly_1_to_1_everywhere() {
         assert_eq!(amount_to_ratio(0.0), 1.0);
-        for knee in [3.0, 12.0] {
-            let c = upper(-20.0, 0.0, knee);
+        for knee in [0.0, 3.0, 12.0] {
+            let c = amount_curve(-20.0, 0.0, knee);
             for x in [-60.0, -19.0, -10.0, 0.0, 12.0] {
                 assert_eq!(c.gain_db(x), 0.0);
             }
@@ -1683,37 +1643,12 @@ mod tests {
 
     #[test]
     fn more_amount_never_reduces_less() {
-        for x in [-19.0, -15.0, -8.0, 0.0] {
+        for x in [-25.0, -19.0, -15.0, -8.0, 0.0] {
             let mut last = 0.0f32;
             for step in 0..=100 {
-                let g = upper(-20.0, step as f32 / 100.0, 12.0).gain_db(x);
+                let g = amount_curve(-20.0, step as f32 / 100.0, 12.0).gain_db(x);
                 assert!(g <= last, "{x} at {step} %");
                 last = g;
-            }
-        }
-    }
-
-    /// The slope (output dB per input dB) is 1 at the threshold and
-    /// `1/ratio` at the knee's top, approached from both sides.
-    #[test]
-    fn the_upper_knees_slope_is_continuous_at_both_edges() {
-        let h = 1e-2;
-        for (amount, knee) in [(0.5, 12.0), (1.0, 12.0), (0.75, 3.0)] {
-            let c = upper(-20.0, amount, knee);
-            let out = |x: f32| x + c.gain_db(x);
-            let slope = |a: f32, b: f32| (out(b) - out(a)) / (b - a);
-            let s = 1.0 / amount_to_ratio(amount);
-            for (edge, want) in [(-20.0, 1.0), (-20.0 + knee, s)] {
-                let below = slope(edge - h, edge);
-                let above = slope(edge, edge + h);
-                assert!(
-                    (below - want).abs() < 0.05,
-                    "{amount} {knee} below {edge}: {below}"
-                );
-                assert!(
-                    (above - want).abs() < 0.05,
-                    "{amount} {knee} above {edge}: {above}"
-                );
             }
         }
     }

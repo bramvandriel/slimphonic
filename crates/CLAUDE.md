@@ -106,19 +106,18 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   Compressor uses its RMS detector, which is bias-corrected from a reset
   or a silence (it reads the true level from 1 ms on, the old reading bit
   for bit once settled); `DynamicsProcessor::set_fast_start` (off by
-  default) attacks faster for the first moments of signal. Also only the
-  Compressor's: `Knee::Upper` (`GainComputer::upper_knee`: exactly 1:1 up
-  to the threshold, the knee above it, so more ratio steepens rather than
-  lowers the curve; `amount_to_ratio` maps its Amount, and
-  `COMPRESSOR_CHARACTERS` its Smooth/Punchy knee, link and RMS window,
-  shared with the app's graph), the program-dependent release
+  default) attacks faster for the first moments of signal. All three share
+  `GainComputer`'s centred knee (`W/2` either side of the threshold, so
+  past the knee the curve is the hard-knee line whatever the width); also
+  only the Compressor's: `amount_to_ratio` (its Amount as a ratio, shared
+  with the app's graph), the program-dependent release
   (`ProgramDependentEnvelope`: a second follower 10x slower in attack and
   release beside the knob's, the deeper wins; off, the plain follower bit
   for bit) and `LevelMatchedMakeup` (minus the applied reduction in dB,
   averaged weighted by K-weighted input power over 1.5 s, 0.2 s for 3 s
   after `follow_change`; clamped 0..18 dB, unslewed for its first 50 ms,
-  then 40 dB/s, frozen below -70 dBFS). The Gate and Limiter keep the centred knee, Peak
-  detection and their own lookahead knob, bit for bit as before.
+  then 40 dB/s, frozen below -70 dBFS). The Gate and Limiter keep Peak
+  detection and their own lookahead knob.
 - `crossover` — the Linkwitz-Riley 4th-order two-band split
   (`Lr4Crossover`, `StereoLr4` for a pair sharing one frequency; 0.006 dB
   flat when the bands are summed, retunable mid-stream with its state

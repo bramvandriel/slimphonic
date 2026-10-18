@@ -15,7 +15,7 @@ use crate::parameters;
 use crate::taper::Taper;
 use crate::theme;
 use crate::InstrumentHandle;
-use dynamics_core::{amount_to_ratio, ratio_to_amount, GainComputer, GainMode, Knee};
+use dynamics_core::{amount_to_ratio, ratio_to_amount, GainComputer, GainMode};
 
 mod inline_rename;
 pub(crate) use inline_rename::{

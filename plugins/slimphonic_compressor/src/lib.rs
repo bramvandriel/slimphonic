@@ -5,9 +5,10 @@
 //! `clap.mini-curve-display/3` (its transfer curve, `mini_curve.rs`). The
 //! external-sidechain port is declared and handled honestly.
 //!
-//! Made to just work: Threshold is where the curve leaves 1:1, and Amount
-//! steepens it above an upper knee Knee dB wide (`GainComputer::
-//! upper_knee`), so turning it up never lowers the knee. Release is
+//! Made to just work: Amount steepens the curve's straight part, a line
+//! pivoting on the Threshold, and Knee rounds the corner there, Knee dB
+//! wide and centred on it, so the line above the knee (and the output at
+//! 0 dB in) depends only on Threshold and Amount. Release is
 //! program-dependent (a slow follower beside the knob's one,
 //! `ProgramDependentEnvelope`). The makeup is always on and level-matched
 //! (`LevelMatchedMakeup`, off with the Sidechain, so ducking gets
@@ -163,10 +164,11 @@ fn is_on(value: f64) -> bool {
     value >= 0.5
 }
 
-/// The upper-knee curve the Threshold, Amount and Knee values make, as
+/// The centred-knee curve the Threshold, Amount and Knee values make, as
 /// `process` and the mini curve both use it.
 fn transfer_curve(threshold_db: f32, amount_percent: f32, knee_db: f32) -> GainComputer {
-    GainComputer::upper_knee(
+    GainComputer::new(
+        GainMode::Compress,
         threshold_db,
         amount_to_ratio(amount_percent / 100.0),
         knee_db,
@@ -780,7 +782,7 @@ static PLUGIN_INFO: PluginInfo = PluginInfo {
     vendor: c"Slimphonic",
     version: c"0.1.0",
     description:
-        c"A feedforward compressor with an upper knee, program-dependent release, level-matched makeup and parallel mix",
+        c"A feedforward compressor with a soft knee, program-dependent release, level-matched makeup and parallel mix",
     features: &[c"audio-effect", c"compressor"],
 };
 

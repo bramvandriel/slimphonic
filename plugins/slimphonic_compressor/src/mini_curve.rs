@@ -186,7 +186,7 @@ mod tests {
 
     /// One static transfer curve. With Threshold -30, Amount 75 and Knee
     /// 6, every value is `GainComputer`'s output at its pixel's input
-    /// level, within 0.1 dB, on -60..0 dB: 1:1 below the threshold, bent
+    /// level, within 0.1 dB, on -60..0 dB: 1:1 below the knee, bent
     /// under the diagonal above it.
     #[test]
     fn the_curve_is_the_gain_computers_transfer_curve() {
@@ -204,7 +204,7 @@ mod tests {
         let (rendered, kind, curve) = render_curve(&plugin, n);
         assert_eq!(rendered, 1);
         assert_eq!(kind, CLAP_MINI_CURVE_DISPLAY_CURVE_KIND_TRANSFER_CURVE);
-        let computer = GainComputer::upper_knee(-30.0, amount_to_ratio(0.75), 6.0);
+        let computer = GainComputer::new(GainMode::Compress, -30.0, amount_to_ratio(0.75), 6.0);
         for (i, &value) in curve.iter().enumerate() {
             let x = curve_input_db(&DEFAULT_HINTS, i, n);
             let want = x + computer.gain_db(x);

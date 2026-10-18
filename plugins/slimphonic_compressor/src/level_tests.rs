@@ -19,7 +19,7 @@ fn settled_level_change(x: &[f32], params: &[(u32, f64)]) -> f32 {
 /// Sweeping Amount and Threshold, the settled loudness stays where the
 /// input's is: within 0.5 dB on noise and a sine, 1 dB on drums. Levels
 /// keep the reduction under the makeup's 18 dB cap: pink noise and the
-/// sine at about -20 dBFS RMS, the drums 12 dB down.
+/// sine at about -26 dBFS RMS, the drums 12 dB down.
 #[test]
 fn the_level_stays_put_across_amount_and_threshold() {
     for (name, x, tolerance) in &level_signals() {
@@ -44,8 +44,8 @@ fn level_signals() -> [(&'static str, Vec<f32>, f32); 3] {
     let secs = 8.0;
     let drums: Vec<f32> = drum_loop(4).iter().map(|s| 0.25 * s).collect();
     [
-        ("pink", pink_noise(0.1, secs), 0.5),
-        ("sine", sine(0.14, 1000.0, secs), 0.5),
+        ("pink", pink_noise(0.05, secs), 0.5),
+        ("sine", sine(0.07, 1000.0, secs), 0.5),
         ("drums", drums, 1.0),
     ]
 }
@@ -94,14 +94,13 @@ fn sidechain_on_never_adds_makeup() {
     assert!(off.abs() < 0.5, "{off}");
 }
 
-/// Knee sets the upper knee's width, and the channels are always fully
+/// Knee sets the curve's knee width, and the channels are always fully
 /// linked: a loud left channel pulls the quiet right one down all the way.
 #[test]
 fn knee_sets_the_curves_knee_and_the_channels_stay_linked() {
     for knee in [0.0, 6.0, 24.0] {
         let (_, state) = direct(&[(PARAM_KNEE, knee)]);
         assert_eq!(state.processor.computer.knee_db, knee as f32);
-        assert_eq!(state.processor.computer.knee, dynamics_core::Knee::Upper);
         assert_eq!(state.processor.stereo_link, 1.0);
     }
     let left = sine(0.9, 1000.0, 0.5);
@@ -133,19 +132,37 @@ fn at_knee_0_the_curve_is_a_hard_corner_at_the_threshold() {
     }
 }
 
-/// At the default Knee 12 the curve is the v2 plan's table (the Smooth
-/// Character's), to a hundredth of a dB.
+/// At the default Knee 12 the curve, its knee centred on the threshold
+/// (-26..-14 dB at Threshold -20), matches this table to a hundredth of
+/// a dB.
 #[test]
 fn at_knee_12_the_curve_matches_the_table() {
     assert_eq!(PARAM_SPECS[PARAM_KNEE as usize].default, 12.0);
-    let inputs = [-30.0, -20.0, -17.0, -14.0, -8.0, -4.0, 0.0];
-    let table: [(f32, [f32; 7]); 4] = [
-        (25.0, [-30.0, -20.0, -17.09, -14.36, -9.43, -6.38, -3.32]),
-        (50.0, [-30.0, -20.0, -17.18, -14.71, -10.85, -8.75, -6.65]),
-        (75.0, [-30.0, -20.0, -17.27, -15.07, -12.27, -11.12, -9.97]),
+    let inputs = [-30.0, -26.0, -23.0, -20.0, -17.0, -14.0, -8.0, -4.0, 0.0];
+    let table: [(f32, [f32; 9]); 4] = [
+        (
+            25.0,
+            [
+                -30.0, -26.0, -23.09, -20.36, -17.80, -15.43, -10.85, -7.80, -4.75,
+            ],
+        ),
+        (
+            50.0,
+            [
+                -30.0, -26.0, -23.18, -20.71, -18.60, -16.85, -13.70, -11.60, -9.50,
+            ],
+        ),
+        (
+            75.0,
+            [
+                -30.0, -26.0, -23.27, -21.07, -19.40, -18.27, -16.55, -15.40, -14.25,
+            ],
+        ),
         (
             100.0,
-            [-30.0, -20.0, -17.36, -15.43, -13.70, -13.50, -13.30],
+            [
+                -30.0, -26.0, -23.36, -21.43, -20.21, -19.70, -19.40, -19.20, -19.00,
+            ],
         ),
     ];
     for (amount, outputs) in table {
@@ -157,8 +174,49 @@ fn at_knee_12_the_curve_matches_the_table() {
     }
 }
 
-/// Across the Knee range the slope is 1 at the threshold and the Amount's
-/// at the knee's top, from both sides.
+/// Knee changes only the curvature: past the knee's top, and at
+/// 0 dB in, the output is the same bit for bit for Knee 0, 6, 12 and 24.
+#[test]
+fn the_output_past_the_knee_is_the_same_for_every_knee() {
+    for (threshold, amount) in [(-40.0, 25.0), (-20.0, 50.0), (-30.0, 100.0), (-14.0, 75.0)] {
+        let hard = transfer_curve(threshold, amount, 0.0);
+        for knee in [6.0, 12.0, 24.0] {
+            let c = transfer_curve(threshold, amount, knee);
+            assert_eq!(
+                c.gain_db(0.0),
+                hard.gain_db(0.0),
+                "{threshold} {amount} {knee}"
+            );
+            for step in 1..=200 {
+                let x = threshold + knee / 2.0 + step as f32 * 0.1;
+                if x > 0.0 {
+                    break;
+                }
+                assert_eq!(
+                    c.gain_db(x),
+                    hard.gain_db(x),
+                    "{threshold} {amount} {knee} {x}"
+                );
+            }
+        }
+    }
+}
+
+/// Below the knee (Threshold minus half the Knee) nothing is reduced.
+#[test]
+fn below_the_knee_the_curve_is_exactly_1_to_1() {
+    for knee in [0.0, 6.0, 12.0, 24.0] {
+        for amount in [1.0, 50.0, 100.0] {
+            let c = transfer_curve(-20.0, amount, knee);
+            for x in [-120.0, -60.0, -20.0 - knee / 2.0 - 0.01, -20.0 - knee / 2.0] {
+                assert_eq!(c.gain_db(x), 0.0, "{knee} {amount} {x}");
+            }
+        }
+    }
+}
+
+/// Across the Knee range the slope is 1 at the knee's foot and the
+/// Amount's at its top, from both sides.
 #[test]
 fn the_slope_is_continuous_at_both_knee_edges_across_the_range() {
     let h = 1e-2;
@@ -168,7 +226,7 @@ fn the_slope_is_continuous_at_both_knee_edges_across_the_range() {
             let out = |x: f32| x + c.gain_db(x);
             let slope = |a: f32, b: f32| (out(b) - out(a)) / (b - a);
             let s = 1.0 / amount_to_ratio(amount / 100.0);
-            for (edge, want) in [(-30.0, 1.0), (-30.0 + knee, s)] {
+            for (edge, want) in [(-30.0 - knee / 2.0, 1.0), (-30.0 + knee / 2.0, s)] {
                 for got in [slope(edge - h, edge), slope(edge, edge + h)] {
                     assert!(
                         (got - want).abs() < 0.05,

@@ -30,7 +30,7 @@ use super::widgets::{
 };
 use crate::effects;
 use crate::effects::find_control as find;
-use dynamics_core::{amount_to_ratio, GainMode, Knee};
+use dynamics_core::{amount_to_ratio, GainMode};
 
 /// The Compressor's own reasonable dB span for the transfer-curve
 /// graph's x/y axes — Threshold's own range is -60..0.
@@ -149,7 +149,6 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) -> 
             ratio_is_amount: true,
             fixed_ratio: 1.0,
             knee_db,
-            knee: Knee::Upper,
             size: graph_size(ui, salt),
             db_range: GRAPH_DB_RANGE,
             meter_max_db: METER_MAX_DB,
@@ -418,13 +417,12 @@ mod readout_tests {
                 _ => None,
             })
             .expect("the graph's background");
-        let mut computer = GainComputer::new(
+        let computer = GainComputer::new(
             GainMode::Compress,
             -20.0,
             amount_to_ratio(0.5),
             DEFAULT_KNEE_DB,
         );
-        computer.knee = Knee::Upper;
         let (lo, hi) = (*GRAPH_DB_RANGE.start(), *GRAPH_DB_RANGE.end());
         let out_db = -10.0 + computer.gain_db(-10.0);
         let expected = egui::pos2(

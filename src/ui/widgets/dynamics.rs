@@ -484,7 +484,6 @@ pub(crate) struct DynamicsGraph<'a> {
     pub(crate) ratio_is_amount: bool,
     pub(crate) fixed_ratio: f32,
     pub(crate) knee_db: f32,
-    pub(crate) knee: Knee,
     pub(crate) size: egui::Vec2,
     pub(crate) db_range: std::ops::RangeInclusive<f32>,
     /// How much reduction reads as "full" on the meter.
@@ -521,7 +520,6 @@ fn dynamics_graph(
         ratio,
         graph.knee_db,
     );
-    computer.knee = graph.knee;
     let ratio_range = graph
         .ratio
         .map_or(graph.fixed_ratio..=graph.fixed_ratio, |r| {

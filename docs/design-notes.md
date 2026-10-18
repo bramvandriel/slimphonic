@@ -98,7 +98,7 @@ Letters are chronological. **Done** (`plans/done/`):
   neutral `DrumPunch`. Cost: about 5.5 µs per 256-frame block.
 - **O. Dynamics** — `crates/dynamics_core` shared by Gate (with a
   hysteresis/hold state machine), Compressor (since 20261018 nine params:
-  an upper knee with a Knee knob, program-dependent release, level-matched makeup, a fixed
+  a Knee knob centred on the Threshold, program-dependent release, level-matched makeup, a fixed
   lookahead and a bias-corrected start; see "20261017. Simple
   Compressor") and Limiter
   (true peak, lookahead, dither); shared transfer-curve graph and
@@ -912,6 +912,20 @@ Letters are chronological. **Done** (`plans/done/`):
   numbers`): pink within +0.33 dB, sine 0.00, drums within -0.23, every
   existing test unchanged; cost the same (balanced, interleaved:
   23.9 µs still, 18.4 moving, against 23.6/18.9).
+  S6 (Bram, 2026-10-18, "as FabFilter does it"): the knee is centred on
+  the Threshold (`T - W/2 .. T + W/2`, `GainComputer`'s own soft knee the
+  Gate and Limiter already used; `Knee::Upper` and its law are gone), so
+  past the knee, and at 0 dB in, the output is the hard-knee line through
+  the Threshold for every Knee, bit for bit: Knee changes only the
+  curvature, Knee 0 is the same hard corner. The Knee 12 table at
+  Threshold -20, inputs -30/-26/-23/-20/-17/-14/-8/-4/0: 25 % -30/-26/
+  -23.09/-20.36/-17.80/-15.43/-10.85/-7.80/-4.75, 50 % .../-23.18/-20.71/
+  -18.60/-16.85/-13.70/-11.60/-9.50, 75 % .../-23.27/-21.07/-19.40/-18.27/
+  -16.55/-15.40/-14.25, 100 % .../-23.36/-21.43/-20.21/-19.70/-19.40/
+  -19.20/-19.00 (the upper knee ended 6 x (1 - s) dB higher). The level
+  tests' pink and sine moved 6 dB down (-26 dBFS RMS), as -40/100 now
+  asks 19 dB of the 18 dB makeup; the fast-start sweep still passes the
+  current law everywhere (worst +0.79 dB, drums at Amount 100, Attack 3).
 - **20261017. Export** (`plans/20261017.Export.md`) — Bram's ask: File >
   Export. Decided (Bram, all recommended answers): one renderer, the live
   engine on an offline stream, at the project rate; several formats from
