@@ -335,14 +335,105 @@ impl SlimphonicApp {
         crate::app_midi::destination_handles(&self.tracks, id)
     }
 
-    /// Where live notes go (a MIDI keyboard, the computer keyboard): the
-    /// focus track's MIDI destination, so only a track that takes MIDI
-    /// clips gets live notes, and a Group plays as its clips do.
+    /// The table live notes are routed by (a MIDI keyboard, the computer
+    /// keyboard), built once a frame. The pool is the focus track's MIDI
+    /// destination (so only a track that takes MIDI clips gets live notes,
+    /// and a Group plays as its clips do) plus every "Record now" track's;
+    /// a track with a claim is never in the pool and hears its claims only.
+    pub(crate) fn live_routes(&self) -> crate::midi::routing::LiveRoutes {
+        use crate::midi::routing::{Destination, LiveRoutes};
+        let claiming = |id: u64| {
+            self.tracks
+                .iter()
+                .any(|t| t.id == id && !t.midi_claims.is_empty())
+        };
+        let lanes = self.selection.focus().into_iter().chain(
+            self.tracks
+                .iter()
+                .map(|t| t.id)
+                .filter(|id| self.midi_record_now.contains(id)),
+        );
+        let mut pool: Vec<Destination> = Vec::new();
+        for lane in lanes {
+            let is_group = self
+                .tracks
+                .iter()
+                .any(|t| t.id == lane && t.kind == TrackKind::Group);
+            let ids: Vec<u64> = crate::track_hierarchy::midi_destination(&self.tracks, lane)
+                .into_iter()
+                .filter(|&id| !claiming(id))
+                .collect();
+            let handle_of = |id: u64| self.tracks.iter().find(|t| t.id == id).map(|t| &t.track);
+            // One copy of a Group's fan-out is recorded, on the Group's lane;
+            // the others only play, or the clip would get each note per child.
+            let carrier = ids
+                .iter()
+                .copied()
+                .find(|&id| handle_of(id).is_some_and(|h| !h.is_muted()));
+            for id in ids {
+                let Some(handle) = handle_of(id) else {
+                    continue;
+                };
+                if pool.iter().any(|d| Arc::ptr_eq(&d.handle, handle)) {
+                    continue;
+                }
+                pool.push(match (is_group, Some(id) == carrier) {
+                    (false, _) => Destination::recordable(handle.clone(), None),
+                    (true, true) => Destination::recordable(handle.clone(), Some(lane)),
+                    (true, false) => Destination::unrecorded(handle.clone()),
+                });
+            }
+        }
+        let mut claims = Vec::new();
+        for track in &self.tracks {
+            for claim in &track.midi_claims {
+                if let Some(index) = self.midi.devices().present_index_of(&claim.device) {
+                    claims.push((
+                        index,
+                        claim.half,
+                        Destination::recordable(track.track.clone(), None),
+                    ));
+                }
+            }
+        }
+        LiveRoutes { pool, claims }
+    }
+
+    /// The handles of the pool, for tests that only ask where the focus goes.
+    #[cfg(test)]
     pub(crate) fn live_input_targets(&self) -> Vec<Arc<crate::audio::TrackHandle>> {
-        self.selection
-            .focus()
-            .map(|id| self.midi_destination_handles(id))
-            .unwrap_or_default()
+        self.live_routes()
+            .pool
+            .into_iter()
+            .map(|d| d.handle)
+            .collect()
+    }
+
+    /// A "Claim MIDI" check or uncheck, one undo step.
+    pub(crate) fn apply_claim_action(&mut self, action: crate::midi::routing::ClaimAction) {
+        let Some(idx) = self.tracks.iter().position(|t| t.id == action.track_id) else {
+            return;
+        };
+        let mut claims = self.tracks[idx].midi_claims.clone();
+        if !crate::midi::routing::set_claim(&mut claims, &action.device, action.half, action.on) {
+            return;
+        }
+        self.as_one_undo_step(|app| app.tracks[idx].midi_claims = claims);
+    }
+
+    /// Reassign: every claim on the absent `from` moves to the present `to`,
+    /// and the absent device is forgotten. One undo step.
+    pub(crate) fn reassign_midi_device(
+        &mut self,
+        from: &crate::midi::DeviceId,
+        to: &crate::midi::DeviceId,
+    ) {
+        self.as_one_undo_step(|app| {
+            for track in &mut app.tracks {
+                crate::midi::routing::rewrite_device(&mut track.midi_claims, from, to);
+            }
+        });
+        self.midi.forget_device(from);
     }
 
     /// What a track-menu action on track `idx` applies to: the whole

@@ -629,20 +629,24 @@ impl SlimphonicApp {
                 .devices()
                 .listed()
                 .iter()
-                .map(|e| (e.index, e.id.as_str().to_string(), e.enabled, e.present))
+                .map(|e| (e.index, e.id.clone(), e.enabled, e.present))
                 .collect();
+            let present_ids: Vec<_> = rows.iter().filter(|r| r.3).map(|r| r.1.clone()).collect();
             if rows.is_empty() {
                 ui.weak("No MIDI devices found");
             }
+            let reassign_key = egui::Id::new("midi_reassign_from");
             let mut toggled = None;
-            for (index, id, enabled, present) in rows {
+            let mut reassign = None;
+            for (index, device, enabled, present) in rows {
+                let id = device.as_str();
                 ui.horizontal(|ui| {
                     let mut on = enabled;
                     if ui.checkbox(&mut on, "").changed() {
                         toggled = Some((index, on));
                     }
                     let label = if present {
-                        egui::RichText::new(&id)
+                        egui::RichText::new(id)
                     } else {
                         egui::RichText::new(format!("{id} (not connected)")).weak()
                     };
@@ -655,9 +659,55 @@ impl SlimphonicApp {
                         ui.monospace(note);
                     }
                 });
+                for text in claim_texts(&self.tracks, &device) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        let text = egui::RichText::new(format!("→ {text}"));
+                        ui.label(if present { text } else { text.weak() });
+                    });
+                }
+                if !present {
+                    let open = ui.data(|d| d.get_temp::<crate::midi::DeviceId>(reassign_key))
+                        == Some(device.clone());
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        let button = ui
+                            .selectable_label(open, "Reassign…")
+                            .on_hover_text("Move this device's claims to a connected device");
+                        if button.clicked() {
+                            ui.data_mut(|d| {
+                                if open {
+                                    d.remove::<crate::midi::DeviceId>(reassign_key);
+                                } else {
+                                    d.insert_temp(reassign_key, device.clone());
+                                }
+                            });
+                        }
+                    });
+                    if open {
+                        if present_ids.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                ui.weak("No connected device");
+                            });
+                        }
+                        for to in &present_ids {
+                            ui.horizontal(|ui| {
+                                ui.add_space(24.0);
+                                if ui.button(format!("to {}", to.short_label())).clicked() {
+                                    reassign = Some((device.clone(), to.clone()));
+                                }
+                            });
+                        }
+                    }
+                }
             }
             if let Some((index, on)) = toggled {
                 self.midi.set_enabled(index, on);
+            }
+            if let Some((from, to)) = reassign {
+                ui.data_mut(|d| d.remove::<crate::midi::DeviceId>(reassign_key));
+                self.reassign_midi_device(&from, &to);
             }
             ui.separator();
             ui.weak(
@@ -1102,6 +1152,19 @@ impl SlimphonicApp {
 /// submenu listing the ports to pick from.
 /// The Play/Pause button's glyph and hover text: Pause while the song plays
 /// (or counts in), Play while it is stopped or paused.
+/// What claims `device` in the device list: "<Track> (keys)" per claim.
+fn claim_texts(tracks: &[crate::Track], device: &crate::midi::DeviceId) -> Vec<String> {
+    tracks
+        .iter()
+        .flat_map(|t| {
+            t.midi_claims
+                .iter()
+                .filter(|c| &c.device == device)
+                .map(move |c| format!("{} ({})", t.name, c.half.id()))
+        })
+        .collect()
+}
+
 fn play_button_face(playing: bool) -> (&'static str, &'static str) {
     if playing {
         (icons::PAUSE, "Pause (Space)")

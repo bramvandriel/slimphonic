@@ -28,9 +28,7 @@ impl Case {
 
     fn focus(&mut self, idx: usize) {
         self.app.selection = crate::Selection::single(self.id(idx));
-        self.app
-            .midi
-            .set_active_tracks(self.app.live_input_targets());
+        self.app.midi.set_routes(self.app.live_routes());
     }
 
     fn drain(&self, idx: usize) -> Vec<LiveEvent> {

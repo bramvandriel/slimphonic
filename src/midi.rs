@@ -1,5 +1,6 @@
 mod devices;
 mod held;
+pub(crate) mod routing;
 
 use crate::lock::LockIgnorePoison;
 use std::collections::HashMap;
@@ -10,15 +11,17 @@ use eframe::egui;
 
 use crate::audio::TrackHandle;
 use crate::live_events::LiveSource;
-use devices::{DeviceRegistry, PortSource, KEYBOARD_INDEX};
+pub(crate) use devices::{DeviceEntry, DeviceId, DeviceRegistry};
+use devices::{PortSource, KEYBOARD_INDEX};
 use held::{HeldNotes, Released};
+use routing::LiveRoutes;
 
 /// Where live input goes, and which notes it has started there. They share
 /// one lock so a note-on, a note-off and a retarget can't interleave and
 /// leave a note sounding on a track that no longer hears its release.
 #[derive(Default)]
 struct LiveTargets {
-    tracks: Vec<Arc<TrackHandle>>,
+    routes: LiveRoutes,
     held: HeldNotes,
 }
 
@@ -40,6 +43,13 @@ impl LiveTargets {
     /// Ends every held note, on the tracks it went to.
     fn release_held(&mut self) {
         Self::send_offs(self.held.release_all());
+    }
+
+    /// Ends the notes of devices no claim covers: a claimed chord keeps
+    /// sounding through a focus change.
+    fn release_pool_notes(&mut self) {
+        let Self { routes, held } = self;
+        Self::send_offs(held.release_where(|key| !routes.is_claimed(key.0, key.1)));
     }
 
     /// Ends every note `device` holds, and nobody else's.
@@ -67,12 +77,24 @@ impl KeyboardNotes {
         record_lane: None,
     };
 
-    pub fn note_on(&self, handles: &[Arc<TrackHandle>], note: u8, velocity: u8) {
+    /// A key down, routed as device 1: to the pool, or to the tracks that
+    /// claim the computer keyboard.
+    pub fn note_on(&self, note: u8, velocity: u8) {
         let mut targets = self.targets.lock_ignore_poison();
-        targets.held.note_on(KEYBOARD_INDEX, 0, note, handles);
-        for track in handles {
-            track.note_on_from(Self::SOURCE, note, velocity);
+        let routed: Vec<_> = routing::route(&targets.routes, KEYBOARD_INDEX, 0).collect();
+        let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
+        targets.held.note_on(KEYBOARD_INDEX, 0, note, &handles);
+        for (track, source) in routed {
+            track.note_on_from(source, note, velocity);
         }
+    }
+
+    /// The tracks a key press would reach now.
+    pub fn targets(&self) -> Vec<Arc<TrackHandle>> {
+        let targets = self.targets.lock_ignore_poison();
+        routing::route(&targets.routes, KEYBOARD_INDEX, 0)
+            .map(|(track, _)| track)
+            .collect()
     }
 
     pub fn note_off(&self, note: u8) {
@@ -124,10 +146,29 @@ impl MidiManager {
         }
     }
 
-    /// Replaces the tracks live input goes to; a no-op when they are the
+    /// Replaces the table live input is routed by; a no-op when it is the
     /// same, so the per-frame call costs the MIDI thread no lock churn.
-    pub fn set_active_tracks(&self, tracks: Vec<Arc<TrackHandle>>) {
-        set_targets(&self.targets, tracks);
+    pub fn set_routes(&self, routes: LiveRoutes) {
+        set_routes(&self.targets, routes);
+    }
+
+    /// Test hook: `tracks` as the whole pool, no claims.
+    #[cfg(test)]
+    pub(crate) fn set_active_tracks(&self, tracks: Vec<Arc<TrackHandle>>) {
+        self.set_routes(LiveRoutes {
+            pool: tracks
+                .into_iter()
+                .map(|t| routing::Destination::recordable(t, None))
+                .collect(),
+            claims: Vec::new(),
+        });
+    }
+
+    /// Test hook: these ALSA port names are now the present ports.
+    #[cfg(test)]
+    pub(crate) fn plug_for_test(&mut self, ports: &[&str]) {
+        let ports: Vec<String> = ports.iter().map(|p| p.to_string()).collect();
+        self.sync_ports(&ports, 100);
     }
 
     pub fn keyboard(&self) -> &KeyboardNotes {
@@ -153,6 +194,14 @@ impl MidiManager {
 
     pub(crate) fn devices(&self) -> &DeviceRegistry {
         &self.devices
+    }
+
+    /// Drops an absent device from the registry (after Reassign moved its
+    /// claims); a present one and the keyboard stay.
+    pub(crate) fn forget_device(&mut self, id: &DeviceId) {
+        if self.devices.remove_absent(id) {
+            self.persist();
+        }
     }
 
     pub(crate) fn connect_error(&self, index: u16) -> Option<&str> {
@@ -292,9 +341,10 @@ impl MidiManager {
         let overrides = self
             .targets
             .lock_ignore_poison()
-            .tracks
+            .routes
+            .pool
             .first()
-            .map(|t| t.note_names_cached())
+            .map(|d| d.handle.note_names_cached())
             .unwrap_or_default();
         activity_order(&events)
             .into_iter()
@@ -383,21 +433,19 @@ fn without_own_ports(own_prefix: &str, names: impl Iterator<Item = String>) -> V
     names.filter(|n| !n.starts_with(own_prefix)).collect()
 }
 
-/// Swaps in new live-input tracks. When they differ, the tracks about to
-/// stop being the target still hold the notes they started, so those end
-/// first (on the tracks they went to); the same tracks again is a no-op.
-fn set_targets(targets: &Mutex<LiveTargets>, tracks: Vec<Arc<TrackHandle>>) {
+/// Swaps in a new routing table. When the pool's tracks differ, the tracks
+/// about to stop being the target still hold the notes they started, so
+/// those end first (on the tracks they went to), except a claimed device's,
+/// which no focus change touches. The same table again is a no-op.
+fn set_routes(targets: &Mutex<LiveTargets>, routes: LiveRoutes) {
     let mut guard = targets.lock_ignore_poison();
-    let same = guard.tracks.len() == tracks.len()
-        && guard
-            .tracks
-            .iter()
-            .zip(&tracks)
-            .all(|(a, b)| Arc::ptr_eq(a, b));
-    if !same {
-        guard.release_held();
-        guard.tracks = tracks;
+    if guard.routes == routes {
+        return;
     }
+    if guard.routes.pool_handles_differ(&routes) {
+        guard.release_pool_notes();
+    }
+    guard.routes = routes;
 }
 
 /// A channel-voice message split into its status class, channel and two
@@ -423,25 +471,6 @@ fn parse_message(message: &[u8]) -> Option<ParsedMidi> {
         data1: message[1],
         data2: message[2],
     })
-}
-
-/// Where `msg` from `device` goes, each destination with the source tag its
-/// events carry. Today every current target hears everything; this is the
-/// one place a per-device or per-channel destination is decided.
-fn route<'a>(
-    targets: &'a LiveTargets,
-    device: u16,
-    msg: &ParsedMidi,
-) -> impl Iterator<Item = (Arc<TrackHandle>, LiveSource)> + 'a {
-    let source = LiveSource {
-        device,
-        channel: msg.channel,
-        record_lane: None,
-    };
-    targets
-        .tracks
-        .iter()
-        .map(move |track| (track.clone(), source))
 }
 
 /// Parses a raw message from `device` and forwards note on/off, pitch bend
@@ -480,7 +509,7 @@ fn handle_midi_message(
     };
     match status {
         0x90 if velocity > 0 => {
-            let routed: Vec<_> = route(&targets, device, &msg).collect();
+            let routed: Vec<_> = routing::route(&targets.routes, device, channel).collect();
             let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
             targets.held.note_on(device, channel, note, &handles);
             for (track, source) in routed {
@@ -494,13 +523,13 @@ fn handle_midi_message(
         }
         // Pitch bend: LSB then MSB into the 14-bit range.
         0xE0 => {
-            for (track, source) in route(&targets, device, &msg) {
+            for (track, source) in routing::route(&targets.routes, device, channel) {
                 track.pitch_bend_from(source, ((velocity as u16) << 7) | note as u16);
             }
         }
         // Hardware CC, forwarded raw.
         0xB0 => {
-            for (track, source) in route(&targets, device, &msg) {
+            for (track, source) in routing::route(&targets.routes, device, channel) {
                 track.control_change_from(source, note, velocity);
             }
         }
@@ -516,9 +545,19 @@ mod tests {
         names.iter().map(|n| n.to_string()).collect()
     }
 
+    fn pool_of(tracks: Vec<Arc<TrackHandle>>) -> LiveRoutes {
+        LiveRoutes {
+            pool: tracks
+                .into_iter()
+                .map(|t| routing::Destination::recordable(t, None))
+                .collect(),
+            claims: Vec::new(),
+        }
+    }
+
     fn targets_of(tracks: Vec<Arc<TrackHandle>>) -> LiveTargets {
         LiveTargets {
-            tracks,
+            routes: pool_of(tracks),
             ..LiveTargets::default()
         }
     }
@@ -595,7 +634,7 @@ mod tests {
                 data2: 100
             }
         );
-        let routed: Vec<_> = route(&targets, 5, &msg).collect();
+        let routed: Vec<_> = routing::route(&targets.routes, 5, msg.channel).collect();
         assert_eq!(routed.len(), 2);
         assert!(Arc::ptr_eq(&routed[0].0, &a) && Arc::ptr_eq(&routed[1].0, &b));
         let expected = LiveSource {
@@ -608,14 +647,14 @@ mod tests {
     }
 
     /// A key held across a retarget is released on the track that started
-    /// it; a retarget that bypasses `set_targets` still sends the
+    /// it; a retarget that bypasses `set_routes` still sends the
     /// note-off to that track, not to the new target.
     #[test]
     fn a_held_note_is_released_on_the_old_track_when_the_target_changes() {
         let ((a, offs_a), (b, offs_b)) = (recording_track(), recording_track());
         let targets = Mutex::new(targets_of(vec![a.clone()]));
         send(&targets, &[0x90, 60, 100]);
-        set_targets(&targets, vec![b.clone()]);
+        set_routes(&targets, pool_of(vec![b.clone()]));
         assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
         assert!(offs_after_render(&b, &offs_b).is_empty());
         send(&targets, &[0x80, 60, 0]);
@@ -628,7 +667,7 @@ mod tests {
         let ((a, offs_a), (b, offs_b)) = (recording_track(), recording_track());
         let targets = Mutex::new(targets_of(vec![a.clone()]));
         send(&targets, &[0x90, 60, 100]);
-        targets.lock_ignore_poison().tracks = vec![b.clone()];
+        targets.lock_ignore_poison().routes = pool_of(vec![b.clone()]);
         send(&targets, &[0x80, 60, 0]);
         assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
         assert!(offs_after_render(&b, &offs_b).is_empty());
@@ -642,7 +681,7 @@ mod tests {
             (recording_track(), recording_track(), recording_track());
         let targets = Mutex::new(targets_of(vec![a.clone(), b.clone()]));
         send(&targets, &[0x90, 64, 90]);
-        set_targets(&targets, vec![c]);
+        set_routes(&targets, pool_of(vec![c]));
         assert_eq!(offs_after_render(&a, &offs_a), vec![64]);
         assert_eq!(offs_after_render(&b, &offs_b), vec![64]);
     }
@@ -656,7 +695,7 @@ mod tests {
         send(&targets, &[0x90, 60, 100]);
         send(&targets, &[0x90, 60, 0]);
         assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
-        set_targets(&targets, vec![b]);
+        set_routes(&targets, pool_of(vec![b]));
         assert_eq!(offs_after_render(&a, &offs_a), vec![60]);
     }
 
@@ -666,7 +705,7 @@ mod tests {
         let (a, offs_a) = recording_track();
         let targets = Mutex::new(targets_of(vec![a.clone()]));
         send(&targets, &[0x90, 60, 100]);
-        set_targets(&targets, vec![a.clone()]);
+        set_routes(&targets, pool_of(vec![a.clone()]));
         assert!(offs_after_render(&a, &offs_a).is_empty());
     }
 
@@ -728,7 +767,9 @@ mod tests {
 
         // Live events are queued for the audio thread, not applied
         // synchronously — a render drains them.
-        let track = active_tracks.lock_ignore_poison().tracks[0].clone();
+        let track = active_tracks.lock_ignore_poison().routes.pool[0]
+            .handle
+            .clone();
         track.render_for_test(&mut [0.0; 64], 2, 48_000, 1.0, 1.0);
         assert_eq!(*bends.lock_ignore_poison(), vec![8192, 16383]);
     }
@@ -814,9 +855,8 @@ mod tests {
     fn computer_keyboard_is_device_one() {
         let ((a, _), (b, _)) = (recording_track(), recording_track());
         let manager = MidiManager::new(egui::Context::default());
-        manager
-            .keyboard()
-            .note_on(std::slice::from_ref(&a), 64, 100);
+        manager.set_active_tracks(vec![a.clone()]);
+        manager.keyboard().note_on(64, 100);
         // The focus moved before the key came up: the note ends where it went.
         manager.set_active_tracks(vec![b.clone()]);
         manager.keyboard().note_off(64);

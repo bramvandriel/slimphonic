@@ -1262,16 +1262,15 @@ fn keyboard_pill(
     ))
 }
 
-/// Plays a frame's grabbed letters and digits (`RoutedKeys::notes`) on
-/// `targets` through the computer keyboard's mapping (`keyboard`: root and
-/// scale). They are raw X11 events from the plugin GUI's own connection,
+/// Plays a frame's grabbed letters and digits (`RoutedKeys::notes`) where the
+/// computer keyboard goes (`held_table` routes them as device 1), through its
+/// mapping (`keyboard`: root and scale). They are raw X11 events from the plugin GUI's own connection,
 /// where auto-repeat arrives as release+press pairs (`HeldKeys` absorbs them).
 fn play_grabbed_keys(
     ctx: &egui::Context,
     held: &mut crate::computer_keyboard::HeldKeys,
     notes: &[(egui::Key, bool)],
     keyboard: (u8, crate::computer_keyboard::KeyboardScale),
-    targets: &[Arc<crate::audio::TrackHandle>],
     held_table: &crate::midi::KeyboardNotes,
 ) {
     let now = ctx.input(|i| i.time);
@@ -1279,7 +1278,7 @@ fn play_grabbed_keys(
         if pressed {
             let note = crate::computer_keyboard::note_for_physical_key(key, keyboard.0, keyboard.1);
             if let Some(note) = held.press(key, note) {
-                held_table.note_on(targets, note, 100);
+                held_table.note_on(note, 100);
             }
         } else {
             held.release(key, now);
@@ -2654,6 +2653,139 @@ fn record_sidechain_probe(ctx: &egui::Context, entry: Option<u64>, rect: egui::R
     });
 }
 
+/// One device the "Claim MIDI" list offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClaimDevice {
+    pub id: crate::midi::DeviceId,
+    pub label: String,
+    pub present: bool,
+    /// The computer keyboard has no pad channel to split: "all" only.
+    pub all_only: bool,
+}
+
+/// The list's devices: connected ones, then remembered absent ones, the
+/// computer keyboard last.
+pub(crate) fn claim_devices(registry: &crate::midi::DeviceRegistry) -> Vec<ClaimDevice> {
+    let row = |e: &crate::midi::DeviceEntry, all_only: bool| ClaimDevice {
+        id: e.id.clone(),
+        label: if all_only {
+            e.id.as_str().to_string()
+        } else {
+            e.id.short_label().to_string()
+        },
+        present: e.present,
+        all_only,
+    };
+    let mut rows: Vec<ClaimDevice> = registry
+        .listed()
+        .into_iter()
+        .map(|e| row(e, false))
+        .collect();
+    rows.extend(registry.keyboard().map(|e| row(e, true)));
+    rows
+}
+
+/// The list's rows: one per (device, half), the device a track claims but
+/// the registry does not know appended as absent.
+fn claim_entries(
+    devices: &[ClaimDevice],
+    claims: &[crate::midi::routing::MidiClaim],
+) -> Vec<(ClaimDevice, crate::midi::routing::Half)> {
+    use crate::midi::routing::Half;
+    let mut all = devices.to_vec();
+    for claim in claims {
+        if !all.iter().any(|d| d.id == claim.device) {
+            all.push(ClaimDevice {
+                id: claim.device.clone(),
+                label: claim.device.short_label().to_string(),
+                present: false,
+                all_only: false,
+            });
+        }
+    }
+    all.into_iter()
+        .flat_map(|d| {
+            let halves: &[Half] = if d.all_only {
+                &[Half::All]
+            } else {
+                &[Half::All, Half::Keys, Half::Pads]
+            };
+            halves.iter().map(|&h| (d.clone(), h)).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The instrument wrapper bar's "Claim MIDI: [summary]" dropdown: the device
+/// halves this track always hears, as a check list. Checking one takes that
+/// half out of the pool that follows the focus track. Returns the check
+/// toggled this frame, applied after the frame as one undo step.
+fn draw_claim_picker(
+    ui: &mut egui::Ui,
+    track_id: u64,
+    claims: &[crate::midi::routing::MidiClaim],
+    devices: &[ClaimDevice],
+    layer: BarLayer,
+) -> Option<crate::midi::routing::ClaimAction> {
+    ui.label(bar_text("Claim MIDI:"));
+    let popup_id = ui.make_persistent_id(("midi_claims", track_id));
+    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let summary = crate::midi::routing::claim_summary(claims);
+    let combo = combo_button(
+        ui,
+        egui::RichText::new(summary),
+        open,
+        SIDECHAIN_COMBO_WIDTH,
+    );
+    let combo = super::wrapper_overlay::hover_text(
+        combo,
+        layer,
+        "Devices this track always hears. A claimed device no longer follows the focus track.",
+    );
+    if combo.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    let weak = ui.visuals().weak_text_color();
+    let entries = claim_entries(devices, claims);
+    let items: Vec<PickerItem> = entries
+        .iter()
+        .map(|(device, half)| {
+            let name = if device.present {
+                format!("{} - {}", device.label, half.id())
+            } else {
+                format!("{} - {} (not connected)", device.label, half.id())
+            };
+            let text = egui::RichText::new(name);
+            let text = if device.present {
+                text
+            } else {
+                text.color(weak)
+            };
+            let on = claims
+                .iter()
+                .any(|c| c.device == device.id && c.half == *half);
+            PickerItem::new(text, on)
+        })
+        .collect();
+    let picked = super::wrapper_overlay::bar_picker(
+        ui,
+        layer,
+        popup_id,
+        &combo,
+        SIDECHAIN_COMBO_WIDTH,
+        &items,
+    )?;
+    let (device, half) = entries.get(picked)?;
+    let on = !claims
+        .iter()
+        .any(|c| c.device == device.id && c.half == *half);
+    Some(crate::midi::routing::ClaimAction {
+        track_id,
+        device: device.id.clone(),
+        half: *half,
+        on,
+    })
+}
+
 /// The sidechain dropdown's fixed width, so a long track name can't widen
 /// the wrapper bar past a narrow panel.
 const SIDECHAIN_COMBO_WIDTH: f32 = 110.0;
@@ -3828,12 +3960,13 @@ impl SlimphonicApp {
         for (key, on) in keys_picks {
             self.apply_keys_to_plugin_pick(key, on);
         }
+
         self.play_effect_wrapper_keys(ctx, playing_keys, &notes);
         (space_toggled, recorder_actions)
     }
 
     /// Plays the letters an effect wrapper grabbed from its plugin's own GUI
-    /// where the computer keyboard plays notes (`live_input_targets`), as the
+    /// where the computer keyboard plays notes (`KeyboardNotes::targets`), as the
     /// instrument wrapper plays its own track. `playing`: an effect wrapper
     /// takes the playing keys this frame. When none does, or the target
     /// tracks change, the held notes end on the tracks they went to.
@@ -3844,7 +3977,7 @@ impl SlimphonicApp {
         notes: &[(egui::Key, bool)],
     ) {
         let targets = if playing {
-            self.live_input_targets()
+            self.midi.keyboard().targets()
         } else {
             Vec::new()
         };
@@ -3863,7 +3996,6 @@ impl SlimphonicApp {
                 &mut self.effect_wrapper_held_notes,
                 notes,
                 (self.keyboard_root, self.keyboard_scale),
-                &self.effect_wrapper_note_targets,
                 self.midi.keyboard(),
             );
         }
@@ -3962,7 +4094,10 @@ impl SlimphonicApp {
         // The scale and keyboard pills' picks, saved after the loop.
         let mut scale_picks = Vec::new();
         let mut keys_picks = Vec::new();
+        let mut claim_actions = Vec::new();
+        let claim_devices = claim_devices(self.midi.devices());
         let frame = InstrumentWindowFrame {
+            claim_devices: &claim_devices,
             any_gui_destroyed_at,
             tempo_bpm,
             meter,
@@ -3996,6 +4131,7 @@ impl SlimphonicApp {
                 let key = track.slot.handle().and_then(|h| h.source.key());
                 scale_picks.push((key, pick));
             }
+            claim_actions.extend(outcome.claim_action);
             if let Some(on) = outcome.keys_to_plugin_picked {
                 keys_picks.push((track.slot.handle().and_then(|h| h.source.key()), on));
             }
@@ -4005,6 +4141,9 @@ impl SlimphonicApp {
         }
         for (key, on) in keys_picks {
             self.apply_keys_to_plugin_pick(key, on);
+        }
+        for action in claim_actions {
+            self.apply_claim_action(action);
         }
         if space_toggled {
             self.toggle_playback_by_space();
@@ -4033,6 +4172,8 @@ impl SlimphonicApp {
 /// the loop over `self.tracks` borrows it (see `draw_instrument_windows`
 /// for why each is read where it is).
 struct InstrumentWindowFrame<'a> {
+    /// What the "Claim MIDI" list offers (`claim_devices`).
+    claim_devices: &'a [ClaimDevice],
     any_gui_destroyed_at: Option<f64>,
     tempo_bpm: f32,
     meter: crate::time_signature::TimeSignature,
@@ -4062,6 +4203,8 @@ struct InstrumentWindowFrame<'a> {
 /// the loop (it needs `&mut self` beyond the track).
 #[derive(Default)]
 struct WindowOutcome {
+    /// A claim checked or unchecked in this window's "Claim MIDI" list.
+    claim_action: Option<crate::midi::routing::ClaimAction>,
     undo_events: Vec<crate::clap_host::PendingUndoEvent>,
     space_toggled: bool,
     drumkit_drag_resolved: bool,
@@ -4101,6 +4244,7 @@ fn draw_instrument_window(
         catalog,
         prefs,
         keyboard,
+        claim_devices: _,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -4422,6 +4566,9 @@ fn draw_instrument_window(
                 if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
                     *wrapper_tab = Some(tab);
                 }
+                ui.add_space(WRAPPER_BAR_GAP);
+                outcome.claim_action =
+                    draw_claim_picker(ui, track.id, &track.midi_claims, frame.claim_devices, layer);
                 if native_shown {
                     ui.add_space(WRAPPER_BAR_GAP);
                 }
@@ -4545,7 +4692,13 @@ fn draw_instrument_window(
                 // longer reaches this window's X11 grab) and rings on.
                 let own_app_focused =
                     main_window_focused || ctx.input(|i| i.focused) || gui.has_input_focus();
-                let playing_keys = keyboard_as_midi_enabled && own_app_focused;
+                // Only while the computer keyboard reaches this track (the
+                // pool or a claim); the router sends the notes there.
+                let reached = keyboard
+                    .targets()
+                    .iter()
+                    .any(|h| Arc::ptr_eq(h, track_handle));
+                let playing_keys = keyboard_as_midi_enabled && own_app_focused && reached;
                 gui.set_key_grab(crate::embedded_gui::KeyGrab::for_wrapper(
                     keys_to_plugin,
                     playing_keys,
@@ -4564,7 +4717,6 @@ fn draw_instrument_window(
                         wrapper_keyboard_held_notes,
                         &routed.notes,
                         (keyboard_root, keyboard_scale),
-                        std::slice::from_ref(track_handle),
                         keyboard,
                     );
                 } else if !wrapper_keyboard_held_notes.is_empty() {
@@ -5889,6 +6041,64 @@ mod wrapper_bar_tests {
         );
         assert!(horizontal_below_the_strip(&segs) > 0, "{segs:?}");
         assert!(segs.iter().any(|(a, b)| a.x == b.x), "{segs:?}");
+    }
+
+    #[test]
+    fn narrow_bar_fits_claim_dropdown() {
+        use crate::midi::routing::{Half, MidiClaim};
+        let ctx = crate::fonts::context();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 300.0));
+        // Where the dropdown ends and where undo starts, for a claim list.
+        let layout = |claims: &[MidiClaim]| {
+            let mut ends = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    wrapper_bar_panel(ctx, "bar").show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            wrapper_tab_strip(
+                                ui,
+                                Some("Slimphonic"),
+                                crate::WrapperTab::Native,
+                                egui::Color32::from_rgb(200, 60, 60),
+                            );
+                            ui.add_space(WRAPPER_BAR_GAP);
+                            draw_claim_picker(ui, 1, claims, &[], BarLayer::Plain);
+                            let combo_end = ui.cursor().left();
+                            ui.add_space(WRAPPER_BAR_GAP);
+                            let undo =
+                                super::super::widgets::undo_redo_request(ui, true, true, false);
+                            ends = Some((combo_end, undo.is_none(), ui.min_rect().right()));
+                        });
+                    });
+                },
+            );
+            ends.unwrap()
+        };
+        let long = vec![
+            MidiClaim {
+                device: crate::midi::DeviceId::new("A very long controller name:Port 1"),
+                half: Half::Keys,
+            },
+            MidiClaim {
+                device: crate::midi::DeviceId::new("Pad"),
+                half: Half::Pads,
+            },
+        ];
+        let (empty_end, _, empty_right) = layout(&[]);
+        let (long_end, _, long_right) = layout(&long);
+        assert_eq!(empty_end, long_end, "the summary truncates, never widens");
+        assert_eq!(empty_right, long_right);
+        assert!(long_right <= screen.right(), "ends at {long_right}");
+        assert_eq!(
+            claim_entries(&[], &long).len(),
+            6,
+            "three halves per device"
+        );
     }
 
     #[test]
@@ -7829,6 +8039,7 @@ mod gui_scale_tests {
         let piano = app.add_empty_instrument_track();
         let organ = app.add_empty_instrument_track();
         app.selection = crate::Selection::single(app.tracks[piano].id);
+        app.midi.set_routes(app.live_routes());
         let note = crate::computer_keyboard::note_for_physical_key(
             egui::Key::Z,
             app.keyboard_root,
@@ -7849,6 +8060,7 @@ mod gui_scale_tests {
 
         effect_keys(&mut app, 2.0, true, &[(egui::Key::Z, true)]);
         app.selection = crate::Selection::single(app.tracks[organ].id);
+        app.midi.set_routes(app.live_routes());
         effect_keys(&mut app, 2.1, true, &[]);
         assert_eq!(
             live_events(&app, piano),

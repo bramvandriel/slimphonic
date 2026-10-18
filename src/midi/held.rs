@@ -58,7 +58,7 @@ impl HeldNotes {
         self.release_where(|_| true)
     }
 
-    fn release_where(&mut self, pick: impl Fn(&Key) -> bool) -> Vec<Released> {
+    pub(crate) fn release_where(&mut self, pick: impl Fn(&Key) -> bool) -> Vec<Released> {
         let keys: Vec<Key> = self.held.keys().filter(|k| pick(k)).copied().collect();
         keys.into_iter()
             .filter_map(|key| {

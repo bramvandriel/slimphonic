@@ -16,6 +16,10 @@ const KEYBOARD_ID: &str = "Computer keyboard";
 pub(crate) struct DeviceId(String);
 
 impl DeviceId {
+    pub(crate) fn new(id: impl Into<String>) -> Self {
+        DeviceId(id.into())
+    }
+
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -170,6 +174,11 @@ impl DeviceRegistry {
             .collect()
     }
 
+    /// The computer keyboard's entry.
+    pub(crate) fn keyboard(&self) -> Option<&DeviceEntry> {
+        self.entry(KEYBOARD_INDEX)
+    }
+
     pub(crate) fn entry(&self, index: u16) -> Option<&DeviceEntry> {
         self.entries.iter().find(|e| e.index == index)
     }
@@ -180,6 +189,22 @@ impl DeviceRegistry {
 
     pub(crate) fn index_of(&self, id: &DeviceId) -> Option<u16> {
         self.entries.iter().find(|e| &e.id == id).map(|e| e.index)
+    }
+
+    /// Forgets the absent device `id`; true when it was removed.
+    pub(crate) fn remove_absent(&mut self, id: &DeviceId) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|e| &e.id != id || e.present || e.index == KEYBOARD_INDEX);
+        self.entries.len() != before
+    }
+
+    /// The index of `id` while it is plugged in.
+    pub(crate) fn present_index_of(&self, id: &DeviceId) -> Option<u16> {
+        self.entries
+            .iter()
+            .find(|e| &e.id == id && e.present)
+            .map(|e| e.index)
     }
 
     pub(crate) fn mark_seen(&mut self, index: u16, unix: u64) {

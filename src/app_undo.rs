@@ -80,6 +80,8 @@ struct TrackSnapshot {
     height: String,
     midi_instances: Vec<PlacementKey>,
     automation_instances: Vec<PlacementKey>,
+    /// (device id, half) for each MIDI claim.
+    midi_claims: Vec<(String, String)>,
     instrument: InstrumentSnapshot,
 }
 
@@ -118,6 +120,7 @@ struct TrackSnap {
     id: u64,
     parent_id: Option<u64>,
     linked_to: Option<u64>,
+    midi_claims: Vec<crate::midi::routing::MidiClaim>,
     height: crate::track_layout::TrackHeight,
     folded: bool,
     height_before_fold: Option<crate::track_layout::TrackHeight>,
@@ -289,6 +292,7 @@ impl SlimphonicApp {
                     id: c.id,
                     parent_id: c.parent_id,
                     linked_to: c.linked_to,
+                    midi_claims: c.midi_claims.clone(),
                     height: c.height,
                     folded: c.folded,
                     height_before_fold: c.height_before_fold,
@@ -643,6 +647,7 @@ impl SlimphonicApp {
             track.name = cs.name;
             track.parent_id = cs.parent_id;
             track.linked_to = cs.linked_to;
+            track.midi_claims = cs.midi_claims;
             track.height = cs.height;
             track.folded = cs.folded;
             track.height_before_fold = cs.height_before_fold;
@@ -889,6 +894,11 @@ impl SlimphonicApp {
                     pan: c.track.pan(),
                     muted: c.muted,
                     solo: c.solo,
+                    midi_claims: c
+                        .midi_claims
+                        .iter()
+                        .map(|m| (m.device.as_str().to_string(), m.half.id().to_string()))
+                        .collect(),
                     midi_instances: c
                         .midi_instances
                         .iter()

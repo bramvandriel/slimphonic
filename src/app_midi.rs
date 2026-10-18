@@ -850,6 +850,9 @@ mod generator_tests;
 mod destination_tests;
 
 #[cfg(test)]
+mod claim_tests;
+
+#[cfg(test)]
 mod midi_clip_naming_tests {
     use super::*;
 

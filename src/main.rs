@@ -712,6 +712,10 @@ struct Track {
     /// Track, permanently attached to its parent and automating only its
     /// parameters (`track_hierarchy::link_allows`).
     linked_to: Option<u64>,
+    /// Instrument tracks: the device halves this track always hears. Any
+    /// claim takes it out of the focus pool; a claim on an absent device
+    /// stays, inactive (`midi::routing`).
+    midi_claims: Vec<midi::routing::MidiClaim>,
     /// How tall the track is drawn (`track_layout`). A Linked Automation
     /// Track's own is never drawn: it follows its parent's
     /// (`track_layout::effective_state`).
@@ -853,6 +857,7 @@ impl Track {
             id,
             parent_id: None,
             linked_to: None,
+            midi_claims: Vec::new(),
             height: track_layout::TrackHeight::STANDARD,
             folded: false,
             height_before_fold: None,
@@ -1804,9 +1809,8 @@ impl eframe::App for SlimphonicApp {
             ctx.request_repaint();
         }
 
-        // The focus track's MIDI destination (itself, or a focused
-        // Group's instruments) receives live MIDI input.
-        self.midi.set_active_tracks(self.live_input_targets());
+        // Live MIDI input goes where the pool and the tracks' claims say.
+        self.midi.set_routes(self.live_routes());
 
         // Unsaved-changes indicator + window title, re-fingerprinted a few
         // times a second (it serializes the session model).
@@ -1876,7 +1880,7 @@ impl eframe::App for SlimphonicApp {
         // the same per-track live-event queue (`TrackHandle::note_on`/
         // `note_off`), so a real MIDI keyboard and this one coexist
         // with nothing to coordinate.
-        let keyboard_target = self.live_input_targets();
+        let keyboard_target = self.midi.keyboard().targets();
         let keyboard_target_changed = keyboard_target.len() != self.keyboard_target_tracks.len()
             || keyboard_target
                 .iter()
@@ -1900,7 +1904,6 @@ impl eframe::App for SlimphonicApp {
             // never see.
             self.release_all_held_keyboard_notes();
         } else if !keyboard_target.is_empty() {
-            let tracks = keyboard_target;
             let now = ctx.input(|i| i.time);
             ctx.input(|i| {
                 for event in &i.events {
@@ -1924,7 +1927,7 @@ impl eframe::App for SlimphonicApp {
                             self.keyboard_scale,
                         );
                         if let Some(note) = self.keyboard_held_notes.press(*key, note) {
-                            self.midi.keyboard().note_on(&tracks, note, 100);
+                            self.midi.keyboard().note_on(note, 100);
                         }
                     } else if !*pressed {
                         self.keyboard_held_notes.release(*key, now);

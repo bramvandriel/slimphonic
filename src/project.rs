@@ -50,6 +50,14 @@ pub struct LoopRangeData {
     pub end: f32,
 }
 
+/// One MIDI claim as saved: the device's stable id and `"all"`, `"keys"`
+/// or `"pads"`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct MidiClaimData {
+    pub device: String,
+    pub half: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct TrackData {
     /// The track's id, unique in the project: every cross-reference
@@ -61,6 +69,9 @@ pub struct TrackData {
     pub parent_id: Option<u64>,
     /// `Some(parent)` for a Linked Automation Track (`Track::linked_to`).
     pub linked_to: Option<u64>,
+    /// The MIDI device halves this track claims (`Track::midi_claims`).
+    #[serde(default)]
+    pub midi_claims: Vec<MidiClaimData>,
     /// How tall the track is drawn (`Track::height`).
     pub height: TrackHeightData,
     /// Groups only: folded (`Track::folded`).
@@ -779,6 +790,7 @@ mod tests {
                     id: 7,
                     parent_id: None,
                     linked_to: None,
+                    midi_claims: Vec::new(),
                     height: TrackHeightData {
                         state: HeightStateData::Expanded,
                         expanded_multiple: Some(3.0),
@@ -841,6 +853,7 @@ mod tests {
                     id: 3,
                     parent_id: Some(7),
                     linked_to: Some(7),
+                    midi_claims: Vec::new(),
                     height: TrackHeightData {
                         state: HeightStateData::Collapsed,
                         expanded_multiple: None,
