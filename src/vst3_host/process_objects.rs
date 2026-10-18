@@ -745,6 +745,12 @@ impl ProcessorOutput {
         output.clear_output();
     }
 
+    /// The instance's readouts (the GUI half's), for the audio half's
+    /// "sleeping" flag.
+    pub(super) fn readouts(&self) -> &crate::plugin_readouts::PluginReadouts {
+        &self.readouts
+    }
+
     /// The value waiting for param `index`, taken. Main thread.
     pub(super) fn take(&self, index: usize) -> Option<f32> {
         let value = self.values.get(index)?.swap(f32::NAN);

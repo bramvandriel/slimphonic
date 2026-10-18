@@ -69,6 +69,9 @@
 //!   controller and records it as delivered, so it is never sent back.
 //!   The warm-up block's report is where the controls start. Event
 //!   output buses stay off.
+//! - Sleep (`sleep.rs`): an idle plugin's `process` is skipped, by the
+//!   shared rules (`plugin_sleep.rs`) with a hint from `getTailSamples`;
+//!   never `setProcessing(false)`.
 //! - Parameter presentation (`param_info.rs`): step counts, lists, program
 //!   changes (hidden) and units (`IUnitInfo`, as module paths) from each
 //!   `ParameterInfo`; value text both ways through the controller. A
@@ -103,6 +106,7 @@ mod plugin_core;
 mod process_objects;
 mod restart;
 mod scan;
+mod sleep;
 
 use bus_layout::*;
 pub use effect::*;

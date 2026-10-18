@@ -3,11 +3,13 @@
 //! it, and calls it again on the next thing that could change its output.
 //!
 //! The plugin says it after every block (CLAP's process status, as a
-//! `SleepHint`). `SleepTracker` keeps what the decision needs across blocks
-//! and decides; the audio half (`clap_host/instrument.rs`, `effect.rs`)
-//! measures the block and does the stopping and starting
-//! (`PluginLifecycle::sleep_here`/`wake_here`). Pure arithmetic, no
-//! allocation, so it is tested on its own.
+//! `SleepHint`; for VST3 the host picks the hint from `getTailSamples`,
+//! `vst3_host/sleep.rs`). `SleepTracker` keeps what the decision needs
+//! across blocks and decides; the audio half (`clap_host/instrument.rs`,
+//! `effect.rs`, and VST3's) measures the block and does the stopping and
+//! starting (CLAP: `PluginLifecycle::sleep_here`/`wake_here`; VST3 only
+//! skips `process`). Pure arithmetic, no allocation, so it is tested on its
+//! own.
 //!
 //! The rules, conservative everywhere the spec leaves room:
 //! - `Continue` (and an error) never sleeps.
@@ -38,7 +40,7 @@ pub(crate) const QUIET_PEAK: f32 = 1.0e-6;
 
 /// How long input and output must stay quiet before a plugin that returned
 /// `ContinueIfNotQuiet` sleeps.
-pub(crate) const QUIET_SECONDS: f64 = 0.1;
+pub(crate) const QUIET_SECONDS: f64 = 1.0;
 
 /// What a plugin said about sleeping after a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,43 +239,43 @@ mod tests {
     }
 
     #[test]
-    fn continue_if_not_quiet_sleeps_after_a_tenth_of_a_second_of_quiet() {
+    fn continue_if_not_quiet_sleeps_after_a_second_of_quiet() {
         let mut t = SleepTracker::default();
-        // 480 frames = 10 ms: nine blocks are 90 ms, the tenth is 100 ms.
-        assert!(!run(&mut t, SleepHint::ContinueIfNotQuiet, 9, true, true));
+        // 480 frames = 10 ms: 99 blocks are 990 ms, the 100th is a second.
+        assert!(!run(&mut t, SleepHint::ContinueIfNotQuiet, 99, true, true));
         assert!(run(&mut t, SleepHint::ContinueIfNotQuiet, 1, true, true));
         // A loud block (input or output) starts the count over.
         assert!(!run(&mut t, SleepHint::ContinueIfNotQuiet, 1, true, false));
-        assert!(!run(&mut t, SleepHint::ContinueIfNotQuiet, 9, true, true));
+        assert!(!run(&mut t, SleepHint::ContinueIfNotQuiet, 99, true, true));
         assert!(!run(&mut t, SleepHint::ContinueIfNotQuiet, 1, false, true));
-        assert!(!run(&mut t, SleepHint::ContinueIfNotQuiet, 9, true, true));
+        assert!(!run(&mut t, SleepHint::ContinueIfNotQuiet, 99, true, true));
         assert!(run(&mut t, SleepHint::ContinueIfNotQuiet, 1, true, true));
         // A wake does too.
         t.woke();
-        assert!(!run(&mut t, SleepHint::ContinueIfNotQuiet, 9, true, true));
+        assert!(!run(&mut t, SleepHint::ContinueIfNotQuiet, 99, true, true));
         assert!(run(&mut t, SleepHint::ContinueIfNotQuiet, 1, true, true));
     }
 
     #[test]
-    fn sleep_sleeps_once_awake_a_tenth_and_only_with_quiet_input() {
+    fn sleep_sleeps_once_awake_a_second_and_only_with_quiet_input() {
         let mut t = SleepTracker::default();
         assert!(
-            !run(&mut t, SleepHint::Sleep, 9, true, false),
-            "awake 90 ms"
+            !run(&mut t, SleepHint::Sleep, 99, true, false),
+            "awake 990 ms"
         );
         assert!(!run(&mut t, SleepHint::Sleep, 1, false, true), "loud input");
         assert!(run(&mut t, SleepHint::Sleep, 1, true, false));
-        // A wake gives it another tenth.
+        // A wake gives it another second.
         t.woke();
-        assert!(!run(&mut t, SleepHint::Sleep, 9, true, true));
+        assert!(!run(&mut t, SleepHint::Sleep, 99, true, true));
         assert!(run(&mut t, SleepHint::Sleep, 1, true, true));
     }
 
     /// A param event every block on a sleeping plugin: each wakes it, and
-    /// it sleeps again only a tenth later, so at most one stop and start
-    /// per tenth of a second, never one per block.
+    /// it sleeps again only a second later, so at most one stop and start
+    /// per second, never one per block.
     #[test]
-    fn a_wake_every_block_costs_one_stop_per_tenth() {
+    fn a_wake_every_block_costs_one_stop_per_second() {
         for hint in [
             SleepHint::Sleep,
             SleepHint::Tail(0),
@@ -282,8 +284,8 @@ mod tests {
             let mut t = SleepTracker::default();
             let mut asleep = false;
             let mut stops = 0;
-            // One second of 10 ms blocks.
-            for _ in 0..100 {
+            // Ten seconds of 10 ms blocks.
+            for _ in 0..1000 {
                 if asleep {
                     t.woke();
                     asleep = false;
@@ -293,7 +295,7 @@ mod tests {
                     stops += 1;
                 }
             }
-            assert!(stops <= 10, "{hint:?}: {stops} stops in a second");
+            assert!(stops <= 10, "{hint:?}: {stops} stops in ten seconds");
             assert!(stops >= 8, "{hint:?}: it does sleep ({stops})");
         }
     }
@@ -320,12 +322,12 @@ mod tests {
     #[test]
     fn a_tail_runs_out_from_the_last_loud_input_and_needs_quiet_output() {
         let mut t = SleepTracker::default();
-        run(&mut t, SleepHint::Tail(4800), 10, false, false);
-        // 4800 frames of quiet input: ten blocks.
-        assert!(!run(&mut t, SleepHint::Tail(4800), 9, true, true));
+        run(&mut t, SleepHint::Tail(96_000), 10, false, false);
+        // 96000 frames (two seconds) of quiet input: 200 blocks.
+        assert!(!run(&mut t, SleepHint::Tail(96_000), 199, true, true));
         // Output still ringing past the reported tail: not yet.
-        assert!(!run(&mut t, SleepHint::Tail(4800), 1, true, false));
-        assert!(run(&mut t, SleepHint::Tail(4800), 1, true, true));
+        assert!(!run(&mut t, SleepHint::Tail(96_000), 1, true, false));
+        assert!(run(&mut t, SleepHint::Tail(96_000), 1, true, true));
         // An infinite tail never sleeps.
         let mut t = SleepTracker::default();
         assert!(!run(
@@ -336,9 +338,9 @@ mod tests {
             true
         ));
         assert!(!run(&mut t, SleepHint::Tail(u32::MAX), 10, true, true));
-        // No tail: sleeps on the first quiet block once awake a tenth.
+        // No tail: sleeps on the first quiet block once awake a second.
         let mut t = SleepTracker::default();
-        assert!(!run(&mut t, SleepHint::Tail(0), 9, true, true));
+        assert!(!run(&mut t, SleepHint::Tail(0), 99, true, true));
         assert!(run(&mut t, SleepHint::Tail(0), 1, true, true));
     }
 

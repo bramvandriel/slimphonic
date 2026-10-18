@@ -79,12 +79,12 @@ fn effect_sleeps_within(effect: &mut Box<dyn Effect>, limit_s: f64) -> Option<f6
 fn bundled_effects_sleep_when_idle_unless_they_must_run() {
     // (dir, file, sleeps within this many seconds of silence)
     let cases = [
-        ("slimphonic_compressor", "compressor.clap", Some(5.0)),
-        ("slimphonic_gate", "gate.clap", Some(5.0)),
-        ("slimphonic_limiter", "limiter.clap", Some(5.0)),
-        ("slimphonic_parametric_eq", "parametric_eq.clap", Some(1.0)),
-        ("slimphonic_saturation", "saturation.clap", Some(1.0)),
-        ("slimphonic_portable_gain", "portable_gain.clap", Some(1.0)),
+        ("slimphonic_compressor", "compressor.clap", Some(6.0)),
+        ("slimphonic_gate", "gate.clap", Some(6.0)),
+        ("slimphonic_limiter", "limiter.clap", Some(6.0)),
+        ("slimphonic_parametric_eq", "parametric_eq.clap", Some(2.0)),
+        ("slimphonic_saturation", "saturation.clap", Some(2.0)),
+        ("slimphonic_portable_gain", "portable_gain.clap", Some(2.0)),
         // The default 2.5 s Decay: a 6.7 s tail.
         ("slimphonic_reverb", "reverb.clap", Some(8.0)),
         // 35 % feedback over 350 ms.

@@ -159,6 +159,13 @@ pub(super) struct FakeState {
     pub scribble_inputs: AtomicBool,
     /// What `getLatencySamples` answers.
     pub latency: AtomicU32,
+    /// What `getTailSamples` answers.
+    pub tail: AtomicU32,
+    /// A one-shot voice: each note-on, from its own frame, writes a ramp
+    /// from 1.0 down to 0 over `VOICE_FRAMES` to every output channel
+    /// (over anything else written there). Frames since the last note-on.
+    pub voice: AtomicBool,
+    voice_pos: Mutex<Option<u32>>,
     /// `restartComponent` flags the next `process` raises (once).
     pub restart_in_process: AtomicI32,
     /// What `IMidiMapping` maps on event bus 0: ((channel, controller),
@@ -917,6 +924,9 @@ unsafe extern "C" fn proc_process(this: *mut c_void, data: *mut ProcessData) -> 
         let block = read_block(&*data);
         state.blocks_seen.lock().unwrap().push(block);
     }
+    if state.voice.load(Ordering::Relaxed) {
+        play_voice(state, &*data);
+    }
     let changes = (*data).input_parameter_changes;
     if !changes.is_null() {
         let vtbl = &**(changes as *const *const IParameterChangesVtbl);
@@ -1062,8 +1072,45 @@ unsafe fn record_and_write_buses(state: &FakeState, d: &ProcessData) {
         }
     }
 }
-unsafe extern "C" fn proc_tail(_: *mut c_void) -> u32 {
-    0
+/// How long the fake's voice rings: 0.1 s at 48 kHz.
+pub(super) const VOICE_FRAMES: u32 = 4800;
+
+/// The voice (`FakeState::voice`): restarted by each note-on at its offset.
+unsafe fn play_voice(state: &FakeState, d: &ProcessData) {
+    let events = d.input_events;
+    let mut pos = state.voice_pos.lock().unwrap();
+    for frame in 0..d.num_samples.max(0) {
+        if !events.is_null() {
+            let vtbl = &**(events as *const *const IEventListVtbl);
+            for i in 0..(vtbl.get_event_count)(events) {
+                let mut event: Event = std::mem::zeroed();
+                if (vtbl.get_event)(events, i, &mut event) == K_RESULT_OK
+                    && event.event_type == K_NOTE_ON_EVENT
+                    && event.sample_offset == frame
+                {
+                    *pos = Some(0);
+                }
+            }
+        }
+        let value = match *pos {
+            Some(p) if p < VOICE_FRAMES => 1.0 - p as f32 / VOICE_FRAMES as f32,
+            _ => 0.0,
+        };
+        *pos = pos.map(|p| p.saturating_add(1));
+        for i in 0..d.num_outputs.max(0) as usize {
+            let bus = &mut *d.outputs.add(i);
+            for c in 0..bus.num_channels.max(0) as usize {
+                *(*bus.channel_buffers32.add(c)).add(frame as usize) = value;
+            }
+            bus.silence_flags = 0;
+        }
+    }
+}
+unsafe extern "C" fn proc_tail(this: *mut c_void) -> u32 {
+    obj(this, PROCESSOR_OFFSET)
+        .state
+        .tail
+        .load(Ordering::SeqCst)
 }
 static PROCESSOR_VTBL: IAudioProcessorVtbl = IAudioProcessorVtbl {
     query_interface: proc_qi,

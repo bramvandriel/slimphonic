@@ -79,6 +79,10 @@ pub(crate) struct Vst3Core {
     process_mode: std::sync::atomic::AtomicI32,
     /// `restartComponent`'s handshake with the audio half (`restart.rs`).
     pub(super) restart: Vst3RestartHandshake,
+    /// `getTailSamples` as the last (re)activation read it, for the sleep
+    /// rules (`sleep.rs`). Written on the main thread, read by the audio
+    /// half.
+    tail_samples: AtomicU32,
     /// A new `IMidiMapping` table (`kMidiCCAssignmentChanged`) on its way
     /// to the instrument's audio half, which retires the one it replaces;
     /// the main thread frees that at its next offer (or the core's drop).
@@ -131,6 +135,7 @@ impl Vst3Core {
             max_block,
             process_mode: std::sync::atomic::AtomicI32::new(PROCESS_MODE_REALTIME),
             restart: Default::default(),
+            tail_samples: AtomicU32::new(0),
             midi_map: rt_handoff::Mailbox::new(),
             lifecycle: crate::plugin_lifecycle::PluginLifecycle::running(),
             param_delivery: Default::default(),
@@ -174,6 +179,11 @@ impl Vst3Core {
                 None
             }
         }
+    }
+
+    /// What `getTailSamples` answered at the last (re)activation.
+    pub(super) fn tail_samples(&self) -> u32 {
+        self.tail_samples.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The mode the plugin is set up for.
@@ -280,6 +290,11 @@ impl Vst3Core {
     /// (`ProcessorOutput::collect`): JUCE reports its parameters' values in
     /// its first block.
     pub(super) fn warm_up(&self, sample_rate: u32, max_block: usize) {
+        // Every (re)activation passes here, on the main thread, the plugin
+        // set up and active: the moment its tail is known.
+        let tail = unsafe { ((*self.processor_vtbl).get_tail_samples)(self.processor_obj) };
+        self.tail_samples
+            .store(tail, std::sync::atomic::Ordering::Relaxed);
         let mut buses = BusBuffers::new(&self.plan(), max_block);
         buses.begin_block(max_block);
         let mut ctx = ProcessContext {

@@ -99,6 +99,8 @@ pub struct Vst3Instrument {
     /// Notes and MIDI points dropped for want of room (the queues' fixed
     /// capacity), since load.
     dropped_events: u64,
+    /// Whether the plugin sleeps, and what wakes it (`sleep.rs`).
+    sleep: sleep::AudioSleep,
 }
 
 unsafe impl Send for Vst3Instrument {}
@@ -142,6 +144,7 @@ impl Vst3Instrument {
             pending_midi: Vec::with_capacity(MIDI_POINT_CAPACITY),
             midi_map,
             dropped_events: 0,
+            sleep: Default::default(),
         }
     }
 
@@ -188,6 +191,7 @@ impl Vst3Instrument {
     fn may_call_plugin(&mut self) -> bool {
         let buses = &mut self.buses;
         let has_event_in = &mut self.has_event_in;
+        let sleep = &mut self.sleep;
         let core = &self.core;
         core.restart.audio_gate(
             || core.stop_processing_here(),
@@ -196,8 +200,22 @@ impl Vst3Instrument {
                     std::mem::swap(buses, new);
                 }
                 *has_event_in = handoff.has_input;
+                // The restart read the tail again; the count starts over.
+                sleep.clear(core.processor_out.readouts());
             },
         ) && core.may_call_plugin()
+    }
+
+    /// Whether the plugin sleeps now.
+    #[cfg(test)]
+    pub(super) fn is_asleep_for_test(&self) -> bool {
+        self.sleep.is_asleep()
+    }
+
+    /// Never lets the plugin sleep: a reference render for the tests.
+    #[cfg(test)]
+    pub(super) fn forbid_sleep_for_test(&mut self) {
+        self.sleep.never = true;
     }
 
     fn queue_note(&mut self, note: QueuedNote) {
@@ -266,7 +284,9 @@ impl Instrument for Vst3Instrument {
 
     fn reactivate(&mut self, sample_rate: u32) -> bool {
         self.sample_rate = sample_rate as f64;
-        self.core.reactivate(sample_rate, self.max_block)
+        let started = self.core.reactivate(sample_rate, self.max_block);
+        self.sleep.clear(self.core.processor_out.readouts());
+        started
     }
 
     fn note_on(&mut self, pitch: u8, velocity: u8) {
@@ -314,7 +334,7 @@ impl Instrument for Vst3Instrument {
         &mut self,
         output: &mut [f32],
         out_channels: usize,
-        _sample_rate: u32,
+        sample_rate: u32,
         gain_l: f32,
         gain_r: f32,
         transport: &TransportInfo,
@@ -329,6 +349,7 @@ impl Instrument for Vst3Instrument {
             self.core.param_delivery.acknowledge(delivery_request);
             self.pending_notes.clear();
             self.pending_midi.clear();
+            self.sleep.clear(self.core.processor_out.readouts());
             return;
         }
         let frame_count = (output.len() / out_channels).min(self.max_block);
@@ -336,6 +357,12 @@ impl Instrument for Vst3Instrument {
             return;
         }
         let last_frame = frame_count as u32 - 1;
+        let transport_changed = self
+            .sleep
+            .transport_changed(Some(crate::plugin_sleep::TransportKey::of(transport)));
+        // Notes and MIDI are the instrument's input: a block with none is a
+        // quiet one for the sleep rules.
+        let input_quiet = self.pending_notes.is_empty() && self.pending_midi.is_empty();
 
         // A table the main thread re-read; the replaced one goes back to
         // it to be freed.
@@ -361,6 +388,17 @@ impl Instrument for Vst3Instrument {
                 }
             },
         );
+        if self.sleep.is_asleep() {
+            // Asleep, it wakes for a note or MIDI point, a param change (the
+            // queues just filled) or a transport change; else it adds
+            // nothing.
+            if input_quiet && !transport_changed && self.lists.input.queues.is_empty() {
+                // Nothing was pending, so everything requested is delivered.
+                self.core.param_delivery.acknowledge(delivery_request);
+                return;
+            }
+            self.sleep.wake(self.core.processor_out.readouts());
+        }
 
         // Time-ordered, offsets clamped into this block; `seq` keeps the
         // order total so `sort_unstable` (no allocation) is safe.
@@ -404,6 +442,26 @@ impl Instrument for Vst3Instrument {
         self.core.param_delivery.acknowledge(delivery_request);
 
         self.buses.finish_block(frame_count);
+        let hint = sleep::sleep_hint(
+            self.core.tail_samples(),
+            false,
+            !self.held_notes.is_empty(),
+            self.buses.plan().event_out > 0,
+        );
+        let buses = &self.buses;
+        self.sleep.after_block(
+            self.core.processor_out.readouts(),
+            hint,
+            frame_count,
+            sample_rate,
+            || input_quiet,
+            || {
+                let (out_l, out_r) = buses.main_out();
+                crate::plugin_sleep::is_quiet(&out_l[..frame_count])
+                    && crate::plugin_sleep::is_quiet(&out_r[..frame_count])
+            },
+        );
+
         let (out_l, out_r) = self.buses.main_out();
         for frame in 0..frame_count {
             let base = frame * out_channels;

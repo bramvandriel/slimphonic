@@ -36,13 +36,15 @@ shared run loop and fd waker are described with CLAP in
 | `vst3_host/restart.rs` | `restartComponent`, every flag, on the shared suspend handshake (`Vst3RestartHandoff`, `CycleResult`). |
 | `vst3_host/restart_tests.rs` | Test-only: `restartComponent` against the fake plugin, with no stream and through the engine; live against Surge XT. |
 | `vst3_host/scan.rs` | Bundle search paths (`scan_roots`), the scan, `Vst3PluginInfo` and the instrument rule (`is_instrument_class`). |
+| `vst3_host/sleep.rs` | Letting a VST3 plugin sleep: the hint from `getTailSamples` (`sleep_hint`) and the audio half's `AudioSleep` over `plugin_sleep::SleepTracker`. |
+| `vst3_host/sleep_tests.rs` | Test-only: when a VST3 plugin sleeps and what wakes it, against the fake plugin's voice and tail. |
 | `vst3_host/transport_tests.rs` | Test-only: the `ProcessContext` every block carries, and the zero-sample flush for a plugin that is not processed. |
 | `crates/vst3_abi/` | The hand-transcribed VST3 COM/vtable ABI the host needs: interfaces, `TUid`, `TResult`, with layout tests. |
 
 - **VST3** (`vst3_host.rs`, split into `vst3_host/`: `scan`, `load`,
   `plugin_core`, `process_objects`, `host_objects`, `gui`, `effect`,
   `instrument`, `bus_layout`, `restart`, `midi_map`, `param_info`, `key_map`, `module`,
-  `module_info`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses and latency, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, value text both ways, and an editor view (`IPlugView` with content-scale support, resizable or not, size constraints, a `resizeView` from inside `onSize`, keys consumed or not), loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
+  `module_info`, `sleep`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses, latency and tail, a one-shot voice played from each note-on's frame, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, value text both ways, and an editor view (`IPlugView` with content-scale support, resizable or not, size constraints, a `resizeView` from inside `onSize`, keys consumed or not), loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
   wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
   with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
   trait line above it, the param delivery (`param_mirror.rs`) and the
@@ -181,6 +183,19 @@ shared run loop and fd waker are described with CLAP in
   setDirty(true)` bumps the same dirty epoch as CLAP's `mark_dirty`.
   No channel pressure yet (nothing produces it) — see that file's own
   top-of-file doc comment for the full, current scope list.
+
+- **Sleep** (`sleep.rs`; the shared rules and the whole story in
+  `docs/plugin-hosting.md`, "Sleeping plugins"): the audio half stops
+  calling `process` once the hint and the measured quiet allow it, and
+  calls it again on a note or CC point, a param change, input or sidechain
+  above `QUIET_PEAK`, or a transport change. The hint comes from
+  `getTailSamples`, read in `Vst3Core::warm_up` (so at load, reactivation
+  and every restart cycle): `kInfiniteTail` never sleeps, an effect's finite
+  tail is a `Tail`, and `kNoTail` and every instrument wait for
+  `QUIET_SECONDS` of quiet input and output; a held note or a declared event
+  output never sleeps. Sleeping never calls `setProcessing(false)` (JUCE
+  resets there), so the lifecycle gate doesn't see it; the output silence
+  flags stay unread (JUCE never sets them).
 
 ## 12. Hand-rolling a COM/vtable ABI (VST3) — from `src/vst3_host.rs`
 

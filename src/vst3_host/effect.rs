@@ -56,6 +56,11 @@ pub struct Vst3Effect {
     /// This block's transport (`set_transport`); sent with every block,
     /// stopped or not.
     ctx: ProcessContext,
+    /// The transport facts whose change wakes a sleeping plugin, from the
+    /// last `set_transport`.
+    transport: Option<crate::plugin_sleep::TransportKey>,
+    /// Whether the plugin sleeps, and what wakes it (`sleep.rs`).
+    sleep: sleep::AudioSleep,
 }
 
 // `ParamChangesObj` holds raw vtable pointers; it is only touched by
@@ -92,6 +97,8 @@ impl Vst3Effect {
                 sample_rate: sample_rate as f64,
                 ..Default::default()
             },
+            transport: None,
+            sleep: Default::default(),
         }
     }
 
@@ -128,6 +135,7 @@ impl Vst3Effect {
     /// every path into the plugin.
     fn may_call_plugin(&mut self) -> bool {
         let buses = &mut self.buses;
+        let sleep = &mut self.sleep;
         let core = &self.core;
         core.restart.audio_gate(
             || core.stop_processing_here(),
@@ -135,8 +143,16 @@ impl Vst3Effect {
                 if let Some(new) = handoff.buses.as_mut() {
                     std::mem::swap(buses, new);
                 }
+                // The restart read the tail again; the count starts over.
+                sleep.clear(core.processor_out.readouts());
             },
         ) && core.may_call_plugin()
+    }
+
+    /// Whether the plugin sleeps now.
+    #[cfg(test)]
+    pub(super) fn is_asleep_for_test(&self) -> bool {
+        self.sleep.is_asleep()
     }
 
     /// Whether the plugin has a sidechain input the slot's source feeds.
@@ -168,11 +184,14 @@ impl Effect for Vst3Effect {
 
     fn reactivate(&mut self, sample_rate: u32) -> bool {
         self.sample_rate = sample_rate as f64;
-        self.core.reactivate(sample_rate, self.max_block)
+        let started = self.core.reactivate(sample_rate, self.max_block);
+        self.sleep.clear(self.core.processor_out.readouts());
+        started
     }
 
     fn set_transport(&mut self, transport: &TransportInfo, playhead_samples: u64) {
         self.ctx = process_context(transport, playhead_samples, self.sample_rate);
+        self.transport = Some(crate::plugin_sleep::TransportKey::of(transport));
     }
 
     fn deliver_pending_params(&mut self) {
@@ -196,7 +215,7 @@ impl Effect for Vst3Effect {
         buffer: &mut [f32],
         sidechain: Option<&[f32]>,
         channels: usize,
-        _sample_rate: u32,
+        sample_rate: u32,
     ) {
         if channels == 0 {
             return;
@@ -206,16 +225,15 @@ impl Effect for Vst3Effect {
         let delivery_request = self.core.param_delivery.requested();
         if !self.may_call_plugin() {
             self.core.param_delivery.acknowledge(delivery_request);
+            self.sleep.clear(self.core.processor_out.readouts());
             return;
         }
         let frame_count = (buffer.len() / channels).min(self.max_block);
         if frame_count == 0 {
             return;
         }
-
-        self.buses.begin_block(frame_count);
-        self.buses.feed_main(buffer, channels, frame_count);
-        self.buses.feed_sidechain(sidechain, channels, frame_count);
+        let samples = frame_count * channels;
+        let transport_changed = self.sleep.transport_changed(self.transport);
 
         // Block-granular parameter diffing (see the module doc).
         push_param_changes(
@@ -224,6 +242,25 @@ impl Effect for Vst3Effect {
             &self.params,
             &mut self.in_flight,
         );
+        if self.sleep.is_asleep() {
+            // Asleep, it wakes for input above the quiet line, a param
+            // change (the queues just filled) or a transport change; else
+            // it outputs silence, as it would for its quiet input.
+            let woken = transport_changed
+                || !self.lists.input.queues.is_empty()
+                || !effect_input_quiet(&buffer[..samples], sidechain);
+            if !woken {
+                buffer[..samples].fill(0.0);
+                // Nothing was pending, so everything requested is delivered.
+                self.core.param_delivery.acknowledge(delivery_request);
+                return;
+            }
+            self.sleep.wake(self.core.processor_out.readouts());
+        }
+
+        self.buses.begin_block(frame_count);
+        self.buses.feed_main(buffer, channels, frame_count);
+        self.buses.feed_sidechain(sidechain, channels, frame_count);
 
         self.ctx.sample_rate = self.sample_rate;
 
@@ -251,6 +288,27 @@ impl Effect for Vst3Effect {
         self.core.param_delivery.acknowledge(delivery_request);
 
         self.buses.finish_block(frame_count);
+        // `buffer` still holds the input here; the output goes in below.
+        let hint = sleep::sleep_hint(
+            self.core.tail_samples(),
+            true,
+            false,
+            self.buses.plan().event_out > 0,
+        );
+        let buses = &self.buses;
+        self.sleep.after_block(
+            self.core.processor_out.readouts(),
+            hint,
+            frame_count,
+            sample_rate,
+            || effect_input_quiet(&buffer[..samples], sidechain),
+            || {
+                let (out_l, out_r) = buses.main_out();
+                crate::plugin_sleep::is_quiet(&out_l[..frame_count])
+                    && crate::plugin_sleep::is_quiet(&out_r[..frame_count])
+            },
+        );
+
         let (out_l, out_r) = self.buses.main_out();
         for frame in 0..frame_count {
             let base = frame * channels;
@@ -260,4 +318,10 @@ impl Effect for Vst3Effect {
             }
         }
     }
+}
+
+/// An effect's input for the sleep rules: the main input and the
+/// sidechain both quiet.
+fn effect_input_quiet(input: &[f32], sidechain: Option<&[f32]>) -> bool {
+    crate::plugin_sleep::is_quiet(input) && sidechain.is_none_or(crate::plugin_sleep::is_quiet)
 }

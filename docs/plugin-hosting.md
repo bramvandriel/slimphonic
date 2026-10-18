@@ -155,13 +155,13 @@ samples); the rule is in `plugins/CLAUDE.md`.
 ## Sleeping plugins
 
 A plugin that says it needn't be processed is left asleep until
-something new arrives for it (Bram, 2026-10-17; CLAP only so far, VST3's
-silence flags are unused). `plugin_sleep.rs` holds the format-neutral
+something new arrives for it (Bram, 2026-10-17; VST3 too since
+2026-10-18). `plugin_sleep.rs` holds the format-neutral
 rules (`SleepTracker`, pure, tested on its own): `Continue` never sleeps;
 `Sleep` sleeps once the block's input is quiet (an effect's audio, an
 instrument's notes and MIDI); `ContinueIfNotQuiet` once input and output
 were quiet, a peak at or under `QUIET_PEAK` (-120 dBFS), for
-`QUIET_SECONDS` (0.1 s) in a row; `Tail(n)` once the input has been quiet
+`QUIET_SECONDS` (1.0 s, for every format) in a row; `Tail(n)` once the input has been quiet
 for `n` frames and the output is quiet this block (an infinite tail
 never; `TAIL` from a plugin without `clap.tail` counts as
 `ContinueIfNotQuiet`). Whatever the hint, a plugin stays awake
@@ -186,6 +186,24 @@ is stale). `steady_time` counts on through a sleep, not through a mute or
 a dry bypass (the plugin isn't called then), so a plugin catching up on a
 sleep from it (`SleepGap`) doesn't catch up on those. CLAP's side: `clap_host/
 sleep.rs`, in `src/clap_host/CLAUDE.md`.
+
+VST3 (`vst3_host/sleep.rs`) has no process status, so the hint comes from
+`IAudioProcessor::getTailSamples`, read on the main thread at every
+(re)activation and restart cycle (`Vst3Core::tail_samples`):
+`kInfiniteTail` is `Continue`; an effect's finite tail n > 0 is `Tail(n)`;
+`kNoTail`, and every instrument whatever its tail, `ContinueIfNotQuiet`.
+JUCE answers `kNoTail` for its default tail of 0 seconds, synths with a
+release included, and never sets output silence flags, so the measured
+quiet decides; the output `silenceFlags` stay unread. A held note and a
+declared event output bus (its events would stop too; the host keeps event
+outputs off today) keep it `Continue`. Sleeping is only skipping
+`process`: never `setProcessing(false)`, which JUCE answers with a
+`reset()`, so the lifecycle's `asleep` flag is CLAP's alone and the audio
+half keeps its own. It wakes for a note or a CC/pitch-bend point, a param
+change, an effect's input or sidechain above `QUIET_PEAK`, and a transport
+change (play, record, tempo, meter); VST3 has no `request_process` or
+flush request. Asleep, an effect outputs silence and an instrument adds
+nothing; a zero-sample param flush (bypass, save) still reaches it.
 
 ## Parameter sync: plugin-side changes
 

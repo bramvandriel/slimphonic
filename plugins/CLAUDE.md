@@ -117,8 +117,8 @@ Luthier's residual table). What each returns, and why:
   resets its gain at once, as a `reset` does; the makeup carries over it,
   so it stands where it was after a sleep too.) After a sleep the Saturation's
   Auto-Gain and the Drum Kit's Glue envelope stand where the silence
-  would have taken them. The host keeps every plugin awake a tenth of a
-  second after any wake, which settles the short knob glides (5-15 ms).
+  would have taken them. The host keeps every plugin awake a second
+  after any wake, which settles the short knob glides (5-15 ms).
 - **Wummsgeber, Recorder, Transient Shaper: `CONTINUE`** always: the
   Wummsgeber's cycle runs (and draws) on with or without input, the
   Recorder records silence too, and the Transient Shaper's level
