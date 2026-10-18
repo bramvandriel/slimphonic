@@ -35,11 +35,12 @@ impl TpdfDither {
         }
     }
 
-    /// One sample of TPDF noise scaled to a `bits`-deep signed PCM LSB;
-    /// the sum of two uniforms is what makes it triangular.
+    /// One sample of TPDF noise for a `bits`-deep signed PCM signal: the sum
+    /// of two uniforms, triangular over +-1 LSB, the width that makes the
+    /// quantisation error independent of the signal.
     pub fn sample(&mut self, bits: u32) -> f32 {
         let lsb = 2f32.powi(-(bits as i32 - 1));
-        (self.rng.next_uniform() + self.rng.next_uniform()) * lsb * 0.5
+        (self.rng.next_uniform() + self.rng.next_uniform()) * lsb
     }
 }
 
@@ -79,9 +80,7 @@ impl NoiseShapedQuantiser {
             .map(|(e, c)| e * c)
             .sum();
         let wanted = x as f64 * scale - feedback;
-        // `sample` is +-0.5 LSB of full scale 1.0; a proper TPDF that
-        // decorrelates the quantisation error is +-1 LSB.
-        let dither = self.tpdf.sample(bits) as f64 * scale * 2.0;
+        let dither = self.tpdf.sample(bits) as f64 * scale;
         let q = (wanted + dither).round().clamp(-scale, scale - 1.0);
         // Past full scale the error would grow without bound.
         let error = (q - wanted).clamp(-2.0, 2.0);
@@ -96,7 +95,7 @@ impl TpdfDither {
     /// plain TPDF dither, for depths where shaping isn't worth it.
     pub fn quantise(&mut self, x: f32, bits: u32) -> i32 {
         let scale = 2f64.powi(bits as i32 - 1);
-        let dither = self.sample(bits) as f64 * scale * 2.0;
+        let dither = self.sample(bits) as f64 * scale;
         (x as f64 * scale + dither)
             .round()
             .clamp(-scale, scale - 1.0) as i32
@@ -118,6 +117,22 @@ mod tests {
                 "dither sample {s} exceeded one LSB ({lsb}) at 16-bit"
             );
         }
+    }
+
+    #[test]
+    fn dither_noise_is_triangular_over_plus_minus_one_lsb() {
+        let mut d = TpdfDither::new(3);
+        let lsb = 2f32.powi(-(16 - 1));
+        let n = 100_000;
+        let samples: Vec<f32> = (0..n).map(|_| d.sample(16) / lsb).collect();
+        let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+        let rms = (samples.iter().map(|s| s * s).sum::<f32>() / n as f32).sqrt();
+        // A triangle over +-1 LSB has an rms of 1/sqrt(6) LSB.
+        assert!(
+            peak > 0.9,
+            "peak {peak} LSB: the noise must reach out to +-1 LSB"
+        );
+        assert!((rms - 1.0 / 6f32.sqrt()).abs() < 0.01, "rms {rms} LSB");
     }
 
     #[test]

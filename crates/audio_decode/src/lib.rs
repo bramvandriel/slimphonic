@@ -48,6 +48,10 @@ pub struct AudioFileDecoder {
     /// AIFF/MP4 do; a plain MP3/OGG stream usually doesn't) -- lets a
     /// caller get a file's duration without decoding it at all.
     frame_count: Option<u64>,
+    /// Frames handed out so far: decoding stops at `frame_count`, since a
+    /// Vorbis stream's last packet decodes whole, past the length its
+    /// final granule position declares (a 635-frame tail on a loop).
+    frames_out: u64,
     /// Non-finite samples replaced with silence so far.
     non_finite_samples: u64,
 }
@@ -100,6 +104,7 @@ impl AudioFileDecoder {
             channels: None,
             header_channels,
             frame_count,
+            frames_out: 0,
             non_finite_samples: 0,
         })
     }
@@ -134,6 +139,9 @@ impl AudioFileDecoder {
         visit: impl FnOnce(Packet<'_>) -> R,
     ) -> Result<Option<R>, String> {
         loop {
+            if self.frame_count.is_some_and(|n| self.frames_out >= n) {
+                return Ok(None);
+            }
             let packet = match self.format.next_packet() {
                 Ok(p) => p,
                 // A truncated trailing packet and a clean end of stream
@@ -157,9 +165,15 @@ impl AudioFileDecoder {
             let mut sample_buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
             sample_buf.copy_interleaved_ref(decoded);
             self.non_finite_samples += zero_non_finite(sample_buf.samples_mut());
+            let channels = spec.channels.count().max(1);
+            let mut frames = sample_buf.samples().len() / channels;
+            if let Some(n) = self.frame_count {
+                frames = frames.min(n.saturating_sub(self.frames_out) as usize);
+            }
+            self.frames_out += frames as u64;
             return Ok(Some(visit(Packet {
-                samples: sample_buf.samples(),
-                channels: spec.channels.count().max(1),
+                samples: &sample_buf.samples()[..frames * channels],
+                channels,
                 sample_rate: spec.rate,
             })));
         }

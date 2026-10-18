@@ -934,9 +934,10 @@ Letters are chronological. **Done** (`plans/done/`):
   in `RenderMode`), from the same pass as the master; a stem is trimmed by
   the Master path latency only, the tail ends when the master and every
   stem are quiet, stems are never normalised. They sum to the master before
-  the Master pan's -3 dB centre law. Open: an Ogg re-import keeps Vorbis's
-  last block (about 13 ms past the container's length); a 32-bit float WAV
-  carries no INFO tags; Wrap tail (E8) and Export MIDI (E9) are later asks.
+  the Master pan's -3 dB centre law. `audio_decode` stops at the
+  container's frame count, so an Ogg loop re-imports at its exact length
+  (Vorbis's last packet decodes whole, past the final granule position).
+  Open: a 32-bit float WAV carries no INFO tags; Wrap tail (E8) and Export MIDI (E9) are later asks.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

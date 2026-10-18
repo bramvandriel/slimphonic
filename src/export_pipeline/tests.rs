@@ -161,17 +161,15 @@ fn every_format_at_every_rate_decodes_back_at_the_exact_length_and_level() {
             if format.encoding() == Some(Encoding::OggQ8)
                 || format.encoding() == Some(Encoding::OggQ5)
             {
-                // symphonia hands back Vorbis's last block whole; the file's
-                // own length (final granule position) is the exact one.
+                // The file's own length (final granule position) is exact,
+                // and the import stops there too.
                 assert_eq!(
                     ogg_length(&file.path),
                     expected as u64,
                     "{format:?} at {rate}"
                 );
-                assert!(samples.len() / 2 >= expected, "{format:?} at {rate}");
-            } else {
-                assert_eq!(samples.len() / 2, expected, "{format:?} at {rate}: frames");
             }
+            assert_eq!(samples.len() / 2, expected, "{format:?} at {rate}: frames");
             assert_eq!(
                 lag_against_sine(&samples, out_rate),
                 0,
