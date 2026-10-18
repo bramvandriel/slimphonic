@@ -125,8 +125,10 @@ Letters are chronological. **Done** (`plans/done/`):
   listing only the tracks routed into that track at any gain (the Mixer's
   "Sidechain to this track" is a gain-0 route); a source whose cable is
   removed stays selected, marked "(not routed)". A VST3 effect's aux
-  input takes it too since 2026-10-13 (`bus_layout.rs`). Deferred:
-  Master-chain sidechain (no dropdown on Master).
+  input takes it too since 2026-10-13 (`bus_layout.rs`). A Master-chain
+  effect gets the dropdown too, listing the tracks routed to Master; the
+  Mixer's Master connector has the same right-click "Route/Sidechain to
+  Master" menu as a track's.
 - **Q. Wummsgeber** — single band, Sync and Audio trigger. The shape is
   a free-drawn level curve (2-16 points), stored as plain params ("Shape
   Points" plus a Time/Level/Tension triple per slot) and edited on the

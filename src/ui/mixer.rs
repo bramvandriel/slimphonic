@@ -20,6 +20,9 @@ pub(crate) const ENDPOINT_PROBE_ID: &str = "mixer_endpoint_probe";
 /// for the row-alignment tests.
 #[cfg(test)]
 pub(crate) const ROWS_PROBE_ID: &str = "mixer_rows_probe";
+/// Where the last frame drew Master's connector, for tests.
+#[cfg(test)]
+pub(crate) const MASTER_ENDPOINT_PROBE_ID: &str = "mixer_master_endpoint_probe";
 use super::widgets::{paint_filled_curve, vu_knob_ui, KnobSize};
 
 /// VU fill color + clip flag + raw fraction for one channel's held
@@ -584,6 +587,13 @@ impl SlimphonicApp {
         #[cfg(test)]
         ctx.data_mut(|d| {
             d.insert_temp(
+                egui::Id::new(MASTER_ENDPOINT_PROBE_ID),
+                frame.master_endpoint_pos,
+            )
+        });
+        #[cfg(test)]
+        ctx.data_mut(|d| {
+            d.insert_temp(
                 egui::Id::new(ENDPOINT_PROBE_ID),
                 frame.track_endpoint_positions.clone(),
             )
@@ -733,6 +743,18 @@ impl SlimphonicApp {
             let endpoint_rect = endpoint_response.rect;
             frame.master_endpoint_pos = Some(endpoint_rect.center());
             master_endpoint_rect = endpoint_rect;
+            if edge_idx.is_none()
+                && connector_route_menu(
+                    ui,
+                    frame,
+                    endpoint_rect,
+                    egui::Id::new("master_endpoint_ctx"),
+                    RouteTarget::Master,
+                    "Master",
+                )
+            {
+                frame.select_master = true;
+            }
             if editable {
                 frame.new_edge_gains.push((
                     frame.selected_source_id.unwrap(),
@@ -1061,35 +1083,50 @@ fn draw_mixer_row(
         frame.click_track_idx = Some(i);
     }
 
-    // Right-click an empty connector on another
-    // track: "Route" (full gain) or "Sidechain"
-    // (zero gain) without dragging. Never from Master.
-    if !already_selected && matches!(visual, EndpointVisual::EmptyCircle) {
-        if let Some(source_id) = frame.selected_source_id {
-            let ctx_response = ui.interact(
-                endpoint_rect,
-                egui::Id::new(("mixer_endpoint_ctx", i)),
-                egui::Sense::click(),
-            );
-            // Added last, this catches the
-            // connector's left click too: it
-            // selects the track, as the row does.
-            if ctx_response.clicked() {
-                frame.click_track_idx = Some(i);
-            }
-            ctx_response.context_menu(|ui| {
-                if ui.button("Route to this track").clicked() {
-                    frame.new_connection = Some((source_id, RouteTarget::Track(track.id), 100.0));
-                    ui.close_menu();
-                }
-                if ui.button("Sidechain to this track").clicked() {
-                    frame.new_connection = Some((source_id, RouteTarget::Track(track.id), 0.0));
-                    ui.close_menu();
-                }
-            });
-        }
+    // Right-click an empty connector on another track.
+    if !already_selected
+        && matches!(visual, EndpointVisual::EmptyCircle)
+        && connector_route_menu(
+            ui,
+            frame,
+            endpoint_rect,
+            egui::Id::new(("mixer_endpoint_ctx", i)),
+            RouteTarget::Track(track.id),
+            "this track",
+        )
+    {
+        frame.click_track_idx = Some(i);
     }
     row_rect
+}
+
+/// The right-click menu of an empty connector while another track is
+/// selected: "Route to <label>" (full gain) or "Sidechain to <label>" (zero
+/// gain) without dragging. Returns whether the connector was left-clicked
+/// (registered last so it wins the click; the caller selects its row).
+fn connector_route_menu(
+    ui: &mut egui::Ui,
+    frame: &mut MixerFrame,
+    endpoint_rect: egui::Rect,
+    id: egui::Id,
+    target: RouteTarget,
+    label: &str,
+) -> bool {
+    let Some(source_id) = frame.selected_source_id else {
+        return false;
+    };
+    let response = ui.interact(endpoint_rect, id, egui::Sense::click());
+    response.context_menu(|ui| {
+        if ui.button(format!("Route to {label}")).clicked() {
+            frame.new_connection = Some((source_id, target, 100.0));
+            ui.close_menu();
+        }
+        if ui.button(format!("Sidechain to {label}")).clicked() {
+            frame.new_connection = Some((source_id, target, 0.0));
+            ui.close_menu();
+        }
+    });
+    response.clicked()
 }
 
 /// The Master strip's meter state, kept across frames.
@@ -1356,6 +1393,129 @@ mod endpoint_click_tests {
             .find(|e| e.target == RouteTarget::Track(b_id))
             .expect("the edge survives");
         assert_eq!(edge.gain, 50.0, "a click edits nothing");
+    }
+
+    fn master_connector(ctx: &egui::Context) -> egui::Pos2 {
+        ctx.data(|d| d.get_temp::<Option<egui::Pos2>>(egui::Id::new(MASTER_ENDPOINT_PROBE_ID)))
+            .flatten()
+            .expect("Master's connector was drawn")
+    }
+
+    fn press(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2, secondary: bool) {
+        let button = if secondary {
+            egui::PointerButton::Secondary
+        } else {
+            egui::PointerButton::Primary
+        };
+        let event = |pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos), event(true)]);
+        frame(app, ctx, vec![event(false)]);
+        frame(app, ctx, Vec::new());
+        frame(app, ctx, Vec::new());
+    }
+
+    /// Opens the menu on `pos` and clicks its `n`th entry (0 = Route,
+    /// 1 = Sidechain); the popup opens at the pointer.
+    fn pick_entry(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2, n: usize) {
+        press(app, ctx, pos, true);
+        let at = pos + egui::vec2(20.0, 14.0 + 24.0 * n as f32);
+        press(app, ctx, at, false);
+    }
+
+    /// A rig: track `a` selected and not routed to Master.
+    fn master_menu_rig() -> (egui::Context, SlimphonicApp, usize) {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let a = app.add_track(InstrumentKind::Bus);
+        app.add_track(InstrumentKind::Bus);
+        app.tracks[a].route_targets.clear();
+        app.select_track(a);
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, Vec::new());
+        (ctx, app, a)
+    }
+
+    fn master_edge(app: &SlimphonicApp, idx: usize) -> Option<f32> {
+        app.tracks[idx]
+            .route_targets
+            .iter()
+            .find(|e| e.target == RouteTarget::Master)
+            .map(|e| e.gain)
+    }
+
+    /// Right-clicking Master's empty connector with another track
+    /// selected offers the track menu: Route is a 100 % edge, Sidechain a
+    /// 0 % one.
+    #[test]
+    fn the_master_connector_menu_routes_and_sidechains() {
+        let (ctx, mut app, a) = master_menu_rig();
+        let pos = master_connector(&ctx);
+        pick_entry(&mut app, &ctx, pos, 0);
+        assert_eq!(master_edge(&app, a), Some(100.0));
+
+        let (ctx, mut app, a) = master_menu_rig();
+        let pos = master_connector(&ctx);
+        pick_entry(&mut app, &ctx, pos, 1);
+        assert_eq!(master_edge(&app, a), Some(0.0));
+    }
+
+    /// No menu once Master is connected (its connector is a gain knob) or
+    /// when Master itself is selected; a plain click selects Master.
+    #[test]
+    fn the_master_connector_menu_is_absent_when_connected_or_master_selected() {
+        let (ctx, mut app, a) = master_menu_rig();
+        app.tracks[a].route_targets.push(RouteEdge {
+            target: RouteTarget::Master,
+            gain: 50.0,
+        });
+        frame(&mut app, &ctx, Vec::new());
+        let pos = master_connector(&ctx);
+        pick_entry(&mut app, &ctx, pos, 1);
+        // A right-click on a connected knob unplugs it (existing
+        // behaviour); the menu's entries must not have added an edge.
+        assert_eq!(master_edge(&app, a), None, "connected: no menu entry ran");
+
+        let (ctx, mut app, a) = master_menu_rig();
+        let pos = master_connector(&ctx);
+        press(&mut app, &ctx, pos, false);
+        assert_eq!(app.selection, crate::Selection::Master);
+        app.tracks[a].route_targets.clear();
+        let pos = master_connector(&ctx);
+        pick_entry(&mut app, &ctx, pos, 0);
+        assert_eq!(master_edge(&app, a), None, "Master selected: no menu");
+    }
+
+    /// The track connector's menu is the same shared code.
+    #[test]
+    fn a_track_connector_menu_still_routes_and_sidechains() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let a = app.add_track(InstrumentKind::Bus);
+        let b = app.add_track(InstrumentKind::Bus);
+        let b_id = app.tracks[b].id;
+        app.select_track(a);
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, Vec::new());
+        let pos = ctx
+            .data(|d| {
+                d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                    ENDPOINT_PROBE_ID,
+                ))
+            })
+            .and_then(|m| m.get(&b_id).copied())
+            .expect("the endpoint was drawn");
+        pick_entry(&mut app, &ctx, pos, 1);
+        let edge = app.tracks[a]
+            .route_targets
+            .iter()
+            .find(|e| e.target == RouteTarget::Track(b_id))
+            .expect("a sidechain edge");
+        assert_eq!(edge.gain, 0.0);
     }
 
     /// A strip click honours Ctrl/Cmd and Shift like a Tracks-pane row,

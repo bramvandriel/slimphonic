@@ -928,3 +928,89 @@ fn cancelling_during_the_third_pass_removes_every_file() {
     assert!(!dir.0.exists(), "every file and the folder are gone");
     assert!(driver.pump(BLOCK), "the device stream is back");
 }
+
+/// Keeps the sidechain it was handed on its last block (`None` when it got
+/// none), and leaves the audio alone.
+type SeenSidechain = Arc<Mutex<Option<Vec<f32>>>>;
+
+struct SidechainRecorder(SeenSidechain);
+
+impl crate::effects::Effect for SidechainRecorder {
+    fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
+    fn process_with_sidechain(
+        &mut self,
+        _buffer: &mut [f32],
+        sidechain: Option<&[f32]>,
+        _channels: usize,
+        _sample_rate: u32,
+    ) {
+        let mut seen = self.0.lock_ignore_poison();
+        match (seen.as_mut(), sidechain) {
+            (Some(kept), Some(new)) => {
+                kept.clear();
+                kept.extend_from_slice(new);
+            }
+            (_, new) => *seen = new.map(<[f32]>::to_vec),
+        }
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// A tone track routed to Master and a Master-chain recorder reading it
+/// (or `source` id, when given).
+fn master_sidechain_rig(
+    source: impl Fn(&Arc<TrackHandle>) -> u64,
+) -> (MixHarness, Arc<TrackHandle>, SeenSidechain) {
+    let track = TrackHandle::new(7);
+    track.set_instrument(Some(Box::new(StereoSignalInstrument {
+        left: ramp_left,
+        right: ramp_right,
+    })));
+    track.set_routes_to_master(true);
+    let harness = MixHarness::new(vec![track.clone()]);
+    harness.commit_routes();
+    let seen = Arc::new(Mutex::new(None));
+    let slot = effect_slot(Box::new(SidechainRecorder(seen.clone())), 0);
+    slot.sidechain_source
+        .store(source(&track), Ordering::Relaxed);
+    harness.master_effects.edit(|slots| slots.push(slot));
+    (harness, track, seen)
+}
+
+#[test]
+fn a_master_effect_hears_its_sidechain_source_track_bit_for_bit() {
+    let (harness, track, seen) = master_sidechain_rig(|t| t.id());
+    harness.render_block();
+    let tap = track.sidechain_tap.lock_ignore_poison().clone();
+    let heard = seen.lock_ignore_poison().clone().expect("a sidechain");
+    assert!(tap.iter().any(|s| *s != 0.0));
+    assert_eq!(
+        heard.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
+        tap.iter().map(|s| s.to_bits()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_master_effect_with_a_missing_source_gets_no_sidechain() {
+    let (harness, _track, seen) = master_sidechain_rig(|_| 999);
+    harness.render_block();
+    harness.render_block();
+    assert!(seen.lock_ignore_poison().is_none());
+}
+
+#[test]
+fn a_master_sidechain_block_allocates_nothing_once_warmed_up() {
+    let (harness, _track, seen) = master_sidechain_rig(|t| t.id());
+    let mut scratch = BlockScratch::new(256);
+    harness.render_into(&mut scratch);
+    harness.render_into(&mut scratch);
+    let before = alloc_counter::thread_alloc_count();
+    for _ in 0..4 {
+        harness.render_into(&mut scratch);
+    }
+    let after = alloc_counter::thread_alloc_count();
+    assert_eq!(before, after, "a Master sidechain must not allocate");
+    assert!(seen.lock_ignore_poison().is_some());
+}

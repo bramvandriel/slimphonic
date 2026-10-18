@@ -1708,9 +1708,8 @@ fn draw_effect_editor_window(
     playhead_beats: f32,
     is_playing: bool,
     any_gui_destroyed_at: Option<f64>,
-    // `None` for a slot on Master's chain: the audio path feeds Master's
-    // inserts no sidechain, so no picker there.
-    owner_track_id: Option<u64>,
+    // Whose chain the slot sits on: a track or Master.
+    owner: crate::RouteTarget,
     track_picker: &[SidechainPick],
     window_placements: &mut WindowPlacements,
     facts: &PluginFacts,
@@ -1799,7 +1798,7 @@ fn draw_effect_editor_window(
                     *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
                 }
                 external_window_button(ctx, ui, &access, &slot.display_name);
-                if let (true, Some(owner)) = (slot.has_sidechain_port(), owner_track_id) {
+                if slot.has_sidechain_port() {
                     ui.add_space(WRAPPER_BAR_GAP);
                     draw_sidechain_picker(ui, slot, owner, track_picker);
                 }
@@ -1995,7 +1994,7 @@ fn draw_effect_editor_window(
 fn draw_sidechain_picker(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
-    owner: u64,
+    owner: crate::RouteTarget,
     picks: &[SidechainPick],
 ) {
     let options = sidechain_options(picks, owner);
@@ -2100,9 +2099,9 @@ pub(crate) struct SidechainPick {
     /// `Track::color`, what the Tracks pane draws.
     pub color: Option<egui::Color32>,
     pub kind: crate::TrackKind,
-    /// The tracks (not Master) this one's output is routed into, at any
-    /// gain: the Mixer's "Sidechain to this track" is a gain-0 route.
-    pub routes_to: Vec<u64>,
+    /// Where this one's output is routed, at any gain: the Mixer's
+    /// "Sidechain to ..." is a gain-0 route.
+    pub routes_to: Vec<crate::RouteTarget>,
 }
 
 /// Every track as the sidechain dropdowns see it, in track order.
@@ -2114,14 +2113,7 @@ pub(crate) fn sidechain_picks(tracks: &[crate::Track]) -> Vec<SidechainPick> {
             name: t.name.clone(),
             color: t.color(),
             kind: t.kind,
-            routes_to: t
-                .route_targets
-                .iter()
-                .filter_map(|edge| match edge.target {
-                    crate::RouteTarget::Track(id) => Some(id),
-                    crate::RouteTarget::Master => None,
-                })
-                .collect(),
+            routes_to: t.route_targets.iter().map(|edge| edge.target).collect(),
         })
         .collect()
 }
@@ -2165,15 +2157,19 @@ fn sidechain_selection<'a>(
     }
 }
 
-/// The sources the dropdown offers an effect on `owner`: the tracks routed
-/// into `owner` (any gain), in track order, except an Automation track
+/// The sources the dropdown offers an effect on `owner` (a track or Master):
+/// the tracks routed into `owner` (any gain), in track order, except an Automation track
 /// (never audio) and any track `owner` also feeds, directly or through
 /// buses -- a routing cycle that would loop `owner`'s own output back
 /// into its detector.
-fn sidechain_options(picks: &[SidechainPick], owner: u64) -> Vec<&SidechainPick> {
+fn sidechain_options(picks: &[SidechainPick], owner: crate::RouteTarget) -> Vec<&SidechainPick> {
     let mut downstream = vec![owner];
     let mut i = 0;
-    while let Some(&id) = downstream.get(i) {
+    while let Some(&target) = downstream.get(i) {
+        let crate::RouteTarget::Track(id) = target else {
+            i += 1;
+            continue;
+        };
         if let Some(t) = picks.iter().find(|t| t.id == id) {
             for &target in &t.routes_to {
                 if !downstream.contains(&target) {
@@ -2186,7 +2182,7 @@ fn sidechain_options(picks: &[SidechainPick], owner: u64) -> Vec<&SidechainPick>
     picks
         .iter()
         .filter(|t| t.routes_to.contains(&owner))
-        .filter(|t| !downstream.contains(&t.id))
+        .filter(|t| !downstream.contains(&crate::RouteTarget::Track(t.id)))
         .filter(|t| t.kind != crate::TrackKind::Automation)
         .collect()
 }
@@ -3168,7 +3164,7 @@ impl SlimphonicApp {
                     self.playhead_beats,
                     self.playing,
                     any_gui_destroyed_at,
-                    Some(track.id),
+                    crate::RouteTarget::Track(track.id),
                     &track_picker,
                     &mut self.window_placements,
                     &plugin_facts(
@@ -3196,7 +3192,7 @@ impl SlimphonicApp {
                     self.playhead_beats,
                     self.playing,
                     any_gui_destroyed_at,
-                    None,
+                    crate::RouteTarget::Master,
                     &track_picker,
                     &mut self.window_placements,
                     &plugin_facts(
@@ -4031,12 +4027,12 @@ mod sidechain_picker_tests {
             name: format!("t{id}"),
             color: None,
             kind,
-            routes_to: routes_to.to_vec(),
+            routes_to: routes_to.iter().map(|&id| RouteTarget::Track(id)).collect(),
         }
     }
 
     fn ids(picks: &[SidechainPick], owner: u64) -> Vec<u64> {
-        sidechain_options(picks, owner)
+        sidechain_options(picks, RouteTarget::Track(owner))
             .iter()
             .map(|t| t.id)
             .collect()
@@ -4094,7 +4090,7 @@ mod sidechain_picker_tests {
             pick(1, TrackKind::Instrument, &[2]),
             pick(2, TrackKind::Instrument, &[]),
         ];
-        let options = sidechain_options(&routed, 2);
+        let options = sidechain_options(&routed, RouteTarget::Track(2));
         assert_eq!(
             sidechain_selection(&routed, &options, Some(1)),
             SidechainSelection::Routed(&routed[0])
@@ -4103,7 +4099,7 @@ mod sidechain_picker_tests {
             pick(1, TrackKind::Instrument, &[]),
             pick(2, TrackKind::Instrument, &[]),
         ];
-        let options = sidechain_options(&unrouted, 2);
+        let options = sidechain_options(&unrouted, RouteTarget::Track(2));
         assert!(options.is_empty());
         assert_eq!(
             sidechain_selection(&unrouted, &options, Some(1)),
@@ -4140,10 +4136,10 @@ mod sidechain_picker_tests {
 
     /// The whole editor window: a track's Wummsgeber shows the dropdown in
     /// its bar and picking Kick sets the slot's `sidechain_source`; the
-    /// same plugin on Master shows none (Master's inserts get no
-    /// sidechain signal).
+    /// same plugin on Master lists the tracks routed to Master
+    /// (a 0 % edge included), never one that is not.
     #[test]
-    fn picking_a_source_in_the_editor_bar_sets_it_and_master_has_no_picker() {
+    fn picking_a_source_in_the_editor_bar_sets_it_and_master_lists_tracks_routed_to_it() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("plugins/slimphonic_wummsgeber/wummsgeber.clap");
         let info = crate::clap_host::plugins_in_file(&path)
@@ -4171,7 +4167,7 @@ mod sidechain_picker_tests {
         let mut placements = WindowPlacements::default();
 
         let ctx = crate::fonts::context();
-        let mut draw = |ctx: &egui::Context, owner: Option<u64>| {
+        let mut draw = |ctx: &egui::Context, owner: RouteTarget| {
             ctx.data_mut(|d| {
                 d.remove::<egui::Rect>(egui::Id::new(SIDECHAIN_COMBO_PROBE_ID));
                 d.remove::<Vec<(Option<u64>, egui::Rect)>>(egui::Id::new(SIDECHAIN_ENTRY_PROBE_ID));
@@ -4204,22 +4200,47 @@ mod sidechain_picker_tests {
             .unwrap_or_default()
         };
 
-        let _ = ctx.run(Default::default(), |ctx| draw(ctx, None));
-        assert!(combo_rect(&ctx).is_none(), "no sidechain picker on Master");
-
-        let _ = ctx.run(Default::default(), |ctx| draw(ctx, Some(bass_id)));
+        let bass_t = RouteTarget::Track(bass_id);
+        let _ = ctx.run(Default::default(), |ctx| draw(ctx, bass_t));
         let combo = combo_rect(&ctx).expect("the picker in the wrapper bar");
-        click_frames(&ctx, combo.center(), |ctx| draw(ctx, Some(bass_id)));
+        click_frames(&ctx, combo.center(), |ctx| draw(ctx, bass_t));
         // A popup's first frame is an invisible sizing pass; read the
         // entries where the next one draws them.
-        let _ = ctx.run(Default::default(), |ctx| draw(ctx, Some(bass_id)));
+        let _ = ctx.run(Default::default(), |ctx| draw(ctx, bass_t));
         let listed = entries(&ctx);
         let listed_ids: Vec<Option<u64>> = listed.iter().map(|(id, _)| *id).collect();
         assert_eq!(listed_ids, vec![None, Some(kick_id)]);
         assert!(!listed_ids.contains(&Some(hats_id)));
         let kick_entry = listed[1].1;
-        click_frames(&ctx, kick_entry.center(), |ctx| draw(ctx, Some(bass_id)));
+        click_frames(&ctx, kick_entry.center(), |ctx| draw(ctx, bass_t));
         assert_eq!(slot.sidechain_source(), Some(kick_id));
+    }
+
+    /// Master's own slots get the dropdown, listing exactly the tracks
+    /// routed to Master (a 0 % sidechain edge included).
+    #[test]
+    fn master_slots_list_the_tracks_routed_to_master() {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let kick = app.add_track_with_name("Kick".into());
+        let pad = app.add_track_with_name("Pad".into());
+        let hats = app.add_track_with_name("Hats".into());
+        // New tracks route to Master by default; set each edge by hand.
+        for track in &mut app.tracks {
+            track.route_targets.clear();
+        }
+        for (idx, gain) in [(kick, 0.0), (pad, 100.0)] {
+            app.tracks[idx].route_targets.push(RouteEdge {
+                target: RouteTarget::Master,
+                gain,
+            });
+        }
+        route(&mut app, hats, pad, 100.0);
+        let picks = sidechain_picks(&app.tracks);
+        let listed: Vec<u64> = sidechain_options(&picks, RouteTarget::Master)
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(listed, vec![app.tracks[kick].id, app.tracks[pad].id]);
     }
 }
 
@@ -5608,7 +5629,7 @@ mod wrapper_consistency_tests {
                     0.0,
                     false,
                     None,
-                    None,
+                    crate::RouteTarget::Master,
                     &[],
                     &mut placements,
                     facts,

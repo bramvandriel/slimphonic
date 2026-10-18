@@ -1575,7 +1575,20 @@ fn mix_callback(
         );
     }
 
-    render_master(shared, scratch, output, out_channels, sample_rate, &clock);
+    let graph = shared.tracks.current();
+    let tracks: &[Arc<TrackHandle>] = match &graph {
+        Some(g) => &g.tracks,
+        None => &[],
+    };
+    render_master(
+        shared,
+        tracks,
+        scratch,
+        output,
+        out_channels,
+        sample_rate,
+        &clock,
+    );
 
     if clock.is_playing {
         // Without a wrap the playhead may land exactly on the loop end;
@@ -2239,6 +2252,25 @@ fn plan_routing(
     master_arrival
 }
 
+/// Resolves a sidechain source id to that track's latest `sidechain_tap`,
+/// copied into the caller-owned scratch (no allocation once sized). One
+/// scratch is enough: slots run strictly in sequence, and the topological
+/// order guarantees the source's tap for this block is already written
+/// (Master runs after every track).
+fn copy_sidechain_tap(tracks: &[Arc<TrackHandle>], source_id: u64, scratch: &mut Vec<f32>) -> bool {
+    let Some(track) = tracks.iter().find(|t| t.id() == source_id) else {
+        return false;
+    };
+    let Ok(tap) = track.sidechain_tap.try_lock_ignore_poison() else {
+        return false;
+    };
+    if scratch.len() != tap.len() {
+        scratch.resize(tap.len(), 0.0);
+    }
+    scratch.copy_from_slice(&tap);
+    true
+}
+
 /// Renders every track in `plan_routing`'s order: instrument, live
 /// input, routed-in audio, inserts, fader/pan, compensation, meters, then
 /// into master and the tracks it feeds.
@@ -2291,23 +2323,8 @@ fn render_tracks(
         stop_offset,
         ..
     } = *clock;
-    // Resolves a sidechain source id to that track's latest
-    // `sidechain_tap`, copied into the caller-owned scratch (no
-    // allocation). One scratch is enough: slots run strictly in
-    // sequence, and the topological order guarantees the source's tap
-    // for this block is already written.
     let mut sidechain_lookup = |source_id: u64, scratch: &mut Vec<f32>| -> bool {
-        let Some(track) = tracks.iter().find(|t| t.id() == source_id) else {
-            return false;
-        };
-        let Ok(tap) = track.sidechain_tap.try_lock_ignore_poison() else {
-            return false;
-        };
-        if scratch.len() != tap.len() {
-            scratch.resize(tap.len(), 0.0);
-        }
-        scratch.copy_from_slice(&tap);
-        true
+        copy_sidechain_tap(tracks, source_id, scratch)
     };
 
     for &i in order.iter() {
@@ -2617,6 +2634,7 @@ fn render_tracks(
 /// master meters.
 fn render_master(
     shared: &EngineShared,
+    tracks: &[Arc<TrackHandle>],
     scratch: &mut CallbackScratch,
     output: &mut [f32],
     out_channels: usize,
@@ -2654,9 +2672,8 @@ fn render_master(
         ..
     } = *clock;
     master_effects.apply_panic(panic_generation);
-    // Master inserts, on the summed mix. No sidechain here: the per-track
-    // taps live under the `tracks` lock already released above, and the
-    // UI offers no sidechain picker on Master slots.
+    // Master inserts, on the summed mix; a slot's sidechain source is any
+    // track, whose tap this block is already current.
     let missed = master_effects.process(
         output,
         out_channels,
@@ -2664,7 +2681,7 @@ fn render_master(
         &transport,
         effective_base,
         sidechain_scratch,
-        &mut |_source_id, _scratch| false,
+        &mut |source_id, scratch| copy_sidechain_tap(tracks, source_id, scratch),
     );
     DropoutCounters::add(&dropouts.lost_effect_lock, missed);
 

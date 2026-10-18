@@ -742,9 +742,13 @@ impl SlimphonicApp {
         if let Some(audio) = &self.audio {
             let master_effects = audio.master_effects.clone();
             for effect_data in &project_file.master_effects {
-                // Master's chain never offers a sidechain; a source here has
-                // nothing to resolve onto.
-                self.load_effect_onto_chain(&master_effects, effect_data, &dir, &mut warnings);
+                if let Some(slot) =
+                    self.load_effect_onto_chain(&master_effects, effect_data, &dir, &mut warnings)
+                {
+                    if let Some(source) = effect_data.sidechain_source_track_id {
+                        pending_sidechain_sources.push((slot, source));
+                    }
+                }
             }
         }
 
@@ -1750,6 +1754,39 @@ mod save_as_tests {
             }
             std::fs::remove_dir_all(&dir).ok();
             let _ = std::fs::remove_file(wav);
+        });
+    }
+
+    /// A Master-chain effect's sidechain source track survives save and
+    /// reload (the id is remapped onto the reloaded track).
+    #[test]
+    fn a_master_effects_sidechain_source_survives_save_and_reload() {
+        crate::settings::with_temp_config_home(|| {
+            let on_fake = || {
+                let (backend, _driver) =
+                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+                let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+                SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+            };
+            let mut app = on_fake();
+            app.add_track(InstrumentKind::Bus);
+            let source = app.add_track(InstrumentKind::Bus);
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins/slimphonic_gate/gate.clap");
+            let info = crate::clap_host::plugins_in_file(&path)
+                .expect("the bundled gate scans")
+                .remove(0);
+            let master = app.audio.as_ref().unwrap().master_effects.clone();
+            app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(Arc::new(info)));
+            master.snapshot()[0].set_sidechain_source(Some(app.tracks[source].id));
+
+            let dir = empty_dir("master_sidechain");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut reopened = on_fake();
+            reopened.open_project(dir.clone()).expect("open");
+            let back = reopened.audio.as_ref().unwrap().master_effects.snapshot();
+            assert_eq!(back[0].sidechain_source(), Some(reopened.tracks[source].id));
+            std::fs::remove_dir_all(&dir).ok();
         });
     }
 
