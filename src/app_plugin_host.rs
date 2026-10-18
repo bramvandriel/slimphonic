@@ -312,9 +312,10 @@ impl SlimphonicApp {
         }
     }
 
-    /// Empties the process-wide `clap.log` queue: everything to stderr
-    /// (consecutive repeats collapsed), WARNING and worse to the status
-    /// bar through `LogReporter`'s dedupe and rate limit. Once per frame.
+    /// Empties the process-wide `clap.log` queue: INFO and worse to stderr
+    /// (DEBUG too with `SLIMPHONIC_PLUGIN_DEBUG=1`; consecutive repeats
+    /// collapsed), WARNING and worse to the status bar through
+    /// `LogReporter`'s dedupe and rate limit. Once per frame.
     pub(crate) fn drain_plugin_log(&mut self) {
         let dropped = plugin_log::GLOBAL_LOG.take_dropped();
         if dropped > 0 {
@@ -325,7 +326,11 @@ impl SlimphonicApp {
         }
         let now = std::time::Instant::now();
         while let Some(message) = plugin_log::GLOBAL_LOG.pop() {
-            if let Some(line) = self.plugin_log.stderr_line(&message) {
+            let shown = plugin_log::shows_on_stderr(message.severity, debug_to_stderr());
+            if let Some(line) = shown
+                .then(|| self.plugin_log.stderr_line(&message))
+                .flatten()
+            {
                 eprintln!("{line}");
             }
             if let Some(status) = self.plugin_log.status_for(&message, now) {
@@ -333,6 +338,13 @@ impl SlimphonicApp {
             }
         }
     }
+}
+
+/// `SLIMPHONIC_PLUGIN_DEBUG=1`: plugins' DEBUG log lines (an interface a
+/// plugin asked for and didn't get, ...) reach stderr too. Read once.
+fn debug_to_stderr() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SLIMPHONIC_PLUGIN_DEBUG").is_some_and(|v| v == "1"))
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
 | `plugin_key.rs` | `PluginKey`: the one stable plugin identity (`clap:`, `vst3:`, `ladspa:`), parsed and printed. |
 | `plugin_library.rs` | Opening a plugin's shared library eagerly, never unloading CLAP/VST3, and the module entry lock. |
 | `plugin_lifecycle.rs` | `PluginLifecycle`: the inactive/active/processing gate for whether the audio thread may call the plugin. |
-| `plugin_log.rs` | `LogQueue`, `LogReporter`: lock-free queue for messages a plugin logs through the host from `process()`. |
+| `plugin_log.rs` | `LogQueue`, `LogReporter`: lock-free queue for messages a plugin logs through the host from `process()`; INFO and worse go to stderr, DEBUG (e.g. an interface a plugin asked for and did not get) only with `SLIMPHONIC_PLUGIN_DEBUG=1`. |
 | `plugin_prefs.rs` | `PluginPrefs`, `HiddenBy`: per-plugin hide and category preferences, looked up across format aliases. |
 | `plugin_readouts.rs` | `PluginReadouts`: lock-free readouts a plugin publishes for the GUI (also listed in `src/audio/CLAUDE.md`). |
 | `plugin_restart.rs` | Format-neutral plugin restart: suspend handshake, main-thread driver, restart-loop limiter. |

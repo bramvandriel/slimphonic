@@ -1185,11 +1185,8 @@ struct SlimphonicApp {
     /// Which drained `clap.log` messages reach the status bar
     /// (`drain_plugin_log`).
     plugin_log: plugin_log::LogReporter,
-    /// The dropout counters as last printed to the terminal, and when.
-    dropouts_last_printed: audio::DropoutSnapshot,
     /// `SLIMPHONIC_SMOKE` mode's progress (`app_smoke.rs`); `None` normally.
     smoke: Option<app_smoke::SmokeRun>,
-    dropouts_last_print_at: f64,
     /// The current drag payload; cleared on pointer release.
     dragging: Option<DragPayload>,
 
@@ -1461,9 +1458,7 @@ impl SlimphonicApp {
             audio_last_heartbeat_seen_at: 0.0,
             rt_warnings: Default::default(),
             plugin_log: Default::default(),
-            dropouts_last_printed: audio::DropoutCounters::default().snapshot(),
             smoke: None,
-            dropouts_last_print_at: 0.0,
             left_tab: ui::LeftTab::Samples,
             left_tab_prev: ui::LeftTab::Samples,
             browser_filters: ui::BrowserFilters::default(),
@@ -1762,7 +1757,6 @@ impl eframe::App for SlimphonicApp {
         self.sync_automation_indications();
         self.check_audio_watchdog();
         self.check_realtime_status();
-        self.report_dropouts();
         if self.playing {
             ctx.request_repaint();
         }

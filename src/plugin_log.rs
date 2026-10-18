@@ -247,6 +247,14 @@ impl LogReporter {
     }
 }
 
+/// Whether a plugin log line of `severity` is printed to stderr: DEBUG
+/// only with `show_debug` (plugins probe for many optional interfaces and
+/// log that; it is noise for a user, Bram 2026-10-18), everything else
+/// always.
+pub(crate) fn shows_on_stderr(severity: i32, show_debug: bool) -> bool {
+    severity != clap_abi::CLAP_LOG_DEBUG || show_debug
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,6 +388,14 @@ mod tests {
         assert!(reporter
             .status_for(&message(CLAP_LOG_WARNING, "meh"), later)
             .is_some());
+    }
+
+    #[test]
+    fn debug_lines_reach_stderr_only_when_asked() {
+        assert!(!super::shows_on_stderr(CLAP_LOG_DEBUG, false));
+        assert!(super::shows_on_stderr(CLAP_LOG_DEBUG, true));
+        assert!(super::shows_on_stderr(clap_abi::CLAP_LOG_WARNING, false));
+        assert!(super::shows_on_stderr(clap_abi::CLAP_LOG_INFO, false));
     }
 
     #[test]

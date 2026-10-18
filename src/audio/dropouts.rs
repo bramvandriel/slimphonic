@@ -102,7 +102,8 @@ pub fn dropout_total(snapshot: &DropoutSnapshot) -> u64 {
         .sum()
 }
 
-/// `name=value` for every non-zero counter, space-separated.
+/// `name=value` for every non-zero counter, space-separated (test messages).
+#[cfg(test)]
 pub fn dropout_breakdown(snapshot: &DropoutSnapshot) -> String {
     snapshot
         .iter()
