@@ -49,7 +49,9 @@ in this order, and keep the whole brief under about a page:
 - **Change**: each file with the line range and what to do there.
 - **Reading list**: the files above plus at most one area `CLAUDE.md` or `docs/` file,
   then the words "nothing else".
-- **Proof**: the filtered test commands, then `scripts/ritual.sh --no-smoke`
+- **Proof**: the filtered test commands, then `scripts/ritual.sh --no-smoke` (never
+  the full ritual: the smoke run plays the song out loud, and only the managing
+  session runs it, once, on `master` after the merge; Bram, 2026-10-18)
   (`--crate`/`--plugin` for a crate or plugin). Name every test case to write.
 - **Done when**: a short checklist the report must answer.
 - **Worktree, target dir, attribution lines** for the commit (the implementer's model
@@ -66,8 +68,10 @@ in this order, and keep the whole brief under about a page:
 3. `git cherry-pick <hash>` onto `master` in the main checkout. Never checkout or
    switch branches there.
 4. Run the full ritual on `master` with the warm main target (`scripts/ritual.sh`,
-   including the smoke run when the app changed). The agent ran it in its worktree;
-   this run is the one that counts.
+   including the smoke run when the app changed). The agent ran it without the smoke
+   run in its worktree; this run is the one that counts, and the only audible one.
+   `ritual.sh` holds a machine-wide lock (`/tmp/slimphonic-smoke.lock`) around the
+   smoke run, so two rituals never play at once.
 5. `git push origin master`, then `git worktree remove -f -f .claude/worktrees/<unit>`
    and `git branch -D <unit>`. Delete the branch on `origin` too if it was ever pushed.
 6. Report to the user: what changed, where it lives, what was verified, what was left

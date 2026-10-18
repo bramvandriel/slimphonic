@@ -47,7 +47,8 @@ turn it into one clean commit, cheaply.
 ## How you prove it
 
 1. The brief's filtered test commands first (fast, targeted).
-2. Then `scripts/ritual.sh --no-smoke` from the worktree root with the brief's
+2. Then `scripts/ritual.sh --no-smoke` (always `--no-smoke`, even if a brief says
+   "full ritual": the smoke run plays out loud and belongs to the managing session) from the worktree root with the brief's
    `CARGO_TARGET_DIR` exported; `--crate <path>` or `--plugin <name>` if the brief
    says the change lives in a crate or plugin. Read `scripts/ritual.sh --help` only
    if a flag is unclear.

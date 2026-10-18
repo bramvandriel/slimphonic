@@ -29,6 +29,7 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PINNED_TOOLCHAIN="1.99.1"
 SMOKE_SECS_TIMEOUT=30
+SMOKE_LOCK=/tmp/slimphonic-smoke.lock
 
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
@@ -152,11 +153,22 @@ smoke_run() {
     # Built first, so the 30 s go to playing, the plugin scan and shutdown.
     step "app release build" "$REPO" cargo build --release --quiet
     echo "== app smoke: SLIMPHONIC_SMOKE=1 timeout $SMOKE_SECS_TIMEOUT cargo run --release (log: $log)"
+    # One smoke run at a time on the whole machine: each plays the song out
+    # loud on the real device, and two rituals (two worktrees, or a worktree
+    # and master) reaching this step together played two songs at once. The
+    # lock is a fixed path, not under TMPDIR, so every checkout shares it.
+    exec {smoke_lock}>"$SMOKE_LOCK"
+    if ! flock -n "$smoke_lock"; then
+        echo "   (waiting for another smoke run to finish)"
+        flock "$smoke_lock"
+    fi
     # Redirected to a file, never piped: piping alongside `timeout` has
     # dropped buffered stdout.
     (cd "$REPO" && SLIMPHONIC_SMOKE=1 timeout "$SMOKE_SECS_TIMEOUT" \
         cargo run --release --quiet >"$log" 2>&1)
     local status=$?
+    flock -u "$smoke_lock"
+    exec {smoke_lock}>&-
     grep -F '[smoke]' "$log"
     if [[ $status -eq 0 ]] && grep -qF '[smoke] shutdown done' "$log" \
         && grep -F '[smoke]' "$log" | grep -vqF 'shutdown done'; then
