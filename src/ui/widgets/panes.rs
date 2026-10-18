@@ -173,7 +173,6 @@ fn pane_fill_rect(plate_rect: egui::Rect, overlap: f32) -> egui::Rect {
 /// `widths` with the last widened so a row of panes separated by `gap`
 /// ends exactly at `row_width`; never narrows (a row already wider comes
 /// back unchanged).
-#[allow(dead_code)] // first user: the Sampler and Recorder panes (next units)
 pub(crate) fn stretch_last(widths: &[f32], row_width: f32, gap: f32) -> Vec<f32> {
     let mut out = widths.to_vec();
     if let Some(last) = out.last_mut() {

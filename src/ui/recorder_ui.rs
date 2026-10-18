@@ -1,50 +1,40 @@
-//! The bundled Recorder's dedicated editor panel: a state/controls row,
-//! then a waveform view built from `ui/widgets/`'s shared pieces and a
-//! real `sample_asset::SampleAsset` for the take (so zero-crossing snap
-//! is a function call). The waveform section is drawn at a fixed height
-//! before the first take too. Edits (region ops, hitpoints, spectrogram)
-//! act on an in-memory destructive copy with a linear undo stack, not
-//! `SampleEdits` (a take is a one-shot cleanup, never played live while
-//! edited); "Save Edited Take" writes back, and every export saves first
-//! if dirty. Library/track/slice actions return a `RecorderPanelAction`
+//! The bundled Recorder's dedicated editor panel: a header strip (view
+//! tabs, Snap, the unsaved dot, the take's name), the take display with
+//! the input meter at its right, then two rows of titled panes, RECORD |
+//! PUNCH | CAPTURE and EDIT | TAKE | SLICE | SEND. The display is built
+//! from `ui/widgets/`'s shared pieces around a real
+//! `sample_asset::SampleAsset` for the take (so zero-crossing snap is a
+//! function call). The panel is one size with or without a take: what
+//! can't act is inactive, never hidden. Edits (region ops, hitpoints,
+//! spectrogram) act on an in-memory destructive copy with a linear undo
+//! stack, not `SampleEdits` (a take is a one-shot cleanup, never played
+//! live while edited); Save writes back, and every export saves first if
+//! dirty. Library/track/slice actions return a `RecorderPanelAction`
 //! since this panel has no `&mut SlimphonicApp`.
 
 use crate::lock::LockIgnorePoison;
 use crate::ui::icons;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui;
 
 use crate::effects::find_control;
 
-use super::widgets::{
-    button_pill, compute_waveform_peaks_with, heat_color, pill_width_padded, toggle_pill,
-    waveform_peaks_ui, waveform_region_ui, widget_state_scope, WidgetState,
+use super::panel_probe::{
+    invisible_probe, measure_once, probe_controls_from, probe_effect_slot,
+    MEASURED_SIZE_SAFETY_MARGIN, PROBE_SALT,
 };
 use super::widgets::{
-    control_combo, control_drag_value, tab_strip, waveform_scrollbar, WaveView, TAB_STRIP_HEIGHT,
-    WAVEFORM_MIN_VISIBLE_SECS,
+    button_pill, compute_waveform_peaks_with, control_drag_value, control_pill_row, db_format,
+    heat_color, knob_ui, pill_width_for, push_to_floor, stretch_last, tab_strip, text_width,
+    titled_pane, titled_pane_in_state, toggle_pill, waveform_peaks_ui, waveform_region_ui,
+    waveform_scrollbar, widget_state_scope, KnobSize, PillLook, PillSpec, WaveView, WidgetState,
+    KNOB_SPACING, PANEL_ROW_GAP, PILL_HEIGHT, PILL_SPACING, PUSH_TO_FLOOR_SLACK, TAB_STRIP_HEIGHT,
+    WAVEFORM_EDITOR_HEIGHT, WAVEFORM_MIN_VISIBLE_SECS,
 };
 use crate::{effects, theme};
 
-const INPUT_MODE_LABELS: [&str; 4] = ["Stereo", "Mono (Sum)", "Mono (Left)", "Mono (Right)"];
-
-/// A pill just wide enough for the widest of `labels` with a button's
-/// padding: the toolbar rows hold many and must fit the window.
-fn pill_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
-    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
-    pill_width_padded(ui, labels, &font, 2.0 * ui.spacing().button_padding.x, 0.0)
-}
-
-/// The standard borderless pill for an action button, sized to `label`;
-/// inactive (greyed like a bypassed slot, ignoring clicks) unless `active`.
-fn action_pill(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
-    widget_state_scope(ui, WidgetState::active_if(active), |ui| {
-        let width = pill_width(ui, &[label]);
-        button_pill(ui, label, false, width)
-    })
-}
 const WAVEFORM_BUCKET_COUNT: usize = 512;
 /// How far a selection must sit from the full range before "Selection"
 /// differs from "Sample"; below this the button stays disabled.
@@ -435,6 +425,79 @@ fn draw_spectrogram(
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// The input level meter at the take display's right.
+const METER_WIDTH: f32 = 12.0;
+/// The header strip: the tab strip's height, reserved with or without a
+/// take.
+const HEADER_HEIGHT: f32 = TAB_STRIP_HEIGHT;
+/// The unsaved-edits dot's slot in the header, and the dot's radius.
+const UNSAVED_SLOT_WIDTH: f32 = 14.0;
+const UNSAVED_DOT_RADIUS: f32 = 4.0;
+const SNAP_LABEL: &str = "Snap 0×";
+/// The recording states, by `RecorderReadout::state`; the state slot is as
+/// wide as the widest, so the pane never changes size.
+const STATE_IDLE: &str = "Idle";
+const STATE_ARMED: &str = "Waiting for playback";
+/// A punch beat's widest text, sizing its fixed slot.
+const BEAT_SAMPLE: &str = "99999.75 beat";
+/// The hitpoint count's widest text, sizing its fixed slot.
+const FOUND_SAMPLE: &str = "999 found";
+/// The Gain knob's range, in dB.
+const GAIN_DB_RANGE: (f32, f32) = (-24.0, 24.0);
+/// The hitpoint sensitivity knob's range and default, in dB.
+const SENS_DB_RANGE: (f32, f32) = (3.0, 30.0);
+const SENS_DB_DEFAULT: f32 = 12.0;
+
+const INPUT_MODE_PILLS: [PillSpec<'static>; 4] = [
+    PillSpec::new(0, "Stereo").with_hover(
+        "Input Mode: Stereo. What gets written to the take file; the output passed on to the \
+         rest of the chain is always the untouched stereo input.",
+    ),
+    PillSpec::new(1, "Sum").with_hover(
+        "Input Mode: Mono (Sum). What gets written to the take file; the output passed on to \
+         the rest of the chain is always the untouched stereo input.",
+    ),
+    PillSpec::new(2, "Left").with_hover(
+        "Input Mode: Mono (Left). What gets written to the take file; the output passed on to \
+         the rest of the chain is always the untouched stereo input.",
+    ),
+    PillSpec::new(3, "Right").with_hover(
+        "Input Mode: Mono (Right). What gets written to the take file; the output passed on \
+         to the rest of the chain is always the untouched stereo input.",
+    ),
+];
+
+/// The Edit pane's grid, row by row: label, op, hover.
+const EDIT_OPS: [(&str, EditOp, &str); 6] = [
+    (
+        "Trim",
+        EditOp::Trim,
+        "Keep only the selection, discard the rest.",
+    ),
+    (
+        "Delete",
+        EditOp::Delete,
+        "Remove the selection, splicing the remainder together.",
+    ),
+    ("Silence", EditOp::Silence, "Silence the selection."),
+    ("Fade in", EditOp::FadeIn, "Fade the selection in."),
+    ("Fade out", EditOp::FadeOut, "Fade the selection out."),
+    ("Rev.", EditOp::Reverse, "Reverse the selection."),
+];
+
+/// The standard borderless pill `width` wide, inactive (greyed like a
+/// bypassed slot, ignoring clicks) unless `active`.
+fn state_pill(ui: &mut egui::Ui, label: &str, active: bool, width: f32) -> egui::Response {
+    widget_state_scope(ui, WidgetState::active_if(active), |ui| {
+        button_pill(ui, label, false, width)
+    })
+}
+
+/// The Capture pill's label for a pre-roll of `seconds`.
+fn capture_label(seconds: f32) -> String {
+    format!("{} Last {seconds:.0} s", icons::RECORD)
+}
+
 pub(crate) fn draw_panel(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
@@ -443,7 +506,7 @@ pub(crate) fn draw_panel(
     meter: crate::time_signature::TimeSignature,
     playhead_beats: f32,
     _is_playing: bool,
-) -> Option<crate::RecorderPanelAction> {
+) -> (Option<crate::RecorderPanelAction>, egui::Vec2) {
     // Tell the plugin where to write once a project dir exists; else the
     // plugin's temp default, the same fallback used for exports below.
     let output_dir = match project_dir {
@@ -452,706 +515,1027 @@ pub(crate) fn draw_panel(
     };
     // Only reaches the plugin when the folder changed.
     slot.with_clap_main_thread(|main| main.set_recorder_output_dir(&output_dir));
-
-    let status = slot.readouts.recorder();
-    let colors = theme::palette();
+    let last_take = slot
+        .with_clap_main_thread(|main| main.recorder_last_take_path())
+        .flatten();
+    let inputs = PanelInputs {
+        slot,
+        status: slot.readouts.recorder(),
+        last_take: last_take.as_ref(),
+        output_dir: &output_dir,
+        tempo_bpm,
+        meter,
+        playhead_beats,
+    };
     let mut action = None;
-
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        draw_arm_row(ui, slot, status, colors);
-
-        ui.separator();
-
-        draw_level_meter(ui, status, colors);
-
-        ui.separator();
-
-        draw_input_mode(ui, slot);
-
-        ui.separator();
-
-        draw_punch_rows(ui, slot, playhead_beats);
-        draw_capture_button(ui, slot, status, &mut action);
-
-        ui.separator();
-
-        // The waveform section always occupies the same space, take or no
-        // take.
-        let last_take = slot
-            .with_clap_main_thread(|main| main.recorder_last_take_path())
-            .flatten();
-        ui.horizontal(|ui| {
-            ui.label("Last take:");
-            match &last_take {
-                Some(path) => {
-                    ui.add(egui::Label::new(path.display().to_string()).truncate());
-                }
-                None => {
-                    ui.weak("Nothing recorded yet this session.");
-                }
-            }
-        });
-
-        {
-            let mut guard = TAKE_VIEW.lock_ignore_poison();
-            if let Some(path) = &last_take {
-                ensure_take_view(&mut guard, path);
-            }
-
-            let TakeViewSummary {
-                current_selection,
-                mut hitpoint_count,
-                has_undo,
-                is_dirty,
-            } = draw_take_view(ui, slot, guard.as_mut(), tempo_bpm, meter, colors);
-
-            let has_take = last_take.is_some();
-            let (sel_lo, sel_hi) = (
-                current_selection.0.min(current_selection.1),
-                current_selection.0.max(current_selection.1),
-            );
-            let has_narrowed_selection = has_take
-                && sel_hi > sel_lo
-                && ((sel_lo - 0.0).abs() > FULL_RANGE_EPS || (sel_hi - 1.0).abs() > FULL_RANGE_EPS);
-
-            ui.separator();
-
-            // The rows below act on the take through this same guard:
-            // locking `TAKE_VIEW` again while it is held would deadlock.
-            draw_edit_toolbar(
-                ui,
-                slot,
-                &mut guard,
-                last_take.as_ref(),
-                has_narrowed_selection,
-                has_undo,
-                is_dirty,
-                &mut action,
-            );
-
-            ui.separator();
-
-            draw_hitpoint_row(
-                ui,
-                slot,
-                &mut guard,
-                has_take,
-                &mut hitpoint_count,
-                &output_dir,
-                &mut action,
-            );
-
-            ui.separator();
-
-            draw_send_to_library(
-                ui,
-                &mut guard,
-                last_take.as_ref(),
-                has_narrowed_selection,
-                current_selection,
-                &output_dir,
-                &mut action,
-            );
-            draw_load_into_cursor(
-                ui,
-                &mut guard,
-                has_take,
-                has_narrowed_selection,
-                current_selection,
-                &output_dir,
-                &mut action,
-            );
-        }
-    });
-
-    action
+    // The panes act on the take through this one guard: locking
+    // `TAKE_VIEW` again while it is held would deadlock.
+    let mut guard = TAKE_VIEW.lock_ignore_poison();
+    if let Some(path) = &last_take {
+        ensure_take_view(&mut guard, path);
+    }
+    let size = draw_panes(ui, &inputs, &mut guard, &mut action).size;
+    (action, size)
 }
 
-/// The Arm button and the recording state.
-fn draw_arm_row(
-    ui: &mut egui::Ui,
-    slot: &effects::EffectSlot,
+/// What `draw_panel` reads once per frame and hands the panes.
+struct PanelInputs<'a> {
+    slot: &'a Arc<effects::EffectSlot>,
     status: Option<crate::plugin_readouts::RecorderReadout>,
+    last_take: Option<&'a PathBuf>,
+    output_dir: &'a Path,
+    tempo_bpm: f32,
+    meter: crate::time_signature::TimeSignature,
+    playhead_beats: f32,
+}
+
+/// What the take view leaves for the panes under it.
+#[derive(Clone, Copy, Default)]
+struct TakeFacts {
+    has_take: bool,
+    /// A selection narrower than the whole take: what the edit ops and
+    /// "Selection" act on.
+    narrowed: bool,
+    has_undo: bool,
+    dirty: bool,
+    hitpoints: usize,
+    selection: (f32, f32),
+}
+
+impl TakeFacts {
+    fn of(take: Option<&TakeView>) -> Self {
+        let Some(tv) = take else {
+            return Self {
+                selection: (0.0, 1.0),
+                ..Self::default()
+            };
+        };
+        let (lo, hi) = (
+            tv.selection.0.min(tv.selection.1),
+            tv.selection.0.max(tv.selection.1),
+        );
+        Self {
+            has_take: true,
+            narrowed: hi > lo
+                && ((lo - 0.0).abs() > FULL_RANGE_EPS || (hi - 1.0).abs() > FULL_RANGE_EPS),
+            has_undo: !tv.undo_stack.is_empty(),
+            dirty: tv.dirty,
+            hitpoints: tv.hitpoints.len(),
+            selection: tv.selection,
+        }
+    }
+}
+
+/// Everything a pane reads. The layout probe draws the panes with the
+/// probe controls and no slot, take or status (never live state:
+/// `src/ui/CLAUDE.md` lesson 14).
+struct PaneCtx<'a> {
+    controls: &'a [effects::EffectControl],
+    /// The slot Capture asks; `None` in the layout probe.
+    slot: Option<&'a effects::EffectSlot>,
+    salt: usize,
+    status: Option<crate::plugin_readouts::RecorderReadout>,
+    playhead_beats: f32,
+    facts: TakeFacts,
+    last_take: Option<&'a PathBuf>,
+    output_dir: &'a Path,
+}
+
+impl PaneCtx<'_> {
+    fn recording(&self) -> bool {
+        self.status.is_some_and(|s| s.state == 2)
+    }
+}
+
+/// The two pane rows' outer widths and heights, and the panel's width:
+/// each row's last pane widened so both rows end level.
+struct PanesLayout {
+    width: f32,
+    row1: [f32; 3],
+    row2: [f32; 4],
+    row1_height: f32,
+    row2_height: f32,
+}
+
+/// Lays both rows out at their natural size in an invisible probe of
+/// `ui` (the probe controls, no take, salted: lesson 3), then fits them
+/// to one width.
+fn panes_layout(ui: &mut egui::Ui, salt: usize) -> PanesLayout {
+    let controls = probe_controls();
+    let cx = PaneCtx {
+        controls: &controls,
+        slot: None,
+        salt: salt.wrapping_add(PROBE_SALT),
+        status: None,
+        playhead_beats: 0.0,
+        facts: TakeFacts::of(None),
+        last_take: None,
+        output_dir: Path::new(""),
+    };
+    let mut probe = invisible_probe(ui, ("recorder_layout", salt));
+    let mut take = None;
+    let mut action = None;
+    let r1 = probe
+        .horizontal(|ui| draw_row1(ui, &cx, &mut action, 0.0, None))
+        .inner;
+    let r2 = probe
+        .horizontal(|ui| draw_row2(ui, &cx, &mut take, &mut action, 0.0, None))
+        .inner;
+    let gap = ui.spacing().item_spacing.x;
+    let span = |rects: &[egui::Rect]| rects[rects.len() - 1].right() - rects[0].left();
+    let width = span(&r1).max(span(&r2)).ceil();
+    let tallest = |rects: &[egui::Rect]| rects.iter().map(|r| r.height()).fold(0.0, f32::max);
+    let widths = |rects: &[egui::Rect]| {
+        let natural: Vec<f32> = rects.iter().map(|r| r.width()).collect();
+        stretch_last(&natural, width, gap)
+    };
+    PanesLayout {
+        width,
+        row1: widths(&r1).try_into().expect("three panes"),
+        row2: widths(&r2).try_into().expect("four panes"),
+        row1_height: tallest(&r1) + PUSH_TO_FLOOR_SLACK,
+        row2_height: tallest(&r2) + PUSH_TO_FLOOR_SLACK,
+    }
+}
+
+/// What `draw_panes` drew: its size, the take display's rect (plot and
+/// meter) and each row's pane rects.
+struct PanesOutput {
+    size: egui::Vec2,
+    #[cfg_attr(not(test), allow(dead_code))]
+    display: egui::Rect,
+    #[cfg_attr(not(test), allow(dead_code))]
+    row1: [egui::Rect; 3],
+    #[cfg_attr(not(test), allow(dead_code))]
+    row2: [egui::Rect; 4],
+}
+
+/// The header strip, the take display with its meter and scrollbar, then
+/// RECORD | PUNCH | CAPTURE and EDIT | TAKE | SLICE | SEND, every pane in
+/// a row as tall as the row's tallest and both rows as wide as the
+/// display. The size never depends on the take, the selection or the
+/// recording state.
+fn draw_panes(
+    ui: &mut egui::Ui,
+    inputs: &PanelInputs,
+    take: &mut Option<TakeView>,
+    action: &mut Option<crate::RecorderPanelAction>,
+) -> PanesOutput {
+    let salt = Arc::as_ptr(inputs.slot) as usize;
+    let colors = theme::palette();
+    let mut display = egui::Rect::NOTHING;
+    let mut row1 = [egui::Rect::NOTHING; 3];
+    let mut row2 = [egui::Rect::NOTHING; 4];
+    let size = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(PANEL_ROW_GAP, PANEL_ROW_GAP);
+            let layout = panes_layout(ui, salt);
+            let gap = ui.spacing().item_spacing.x;
+            let plot_width = layout.width - METER_WIDTH - gap;
+
+            draw_header(ui, take.as_mut(), layout.width, colors);
+            display = ui
+                .horizontal(|ui| {
+                    draw_plot(ui, inputs, salt, take.as_mut(), plot_width, colors);
+                    draw_level_meter(ui, inputs.status, colors);
+                })
+                .response
+                .rect;
+            match take.as_mut() {
+                Some(tv) => waveform_scrollbar(
+                    ui,
+                    plot_width,
+                    (salt, "recorder_waveform_scrollbar"),
+                    tv.total_secs,
+                    tv.visible_secs,
+                    &mut tv.scroll_secs,
+                ),
+                None => waveform_scrollbar(
+                    ui,
+                    plot_width,
+                    (salt, "recorder_no_take_scrollbar"),
+                    0.0,
+                    0.0,
+                    &mut 0.0,
+                ),
+            }
+
+            let cx = PaneCtx {
+                controls: &inputs.slot.controls,
+                slot: Some(inputs.slot),
+                salt,
+                status: inputs.status,
+                playhead_beats: inputs.playhead_beats,
+                facts: TakeFacts::of(take.as_ref()),
+                last_take: inputs.last_take,
+                output_dir: inputs.output_dir,
+            };
+            row1 = ui
+                .horizontal(|ui| draw_row1(ui, &cx, action, layout.row1_height, Some(layout.row1)))
+                .inner;
+            row2 = ui
+                .horizontal(|ui| {
+                    draw_row2(ui, &cx, take, action, layout.row2_height, Some(layout.row2))
+                })
+                .inner;
+        })
+        .response
+        .rect
+        .size();
+    PanesOutput {
+        size,
+        display,
+        row1,
+        row2,
+    }
+}
+
+/// The Waveform/Spectrogram tabs, the Snap pill, the unsaved dot and the
+/// take's file name (its full path on hover), `width` wide; reserved and
+/// inactive without a take.
+fn draw_header(
+    ui: &mut egui::Ui,
+    mut take: Option<&mut TakeView>,
+    width: f32,
     colors: &theme::Palette,
 ) {
-    ui.horizontal(|ui| {
-        if let Some(arm) = find_control(&slot.controls, "Arm") {
-            // As wide as the wider label, so it doesn't change width when flipped.
-            let on = arm.value.get() >= 0.5;
-            let width = pill_width(ui, &["Armed", "Arm"]);
-            let response = button_pill(ui, if on { "Armed" } else { "Arm" }, on, width);
-            if response.clicked() {
-                crate::parameters::apply_user_edit(arm, if on { 0.0 } else { 1.0 });
-            }
-            response.on_hover_text(
-                "Arm to record whatever's flowing through this chain slot the next time \
-                 playback starts (or immediately, if it's already playing). Stays armed across \
-                 multiple play/stop cycles — each one becomes its own take — until you disarm \
-                 it.",
-            );
-        }
-        let state = status.map(|s| s.state).unwrap_or(0);
-        let recording_label = format!("{} Recording", icons::RECORD);
-        let (label, color) = match state {
-            2 => (recording_label.as_str(), colors.status_error),
-            1 => ("Armed — waiting for playback", colors.playhead),
-            _ => ("Idle", ui.visuals().weak_text_color()),
+    widget_state_scope(ui, WidgetState::active_if(take.is_some()), |ui| {
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, HEADER_HEIGHT), egui::Sense::hover());
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let ui = &mut row;
+        let selected = match take.as_deref().map(|tv| tv.view_mode) {
+            Some(ViewMode::Spectrogram) => 1,
+            _ => 0,
         };
-        ui.colored_label(color, label);
+        let tabs = &["Waveform", "Spectrogram"];
+        if let Some(i) = tab_strip(ui, tabs, selected, TAB_STRIP_HEIGHT, None).clicked {
+            if let Some(tv) = take.as_deref_mut() {
+                tv.view_mode = [ViewMode::Waveform, ViewMode::Spectrogram][i];
+            }
+        }
+        let snap_on = take.as_deref().is_some_and(|tv| tv.snap_to_zero_crossing);
+        let snap_width = pill_width_for(ui, &[SNAP_LABEL]);
+        if button_pill(ui, SNAP_LABEL, snap_on, snap_width)
+            .on_hover_text("Snap to zero crossing")
+            .clicked()
+        {
+            if let Some(tv) = take.as_deref_mut() {
+                tv.snap_to_zero_crossing = !tv.snap_to_zero_crossing;
+            }
+        }
+        let (dot, dot_response) = ui.allocate_exact_size(
+            egui::vec2(UNSAVED_SLOT_WIDTH, PILL_HEIGHT),
+            egui::Sense::hover(),
+        );
+        if take.as_deref().is_some_and(|tv| tv.dirty) {
+            ui.painter()
+                .circle_filled(dot.center(), UNSAVED_DOT_RADIUS, colors.status_error);
+            dot_response.on_hover_text("Unsaved edits: Save writes them to the take file");
+        }
+        match take.as_deref() {
+            Some(tv) => {
+                let name = tv.path.file_name().map_or_else(
+                    || tv.path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                ui.add(egui::Label::new(name).truncate())
+                    .on_hover_text(tv.path.display().to_string());
+            }
+            None => {
+                ui.add(egui::Label::new("No take yet").truncate());
+            }
+        }
     });
 }
 
-/// The live level meter, the frames captured and any dropped blocks.
+/// The zoomable plot, `width` wide: the waveform with its selection
+/// markers and hitpoint ticks, or the spectrogram; the empty plot, same
+/// size, without a take.
+fn draw_plot(
+    ui: &mut egui::Ui,
+    inputs: &PanelInputs,
+    salt: usize,
+    take: Option<&mut TakeView>,
+    width: f32,
+    colors: &theme::Palette,
+) {
+    let Some(tv) = take else {
+        let view = WaveView::begin(ui, width, 0.0, &mut 0.0, &mut 0.0);
+        view.empty_text(ui, "Nothing recorded yet this session");
+        return;
+    };
+    let view = WaveView::begin(
+        ui,
+        width,
+        tv.total_secs,
+        &mut tv.scroll_secs,
+        &mut tv.visible_secs,
+    );
+    let plot_rect = view.rect;
+    let (scroll_secs, visible_secs, total_secs) =
+        (view.scroll_secs, view.visible_secs, view.total_secs);
+
+    if tv.peaks.is_empty() {
+        view.empty_text(
+            ui,
+            if total_secs > 0.0 {
+                "Couldn't read this take back"
+            } else {
+                "Nothing recorded yet this session"
+            },
+        );
+        return;
+    }
+    if tv.view_mode == ViewMode::Spectrogram {
+        if tv.spectrogram.is_none() {
+            tv.spectrogram = Some(compute_spectrogram(&tv.asset));
+        }
+        let visible_lo = (scroll_secs / total_secs.max(0.0001)).clamp(0.0, 1.0);
+        let visible_hi = ((scroll_secs + visible_secs) / total_secs.max(0.0001)).clamp(0.0, 1.0);
+        if let Some(spec) = &tv.spectrogram {
+            draw_spectrogram(ui.painter(), plot_rect, spec, visible_lo, visible_hi);
+        }
+        return;
+    }
+    view.tempo_grid(ui, inputs.tempo_bpm, inputs.meter);
+    // The whole take dimmed, the selection brighter on top. Plain grey,
+    // not the plugin's accent, as in the Sampler:
+    // `noninteractive.fg_stroke`, which the accent takeover leaves alone
+    // (it repurposes `inactive`).
+    let grey = ui.visuals().widgets.noninteractive.fg_stroke.color;
+    waveform_peaks_ui(ui, plot_rect, &tv.peaks, grey.gamma_multiply(0.45));
+
+    let (sel_start, sel_end) = tv.selection;
+    let sel_vis_lo = view.visible_frac_of(sel_start.min(sel_end)).clamp(0.0, 1.0);
+    let sel_vis_hi = view.visible_frac_of(sel_start.max(sel_end)).clamp(0.0, 1.0);
+    if sel_vis_hi > sel_vis_lo {
+        waveform_region_ui(
+            ui,
+            plot_rect,
+            sel_vis_lo,
+            sel_vis_hi,
+            colors.waveform_selected.gamma_multiply(0.25),
+        );
+        let sub_rect = egui::Rect::from_min_max(
+            egui::pos2(
+                plot_rect.left() + sel_vis_lo * plot_rect.width(),
+                plot_rect.top(),
+            ),
+            egui::pos2(
+                plot_rect.left() + sel_vis_hi * plot_rect.width(),
+                plot_rect.bottom(),
+            ),
+        );
+        let start_b = ((sel_vis_lo * tv.peaks.len() as f32).floor() as usize).min(tv.peaks.len());
+        let end_b =
+            ((sel_vis_hi * tv.peaks.len() as f32).ceil() as usize).clamp(start_b, tv.peaks.len());
+        waveform_peaks_ui(ui, sub_rect, &tv.peaks[start_b..end_b], grey);
+    }
+
+    // Hitpoint ticks, read-only, skipped when out of view.
+    for &h in &tv.hitpoints {
+        let vis = view.visible_frac_of(h);
+        if WaveView::in_view(vis) {
+            let x = plot_rect.left() + vis.clamp(0.0, 1.0) * plot_rect.width();
+            ui.painter().line_segment(
+                [
+                    egui::pos2(x, plot_rect.top()),
+                    egui::pos2(x, plot_rect.bottom()),
+                ],
+                egui::Stroke::new(1.0_f32, colors.loop_point.gamma_multiply(0.8)),
+            );
+        }
+    }
+
+    let new_start = view.marker(
+        ui,
+        egui::Id::new((salt, "sel_start")),
+        sel_start,
+        colors.playhead,
+        "Selection start — drag to trim",
+    );
+    let new_end = view.marker(
+        ui,
+        egui::Id::new((salt, "sel_end")),
+        sel_end,
+        colors.waveform_selected,
+        "Selection end — drag to trim",
+    );
+    if new_start.is_some() || new_end.is_some() {
+        let mut new_sel = (new_start.unwrap_or(sel_start), new_end.unwrap_or(sel_end));
+        if tv.snap_to_zero_crossing {
+            let total_frames = tv.asset.frame_count();
+            let snap_one = |frac: f32| -> f32 {
+                if total_frames == 0 {
+                    return frac;
+                }
+                let frame = (frac as f64 * total_frames as f64).round() as usize;
+                let snapped = sample_asset::snap_to_zero_crossing(
+                    &tv.asset,
+                    0,
+                    frame,
+                    ZERO_CROSSING_SEARCH_RADIUS,
+                );
+                snapped as f32 / total_frames as f32
+            };
+            new_sel = (snap_one(new_sel.0), snap_one(new_sel.1));
+        }
+        tv.selection = new_sel;
+    }
+}
+
+/// The live input level, computed plugin-side: a vertical bar as tall as
+/// the plot, filling from the bottom.
 fn draw_level_meter(
     ui: &mut egui::Ui,
     status: Option<crate::plugin_readouts::RecorderReadout>,
     colors: &theme::Palette,
 ) {
-    // A live level meter, computed plugin-side.
-    let peak = status.map(|s| s.peak_level).unwrap_or(0.0).clamp(0.0, 1.0);
-    let (meter_rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 14.0), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(meter_rect, 2.0, ui.visuals().extreme_bg_color);
+    let peak = status.map_or(0.0, |s| s.peak_level).clamp(0.0, 1.0);
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(METER_WIDTH, WAVEFORM_EDITOR_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
     if peak > 0.0 {
-        let fill_rect = egui::Rect::from_min_size(
-            meter_rect.min,
-            egui::vec2(meter_rect.width() * peak, meter_rect.height()),
+        let fill = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.bottom() - rect.height() * peak),
+            rect.max,
         );
-        let fill_color = if peak >= 0.98 {
+        let color = if peak >= 0.98 {
             colors.status_error
         } else {
             colors.waveform_selected
         };
-        ui.painter().rect_filled(fill_rect, 2.0, fill_color);
+        painter.rect_filled(fill, 2.0, color);
     }
-    ui.painter().rect_stroke(
-        meter_rect,
+    painter.rect_stroke(
+        rect,
         2.0,
         egui::Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
     );
-
-    if let Some(status) = status {
-        if status.state == 2 {
-            ui.label(format!(
-                "{} frames captured this take",
-                status.frames_captured
-            ));
-        }
-        if status.overrun_count > 0 {
-            // Per take, reset at the start of each.
-            ui.colored_label(
-                colors.status_error,
-                format!(
-                    "{} dropped block(s) this take — disk fell behind capture",
-                    status.overrun_count
-                ),
-            );
-        }
-    }
 }
 
-/// What the take file records (the pass-through output is always stereo).
-fn draw_input_mode(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
-    if let Some(mode_control) = find_control(&slot.controls, "Input Mode") {
+/// RECORD | PUNCH | CAPTURE, each `height` tall and `widths` wide (`None`:
+/// their natural widths, for the layout probe).
+fn draw_row1(
+    ui: &mut egui::Ui,
+    cx: &PaneCtx,
+    action: &mut Option<crate::RecorderPanelAction>,
+    height: f32,
+    widths: Option<[f32; 3]>,
+) -> [egui::Rect; 3] {
+    let w = |i: usize| widths.map(|w| w[i]);
+    [
+        draw_record_pane(ui, cx, height, w(0)),
+        draw_punch_pane(ui, cx, height, w(1)),
+        draw_capture_pane(ui, cx, action, height, w(2)),
+    ]
+}
+
+/// EDIT | TAKE | SLICE | SEND, as [`draw_row1`].
+fn draw_row2(
+    ui: &mut egui::Ui,
+    cx: &PaneCtx,
+    take: &mut Option<TakeView>,
+    action: &mut Option<crate::RecorderPanelAction>,
+    height: f32,
+    widths: Option<[f32; 4]>,
+) -> [egui::Rect; 4] {
+    let w = |i: usize| widths.map(|w| w[i]);
+    [
+        draw_edit_pane(ui, cx, take, height, w(0)),
+        draw_take_pane(ui, cx, take, action, height, w(1)),
+        draw_slice_pane(ui, cx, take, action, height, w(2)),
+        draw_send_pane(ui, cx, take, action, height, w(3)),
+    ]
+}
+
+/// Arm and the recording state, the Input Mode pills, and on the floor
+/// the frames captured and any dropped blocks.
+fn draw_record_pane(
+    ui: &mut egui::Ui,
+    cx: &PaneCtx,
+    height: f32,
+    width: Option<f32>,
+) -> egui::Rect {
+    let colors = theme::palette();
+    titled_pane(ui, "Record", height, width, |ui| {
+        let arm_width = pill_width_for(ui, &["Armed", "Arm"]);
+        let recording_label = format!("{} Recording", icons::RECORD);
+        let state_width = [STATE_IDLE, STATE_ARMED, recording_label.as_str()]
+            .iter()
+            .map(|t| text_width(ui, t, egui::TextStyle::Body))
+            .fold(0.0, f32::max)
+            .ceil();
+        let mode_width = pill_width_for(ui, &INPUT_MODE_PILLS.map(|p| p.label));
+        let content_width =
+            (arm_width + KNOB_SPACING + state_width).max(4.0 * mode_width + 3.0 * PILL_SPACING);
         ui.horizontal(|ui| {
-            ui.label("Input Mode:");
-            control_combo(
-                ui,
-                (Arc::as_ptr(slot), "input_mode"),
-                mode_control,
-                &INPUT_MODE_LABELS,
-                None,
+            if let Some(arm) = find_control(cx.controls, "Arm") {
+                let on = arm.value.get() >= 0.5;
+                let response = button_pill(ui, if on { "Armed" } else { "Arm" }, on, arm_width);
+                if response.clicked() {
+                    crate::parameters::apply_user_edit(arm, if on { 0.0 } else { 1.0 });
+                }
+                response.on_hover_text(
+                    "Arm to record whatever's flowing through this chain slot the next time \
+                     playback starts (or immediately, if it's already playing). Stays armed \
+                     across multiple play/stop cycles — each one becomes its own take — until \
+                     you disarm it.",
+                );
+            }
+            let (label, color) = match cx.status.map_or(0, |s| s.state) {
+                2 => (recording_label.as_str(), colors.status_error),
+                1 => (STATE_ARMED, colors.playhead),
+                _ => (STATE_IDLE, ui.visuals().weak_text_color()),
+            };
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(state_width, PILL_HEIGHT), egui::Sense::hover());
+            ui.painter().text(
+                rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::TextStyle::Body.resolve(ui.style()),
+                color,
             );
-        })
-        .response
-        .on_hover_text("What gets written to the take file — the output passed on to the rest of the chain is always the untouched stereo input, regardless of this setting.");
+        });
+        if let Some(mode) = find_control(cx.controls, "Input Mode") {
+            control_pill_row(
+                ui,
+                mode,
+                &INPUT_MODE_PILLS,
+                mode_width,
+                PILL_SPACING,
+                PillLook::Neutral,
+            );
+        }
+        push_to_floor(ui, PILL_HEIGHT, |ui| {
+            draw_capture_status(ui, cx.status, content_width, colors);
+        });
+    })
+    .0
+}
+
+/// One line `width` wide: the frames captured while recording and the
+/// blocks dropped this take, the full text on hover.
+fn draw_capture_status(
+    ui: &mut egui::Ui,
+    status: Option<crate::plugin_readouts::RecorderReadout>,
+    width: f32,
+    colors: &theme::Palette,
+) {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, PILL_HEIGHT), egui::Sense::hover());
+    let Some(status) = status else { return };
+    let mut short = Vec::new();
+    let mut full = Vec::new();
+    if status.state == 2 {
+        short.push(format!("{} frames", status.frames_captured));
+        full.push(format!(
+            "{} frames captured this take",
+            status.frames_captured
+        ));
     }
+    // Per take, reset at the start of each.
+    if status.overrun_count > 0 {
+        short.push(format!("{} dropped", status.overrun_count));
+        full.push(format!(
+            "{} dropped block(s) this take — disk fell behind capture",
+            status.overrun_count
+        ));
+    }
+    if short.is_empty() {
+        return;
+    }
+    let color = if status.overrun_count > 0 {
+        colors.status_error
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    ui.painter().with_clip_rect(rect).text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        short.join(", "),
+        egui::TextStyle::Body.resolve(ui.style()),
+        color,
+    );
+    response.on_hover_text(full.join("\n"));
 }
 
 /// A punch beat's drag value: quarter-beat steps, in beats.
 fn beat_drag_value(drag: egui::DragValue<'_>) -> egui::DragValue<'_> {
-    drag.speed(0.25).range(0.0..=100_000.0).suffix(" beat")
+    drag.speed(0.25)
+        .range(0.0..=100_000.0)
+        .max_decimals(2)
+        .suffix(" beat")
 }
 
-/// Punch In and Punch Out, each an enable and a beat.
-fn draw_punch_rows(ui: &mut egui::Ui, slot: &effects::EffectSlot, playhead_beats: f32) {
-    // Punch-in/out: two gates on top of arm+play, plain params.
-    if let (Some(pin_en), Some(pin_beat), Some(pout_en), Some(pout_beat)) = (
-        find_control(&slot.controls, "Punch In Enabled"),
-        find_control(&slot.controls, "Punch In Beat"),
-        find_control(&slot.controls, "Punch Out Enabled"),
-        find_control(&slot.controls, "Punch Out Beat"),
-    ) {
-        ui.horizontal(|ui| {
-            let width = pill_width(ui, &["Punch Out"]);
-            toggle_pill(ui, pin_en, "Punch In", width);
-            let on = pin_en.value.get() >= 0.5;
-            control_drag_value(ui, pin_beat, on, beat_drag_value);
-            if action_pill(ui, "Now", on)
-                .on_hover_text("Set to the current playhead position")
-                .clicked()
-            {
-                crate::parameters::apply_user_edit(pin_beat, playhead_beats);
-            }
-        })
-        .response
-        .on_hover_text(
+/// Punch In and Punch Out, each an enable, a beat and Now; the beat and
+/// Now inactive while their punch is off.
+fn draw_punch_pane(ui: &mut egui::Ui, cx: &PaneCtx, height: f32, width: Option<f32>) -> egui::Rect {
+    const ROWS: [(&str, &str, &str, &str); 2] = [
+        (
+            "Punch In Enabled",
+            "Punch In Beat",
+            "Punch In",
             "Recording won't start before this song position, even while armed and playing.",
-        );
-        ui.horizontal(|ui| {
-            let width = pill_width(ui, &["Punch Out"]);
-            toggle_pill(ui, pout_en, "Punch Out", width);
-            let on = pout_en.value.get() >= 0.5;
-            control_drag_value(ui, pout_beat, on, beat_drag_value);
-            if action_pill(ui, "Now", on)
-                .on_hover_text("Set to the current playhead position")
-                .clicked()
-            {
-                crate::parameters::apply_user_edit(pout_beat, playhead_beats);
-            }
-        })
-        .response
-        .on_hover_text("Recording ends at this song position, even if still armed and playing.");
-    }
-}
-
-/// The retroactive Capture button.
-fn draw_capture_button(
-    ui: &mut egui::Ui,
-    slot: &effects::EffectSlot,
-    status: Option<crate::plugin_readouts::RecorderReadout>,
-    action: &mut Option<crate::RecorderPanelAction>,
-) {
-    // "Capture": the plugin keeps a rolling pre-roll regardless of arm
-    // state, so this grabs audio retroactively.
-    let pre_roll_seconds = status.map(|s| s.pre_roll_seconds).unwrap_or(0.0);
-    let label = format!("{} Capture last {pre_roll_seconds:.0}s", icons::RECORD);
-    if action_pill(ui, &label, true).on_hover_text("Grab whatever's already flowed through this slot in the last several seconds, right now — no need to have armed beforehand.").clicked() {
-        let ok = slot.with_clap_main_thread(|main| main.capture_now()).unwrap_or(false);
-        if !ok {
-            *action = Some(crate::RecorderPanelAction::ShowError("Can't capture right now — a normal take is already recording.".to_string()));
-        }
-    }
-}
-
-/// What the take view leaves for the rows below it.
-struct TakeViewSummary {
-    current_selection: (f32, f32),
-    hitpoint_count: usize,
-    has_undo: bool,
-    is_dirty: bool,
-}
-
-/// The take view: the Waveform/Spectrogram tab strip, the zoomable plot with its
-/// selection markers and hitpoint ticks, and the scrollbar row. `None`
-/// when there is no take: the empty plot, same size.
-fn draw_take_view(
-    ui: &mut egui::Ui,
-    slot: &Arc<effects::EffectSlot>,
-    mut take: Option<&mut TakeView>,
-    tempo_bpm: f32,
-    meter: crate::time_signature::TimeSignature,
-    colors: &theme::Palette,
-) -> TakeViewSummary {
-    let mut current_selection = (0.0, 1.0);
-    let mut hitpoint_count = 0usize;
-    let mut has_undo = false;
-    let mut is_dirty = false;
-    if let Some(tv) = take.as_deref_mut() {
-        ui.horizontal(|ui| {
-            let selected = match tv.view_mode {
-                ViewMode::Waveform => 0,
-                ViewMode::Spectrogram => 1,
+        ),
+        (
+            "Punch Out Enabled",
+            "Punch Out Beat",
+            "Punch Out",
+            "Recording ends at this song position, even if still armed and playing.",
+        ),
+    ];
+    titled_pane(ui, "Punch", height, width, |ui| {
+        let toggle_width = pill_width_for(ui, &["Punch In", "Punch Out"]);
+        let beat_width = (text_width(ui, BEAT_SAMPLE, egui::TextStyle::Button)
+            + 2.0 * ui.spacing().button_padding.x)
+            .ceil();
+        let now_width = pill_width_for(ui, &["Now"]);
+        for (enabled, beat, label, hover) in ROWS {
+            let (Some(enabled), Some(beat)) = (
+                find_control(cx.controls, enabled),
+                find_control(cx.controls, beat),
+            ) else {
+                continue;
             };
-            if let Some(i) = tab_strip(
-                ui,
-                &["Waveform", "Spectrogram"],
-                selected,
-                TAB_STRIP_HEIGHT,
-                None,
-            )
-            .clicked
-            {
-                tv.view_mode = [ViewMode::Waveform, ViewMode::Spectrogram][i];
-            }
-            let snap = "Snap to zero crossing";
-            let width = pill_width(ui, &[snap]);
-            if button_pill(ui, snap, tv.snap_to_zero_crossing, width).clicked() {
-                tv.snap_to_zero_crossing = !tv.snap_to_zero_crossing;
-            }
-            if tv.dirty {
-                ui.colored_label(colors.status_error, "(unsaved edits)");
-            }
-        });
-    }
-
-    let total = take.as_deref().map_or(0.0, |tv| tv.total_secs);
-    let mut no_take_window = (0.0, 0.0);
-    let (scroll, visible) = match take.as_deref_mut() {
-        Some(tv) => (&mut tv.scroll_secs, &mut tv.visible_secs),
-        None => (&mut no_take_window.0, &mut no_take_window.1),
-    };
-    let view = WaveView::begin(ui, ui.available_width(), total, scroll, visible);
-    let plot_rect = view.rect;
-
-    if let Some(tv) = take {
-        let (scroll_secs, visible_secs, total_secs) =
-            (view.scroll_secs, view.visible_secs, view.total_secs);
-
-        if tv.peaks.is_empty() {
-            view.empty_text(
-                ui,
-                if total_secs > 0.0 {
-                    "Couldn't read this take back"
-                } else {
-                    "Nothing recorded yet this session"
-                },
-            );
-        } else if tv.view_mode == ViewMode::Spectrogram {
-            if tv.spectrogram.is_none() {
-                tv.spectrogram = Some(compute_spectrogram(&tv.asset));
-            }
-            let visible_lo = (scroll_secs / total_secs.max(0.0001)).clamp(0.0, 1.0);
-            let visible_hi =
-                ((scroll_secs + visible_secs) / total_secs.max(0.0001)).clamp(0.0, 1.0);
-            if let Some(spec) = &tv.spectrogram {
-                draw_spectrogram(ui.painter(), plot_rect, spec, visible_lo, visible_hi);
-            }
-        } else {
-            view.tempo_grid(ui, tempo_bpm, meter);
-            // The whole take dimmed, the selection brighter on top.
-            // Plain grey, not the plugin's accent, as in the
-            // Sampler: `noninteractive.fg_stroke`, which the accent
-            // takeover leaves alone (it repurposes `inactive`).
-            waveform_peaks_ui(
-                ui,
-                plot_rect,
-                &tv.peaks,
-                ui.visuals()
-                    .widgets
-                    .noninteractive
-                    .fg_stroke
-                    .color
-                    .gamma_multiply(0.45),
-            );
-
-            let (sel_start, sel_end) = tv.selection;
-            let sel_vis_lo = view.visible_frac_of(sel_start.min(sel_end)).clamp(0.0, 1.0);
-            let sel_vis_hi = view.visible_frac_of(sel_start.max(sel_end)).clamp(0.0, 1.0);
-            if sel_vis_hi > sel_vis_lo {
-                waveform_region_ui(
-                    ui,
-                    plot_rect,
-                    sel_vis_lo,
-                    sel_vis_hi,
-                    colors.waveform_selected.gamma_multiply(0.25),
+            ui.horizontal(|ui| {
+                toggle_pill(ui, enabled, label, toggle_width);
+                let on = enabled.value.get() >= 0.5;
+                // A fixed slot: the value's text changes width.
+                ui.allocate_ui_with_layout(
+                    egui::vec2(beat_width, PILL_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_min_width(beat_width);
+                        control_drag_value(ui, beat, on, beat_drag_value);
+                    },
                 );
-                let sub_rect = egui::Rect::from_min_max(
-                    egui::pos2(
-                        plot_rect.left() + sel_vis_lo * plot_rect.width(),
-                        plot_rect.top(),
-                    ),
-                    egui::pos2(
-                        plot_rect.left() + sel_vis_hi * plot_rect.width(),
-                        plot_rect.bottom(),
-                    ),
-                );
-                let start_b =
-                    ((sel_vis_lo * tv.peaks.len() as f32).floor() as usize).min(tv.peaks.len());
-                let end_b = ((sel_vis_hi * tv.peaks.len() as f32).ceil() as usize)
-                    .clamp(start_b, tv.peaks.len());
-                waveform_peaks_ui(
-                    ui,
-                    sub_rect,
-                    &tv.peaks[start_b..end_b],
-                    ui.visuals().widgets.noninteractive.fg_stroke.color,
-                );
-            }
-
-            // Hitpoint ticks, read-only, skipped when out of view.
-            for &h in &tv.hitpoints {
-                let vis = view.visible_frac_of(h);
-                if WaveView::in_view(vis) {
-                    let x = plot_rect.left() + vis.clamp(0.0, 1.0) * plot_rect.width();
-                    ui.painter().line_segment(
-                        [
-                            egui::pos2(x, plot_rect.top()),
-                            egui::pos2(x, plot_rect.bottom()),
-                        ],
-                        egui::Stroke::new(1.0_f32, colors.loop_point.gamma_multiply(0.8)),
-                    );
+                if state_pill(ui, "Now", on, now_width)
+                    .on_hover_text("Set to the current playhead position")
+                    .clicked()
+                {
+                    crate::parameters::apply_user_edit(beat, cx.playhead_beats);
                 }
-            }
-
-            let new_start = view.marker(
-                ui,
-                egui::Id::new((Arc::as_ptr(slot), "sel_start")),
-                sel_start,
-                colors.playhead,
-                "Selection start — drag to trim",
-            );
-            let new_end = view.marker(
-                ui,
-                egui::Id::new((Arc::as_ptr(slot), "sel_end")),
-                sel_end,
-                colors.waveform_selected,
-                "Selection end — drag to trim",
-            );
-            if new_start.is_some() || new_end.is_some() {
-                let mut new_sel = (new_start.unwrap_or(sel_start), new_end.unwrap_or(sel_end));
-                if tv.snap_to_zero_crossing {
-                    let total_frames = tv.asset.frame_count();
-                    let snap_one = |frac: f32| -> f32 {
-                        if total_frames == 0 {
-                            return frac;
-                        }
-                        let frame = (frac as f64 * total_frames as f64).round() as usize;
-                        let snapped = sample_asset::snap_to_zero_crossing(
-                            &tv.asset,
-                            0,
-                            frame,
-                            ZERO_CROSSING_SEARCH_RADIUS,
-                        );
-                        snapped as f32 / total_frames as f32
-                    };
-                    new_sel = (snap_one(new_sel.0), snap_one(new_sel.1));
-                }
-                tv.selection = new_sel;
-            }
+            })
+            .response
+            .on_hover_text(hover);
         }
-
-        // The scrollbar row is always reserved.
-        waveform_scrollbar(
-            ui,
-            ui.available_width(),
-            (Arc::as_ptr(slot), "recorder_waveform_scrollbar"),
-            tv.total_secs,
-            tv.visible_secs,
-            &mut tv.scroll_secs,
-        );
-
-        current_selection = tv.selection;
-        hitpoint_count = tv.hitpoints.len();
-        has_undo = !tv.undo_stack.is_empty();
-        is_dirty = tv.dirty;
-    } else {
-        view.empty_text(ui, "Nothing recorded yet this session");
-        waveform_scrollbar(
-            ui,
-            ui.available_width(),
-            "recorder_no_take_scrollbar",
-            0.0,
-            0.0,
-            &mut 0.0,
-        );
-    }
-    TakeViewSummary {
-        current_selection,
-        hitpoint_count,
-        has_undo,
-        is_dirty,
-    }
+    })
+    .0
 }
 
-/// The region-edit toolbar: destructive edits with a linear undo stack,
-/// Gain (its dB value kept in egui memory), Undo, Save and Revert.
-#[allow(clippy::too_many_arguments)]
-fn draw_edit_toolbar(
+/// The retroactive capture: the plugin keeps a rolling pre-roll whatever
+/// the arm state, so this grabs audio already played. Inactive while a
+/// take is recording.
+fn draw_capture_pane(
     ui: &mut egui::Ui,
-    slot: &Arc<effects::EffectSlot>,
-    take: &mut Option<TakeView>,
-    last_take: Option<&PathBuf>,
-    has_narrowed_selection: bool,
-    has_undo: bool,
-    is_dirty: bool,
+    cx: &PaneCtx,
     action: &mut Option<crate::RecorderPanelAction>,
-) {
-    // Region-edit toolbar: destructive edits with a linear undo
-    // stack; "Gain" keeps its dB value in egui memory.
-    ui.horizontal(|ui| {
-        ui.label("Edit selection:");
-        let mut do_op: Option<EditOp> = None;
-        if action_pill(ui, "Trim", has_narrowed_selection)
-            .on_hover_text("Keep only the selection, discard the rest.")
+    height: f32,
+    width: Option<f32>,
+) -> egui::Rect {
+    titled_pane(ui, "Capture", height, width, |ui| {
+        let seconds = cx.status.map_or(0.0, |s| s.pre_roll_seconds);
+        let label = capture_label(seconds);
+        let pill_width = pill_width_for(ui, &[&label, &capture_label(88.0)]);
+        if state_pill(ui, &label, !cx.recording(), pill_width)
+            .on_hover_text(
+                "Grab whatever's already flowed through this slot in the last several seconds, \
+                 right now — no need to have armed beforehand.",
+            )
             .clicked()
         {
-            do_op = Some(EditOp::Trim);
-        }
-        if action_pill(ui, "Delete", has_narrowed_selection)
-            .on_hover_text("Remove the selection, splicing the remainder together.")
-            .clicked()
-        {
-            do_op = Some(EditOp::Delete);
-        }
-        if action_pill(ui, "Silence", has_narrowed_selection).clicked() {
-            do_op = Some(EditOp::Silence);
-        }
-        if action_pill(ui, "Fade In", has_narrowed_selection).clicked() {
-            do_op = Some(EditOp::FadeIn);
-        }
-        if action_pill(ui, "Fade Out", has_narrowed_selection).clicked() {
-            do_op = Some(EditOp::FadeOut);
-        }
-        if action_pill(ui, "Reverse", has_narrowed_selection).clicked() {
-            do_op = Some(EditOp::Reverse);
-        }
-        if let Some(op) = do_op {
-            if let Some(tv) = take.as_mut() {
-                apply_edit(tv, op);
+            let ok = cx
+                .slot
+                .and_then(|slot| slot.with_clap_main_thread(|main| main.capture_now()))
+                .unwrap_or(false);
+            if !ok {
+                *action = Some(crate::RecorderPanelAction::ShowError(
+                    "Can't capture right now — a normal take is already recording.".to_string(),
+                ));
             }
         }
-    });
-    ui.horizontal(|ui| {
-        let gain_id = egui::Id::new((Arc::as_ptr(slot), "recorder_gain_db"));
-        let mut gain_db = ui.data(|d| d.get_temp::<f32>(gain_id)).unwrap_or(0.0);
-        widget_state_scope(ui, WidgetState::active_if(has_narrowed_selection), |ui| {
-            ui.add(egui::DragValue::new(&mut gain_db).speed(0.5).suffix(" dB"))
+    })
+    .0
+}
+
+/// The destructive edits as a 3x2 grid of one width, and Gain (its dB in
+/// egui memory) with Apply on the floor; inactive without a take, the
+/// ops and Gain inactive without a narrowed selection.
+fn draw_edit_pane(
+    ui: &mut egui::Ui,
+    cx: &PaneCtx,
+    take: &mut Option<TakeView>,
+    height: f32,
+    width: Option<f32>,
+) -> egui::Rect {
+    let state = WidgetState::active_if(cx.facts.has_take);
+    titled_pane_in_state(ui, "Edit", state, height, width, |ui| {
+        let op_width = pill_width_for(ui, &EDIT_OPS.map(|(label, _, _)| label));
+        let apply_width = pill_width_for(ui, &["Apply"]);
+        let mut op = None;
+        widget_state_scope(ui, WidgetState::active_if(cx.facts.narrowed), |ui| {
+            for row in EDIT_OPS.chunks(3) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = PILL_SPACING;
+                    for &(label, edit, hover) in row {
+                        if button_pill(ui, label, false, op_width)
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            op = Some(edit);
+                        }
+                    }
+                });
+            }
+            push_to_floor(ui, PILL_HEIGHT, |ui| {
+                ui.horizontal(|ui| {
+                    let id = egui::Id::new((cx.salt, "recorder_gain_db"));
+                    let mut gain_db = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+                    ui.label("Gain");
+                    let accent = ui.visuals().selection.bg_fill;
+                    knob_ui(
+                        ui,
+                        id.with("knob"),
+                        &mut gain_db,
+                        GAIN_DB_RANGE.0,
+                        GAIN_DB_RANGE.1,
+                        KnobSize::M,
+                        0.0,
+                        db_format(1),
+                        Some(egui::Color32::BLACK),
+                        Some(accent),
+                    )
+                    .on_hover_text("The gain Apply adds to the selection");
+                    ui.data_mut(|d| d.insert_temp(id, gain_db));
+                    if button_pill(ui, "Apply", false, apply_width).clicked() {
+                        op = Some(EditOp::Gain(gain_db));
+                    }
+                });
+            });
         });
-        ui.data_mut(|d| d.insert_temp(gain_id, gain_db));
-        if action_pill(ui, "Apply Gain", has_narrowed_selection).clicked() {
-            if let Some(tv) = take.as_mut() {
-                apply_edit(tv, EditOp::Gain(gain_db));
-            }
+        if let (Some(op), Some(tv)) = (op, take.as_mut()) {
+            apply_edit(tv, op);
         }
-        if action_pill(ui, "Undo", has_undo).clicked() {
+    })
+    .0
+}
+
+/// Undo, Save and Revert, each active only when it can act.
+fn draw_take_pane(
+    ui: &mut egui::Ui,
+    cx: &PaneCtx,
+    take: &mut Option<TakeView>,
+    action: &mut Option<crate::RecorderPanelAction>,
+    height: f32,
+    width: Option<f32>,
+) -> egui::Rect {
+    let state = WidgetState::active_if(cx.facts.has_take);
+    titled_pane_in_state(ui, "Take", state, height, width, |ui| {
+        let pill_width = pill_width_for(ui, &["Undo", "Save", "Revert"]);
+        let facts = cx.facts;
+        if state_pill(ui, "Undo", facts.has_undo, pill_width).clicked() {
             if let Some(tv) = take.as_mut() {
                 undo(tv);
             }
         }
-        if action_pill(ui, "Save Edited Take", is_dirty).clicked() {
+        if state_pill(ui, "Save", facts.dirty, pill_width)
+            .on_hover_text("Save Edited Take")
+            .clicked()
+        {
             if let Some(tv) = take.as_mut() {
                 if let Err(e) = save_take(tv) {
                     *action = Some(crate::RecorderPanelAction::ShowError(e));
                 }
             }
         }
-        if action_pill(ui, "Revert", is_dirty || has_undo)
+        if state_pill(ui, "Revert", facts.dirty || facts.has_undo, pill_width)
             .on_hover_text("Discard all in-memory edits, reloading the take fresh from disk.")
             .clicked()
         {
-            if let Some(path) = last_take {
+            let path = cx
+                .last_take
+                .cloned()
+                .or_else(|| take.as_ref().map(|tv| tv.path.clone()));
+            if let Some(path) = path {
                 *take = None;
-                ensure_take_view(take, path);
+                ensure_take_view(take, &path);
             }
         }
-    });
+    })
+    .0
 }
 
-/// Hitpoint detection and slicing at the hitpoints.
-fn draw_hitpoint_row(
+/// Detect (with the count found) and Slice, and the sensitivity knob (its
+/// dB in egui memory) on the floor.
+fn draw_slice_pane(
     ui: &mut egui::Ui,
-    slot: &Arc<effects::EffectSlot>,
+    cx: &PaneCtx,
     take: &mut Option<TakeView>,
-    has_take: bool,
-    hitpoint_count: &mut usize,
-    output_dir: &Path,
     action: &mut Option<crate::RecorderPanelAction>,
-) {
-    // Hitpoint detection + auto-slicing.
-    ui.horizontal(|ui| {
-        let thresh_id = egui::Id::new((Arc::as_ptr(slot), "recorder_hitpoint_thresh"));
-        let mut threshold = ui.data(|d| d.get_temp::<f32>(thresh_id)).unwrap_or(12.0);
-        ui.label("Hitpoint sensitivity:");
-        ui.add(
-            egui::Slider::new(&mut threshold, 3.0..=30.0)
-                .suffix(" dB")
-                .text(""),
-        );
-        ui.data_mut(|d| d.insert_temp(thresh_id, threshold));
-        if action_pill(ui, "Detect Hitpoints", has_take)
-            .on_hover_text("Find transients (attack onsets) in the take, marked on the waveform.")
-            .clicked()
-        {
-            if let Some(tv) = take.as_mut() {
-                tv.hitpoint_threshold_db = threshold;
-                tv.hitpoints = detect_hitpoints(&tv.asset, threshold);
-                *hitpoint_count = tv.hitpoints.len();
+    height: f32,
+    width: Option<f32>,
+) -> egui::Rect {
+    let state = WidgetState::active_if(cx.facts.has_take);
+    titled_pane_in_state(ui, "Slice", state, height, width, |ui| {
+        let pill_width = pill_width_for(ui, &["Detect", "Slice"]);
+        let found_width = text_width(ui, FOUND_SAMPLE, egui::TextStyle::Body).ceil();
+        let thresh_id = egui::Id::new((cx.salt, "recorder_hitpoint_thresh"));
+        let mut threshold = ui
+            .data(|d| d.get_temp::<f32>(thresh_id))
+            .unwrap_or(SENS_DB_DEFAULT);
+        let mut found = cx.facts.hitpoints;
+        ui.horizontal(|ui| {
+            if button_pill(ui, "Detect", false, pill_width)
+                .on_hover_text(
+                    "Find transients (attack onsets) in the take, marked on the waveform.",
+                )
+                .clicked()
+            {
+                if let Some(tv) = take.as_mut() {
+                    tv.hitpoint_threshold_db = threshold;
+                    tv.hitpoints = detect_hitpoints(&tv.asset, threshold);
+                    found = tv.hitpoints.len();
+                }
             }
-        }
-        ui.label(format!("{} found", *hitpoint_count));
-        if action_pill(ui, "Slice at Hitpoints", *hitpoint_count > 0)
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(found_width, PILL_HEIGHT), egui::Sense::hover());
+            ui.painter().text(
+                rect.left_center(),
+                egui::Align2::LEFT_CENTER,
+                format!("{found} found"),
+                egui::TextStyle::Body.resolve(ui.style()),
+                ui.visuals().text_color(),
+            );
+        });
+        if state_pill(ui, "Slice", found > 0, pill_width)
             .on_hover_text("Add every inter-hitpoint span to the sample library as its own slice.")
             .clicked()
         {
-            let guard = &mut *take;
-            if let Some(tv) = guard.as_mut() {
+            if let Some(tv) = take.as_mut() {
                 *action = Some(
-                    match ensure_saved(tv).and_then(|_| slice_at_hitpoints(tv, output_dir)) {
+                    match ensure_saved(tv).and_then(|_| slice_at_hitpoints(tv, cx.output_dir)) {
                         Ok(paths) => crate::RecorderPanelAction::SliceToLibrary(paths),
                         Err(e) => crate::RecorderPanelAction::ShowError(e),
                     },
                 );
             }
         }
-    });
+        push_to_floor(ui, PILL_HEIGHT, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Sens");
+                let accent = ui.visuals().selection.bg_fill;
+                knob_ui(
+                    ui,
+                    thresh_id.with("knob"),
+                    &mut threshold,
+                    SENS_DB_RANGE.0,
+                    SENS_DB_RANGE.1,
+                    KnobSize::M,
+                    SENS_DB_DEFAULT,
+                    db_format(1),
+                    Some(egui::Color32::BLACK),
+                    Some(accent),
+                )
+                .on_hover_text("Hitpoint sensitivity: the level jump that counts as an onset");
+            });
+        });
+        ui.data_mut(|d| d.insert_temp(thresh_id, threshold));
+    })
+    .0
 }
 
-/// "Send to library": the whole take or the selection.
-fn draw_send_to_library(
+/// Send to the sample library (the take, or the selection) or load the
+/// take or selection onto a Sample track through the cursor.
+fn draw_send_pane(
     ui: &mut egui::Ui,
+    cx: &PaneCtx,
     take: &mut Option<TakeView>,
-    last_take: Option<&PathBuf>,
-    has_narrowed_selection: bool,
-    current_selection: (f32, f32),
-    output_dir: &Path,
     action: &mut Option<crate::RecorderPanelAction>,
-) {
-    let has_take = last_take.is_some();
-    ui.horizontal(|ui| {
-        ui.label("Send to library:");
-        if action_pill(ui, "Sample", has_take).on_hover_text("Add the whole last take to the sample library.").clicked() {
-            if let Some(path) = last_take {
-                let guard = &mut *take;
-                let result = guard.as_mut().map(ensure_saved).unwrap_or(Ok(()));
-                *action = Some(match result {
-                    Ok(()) => crate::RecorderPanelAction::AddToLibrary(path.clone()),
-                    Err(e) => crate::RecorderPanelAction::ShowError(e),
-                });
+    height: f32,
+    width: Option<f32>,
+) -> egui::Rect {
+    let state = WidgetState::active_if(cx.facts.has_take);
+    titled_pane_in_state(ui, "Send", state, height, width, |ui| {
+        let facts = cx.facts;
+        let pill_width = pill_width_for(ui, &["Take", "Selection"]);
+        let load_width =
+            pill_width_for(ui, &["Load onto track"]).max(2.0 * pill_width + PILL_SPACING);
+        ui.label("Library");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = PILL_SPACING;
+            if button_pill(ui, "Take", false, pill_width)
+                .on_hover_text("Add the whole take to the sample library.")
+                .clicked()
+            {
+                if let Some(tv) = take.as_mut() {
+                    *action = Some(match ensure_saved(tv) {
+                        Ok(()) => crate::RecorderPanelAction::AddToLibrary(tv.path.clone()),
+                        Err(e) => crate::RecorderPanelAction::ShowError(e),
+                    });
+                }
             }
-        }
-        if action_pill(ui, "Selection", has_narrowed_selection).on_hover_text("Trim to the selected region (drag the markers above) and add just that part to the sample library.").clicked() {
-            let guard = &mut *take;
-            if let Some(tv) = guard.as_mut() {
-                *action = Some(match export_selection(&tv.asset, current_selection, output_dir, "Recording selection") {
-                    Ok(new_path) => crate::RecorderPanelAction::AddToLibrary(new_path),
-                    Err(e) => crate::RecorderPanelAction::ShowError(e),
-                });
+            if state_pill(ui, "Selection", facts.narrowed, pill_width)
+                .on_hover_text(
+                    "Trim to the selected region (drag the markers above) and add just that \
+                     part to the sample library.",
+                )
+                .clicked()
+            {
+                if let Some(tv) = take.as_ref() {
+                    *action = Some(
+                        match export_selection(
+                            &tv.asset,
+                            facts.selection,
+                            cx.output_dir,
+                            "Recording selection",
+                        ) {
+                            Ok(path) => crate::RecorderPanelAction::AddToLibrary(path),
+                            Err(e) => crate::RecorderPanelAction::ShowError(e),
+                        },
+                    );
+                }
             }
-        }
-    });
-}
-
-/// The "Load ... onto a Sample track" button.
-fn draw_load_into_cursor(
-    ui: &mut egui::Ui,
-    take: &mut Option<TakeView>,
-    has_take: bool,
-    has_narrowed_selection: bool,
-    current_selection: (f32, f32),
-    output_dir: &Path,
-    action: &mut Option<crate::RecorderPanelAction>,
-) {
-    // Not a real drag-and-drop: a drag can't cross from this OS
-    // window into another, so this loads the clip into the cursor
-    // (`loaded_clip`) for a click on a Sample track's lane.
-    if has_take {
-        let label = if has_narrowed_selection {
-            "Load selection onto a Sample track"
+        });
+        // Not a real drag-and-drop: a drag can't cross from this OS window
+        // into another, so this loads the clip into the cursor
+        // (`loaded_clip`) for a click on a Sample track's lane.
+        let hover = if facts.narrowed {
+            "Loads the selection into the cursor — click any Sample track's lane afterward to \
+             place it there (and add it to the sample library)."
         } else {
-            "Load take onto a Sample track"
+            "Loads the take into the cursor — click any Sample track's lane afterward to place \
+             it there (and add it to the sample library)."
         };
-        if action_pill(ui, label, true).on_hover_text("Loads it into the cursor — click any Sample track's lane afterward to place it there (and add it to the sample library).").clicked() {
-            let guard = &mut *take;
-            if let Some(tv) = guard.as_mut() {
-                let result = if has_narrowed_selection { export_selection(&tv.asset, current_selection, output_dir, "Recording selection") } else { ensure_saved(tv).map(|_| tv.path.clone()) };
+        if button_pill(ui, "Load onto track", false, load_width)
+            .on_hover_text(hover)
+            .clicked()
+        {
+            if let Some(tv) = take.as_mut() {
+                let result = if facts.narrowed {
+                    export_selection(
+                        &tv.asset,
+                        facts.selection,
+                        cx.output_dir,
+                        "Recording selection",
+                    )
+                } else {
+                    ensure_saved(tv).map(|_| tv.path.clone())
+                };
                 *action = Some(match result {
                     Ok(path) => crate::RecorderPanelAction::LoadIntoCursor(path),
                     Err(e) => crate::RecorderPanelAction::ShowError(e),
                 });
             }
         }
+    })
+    .0
+}
+
+/// The Recorder panel's size, measured once on the probe controls with no
+/// take (the size never depends on one), plus the safety margin.
+pub(crate) fn measure_panel_size() -> egui::Vec2 {
+    static MEASURED: OnceLock<egui::Vec2> = OnceLock::new();
+    measure_once(&MEASURED, |ui| {
+        let slot = probe_effect_slot("Recorder", probe_controls());
+        let inputs = probe_inputs(&slot);
+        draw_panes(ui, &inputs, &mut None, &mut None).size
+            + egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN)
+    })
+}
+
+/// A probe slot's inputs: no status, no take, the playhead at 0.
+fn probe_inputs(slot: &Arc<effects::EffectSlot>) -> PanelInputs<'_> {
+    PanelInputs {
+        slot,
+        status: None,
+        last_take: None,
+        output_dir: Path::new(""),
+        tempo_bpm: 120.0,
+        meter: crate::time_signature::TimeSignature::COMMON,
+        playhead_beats: 0.0,
     }
+}
+
+/// The Recorder's params, as the plugin declares them.
+fn probe_controls() -> Vec<effects::EffectControl> {
+    probe_controls_from([
+        ("Arm", 0.0, 1.0, 0.0),
+        ("Input Mode", 0.0, 3.0, 0.0),
+        ("Punch In Enabled", 0.0, 1.0, 0.0),
+        ("Punch In Beat", 0.0, 100_000.0, 0.0),
+        ("Punch Out Enabled", 0.0, 1.0, 0.0),
+        ("Punch Out Beat", 0.0, 100_000.0, 0.0),
+    ])
 }
 
 /// The rows under the take view act on the take through `draw_panel`'s
@@ -1269,31 +1653,18 @@ mod take_toolbar_tests {
 mod pill_tests {
     use super::*;
 
-    fn punch_slot() -> Arc<effects::EffectSlot> {
-        super::super::panel_probe::probe_effect_slot(
-            "Recorder",
-            super::super::panel_probe::probe_controls_from([
-                ("Arm", 0.0, 1.0, 0.0),
-                ("Input Mode", 0.0, 3.0, 0.0),
-                ("Punch In Enabled", 0.0, 1.0, 0.0),
-                ("Punch In Beat", 0.0, 100_000.0, 0.0),
-                ("Punch Out Enabled", 0.0, 1.0, 0.0),
-                ("Punch Out Beat", 0.0, 100_000.0, 0.0),
-            ]),
-        )
-    }
-
     fn draw(ui: &mut egui::Ui, slot: &Arc<effects::EffectSlot>) {
         let meter = crate::time_signature::TimeSignature::COMMON;
         draw_panel(ui, slot, None, 120.0, meter, 8.0, false);
     }
 
-    /// Arm, Punch In, Punch Out, both Nows and Capture are standard
-    /// borderless pills.
+    /// Every pill (Arm, the four Input Modes, both punches and their Nows,
+    /// Capture, the six edits, Apply, Undo, Save, Revert, Detect, Slice,
+    /// Take, Selection, Load and Snap) is a standard borderless pill.
     #[test]
     fn every_pill_is_borderless() {
-        let slot = punch_slot();
-        super::super::panel_probe::assert_pills_are_borderless(6, |ui| draw(ui, &slot));
+        let slot = probe_effect_slot("Recorder", probe_controls());
+        super::super::panel_probe::assert_pills_are_borderless(26, |ui| draw(ui, &slot));
     }
 
     /// Punch In's "Now" is inactive while Punch In is off: a click sets
@@ -1301,7 +1672,7 @@ mod pill_tests {
     #[test]
     fn now_is_inactive_while_its_punch_is_off() {
         for enabled in [false, true] {
-            let slot = punch_slot();
+            let slot = probe_effect_slot("Recorder", probe_controls());
             let pin = find_control(&slot.controls, "Punch In Enabled").unwrap();
             pin.value.set(if enabled { 1.0 } else { 0.0 });
             let ctx = crate::fonts::context();
@@ -1342,5 +1713,254 @@ mod pill_tests {
             let expected = if enabled { 8.0 } else { 0.0 };
             assert_eq!(beat.value.get(), expected, "Punch In on: {enabled}");
         }
+    }
+}
+
+#[cfg(test)]
+mod probe_vs_plugin_tests {
+    /// `probe_controls` mirrors the real plugin's params.
+    #[test]
+    fn the_probe_matches_the_bundled_plugin() {
+        super::super::panel_probe::assert_probe_matches_bundled_plugin(
+            "Slim Recorder",
+            &super::probe_controls(),
+        );
+    }
+}
+
+/// The panes drawn through `draw_panes` with a take of their own (never
+/// the global `TAKE_VIEW`, which another test fills meanwhile).
+#[cfg(test)]
+mod pane_tests {
+    use super::*;
+    use crate::ui::panel_probe::{
+        accent_frame, find_text, hover_and_click, shape_colours, PROBE_ACCENT,
+    };
+
+    /// A take view of a short sine, decoded from a file only this test
+    /// writes.
+    fn take_of(name: &str) -> (Option<TakeView>, PathBuf) {
+        let wav = std::env::temp_dir().join(format!(
+            "slimphonic_recorder_panes_{name}_{}.wav",
+            std::process::id()
+        ));
+        let samples: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+        wav_writer::write_wav_f32(&wav, 2, 48_000, &samples).unwrap();
+        let mut take = None;
+        ensure_take_view(&mut take, &wav);
+        (take, wav)
+    }
+
+    struct Panel {
+        slot: Arc<effects::EffectSlot>,
+        status: Option<crate::plugin_readouts::RecorderReadout>,
+        take: Option<TakeView>,
+        action: Option<crate::RecorderPanelAction>,
+    }
+
+    impl Panel {
+        fn new(take: Option<TakeView>) -> Self {
+            Self {
+                slot: probe_effect_slot("Recorder", probe_controls()),
+                status: None,
+                take,
+                action: None,
+            }
+        }
+
+        fn draw(&mut self, ui: &mut egui::Ui) -> PanesOutput {
+            let mut inputs = probe_inputs(&self.slot);
+            inputs.status = self.status;
+            draw_panes(ui, &inputs, &mut self.take, &mut self.action)
+        }
+    }
+
+    fn shapes_of(panel: &mut Panel) -> (Vec<egui::epaint::ClippedShape>, PanesOutput) {
+        let ctx = crate::fonts::context();
+        let mut output = None;
+        let out = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| output = Some(panel.draw(ui)));
+        });
+        (out.shapes, output.unwrap())
+    }
+
+    /// Hovers and clicks `label`'s centre in `panel`; returns whether the
+    /// hovered frame painted an active pill's hover tint there (the pane's
+    /// own plate is the plain accent, so only the tint tells).
+    fn click(panel: &mut Panel, label: &str) -> bool {
+        let (shapes, _) = shapes_of(panel);
+        let rect = find_text(&shapes, label).unwrap_or_else(|| panic!("{label} is drawn"));
+        let ctx = crate::fonts::context();
+        let mut draw = |ui: &mut egui::Ui| {
+            panel.draw(ui);
+        };
+        // egui hit-tests against the previous frame's widgets.
+        accent_frame(&ctx, Vec::new(), &mut draw);
+        let painted = hover_and_click(&ctx, rect.center(), &mut draw);
+        let tint = crate::theme::muted_accent(PROBE_ACCENT);
+        painted.iter().any(|shape| {
+            shape.visual_bounding_rect().intersects(rect) && shape_colours(shape).contains(&tint)
+        })
+    }
+
+    #[test]
+    fn the_panes_read_record_punch_capture_then_edit_take_slice_send() {
+        let (take, wav) = take_of("headings");
+        let (shapes, out) = shapes_of(&mut Panel::new(take));
+        std::fs::remove_file(wav).ok();
+        let rows: [&[&str]; 2] = [
+            &["RECORD", "PUNCH", "CAPTURE"],
+            &["EDIT", "TAKE", "SLICE", "SEND"],
+        ];
+        let panes: [&[egui::Rect]; 2] = [&out.row1, &out.row2];
+        for (headings, panes) in rows.iter().zip(panes) {
+            for (heading, pane) in headings.iter().zip(panes) {
+                let text = find_text(&shapes, heading).unwrap_or_else(|| panic!("{heading}"));
+                assert!(pane.contains_rect(text), "{heading} heads its pane");
+            }
+        }
+    }
+
+    /// Each row's panes are one height and top, and both rows end level
+    /// with the take display (plot and meter), with a take and without.
+    #[test]
+    fn each_rows_panes_are_equally_tall_and_the_rows_end_level_with_the_display() {
+        let (take, wav) = take_of("rows");
+        for take in [None, take] {
+            let (_, out) = shapes_of(&mut Panel::new(take));
+            let row1: &[egui::Rect] = &out.row1;
+            let row2: &[egui::Rect] = &out.row2;
+            for row in [row1, row2] {
+                for pane in row {
+                    assert!((pane.height() - row[0].height()).abs() < 0.5, "{row:?}");
+                    assert!((pane.top() - row[0].top()).abs() < 0.5, "{row:?}");
+                }
+                let end = row[row.len() - 1].right();
+                assert!(
+                    (end - out.display.right()).abs() < 0.5,
+                    "{end} vs {:?}",
+                    out.display
+                );
+                assert!((row[0].left() - out.display.left()).abs() < 0.5);
+            }
+        }
+        std::fs::remove_file(wav).ok();
+    }
+
+    /// Without a take, Trim, Detect and Send's Take are inactive: no hover
+    /// tint, and a click asks for nothing.
+    #[test]
+    fn without_a_take_trim_detect_and_send_do_nothing() {
+        let mut panel = Panel::new(None);
+        for label in ["Trim", "Detect", "Take", "Load onto track"] {
+            assert!(!click(&mut panel, label), "{label} looks inactive");
+            assert!(panel.action.is_none(), "{label} asked for nothing");
+        }
+    }
+
+    /// With the whole take selected the edit ops are inactive: Trim leaves
+    /// the take as it is; with a narrowed selection it trims.
+    #[test]
+    fn without_a_narrowed_selection_trim_is_a_no_op() {
+        let (take, wav) = take_of("trim");
+        let mut panel = Panel::new(take);
+        let frames = panel.take.as_ref().unwrap().asset.frame_count();
+        assert!(!click(&mut panel, "Trim"));
+        let tv = panel.take.as_ref().unwrap();
+        assert!(tv.undo_stack.is_empty() && tv.asset.frame_count() == frames);
+
+        panel.take.as_mut().unwrap().selection = (0.25, 0.75);
+        assert!(click(&mut panel, "Trim"));
+        let tv = panel.take.as_ref().unwrap();
+        assert_eq!(tv.undo_stack.len(), 1);
+        assert!(tv.asset.frame_count() < frames);
+        std::fs::remove_file(wav).ok();
+    }
+
+    /// Save does nothing on a clean take (the deleted file stays gone)
+    /// and writes a dirty one back.
+    #[test]
+    fn save_is_inert_unless_the_take_is_dirty() {
+        let (take, wav) = take_of("save");
+        let mut panel = Panel::new(take);
+        std::fs::remove_file(&wav).unwrap();
+        assert!(!click(&mut panel, "Save"));
+        assert!(!wav.exists(), "a clean take is not written");
+
+        apply_edit(panel.take.as_mut().unwrap(), EditOp::Reverse);
+        assert!(panel.take.as_ref().unwrap().dirty);
+        assert!(click(&mut panel, "Save"));
+        assert!(wav.exists(), "a dirty take is written back");
+        assert!(!panel.take.as_ref().unwrap().dirty);
+        std::fs::remove_file(wav).ok();
+    }
+
+    /// While a take records, Capture is inactive and a click asks for
+    /// nothing; idle, a click reaches the plugin (a probe slot has none,
+    /// so it reports that it couldn't capture).
+    #[test]
+    fn capture_is_inert_while_recording() {
+        for recording in [true, false] {
+            let mut panel = Panel::new(None);
+            panel.status = Some(crate::plugin_readouts::RecorderReadout {
+                state: if recording { 2 } else { 0 },
+                frames_captured: 0,
+                peak_level: 0.0,
+                overrun_count: 0,
+                pre_roll_seconds: 20.0,
+            });
+            let label = capture_label(20.0);
+            assert_eq!(click(&mut panel, &label), !recording);
+            assert_eq!(panel.action.is_some(), !recording, "recording: {recording}");
+        }
+    }
+
+    /// `measure_panel_size` is the drawn panel's size (plus the safety
+    /// margin), with a take or without, recording or not.
+    #[test]
+    fn the_measured_size_is_the_drawn_panels_with_and_without_a_take() {
+        let measured = measure_panel_size() - egui::Vec2::splat(MEASURED_SIZE_SAFETY_MARGIN);
+        let (take, wav) = take_of("size");
+        let mut narrowed = take_of("size_narrowed").0;
+        if let Some(tv) = narrowed.as_mut() {
+            tv.selection = (0.2, 0.4);
+            tv.dirty = true;
+        }
+        for (take, recording) in [(None, false), (take, false), (narrowed, true)] {
+            let mut panel = Panel::new(take);
+            if recording {
+                panel.status = Some(crate::plugin_readouts::RecorderReadout {
+                    state: 2,
+                    frames_captured: 123_456_789,
+                    peak_level: 0.5,
+                    overrun_count: 3,
+                    pre_roll_seconds: 20.0,
+                });
+            }
+            let (_, out) = shapes_of(&mut panel);
+            assert!(
+                (out.size - measured).length() < 0.5,
+                "{:?} vs {measured:?}",
+                out.size
+            );
+        }
+        std::fs::remove_file(wav).ok();
+        let narrowed_wav = std::env::temp_dir().join(format!(
+            "slimphonic_recorder_panes_size_narrowed_{}.wav",
+            std::process::id()
+        ));
+        std::fs::remove_file(narrowed_wav).ok();
+    }
+
+    /// The heading rules fit their panes.
+    #[test]
+    fn every_heading_rule_fits_inside_its_pane() {
+        let (take, wav) = take_of("rules");
+        let mut panel = Panel::new(take);
+        let rules = crate::ui::panel_probe::heading_rules_in(None, |ui| {
+            panel.draw(ui);
+        });
+        assert!(rules >= 7, "{rules}");
+        std::fs::remove_file(wav).ok();
     }
 }

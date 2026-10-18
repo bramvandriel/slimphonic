@@ -1928,9 +1928,7 @@ fn dedicated_effect_window_size(kind: effects::BundledEffectKind) -> [f32; 2] {
             super::parametric_eq_ui::PANEL_WIDTH,
             super::parametric_eq_ui::measure_panel_height(),
         ),
-        // Fixed-size waveform section and no `ScrollArea` fallback, so a
-        // literal size with no margin bookkeeping.
-        K::Recorder => return [480.0, 520.0 + WRAPPER_BAR_HEIGHT],
+        K::Recorder => super::recorder_ui::measure_panel_size(),
         K::Delay => super::delay_ui::measure_panel_size(),
         K::Reverb => super::reverb_ui::measure_panel_size(),
         K::Gate => super::gate_ui::measure_panel_size(),
@@ -2166,7 +2164,7 @@ fn draw_effect_editor_window(
                                     );
                                 }
                                 K::Recorder => {
-                                    recorder_action = super::recorder_ui::draw_panel(
+                                    (recorder_action, _) = super::recorder_ui::draw_panel(
                                         ui,
                                         slot,
                                         project_dir,
