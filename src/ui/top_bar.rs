@@ -378,12 +378,16 @@ impl SlimphonicApp {
                             ui.separator();
                         }
                         let (text, full) = link_readout(touched.as_deref(), moved.as_deref());
-                        let button = ui
-                            .add_enabled(full, egui::Button::new("Link"))
-                            .on_hover_text(
-                                "Link the last tweaked parameter to the hardware knob (Ctrl+L)",
-                            )
-                            .on_disabled_hover_text("Move a parameter, then a hardware knob");
+                        // Always clickable (Bram): the dialog also lists and
+                        // edits the existing links, so it must open without
+                        // a pending pair.
+                        let button = ui.button("Link").on_hover_text(if full {
+                            "Link the last tweaked parameter to the hardware knob (Ctrl+L), \
+                             and manage every link"
+                        } else {
+                            "Manage controller links; move a parameter and a hardware knob \
+                             to link them (Ctrl+L)"
+                        });
                         if button.clicked() {
                             self.links_popup_open = !self.links_popup_open;
                         }
