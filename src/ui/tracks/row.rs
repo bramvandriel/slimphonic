@@ -954,6 +954,20 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             grouping,
             |action| row.actions.group_action = Some((action, group_targets)),
             |ui| {
+                if matches!(
+                    track.kind,
+                    crate::TrackKind::Instrument | crate::TrackKind::Group
+                ) {
+                    ui.separator();
+                    if ui
+                        .button("Record now")
+                        .on_hover_text("Start the transport and record MIDI played into this track")
+                        .clicked()
+                    {
+                        row.actions.record_midi_now_for = Some(track.id);
+                        ui.close_menu();
+                    }
+                }
                 match track.kind {
                     crate::TrackKind::Instrument => {
                         ui.separator();

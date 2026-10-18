@@ -134,6 +134,28 @@ pub(crate) struct MidiAutomationLane {
 }
 
 impl MidiClip {
+    /// The clip-bound lane for `target`, created empty on first use.
+    pub(crate) fn lane_mut_or_insert(
+        &mut self,
+        target: MidiAutomationTarget,
+    ) -> &mut MidiAutomationLane {
+        let idx = match self
+            .automation_lanes
+            .iter()
+            .position(|l| l.target == target)
+        {
+            Some(idx) => idx,
+            None => {
+                self.automation_lanes.push(MidiAutomationLane {
+                    target,
+                    instances: Vec::new(),
+                });
+                self.automation_lanes.len() - 1
+            }
+        };
+        &mut self.automation_lanes[idx]
+    }
+
     /// On the editor's first open, take the main window's grid so the two
     /// agree; a later change in either stays local to it.
     pub fn seed_grid_on_first_open(&mut self, daw_grid_division: u32) {

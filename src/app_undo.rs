@@ -33,14 +33,35 @@ pub(crate) struct DirtySnapshot {
     tracks: Vec<TrackSnapshot>,
     /// Sample and automation clips' "Change color" picks, by id.
     clip_colors: Vec<(char, u64, String)>,
+    automation_library: Vec<AutomationClipFingerprint>,
+}
+
+/// An automation clip as the dirty fingerprint sees it: id, name, length
+/// and points (time, value, tension).
+type AutomationClipFingerprint = (u64, String, f32, Vec<(f32, f32, f32)>);
+
+/// A placement's saved shape: referenced clip id, start, trim and pinned
+/// length.
+type PlacementKey = (u64, f32, f32, Option<f32>);
+
+fn placement_key(clip_id: u64, placement: &crate::clip_placement::Placement) -> PlacementKey {
+    let pinned = match placement.length {
+        crate::clip_placement::PlacementLength::Pinned(v) => Some(v),
+        crate::clip_placement::PlacementLength::FollowsClip => None,
+    };
+    (clip_id, placement.start_beat, placement.trim_start, pinned)
 }
 
 #[derive(Serialize)]
 struct MidiClipSnapshot {
     id: u64,
     name: String,
-    notes: Vec<(u8, f32, f32)>,
+    /// (note, start, length, velocity)
+    notes: Vec<(u8, f32, f32, u8)>,
     loop_markers: (f32, f32),
+    /// The clip-bound lanes: label and placements (clip id, start, trim,
+    /// pinned length).
+    lanes: Vec<(String, Vec<PlacementKey>)>,
     /// A parameter edit that changes no note (a muted row's Note) is still an edit.
     generator: Option<crate::project::GeneratorData>,
 }
@@ -57,7 +78,8 @@ struct TrackSnapshot {
     solo: bool,
     /// Height, fold state and the height to return to on unfold.
     height: String,
-    midi_instances: Vec<(u64, f32, f32, Option<f32>)>,
+    midi_instances: Vec<PlacementKey>,
+    automation_instances: Vec<PlacementKey>,
     instrument: InstrumentSnapshot,
 }
 
@@ -835,9 +857,22 @@ impl SlimphonicApp {
                     notes: c
                         .notes
                         .iter()
-                        .map(|n| (n.note, n.start_beat, n.length_beats))
+                        .map(|n| (n.note, n.start_beat, n.length_beats, n.velocity))
                         .collect(),
                     loop_markers: c.loop_markers(),
+                    lanes: c
+                        .automation_lanes
+                        .iter()
+                        .map(|lane| {
+                            (
+                                lane.target.label(),
+                                lane.instances
+                                    .iter()
+                                    .map(|i| placement_key(i.clip_id, &i.placement))
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
                     generator: c.generator.as_ref().map(crate::project::generator_to_data),
                 })
                 .collect(),
@@ -857,13 +892,12 @@ impl SlimphonicApp {
                     midi_instances: c
                         .midi_instances
                         .iter()
-                        .map(|inst| {
-                            let pinned = match inst.length {
-                                crate::clip_placement::PlacementLength::Pinned(v) => Some(v),
-                                crate::clip_placement::PlacementLength::FollowsClip => None,
-                            };
-                            (inst.midi_id, inst.start_beat, inst.trim_start, pinned)
-                        })
+                        .map(|inst| placement_key(inst.midi_id, inst))
+                        .collect(),
+                    automation_instances: c
+                        .automation_instances
+                        .iter()
+                        .map(|inst| placement_key(inst.clip_id, inst))
                         .collect(),
                     instrument: match c.slot.handle() {
                         None => InstrumentSnapshot::Empty,
@@ -875,6 +909,21 @@ impl SlimphonicApp {
                                 .map(|p| p.display().to_string()),
                         },
                     },
+                })
+                .collect(),
+            automation_library: self
+                .automation_library
+                .iter()
+                .map(|c| {
+                    (
+                        c.id,
+                        c.name.clone(),
+                        c.length_beats,
+                        c.points
+                            .iter()
+                            .map(|p| (p.time_beats, p.value, p.tension))
+                            .collect(),
+                    )
                 })
                 .collect(),
             clip_colors: self

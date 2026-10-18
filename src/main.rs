@@ -53,6 +53,7 @@ mod midi_clip;
 mod midi_file;
 mod midi_generator;
 mod midi_sync;
+mod midi_take;
 mod name_color;
 mod oversampling;
 mod param_mirror;
@@ -1153,6 +1154,22 @@ struct SlimphonicApp {
     /// `playing` as `update_recording` last saw it: a take armed on the
     /// frame playback starts begins exactly where it starts.
     recording_saw_playing: bool,
+    /// The running MIDI takes by the id of the track whose lane gets the
+    /// clip (`app_midi_record.rs`), outside the library until Stop.
+    midi_takes: std::collections::HashMap<u64, midi_take::MidiTake>,
+    /// Tracks started with "Record now": they record MIDI whatever the
+    /// Record button says, until the transport stops with no take running.
+    midi_record_now: std::collections::HashSet<u64>,
+    /// Keys down before their take began, by (lane, device, channel, note):
+    /// the song beat and velocity of the note-on. A take that starts while
+    /// they are held records them from the clip's first beat.
+    midi_held_before: std::collections::HashMap<(u64, u16, u8, u8), (f64, u8)>,
+    /// `playing` and `recording` as `update_midi_recording` last saw them,
+    /// to catch a Stop and a punch-out.
+    midi_saw_playing: bool,
+    midi_saw_recording: bool,
+    /// The engine's playhead as the last frame saw it, to catch a wrap.
+    midi_last_playhead: f32,
     /// Each capture device's record offset from the app settings, by
     /// source id (`settings::load_input_record_offsets`).
     record_offsets_us: std::collections::HashMap<String, i64>,
@@ -1457,6 +1474,12 @@ impl SlimphonicApp {
             pending_delete: None,
             active_takes: std::collections::HashMap::new(),
             recording_saw_playing: false,
+            midi_takes: std::collections::HashMap::new(),
+            midi_record_now: std::collections::HashSet::new(),
+            midi_held_before: std::collections::HashMap::new(),
+            midi_saw_playing: false,
+            midi_saw_recording: false,
+            midi_last_playhead: 0.0,
             record_offsets_us: settings::load_input_record_offsets(),
             take_maps: std::collections::HashMap::new(),
             syncing_takes: Vec::new(),
@@ -1704,6 +1727,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_pending_input_connects();
         self.poll_web_catalog();
         self.update_recording();
+        self.update_midi_recording();
         // Resolve a pending last-touched-parameter signal (see
         // `parameters.rs`).
         if let Some(pending) = parameters::take_pending_touch() {

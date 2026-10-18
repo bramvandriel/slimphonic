@@ -1,0 +1,303 @@
+//! A MIDI take: what one track's recorder collects between its first
+//! note-on and the Stop or punch-out that ends it, and the pure rules
+//! around it (when a take starts, its bar bounds, which clip lane a
+//! controller feeds, its name). The glue that drives takes from the
+//! captured events is `app_midi_record.rs`.
+
+use crate::live_events::{CapturedEvent, LiveEvent};
+use crate::midi_clip::{MidiAutomationTarget, MidiNote};
+use std::collections::HashMap;
+
+/// Whether a note-on on a lane starts a take: the transport plays and
+/// either the Record button is on and the lane is a live-input target, or
+/// the lane was started with "Record now".
+pub(crate) fn wants_midi_take(
+    record_on: bool,
+    playing: bool,
+    is_target: bool,
+    record_now: bool,
+) -> bool {
+    playing && ((record_on && is_target) || record_now)
+}
+
+/// The clip bounds of a take that never wrapped: the bar of its first
+/// event to the bar after the stop (at least one bar).
+pub(crate) fn take_bounds(first_event_beat: f64, stop_beat: f64, beats_per_bar: f32) -> (f32, f32) {
+    let bar = f64::from(beats_per_bar.max(0.25));
+    let start = (first_event_beat / bar).floor() * bar;
+    let end = ((stop_beat / bar).ceil() * bar).max(start + bar);
+    (start as f32, end as f32)
+}
+
+/// The clip bounds of a take that wrapped at the loop range: the range
+/// rounded outwards to whole bars.
+pub(crate) fn overdub_bounds(range_start: f32, range_end: f32, beats_per_bar: f32) -> (f32, f32) {
+    let bar = beats_per_bar.max(0.25);
+    let start = (range_start / bar).floor() * bar;
+    let end = ((range_end / bar).ceil() * bar).max(start + bar);
+    (start, end)
+}
+
+/// The clip lane a controller event feeds; `None` for notes. CC 1 is the
+/// mod wheel's own lane, never `Cc(1)`.
+pub(crate) fn lane_target_for(event: &LiveEvent) -> Option<MidiAutomationTarget> {
+    match event {
+        LiveEvent::PitchBend(_) => Some(MidiAutomationTarget::PitchBend),
+        LiveEvent::ControlChange { cc: 1, .. } => Some(MidiAutomationTarget::ModWheel),
+        LiveEvent::ControlChange { cc, .. } => Some(MidiAutomationTarget::Cc(*cc)),
+        LiveEvent::NoteOn { .. } | LiveEvent::NoteOff { .. } => None,
+    }
+}
+
+/// A controller event's value as the 0..100 percent an automation curve
+/// speaks in; 0 for a note.
+pub(crate) fn controller_percent(event: &LiveEvent) -> f32 {
+    match event {
+        LiveEvent::ControlChange { value, .. } => 100.0 * f32::from(*value) / 127.0,
+        LiveEvent::PitchBend(value) => 100.0 * f32::from(*value) / 16383.0,
+        LiveEvent::NoteOn { .. } | LiveEvent::NoteOff { .. } => 0.0,
+    }
+}
+
+/// "<Track> take N", N one more than the library clips already named
+/// "<Track> take *".
+pub(crate) fn take_name<'a>(track_name: &str, existing: impl Iterator<Item = &'a str>) -> String {
+    let prefix = format!("{track_name} take ");
+    let taken = existing.filter(|name| name.starts_with(&prefix)).count();
+    format!("{prefix}{}", taken + 1)
+}
+
+/// One track's running take. Notes are relative to `start_bar_beat` (the
+/// bar of the first event); a wrap at the loop range keeps appending to the
+/// same lists.
+pub(crate) struct MidiTake {
+    /// The track whose lane receives the clip (a Group's id for a Group).
+    pub lane: u64,
+    /// The track's name for the status line, refreshed every frame.
+    pub track_name: String,
+    pub first_event_beat: f64,
+    pub start_bar_beat: f32,
+    pub notes: Vec<MidiNote>,
+    /// Notes not yet released, by (channel, note), as an index into `notes`.
+    open: HashMap<(u8, u8), usize>,
+    /// Controller samples `(song beat, percent)` per clip lane, in arrival
+    /// order.
+    pub controllers: Vec<(MidiAutomationTarget, Vec<(f64, f32)>)>,
+    /// Set by the first wrap at the loop range; `range` is then that
+    /// range, and the clip takes its bounds.
+    pub wrapped: bool,
+    pub range: Option<(f32, f32)>,
+    /// The latest song beat seen, from an event or the playhead: where
+    /// notes still held at Stop end.
+    pub last_beat: f64,
+    last_event_beat: f64,
+}
+
+/// A wrap is a jump back by more than this many beats between two events.
+const WRAP_JUMP_BEATS: f64 = 1.0;
+
+impl MidiTake {
+    /// A take starting at `first_event_beat`; `held` are the keys already
+    /// down (channel, note, velocity), recorded from the clip's first beat.
+    pub fn start(
+        lane: u64,
+        first_event_beat: f64,
+        start_bar_beat: f32,
+        held: impl Iterator<Item = (u8, u8, u8)>,
+    ) -> Self {
+        let mut take = Self {
+            lane,
+            track_name: String::new(),
+            first_event_beat,
+            start_bar_beat,
+            notes: Vec::new(),
+            open: HashMap::new(),
+            controllers: Vec::new(),
+            wrapped: false,
+            range: None,
+            last_beat: first_event_beat,
+            last_event_beat: first_event_beat,
+        };
+        for (channel, note, velocity) in held {
+            take.open_note(channel, note, velocity, 0.0);
+        }
+        take
+    }
+
+    fn open_note(&mut self, channel: u8, note: u8, velocity: u8, start: f32) {
+        // A second note-on for a held key ends the first where it starts.
+        self.close_note(channel, note, start);
+        self.open.insert((channel, note), self.notes.len());
+        self.notes.push(MidiNote {
+            id: self.notes.len() as u64 + 1,
+            note,
+            start_beat: start,
+            length_beats: 0.0,
+            velocity,
+        });
+    }
+
+    fn close_note(&mut self, channel: u8, note: u8, end: f32) {
+        if let Some(idx) = self.open.remove(&(channel, note)) {
+            let n = &mut self.notes[idx];
+            n.length_beats = (end - n.start_beat).max(0.0);
+        }
+    }
+
+    /// Takes one captured event. `loop_range` is the active loop range, if
+    /// any: a jump back in time inside it is a wrap.
+    pub fn apply(&mut self, captured: &CapturedEvent, loop_range: Option<(f32, f32)>) {
+        let beat = captured.song_beat;
+        if let Some(range) = loop_range {
+            if beat < self.last_event_beat - WRAP_JUMP_BEATS {
+                self.wrap(range);
+            }
+        }
+        self.last_event_beat = beat;
+        self.note_playhead(beat);
+        let relative = (beat - f64::from(self.start_bar_beat)) as f32;
+        match captured.event {
+            LiveEvent::NoteOn { note, velocity } => {
+                self.open_note(captured.channel, note, velocity, relative);
+            }
+            LiveEvent::NoteOff { note } => self.close_note(captured.channel, note, relative),
+            ref controller => {
+                if let Some(target) = lane_target_for(controller) {
+                    let sample = (beat, controller_percent(controller));
+                    match self.controllers.iter_mut().find(|(t, _)| *t == target) {
+                        Some((_, samples)) => samples.push(sample),
+                        None => self.controllers.push((target, vec![sample])),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The stop beat so far. After a wrap it is the current pass's, so a
+    /// note held at Stop does not run on into the previous pass.
+    pub fn note_playhead(&mut self, beat: f64) {
+        self.last_beat = if self.wrapped {
+            beat
+        } else {
+            self.last_beat.max(beat)
+        };
+    }
+
+    /// Ends every note still held at `end` (relative to `start_bar_beat`).
+    pub fn close_open_notes(&mut self, end: f32) {
+        let held: Vec<(u8, u8)> = self.open.keys().copied().collect();
+        for (channel, note) in held {
+            self.close_note(channel, note, end);
+        }
+    }
+
+    /// The notes that have ended, for the pseudo clip the audio thread plays.
+    pub fn closed_notes(&self) -> impl Iterator<Item = &MidiNote> {
+        let open: std::collections::HashSet<usize> = self.open.values().copied().collect();
+        self.notes
+            .iter()
+            .enumerate()
+            .filter(move |(i, _)| !open.contains(i))
+            .map(|(_, n)| n)
+    }
+
+    /// The playhead jumped back to the loop start: the clip takes the
+    /// range's bounds from here and every held note ends at the range end,
+    /// not restarted.
+    pub fn wrap(&mut self, range: (f32, f32)) {
+        if !self.wrapped {
+            self.wrapped = true;
+            self.range = Some(range);
+        }
+        self.close_open_notes(range.1 - self.start_bar_beat);
+    }
+
+    /// The clip's `(start, end)` in song beats, given the stop beat.
+    pub fn bounds(&self, stop_beat: f64, beats_per_bar: f32) -> (f32, f32) {
+        match self.range.filter(|_| self.wrapped) {
+            Some((start, end)) => overdub_bounds(start, end, beats_per_bar),
+            None => take_bounds(self.first_event_beat, stop_beat, beats_per_bar),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wants_midi_take_requires_record_and_target() {
+        assert!(wants_midi_take(true, true, true, false));
+        assert!(!wants_midi_take(false, true, true, false), "record off");
+        assert!(!wants_midi_take(true, false, true, false), "stopped");
+        assert!(!wants_midi_take(true, true, false, false), "not a target");
+        assert!(wants_midi_take(false, true, false, true), "record now");
+        assert!(
+            !wants_midi_take(false, false, false, true),
+            "record now, stopped"
+        );
+    }
+
+    #[test]
+    fn bounds_round_to_bar() {
+        assert_eq!(take_bounds(5.3, 9.0, 4.0), (4.0, 12.0));
+        assert_eq!(take_bounds(4.0, 8.0, 4.0), (4.0, 8.0));
+        assert_eq!(take_bounds(4.5, 4.6, 4.0), (4.0, 8.0), "at least one bar");
+        assert_eq!(take_bounds(7.0, 20.0, 3.0), (6.0, 21.0));
+    }
+
+    #[test]
+    fn overdub_bounds_cover_the_range() {
+        assert_eq!(overdub_bounds(6.0, 14.0, 4.0), (4.0, 16.0));
+        assert_eq!(overdub_bounds(8.0, 16.0, 4.0), (8.0, 16.0));
+    }
+
+    #[test]
+    fn lane_target_maps_cc1_to_mod_wheel() {
+        let cc = |cc, value| LiveEvent::ControlChange { cc, value };
+        assert_eq!(
+            lane_target_for(&cc(1, 5)),
+            Some(MidiAutomationTarget::ModWheel)
+        );
+        assert_eq!(
+            lane_target_for(&cc(64, 127)),
+            Some(MidiAutomationTarget::Cc(64))
+        );
+        assert_eq!(
+            lane_target_for(&LiveEvent::PitchBend(8192)),
+            Some(MidiAutomationTarget::PitchBend)
+        );
+        assert_eq!(
+            lane_target_for(&LiveEvent::NoteOn {
+                note: 60,
+                velocity: 90
+            }),
+            None
+        );
+        assert_eq!(lane_target_for(&LiveEvent::NoteOff { note: 60 }), None);
+    }
+
+    #[test]
+    fn take_naming_counts_existing_takes() {
+        let names = [
+            "Keys take 1",
+            "Keys take 2",
+            "Pads take 1",
+            "Keys",
+            "Keys take",
+        ];
+        assert_eq!(take_name("Keys", names.iter().copied()), "Keys take 3");
+        assert_eq!(take_name("Bass", names.iter().copied()), "Bass take 1");
+    }
+
+    #[test]
+    fn controller_percent_scales_cc_and_pitch_bend() {
+        let cc = LiveEvent::ControlChange { cc: 7, value: 127 };
+        assert_eq!(controller_percent(&cc), 100.0);
+        let half = LiveEvent::ControlChange { cc: 7, value: 0 };
+        assert_eq!(controller_percent(&half), 0.0);
+        assert_eq!(controller_percent(&LiveEvent::PitchBend(16383)), 100.0);
+        let centre = controller_percent(&LiveEvent::PitchBend(8192));
+        assert!((centre - 50.0).abs() < 0.01);
+    }
+}

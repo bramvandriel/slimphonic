@@ -138,7 +138,6 @@ impl BlockCapture<'_> {
 /// A live event the recorder gets: delivered to a track at `song_beat`
 /// (what was heard, one block after the key).
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // read by the recorder (the next unit)
 pub struct CapturedEvent {
     pub event: LiveEvent,
     /// The track whose clip records it.
@@ -146,6 +145,10 @@ pub struct CapturedEvent {
     pub device: u16,
     pub channel: u8,
     pub song_beat: f64,
+    /// The engine's output frame: what places an event captured while the
+    /// transport was stopped (retrospective capture, plan C1); the recorder
+    /// itself reads `song_beat`.
+    #[allow(dead_code)]
     pub frame_clock: u64,
     /// False while the transport was stopped.
     pub playing: bool,

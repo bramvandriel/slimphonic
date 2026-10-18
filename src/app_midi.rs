@@ -295,6 +295,20 @@ impl SlimphonicApp {
                     .extend(notes.iter().cloned());
             }
         }
+        // A running take sounds like a placed clip, so pass one is heard in
+        // pass two. Track order keeps the published list stable.
+        for track in &self.tracks {
+            let notes = self.running_take_notes(track.id);
+            if notes.is_empty() {
+                continue;
+            }
+            for id in crate::track_hierarchy::midi_destination(&self.tracks, track.id) {
+                by_destination
+                    .entry(id)
+                    .or_default()
+                    .extend(notes.iter().cloned());
+            }
+        }
         for track in &self.tracks {
             track
                 .track
@@ -393,28 +407,47 @@ impl SlimphonicApp {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "MIDI".to_string());
-        let name = make_unique_name(&desired, |n| self.midi_library.iter().any(|c| c.name == n))
-            .unwrap_or(desired);
-        let id = self.next_midi_clip_id;
-        self.next_midi_clip_id += 1;
-        let mut clip = midi_clip::MidiClip::new(id, name);
-        clip.set_loop_markers(
-            contents.loop_start_beat.unwrap_or(0.0),
-            contents.loop_end_beat.unwrap_or(0.0),
-        );
-        *clip.notes_mut() = contents
+        let notes = contents
             .notes
             .into_iter()
-            .enumerate()
-            .map(|(i, n)| midi_clip::MidiNote {
-                id: i as u64 + 1,
+            .map(|n| midi_clip::MidiNote {
+                id: 0,
                 note: n.note,
                 start_beat: n.start_beat,
                 length_beats: n.length_beats,
                 velocity: n.velocity,
             })
             .collect();
-        clip.next_note_id = clip.notes.len() as u64 + 1;
+        let id = self.push_library_midi_clip(desired, notes, Vec::new());
+        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == id) {
+            clip.set_loop_markers(
+                contents.loop_start_beat.unwrap_or(0.0),
+                contents.loop_end_beat.unwrap_or(0.0),
+            );
+        }
+        id
+    }
+
+    /// A new library clip (closed, no undo step of its own) holding `notes`
+    /// (their ids are reassigned) and the clip-bound `lanes`, named `name`
+    /// made unique. Returns its id.
+    pub(crate) fn push_library_midi_clip(
+        &mut self,
+        name: String,
+        mut notes: Vec<midi_clip::MidiNote>,
+        lanes: Vec<midi_clip::MidiAutomationLane>,
+    ) -> u64 {
+        let name = make_unique_name(&name, |n| self.midi_library.iter().any(|c| c.name == n))
+            .unwrap_or(name);
+        let id = self.next_midi_clip_id;
+        self.next_midi_clip_id += 1;
+        let mut clip = midi_clip::MidiClip::new(id, name);
+        for (i, n) in notes.iter_mut().enumerate() {
+            n.id = i as u64 + 1;
+        }
+        clip.next_note_id = notes.len() as u64 + 1;
+        *clip.notes_mut() = notes;
+        clip.automation_lanes = lanes;
         // Closed until the caller opens it (the Browser's click does).
         clip.show_piano_roll = false;
         self.midi_library.push(clip);

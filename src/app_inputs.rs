@@ -151,9 +151,16 @@ fn wants_take(arm: ArmState, playing: bool, recording_button: bool) -> bool {
 /// no other. Every other arm state stays as the user set it.
 fn settle_record_now(arm: ArmState, transport_running: bool, take_running: bool) -> ArmState {
     match arm {
-        ArmState::RecordNow if !transport_running && !take_running => ArmState::Off,
+        ArmState::RecordNow if record_now_settles(transport_running, take_running) => ArmState::Off,
         other => other,
     }
+}
+
+/// Whether a "Record now" request is spent: the transport is stopped (no
+/// count-in either) and no take runs any more. Shared by the audio arm and
+/// the MIDI `midi_record_now` set.
+pub(crate) fn record_now_settles(transport_running: bool, take_running: bool) -> bool {
+    !transport_running && !take_running
 }
 
 /// The short device name a connected input's binding is displayed/
@@ -543,7 +550,7 @@ impl SlimphonicApp {
                 && !self.takes_held_off.contains(&track.id)
         });
         if starts {
-            audio.set_take_flags(true, false);
+            audio.set_take_flags(true, self.midi_take_running());
         }
     }
 
@@ -643,7 +650,7 @@ impl SlimphonicApp {
         // Every way a take ends (Stop, disarm, a failed writer, a lost
         // device) leaves it stopping or gone, so one pass here covers them.
         if let Some(audio) = &self.audio {
-            audio.set_take_flags(self.take_running(), false);
+            audio.set_take_flags(self.take_running(), self.midi_take_running());
         }
     }
 

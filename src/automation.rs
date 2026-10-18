@@ -173,6 +173,60 @@ impl AutomationLibraryClip {
     }
 }
 
+/// A recorded stretch of knob or controller moves as a library curve:
+/// `samples` are `(song beat, percent)` in time order, `clip_start_beat` the
+/// song beat the clip's beat 0 sits on. The curve opens with
+/// `pre_take_percent` at 0 and closes at `clip_len_beats`; an exact repeat
+/// of the previous value adds nothing, and each change is preceded by a
+/// hold point carrying the old value (`HOLD_BEATS` earlier, tension 0), so
+/// the curve steps the way the hand moved instead of ramping from the last
+/// sample.
+pub(crate) fn record_points(
+    clip_start_beat: f64,
+    clip_len_beats: f64,
+    pre_take_percent: f32,
+    samples: &[(f64, f32)],
+) -> Vec<AutomationPoint> {
+    let len = clip_len_beats.max(f64::from(HOLD_BEATS)) as f32;
+    let mut points: Vec<AutomationPoint> = Vec::new();
+    let push = |points: &mut Vec<AutomationPoint>, time_beats: f32, value: f32| {
+        points.push(AutomationPoint {
+            id: points.len() as u64 + 1,
+            time_beats,
+            value,
+            tension: 0.0,
+        });
+    };
+    push(&mut points, 0.0, pre_take_percent);
+    let mut last = pre_take_percent;
+    for &(beat, value) in samples {
+        if value == last {
+            continue;
+        }
+        let t = ((beat - clip_start_beat) as f32).clamp(0.0, len);
+        let prev_t = points.last().map_or(0.0, |p| p.time_beats);
+        if t <= prev_t {
+            // Two changes on one instant: the later one wins.
+            if let Some(p) = points.last_mut() {
+                p.value = value;
+            }
+        } else {
+            if t - HOLD_BEATS > prev_t {
+                push(&mut points, t - HOLD_BEATS, last);
+            }
+            push(&mut points, t, value);
+        }
+        last = value;
+    }
+    if points.last().is_some_and(|p| p.time_beats < len) {
+        push(&mut points, len, last);
+    }
+    points
+}
+
+/// How far before a recorded change its hold point sits: one 960th of a beat.
+const HOLD_BEATS: f32 = 1.0 / 960.0;
+
 /// One placed automation clip, resolved to absolute time; rebuilt every
 /// frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -231,6 +285,45 @@ pub(crate) fn evaluate_track(track: &PlacedAutomationTrack, time_beats: f32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn record_points_thins_repeats_and_adds_hold_points() {
+        // Clip starts on song beat 4; the value is 10 before the take.
+        let samples = [(5.0, 10.0), (6.0, 20.0), (6.5, 20.0), (7.0, 30.0)];
+        let points = record_points(4.0, 8.0, 10.0, &samples);
+        let got: Vec<(f32, f32)> = points.iter().map(|p| (p.time_beats, p.value)).collect();
+        let hold = 1.0 / 960.0;
+        assert_eq!(
+            got,
+            vec![
+                (0.0, 10.0),
+                (2.0 - hold, 10.0),
+                (2.0, 20.0),
+                (3.0 - hold, 20.0),
+                (3.0, 30.0),
+                (8.0, 30.0),
+            ]
+        );
+        assert!(points.iter().all(|p| p.tension == 0.0));
+    }
+
+    #[test]
+    fn record_points_keeps_the_library_invariant() {
+        // No samples at all, a sample at the very start and one past the end.
+        for samples in [
+            vec![],
+            vec![(0.0, 50.0)],
+            vec![(0.0, 40.0), (0.0, 60.0), (99.0, 80.0)],
+        ] {
+            let points = record_points(0.0, 4.0, 50.0, &samples);
+            assert!(points.len() >= 2);
+            assert_eq!(points[0].time_beats, 0.0);
+            assert_eq!(points.last().unwrap().time_beats, 4.0);
+            assert!(points.windows(2).all(|w| w[0].time_beats < w[1].time_beats));
+            let ids: std::collections::HashSet<u64> = points.iter().map(|p| p.id).collect();
+            assert_eq!(ids.len(), points.len());
+        }
+    }
 
     fn point(id: u64, time_beats: f32, value: f32, tension: f32) -> AutomationPoint {
         AutomationPoint {

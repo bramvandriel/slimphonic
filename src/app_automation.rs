@@ -22,6 +22,21 @@ impl SlimphonicApp {
     /// editor; the primitive `add_automation_clip_at` and project-load use.
     pub(crate) fn create_automation_clip(&mut self, length_beats: f32) -> u64 {
         self.hide_all_instrument_editors();
+        let id = self.push_library_automation_clip(Vec::new(), length_beats);
+        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
+            clip.open_editor(self.ui_time);
+        }
+        id
+    }
+
+    /// A new library automation clip, editor closed. `points` must satisfy
+    /// the library invariant (first at 0, last at `length_beats`); empty
+    /// means the default flat line at 0%. Returns its id.
+    pub(crate) fn push_library_automation_clip(
+        &mut self,
+        points: Vec<automation::AutomationPoint>,
+        length_beats: f32,
+    ) -> u64 {
         let id = self.next_automation_clip_id;
         self.next_automation_clip_id += 1;
         let mut clip = automation::AutomationLibraryClip::new(
@@ -29,7 +44,10 @@ impl SlimphonicApp {
             format!("Automation {}", id + 1),
             length_beats,
         );
-        clip.open_editor(self.ui_time);
+        if !points.is_empty() {
+            clip.next_point_id = points.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+            clip.points = points;
+        }
         self.automation_library.push(clip);
         id
     }
@@ -107,20 +125,7 @@ impl SlimphonicApp {
         let instance_id = self.next_automation_instance_id;
         self.next_automation_instance_id += 1;
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
-            let lane = match clip
-                .automation_lanes
-                .iter()
-                .position(|l| l.target == target)
-            {
-                Some(idx) => &mut clip.automation_lanes[idx],
-                None => {
-                    clip.automation_lanes.push(midi_clip::MidiAutomationLane {
-                        target,
-                        instances: Vec::new(),
-                    });
-                    clip.automation_lanes.last_mut().expect("just pushed")
-                }
-            };
+            let lane = clip.lane_mut_or_insert(target);
             lane.instances.push(AutomationClipInstance {
                 id: instance_id,
                 clip_id,

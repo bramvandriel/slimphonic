@@ -398,7 +398,6 @@ impl AudioEngine {
             || self.shared.midi_take.load(Ordering::Relaxed)
     }
 
-    #[allow(dead_code)] // called by the recorder (the next unit)
     /// GUI thread: moves every captured live event into `out`, oldest first.
     pub(crate) fn drain_captured(&self, out: &mut Vec<crate::live_events::CapturedEvent>) {
         while let Some(event) = self.shared.captured.pop() {

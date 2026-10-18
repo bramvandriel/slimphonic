@@ -68,6 +68,8 @@ pub(super) struct TracksPaneActions {
     pub disconnect_input_for: Option<usize>,
     pub set_arm_action: Option<(usize, ArmState)>,
     pub record_now_for: Option<usize>,
+    /// "Record now" on an Instrument or Group track: its id.
+    pub record_midi_now_for: Option<u64>,
     pub refresh_sources_requested: bool,
     /// A track drag released: `(dragged track id, where it lands)`.
     pub track_drop: Option<(u64, crate::track_hierarchy::DropSlot)>,
@@ -163,6 +165,7 @@ impl SlimphonicApp {
             disconnect_input_for,
             set_arm_action,
             record_now_for,
+            record_midi_now_for,
             refresh_sources_requested,
             track_drop,
             group_action,
@@ -305,6 +308,9 @@ impl SlimphonicApp {
         }
         if let Some(idx) = record_now_for {
             self.record_now(idx);
+        }
+        if let Some(id) = record_midi_now_for {
+            self.record_midi_now(id);
         }
         if refresh_sources_requested {
             self.refresh_input_sources();
