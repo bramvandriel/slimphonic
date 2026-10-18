@@ -902,9 +902,13 @@ extract, don't reimplement":
   fade dims every colour toward the background. Inactive is exactly a
   bypassed effect slot's look (`inactive_look`, which `effects_ui::slot_look`
   also reads): the accent in `selection.bg_fill` becomes the text colour
-  (knob arcs, curves, a lit pill), every text the weak grey
+  (knob arcs, curves), every text the weak grey
   (`override_text_color`, which also dims the knob outline), a heading's
-  title that grey and its rule the pane-border grey. The scope covers its
+  title that grey and its rule the pane-border grey. Beyond the slot's
+  look, a pane's left edge is `InactiveLook::edge` (the pane fill a tad
+  lighter), a selected pill that grey with the plain text grey, an
+  unselected one `InactiveLook::pill` (the pane a little darker, not the
+  black `extreme_bg_color`), so nothing inert stands out. The scope covers its
   content with one click-and-drag area, so nothing in it is clicked,
   dragged or hovered; a widget reading raw `ui.input` asks
   `takes_raw_input` (the knob's right-click does).

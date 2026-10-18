@@ -74,6 +74,31 @@ pub(crate) fn styled_pane<R>(
     fixed_width: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, R) {
+    styled_pane_in_state(
+        ui,
+        super::WidgetState::Active,
+        min_height,
+        fixed_width,
+        add_contents,
+    )
+}
+
+/// [`styled_pane`] whose left edge is the accent, or, inactive (`state`,
+/// or drawn inside an inactive scope), [`super::InactiveLook::edge`].
+fn styled_pane_in_state<R>(
+    ui: &mut egui::Ui,
+    state: super::WidgetState,
+    min_height: f32,
+    fixed_width: Option<f32>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (egui::Rect, R) {
+    let inactive = state == super::WidgetState::Inactive
+        || super::WidgetState::current() == super::WidgetState::Inactive;
+    let edge = if inactive {
+        super::inactive_look(ui.visuals()).edge
+    } else {
+        ui.visuals().selection.bg_fill
+    };
     let margin = egui::Margin {
         left: PANE_LEFT_MARGIN,
         right: PANE_MARGIN,
@@ -107,7 +132,7 @@ pub(crate) fn styled_pane<R>(
 
     ui.painter().set(
         plate_idx,
-        egui::Shape::rect_filled(final_rect, PANE_ROUNDING, ui.visuals().selection.bg_fill),
+        egui::Shape::rect_filled(final_rect, PANE_ROUNDING, edge),
     );
     // The minimum overlap that still fully covers the AA seam (section
     // 6d), scaled for this viewport's own DPI rather than a fixed guess —
@@ -332,7 +357,8 @@ pub(crate) fn titled_pane<R>(
 
 /// [`titled_pane`] in `state`: inactive, its heading, rule and content
 /// look like a bypassed effect slot and take no input
-/// ([`super::widget_state_scope`]); the pane's plate keeps its accent edge.
+/// ([`super::widget_state_scope`]), and its left edge is
+/// [`super::InactiveLook::edge`] instead of the accent.
 pub(crate) fn titled_pane_in_state<R>(
     ui: &mut egui::Ui,
     title: &str,
@@ -341,7 +367,7 @@ pub(crate) fn titled_pane_in_state<R>(
     fixed_width: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (egui::Rect, R) {
-    let (rect, (heading, ret)) = styled_pane(ui, min_height, fixed_width, |ui| {
+    let (rect, (heading, ret)) = styled_pane_in_state(ui, state, min_height, fixed_width, |ui| {
         ui.vertical(|ui| {
             super::widget_state_scope(ui, state, |ui| {
                 // So `ui.min_rect().width()` is the content width in a
@@ -719,17 +745,27 @@ fn pill_button_lit_font(
     let visuals = ui.visuals().clone();
     let accent = visuals.selection.bg_fill;
     let selected = lit != PillLit::Off;
-    let bg = match lit {
-        PillLit::Bright => accent.lerp_to_gamma(egui::Color32::WHITE, BRIGHT_PILL_WHITENESS),
-        PillLit::Selected => accent,
-        PillLit::Off if response.hovered() => crate::theme::muted_accent(accent),
-        PillLit::Off => visuals.extreme_bg_color,
-    };
-    let text_color = match (lit, look) {
-        (PillLit::Off, _) => visuals.text_color(),
-        (PillLit::Bright, _) => egui::Color32::from_gray(24),
-        (PillLit::Selected, PillLook::Accent) => visuals.selection.stroke.color,
-        (PillLit::Selected, PillLook::Neutral) => egui::Color32::WHITE,
+    let (bg, text_color) = if super::WidgetState::current() == super::WidgetState::Inactive {
+        // Close to the pane, so an inert pill doesn't stand out.
+        let inactive = super::inactive_look(&visuals);
+        match lit {
+            PillLit::Off => (inactive.pill, visuals.text_color()),
+            PillLit::Selected | PillLit::Bright => (inactive.edge, inactive.selected_pill_text),
+        }
+    } else {
+        let bg = match lit {
+            PillLit::Bright => accent.lerp_to_gamma(egui::Color32::WHITE, BRIGHT_PILL_WHITENESS),
+            PillLit::Selected => accent,
+            PillLit::Off if response.hovered() => crate::theme::muted_accent(accent),
+            PillLit::Off => visuals.extreme_bg_color,
+        };
+        let text_color = match (lit, look) {
+            (PillLit::Off, _) => visuals.text_color(),
+            (PillLit::Bright, _) => egui::Color32::from_gray(24),
+            (PillLit::Selected, PillLook::Accent) => visuals.selection.stroke.color,
+            (PillLit::Selected, PillLook::Neutral) => egui::Color32::WHITE,
+        };
+        (bg, text_color)
     };
     let painter = ui.painter();
     painter.rect_filled(rect, 2.0, bg);

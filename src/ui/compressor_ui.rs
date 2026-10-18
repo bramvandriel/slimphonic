@@ -645,10 +645,17 @@ mod layout_tests {
         (title, rule.expect("the Sidechain rule"))
     }
 
+    /// Whether the Sidechain pane's plate (its left edge) is `colour`.
+    fn sidechain_plate_is(out: &egui::FullOutput, colour: egui::Color32) -> bool {
+        let title = find_text(&out.shapes, "SIDECHAIN").unwrap().center();
+        plates(out, colour).iter().any(|p| p.contains(title))
+    }
+
     /// Without a sidechain source the pane is inactive: its title and rule
-    /// in a bypassed slot's greys, and a click on Ignore Bass does nothing;
-    /// with one its title is the other panes', its rule the accent, and
-    /// the click switches it on.
+    /// in a bypassed slot's greys, its left edge the inactive edge grey,
+    /// and a click on Ignore Bass does nothing; with one its title is the
+    /// other panes', its rule and edge the accent, and the click switches
+    /// it on.
     #[test]
     fn the_sidechain_pane_is_inactive_without_a_source_and_works_with_one() {
         let ignore_bass = |slot: &Arc<effects::EffectSlot>| {
@@ -664,6 +671,8 @@ mod layout_tests {
         let slot = slot();
         let (out, _) = run_panel(&ctx, &slot, Vec::new());
         assert_eq!(sidechain_heading(&out), (look.text, look.underline));
+        assert!(sidechain_plate_is(&out, look.edge), "the edge grey");
+        assert!(!sidechain_plate_is(&out, visuals.selection.bg_fill));
         click_ignore_bass(&ctx, &slot);
         assert_eq!(ignore_bass(&slot), 0.0, "inert");
 
@@ -673,6 +682,10 @@ mod layout_tests {
         assert_eq!(
             sidechain_heading(&out),
             (visuals.strong_text_color(), visuals.selection.bg_fill)
+        );
+        assert!(
+            sidechain_plate_is(&out, visuals.selection.bg_fill),
+            "the accent"
         );
         click_ignore_bass(&ctx, &slot);
         assert_eq!(ignore_bass(&slot), 1.0, "switched on");

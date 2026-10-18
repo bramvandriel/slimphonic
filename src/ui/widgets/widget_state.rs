@@ -39,17 +39,38 @@ impl WidgetState {
 pub(crate) struct InactiveLook {
     /// A heading's rule: as plain as a pane's border.
     pub(crate) underline: egui::Color32,
-    /// What replaces the accent: knob arcs, curves, a lit pill's fill.
+    /// What replaces the accent: knob arcs, curves.
     pub(crate) accent: egui::Color32,
     /// Every text, and through it the knobs' outline.
     pub(crate) text: egui::Color32,
+    /// A pane's left edge, and a selected pill's fill: a grey a tad
+    /// lighter than the pane, so neither calls for attention.
+    pub(crate) edge: egui::Color32,
+    /// An unselected pill's fill: the pane a little darker, still a pill
+    /// but low-contrast.
+    pub(crate) pill: egui::Color32,
+    /// A selected pill's text: the plain text grey, lighter than the
+    /// other inactive texts so the selection still reads.
+    pub(crate) selected_pill_text: egui::Color32,
 }
 
+/// How far [`InactiveLook::edge`] is from the pane fill toward white.
+const INACTIVE_EDGE_LIGHTEN: f32 = 0.1;
+/// How far [`InactiveLook::pill`] is from the pane fill toward black.
+const INACTIVE_PILL_DARKEN: f32 = 0.15;
+
+/// The inactive look for `visuals`. `edge`, `pill` and
+/// `selected_pill_text` read only what [`apply_inactive_visuals`] leaves
+/// alone, so a widget inside an inactive scope gets the same ones.
 pub(crate) fn inactive_look(visuals: &egui::Visuals) -> InactiveLook {
+    let pane = visuals.widgets.noninteractive.bg_fill;
     InactiveLook {
         underline: visuals.widgets.noninteractive.bg_stroke.color,
         accent: visuals.text_color(),
         text: visuals.weak_text_color(),
+        edge: pane.lerp_to_gamma(egui::Color32::WHITE, INACTIVE_EDGE_LIGHTEN),
+        pill: pane.lerp_to_gamma(egui::Color32::BLACK, INACTIVE_PILL_DARKEN),
+        selected_pill_text: visuals.widgets.noninteractive.fg_stroke.color,
     }
 }
 
@@ -349,32 +370,128 @@ mod tests {
         rects[0]
     }
 
+    /// The pill's label colour.
+    fn pill_text_colour(out: &egui::FullOutput) -> egui::Color32 {
+        shapes(out)
+            .into_iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == "Ignore" => {
+                    Some(t.galley.job.sections[0].format.color)
+                }
+                _ => None,
+            })
+            .expect("the pill's label")
+    }
+
+    /// One frame of a `button_pill` in `state`; the visuals it was drawn
+    /// in and the output.
+    fn pill_frame(state: WidgetState, selected: bool) -> (egui::Visuals, egui::FullOutput) {
+        let ctx = crate::fonts::context();
+        let mut visuals = None;
+        let out = frame(&ctx, Vec::new(), &mut |ui| {
+            visuals = Some(ui.visuals().clone());
+            widget_state_scope(ui, state, |ui| {
+                super::super::button_pill(ui, "Ignore", selected, 60.0);
+            });
+        });
+        (visuals.unwrap(), out)
+    }
+
+    fn luminance(c: egui::Color32) -> f32 {
+        (c.r() as f32 + c.g() as f32 + c.b() as f32) / 3.0
+    }
+
+    /// Active, the standard pill is as it always was: borderless,
+    /// `extreme_bg_color` off, the accent with white text selected.
     #[test]
-    fn the_standard_pill_is_borderless_lit_in_the_accent_and_grey_when_inactive() {
+    fn the_standard_pill_is_borderless_and_lit_in_the_accent_when_active() {
+        for selected in [false, true] {
+            let (visuals, out) = pill_frame(WidgetState::Active, selected);
+            let rect = pill_rect_shape(&out);
+            assert_eq!(rect.stroke.width, 0.0, "borderless");
+            let (fill, text) = if selected {
+                (ACCENT, egui::Color32::WHITE)
+            } else {
+                (visuals.extreme_bg_color, visuals.text_color())
+            };
+            assert_eq!(rect.fill, fill, "selected {selected}");
+            assert_eq!(pill_text_colour(&out), text, "selected {selected}");
+        }
+    }
+
+    /// Inactive and off, the pill sits close to the pane: not the black
+    /// `extreme_bg_color`, within a few levels of the pane's fill.
+    #[test]
+    fn an_inactive_unselected_pill_is_filled_close_to_the_pane() {
+        let (visuals, out) = pill_frame(WidgetState::Inactive, false);
+        let rect = pill_rect_shape(&out);
+        assert_eq!(rect.stroke.width, 0.0, "borderless");
+        assert_eq!(rect.fill, inactive_look(&visuals).pill);
+        assert_ne!(rect.fill, visuals.extreme_bg_color);
+        assert_ne!(rect.fill, egui::Color32::BLACK);
+        let pane = visuals.widgets.noninteractive.bg_fill;
+        let distance = (luminance(rect.fill) - luminance(pane)).abs();
+        assert!(distance > 0.0 && distance <= 16.0, "{distance}");
+        assert!(!shapes(&out).iter().any(|s| colours(s).contains(&ACCENT)));
+    }
+
+    /// Inactive and selected, the pill is the pane's edge grey with a
+    /// light grey label: never white, never the accent.
+    #[test]
+    fn an_inactive_selected_pill_is_the_edge_grey_with_a_grey_label() {
+        let (visuals, out) = pill_frame(WidgetState::Inactive, true);
+        let look = inactive_look(&visuals);
+        assert_eq!(pill_rect_shape(&out).fill, look.edge);
+        let text = pill_text_colour(&out);
+        assert_eq!(text, look.selected_pill_text);
+        assert_ne!(text, egui::Color32::WHITE);
+        assert_ne!(text, ACCENT);
+        assert!(!shapes(&out).iter().any(|s| colours(s).contains(&ACCENT)));
+    }
+
+    /// The pane's plate, the rect behind its fill showing down the left
+    /// edge: the one tall rect in neither the pane's nor the panel's fill.
+    fn plate_fill(out: &egui::FullOutput, visuals: &egui::Visuals) -> egui::Color32 {
+        let pane = visuals.widgets.noninteractive.bg_fill;
+        let plates: Vec<_> = shapes(out)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r)
+                    if r.rect.height() > 40.0 && r.fill != pane && r.fill != visuals.panel_fill =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plates.len(), 1, "{plates:?}");
+        plates[0]
+    }
+
+    /// A pane's left edge is the accent active and the edge grey, a tad
+    /// lighter than the pane, inactive, with no accent anywhere.
+    #[test]
+    fn an_inactive_pane_paints_its_left_edge_in_the_edge_grey() {
         let ctx = crate::fonts::context();
         for state in [WidgetState::Active, WidgetState::Inactive] {
-            for selected in [false, true] {
-                let mut visuals = None;
-                let out = frame(&ctx, Vec::new(), &mut |ui| {
-                    visuals = Some(ui.visuals().clone());
-                    widget_state_scope(ui, state, |ui| {
-                        super::super::button_pill(ui, "Ignore", selected, 60.0);
-                    });
+            let mut visuals = None;
+            let out = frame(&ctx, Vec::new(), &mut |ui| {
+                visuals = Some(ui.visuals().clone());
+                super::super::titled_pane_in_state(ui, "Levels", state, 80.0, None, |ui| {
+                    ui.label("content");
                 });
-                let visuals = visuals.unwrap();
-                let rect = pill_rect_shape(&out);
-                assert_eq!(rect.stroke.width, 0.0, "borderless");
-                let fill = match (state, selected) {
-                    (_, false) => visuals.extreme_bg_color,
-                    (WidgetState::Active, true) => ACCENT,
-                    (WidgetState::Inactive, true) => inactive_look(&visuals).accent,
-                };
-                assert_eq!(rect.fill, fill, "{state:?} selected {selected}");
-                if state == WidgetState::Inactive {
-                    assert!(
-                        !shapes(&out).iter().any(|s| colours(s).contains(&ACCENT)),
-                        "no accent anywhere, selected {selected}"
-                    );
+            });
+            let visuals = visuals.unwrap();
+            let edge = plate_fill(&out, &visuals);
+            match state {
+                WidgetState::Active => assert_eq!(edge, ACCENT),
+                WidgetState::Inactive => {
+                    let look = inactive_look(&visuals);
+                    assert_eq!(edge, look.edge);
+                    let pane = visuals.widgets.noninteractive.bg_fill;
+                    let lighter = luminance(edge) - luminance(pane);
+                    assert!(lighter > 0.0 && lighter <= 32.0, "{lighter}");
+                    assert!(!shapes(&out).iter().any(|s| colours(s).contains(&ACCENT)));
                 }
             }
         }
