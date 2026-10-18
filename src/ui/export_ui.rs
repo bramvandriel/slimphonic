@@ -11,10 +11,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use super::widgets::{
-    checkbox_ui, confirm_modal, pane_horizontal_margins, pill_button_sized, pill_width_for,
-    text_width, titled_pane, titled_pane_inner_width,
-};
+use super::widgets::{checkbox_ui, confirm_modal, pill_button_sized, pill_width_for, text_width};
 use crate::audio::{RenderPhase, RenderProgress, RenderedAudio, StemTrack, TailMode};
 use crate::export_pipeline::{
     DitherMode, ExportFormat, ExportJob, ExportPhase, ExportRequest, ExportResult, ExportTags,
@@ -68,8 +65,8 @@ impl Family {
             Family::Flac => &[("16", ExportFormat::Flac16), ("24", ExportFormat::Flac24)],
             Family::Mp3 => &[
                 ("320 CBR", ExportFormat::Mp3Cbr320),
-                ("V0 VBR", ExportFormat::Mp3V0),
-                ("V2 VBR", ExportFormat::Mp3V2),
+                ("V0", ExportFormat::Mp3V0),
+                ("V2", ExportFormat::Mp3V2),
             ],
             Family::Ogg => &[
                 ("High", ExportFormat::OggQ8),
@@ -184,8 +181,6 @@ pub(crate) enum NormaliseChoice {
     Loudness,
 }
 
-/// The loudness targets the combo offers.
-const LOUDNESS_TARGETS: [f64; 3] = [-14.0, -16.0, -23.0];
 /// The sample rates beside the project's own.
 const RATE_CHOICES: [u32; 4] = [44_100, 48_000, 88_200, 96_000];
 /// MPEG-1 Layer III ends at 48 kHz (`export_pipeline`).
@@ -247,7 +242,6 @@ impl ExportChoices {
         let depth = Family::ALL.map(|family| {
             parse_format(family, depth_ids[family.index()]).unwrap_or(family.default_format())
         });
-        let defaults = ExportSettings::default();
         Self {
             what: What::from_id(&settings.what),
             stems: info.stems.clone(),
@@ -276,11 +270,7 @@ impl ExportChoices {
                 "loudness" => NormaliseChoice::Loudness,
                 _ => NormaliseChoice::Off,
             },
-            target_lufs: if LOUDNESS_TARGETS.contains(&settings.target_lufs) {
-                settings.target_lufs
-            } else {
-                defaults.target_lufs
-            },
+            target_lufs: sanitize_lufs(settings.target_lufs),
             folder: settings.folder.clone(),
             name: info.project_name.clone(),
             title: info.project_name.clone(),
@@ -597,9 +587,8 @@ pub(crate) struct ExportDialog {
     pub stage: Stage,
     /// A line above the buttons after a cancel or a render that did not start.
     pub notice: Option<String>,
-    /// Rows whose content was wider than the pane this frame (a layout bug;
-    /// the tests keep it empty).
-    pub overflow: Vec<&'static str>,
+    /// What the last frame's layout measured (the tests read it).
+    pub probe: Probe,
     /// The window's rect as last drawn.
     pub window_rect: Option<egui::Rect>,
 }
@@ -610,7 +599,7 @@ impl ExportDialog {
             choices: ExportChoices::from_settings(settings, info),
             stage: Stage::Setup,
             notice: None,
-            overflow: Vec::new(),
+            probe: Probe::default(),
             window_rect: None,
         }
     }
@@ -629,18 +618,49 @@ enum Action {
     ChooseFolder,
 }
 
+/// Where the rows landed this frame, for the layout tests.
+#[derive(Default)]
+pub struct Probe {
+    /// Rows whose content was wider than its column (a layout bug; the
+    /// tests keep it empty).
+    pub overflow: Vec<&'static str>,
+    /// Per row: name, the label's left x, the right-most control's right x.
+    pub rows: Vec<(&'static str, f32, f32)>,
+    /// The folder path as drawn, and the width it took.
+    pub path_shown: (String, f32),
+}
+
 /// The measured sizes the dialog is laid out from: every row's width is
-/// worked out from real text, and the widest sets the window's.
+/// worked out from real text, and the widest (the folder path excluded)
+/// sets the window's.
 struct Metrics {
     label_w: f32,
-    pill_w: f32,
-    /// The What row's pills, which carry the longest text.
-    what_pill_w: f32,
+    /// The right column: what is left of the label column.
+    right_w: f32,
+    row_h: f32,
     combo_w: f32,
-    target_w: f32,
-    edit_w: f32,
+    slider_w: f32,
+    ext_w: f32,
     content_w: f32,
     pane_w: f32,
+}
+
+/// The target slider's range and step, in LUFS.
+const LUFS_MIN: f64 = -23.0;
+const LUFS_MAX: f64 = -10.0;
+const LUFS_STEP: f64 = 0.5;
+const LUFS_DEFAULT: f64 = -14.0;
+
+/// A remembered target pulled onto the slider's range and step.
+fn sanitize_lufs(target: f64) -> f64 {
+    if !target.is_finite() {
+        return LUFS_DEFAULT;
+    }
+    ((target / LUFS_STEP).round() * LUFS_STEP).clamp(LUFS_MIN, LUFS_MAX)
+}
+
+fn lufs_text(target: f64) -> String {
+    format!("{target:.1} LUFS")
 }
 
 const LABELS: [&str; 8] = [
@@ -651,7 +671,7 @@ const LABELS: [&str; 8] = [
     "Dither",
     "Normalize",
     "Folder",
-    "Title",
+    "Target",
 ];
 
 impl Metrics {
@@ -659,120 +679,147 @@ impl Metrics {
         let style = egui::TextStyle::Body;
         let text = |s: &str| text_width(ui, s, style.clone());
         let gap = ui.spacing().item_spacing.x;
-        let label_w = LABELS.iter().map(|l| text(l)).fold(0.0_f32, f32::max) + 8.0;
-        let pill_w = pill_width_for(
-            ui,
-            &[
-                "Whole song",
-                "Loop range",
-                "Ring out",
-                "Loudness",
-                "32 float",
-                "320 CBR",
-                "V0 VBR",
-                "V2 VBR",
-                "Medium",
-                "Shaped",
-            ],
-        );
-        let what_pill_w = pill_width_for(ui, &["Master", "Stems", "Master + stems"]);
+        let check = ui.spacing().icon_width + ui.spacing().icon_spacing;
+        let label_w = LABELS
+            .iter()
+            .map(|l| text(l))
+            .chain(Family::ALL.iter().map(|f| text(f.label()) + check))
+            .chain(["Name", "Title", "Artist"].iter().map(|l| text(l)))
+            .fold(0.0_f32, f32::max)
+            .ceil()
+            + 8.0;
+        let pills = |labels: &[&str]| -> f32 {
+            labels.iter().map(|l| pill_width_for(ui, &[l])).sum::<f32>()
+                + (labels.len() as f32 - 1.0) * gap
+        };
         let arrow = ui.spacing().icon_width + ui.spacing().button_padding.x * 2.0;
         let combo_w = (text(&format!("Project ({})", khz(96_000))) + arrow).ceil();
-        let target_w = (text("-14 LUFS") + arrow).ceil();
-        let edit_w = 170.0;
-        let pills = |n: f32| n * pill_w + (n - 1.0) * gap;
-        let row = |content: f32| label_w + gap + content;
-        let check_w = ui.spacing().icon_width
-            + ui.spacing().icon_spacing
-            + text("High-quality render (plugins in offline mode)");
+        let slider_w = 150.0;
+        let ext_w = text(".wav .flac .mp3 .ogg").ceil();
+        let value_w = text(&lufs_text(LUFS_MIN)).ceil();
         let longest_rate_note =
             format!("Rendered at {}, converted to {}.", khz(88_200), khz(44_100));
-        let widest = [
-            row(3.0 * what_pill_w + 2.0 * gap),
-            row(pills(2.0)),
-            pills(4.0),
-            row(pills(3.0)),
-            row(combo_w),
+        let check_w = check + text("High-quality render (plugins in offline mode)");
+        let right = [
+            pills(&["Master", "Stems", "Master + stems"]),
+            pills(&["Whole song", "Loop range"]),
+            pills(&["Ring out", "Cut"]),
+            pills(&["16", "24", "32 float"]),
+            pills(&["320 CBR", "V0", "V2"]),
+            pills(&["Off", "TPDF", "Shaped"]),
+            pills(&["Off", "Peak", "Loudness"]),
+            combo_w,
+            slider_w + gap + value_w,
+            150.0 + gap + ext_w,
+            text("Choose…") + 2.0 * ui.spacing().button_padding.x,
+        ]
+        .into_iter()
+        .fold(0.0_f32, f32::max);
+        let content_w = [
+            label_w + gap + right,
             text(&longest_rate_note),
             check_w,
-            row(pills(3.0) + gap + target_w + gap + text("≤ -1 dBTP")),
-            row(200.0 + gap + text("Choose…") + 24.0),
-            row(edit_w + gap + text(".wav .flac .mp3 .ogg")),
-            row(edit_w + gap + text("Artist") + gap + edit_w),
+            // The Stems header row.
+            ["Stems", "All", "·", "None", "·", "Routed to Master"]
+                .iter()
+                .map(|t| text(t) + gap)
+                .sum::<f32>()
+                + gap * 2.0
+                + check
+                + text("Through master chain"),
             text(
                 &choices
                     .info_line(info)
                     .replace(|c: char| c.is_ascii_digit(), "0"),
-            ) + 24.0,
+            ),
         ]
         .into_iter()
         .fold(0.0_f32, f32::max)
         .ceil();
-        let pane_inner = titled_pane_inner_width(ui, "Quality", widest);
         Self {
             label_w,
-            pill_w,
-            what_pill_w,
+            right_w: content_w - label_w - gap,
+            row_h: ui.spacing().interact_size.y,
             combo_w,
-            target_w,
-            edit_w,
-            content_w: pane_inner,
-            pane_w: pane_inner + pane_horizontal_margins(),
+            slider_w,
+            ext_w,
+            content_w,
+            pane_w: content_w,
         }
     }
 }
 
-/// One `label ... content` row. The label sits in a fixed column; content
-/// wider than the pane is recorded in `overflow`.
-fn labelled_row(
+/// A cell of exactly `size` with `layout`; what `add` drew may not leave it.
+fn fixed_cell<R>(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    layout: egui::Layout,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> (R, egui::Rect) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+    let result = add(&mut child);
+    (result, child.min_rect())
+}
+
+/// One `label ... controls` row: the label left-aligned in a fixed column,
+/// the controls right-aligned in the rest (added right to left, so the
+/// first thing `add` adds sits at the right edge).
+fn row(
     ui: &mut egui::Ui,
     m: &Metrics,
-    overflow: &mut Vec<&'static str>,
+    probe: &mut Probe,
     name: &'static str,
-    label: &str,
+    label: impl FnOnce(&mut egui::Ui),
     add: impl FnOnce(&mut egui::Ui),
 ) {
-    let limit = ui.cursor().left() + m.content_w + 0.5;
-    let rect = ui
-        .horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(m.label_w, ui.spacing().interact_size.y),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| ui.label(label),
-            );
-            add(ui);
-        })
-        .response
-        .rect;
-    if rect.right() > limit {
-        overflow.push(name);
-    }
+    let gap = ui.spacing().item_spacing.x;
+    let size = |w: f32| egui::vec2(w, m.row_h);
+    ui.horizontal(|ui| {
+        let (_, label_rect) = fixed_cell(
+            ui,
+            size(m.label_w),
+            egui::Layout::left_to_right(egui::Align::Center),
+            label,
+        );
+        let right_left = ui.cursor().left();
+        let (_, right_rect) = fixed_cell(
+            ui,
+            size(m.right_w),
+            egui::Layout::right_to_left(egui::Align::Center),
+            add,
+        );
+        probe
+            .rows
+            .push((name, label_rect.left(), right_rect.right()));
+        if right_rect.left() < right_left - 0.5 || label_rect.right() > right_left - gap + 0.5 {
+            probe.overflow.push(name);
+        }
+    });
 }
 
-/// A row of `m.pill_w` pills; a pill whose `enabled` entry is an error is
-/// greyed with that reason on hover. Returns the pill clicked.
+/// A row of pills, each as wide as its own text; a pill whose `enabled`
+/// entry is an error is greyed with that reason on hover. In a
+/// right-to-left cell the last pill is added first, so the order reads
+/// left to right. Returns the pill clicked.
 fn pill_choices(
     ui: &mut egui::Ui,
-    m: &Metrics,
-    labels: &[&str],
-    lit: &[bool],
-    enabled: &[Result<(), String>],
-) -> Option<usize> {
-    pill_choices_sized(ui, m.pill_w, labels, lit, enabled)
-}
-
-fn pill_choices_sized(
-    ui: &mut egui::Ui,
-    pill_w: f32,
     labels: &[&str],
     lit: &[bool],
     enabled: &[Result<(), String>],
 ) -> Option<usize> {
     let mut clicked = None;
-    for (i, label) in labels.iter().enumerate() {
+    let reversed = ui.layout().main_dir() == egui::Direction::RightToLeft;
+    let order: Vec<usize> = if reversed {
+        (0..labels.len()).rev().collect()
+    } else {
+        (0..labels.len()).collect()
+    };
+    for i in order {
         let ok = enabled.get(i).is_none_or(|e| e.is_ok());
+        let width = pill_width_for(ui, &[labels[i]]);
         let response = ui
-            .add_enabled_ui(ok, |ui| pill_button_sized(ui, label, lit[i], pill_w))
+            .add_enabled_ui(ok, |ui| pill_button_sized(ui, labels[i], lit[i], width))
             .inner;
         let response = match enabled.get(i) {
             Some(Err(reason)) => response.on_disabled_hover_text(reason),
@@ -783,6 +830,50 @@ fn pill_choices_sized(
         }
     }
     clicked
+}
+
+/// `text` shortened in the middle with "…" until it fits `max_w`.
+fn elide_middle(ui: &egui::Ui, text: &str, max_w: f32) -> String {
+    let width = |s: &str| text_width(ui, s, egui::TextStyle::Body);
+    if width(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for keep in (0..chars.len()).rev() {
+        let head: String = chars[..keep.div_ceil(2)].iter().collect();
+        let tail: String = chars[chars.len() - keep / 2..].iter().collect();
+        let candidate = format!("{head}…{tail}");
+        if width(&candidate) <= max_w {
+            return candidate;
+        }
+    }
+    "…".to_string()
+}
+
+/// One line of fixed height and the dialog's width, so a note that comes
+/// and goes doesn't change the window's height.
+fn note_line(ui: &mut egui::Ui, m: &Metrics, text: &str, hover: Option<&str>) {
+    let h = ui.text_style_height(&egui::TextStyle::Body);
+    fixed_cell(
+        ui,
+        egui::vec2(m.content_w, h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            let label = ui.add(egui::Label::new(egui::RichText::new(text).weak()).truncate());
+            if let Some(hover) = hover {
+                label.on_hover_text(hover);
+            }
+        },
+    );
+}
+
+/// A section's header: a thin separator above (not above the first), then
+/// the plain bold title.
+fn section_header(ui: &mut egui::Ui, title: &str, first: bool) {
+    if !first {
+        ui.separator();
+    }
+    ui.strong(title);
 }
 
 fn single_lit(count: usize, lit: usize) -> Vec<bool> {
@@ -960,10 +1051,10 @@ impl SlimphonicApp {
             choices,
             stage,
             notice,
-            overflow,
+            probe,
             window_rect,
         } = dlg;
-        overflow.clear();
+        *probe = Probe::default();
         let shown = egui::Window::new("Export")
             .id(egui::Id::new("export_dialog"))
             .order(egui::Order::Foreground)
@@ -974,7 +1065,7 @@ impl SlimphonicApp {
                 let m = Metrics::new(ui, choices, info);
                 ui.set_width(m.pane_w);
                 ui.add_enabled_ui(editable, |ui| {
-                    choose_folder = draw_panes(ui, &m, choices, info, overflow);
+                    choose_folder = draw_panes(ui, &m, choices, info, probe);
                 });
                 ui.add_space(4.0);
                 action = draw_footer(ui, &m, choices, info, stage, notice);
@@ -989,193 +1080,234 @@ impl SlimphonicApp {
     }
 }
 
-/// The four panes; true when Choose… was clicked.
+/// A row's plain label.
+fn name_label(text: &str) -> impl FnOnce(&mut egui::Ui) + '_ {
+    move |ui| {
+        ui.label(text);
+    }
+}
+
+/// The four sections; true when Choose… was clicked.
 fn draw_panes(
     ui: &mut egui::Ui,
     m: &Metrics,
     c: &mut ExportChoices,
     info: &ExportContext,
-    overflow: &mut Vec<&'static str>,
+    probe: &mut Probe,
 ) -> bool {
     let mut choose_folder = false;
     let rate = c.rate(info);
 
-    titled_pane(ui, "Render", 0.0, Some(m.pane_w), |ui| {
-        labelled_row(ui, m, overflow, "what", "What", |ui| {
-            let lit = single_lit(3, c.what as usize);
-            let labels = ["Master", "Stems", "Master + stems"];
-            match pill_choices_sized(ui, m.what_pill_w, &labels, &lit, &[]) {
-                Some(0) => c.what = What::Master,
-                Some(1) => c.what = What::Stems,
-                Some(_) => c.what = What::MasterAndStems,
-                None => {}
-            }
-        });
-        if info.loop_range.is_some() {
-            labelled_row(ui, m, overflow, "range", "Range", |ui| {
-                let lit = single_lit(2, c.effective_range(info) as usize);
-                match pill_choices(ui, m, &["Whole song", "Loop range"], &lit, &[]) {
-                    Some(0) => c.range = RangeChoice::WholeSong,
-                    Some(_) => c.range = RangeChoice::LoopRange,
-                    None => {}
-                }
-            });
-        }
-        labelled_row(ui, m, overflow, "tail", "Tail", |ui| {
-            let lit = [c.tail == TailMode::RingOut, c.tail == TailMode::Cut];
-            match pill_choices(ui, m, &["Ring out", "Cut"], &lit, &[]) {
-                Some(0) => c.tail = TailMode::RingOut,
-                Some(_) => c.tail = TailMode::Cut,
-                None => {}
-            }
-        });
-        ui.weak(c.info_line(info));
-        if c.wants_stems() {
-            draw_stem_checklist(ui, m, c, overflow);
+    section_header(ui, "Render", true);
+    row(ui, m, probe, "what", name_label("What"), |ui| {
+        let lit = single_lit(3, c.what as usize);
+        match pill_choices(ui, &["Master", "Stems", "Master + stems"], &lit, &[]) {
+            Some(0) => c.what = What::Master,
+            Some(1) => c.what = What::Stems,
+            Some(_) => c.what = What::MasterAndStems,
+            None => {}
         }
     });
-
-    titled_pane(ui, "Format", 0.0, Some(m.pane_w), |ui| {
-        let labels: Vec<&str> = Family::ALL.iter().map(|f| f.label()).collect();
-        let availability: Vec<Result<(), String>> = Family::ALL
-            .iter()
-            .map(|f| c.depth[f.index()].availability(rate))
-            .collect();
-        ui.horizontal(|ui| {
-            if let Some(i) = pill_choices(ui, m, &labels, &c.lit, &availability) {
-                c.lit[i] = !c.lit[i];
+    if info.loop_range.is_some() {
+        row(ui, m, probe, "range", name_label("Range"), |ui| {
+            let lit = single_lit(2, c.effective_range(info) as usize);
+            match pill_choices(ui, &["Whole song", "Loop range"], &lit, &[]) {
+                Some(0) => c.range = RangeChoice::WholeSong,
+                Some(_) => c.range = RangeChoice::LoopRange,
+                None => {}
             }
         });
-        for family in Family::ALL {
-            if !c.lit[family.index()] {
-                continue;
-            }
-            let options = family.options();
-            labelled_row(ui, m, overflow, "depth", family.label(), |ui| {
-                let labels: Vec<&str> = options.iter().map(|(l, _)| *l).collect();
-                let current = options
-                    .iter()
-                    .position(|(_, f)| *f == c.depth[family.index()])
-                    .unwrap_or(0);
-                let unavailable: Vec<Result<(), String>> =
-                    options.iter().map(|(_, f)| f.availability(rate)).collect();
-                if let Some(i) = pill_choices(
-                    ui,
-                    m,
-                    &labels,
-                    &single_lit(options.len(), current),
-                    &unavailable,
-                ) {
-                    c.depth[family.index()] = options[i].1;
-                }
-            });
+    }
+    row(ui, m, probe, "tail", name_label("Tail"), |ui| {
+        let lit = [c.tail == TailMode::RingOut, c.tail == TailMode::Cut];
+        match pill_choices(ui, &["Ring out", "Cut"], &lit, &[]) {
+            Some(0) => c.tail = TailMode::RingOut,
+            Some(_) => c.tail = TailMode::Cut,
+            None => {}
         }
-        labelled_row(ui, m, overflow, "rate", "Rate", |ui| {
-            let selected = match c.sample_rate {
-                None => format!("Project ({})", khz(info.project_rate)),
-                Some(r) => khz(r),
-            };
-            egui::ComboBox::from_id_salt("export_rate")
-                .selected_text(selected)
-                .width(m.combo_w)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut c.sample_rate,
-                        None,
-                        format!("Project ({})", khz(info.project_rate)),
-                    );
-                    for r in RATE_CHOICES {
-                        ui.selectable_value(&mut c.sample_rate, Some(r), khz(r));
+    });
+    ui.weak(c.info_line(info));
+    if c.wants_stems() {
+        draw_stem_checklist(ui, m, c, &mut probe.overflow);
+    }
+
+    section_header(ui, "Format", false);
+    for family in Family::ALL {
+        let i = family.index();
+        let options = family.options();
+        let current = options
+            .iter()
+            .position(|(_, f)| *f == c.depth[i])
+            .unwrap_or(0);
+        let labels: Vec<&str> = options.iter().map(|(l, _)| *l).collect();
+        let unavailable: Vec<Result<(), String>> =
+            options.iter().map(|(_, f)| f.availability(rate)).collect();
+        let family_ok = c.depth[i].availability(rate);
+        let on = c.lit[i];
+        let lit = &mut c.lit[i];
+        let depth = &mut c.depth[i];
+        row(
+            ui,
+            m,
+            probe,
+            family.id(),
+            |ui| {
+                // A lit family can always be switched off, whatever the rate.
+                let response = ui
+                    .add_enabled_ui(on || family_ok.is_ok(), |ui| {
+                        checkbox_ui(ui, lit, family.label())
+                    })
+                    .inner;
+                if let (false, Err(reason)) = (on, &family_ok) {
+                    response.on_disabled_hover_text(reason);
+                }
+            },
+            |ui| {
+                ui.add_enabled_ui(on, |ui| {
+                    if let Some(k) = pill_choices(
+                        ui,
+                        &labels,
+                        &single_lit(options.len(), current),
+                        &unavailable,
+                    ) {
+                        *depth = options[k].1;
                     }
                 });
-        });
-        if rate != info.project_rate {
-            ui.weak(format!(
-                "Rendered at {}, converted to {}.",
-                khz(info.project_rate),
-                khz(rate)
-            ));
-        }
-        if c.lit[Family::Mp3.index()] && rate > MP3_MAX_RATE {
-            ui.weak(format!("MP3 is written at {}.", khz(MP3_MAX_RATE)));
-        }
-    });
-
-    titled_pane(ui, "Quality", 0.0, Some(m.pane_w), |ui| {
-        checkbox_ui(
-            ui,
-            &mut c.high_quality,
-            "High-quality render (plugins in offline mode)",
-        )
-        .on_hover_text(
-            "Plugins that have a separate render quality use it, so the file may \
-                 sound slightly different from playback.",
+            },
         );
-        if c.has_integer_format() {
-            labelled_row(ui, m, overflow, "dither", "Dither", |ui| {
-                let lit = single_lit(
-                    3,
-                    match c.dither {
-                        DitherMode::Off => 0,
-                        DitherMode::Tpdf => 1,
-                        DitherMode::TpdfNoiseShaped => 2,
-                    },
+    }
+    row(ui, m, probe, "rate", name_label("Rate"), |ui| {
+        let selected = match c.sample_rate {
+            None => format!("Project ({})", khz(info.project_rate)),
+            Some(r) => khz(r),
+        };
+        egui::ComboBox::from_id_salt("export_rate")
+            .selected_text(selected)
+            .width(m.combo_w)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut c.sample_rate,
+                    None,
+                    format!("Project ({})", khz(info.project_rate)),
                 );
-                match pill_choices(ui, m, &["Off", "TPDF", "Shaped"], &lit, &[]) {
-                    Some(0) => c.dither = DitherMode::Off,
-                    Some(1) => c.dither = DitherMode::Tpdf,
-                    Some(_) => c.dither = DitherMode::TpdfNoiseShaped,
-                    None => {}
+                for r in RATE_CHOICES {
+                    ui.selectable_value(&mut c.sample_rate, Some(r), khz(r));
                 }
-            })
-        }
-        labelled_row(ui, m, overflow, "normalize", "Normalize", |ui| {
-            let lit = single_lit(3, c.normalise as usize);
-            match pill_choices(ui, m, &["Off", "Peak", "Loudness"], &lit, &[]) {
-                Some(0) => c.normalise = NormaliseChoice::Off,
-                Some(1) => c.normalise = NormaliseChoice::Peak,
-                Some(_) => c.normalise = NormaliseChoice::Loudness,
+            });
+    });
+    let mut notes = Vec::new();
+    if rate != info.project_rate {
+        notes.push(format!(
+            "Rendered at {}, converted to {}.",
+            khz(info.project_rate),
+            khz(rate)
+        ));
+    }
+    if c.lit[Family::Mp3.index()] && rate > MP3_MAX_RATE {
+        notes.push(format!("MP3 is written at {}.", khz(MP3_MAX_RATE)));
+    }
+    let notes = notes.join(" ");
+    note_line(
+        ui,
+        m,
+        &notes,
+        Some(&notes).filter(|n| !n.is_empty()).map(|n| n.as_str()),
+    );
+
+    section_header(ui, "Quality", false);
+    checkbox_ui(
+        ui,
+        &mut c.high_quality,
+        "High-quality render (plugins in offline mode)",
+    )
+    .on_hover_text(
+        "Plugins that have a separate render quality use it, so the file may \
+         sound slightly different from playback.",
+    );
+    let integer = c.has_integer_format();
+    row(ui, m, probe, "dither", name_label("Dither"), |ui| {
+        ui.add_enabled_ui(integer, |ui| {
+            let lit = single_lit(
+                3,
+                match c.dither {
+                    DitherMode::Off => 0,
+                    DitherMode::Tpdf => 1,
+                    DitherMode::TpdfNoiseShaped => 2,
+                },
+            );
+            match pill_choices(ui, &["Off", "TPDF", "Shaped"], &lit, &[]) {
+                Some(0) => c.dither = DitherMode::Off,
+                Some(1) => c.dither = DitherMode::Tpdf,
+                Some(_) => c.dither = DitherMode::TpdfNoiseShaped,
                 None => {}
             }
-            if c.normalise == NormaliseChoice::Loudness {
-                egui::ComboBox::from_id_salt("export_target")
-                    .selected_text(format!("{} LUFS", c.target_lufs))
-                    .width(m.target_w)
-                    .show_ui(ui, |ui| {
-                        for t in LOUDNESS_TARGETS {
-                            ui.selectable_value(&mut c.target_lufs, t, format!("{t} LUFS"));
-                        }
-                    });
-            }
-            if c.normalise != NormaliseChoice::Off {
-                ui.weak(format!("≤ {} dBTP", Normalise::DEFAULT_CEILING_DBTP));
-            }
         });
     });
-
-    titled_pane(ui, "Output", 0.0, Some(m.pane_w), |ui| {
-        labelled_row(ui, m, overflow, "folder", "Folder", |ui| {
-            let button = ui.button("Choose…");
-            if button.clicked() {
-                choose_folder = true;
+    row(ui, m, probe, "normalize", name_label("Normalize"), |ui| {
+        let lit = single_lit(3, c.normalise as usize);
+        match pill_choices(ui, &["Off", "Peak", "Loudness"], &lit, &[]) {
+            Some(0) => c.normalise = NormaliseChoice::Off,
+            Some(1) => c.normalise = NormaliseChoice::Peak,
+            Some(_) => c.normalise = NormaliseChoice::Loudness,
+            None => {}
+        }
+    });
+    row(ui, m, probe, "target", name_label("Target"), |ui| {
+        let ceiling = format!("≤ {} dBTP", Normalise::DEFAULT_CEILING_DBTP);
+        match c.normalise {
+            NormaliseChoice::Peak => {
+                ui.weak(format!("Peak {ceiling}"));
             }
-            let path = c.out_dir(info).display().to_string();
-            let room = ui.available_width().max(0.0);
-            ui.add_sized(
-                egui::vec2(room.min(ui.spacing().interact_size.x * 20.0), 0.0),
-                egui::Label::new(path.clone()).truncate(),
-            )
-            .on_hover_text(path);
-        });
-        labelled_row(ui, m, overflow, "name", "Name", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(m.edit_w));
-            ui.weak(c.extensions());
-        });
-        labelled_row(ui, m, overflow, "title", "Title", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut c.title).desired_width(m.edit_w));
-            ui.label("Artist");
-            ui.add(egui::TextEdit::singleline(&mut c.artist).desired_width(m.edit_w));
-        });
+            choice => {
+                let on = choice == NormaliseChoice::Loudness;
+                ui.add_enabled_ui(on, |ui| {
+                    // Right to left: the value, then the slider before it.
+                    ui.label(lufs_text(c.target_lufs));
+                    ui.spacing_mut().slider_width = m.slider_w;
+                    let slider = ui
+                        .add(
+                            egui::Slider::new(&mut c.target_lufs, LUFS_MIN..=LUFS_MAX)
+                                .step_by(LUFS_STEP)
+                                .clamping(egui::SliderClamping::Always)
+                                .show_value(false),
+                        )
+                        .on_hover_text(format!(
+                            "Loudest streaming targets sit near -14; -10 is really loud. \
+                             Double-click for -14. Peaks stay {ceiling}."
+                        ));
+                    if slider.double_clicked() {
+                        c.target_lufs = LUFS_DEFAULT;
+                    }
+                });
+            }
+        }
+    });
+
+    section_header(ui, "Output", false);
+    row(ui, m, probe, "folder", name_label("Folder"), |ui| {
+        if ui.button("Choose…").clicked() {
+            choose_folder = true;
+        }
+    });
+    let path = c.out_dir(info).display().to_string();
+    let shown = elide_middle(ui, &path, m.content_w);
+    let drawn = ui.label(&shown).on_hover_text(path);
+    probe.path_shown = (shown, drawn.rect.width());
+    row(ui, m, probe, "name", name_label("Name"), |ui| {
+        fixed_cell(
+            ui,
+            egui::vec2(m.ext_w, m.row_h),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| ui.weak(c.extensions()),
+        );
+        let w = m.right_w - m.ext_w - ui.spacing().item_spacing.x;
+        ui.add(egui::TextEdit::singleline(&mut c.name).desired_width(w));
+    });
+    row(ui, m, probe, "title", name_label("Title"), |ui| {
+        ui.add(egui::TextEdit::singleline(&mut c.title).desired_width(m.right_w));
+    });
+    row(ui, m, probe, "artist", name_label("Artist"), |ui| {
+        ui.add(egui::TextEdit::singleline(&mut c.artist).desired_width(m.right_w));
     });
     choose_folder
 }
@@ -1684,66 +1816,144 @@ mod tests {
                 run_frame(&ctx, &mut app, screen, vec![]);
             }
             let dlg = app.export_dialog.as_ref().unwrap();
-            assert!(dlg.overflow.is_empty(), "rows too wide: {:?}", dlg.overflow);
+            assert!(
+                dlg.probe.overflow.is_empty(),
+                "rows too wide: {:?}",
+                dlg.probe.overflow
+            );
             let rect = dlg.window_rect.unwrap();
             assert!(rect.min.x >= 0.0 && rect.max.x <= screen.x, "{rect:?}");
             assert!(rect.min.y >= 0.0 && rect.max.y <= screen.y, "{rect:?}");
-            eprintln!("export dialog width {}", rect.width());
+            eprintln!("export dialog size {:?}", rect.size());
         });
     }
 
+    /// Frames until the layout settles, then the window's rect.
+    fn settled(ctx: &egui::Context, app: &mut SlimphonicApp, screen: egui::Vec2) -> egui::Rect {
+        for _ in 0..4 {
+            run_frame(ctx, app, screen, vec![]);
+        }
+        app.export_dialog.as_ref().unwrap().window_rect.unwrap()
+    }
+
     #[test]
-    fn lighting_a_format_shows_its_row_and_the_window_grows_to_fit() {
+    fn the_window_height_is_the_same_with_one_two_or_four_formats_lit_and_with_each_normalize_choice(
+    ) {
         crate::settings::with_temp_config_home(|| {
             let ctx = crate::fonts::context();
             let mut app = short_song_app();
             app.open_export_dialog();
             let screen = egui::vec2(1024.0, 900.0);
-            for _ in 0..3 {
-                run_frame(&ctx, &mut app, screen, vec![]);
-            }
-            let before = app.export_dialog.as_ref().unwrap().window_rect.unwrap();
-            app.export_dialog.as_mut().unwrap().choices.lit[Family::Flac.index()] = true;
-            for _ in 0..3 {
-                run_frame(&ctx, &mut app, screen, vec![]);
-            }
-            let taller = app.export_dialog.as_ref().unwrap().window_rect.unwrap();
-            assert!(
-                taller.height() > before.height() + 10.0,
-                "{before:?} {taller:?}"
-            );
-            assert_eq!(taller.width(), before.width());
-            app.export_dialog.as_mut().unwrap().choices.lit[Family::Flac.index()] = false;
-            for _ in 0..3 {
-                run_frame(&ctx, &mut app, screen, vec![]);
-            }
-            let back = app.export_dialog.as_ref().unwrap().window_rect.unwrap();
-            assert_eq!(back.height(), before.height());
-        });
-    }
-
-    #[test]
-    fn the_dither_row_shows_only_with_an_integer_format() {
-        crate::settings::with_temp_config_home(|| {
-            let ctx = crate::fonts::context();
-            let mut app = short_song_app();
-            app.open_export_dialog();
-            let screen = egui::vec2(1024.0, 900.0);
-            let height = |app: &mut SlimphonicApp| {
-                for _ in 0..3 {
-                    run_frame(&ctx, app, screen, vec![]);
+            let base = settled(&ctx, &mut app, screen);
+            for lit in [
+                [true, false, false, false],
+                [true, true, false, false],
+                [true, true, true, true],
+                [false, false, true, false],
+            ] {
+                for normalise in [
+                    NormaliseChoice::Off,
+                    NormaliseChoice::Peak,
+                    NormaliseChoice::Loudness,
+                ] {
+                    {
+                        let c = &mut app.export_dialog.as_mut().unwrap().choices;
+                        c.lit = lit;
+                        c.normalise = normalise;
+                    }
+                    let rect = settled(&ctx, &mut app, screen);
+                    assert_eq!(rect.height(), base.height(), "{lit:?} {normalise:?}");
+                    assert_eq!(rect.width(), base.width(), "{lit:?} {normalise:?}");
                 }
-                app.export_dialog
-                    .as_ref()
-                    .unwrap()
-                    .window_rect
-                    .unwrap()
-                    .height()
-            };
-            let with_dither = height(&mut app);
+            }
+        });
+    }
+
+    #[test]
+    fn the_dither_row_stays_and_is_greyed_without_an_integer_format() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            app.open_export_dialog();
+            let screen = egui::vec2(1024.0, 900.0);
+            let with_dither = settled(&ctx, &mut app, screen);
             app.export_dialog.as_mut().unwrap().choices.depth[Family::Wav.index()] =
                 ExportFormat::Wav32f;
-            assert!(height(&mut app) < with_dither - 10.0);
+            assert_eq!(
+                settled(&ctx, &mut app, screen).height(),
+                with_dither.height()
+            );
+            let dlg = app.export_dialog.as_ref().unwrap();
+            assert!(dlg.probe.rows.iter().any(|r| r.0 == "dither"));
+        });
+    }
+
+    #[test]
+    fn the_width_does_not_depend_on_the_folder_path_and_the_drawn_path_is_elided() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            app.open_export_dialog();
+            let screen = egui::vec2(1024.0, 900.0);
+            app.export_dialog.as_mut().unwrap().choices.folder = Some(PathBuf::from("/tmp/a"));
+            let short = settled(&ctx, &mut app, screen);
+            let long = format!("/tmp/{}", "very_long_folder_name/".repeat(10));
+            assert!(long.len() > 200);
+            app.export_dialog.as_mut().unwrap().choices.folder = Some(PathBuf::from(&long));
+            let wide = settled(&ctx, &mut app, screen);
+            assert_eq!(short.size(), wide.size());
+            let (elided, drawn_w) = app.export_dialog.as_ref().unwrap().probe.path_shown.clone();
+            assert!(drawn_w <= wide.width());
+            assert!(
+                elided.contains('…') && elided.starts_with("/tmp/") && elided.len() < long.len()
+            );
+        });
+    }
+
+    #[test]
+    fn labels_share_one_left_x_and_each_rows_right_most_control_one_right_x() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            app.song_loop.range = crate::loop_range::LoopRange::new(0.0, 2.0);
+            app.open_export_dialog();
+            app.export_dialog.as_mut().unwrap().choices.normalise = NormaliseChoice::Loudness;
+            settled(&ctx, &mut app, egui::vec2(1024.0, 900.0));
+            let rows = &app.export_dialog.as_ref().unwrap().probe.rows;
+            assert!(rows.len() >= 15, "{rows:?}");
+            for r in rows {
+                assert_eq!(r.1, rows[0].1, "label x of {}", r.0);
+                assert!(
+                    (r.2 - rows[0].2).abs() < 0.01,
+                    "right x of {}: {rows:?}",
+                    r.0
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn the_loudness_target_defaults_to_minus_14_clamps_steps_by_half_and_is_remembered() {
+        assert_eq!(defaults().target_lufs, -14.0);
+        assert_eq!(sanitize_lufs(-30.0), -23.0);
+        assert_eq!(sanitize_lufs(-5.0), -10.0);
+        assert_eq!(sanitize_lufs(-11.3), -11.5);
+        assert_eq!(sanitize_lufs(f64::NAN), -14.0);
+        crate::settings::with_temp_config_home(|| {
+            let mut c = defaults();
+            c.normalise = NormaliseChoice::Loudness;
+            c.target_lufs = -11.0;
+            crate::settings::save_export_settings(&c.to_settings()).unwrap();
+            let loaded =
+                ExportChoices::from_settings(&crate::settings::load_export_settings(), &info());
+            assert_eq!(loaded.target_lufs, -11.0);
+            assert_eq!(
+                loaded.request(&info()).normalise,
+                Normalise::Loudness {
+                    target_lufs: -11.0,
+                    ceiling_dbtp: Normalise::DEFAULT_CEILING_DBTP
+                }
+            );
         });
     }
 
@@ -2045,7 +2255,11 @@ mod tests {
                     run_frame(&ctx, app, screen, vec![]);
                 }
                 let dlg = app.export_dialog.as_ref().unwrap();
-                assert!(dlg.overflow.is_empty(), "rows too wide: {:?}", dlg.overflow);
+                assert!(
+                    dlg.probe.overflow.is_empty(),
+                    "rows too wide: {:?}",
+                    dlg.probe.overflow
+                );
                 dlg.window_rect.unwrap()
             };
             let master_only = height(&mut app);
