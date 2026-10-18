@@ -223,7 +223,9 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   there, `compute_latency_compensation_into`), transport, and the
   oversampled hard-clip on the master bus (`oversampling.rs` — clips
   at a higher rate than the output, then filters back down, so the
-  clip's own harmonics don't fold back as aliasing). The output stream
+  clip's own harmonics don't fold back as aliasing; every block, clipping
+  or not, leaves it `oversampling::latency_frames` late: 7, 11, 13 frames at
+  2x, 4x, 8x, which Export's trim includes). The output stream
   is 32-bit float, so there is no master-bus dither.
 
 ## The engine's own files and neighbours

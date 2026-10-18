@@ -500,11 +500,16 @@ impl RenderSink {
     }
 
     /// The trims, from the latencies the first playing block measured: the
-    /// master's output is late by the path into Master plus the master chain,
-    /// a stem's (taken after its track's compensation) by the path alone.
+    /// master's output is late by the path into Master, the master chain and
+    /// the master clip's delay, a stem's (taken after its track's
+    /// compensation) by the path alone.
     fn set_trims(&mut self) {
         let path = self.shared.master_path_latency.load(Ordering::Relaxed);
-        let master = path.saturating_add(self.shared.master_effects.total_latency_samples());
+        let master = path
+            .saturating_add(self.shared.master_effects.total_latency_samples())
+            .saturating_add(crate::oversampling::latency_frames(
+                RENDER_CLIP_OVERSAMPLING,
+            ));
         for output in &mut self.outputs {
             output.trim = match output.stem {
                 None => master,
@@ -682,10 +687,9 @@ impl AudioEngine {
         ));
         let return_beats = self.transport_beats();
         let dropouts_before = self.shared.dropouts.snapshot();
-        // The master clip is the engine's one quality setting. It is not part
-        // of delay compensation (it passes a block exactly while nothing
-        // clips, and delays one that does by a few frames, more at 8x), so
-        // the render's latency trim is the same at any factor.
+        // The master clip is the engine's one quality setting. It delays the
+        // master by `latency_frames` of this factor, clipping or not, and
+        // `set_trims` takes that off the master file (not the stems).
         let clip_factor_before = self
             .shared
             .oversampling_factor

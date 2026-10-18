@@ -9,6 +9,11 @@ const RATE: u32 = 48_000;
 /// One beat at 120 BPM, 48 kHz.
 const BEAT: u64 = 24_000;
 const BLOCK: usize = 512;
+/// The master clip's delay during a render (8x), trimmed off the master file.
+const CLIP_LATENCY: u32 = 13;
+/// The master clip's delay at the engine's default factor (4x at 48 kHz),
+/// in playback.
+const PLAYBACK_CLIP_LATENCY: usize = 11;
 
 /// A note event the instrument saw, at its song sample.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -278,10 +283,12 @@ fn a_render_is_bit_identical_to_playing_the_range_from_a_stop() {
         driver.pump(BLOCK);
         engine.set_playing(true);
         let mut out = Vec::new();
-        while out.len() < range_frames * 2 {
+        while out.len() < (range_frames + PLAYBACK_CLIP_LATENCY) * 2 {
             driver.pump(BLOCK);
             out.extend(driver.output());
         }
+        // Playback comes out of the clip late; a render trims that off.
+        out.drain(..PLAYBACK_CLIP_LATENCY * 2);
         out.truncate(range_frames * 2);
         out
     };
@@ -290,9 +297,16 @@ fn a_render_is_bit_identical_to_playing_the_range_from_a_stop() {
     let dir = TempDir::new("identical");
     let (rendered, audio, end) = render(&mut engine, job(0.5, 3.0, TailMode::Cut, &dir));
     assert_eq!(audio.frames, range_frames as u64);
-    assert_eq!(audio.latency_frames, 0);
+    assert_eq!(audio.latency_frames, CLIP_LATENCY);
     assert!(played.iter().any(|&s| s != 0.0));
-    assert!(rendered == played, "the render differs from playback");
+    let first_diff = rendered.iter().zip(&played).position(|(a, b)| a != b);
+    assert!(
+        rendered == played,
+        "the render differs from playback at {first_diff:?} of {} ({:?} vs {:?})",
+        rendered.len(),
+        first_diff.map(|i| rendered[i]),
+        first_diff.map(|i| played[i])
+    );
     assert_eq!(end.lost_blocks(), 0);
     assert!(
         end.dropouts.iter().all(|(_, n)| *n == 0),
@@ -329,7 +343,7 @@ fn two_renders_of_the_same_range_are_bit_identical() {
     engine.stop_at(1.25);
     driver.pump(BLOCK);
     let (second, again, _) = render(&mut engine, job(0.5, 3.0, TailMode::RingOut, &dir));
-    assert_eq!(audio.latency_frames, 364);
+    assert_eq!(audio.latency_frames, 364 + CLIP_LATENCY);
     assert!(audio.tail_frames() > 0);
     assert_eq!(audio.frames, again.frames);
     assert!(first == second, "the second render differs");
@@ -399,12 +413,35 @@ fn plugin_latency_is_trimmed_off_the_start() {
     add_delay(&engine.master_effects, 100);
     let dir = TempDir::new("latency");
     let (samples, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::Cut, &dir));
-    assert_eq!(audio.latency_frames, 400);
+    assert_eq!(audio.latency_frames, 400 + CLIP_LATENCY);
     assert!(
         samples[0] != 0.0 && samples[1] != 0.0,
         "the impulse is on frame 0"
     );
     assert!(samples[2..].iter().all(|&s| s == 0.0));
+    audio.remove_files();
+}
+
+#[test]
+fn a_clipping_impulse_lands_on_frame_0_of_the_master_file() {
+    let (mut engine, _driver) = fake_engine();
+    let (track, _) = add_track(&engine, vec![note(60, 0.0, 0.5)], 0.0, true);
+    // Loud enough that the master clip's 8x cascade runs, not its bypass.
+    track.set_output_gain(400.0);
+    let dir = TempDir::new("clip-latency");
+    let (samples, audio, _) = render(&mut engine, job(0.0, 1.0, TailMode::Cut, &dir));
+    assert_eq!(audio.latency_frames, CLIP_LATENCY);
+    let peak = samples
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+        .unwrap();
+    assert_eq!(peak.0 / 2, 0, "the clipped impulse peaks on frame 0 (left)");
+    assert!(
+        *peak.1 > 0.5 && *peak.1 <= 1.05,
+        "clipped, not bypassed: {}",
+        peak.1
+    );
     audio.remove_files();
 }
 
@@ -581,7 +618,7 @@ fn a_plugin_s_latency_keeps_the_stems_aligned_with_each_other_and_the_master() {
     let master = master.unwrap();
     // The master is late by the path (300) and its chain (100); a stem by the
     // path alone, so all three put the impulse on frame 0.
-    assert_eq!(audio.latency_frames, 400);
+    assert_eq!(audio.latency_frames, 400 + CLIP_LATENCY);
     for (name, samples) in [
         ("master", &master),
         ("slow", &stems[0]),
