@@ -191,9 +191,8 @@ fn part_box(
     }
 
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
-    let response = response.on_hover_text(
-        "The note this row plays: click to type, drag or scroll to step through the values",
-    );
+    let response =
+        response.on_hover_text("Click to type a note, or drag or scroll to step through the notes");
     let visuals = ui.visuals();
     let stroke = if response.hovered() || response.dragged() {
         visuals.widgets.hovered.bg_stroke

@@ -625,7 +625,7 @@ Letters are chronological. **Done** (`plans/done/`):
   `plans/done/20261009.ClapCompleteness.md`, which parked it; Bram approved
   host, effects and bundled plugins on 2026-10-17) — the CLAP host now acts
   on `process`'s status (`plugin_sleep.rs` for the rules, `clap_host/sleep.rs`
-  for the calls): `SLEEP`, `CONTINUE_IF_NOT_QUIET` after 100 ms of quiet
+  for the calls): `SLEEP`, `CONTINUE_IF_NOT_QUIET` after 1.0 s of quiet (100 ms until 2026-10-18)
   (peak at or under -120 dBFS) and `TAIL` once `clap.tail`'s frames ran out
   with the output quiet stop the plugin (`stop_processing`, then not called;
   an instrument adds nothing, an effect, whose input is quiet too, outputs
@@ -1344,3 +1344,22 @@ Added the same evening: a `manual-link` entry
   versioned zip from `www.auburnsounds.com`; its CLAP is an effect (`audio-effect`,
   `pitch-correction`); its VST3 has an event input but, since V10 classifies by
   sub-category, should list under Effects too (not installed here to check); its MIDI-driven correction waits for MIDI into effects.
+- **20261018. Standard widgets, panes and the wrapper bar** (Bram, during the Compressor
+  work; `plans/done/20261017.SimpleCompressor.md`, `plans/done/20261018.SamplerRecorderPanes.md`)
+  — every standard panel widget is active or inactive (`widgets::widget_state_scope`,
+  `titled_pane_in_state`): inactive is a bypassed effect slot's look (`inactive_look`, shared
+  with `slot_look`), never egui's disabled fade. The standard pill for a button or toggle is
+  borderless (`button_pill`, `toggle_pill`, the Triadic's Off/FM/AM/RM look); every Slim effect,
+  the Drum Kit, Luthier and Schrittmacher use it (the bordered pill is left only in Export).
+  An effect's editor window takes its owner's accent (the track's colour, Master's selection
+  accent). The Sampler (Envelope | Pitch | Output above the waveform, Sample | Loop | Stretch
+  below, Browse for Sample) and the Recorder (Record | Punch | Capture, Edit | Take | Slice |
+  Send) are titled panes measured from their own layout. The wrapper bar gained a per-plugin
+  Plugin-scale pill (Auto/100/125/150 %, app setting) and a keyboard pill (selected = typing
+  into the plugin, on instrument and effect wrappers, per plugin), lost the preset path field
+  (`clap.preset-load` kept), and draws every popup and hover text above a docked native GUI in
+  an always-on-top overlay (`ui/wrapper_overlay.rs`; the header knob's boxes inside the bar).
+  VST3 plugins sleep like CLAP ones (`vst3_host/sleep.rs`; never `setProcessing(false)`; an
+  infinite tail or an event output never sleeps), and every format waits 1.0 s of quiet. A
+  non-resizable VST3 view that asked for a size before attach gets one `onSize` after it
+  (RipplerX). Smoke runs hold a machine-wide lock and only the managing session runs them.
