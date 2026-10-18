@@ -15,10 +15,10 @@ use super::widgets::{
     checkbox_ui, confirm_modal, pane_horizontal_margins, pill_button_sized, pill_width_for,
     text_width, titled_pane, titled_pane_inner_width,
 };
-use crate::audio::{RenderPhase, RenderProgress, RenderedAudio, TailMode};
+use crate::audio::{RenderPhase, RenderProgress, RenderedAudio, StemTrack, TailMode};
 use crate::export_pipeline::{
     DitherMode, ExportFormat, ExportJob, ExportPhase, ExportRequest, ExportResult, ExportTags,
-    Normalise,
+    Normalise, StemLabel,
 };
 use crate::settings::ExportSettings;
 use crate::SlimphonicApp;
@@ -119,6 +119,64 @@ pub(crate) enum RangeChoice {
     LoopRange,
 }
 
+/// What the render writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum What {
+    Master,
+    Stems,
+    MasterAndStems,
+}
+
+impl What {
+    fn id(self) -> &'static str {
+        match self {
+            What::Master => "master",
+            What::Stems => "stems",
+            What::MasterAndStems => "both",
+        }
+    }
+
+    fn from_id(id: &str) -> Self {
+        match id {
+            "stems" => What::Stems,
+            "both" => What::MasterAndStems,
+            _ => What::Master,
+        }
+    }
+}
+
+/// A track the Stems checklist offers.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StemPick {
+    pub track_id: u64,
+    /// The track's place in the track list, counted from 1.
+    pub number: usize,
+    pub name: String,
+    /// "Bus" or "Group" for a track that sums others.
+    pub sums_others: Option<&'static str>,
+    pub muted: bool,
+    /// The track feeds Master directly.
+    pub routed_to_master: bool,
+    pub checked: bool,
+}
+
+impl StemPick {
+    /// The checkbox text: "Drums (Group)", "Vox (muted)".
+    fn label(&self) -> String {
+        let name: String = if self.name.chars().count() > 24 {
+            self.name.chars().take(23).chain(['…']).collect()
+        } else {
+            self.name.clone()
+        };
+        match (self.sums_others, self.muted) {
+            (Some(kind), true) => format!("{name} ({kind}, muted)"),
+            (Some(kind), false) => format!("{name} ({kind})"),
+            (None, true) => format!("{name} (muted)"),
+            (None, false) => name,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum NormaliseChoice {
     Off,
@@ -145,12 +203,18 @@ pub(crate) struct ExportContext {
     pub project_dir: Option<PathBuf>,
     /// Why Export can't start now (`export_blocked_reason`).
     pub blocked: Option<&'static str>,
+    /// Every track a stem can be made of, in track order, with the default
+    /// check: the tracks routed straight to Master, unless muted.
+    pub stems: Vec<StemPick>,
 }
 
 /// Every choice the dialog holds. Range, file name and title are per
 /// dialog; the rest is remembered (`to_settings`).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ExportChoices {
+    pub what: What,
+    /// The Stems checklist: per dialog, not remembered.
+    pub stems: Vec<StemPick>,
     pub range: RangeChoice,
     pub tail: TailMode,
     pub lit: [bool; 4],
@@ -183,6 +247,8 @@ impl ExportChoices {
         });
         let defaults = ExportSettings::default();
         Self {
+            what: What::from_id(&settings.what),
+            stems: info.stems.clone(),
             range: if info.loop_range.is_some() {
                 RangeChoice::LoopRange
             } else {
@@ -221,6 +287,7 @@ impl ExportChoices {
 
     pub(crate) fn to_settings(&self) -> ExportSettings {
         ExportSettings {
+            what: self.what.id().to_string(),
             families: Family::ALL
                 .iter()
                 .filter(|f| self.lit[f.index()])
@@ -261,6 +328,31 @@ impl ExportChoices {
             .iter()
             .filter(|f| self.lit[f.index()])
             .map(|f| self.depth[f.index()])
+            .collect()
+    }
+
+    pub(crate) fn wants_master(&self) -> bool {
+        self.what != What::Stems
+    }
+
+    pub(crate) fn wants_stems(&self) -> bool {
+        self.what != What::Master
+    }
+
+    fn checked_stems(&self) -> impl Iterator<Item = &StemPick> {
+        self.stems
+            .iter()
+            .filter(|s| self.wants_stems() && s.checked)
+    }
+
+    /// The tracks the render taps.
+    pub(crate) fn stem_tracks(&self) -> Vec<StemTrack> {
+        self.checked_stems()
+            .map(|s| StemTrack {
+                track_id: s.track_id,
+                number: s.number,
+                name: s.name.clone(),
+            })
             .collect()
     }
 
@@ -313,6 +405,14 @@ impl ExportChoices {
             },
             out_dir: self.out_dir(info),
             name: self.name.clone(),
+            master: self.wants_master(),
+            stems: self
+                .checked_stems()
+                .map(|s| StemLabel {
+                    number: s.number,
+                    name: s.name.clone(),
+                })
+                .collect(),
         }
     }
 
@@ -327,6 +427,9 @@ impl ExportChoices {
         }
         if !self.lit.iter().any(|l| *l) {
             return Some("Light at least one format.".to_string());
+        }
+        if self.wants_stems() && self.checked_stems().next().is_none() {
+            return Some("Check at least one track for the stems.".to_string());
         }
         let rate = self.rate(info);
         self.formats()
@@ -356,24 +459,27 @@ impl ExportChoices {
     /// All the lit files together, from typical rates and compression.
     fn estimated_bytes(&self, secs: f64, info: &ExportContext) -> f64 {
         let rate = self.rate(info) as f64;
-        self.formats()
-            .iter()
-            .map(|f| {
-                let pcm = |bytes: f64| bytes * 2.0 * rate * secs;
-                match f {
-                    ExportFormat::Wav16 => pcm(2.0),
-                    ExportFormat::Wav24 => pcm(3.0),
-                    ExportFormat::Wav32f => pcm(4.0),
-                    ExportFormat::Flac16 => pcm(2.0) * 0.6,
-                    ExportFormat::Flac24 => pcm(3.0) * 0.6,
-                    ExportFormat::Mp3Cbr320 => 40_000.0 * secs,
-                    ExportFormat::Mp3V0 => 30_000.0 * secs,
-                    ExportFormat::Mp3V2 => 24_000.0 * secs,
-                    ExportFormat::OggQ8 => 32_000.0 * secs,
-                    ExportFormat::OggQ5 => 20_000.0 * secs,
-                }
-            })
-            .sum()
+        let files = self.wants_master() as usize + self.checked_stems().count();
+        files.max(1) as f64
+            * self
+                .formats()
+                .iter()
+                .map(|f| {
+                    let pcm = |bytes: f64| bytes * 2.0 * rate * secs;
+                    match f {
+                        ExportFormat::Wav16 => pcm(2.0),
+                        ExportFormat::Wav24 => pcm(3.0),
+                        ExportFormat::Wav32f => pcm(4.0),
+                        ExportFormat::Flac16 => pcm(2.0) * 0.6,
+                        ExportFormat::Flac24 => pcm(3.0) * 0.6,
+                        ExportFormat::Mp3Cbr320 => 40_000.0 * secs,
+                        ExportFormat::Mp3V0 => 30_000.0 * secs,
+                        ExportFormat::Mp3V2 => 24_000.0 * secs,
+                        ExportFormat::OggQ8 => 32_000.0 * secs,
+                        ExportFormat::OggQ5 => 20_000.0 * secs,
+                    }
+                })
+                .sum::<f64>()
     }
 
     /// The extensions the files will carry: ".wav .mp3".
@@ -508,6 +614,8 @@ enum Action {
 struct Metrics {
     label_w: f32,
     pill_w: f32,
+    /// The What row's pills, which carry the longest text.
+    what_pill_w: f32,
     combo_w: f32,
     target_w: f32,
     edit_w: f32,
@@ -515,7 +623,8 @@ struct Metrics {
     pane_w: f32,
 }
 
-const LABELS: [&str; 7] = [
+const LABELS: [&str; 8] = [
+    "What",
     "Range",
     "Tail",
     "Rate",
@@ -546,6 +655,7 @@ impl Metrics {
                 "Shaped",
             ],
         );
+        let what_pill_w = pill_width_for(ui, &["Master", "Stems", "Master + stems"]);
         let arrow = ui.spacing().icon_width + ui.spacing().button_padding.x * 2.0;
         let combo_w = (text(&format!("Project ({})", khz(96_000))) + arrow).ceil();
         let target_w = (text("-14 LUFS") + arrow).ceil();
@@ -558,6 +668,7 @@ impl Metrics {
         let longest_rate_note =
             format!("Rendered at {}, converted to {}.", khz(88_200), khz(44_100));
         let widest = [
+            row(3.0 * what_pill_w + 2.0 * gap),
             row(pills(2.0)),
             pills(4.0),
             row(pills(3.0)),
@@ -581,6 +692,7 @@ impl Metrics {
         Self {
             label_w,
             pill_w,
+            what_pill_w,
             combo_w,
             target_w,
             edit_w,
@@ -626,11 +738,21 @@ fn pill_choices(
     lit: &[bool],
     enabled: &[Result<(), String>],
 ) -> Option<usize> {
+    pill_choices_sized(ui, m.pill_w, labels, lit, enabled)
+}
+
+fn pill_choices_sized(
+    ui: &mut egui::Ui,
+    pill_w: f32,
+    labels: &[&str],
+    lit: &[bool],
+    enabled: &[Result<(), String>],
+) -> Option<usize> {
     let mut clicked = None;
     for (i, label) in labels.iter().enumerate() {
         let ok = enabled.get(i).is_none_or(|e| e.is_ok());
         let response = ui
-            .add_enabled_ui(ok, |ui| pill_button_sized(ui, label, lit[i], m.pill_w))
+            .add_enabled_ui(ok, |ui| pill_button_sized(ui, label, lit[i], pill_w))
             .inner;
         let response = match enabled.get(i) {
             Some(Err(reason)) => response.on_disabled_hover_text(reason),
@@ -659,7 +781,39 @@ impl SlimphonicApp {
             project_name: self.project_name.clone(),
             project_dir: self.project_dir.clone(),
             blocked: self.export_blocked_reason(),
+            stems: self.stem_picks(),
         }
+    }
+
+    /// Every track a stem can be made of (Automation tracks are not), with
+    /// the default check: routed straight to Master and not muted, so the
+    /// stems sum to the master minus its chain.
+    fn stem_picks(&self) -> Vec<StemPick> {
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind != crate::TrackKind::Automation)
+            .map(|(i, t)| {
+                let muted = t.effective_muted();
+                let to_master = t
+                    .route_targets
+                    .iter()
+                    .any(|e| e.target == crate::RouteTarget::Master);
+                StemPick {
+                    track_id: t.id,
+                    number: i + 1,
+                    name: t.name.clone(),
+                    sums_others: match t.kind {
+                        crate::TrackKind::Group => Some("Group"),
+                        crate::TrackKind::Bus => Some("Bus"),
+                        _ => None,
+                    },
+                    muted,
+                    routed_to_master: to_master,
+                    checked: to_master && !muted,
+                }
+            })
+            .collect()
     }
 
     /// File > Export… and Ctrl+Shift+E.
@@ -827,6 +981,16 @@ fn draw_panes(
     let rate = c.rate(info);
 
     titled_pane(ui, "Render", 0.0, Some(m.pane_w), |ui| {
+        labelled_row(ui, m, overflow, "what", "What", |ui| {
+            let lit = single_lit(3, c.what as usize);
+            let labels = ["Master", "Stems", "Master + stems"];
+            match pill_choices_sized(ui, m.what_pill_w, &labels, &lit, &[]) {
+                Some(0) => c.what = What::Master,
+                Some(1) => c.what = What::Stems,
+                Some(_) => c.what = What::MasterAndStems,
+                None => {}
+            }
+        });
         if info.loop_range.is_some() {
             labelled_row(ui, m, overflow, "range", "Range", |ui| {
                 let lit = single_lit(2, c.effective_range(info) as usize);
@@ -846,6 +1010,9 @@ fn draw_panes(
             }
         });
         ui.weak(c.info_line(info));
+        if c.wants_stems() {
+            draw_stem_checklist(ui, m, c, overflow);
+        }
     });
 
     titled_pane(ui, "Format", 0.0, Some(m.pane_w), |ui| {
@@ -993,6 +1160,68 @@ fn draw_panes(
     choose_folder
 }
 
+/// The checklist of tracks to make stems of, in columns, with the All /
+/// None / Routed to Master links. Long lists scroll.
+fn draw_stem_checklist(
+    ui: &mut egui::Ui,
+    m: &Metrics,
+    c: &mut ExportChoices,
+    overflow: &mut Vec<&'static str>,
+) {
+    let gap = ui.spacing().item_spacing.x;
+    let box_w = ui.spacing().icon_width + ui.spacing().icon_spacing;
+    let widest = c
+        .stems
+        .iter()
+        .map(|s| text_width(ui, &s.label(), egui::TextStyle::Body))
+        .fold(0.0_f32, f32::max);
+    let natural = widest + box_w + gap;
+    let columns = (((m.content_w - 16.0) / natural).floor() as usize).clamp(1, 4);
+    let column_w = natural.max(m.content_w / columns as f32 - gap * 2.0);
+    ui.horizontal(|ui| {
+        ui.label("Stems");
+        if ui.link("All").clicked() {
+            c.stems.iter_mut().for_each(|s| s.checked = true);
+        }
+        ui.weak("·");
+        if ui.link("None").clicked() {
+            c.stems.iter_mut().for_each(|s| s.checked = false);
+        }
+        ui.weak("·");
+        if ui.link("Routed to Master").clicked() {
+            // The context's defaults.
+            for pick in &mut c.stems {
+                pick.checked = pick.routed_to_master && !pick.muted;
+            }
+        }
+    });
+    if c.stems.is_empty() {
+        ui.weak("There are no tracks to make stems of.");
+    }
+    egui::ScrollArea::vertical()
+        .max_height(ui.spacing().interact_size.y * 3.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for row in c.stems.chunks_mut(columns) {
+                let limit = ui.cursor().left() + m.content_w - 16.0 + 0.5;
+                let rect = ui
+                    .horizontal(|ui| {
+                        for pick in row {
+                            let label = pick.label();
+                            ui.allocate_ui(egui::vec2(column_w, 0.0), |ui| {
+                                checkbox_ui(ui, &mut pick.checked, &label)
+                            });
+                        }
+                    })
+                    .response
+                    .rect;
+                if rect.right() > limit {
+                    overflow.push("stems");
+                }
+            }
+        });
+}
+
 /// The footer for the current stage; its button's action.
 fn draw_footer(
     ui: &mut egui::Ui,
@@ -1029,13 +1258,13 @@ fn draw_footer(
         Stage::Rendering(run) => {
             let progress = &run.progress;
             let phase = match progress.phase() {
-                RenderPhase::RingingOut => "Letting the tail ring out…",
-                _ => "Rendering…",
+                RenderPhase::RingingOut => "Letting the tail ring out…".to_string(),
+                _ => rendering_text(&run.request),
             };
             progress_row(
                 ui,
                 m,
-                phase,
+                &phase,
                 progress.fraction(),
                 Some(progress.speed()),
                 progress.paced_by(),
@@ -1076,6 +1305,17 @@ fn draw_footer(
         }
     }
     action
+}
+
+/// "Rendering…", "Rendering master + 5 stems…".
+fn rendering_text(request: &ExportRequest) -> String {
+    let stems = request.stems.len();
+    let noun = if stems == 1 { "stem" } else { "stems" };
+    match (request.master, stems) {
+        (_, 0) => "Rendering…".to_string(),
+        (true, n) => format!("Rendering master + {n} {noun}…"),
+        (false, n) => format!("Rendering {n} {noun}…"),
+    }
 }
 
 fn progress_row(
@@ -1135,7 +1375,10 @@ fn draw_report(ui: &mut egui::Ui, report: &DoneReport) {
         if let Err(why) = &file.result {
             ui.colored_label(
                 ui.visuals().error_fg_color,
-                format!("{}: {why}", file.format.label()),
+                match &file.stem {
+                    Some(stem) => format!("{} {}: {why}", stem.name, file.format.label()),
+                    None => format!("{}: {why}", file.format.label()),
+                },
             );
         }
     }
@@ -1186,6 +1429,7 @@ mod tests {
             project_name: "My Song".to_string(),
             project_dir: Some(PathBuf::from("/tmp/My Song")),
             blocked: None,
+            stems: Vec::new(),
         }
     }
 
@@ -1618,6 +1862,215 @@ mod tests {
             assert!(matches!(dlg.stage, Stage::Replace(1)));
             assert!(!app.audio.as_ref().unwrap().is_rendering());
             assert_eq!(std::fs::read(out.join("short.wav")).unwrap(), b"old");
+            std::fs::remove_dir_all(&out).ok();
+        });
+    }
+
+    fn to_master() -> Vec<crate::RouteEdge> {
+        vec![crate::RouteEdge {
+            target: crate::RouteTarget::Master,
+            gain: 100.0,
+        }]
+    }
+
+    /// Bus "Bass" (to Master), a muted Bus, an Automation track, a Group and
+    /// a Bus that feeds no Master.
+    fn mixed_tracks_app() -> SlimphonicApp {
+        let mut app = short_song_app();
+        let muted = app.add_track(crate::InstrumentKind::Bus);
+        app.tracks[muted].muted = true;
+        app.add_automation_track();
+        app.add_group_track();
+        let unrouted = app.add_track(crate::InstrumentKind::Bus);
+        for (i, t) in app.tracks.iter_mut().enumerate() {
+            t.route_targets = if i == unrouted {
+                Vec::new()
+            } else {
+                to_master()
+            };
+        }
+        app.tracks[0].name = "Bass".to_string();
+        app
+    }
+
+    #[test]
+    fn the_default_stem_checklist_is_the_direct_to_master_tracks_without_muted_or_automation() {
+        let app = mixed_tracks_app();
+        let picks = app.stem_picks();
+        let seen: Vec<_> = picks
+            .iter()
+            .map(|p| (p.number, p.label(), p.checked))
+            .collect();
+        assert_eq!(
+            seen,
+            vec![
+                (1, "Bass (Bus)".to_string(), true),
+                (2, format!("{} (Bus, muted)", picks[1].name), false),
+                (4, "Group (Group)".to_string(), true),
+                (5, format!("{} (Bus)", picks[3].name), false),
+            ]
+        );
+        assert!(picks[1].muted && picks[2].sums_others == Some("Group"));
+    }
+
+    #[test]
+    fn export_is_disabled_with_a_reason_while_the_stem_checklist_is_empty() {
+        let app = mixed_tracks_app();
+        let mut info = info();
+        info.stems = app.stem_picks();
+        let mut c = ExportChoices::from_settings(&ExportSettings::default(), &info);
+        assert_eq!(c.blocked_reason(&info), None);
+        c.what = What::Stems;
+        assert_eq!(c.blocked_reason(&info), None);
+        c.stems.iter_mut().for_each(|s| s.checked = false);
+        assert!(c
+            .blocked_reason(&info)
+            .unwrap()
+            .contains("Check at least one"));
+        c.what = What::MasterAndStems;
+        assert!(c.blocked_reason(&info).is_some());
+        c.what = What::Master;
+        assert_eq!(c.blocked_reason(&info), None);
+        // The request carries the master and only the checked stems.
+        c.what = What::MasterAndStems;
+        c.stems[0].checked = true;
+        let request = c.request(&info);
+        assert!(request.master);
+        assert_eq!(request.stems.len(), 1);
+        assert_eq!(c.stem_tracks()[0].track_id, c.stems[0].track_id);
+        c.what = What::Stems;
+        assert!(!c.request(&info).master);
+    }
+
+    #[test]
+    fn the_what_choice_is_remembered_but_not_the_checklist() {
+        crate::settings::with_temp_config_home(|| {
+            let app = mixed_tracks_app();
+            let mut info = info();
+            info.stems = app.stem_picks();
+            let mut c = ExportChoices::from_settings(&ExportSettings::default(), &info);
+            assert_eq!(c.what, What::Master);
+            c.what = What::MasterAndStems;
+            c.stems.iter_mut().for_each(|s| s.checked = !s.checked);
+            crate::settings::save_export_settings(&c.to_settings()).unwrap();
+            let loaded =
+                ExportChoices::from_settings(&crate::settings::load_export_settings(), &info);
+            assert_eq!(loaded.what, What::MasterAndStems);
+            assert_eq!(
+                loaded.stems, info.stems,
+                "the checklist starts from its defaults"
+            );
+        });
+    }
+
+    #[test]
+    fn the_stems_pane_shows_only_with_stems_and_the_window_still_fits_the_narrowest_screen() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = mixed_tracks_app();
+            for _ in 0..12 {
+                let idx = app.add_track(crate::InstrumentKind::Bus);
+                app.tracks[idx].name = format!("A rather long track name number {idx}");
+            }
+            app.open_export_dialog();
+            let screen = egui::vec2(1024.0, 700.0);
+            let height = |app: &mut SlimphonicApp| {
+                for _ in 0..4 {
+                    run_frame(&ctx, app, screen, vec![]);
+                }
+                let dlg = app.export_dialog.as_ref().unwrap();
+                assert!(dlg.overflow.is_empty(), "rows too wide: {:?}", dlg.overflow);
+                dlg.window_rect.unwrap()
+            };
+            let master_only = height(&mut app);
+            app.export_dialog.as_mut().unwrap().choices.what = What::Stems;
+            let with_stems = height(&mut app);
+            assert!(
+                with_stems.height() > master_only.height() + 20.0,
+                "{master_only:?} {with_stems:?}"
+            );
+            assert_eq!(with_stems.width(), master_only.width());
+            {
+                let dlg = app.export_dialog.as_mut().unwrap();
+                dlg.choices.what = What::MasterAndStems;
+                dlg.choices.lit = [true; 4];
+                dlg.choices.sample_rate = Some(44_100);
+                dlg.choices.normalise = NormaliseChoice::Loudness;
+            }
+            let full = height(&mut app);
+            assert!(full.min.x >= 0.0 && full.max.x <= screen.x, "{full:?}");
+            assert!(full.min.y >= 0.0 && full.max.y <= screen.y, "{full:?}");
+            app.export_dialog.as_mut().unwrap().choices.what = What::Master;
+            assert!(height(&mut app).height() < full.height() - 20.0);
+        });
+    }
+
+    #[test]
+    fn the_rendering_footer_names_the_master_and_the_stems() {
+        let mut request = defaults().request(&info());
+        assert_eq!(rendering_text(&request), "Rendering…");
+        request.stems = (1..=5)
+            .map(|n| StemLabel {
+                number: n,
+                name: format!("T{n}"),
+            })
+            .collect();
+        assert_eq!(rendering_text(&request), "Rendering master + 5 stems…");
+        request.stems.truncate(1);
+        assert_eq!(rendering_text(&request), "Rendering master + 1 stem…");
+        request.master = false;
+        assert_eq!(rendering_text(&request), "Rendering 1 stem…");
+    }
+
+    #[test]
+    fn exporting_master_and_stems_of_a_three_track_song_writes_four_files_of_equal_length() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            for _ in 0..2 {
+                let idx = app.add_track(crate::InstrumentKind::Bus);
+                app.add_midi_clip_at(idx, 0.0);
+            }
+            let out = temp_out("stems");
+            start_with(&mut app, &out, &[Family::Wav]);
+            app.export_dialog.as_mut().unwrap().choices.what = What::MasterAndStems;
+            assert_eq!(
+                app.export_dialog
+                    .as_ref()
+                    .unwrap()
+                    .choices
+                    .stem_tracks()
+                    .len(),
+                3
+            );
+            click_export(&ctx, &mut app);
+            assert!(app.export_dialog.as_ref().unwrap().is_running());
+            pump(&ctx, &mut app);
+            let dlg = app.export_dialog.as_ref().unwrap();
+            let Stage::Done(report) = &dlg.stage else {
+                panic!("not done");
+            };
+            let result = report.result.as_ref().expect("a result");
+            assert!(result.all_written(), "{result:?} {:?}", report.error);
+            assert_eq!(result.files.len(), 4);
+            let mut names: Vec<_> = std::fs::read_dir(&out)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            assert_eq!(names.len(), 4, "{names:?}");
+            assert!(names.iter().any(|n| n == "short.wav"));
+            assert!(names.iter().filter(|n| n.starts_with("short - 0")).count() == 3);
+            let lengths: Vec<u64> = result
+                .files
+                .iter()
+                .map(|f| f.result.as_ref().unwrap().frames)
+                .collect();
+            assert!(
+                lengths.iter().all(|&l| l == lengths[0] && l > 0),
+                "{lengths:?}"
+            );
+            assert!(app.audio.as_ref().unwrap().has_stream());
             std::fs::remove_dir_all(&out).ok();
         });
     }

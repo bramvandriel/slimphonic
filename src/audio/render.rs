@@ -33,6 +33,10 @@ pub(crate) struct RenderMode {
     active: AtomicBool,
     /// The range end in beats (`f64` bits): the stop beat.
     stop_beats: AtomicU64,
+    /// The stem taps of the running render, if it has stems. Installed and
+    /// removed by the GUI while no stream runs; the callback only
+    /// `try_lock`s it.
+    taps: Mutex<Option<Arc<StemTaps>>>,
 }
 
 impl RenderMode {
@@ -40,6 +44,7 @@ impl RenderMode {
         Self {
             active: AtomicBool::new(false),
             stop_beats: AtomicU64::new(0),
+            taps: Mutex::new(None),
         }
     }
 
@@ -59,7 +64,91 @@ impl RenderMode {
 
     fn leave(&self) {
         self.active.store(false, Ordering::Release);
+        *self.taps.lock_ignore_poison() = None;
     }
+
+    /// Tests: render mode on (the stop beat far away) with taps for `ids`.
+    #[cfg(test)]
+    pub(super) fn enter_with_taps(&self, ids: &[u64], capacity: usize) {
+        *self.taps.lock_ignore_poison() =
+            Some(Arc::new(StemTaps::new(ids.iter().copied(), capacity)));
+        self.enter(1.0e9);
+    }
+
+    /// Tests: empties every tap, as the sink does after a callback.
+    #[cfg(test)]
+    pub(super) fn clear_taps_for_test(&self) {
+        if let Some(taps) = self.taps.lock_ignore_poison().as_ref() {
+            for tap in &taps.taps {
+                tap.samples.lock_ignore_poison().clear();
+            }
+        }
+    }
+
+    /// Tests: what the tap of `track_id` holds.
+    #[cfg(test)]
+    pub(super) fn tap_samples(&self, track_id: u64) -> Vec<f32> {
+        let taps = self.taps.lock_ignore_poison();
+        let tap = taps
+            .as_ref()
+            .and_then(|t| t.taps.iter().find(|t| t.track_id == track_id));
+        tap.map(|t| t.samples.lock_ignore_poison().clone())
+            .unwrap_or_default()
+    }
+
+    /// Audio thread: appends `block`, a track's post-fader, delay-compensated
+    /// output of one chunk, to its stem tap (a track with no tap is ignored).
+    /// Never allocates while the tap's capacity (one callback) holds.
+    pub(super) fn record_stem(&self, track_id: u64, block: &[f32]) {
+        let Ok(taps) = self.taps.try_lock_ignore_poison() else {
+            return;
+        };
+        let Some(taps) = taps.as_ref() else {
+            return;
+        };
+        if let Some(tap) = taps.taps.iter().find(|t| t.track_id == track_id) {
+            if let Ok(mut samples) = tap.samples.try_lock_ignore_poison() {
+                samples.extend_from_slice(block);
+            }
+        }
+    }
+}
+
+/// One stem's tap: the samples its track produced in the callback that just
+/// ran, interleaved. The render sink drains it after every callback.
+struct StemTap {
+    track_id: u64,
+    samples: Mutex<Vec<f32>>,
+}
+
+/// The stems' taps, preallocated before the render starts (one stereo
+/// buffer per stem track) so the audio thread never allocates for them.
+pub(super) struct StemTaps {
+    taps: Vec<StemTap>,
+}
+
+impl StemTaps {
+    fn new(track_ids: impl Iterator<Item = u64>, capacity: usize) -> Self {
+        Self {
+            taps: track_ids
+                .map(|track_id| StemTap {
+                    track_id,
+                    samples: Mutex::new(Vec::with_capacity(capacity)),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// A track to render as its own file: its post-fader output (after its own
+/// insert chain, before its routes).
+#[derive(Clone, Debug)]
+pub struct StemTrack {
+    pub track_id: u64,
+    /// The track's place in the track list, counted from 1 (the number in
+    /// its file name).
+    pub number: usize,
+    pub name: String,
 }
 
 /// Where the render's scheduling stops in a block of `frames` starting at
@@ -99,6 +188,11 @@ pub struct RenderJob {
     /// Created if missing; removed with the file when the render doesn't
     /// succeed, if that leaves it empty. See [`render_temp_dir`].
     pub temp_dir: PathBuf,
+    /// Whether the master mix is written.
+    pub master: bool,
+    /// The tracks written as stems, each beside the master from the same
+    /// pass.
+    pub stems: Vec<StemTrack>,
     /// The plugin that can only run in real time (`clap.render`), if any:
     /// the render then runs at 1x speed, sleeping to the wall clock.
     pub paced_by: Option<String>,
@@ -115,6 +209,11 @@ pub const RENDER_CLIP_OVERSAMPLING: u32 = 8;
 
 /// The temporary master file's name inside `RenderJob::temp_dir`.
 pub const MASTER_FILE_NAME: &str = "master.wav";
+
+/// The temporary file name of the stem at `index` in `RenderJob::stems`.
+fn stem_file_name(index: usize) -> String {
+    format!("stem-{index}.wav")
+}
 
 /// Where a render is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,18 +238,12 @@ impl RenderPhase {
             _ => Self::Failed,
         }
     }
-
-    /// The render thread is done with it.
-    #[allow(dead_code)] // the stems unit (E6) is its first reader
-    pub fn is_over(self) -> bool {
-        matches!(self, Self::Done | Self::Cancelled | Self::Failed)
-    }
 }
 
 /// A running render's progress, for the GUI; the cancel switch.
 pub struct RenderProgress {
     phase: AtomicU8,
-    /// Frames written to the file so far.
+    /// Frames written to every file so far (the least of them).
     frames_done: AtomicU64,
     range_frames: u64,
     sample_rate: u32,
@@ -194,12 +287,6 @@ impl RenderProgress {
         self.frames_done.load(Ordering::Relaxed)
     }
 
-    /// The range's length in frames (the tail's isn't known in advance).
-    #[allow(dead_code)] // the stems unit (E6) is its first reader
-    pub fn range_frames(&self) -> u64 {
-        self.range_frames
-    }
-
     /// How far through the range, 0..=1 (1 while ringing out).
     pub fn fraction(&self) -> f32 {
         (self.frames_done() as f64 / self.range_frames.max(1) as f64).min(1.0) as f32
@@ -211,8 +298,8 @@ impl RenderProgress {
         audio / self.started.elapsed().as_secs_f64().max(1e-6)
     }
 
-    /// The plugin latency trimmed off the start, once the first playing
-    /// block told it.
+    /// The latency trimmed off the master's start (off the stems' alone when
+    /// there is no master), once the first playing block told it.
     pub fn latency_frames(&self) -> u32 {
         self.latency_frames.load(Ordering::Relaxed)
     }
@@ -229,38 +316,54 @@ impl RenderProgress {
     }
 }
 
-/// A finished render's temporary master file. Nothing removes it on its
-/// own: the export's output stage converts it and then calls
-/// `remove_files`.
+/// One stem's temporary file.
+#[derive(Debug)]
+pub struct RenderedStem {
+    /// The track's place in the track list, counted from 1.
+    pub number: usize,
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// A finished render's temporary files. Nothing removes them on their own:
+/// the export's output stage converts them and then calls `remove_files`.
+/// Every file has the same length.
 #[derive(Debug)]
 pub struct RenderedAudio {
-    pub master: PathBuf,
+    /// `None` when the job asked for stems alone.
+    pub master: Option<PathBuf>,
+    pub stems: Vec<RenderedStem>,
     pub temp_dir: PathBuf,
     pub sample_rate: u32,
     pub channels: u16,
-    /// The file's length: the range plus the tail.
+    /// Each file's length: the range plus the tail.
     pub frames: u64,
-    #[allow(dead_code)]
     pub range_frames: u64,
-    /// Plugin latency trimmed off the start.
-    #[allow(dead_code)]
+    /// Latency trimmed off the master's start (the stems': see
+    /// [`RenderProgress::latency_frames`]).
     pub latency_frames: u32,
-    #[allow(dead_code)]
     pub elapsed: Duration,
 }
 
 impl RenderedAudio {
-    #[allow(dead_code)] // the stems unit (E6) is its first reader
     pub fn tail_frames(&self) -> u64 {
         self.frames - self.range_frames
     }
 
-    /// Removes the master file, and the temporary folder if that leaves it
-    /// empty.
+    /// Removes the files, and the temporary folder if that leaves it empty.
     pub fn remove_files(&self) {
-        let _ = std::fs::remove_file(&self.master);
-        let _ = std::fs::remove_dir(&self.temp_dir);
+        remove_temp_files(
+            self.master.iter().chain(self.stems.iter().map(|s| &s.path)),
+            &self.temp_dir,
+        );
     }
+}
+
+fn remove_temp_files<'a>(files: impl Iterator<Item = &'a PathBuf>, dir: &Path) {
+    for file in files {
+        let _ = std::fs::remove_file(file);
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -298,10 +401,11 @@ impl RenderEnd {
     }
 }
 
-/// The temporary file and folder of a render not handed over yet: removed
+/// The temporary files and folder of a render not handed over yet: removed
 /// when dropped (a cancel, a failure, the engine closing mid-render).
 struct TempFiles {
-    master: PathBuf,
+    master: Option<PathBuf>,
+    stems: Vec<RenderedStem>,
     dir: PathBuf,
     keep: bool,
 }
@@ -309,8 +413,10 @@ struct TempFiles {
 impl Drop for TempFiles {
     fn drop(&mut self) {
         if !self.keep {
-            let _ = std::fs::remove_file(&self.master);
-            let _ = std::fs::remove_dir(&self.dir);
+            remove_temp_files(
+                self.master.iter().chain(self.stems.iter().map(|s| &s.path)),
+                &self.dir,
+            );
         }
     }
 }
@@ -328,90 +434,142 @@ pub(super) struct ActiveRender {
     files: TempFiles,
 }
 
+/// One file the sink writes: the master, or a stem read from its tap.
+struct SinkOutput {
+    /// The index into `RenderJob::stems`; `None` for the master.
+    stem: Option<usize>,
+    file: Option<wav_writer::WavFile>,
+    /// Frames of the render's start dropped: set by the first playing block.
+    trim: u64,
+    /// Frames written to the file.
+    written: u64,
+    /// One past the last written frame above the quiet threshold.
+    last_loud: u64,
+}
+
 /// Runs on the render thread after each block: see the module doc.
 struct RenderSink {
     shared: Arc<EngineShared>,
     progress: Arc<RenderProgress>,
-    file: Option<wav_writer::WavFile>,
+    taps: Arc<StemTaps>,
+    outputs: Vec<SinkOutput>,
     bytes: Vec<u8>,
+    /// A stem's block, padded or cut to the callback's length.
+    stem_block: Vec<f32>,
     /// The stopped first block ran.
     settled: bool,
+    /// The trims are set (by the first playing block).
+    trimmed: bool,
     /// Frames rendered since the transport started.
     rendered: u64,
-    /// The latency to drop, fixed by the first playing block.
-    trim: Option<u64>,
-    /// Frames written to the file.
-    written: u64,
     range_frames: u64,
     tail: TailMode,
     cap_frames: u64,
     quiet_frames: u64,
     threshold: f32,
-    /// One past the last written frame above `threshold`.
-    last_loud: u64,
 }
 
 impl RenderSink {
-    /// The file's final length if the render is complete after `written`
-    /// frames.
+    /// The files' common final length if the render is complete: the range
+    /// plus the tail, which ends once the master and every stem have stayed
+    /// quiet.
     fn final_length(&self) -> Option<u64> {
-        if self.written < self.range_frames {
+        let least = self.outputs.iter().map(|o| o.written).min().unwrap_or(0);
+        if least < self.range_frames {
             return None;
         }
-        match self.tail {
-            TailMode::Cut => Some(self.range_frames),
-            TailMode::RingOut if self.written >= self.range_frames + self.cap_frames => {
-                Some(self.range_frames + self.cap_frames)
+        let length = match self.tail {
+            TailMode::Cut => self.range_frames,
+            TailMode::RingOut => {
+                let capped = self.range_frames + self.cap_frames;
+                if least >= capped {
+                    capped
+                } else if self
+                    .outputs
+                    .iter()
+                    .all(|o| o.written - o.last_loud >= self.quiet_frames)
+                {
+                    let loud = self.outputs.iter().map(|o| o.last_loud).max().unwrap_or(0);
+                    loud.max(self.range_frames)
+                } else {
+                    return None;
+                }
             }
-            TailMode::RingOut if self.written - self.last_loud >= self.quiet_frames => {
-                Some(self.last_loud.max(self.range_frames))
-            }
-            TailMode::RingOut => None,
-        }
+        };
+        (least >= length).then_some(length)
     }
 
-    fn write(&mut self, output: &[f32], channels: usize) -> std::io::Result<OfflineFlow> {
-        let frames = output.len() / channels.max(1);
-        let trim = *self.trim.get_or_insert_with(|| {
-            let latency = self
-                .shared
-                .master_path_latency
-                .load(Ordering::Relaxed)
-                .saturating_add(self.shared.master_effects.total_latency_samples());
-            self.progress
-                .latency_frames
-                .store(latency, Ordering::Relaxed);
-            latency as u64
-        });
-        let skip = (trim.saturating_sub(self.rendered) as usize).min(frames);
-        self.rendered += frames as u64;
+    /// The trims, from the latencies the first playing block measured: the
+    /// master's output is late by the path into Master plus the master chain,
+    /// a stem's (taken after its track's compensation) by the path alone.
+    fn set_trims(&mut self) {
+        let path = self.shared.master_path_latency.load(Ordering::Relaxed);
+        let master = path.saturating_add(self.shared.master_effects.total_latency_samples());
+        for output in &mut self.outputs {
+            output.trim = match output.stem {
+                None => master,
+                Some(_) => path,
+            } as u64;
+        }
+        let shown = if self.outputs.iter().any(|o| o.stem.is_none()) {
+            master
+        } else {
+            path
+        };
+        self.progress.latency_frames.store(shown, Ordering::Relaxed);
+    }
+
+    fn write(&mut self, master: &[f32], channels: usize) -> std::io::Result<OfflineFlow> {
+        let frames = master.len() / channels.max(1);
+        if !self.trimmed {
+            self.trimmed = true;
+            self.set_trims();
+        }
         let limit = match self.tail {
             TailMode::Cut => self.range_frames,
             TailMode::RingOut => self.range_frames + self.cap_frames,
         };
-        let take = ((frames - skip) as u64).min(limit - self.written) as usize;
-        let samples = &output[skip * channels..(skip + take) * channels];
-        for (i, frame) in samples.chunks_exact(channels).enumerate() {
-            if frame.iter().any(|s| s.abs() > self.threshold) {
-                self.last_loud = self.written + i as u64 + 1;
+        for output in &mut self.outputs {
+            let samples = match output.stem {
+                None => master,
+                Some(i) => {
+                    // The tap holds what the callback's chunks appended; a
+                    // track that was not rendered leaves it short.
+                    let mut tap = self.taps.taps[i].samples.lock_ignore_poison();
+                    self.stem_block.clear();
+                    self.stem_block.extend_from_slice(&tap);
+                    self.stem_block.resize(master.len(), 0.0);
+                    tap.clear();
+                    &self.stem_block
+                }
+            };
+            let skip = (output.trim.saturating_sub(self.rendered) as usize).min(frames);
+            let take = ((frames - skip) as u64).min(limit - output.written) as usize;
+            let samples = &samples[skip * channels..(skip + take) * channels];
+            for (i, frame) in samples.chunks_exact(channels).enumerate() {
+                if frame.iter().any(|s| s.abs() > self.threshold) {
+                    output.last_loud = output.written + i as u64 + 1;
+                }
             }
+            if let Some(file) = output.file.as_mut() {
+                file.append_samples(samples, &mut self.bytes)?;
+            }
+            output.written += take as u64;
         }
-        if let Some(file) = self.file.as_mut() {
-            file.append_samples(samples, &mut self.bytes)?;
-        }
-        self.written += take as u64;
-        self.progress
-            .frames_done
-            .store(self.written, Ordering::Relaxed);
+        self.rendered += frames as u64;
+        let least = self.outputs.iter().map(|o| o.written).min().unwrap_or(0);
+        self.progress.frames_done.store(least, Ordering::Relaxed);
         let Some(length) = self.final_length() else {
-            if self.written >= self.range_frames {
+            if least >= self.range_frames {
                 self.progress.set_phase(RenderPhase::RingingOut);
             }
             return Ok(OfflineFlow::Continue);
         };
-        if let Some(mut file) = self.file.take() {
-            file.truncate_frames(length)?;
-            file.flush_header()?;
+        for output in &mut self.outputs {
+            if let Some(mut file) = output.file.take() {
+                file.truncate_frames(length)?;
+                file.flush_header()?;
+            }
         }
         self.progress.frames_done.store(length, Ordering::Relaxed);
         self.progress.set_phase(RenderPhase::Done);
@@ -429,6 +587,9 @@ impl OfflineSink for RenderSink {
             // The stopped block applied the reset and the panic; play from
             // the next one on (this thread is the only one running blocks).
             self.settled = true;
+            for tap in &self.taps.taps {
+                tap.samples.lock_ignore_poison().clear();
+            }
             self.shared.playing.store(true, Ordering::Relaxed);
             return OfflineFlow::Continue;
         }
@@ -471,21 +632,54 @@ impl AudioEngine {
         if range_frames == 0 {
             return Err("Nothing to render: the range is empty.".to_string());
         }
+        if !job.master && job.stems.is_empty() {
+            return Err("Nothing to render: no master and no stems.".to_string());
+        }
         std::fs::create_dir_all(&job.temp_dir)
             .map_err(|e| format!("Could not create {}: {e}", job.temp_dir.display()))?;
-        let master = job.temp_dir.join(MASTER_FILE_NAME);
-        let files = TempFiles {
-            master: master.clone(),
+        let mut files = TempFiles {
+            master: job.master.then(|| job.temp_dir.join(MASTER_FILE_NAME)),
+            stems: Vec::new(),
             dir: job.temp_dir.clone(),
             keep: false,
         };
-        let file = wav_writer::WavFile::create(&master, 2, rate)
-            .map_err(|e| format!("Could not create {}: {e}", master.display()))?;
+        let create = |path: &Path| {
+            wav_writer::WavFile::create(path, 2, rate)
+                .map_err(|e| format!("Could not create {}: {e}", path.display()))
+        };
+        let mut outputs = Vec::new();
+        let new_output = |stem, file| SinkOutput {
+            stem,
+            file: Some(file),
+            trim: 0,
+            written: 0,
+            last_loud: 0,
+        };
+        if let Some(path) = &files.master {
+            outputs.push(new_output(None, create(path)?));
+        }
+        for (i, stem) in job.stems.iter().enumerate() {
+            let path = job.temp_dir.join(stem_file_name(i));
+            // Registered before it is created, so a failure removes it too.
+            files.stems.push(RenderedStem {
+                number: stem.number,
+                name: stem.name.clone(),
+                path: path.clone(),
+            });
+            outputs.push(new_output(Some(i), create(&path)?));
+        }
         let block_frames = self
             .observed_buffer_frames()
             .or(self.buffer_size_frames)
             .unwrap_or(crate::audio_backend::offline::DEFAULT_BLOCK_FRAMES);
 
+        // A callback is rendered in chunks of `MAX_BLOCK_FRAMES`, each
+        // appending to the taps, so a tap holds up to one whole callback.
+        let tap_capacity = 2 * block_frames.max(crate::effects::MAX_BLOCK_FRAMES as u32) as usize;
+        let taps = Arc::new(StemTaps::new(
+            job.stems.iter().map(|s| s.track_id),
+            tap_capacity,
+        ));
         let return_beats = self.transport_beats();
         let dropouts_before = self.shared.dropouts.snapshot();
         // The master clip is the engine's one quality setting. It is not part
@@ -498,6 +692,7 @@ impl AudioEngine {
             .swap(RENDER_CLIP_OVERSAMPLING, Ordering::Relaxed);
         self.stream = None;
         // A fresh Play from the range start after a Stop, every plugin reset.
+        *self.shared.render.taps.lock_ignore_poison() = Some(taps.clone());
         self.shared.render.enter(job.end_beats);
         self.shared.preview.replace_source(None);
         self.shared.stop_transport_at(job.start_beats);
@@ -516,18 +711,18 @@ impl AudioEngine {
         let sink = RenderSink {
             shared: self.shared.clone(),
             progress: progress.clone(),
-            file: Some(file),
+            taps,
+            outputs,
             bytes: Vec::new(),
+            stem_block: Vec::with_capacity(tap_capacity),
             settled: false,
+            trimmed: false,
             rendered: 0,
-            trim: None,
-            written: 0,
             range_frames,
             tail: job.tail,
             cap_frames: (TAIL_CAP_SECONDS * rate as f64) as u64,
             quiet_frames: (TAIL_QUIET_SECONDS * rate as f64) as u64,
             threshold: 10f32.powf(TAIL_QUIET_DBFS / 20.0),
-            last_loud: 0,
         };
         let mut stream = OfflineStream::open(
             StreamRequest {
@@ -603,8 +798,10 @@ impl AudioEngine {
         let result = match progress.phase() {
             RenderPhase::Done => {
                 active.files.keep = true;
+                let stems = std::mem::take(&mut active.files.stems);
                 Ok(RenderedAudio {
                     master: active.files.master.clone(),
+                    stems,
                     temp_dir: active.files.dir.clone(),
                     sample_rate: progress.sample_rate,
                     channels: 2,
@@ -635,7 +832,7 @@ impl AudioEngine {
 
     /// Blocks until the running render ends, then `poll_render`'s result;
     /// `None` when none runs.
-    #[allow(dead_code)] // the stems unit (E6) is its first reader
+    #[cfg(test)]
     pub fn wait_render(&mut self) -> Option<RenderEnd> {
         while self.is_rendering() {
             if let Some(end) = self.poll_render() {

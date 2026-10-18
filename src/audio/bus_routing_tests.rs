@@ -3635,3 +3635,50 @@ fn the_live_event_drain_marks_events_live() {
         [("on", true), ("off", true), ("pb", true), ("cc", true)]
     );
 }
+
+#[test]
+fn mix_callback_with_stem_taps_does_not_allocate() {
+    let source = TrackHandle::new(1);
+    source.set_instrument(Some(Box::new(ConstantInstrument)));
+    source.set_output_gain(100.0);
+    source.set_routes_to_master(true);
+    let bus = TrackHandle::new(2);
+    bus.set_output_gain(100.0);
+    bus.set_routes_to_master(true);
+    source.set_route_targets(vec![(bus.clone(), 100.0)]);
+    source.set_midi_notes(vec![PlacedMidiNote {
+        note: 60,
+        start_beat: 0.0,
+        length_beats: 4.0,
+        velocity: 100,
+    }]);
+    let ids = [source.id(), bus.id()];
+    let harness = MixHarness::new(vec![source, bus]);
+    harness.playing.store(true, Ordering::Relaxed);
+    harness.render.enter_with_taps(&ids, 4096);
+    let mut scratch = BlockScratch::new(256);
+    harness.render_into(&mut scratch); // warm-up
+    harness.render.clear_taps_for_test();
+
+    let before = alloc_counter::thread_alloc_count();
+    for _ in 0..4 {
+        harness.render_into(&mut scratch);
+        harness.render.clear_taps_for_test();
+    }
+    let after = alloc_counter::thread_alloc_count();
+    assert_eq!(
+        before, after,
+        "a stem tap must not allocate on the audio thread"
+    );
+    harness.render_into(&mut scratch);
+    assert_eq!(
+        harness.render.tap_samples(ids[0]).len(),
+        scratch.output.len()
+    );
+    assert!(harness.render.tap_samples(ids[0]).iter().any(|&s| s != 0.0));
+    assert_eq!(
+        harness.render.tap_samples(ids[1]).len(),
+        scratch.output.len()
+    );
+    harness.collect_retired();
+}

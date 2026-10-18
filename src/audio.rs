@@ -2547,6 +2547,12 @@ fn render_tracks(
             }
         }
 
+        // A render's stem tap: post-fader and delay-compensated, after this
+        // track's own inserts and before its routes.
+        if rendering {
+            shared.render.record_stem(track.id(), track_scratch);
+        }
+
         // The mixer's VU meter readings, post-fader, split by channel
         // (see `level_l_dbfs_bits`'s own doc comment). A mono output
         // device has no real right channel to read, so both meters

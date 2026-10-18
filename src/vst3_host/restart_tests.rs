@@ -677,6 +677,8 @@ fn a_render_runs_the_vst3_plugin_offline_and_restores_realtime_after() {
             end_beats: 0.5,
             tail: crate::audio::TailMode::Cut,
             temp_dir: dir.clone(),
+            master: true,
+            stems: Vec::new(),
             paced_by: prep.paced_by,
         })
         .expect("the render starts");

@@ -200,7 +200,9 @@ fn add_track(
     impulse: bool,
 ) -> (Arc<TrackHandle>, Arc<Mutex<Log>>) {
     let log = Arc::new(Mutex::new(Log::default()));
-    let track = engine.add_track(1);
+    // Distinct ids: stems find their track by id.
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let track = engine.add_track(NEXT_ID.fetch_add(1, Ordering::Relaxed));
     track.set_instrument(Some(Box::new(HeldNoteInstrument::new(
         decay,
         impulse,
@@ -242,6 +244,8 @@ fn job(start_beats: f64, end_beats: f64, tail: TailMode, dir: &TempDir) -> Rende
         end_beats,
         tail,
         temp_dir: dir.0.clone(),
+        master: true,
+        stems: Vec::new(),
         paced_by: None,
     }
 }
@@ -253,7 +257,7 @@ fn render(engine: &mut AudioEngine, job: RenderJob) -> (Vec<f32>, RenderedAudio,
     let mut end = engine.wait_render().expect("a render ran");
     assert_eq!(end.stream_error, None);
     let audio = std::mem::replace(&mut end.result, Err(RenderError::Cancelled)).expect("rendered");
-    let bytes = std::fs::read(&audio.master).unwrap();
+    let bytes = std::fs::read(audio.master.as_ref().unwrap()).unwrap();
     let samples = bytes[wav_writer::WAV_HEADER_LEN as usize..]
         .as_chunks::<4>()
         .0
@@ -491,4 +495,142 @@ fn the_stop_offset_is_where_the_stop_beat_falls_in_a_block() {
         None,
         "ends exactly on it"
     );
+}
+
+fn wav_samples(path: &std::path::Path) -> Vec<f32> {
+    let bytes = std::fs::read(path).unwrap();
+    bytes[wav_writer::WAV_HEADER_LEN as usize..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect()
+}
+
+fn stem_of(track: &TrackHandle, number: usize, name: &str) -> StemTrack {
+    StemTrack {
+        track_id: track.id(),
+        number,
+        name: name.to_string(),
+    }
+}
+
+/// Renders `job` and reads back the master (if any) and every stem.
+fn render_all(
+    engine: &mut AudioEngine,
+    job: RenderJob,
+) -> (Option<Vec<f32>>, Vec<Vec<f32>>, RenderedAudio) {
+    engine.begin_render(job).expect("the render starts");
+    let end = engine.wait_render().expect("a render ran");
+    assert_eq!(end.lost_blocks(), 0);
+    let audio = end.result.expect("rendered");
+    let master = audio.master.as_deref().map(wav_samples);
+    let stems = audio.stems.iter().map(|s| wav_samples(&s.path)).collect();
+    (master, stems, audio)
+}
+
+/// The largest difference between the master and the sum of the stems after
+/// the master's pan, which the stems (taken before the master) do not carry:
+/// a centred pan is -3 dB on each side (`pan_law`).
+fn largest_sum_error(master: &[f32], stems: &[Vec<f32>]) -> f32 {
+    assert!(stems.iter().all(|s| s.len() == master.len()));
+    let (centre, _) = pan_law(0.5);
+    (0..master.len())
+        .map(|i| (stems.iter().map(|s| s[i]).sum::<f32>() * centre - master[i]).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn stems_sum_to_the_master_when_nothing_sits_between_them() {
+    for tail in [TailMode::RingOut, TailMode::Cut] {
+        let (mut engine, _driver) = fake_engine();
+        let (a, _) = add_track(&engine, song(), 0.9995, false);
+        let (b, _) = add_track(&engine, vec![note(67, 0.25, 1.5)], 0.999, false);
+        b.set_output_gain(50.0);
+        let dir = TempDir::new("sum");
+        let mut j = job(0.0, 3.0, tail, &dir);
+        j.stems = vec![stem_of(&a, 1, "A"), stem_of(&b, 2, "B")];
+        let (master, stems, audio) = render_all(&mut engine, j);
+        let master = master.unwrap();
+        assert!(master.iter().any(|&s| s != 0.0));
+        assert!(master.iter().all(|s| s.abs() < 1.0));
+        let error = largest_sum_error(&master, &stems);
+        eprintln!("largest stem-sum error ({tail:?}): {error:e}");
+        assert!(error <= 1e-6, "{error}");
+        assert_eq!(audio.stems.len(), 2);
+        assert_eq!(
+            (audio.stems[1].number, audio.stems[1].name.as_str()),
+            (2, "B")
+        );
+        audio.remove_files();
+        assert!(!dir.0.exists(), "every temporary file goes");
+    }
+}
+
+#[test]
+fn a_plugin_s_latency_keeps_the_stems_aligned_with_each_other_and_the_master() {
+    let (mut engine, _driver) = fake_engine();
+    let (slow, _) = add_track(&engine, vec![note(60, 0.0, 0.5)], 0.0, true);
+    add_delay(&slow.effects, 300);
+    let (fast, _) = add_track(&engine, vec![note(64, 0.0, 0.5)], 0.0, true);
+    add_delay(&engine.master_effects, 100);
+    let dir = TempDir::new("stem-latency");
+    let mut j = job(0.0, 1.0, TailMode::Cut, &dir);
+    j.stems = vec![stem_of(&slow, 1, "Slow"), stem_of(&fast, 2, "Fast")];
+    let (master, stems, audio) = render_all(&mut engine, j);
+    let master = master.unwrap();
+    // The master is late by the path (300) and its chain (100); a stem by the
+    // path alone, so all three put the impulse on frame 0.
+    assert_eq!(audio.latency_frames, 400);
+    for (name, samples) in [
+        ("master", &master),
+        ("slow", &stems[0]),
+        ("fast", &stems[1]),
+    ] {
+        let first = samples.iter().position(|&s| s != 0.0).unwrap();
+        assert_eq!(first, 0, "{name}'s impulse");
+    }
+    assert!(largest_sum_error(&master, &stems) <= 1e-6);
+    audio.remove_files();
+}
+
+#[test]
+fn a_stem_that_rings_longer_than_the_master_keeps_the_render_going() {
+    let (mut engine, _driver) = fake_engine();
+    // Heard on the master, and over at once.
+    let (_, _) = add_track(&engine, vec![note(60, 0.0, 1.0)], 0.0, false);
+    // Not routed to Master, so the master never hears its long ring.
+    let (quiet_route, _) = add_track(&engine, vec![note(64, 0.0, 1.0)], 0.999, false);
+    quiet_route.set_routes_to_master(false);
+    engine.commit_routes();
+    let dir = TempDir::new("stem-tail");
+    let mut j = job(0.0, 1.0, TailMode::RingOut, &dir);
+    j.stems = vec![stem_of(&quiet_route, 2, "Ringing")];
+    let (master, stems, audio) = render_all(&mut engine, j);
+    let threshold = 10f32.powf(TAIL_QUIET_DBFS / 20.0);
+    assert!(audio.tail_frames() > 1000, "{}", audio.tail_frames());
+    let master = master.unwrap();
+    assert_eq!(master.len(), stems[0].len());
+    assert_eq!(master.len() as u64, audio.frames * 2);
+    let last = &stems[0][stems[0].len() - 2..];
+    assert!(last.iter().any(|s| s.abs() > threshold), "{last:?}");
+    audio.remove_files();
+}
+
+#[test]
+fn stems_alone_write_no_master() {
+    let (mut engine, _driver) = fake_engine();
+    let (a, _) = add_track(&engine, song(), 0.0, false);
+    let dir = TempDir::new("stems-only");
+    let mut j = job(0.0, 1.0, TailMode::Cut, &dir);
+    j.master = false;
+    j.stems = vec![stem_of(&a, 1, "A")];
+    let (master, stems, audio) = render_all(&mut engine, j);
+    assert!(master.is_none() && audio.master.is_none());
+    assert_eq!(stems[0].len() as u64, BEAT * 2);
+    audio.remove_files();
+    assert!(!dir.0.exists());
+    let mut none = job(0.0, 1.0, TailMode::Cut, &dir);
+    none.master = false;
+    assert!(engine.begin_render(none).is_err());
 }

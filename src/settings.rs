@@ -86,6 +86,9 @@ struct SettingsFile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct ExportSettings {
+    /// What to render: `master`, `stems` or `both`. The stems' checklist is
+    /// not remembered.
+    pub what: String,
     /// The lit format families: `wav`, `flac`, `mp3`, `ogg`.
     pub families: Vec<String>,
     /// Each family's depth or quality, as an `ExportFormat` id.
@@ -111,6 +114,7 @@ pub(crate) struct ExportSettings {
 impl Default for ExportSettings {
     fn default() -> Self {
         Self {
+            what: "master".to_string(),
             families: vec!["wav".to_string()],
             wav: "wav24".to_string(),
             flac: "flac24".to_string(),

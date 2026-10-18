@@ -51,6 +51,8 @@ fn request(dir: &Path, formats: &[ExportFormat], rate: u32) -> ExportRequest {
         },
         out_dir: dir.join("out"),
         name: "song".into(),
+        master: true,
+        stems: Vec::new(),
     }
 }
 
@@ -146,7 +148,7 @@ fn every_format_at_every_rate_decodes_back_at_the_exact_length_and_level() {
                 continue;
             }
             let req = request(&dir, &[format], rate);
-            let result = run_export(&req, &source);
+            let result = run_export(&req, &source.clone().into());
             let file = &result.files[0];
             let written = file
                 .result
@@ -198,7 +200,7 @@ fn sixteen_bit_output_is_dithered_with_no_truncation_harmonics() {
     let harmonic = |mode: DitherMode| {
         let mut req = request(&dir, &[ExportFormat::Wav16], RATE);
         req.dither = mode;
-        let result = run_export(&req, &source);
+        let result = run_export(&req, &source.clone().into());
         let (out, _) = decode(&result.files[0].path);
         let left = left_of(&out);
         let lsb = 1.0 / 32768.0;
@@ -245,7 +247,7 @@ fn float_output_is_the_gained_source_bit_for_bit_and_never_dithered() {
     let mut req = request(&dir, &[ExportFormat::Wav32f], RATE);
     req.dither = DitherMode::TpdfNoiseShaped;
     req.normalise = Normalise::Peak { ceiling_dbtp: -1.0 };
-    let result = run_export(&req, &source);
+    let result = run_export(&req, &source.clone().into());
     let gain = 10f64.powf(result.gain_db / 20.0) as f32;
     assert!((result.gain_db - 8.0).abs() < 0.1, "{}", result.gain_db);
     let (out, _) = decode(&result.files[0].path);
@@ -267,7 +269,7 @@ fn the_fast_path_copies_the_master_byte_for_byte() {
     let dir = temp_dir("fast");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 5000));
     let req = request(&dir, &[ExportFormat::Wav32f], RATE);
-    let result = run_export(&req, &source);
+    let result = run_export(&req, &source.clone().into());
     assert!(result.all_written());
     assert_eq!(
         std::fs::read(&result.files[0].path).unwrap(),
@@ -287,7 +289,7 @@ fn loudness_normalising_reaches_the_target() {
             target_lufs: -14.0,
             ceiling_dbtp: -1.0,
         };
-        let result = run_export(&req, &source);
+        let result = run_export(&req, &source.clone().into());
         assert_eq!(result.normalise_note, None);
         let (lufs, true_peak) = measure_file(&result.files[0].path);
         println!("loudness at {rate}: {lufs:.3} LUFS, {true_peak:.2} dBTP");
@@ -311,7 +313,7 @@ fn loudness_normalising_stops_at_the_true_peak_ceiling_and_says_so() {
         target_lufs: -14.0,
         ceiling_dbtp: -1.0,
     };
-    let result = run_export(&req, &source);
+    let result = run_export(&req, &source.clone().into());
     let note = result
         .normalise_note
         .clone()
@@ -333,7 +335,7 @@ fn peak_normalising_puts_the_true_peak_on_the_ceiling() {
         req.normalise = Normalise::Peak {
             ceiling_dbtp: ceiling,
         };
-        let result = run_export(&req, &source);
+        let result = run_export(&req, &source.clone().into());
         let (_, true_peak) = measure_file(&result.files[0].path);
         println!("peak to {ceiling}: {true_peak:.3} dBTP");
         assert!((true_peak - ceiling).abs() < 0.05, "{true_peak}");
@@ -386,7 +388,7 @@ fn tags_are_written_to_every_container() {
         if !can_encode(format, RATE) {
             continue;
         }
-        let result = run_export(&request(&dir, &[format], RATE), &source);
+        let result = run_export(&request(&dir, &[format], RATE), &source.clone().into());
         let path = &result.files[0].path;
         result.files[0].result.as_ref().unwrap();
         let tags = read_tags(path);
@@ -414,7 +416,7 @@ fn cancelling_mid_encode_leaves_no_part_and_no_final_file() {
     let dir = temp_dir("cancel");
     let source = source_of(&dir, &sine(-6.0, 1000.0, RATE, 48_000 * 90));
     let req = request(&dir, &formats, RATE);
-    let mut job = ExportJob::start(req.clone(), source);
+    let mut job = ExportJob::start(req.clone(), source.into());
     while job.progress().fraction < 0.4 && !job.is_finished() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -444,7 +446,7 @@ fn a_write_error_removes_the_partials_and_reports_why() {
         std::fs::remove_dir_all(dir).ok();
         return;
     }
-    let result = run_export(&req, &source);
+    let result = run_export(&req, &source.clone().into());
     assert!(!result.all_written());
     assert_eq!(result.files.len(), 2);
     for file in &result.files {
@@ -477,7 +479,7 @@ fn without_libsndfile_only_the_wav_formats_are_written() {
         ],
         RATE,
     );
-    let result = run_with(&req, &source, &Control::new(), &missing);
+    let result = run_with(&req, &source.clone().into(), &Control::new(), &missing);
     assert!(result.files[0].result.is_ok());
     assert!(result.files[1]
         .result
@@ -501,11 +503,11 @@ fn a_hot_lossy_file_warns_and_a_normalised_one_does_not() {
     let dir = temp_dir("warn");
     let source = source_of(&dir, &sine(-0.5, 1000.0, RATE, 24_000));
     let mut req = request(&dir, &[ExportFormat::Mp3V2, ExportFormat::Flac16], RATE);
-    let hot = run_export(&req, &source);
+    let hot = run_export(&req, &source.clone().into());
     assert_eq!(hot.warnings.len(), 1, "{:?}", hot.warnings);
     assert!(hot.warnings[0].contains("MP3 V2"), "{:?}", hot.warnings);
     req.normalise = Normalise::Peak { ceiling_dbtp: -1.0 };
-    assert!(run_export(&req, &source).warnings.is_empty());
+    assert!(run_export(&req, &source.clone().into()).warnings.is_empty());
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -545,5 +547,94 @@ fn the_existing_files_check_lists_only_targets_that_exist() {
     assert_eq!(req.target_paths().len(), 2);
     std::fs::write(req.out_dir.join("song.wav"), b"x").unwrap();
     assert_eq!(existing_files(&req).len(), 2);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+fn stem_label(number: usize, name: &str) -> StemLabel {
+    StemLabel {
+        number,
+        name: name.to_string(),
+    }
+}
+
+#[test]
+fn a_stem_file_is_named_after_the_project_its_track_number_and_its_track() {
+    let dir = temp_dir("stem-names");
+    let mut req = request(&dir, &[ExportFormat::Wav24, ExportFormat::Flac24], RATE);
+    req.name = "My Song".into();
+    let bass = stem_label(3, "Bass");
+    assert_eq!(
+        req.stem_target_path(ExportFormat::Wav24, &bass),
+        req.out_dir.join("My Song - 03 Bass.wav")
+    );
+    assert_eq!(
+        req.stem_target_path(ExportFormat::Flac24, &stem_label(12, "Lead/Pad: 1")),
+        req.out_dir.join("My Song - 12 Lead_Pad_ 1.flac")
+    );
+    req.stems = vec![bass, stem_label(4, "Keys")];
+    assert_eq!(
+        req.target_paths().len(),
+        6,
+        "master and two stems, two formats"
+    );
+    req.master = false;
+    assert_eq!(req.target_paths().len(), 4);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn the_existing_files_check_lists_stem_files_too() {
+    let dir = temp_dir("stem-existing");
+    let mut req = request(&dir, &[ExportFormat::Wav24], RATE);
+    req.stems = vec![stem_label(1, "Drums"), stem_label(2, "Bass")];
+    std::fs::create_dir_all(&req.out_dir).unwrap();
+    std::fs::write(req.out_dir.join("song - 02 Bass.wav"), b"x").unwrap();
+    std::fs::write(req.out_dir.join("song - 03 Bass.wav"), b"x").unwrap();
+    assert_eq!(
+        existing_files(&req),
+        vec![req.out_dir.join("song - 02 Bass.wav")]
+    );
+    std::fs::write(req.out_dir.join("song.wav"), b"x").unwrap();
+    assert_eq!(existing_files(&req).len(), 2);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn stems_are_never_normalised_but_the_master_is() {
+    let dir = temp_dir("stem-normalise");
+    let quiet = sine(-30.0, 1000.0, RATE, 24_000);
+    let master = source_of(&dir, &quiet);
+    let stem_path = dir.join("stem.wav");
+    wav_writer::write_wav_f32(&stem_path, 2, RATE, &quiet).unwrap();
+    let stem = ExportSource {
+        path: stem_path,
+        ..master.clone()
+    };
+    let inputs = ExportInputs {
+        master: Some(master),
+        stems: vec![StemInput {
+            label: stem_label(1, "Quiet"),
+            source: stem,
+        }],
+    };
+    for normalise in [
+        Normalise::Peak { ceiling_dbtp: -1.0 },
+        Normalise::Loudness {
+            target_lufs: -14.0,
+            ceiling_dbtp: -1.0,
+        },
+    ] {
+        let mut req = request(&dir, &[ExportFormat::Wav32f], RATE);
+        req.normalise = normalise;
+        req.stems = vec![stem_label(1, "Quiet")];
+        let result = run_export(&req, &inputs);
+        assert!(result.all_written(), "{result:?}");
+        assert_eq!(result.files.len(), 2);
+        assert!(result.gain_db > 10.0, "the master is turned up");
+        let (master_out, _) = decode(&req.target_path(ExportFormat::Wav32f));
+        let (stem_out, _) = decode(&req.stem_target_path(ExportFormat::Wav32f, &req.stems[0]));
+        assert!(master_out.iter().fold(0f32, |p, s| p.max(s.abs())) > 0.1);
+        assert_eq!(stem_out, quiet, "the stem keeps its level");
+    }
     std::fs::remove_dir_all(dir).ok();
 }

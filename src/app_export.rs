@@ -3,7 +3,7 @@
 //! `ui/export_ui.rs`, which holds the state these methods advance.
 
 use crate::audio::{RenderError, RenderJob};
-use crate::export_pipeline::{ExportJob, ExportSource};
+use crate::export_pipeline::{ExportInputs, ExportJob};
 use crate::ui::export_ui::{ConvertRun, DoneReport, ExportContext, ExportDialog, RenderRun, Stage};
 use crate::SlimphonicApp;
 
@@ -102,6 +102,8 @@ impl SlimphonicApp {
             end_beats,
             tail: dlg.choices.tail,
             temp_dir: crate::audio::render_temp_dir(&request.out_dir),
+            master: request.master,
+            stems: dlg.choices.stem_tracks(),
             paced_by,
         };
         let started = match self.audio.as_mut() {
@@ -171,7 +173,14 @@ impl SlimphonicApp {
         let lost_blocks = end.lost_blocks();
         match end.result {
             Ok(rendered) => {
-                let job = ExportJob::start(run.request.clone(), ExportSource::from(&rendered));
+                eprintln!(
+                    "[export] rendered {} frames ({} of tail), {} frames of latency trimmed, in {:.1} s",
+                    rendered.frames,
+                    rendered.tail_frames(),
+                    rendered.latency_frames,
+                    rendered.elapsed.as_secs_f64()
+                );
+                let job = ExportJob::start(run.request.clone(), ExportInputs::from(&rendered));
                 Stage::Converting(ConvertRun {
                     job,
                     rendered,
@@ -261,12 +270,14 @@ pub(crate) mod live_support {
                 end_beats: 1.0,
                 tail: crate::audio::TailMode::Cut,
                 temp_dir: dir,
+                master: true,
+                stems: Vec::new(),
                 paced_by: prep.paced_by,
             })
             .expect("the render starts");
         let end = audio.wait_render().expect("a render ran");
         let rendered = end.result.expect("rendered");
-        let bytes = std::fs::read(&rendered.master).unwrap();
+        let bytes = std::fs::read(rendered.master.as_ref().unwrap()).unwrap();
         rendered.remove_files();
         app.restore_after_render();
         bytes[wav_writer::WAV_HEADER_LEN as usize..]

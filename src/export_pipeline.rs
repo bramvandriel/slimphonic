@@ -6,7 +6,9 @@
 //! gain, sample-rate conversion, then either dither and quantise (integer
 //! WAV and FLAC only) or the encoder (MP3 and Ogg take float and are never
 //! dithered), written to `<name>.part`. Nothing is renamed into place until
-//! every output is done, so a cancel leaves no final file.
+//! every output is done, so a cancel leaves no final file. Stems go through
+//! the same gain-free path (never normalised, so they still sum), one file
+//! each per format.
 //!
 //! The worker thread is [`ExportJob`]; [`run_export`] is the same work on
 //! the calling thread.
@@ -158,6 +160,18 @@ pub struct ExportRequest {
     pub out_dir: PathBuf,
     /// The file name without extension; made safe by [`sanitise_file_name`].
     pub name: String,
+    /// Whether the master mix is written.
+    pub master: bool,
+    /// The stems written, each as `<name> - 03 Bass.<ext>`.
+    pub stems: Vec<StemLabel>,
+}
+
+/// Which track a stem file is: its place in the track list and its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StemLabel {
+    /// Counted from 1.
+    pub number: usize,
+    pub name: String,
 }
 
 impl ExportRequest {
@@ -180,12 +194,28 @@ impl ExportRequest {
         ))
     }
 
-    /// The final files this request writes.
+    /// A stem's file: `<name> - 03 Bass.<ext>`.
+    pub fn stem_target_path(&self, format: ExportFormat, stem: &StemLabel) -> PathBuf {
+        self.out_dir.join(format!(
+            "{} - {:02} {}.{}",
+            sanitise_file_name(&self.name),
+            stem.number,
+            sanitise_file_name(&stem.name),
+            format.extension()
+        ))
+    }
+
+    /// The final files this request writes: the master's, then each stem's.
     pub fn target_paths(&self) -> Vec<PathBuf> {
-        self.formats_written()
-            .into_iter()
-            .map(|f| self.target_path(f))
-            .collect()
+        let formats = self.formats_written();
+        let mut paths: Vec<PathBuf> = Vec::new();
+        if self.master {
+            paths.extend(formats.iter().map(|&f| self.target_path(f)));
+        }
+        for stem in &self.stems {
+            paths.extend(formats.iter().map(|&f| self.stem_target_path(f, stem)));
+        }
+        paths
     }
 }
 
@@ -228,13 +258,50 @@ pub struct ExportSource {
     pub frames: u64,
 }
 
-impl From<&RenderedAudio> for ExportSource {
-    fn from(audio: &RenderedAudio) -> Self {
+/// A stem's render file.
+#[derive(Clone, Debug)]
+pub struct StemInput {
+    pub label: StemLabel,
+    pub source: ExportSource,
+}
+
+/// Every render file one export converts.
+#[derive(Clone, Debug, Default)]
+pub struct ExportInputs {
+    pub master: Option<ExportSource>,
+    pub stems: Vec<StemInput>,
+}
+
+impl From<ExportSource> for ExportInputs {
+    fn from(master: ExportSource) -> Self {
         Self {
-            path: audio.master.clone(),
+            master: Some(master),
+            stems: Vec::new(),
+        }
+    }
+}
+
+impl From<&RenderedAudio> for ExportInputs {
+    fn from(audio: &RenderedAudio) -> Self {
+        let of = |path: &Path| ExportSource {
+            path: path.to_path_buf(),
             sample_rate: audio.sample_rate,
             channels: audio.channels,
             frames: audio.frames,
+        };
+        Self {
+            master: audio.master.as_deref().map(of),
+            stems: audio
+                .stems
+                .iter()
+                .map(|stem| StemInput {
+                    label: StemLabel {
+                        number: stem.number,
+                        name: stem.name.clone(),
+                    },
+                    source: of(&stem.path),
+                })
+                .collect(),
         }
     }
 }
@@ -249,6 +316,8 @@ pub struct Measured {
 
 #[derive(Debug)]
 pub struct FileOutcome {
+    /// `None` for the master.
+    pub stem: Option<StemLabel>,
     pub format: ExportFormat,
     pub path: PathBuf,
     /// The file's rate and length in frames, or why it was not written.
@@ -333,12 +402,12 @@ pub struct ExportJob {
 }
 
 impl ExportJob {
-    pub fn start(request: ExportRequest, source: ExportSource) -> Self {
+    pub fn start(request: ExportRequest, inputs: ExportInputs) -> Self {
         let control = Arc::new(Control::new());
         let worker = control.clone();
         let thread = std::thread::Builder::new()
             .name("export-pipeline".into())
-            .spawn(move || run_with(&request, &source, &worker, sndfile::library()))
+            .spawn(move || run_with(&request, &inputs, &worker, sndfile::library()))
             .expect("spawn the export thread");
         Self {
             control,
@@ -385,8 +454,8 @@ impl ExportJob {
 }
 
 /// The export on the calling thread, uncancellable.
-pub fn run_export(request: &ExportRequest, source: &ExportSource) -> ExportResult {
-    run_with(request, source, &Control::new(), sndfile::library())
+pub fn run_export(request: &ExportRequest, inputs: &ExportInputs) -> ExportResult {
+    run_with(request, inputs, &Control::new(), sndfile::library())
 }
 
 enum Stop {
@@ -402,7 +471,7 @@ impl From<std::io::Error> for Stop {
 
 fn run_with(
     request: &ExportRequest,
-    source: &ExportSource,
+    inputs: &ExportInputs,
     control: &Control,
     lib: &Result<Sndfile, String>,
 ) -> ExportResult {
@@ -415,15 +484,21 @@ fn run_with(
         ));
         return result;
     }
-    let needs_measure = request.normalise != Normalise::Off || formats.iter().any(|f| f.is_lossy());
-    let passes = needs_measure as u64 + formats.len() as u64;
-    control
-        .total
-        .store(source.frames.max(1) * passes.max(1), Ordering::Relaxed);
+    // Only the master is measured and normalised: stems must still sum.
+    let needs_measure = inputs.master.is_some()
+        && (request.normalise != Normalise::Off || formats.iter().any(|f| f.is_lossy()));
+    let mut total = 0;
+    if let Some(master) = &inputs.master {
+        total += master.frames * (needs_measure as u64 + formats.len() as u64);
+    }
+    for stem in &inputs.stems {
+        total += stem.source.frames * formats.len() as u64;
+    }
+    control.total.store(total.max(1), Ordering::Relaxed);
 
-    if needs_measure {
+    if let (true, Some(master)) = (needs_measure, &inputs.master) {
         control.set_phase(ExportPhase::Measuring);
-        match measure(source, control) {
+        match measure(master, control) {
             Ok(m) => result.measured = Some(m),
             Err(Stop::Cancelled) => {
                 result.cancelled = true;
@@ -437,38 +512,54 @@ fn run_with(
     }
     let gain_db = plan_gain(request.normalise, result.measured, &mut result);
     result.gain_db = gain_db;
-    let gain = 10f64.powf(gain_db / 20.0) as f32;
+    let master_gain = 10f64.powf(gain_db / 20.0) as f32;
 
+    let outputs = inputs
+        .master
+        .iter()
+        .map(|source| (None, source, master_gain))
+        .chain(
+            inputs
+                .stems
+                .iter()
+                .map(|stem| (Some(&stem.label), &stem.source, 1.0)),
+        );
     let mut parts: Vec<(usize, PathBuf)> = Vec::new();
-    for format in formats {
-        let path = request.target_path(format);
-        let part = part_path(&path);
-        control.set_phase(ExportPhase::Writing(format));
-        let out_rate = format.effective_rate(request.sample_rate);
-        let outcome = write_output(format, request, source, gain, &part, control, lib);
-        let file_result = match outcome {
-            Ok(frames) => {
-                parts.push((result.files.len(), part));
-                Ok(WrittenFile {
-                    sample_rate: out_rate,
-                    frames,
-                })
-            }
-            Err(Stop::Cancelled) => {
-                let _ = std::fs::remove_file(&part);
-                result.cancelled = true;
-                break;
-            }
-            Err(Stop::Failed(e)) => {
-                let _ = std::fs::remove_file(&part);
-                Err(e)
-            }
-        };
-        result.files.push(FileOutcome {
-            format,
-            path,
-            result: file_result,
-        });
+    'outputs: for (stem, source, gain) in outputs {
+        for &format in &formats {
+            let path = match stem {
+                None => request.target_path(format),
+                Some(label) => request.stem_target_path(format, label),
+            };
+            let part = part_path(&path);
+            control.set_phase(ExportPhase::Writing(format));
+            let out_rate = format.effective_rate(request.sample_rate);
+            let outcome = write_output(format, request, source, gain, &part, control, lib);
+            let file_result = match outcome {
+                Ok(frames) => {
+                    parts.push((result.files.len(), part));
+                    Ok(WrittenFile {
+                        sample_rate: out_rate,
+                        frames,
+                    })
+                }
+                Err(Stop::Cancelled) => {
+                    let _ = std::fs::remove_file(&part);
+                    result.cancelled = true;
+                    break 'outputs;
+                }
+                Err(Stop::Failed(e)) => {
+                    let _ = std::fs::remove_file(&part);
+                    Err(e)
+                }
+            };
+            result.files.push(FileOutcome {
+                stem: stem.cloned(),
+                format,
+                path,
+                result: file_result,
+            });
+        }
     }
 
     control.set_phase(ExportPhase::Finishing);
@@ -489,7 +580,8 @@ fn run_with(
     if let Some(m) = result.measured {
         for file in &result.files {
             let peak = m.true_peak_dbtp + gain_db;
-            if file.format.is_lossy()
+            if file.stem.is_none()
+                && file.format.is_lossy()
                 && file.result.is_ok()
                 && peak > LOSSY_PEAK_WARNING_DBTP + 0.005
             {
@@ -667,10 +759,7 @@ fn write_output(
     let expected = resampling::output_len(source.frames, source.sample_rate, out_rate);
 
     // Same bytes in, same bytes out: a plain copy.
-    if format == ExportFormat::Wav32f
-        && request.normalise == Normalise::Off
-        && out_rate == source.sample_rate
-    {
+    if format == ExportFormat::Wav32f && gain == 1.0 && out_rate == source.sample_rate {
         std::fs::copy(&source.path, part)?;
         control.done.fetch_add(source.frames, Ordering::Relaxed);
         return Ok(source.frames);

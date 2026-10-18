@@ -855,6 +855,8 @@ impl ProbeRig {
                 "slimphonic-probe-render-{name}-{}",
                 std::process::id()
             )),
+            master: true,
+            stems: Vec::new(),
             paced_by,
         }
     }
