@@ -238,6 +238,24 @@ pub(crate) fn control_checkbox(
     response
 }
 
+/// `ctrl` (a MIDI note, within its own range) as the two-box
+/// [`note_selector_edit`], committed as a user edit (latches automation).
+/// The gesture edge of a change this frame, if any.
+#[allow(dead_code)] // first user: the Sampler pane (next unit)
+pub(crate) fn control_note_selector(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    ctrl: &EffectControl,
+    size: egui::Vec2,
+) -> Option<crate::midi_generator::GestureEdge> {
+    let range =
+        ctrl.min().round().clamp(0.0, 127.0) as u8..=ctrl.max().round().clamp(0.0, 127.0) as u8;
+    let note = ctrl.value.get().round().clamp(0.0, 127.0) as u8;
+    let (new, edge) = super::note_selector_edit(ui, id, note, range, size)?;
+    parameters::apply_user_edit(ctrl, f32::from(new));
+    Some(edge)
+}
+
 /// `ctrl` as an `egui::DragValue` (shaped by `configure`), active or
 /// inactive (`super::widget_state_scope`: greyed and inert, not faded),
 /// committed as a user edit (a drag latches it user-controlled).
@@ -254,4 +272,65 @@ pub(crate) fn control_drag_value(
     });
     commit_control_edit(ctrl, &response, before, value);
     response
+}
+
+#[cfg(test)]
+mod control_note_selector_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn run_frame(ctx: &egui::Context, time: f64, events: Vec<egui::Event>, ctrl: &EffectControl) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 100.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.add_space(20.0 - ui.cursor().top());
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0 - ui.cursor().left());
+                    control_note_selector(ui, egui::Id::new("sel"), ctrl, egui::vec2(50.0, 20.0));
+                });
+            });
+        });
+    }
+
+    #[test]
+    fn a_step_writes_the_param_through_apply_user_edit_and_latches_automation() {
+        let ctrl = EffectControl::new(
+            "Root".into(),
+            Arc::new(crate::atomic_value::AtomicF32::new(60.0)),
+            0.0,
+            127.0,
+            60.0,
+        );
+        assert!(!crate::automation_override::is_current(
+            ctrl.override_epoch
+                .load(std::sync::atomic::Ordering::Relaxed)
+        ));
+        let ctx = egui::Context::default();
+        // The octave box, at the right end of the selector.
+        let at = egui::pos2(20.0 + 50.0 - 8.0, 20.0 + 10.0);
+        run_frame(&ctx, 0.05, vec![egui::Event::PointerMoved(at)], &ctrl);
+        run_frame(
+            &ctx,
+            0.1,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &ctrl,
+        );
+        assert_ne!(ctrl.value.get(), 60.0, "the note moved");
+        assert!(crate::automation_override::is_current(
+            ctrl.override_epoch
+                .load(std::sync::atomic::Ordering::Relaxed)
+        ));
+    }
 }

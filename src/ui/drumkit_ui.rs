@@ -823,15 +823,11 @@ fn pick_sample(
 
 /// A handle around `probe_controls`, for measuring and testing the panel.
 fn probe_handle() -> Arc<InstrumentHandle> {
-    Arc::new(InstrumentHandle {
-        source: crate::plugin_source::PluginSource::clap(
-            std::path::Path::new(""),
-            crate::BUNDLED_DRUMKIT_ID,
-        ),
-        display_name: "Drum Kit".to_string(),
-        controls: probe_controls(),
-        sample_path: std::sync::Mutex::new(None),
-    })
+    super::panel_probe::probe_instrument_handle(
+        crate::BUNDLED_DRUMKIT_ID,
+        "Drum Kit",
+        probe_controls(),
+    )
 }
 
 /// The panel's whole size, laid out once headless on `probe_controls`

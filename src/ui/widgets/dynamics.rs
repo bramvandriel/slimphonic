@@ -346,7 +346,7 @@ pub(crate) fn dynamics_waveform_overlay_ui(
     tap: &effects::SpectrumTap,
     overlay: WaveformOverlay,
 ) {
-    let response = waveform_frame_ui(ui, height);
+    let response = waveform_frame_ui(ui, ui.available_width(), height);
     let rect = response.rect;
     let bucket_count = (rect.width().round() as usize).max(1);
     let input_color = name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2);
@@ -1063,7 +1063,7 @@ pub(crate) fn draw_scroll_scope(
     gain_trace: &plugin_readouts::GainTrace,
     state: &ScrollScopeState,
 ) {
-    let rect = waveform_frame_ui(ui, height).rect;
+    let rect = waveform_frame_ui(ui, ui.available_width(), height).rect;
     let Some(right_edge) = state.right_edge_frames() else {
         return;
     };

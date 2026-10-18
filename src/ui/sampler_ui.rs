@@ -347,6 +347,7 @@ fn draw_waveform_and_loop_section(
     let total_secs = cache_total_secs(cache);
     let view = WaveView::begin(
         ui,
+        ui.available_width(),
         total_secs,
         &mut cache.scroll_secs,
         &mut cache.visible_secs,
@@ -380,6 +381,7 @@ fn draw_waveform_and_loop_section(
     if total_secs > 0.0 {
         waveform_scrollbar(
             ui,
+            ui.available_width(),
             (Arc::as_ptr(handle), "waveform_scrollbar"),
             total_secs,
             cache.visible_secs,

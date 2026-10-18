@@ -52,6 +52,22 @@ pub(crate) fn probe_effect_slot(
     )
 }
 
+/// An `InstrumentHandle` named `name` for bundled plugin `plugin_id`
+/// around `controls`, for measuring and testing a panel: a measure never
+/// gets a live handle (`src/ui/CLAUDE.md` lesson 14).
+pub(crate) fn probe_instrument_handle(
+    plugin_id: &str,
+    name: &str,
+    controls: Vec<effects::EffectControl>,
+) -> Arc<crate::InstrumentHandle> {
+    Arc::new(crate::InstrumentHandle {
+        source: crate::plugin_source::PluginSource::clap(std::path::Path::new(""), plugin_id),
+        display_name: name.to_string(),
+        controls,
+        sample_path: std::sync::Mutex::new(None),
+    })
+}
+
 /// Added to a panel's widget-id salt for an invisible probe pass drawn in
 /// the same frame as the real one, so the two never share widget ids
 /// (`StyleGuideAndTips.md` section 3).

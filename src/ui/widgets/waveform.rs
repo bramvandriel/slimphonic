@@ -46,9 +46,9 @@ pub(crate) fn compute_waveform_peaks_with(
 
 /// Allocates a waveform plot's rect and draws only its background and
 /// border; the caller layers [`waveform_peaks_ui`], markers and overlays
-/// on top.
-pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, height: f32) -> egui::Response {
-    let width = ui.available_width();
+/// on top. `width` is explicit: `available_width` is unbounded inside a
+/// measuring probe.
+pub(crate) fn waveform_frame_ui(ui: &mut egui::Ui, width: f32, height: f32) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let visuals = ui.visuals();
     ui.painter()
@@ -781,11 +781,12 @@ impl WaveView {
     /// pan to the caller's persisted `scroll_secs`/`visible_secs`.
     pub(crate) fn begin(
         ui: &mut egui::Ui,
+        width: f32,
         total_secs: f32,
         scroll_secs: &mut f32,
         visible_secs: &mut f32,
     ) -> Self {
-        let rect = waveform_frame_ui(ui, WAVEFORM_EDITOR_HEIGHT).rect;
+        let rect = waveform_frame_ui(ui, width, WAVEFORM_EDITOR_HEIGHT).rect;
         if total_secs > 0.0 {
             let ctx = ui.ctx();
             crate::ui::timeline::apply_span_zoom_gesture(
@@ -881,6 +882,7 @@ impl WaveView {
 /// reserved, drawn once there's a sample to scroll.
 pub(crate) fn waveform_scrollbar(
     ui: &mut egui::Ui,
+    width: f32,
     id_salt: impl std::hash::Hash,
     total_secs: f32,
     visible_secs: f32,
@@ -888,7 +890,7 @@ pub(crate) fn waveform_scrollbar(
 ) {
     let rect = ui
         .allocate_exact_size(
-            egui::vec2(ui.available_width(), WAVEFORM_SCROLLBAR_HEIGHT),
+            egui::vec2(width, WAVEFORM_SCROLLBAR_HEIGHT),
             egui::Sense::hover(),
         )
         .0;
@@ -901,5 +903,31 @@ pub(crate) fn waveform_scrollbar(
             visible_secs,
             scroll_secs,
         );
+    }
+}
+
+#[cfg(test)]
+mod waveform_frame_width_tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_is_exactly_the_width_it_is_given_inside_an_unbounded_probe() {
+        let mut width = 0.0;
+        let _ = crate::fonts::context().run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                // An unbounded probe: `available_width` is infinite here.
+                let mut probe = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            egui::vec2(f32::INFINITY, 400.0),
+                        ))
+                        .sizing_pass()
+                        .invisible(),
+                );
+                width = waveform_frame_ui(&mut probe, 321.0, 50.0).rect.width();
+            });
+        });
+        assert_eq!(width, 321.0);
     }
 }

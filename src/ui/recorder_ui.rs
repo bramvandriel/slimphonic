@@ -792,7 +792,7 @@ fn draw_take_view(
         Some(tv) => (&mut tv.scroll_secs, &mut tv.visible_secs),
         None => (&mut no_take_window.0, &mut no_take_window.1),
     };
-    let view = WaveView::begin(ui, total, scroll, visible);
+    let view = WaveView::begin(ui, ui.available_width(), total, scroll, visible);
     let plot_rect = view.rect;
 
     if let Some(tv) = take {
@@ -924,6 +924,7 @@ fn draw_take_view(
         // The scrollbar row is always reserved.
         waveform_scrollbar(
             ui,
+            ui.available_width(),
             (Arc::as_ptr(slot), "recorder_waveform_scrollbar"),
             tv.total_secs,
             tv.visible_secs,
@@ -936,7 +937,14 @@ fn draw_take_view(
         is_dirty = tv.dirty;
     } else {
         view.empty_text(ui, "Nothing recorded yet this session");
-        waveform_scrollbar(ui, "recorder_no_take_scrollbar", 0.0, 0.0, &mut 0.0);
+        waveform_scrollbar(
+            ui,
+            ui.available_width(),
+            "recorder_no_take_scrollbar",
+            0.0,
+            0.0,
+            &mut 0.0,
+        );
     }
     TakeViewSummary {
         current_selection,

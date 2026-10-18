@@ -170,6 +170,44 @@ fn pane_fill_rect(plate_rect: egui::Rect, overlap: f32) -> egui::Rect {
     )
 }
 
+/// `widths` with the last widened so a row of panes separated by `gap`
+/// ends exactly at `row_width`; never narrows (a row already wider comes
+/// back unchanged).
+#[allow(dead_code)] // first user: the Sampler and Recorder panes (next units)
+pub(crate) fn stretch_last(widths: &[f32], row_width: f32, gap: f32) -> Vec<f32> {
+    let mut out = widths.to_vec();
+    if let Some(last) = out.last_mut() {
+        let used = widths.iter().sum::<f32>() + gap * (widths.len() - 1) as f32;
+        *last += (row_width - used).max(0.0);
+    }
+    out
+}
+
+#[cfg(test)]
+mod stretch_last_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_pane_widens_so_the_row_ends_exactly_at_the_row_width() {
+        let out = stretch_last(&[100.0, 80.0, 60.0], 400.0, 4.0);
+        assert_eq!(&out[..2], &[100.0, 80.0]);
+        assert_eq!(out.iter().sum::<f32>() + 8.0, 400.0);
+    }
+
+    #[test]
+    fn a_row_already_wider_is_returned_unchanged() {
+        let widths = [100.0, 200.0];
+        assert_eq!(stretch_last(&widths, 250.0, 4.0), widths);
+    }
+
+    #[test]
+    fn the_gap_counts_between_panes_only() {
+        assert_eq!(stretch_last(&[50.0], 120.0, 10.0), vec![120.0]);
+        assert_eq!(stretch_last(&[50.0, 50.0], 120.0, 10.0), vec![50.0, 60.0]);
+        assert!(stretch_last(&[], 120.0, 10.0).is_empty());
+    }
+}
+
 #[cfg(test)]
 mod pane_fill_rect_tests {
     use super::*;
