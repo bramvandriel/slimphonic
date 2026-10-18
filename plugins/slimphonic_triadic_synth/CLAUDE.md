@@ -205,13 +205,14 @@ Preset management"). The design, from its record (plan A and later):
   voice, while lanes need masks for differing substep counts, the
   Freedom blend's `ln`/`exp`, Duffing's `sin_cos` and escapes, and the
   synth renders a voice at a time); voices on `clap.thread-pool`
-  (`thread_pool.rs`'s `bench_thread_pool_coordination`: 13-15 µs a job
+  (`thread_pool.rs`'s `bench_thread_pool_coordination`: 17-19 µs a job
   to wake the parked workers, 37 worst, paid per rendered sub-block, so
   it only pays above about 3 µs a voice, and the heaviest patch would go
   from about 1780 to 450-940 µs, worst cases twice the median; but the
   audio thread then waits on other threads finishing their tasks, and
   each voice would need its own output buffer summed in voice order to
-  stay bit for bit: not done, for Bram to decide).
+  stay bit for bit: not done; `plans/20261017.MultiCore.md` concludes voice
+  threading is not worth it and a host-side parallel track graph is the better route).
   Loudness balance (2026-10-17, Bram: the waveforms and the filters
   differed a lot in loudness; `balance.rs`, measured by `loudness_diag.rs`,
   K-weighted per BS.1770 with both channels summed, `cargo test --release

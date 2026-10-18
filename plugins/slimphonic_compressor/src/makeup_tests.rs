@@ -116,13 +116,12 @@ fn makeup_step_numbers() {
 
 /// Within a second of a knob move that raises the reduction the makeup
 /// is within 1 dB of where a run at the new settings has it on noise. On
-/// drums with silence between the hits it stays within 3.5 dB: the fast
-/// forgetting after a move (0.2 s, for 3 s of measured signal, which the
-/// silences stretch to about 7 s) follows each hit's own reduction, so a
+/// drums with silence between the hits it stays within 3.3 dB: the fast
+/// forgetting after a move (0.2 s, for 3 s of real time) follows each hit's own reduction, so a
 /// kick and a snare get makeups apart where the settled run has one.
 #[test]
 fn the_makeup_arrives_within_1_db_a_second_after_a_knob_move() {
-    for ((name, x), tolerance) in step_signals().iter().zip([1.0, 3.5]) {
+    for ((name, x), tolerance) in step_signals().iter().zip([1.0, 3.3]) {
         for (from, to) in STEPS {
             let short = shortfall_after_step(x, from, to);
             let worst = short[SR..].iter().fold(0.0f32, |m, s| m.max(s.abs()));

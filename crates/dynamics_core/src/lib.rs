@@ -432,7 +432,7 @@ pub fn link_levels(l: f32, r: f32, link_amount: f32) -> (f32, f32) {
 /// The average forgets over [`MAKEUP_TAU_SECS`], so a drum loop's hits
 /// don't move the makeup; after [`Self::follow_change`] (a knob that
 /// shapes the reduction moved) it forgets over [`MAKEUP_FOLLOW_TAU_SECS`]
-/// for [`MAKEUP_FOLLOW_SECS`] of signal, so the makeup arrives within a
+/// for [`MAKEUP_FOLLOW_SECS`] of real time, so the makeup arrives within a
 /// second instead of several.
 ///
 /// The average starts from 0 after a [`Self::restart`] and so carries
@@ -444,6 +444,11 @@ pub fn link_levels(l: f32, r: f32, link_amount: f32) -> (f32, f32) {
 /// [`MAKEUP_FREEZE_MEAN_SQUARE`] of K-weighted input (over a 10 ms
 /// average) nothing is measured and the makeup holds, so a fade or a
 /// pause can't drive it.
+///
+/// Known and accepted: on sparse drums at heavy settings (Threshold -40,
+/// Amount 100 %) it settles about +1.3 dB over the input, because it
+/// matches the power-weighted mean reduction in dB and a hit whose
+/// reduction falls ~20 dB over its decay comes out louder.
 #[derive(Clone, Copy)]
 pub struct LevelMatchedMakeup {
     k_in: [KWeighting; 2],
@@ -566,11 +571,13 @@ impl LevelMatchedMakeup {
         let in_square = 0.5 * (il * il + ir * ir);
         self.gate_mean_square =
             flush_denormal(in_square + self.gate_coeff * (self.gate_mean_square - in_square));
+        // The window counts real time, silent samples included.
+        let following = self.follow_samples_left > 0;
+        self.follow_samples_left = self.follow_samples_left.saturating_sub(1);
         if self.gate_mean_square < MAKEUP_FREEZE_MEAN_SQUARE {
             return self.makeup;
         }
-        let coeff = if self.follow_samples_left > 0 {
-            self.follow_samples_left -= 1;
+        let coeff = if following {
             self.follow_coeff
         } else {
             self.coeff
@@ -1879,6 +1886,20 @@ mod tests {
 
     /// A knob set before the first signal (a project load, a host's flush)
     /// has nothing to forget: the start is a fresh estimator's.
+    #[test]
+    fn the_follow_window_runs_out_during_three_seconds_of_silence() {
+        let mut m = LevelMatchedMakeup::new(SR);
+        for i in 0..4800 {
+            m.process(tone(i), tone(i), -6.0);
+        }
+        m.follow_change();
+        assert!(m.follow_samples_left > 0);
+        for _ in 0..(MAKEUP_FOLLOW_SECS * SR) as usize {
+            m.process(0.0, 0.0, 0.0);
+        }
+        assert_eq!(m.follow_samples_left, 0);
+    }
+
     #[test]
     fn a_follow_change_before_any_signal_changes_nothing() {
         let mut changed = LevelMatchedMakeup::new(SR);

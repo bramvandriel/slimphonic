@@ -114,7 +114,7 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   (`ProgramDependentEnvelope`: a second follower 10x slower in attack and
   release beside the knob's, the deeper wins; off, the plain follower bit
   for bit) and `LevelMatchedMakeup` (minus the applied reduction in dB,
-  averaged weighted by K-weighted input power over 1.5 s, 0.2 s for 3 s
+  averaged weighted by K-weighted input power over 1.5 s, 0.2 s for 3 s of real time (silence counts)
   after `follow_change`, which does nothing before the first measured
   sample; clamped 0..18 dB, unslewed for its first 50 ms, then 40 dB/s,
   frozen below -70 dBFS; only `restart` starts it over). The Gate and Limiter keep Peak
