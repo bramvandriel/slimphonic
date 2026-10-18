@@ -334,6 +334,13 @@ fn apply_preset(shape: &ShapeControls, preset: &ShapePreset) {
 /// overwritten when the next cycle (a new beat in Sync mode, a new
 /// detected transient in Audio mode) reaches it. The curve on top is the
 /// shape editor (`draw_shape_editor`).
+/// The colours the cycle view's grid is drawn in: the DAW's own, the
+/// Tracks lanes' grey lines. The plugin panel's stroke colour is the
+/// panes' near-black border, which vanished on the view's dark ground.
+fn cycle_grid_visuals() -> egui::Visuals {
+    crate::theme::daw_visuals()
+}
+
 fn draw_cycle_view(
     ui: &mut egui::Ui,
     c: &[effects::EffectControl],
@@ -348,9 +355,10 @@ fn draw_cycle_view(
     ui.painter()
         .rect_filled(rect, 2.0, visuals.extreme_bg_color);
     let plot = rect.shrink(PLOT_INSET);
+    let grid_visuals = cycle_grid_visuals();
     for (phase, kind) in grid.lines() {
         let x = plot.left() + phase * plot.width();
-        paint_grid_line(ui.painter(), x, rect.y_range(), kind, &visuals);
+        paint_grid_line(ui.painter(), x, rect.y_range(), kind, &grid_visuals);
     }
 
     if let (Some(tap), Some(reading)) = (&slot.spectrum_tap, slot.readouts.envelope_phase()) {
@@ -1590,6 +1598,22 @@ mod cycle_grid_tests {
         let all = lines(grid);
         assert_eq!(all.len(), 17);
         assert_eq!(all.iter().filter(|(_, k)| *k == GridLine::Beat).count(), 3);
+    }
+
+    /// The grid shows on the cycle view's dark ground: its lines are the
+    /// Tracks lanes' greys, clearly lighter than the ground (they were the
+    /// panes' near-black border colour, invisible there).
+    #[test]
+    fn the_grid_lines_stand_out_from_the_ground() {
+        let ground = crate::theme::plugin_visuals(egui::Color32::RED).extreme_bg_color;
+        let lines = cycle_grid_visuals();
+        let luma = |c: egui::Color32| (u16::from(c.r()) + u16::from(c.g()) + u16::from(c.b())) / 3;
+        for color in [
+            lines.widgets.noninteractive.bg_stroke.color,
+            lines.weak_text_color(),
+        ] {
+            assert!(luma(color) >= luma(ground) + 30, "{color:?} on {ground:?}");
+        }
     }
 
     /// The snap grid is the drawn one, by the Tracks pane's rule: every
