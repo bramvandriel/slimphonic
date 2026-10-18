@@ -319,7 +319,10 @@ conversation, not ad hoc descriptions like "the left panel":
   rest from the catalogue entry whose ids include the plugin) with Test
   Note at its right for instruments, a separator, then each parameter as
   a row (name left, a fixed slider+value column flush right, so the
-  rails line up) grouped under its module header, driven by the
+  rails line up; the value box is one fixed width, sized for the
+  Compressor's "82 % ~4.5:1" (`VALUE_BOX_SAMPLE`): numbers keep at most
+  five decimals and longer text is cut with an ellipsis, whole on hover,
+  so no value can push its row out of line) grouped under its module header, driven by the
   parameter's flags, nothing matched by name, so the wrapper looks the
   same whatever it wraps. A value shows as the plugin's own text when it
   gives one and a typed value is read by the plugin (`NativeGui::

@@ -307,12 +307,103 @@ pub(crate) fn row_kind(flags: effects::ControlFlags) -> RowKind {
 
 /// The generic list's slider rail, the same for every row so the rails line up.
 const GENERIC_SLIDER_WIDTH: f32 = 120.0;
-/// The least room a slider's value box takes, so the values line up too.
+/// The least room a slider's value box takes.
 const GENERIC_VALUE_WIDTH: f32 = 64.0;
+/// The longest value text a box shows whole; the box is sized for it, and
+/// longer text is cut with an ellipsis (whole on hover). The Compressor's
+/// Ratio, at 11 characters, is the widest value a bundled plugin writes.
+const VALUE_BOX_SAMPLE: &str = "82 % ~4.5:1";
+/// Decimals a value shows at most.
+const VALUE_MAX_DECIMALS: usize = 5;
+
+/// The value box's fixed width: [`VALUE_BOX_SAMPLE`] plus the box's own
+/// padding, never less than [`GENERIC_VALUE_WIDTH`]. Every row's box is
+/// this wide, so a long value can't push its row's column out of line.
+fn generic_value_width(ui: &egui::Ui) -> f32 {
+    let text = ui
+        .painter()
+        .layout_no_wrap(
+            VALUE_BOX_SAMPLE.to_owned(),
+            egui::TextStyle::Body.resolve(ui.style()),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x;
+    (text + 2.0 * ui.spacing().button_padding.x).max(GENERIC_VALUE_WIDTH)
+}
 
 /// The generic list's widget column: the rail, egui's gap and the value box.
 fn generic_widget_column_width(ui: &egui::Ui) -> f32 {
-    GENERIC_SLIDER_WIDTH + ui.spacing().item_spacing.x + GENERIC_VALUE_WIDTH
+    GENERIC_SLIDER_WIDTH + ui.spacing().item_spacing.x + generic_value_width(ui)
+}
+
+/// A plain number as a value box shows it: whole numbers bare, otherwise at
+/// most [`VALUE_MAX_DECIMALS`] decimals without trailing zeros.
+fn value_number_text(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-9 {
+        return format!("{}", v.round());
+    }
+    let text = format!("{v:.VALUE_MAX_DECIMALS$}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// `text` fitted to a value box: every decimal run cut to
+/// [`VALUE_MAX_DECIMALS`] digits, then anything past
+/// [`VALUE_BOX_SAMPLE`]'s length cut with an ellipsis.
+fn value_box_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut decimals: Option<usize> = None;
+    let mut prev_digit = false;
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            if let Some(n) = decimals.as_mut() {
+                *n += 1;
+                if *n > VALUE_MAX_DECIMALS {
+                    continue;
+                }
+            }
+            prev_digit = true;
+        } else {
+            decimals = (c == '.' && prev_digit).then_some(0);
+            prev_digit = false;
+        }
+        out.push(c);
+    }
+    let max = VALUE_BOX_SAMPLE.chars().count();
+    if out.chars().count() > max {
+        out = out.chars().take(max - 1).collect::<String>() + "…";
+    }
+    out
+}
+
+/// A row's value box: a fixed-width `DragValue` over `min..=max` (a drag
+/// across it spans the range as the rail does), its text from `format`
+/// fitted by [`value_box_text`], the whole text on hover when cut; a typed
+/// value goes through `parse`. With `step`, the value lands on a step.
+fn value_box(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    (min, max): (f32, f32),
+    step: Option<f32>,
+    format: &dyn Fn(f64) -> String,
+    parse: &dyn Fn(&str) -> Option<f64>,
+) -> egui::Response {
+    let full = format(f64::from(*value));
+    let speed = f64::from((max - min).abs()) / f64::from(GENERIC_SLIDER_WIDTH);
+    let drag = egui::DragValue::new(value)
+        .range(min..=max)
+        .speed(speed)
+        .custom_formatter(|v, _| value_box_text(&format(v)))
+        .custom_parser(parse);
+    let size = egui::vec2(generic_value_width(ui), ui.spacing().interact_size.y);
+    let mut response = ui.add_sized(size, drag);
+    if let Some(step) = step.filter(|s| *s > 0.0) {
+        *value = (min + ((*value - min) / step).round() * step).clamp(min.min(max), max.max(min));
+    }
+    if value_box_text(&full) != full {
+        response = response.on_hover_text(full);
+    }
+    response
 }
 
 /// Where one generic row put its pieces (only the tests read them).
@@ -381,47 +472,57 @@ fn generic_control_row(
         let column = ui.allocate_ui_with_layout(egui::vec2(column_width, height), layout, |ui| {
             ui.set_min_width(column_width);
             ui.spacing_mut().slider_width = GENERIC_SLIDER_WIDTH;
-            ui.spacing_mut().interact_size.x = GENERIC_VALUE_WIDTH;
             match kind {
                 RowKind::Slider => {
-                    let mut slider = egui::Slider::new(&mut value, min..=max);
+                    let rail = ui.add(egui::Slider::new(&mut value, min..=max).show_value(false));
                     // The plugin's own text when it has one ("440 Hz"; a VST3 value is
-                    // otherwise a bare 0..1), else egui's number.
-                    if text_of(before).is_some() {
-                        slider = slider
-                            .custom_formatter(|v, _| {
-                                text_of(v as f32).unwrap_or_else(|| format!("{v:.3}"))
-                            })
-                            .custom_parser(value_of);
-                    }
-                    let slider = ui.add(slider);
-                    commit_control_edit(control, &slider, before, value);
-                    slider
+                    // otherwise a bare 0..1), else the number.
+                    let has_text = text_of(before).is_some();
+                    let format = |v: f64| {
+                        has_text
+                            .then(|| text_of(v as f32))
+                            .flatten()
+                            .unwrap_or_else(|| value_number_text(v))
+                    };
+                    let boxed = value_box(ui, &mut value, (min, max), None, &format, &value_of);
+                    let response = rail.union(boxed);
+                    commit_control_edit(control, &response, before, value);
+                    response
                 }
                 RowKind::Stepped => {
                     let step = meta.step_size(min, max);
-                    let slider = ui.add(
+                    let rail = ui.add(
                         egui::Slider::new(&mut value, min..=max)
                             .step_by(step as f64)
-                            .custom_formatter(|v, _| {
-                                text_of(v as f32).unwrap_or_else(|| {
-                                    // The step's number: counted from the range's start
-                                    // when the range is cut into steps.
-                                    let at = if meta.step_count > 0 {
-                                        (v - min as f64) / step as f64
-                                    } else {
-                                        v
-                                    };
-                                    format!("{}", at.round())
-                                })
-                            })
-                            .custom_parser(value_of),
+                            .show_value(false),
                     );
-                    commit_control_edit(control, &slider, before, value);
-                    slider
+                    let format = |v: f64| {
+                        text_of(v as f32).unwrap_or_else(|| {
+                            // The step's number: counted from the range's start
+                            // when the range is cut into steps.
+                            let at = if meta.step_count > 0 {
+                                (v - min as f64) / step as f64
+                            } else {
+                                v
+                            };
+                            format!("{}", at.round())
+                        })
+                    };
+                    let boxed =
+                        value_box(ui, &mut value, (min, max), Some(step), &format, &value_of);
+                    let response = rail.union(boxed);
+                    commit_control_edit(control, &response, before, value);
+                    response
                 }
                 RowKind::ReadOnly => {
-                    ui.label(text_of(before).unwrap_or_else(|| format!("{before:.3}")))
+                    let full = text_of(before).unwrap_or_else(|| value_number_text(before.into()));
+                    let shown = value_box_text(&full);
+                    let label = ui.label(&shown);
+                    if shown != full {
+                        label.on_hover_text(full)
+                    } else {
+                        label
+                    }
                 }
                 RowKind::Bypass => {
                     let bypassed = control.is_on();
@@ -4652,6 +4753,72 @@ mod knob_taper_tests {
 mod generic_control_row_tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn value_text_keeps_at_most_five_decimals_and_fits_the_sample() {
+        assert_eq!(value_number_text(120.0), "120");
+        assert_eq!(value_number_text(4.986751234), "4.98675");
+        assert_eq!(value_number_text(0.5), "0.5");
+        assert_eq!(value_box_text("4.986751234 ms"), "4.98675 ms");
+        assert_eq!(
+            value_box_text("82 % ~4.5:1"),
+            "82 % ~4.5:1",
+            "the sample fits whole"
+        );
+        assert_eq!(
+            value_box_text("1.2.3456789"),
+            "1.2.34567",
+            "each decimal run"
+        );
+        assert_eq!(value_box_text("Very long plugin text"), "Very long …");
+    }
+
+    /// A long value can't widen its row: every row's widget column and
+    /// value box keep the same edges whatever the value reads.
+    #[test]
+    fn a_long_value_keeps_the_rows_lined_up() {
+        let control = |name: &str, value: f32, max: f32| {
+            effects::EffectControl::new(
+                name.to_string(),
+                Arc::new(crate::atomic_value::AtomicF32::new(value)),
+                0.0,
+                max,
+                value,
+            )
+        };
+        let controls = [
+            control("Beats Per Minute", 120.0, 200.0),
+            control("Chorus Delay 1", 4.986_751, 10.0),
+            control("Ratio", 1_234.567_9, 100_000.0),
+        ];
+        let ctx = crate::fonts::context();
+        let mut rects = Vec::new();
+        let mut value_width = 0.0;
+        for _ in 0..2 {
+            rects.clear();
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    value_width = generic_value_width(ui);
+                    for c in &controls {
+                        rects.push(generic_control_row(ui, c, None));
+                    }
+                });
+            });
+        }
+        let first = rects[0];
+        for r in &rects {
+            assert!((r.widget.left() - first.widget.left()).abs() < 0.5, "{r:?}");
+            assert!(
+                (r.widget.right() - first.widget.right()).abs() < 0.5,
+                "{r:?}"
+            );
+        }
+        assert!(
+            first.widget.width()
+                <= GENERIC_SLIDER_WIDTH + ctx.style().spacing.item_spacing.x + value_width + 0.5,
+            "the column holds the rail and one fixed box: {first:?}"
+        );
+    }
 
     /// Right-clicks a generic row; returns how often it reached the plugin's
     /// main thread (the value's text every frame, the param's menu on the
