@@ -8,7 +8,7 @@ use crate::app_inputs::record_now_settles;
 use crate::live_events::{CapturedEvent, LiveEvent};
 use crate::midi_clip::{MidiAutomationTarget, MidiNote};
 use crate::midi_take::{wants_midi_take, MidiTake};
-use crate::{automation, AutomationClipInstance, SlimphonicApp};
+use crate::{automation, AutomationClipInstance, SlimphonicApp, TrackKind};
 
 /// Shortest note a take keeps: a release in the same tick as its press.
 const MIN_NOTE_BEATS: f32 = 1.0 / 960.0;
@@ -34,6 +34,26 @@ impl SlimphonicApp {
     /// track, or one started with "Record now".
     pub(crate) fn midi_lane_is_target(&self, lane: u64) -> bool {
         self.selection.focus() == Some(lane) || self.midi_record_now.contains(&lane)
+    }
+
+    /// The Instrument and Group lanes that will record MIDI but have no
+    /// take yet: the Record button is on and the lane is the target, or it
+    /// was started with "Record now". Their rows pulse like an armed audio
+    /// track.
+    pub(crate) fn will_record_midi_lanes(&self) -> std::collections::HashSet<u64> {
+        self.tracks
+            .iter()
+            .filter(|t| matches!(t.kind, TrackKind::Instrument | TrackKind::Group))
+            .filter(|t| !self.midi_takes.contains_key(&t.id))
+            .filter(|t| {
+                midi_lane_will_record(
+                    self.midi_lane_is_target(t.id),
+                    self.recording,
+                    self.midi_record_now.contains(&t.id),
+                )
+            })
+            .map(|t| t.id)
+            .collect()
     }
 
     /// An Instrument or Group track's "Record now": it records whatever
@@ -337,6 +357,17 @@ impl SlimphonicApp {
             })
             .collect()
     }
+}
+
+/// Whether a lane without a take yet is about to record MIDI.
+pub(crate) fn midi_lane_will_record(is_target: bool, record_on: bool, record_now: bool) -> bool {
+    record_now || (is_target && record_on)
+}
+
+/// Whether the transport button row says "Overdub": a MIDI take runs in
+/// an active loop range and no audio take makes the engine run on past it.
+pub(crate) fn overdub_label_shown(midi_take: bool, loop_active: bool, audio_take: bool) -> bool {
+    midi_take && loop_active && !audio_take
 }
 
 #[cfg(test)]

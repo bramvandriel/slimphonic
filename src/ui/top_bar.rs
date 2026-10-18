@@ -212,6 +212,14 @@ impl SlimphonicApp {
                     {
                         self.toggle_record_button();
                     }
+                    if crate::app_midi_record::overdub_label_shown(
+                        self.midi_take_running(),
+                        self.song_loop.active().is_some(),
+                        !self.active_takes.is_empty(),
+                    ) {
+                        ui.weak("Overdub")
+                            .on_hover_text("Each loop pass adds to the same clip");
+                    }
                     // "♩" (a quarter note, the standard tempo-marking glyph
                     // — "♩ = 120" — rather than a generic music note): a
                     // metronome-shaped icon isn't in egui's bundled font
@@ -1544,5 +1552,21 @@ mod cpu_popup_tests {
             assert!(app.plugin_cpu_averages.is_empty(), "forgotten on close");
             assert!(app.cpu_total_average.mean().is_none(), "the total too");
         });
+    }
+}
+
+#[cfg(test)]
+mod overdub_label_tests {
+    use crate::app_midi_record::overdub_label_shown;
+
+    #[test]
+    fn overdub_label_only_with_loop_and_midi_take() {
+        assert!(overdub_label_shown(true, true, false));
+        assert!(!overdub_label_shown(false, true, false), "no MIDI take");
+        assert!(!overdub_label_shown(true, false, false), "no loop range");
+        assert!(
+            !overdub_label_shown(true, true, true),
+            "audio records: no wrap"
+        );
     }
 }

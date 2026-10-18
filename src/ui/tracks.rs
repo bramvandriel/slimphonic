@@ -1584,6 +1584,59 @@ pub(crate) fn draw_automation_instances(
     }
 }
 
+/// The rectangles of a miniature piano-roll silhouette: pitch mapped to
+/// the notes' own range so the contour reads, clipped to `clip_rect`.
+/// `rect` is the lane rect the beats map onto. Shared by a placed clip and
+/// a running take.
+fn note_silhouette_rects(
+    view: TimelineView,
+    rect: egui::Rect,
+    clip_rect: egui::Rect,
+    notes: &[crate::audio::PlacedMidiNote],
+) -> Vec<egui::Rect> {
+    let (Some(min_note), Some(max_note)) = (
+        notes.iter().map(|n| n.note).min(),
+        notes.iter().map(|n| n.note).max(),
+    ) else {
+        return Vec::new();
+    };
+    let note_span = (max_note as i32 - min_note as i32).max(1) as f32;
+    let pad = 3.0_f32;
+    let top = clip_rect.top() + pad;
+    let bottom = clip_rect.bottom() - pad;
+    let usable_height = (bottom - top).max(1.0);
+    let mut out = Vec::new();
+    for note in notes {
+        let nx0 = view.beat_to_x(rect, note.start_beat).max(clip_rect.left());
+        let nx1 = view
+            .beat_to_x(rect, note.start_beat + note.length_beats)
+            .min(clip_rect.right());
+        if nx1 <= clip_rect.left() || nx0 >= clip_rect.right() {
+            continue;
+        }
+        let t = (note.note as i32 - min_note as i32) as f32 / note_span;
+        let y = bottom - t * usable_height;
+        out.push(egui::Rect::from_min_max(
+            egui::pos2(nx0, y - 0.8),
+            egui::pos2(nx1.max(nx0 + 1.0), y + 0.8),
+        ));
+    }
+    out
+}
+
+fn draw_note_silhouette(
+    painter: &egui::Painter,
+    view: TimelineView,
+    rect: egui::Rect,
+    clip_rect: egui::Rect,
+    notes: &[crate::audio::PlacedMidiNote],
+) {
+    let note_color = clip_content_color();
+    for note_rect in note_silhouette_rects(view, rect, clip_rect, notes) {
+        painter.rect_filled(note_rect, 0.5, note_color);
+    }
+}
+
 /// A track row's timeline lane: beat/bar grid, placed MIDI, sample and
 /// automation instances, and the playhead.
 #[allow(clippy::too_many_arguments)]
@@ -1707,33 +1760,7 @@ fn draw_lane(
         // clip's own range so the contour reads. Skipped on slivers.
         if show_content && clip_rect.width() > 10.0 {
             let notes = instance_notes(inst, midi_library, bar_beats);
-            if let (Some(min_note), Some(max_note)) = (
-                notes.iter().map(|n| n.note).min(),
-                notes.iter().map(|n| n.note).max(),
-            ) {
-                let note_span = (max_note as i32 - min_note as i32).max(1) as f32;
-                let pad = 3.0_f32;
-                let top = clip_rect.top() + pad;
-                let bottom = clip_rect.bottom() - pad;
-                let usable_height = (bottom - top).max(1.0);
-                let note_color = clip_content_color();
-                for note in &notes {
-                    let nx0 = view.beat_to_x(rect, note.start_beat).max(clip_rect.left());
-                    let nx1 = view
-                        .beat_to_x(rect, note.start_beat + note.length_beats)
-                        .min(clip_rect.right());
-                    if nx1 <= clip_rect.left() || nx0 >= clip_rect.right() {
-                        continue;
-                    }
-                    let t = (note.note as i32 - min_note as i32) as f32 / note_span;
-                    let y = bottom - t * usable_height;
-                    let note_rect = egui::Rect::from_min_max(
-                        egui::pos2(nx0, y - 0.8),
-                        egui::pos2(nx1.max(nx0 + 1.0), y + 0.8),
-                    );
-                    painter.rect_filled(note_rect, 0.5, note_color);
-                }
-            }
+            draw_note_silhouette(&painter, view, rect, clip_rect, &notes);
         }
 
         if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
@@ -2462,6 +2489,7 @@ impl SlimphonicApp {
                 .collect();
             let beats_per_bar_val = self.bar_beats();
             let meter = self.time_sig();
+            let will_record_midi = self.will_record_midi_lanes();
             // Field borrows (not `self.clip_libraries()`), so it can live
             // through the `self.tracks.iter_mut()` row loop below.
             let libs = ClipLibraries {
@@ -2666,6 +2694,8 @@ impl SlimphonicApp {
                         let midi_lanes = crate::track_hierarchy::midi_lane_ids(&self.tracks);
                         let mut row = RowCtx {
                             midi_lanes: &midi_lanes,
+                            will_record_midi: &will_record_midi,
+                            midi_takes: &self.midi_takes,
                             view,
                             visuals: &visuals,
                             libs: &libs,
@@ -3679,6 +3709,80 @@ mod armed_pulse_tests {
 }
 
 #[cfg(test)]
+mod midi_take_visual_tests {
+    use super::*;
+    use crate::midi_take::MidiTake;
+    use crate::InstrumentKind;
+
+    fn app_with_instrument() -> (SlimphonicApp, usize) {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        app.select_track(idx);
+        (app, idx)
+    }
+
+    #[test]
+    fn pulse_shows_for_a_track_that_will_record_midi_stopped_or_playing() {
+        let (mut app, idx) = app_with_instrument();
+        let id = app.tracks[idx].id;
+        let other = app.add_track(InstrumentKind::Sampler);
+        app.select_track(idx);
+        let other_id = app.tracks[other].id;
+        assert!(app.will_record_midi_lanes().is_empty(), "Record is off");
+        app.recording = true;
+        for playing in [false, true] {
+            app.playing = playing;
+            let lanes = app.will_record_midi_lanes();
+            assert!(lanes.contains(&id));
+            assert!(!lanes.contains(&other_id), "an unfocused track stays still");
+        }
+        app.midi_takes
+            .insert(id, MidiTake::start(id, 0.0, 0.0, std::iter::empty()));
+        assert!(!app.will_record_midi_lanes().contains(&id), "a take runs");
+        app.midi_takes.clear();
+        app.recording = false;
+        app.midi_record_now.insert(other_id);
+        let lanes = app.will_record_midi_lanes();
+        assert!(lanes.contains(&other_id) && !lanes.contains(&id));
+    }
+
+    #[test]
+    fn growing_box_is_drawn_for_a_midi_take() {
+        let view = TimelineView::new(16.0, 0.0, 4.0);
+        let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 40.0));
+        let mut take = MidiTake::start(1, 8.0, 8.0, std::iter::empty());
+        let end = row::midi_take_end_beat(&take, 11.0);
+        let rect = row::take_box_rect(view, lane, take.start_bar_beat, end);
+        assert!((rect.left() - view.beat_to_x(lane, 8.0)).abs() < 1e-3);
+        assert!((rect.right() - view.beat_to_x(lane, 11.0)).abs() < 1e-3);
+        take.wrapped = true;
+        take.range = Some((8.0, 12.0));
+        assert_eq!(row::midi_take_end_beat(&take, 9.0), 12.0);
+    }
+
+    #[test]
+    fn note_silhouette_is_shared_by_clip_and_take() {
+        let view = TimelineView::new(16.0, 0.0, 4.0);
+        let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 40.0));
+        let note = |n, s| crate::audio::PlacedMidiNote {
+            note: n,
+            start_beat: s,
+            length_beats: 1.0,
+            velocity: 100,
+        };
+        let notes = [note(60, 0.0), note(72, 1.0)];
+        let rects = note_silhouette_rects(view, lane, lane, &notes);
+        assert_eq!(rects.len(), 2);
+        assert!(
+            rects[1].center().y < rects[0].center().y,
+            "higher pitch sits higher"
+        );
+        assert!(note_silhouette_rects(view, lane, lane, &[]).is_empty());
+    }
+}
+
+#[cfg(test)]
 mod row_background_tests {
     use super::*;
     use crate::{ArmState, AudioInputBinding, InstrumentKind};
@@ -3690,7 +3794,7 @@ mod row_background_tests {
     /// (the condition `update`'s row loop gates the pulse on) must stay
     /// true regardless of selection.
     #[test]
-    fn an_armed_track_still_counts_as_pulsing_even_when_selected() {
+    fn armed_audio_track_still_pulses() {
         let ctx = crate::fonts::context();
         let mut app = SlimphonicApp::new(ctx, None, None);
         let idx = app.add_track(InstrumentKind::Recording);
@@ -3704,11 +3808,7 @@ mod row_background_tests {
         app.select_track(idx);
 
         let track = &app.tracks[idx];
-        let armed_not_recording = track
-            .audio_input
-            .as_ref()
-            .is_some_and(|b| b.arm != ArmState::Off)
-            && !app.active_takes.contains_key(&track.id);
+        let armed_not_recording = row::audio_will_record(track, &app.active_takes);
         assert!(app.focus_track_idx() == Some(idx));
         assert!(
             armed_not_recording,

@@ -168,6 +168,10 @@ pub(super) struct RowCtx<'a> {
     pub bound_input_picks: &'a HashMap<(String, InputChannels), (u64, String)>,
     pub available_plugins: &'a [AnyPluginInfo],
     pub active_takes: &'a HashMap<u64, ActiveTake>,
+    /// The running MIDI takes, by lane.
+    pub midi_takes: &'a HashMap<u64, crate::midi_take::MidiTake>,
+    /// The Instrument and Group lanes that will record MIDI, no take yet.
+    pub will_record_midi: &'a std::collections::HashSet<u64>,
     pub dragging: &'a mut Option<DragPayload>,
     pub loaded_clip: &'a mut Option<ClipRef>,
     pub selected_instance: &'a mut Option<crate::app_clips::SelectedClipInstance>,
@@ -215,11 +219,7 @@ pub(super) fn draw_row_background(
     if bg_response.hovered() && row.dragging.is_none() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
-    let armed_not_recording = track
-        .audio_input
-        .as_ref()
-        .is_some_and(|b| b.arm != ArmState::Off)
-        && !row.active_takes.contains_key(&track.id);
+    let will_record = row.will_record(track);
     // The row's regular resting tint (also what a
     // selected row shows, flat): a muted, panel-mixed
     // version of the track's own bright color, not the
@@ -228,7 +228,7 @@ pub(super) fn draw_row_background(
     // instead, fading into the panel background rather
     // than to black.
     let regular_tint = selected_row_tint(ui, track);
-    if armed_not_recording {
+    if will_record {
         // An armed-but-not-yet-recording track's row
         // pulses with the tempo -- the rate itself
         // tells you how close to actually recording it
@@ -1927,48 +1927,134 @@ fn draw_lane_contents(
         let frames = take.writer.frames_written();
         let length_beats =
             take_writer::frames_to_beats(frames, take.sample_rate, row.tempo_bpm).max(0.02);
-        let x0 = row.view.beat_to_x(lane_rect, take.start_beat);
-        let x1 = row
-            .view
-            .beat_to_x(lane_rect, take.start_beat + length_beats);
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(x0, lane_rect.top() + 2.0),
-            egui::pos2(x1.max(x0 + 1.0), lane_rect.bottom() - 1.0),
+        let rect = take_box_rect(
+            row.view,
+            lane_rect,
+            take.start_beat,
+            take.start_beat + length_beats,
         );
         let painter = ui.painter().with_clip_rect(lane_rect);
-        painter.rect_filled(
-            rect,
-            2.0,
-            theme::palette().record_active.gamma_multiply(0.55),
-        );
         let channels = if take.writer.channels() <= 1 { 1 } else { 2 };
-        if crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config) {
-            take.writer.with_buckets_so_far(|buckets| {
-                draw_clip_waveform(
-                    &painter,
-                    row.view,
-                    lane_rect,
-                    rect,
-                    take.start_beat,
-                    0.0,
-                    0.0,
-                    length_beats,
-                    60.0 / row.tempo_bpm.max(1.0),
-                    buckets,
-                    take.writer.buckets_per_second(),
-                    channels,
-                    egui::Color32::WHITE.gamma_multiply(0.8),
-                )
-            });
-        }
-        painter.text(
-            rect.left_top() + egui::vec2(3.0, 1.0),
-            egui::Align2::LEFT_TOP,
-            format!("{} REC", icons::RECORD),
-            egui::FontId::proportional(10.0),
-            egui::Color32::WHITE,
+        draw_take_box(
+            &painter,
+            rect,
+            &format!("{} REC", icons::RECORD),
+            |painter| {
+                if crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config) {
+                    take.writer.with_buckets_so_far(|buckets| {
+                        draw_clip_waveform(
+                            painter,
+                            row.view,
+                            lane_rect,
+                            rect,
+                            take.start_beat,
+                            0.0,
+                            0.0,
+                            length_beats,
+                            60.0 / row.tempo_bpm.max(1.0),
+                            buckets,
+                            take.writer.buckets_per_second(),
+                            channels,
+                            egui::Color32::WHITE.gamma_multiply(0.8),
+                        )
+                    });
+                }
+            },
         );
         ui.ctx().request_repaint();
+    }
+    if let Some(take) = row.midi_takes.get(&track.id) {
+        let end = midi_take_end_beat(take, row.playhead_beats);
+        let rect = take_box_rect(row.view, lane_rect, take.start_bar_beat, end);
+        let painter = ui.painter().with_clip_rect(lane_rect);
+        let notes: Vec<crate::audio::PlacedMidiNote> = take
+            .closed_notes()
+            .map(|n| crate::audio::PlacedMidiNote {
+                note: n.note,
+                start_beat: take.start_bar_beat + n.start_beat,
+                length_beats: n.length_beats.max(1.0 / 960.0),
+                velocity: n.velocity,
+            })
+            .collect();
+        draw_take_box(
+            &painter,
+            rect,
+            &format!("{} REC", icons::RECORD),
+            |painter| {
+                if crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
+                    && rect.width() > 10.0
+                {
+                    draw_note_silhouette(painter, row.view, lane_rect, rect, &notes);
+                }
+            },
+        );
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The growing box of a running take on its lane: from `start_beat` to
+/// `end_beat`, at least one pixel wide.
+pub(super) fn take_box_rect(
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    start_beat: f32,
+    end_beat: f32,
+) -> egui::Rect {
+    let x0 = view.beat_to_x(lane_rect, start_beat);
+    let x1 = view.beat_to_x(lane_rect, end_beat);
+    egui::Rect::from_min_max(
+        egui::pos2(x0, lane_rect.top() + 2.0),
+        egui::pos2(x1.max(x0 + 1.0), lane_rect.bottom() - 1.0),
+    )
+}
+
+/// Where a running MIDI take's box ends: the playhead, or the loop range's
+/// end once the take wrapped.
+pub(super) fn midi_take_end_beat(take: &crate::midi_take::MidiTake, playhead_beats: f32) -> f32 {
+    let end = match take.range {
+        Some((_, range_end)) if take.wrapped => range_end,
+        _ => playhead_beats,
+    };
+    end.max(take.start_bar_beat + 0.02)
+}
+
+/// One take's box, audio or MIDI: the record-coloured fill, the kind's own
+/// `content` (waveform or note silhouette) and the label.
+fn draw_take_box(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    label: &str,
+    content: impl FnOnce(&egui::Painter),
+) {
+    painter.rect_filled(
+        rect,
+        2.0,
+        theme::palette().record_active.gamma_multiply(0.55),
+    );
+    content(painter);
+    painter.text(
+        rect.left_top() + egui::vec2(3.0, 1.0),
+        egui::Align2::LEFT_TOP,
+        label,
+        egui::FontId::proportional(10.0),
+        egui::Color32::WHITE,
+    );
+}
+
+/// An armed audio input without a take running.
+pub(super) fn audio_will_record(track: &Track, active_takes: &HashMap<u64, ActiveTake>) -> bool {
+    track
+        .audio_input
+        .as_ref()
+        .is_some_and(|b| b.arm != ArmState::Off)
+        && !active_takes.contains_key(&track.id)
+}
+
+impl RowCtx<'_> {
+    /// Whether this track will record but has no take yet: the one
+    /// predicate the armed pulse reads, for both media.
+    pub fn will_record(&self, track: &Track) -> bool {
+        audio_will_record(track, self.active_takes) || self.will_record_midi.contains(&track.id)
     }
 }
 
