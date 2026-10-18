@@ -31,6 +31,10 @@ fn effect_viewport_id(slot_id: u64) -> egui::ViewportId {
     egui::ViewportId::from_hash_of(("effect_editor", slot_id))
 }
 
+/// The empty Filters & Effects pane's hint while an Automation track,
+/// which holds no effects, is selected.
+const AUTOMATION_SELECTED_HINT: &str = "Automation tracks hold no effects: select another track.";
+
 /// The accent of an effect slot's owner: the owning track's colour (the
 /// colour of its name pill), or the theme's selection accent for Master's
 /// chain, which has no colour of its own. The slot in the Filters &
@@ -3173,14 +3177,16 @@ impl SlimphonicApp {
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
 
         // An Automation track neither takes audio in nor makes any, so it
-        // has no chain to show: selecting one leaves the pane on whatever
-        // it showed last (Master or a track, remembered by id so a
-        // reorder or removal can't point it at the wrong track).
+        // has no chain: selecting one empties the pane, as at start-up
+        // (nothing shown, nothing accepted, no "+"), with its own hint.
         let selected_is_automation = self
             .focus_track_idx()
             .and_then(|i| self.tracks.get(i))
             .is_some_and(|t| t.kind == crate::TrackKind::Automation);
-        if !selected_is_automation {
+        if selected_is_automation {
+            self.effects_pane_master = false;
+            self.effects_pane_track_id = None;
+        } else {
             self.effects_pane_master = self.selection.is_master();
             self.effects_pane_track_id = self
                 .focus_track_idx()
@@ -3346,6 +3352,9 @@ impl SlimphonicApp {
                                 ui.separator();
                                 ui.label(format!("Out: {outputs}"));
                             });
+                        }
+                        None if selected_is_automation => {
+                            ui.weak(AUTOMATION_SELECTED_HINT);
                         }
                         None => {
                             ui.weak("Select a track to view its filters and effects.");

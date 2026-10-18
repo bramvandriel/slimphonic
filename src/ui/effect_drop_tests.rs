@@ -353,3 +353,35 @@ fn a_right_click_anywhere_on_a_slot_opens_its_menu() {
         );
     });
 }
+
+/// An Automation track holds no effects: selecting one after a track with
+/// a chain empties the pane, as at start-up, instead of leaving the last
+/// chain on show; selecting the track again brings its chain back.
+#[test]
+fn selecting_an_automation_track_empties_the_pane() {
+    let ctx = crate::fonts::context();
+    let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+    let bus = app.add_track(crate::InstrumentKind::Bus);
+    let bus_id = app.tracks[bus].id;
+    let auto_id = crate::app_tracks::multi_track_tests::add_linked_automation(&mut app, bus);
+    let auto = app.tracks.iter().position(|t| t.id == auto_id).unwrap();
+
+    app.select_track(bus);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.effects_pane_track_id, Some(bus_id));
+
+    let auto = app
+        .tracks
+        .iter()
+        .position(|t| t.id == auto_id)
+        .unwrap_or(auto);
+    app.select_track(auto);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.effects_pane_track_id, None);
+    assert!(!app.effects_pane_master);
+
+    let bus = app.tracks.iter().position(|t| t.id == bus_id).unwrap();
+    app.select_track(bus);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.effects_pane_track_id, Some(bus_id));
+}
