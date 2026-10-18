@@ -104,6 +104,7 @@ impl SlimphonicApp {
             temp_dir: crate::audio::render_temp_dir(&request.out_dir),
             master: request.master,
             stems: dlg.choices.stem_tracks(),
+            stems_through_master: dlg.choices.stems_through_master,
             paced_by,
         };
         let started = match self.audio.as_mut() {
@@ -272,6 +273,7 @@ pub(crate) mod live_support {
                 temp_dir: dir,
                 master: true,
                 stems: Vec::new(),
+                stems_through_master: false,
                 paced_by: prep.paced_by,
             })
             .expect("the render starts");

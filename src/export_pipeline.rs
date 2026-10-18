@@ -289,6 +289,10 @@ impl From<&RenderedAudio> for ExportInputs {
             channels: audio.channels,
             frames: audio.frames,
         };
+        let of_stem = |stem: &crate::audio::RenderedStem| ExportSource {
+            frames: stem.frames,
+            ..of(&stem.path)
+        };
         Self {
             master: audio.master.as_deref().map(of),
             stems: audio
@@ -299,7 +303,7 @@ impl From<&RenderedAudio> for ExportInputs {
                         number: stem.number,
                         name: stem.name.clone(),
                     },
-                    source: of(&stem.path),
+                    source: of_stem(stem),
                 })
                 .collect(),
         }

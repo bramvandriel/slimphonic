@@ -37,7 +37,12 @@ pub(crate) struct RenderMode {
     /// removed by the GUI while no stream runs; the callback only
     /// `try_lock`s it.
     taps: Mutex<Option<Arc<StemTaps>>>,
+    /// The track id of a through-master stem pass (`NO_STEM` otherwise):
+    /// Master's input is then that track's tap alone.
+    through_master: AtomicU64,
 }
+
+const NO_STEM: u64 = u64::MAX;
 
 impl RenderMode {
     pub(super) fn new() -> Self {
@@ -45,6 +50,14 @@ impl RenderMode {
             active: AtomicBool::new(false),
             stop_beats: AtomicU64::new(0),
             taps: Mutex::new(None),
+            through_master: AtomicU64::new(NO_STEM),
+        }
+    }
+
+    pub(super) fn through_master_stem(&self) -> Option<u64> {
+        match self.through_master.load(Ordering::Relaxed) {
+            NO_STEM => None,
+            id => Some(id),
         }
     }
 
@@ -64,6 +77,7 @@ impl RenderMode {
 
     fn leave(&self) {
         self.active.store(false, Ordering::Release);
+        self.through_master.store(NO_STEM, Ordering::Relaxed);
         *self.taps.lock_ignore_poison() = None;
     }
 
@@ -193,6 +207,10 @@ pub struct RenderJob {
     /// The tracks written as stems, each beside the master from the same
     /// pass.
     pub stems: Vec<StemTrack>,
+    /// Render each stem alone through Master (its fader, balance, effects
+    /// and clip), one more pass per stem, instead of tapping it before
+    /// Master from the master's own pass.
+    pub stems_through_master: bool,
     /// The plugin that can only run in real time (`clap.render`), if any:
     /// the render then runs at 1x speed, sleeping to the wall clock.
     pub paced_by: Option<String>,
@@ -245,6 +263,11 @@ pub struct RenderProgress {
     phase: AtomicU8,
     /// Frames written to every file so far (the least of them).
     frames_done: AtomicU64,
+    /// Frames the finished passes wrote (for the speed reading).
+    frames_before: AtomicU64,
+    /// The running pass, counted from 1, of `passes`.
+    pass: AtomicU32,
+    passes: u32,
     range_frames: u64,
     sample_rate: u32,
     latency_frames: AtomicU32,
@@ -255,10 +278,13 @@ pub struct RenderProgress {
 }
 
 impl RenderProgress {
-    fn new(range_frames: u64, sample_rate: u32, paced_by: Option<String>) -> Self {
+    fn new(range_frames: u64, passes: u32, sample_rate: u32, paced_by: Option<String>) -> Self {
         Self {
             phase: AtomicU8::new(RenderPhase::Rendering as u8),
             frames_done: AtomicU64::new(0),
+            frames_before: AtomicU64::new(0),
+            pass: AtomicU32::new(1),
+            passes,
             range_frames,
             sample_rate,
             latency_frames: AtomicU32::new(0),
@@ -294,8 +320,29 @@ impl RenderProgress {
 
     /// Audio rendered per second of wall time ("14x realtime").
     pub fn speed(&self) -> f64 {
-        let audio = self.frames_done() as f64 / self.sample_rate.max(1) as f64;
+        let frames = self.frames_before.load(Ordering::Relaxed) + self.frames_done();
+        let audio = frames as f64 / self.sample_rate.max(1) as f64;
         audio / self.started.elapsed().as_secs_f64().max(1e-6)
+    }
+
+    /// The running pass, counted from 1: a render has one pass, plus one per
+    /// stem when the stems go through Master.
+    pub fn pass(&self) -> u32 {
+        self.pass.load(Ordering::Relaxed)
+    }
+
+    pub fn passes(&self) -> u32 {
+        self.passes
+    }
+
+    /// Moves on to the next pass: the finished one's frames join the speed
+    /// reading and the progress starts over.
+    fn next_pass(&self) {
+        self.frames_before
+            .fetch_add(self.frames_done(), Ordering::Relaxed);
+        self.frames_done.store(0, Ordering::Relaxed);
+        self.pass.fetch_add(1, Ordering::Relaxed);
+        self.set_phase(RenderPhase::Rendering);
     }
 
     /// The latency trimmed off the master's start (off the stems' alone when
@@ -323,11 +370,14 @@ pub struct RenderedStem {
     pub number: usize,
     pub name: String,
     pub path: PathBuf,
+    /// The file's length: the pass's range plus its tail.
+    pub frames: u64,
 }
 
 /// A finished render's temporary files. Nothing removes them on their own:
 /// the export's output stage converts them and then calls `remove_files`.
-/// Every file has the same length.
+/// The files of one pass share a length; through-master stems each have
+/// their own (`RenderedStem::frames`).
 #[derive(Debug)]
 pub struct RenderedAudio {
     /// `None` when the job asked for stems alone.
@@ -336,7 +386,8 @@ pub struct RenderedAudio {
     pub temp_dir: PathBuf,
     pub sample_rate: u32,
     pub channels: u16,
-    /// Each file's length: the range plus the tail.
+    /// The master's length, the range plus the tail (the longest stem's
+    /// when there is no master).
     pub frames: u64,
     pub range_frames: u64,
     /// Latency trimmed off the master's start (the stems': see
@@ -432,6 +483,34 @@ pub(super) struct ActiveRender {
     /// Where the playhead goes back to afterwards.
     pub(super) return_beats: f32,
     files: TempFiles,
+    job: RenderJob,
+    /// The passes in order, and the index of the next to start.
+    passes: Vec<Pass>,
+    next_pass: usize,
+    block_frames: u32,
+    /// Whether the finished passes wrote a master or tapped stems.
+    main_frames: u64,
+}
+
+/// What one pass of a render writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pass {
+    /// The normal pass: the master, and the stems tapped before Master
+    /// unless they go through it.
+    Main,
+    /// One stem (the index into `RenderJob::stems`) through Master alone.
+    ThroughMaster(usize),
+}
+
+fn passes_of(job: &RenderJob) -> Vec<Pass> {
+    let mut passes = Vec::new();
+    if job.master || (!job.stems_through_master && !job.stems.is_empty()) {
+        passes.push(Pass::Main);
+    }
+    if job.stems_through_master {
+        passes.extend((0..job.stems.len()).map(Pass::ThroughMaster));
+    }
+    passes
 }
 
 /// One file the sink writes: the master, or a stem read from its tap.
@@ -648,11 +727,78 @@ impl AudioEngine {
             dir: job.temp_dir.clone(),
             keep: false,
         };
+        for (i, stem) in job.stems.iter().enumerate() {
+            // Registered before it is created, so a failure removes it too.
+            files.stems.push(RenderedStem {
+                number: stem.number,
+                name: stem.name.clone(),
+                path: job.temp_dir.join(stem_file_name(i)),
+                frames: 0,
+            });
+        }
+        let passes = passes_of(&job);
+        let outputs = Self::open_outputs(&job, passes[0], &files, rate)?;
+        let block_frames = self
+            .observed_buffer_frames()
+            .or(self.buffer_size_frames)
+            .unwrap_or(crate::audio_backend::offline::DEFAULT_BLOCK_FRAMES);
+
+        let return_beats = self.transport_beats();
+        let dropouts_before = self.shared.dropouts.snapshot();
+        // The master clip is the engine's one quality setting. It delays the
+        // master by `latency_frames` of this factor, clipping or not, and
+        // `set_trims` takes that off the master file (not the tapped stems).
+        let clip_factor_before = self
+            .shared
+            .oversampling_factor
+            .swap(RENDER_CLIP_OVERSAMPLING, Ordering::Relaxed);
+        let progress = Arc::new(RenderProgress::new(
+            range_frames,
+            passes.len() as u32,
+            rate,
+            job.paced_by.clone(),
+        ));
+        let started = self.launch_pass(&job, passes[0], outputs, &progress, block_frames);
+        let finished = match started {
+            Ok(finished) => finished,
+            Err(e) => {
+                drop(files);
+                self.shared.render.leave();
+                self.shared
+                    .oversampling_factor
+                    .store(clip_factor_before, Ordering::Relaxed);
+                self.shared.stop_transport_at(return_beats as f64);
+                let _ = self.rebuild_stream(rate, self.buffer_size_frames);
+                return Err(e);
+            }
+        };
+        self.active_render = Some(ActiveRender {
+            progress: progress.clone(),
+            finished,
+            dropouts_before,
+            clip_factor_before,
+            return_beats,
+            files,
+            job,
+            passes,
+            next_pass: 1,
+            block_frames,
+            main_frames: 0,
+        });
+        Ok(progress)
+    }
+
+    /// The files `pass` writes, created.
+    fn open_outputs(
+        job: &RenderJob,
+        pass: Pass,
+        files: &TempFiles,
+        rate: u32,
+    ) -> Result<Vec<SinkOutput>, String> {
         let create = |path: &Path| {
             wav_writer::WavFile::create(path, 2, rate)
                 .map_err(|e| format!("Could not create {}: {e}", path.display()))
         };
-        let mut outputs = Vec::new();
         let new_output = |stem, file| SinkOutput {
             stem,
             file: Some(file),
@@ -660,44 +806,56 @@ impl AudioEngine {
             written: 0,
             last_loud: 0,
         };
-        if let Some(path) = &files.master {
-            outputs.push(new_output(None, create(path)?));
+        let mut outputs = Vec::new();
+        match pass {
+            Pass::Main => {
+                if let Some(path) = &files.master {
+                    outputs.push(new_output(None, create(path)?));
+                }
+                if !job.stems_through_master {
+                    for (i, stem) in files.stems.iter().enumerate() {
+                        outputs.push(new_output(Some(i), create(&stem.path)?));
+                    }
+                }
+            }
+            Pass::ThroughMaster(i) => {
+                outputs.push(new_output(None, create(&files.stems[i].path)?));
+            }
         }
-        for (i, stem) in job.stems.iter().enumerate() {
-            let path = job.temp_dir.join(stem_file_name(i));
-            // Registered before it is created, so a failure removes it too.
-            files.stems.push(RenderedStem {
-                number: stem.number,
-                name: stem.name.clone(),
-                path: path.clone(),
-            });
-            outputs.push(new_output(Some(i), create(&path)?));
-        }
-        let block_frames = self
-            .observed_buffer_frames()
-            .or(self.buffer_size_frames)
-            .unwrap_or(crate::audio_backend::offline::DEFAULT_BLOCK_FRAMES);
+        Ok(outputs)
+    }
 
+    /// Starts the render thread for one pass: a fresh Play from the range
+    /// start after a Stop, every plugin reset, the device stream (or the
+    /// finished pass's) closed. Returns the thread's finished flag.
+    fn launch_pass(
+        &mut self,
+        job: &RenderJob,
+        pass: Pass,
+        outputs: Vec<SinkOutput>,
+        progress: &Arc<RenderProgress>,
+        block_frames: u32,
+    ) -> Result<Arc<AtomicBool>, String> {
+        let rate = self.sample_rate;
         // A callback is rendered in chunks of `MAX_BLOCK_FRAMES`, each
         // appending to the taps, so a tap holds up to one whole callback.
         let tap_capacity = 2 * block_frames.max(crate::effects::MAX_BLOCK_FRAMES as u32) as usize;
+        let tapped = matches!(pass, Pass::Main) && !job.stems_through_master;
         let taps = Arc::new(StemTaps::new(
-            job.stems.iter().map(|s| s.track_id),
+            job.stems.iter().filter(|_| tapped).map(|s| s.track_id),
             tap_capacity,
         ));
-        let return_beats = self.transport_beats();
-        let dropouts_before = self.shared.dropouts.snapshot();
-        // The master clip is the engine's one quality setting. It delays the
-        // master by `latency_frames` of this factor, clipping or not, and
-        // `set_trims` takes that off the master file (not the stems).
-        let clip_factor_before = self
-            .shared
-            .oversampling_factor
-            .swap(RENDER_CLIP_OVERSAMPLING, Ordering::Relaxed);
+        let range_frames = progress.range_frames;
         self.stream = None;
-        // A fresh Play from the range start after a Stop, every plugin reset.
         *self.shared.render.taps.lock_ignore_poison() = Some(taps.clone());
         self.shared.render.enter(job.end_beats);
+        self.shared.render.through_master.store(
+            match pass {
+                Pass::ThroughMaster(i) => job.stems[i].track_id,
+                Pass::Main => NO_STEM,
+            },
+            Ordering::Relaxed,
+        );
         self.shared.preview.replace_source(None);
         self.shared.stop_transport_at(job.start_beats);
         self.shared.panic_generation.fetch_add(1, Ordering::Release);
@@ -706,12 +864,6 @@ impl AudioEngine {
         for track in self.shared.published_tracks() {
             track.clear_compensation_delays();
         }
-
-        let progress = Arc::new(RenderProgress::new(
-            range_frames,
-            rate,
-            job.paced_by.clone(),
-        ));
         let sink = RenderSink {
             shared: self.shared.clone(),
             progress: progress.clone(),
@@ -741,26 +893,57 @@ impl AudioEngine {
             eprintln!("[render] {plugin} can only run in real time: rendering at 1x speed");
             stream.set_paced(true);
         }
-        if let Err(e) = stream.start() {
-            drop(files);
-            self.shared.render.leave();
-            self.shared
-                .oversampling_factor
-                .store(clip_factor_before, Ordering::Relaxed);
-            self.shared.stop_transport_at(return_beats as f64);
-            let _ = self.rebuild_stream(rate, self.buffer_size_frames);
-            return Err(e);
-        }
+        stream.start()?;
         self.stream = Some(Box::new(stream));
-        self.active_render = Some(ActiveRender {
-            progress: progress.clone(),
-            finished,
-            dropouts_before,
-            clip_factor_before,
-            return_beats,
-            files,
-        });
-        Ok(progress)
+        Ok(finished)
+    }
+
+    /// A finished pass was not the last: records its length and starts the
+    /// next. `false` when the render is over (the last pass, a cancel or a
+    /// failure).
+    fn advance_pass(&mut self, active: &mut ActiveRender) -> bool {
+        let progress = active.progress.clone();
+        if progress.phase() != RenderPhase::Done {
+            return false;
+        }
+        let length = progress.frames_done();
+        let Some(&done) = active.passes.get(active.next_pass - 1) else {
+            return false;
+        };
+        match done {
+            Pass::Main => {
+                active.main_frames = length;
+                if !active.job.stems_through_master {
+                    for stem in &mut active.files.stems {
+                        stem.frames = length;
+                    }
+                }
+            }
+            Pass::ThroughMaster(i) => active.files.stems[i].frames = length,
+        }
+        let Some(&next) = active.passes.get(active.next_pass) else {
+            return false;
+        };
+        if progress.cancel.load(Ordering::Acquire) {
+            progress.set_phase(RenderPhase::Cancelled);
+            return false;
+        }
+        let started = Self::open_outputs(&active.job, next, &active.files, self.sample_rate)
+            .and_then(|outputs| {
+                progress.next_pass();
+                self.launch_pass(&active.job, next, outputs, &progress, active.block_frames)
+            });
+        match started {
+            Ok(finished) => {
+                active.finished = finished;
+                active.next_pass += 1;
+                true
+            }
+            Err(e) => {
+                progress.fail(e);
+                false
+            }
+        }
     }
 
     /// Whether a render runs (until `poll_render` reported its end).
@@ -782,6 +965,10 @@ impl AudioEngine {
             return None;
         }
         let mut active = self.active_render.take()?;
+        if self.advance_pass(&mut active) {
+            self.active_render = Some(active);
+            return None;
+        }
         // Joins the render thread, which closes the file.
         self.stream = None;
         self.shared.render.leave();
@@ -803,13 +990,18 @@ impl AudioEngine {
             RenderPhase::Done => {
                 active.files.keep = true;
                 let stems = std::mem::take(&mut active.files.stems);
+                let frames = if active.job.master {
+                    active.main_frames
+                } else {
+                    stems.iter().map(|s| s.frames).max().unwrap_or(0)
+                };
                 Ok(RenderedAudio {
                     master: active.files.master.clone(),
                     stems,
                     temp_dir: active.files.dir.clone(),
                     sample_rate: progress.sample_rate,
                     channels: 2,
-                    frames: progress.frames_done(),
+                    frames,
                     range_frames: progress.range_frames,
                     latency_frames: progress.latency_frames(),
                     elapsed: progress.started.elapsed(),

@@ -679,6 +679,7 @@ fn a_render_runs_the_vst3_plugin_offline_and_restores_realtime_after() {
             temp_dir: dir.clone(),
             master: true,
             stems: Vec::new(),
+            stems_through_master: false,
             paced_by: prep.paced_by,
         })
         .expect("the render starts");

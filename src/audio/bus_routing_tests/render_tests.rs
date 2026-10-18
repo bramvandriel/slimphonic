@@ -167,19 +167,83 @@ impl crate::effects::Effect for DelayEffect {
     }
 }
 
-fn add_delay(chain: &EffectChain, latency: usize) {
+fn effect_slot(
+    effect: Box<dyn crate::effects::Effect>,
+    latency: usize,
+) -> Arc<crate::effects::EffectSlot> {
     let slot = crate::effects::EffectSlot::new(
-        "Delay".to_string(),
+        "Test".to_string(),
         crate::plugin_source::PluginSource::Ladspa {
             path: std::path::PathBuf::new(),
             index: 0,
         },
         Vec::new(),
-        Box::new(DelayEffect::new(latency)),
+        effect,
         None,
     );
     slot.latency.store(latency as u32, Ordering::Relaxed);
+    slot
+}
+
+fn add_effect(chain: &EffectChain, effect: Box<dyn crate::effects::Effect>, latency: usize) {
+    let slot = effect_slot(effect, latency);
     chain.edit(|slots| slots.push(slot));
+}
+
+fn add_delay(chain: &EffectChain, latency: usize) {
+    add_effect(chain, Box::new(DelayEffect::new(latency)), latency);
+}
+
+/// Scales its input: linear.
+struct GainEffect(f32);
+
+impl crate::effects::Effect for GainEffect {
+    fn process(&mut self, buffer: &mut [f32], _channels: usize, _sample_rate: u32) {
+        buffer.iter_mut().for_each(|s| *s *= self.0);
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// Clips hard at `limit`: nonlinear, so a stem through it differs from its
+/// share of the summed mix.
+struct ClipEffect(f32);
+
+impl crate::effects::Effect for ClipEffect {
+    fn process(&mut self, buffer: &mut [f32], _channels: usize, _sample_rate: u32) {
+        buffer
+            .iter_mut()
+            .for_each(|s| *s = s.clamp(-self.0, self.0));
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// Silences its input wherever the sidechain is above 0.1.
+struct DuckEffect;
+
+impl crate::effects::Effect for DuckEffect {
+    fn process(&mut self, _buffer: &mut [f32], _channels: usize, _sample_rate: u32) {}
+    fn process_with_sidechain(
+        &mut self,
+        buffer: &mut [f32],
+        sidechain: Option<&[f32]>,
+        _channels: usize,
+        _sample_rate: u32,
+    ) {
+        if let Some(sidechain) = sidechain {
+            for (s, c) in buffer.iter_mut().zip(sidechain) {
+                if c.abs() > 0.1 {
+                    *s = 0.0;
+                }
+            }
+        }
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
 }
 
 fn fake_engine() -> (AudioEngine, FakeDriver) {
@@ -251,6 +315,7 @@ fn job(start_beats: f64, end_beats: f64, tail: TailMode, dir: &TempDir) -> Rende
         temp_dir: dir.0.clone(),
         master: true,
         stems: Vec::new(),
+        stems_through_master: false,
         paced_by: None,
     }
 }
@@ -566,14 +631,12 @@ fn render_all(
     (master, stems, audio)
 }
 
-/// The largest difference between the master and the sum of the stems after
-/// the master's pan, which the stems (taken before the master) do not carry:
-/// a centred pan is -3 dB on each side (`pan_law`).
+/// The largest difference between the master and the sum of the stems (taken
+/// before the master): a centred Master leaves the mix at unity.
 fn largest_sum_error(master: &[f32], stems: &[Vec<f32>]) -> f32 {
     assert!(stems.iter().all(|s| s.len() == master.len()));
-    let (centre, _) = pan_law(0.5);
     (0..master.len())
-        .map(|i| (stems.iter().map(|s| s[i]).sum::<f32>() * centre - master[i]).abs())
+        .map(|i| (stems.iter().map(|s| s[i]).sum::<f32>() - master[i]).abs())
         .fold(0.0, f32::max)
 }
 
@@ -670,4 +733,198 @@ fn stems_alone_write_no_master() {
     let mut none = job(0.0, 1.0, TailMode::Cut, &dir);
     none.master = false;
     assert!(engine.begin_render(none).is_err());
+}
+
+#[test]
+fn master_pan_is_a_balance_unity_at_the_centre_and_only_lowering_the_far_side() {
+    assert_eq!(master_balance(0.5), (1.0, 1.0));
+    assert_eq!(master_balance(1.0), (0.0, 1.0));
+    assert_eq!(master_balance(0.0), (1.0, 0.0));
+    assert_eq!(master_balance(0.75), (0.5, 1.0));
+    assert_eq!(master_balance(0.25), (1.0, 0.5));
+    assert_eq!(master_balance(7.0), (0.0, 1.0), "clamped");
+    // Unity gain leaves a block bit for bit as it was.
+    let mut block: Vec<f32> = (0..64).map(|i| (i as f32 * 0.37).sin()).collect();
+    let before = block.clone();
+    let (l, r) = master_balance(0.5);
+    assert_eq!(ramp_gain(&mut block, 0, 2, l, l), l);
+    assert_eq!(ramp_gain(&mut block, 1, 2, r, r), r);
+    assert_eq!(block, before);
+}
+
+#[test]
+fn master_pan_ramps_smoothly_between_blocks() {
+    let mut block = vec![1.0f32; 128];
+    let (l0, _) = master_balance(0.5);
+    let (l1, _) = master_balance(0.75);
+    ramp_gain(&mut block, 0, 2, l0, l1);
+    let left: Vec<f32> = block.iter().step_by(2).copied().collect();
+    let steps: Vec<f32> = left.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(steps
+        .iter()
+        .all(|s| (s - steps[0]).abs() < 1e-6 && *s < 0.0));
+    assert!((left[left.len() - 1] - l1).abs() < 1e-6);
+    assert!(block.iter().skip(1).step_by(2).all(|&r| r == 1.0));
+}
+
+/// Two impulse tracks, one with a plugin delay, a Master chain, rendered as
+/// master and as stems either way.
+fn through_master_rig(
+    through: bool,
+    master_chain: impl FnOnce(&AudioEngine),
+) -> (Vec<f32>, Vec<Vec<f32>>, RenderedAudio, TempDir) {
+    let (mut engine, _driver) = fake_engine();
+    let (slow, _) = add_track(&engine, vec![note(60, 0.0, 0.5)], 0.0, true);
+    add_delay(&slow.effects, 300);
+    let (fast, _) = add_track(&engine, vec![note(64, 0.25, 0.5)], 0.0, true);
+    master_chain(&engine);
+    let dir = TempDir::new(if through { "through" } else { "tapped" });
+    let mut j = job(0.0, 1.0, TailMode::Cut, &dir);
+    j.stems = vec![stem_of(&slow, 1, "Slow"), stem_of(&fast, 2, "Fast")];
+    j.stems_through_master = through;
+    let (master, stems, audio) = render_all(&mut engine, j);
+    (master.unwrap(), stems, audio, dir)
+}
+
+#[test]
+fn through_master_stems_of_a_linear_chain_sum_to_the_master_and_land_on_frame_zero() {
+    let (master, stems, audio, _dir) = through_master_rig(true, |engine| {
+        add_delay(&engine.master_effects, 100);
+        add_effect(&engine.master_effects, Box::new(GainEffect(0.5)), 0);
+    });
+    assert_eq!(audio.latency_frames, 400 + CLIP_LATENCY);
+    assert!(stems.iter().all(|s| s.len() == master.len()));
+    for (name, samples) in [
+        ("master", &master),
+        ("slow", &stems[0]),
+        ("fast", &stems[1]),
+    ] {
+        assert!(samples.iter().any(|&s| s != 0.0), "{name} is silent");
+    }
+    assert_eq!(stems[0].iter().position(|&s| s != 0.0), Some(0));
+    assert_eq!(master.iter().position(|&s| s != 0.0), Some(0));
+    assert!(largest_sum_error(&master, &stems) <= 1e-6);
+    assert_eq!(
+        audio.stems.iter().map(|s| s.frames).collect::<Vec<_>>(),
+        [BEAT; 2]
+    );
+    audio.remove_files();
+}
+
+#[test]
+fn through_master_stems_equal_a_render_with_every_other_track_silent() {
+    let (mut engine, _driver) = fake_engine();
+    let (a, _) = add_track(&engine, vec![note(60, 0.0, 1.5)], 0.99, false);
+    let (b, _) = add_track(&engine, vec![note(64, 0.5, 1.5)], 0.99, false);
+    add_effect(&engine.master_effects, Box::new(ClipEffect(0.1)), 0);
+    let dir = TempDir::new("nonlinear");
+    let mut j = job(0.0, 2.0, TailMode::Cut, &dir);
+    j.master = false;
+    j.stems = vec![stem_of(&a, 1, "A"), stem_of(&b, 2, "B")];
+    j.stems_through_master = true;
+    let (none, stems, audio) = render_all(&mut engine, j);
+    assert!(none.is_none());
+    audio.remove_files();
+    let notes_a = vec![note(60, 0.0, 1.5)];
+    let notes_b = vec![note(64, 0.5, 1.5)];
+    for (i, (keep, other)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+        let kept = if i == 0 { &notes_a } else { &notes_b };
+        a.set_midi_notes(Vec::new());
+        b.set_midi_notes(Vec::new());
+        keep.set_midi_notes(kept.clone());
+        let _ = other;
+        let alone = TempDir::new("alone");
+        let (master, _, audio) = render_all(&mut engine, job(0.0, 2.0, TailMode::Cut, &alone));
+        assert_eq!(master.unwrap(), stems[i], "stem {i}");
+        audio.remove_files();
+    }
+    // The clipper does bite: the stems do not add up to the clipped mix.
+    assert!(stems[0].iter().any(|s| s.abs() > 0.09));
+}
+
+#[test]
+fn a_sidechain_from_a_track_that_is_no_stem_still_reaches_the_stem_s_effect() {
+    let (mut engine, _driver) = fake_engine();
+    let (a, _) = add_track(&engine, vec![note(60, 0.0, 2.0)], 0.0, false);
+    let (b, _) = add_track(&engine, vec![note(64, 1.0, 1.0)], 0.0, false);
+    let slot = effect_slot(Box::new(DuckEffect), 0);
+    slot.sidechain_source.store(b.id(), Ordering::Relaxed);
+    a.effects.edit(|slots| slots.push(slot));
+    let render_a = |engine: &mut AudioEngine, name: &str| {
+        let dir = TempDir::new(name);
+        let mut j = job(0.0, 2.0, TailMode::Cut, &dir);
+        j.master = false;
+        j.stems = vec![stem_of(&a, 1, "A")];
+        j.stems_through_master = true;
+        let (_, mut stems, audio) = render_all(engine, j);
+        audio.remove_files();
+        stems.remove(0)
+    };
+    let ducked = render_a(&mut engine, "duck");
+    b.set_midi_notes(Vec::new());
+    let plain = render_a(&mut engine, "plain");
+    let second_beat = 2 * BEAT as usize;
+    let max = |s: &[f32]| s[second_beat..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    assert!(max(&plain) > 0.1, "{}", max(&plain));
+    assert!(max(&ducked) < 0.01, "{}", max(&ducked));
+    assert_eq!(ducked[..second_beat], plain[..second_beat]);
+}
+
+#[test]
+fn through_master_passes_are_counted_and_the_master_pass_comes_first() {
+    let (mut engine, _driver) = fake_engine();
+    let (a, _) = add_track(&engine, song(), 0.9, false);
+    let (b, _) = add_track(&engine, song(), 0.9, false);
+    let dir = TempDir::new("passes");
+    let mut j = job(0.0, 1.0, TailMode::Cut, &dir);
+    j.stems = vec![stem_of(&a, 1, "A"), stem_of(&b, 2, "B")];
+    j.stems_through_master = true;
+    let progress = engine.begin_render(j).unwrap();
+    assert_eq!((progress.pass(), progress.passes()), (1, 3));
+    let end = engine.wait_render().unwrap();
+    assert_eq!(progress.pass(), 3);
+    end.result.unwrap().remove_files();
+    // Stems only: one pass per stem, no master pass.
+    let mut j = job(0.0, 1.0, TailMode::Cut, &dir);
+    j.master = false;
+    j.stems = vec![stem_of(&a, 1, "A"), stem_of(&b, 2, "B")];
+    j.stems_through_master = true;
+    assert_eq!(engine.begin_render(j).unwrap().passes(), 2);
+    engine.wait_render().unwrap().result.unwrap().remove_files();
+    // Not through Master: one pass whatever the stems.
+    let mut j = job(0.0, 1.0, TailMode::Cut, &dir);
+    j.stems = vec![stem_of(&a, 1, "A")];
+    assert_eq!(engine.begin_render(j).unwrap().passes(), 1);
+    engine.wait_render().unwrap().result.unwrap().remove_files();
+}
+
+#[test]
+fn cancelling_during_the_third_pass_removes_every_file() {
+    let (mut engine, driver) = fake_engine();
+    let tracks: Vec<_> = (0..3)
+        .map(|i| add_track(&engine, vec![note(60 + i, 0.0, 1.0)], 0.99, false).0)
+        .collect();
+    let dir = TempDir::new("cancel-pass");
+    // Seconds a pass: still running when the cancel lands.
+    let mut j = job(0.0, 40.0, TailMode::RingOut, &dir);
+    j.stems = tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| stem_of(t, i + 1, "T"))
+        .collect();
+    j.stems_through_master = true;
+    let progress = engine.begin_render(j).unwrap();
+    assert_eq!(progress.passes(), 4);
+    while progress.pass() < 3 {
+        assert!(
+            engine.poll_render().is_none(),
+            "ended before the third pass"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    progress.cancel();
+    let end = engine.wait_render().unwrap();
+    assert_eq!(end.result.unwrap_err(), RenderError::Cancelled);
+    assert!(!dir.0.exists(), "every file and the folder are gone");
+    assert!(driver.pump(BLOCK), "the device stream is back");
 }

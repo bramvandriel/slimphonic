@@ -215,6 +215,8 @@ pub(crate) struct ExportChoices {
     pub what: What,
     /// The Stems checklist: per dialog, not remembered.
     pub stems: Vec<StemPick>,
+    /// Each stem alone through the Master chain: remembered.
+    pub stems_through_master: bool,
     pub range: RangeChoice,
     pub tail: TailMode,
     pub lit: [bool; 4],
@@ -249,6 +251,7 @@ impl ExportChoices {
         Self {
             what: What::from_id(&settings.what),
             stems: info.stems.clone(),
+            stems_through_master: settings.stems_through_master,
             range: if info.loop_range.is_some() {
                 RangeChoice::LoopRange
             } else {
@@ -288,6 +291,7 @@ impl ExportChoices {
     pub(crate) fn to_settings(&self) -> ExportSettings {
         ExportSettings {
             what: self.what.id().to_string(),
+            stems_through_master: self.stems_through_master,
             families: Family::ALL
                 .iter()
                 .filter(|f| self.lit[f.index()])
@@ -449,11 +453,27 @@ impl ExportChoices {
         } else {
             ""
         };
+        let passes = self.passes();
+        let passes = if passes > 1 {
+            format!(" · {passes} passes")
+        } else {
+            String::new()
+        };
         format!(
-            "Bars {first}-{last} · {}{tail} · about {}",
+            "Bars {first}-{last} · {}{tail}{passes} · about {}",
             clock(secs),
             megabytes(self.estimated_bytes(secs, info))
         )
+    }
+
+    /// How many times the song renders: once, plus one pass per stem when
+    /// they go through Master (the master's own pass only if it is wanted).
+    pub(crate) fn passes(&self) -> usize {
+        if self.wants_stems() && self.stems_through_master {
+            self.wants_master() as usize + self.checked_stems().count()
+        } else {
+            1
+        }
     }
 
     /// All the lit files together, from typical rates and compression.
@@ -1194,6 +1214,11 @@ fn draw_stem_checklist(
                 pick.checked = pick.routed_to_master && !pick.muted;
             }
         }
+        ui.add_space(gap * 2.0);
+        checkbox_ui(ui, &mut c.stems_through_master, "Through master chain").on_hover_text(
+            "Each stem is rendered alone through the Master fader, balance, effects and clip. \
+             With a compressor or limiter on Master, the stems no longer add up exactly to the master.",
+        );
     });
     if c.stems.is_empty() {
         ui.weak("There are no tracks to make stems of.");
@@ -1260,6 +1285,11 @@ fn draw_footer(
             let phase = match progress.phase() {
                 RenderPhase::RingingOut => "Letting the tail ring out…".to_string(),
                 _ => rendering_text(&run.request),
+            };
+            let phase = if progress.passes() > 1 {
+                format!("{phase} Pass {} of {}.", progress.pass(), progress.passes())
+            } else {
+                phase
             };
             progress_row(
                 ui,
@@ -1518,6 +1548,42 @@ mod tests {
             assert_eq!(loaded.name, "Fresh");
             assert_eq!(loaded.title, "Fresh");
         });
+    }
+
+    #[test]
+    fn stems_go_through_the_master_chain_only_when_asked_and_it_is_remembered() {
+        let mut c = defaults();
+        assert!(!c.stems_through_master, "off by default");
+        c.stems = vec![
+            StemPick {
+                track_id: 1,
+                number: 1,
+                name: "A".to_string(),
+                sums_others: None,
+                routed_to_master: true,
+                muted: false,
+                checked: true,
+            },
+            StemPick {
+                track_id: 2,
+                number: 2,
+                name: "B".to_string(),
+                sums_others: None,
+                routed_to_master: true,
+                muted: false,
+                checked: true,
+            },
+        ];
+        c.what = What::MasterAndStems;
+        assert_eq!(c.passes(), 1);
+        assert!(!c.info_line(&info()).contains("passes"));
+        c.stems_through_master = true;
+        assert_eq!(c.passes(), 3);
+        assert!(c.info_line(&info()).contains("3 passes"));
+        c.what = What::Master;
+        assert_eq!(c.passes(), 1, "no stems, no extra passes");
+        let back = ExportChoices::from_settings(&c.to_settings(), &info());
+        assert!(back.stems_through_master);
     }
 
     #[test]
@@ -1996,6 +2062,7 @@ mod tests {
                 dlg.choices.lit = [true; 4];
                 dlg.choices.sample_rate = Some(44_100);
                 dlg.choices.normalise = NormaliseChoice::Loudness;
+                dlg.choices.stems_through_master = true;
             }
             let full = height(&mut app);
             assert!(full.min.x >= 0.0 && full.max.x <= screen.x, "{full:?}");

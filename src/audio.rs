@@ -1400,6 +1400,15 @@ pub(crate) fn pan_law(pan: f32) -> (f32, f32) {
     ((1.0 - pan).sqrt(), pan.sqrt())
 }
 
+/// The Master's balance law: `pan` 0 (left) ..= 1 (right) as the (left,
+/// right) gains. Unity at the centre, so a centred Master leaves the mix
+/// untouched; turned to one side it only lowers the other side, linearly to
+/// silence at the end.
+pub(crate) fn master_balance(pan: f32) -> (f32, f32) {
+    let pan = pan.clamp(0.0, 1.0);
+    ((2.0 * (1.0 - pan)).min(1.0), (2.0 * pan).min(1.0))
+}
+
 /// The input stage's (left, right) gains: [`pan_law`] scaled to unity at
 /// the center, so a centered Input pan leaves the signal exactly as the
 /// gain alone would (`x / x` is exactly 1) and a hard pan keeps the
@@ -2572,8 +2581,17 @@ fn render_tracks(
             store_f32(&track.level_r_dbfs_bits, combined);
         }
 
-        if direct_to_master[i] {
-            let edge_gain = direct_to_master_gain[i];
+        // A through-master stem pass: Master hears only that stem, at its
+        // tap (the Master fader but no route gain), whatever the track
+        // routes to; every other track stays out of Master.
+        let into_master = match rendering
+            .then(|| shared.render.through_master_stem())
+            .flatten()
+        {
+            Some(stem) => (track.id() == stem).then_some(1.0),
+            None => direct_to_master[i].then_some(direct_to_master_gain[i]),
+        };
+        if let Some(edge_gain) = into_master {
             for (frame, &master_g) in master_gain_curve.iter().enumerate() {
                 let g = master_g * edge_gain;
                 let base = frame * out_channels;
@@ -2653,8 +2671,7 @@ fn render_master(
     // Master pan, ramped (see `ramp_gain`).
     if out_channels >= 2 {
         let master_pan = (master_pan.get() / 100.0).clamp(0.0, 1.0);
-        let mpan_l = (1.0 - master_pan).sqrt();
-        let mpan_r = master_pan.sqrt();
+        let (mpan_l, mpan_r) = master_balance(master_pan);
         routing_scratch.last_master_pan_l = ramp_gain(
             output,
             0,

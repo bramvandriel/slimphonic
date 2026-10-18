@@ -89,6 +89,8 @@ pub(crate) struct ExportSettings {
     /// What to render: `master`, `stems` or `both`. The stems' checklist is
     /// not remembered.
     pub what: String,
+    /// Render each stem through the Master chain (one pass per stem).
+    pub stems_through_master: bool,
     /// The lit format families: `wav`, `flac`, `mp3`, `ogg`.
     pub families: Vec<String>,
     /// Each family's depth or quality, as an `ExportFormat` id.
@@ -115,6 +117,7 @@ impl Default for ExportSettings {
     fn default() -> Self {
         Self {
             what: "master".to_string(),
+            stems_through_master: false,
             families: vec!["wav".to_string()],
             wav: "wav24".to_string(),
             flac: "flac24".to_string(),

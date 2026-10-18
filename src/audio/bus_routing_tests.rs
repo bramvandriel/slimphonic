@@ -987,11 +987,11 @@ fn a_fader_move_ramps_across_the_block_instead_of_stepping() {
     track.set_input_gain(100.0);
     track.set_output_gain(100.0);
     let harness = MixHarness::new(vec![track.clone()]);
-    // Full level here is 0.5: the track's centered pan and the
-    // master's centered pan each contribute sqrt(0.5).
+    // Full level here is sqrt(0.5): only the track's centered pan costs
+    // anything, the master's centered balance is unity.
     let first = harness.render_block();
     assert!(
-        (first[0] - 0.5).abs() < 0.01,
+        (first[0] - 0.5f32.sqrt()).abs() < 0.01,
         "first block should be at full level, got {}",
         first[0]
     );
@@ -1001,11 +1001,11 @@ fn a_fader_move_ramps_across_the_block_instead_of_stepping() {
     let mid = second[128 * 2];
     let end = second[255 * 2];
     assert!(
-        start > 0.45,
+        start > 0.65,
         "the ramp should start near the old level, got {start}"
     );
     assert!(
-        mid > 0.2 && mid < 0.3,
+        mid > 0.3 && mid < 0.4,
         "halfway through the block the gain should be about half, got {mid}"
     );
     assert!(

@@ -857,6 +857,7 @@ impl ProbeRig {
             )),
             master: true,
             stems: Vec::new(),
+            stems_through_master: false,
             paced_by,
         }
     }

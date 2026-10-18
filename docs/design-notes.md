@@ -933,8 +933,13 @@ Letters are chronological. **Done** (`plans/done/`):
   tapped after its compensation delay (`StemTaps`, preallocated, handed over
   in `RenderMode`), from the same pass as the master; a stem is trimmed by
   the Master path latency only, the tail ends when the master and every
-  stem are quiet, stems are never normalised. They sum to the master before
-  the Master pan's -3 dB centre law. `audio_decode` stops at the
+  stem are quiet, stems are never normalised. They sum to the master exactly: the
+  Master pan is a balance (`master_balance`, unity at centre, only the far
+  side lowered), as on every major DAW's stereo out. Opt-in "Through master
+  chain" (off by default) renders each stem in a pass of its own through the
+  Master fader, balance, effects and clip, as if it alone reached Master
+  (`RenderJob::stems_through_master`, `passes_of`); with a compressor or
+  limiter on Master such stems no longer add up exactly. `audio_decode` stops at the
   container's frame count, so an Ogg loop re-imports at its exact length
   (Vorbis's last packet decodes whole, past the final granule position).
   Open: a 32-bit float WAV carries no INFO tags; Wrap tail (E8) and Export MIDI (E9) are later asks.
