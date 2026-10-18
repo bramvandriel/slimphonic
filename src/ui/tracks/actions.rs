@@ -573,6 +573,15 @@ impl SlimphonicApp {
             // An instrument plugin becomes the track's instrument; an
             // effect selects the track and appends to its chain.
             DragPayload::Plugin(plugin) => match &plugin {
+                // On a Group: a new Instrument track inside it plays it.
+                plugin
+                    if plugin.is_instrument()
+                        && self.tracks.get(idx).map(|t| t.kind)
+                            == Some(crate::TrackKind::Group) =>
+                {
+                    let group = self.tracks[idx].id;
+                    self.add_instrument_into_group(group, &plugin.source(), plugin.name());
+                }
                 plugin if plugin.is_instrument() => {
                     self.change_instrument_to_plugin(idx, &plugin.source(), plugin.name());
                 }

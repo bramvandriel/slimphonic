@@ -420,6 +420,24 @@ impl SlimphonicApp {
     /// for any dragged track (a target that isn't the new parent's own
     /// among them), or would make a routing loop, changes nothing and says
     /// why. Returns whether anything moved.
+    /// An instrument plugin dropped on Group `group`: a new Instrument
+    /// track playing it, made the Group's last member, as one undo step.
+    /// Returns the new track's index.
+    pub(crate) fn add_instrument_into_group(
+        &mut self,
+        group: u64,
+        source: &crate::plugin_source::PluginSource,
+        display_name: &str,
+    ) -> Option<usize> {
+        self.as_one_undo_step(|app| {
+            let idx = app.add_track_with_plugin(source, display_name);
+            let id = app.tracks.get(idx)?.id;
+            app.selection = Selection::single(id);
+            app.drop_tracks(id, DropSlot::Into(group));
+            app.tracks.iter().position(|t| t.id == id)
+        })
+    }
+
     pub(crate) fn drop_tracks(&mut self, dragged: u64, slot: DropSlot) -> bool {
         let block = dragged_block(&self.tracks, &self.selection, dragged);
         let edit = match track_hierarchy::plan_drop(&self.tracks, &block, slot) {

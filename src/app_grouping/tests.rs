@@ -1036,3 +1036,42 @@ fn deleting_a_group_whose_member_has_its_editor_open_keeps_the_hierarchy() {
         Ok(())
     );
 }
+
+/// An instrument dropped on a Group (Bram, 2026-10-18): a new Instrument
+/// track playing it becomes the Group's last member, routed into it, and
+/// the Group stays a Group; one Ctrl+Z takes it all back.
+#[test]
+fn an_instrument_dropped_on_a_group_becomes_a_new_member() {
+    let (mut app, ids) = app_with(3);
+    let g = group(&mut app, &[ids[0], ids[2]]);
+    let before = app.tracks.len();
+    let source = crate::plugin_source::PluginSource::clap(
+        std::path::Path::new(crate::BUNDLED_TRIADIC_SYNTH_PATH),
+        crate::BUNDLED_TRIADIC_SYNTH_ID,
+    );
+    let idx = app
+        .add_instrument_into_group(g, &source, "Triadic Synth")
+        .expect("a new track");
+    let new = app.tracks[idx].id;
+    assert_eq!(app.tracks[idx].kind, TrackKind::Instrument);
+    assert_eq!(parent(&app, new), Some(g));
+    assert_eq!(
+        crate::track_hierarchy::children_of(&app.tracks, g).last(),
+        Some(&new),
+        "the last member"
+    );
+    assert_eq!(
+        routes(&app, new),
+        vec![to(g, 100.0)],
+        "routed into the Group"
+    );
+    assert_eq!(track(&app, g).kind, TrackKind::Group);
+    assert_eq!(
+        crate::track_hierarchy::check_invariants(&app.tracks),
+        Ok(())
+    );
+    assert_eq!(app.app_undo_stack.len(), 1, "one undo step");
+    app.undo();
+    assert_eq!(app.tracks.len(), before);
+    assert!(app.tracks.iter().all(|t| t.id != new));
+}

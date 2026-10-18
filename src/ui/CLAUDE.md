@@ -239,6 +239,9 @@ conversation, not ad hoc descriptions like "the left panel":
   instrument below, at most 16; `docs/session-model.md`, "The MIDI
   destination"), so the engine is unchanged (the track dropdown lists
   "Group X (n instruments)").
+  An instrument plugin dropped on a Group row makes a new Instrument
+  track playing it, the Group's last member, in one undo step
+  (`add_instrument_into_group`); a Bus takes none.
   Removing the last instrument hides the lane but keeps the clips.
   A generator clip's lane box shows ▦ before its name; a double-click
   opens the generator's editor, never the piano roll.

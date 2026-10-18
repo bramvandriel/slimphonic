@@ -136,9 +136,9 @@ pub(crate) enum RowDropTarget {
 /// side (`on_lane`) or its header side; `None` means the row neither lights
 /// up nor accepts it. An Automation track takes only automation clips: it
 /// has no instrument and no effect chain. Every other kind takes an effect
-/// anywhere on the row, and every kind but a Bus or Group an instrument
-/// plugin (one would turn the bus into an Instrument track still holding
-/// its members); a Bus has no lane, so a
+/// anywhere on the row, and every kind but a Bus an instrument plugin (a
+/// Group gets a new Instrument track inside it for one,
+/// `add_instrument_into_group`); a Bus has no lane, so a
 /// sample never lands there, and a Group's lane takes MIDI clips only
 /// while `accepts_midi`. A reorder or routing cable is handled elsewhere.
 pub(crate) fn row_drop_target(
@@ -153,8 +153,8 @@ pub(crate) fn row_drop_target(
     }
     match payload {
         DragPayload::Plugin(plugin) => (!automation
-            && !(plugin.is_instrument() && track_kind.is_bus_like()))
-        .then_some(RowDropTarget::WholeRow),
+            && !(plugin.is_instrument() && track_kind == crate::TrackKind::Bus))
+            .then_some(RowDropTarget::WholeRow),
         // A Browser sample lands only on a Samples or Recording track's
         // lane (Bram 2026-10-10): never on an Instrument, Automation, Bus or
         // Group row, where it used to load into the track's Sampler.
@@ -3063,10 +3063,9 @@ mod row_drop_target_tests {
     }
 
     /// An instrument plugin loads onto a track's instrument slot, which a
-    /// Bus or Group doesn't have: dropping one there would turn it into an
-    /// Instrument track still holding its members.
+    /// Bus doesn't have; a Group takes it as a new member playing it.
     #[test]
-    fn an_instrument_never_lights_a_bus_or_group() {
+    fn an_instrument_lights_a_group_but_never_a_bus() {
         let instrument = DragPayload::Plugin(crate::AnyPluginInfo::from_arc(std::sync::Arc::new(
             crate::clap_host::ClapPluginInfo {
                 path: "x.clap".into(),
@@ -3078,17 +3077,20 @@ mod row_drop_target_tests {
             },
         )));
         for on_lane in [false, true] {
-            for kind in [TrackKind::Bus, TrackKind::Group, TrackKind::Automation] {
+            for kind in [TrackKind::Bus, TrackKind::Automation] {
                 assert_eq!(
                     row_drop_target(kind, false, &instrument, on_lane),
                     None,
                     "{kind:?}"
                 );
             }
-            assert_eq!(
-                row_drop_target(TrackKind::Instrument, false, &instrument, on_lane),
-                Some(RowDropTarget::WholeRow)
-            );
+            for kind in [TrackKind::Instrument, TrackKind::Group] {
+                assert_eq!(
+                    row_drop_target(kind, false, &instrument, on_lane),
+                    Some(RowDropTarget::WholeRow),
+                    "{kind:?}"
+                );
+            }
             assert_eq!(
                 row_drop_target(TrackKind::Group, false, &effect(), on_lane),
                 Some(RowDropTarget::WholeRow),
