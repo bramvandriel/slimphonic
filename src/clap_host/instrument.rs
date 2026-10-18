@@ -434,6 +434,10 @@ impl crate::instrument::Instrument for ClapInstrument {
 
         let transport_event = transport_event(transport);
 
+        // Deliberate for now (Bram 2026-10-18, no such plugins in use): an
+        // instrument's extra audio outputs (multi-out drum plugins) are not mixed
+        // and its event output is switched off; both would need routing for extra
+        // outputs and MIDI between plugins.
         let process = ClapProcess {
             steady_time: self.steady_time,
             frames_count: frame_count as u32,

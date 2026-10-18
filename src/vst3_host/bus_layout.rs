@@ -269,6 +269,10 @@ pub(super) unsafe fn negotiate(
 /// feed, event input 0; everything else off. A refused main output fails
 /// the load; a refused input just stays unfed (it gets silence). Returns
 /// whether the event input is on (also kept in `plan.event_in_on`).
+///
+/// Deliberate for now (Bram 2026-10-18, no such plugins in use): extra audio
+/// outputs (multi-out drum plugins) are not mixed and event output is off;
+/// both would need routing for extra outputs and MIDI between plugins.
 pub(super) unsafe fn activate_buses(
     component_obj: *mut c_void,
     plan: &mut BusPlan,
