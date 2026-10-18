@@ -137,8 +137,9 @@ shared run loop and fd waker are described with CLAP in
   from any thread but the loading one as CLAP's `[main-thread]`
   callbacks do, and released with the `Vst3Gui`, handlers and fd
   watches included) through `Vst3Gui`, the editor sized like CLAP's
-  (`gui.rs`, `host_objects::ViewSizing`): `setContentScaleFactor(pixels_per_
-  point)` before `getSize` and on a change (sizes stay physical pixels; a
+  (`gui.rs`, `host_objects::ViewSizing`): `setContentScaleFactor` (the
+  wrapper's scale pill choice, Auto = `pixels_per_point`; `docs/plugin-hosting.md`,
+  "Native GUI scale") before `getSize` and on a change (sizes stay physical pixels; a
   hosted JUCE editor on Linux starts at 1.0 and follows only this factor,
   as its CLAP follows `set_scale`: Surge XT opens 2396x1493 at 1.5 on a
   144-dpi display, 1597x995 at 1.0, the rest being Surge's own first-run

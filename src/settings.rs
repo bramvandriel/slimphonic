@@ -73,6 +73,10 @@ struct SettingsFile {
     /// The user's own category per plugin (`PluginKey` string to `PluginCategory` id).
     #[serde(default)]
     plugin_categories: std::collections::BTreeMap<String, String>,
+    /// The user's native-GUI scale per plugin (`PluginKey` string to percent); a plugin
+    /// without a row follows the display scale.
+    #[serde(default)]
+    plugin_gui_scales: std::collections::BTreeMap<String, u16>,
     /// The Export dialog's remembered choices.
     #[serde(default)]
     export: ExportSettings,
@@ -146,14 +150,15 @@ pub(crate) fn save_export_settings(export: &ExportSettings) -> Result<(), String
     write_settings_file(&file)
 }
 
-/// The user's per-plugin preferences as the file holds them: the two visibility lists and
-/// the category overrides, all keyed by `PluginKey` strings (parsed by the one
+/// The user's per-plugin preferences as the file holds them: the two visibility lists, the
+/// category overrides and the native-GUI scales, all keyed by `PluginKey` strings (parsed by the one
 /// owner, `plugin_prefs::PluginPrefs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PluginPrefsState {
     pub hidden: Vec<String>,
     pub unhidden: Vec<String>,
     pub categories: std::collections::BTreeMap<String, String>,
+    pub gui_scales: std::collections::BTreeMap<String, u16>,
 }
 
 /// One plugin the Web tab installed: the files it placed (a `.clap`/`.vst3` file or bundle
@@ -607,16 +612,18 @@ pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
         hidden: file.hidden_plugins,
         unhidden: file.unhidden_plugins,
         categories: file.plugin_categories,
+        gui_scales: file.plugin_gui_scales,
     }
 }
 
-/// Replaces the visibility lists and the category overrides together, leaving other
-/// settings untouched.
+/// Replaces the visibility lists, the category overrides and the GUI scales together,
+/// leaving other settings untouched.
 pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> {
     let mut file = read_settings_for_update();
     file.hidden_plugins = state.hidden.clone();
     file.unhidden_plugins = state.unhidden.clone();
     file.plugin_categories = state.categories.clone();
+    file.plugin_gui_scales = state.gui_scales.clone();
     write_settings_file(&file)
 }
 
@@ -840,6 +847,7 @@ mod tests {
                 hidden: vec!["clap:com.example.a".into(), "ladspa:1773".into()],
                 unhidden: vec!["ladspa:2601".into()],
                 categories: [("clap:com.example.b".to_string(), "fm".to_string())].into(),
+                gui_scales: [("vst3:00112233445566778899aabbccddeeff".to_string(), 125)].into(),
             };
             save_plugin_prefs(&state).unwrap();
             assert_eq!(load_plugin_prefs(), state);

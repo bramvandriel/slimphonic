@@ -103,6 +103,8 @@ pub(crate) struct FakeState {
     /// that only floats on X11 (its own window, never embedded). Logged as
     /// "create floating", "scale", "title <t>", "show", "hide", "destroy".
     pub gui_calls: std::sync::Mutex<Vec<String>>,
+    /// Every `clap.gui` `set_scale` factor, in order.
+    pub gui_scales: std::sync::Mutex<Vec<f64>>,
     /// The GUI embeds too (`create(x11, false)`, a 400x300 `get_size`,
     /// `set_parent` logged as "set_parent"), like a plugin docked in the
     /// wrapper.
@@ -731,8 +733,9 @@ unsafe extern "C" fn gui_create(
 unsafe extern "C" fn gui_destroy(plugin: *const ClapPlugin) {
     log_gui(plugin, "destroy");
 }
-unsafe extern "C" fn gui_set_scale(plugin: *const ClapPlugin, _: f64) -> bool {
+unsafe extern "C" fn gui_set_scale(plugin: *const ClapPlugin, scale: f64) -> bool {
     log_gui(plugin, "scale");
+    state(plugin).gui_scales.lock_ignore_poison().push(scale);
     true
 }
 unsafe extern "C" fn gui_size(

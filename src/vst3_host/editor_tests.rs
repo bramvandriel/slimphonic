@@ -188,6 +188,31 @@ fn a_fixed_size_juce_view_scaled_before_attached_hears_its_size_once_attached() 
     drop_all(&state, core, gui);
 }
 
+/// The wrapper's scale pill throws the view away and creates it again at
+/// the new scale: the new view hears that scale before its size is read and
+/// reports the size it has at it, which the wrapper then sizes to.
+#[test]
+fn a_view_created_again_at_a_new_scale_hears_it_and_reports_its_new_size() {
+    let (state, core, mut gui) = with_view(FakeViewConfig::juce_fixed((400, 300)));
+    assert_eq!(gui.create(1.5), Some((600, 450)));
+    assert!(gui.embed(0));
+    gui.destroy();
+    assert_eq!(gui.create(1.25), Some((500, 375)));
+    let calls = view_calls(&state);
+    let scales: Vec<_> = calls
+        .iter()
+        .filter(|c| c.starts_with("view.setContentScaleFactor"))
+        .collect();
+    assert_eq!(
+        scales,
+        [
+            "view.setContentScaleFactor(1.5)",
+            "view.setContentScaleFactor(1.25)"
+        ]
+    );
+    drop_all(&state, core, gui);
+}
+
 /// A resizable JUCE editor asking `resizeView` before and during
 /// `attached` still hears exactly one `onSize` after it, not one per ask.
 #[test]

@@ -249,6 +249,23 @@ Part of the automation design (`docs/session-model.md`, "Automation"):
   is bypassed or inactive), CLAP and VST3 alike.
   LADSPA has no GUI at all, so nothing to poll.
 
+## Native GUI scale
+
+A plugin's own GUI is created at a scale: Auto, the default, is the
+wrapper window's display scale (`pixels_per_point`); the wrapper bar's
+scale pill (`effects_ui::gui_scale_pill`, Native tab only) offers 100,
+125 and 150 % instead, remembered per plugin as an app setting
+(`PluginPrefs::gui_scale`, `plugin_gui_scales` in the settings file, never
+the project). The scale goes to CLAP `set_scale` and VST3
+`setContentScaleFactor` at creation; sizes stay physical pixels, so the
+wrapper still converts them with its own scale. A pick destroys the GUI and
+creates it again after the recreate cooldown, not a live rescale: plugins
+answer a live scale unevenly (a JUCE editor lays out only on the host's
+`onSize`, DPF applies `set_scale` late). A hosted JUCE editor on Linux
+follows only the host's scale, so plain JUCE plugins (RipplerX) want Auto;
+Surge XT adds its own first-run auto zoom on top of ours, so it opens too
+big at 1.5 on Auto: 100 % is the choice for it.
+
 ## The hosting abstractions and modules
 
 **The rest of `src/`** not named above: `effects.rs` (the `Effect`
@@ -277,9 +294,10 @@ summing in travel), never the raw value.
 - `plugin_prefs.rs` (`PluginPrefs`, the one per-plugin preference store
   `WebCatalog::prefs` holds: visibility,
   `hidden_by`/`partition_hidden`/`set_hidden`, and
-  `category_of`/`set_category`, all saved through one
+  `category_of`/`set_category`, and the native-GUI scale
+  `gui_scale`/`set_gui_scale` (see "Native GUI scale"), all saved through one
   `settings::save_plugin_prefs` (`hidden_plugins`, `unhidden_plugins`,
-  `plugin_categories`); every map is looked up by the plugin's own key, then
+  `plugin_categories`, `plugin_gui_scales`); every map is looked up by the plugin's own key, then
   its `FormatAliases` alias, so a setting on a VST3 row holds once its CLAP is
   listed)
 - `plugin_category.rs` (`PluginCategory`, the Instruments tab's ten groups;

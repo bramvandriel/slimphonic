@@ -343,7 +343,12 @@ conversation, not ad hoc descriptions like "the left panel":
   for both the first open and a plugin's own later resize
   (`wrapper_size_for_native`), capped at `MAX_WRAPPER_SCREEN_SHARE` (90 %)
   of the monitor; a resizable plugin is asked for the capped size
-  through `set_size`.
+  through `set_size`. On the Native tab the bar has a scale pill right of
+  the tabs (`gui_scale_pill`: Auto / 100 / 125 / 150 %, the house picker,
+  remembered per plugin; `docs/plugin-hosting.md`, "Native GUI scale"): a
+  pick destroys the GUI, which comes back at the new scale after the
+  recreate cooldown (`GUI_RECREATE_COOLDOWN_SECS`; the builder's size hint
+  waits for it too, `native_size_hint`) and the wrapper snaps to its new size.
 
 Knobs have no native widget — hand-drawn with `egui::Painter`
 (`ui/widgets/`), driven by drag or scroll-to-adjust; double-click

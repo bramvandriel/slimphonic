@@ -1,10 +1,11 @@
-//! Every per-plugin preference the Browser lists by, in one place: who hides a plugin (the
-//! Editor's catalogue list, the user's own Hide and Unhide) and which category it is filed
-//! under (the user's override, the catalogue's curated row, its own metadata). All of them are
+//! Every per-plugin preference, in one place: who hides a plugin from the Browser (the
+//! Editor's catalogue list, the user's own Hide and Unhide), which category it is filed under
+//! (the user's override, the catalogue's curated row, its own metadata) and the scale its
+//! native GUI is created at (the wrapper bar's choice; Auto follows the display). All of them are
 //! keyed by `PluginKey` and looked up the same way (`lookup`): the plugin's own key first, then
 //! its other format's key through `FormatAliases`, so a setting made on a VST3 row still holds
-//! once the same plugin's CLAP is installed and listed in its place. Listing only: nothing here
-//! changes how a plugin loads or plays.
+//! once the same plugin's CLAP is installed and listed in its place. Nothing here changes how
+//! a plugin loads or plays.
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,6 +15,13 @@ use crate::plugin_key::PluginKey;
 use crate::settings;
 use crate::web_catalog::manifest::{Catalog, FormatAliases};
 use crate::AnyPluginInfo;
+
+/// The native-GUI scales the wrapper bar offers, in percent; `None` is Auto (the display
+/// scale, `pixels_per_point`).
+pub(crate) const GUI_SCALE_CHOICES: [Option<u16>; 4] = [None, Some(100), Some(125), Some(150)];
+
+/// The saved scales this build uses; a hand-edited file may hold anything.
+const GUI_SCALE_RANGE: std::ops::RangeInclusive<u16> = 50..=300;
 
 /// Who hid a plugin from the Browser's lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +55,8 @@ pub(crate) struct PluginPrefs {
     curated: HashMap<PluginKey, PluginCategory>,
     /// The user's own category choices, stored under the key of the row they were made on.
     overrides: HashMap<PluginKey, PluginCategory>,
+    /// The user's native-GUI scale per plugin, in percent.
+    gui_scales: HashMap<PluginKey, u16>,
     /// Saved rows this build can't read (a key or a category from a newer build), written back
     /// unchanged so that build still has them.
     unread: settings::PluginPrefsState,
@@ -83,6 +93,12 @@ impl PluginPrefs {
             .iter()
             .filter_map(|(key, id)| Some((PluginKey::parse(key)?, PluginCategory::from_id(id)?)))
             .collect();
+        self.gui_scales = saved
+            .gui_scales
+            .iter()
+            .filter(|(_, percent)| GUI_SCALE_RANGE.contains(percent))
+            .filter_map(|(key, percent)| Some((PluginKey::parse(key)?, *percent)))
+            .collect();
         let unread = |keys: &[String]| -> Vec<String> {
             keys.iter()
                 .filter(|k| PluginKey::parse(k).is_none())
@@ -99,6 +115,14 @@ impl PluginPrefs {
                     PluginKey::parse(key).is_none() || PluginCategory::from_id(id).is_none()
                 })
                 .map(|(key, id)| (key.clone(), id.clone()))
+                .collect(),
+            gui_scales: saved
+                .gui_scales
+                .iter()
+                .filter(|(key, percent)| {
+                    PluginKey::parse(key).is_none() || !GUI_SCALE_RANGE.contains(percent)
+                })
+                .map(|(key, percent)| (key.clone(), *percent))
                 .collect(),
         };
     }
@@ -118,10 +142,17 @@ impl PluginPrefs {
                 .iter()
                 .map(|(key, category)| (key.to_string(), category.id().to_string())),
         );
+        let mut gui_scales = self.unread.gui_scales.clone();
+        gui_scales.extend(
+            self.gui_scales
+                .iter()
+                .map(|(key, percent)| (key.to_string(), *percent)),
+        );
         settings::PluginPrefsState {
             hidden: sorted(&self.user_hidden, &self.unread.hidden),
             unhidden: sorted(&self.unhidden, &self.unread.unhidden),
             categories,
+            gui_scales,
         }
     }
 
@@ -230,6 +261,30 @@ impl PluginPrefs {
     pub(crate) fn category_override(&self, plugin: &AnyPluginInfo) -> Option<PluginCategory> {
         self.lookup(|k| self.overrides.get(k), &plugin.key())
             .copied()
+    }
+
+    /// The scale this plugin's native GUI is created at, in percent; `None` is Auto.
+    pub(crate) fn gui_scale(&self, key: &PluginKey) -> Option<u16> {
+        self.lookup(|k| self.gui_scales.get(k), key).copied()
+    }
+
+    /// Sets the plugin's native-GUI scale (`None`: back to Auto) for both of its keys, saved
+    /// at once.
+    pub(crate) fn set_gui_scale(
+        &mut self,
+        key: &PluginKey,
+        percent: Option<u16>,
+    ) -> Result<(), String> {
+        if let Some(alias) = self.aliases.alias(key) {
+            self.unread.gui_scales.remove(&alias.to_string());
+            self.gui_scales.remove(&alias);
+        }
+        self.unread.gui_scales.remove(&key.to_string());
+        match percent {
+            Some(p) => self.gui_scales.insert(key.clone(), p),
+            None => self.gui_scales.remove(key),
+        };
+        self.save()
     }
 
     /// The category without the user's choice: the curated row, then the metadata.
@@ -394,6 +449,7 @@ mod tests {
                     ("clap:org.x.y".to_string(), "keys".to_string()),
                 ]
                 .into(),
+                gui_scales: [("lv2:urn:z".to_string(), 125)].into(),
             };
             prefs.apply_saved(&saved);
             let plain = clap("org.q.r", &["instrument"]);
@@ -406,6 +462,10 @@ mod tests {
             );
             assert_eq!(file.unhidden, ["au:x"]);
             assert_eq!(file.categories, saved.categories, "every category row kept");
+            assert_eq!(
+                file.gui_scales, saved.gui_scales,
+                "the unknown key's scale kept"
+            );
 
             let newer = clap("org.x.z", &["instrument"]);
             prefs
@@ -418,6 +478,49 @@ mod tests {
             assert!(!file.categories.contains_key("clap:org.x.z"), "and gone");
             assert_eq!(file.categories["lv2:urn:y"], "fm");
         });
+    }
+
+    /// The wrapper bar's scale is the app's, saved under the plugin's key in the settings
+    /// file: set on the VST3 row it holds for the CLAP row, a fresh start reads it back, a
+    /// saved scale out of range is ignored (and kept), and Auto removes both rows.
+    #[test]
+    fn a_gui_scale_is_saved_per_plugin_and_holds_for_its_other_format() {
+        crate::settings::with_temp_config_home(|| {
+            let mut first = prefs();
+            let vst3 = surge_vst3("");
+            let clap = clap(SURGE_CLAP, &["instrument"]);
+            assert_eq!(first.gui_scale(&clap.key()), None, "Auto by default");
+            first.set_gui_scale(&vst3.key(), Some(125)).unwrap();
+            assert_eq!(first.gui_scale(&clap.key()), Some(125));
+            let mut file = crate::settings::load_plugin_prefs();
+            assert_eq!(
+                file.gui_scales,
+                [(vst3.key().to_string(), 125)].into(),
+                "keyed by the plugin"
+            );
+
+            file.gui_scales.insert("clap:org.x.y".to_string(), 1000);
+            let mut restarted = prefs();
+            restarted.apply_saved(&file);
+            assert_eq!(restarted.gui_scale(&vst3.key()), Some(125));
+            assert_eq!(
+                restarted.gui_scale(&clap_key("org.x.y")),
+                None,
+                "out of range"
+            );
+
+            restarted.set_gui_scale(&clap.key(), None).unwrap();
+            assert_eq!(restarted.gui_scale(&vst3.key()), None);
+            assert_eq!(
+                crate::settings::load_plugin_prefs().gui_scales,
+                [("clap:org.x.y".to_string(), 1000)].into(),
+                "only the unread row is left"
+            );
+        });
+    }
+
+    fn clap_key(id: &str) -> PluginKey {
+        PluginKey::new(crate::plugin_format::PluginFormat::Clap, id)
     }
 
     #[test]

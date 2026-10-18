@@ -64,7 +64,7 @@ parameter sync, the shared modules, diagnosing a segfault) is in
   directory, since Ildaeil looks for its bundled Carla tools beside the
   path `init` gets and otherwise falls back to the system's
   `/usr/lib/carla`. Implements notes, per-parameter automation,
-  raw MIDI CC/pitch-bend passthrough, `clap.gui` (a floating-only GUI as its own window, from the wrapper bar's "Plugin window" button; otherwise embedded via
+  raw MIDI CC/pitch-bend passthrough, `clap.gui` (`set_scale` gets the wrapper's scale pill choice, Auto being the display scale: `docs/plugin-hosting.md`, "Native GUI scale"; a floating-only GUI as its own window, from the wrapper bar's "Plugin window" button; otherwise embedded via
   `embedded_gui.rs`'s own X11 companion window, reparented into the
   wrapper viewport's X11 window on its first frame, found by the
   unique WM_CLASS every wrapper gets (`embedded_gui::wrapper_app_id`

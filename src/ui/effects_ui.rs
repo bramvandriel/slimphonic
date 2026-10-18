@@ -971,6 +971,148 @@ fn capped_wrapper_size(native_size: (u32, u32), max: Option<(u32, u32)>, ppp: f3
     wrapper_size_for_native(size, ppp)
 }
 
+/// After any plugin's GUI is destroyed, no GUI is created for this long: a
+/// fast destroy-then-recreate crashed Vital's EGL surface setup (`abort()`),
+/// and plugin libraries share process-wide driver state.
+const GUI_RECREATE_COOLDOWN_SECS: f64 = 0.5;
+
+/// Whether the recreate cooldown after the last GUI destroy is over at `now`.
+fn gui_cooldown_elapsed(any_gui_destroyed_at: Option<f64>, now: f64) -> bool {
+    any_gui_destroyed_at.is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS)
+}
+
+/// The scale a plugin's native GUI is created at: the user's choice for this
+/// plugin in percent (the wrapper bar's scale pill, `PluginPrefs::gui_scale`),
+/// else the display scale. Sizes stay physical pixels either way, so the
+/// wrapper still converts them with the window's own `ppp`.
+pub(crate) fn native_gui_scale(percent: Option<u16>, ppp: f32) -> f32 {
+    percent.map_or(ppp, |p| f32::from(p) / 100.0)
+}
+
+/// The native GUI's size before its wrapper's viewport is drawn, for the
+/// viewport builder: `create` (idempotent) once the recreate cooldown is
+/// over, else the last size this viewport learned. Creating during the
+/// cooldown would undo it for a GUI the scale pill just threw away; and a
+/// builder without the size leaves an open window's size alone.
+fn native_size_hint(
+    ctx: &egui::Context,
+    viewport_id: egui::ViewportId,
+    any_gui_destroyed_at: Option<f64>,
+    create: impl FnOnce() -> Option<(u32, u32)>,
+) -> Option<(u32, u32)> {
+    let id = egui::Id::new("native_size_hint").with(viewport_id);
+    let now = ctx.input(|i| i.time);
+    if !gui_cooldown_elapsed(any_gui_destroyed_at, now) {
+        return ctx.memory(|m| m.data.get_temp::<(u32, u32)>(id));
+    }
+    let size = create();
+    if let Some(size) = size {
+        ctx.memory_mut(|m| m.data.insert_temp(id, size));
+    }
+    size
+}
+
+/// Whether a native GUI's size is unknown only because the recreate cooldown
+/// holds its creation back: its wrapper's builder then gives no size, so an
+/// open window keeps its own instead of jumping to the no-size guess.
+fn native_size_unknown_in_cooldown(
+    ctx: &egui::Context,
+    gui_supported: bool,
+    native_size_hint: Option<(u32, u32)>,
+    any_gui_destroyed_at: Option<f64>,
+) -> bool {
+    gui_supported
+        && native_size_hint.is_none()
+        && !gui_cooldown_elapsed(any_gui_destroyed_at, ctx.input(|i| i.time))
+}
+
+/// The scale pill's text for a choice (`plugin_prefs::GUI_SCALE_CHOICES`).
+fn gui_scale_label(percent: Option<u16>) -> String {
+    match percent {
+        None => "Auto".to_string(),
+        Some(p) => format!("{p} %"),
+    }
+}
+
+/// What the wrapper bar's scale pill drew and picked.
+struct ScalePill {
+    #[cfg_attr(not(test), allow(dead_code))]
+    rect: egui::Rect,
+    /// A choice other than `current`: `Some(None)` is Auto.
+    picked: Option<Option<u16>>,
+}
+
+/// The wrapper bar's native-GUI scale pill: the current choice
+/// (`GUI_SCALE_CHOICES`), opening the four in the house picker. Only while
+/// the Native tab shows a plugin's own GUI (`native_shown`); draws nothing
+/// otherwise. A pick is remembered per plugin (`PluginPrefs::set_gui_scale`)
+/// and the GUI is created anew at it (`destroy_native_gui_for_rescale`):
+/// plugins answer a live `set_scale`/`setContentScaleFactor` unevenly (a JUCE
+/// editor relayouts only on the host's `onSize`, DPF applies it late), a
+/// fresh GUI always reads it before its first size.
+fn gui_scale_pill(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash,
+    native_shown: bool,
+    current: Option<u16>,
+) -> Option<ScalePill> {
+    if !native_shown {
+        return None;
+    }
+    let labels: Vec<String> = crate::plugin_prefs::GUI_SCALE_CHOICES
+        .iter()
+        .map(|c| gui_scale_label(*c))
+        .collect();
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let width = super::widgets::pill_width_for(ui, &label_refs);
+    let popup_id = ui.make_persistent_id(("gui_scale_popup", id_salt));
+    let open = ui.memory(|m| m.is_popup_open(popup_id));
+    let display = (ui.ctx().pixels_per_point() * 100.0).round();
+    let response = super::widgets::button_pill(ui, &gui_scale_label(current), open, width)
+        .on_hover_text(format!(
+            "The scale this plugin draws its own window at, remembered for this \
+             plugin. Auto follows the display scale ({display} %); some plugins \
+             zoom on top of it themselves (Surge XT)."
+        ));
+    if response.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    let picked = picker_popup(ui, popup_id, &response, width, |ui| {
+        let mut picked = None;
+        for (choice, label) in crate::plugin_prefs::GUI_SCALE_CHOICES.iter().zip(&labels) {
+            let text = if choice.is_none() {
+                format!("{label} ({display} %)")
+            } else {
+                label.clone()
+            };
+            if ui
+                .add(egui::Button::new(text).selected(*choice == current))
+                .clicked()
+            {
+                picked = Some(*choice);
+            }
+        }
+        picked
+    })
+    .flatten()
+    .filter(|choice| *choice != current);
+    Some(ScalePill {
+        rect: response.rect,
+        picked,
+    })
+}
+
+/// Throws a plugin's native GUI away so that it is created anew, at a new
+/// scale, once the recreate cooldown the caller starts is over: the plugin's
+/// GUI first, then its companion window, like every teardown.
+fn destroy_native_gui_for_rescale(
+    gui: &dyn PluginGuiAccess,
+    embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
+) {
+    gui.gui_destroy();
+    *embedded_gui = None;
+}
+
 /// The wrapper window's size for `content` drawn inside it: the content
 /// plus the `CentralPanel` margin on every side (a measured panel probes
 /// inside one, so without it the window insets the content twice) and
@@ -1211,15 +1353,16 @@ fn plugin_wrapper_builder(
 /// while its wrapper is: the X server maps and unmaps it with the
 /// wrapper, so nothing here reacts to focus or window moves.
 ///
-/// `any_gui_destroyed_at`: a fast destroy-then-recreate crashed Vital's
-/// EGL surface setup (`abort()`), so a global cooldown follows any
-/// plugin's destroy; plugin libraries share process-wide driver state.
+/// `any_gui_destroyed_at`: no GUI is created within
+/// `GUI_RECREATE_COOLDOWN_SECS` of any plugin's destroy. `gui_scale` is
+/// what the GUI is created at (`native_gui_scale`).
 #[allow(clippy::too_many_arguments)]
 fn draw_native_gui_or_fallback(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
     active_tab_is_native: bool,
     gui: &dyn PluginGuiAccess,
+    gui_scale: f32,
     embedded_gui: &mut Option<crate::embedded_gui::EmbeddedPluginGui>,
     gui_hidden_since: &mut Option<f64>,
     any_gui_destroyed_at: Option<f64>,
@@ -1255,13 +1398,16 @@ fn draw_native_gui_or_fallback(
 
     // Only a genuinely fresh embed reaches this; a reopen keeps
     // `embedded_gui`. See the doc comment for the cooldown.
-    const GUI_RECREATE_COOLDOWN_SECS: f64 = 0.5;
     let now = ctx.input(|i| i.time);
-    let cooldown_elapsed = any_gui_destroyed_at
-        .is_none_or(|destroyed_at| now - destroyed_at >= GUI_RECREATE_COOLDOWN_SECS);
+    let cooldown_elapsed = gui_cooldown_elapsed(any_gui_destroyed_at, now);
+    if embedded_gui.is_none() && !cooldown_elapsed {
+        // Nothing else may bring a frame once the cooldown is over.
+        let left = any_gui_destroyed_at.map_or(0.0, |at| at + GUI_RECREATE_COOLDOWN_SECS - now);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.0)));
+    }
 
     if embedded_gui.is_none() && cooldown_elapsed {
-        let created = gui.gui_create(ctx.pixels_per_point(), max_native_size(ctx));
+        let created = gui.gui_create(gui_scale, max_native_size(ctx));
         if let Some(native_size) = created {
             if let Ok(win) = crate::embedded_gui::EmbeddedPluginGui::new() {
                 let ok = gui.gui_embed(win.window_id());
@@ -1323,7 +1469,7 @@ fn draw_native_gui_or_fallback(
         // mismatch left it fighting the plugin's layout every frame.
         // Clamped to the content rect either way. Both calls are no-ops
         // while the size is unchanged, so a wrapper drag sends nothing.
-        let native_size = gui.gui_create(ppp, max_native_size(ctx));
+        let native_size = gui.gui_create(gui_scale, max_native_size(ctx));
         let content_w = (content_rect.width() * ppp).round() as u32;
         let content_h = (content_rect.height() * ppp).round() as u32;
         let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
@@ -1817,9 +1963,11 @@ fn draw_effect_editor_window(
     track_picker: &[SidechainPick],
     window_placements: &mut WindowPlacements,
     facts: &PluginFacts,
-) -> (bool, Option<crate::RecorderPanelAction>) {
+    // The user's scale for this plugin's native GUI (`native_gui_scale`).
+    gui_scale_choice: Option<u16>,
+) -> EffectWindowOutcome {
     if !slot.show_editor.load(Ordering::Relaxed) {
-        return (false, None);
+        return EffectWindowOutcome::default();
     }
     let bundled = slot.source.bundled_kind();
     let viewport_id = effect_viewport_id(slot.id);
@@ -1837,8 +1985,11 @@ fn draw_effect_editor_window(
 
     // Dedicated panels have a measured default size; a native GUI sizes
     // off its reported size. `WRAPPER_BAR_HEIGHT` is added either way.
+    let gui_scale = native_gui_scale(gui_scale_choice, ctx.pixels_per_point());
     let native_size_hint = if gui_supported {
-        access.gui_create(ctx.pixels_per_point(), max_native_size(ctx))
+        native_size_hint(ctx, viewport_id, any_gui_destroyed_at, || {
+            access.gui_create(gui_scale, max_native_size(ctx))
+        })
     } else {
         None
     };
@@ -1853,8 +2004,11 @@ fn draw_effect_editor_window(
         // Room for a name column beside the generic list's slider column.
         [420.0, 400.0 + WRAPPER_BAR_HEIGHT]
     };
-    let builder =
-        plugin_wrapper_builder(viewport_id, slot.display_name.clone()).with_inner_size(size);
+    let mut builder = plugin_wrapper_builder(viewport_id, slot.display_name.clone());
+    if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
+    {
+        builder = builder.with_inner_size(size);
+    }
     let placement_key = EditorWindow::Effect(slot.id);
     let builder = window_placements.place(builder, placement_key, viewport_id, size.into());
     let mut close_requested = false;
@@ -1865,6 +2019,8 @@ fn draw_effect_editor_window(
         !(effective_tab == crate::WrapperTab::Native && gui_supported) && !slot.controls.is_empty();
     let mut param_undo = slot.param_undo.lock_ignore_poison();
     let mut undo_step = None;
+    let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
+    let mut gui_scale_picked = None;
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
         window_placements.observe(
             placement_key,
@@ -1900,6 +2056,11 @@ fn draw_effect_editor_window(
                 if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
                     *slot.wrapper_tab.lock_ignore_poison() = Some(tab);
                 }
+                if native_shown {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                }
+                gui_scale_picked = gui_scale_pill(ui, slot.id, native_shown, gui_scale_choice)
+                    .and_then(|pill| pill.picked);
                 external_window_button(ctx, ui, &access, &slot.display_name);
                 if slot.has_sidechain_port() {
                     ui.add_space(WRAPPER_BAR_GAP);
@@ -1960,6 +2121,13 @@ fn draw_effect_editor_window(
         if let Some(step) = undo_step {
             param_undo.step(step, &slot.controls, None);
         }
+        // A new scale: the GUI is created anew after the cooldown this starts.
+        let any_gui_destroyed_at = if gui_scale_picked.is_some() {
+            destroy_native_gui_for_rescale(&access, &mut slot.embedded_gui.lock_ignore_poison());
+            Some(ctx.input(|i| i.time))
+        } else {
+            any_gui_destroyed_at
+        };
         let values_before = ParamUndo::snapshot(&slot.controls);
         egui::CentralPanel::default().show(ctx, |ui| {
             // Host-drawn panel content gets `theme::plugin_visuals()` in
@@ -1972,8 +2140,9 @@ fn draw_effect_editor_window(
                 draw_native_gui_or_fallback(
                     ctx,
                     ui,
-                    effective_tab == crate::WrapperTab::Native && gui_supported,
+                    native_shown,
                     &access,
+                    gui_scale,
                     &mut embedded_gui,
                     &mut gui_hidden_since,
                     any_gui_destroyed_at,
@@ -2083,7 +2252,20 @@ fn draw_effect_editor_window(
         }
     }
     drop(focus_until);
-    (space_toggled, recorder_action)
+    EffectWindowOutcome {
+        space_toggled,
+        recorder_action,
+        gui_scale_picked,
+    }
+}
+
+/// What one effect editor window decided this frame, applied by the caller.
+#[derive(Default)]
+struct EffectWindowOutcome {
+    space_toggled: bool,
+    recorder_action: Option<crate::RecorderPanelAction>,
+    /// The scale pill's pick (`Some(None)`: Auto); the GUI is already destroyed.
+    gui_scale_picked: Option<Option<u16>>,
 }
 
 /// The wrapper bar's "Sidechain: [source]" dropdown: which track routed
@@ -3246,6 +3428,8 @@ impl SlimphonicApp {
         let mut recorder_actions = Vec::new();
         // `clap.undo`: collected while borrowed, applied after.
         let mut undo_events = Vec::new();
+        // The scale pills' picks, saved after the loops.
+        let mut scale_picks = Vec::new();
         // The sidechain dropdowns' source list, built once.
         let track_picker = sidechain_picks(&self.tracks);
         let grid = self.snap_grid();
@@ -3257,7 +3441,7 @@ impl SlimphonicApp {
             // Read every frame, so a colour change shows next frame.
             let accent = effect_owner_accent(Some(track), &visuals);
             for slot in &track.track.effects.snapshot() {
-                let (toggled, action) = draw_effect_editor_window(
+                let outcome = draw_effect_editor_window(
                     ctx,
                     slot,
                     sample_rate,
@@ -3276,9 +3460,15 @@ impl SlimphonicApp {
                         &self.available_plugins,
                         &self.web_catalog.catalog,
                     ),
+                    slot.source
+                        .key()
+                        .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                 );
-                space_toggled |= toggled;
-                recorder_actions.extend(action);
+                space_toggled |= outcome.space_toggled;
+                recorder_actions.extend(outcome.recorder_action);
+                if let Some(pick) = outcome.gui_scale_picked {
+                    scale_picks.push((slot.source.key(), pick));
+                }
                 if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
                     undo_events.extend(events);
                 }
@@ -3286,7 +3476,7 @@ impl SlimphonicApp {
         }
         if let Some(slots) = self.audio.as_ref().map(|a| a.master_effects.snapshot()) {
             for slot in &slots {
-                let (toggled, action) = draw_effect_editor_window(
+                let outcome = draw_effect_editor_window(
                     ctx,
                     slot,
                     sample_rate,
@@ -3305,16 +3495,43 @@ impl SlimphonicApp {
                         &self.available_plugins,
                         &self.web_catalog.catalog,
                     ),
+                    slot.source
+                        .key()
+                        .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
                 );
-                space_toggled |= toggled;
-                recorder_actions.extend(action);
+                space_toggled |= outcome.space_toggled;
+                recorder_actions.extend(outcome.recorder_action);
+                if let Some(pick) = outcome.gui_scale_picked {
+                    scale_picks.push((slot.source.key(), pick));
+                }
                 if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
                     undo_events.extend(events);
                 }
             }
         }
         apply_undo_events(self, undo_events);
+        for (key, pick) in scale_picks {
+            self.apply_gui_scale_pick(ctx, key, pick);
+        }
         (space_toggled, recorder_actions)
+    }
+
+    /// A wrapper's scale pill picked `percent` (`None`: Auto) for the plugin
+    /// with `key`, its GUI already destroyed: remembered for the plugin, and
+    /// the recreate cooldown starts.
+    fn apply_gui_scale_pick(
+        &mut self,
+        ctx: &egui::Context,
+        key: Option<crate::plugin_key::PluginKey>,
+        percent: Option<u16>,
+    ) {
+        self.any_gui_destroyed_at = Some(ctx.input(|i| i.time));
+        let Some(key) = key else {
+            return;
+        };
+        if let Err(e) = self.web_catalog.prefs.set_gui_scale(&key, percent) {
+            self.status_message = Some(format!("Could not save the plugin scale: {e}"));
+        }
     }
 
     /// Every track with `show_editor` gets its own OS window via egui's
@@ -3378,6 +3595,8 @@ impl SlimphonicApp {
         let mut generic_sample_drops: Vec<(usize, PathBuf)> = Vec::new();
         // `clap.undo`: drained per track, applied after the loop.
         let mut undo_events = Vec::new();
+        // The scale pills' picks, saved after the loop.
+        let mut scale_picks = Vec::new();
         let frame = InstrumentWindowFrame {
             any_gui_destroyed_at,
             tempo_bpm,
@@ -3393,6 +3612,7 @@ impl SlimphonicApp {
             heartbeat: self.audio.as_ref().map(|a| a.heartbeat_counter()),
             plugins: &self.available_plugins,
             catalog: &self.web_catalog.catalog,
+            prefs: &self.web_catalog.prefs,
         };
         let window_placements = &mut self.window_placements;
         for (track_index, track) in self.tracks.iter_mut().enumerate() {
@@ -3406,6 +3626,13 @@ impl SlimphonicApp {
             if let Some(status) = outcome.status {
                 self.status_message = Some(status);
             }
+            if let Some(pick) = outcome.gui_scale_picked {
+                let key = track.slot.handle().and_then(|h| h.source.key());
+                scale_picks.push((key, pick));
+            }
+        }
+        for (key, pick) in scale_picks {
+            self.apply_gui_scale_pick(ctx, key, pick);
         }
         if space_toggled {
             self.toggle_playback_by_space();
@@ -3452,6 +3679,8 @@ struct InstrumentWindowFrame<'a> {
     /// What the wrapper's facts line is resolved from.
     plugins: &'a [AnyPluginInfo],
     catalog: &'a crate::web_catalog::manifest::Catalog,
+    /// Each plugin's native-GUI scale (`PluginPrefs::gui_scale`).
+    prefs: &'a crate::plugin_prefs::PluginPrefs,
 }
 
 /// What one instrument editor window decided this frame, applied after
@@ -3465,6 +3694,8 @@ struct WindowOutcome {
     generic_drop: Option<PathBuf>,
     /// A preset bar's message for the status bar.
     status: Option<String>,
+    /// The scale pill's pick (`Some(None)`: Auto); the GUI is already destroyed.
+    gui_scale_picked: Option<Option<u16>>,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -3491,6 +3722,7 @@ fn draw_instrument_window(
         heartbeat,
         plugins,
         catalog,
+        prefs,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -3546,13 +3778,19 @@ fn draw_instrument_window(
     // resize hop. The generic default fits the two-per-oscillator
     // layout plus the wrapper bar.
     let generic_default = [460.0, 400.0 + WRAPPER_BAR_HEIGHT];
+    let gui_scale_choice = track
+        .slot
+        .handle()
+        .and_then(|h| h.source.key())
+        .and_then(|key| prefs.gui_scale(&key));
+    let gui_scale = native_gui_scale(gui_scale_choice, ctx.pixels_per_point());
     let native_size_hint = if gui_supported {
-        track
-            .track
-            .with_native_gui_mut(|gui| {
-                gui.create_fitted(ctx.pixels_per_point(), max_native_size(ctx))
-            })
-            .flatten()
+        native_size_hint(ctx, viewport_id, any_gui_destroyed_at, || {
+            track
+                .track
+                .with_native_gui_mut(|gui| gui.create_fitted(gui_scale, max_native_size(ctx)))
+                .flatten()
+        })
     } else {
         None
     };
@@ -3596,9 +3834,12 @@ fn draw_instrument_window(
     // for the Drum Kit's pad drag-and-drop.
     let mut builder =
         plugin_wrapper_builder(viewport_id, format!("{} — {}", track.name, slot_label))
-            .with_inner_size(default_size)
             .with_visible(editor_visible_now)
             .with_drag_and_drop(true);
+    if !native_size_unknown_in_cooldown(ctx, gui_supported, native_size_hint, any_gui_destroyed_at)
+    {
+        builder = builder.with_inner_size(default_size);
+    }
     // Placed on opening (and on reappearing after being hidden), or
     // where the user last moved this track's editor; keyed by track,
     // so an instrument swap's new viewport keeps the spot.
@@ -3618,6 +3859,8 @@ fn draw_instrument_window(
     let host_panel_shown =
         !(effective_tab == crate::WrapperTab::Native && gui_supported) && !controls.is_empty();
     let mut undo_step = None;
+    let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
+    let mut gui_scale_picked = None;
     let slot = &track.slot;
     let facts = slot
         .handle()
@@ -3789,6 +4032,11 @@ fn draw_instrument_window(
                 if let Some(tab) = wrapper_tab_strip(ui, first_tab, effective_tab, accent).clicked {
                     *wrapper_tab = Some(tab);
                 }
+                if native_shown {
+                    ui.add_space(WRAPPER_BAR_GAP);
+                }
+                gui_scale_picked = gui_scale_pill(ui, viewport_id, native_shown, gui_scale_choice)
+                    .and_then(|pill| pill.picked);
                 external_window_button(ctx, ui, &NativeGuiAccess(&**track_handle), &slot_label);
                 // Alphanumeric keys reach the DAW's computer-keyboard-as-MIDI even while
                 // the plugin's own GUI has X11 focus (grabbed like Space). Only a real
@@ -3864,6 +4112,13 @@ fn draw_instrument_window(
         if let Some(step) = undo_step {
             param_undo.step(step, controls, Some(&preset_host));
         }
+        // A new scale: the GUI is created anew after the cooldown this starts.
+        let any_gui_destroyed_at = if gui_scale_picked.is_some() {
+            destroy_native_gui_for_rescale(&NativeGuiAccess(&**track_handle), embedded_gui);
+            Some(ctx.input(|i| i.time))
+        } else {
+            any_gui_destroyed_at
+        };
         let values_before = ParamUndo::snapshot(controls);
         // Same nested theme scope as the effect editor, this
         // instrument's own accent (its owning track's color).
@@ -3877,8 +4132,9 @@ fn draw_instrument_window(
                         draw_native_gui_or_fallback(
                             ctx,
                             ui,
-                            effective_tab == crate::WrapperTab::Native && gui_supported,
+                            native_shown,
                             &access,
+                            gui_scale,
                             embedded_gui,
                             gui_hidden_since,
                             any_gui_destroyed_at,
@@ -4015,6 +4271,7 @@ fn draw_instrument_window(
     }
     outcome.drumkit_drag_resolved = drumkit_drag_resolved;
     outcome.generic_drop = generic_drag_resolved;
+    outcome.gui_scale_picked = gui_scale_picked;
     outcome
 }
 
@@ -4391,6 +4648,7 @@ mod sidechain_picker_tests {
                 &picks,
                 &mut placements,
                 &PluginFacts::default(),
+                None,
             );
         };
         let combo_rect = |ctx: &egui::Context| {
@@ -5907,6 +6165,7 @@ mod wrapper_consistency_tests {
                     &[],
                     &mut placements,
                     facts,
+                    None,
                 );
             }));
         }
@@ -6801,5 +7060,282 @@ mod external_window_button_tests {
         let ctx = crate::fonts::context();
         let (_, slot) = fake_slot(false);
         assert_eq!(frame(&ctx, &slot, vec![]), None);
+    }
+}
+
+#[cfg(test)]
+mod gui_scale_tests {
+    use super::*;
+    use crate::clap_host::fake_plugin::{fake_effect, FakeState};
+    use crate::ui::panel_probe::{probe_controls_from, probe_effect_slot};
+
+    const FAKE_KEY: &str = "clap:com.slimphonic.fake";
+
+    /// The fake CLAP effect with a GUI that docks, on a new Bus track.
+    fn app_with_fake_gui() -> (SlimphonicApp, Arc<FakeState>, Arc<effects::EffectSlot>) {
+        let state = Arc::new(FakeState::default());
+        state.answers.lock_ignore_poison().push(c"clap.gui");
+        state.gui_embeddable.store(true, Ordering::Relaxed);
+        let (processor, controls) = fake_effect(state.clone(), "Fake");
+        let slot = effects::EffectSlot::new(
+            "Fake".to_string(),
+            crate::plugin_source::PluginSource::Clap {
+                path: "/nowhere/fake.clap".into(),
+                plugin_id: "com.slimphonic.fake".to_string(),
+            },
+            controls,
+            processor,
+            None,
+        );
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let bus = app.add_track(crate::InstrumentKind::Bus);
+        app.tracks[bus]
+            .track
+            .effects
+            .edit(|chain| chain.push(slot.clone()));
+        slot.show_editor.store(true, Ordering::Relaxed);
+        (app, state, slot)
+    }
+
+    /// One frame of the app's effect windows at `time`, with `events`.
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut SlimphonicApp,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            let _ = app.draw_effect_windows(ctx);
+        })
+    }
+
+    fn text_rect(out: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
+        let mut found = None;
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == text {
+                        found = Some(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                    }
+                }
+            });
+        }
+        found
+    }
+
+    /// Presses and releases at `pos`, a frame each; the output after both.
+    fn click(
+        ctx: &egui::Context,
+        app: &mut SlimphonicApp,
+        time: f64,
+        pos: egui::Pos2,
+    ) -> egui::FullOutput {
+        let mut out = None;
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ];
+            out = Some(frame(ctx, app, time, events));
+        }
+        out.unwrap()
+    }
+
+    #[test]
+    fn auto_is_the_display_scale_and_a_choice_replaces_it() {
+        assert_eq!(native_gui_scale(None, 1.5), 1.5);
+        assert_eq!(native_gui_scale(None, 1.0), 1.0);
+        assert_eq!(native_gui_scale(Some(100), 1.5), 1.0);
+        assert_eq!(native_gui_scale(Some(125), 1.5), 1.25);
+        assert_eq!(native_gui_scale(Some(150), 1.0), 1.5);
+    }
+
+    /// The scale a wrapper creates the GUI at reaches the plugin's `set_scale`:
+    /// the choice when there is one, the display scale for Auto.
+    #[test]
+    fn the_chosen_scale_reaches_clap_set_scale_and_auto_passes_the_display_scale() {
+        for (choice, expected) in [(Some(125), 1.25), (None, 1.5)] {
+            let (_app, state, slot) = app_with_fake_gui();
+            let access = NativeGuiAccess(&*slot);
+            assert!(access.gui_supported());
+            assert_eq!(
+                access.gui_create(native_gui_scale(choice, 1.5), None),
+                Some((400, 300))
+            );
+            assert_eq!(*state.gui_scales.lock_ignore_poison(), [expected]);
+        }
+    }
+
+    /// The whole effect window: the pill shows on the Native tab only; picking
+    /// 125 % saves it under the plugin's key in the settings file (never in the
+    /// project), destroys the GUI and starts the recreate cooldown, and once
+    /// that is over the GUI is created again at 1.25. The frames on the Native
+    /// tab all run inside a cooldown, so no X11 window is ever made.
+    #[test]
+    fn picking_a_scale_saves_it_for_the_plugin_and_creates_the_gui_again_at_it() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let ppp = f64::from(ctx.pixels_per_point());
+            let (mut app, state, slot) = app_with_fake_gui();
+            *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
+            let out = frame(&ctx, &mut app, 1.0, vec![]);
+            assert_eq!(text_rect(&out, "Auto"), None, "no pill on the Generic tab");
+            assert_eq!(*state.gui_scales.lock_ignore_poison(), [ppp], "Auto");
+
+            *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Native);
+            app.any_gui_destroyed_at = Some(2.0);
+            frame(&ctx, &mut app, 2.0, vec![]);
+            let out = frame(&ctx, &mut app, 2.0, vec![]);
+            let pill = text_rect(&out, "Auto").expect("the pill on the Native tab");
+            click(&ctx, &mut app, 2.0, pill.center());
+            // The popup shows from the frame after the click.
+            let out = frame(&ctx, &mut app, 2.0, vec![]);
+            let item = text_rect(&out, "125 %").expect("the picker is open");
+            state.take_gui_calls();
+            click(&ctx, &mut app, 2.1, item.center());
+            assert_eq!(state.take_gui_calls(), ["destroy"]);
+            assert_eq!(app.any_gui_destroyed_at, Some(2.1), "the cooldown starts");
+            let key = crate::plugin_key::PluginKey::parse(FAKE_KEY).unwrap();
+            assert_eq!(app.web_catalog.prefs.gui_scale(&key), Some(125));
+            assert_eq!(
+                crate::settings::load_plugin_prefs().gui_scales,
+                [(FAKE_KEY.to_string(), 125)].into()
+            );
+            let out = frame(&ctx, &mut app, 2.2, vec![]);
+            assert!(
+                text_rect(&out, "125 %").is_some(),
+                "the pill shows the choice"
+            );
+            assert_eq!(
+                state.take_gui_calls(),
+                Vec::<String>::new(),
+                "not within the cooldown"
+            );
+
+            *slot.wrapper_tab.lock_ignore_poison() = Some(crate::WrapperTab::Generic);
+            frame(&ctx, &mut app, 2.7, vec![]);
+            assert_eq!(state.take_gui_calls(), ["create embedded", "scale"]);
+            assert_eq!(state.gui_scales.lock_ignore_poison().last(), Some(&1.25));
+
+            let dir = tempfile_dir();
+            app.save_project_as(dir.clone()).unwrap();
+            let project = std::fs::read_to_string(dir.join("project.json")).unwrap();
+            assert!(
+                !project.contains("gui_scale"),
+                "an app setting, not the project's"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+
+    fn tempfile_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "slimphonic-gui-scale-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The effect wrapper's bar with a native GUI shown, `width` wide: the tabs,
+    /// the scale pill, and the Mix knob flush right, as `draw_effect_editor_window`
+    /// lays them out. Returns the pill's and the knob's rects.
+    fn native_bar(width: f32) -> (egui::Rect, egui::Rect) {
+        let slot = probe_effect_slot(
+            "Fx",
+            probe_controls_from([("Drive", 0.0, 1.0, 0.5), ("Mix", 0.0, 1.0, 0.5)]),
+        );
+        let ctx = crate::fonts::context();
+        let mut rects = None;
+        for _ in 0..2 {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 300.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    wrapper_bar_panel(ctx, "bar").show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            wrapper_tab_strip(
+                                ui,
+                                Some("Native"),
+                                crate::WrapperTab::Native,
+                                egui::Color32::RED,
+                            );
+                            ui.add_space(WRAPPER_BAR_GAP);
+                            let pill = gui_scale_pill(ui, 1u64, true, Some(125)).unwrap();
+                            let knob = ui
+                                .with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| draw_header_knob(ui, &slot, Some(egui::Color32::RED)),
+                                )
+                                .inner
+                                .expect("the Mix knob");
+                            rects = Some((pill.rect, knob));
+                        });
+                    });
+                },
+            );
+        }
+        rects.unwrap()
+    }
+
+    /// The narrowest wrapper a native GUI gets in practice, a 480 px wide one
+    /// at 1.5 plus the panel margins: the pill and the knob stay apart, both
+    /// inside the bar's height.
+    #[test]
+    fn the_scale_pill_and_the_mix_knob_do_not_overlap_in_a_narrow_wrapper() {
+        let width = wrapper_size_for_native((480, 320), 1.5).x;
+        let (pill, knob) = native_bar(width);
+        assert!(pill.right() + 4.0 <= knob.left(), "{pill:?} {knob:?}");
+        assert!(knob.right() <= width, "{knob:?} in {width}");
+        assert!(pill.height() <= TAB_STRIP_HEIGHT, "{pill:?}");
+        assert!(
+            pill.width() >= text_width_in_pill("125 %"),
+            "measured: {pill:?}"
+        );
+    }
+
+    fn text_width_in_pill(text: &str) -> f32 {
+        let ctx = crate::fonts::context();
+        let mut w = 0.0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                w = super::super::widgets::text_width_in_font(
+                    ui,
+                    text,
+                    &egui::FontId::proportional(crate::UI_FONT_SIZE),
+                );
+            });
+        });
+        w
+    }
+
+    #[test]
+    fn no_pill_without_a_native_gui_shown() {
+        let ctx = crate::fonts::context();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                assert!(gui_scale_pill(ui, 1u64, false, None).is_none());
+            });
+        });
     }
 }
