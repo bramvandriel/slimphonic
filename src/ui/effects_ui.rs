@@ -5970,7 +5970,7 @@ mod many_params_tests {
 mod mini_curve_slot_tests {
     use super::*;
     use crate::clap_host::fake_plugin::{fake_effect, FakeState};
-    use crate::ui::widgets::{MINI_CURVE_STRIP_HEIGHT, STRIPS_DRAWN};
+    use crate::ui::widgets::{MINI_CURVE_STRIP_HEIGHT, SEPARATOR_LINES, STRIPS_DRAWN};
 
     /// An effect slot hosting the fake plugin, with `curves` mini curves
     /// (`None`: no `clap.mini-curve-display` at all).
@@ -6040,6 +6040,7 @@ mod mini_curve_slot_tests {
         strips();
         let plain_height = draw(&ctx, &plain);
         assert!(strips().is_empty(), "no curve, no strip");
+        SEPARATOR_LINES.with(|lines| lines.borrow_mut().clear());
         let curve_height = draw(&ctx, &with_curve);
         assert_eq!(curve_height, plain_height, "same outer height");
 
@@ -6048,6 +6049,12 @@ mod mini_curve_slot_tests {
         let (id, strip) = drawn[0];
         assert_eq!(id, curve_slot.id);
         assert_eq!(strip.height(), MINI_CURVE_STRIP_HEIGHT);
+        let line_y = SEPARATOR_LINES.with(|lines| lines.borrow().last().copied());
+        let gap = line_y.expect("a separator under the strip") - strip.bottom();
+        assert!(
+            (gap - 2.0).abs() < 0.01,
+            "the separator sits 2 px under the curve, got {gap}"
+        );
         assert!(
             (strip.width() - EFFECT_SLOT_WIDTH).abs() < 1.0,
             "full slot width: {}",

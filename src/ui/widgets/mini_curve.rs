@@ -18,6 +18,13 @@ use clap_abi::{
 /// the slot's knobs keep most of the box (Bram asked for 20 % over 24).
 pub(crate) const MINI_CURVE_STRIP_HEIGHT: f32 = 29.0;
 
+/// Room left above a full-scale value, as a share of the strip's height,
+/// so a curve at the top keeps its line visible instead of clipping
+/// against the strip's edge (the axis runs 0 % to 105 %).
+const TOP_HEADROOM: f32 = 0.05;
+/// The gap between the strip and the separator under it.
+const SEPARATOR_GAP: f32 = 2.0;
+
 /// The values `u16` maps onto the strip: 1 at the bottom, 65534 at the
 /// top; 0 and 65535 aren't drawn.
 const LOWEST: u16 = 1;
@@ -41,11 +48,22 @@ pub(crate) fn effect_slot_curve_strip(
         return 0.0;
     }
     let top = ui.cursor().top();
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), MINI_CURVE_STRIP_HEIGHT),
-        egui::Sense::hover(),
-    );
-    ui.separator();
+    let rect = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), MINI_CURVE_STRIP_HEIGHT),
+                egui::Sense::hover(),
+            );
+            // The line sits in the middle of its spacing.
+            let separator = ui.add(egui::Separator::default().spacing(2.0 * SEPARATOR_GAP));
+            #[cfg(test)]
+            SEPARATOR_LINES.with(|lines| lines.borrow_mut().push(separator.rect.center().y));
+            #[cfg(not(test))]
+            let _ = separator;
+            rect
+        })
+        .inner;
     #[cfg(test)]
     STRIPS_DRAWN.with(|strips| strips.borrow_mut().push((slot.id, rect)));
     let used = ui.cursor().top() - top;
@@ -93,6 +111,9 @@ thread_local! {
     /// Every strip this thread allocated, as (slot id, rect).
     pub(crate) static STRIPS_DRAWN: std::cell::RefCell<Vec<(u64, egui::Rect)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The y of every separator line drawn under a strip.
+    pub(crate) static SEPARATOR_LINES: std::cell::RefCell<Vec<f32>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// A faint line where the kind's natural zero sits (0 dB on a gain
@@ -110,7 +131,7 @@ fn paint_reference_line(
         return;
     }
     let t = ((0.0 - hints.y_min) / (hints.y_max - hints.y_min)) as f32;
-    let y = rect.bottom() - t * rect.height();
+    let y = value_y(rect, t);
     painter.hline(
         rect.x_range(),
         y,
@@ -175,6 +196,12 @@ pub(crate) fn filled_curve_shapes(
     ]
 }
 
+/// The y of a value `t` (0 at the bottom, 1 at full scale) in `rect`, with
+/// [`TOP_HEADROOM`] above full scale.
+fn value_y(rect: egui::Rect, t: f32) -> f32 {
+    rect.bottom() - t * rect.height() / (1.0 + TOP_HEADROOM)
+}
+
 /// `values` as screen polylines across `rect`, one point per value at its
 /// pixel's centre, broken wherever a value is 0 or 65535 (not drawn); a
 /// run of a single point is dropped (nothing to join).
@@ -192,7 +219,7 @@ pub(crate) fn curve_polylines(rect: egui::Rect, values: &[u16]) -> Vec<Vec<egui:
         }
         let x = rect.left() + (i as f32 + 0.5) / count * rect.width();
         let t = f32::from(value - LOWEST) / f32::from(HIGHEST - LOWEST);
-        line.push(egui::pos2(x, rect.bottom() - t * rect.height()));
+        line.push(egui::pos2(x, value_y(rect, t)));
     }
     if line.len() > 1 {
         lines.push(line);
@@ -234,7 +261,8 @@ mod tests {
         assert!(filled_curve_shapes(&points[..1], 20.0, color).is_empty());
     }
 
-    /// 0 and 65535 break the line; 1 is the bottom edge, 65534 the top.
+    /// 0 and 65535 break the line; 1 is the bottom edge, 65534 full scale,
+    /// which sits [`TOP_HEADROOM`] below the top so its line isn't clipped.
     #[test]
     fn undrawn_values_break_the_polyline() {
         let rect = egui::Rect::from_min_size(egui::pos2(10.0, 0.0), egui::vec2(6.0, 24.0));
@@ -243,7 +271,18 @@ mod tests {
         let lines = curve_polylines(rect, &[1, 65534, 0, 300, 400, 500]);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0][0], egui::pos2(10.5, 24.0), "1 sits on the bottom");
-        assert_eq!(lines[0][1], egui::pos2(11.5, 0.0), "65534 on the top");
+        let full_scale = lines[0][1];
+        assert_eq!(full_scale.x, 11.5);
+        let expected = 24.0 - 24.0 / 1.05;
+        assert!(
+            (full_scale.y - expected).abs() < 1e-4,
+            "65534 sits {expected} below the top, got {}",
+            full_scale.y
+        );
+        assert!(
+            full_scale.y > 1.0,
+            "a full-scale line keeps a point of room"
+        );
         assert_eq!(lines[1].len(), 3, "the run after the gap");
         assert!(curve_polylines(rect, &[0, 0, 65535]).is_empty());
         assert!(

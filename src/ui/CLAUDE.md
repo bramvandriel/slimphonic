@@ -285,8 +285,9 @@ conversation, not ad hoc descriptions like "the left panel":
   whichever applies. A middle-drag pans the row; it reads the scroll area's
   real persisted id (StyleGuideAndTips section 20). A slot whose plugin
   offers a `clap.mini-curve-display/3` curve gets a full-width strip
-  (`MINI_CURVE_STRIP_HEIGHT`, 29 pt) and a separator between its header
-  and its knobs (`widgets::effect_slot_curve_strip`, the one call in
+  (`MINI_CURVE_STRIP_HEIGHT`, 29 pt; its axis runs to 105 %, so a
+  full-scale curve isn't clipped) and a separator 2 px under it, above
+  the knobs (`widgets::effect_slot_curve_strip`, the one call in
   `draw_effect_chain_ui`); the slot keeps its fixed height, the knob list
   gives up the room. Without a curve the slot is unchanged. The curve
   is drawn like the Master chart's loudness history, one shared drawer
