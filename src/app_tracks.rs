@@ -907,6 +907,10 @@ impl SlimphonicApp {
             ));
         }
         slot.set_bypassed(data.bypassed);
+        // No source until the project load links one: saved params or a
+        // state could say otherwise, leaving a plugin that follows the
+        // choice (the Compressor) detecting a silent sidechain.
+        slot.set_sidechain_source(None);
         Some(slot)
     }
 

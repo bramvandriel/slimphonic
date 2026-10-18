@@ -1792,6 +1792,81 @@ mod save_as_tests {
         });
     }
 
+    /// A Compressor whose saved params say "Sidechain" on (an older build's
+    /// visible switch, loaded by name when the state is refused or missing)
+    /// but which has no sidechain source opens with its hidden Sidechain
+    /// param off: on, it would detect the silent sidechain and never compress.
+    #[test]
+    fn a_compressor_without_a_source_opens_with_its_sidechain_param_off() {
+        crate::settings::with_temp_config_home(|| {
+            let on_fake = || {
+                let (backend, _driver) =
+                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+                let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+                SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+            };
+            let mut app = on_fake();
+            let idx = app.add_track(InstrumentKind::Bus);
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins/slimphonic_compressor/compressor.clap");
+            let info = crate::clap_host::plugins_in_file(&path)
+                .expect("the bundled compressor scans")
+                .remove(0);
+            let handle = app.tracks[idx].track.clone();
+            app.add_effect_to_chain(
+                &handle.effects,
+                &crate::AnyPluginInfo::from_arc(Arc::new(info)),
+            );
+
+            let dir = empty_dir("compressor_sidechain_param");
+            app.save_project_as(dir.clone()).expect("save as");
+            // As an older Compressor's project reads: its state refused
+            // (here: gone), its params saying Sidechain on.
+            let file = dir.join("project.json");
+            let mut json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            fn edit(v: &mut serde_json::Value, edited: &mut usize) {
+                if let Some(plugin) = v.get_mut("plugin").filter(|p| p.get("params").is_some()) {
+                    plugin["state_path"] = serde_json::Value::Null;
+                    let params = plugin["params"].as_array_mut().unwrap();
+                    for p in params.iter_mut() {
+                        if p[0] == "Sidechain" {
+                            p[1] = serde_json::json!(1.0);
+                            *edited += 1;
+                        }
+                    }
+                }
+                match v {
+                    serde_json::Value::Object(map) => {
+                        map.values_mut().for_each(|c| edit(c, edited))
+                    }
+                    serde_json::Value::Array(items) => {
+                        items.iter_mut().for_each(|c| edit(c, edited))
+                    }
+                    _ => {}
+                }
+            }
+            let mut edited = 0;
+            edit(&mut json, &mut edited);
+            assert_eq!(edited, 1, "the Compressor's saved Sidechain param");
+            std::fs::write(&file, serde_json::to_string(&json).unwrap()).unwrap();
+
+            let mut reopened = on_fake();
+            reopened.open_project(dir.clone()).expect("open");
+            let slot = reopened.tracks[idx].track.effects.snapshot()[0].clone();
+            let control = crate::effects::find_control(
+                &slot.controls,
+                crate::effects::SIDECHAIN_FOLLOWS_SOURCE_PARAM,
+            )
+            .expect("the Compressor's hidden Sidechain param");
+            assert_eq!(slot.sidechain_source(), None);
+            assert_eq!(control.value.get(), 0.0, "no source, so no sidechain");
+            reopened.graceful_shutdown_plugins();
+            app.graceful_shutdown_plugins();
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
     /// A MIDI clip's loop travels in the clip's own .mid, as loopStart/
     /// loopEnd markers.
     /// The loop range survives a save and an open, and the opened project
