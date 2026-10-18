@@ -941,6 +941,14 @@ Letters are chronological. **Done** (`plans/done/`):
   sparse drums the follow window (0.2 s, 3 s of measured signal, about
   7 s of wall time there) tracks each hit's reduction, up to 3 dB from a
   settled run for those seconds (`makeup_step_numbers`).
+  The overlay shows amplitude (`WaveformOverlay::amplitude`, the
+  Compressor's only): per pixel column the peak level in dBFS of the same
+  latency-aligned tap, input filled from the bottom in the dim colour,
+  output a 1.5 px grey line over it (a filled output would hide the input
+  wherever the makeup lifts it above), and the gain in the accent, all on
+  one axis from 0 dB(FS) at the top to -48 dB at the bottom (the gain's
+  floor moved from -24), so input minus output reads as the gain line's
+  depth; silence draws at the bottom edge.
 - **20261017. Export** (`plans/20261017.Export.md`) — Bram's ask: File >
   Export. Decided (Bram, all recommended answers): one renderer, the live
   engine on an offline stream, at the project rate; several formats from

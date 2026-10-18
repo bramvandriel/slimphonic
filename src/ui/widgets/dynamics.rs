@@ -276,6 +276,10 @@ pub(crate) struct WaveformOverlay {
     /// the accent, 0 dB at the top edge down to this many dB (negative)
     /// at the bottom.
     pub(crate) gain_floor_db: Option<f32>,
+    /// Draw input and output as their peak level per column (dBFS) on
+    /// the gain's dB axis (0 dBFS at the top, `gain_floor_db` at the
+    /// bottom), not as waveforms, so input minus output reads as gain.
+    pub(crate) amplitude: bool,
 }
 
 impl WaveformOverlay {
@@ -284,7 +288,17 @@ impl WaveformOverlay {
         window_samples: DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
         align_to_latency: false,
         gain_floor_db: None,
+        amplitude: false,
     };
+}
+
+/// The amplitude overlay's floor when the overlay names none.
+const AMPLITUDE_FLOOR_DB: f32 = -48.0;
+
+/// A column's peak level (dBFS) from its min/max; silence is `-inf`,
+/// which [`gain_line_y`] puts at the bottom edge.
+fn column_level_db((lo, hi): (f32, f32)) -> f32 {
+    20.0 * (-lo).max(hi).log10()
 }
 
 /// The overlay's input and output columns (min/max per bucket) and, when
@@ -328,9 +342,9 @@ pub(crate) struct OverlayColumns {
     pub(crate) gain: Option<Vec<f32>>,
 }
 
-/// The dim-original + grey-processed waveform overlay for a dynamics
-/// panel, from `slot`'s tap's most recent pre/post audio, read as
-/// `overlay` says.
+/// The dim-original + grey-processed overlay for a dynamics panel, as
+/// waveforms or (`overlay.amplitude`) levels, from `slot`'s tap's most
+/// recent pre/post audio, read as `overlay` says.
 pub(crate) fn dynamics_waveform_overlay_ui(
     ui: &mut egui::Ui,
     height: f32,
@@ -375,22 +389,27 @@ pub(crate) fn dynamics_waveform_overlay_ui(
             trace.as_ref(),
         )
     };
-    waveform_peaks_ui(
-        ui,
-        rect,
-        &pre_peaks,
-        name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2),
-    );
-    waveform_peaks_ui(
-        ui,
-        rect,
-        &post_peaks,
-        // Plain grey, not the plugin's own accent -- same fix as
-        // Sampler's/Recorder's own waveform. Shared by every caller of
-        // this function (Gate/Compressor/Limiter/Wummsgeber/Saturation),
-        // so fixing it here fixes all five at once.
-        ui.visuals().widgets.noninteractive.fg_stroke.color,
-    );
+    let input_color = name_color::lighten_toward_white(ui.visuals().panel_fill, 0.2);
+    // Plain grey, not the plugin's own accent -- same fix as
+    // Sampler's/Recorder's own waveform. Shared by every caller of this
+    // function (Gate/Compressor/Limiter/Wummsgeber/Saturation), so fixing
+    // it here fixes all five at once.
+    let output_color = ui.visuals().widgets.noninteractive.fg_stroke.color;
+    if overlay.amplitude {
+        let floor_db = overlay.gain_floor_db.unwrap_or(AMPLITUDE_FLOOR_DB);
+        amplitude_ui(
+            ui,
+            rect,
+            &pre_peaks,
+            &post_peaks,
+            floor_db,
+            input_color,
+            output_color,
+        );
+    } else {
+        waveform_peaks_ui(ui, rect, &pre_peaks, input_color);
+        waveform_peaks_ui(ui, rect, &post_peaks, output_color);
+    }
     if let (Some(line), Some(floor_db)) = (gain, overlay.gain_floor_db) {
         let points: Vec<egui::Pos2> = scope_step_points(&line)
             .into_iter()
@@ -408,9 +427,57 @@ pub(crate) fn dynamics_waveform_overlay_ui(
     }
 }
 
+/// The amplitude overlay: the input's level per column filled from the
+/// bottom, the output's as a line over it. A filled output would hide the
+/// input wherever the makeup lifts the output above it; a line over the
+/// fill keeps both readable, the gap between them the gain.
+fn amplitude_ui(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    pre: &[(f32, f32)],
+    post: &[(f32, f32)],
+    floor_db: f32,
+    input_color: egui::Color32,
+    output_color: egui::Color32,
+) {
+    let bottom = gain_line_y(rect, floor_db, floor_db);
+    let column = |i: usize, n: usize| {
+        (
+            rect.left() + i as f32 * rect.width() / n as f32,
+            rect.left() + (i + 1) as f32 * rect.width() / n as f32,
+        )
+    };
+    for (i, &peak) in pre.iter().enumerate() {
+        let y = gain_line_y(rect, column_level_db(peak), floor_db);
+        if y < bottom {
+            let (x0, x1) = column(i, pre.len());
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(egui::pos2(x0, y), egui::pos2(x1, bottom)),
+                0.0,
+                input_color,
+            );
+        }
+    }
+    let points: Vec<egui::Pos2> = post
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &peak)| {
+            let y = gain_line_y(rect, column_level_db(peak), floor_db);
+            let (x0, x1) = column(i, post.len());
+            [egui::pos2(x0, y), egui::pos2(x1, y)]
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.5_f32, output_color),
+    ));
+}
+
 /// Where the overlay's gain line sits for `db` of gain: the top edge at
-/// 0 dB, the bottom at `floor_db`, clamped inside the strip.
+/// 0 dB, the bottom at `floor_db`, clamped inside the strip. The
+/// amplitude overlay puts levels (dBFS) on the same axis.
 pub(crate) fn gain_line_y(rect: egui::Rect, db: f32, floor_db: f32) -> f32 {
+    // A silent column's `-inf` divides to `+inf`: the bottom edge.
     let t = (db / floor_db).clamp(0.0, 1.0);
     rect.top() + 1.0 + t * (rect.height() - 2.0)
 }
@@ -1167,6 +1234,7 @@ mod overlay_tests {
             window_samples: 8192,
             align_to_latency: true,
             gain_floor_db: Some(-24.0),
+            amplitude: false,
         };
         let height = 120.0;
         let ctx = crate::fonts::context();
@@ -1205,7 +1273,179 @@ mod overlay_tests {
             window_samples: 8192,
             align_to_latency: false,
             gain_floor_db: None,
+            amplitude: false,
         };
         assert_eq!(WaveformOverlay::PLAIN, plain);
+    }
+
+    /// The Compressor's overlay, on a tapped slot: amplitude on a 0..-48 dB
+    /// axis shared with the gain.
+    const AMPLITUDE: WaveformOverlay = WaveformOverlay {
+        window_samples: 8192,
+        align_to_latency: true,
+        gain_floor_db: Some(-48.0),
+        amplitude: true,
+    };
+
+    /// What the overlay drew: its frame, the input's filled columns (top
+    /// edge y per column), the output line's points and the gain line's.
+    struct Drawn {
+        frame: egui::Rect,
+        input_tops: Vec<f32>,
+        output: Vec<egui::Pos2>,
+        gain: Vec<egui::Pos2>,
+    }
+
+    /// A 1 kHz sine at `input_db` dBFS into a tapped slot, `gain_db` out
+    /// of it (and in its gain trace), drawn by `overlay` 300 px wide.
+    fn draw_sine(
+        overlay: WaveformOverlay,
+        input_db: f32,
+        gain_db: f32,
+    ) -> (Drawn, Vec<egui::Shape>) {
+        let tap = effects::SpectrumTap::new();
+        let slot = effects::EffectSlot::new(
+            "Compressor".to_string(),
+            crate::plugin_source::PluginSource::Ladspa {
+                path: std::path::PathBuf::new(),
+                index: 0,
+            },
+            Vec::new(),
+            Box::new(effects::NoopEffect),
+            Some(tap.clone()),
+        );
+        let amp = 10f32.powf(input_db / 20.0);
+        let out_amp = amp * 10f32.powf(gain_db / 20.0);
+        let mut phase = 0usize;
+        for _ in 0..40 {
+            let (mut pre, mut post) = (Vec::new(), Vec::new());
+            for _ in 0..256 {
+                let s = (std::f32::consts::TAU * 1000.0 * phase as f32 / 48_000.0).sin();
+                phase += 1;
+                pre.extend([amp * s; 2]);
+                post.extend([out_amp * s; 2]);
+            }
+            tap.capture_pre(&pre, 2);
+            tap.push_post(&post, 2);
+            slot.readouts.push_gain(tap.frames_pushed(), gain_db);
+            // Drained as the GUI would, so the transfer ring never fills.
+            tap.read_since(0, 0);
+        }
+        let ctx = crate::fonts::context();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(316.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                dynamics_waveform_overlay_ui(ui, 120.0, &slot, &tap, overlay);
+            });
+        });
+        let visuals = ctx.style().visuals.clone();
+        let input_color = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
+        let output_color = visuals.widgets.noninteractive.fg_stroke.color;
+        let accent = visuals.selection.bg_fill;
+        let mut drawn = Drawn {
+            frame: egui::Rect::NOTHING,
+            input_tops: Vec::new(),
+            output: Vec::new(),
+            gain: Vec::new(),
+        };
+        let shapes: Vec<egui::Shape> = out.shapes.into_iter().map(|c| c.shape).collect();
+        for shape in &shapes {
+            match shape {
+                egui::Shape::Rect(r) if r.rect.height() == 120.0 => drawn.frame = r.rect,
+                egui::Shape::Rect(r) if r.fill == input_color => {
+                    drawn.input_tops.push(r.rect.top())
+                }
+                egui::Shape::Path(p)
+                    if p.stroke.color == egui::epaint::ColorMode::Solid(output_color) =>
+                {
+                    drawn.output = p.points.clone()
+                }
+                egui::Shape::Path(p)
+                    if p.stroke.color == egui::epaint::ColorMode::Solid(accent) =>
+                {
+                    drawn.gain = p.points.clone()
+                }
+                _ => {}
+            }
+        }
+        (drawn, shapes)
+    }
+
+    /// The newest half of a line's points (the history fills the right).
+    fn right_half(points: &[egui::Pos2], frame: egui::Rect) -> Vec<f32> {
+        points
+            .iter()
+            .filter(|p| p.x > frame.center().x)
+            .map(|p| p.y)
+            .collect()
+    }
+
+    #[test]
+    fn a_steady_minus_12_dbfs_sine_draws_both_levels_at_the_minus_12_db_height() {
+        let (d, _) = draw_sine(AMPLITUDE, -12.0, 0.0);
+        let want = gain_line_y(d.frame, -12.0, -48.0);
+        let output = right_half(&d.output, d.frame);
+        assert!(!output.is_empty());
+        assert!(
+            output.iter().all(|y| (y - want).abs() < 0.5),
+            "{output:?} vs {want}"
+        );
+        let n = d.input_tops.len();
+        assert!(n > 100, "{n} input columns");
+        let newest = &d.input_tops[n / 2..];
+        assert!(
+            newest.iter().all(|y| (y - want).abs() < 0.5),
+            "{newest:?} vs {want}"
+        );
+    }
+
+    /// At 1:1 (Amount 0) the output line runs along the input's top edge,
+    /// column for column.
+    #[test]
+    fn at_1_to_1_the_input_and_output_levels_coincide() {
+        let (d, _) = draw_sine(AMPLITUDE, -20.0, 0.0);
+        let n = d.input_tops.len();
+        let output: Vec<f32> = d.output.iter().step_by(2).map(|p| p.y).collect();
+        assert_eq!(output.len(), 300);
+        // Columns with history: those the input filled, the rightmost.
+        for (top, out) in d.input_tops.iter().zip(&output[300 - n..]) {
+            assert!((top - out).abs() < 1e-3, "{top} vs {out}");
+        }
+    }
+
+    /// A 12 dB reduction: the gain line sits as far below the top as the
+    /// output sits below the input, one dB axis for both.
+    #[test]
+    fn the_gain_line_sits_as_far_down_as_the_level_drops() {
+        let (d, _) = draw_sine(AMPLITUDE, -6.0, -12.0);
+        let input = *d.input_tops.last().unwrap();
+        let output = *right_half(&d.output, d.frame).last().unwrap();
+        let gain = *right_half(&d.gain, d.frame).last().unwrap();
+        let top = gain_line_y(d.frame, 0.0, -48.0);
+        assert!(
+            ((gain - top) - (output - input)).abs() < 0.5,
+            "{gain} {output} {input}"
+        );
+        assert!((gain - gain_line_y(d.frame, -12.0, -48.0)).abs() < 0.01);
+    }
+
+    /// The Gate's overlay still draws waveforms: bars that cross the
+    /// middle, no level line and no gain.
+    #[test]
+    fn the_gates_overlay_still_draws_waveforms() {
+        let (d, shapes) = draw_sine(WaveformOverlay::PLAIN, -12.0, 0.0);
+        assert!(d.gain.is_empty() && d.output.is_empty());
+        let mid = d.frame.center().y;
+        let bars = shapes
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::Rect(r) if r.rect.top() < mid && r.rect.bottom() > mid && r.rect.height() < 120.0))
+            .count();
+        assert!(bars >= 600, "{bars} bars: input and output, one per column");
     }
 }

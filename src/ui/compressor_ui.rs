@@ -43,14 +43,16 @@ const METER_MAX_DB: f32 = 30.0;
 /// The Knee the graph draws when the plugin lacks the param.
 const DEFAULT_KNEE_DB: f32 = 12.0;
 
-/// The waveform overlay: six times the Gate's window (it scrolls a
-/// sixth as fast), the input delayed by the plugin's 10 ms lookahead so
-/// the two traces sit on top of each other, and the gain from 0 dB at
-/// the top to -24 dB at the bottom.
+/// The overlay: six times the Gate's window (it scrolls a sixth as
+/// fast), input and output as peak levels, the input delayed by the
+/// plugin's 10 ms lookahead so the two sit on top of each other at 1:1,
+/// and the gain on the same axis: 0 dB(FS) at the top to -48 dB at the
+/// bottom, so a 12 dB reduction sits as far down as a 12 dB lower level.
 const OVERLAY: WaveformOverlay = WaveformOverlay {
     window_samples: 6 * DYNAMICS_WAVEFORM_WINDOW_SAMPLES,
     align_to_latency: true,
-    gain_floor_db: Some(-24.0),
+    gain_floor_db: Some(-48.0),
+    amplitude: true,
 };
 /// The latency the overlay lines its input up through: the 10 ms
 /// lookahead at the highest rate the app offers.
@@ -765,14 +767,16 @@ mod layout_tests {
         assert!(measured.x >= top_row);
     }
 
-    /// The overlay scrolls six times slower than the Gate's and lines
-    /// its input up with the output.
+    /// The overlay scrolls six times slower than the Gate's, lines its
+    /// input up with the output and draws levels and gain on one 0..-48 dB
+    /// axis.
     #[test]
     fn the_overlay_scrolls_six_times_slower_than_the_gates() {
         let slower = WaveformOverlay {
             window_samples: 6 * WaveformOverlay::PLAIN.window_samples,
             align_to_latency: true,
-            gain_floor_db: Some(-24.0),
+            gain_floor_db: Some(-48.0),
+            amplitude: true,
         };
         assert_eq!(OVERLAY, slower);
     }
