@@ -1269,4 +1269,91 @@ pub(super) mod drop_below_tracks_tests {
         assert!(app.app_redo_stack.is_empty());
         assert!(app.status_message.is_some());
     }
+
+    /// The Ctrl+drag press (`clip_instance_copy` then
+    /// `finish_duplicate_clip_instance`) followed by `drop`: returns the
+    /// copy's id.
+    fn press_ctrl_drag(app: &mut SlimphonicApp, source: usize, kind: ClipKind, id: u64) -> u64 {
+        let copy_id = match kind {
+            ClipKind::Midi => app.next_midi_instance_id,
+            ClipKind::Sample => app.next_sample_instance_id,
+            ClipKind::Automation => app.next_automation_instance_id,
+        };
+        let copy = app.tracks[source].clip_instance_copy(kind, id).unwrap();
+        app.finish_duplicate_clip_instance(source, copy_id, copy);
+        copy_id
+    }
+
+    fn instance_payload(source: usize, kind: ClipKind, id: u64) -> DragPayload {
+        DragPayload::Instance {
+            kind,
+            source_track_idx: source,
+            instance_id: id,
+            grab_offset_beats: 0.0,
+        }
+    }
+
+    /// A clip of `kind`, trimmed and pinned (`placed_clip`), with a second
+    /// track of its kind to drop on.
+    fn trimmed_with_second_track(kind: ClipKind) -> (SlimphonicApp, usize, u64, Placement, usize) {
+        let mut app = app();
+        let (source, id) = placed_clip(&mut app, kind, "ctrl_drag_exact");
+        let original = placement_of(&app, source, kind, id).unwrap();
+        assert_eq!(original.trim_start, 0.5);
+        let other = match kind {
+            ClipKind::Midi => app.add_empty_instrument_track(),
+            ClipKind::Sample => app.add_track(InstrumentKind::Sample),
+            ClipKind::Automation => app.add_automation_track(),
+        };
+        (app, source, id, original, other)
+    }
+
+    fn assert_exact_copy(
+        app: &SlimphonicApp,
+        kind: ClipKind,
+        (source, id, original): (usize, u64, Placement),
+        (target, copy_id, start): (usize, u64, f32),
+    ) {
+        assert_eq!(
+            placement_of(app, source, kind, id),
+            Some(original),
+            "{kind:?}"
+        );
+        let copy = placement_of(app, target, kind, copy_id).expect("the copy");
+        assert_eq!(copy.start_beat, start, "{kind:?}");
+        assert_eq!(copy.trim_start, original.trim_start, "{kind:?}");
+        assert_eq!(copy.length, original.length, "{kind:?}");
+    }
+
+    #[test]
+    fn ctrl_drag_copy_keeps_trim_and_pinned_length_on_the_same_track() {
+        for kind in [ClipKind::Midi, ClipKind::Sample, ClipKind::Automation] {
+            let (mut app, source, id, original, _) = trimmed_with_second_track(kind);
+            let copy_id = press_ctrl_drag(&mut app, source, kind, id);
+            app.drop_on_track(source, instance_payload(source, kind, copy_id), 9.0, true);
+            assert_exact_copy(&app, kind, (source, id, original), (source, copy_id, 9.0));
+        }
+    }
+
+    #[test]
+    fn ctrl_drag_copy_keeps_trim_and_pinned_length_on_another_track() {
+        for kind in [ClipKind::Midi, ClipKind::Sample, ClipKind::Automation] {
+            let (mut app, source, id, original, other) = trimmed_with_second_track(kind);
+            let copy_id = press_ctrl_drag(&mut app, source, kind, id);
+            app.drop_on_track(other, instance_payload(source, kind, copy_id), 9.0, true);
+            assert_exact_copy(&app, kind, (source, id, original), (other, copy_id, 9.0));
+        }
+    }
+
+    #[test]
+    fn ctrl_drag_copy_keeps_trim_and_pinned_length_dropped_below_the_tracks() {
+        for (kind, _, drop) in KINDS {
+            let (mut app, source, id, original, _) = trimmed_with_second_track(kind);
+            let tracks = app.tracks.len();
+            let copy_id = press_ctrl_drag(&mut app, source, kind, id);
+            app.drop_below_tracks(drop, instance_payload(source, kind, copy_id), 9.0, true);
+            assert_eq!(app.tracks.len(), tracks + 1);
+            assert_exact_copy(&app, kind, (source, id, original), (tracks, copy_id, 9.0));
+        }
+    }
 }

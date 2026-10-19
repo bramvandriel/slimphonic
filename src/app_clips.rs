@@ -395,6 +395,47 @@ impl SlimphonicApp {
         true
     }
 
+    /// Ctrl+D in the Tracks pane: an exact copy of the selected placement
+    /// (trim and pinned length included) abutting the original's end on
+    /// the same track, selected, as one undo step. False if nothing is
+    /// selected.
+    pub(crate) fn duplicate_selected_clip(&mut self) -> bool {
+        let Some((idx, sel)) = self.selected_clip_instance() else {
+            return false;
+        };
+        let Some(mut copy) = self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id) else {
+            return false;
+        };
+        let beats_per_bar = self.bar_beats();
+        let (new_id, length) = match &mut copy {
+            ClipInstanceCopy::Midi(c) => (
+                self.next_midi_instance_id,
+                c.effective_length(&self.midi_library, beats_per_bar),
+            ),
+            ClipInstanceCopy::Sample(c) => (
+                self.next_sample_instance_id,
+                c.length_beats(&self.sample_library),
+            ),
+            ClipInstanceCopy::Automation(c) => (
+                self.next_automation_instance_id,
+                c.effective_length(&self.automation_library),
+            ),
+        };
+        match &mut copy {
+            ClipInstanceCopy::Midi(c) => c.placement.start_beat += length,
+            ClipInstanceCopy::Sample(c) => c.placement.start_beat += length,
+            ClipInstanceCopy::Automation(c) => c.placement.start_beat += length,
+        }
+        self.finish_duplicate_clip_instance(idx, new_id, copy);
+        // No drop follows: this is not a drag's copy.
+        self.duplicating_instance = None;
+        self.selected_clip_instance = Some(SelectedClipInstance {
+            instance_id: new_id,
+            ..sel
+        });
+        true
+    }
+
     pub(crate) fn remove_clip_instance(&mut self, track_idx: usize, kind: ClipKind, id: u64) {
         match kind {
             ClipKind::Midi => self.remove_midi_instance(track_idx, id),

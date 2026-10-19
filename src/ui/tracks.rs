@@ -2436,6 +2436,13 @@ impl SlimphonicApp {
             if delete_pressed && !ctx.wants_keyboard_input() && self.dragging.is_none() {
                 self.delete_selected_clip_instance();
             }
+            // Ctrl+D duplicates the selected placement right after itself
+            // (a piano roll's own Ctrl+D acts on its notes in its window).
+            let duplicate_pressed =
+                ctx.input(|i| i.focused && i.modifiers.command && i.key_pressed(egui::Key::D));
+            if duplicate_pressed && !ctx.wants_keyboard_input() && self.dragging.is_none() {
+                self.duplicate_selected_clip();
+            }
             let effective_snap = self.snap_enabled && !alt_held;
             let snap_grid = self.snap_grid();
 
@@ -4927,6 +4934,135 @@ mod central_panel_smoke_tests {
             Some(&renamed),
             "the rename field kept the keys"
         );
+        assert_eq!(placement_count(&app), before);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// One frame with Ctrl held and D pressed (egui reads `modifiers` from the
+    /// frame's input, not from the key event).
+    fn frame_ctrl_d(app: &mut SlimphonicApp, ctx: &egui::Context) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            modifiers: egui::Modifiers::COMMAND,
+            events: ctrl_d(),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.draw_central_panel(ctx);
+        });
+    }
+
+    fn ctrl_d() -> Vec<egui::Event> {
+        let event = |pressed| egui::Event::Key {
+            key: egui::Key::D,
+            physical_key: Some(egui::Key::D),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        vec![event(true), event(false)]
+    }
+
+    /// The first MIDI placement, trimmed and pinned like an edge-dragged
+    /// one, selected by a click on it.
+    fn select_trimmed_midi_placement(app: &mut SlimphonicApp, ctx: &egui::Context) {
+        app.tracks[0].midi_instances[0].placement = crate::clip_placement::Placement {
+            start_beat: 0.0,
+            trim_start: 0.5,
+            length: crate::clip_placement::PlacementLength::Pinned(2.0),
+        };
+        let centre = placement_centres(app, ctx)[0];
+        click(app, ctx, centre);
+        let (_, sel) = app.selected_clip_instance().expect("selected");
+        assert_eq!(sel.kind, ClipKind::Midi);
+    }
+
+    #[test]
+    fn ctrl_d_duplicates_the_selected_clip_right_after_it() {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        select_trimmed_midi_placement(&mut app, &ctx);
+        frame_ctrl_d(&mut app, &ctx);
+        let list = &app.tracks[0].midi_instances;
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].midi_id, list[0].midi_id);
+        assert_eq!(list[1].placement.start_beat, 2.0, "start plus length");
+        assert_eq!(list[1].placement.trim_start, 0.5);
+        assert_eq!(
+            list[1].placement.length,
+            crate::clip_placement::PlacementLength::Pinned(2.0)
+        );
+        assert_eq!(list[0].placement.start_beat, 0.0, "the original stays");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn ctrl_d_selects_the_copy_and_is_one_undo_step() {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        select_trimmed_midi_placement(&mut app, &ctx);
+        let undo_depth = app.app_undo_stack.len();
+        frame_ctrl_d(&mut app, &ctx);
+        assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        let (_, sel) = app.selected_clip_instance().expect("still selected");
+        assert_eq!(sel.instance_id, app.tracks[0].midi_instances[1].id);
+        app.undo();
+        assert_eq!(app.tracks[0].midi_instances.len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn ctrl_d_duplicates_sample_and_automation_placements_too() {
+        for kind in [ClipKind::Sample, ClipKind::Automation] {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let before = placement_count(&app);
+            let centres = placement_centres(&mut app, &ctx);
+            let selected = centres.iter().any(|&c| {
+                click(&mut app, &ctx, c);
+                app.selected_clip_instance()
+                    .is_some_and(|(_, s)| s.kind == kind)
+            });
+            assert!(selected, "{kind:?}");
+            frame_ctrl_d(&mut app, &ctx);
+            assert_eq!(placement_count(&app), before + 1, "{kind:?}");
+            let (idx, sel) = app.selected_clip_instance().unwrap();
+            let p = match kind {
+                ClipKind::Sample => {
+                    app.tracks[idx]
+                        .sample_instances
+                        .iter()
+                        .find(|c| c.id == sel.instance_id)
+                        .unwrap()
+                        .placement
+                }
+                _ => {
+                    app.tracks[idx]
+                        .automation_instances
+                        .iter()
+                        .find(|c| c.id == sel.instance_id)
+                        .unwrap()
+                        .placement
+                }
+            };
+            assert!(p.start_beat > 1.0, "{kind:?}: after the original");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn ctrl_d_ignored_in_a_text_field() {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        select_trimmed_midi_placement(&mut app, &ctx);
+        let renamed = app.tracks[0].id;
+        app.track_rename.start(renamed, app.tracks[0].name.clone());
+        frame(&mut app, &ctx, Vec::new());
+        let before = placement_count(&app);
+        frame_ctrl_d(&mut app, &ctx);
         assert_eq!(placement_count(&app), before);
         let _ = std::fs::remove_file(path);
     }
