@@ -125,6 +125,10 @@ impl KeyboardNotes {
         let mut targets = self.targets.lock_ignore_poison();
         let routed: Vec<_> = routing::route(&targets.routes, KEYBOARD_INDEX, 0).collect();
         let handles: Vec<_> = routed.iter().map(|(track, _)| track.clone()).collect();
+        crate::keys_trace!(
+            "KeyboardNotes::note_on {note} to {} track(s)",
+            handles.len()
+        );
         targets.held.note_on(KEYBOARD_INDEX, 0, note, &handles);
         for (track, source) in routed {
             track.note_on_from(source, note, velocity);
@@ -141,7 +145,17 @@ impl KeyboardNotes {
 
     pub fn note_off(&self, note: u8) {
         let mut targets = self.targets.lock_ignore_poison();
-        for track in targets.held.note_off(KEYBOARD_INDEX, 0, note) {
+        let handles = targets.held.note_off(KEYBOARD_INDEX, 0, note);
+        crate::keys_trace!(
+            "KeyboardNotes::note_off {note} to {} track(s){}",
+            handles.len(),
+            if handles.is_empty() {
+                " (no held record: dropped)"
+            } else {
+                ""
+            }
+        );
+        for track in handles {
             track.note_off_from(Self::SOURCE, note);
         }
     }

@@ -153,6 +153,24 @@ pub fn note_for_physical_key(key: Key, root: u8, scale: KeyboardScale) -> Option
     (0..=127).contains(&note).then_some(note as u8)
 }
 
+/// Whether `SLIMPHONIC_KEYS_DEBUG` is set: the computer-keyboard trace on
+/// stderr (every key event, every hold decision, every note sent), for
+/// hunting a hung chord. One cached read, so it costs a load when off.
+pub fn keys_debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SLIMPHONIC_KEYS_DEBUG").is_some_and(|v| v != "0"))
+}
+
+/// One trace line, when `keys_debug`.
+#[macro_export]
+macro_rules! keys_trace {
+    ($($arg:tt)*) => {
+        if $crate::computer_keyboard::keys_debug() {
+            eprintln!("[keys] {}", format!($($arg)*));
+        }
+    };
+}
+
 /// How long a key release waits before it becomes a note-off. OS key
 /// auto-repeat can arrive as a release immediately followed by a press of
 /// the same key -- plain X11 without detectable auto-repeat (an embedded
@@ -179,10 +197,12 @@ impl HeldKeys {
     /// release+press pair, which cancels that pending release instead.
     pub fn press(&mut self, key: Key, note: Option<u8>) -> Option<u8> {
         if self.releasing.remove(&key).is_some() || self.held.contains_key(&key) {
+            crate::keys_trace!("press {key:?}: already sounding, ignored");
             return None;
         }
         let note = note?;
         self.held.insert(key, note);
+        crate::keys_trace!("press {key:?}: note on {note}");
         Some(note)
     }
 
@@ -191,6 +211,9 @@ impl HeldKeys {
     pub fn release(&mut self, key: Key, now: f64) {
         if self.held.contains_key(&key) {
             self.releasing.entry(key).or_insert(now);
+            crate::keys_trace!("release {key:?}: off after the grace period");
+        } else {
+            crate::keys_trace!("release {key:?}: not held, ignored");
         }
     }
 
@@ -209,7 +232,9 @@ impl HeldKeys {
         due.into_iter()
             .filter_map(|key| {
                 self.releasing.remove(&key);
-                self.held.remove(&key)
+                let note = self.held.remove(&key);
+                crate::keys_trace!("due off {key:?}: note {note:?}");
+                note
             })
             .collect()
     }
@@ -224,7 +249,11 @@ impl HeldKeys {
     /// left, or the target changed.
     pub fn release_all(&mut self) -> Vec<u8> {
         self.releasing.clear();
-        self.held.drain().map(|(_, note)| note).collect()
+        let notes: Vec<u8> = self.held.drain().map(|(_, note)| note).collect();
+        if !notes.is_empty() {
+            crate::keys_trace!("release all: notes {notes:?}");
+        }
+        notes
     }
 
     pub fn is_empty(&self) -> bool {

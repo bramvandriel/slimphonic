@@ -43,6 +43,8 @@ mod ladspa;
 mod live_events;
 mod load_safety;
 // The loop range model; the engine, app and ruler wire it up in T3-T6.
+#[cfg(test)]
+mod keyboard_chord_tests;
 mod lock;
 #[cfg(test)]
 mod lock_discipline_tests;
@@ -1597,6 +1599,82 @@ impl SlimphonicApp {
         }
     }
 
+    /// The computer keyboard as MIDI: this frame's key events become note-ons,
+    /// and graced releases become note-offs.
+    fn drive_computer_keyboard(&mut self, ctx: &egui::Context, main_focused_now: bool) {
+        let keyboard_target = self.midi.keyboard().targets();
+        let keyboard_target_changed = keyboard_target.len() != self.keyboard_target_tracks.len()
+            || keyboard_target
+                .iter()
+                .zip(&self.keyboard_target_tracks)
+                .any(|(a, b)| !Arc::ptr_eq(a, b));
+        if keyboard_target_changed {
+            // The tracks about to stop being the target -- not the new
+            // ones -- own whatever notes are still held, so switching
+            // tracks mid-hold never strands a note.
+            self.release_all_held_keyboard_notes();
+        }
+        self.keyboard_target_tracks = keyboard_target.clone();
+        let keyboard_eligible =
+            self.keyboard_as_midi_enabled && main_focused_now && !ctx.wants_keyboard_input();
+        if !keyboard_eligible {
+            if !self.keyboard_held_notes.is_empty() {
+                crate::keys_trace!(
+                    "not eligible: enabled={} focused={main_focused_now} text_focus={}",
+                    self.keyboard_as_midi_enabled,
+                    ctx.wants_keyboard_input()
+                );
+            }
+            // Covers the toggle switching off, a text field gaining
+            // focus, or the main window losing OS focus (a hosted
+            // plugin's own native GUI window, or a popped-out piano
+            // roll, taking it instead) -- any of which could otherwise
+            // strand a note whose key-release event this handler will
+            // never see.
+            self.release_all_held_keyboard_notes();
+        } else if !keyboard_target.is_empty() {
+            let now = ctx.input(|i| i.time);
+            ctx.input(|i| {
+                for event in &i.events {
+                    let egui::Event::Key {
+                        physical_key: Some(key),
+                        pressed,
+                        repeat,
+                        modifiers,
+                        ..
+                    } = event
+                    else {
+                        continue;
+                    };
+                    crate::keys_trace!("event {event:?} at t={now:.3} focused={main_focused_now}");
+                    // Ctrl/Alt chords are shortcuts (undo, the snap
+                    // toggle, ...), not notes.
+                    let chord = modifiers.command || modifiers.alt;
+                    if *pressed && !*repeat && !chord {
+                        let note = computer_keyboard::note_for_physical_key(
+                            *key,
+                            self.keyboard_root,
+                            self.keyboard_scale,
+                        );
+                        if let Some(note) = self.keyboard_held_notes.press(*key, note) {
+                            self.midi.keyboard().note_on(note, 100);
+                        }
+                    } else if !*pressed {
+                        self.keyboard_held_notes.release(*key, now);
+                    }
+                }
+            });
+            for note in self.keyboard_held_notes.due_offs(now) {
+                self.midi.keyboard().note_off(note);
+            }
+            if self.keyboard_held_notes.has_pending_release() {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                    computer_keyboard::RELEASE_GRACE_SECS,
+                ));
+            }
+        }
+    }
+
     /// Releases every note the computer keyboard currently holds on
     /// `track` (`plans/20260923.ComputerKeyboardAsMidi.md`) -- not the
     /// bigger-hammer Stop reset (`TrackHandle::apply_reset`), which would also
@@ -1902,69 +1980,7 @@ impl eframe::App for SlimphonicApp {
         // the same per-track live-event queue (`TrackHandle::note_on`/
         // `note_off`), so a real MIDI keyboard and this one coexist
         // with nothing to coordinate.
-        let keyboard_target = self.midi.keyboard().targets();
-        let keyboard_target_changed = keyboard_target.len() != self.keyboard_target_tracks.len()
-            || keyboard_target
-                .iter()
-                .zip(&self.keyboard_target_tracks)
-                .any(|(a, b)| !Arc::ptr_eq(a, b));
-        if keyboard_target_changed {
-            // The tracks about to stop being the target -- not the new
-            // ones -- own whatever notes are still held, so switching
-            // tracks mid-hold never strands a note.
-            self.release_all_held_keyboard_notes();
-        }
-        self.keyboard_target_tracks = keyboard_target.clone();
-        let keyboard_eligible =
-            self.keyboard_as_midi_enabled && main_focused_now && !ctx.wants_keyboard_input();
-        if !keyboard_eligible {
-            // Covers the toggle switching off, a text field gaining
-            // focus, or the main window losing OS focus (a hosted
-            // plugin's own native GUI window, or a popped-out piano
-            // roll, taking it instead) -- any of which could otherwise
-            // strand a note whose key-release event this handler will
-            // never see.
-            self.release_all_held_keyboard_notes();
-        } else if !keyboard_target.is_empty() {
-            let now = ctx.input(|i| i.time);
-            ctx.input(|i| {
-                for event in &i.events {
-                    let egui::Event::Key {
-                        physical_key: Some(key),
-                        pressed,
-                        repeat,
-                        modifiers,
-                        ..
-                    } = event
-                    else {
-                        continue;
-                    };
-                    // Ctrl/Alt chords are shortcuts (undo, the snap
-                    // toggle, ...), not notes.
-                    let chord = modifiers.command || modifiers.alt;
-                    if *pressed && !*repeat && !chord {
-                        let note = computer_keyboard::note_for_physical_key(
-                            *key,
-                            self.keyboard_root,
-                            self.keyboard_scale,
-                        );
-                        if let Some(note) = self.keyboard_held_notes.press(*key, note) {
-                            self.midi.keyboard().note_on(note, 100);
-                        }
-                    } else if !*pressed {
-                        self.keyboard_held_notes.release(*key, now);
-                    }
-                }
-            });
-            for note in self.keyboard_held_notes.due_offs(now) {
-                self.midi.keyboard().note_off(note);
-            }
-            if self.keyboard_held_notes.has_pending_release() {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                    computer_keyboard::RELEASE_GRACE_SECS,
-                ));
-            }
-        }
+        self.drive_computer_keyboard(ctx, main_focused_now);
 
         // A ghost label follows the cursor while dragging (`ui::draw_drag_
         // ghost`, shared with any plugin editor's own separate viewport
