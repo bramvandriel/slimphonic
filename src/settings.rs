@@ -30,6 +30,9 @@ struct SettingsFile {
     /// Every MIDI input device seen, with its enabled flag (`midi::devices`).
     #[serde(default)]
     midi_devices: Vec<MidiDeviceSetting>,
+    /// The control scheme (`controls.rs`); absent means the default.
+    #[serde(default)]
+    controls: Option<crate::controls::ControlsSetting>,
     /// External sync (`midi_sync::SyncMode::id`) and each clock mode's
     /// port, from the BPM field's right-click menu.
     #[serde(default)]
@@ -632,6 +635,24 @@ pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> 
     file.plugin_categories = state.categories.clone();
     file.plugin_gui_scales = state.gui_scales.clone();
     file.plugin_keys_to_plugin = state.keys_to_plugin.clone();
+    write_settings_file(&file)
+}
+
+/// The saved control scheme, or the default; a hand-edited file that breaks
+/// a rule is repaired by `Controls::from_setting`.
+pub(crate) fn load_controls() -> crate::controls::Controls {
+    read_settings_or_default()
+        .controls
+        .as_ref()
+        .map(crate::controls::Controls::from_setting)
+        .unwrap_or_default()
+}
+
+/// Replaces the control scheme, leaving other settings untouched.
+#[allow(dead_code)] // the Controls dialog (C5) saves on every change
+pub(crate) fn save_controls(controls: &crate::controls::Controls) -> Result<(), String> {
+    let mut file = read_settings_for_update();
+    file.controls = Some(controls.to_setting());
     write_settings_file(&file)
 }
 

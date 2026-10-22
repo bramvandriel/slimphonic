@@ -31,6 +31,7 @@ mod clap_host;
 mod clip_placement;
 mod clock_drift;
 mod computer_keyboard;
+mod controls;
 mod edit_history;
 mod effects;
 mod embedded_gui;
@@ -1391,6 +1392,9 @@ impl SlimphonicApp {
         audio_error: Option<String>,
     ) -> Self {
         let preferred_keyboard_root_scale = settings::load_computer_keyboard_root_scale();
+        // The control scheme is read everywhere through `controls::current()`;
+        // installed once here, then by the Controls dialog on each change.
+        controls::set_current(settings::load_controls());
         let midi = midi::MidiManager::new(ctx);
         // Tests keep the default sizes, whatever the user's settings say.
         let mut settings_warnings = load_safety::LoadWarnings::default();
