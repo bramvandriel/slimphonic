@@ -3,7 +3,7 @@
   "plugin_id": "com.slimphonic.triwave_synth",
   "author": "Bram van Driel",
   "category": "Lead",
-  "comment": "A sine frequency-modulates a chaos generator. A misformed saw an octave down for body, some vibrato.",
+  "comment": "Chaotic FM lead, not for the faint of heart",
   "params": {
     "Attack": 0.14550287,
     "Attack Tension": -0.17659637,
@@ -41,7 +41,7 @@
     "Osc 2 Freedom": 0.0,
     "Osc 2 Level": 0.65527153,
     "Osc 2 Pan": -0.17439872,
-    "Osc 2 Waveform": 9.0,
+    "Osc 2 Waveform": 8.0,
     "Osc 3 Coarse": 0.0,
     "Osc 3 Fine": 0.0,
     "Osc 3 Freedom": 0.0,
