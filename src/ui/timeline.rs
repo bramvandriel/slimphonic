@@ -598,12 +598,12 @@ pub(crate) fn grid_snap_controls(
 }
 
 /// How the snap toggle's shortcut reads in hover text and help lists.
-pub(crate) const SNAP_SHORTCUT_LABEL: &str = "Ctrl + Shift + S / Alt + S";
+pub(crate) const SNAP_SHORTCUT_LABEL: &str = "Alt + S";
 
-/// Whether `events` hold a press of the snap-toggle shortcut: Ctrl+Shift+S
-/// or Alt+S (Cmd+Shift+S or Option+S on a Mac, which `Modifiers::command`
-/// and `alt` already cover). The physical key counts too, since Option+S
-/// types another character on a Mac.
+/// Whether `events` hold a press of the snap-toggle shortcut, Alt+S
+/// (Option+S on a Mac; Ctrl+Shift+S is Save As, as everywhere). The
+/// physical key counts too, since Option+S types another character on a
+/// Mac.
 pub(crate) fn snap_shortcut_pressed(events: &[egui::Event]) -> bool {
     events.iter().any(|event| match event {
         egui::Event::Key {
@@ -614,8 +614,7 @@ pub(crate) fn snap_shortcut_pressed(events: &[egui::Event]) -> bool {
             modifiers,
         } => {
             let is_s = *key == egui::Key::S || *physical_key == Some(egui::Key::S);
-            let combo = (modifiers.command && modifiers.shift && !modifiers.alt)
-                || (modifiers.alt && !modifiers.command && !modifiers.shift);
+            let combo = modifiers.alt && !modifiers.command && !modifiers.shift;
             is_s && combo
         }
         _ => false,
@@ -770,9 +769,7 @@ mod snap_shortcut_tests {
     }
 
     #[test]
-    fn ctrl_shift_s_and_alt_s_toggle_snap() {
-        let ctrl_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-        assert!(snap_shortcut_pressed(&[key(egui::Key::S, ctrl_shift)]));
+    fn alt_s_toggles_snap() {
         assert!(snap_shortcut_pressed(&[key(
             egui::Key::S,
             egui::Modifiers::ALT
@@ -795,7 +792,9 @@ mod snap_shortcut_tests {
         )]));
         let all = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT | egui::Modifiers::ALT;
         assert!(!snap_shortcut_pressed(&[key(egui::Key::S, all)]));
+        // Ctrl+Shift+S is Save As.
         let ctrl_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        assert!(!snap_shortcut_pressed(&[key(egui::Key::S, ctrl_shift)]));
         assert!(!snap_shortcut_pressed(&[key(egui::Key::D, ctrl_shift)]));
         let mut release = key(egui::Key::S, egui::Modifiers::ALT);
         if let egui::Event::Key { pressed, .. } = &mut release {

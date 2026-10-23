@@ -463,34 +463,71 @@ impl SlimphonicApp {
         }
     }
 
+    /// The File menu's actions, shared with the fixed keys (`app_keys.rs`).
+    pub(crate) fn file_new(&mut self) {
+        self.folder_picker = Some(FolderPicker::new(
+            PickerMode::New,
+            self.project_dir.as_deref(),
+        ));
+    }
+
+    pub(crate) fn file_open(&mut self) {
+        self.folder_picker = Some(FolderPicker::new(
+            PickerMode::Open,
+            self.project_dir.as_deref(),
+        ));
+    }
+
+    /// Save; a never-saved project chooses where first, then saves.
+    pub(crate) fn file_save(&mut self) {
+        if self.project_dir.is_some() {
+            self.status_message = match self.save_project() {
+                Ok(issues) => Some(issues.unwrap_or_else(|| "Project saved.".to_string())),
+                Err(e) => Some(format!("Save failed: {e}")),
+            };
+        } else {
+            self.file_save_as();
+        }
+    }
+
+    pub(crate) fn file_save_as(&mut self) {
+        self.folder_picker = Some(FolderPicker::new(
+            PickerMode::SaveAs,
+            self.project_dir.as_deref(),
+        ));
+    }
+
     /// The "File" dropdown: New/Open/Save/Export (a placeholder), then
     /// the "Recent" list. New/Open use `FolderPicker`.
     fn draw_file_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("File", |ui| {
-            let project_dir = self.project_dir.clone();
-            let picker = |mode| Some(FolderPicker::new(mode, project_dir.as_deref()));
-            if ui.button("New…").clicked() {
-                self.folder_picker = picker(PickerMode::New);
+            let shortcut = |text: &str| egui::Button::new(text);
+            if ui
+                .add(shortcut("New…").shortcut_text("Ctrl+N"))
+                .clicked()
+            {
+                self.file_new();
                 ui.close_menu();
             }
-            if ui.button("Open…").clicked() {
-                self.folder_picker = picker(PickerMode::Open);
+            if ui
+                .add(shortcut("Open…").shortcut_text("Ctrl+O"))
+                .clicked()
+            {
+                self.file_open();
                 ui.close_menu();
             }
-            if ui.button("Save").clicked() {
-                if self.project_dir.is_some() {
-                    self.status_message = match self.save_project() {
-                        Ok(issues) => Some(issues.unwrap_or_else(|| "Project saved.".to_string())),
-                        Err(e) => Some(format!("Save failed: {e}")),
-                    };
-                } else {
-                    // Never saved yet: choose where, then save what's open.
-                    self.folder_picker = picker(PickerMode::SaveAs);
-                }
+            if ui
+                .add(shortcut("Save").shortcut_text("Ctrl+S"))
+                .clicked()
+            {
+                self.file_save();
                 ui.close_menu();
             }
-            if ui.button("Save As…").clicked() {
-                self.folder_picker = picker(PickerMode::SaveAs);
+            if ui
+                .add(shortcut("Save As…").shortcut_text("Ctrl+Shift+S"))
+                .clicked()
+            {
+                self.file_save_as();
                 ui.close_menu();
             }
             let blocked = self.export_blocked_reason();

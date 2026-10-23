@@ -50,7 +50,7 @@ current binding, this file the Slimphonic defaults.
 | Copy modifier + drag (Ctrl by default) | Drag the selected notes as a copy |
 | Precision modifier + drag (Shift by default) | Ignore the grid while dragging |
 | Alt + V | Toggle ghost notes |
-| Ctrl + Shift + S / Alt + S | Toggle snap to grid (Cmd + Shift + S / Option + S on a Mac) |
+| Alt + S | Toggle snap to grid (Option + S on a Mac) |
 | Right-click / Right-drag (or with Shift, per the Controls dialog) | Delete note(s), clear selection |
 | The other right-click | A note's menu (Delete note) |
 | Delete / Backspace | Delete the whole selection |

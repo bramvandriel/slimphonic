@@ -74,6 +74,7 @@ Paths are relative to `src/`.
 | `ui/widgets/param_curve.rs` | A free-drawn curve stored as plugin params (point count plus time/value/tension per slot). |
 | `ui/widgets/pill_scrollbar.rs` | A scrollbar bound to one plugin param: a pill in a dark gutter, stepped or continuous. |
 | `ui/widgets/popups.rs` | Picker and dialog popups, and the computer-keyboard root/scale picker. |
+| `ui/widgets/shortcuts.rs` | The F1 shortcuts window the main window and the piano roll share (`shortcuts_window`): grouped rows, brace tokens read the control scheme. |
 | `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells: click cycles, right-click clears, drag sets velocity. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/widgets/tabs.rs` | The notebook tab strip: tabs open at the bottom on one baseline. |
 | `ui/widgets/waveform.rs` | The waveform view (peaks, markers, regions, tempo grid) shared by Sampler and Recorder, plus the envelope overlay. |

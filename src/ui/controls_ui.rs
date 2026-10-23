@@ -7,7 +7,8 @@
 //! and is saved; a dialog can never save a clash.
 
 use crate::controls::{
-    self, Controls, Intention, Modifier, Preset, RenameGesture, RmbAction, ALT_MOUSE_RESERVED_HERE,
+    self, capitalized, Controls, Intention, Modifier, Preset, RenameGesture, RmbAction,
+    ALT_MOUSE_RESERVED_HERE,
 };
 use crate::ui::widgets::{
     button_pill, checkbox_ui, dialog_popup_with, pill_width_for, popup_title, widget_state_scope,
@@ -261,15 +262,6 @@ fn preset_hint(preset: Preset) -> &'static str {
     }
 }
 
-/// `describe`'s phrases start lower-case; a sentence needs a capital.
-pub(crate) fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,12 +435,5 @@ mod tests {
             (560.0..900.0).contains(&rect.width()),
             "fits its rows, not the window: {rect:?}"
         );
-    }
-
-    #[test]
-    fn capitalized_lifts_the_first_letter_only() {
-        assert_eq!(capitalized("right-drag"), "Right-drag");
-        assert_eq!(capitalized("Shift+right-click"), "Shift+right-click");
-        assert_eq!(capitalized(""), "");
     }
 }

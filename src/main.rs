@@ -14,6 +14,7 @@ mod app_eraser;
 mod app_export;
 mod app_grouping;
 mod app_inputs;
+mod app_keys;
 mod app_midi;
 mod app_midi_links;
 mod app_midi_record;
@@ -1354,6 +1355,8 @@ struct SlimphonicApp {
     audio_settings_popup_open: bool,
     /// The Controls dialog (`ui/controls_ui.rs`).
     controls_popup_open: bool,
+    /// The main window's F1 shortcuts list (`app_keys.rs`).
+    show_shortcuts_help: bool,
     /// The MIDI device list popup (`dialog_popup_with`).
     midi_devices_popup_open: bool,
     /// The Links dialog (`dialog_popup_with`).
@@ -1573,6 +1576,7 @@ impl SlimphonicApp {
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             audio_settings_popup_open: false,
             controls_popup_open: false,
+            show_shortcuts_help: false,
             midi_devices_popup_open: false,
             links_popup_open: false,
             cpu_load_peak_hold: metering::PeakHold::new(
@@ -1989,7 +1993,7 @@ impl eframe::App for SlimphonicApp {
         self.handle_rename_shortcut(ctx);
         self.handle_group_shortcuts(ctx);
         self.handle_link_shortcut(ctx);
-        self.handle_reset_heights_shortcut(ctx);
+        self.handle_fixed_keys(ctx);
 
         // Computer keyboard as a scale-locked MIDI keyboard
         // (`plans/20260923.ComputerKeyboardAsMidi.md`). Targets
@@ -2057,6 +2061,7 @@ impl eframe::App for SlimphonicApp {
         self.draw_bottom_panel(ctx);
         self.take_slot_editor_request(ctx);
         let focus_viewport = self.draw_central_panel(ctx);
+        self.draw_shortcuts_help(ctx);
         // The one editor-close policy (`app_tracks.rs`): decided on this frame's root input,
         // applied after every window drew, so an open this frame wins over it.
         let close_editor = self.editor_close_requests(ctx);

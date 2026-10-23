@@ -254,7 +254,7 @@ const SCROLL_PAST_SONG_BARS: f32 = 9.0;
 /// `SlimphonicApp::timeline_reach_bars`), and
 /// never less than the fixed minimum span (`song_bars`) plus the usual
 /// overscroll.
-fn tracks_timeline_bars(loop_bars: f32, song_bars: f32) -> f32 {
+pub(crate) fn tracks_timeline_bars(loop_bars: f32, song_bars: f32) -> f32 {
     (loop_bars + SCROLL_PAST_SONG_BARS).max(song_bars + OVERSCROLL_BARS)
 }
 

@@ -1,0 +1,583 @@
+//! The DAW-wide keys of the main window, fixed in every control scheme
+//! (`plans/20261019.ControlSchemes.md`, section E): never a bare letter,
+//! because the computer keyboard plays notes; only Ctrl/Shift chords,
+//! function keys and navigation keys. Each handler runs once per frame
+//! from `update()`, main window only, never while a text field has the
+//! keyboard. A piano roll or plugin window is its own viewport and keeps
+//! its own keys. `FIXED_KEYS` is the F1 list; the gesture rows in braces
+//! read the scheme (`controls::shortcut_keys`).
+
+use crate::SlimphonicApp;
+use eframe::egui;
+
+/// The main window's F1 help: every fixed key, then the scheme's gestures.
+pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
+    (
+        "Project",
+        &[
+            ("Ctrl + N", "New project (pick its folder)"),
+            ("Ctrl + O", "Open a project"),
+            ("Ctrl + S", "Save (a never-saved project asks where)"),
+            ("Ctrl + Shift + S", "Save As"),
+            ("Ctrl + Shift + E", "Export the song to audio files"),
+        ],
+    ),
+    (
+        "Transport",
+        &[
+            ("Space", "Play, or stop while playing"),
+            ("Ctrl + Space", "Audition the loaded clip on its own"),
+            ("Home / End", "Start position to the song's start / end"),
+            ("Ctrl + Shift + R / F9", "Record on or off"),
+            ("Ctrl + Shift + M", "Metronome on or off"),
+        ],
+    ),
+    (
+        "Selection",
+        &[
+            ("Ctrl + A", "Select every track"),
+            ("Ctrl + Shift + A", "Deselect everything"),
+            ("Esc", "Drop the clip selection"),
+            ("{select}", "Toggle one track into or out of the selection"),
+            ("{range}", "Select the tracks from the anchor to the click"),
+        ],
+    ),
+    (
+        "Clips",
+        &[
+            ("F2 / Ctrl + R", "Rename the selected clip or tracks"),
+            ("{rename}", "Rename the name under the pointer"),
+            ("Ctrl + D", "Duplicate the selected clip right after itself"),
+            ("Ctrl + E", "Split the selected clip at the playhead"),
+            (
+                "Alt + Q / Ctrl + U",
+                "Move the selected clip's start onto the grid",
+            ),
+            ("Delete / Backspace", "Remove the selected clip"),
+            ("{copy}", "Drag a copy of a clip"),
+            ("{snap}", "Ignore the grid while dragging"),
+            (
+                "{delete}",
+                "Delete a clip, note or automation point; the eraser",
+            ),
+            ("{menu}", "A clip's menu (Open, Rename, Remove)"),
+        ],
+    ),
+    (
+        "View",
+        &[
+            ("Ctrl + + / Ctrl + =", "Zoom in"),
+            ("Ctrl + -", "Zoom out"),
+            ("Ctrl + 0", "Reset the view: zoom and track heights"),
+            ("Ctrl + Scroll", "Zoom around the pointer"),
+            ("Middle-drag", "Pan"),
+            ("Ctrl + 1 / Ctrl + 2", "Finer / coarser grid"),
+            ("Ctrl + 3", "Triplet grid on or off"),
+            ("Alt + S", "Snap on or off"),
+            ("Ctrl + T", "New instrument track"),
+            (
+                "Ctrl + G / Ctrl + Shift + G",
+                "Group / ungroup the selected tracks",
+            ),
+            ("Ctrl + L", "Link the last tweaked knob and controller"),
+            ("F11", "Full screen"),
+            ("F1", "This list"),
+        ],
+    ),
+    (
+        "Undo",
+        &[
+            ("Ctrl + Z", "Undo"),
+            ("Ctrl + Shift + Z / Ctrl + Y", "Redo"),
+        ],
+    ),
+];
+
+/// Zoom step of Ctrl + / Ctrl -: the visible span shrinks or grows by this.
+const ZOOM_STEP: f32 = 1.25;
+/// The fewest bars the Tracks pane shows, as its Ctrl+scroll zoom.
+const MIN_VISIBLE_BARS: f32 = 0.5;
+
+impl SlimphonicApp {
+    /// Every fixed key of the main window, once per frame. Ctrl + 0 / + / -
+    /// are consumed so egui's own UI zoom on the same keys does not run.
+    pub(crate) fn handle_fixed_keys(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        let mods = ctx.input(|i| i.modifiers);
+        let (ctrl, shift, alt) = (mods.command, mods.shift, mods.alt);
+        let pressed = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
+        let consumed = |key: egui::Key| {
+            let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
+            ctx.input_mut(|i| i.consume_shortcut(&shortcut))
+        };
+        let plain = !ctrl && !shift && !alt;
+
+        // Project.
+        if ctrl && !alt {
+            if !shift && pressed(egui::Key::N) {
+                self.file_new();
+            }
+            if !shift && pressed(egui::Key::O) {
+                self.file_open();
+            }
+            if pressed(egui::Key::S) {
+                if shift {
+                    self.file_save_as();
+                } else {
+                    self.file_save();
+                }
+            }
+        }
+
+        // Transport.
+        if plain && pressed(egui::Key::Home) {
+            self.click_ruler_at(0.0);
+        }
+        if plain && pressed(egui::Key::End) {
+            let end = self.song_length_beats();
+            self.click_ruler_at(end);
+        }
+        if (ctrl && shift && !alt && pressed(egui::Key::R)) || (plain && pressed(egui::Key::F9)) {
+            self.toggle_record_button();
+        }
+        if ctrl && shift && !alt && pressed(egui::Key::M) {
+            self.metronome_enabled = !self.metronome_enabled;
+        }
+
+        // Selection.
+        if ctrl && !alt && pressed(egui::Key::A) {
+            if shift {
+                self.deselect_everything();
+            } else {
+                self.select_every_track();
+            }
+        }
+        if plain && pressed(egui::Key::Escape) && self.dragging.is_none() {
+            self.selected_clip_instance = None;
+        }
+
+        // Clips.
+        if self.dragging.is_none() {
+            if ctrl && !shift && !alt && pressed(egui::Key::E) {
+                self.split_selected_clip_at_playhead();
+            }
+            if (alt && !ctrl && !shift && pressed(egui::Key::Q))
+                || (ctrl && !shift && !alt && pressed(egui::Key::U))
+            {
+                self.quantize_selected_clip_start();
+            }
+        }
+
+        // View.
+        if ctrl && !alt {
+            if consumed(egui::Key::Plus) || consumed(egui::Key::Equals) {
+                self.zoom_tracks(ZOOM_STEP);
+            }
+            if consumed(egui::Key::Minus) {
+                self.zoom_tracks(1.0 / ZOOM_STEP);
+            }
+            if consumed(egui::Key::Num0) {
+                self.reset_view();
+            }
+            if !shift && pressed(egui::Key::Num1) {
+                self.grid_division = grid_finer(self.grid_division);
+            }
+            if !shift && pressed(egui::Key::Num2) {
+                self.grid_division = grid_coarser(self.grid_division);
+            }
+            if !shift && pressed(egui::Key::Num3) {
+                self.grid_division = grid_triplets_toggled(self.grid_division);
+            }
+            if !shift && pressed(egui::Key::T) {
+                self.add_empty_instrument_track();
+            }
+        }
+        if plain && pressed(egui::Key::F11) {
+            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+        }
+        if plain && pressed(egui::Key::F1) {
+            self.show_shortcuts_help = !self.show_shortcuts_help;
+        }
+    }
+
+    /// The main window's F1 list, drawn after the panes.
+    pub(crate) fn draw_shortcuts_help(&mut self, ctx: &egui::Context) {
+        crate::ui::shortcuts_window(
+            ctx,
+            "main_window",
+            "Shortcuts",
+            &mut self.show_shortcuts_help,
+            FIXED_KEYS,
+        );
+    }
+
+    /// Every track selected, the first the anchor and the last the focus.
+    pub(crate) fn select_every_track(&mut self) {
+        self.selected_clip_instance = None;
+        let order = self.track_order();
+        self.selection = crate::Selection::all(&order);
+    }
+
+    /// No track and no clip selected.
+    pub(crate) fn deselect_everything(&mut self) {
+        self.selected_clip_instance = None;
+        self.selection = crate::Selection::None;
+    }
+
+    /// Ctrl + / Ctrl -: the visible span of the Tracks pane divided by
+    /// `factor`, around the view's centre, within the pane's own limits.
+    pub(crate) fn zoom_tracks(&mut self, factor: f32) {
+        let bar = self.bar_beats();
+        let total = crate::ui::tracks::tracks_timeline_bars(
+            self.timeline_reach_bars(),
+            self.song_length_bars(),
+        ) * bar;
+        let min = MIN_VISIBLE_BARS * bar;
+        let visible = (self.tracks_visible_bars * bar).max(0.01);
+        let centre = self.tracks_scroll_beats + visible / 2.0;
+        let new_visible = (visible / factor).clamp(min, total.max(min));
+        self.tracks_scroll_beats =
+            (centre - new_visible / 2.0).clamp(0.0, (total - new_visible).max(0.0));
+        self.tracks_visible_bars = new_visible / bar;
+    }
+
+    /// Ctrl + 0: the zoom and scroll of a fresh project and every track at
+    /// its standard height.
+    pub(crate) fn reset_view(&mut self) {
+        self.tracks_visible_bars = crate::audio::TIMELINE_BARS as f32;
+        self.tracks_scroll_beats = 0.0;
+        self.reset_track_heights();
+    }
+}
+
+/// The straight grid divisions, finest last; the triplet ones beside each.
+const STRAIGHT: [u32; 4] = [1, 2, 4, 8];
+const TRIPLET: [u32; 3] = [3, 6, 12];
+
+fn is_triplet(division: u32) -> bool {
+    TRIPLET.contains(&division)
+}
+
+/// Ctrl + 1: the next finer division of the same family, or the finest.
+pub(crate) fn grid_finer(division: u32) -> u32 {
+    let family: &[u32] = if is_triplet(division) {
+        &TRIPLET
+    } else {
+        &STRAIGHT
+    };
+    family
+        .iter()
+        .copied()
+        .find(|d| *d > division)
+        .unwrap_or(*family.last().unwrap())
+}
+
+/// Ctrl + 2: the next coarser division of the same family, or the coarsest.
+pub(crate) fn grid_coarser(division: u32) -> u32 {
+    let family: &[u32] = if is_triplet(division) {
+        &TRIPLET
+    } else {
+        &STRAIGHT
+    };
+    family
+        .iter()
+        .rev()
+        .copied()
+        .find(|d| *d < division)
+        .unwrap_or(family[0])
+}
+
+/// Ctrl + 3: the triplet of a straight division and back (1/2 <-> 1/3,
+/// 1/4 <-> 1/6, 1/8 <-> 1/12; 1/1 takes 1/3, the coarsest triplet).
+pub(crate) fn grid_triplets_toggled(division: u32) -> u32 {
+    match division {
+        1 | 2 => 3,
+        3 => 2,
+        4 => 6,
+        6 => 4,
+        8 => 12,
+        12 => 8,
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::InstrumentKind;
+
+    fn app() -> (SlimphonicApp, egui::Context) {
+        let ctx = crate::fonts::context();
+        let app = SlimphonicApp::new(ctx.clone(), None, None);
+        (app, ctx)
+    }
+
+    /// One frame with `key` pressed under `modifiers`, then a plain frame.
+    fn press(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        let frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>, modifiers| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                modifiers,
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.handle_fixed_keys(ctx);
+                app.draw_shortcuts_help(ctx);
+            });
+        };
+        frame(
+            app,
+            vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            modifiers,
+        );
+        frame(
+            app,
+            vec![egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat: false,
+                modifiers,
+            }],
+            modifiers,
+        );
+        frame(app, Vec::new(), egui::Modifiers::NONE);
+    }
+
+    const CTRL: egui::Modifiers = egui::Modifiers::COMMAND;
+    const CTRL_SHIFT: egui::Modifiers = egui::Modifiers {
+        command: true,
+        shift: true,
+        ..egui::Modifiers::NONE
+    };
+
+    #[test]
+    fn ctrl_a_selects_every_track_and_ctrl_shift_a_deselects() {
+        let (mut app, ctx) = app();
+        let a = app.add_track(InstrumentKind::Bus);
+        let b = app.add_track(InstrumentKind::Bus);
+        let c = app.add_track(InstrumentKind::Bus);
+        app.select_track(b);
+        press(&mut app, &ctx, egui::Key::A, CTRL);
+        let ids: Vec<u64> = [a, b, c].iter().map(|&i| app.tracks[i].id).collect();
+        assert_eq!(app.selection.track_ids(), ids.as_slice());
+        assert_eq!(app.focus_track_idx(), Some(c), "the last is the focus");
+        press(&mut app, &ctx, egui::Key::A, CTRL_SHIFT);
+        assert_eq!(app.selection, crate::Selection::None);
+    }
+
+    #[test]
+    fn ctrl_e_splits_the_selected_clip_at_the_playhead_as_one_undo_step() {
+        let (mut app, ctx) = app();
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let midi_id = app.create_midi_clip(Some(synth));
+        app.create_midi_instance(synth, midi_id, 4.0);
+        let inst = app.tracks[synth].midi_instances[0].id;
+        let length = app.tracks[synth].midi_instances[0]
+            .effective_length(&app.midi_library, app.bar_beats());
+        assert!(length > 2.0, "{length}");
+        // As a click on the placement leaves it: selected and loaded.
+        app.loaded_clip = Some(crate::ClipRef::Midi(midi_id));
+        app.selected_clip_instance = Some(crate::app_clips::SelectedClipInstance {
+            track_id: app.tracks[synth].id,
+            kind: crate::ClipKind::Midi,
+            instance_id: inst,
+        });
+        app.playhead_beats = 5.0;
+        let depth = app.app_undo_stack.len();
+        press(&mut app, &ctx, egui::Key::E, CTRL);
+        let instances = &app.tracks[synth].midi_instances;
+        assert_eq!(instances.len(), 2);
+        let left = instances
+            .iter()
+            .find(|i| i.id == inst)
+            .expect("the original stays");
+        assert_eq!(left.placement.start_beat, 4.0);
+        assert_eq!(
+            left.placement.length,
+            crate::clip_placement::PlacementLength::Pinned(1.0)
+        );
+        let right = instances.iter().find(|i| i.id != inst).unwrap();
+        assert_eq!(right.placement.start_beat, 5.0);
+        assert_eq!(right.placement.trim_start, 1.0);
+        assert_eq!(
+            right.placement.length,
+            crate::clip_placement::PlacementLength::Pinned(length - 1.0)
+        );
+        assert_eq!(
+            app.selected_clip_instance().map(|(_, s)| s.instance_id),
+            Some(right.id),
+            "the right half is selected"
+        );
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        app.undo();
+        assert_eq!(app.tracks[synth].midi_instances.len(), 1);
+
+        // Off the clip the playhead splits nothing.
+        app.playhead_beats = 1.0;
+        press(&mut app, &ctx, egui::Key::E, CTRL);
+        assert_eq!(app.tracks[synth].midi_instances.len(), 1);
+    }
+
+    #[test]
+    fn alt_q_moves_the_selected_clips_start_onto_the_grid() {
+        let (mut app, ctx) = app();
+        let synth = app.add_track(InstrumentKind::TriadicSynth);
+        let midi_id = app.create_midi_clip(Some(synth));
+        app.create_midi_instance(synth, midi_id, 4.3);
+        let inst = app.tracks[synth].midi_instances[0].id;
+        app.loaded_clip = Some(crate::ClipRef::Midi(midi_id));
+        app.selected_clip_instance = Some(crate::app_clips::SelectedClipInstance {
+            track_id: app.tracks[synth].id,
+            kind: crate::ClipKind::Midi,
+            instance_id: inst,
+        });
+        app.grid_division = 4;
+        press(&mut app, &ctx, egui::Key::Q, egui::Modifiers::ALT);
+        assert_eq!(
+            app.tracks[synth].midi_instances[0].placement.start_beat,
+            4.25
+        );
+        app.undo();
+        assert_eq!(
+            app.tracks[synth].midi_instances[0].placement.start_beat,
+            4.3
+        );
+    }
+
+    #[test]
+    fn zoom_keys_change_the_visible_span_and_ctrl_0_resets_the_view() {
+        let (mut app, ctx) = app();
+        app.add_track(InstrumentKind::Bus);
+        let before = app.tracks_visible_bars;
+        press(&mut app, &ctx, egui::Key::Plus, CTRL);
+        assert!((app.tracks_visible_bars - before / ZOOM_STEP).abs() < 1e-4);
+        press(&mut app, &ctx, egui::Key::Minus, CTRL);
+        assert!((app.tracks_visible_bars - before).abs() < 1e-4);
+        for _ in 0..40 {
+            press(&mut app, &ctx, egui::Key::Minus, CTRL);
+        }
+        let total = crate::ui::tracks::tracks_timeline_bars(
+            app.timeline_reach_bars(),
+            app.song_length_bars(),
+        );
+        assert!(
+            (app.tracks_visible_bars - total).abs() < 1e-3,
+            "never past the song"
+        );
+        app.tracks_scroll_beats = 3.0;
+        press(&mut app, &ctx, egui::Key::Num0, CTRL);
+        assert_eq!(app.tracks_visible_bars, crate::audio::TIMELINE_BARS as f32);
+        assert_eq!(app.tracks_scroll_beats, 0.0);
+    }
+
+    #[test]
+    fn grid_keys_step_the_division_within_its_family() {
+        assert_eq!(grid_finer(4), 8);
+        assert_eq!(grid_finer(8), 8);
+        assert_eq!(grid_coarser(8), 4);
+        assert_eq!(grid_coarser(1), 1);
+        assert_eq!(grid_finer(3), 6);
+        assert_eq!(grid_coarser(6), 3);
+        assert_eq!(grid_triplets_toggled(4), 6);
+        assert_eq!(grid_triplets_toggled(6), 4);
+        assert_eq!(grid_triplets_toggled(1), 3);
+        let (mut app, ctx) = app();
+        app.grid_division = 4;
+        press(&mut app, &ctx, egui::Key::Num1, CTRL);
+        assert_eq!(app.grid_division, 8);
+        press(&mut app, &ctx, egui::Key::Num3, CTRL);
+        assert_eq!(app.grid_division, 12);
+        press(&mut app, &ctx, egui::Key::Num2, CTRL);
+        assert_eq!(app.grid_division, 6);
+    }
+
+    #[test]
+    fn transport_keys_record_click_and_seek() {
+        let (mut app, ctx) = app();
+        app.add_track(InstrumentKind::Bus);
+        assert!(!app.recording);
+        press(&mut app, &ctx, egui::Key::F9, egui::Modifiers::NONE);
+        assert!(app.recording);
+        press(&mut app, &ctx, egui::Key::R, CTRL_SHIFT);
+        assert!(!app.recording);
+        press(&mut app, &ctx, egui::Key::M, CTRL_SHIFT);
+        assert!(app.metronome_enabled);
+        app.transport_start.start_beat = 3.0;
+        press(&mut app, &ctx, egui::Key::Home, egui::Modifiers::NONE);
+        assert_eq!(app.transport_start.start_beat, 0.0);
+        press(&mut app, &ctx, egui::Key::End, egui::Modifiers::NONE);
+        assert_eq!(app.transport_start.start_beat, app.song_length_beats());
+        press(&mut app, &ctx, egui::Key::T, CTRL);
+        assert_eq!(app.tracks.len(), 2, "Ctrl+T adds an instrument track");
+    }
+
+    #[test]
+    fn f1_opens_the_shortcuts_window_and_esc_closes_it() {
+        let (mut app, ctx) = app();
+        press(&mut app, &ctx, egui::Key::F1, egui::Modifiers::NONE);
+        assert!(app.show_shortcuts_help);
+        let drawn = ctx.memory(|m| m.area_rect(egui::Id::new(("main_window", "shortcuts_window"))));
+        assert!(drawn.is_some(), "the window drew");
+        press(&mut app, &ctx, egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!app.show_shortcuts_help);
+    }
+
+    /// Nothing fires while a text field has the keyboard: Ctrl+A would
+    /// select both tracks.
+    #[test]
+    fn the_keys_wait_while_a_text_field_has_focus() {
+        let (mut app, ctx) = app();
+        app.add_track(InstrumentKind::Bus);
+        app.add_track(InstrumentKind::Bus);
+        let before = app.selection.clone();
+        let mut text = String::new();
+        let mut first = true;
+        for events in [
+            Vec::new(),
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: Some(egui::Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: CTRL,
+            }],
+        ] {
+            let input = egui::RawInput {
+                modifiers: CTRL,
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let field = ui.text_edit_singleline(&mut text);
+                    if first {
+                        field.request_focus();
+                        first = false;
+                    }
+                });
+                app.handle_fixed_keys(ctx);
+            });
+        }
+        assert_eq!(app.selection, before);
+        assert_ne!(app.selection.track_ids().len(), 2);
+    }
+}

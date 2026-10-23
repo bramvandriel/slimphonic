@@ -22,6 +22,7 @@ Paths are relative to `src/`.
 | `app_grouping/link_tests.rs` | Test-only: Linked Automation Tracks through the real app (Add Automation, restricted targets, drops, deletes). |
 | `app_grouping/tests.rs` | Test-only: Group Track grouping, ungrouping, dissolving, drops, delete dialog, mute/solo, shortcuts. |
 | `app_inputs.rs` | A Recording track's external input: connect/disconnect, async open, and each take's life (armed, timed, written, placed). |
+| `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme (`FIXED_KEYS`, also the F1 list): project, transport, selection, clip, view and undo keys; `split_selected_clip_at_playhead` and `quantize_selected_clip_start` live in `app_clips.rs`. |
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. |
 | `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |
@@ -600,10 +601,17 @@ where right-click means the menu, a placed clip gets Open / Rename / Remove
 (`ui/tracks/actions.rs`), a note "Delete note", a knob always its menu
 (type a value, reset, link to a hardware knob). The dialog is
 `ui/controls_ui.rs`, the Controls button beside Audio in the Top menu.
-Fixed in every scheme: the keys (undo, Space, Delete, Ctrl+D, F2, Ctrl+R,
-the piano roll's chords), middle-drag pan, Ctrl+wheel zoom, a right-click on
-the loop range (removes it), the eraser's exemptions (tracks, library
-clips, the loop range, knobs, connectors).
+Fixed in every scheme: the keys (`app_keys.rs`, `FIXED_KEYS`, never a
+bare letter since the computer keyboard plays notes: Ctrl+N/O/S/Shift+S,
+Space, Home/End, Ctrl+Shift+R/F9 record, Ctrl+Shift+M metronome, Ctrl+A and
+Ctrl+Shift+A, Esc drops the clip selection, F2/Ctrl+R, Ctrl+D, Ctrl+E split
+at the playhead, Alt+Q/Ctrl+U quantize the clip's start, Delete, Ctrl++/=/-
+zoom, Ctrl+0 reset view, Ctrl+1/2/3 grid, Alt+S snap (Ctrl+Shift+S is Save
+As), Ctrl+T new track, Ctrl+G, Ctrl+L, F11, F1 the shortcuts window shared
+with the piano roll, `widgets::shortcuts_window`, whose brace rows read the
+scheme through `controls::shortcut_keys`), middle-drag pan, Ctrl+wheel zoom,
+a right-click on the loop range (removes it), the eraser's exemptions
+(tracks, library clips, the loop range, knobs, connectors).
 
 ## Project file format (`project.rs`)
 

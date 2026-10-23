@@ -911,7 +911,7 @@ fn press_ctrl_0(app: &mut SlimphonicApp, ctx: &egui::Context, typing: bool) {
                     }
                 });
             }
-            app.handle_reset_heights_shortcut(ctx);
+            app.handle_fixed_keys(ctx);
         });
     };
     run(app, Vec::new(), true);

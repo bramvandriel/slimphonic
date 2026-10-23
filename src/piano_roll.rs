@@ -73,7 +73,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("{copy}", "Drag the selected notes as a copy"),
             ("{snap}", "Ignore the grid while dragging"),
             ("Alt + V", "Toggle ghost notes"),
-            ("Ctrl + Shift + S / Alt + S", "Toggle snap to grid (Cmd + Shift + S / Option + S on a Mac); the same Snap as the Tracks pane"),
+            ("Alt + S", "Toggle snap to grid (Option + S on a Mac); the same Snap as the Tracks pane"),
             ("{delete}", "Delete whatever note(s) it touches, and clears the selection"),
             ("{menu}", "A note's menu (Delete note)"),
             ("Delete / Backspace", "Delete the whole selection"),
@@ -94,78 +94,10 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     ("Help", &[("F1", "Show/hide this shortcut list"), ("Esc", "Close this shortcut list")]),
 ];
 
-/// The keys column of one `SHORTCUTS` row: a brace token is the current
-/// scheme's binding for that intention (`controls::describe`).
-fn shortcut_keys(keys: &str) -> String {
-    use crate::controls::Intention;
-    use crate::ui::controls_ui::capitalized;
-    let scheme = crate::controls::current();
-    match keys {
-        "{select}" => capitalized(&scheme.describe(Intention::ToggleSelect)),
-        "{copy}" => capitalized(&scheme.describe(Intention::CopyDrag)),
-        "{snap}" => capitalized(&scheme.describe(Intention::SnapBypass)),
-        "{delete}" => format!(
-            "{} / {}",
-            capitalized(&scheme.describe(Intention::DeleteItem)),
-            scheme.describe(Intention::Eraser)
-        ),
-        "{menu}" => capitalized(&scheme.describe(Intention::ItemMenu)),
-        other => other.to_string(),
-    }
-}
-
-/// Draws the F1 shortcut-help overlay from `SHORTCUTS` — closes itself on
-/// Esc as well as the window's own close button/F1-again.
+/// The F1 shortcut help from `SHORTCUTS`, the window every editor shares
+/// (`widgets::shortcuts_window`).
 fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
-    // Whether the dialog was already open last frame; gates the
-    // click-outside check so the click that just opened it doesn't also
-    // close it.
-    let state_id = egui::Id::new("piano_roll_shortcuts_open_last_frame");
-    let was_open_last_frame: bool = ctx.data(|d| d.get_temp(state_id)).unwrap_or(false);
-    ctx.data_mut(|d| d.insert_temp(state_id, *open));
-
-    if !*open {
-        return;
-    }
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        *open = false;
-        return;
-    }
-    let response = egui::Window::new("Piano Roll Shortcuts")
-        .open(open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(420.0)
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (group, rows) in SHORTCUTS {
-                    ui.label(egui::RichText::new(*group).strong());
-                    egui::Grid::new(("piano_roll_shortcut_group", *group))
-                        .num_columns(2)
-                        .spacing([16.0, 4.0])
-                        .show(ui, |ui| {
-                            for (keys, desc) in *rows {
-                                ui.label(egui::RichText::new(shortcut_keys(keys)).monospace());
-                                ui.label(*desc);
-                                ui.end_row();
-                            }
-                        });
-                    ui.add_space(8.0);
-                }
-            });
-        });
-    // Dismiss on a click outside, once open for at least one frame.
-    if was_open_last_frame {
-        if let Some(response) = response {
-            let clicked_outside = ctx.input(|i| i.pointer.any_click())
-                && ctx
-                    .input(|i| i.pointer.interact_pos())
-                    .is_some_and(|pos| !response.response.rect.contains(pos));
-            if clicked_outside {
-                *open = false;
-            }
-        }
-    }
+    crate::ui::shortcuts_window(ctx, "piano_roll", "Piano Roll Shortcuts", open, SHORTCUTS);
 }
 
 const ROW_H: f32 = 14.0;
@@ -3295,7 +3227,7 @@ mod pointer_and_key_tests {
     }
 
     #[test]
-    fn alt_s_and_ctrl_shift_s_toggle_snap_but_not_while_typing() {
+    fn alt_s_toggles_snap_but_not_ctrl_shift_s_nor_while_typing() {
         let mut h = Harness::new();
         let mut clip = MidiClip::new(1, "Snap".to_string());
         // A press then its release: egui reads a second press of a key
@@ -3316,9 +3248,11 @@ mod pointer_and_key_tests {
             &mut clip,
             chord(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
         );
-        assert!(!h.snap_enabled, "Ctrl+Shift+S turns snap off");
+        assert!(h.snap_enabled, "Ctrl+Shift+S is Save As, not snap");
         h.frame(&mut clip, chord(egui::Modifiers::ALT));
-        assert!(h.snap_enabled, "Alt+S turns it back on");
+        assert!(!h.snap_enabled, "Alt+S turns snap off");
+        h.frame(&mut clip, chord(egui::Modifiers::ALT));
+        assert!(h.snap_enabled, "and back on");
         clip.name_needs_focus = true;
         h.frame(&mut clip, Vec::new());
         h.frame(&mut clip, chord(egui::Modifiers::ALT));

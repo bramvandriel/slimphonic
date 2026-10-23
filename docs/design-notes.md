@@ -1078,9 +1078,15 @@ Letters are chronological. **Done** (`plans/done/`):
   a menu); the placed clip and the Browser sample row rename on the click
   form only, their double-click keeps its job; in a double-click-rename
   preset a double-click on an already selected track name opens its editor
-  on the first click (the fixed second-click-opens rule). Next: the fixed
-  keys unit (Ctrl+0 reset view, Ctrl+Shift+S Save As, Ctrl+Y redo, Ctrl+T,
-  Ctrl+E, Home/End, F11, Ctrl+Shift+R / F9).
+  on the first click (the fixed second-click-opens rule). The fixed keys
+  (section E) shipped the same day in `app_keys.rs`: Ctrl+N/O/S/Shift+S
+  (Save As took Ctrl+Shift+S from the snap toggle, which keeps Alt+S),
+  Home/End, Ctrl+Shift+R/F9, Ctrl+Shift+M, Ctrl+A/Ctrl+Shift+A, Esc (the
+  clip selection only, so an editor's Escape never empties the Filters &
+  Effects pane), Ctrl+E split at the playhead, Alt+Q/Ctrl+U quantize the
+  clip start, Ctrl++/=/- and Ctrl+0 (reset view: zoom and heights),
+  Ctrl+1/2/3 grid, Ctrl+T, F11, and F1 as a shared shortcuts window whose
+  gesture rows read the scheme.
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

@@ -11,7 +11,7 @@
 //! each one `match` that picks the kind's own entry point.
 
 use crate::automation::AutomationLibraryClip;
-use crate::clip_placement::PlacedClip;
+use crate::clip_placement::{PlacedClip, Placement, PlacementLength};
 use crate::midi_clip::MidiClip;
 use crate::name_color;
 use crate::ui::tracks::hit_test_body;
@@ -433,6 +433,135 @@ impl SlimphonicApp {
             instance_id: new_id,
             ..sel
         });
+        true
+    }
+
+    /// The selected placement's `Placement`, by kind.
+    fn placement_of(&self, track_idx: usize, kind: ClipKind, id: u64) -> Option<Placement> {
+        let track = self.tracks.get(track_idx)?;
+        Some(match kind {
+            ClipKind::Midi => track.midi_instances.iter().find(|c| c.id == id)?.placement,
+            ClipKind::Sample => {
+                track
+                    .sample_instances
+                    .iter()
+                    .find(|c| c.id == id)?
+                    .placement
+            }
+            ClipKind::Automation => {
+                track
+                    .automation_instances
+                    .iter()
+                    .find(|c| c.id == id)?
+                    .placement
+            }
+        })
+    }
+
+    fn with_placement_mut(
+        &mut self,
+        track_idx: usize,
+        kind: ClipKind,
+        id: u64,
+        f: impl FnOnce(&mut Placement),
+    ) {
+        let Some(track) = self.tracks.get_mut(track_idx) else {
+            return;
+        };
+        let placement = match kind {
+            ClipKind::Midi => track
+                .midi_instances
+                .iter_mut()
+                .find(|c| c.id == id)
+                .map(|c| &mut c.placement),
+            ClipKind::Sample => track
+                .sample_instances
+                .iter_mut()
+                .find(|c| c.id == id)
+                .map(|c| &mut c.placement),
+            ClipKind::Automation => track
+                .automation_instances
+                .iter_mut()
+                .find(|c| c.id == id)
+                .map(|c| &mut c.placement),
+        };
+        if let Some(p) = placement {
+            f(p);
+        }
+    }
+
+    /// Ctrl+E: the selected placement cut at the playhead. The original
+    /// keeps the left part (pinned); a copy takes the right (trimmed and
+    /// pinned) and becomes the selection; one undo step. False when nothing
+    /// is selected or the playhead is not strictly inside the placement.
+    pub(crate) fn split_selected_clip_at_playhead(&mut self) -> bool {
+        let Some((idx, sel)) = self.selected_clip_instance() else {
+            return false;
+        };
+        let Some(mut copy) = self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id) else {
+            return false;
+        };
+        let beats_per_bar = self.bar_beats();
+        let (new_id, start, length) = match &copy {
+            ClipInstanceCopy::Midi(c) => (
+                self.next_midi_instance_id,
+                c.placement.start_beat,
+                c.effective_length(&self.midi_library, beats_per_bar),
+            ),
+            ClipInstanceCopy::Sample(c) => (
+                self.next_sample_instance_id,
+                c.placement.start_beat,
+                c.length_beats(&self.sample_library),
+            ),
+            ClipInstanceCopy::Automation(c) => (
+                self.next_automation_instance_id,
+                c.placement.start_beat,
+                c.effective_length(&self.automation_library),
+            ),
+        };
+        let left = self.playhead_beats - start;
+        if left <= 0.0 || left >= length {
+            return false;
+        }
+        let placement = match &mut copy {
+            ClipInstanceCopy::Midi(c) => &mut c.placement,
+            ClipInstanceCopy::Sample(c) => &mut c.placement,
+            ClipInstanceCopy::Automation(c) => &mut c.placement,
+        };
+        placement.start_beat = start + left;
+        placement.trim_start += left;
+        placement.length = PlacementLength::Pinned(length - left);
+        self.push_app_undo();
+        self.within_last_undo_step(|app| {
+            app.with_placement_mut(idx, sel.kind, sel.instance_id, |p| {
+                p.length = PlacementLength::Pinned(left);
+            });
+            app.finish_duplicate_clip_instance(idx, new_id, copy);
+            app.duplicating_instance = None;
+        });
+        self.selected_clip_instance = Some(SelectedClipInstance {
+            instance_id: new_id,
+            ..sel
+        });
+        true
+    }
+
+    /// Alt+Q / Ctrl+U: the selected placement's start moved onto the snap
+    /// grid (nearest line, never before beat 0); one undo step. False when
+    /// nothing is selected or it is on the grid already.
+    pub(crate) fn quantize_selected_clip_start(&mut self) -> bool {
+        let Some((idx, sel)) = self.selected_clip_instance() else {
+            return false;
+        };
+        let Some(placement) = self.placement_of(idx, sel.kind, sel.instance_id) else {
+            return false;
+        };
+        let snapped = crate::span_edit::snap(placement.start_beat, self.snap_grid(), true).max(0.0);
+        if (snapped - placement.start_beat).abs() < 1e-6 {
+            return false;
+        }
+        self.push_app_undo();
+        self.with_placement_mut(idx, sel.kind, sel.instance_id, |p| p.start_beat = snapped);
         true
     }
 

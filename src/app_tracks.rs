@@ -285,19 +285,6 @@ impl SlimphonicApp {
         true
     }
 
-    /// Ctrl/Cmd+0 in the main window, never while a text field has
-    /// keyboard focus: `reset_track_heights`. Consumed, so egui's own
-    /// zoom reset on the same keys doesn't also run.
-    pub(crate) fn handle_reset_heights_shortcut(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() {
-            return;
-        }
-        let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Num0);
-        if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
-            self.reset_track_heights();
-        }
-    }
-
     /// A selecting click on track `idx` (its row, name, handle or empty
     /// lane), with Shift/Ctrl/Cmd applied. The tracks become what F2 /
     /// Ctrl+R and Delete act on, not a placement clicked before.

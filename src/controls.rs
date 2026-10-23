@@ -512,6 +512,36 @@ impl Controls {
     }
 }
 
+/// The keys column of a shortcuts-help row: a brace token is the current
+/// scheme's binding for that intention, anything else is itself.
+pub(crate) fn shortcut_keys(keys: &str) -> String {
+    let scheme = current();
+    match keys {
+        "{select}" => capitalized(&scheme.describe(Intention::ToggleSelect)),
+        "{range}" => capitalized(&scheme.describe(Intention::RangeSelect)),
+        "{rename}" => capitalized(&scheme.describe(Intention::Rename)),
+        "{copy}" => capitalized(&scheme.describe(Intention::CopyDrag)),
+        "{snap}" => capitalized(&scheme.describe(Intention::SnapBypass)),
+        "{delete}" => format!(
+            "{} / {}",
+            capitalized(&scheme.describe(Intention::DeleteItem)),
+            scheme.describe(Intention::Eraser)
+        ),
+        "{menu}" => capitalized(&scheme.describe(Intention::ItemMenu)),
+        other => other.to_string(),
+    }
+}
+
+/// `describe`'s phrases start lower-case; a sentence or a keys column needs
+/// a capital.
+pub(crate) fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 static CURRENT: RwLock<Controls> = RwLock::new(Controls {
     precision: Modifier::Shift,
     copy: Modifier::Ctrl,
@@ -840,6 +870,15 @@ mod tests {
         let json = serde_json::to_string(&Controls::default().to_setting()).unwrap();
         let parsed: ControlsSetting = serde_json::from_str(&json).unwrap();
         assert_eq!(Controls::from_setting(&parsed), Controls::default());
+    }
+
+    #[test]
+    fn capitalized_lifts_the_first_letter_only() {
+        assert_eq!(capitalized("right-drag"), "Right-drag");
+        assert_eq!(capitalized("Shift+right-click"), "Shift+right-click");
+        assert_eq!(capitalized(""), "");
+        assert_eq!(shortcut_keys("Ctrl + Z"), "Ctrl + Z");
+        assert!(shortcut_keys("{delete}").contains(" / "));
     }
 
     #[test]
