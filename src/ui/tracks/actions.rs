@@ -1444,10 +1444,15 @@ pub(super) mod drop_below_tracks_tests {
     }
 
     /// A clip of `kind`, trimmed and pinned (`placed_clip`), with a second
-    /// track of its kind to drop on.
-    fn trimmed_with_second_track(kind: ClipKind) -> (SlimphonicApp, usize, u64, Placement, usize) {
+    /// track of its kind to drop on. `name` is the test's own temp wav name:
+    /// tests run in parallel and a shared name races (one test's delete
+    /// landed mid-decode in another, an empty instance list, seen once).
+    fn trimmed_with_second_track(
+        kind: ClipKind,
+        name: &str,
+    ) -> (SlimphonicApp, usize, u64, Placement, usize) {
         let mut app = app();
-        let (source, id) = placed_clip(&mut app, kind, "ctrl_drag_exact");
+        let (source, id) = placed_clip(&mut app, kind, name);
         let original = placement_of(&app, source, kind, id).unwrap();
         assert_eq!(original.trim_start, 0.5);
         let other = match kind {
@@ -1478,7 +1483,8 @@ pub(super) mod drop_below_tracks_tests {
     #[test]
     fn ctrl_drag_copy_keeps_trim_and_pinned_length_on_the_same_track() {
         for kind in [ClipKind::Midi, ClipKind::Sample, ClipKind::Automation] {
-            let (mut app, source, id, original, _) = trimmed_with_second_track(kind);
+            let (mut app, source, id, original, _) =
+                trimmed_with_second_track(kind, "ctrl_drag_exact_same_track");
             let copy_id = press_ctrl_drag(&mut app, source, kind, id);
             app.drop_on_track(source, instance_payload(source, kind, copy_id), 9.0, true);
             assert_exact_copy(&app, kind, (source, id, original), (source, copy_id, 9.0));
@@ -1488,7 +1494,8 @@ pub(super) mod drop_below_tracks_tests {
     #[test]
     fn ctrl_drag_copy_keeps_trim_and_pinned_length_on_another_track() {
         for kind in [ClipKind::Midi, ClipKind::Sample, ClipKind::Automation] {
-            let (mut app, source, id, original, other) = trimmed_with_second_track(kind);
+            let (mut app, source, id, original, other) =
+                trimmed_with_second_track(kind, "ctrl_drag_exact_other_track");
             let copy_id = press_ctrl_drag(&mut app, source, kind, id);
             app.drop_on_track(other, instance_payload(source, kind, copy_id), 9.0, true);
             assert_exact_copy(&app, kind, (source, id, original), (other, copy_id, 9.0));
@@ -1498,7 +1505,8 @@ pub(super) mod drop_below_tracks_tests {
     #[test]
     fn ctrl_drag_copy_keeps_trim_and_pinned_length_dropped_below_the_tracks() {
         for (kind, _, drop) in KINDS {
-            let (mut app, source, id, original, _) = trimmed_with_second_track(kind);
+            let (mut app, source, id, original, _) =
+                trimmed_with_second_track(kind, "ctrl_drag_exact_below");
             let tracks = app.tracks.len();
             let copy_id = press_ctrl_drag(&mut app, source, kind, id);
             app.drop_below_tracks(drop, instance_payload(source, kind, copy_id), 9.0, true);
