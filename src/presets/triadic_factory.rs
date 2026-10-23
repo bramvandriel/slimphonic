@@ -49,9 +49,9 @@ const SAW: f32 = wave(OscWave::Basic(BasicWave::Saw));
 const NOISE: f32 = wave(OscWave::Basic(BasicWave::Noise));
 const ROSSLER: f32 = wave(OscWave::Chaos(Kind::Rossler));
 const DUFFING: f32 = wave(OscWave::Chaos(Kind::Duffing));
-const LORENZ: f32 = wave(OscWave::Chaos(Kind::Lorenz));
 const HENON: f32 = wave(OscWave::Chaos(Kind::Henon));
-const LOGISTIC: f32 = wave(OscWave::Chaos(Kind::Logistic));
+// Lorenz and Logistic left the waveform list: the presets that used them
+// are voiced on Rössler and Hénon, the same family of generator.
 
 // Filter Type and Mod Type values (`params.rs`).
 const LP: f32 = 1.0;
@@ -329,42 +329,16 @@ const PRESETS: &[Preset] = &[
         ],
     },
     Preset {
-        name: "Lorenz Growl",
-        category: "Bass",
-        comment: "The Lorenz generator half freed (Freedom 50 %), its noise pulled back \
-                  into a pitch by the C1 comb at Resonance 70, a quiet sine under it for \
-                  the root. One voice.",
-        set: &[
-            ("Osc 1 Waveform", LORENZ),
-            ("Osc 1 Level", 1.0),
-            ("Osc 1 Coarse", -12.0),
-            ("Osc 1 Freedom", 0.5),
-            ("Osc 3 Waveform", SINE),
-            ("Osc 3 Level", 0.25),
-            ("Osc 3 Coarse", -12.0),
-            ("Attack", 3.0),
-            ("Decay", 500.0),
-            ("Sustain", 0.8),
-            ("Release", 120.0),
-            ("Filter Type", C1),
-            ("Filter Resonance", 70.0),
-            ("Filter Cutoff", 5000.0),
-            ("Filter Keytrack", 30.0),
-            ("Filter Mix", 100.0),
-            ("Voices", 1.0),
-        ],
-    },
-    Preset {
         name: "Tamed Hénon",
         category: "Texture",
-        comment: "The Hénon map well freed (Freedom 60 %) with the Logistic map an octave \
+        comment: "The Hénon map well freed (Freedom 60 %) with a second one an octave \
                   up, through C2 twice: the hollow, odd-harmonic comb keeps a pitch in the \
                   chatter. Filter Mix 85 % lets some of the raw maps through.",
         set: &[
             ("Osc 1 Waveform", HENON),
             ("Osc 1 Level", 1.0),
             ("Osc 1 Freedom", 0.6),
-            ("Osc 2 Waveform", LOGISTIC),
+            ("Osc 2 Waveform", HENON),
             ("Osc 2 Level", 0.34),
             ("Osc 2 Coarse", 12.0),
             ("Osc 2 Freedom", 0.4),
@@ -384,11 +358,11 @@ const PRESETS: &[Preset] = &[
     Preset {
         name: "Cleaned Chaos",
         category: "Texture",
-        comment: "The Logistic and Hénon maps well freed (Freedom 80 %), mostly noise on \
+        comment: "Two Hénon maps well freed (Freedom 80 %), mostly noise on \
                   their own, run through C1 twice at Resonance 55: a pitched, breathing tone \
                   out of chaos.",
         set: &[
-            ("Osc 1 Waveform", LOGISTIC),
+            ("Osc 1 Waveform", HENON),
             ("Osc 1 Level", 1.0),
             ("Osc 1 Freedom", 0.8),
             ("Osc 2 Waveform", HENON),
@@ -629,11 +603,11 @@ const PRESETS: &[Preset] = &[
         name: "Spooky Strings",
         category: "Pad",
         comment: "A seven-voice saw stack wide apart and a skewed triangle a fifth up, the \
-                  Lorenz generator at Freedom 12 % whispering underneath; the low-pass \
+                  Rössler generator at Freedom 12 % whispering underneath; the low-pass \
                   opens from two octaves down over two seconds, and a slow LFO sways the \
                   filter and the level.",
         set: &[
-            ("Osc 1 Waveform", LORENZ),
+            ("Osc 1 Waveform", ROSSLER),
             ("Osc 1 Level", 0.1),
             ("Osc 1 Freedom", 0.12),
             ("Osc 2 Waveform", TRIANGLE),
@@ -1044,6 +1018,24 @@ fn the_factory_init_is_the_plugin_s_defaults() {
             "{}",
             c.name()
         );
+    }
+}
+
+/// Every committed preset's Osc Waveform values are whole numbers that
+/// name a waveform the oscillator reaches (Osc 3 only the basic five).
+#[test]
+fn every_factory_preset_names_an_existing_waveform() {
+    for path in factory_files() {
+        let file = presets::read_preset(&path, ID).unwrap();
+        for o in 0..3 {
+            let name = format!("Osc {} Waveform", o + 1);
+            let value = file.params[&name];
+            let reach = chaos_osc::waveform::waveforms(o != 2).len();
+            assert!(
+                value.fract() == 0.0 && (value as usize) < reach,
+                "{path:?}: {name} {value} of {reach}"
+            );
+        }
     }
 }
 

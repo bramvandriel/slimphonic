@@ -408,7 +408,7 @@ fn each_bar_gesture_latches_automation_and_is_one_undo_step() {
 
 #[test]
 fn the_scope_ring_is_fixed_and_advancing_never_allocates() {
-    let mut scope = ChaosScope::new(Kind::Lorenz, 0.3);
+    let mut scope = ChaosScope::new(Kind::Rossler, 0.3);
     assert_eq!(scope.ring.len(), RING_POINTS, "full from the start");
     scope.advance(10.0, 0.3);
     let allocs = alloc_counter::thread_alloc_count();
@@ -431,7 +431,7 @@ fn the_scope_ring_is_fixed_and_advancing_never_allocates() {
 #[test]
 fn the_scope_advances_only_while_drawn_and_asks_for_frames_only_then() {
     let mut h = Harness::new();
-    h.control("Osc 1 Waveform").value.set(5.0 + 3.0); // Lorenz
+    h.control("Osc 1 Waveform").value.set(5.0); // Rössler
     let out = h.frame(vec![]);
     let animated_delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     assert!(
@@ -488,7 +488,7 @@ fn the_scope_advances_only_while_drawn_and_asks_for_frames_only_then() {
 #[test]
 fn the_scope_animates_only_while_the_editor_has_focus() {
     let mut h = Harness::new();
-    h.control("Osc 1 Waveform").value.set(5.0 + 3.0); // Lorenz
+    h.control("Osc 1 Waveform").value.set(5.0); // Rössler
     let delay = |out: &egui::FullOutput| out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     for _ in 0..3 {
         let out = h.frame(vec![]);
@@ -549,7 +549,7 @@ fn the_scope_animates_only_while_the_editor_has_focus() {
 fn the_scope_drops_to_ten_fps_while_the_audio_engine_is_busy() {
     use crate::ui::audio_load;
     let mut h = Harness::new();
-    h.control("Osc 1 Waveform").value.set(5.0 + 3.0); // Lorenz
+    h.control("Osc 1 Waveform").value.set(5.0); // Rössler
     let delay = |out: &egui::FullOutput| out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     let is_fast = |d: std::time::Duration| d <= SCOPE_FRAME * 2;
     let is_slow = |d: std::time::Duration| d >= SCOPE_FRAME_BUSY && d < SCOPE_FRAME_BUSY * 2;
@@ -897,6 +897,37 @@ fn the_comb_buttons_follow_the_plugin() {
     assert_eq!((mix.min(), mix.max(), mix.default()), (0.0, 100.0, 100.0));
 }
 
+/// A comb ignores the Fade knobs, so their rows are drawn inactive (the
+/// grey look) in a Comb mode and active otherwise.
+#[test]
+fn the_fade_rows_are_inactive_in_a_comb_mode() {
+    let mut h = Harness::new();
+    let fade_text_colour = |out: &egui::FullOutput| {
+        let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+        let mut colour = None;
+        while let Some(shape) = walk.pop() {
+            match shape {
+                egui::Shape::Vec(v) => walk.extend(v),
+                egui::Shape::Text(t) if t.galley.text() == "fade in" => {
+                    colour = t.galley.job.sections.first().map(|s| s.format.color);
+                }
+                _ => {}
+            }
+        }
+        colour.expect("the fade in label")
+    };
+    h.control("Filter Type").value.set(1.0);
+    h.frame(vec![]);
+    let active = fade_text_colour(&h.frame(vec![]));
+    h.control("Filter Type").value.set(4.0);
+    h.frame(vec![]);
+    let comb = fade_text_colour(&h.frame(vec![]));
+    assert_ne!(active, comb, "the label greys in a comb mode");
+    h.control("Filter Type").value.set(2.0);
+    h.frame(vec![]);
+    assert_eq!(fade_text_colour(&h.frame(vec![])), active, "and returns");
+}
+
 /// The filter's rows fit the Output pane: the C2 button and the Mix knob
 /// end inside its right edge (where the right-aligned Voices knob ends),
 /// and Mix sits on Cut/Res/Key's line.
@@ -976,9 +1007,9 @@ fn bench_triadic_panel_frame() {
     h.control("Osc 1 Waveform").value.set(3.0);
     h.control("Osc 2 Waveform").value.set(3.0);
     measure(&mut h, "still (Saw, Saw, Saw)");
-    h.control("Osc 1 Waveform").value.set(chaos(Kind::Lorenz));
+    h.control("Osc 1 Waveform").value.set(chaos(Kind::Rossler));
     h.control("Osc 2 Waveform").value.set(chaos(Kind::Rossler));
-    measure(&mut h, "animated (Lorenz, Rössler, Saw)");
+    measure(&mut h, "animated (Rössler, Rössler, Saw)");
     h.control("Osc 1 Waveform").value.set(chaos(Kind::Duffing));
     h.control("Osc 2 Waveform").value.set(chaos(Kind::Henon));
     measure(&mut h, "animated (Duffing, Hénon, Saw)");

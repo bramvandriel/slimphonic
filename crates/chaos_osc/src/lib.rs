@@ -12,7 +12,7 @@
 //! runs freely. A non-finite value is ignored (the last one stays). Per
 //! family:
 //!
-//! - **Continuous flows** (Lorenz, Rössler; `flow.rs`), tuned by
+//! - **Continuous flow** (Rössler; `flow.rs`), tuned by
 //!   *phase-time integration*: the model is advanced each sample by however
 //!   much model time its rotation plane needs to turn 2π·f0/fs, so every
 //!   orbit lasts one note period. What a sample misses (ω changing within
@@ -22,16 +22,11 @@
 //!   the plane's angle alone. Freedom does two things: the speed blends
 //!   from the plane's own ω toward the mean ω̄ (Δt = Δφ/(ω^(1−m)·ω̄^m)) with
 //!   the lag feedback weighted 1 − m, and the output crossfades linearly
-//!   from the tuned plane to the raw X/Y (adding Lorenz's untuned lobe
-//!   switches). At 0.5: half the plane, half raw, the speed ω^½·ω̄^½.
-//!   The planes:
-//!   - Lorenz (σ = 10, ρ = 28, β = 8/3): ẋ = σ(y − x), ẏ = x(ρ − z) − y,
-//!     ż = xy − βz; the lobe-local plane (√(x² + y²) − 12, z − 27), which
-//!     every loop of either wing turns around once.
+//!   from the tuned plane to the raw X/Y. At 0.5: half the plane, half raw, the speed ω^½·ω̄^½.
+//!   The plane:
 //!   - Rössler (a = b = 0.2, c = 5.7): ẋ = −y − z, ẏ = x + ay,
 //!     ż = b + z(x − c); the plane (x, y), phase-coherent.
-//! - **Iterated maps** (Hénon a = 1.4, b = 0.3; two logistic maps at
-//!   r = 3.9 and 3.904; `table.rs`):
+//! - **Iterated maps** (Hénon a = 1.4, b = 0.3; `table.rs`):
 //!   tuned by construction, as *per-cycle breakpoint waveforms*: each
 //!   channel reads a ring of 16 iterates once per note period, Catmull-Rom
 //!   interpolated, and fresh iterates replace breakpoints half a cycle ahead
@@ -69,11 +64,9 @@
 //! frequency against x's 144 at A2), so Duffing sounded panned right; x
 //! and ẋ don't correlate, so the turned pair is equally loud and equally
 //! bright on both sides and keeps its width. The others are not turned:
-//! Rössler's x and y are alike, Lorenz's raw x and y correlate (turning
-//! them would load the left), the maps' channels are the same kind of
-//! signal. Measured before, K-weighted L − R: Lorenz +1.1 dB tuned and
-//! −1.1 free, Duffing +0.7/−0.7; after, all within ±0.5 (Lorenz free at A2
-//! the widest, −0.48: its balance moves 0.7 dB between A2 and A4).
+//! Rössler's x and y are alike, the map's channels are the same kind of
+//! signal. Measured before, K-weighted L − R: Duffing +0.7/−0.7 dB;
+//! after, all within ±0.5.
 //!
 //! # Starts
 //!
@@ -105,8 +98,6 @@ pub mod basic;
 mod duffing;
 mod flow;
 mod henon;
-mod logistic;
-mod lorenz;
 pub mod loudness;
 mod output;
 mod rossler;
@@ -142,9 +133,7 @@ pub trait ChaosOsc: Send {
 pub enum Kind {
     Rossler,
     Duffing,
-    Lorenz,
     Henon,
-    Logistic,
 }
 
 impl Kind {
@@ -158,22 +147,21 @@ impl Kind {
 
 /// Any one generator, held by value: a voice can keep one per oscillator
 /// with no allocation, and switch kinds by assignment.
+// Held by value on purpose (no allocation on the audio thread), so the
+// variants' size difference stays.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy)]
 pub enum AnyChaos {
-    Lorenz(FlowOsc<lorenz::Lorenz>),
     Rossler(FlowOsc<rossler::Rossler>),
     Henon(TableOsc<henon::Henon>),
-    Logistic(TableOsc<logistic::Logistic>),
     Duffing(duffing::DuffingOsc),
 }
 
 macro_rules! each {
     ($self:expr, $o:ident => $body:expr) => {
         match $self {
-            AnyChaos::Lorenz($o) => $body,
             AnyChaos::Rossler($o) => $body,
             AnyChaos::Henon($o) => $body,
-            AnyChaos::Logistic($o) => $body,
             AnyChaos::Duffing($o) => $body,
         }
     };
@@ -206,10 +194,8 @@ impl AnyChaos {
     ) -> Self {
         let c = calibrations;
         let mut osc = match kind {
-            Kind::Lorenz => AnyChaos::Lorenz(FlowOsc::new(fs, &c.lorenz, balances.lorenz)),
             Kind::Rossler => AnyChaos::Rossler(FlowOsc::new(fs, &c.rossler, balances.rossler)),
             Kind::Henon => AnyChaos::Henon(TableOsc::new(fs, &c.henon, balances.henon)),
-            Kind::Logistic => AnyChaos::Logistic(TableOsc::new(fs, &c.logistic, balances.logistic)),
             Kind::Duffing => {
                 AnyChaos::Duffing(duffing::DuffingOsc::new(fs, &c.duffing, balances.duffing))
             }
@@ -224,7 +210,6 @@ impl AnyChaos {
     #[cfg(test)]
     pub(crate) fn throw_off_the_attractor(&mut self) {
         match self {
-            AnyChaos::Lorenz(o) => o.throw_off_the_attractor(),
             AnyChaos::Rossler(o) => o.throw_off_the_attractor(),
             AnyChaos::Duffing(o) => o.throw_off_the_attractor(),
             _ => {}
@@ -235,7 +220,6 @@ impl AnyChaos {
     #[cfg(test)]
     pub(crate) fn lag(&self) -> f64 {
         match self {
-            AnyChaos::Lorenz(o) => o.lag(),
             AnyChaos::Rossler(o) => o.lag(),
             _ => 0.0,
         }
@@ -243,10 +227,8 @@ impl AnyChaos {
 
     pub fn kind(&self) -> Kind {
         match self {
-            AnyChaos::Lorenz(_) => Kind::Lorenz,
             AnyChaos::Rossler(_) => Kind::Rossler,
             AnyChaos::Henon(_) => Kind::Henon,
-            AnyChaos::Logistic(_) => Kind::Logistic,
             AnyChaos::Duffing(_) => Kind::Duffing,
         }
     }
@@ -281,10 +263,8 @@ impl ChaosOsc for AnyChaos {
 /// so a generator, which needs them to be made, can never calibrate on the
 /// thread that makes it.
 pub struct Calibrations {
-    pub(crate) lorenz: Calib,
     pub(crate) rossler: Calib,
     pub(crate) henon: MapCalib<henon::Henon>,
-    pub(crate) logistic: MapCalib<logistic::Logistic>,
     pub(crate) duffing: DuffingCalib,
     /// Measured by rendering the generators, so set just after the rest.
     balances: OnceLock<Balances>,
@@ -296,10 +276,8 @@ pub struct Calibrations {
 pub fn prepare() -> &'static Calibrations {
     static CALIBRATIONS: OnceLock<Calibrations> = OnceLock::new();
     let calibrations = CALIBRATIONS.get_or_init(|| Calibrations {
-        lorenz: flow::calibrate(&lorenz::Lorenz),
         rossler: flow::calibrate(&rossler::Rossler),
         henon: table::calibrate(),
-        logistic: table::calibrate(),
         duffing: duffing::calibrate(),
         balances: OnceLock::new(),
     });

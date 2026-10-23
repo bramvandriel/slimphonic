@@ -6829,6 +6829,33 @@ mod generic_panel_tests {
         probe_controls_from(names.iter().map(|n| (n.clone(), 0.0, 1.0, 0.5)))
     }
 
+    /// The real Triadic Synth's parameters sit under module headers, in the
+    /// order the table first names them.
+    #[test]
+    fn the_triadic_synth_s_generic_tab_groups_its_parameters_under_modules() {
+        let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
+        let idx = app.add_track(crate::InstrumentKind::TriadicSynth);
+        let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        assert!(handle.controls.iter().all(|c| !c.meta().module.is_empty()));
+        let (drawn, _) = draw(&handle.controls, None, None);
+        assert_eq!(
+            drawn.headers,
+            [
+                "Osc 1",
+                "Osc 2",
+                "Osc 3",
+                "Amp envelope",
+                "Mix",
+                "Filter",
+                "LFO",
+                "Voice",
+                "Output"
+            ]
+        );
+    }
+
     #[test]
     fn the_triadic_synth_lists_exactly_its_parameters_in_order() {
         let names = triadic_names();

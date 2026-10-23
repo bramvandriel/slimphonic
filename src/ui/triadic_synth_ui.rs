@@ -26,14 +26,14 @@ use super::preset_ui::{preset_bar, PresetHost, PresetTarget};
 use super::widgets::{
     adsr_indices, control_choice_pill, control_cycle_pill, control_pill_scrollbar, control_pills,
     indexed_pills, label_and_right_knobs, paint_phosphor_xy, paint_trace, scope_screen,
-    CycleValues, PillLook, PillSpec, ScrollAxis, ScrollSteps, SCROLLBAR_THICKNESS,
+    CycleValues, PillLook, PillSpec, ScrollAxis, ScrollSteps, WidgetState, SCROLLBAR_THICKNESS,
 };
 use super::widgets::{
     draw_adsr_knob_cluster, knob_control_ui, labeled_knob, pan_knob_control_ui, pane_heading,
     pane_heading_width, percent_of_control, pill_button_look_font, pill_width_padded,
-    push_to_floor, right_aligned_knob, step_fine_knobs, styled_pane, text_width, with_full_name,
-    AdsrLabels, KnobFormat, KnobSize, PaneHeading, KNOB_SPACING, PILL_HEIGHT, PILL_SPACING,
-    PILL_WIDTH, STEP_FORMAT,
+    push_to_floor, right_aligned_knob, step_fine_knobs, styled_pane, text_width,
+    widget_state_scope, with_full_name, AdsrLabels, KnobFormat, KnobSize, PaneHeading,
+    KNOB_SPACING, PILL_HEIGHT, PILL_SPACING, PILL_WIDTH, STEP_FORMAT,
 };
 use crate::{effects, parameters, InstrumentHandle};
 
@@ -910,8 +910,10 @@ fn filter_contents(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize)
         filter_type_row(ui, c);
         filter_knob_row(ui, c, salt);
         ui.separator();
-        fade_row(ui, c, salt, "fade in", "In");
-        fade_row(ui, c, salt, "fade out", "Out");
+        let comb_mode = find(c, "Filter Type")
+            .is_some_and(|ty| ty.value.get().round() as usize >= COMB_PILLS[0].1.once);
+        fade_row(ui, c, salt, "fade in", "In", comb_mode);
+        fade_row(ui, c, salt, "fade out", "Out", comb_mode);
         // The LFO last, set apart: it is not a filter setting.
         ui.separator();
         let lfo: Vec<RowKnob> = [
@@ -1089,8 +1091,8 @@ fn knob_row(ui: &mut egui::Ui, label: &str, salt: usize, knobs: &[RowKnob<'_>]) 
 /// and the semitone knob (the oscillators' Step format), which rests at
 /// the top (0 st, no fade): fade in starts that many semitones above or
 /// below the set cutoff and glides to it; fade out is the same, for where
-/// the cutoff heads after release. On a comb the same knobs move its
-/// wet/dry blend instead (the plugin's `dsp::MixFade`). `which` is
+/// the cutoff heads after release. A comb ignores them (its wet share
+/// follows Filter Mix), so with `comb` the row is inactive. `which` is
 /// "In"/"Out", the param names' own middle word.
 fn fade_row(
     ui: &mut egui::Ui,
@@ -1098,6 +1100,7 @@ fn fade_row(
     salt: usize,
     label: &str,
     which: &str,
+    comb: bool,
 ) {
     let time = find(c, &format!("Filter Fade {which} Time"));
     let amount = find(c, &format!("Filter Fade {which} Semitones"));
@@ -1109,7 +1112,7 @@ fn fade_row(
     } else {
         ("fadet_out", "fadea_out")
     };
-    let knobs = [
+    let mut knobs = [
         RowKnob {
             tag: time_tag,
             control: time,
@@ -1122,16 +1125,24 @@ fn fade_row(
             control: amount,
             format: STEP_FORMAT,
             hover: format!(
-                "{label}: how many semitones below (left) or above (right) the set cutoff it \
-                 {0}; on a comb (C1, C2), how much drier (left) or wetter (right) than the \
-                 mix it {0}, 48 being the whole mix",
+                "{label}: how many semitones below (left) or above (right) the set cutoff it {}",
                 if which == "In" { "starts" } else { "ends" }
             ),
             centered: true,
         },
     ];
-    knob_row(ui, label, salt, &knobs);
+    if comb {
+        for knob in &mut knobs {
+            knob.hover = COMB_FADE_HOVER.to_string();
+        }
+    }
+    widget_state_scope(ui, WidgetState::active_if(!comb), |ui| {
+        knob_row(ui, label, salt, &knobs)
+    });
 }
+
+/// What the Fade rows say while a comb is the filter.
+const COMB_FADE_HOVER: &str = "The comb ignores the fades: its wet share follows Filter Mix";
 
 fn labeled_knob_m(
     ui: &mut egui::Ui,

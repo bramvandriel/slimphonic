@@ -36,7 +36,7 @@ use envelope::{Envelope, Stage};
 use xorshift::XorShift64Star;
 
 use crate::comb::CombVoice;
-use crate::dsp::{self, CutoffFade, MixFade, NoiseState, MIX_FADE_SEMITONES};
+use crate::dsp::{self, CutoffFade, NoiseState};
 use crate::params::*;
 use crate::render::BlockSettings;
 use crate::AudioState;
@@ -112,8 +112,9 @@ pub(crate) struct Voice {
     /// (`render::Voice::slew_filter_makeup`).
     pub(crate) filter_makeup: f64,
     pub(crate) filter_makeup_follow: f64,
-    /// A comb's wet/dry fade (the comb types' Fade In and Fade Out).
-    pub(crate) mix_fade: MixFade,
+    /// Seconds since the note started, for a comb's 5 ms wet-share onset
+    /// (`dsp::COMB_ONSET_SECS`).
+    pub(crate) comb_onset: f32,
     pub(crate) comb: CombVoice,
 }
 
@@ -372,14 +373,12 @@ impl AudioState {
     }
 
     /// Voice `idx`'s note-off: the envelope and, from wherever they are
-    /// now, mid-fade-in or not, the cutoff and comb fades.
+    /// now, mid-fade-in or not, the cutoff fade.
     fn release_voice(&mut self, idx: usize) {
         let fade = self.fade_settings();
-        let mix_fade = self.mix_fade_settings();
         let voice = &mut self.voices[idx];
         voice.env.release();
         voice.fade.release(&fade);
-        voice.mix_fade.release(&mix_fade);
     }
 
     /// Poly: a voice per note, under the Voices cap.
@@ -468,12 +467,11 @@ impl AudioState {
             self.p[PARAM_FILTER_CUTOFF],
             self.p[PARAM_FILTER_FADE_IN_SEMITONES],
         );
-        let mix_fade_from = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / MIX_FADE_SEMITONES;
         let frames = self.steal_frames();
         let voice = &mut self.voices[idx];
         voice.env.retrigger();
         voice.fade.start(fade_from);
-        voice.mix_fade.start(mix_fade_from);
+        voice.comb_onset = 0.0;
         voice.ramp_velocity(velocity as f32, frames);
     }
 
@@ -485,7 +483,6 @@ impl AudioState {
             self.p[PARAM_FILTER_CUTOFF],
             self.p[PARAM_FILTER_FADE_IN_SEMITONES],
         );
-        let mix_fade_from = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / MIX_FADE_SEMITONES;
         let filter_mix = filter_mix_fraction(self.p[PARAM_FILTER_MIX]);
         let filter_mode = FilterMode::from_value(self.p[PARAM_FILTER_TYPE]);
         let filter_makeup = self.filter_makeup(filter_mode);
@@ -543,7 +540,7 @@ impl AudioState {
         voice.filter_mix_follow = filter_mix;
         voice.filter_makeup = filter_makeup;
         voice.filter_makeup_follow = filter_makeup;
-        voice.mix_fade.start(mix_fade_from);
+        voice.comb_onset = 0.0;
         if let Some(comb) = comb {
             voice.comb.reset(&mut self.comb_lines.voice_mut(idx), &comb);
         }

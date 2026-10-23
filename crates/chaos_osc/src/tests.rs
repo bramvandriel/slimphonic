@@ -85,10 +85,8 @@ fn rossler_orbit_time_matches_the_literature() {
 #[ignore]
 fn diag_calibrations() {
     let cal = prepare();
-    for (n, c) in [("lorenz", &cal.lorenz), ("rossler", &cal.rossler)] {
-        let orbit_time = std::f64::consts::TAU / c.omega.abs();
-        println!("{n}: T {orbit_time:.3} omega {:.3}", c.omega);
-    }
+    let orbit_time = std::f64::consts::TAU / cal.rossler.omega.abs();
+    println!("rossler: T {orbit_time:.3} omega {:.3}", cal.rossler.omega);
 }
 
 #[test]
@@ -149,7 +147,7 @@ fn a_skewed_block_keeps_no_dc() {
 fn only_prepare_calibrates() {
     use std::sync::atomic::Ordering;
     let cal = prepare();
-    assert_eq!(CALIBRATIONS_RUN.load(Ordering::Relaxed), 5);
+    assert_eq!(CALIBRATIONS_RUN.load(Ordering::Relaxed), 3);
     for kind in Kind::ALL {
         for m in [0.0, 0.6, 1.0] {
             let mut osc = AnyChaos::new(kind, FS, m, 4, cal);
@@ -162,7 +160,7 @@ fn only_prepare_calibrates() {
         }
     }
     prepare();
-    assert_eq!(CALIBRATIONS_RUN.load(Ordering::Relaxed), 5);
+    assert_eq!(CALIBRATIONS_RUN.load(Ordering::Relaxed), 3);
 }
 
 /// A note starts on the attractor, so it is tuned from its first cycles:
@@ -172,8 +170,7 @@ fn only_prepare_calibrates() {
 /// changes from cycle to cycle, which moves a one-period autocorrelation's
 /// peak by 5-10 cents RMS), so the opening is held to the later windows'
 /// spread, not a fixed figure: no bias, and an RMS within a quarter of
-/// theirs (measured: Duffing 5.1 against 6.0 cents, Lorenz
-/// 10.5/10.1, 512 notes at 110 Hz; the per-note settle this replaced read
+/// theirs (measured: Duffing 5.1 against 6.0 cents, 512 notes at 110 Hz; the per-note settle this replaced read
 /// 26.6 against 4.4 for Duffing). The long-run pitch is
 /// `every_generator_is_tuned_at_freedom_zero`'s.
 #[test]
@@ -319,7 +316,7 @@ fn largest_step(out: &[(f32, f32)]) -> f32 {
 /// wave's own steps, and the generator plays on, finite and at level.
 #[test]
 fn an_escape_reseeds_without_a_click() {
-    for kind in [Kind::Lorenz, Kind::Rossler, Kind::Duffing] {
+    for kind in [Kind::Rossler, Kind::Duffing] {
         for m in [0.0, 1.0] {
             let mut osc = AnyChaos::new(kind, FS, m, 6, prepare());
             osc.set_note(220.0);
@@ -349,7 +346,7 @@ fn an_escape_reseeds_without_a_click() {
 /// near it) back to 0 never makes up a cycle's worth at once.
 #[test]
 fn a_flow_keeps_no_lag_it_cannot_work_off() {
-    for kind in [Kind::Lorenz, Kind::Rossler] {
+    for kind in [Kind::Rossler] {
         for f0 in [110.0, 1760.0] {
             for m in [0.5, 0.9, 0.99, 1.0] {
                 let mut osc = AnyChaos::new(kind, FS, m, 1, prepare());

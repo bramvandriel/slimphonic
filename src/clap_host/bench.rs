@@ -894,15 +894,15 @@ fn bench_triadic_synth_voices() {
         ("saw + LFO + LP", lfo_lp, None, 16),
         ("3 saws, uni 7", unison7, None, 16),
         ("+ FM 1>2>3, skew", SYNTH_STACKED_FM_SKEW.to_vec(), None, 16),
-        ("Lorenz 1+2", chaos(Kind::Lorenz), None, 16),
+        ("Rössler 1+2", chaos(Kind::Rossler), None, 16),
         // The combs (Filter Type 4 C1, 5 C1 twice, 6 C2), at Resonance 75;
         // a baseline from before them reads these types as something else.
         ("saw, C1", comb(4.0), None, 16),
         ("saw, C1 twice", comb(5.0), None, 16),
         ("saw, C2", comb(6.0), None, 16),
         (
-            "Lorenz 1+2, C1",
-            [chaos(Kind::Lorenz), comb(4.0)].concat(),
+            "Rössler 1+2, C1",
+            [chaos(Kind::Rossler), comb(4.0)].concat(),
             None,
             16,
         ),
@@ -1114,9 +1114,9 @@ fn ab_triadic_synth() {
         chords_bend_wheel,
     ));
     scenarios.push((
-        "chaos Lorenz, LFO, BP".into(),
+        "chaos Rössler, LFO, BP".into(),
         [
-            chaos(Kind::Lorenz),
+            chaos(Kind::Rossler),
             vec![
                 ("Filter Type", 3.0),
                 ("LFO Pitch Depth", 80.0),

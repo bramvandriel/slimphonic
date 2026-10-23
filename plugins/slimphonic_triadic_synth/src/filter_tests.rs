@@ -200,52 +200,22 @@ fn filter_mix_runs_from_dry_to_filtered() {
     }
 }
 
-fn rms(x: &[f32]) -> f64 {
-    (x.iter().map(|&v| v as f64 * v as f64).sum::<f64>() / x.len() as f64).sqrt()
-}
-
-/// How far `a` is from `b`, relative to `b`'s level.
-fn distance(a: &[f32], b: &[f32]) -> f64 {
-    let diff: Vec<f32> = a.iter().zip(b).map(|(x, y)| x - y).collect();
-    rms(&diff) / rms(b)
-}
-
-/// A comb's Fade In of -48 starts the note dry (its attack untouched) and
-/// lets the comb in over the Fade In time; a Fade Out of -48 lets the
-/// unfiltered sound back in on release.
+/// The comb ignores the Fade knobs: its wet share follows Filter Mix.
 #[test]
-fn the_fades_move_a_comb_from_dry_to_wet() {
-    let chaos = free_chaos(Kind::Lorenz);
-    let with = |extra: &[Ev]| [chaos.as_slice(), &comb(FILTER_C1, 75.0), extra].concat();
-    let fade_in = [
-        Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, -48.0),
-        Ev::Param(PARAM_FILTER_FADE_IN_TIME, 300.0),
-    ];
-    let dry = hold(
-        &[chaos.as_slice(), &[Ev::Param(PARAM_FILTER_MIX, 0.0)]].concat(),
-        60,
-        120,
-    );
-    let wet = hold(&with(&[]), 60, 120);
-    let faded = hold(&with(&fade_in), 60, 120);
-    let early = 0..480; // the first 10 ms
-    let late = 19_200..28_800; // 0.4-0.6 s
-    let (at_start, at_end) = (
-        distance(&faded[early.clone()], &dry[early.clone()]),
-        distance(&faded[late.clone()], &wet[late.clone()]),
-    );
-    let comb_starts = distance(&wet[early.clone()], &dry[early]);
-    assert!(
-        at_start < 0.05 && comb_starts > 0.5,
-        "{at_start} {comb_starts}"
-    );
-    assert!(at_end < 1e-4, "{at_end}");
-
-    // Released at 0.5 s with a Fade Out of -48 over 100 ms: by 0.65 s the
-    // output is the dry sound (under the same release).
-    let release = |extra: &[Ev]| {
-        let patch = [extra, &[Ev::Param(PARAM_RELEASE, 2000.0)]].concat();
-        play(&patch, 60, 150, |b| {
+fn the_fades_do_not_change_a_comb() {
+    let base = comb(FILTER_C1, 75.0);
+    let faded = [
+        &base[..],
+        &[
+            Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, -48.0),
+            Ev::Param(PARAM_FILTER_FADE_IN_TIME, 300.0),
+            Ev::Param(PARAM_FILTER_FADE_OUT_SEMITONES, 48.0),
+            Ev::Param(PARAM_FILTER_FADE_OUT_TIME, 100.0),
+        ],
+    ]
+    .concat();
+    let release = |patch: &[Ev]| {
+        play(patch, 60, 150, |b| {
             if b == 94 {
                 vec![(0, Ev::Off(60))]
             } else {
@@ -254,17 +224,36 @@ fn the_fades_move_a_comb_from_dry_to_wet() {
         })
         .0
     };
-    let fade_out = [
-        Ev::Param(PARAM_FILTER_FADE_OUT_SEMITONES, -48.0),
-        Ev::Param(PARAM_FILTER_FADE_OUT_TIME, 100.0),
-    ];
-    let out = release(&with(&fade_out));
-    let dry_release = release(&[chaos.as_slice(), &[Ev::Param(PARAM_FILTER_MIX, 0.0)]].concat());
-    let after = 31_200..30_720 + 4_800;
-    assert!(
-        distance(&out[after.clone()], &dry_release[after]) < 0.05,
-        "the fade-out reaches dry"
-    );
+    let (plain, with_fades) = (release(&base), release(&faded));
+    assert!(plain.iter().zip(&with_fades).all(|(a, b)| a == b));
+    assert!(plain.iter().any(|v| v.abs() > 0.01));
+}
+
+/// A comb's wet share is Filter Mix after a 5 ms onset from the note's
+/// start: at Mix 100 the first sample is the dry sound, and from 5 ms on
+/// the output is linear in the Mix (half the Mix, half the comb's share).
+#[test]
+fn a_comb_s_wet_share_ramps_to_filter_mix_in_five_milliseconds() {
+    let at_mix = |mix: f64| {
+        let patch = [
+            &comb(FILTER_C1, 75.0)[..],
+            &[Ev::Param(PARAM_FILTER_MIX, mix)],
+        ]
+        .concat();
+        hold(&patch, 60, 20)
+    };
+    let (dry, half, full) = (at_mix(0.0), at_mix(50.0), at_mix(100.0));
+    assert_eq!(full[0], dry[0], "the first sample is dry");
+    let wet_early = (1..120).any(|n| (full[n] - dry[n]).abs() > 1e-4);
+    assert!(wet_early, "the comb is already coming in");
+    for n in 250..1500 {
+        let (whole, part) = (full[n] - dry[n], half[n] - dry[n]);
+        assert!(
+            (whole - 2.0 * part).abs() < 1e-4 + 1e-3 * whole.abs(),
+            "{n}: {whole} against {part}"
+        );
+    }
+    assert!((240..1500).any(|n| (full[n] - dry[n]).abs() > 0.01));
 }
 
 /// The largest second difference of `x` over `range`, after a 6-sample

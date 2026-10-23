@@ -11,9 +11,7 @@ use envelope::{AdsrParams, Envelope};
 
 use crate::balance;
 use crate::comb::{CombKind, CombSettings, VoiceLines};
-use crate::dsp::{
-    self, pan_gains, pow2, FadeSettings, MixFadeSettings, NoiseState, Shape, Skew, FILTER_LP,
-};
+use crate::dsp::{self, pan_gains, pow2, FadeSettings, NoiseState, Shape, Skew, FILTER_LP};
 use crate::params::*;
 use crate::voice::Voice;
 use crate::{AudioState, MAX_BLOCK_FRAMES};
@@ -73,7 +71,6 @@ pub(crate) struct BlockSettings {
     /// How far a switch to or from a comb moves `Voice::filter_gate` per
     /// sample.
     gate_step: f64,
-    mix_fade: MixFadeSettings,
     /// The comb's pitch, as a ratio to the note: the first oscillator
     /// heard (Osc 1, else 2, else 3), its Coarse and Fine.
     comb_ratio: f64,
@@ -460,7 +457,6 @@ impl AudioState {
             filter_mix: filter_mix_fraction(p[PARAM_FILTER_MIX]),
             mix_coef: 1.0 - (-1.0 / (MIX_SLEW_SECS * sr)).exp(),
             gate_step: 1.0 / (FILTER_SWITCH_SECS * sr),
-            mix_fade: self.mix_fade_settings(),
             comb_ratio: self.osc_ratio((0..NUM_OSC).find(|&o| osc_levels[o] > 0.0).unwrap_or(0)),
             lfo_amp_depth_frac: p[PARAM_LFO_AMP_DEPTH] / 100.0,
             vibrato_rest: depths.vibrato_at(0.0),
@@ -632,13 +628,10 @@ impl Voice {
                 }
             }
             let makeup = self.filter_makeup as f32;
-            // Only a comb reads the mix fade; the other kinds keep its clock.
-            let mix_offset = if matches!(self.filter_kind, FilterKind::Comb(_)) {
-                self.mix_fade.next_offset(&block.mix_fade, block.dt)
-            } else {
-                self.mix_fade.advance(block.dt);
-                0.0
-            };
+            // The comb's wet share ramps in from the note start; the clock
+            // runs for every kind so a switch to a comb mid-note is warm.
+            let onset = (self.comb_onset * (1.0 / dsp::COMB_ONSET_SECS)).min(1.0);
+            self.comb_onset += block.dt;
             let filter_lfo = || {
                 frames
                     .filter_lfo
@@ -676,14 +669,14 @@ impl Voice {
                     }
                 }
                 FilterKind::Comb(_) => {
-                    // The cutoff fade doesn't sweep a comb's low-pass; the
-                    // fades set its wet share instead (`dsp::MixFade`).
+                    // The cutoff fade doesn't sweep a comb's low-pass, and
+                    // the fades don't touch its wet share either.
                     self.fade.advance(block.dt);
                     if let Some(settings) = &comb {
                         let f0 = comb_freq * vibrato_ratio;
                         let [comb_l, comb_r] =
                             self.comb.process(lines, settings, f0, [sample_l, sample_r]);
-                        let wet = (self.filter_mix + mix_offset).clamp(0.0, 1.0) as f32;
+                        let wet = self.filter_mix as f32 * onset;
                         sample_l += wet * (comb_l * makeup - sample_l);
                         sample_r += wet * (comb_r * makeup - sample_r);
                     }

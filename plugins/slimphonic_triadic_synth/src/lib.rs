@@ -33,9 +33,9 @@
 //! tuned to the note times the first oscillator heard (its Coarse and
 //! Fine) with the bend and vibrato, never to what a chaos generator or FM
 //! makes of it. Resonance is the comb's decay (`comb::decay_periods`).
-//! Filter Mix blends dry and comb; the filter's Fade In and Fade Out move
-//! that blend instead of the cutoff (`dsp::MixFade`: -48 semitones is a
-//! whole Mix drier). Then the low-pass, Cutoff, Keytrack and the LFO as in
+//! Filter Mix blends dry and comb, its wet share ramping in over the first
+//! 5 ms of a note (`dsp::COMB_ONSET_SECS`); the filter's Fade knobs do
+//! nothing in a comb mode. Then the low-pass, Cutoff, Keytrack and the LFO as in
 //! LP, its Q fixed at 0.707 (Resonance being the comb's). A switch to or
 //! from a comb fades the old filter out and the new one in (5 ms each, the
 //! new one settling 2 ms unheard first); once to twice crossfades (10 ms),
@@ -47,7 +47,7 @@
 //! order, which oscillators reach which), a Waveform value its index:
 //! Sine, Triangle, Block, Saw, Saw-Block (PolyBLEP/BLAMP band-limited, on
 //! every oscillator), then on Osc 1 and 2 the chaos generators (Rössler,
-//! Duffing, Lorenz, Hénon, Logistic) and Noise. Chaos: one generator per
+//! Duffing, Hénon) and Noise. Chaos: one generator per
 //! voice and oscillator, stereo, its X on the left and Y on the right
 //! (levelled to the middle, Duffing's turned 45°: `chaos_osc`), Pan
 //! as a balance (equal-power, as for a basic waveform). Freedom: 0 tuned
@@ -104,7 +104,7 @@ use clap_plugin_support::{
     Instance, ParamSpec, PluginInfo, PluginParams, SleepGap,
 };
 use comb::{CombLines, CombSettings};
-use dsp::{pow2, FadeSettings, MixFadeSettings, NoiseSlope, MIX_FADE_SEMITONES};
+use dsp::{pow2, FadeSettings, NoiseSlope};
 use params::*;
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
@@ -345,14 +345,6 @@ impl AudioState {
             fade_in_ms: self.p[PARAM_FILTER_FADE_IN_TIME],
             fade_out_ms: self.p[PARAM_FILTER_FADE_OUT_TIME],
             fade_out_semitones: self.p[PARAM_FILTER_FADE_OUT_SEMITONES],
-        }
-    }
-
-    fn mix_fade_settings(&self) -> MixFadeSettings {
-        MixFadeSettings {
-            fade_in_ms: self.p[PARAM_FILTER_FADE_IN_TIME],
-            fade_out_ms: self.p[PARAM_FILTER_FADE_OUT_TIME],
-            fade_out_offset: self.p[PARAM_FILTER_FADE_OUT_SEMITONES] / MIX_FADE_SEMITONES,
         }
     }
 

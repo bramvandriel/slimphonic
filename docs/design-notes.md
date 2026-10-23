@@ -1160,7 +1160,7 @@ Letters are chronological. **Done** (`plans/done/`):
   special case; a Group with an instrument gets a lane and plays on
   every instrument below, and behaves as an Instrument lane there;
   a collapsed track is its ordinary row at 3 px, not a coloured line;
-  the Triadic Synth's filter fades are in semitones (-48..+48). Live
+  the Triadic Synth's filter fades are in semitones (-48..+48) (Wilco W13, 2026-10-23: Lorenz and Logistic removed from the waveform list, a comb ignores the fades and ramps its wet share in over 5 ms, the Generic tab groups the parameters under modules Osc 1, Osc 2, Osc 3, Amp envelope, Mix, Filter, LFO, Voice, Output). Live
   MIDI and the computer keyboard aimed at a Group play every instrument
   below it (`SlimphonicApp::live_input_targets`), and clips a Group keeps
   after its last instrument left still count for the song length.
@@ -1180,7 +1180,7 @@ Letters are chronological. **Done** (`plans/done/`):
   `OscWave` (never a number). Init (the defaults, which the Init button
   resets to without the file), Warm Pad, Saw Lead, Sub Bass, Bright Pluck,
   FM Bell, Skewed Triangle Bass, Pulse Keys (skewed blocks), Rössler Pad,
-  Duffing Bass, Lorenz Growl (C1), Tamed Hénon (C2 twice), Cleaned Chaos
+  Duffing Bass, Tamed Hénon (C2 twice), Cleaned Chaos
   (C1 twice), Chaos FM Lead (pitch-neutral FM into Rössler), Wind (pink and
   brown noise, band-pass fades), Comb String (C1, Fade In -48), Hollow Reed
   (C2). Its tests read the committed files, not the list: every one names

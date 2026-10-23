@@ -109,7 +109,7 @@ impl Waveform {
 }
 
 /// Every waveform, in the Waveform params' order.
-pub const WAVEFORMS: [Waveform; 11] = [
+pub const WAVEFORMS: [Waveform; 9] = [
     Waveform::basic(BasicWave::Sine, "Sine"),
     Waveform::basic(BasicWave::Triangle, "Triangle"),
     Waveform::basic(BasicWave::Block, "Block"),
@@ -117,9 +117,7 @@ pub const WAVEFORMS: [Waveform; 11] = [
     Waveform::basic(BasicWave::SawBlock, "Saw-Block"),
     Waveform::chaos(Kind::Rossler, "Rössler"),
     Waveform::chaos(Kind::Duffing, "Duffing"),
-    Waveform::chaos(Kind::Lorenz, "Lorenz"),
     Waveform::chaos(Kind::Henon, "Hénon"),
-    Waveform::chaos(Kind::Logistic, "Logistic"),
     Waveform::basic(BasicWave::Noise, "Noise"),
 ];
 
@@ -231,9 +229,7 @@ mod tests {
                 "Saw-Block",
                 "Rössler",
                 "Duffing",
-                "Lorenz",
                 "Hénon",
-                "Logistic",
                 "Noise"
             ]
         );
@@ -247,16 +243,7 @@ mod tests {
         }
         assert_eq!(DEFAULT_WAVE.name(), "Saw");
         assert_eq!(Kind::ALL, CHAOS_KINDS);
-        assert_eq!(
-            Kind::ALL,
-            [
-                Kind::Rossler,
-                Kind::Duffing,
-                Kind::Lorenz,
-                Kind::Henon,
-                Kind::Logistic
-            ]
-        );
+        assert_eq!(Kind::ALL, [Kind::Rossler, Kind::Duffing, Kind::Henon,]);
     }
 
     #[test]
@@ -265,7 +252,7 @@ mod tests {
         assert_eq!(waveform_at(true, 0.0), OscWave::Basic(Sine));
         assert_eq!(waveform_at(true, 2.6), OscWave::Basic(Saw));
         assert_eq!(waveform_at(true, 5.0), OscWave::Chaos(Kind::Rossler));
-        assert_eq!(waveform_at(true, 10.0), OscWave::Basic(Noise));
+        assert_eq!(waveform_at(true, 8.0), OscWave::Basic(Noise));
         assert_eq!(waveform_at(true, 99.0), OscWave::Basic(Noise));
         assert_eq!(waveform_at(false, 7.0), OscWave::Basic(SawBlock));
         assert_eq!(waveform_at(false, -3.0), OscWave::Basic(Sine));
@@ -276,7 +263,7 @@ mod tests {
     fn freedom_is_named_by_family() {
         let label = |w: OscWave| w.family().freedom_label();
         assert_eq!(label(OscWave::Basic(BasicWave::Block)), "Skew");
-        assert_eq!(label(OscWave::Chaos(Kind::Lorenz)), "Freedom");
+        assert_eq!(label(OscWave::Chaos(Kind::Rossler)), "Freedom");
         assert_eq!(label(OscWave::Basic(BasicWave::Noise)), "Slope");
     }
 }

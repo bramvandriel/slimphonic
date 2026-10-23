@@ -13,7 +13,7 @@ Preset management"). The design, from its record (plan A and later):
   offset in octaves from the live cutoff (`dsp::CutoffFade`), so a moved
   Cutoff is followed at once and a fade of 0 semitones does nothing at
   any time, bit for bit; a Fade Out of 0 starts no fade on release (an
-  unfinished Fade In carries on), the same for a comb's `MixFade`. Written in C at first; ported to Rust on
+  unfinished Fade In carries on). Written in C at first; ported to Rust on
   `crates/clap_plugin_support` on 2026-09-26, bit-identical output
   (`clap_host/bench.rs`'s `ab_triadic_synth`, which compares any old
   build against the current one). Since then its events land on their
@@ -33,8 +33,9 @@ Preset management"). The design, from its record (plan A and later):
   Freedom param, and the Waveform values index `chaos_osc::waveform`'s
   one list (T5, Bram's picks and order): Sine, Triangle, Block, Saw (the
   default), Saw-Block on all three, then on Osc 1 and 2 Rössler, Duffing,
-  Lorenz, Hénon, Logistic and Noise last (Chua and the Standard map were
-  dropped). A chaos generator is one per voice, X left and Y right (levelled
+  Hénon and Noise last (Lorenz and Logistic followed Chua and the Standard map out in the Wilco feedback round, 2026-10-23: the list
+  renumbered, saved songs shift, the factory presets using them are voiced on
+  Rössler and Hénon). A chaos generator is one per voice, X left and Y right (levelled
   to the middle, Duffing's turned 45°: `crates/chaos_osc`), Pan a
   balance, feeding cross-mod with its mid; Freedom is its tuned-to-free
   blend, and a basic waveform's skew (0 bit-identical). FM into a chaos
@@ -95,12 +96,11 @@ Preset management"). The design, from its record (plan A and later):
   damping's loss at the fundamental made up so T60 is exact (measured
   within 0.4 %, -6 % where the ceiling bites). Filter Mix (new, 0-100 %,
   100) is dry to filtered for every type; LP/HP/BP at 100 are bit for bit
-  what they were. On a comb the filter's Fade In/Out move that blend
-  instead of the cutoff (`dsp::MixFade`): an offset of semitones/48 on the
-  Mix, left drier, so Fade In -48 starts the note dry (a crisp attack)
-  while the comb builds up, Fade Out -48 lets the unfiltered sound back in
-  on release, +48 under a Mix below 100 lets the comb ring the release
-  out; linear in time. After the comb, the LP as in LP mode (Cutoff,
+  what they were. A comb ignores the filter's Fade knobs (Wilco
+  feedback Q23; the panel greys them in Comb modes): its wet share is Filter
+  Mix with a fixed 5 ms linear onset from the note start
+  (`dsp::COMB_ONSET_SECS`, `Voice::comb_onset`; the first sample is dry).
+  After the comb, the LP as in LP mode (Cutoff,
   Keytrack, LFO), Q fixed at 0.707 since Resonance is the comb's. A switch
   to or from a comb fades the old filter out and the new one in (5 ms
   each on an S-curve, the new one settling 2 ms unheard first), once to
@@ -184,7 +184,7 @@ Preset management"). The design, from its record (plan A and later):
   at 0 silences its target, which then runs nothing. Unison 1 takes a
   single-voice path. All three LFO depths at 0 (or no voice sounding):
   only the LFO's phase moves, no sine, no tremolo. A voice not on a comb
-  keeps the comb mix fade's clock without its offset. Filter Off already
+  keeps the comb onset's clock running. Filter Off already
   ran nothing, and a chaos generator only runs while heard or modulating
   (it keeps running under a route at Amount 0: its state would otherwise
   jump when the mod wheel brings the route in). `bench_triadic_synth_
@@ -192,7 +192,7 @@ Preset management"). The design, from its record (plan A and later):
   the build before, interleaved): default saw 104 against 172, a "sections
   off" patch (Osc 2 and a 7-voice Osc 3 at Level 0, FM routes at 0, LFO at
   depth 0, filter Off) 146 against 1005, saw + LFO + LP 202 against 278,
-  the combs 1.2x, Lorenz 1+2 509 against 536, the heaviest patch (Osc 3
+  the combs 1.2x, Lorenz (since removed) 1+2 509 against 536, the heaviest patch (Osc 3
   unison 7 fed FM 1>2>3, all skewed: everything heard) 1778 against 1768,
   unchanged. Tried and dropped, measured no faster (or slower): an inline
   exact `ceil` in the flows' and Duffing's substep count (libm's is a call
@@ -242,7 +242,7 @@ Preset management"). The design, from its record (plan A and later):
   (`..._on_a_chaos_generator_...`), a resonant BP within 2 dB of C2 on a
   saw (`a_resonant_bp_is_about_as_loud_as_c2`). What no fixed gain fixes,
   by nature: an HP or BP at 1 kHz takes most of a C3 note away (HP R 0
-  -9 dB on a saw), the smooth flows (Rössler, Lorenz) have nothing at
+  -9 dB on a saw), the smooth flow (Rössler) has nothing at
   1 kHz to pass, and a comb removes the noise that is most of a chaos
   map's or noise's loudness (C2 R 75 on Hénon at Freedom 0.5 -13 dB,
   resonant BP there +3): that is the cleaning, and making it up would put

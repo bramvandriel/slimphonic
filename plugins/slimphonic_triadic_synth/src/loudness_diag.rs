@@ -232,14 +232,10 @@ pub(super) fn filter_sources() -> Vec<(&'static str, Vec<Ev>)> {
         ("block", osc1(OscWave::Basic(BasicWave::Block), 0.0)),
         ("Röss 0.5", chaos(Kind::Rossler, 0.5)),
         ("Duff 0.5", chaos(Kind::Duffing, 0.5)),
-        ("Lor 0.5", chaos(Kind::Lorenz, 0.5)),
         ("Hén 0.5", chaos(Kind::Henon, 0.5)),
-        ("Log 0.5", chaos(Kind::Logistic, 0.5)),
         ("Röss 1", chaos(Kind::Rossler, 1.0)),
         ("Duff 1", chaos(Kind::Duffing, 1.0)),
-        ("Lor 1", chaos(Kind::Lorenz, 1.0)),
         ("Hén 1", chaos(Kind::Henon, 1.0)),
-        ("Log 1", chaos(Kind::Logistic, 1.0)),
         ("Hén 0", chaos(Kind::Henon, 0.0)),
         ("noise", osc1(OscWave::Basic(BasicWave::Noise), 0.0)),
     ]
@@ -319,7 +315,7 @@ pub(super) fn typical_patches() -> Vec<(&'static str, Vec<Ev>)> {
         Ev::Param(osc_level(0), 0.8),
         Ev::Param(osc_level(1), 0.6),
         Ev::Param(osc_level(2), 0.6),
-        Ev::Param(osc_wave(1), OscWave::Chaos(Kind::Lorenz).index() as f64),
+        Ev::Param(osc_wave(1), OscWave::Chaos(Kind::Rossler).index() as f64),
         Ev::Param(osc_wave(2), block),
         Ev::Param(osc_coarse(2), -12.0),
     ];
@@ -343,7 +339,7 @@ pub(super) fn typical_patches() -> Vec<(&'static str, Vec<Ev>)> {
         ("saw .6, block .45, tri .35", moderate),
         ("3 saws", three_saws),
         ("3 saws, Osc 3 unison 7", unison),
-        ("saw + Lorenz + block sub", mixed),
+        ("saw + Rössler + block sub", mixed),
         ("3 saws, LP 1.5 kHz R40", lp),
     ]
 }

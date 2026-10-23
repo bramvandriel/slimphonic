@@ -654,7 +654,7 @@ fn chaos_patch(kind: usize, freedom: f64) -> Vec<Ev> {
 
 /// The Waveform params index `chaos_osc::waveform::WAVEFORMS`: Osc 1 and
 /// 2 the whole list (Bram's order: sine, triangle, block, saw, saw-block,
-/// Rössler, Duffing, Lorenz, Hénon, Logistic, noise), Osc 3 the basic five;
+/// Rössler, Duffing, Hénon, noise), Osc 3 the basic five;
 /// every value plays its entry, a value past the end the last one.
 #[test]
 fn the_waveforms_are_the_shared_list_and_osc_3_has_five() {
@@ -668,10 +668,13 @@ fn the_waveforms_are_the_shared_list_and_osc_3_has_five() {
         let last = list[list.len() - 1].wave;
         assert_eq!(osc_waveform(o, list.len() as f64 + 3.0), last);
     }
-    assert_eq!(waveforms(true).len(), 11);
+    assert_eq!(waveforms(true).len(), 9);
+    assert!(waveforms(true)
+        .iter()
+        .all(|w| w.name != "Lorenz" && w.name != "Logistic"));
     assert_eq!(osc_waveform(0, 6.0), OscWave::Chaos(Kind::Duffing));
-    assert_eq!(osc_waveform(1, 10.0), OscWave::Basic(BasicWave::Noise));
-    assert_eq!(osc_waveform(2, 10.0), OscWave::Basic(BasicWave::SawBlock));
+    assert_eq!(osc_waveform(1, 8.0), OscWave::Basic(BasicWave::Noise));
+    assert_eq!(osc_waveform(2, 8.0), OscWave::Basic(BasicWave::SawBlock));
     assert_eq!(SINE_WAVE, 0.0);
     assert_eq!(SAW_WAVE, 3.0);
     let names: Vec<&str> = PARAM_SPECS.iter().map(|s| s.name.as_ref()).collect();
@@ -727,7 +730,7 @@ fn mid_block_chaos_events_match_a_block_split_at_their_frames() {
     let mut setup = chaos_patch(0, 0.0);
     setup.extend([
         Ev::Param(osc_level(1), 0.7),
-        Ev::Param(osc_wave(1), chaos_wave(3)),
+        Ev::Param(osc_wave(1), chaos_wave(2)),
         Ev::Param(mod_type(0), MOD_FM as f64),
         Ev::Param(mod_amount(0), 0.3),
         Ev::On(57, 0.8),
@@ -806,7 +809,7 @@ fn chaos_cross_mod_into_a_stack_is_finite_and_allocation_free() {
             Ev::Param(PARAM_UNISON_VOICES, 5.0),
             Ev::Param(mod_type(0), MOD_FM as f64),
             Ev::Param(mod_amount(0), 0.5),
-            Ev::Param(osc_wave(1), chaos_wave(4)),
+            Ev::Param(osc_wave(1), chaos_wave(2)),
             Ev::Param(mod_type(1), kind as f64),
             Ev::Param(mod_amount(1), 0.6),
         ]);
@@ -998,7 +1001,7 @@ fn a_non_finite_param_value_is_dropped() {
     for bad in [f64::NAN, f64::INFINITY] {
         let clean = TestSynth::new();
         let sent = TestSynth::new();
-        let mut patch = chaos_patch(2, 0.3); // Lorenz
+        let mut patch = chaos_patch(2, 0.3); // Hénon
         patch.push(Ev::On(48, 1.0));
         let (mut a, mut b) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);
         let (mut c, mut d) = (vec![0.0f32; FRAMES], vec![0.0f32; FRAMES]);

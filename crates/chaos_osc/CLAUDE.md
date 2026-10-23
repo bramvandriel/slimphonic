@@ -1,10 +1,11 @@
 # `chaos_osc`
 
 - `chaos_osc` — the Triadic Synth's chaos oscillators (`AnyChaos`, by
-  value, no allocation; five since Bram's picks: Rössler, Duffing, Lorenz,
-  Hénon, Logistic) and its one waveform list, `waveform::WAVEFORMS`: each
+  value, no allocation; three: Rössler, Duffing, Hénon; Lorenz and
+  Logistic were dropped in the Wilco feedback round, the Triadic's waveform
+  list renumbered) and its one waveform list, `waveform::WAVEFORMS`: each
   entry's `OscWave` (`Basic(BasicWave)` or `Chaos(Kind)`) and name, in
-  Bram's order (Sine, Triangle, Block, Saw, Saw-Block, the five
+  Bram's order (Sine, Triangle, Block, Saw, Saw-Block, the three
   generators, Noise); its `Family` names the Freedom control ("Skew",
   "Freedom", "Slope") and says which oscillators reach it (the basic five
   every one, the rest Osc 1 and 2; the five come first, checked at compile
@@ -64,12 +65,12 @@
   generators in f64x2 lockstep would save at most about 8 %. The crate's top doc comment is
   the one place for each generator's equations, tuning, Freedom law (with
   numbers), level, starts, step sizes and escape guards. In short: the
-  flows (Rössler, Lorenz) are tuned by phase-time integration (the
+  flow (Rössler) is tuned by phase-time integration (the
   model advanced each sample by the time its rotation plane needs to turn
   2π·f0/fs, the leftover angle fed back; no section PLL), Freedom blending
   their speed toward the calibrated mean (its factor refreshed every 4
-  samples) and their output toward raw X/Y; the maps (Hénon, logistic)
-  are 16-point per-cycle breakpoint waves, fresh iterates
+  samples) and their output toward raw X/Y; the map (Hénon)
+  is 16-point per-cycle breakpoint waves, fresh iterates
   replacing points faster as Freedom rises; Duffing is not a flow but
   driven at the note, Freedom raising the drive. A non-finite Freedom is
   ignored; an escape guard reseeds from a stored start and crossfades
