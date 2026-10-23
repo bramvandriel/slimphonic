@@ -529,24 +529,12 @@ impl SlimphonicApp {
             };
             track_ids.entry(td.id).or_insert(self.tracks[idx].id);
             pending_hierarchy.push((idx, td.parent_id, td.linked_to));
-            // A claim on a device that isn't plugged in loads as is,
-            // inactive; only a half we can't read is a problem.
+            // A claim on a device that isn't plugged in loads as is, inactive.
             for claim in td.midi_claims {
-                match crate::midi::routing::Half::from_id(&claim.half) {
-                    Some(half) => {
-                        self.tracks[idx]
-                            .midi_claims
-                            .push(crate::midi::routing::MidiClaim {
-                                device: crate::midi::DeviceId::new(claim.device),
-                                half,
-                            })
-                    }
-                    None => warnings.push(format!(
-                        "track {}: a MIDI claim on '{}' names the unknown part '{}'; claim dropped",
-                        pending_hierarchy.len(),
-                        claim.device,
-                        claim.half
-                    )),
+                let device = crate::midi::DeviceId::new(claim.device);
+                let claims = &mut self.tracks[idx].midi_claims;
+                if !claims.iter().any(|c| c.device == device) {
+                    claims.push(crate::midi::routing::MidiClaim { device });
                 }
             }
             if let project::InstrumentData::Plugin {
@@ -1227,7 +1215,6 @@ impl SlimphonicApp {
                     .iter()
                     .map(|c| project::MidiClaimData {
                         device: c.device.as_str().to_string(),
-                        half: c.half.id().to_string(),
                     })
                     .collect(),
                 height: height_to_data(track.height),

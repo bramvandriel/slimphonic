@@ -1411,7 +1411,7 @@ Added the same evening: a `manual-link` entry
   transport stops wrapping once audio does; bounds round to bars; the take is
   placed and stays; every unlinked controller goes to clip lanes; several
   devices share a pool that follows the focus, and a track may claim a device
-  half (`<Device> all/keys/pads`) from the wrapper bar's "Claim MIDI"; linking
+  (once `<Device> all/keys/pads`) from the wrapper bar's "Claim MIDI"; linking
   is "link the last tweaked" (Ctrl+L at once, the Link button opens the
   dialog), 1-to-N, saved, undoable; automation is Latch onto a Linked
   Automation Track, replacing the span; a linked CC is never also raw CC;
@@ -1441,6 +1441,7 @@ Added the same evening: a `manual-link` entry
   `midi_sync` on the registry, and
   `next_index` being max+1, which lets a forgotten highest-index device's index
   be reused.
+  W11 (2026-10-23) removed the keys/pads halves.
   Wilco unit W3 later revised the 30 s pending expiry (none now), Relink
   (removed), the mode combo (text with a right-click override) and the Link
   placement (links first, "Add new link" last).

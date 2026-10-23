@@ -91,7 +91,7 @@ impl LiveTargets {
     /// sounding through a focus change.
     fn release_pool_notes(&mut self) {
         let Self { routes, held, .. } = self;
-        Self::send_offs(held.release_where(|key| !routes.is_claimed(key.0, key.1)));
+        Self::send_offs(held.release_where(|key| !routes.is_claimed(key.0)));
     }
 
     /// Ends every note `device` holds, and nobody else's.

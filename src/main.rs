@@ -575,6 +575,16 @@ enum RouteTarget {
     Track(u64),
 }
 
+/// A route added a moment ago (`SlimphonicApp::new_rope`); `since` is `ui_time`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NewRope {
+    source_id: u64,
+    target: RouteTarget,
+    since: f64,
+    /// The pluck wobble is seeded once, on the first frame the rope is drawn.
+    seeded: bool,
+}
+
 /// One outgoing connection: destination plus this connection's own gain
 /// (0..100).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1159,6 +1169,9 @@ struct SlimphonicApp {
     rope_pluck_key: Option<(u64, RouteTarget)>,
     rope_pluck_offset: f32,
     rope_pluck_velocity: f32,
+    /// The route just added, by the Mixer or by a sidechain pick: the Mixer
+    /// shows its rope for a moment even when the source is not the focus track.
+    new_rope: Option<NewRope>,
     /// The in-progress routing cable's eased endpoint (a spring chasing
     /// the cursor).
     drag_cable_visual_pos: Option<egui::Pos2>,
@@ -1514,6 +1527,7 @@ impl SlimphonicApp {
             rope_pluck_key: None,
             rope_pluck_offset: 0.0,
             rope_pluck_velocity: 0.0,
+            new_rope: None,
             drag_cable_visual_pos: None,
             drag_cable_velocity: egui::Vec2::ZERO,
             sample_libraries: settings::load_sample_libraries()

@@ -1,10 +1,10 @@
-//! Per-track MIDI claims: which track hears which device half, from the
+//! Per-track MIDI claims: which track hears which device, from the
 //! GUI-built `LiveRoutes` through the MIDI thread's filter.
 
 use super::group_midi_tests::grouped_pair;
 use super::*;
 use crate::live_events::LiveEvent::{self, NoteOff, NoteOn};
-use crate::midi::routing::{ClaimAction, Half, MidiClaim};
+use crate::midi::routing::{ClaimAction, MidiClaim};
 use crate::midi::DeviceId;
 
 const PAD_PORT: &str = "Pad:Pad MIDI 1 20:0";
@@ -38,11 +38,10 @@ fn sync(app: &SlimphonicApp) {
     app.midi.set_routes(app.live_routes());
 }
 
-fn claim(app: &mut SlimphonicApp, idx: usize, device: &str, half: Half, on: bool) {
+fn claim(app: &mut SlimphonicApp, idx: usize, device: &str, on: bool) {
     app.apply_claim_action(ClaimAction {
         track_id: app.tracks[idx].id,
         device: id(device),
-        half,
         on,
     });
     sync(app);
@@ -69,8 +68,8 @@ fn two_devices_reach_two_tracks() {
             instrument(&mut app, "B"),
             instrument(&mut app, "C"),
         );
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::All, true);
-        claim(&mut app, b, "Keys:Keys MIDI 1", Half::All, true);
+        claim(&mut app, a, "Pad:Pad MIDI 1", true);
+        claim(&mut app, b, "Keys:Keys MIDI 1", true);
         focus(&mut app, c);
         app.midi.receive_from_for_test(PAD, &note_on());
         assert_eq!(drain(&app, a).len(), 1);
@@ -82,21 +81,16 @@ fn two_devices_reach_two_tracks() {
 }
 
 #[test]
-fn pads_to_drum_kit_while_keys_follow_focus() {
+fn a_claimed_device_sends_pads_and_keys_to_the_claimant_and_the_rest_follows_focus() {
     crate::settings::with_temp_config_home(|| {
-        let mut app = app_with_ports(&[PAD_PORT]);
+        let mut app = app_with_ports(&[PAD_PORT, KEYS_PORT]);
         let (drums, lead) = (instrument(&mut app, "Drums"), instrument(&mut app, "Lead"));
-        claim(&mut app, drums, "Pad:Pad MIDI 1", Half::Pads, true);
+        claim(&mut app, drums, "Pad:Pad MIDI 1", true);
         focus(&mut app, lead);
         app.midi.receive_from_for_test(PAD, &pad_hit());
         app.midi.receive_from_for_test(PAD, &note_on());
-        assert_eq!(
-            drain(&app, drums),
-            vec![NoteOn {
-                note: 36,
-                velocity: 100
-            }]
-        );
+        app.midi.receive_from_for_test(KEYS, &note_on());
+        assert_eq!(drain(&app, drums).len(), 2, "both channels of the device");
         assert_eq!(
             drain(&app, lead),
             vec![NoteOn {
@@ -112,7 +106,7 @@ fn claimed_track_ignores_focus_and_pool() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_ports(&[PAD_PORT, KEYS_PORT]);
         let (a, b) = (instrument(&mut app, "A"), instrument(&mut app, "B"));
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::Keys, true);
+        claim(&mut app, a, "Pad:Pad MIDI 1", true);
         focus(&mut app, a);
         app.midi.receive_from_for_test(KEYS, &note_on());
         assert!(
@@ -138,7 +132,7 @@ fn claimed_track_is_a_recording_target_without_focus() {
         focus(&mut app, b);
         let a_id = app.tracks[a].id;
         assert!(!app.midi_lane_is_target(a_id), "unfocused, unclaimed");
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::All, true);
+        claim(&mut app, a, "Pad:Pad MIDI 1", true);
         assert!(
             app.midi_lane_is_target(a_id),
             "a claimant records its device"
@@ -157,7 +151,7 @@ fn absent_claimed_device_means_silence_not_pool() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_ports(&[PAD_PORT, KEYS_PORT]);
         let a = instrument(&mut app, "A");
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::All, true);
+        claim(&mut app, a, "Pad:Pad MIDI 1", true);
         focus(&mut app, a);
         app.midi.plug_for_test(&[KEYS_PORT]);
         sync(&app);
@@ -172,7 +166,7 @@ fn reconnect_restores_claims() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_ports(&[PAD_PORT]);
         let a = instrument(&mut app, "A");
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::All, true);
+        claim(&mut app, a, "Pad:Pad MIDI 1", true);
         app.midi.plug_for_test(&[]);
         assert!(app.live_routes().claims.is_empty());
         assert_eq!(app.tracks[a].midi_claims.len(), 1, "kept while absent");
@@ -187,7 +181,7 @@ fn reconnect_restores_claims() {
 fn saved_project_with_claim(name: &str) -> (std::path::PathBuf, crate::project::ProjectFile) {
     let mut app = app_with_ports(&[PAD_PORT]);
     let a = instrument(&mut app, "A");
-    claim(&mut app, a, "Pad:Pad MIDI 1", Half::Pads, true);
+    claim(&mut app, a, "Pad:Pad MIDI 1", true);
     let dir = std::env::temp_dir().join(format!("slimphonic_claims_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -208,7 +202,6 @@ fn project_with_claim_loads_without_the_device() {
             track.midi_claims,
             vec![MidiClaim {
                 device: id("Pad:Pad MIDI 1"),
-                half: Half::Pads
             }]
         );
         assert!(other.live_routes().claims.is_empty(), "inactive");
@@ -219,34 +212,40 @@ fn project_with_claim_loads_without_the_device() {
 }
 
 #[test]
-fn malformed_claim_is_a_load_warning() {
+fn a_saved_keys_or_pads_claim_loads_as_the_whole_device() {
     crate::settings::with_temp_config_home(|| {
-        let (dir, mut file) = saved_project_with_claim("malformed");
-        let a = file.tracks.iter().position(|t| t.name == "A").unwrap();
-        file.tracks[a].midi_claims[0].half = "sideways".to_string();
-        crate::project::write(&dir, &file).expect("write back");
+        let (dir, _) = saved_project_with_claim("old_half");
+        let path = dir.join("project.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for track in json["tracks"].as_array_mut().unwrap() {
+            if let Some(claims) = track["midi_claims"].as_array_mut() {
+                for claim in claims.iter_mut() {
+                    claim["half"] = "keys".into();
+                }
+                let again = claims.clone();
+                claims.extend(again);
+            }
+        }
+        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
         let mut other = SlimphonicApp::new(egui::Context::default(), None, None);
-        other.open_project(dir.clone()).expect("opens anyway");
+        other.open_project(dir.clone()).expect("opens");
         let track = other.tracks.iter().find(|t| t.name == "A").unwrap();
-        assert!(track.midi_claims.is_empty(), "dropped");
-        let message = other.status_message.clone().unwrap_or_default();
-        assert!(message.contains("MIDI claim"), "{message}");
+        assert_eq!(track.midi_claims.len(), 1, "one claim per device");
+        assert_eq!(track.midi_claims[0].device, id("Pad:Pad MIDI 1"));
         std::fs::remove_dir_all(&dir).ok();
     });
 }
 
 #[test]
-fn unchecking_all_claims_returns_to_pool() {
+fn unchecking_the_claim_returns_to_pool() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_ports(&[PAD_PORT]);
         let a = instrument(&mut app, "A");
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::Keys, true);
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::Pads, true);
+        claim(&mut app, a, "Pad:Pad MIDI 1", true);
         focus(&mut app, a);
         assert!(app.live_routes().pool.is_empty());
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::Keys, false);
-        assert!(app.live_routes().pool.is_empty(), "one claim left");
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::Pads, false);
+        claim(&mut app, a, "Pad:Pad MIDI 1", false);
         app.midi.receive_from_for_test(PAD, &note_on());
         assert_eq!(drain(&app, a).len(), 1, "follows the focus again");
     });
@@ -257,7 +256,7 @@ fn claims_undo_one_step() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_ports(&[PAD_PORT]);
         let a = instrument(&mut app, "A");
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::All, true);
+        claim(&mut app, a, "Pad:Pad MIDI 1", true);
         assert_eq!(app.tracks[a].midi_claims.len(), 1);
         app.undo();
         assert!(app.tracks[a].midi_claims.is_empty());
@@ -275,7 +274,7 @@ fn focus_change_keeps_a_claimed_chord_and_releases_pool_notes() {
             instrument(&mut app, "F"),
             instrument(&mut app, "G"),
         );
-        claim(&mut app, claimant, "Pad:Pad MIDI 1", Half::All, true);
+        claim(&mut app, claimant, "Pad:Pad MIDI 1", true);
         focus(&mut app, f);
         app.midi.receive_from_for_test(PAD, &note_on());
         app.midi.receive_from_for_test(KEYS, &note_on());
@@ -341,7 +340,7 @@ fn reassign_moves_claims_to_the_present_device() {
     crate::settings::with_temp_config_home(|| {
         let mut app = app_with_ports(&[PAD_PORT]);
         let a = instrument(&mut app, "A");
-        claim(&mut app, a, "Pad:Pad MIDI 1", Half::Pads, true);
+        claim(&mut app, a, "Pad:Pad MIDI 1", true);
         app.midi.plug_for_test(&[KEYS_PORT]);
         let (old, new) = (id("Pad:Pad MIDI 1"), id("Keys:Keys MIDI 1"));
         app.reassign_midi_device(&old, &new);
@@ -349,7 +348,6 @@ fn reassign_moves_claims_to_the_present_device() {
             app.tracks[a].midi_claims,
             vec![MidiClaim {
                 device: new.clone(),
-                half: Half::Pads
             }]
         );
         assert!(app.midi.devices().index_of(&old).is_none(), "forgotten");

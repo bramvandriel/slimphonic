@@ -290,7 +290,8 @@ conversation, not ad hoc descriptions like "the left panel":
   effect dragged onto the row lands where a vertical line in the
   drop-highlight colour shows (`effect_drop_index`): in a gap or the left
   40 % of a slot, before it; over the rest of a slot, after it; past the
-  last slot, appended (`add_effect_to_chain_at`; the "+" picker appends).
+  last slot, appended (`add_effect_to_chain_at`; the "+" picker appends). A drop
+  also opens the new slot's editor (`open_editor`); the "+" picker's add does not.
   Every reference to a slot names its `EffectSlot::id`, so an insert or
   reorder retargets nothing; only the project file stores positions,
   taken at save time. A right-click anywhere on a slot (name, header,
@@ -335,9 +336,13 @@ conversation, not ad hoc descriptions like "the left panel":
   edge (`wrapper_tab_strip` on `tab_strip_styled`); the tabs are filled
   with the window's background (the open one's label in the accent), bar
   labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel.
+  An effect's bar has a "Sidechain:" dropdown: the tracks routed in, then under "New
+  sidechain input:" every other audio track; picking one adds a gain-0 route and sets
+  the source (`add_sidechain_route`, one undo step), and the Mixer shows that rope with
+  its connect wobble for 1.5 s, fading to 2.0 s, whoever has the focus (`new_rope`,
+  also set by the Mixer's own connectors via `show_new_rope`).
   An instrument's bar has a "Claim MIDI: [summary]" dropdown between Generic and the menu and
-  undo/redo buttons (`claim_devices`, `bar_picker`): one check per (device, half), `all`, `keys` or
-  `pads`, each pick one undo step and closing the list (the track then hears only its claims;
+  undo/redo buttons (`claim_devices`, `bar_picker`): one check per device (no keys/pads halves), each pick one undo step and closing the list (the track then hears only its claims;
   `docs/session-model.md`, "Live input").
   The accent (the open tab's label, the bar's knob, the panel or Generic tab) is the
   owner's: an instrument's track colour; for an effect, bundled or not, the colour of the

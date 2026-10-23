@@ -83,7 +83,7 @@ struct TrackSnapshot {
     midi_instances: Vec<PlacementKey>,
     automation_instances: Vec<PlacementKey>,
     /// (device id, half) for each MIDI claim.
-    midi_claims: Vec<(String, String)>,
+    midi_claims: Vec<String>,
     instrument: InstrumentSnapshot,
 }
 
@@ -903,7 +903,7 @@ impl SlimphonicApp {
                     midi_claims: c
                         .midi_claims
                         .iter()
-                        .map(|m| (m.device.as_str().to_string(), m.half.id().to_string()))
+                        .map(|m| m.device.as_str().to_string())
                         .collect(),
                     midi_instances: c
                         .midi_instances

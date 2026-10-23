@@ -65,7 +65,7 @@ Paths are relative to `src/`.
 | `midi.rs` | Several MIDI inputs via `midir`: `MidiManager` (one connection per enabled device, hotplug poll, the computer keyboard as device 1), the divert of linked CCs, per-device activity text (no `//!` head). |
 | `midi/devices.rs` | The device registry: stable `DeviceId`s, indices never reused, enabled defaults, the pure hotplug diff. |
 | `midi/held.rs` | Which notes are down per device and channel and the tracks each went to, so a note-off follows its note-on. |
-| `midi/routing.rs` | Where a live event goes: `LiveRoutes` (pool and claims, built per frame), `Half`, the MIDI thread's pure `route`. |
+| `midi/routing.rs` | Where a live event goes: `LiveRoutes` (pool and claims, built per frame), the MIDI thread's pure `route`. |
 | `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote`, clip-bound automation lanes, note naming. |
 | `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes as real `.mid` files. |
 | `midi_links.rs` | Controller links, the pure half: CC reading (absolute or three relative encodings), percent per message, the last-moved CC tracker. |
@@ -403,17 +403,17 @@ tracks through one route table, never through a per-device target list.
 
 - **The pool.** Every enabled device is in the pool, and the pool is the
   MIDI destination of the focus track plus that of every "Record now"
-  track (a track claiming a device half is left out of it). The computer
+  track (a track claiming a device is left out of it). The computer
   keyboard is device 1 (`midi::devices::KEYBOARD_INDEX`, channel 0,
   through `KeyboardNotes`), so both keyboard paths and a hardware keyboard
   take the same route.
 - **Claims.** `Track::midi_claims` (saved in `TrackData`, snapshotted for
-  undo) lists `<device> all/keys/pads` entries (`midi::routing::Half`; pads
-  are channel 10), chosen in the instrument wrapper bar's "Claim MIDI"
+  undo) lists the claimed devices (one entry per device, every channel; an
+  older file's keys/pads half loads as the whole device), chosen in the instrument wrapper bar's "Claim MIDI"
   dropdown (one undo step per check). A claiming track hears only its
   claims, whatever has focus, and records them without the focus too
-  (`midi_lane_is_target`). Several tracks may claim one half and all hear
-  it; a half nobody claims stays in the pool. An absent device yields no
+  (`midi_lane_is_target`). Several tracks may claim one device and all hear
+  it; a device nobody claims stays in the pool. An absent device yields no
   route, so a claimed track is silent rather than falling back to the pool.
 - **One table, one filter.** `app_tracks::live_routes` builds a
   `midi::routing::LiveRoutes` once a frame on the GUI (pool, claims, the

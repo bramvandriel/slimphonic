@@ -1,7 +1,6 @@
 //! Where a live MIDI event goes. By default every device is in the pool,
-//! which reaches the focus track; a track may claim a device half
-//! ("<Device> - keys") and then always hears it, while that half leaves
-//! the pool. The GUI builds a [`LiveRoutes`] once per frame with the
+//! which reaches the focus track; a track may claim a device and then
+//! always hears it, while that device leaves the pool. The GUI builds a [`LiveRoutes`] once per frame with the
 //! Group fan-out and the recording lanes already resolved; the MIDI thread
 //! only filters it with [`route`].
 
@@ -11,56 +10,10 @@ use super::devices::DeviceId;
 use crate::audio::TrackHandle;
 use crate::live_events::LiveSource;
 
-/// Which MIDI channels of a device a claim covers. "Pads" is channel 10
-/// (wire index 9), where the pad banks of the common controllers sit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Half {
-    All,
-    Keys,
-    Pads,
-}
-
-/// The wire index of MIDI channel 10.
-const PADS_CHANNEL: u8 = 9;
-
-impl Half {
-    /// The half a message on `channel0` (0-based) belongs to: `Pads` or `Keys`.
-    pub(crate) fn of(channel0: u8) -> Half {
-        if channel0 == PADS_CHANNEL {
-            Half::Pads
-        } else {
-            Half::Keys
-        }
-    }
-
-    pub(crate) fn covers(self, channel0: u8) -> bool {
-        self == Half::All || self == Half::of(channel0)
-    }
-
-    /// The word the project file and the picker use.
-    pub(crate) fn id(self) -> &'static str {
-        match self {
-            Half::All => "all",
-            Half::Keys => "keys",
-            Half::Pads => "pads",
-        }
-    }
-
-    pub(crate) fn from_id(id: &str) -> Option<Half> {
-        match id {
-            "all" => Some(Half::All),
-            "keys" => Some(Half::Keys),
-            "pads" => Some(Half::Pads),
-            _ => None,
-        }
-    }
-}
-
-/// One device half an Instrument track always hears.
+/// One device an Instrument track always hears.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MidiClaim {
     pub device: DeviceId,
-    pub half: Half,
 }
 
 /// A claim checked or unchecked in a track's "Claim MIDI" list, applied after
@@ -69,25 +22,16 @@ pub(crate) struct MidiClaim {
 pub(crate) struct ClaimAction {
     pub track_id: u64,
     pub device: DeviceId,
-    pub half: Half,
     pub on: bool,
 }
 
 /// Adds or removes one claim; true when the list changed.
-pub(crate) fn set_claim(
-    claims: &mut Vec<MidiClaim>,
-    device: &DeviceId,
-    half: Half,
-    on: bool,
-) -> bool {
-    let at = claims
-        .iter()
-        .position(|c| &c.device == device && c.half == half);
+pub(crate) fn set_claim(claims: &mut Vec<MidiClaim>, device: &DeviceId, on: bool) -> bool {
+    let at = claims.iter().position(|c| &c.device == device);
     match (on, at) {
         (true, None) => {
             claims.push(MidiClaim {
                 device: device.clone(),
-                half,
             });
             true
         }
@@ -112,26 +56,20 @@ pub(crate) fn rewrite_device(claims: &mut Vec<MidiClaim>, from: &DeviceId, to: &
         } else {
             claim.device
         };
-        if !out
-            .iter()
-            .any(|c| c.device == device && c.half == claim.half)
-        {
-            out.push(MidiClaim {
-                device,
-                half: claim.half,
-            });
+        if !out.iter().any(|c| c.device == device) {
+            out.push(MidiClaim { device });
         }
     }
     *claims = out;
     true
 }
 
-/// The closed picker's text: "Focus" with no claim, the one claim as
-/// "KeyStep (keys)", else a count.
+/// The closed picker's text: "Focus" with no claim, the one claim by its
+/// device name, else a count.
 pub(crate) fn claim_summary(claims: &[MidiClaim]) -> String {
     match claims {
         [] => "Focus".to_string(),
-        [one] => format!("{} ({})", one.device.short_label(), one.half.id()),
+        [one] => one.device.short_label().to_string(),
         many => format!("{} claims", many.len()),
     }
 }
@@ -181,7 +119,7 @@ impl PartialEq for Destination {
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct LiveRoutes {
     pub pool: Vec<Destination>,
-    pub claims: Vec<(u16, Half, Destination)>,
+    pub claims: Vec<(u16, Destination)>,
     /// `(device index, wire channel, cc)` of every CC a controller link
     /// takes: diverted to the GUI before any track hears it.
     pub links: Vec<(u16, u8, u8)>,
@@ -193,11 +131,9 @@ impl LiveRoutes {
         self.links.contains(&(device, channel, cc))
     }
 
-    /// Whether some track claims the part of `device` that `channel0` is in.
-    pub(crate) fn is_claimed(&self, device: u16, channel0: u8) -> bool {
-        self.claims
-            .iter()
-            .any(|(d, half, _)| *d == device && half.covers(channel0))
+    /// Whether some track claims `device`.
+    pub(crate) fn is_claimed(&self, device: u16) -> bool {
+        self.claims.iter().any(|(d, _)| *d == device)
     }
 
     /// The pool's tracks, for telling whether a retarget really happened.
@@ -211,14 +147,14 @@ impl LiveRoutes {
     }
 }
 
-/// Every track an event on `channel0` of `device` goes to: each claim that
-/// covers it, plus the pool when no claim anywhere does.
+/// Every track an event on `channel0` of `device` goes to: each claim on the
+/// device, plus the pool when no claim does.
 pub(crate) fn route(
     routes: &LiveRoutes,
     device: u16,
     channel0: u8,
 ) -> impl Iterator<Item = (Arc<TrackHandle>, LiveSource)> + '_ {
-    let claimed = routes.is_claimed(device, channel0);
+    let claimed = routes.is_claimed(device);
     let tagged = move |dest: &Destination| {
         let source = LiveSource {
             device: if dest.source.device == 0 { 0 } else { device },
@@ -230,8 +166,8 @@ pub(crate) fn route(
     let from_claims = routes
         .claims
         .iter()
-        .filter(move |(d, half, _)| *d == device && half.covers(channel0))
-        .map(move |(_, _, dest)| tagged(dest));
+        .filter(move |(d, _)| *d == device)
+        .map(move |(_, dest)| tagged(dest));
     let from_pool = routes.pool.iter().filter(move |_| !claimed).map(tagged);
     from_claims.chain(from_pool)
 }
@@ -252,20 +188,8 @@ mod tests {
         route(routes, device, channel0).map(|(h, _)| h).collect()
     }
 
-    fn claim(device: u16, half: Half, handle: &Arc<TrackHandle>) -> (u16, Half, Destination) {
-        (device, half, Destination::recordable(handle.clone(), None))
-    }
-
-    #[test]
-    fn half_of_channel_ten_is_pads() {
-        assert_eq!(Half::of(9), Half::Pads);
-        assert_eq!(Half::of(0), Half::Keys);
-        assert_eq!(Half::of(15), Half::Keys);
-        assert!(Half::Pads.covers(9) && !Half::Pads.covers(0));
-        assert!(Half::Keys.covers(0) && !Half::Keys.covers(9));
-        assert!(Half::All.covers(0) && Half::All.covers(9));
-        assert_eq!(Half::from_id(Half::Pads.id()), Some(Half::Pads));
-        assert_eq!(Half::from_id("nope"), None);
+    fn claim(device: u16, handle: &Arc<TrackHandle>) -> (u16, Destination) {
+        (device, Destination::recordable(handle.clone(), None))
     }
 
     #[test]
@@ -273,7 +197,7 @@ mod tests {
         let (focus, other) = (handle(), handle());
         let routes = LiveRoutes {
             pool: vec![Destination::recordable(focus.clone(), None)],
-            claims: vec![claim(KEYS, Half::All, &other)],
+            claims: vec![claim(KEYS, &other)],
             links: Vec::new(),
         };
         let got = reached(&routes, PAD, 0);
@@ -284,47 +208,36 @@ mod tests {
     }
 
     #[test]
-    fn claimed_half_leaves_the_pool() {
+    fn a_claimed_device_leaves_the_pool_on_every_channel() {
         let (focus, drums) = (handle(), handle());
         let routes = LiveRoutes {
             pool: vec![Destination::recordable(focus.clone(), None)],
-            claims: vec![claim(PAD, Half::Pads, &drums)],
-            links: Vec::new(),
-        };
-        let pads = reached(&routes, PAD, 9);
-        assert_eq!(pads.len(), 1);
-        assert!(Arc::ptr_eq(&pads[0], &drums), "pads only to the claimant");
-        let keys = reached(&routes, PAD, 0);
-        assert_eq!(keys.len(), 1);
-        assert!(Arc::ptr_eq(&keys[0], &focus), "keys still follow the focus");
-    }
-
-    #[test]
-    fn two_tracks_can_claim_one_half() {
-        let (a, b, focus) = (handle(), handle(), handle());
-        let routes = LiveRoutes {
-            pool: vec![Destination::recordable(focus, None)],
-            claims: vec![claim(PAD, Half::Keys, &a), claim(PAD, Half::Keys, &b)],
-            links: Vec::new(),
-        };
-        let got = reached(&routes, PAD, 0);
-        assert_eq!(got.len(), 2);
-        assert!(Arc::ptr_eq(&got[0], &a) && Arc::ptr_eq(&got[1], &b));
-    }
-
-    #[test]
-    fn all_claims_both_halves() {
-        let (a, focus) = (handle(), handle());
-        let routes = LiveRoutes {
-            pool: vec![Destination::recordable(focus, None)],
-            claims: vec![claim(PAD, Half::All, &a)],
+            claims: vec![claim(PAD, &drums)],
             links: Vec::new(),
         };
         for channel in [0, 9] {
             let got = reached(&routes, PAD, channel);
             assert_eq!(got.len(), 1);
-            assert!(Arc::ptr_eq(&got[0], &a));
+            assert!(Arc::ptr_eq(&got[0], &drums), "only the claimant hears it");
         }
+        let other = reached(&routes, KEYS, 9);
+        assert!(
+            Arc::ptr_eq(&other[0], &focus),
+            "another device follows the focus"
+        );
+    }
+
+    #[test]
+    fn two_tracks_can_claim_one_device() {
+        let (a, b, focus) = (handle(), handle(), handle());
+        let routes = LiveRoutes {
+            pool: vec![Destination::recordable(focus, None)],
+            claims: vec![claim(PAD, &a), claim(PAD, &b)],
+            links: Vec::new(),
+        };
+        let got = reached(&routes, PAD, 0);
+        assert_eq!(got.len(), 2);
+        assert!(Arc::ptr_eq(&got[0], &a) && Arc::ptr_eq(&got[1], &b));
     }
 
     #[test]
@@ -336,9 +249,7 @@ mod tests {
             links: Vec::new(),
         };
         assert!(Arc::ptr_eq(&reached(&routes, KEYBOARD_INDEX, 0)[0], &focus));
-        routes
-            .claims
-            .push(claim(KEYBOARD_INDEX, Half::All, &claimant));
+        routes.claims.push(claim(KEYBOARD_INDEX, &claimant));
         let got = reached(&routes, KEYBOARD_INDEX, 0);
         assert_eq!(got.len(), 1);
         assert!(Arc::ptr_eq(&got[0], &claimant));
@@ -350,17 +261,16 @@ mod tests {
         let new = DeviceId::new("Other:Other MIDI 1");
         let mut claims = Vec::new();
         assert_eq!(claim_summary(&claims), "Focus");
-        assert!(set_claim(&mut claims, &dev, Half::Keys, true));
-        assert!(!set_claim(&mut claims, &dev, Half::Keys, true), "once");
-        assert_eq!(claim_summary(&claims), "KeyStep MIDI 1 (keys)");
-        set_claim(&mut claims, &dev, Half::Pads, true);
+        assert!(set_claim(&mut claims, &dev, true));
+        assert!(!set_claim(&mut claims, &dev, true), "once");
+        assert_eq!(claim_summary(&claims), "KeyStep MIDI 1");
+        set_claim(&mut claims, &new, true);
         assert_eq!(claim_summary(&claims), "2 claims");
-        set_claim(&mut claims, &new, Half::Keys, true);
         assert!(rewrite_device(&mut claims, &dev, &new));
-        assert_eq!(claims.len(), 2, "the duplicate keys claim merged");
+        assert_eq!(claims.len(), 1, "the duplicate claim merged");
         assert!(claims.iter().all(|c| c.device == new));
-        assert!(set_claim(&mut claims, &new, Half::Keys, false));
-        assert!(!set_claim(&mut claims, &new, Half::Keys, false));
+        assert!(set_claim(&mut claims, &new, false));
+        assert!(!set_claim(&mut claims, &new, false));
     }
 
     #[test]

@@ -217,6 +217,10 @@ const ROPE_SPRING_STIFFNESS: f32 = 256.0;
 const ROPE_SPRING_DAMPING: f32 = 16.0;
 /// A new connection's initial sideways displacement: "plucked a bit".
 const ROPE_CONNECT_WOBBLE_OFFSET: f32 = 30.0;
+/// A new route's rope stays drawn for this long (seconds) even when its
+/// source is not the focus track, then fades out over the second span.
+const NEW_ROPE_SHOW_SECS: f64 = 1.5;
+const NEW_ROPE_FADE_SECS: f64 = 0.5;
 
 /// The in-progress cable's chase spring: critically damped so it reads
 /// as stretching after the cursor, stiff enough that the lag is barely
@@ -323,13 +327,18 @@ fn draw_rope(
     to: egui::Pos2,
     color: egui::Color32,
     pluck_offset: f32,
+    fade: f32,
 ) -> egui::Pos2 {
     let pts = rope_bezier(from, to, pluck_offset);
     painter.add(egui::Shape::mesh(tapered_ribbon_mesh(pts, color)));
 
     // A plug nub at the receiving end; the sending end is already a
     // filled `SendDot`.
-    painter.circle_filled(to, KNOB_SIZE * 0.12, egui::Color32::WHITE);
+    painter.circle_filled(
+        to,
+        KNOB_SIZE * 0.12,
+        egui::Color32::WHITE.gamma_multiply(fade),
+    );
 
     let span = to.y - from.y;
     let static_sag = (span.abs() * 0.28).clamp(14.0, 50.0);
@@ -562,11 +571,7 @@ impl SlimphonicApp {
         if let Some((source_id, target, gain)) = frame.new_connection {
             // Through the one cycle check: a loop is refused with a message.
             if self.connect_route(source_id, target, gain) {
-                // Freshly plugged in: claim the one spring slot pre-loaded with a
-                // displacement, so it wobbles and settles.
-                self.rope_pluck_key = Some((source_id, target));
-                self.rope_pluck_offset = ROPE_CONNECT_WOBBLE_OFFSET;
-                self.rope_pluck_velocity = 0.0;
+                self.show_new_rope(source_id, target);
             }
             ctx.request_repaint();
         }
@@ -802,13 +807,37 @@ impl SlimphonicApp {
             egui::Order::Foreground,
             egui::Id::new("mixer_ropes"),
         ));
-        let selected = self.focus_track_idx().and_then(|idx| self.tracks.get(idx));
+        let now = self.ui_time;
+        if let Some(new) = self.new_rope {
+            if now - new.since >= NEW_ROPE_SHOW_SECS + NEW_ROPE_FADE_SECS {
+                self.new_rope = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        // The focus track's ropes, and a just-added one from any other source.
+        let focus_id = self
+            .focus_track_idx()
+            .and_then(|idx| self.tracks.get(idx))
+            .map(|t| t.id);
+        let mut sources: Vec<(u64, Option<RouteTarget>, f32)> =
+            focus_id.map(|id| (id, None, 1.0)).into_iter().collect();
+        if let Some(new) = self.new_rope.filter(|n| Some(n.source_id) != focus_id) {
+            let over = ((now - new.since - NEW_ROPE_SHOW_SECS) / NEW_ROPE_FADE_SECS) as f32;
+            sources.push((new.source_id, Some(new.target), 1.0 - over.clamp(0.0, 1.0)));
+        }
         let mut any_rope_drawn = false;
-        if let Some(track) = selected {
-            let source_id = track.id;
+        for (source_id, only, fade) in sources {
+            let Some(track) = self.tracks.iter().find(|t| t.id == source_id) else {
+                continue;
+            };
             let base_color = track_color(track);
+            let edges = track.route_targets.clone();
             if let Some(&from) = frame.track_endpoint_positions.get(&source_id) {
-                for edge in track.route_targets.clone() {
+                for edge in edges
+                    .into_iter()
+                    .filter(|e| only.is_none_or(|t| e.target == t))
+                {
                     let target = edge.target;
                     let to = match target {
                         RouteTarget::Master => frame.master_endpoint_pos,
@@ -817,6 +846,16 @@ impl SlimphonicApp {
                     let Some(to) = to else { continue };
                     any_rope_drawn = true;
                     let key = (source_id, target);
+                    if let Some(new) = self.new_rope.as_mut() {
+                        if !new.seeded && (new.source_id, new.target) == key {
+                            // Freshly plugged in: claim the one spring slot pre-loaded
+                            // with a displacement, so it wobbles and settles.
+                            new.seeded = true;
+                            self.rope_pluck_key = Some(key);
+                            self.rope_pluck_offset = ROPE_CONNECT_WOBBLE_OFFSET;
+                            self.rope_pluck_velocity = 0.0;
+                        }
+                    }
                     let is_plucked_rope = self.rope_pluck_key == Some(key);
                     let pluck_offset = if is_plucked_rope {
                         self.rope_pluck_offset
@@ -829,8 +868,9 @@ impl SlimphonicApp {
                         base_color.gamma_multiply(0.3)
                     } else {
                         base_color
-                    };
-                    let belly = draw_rope(&rope_painter, from, to, color, pluck_offset);
+                    }
+                    .gamma_multiply(fade);
+                    let belly = draw_rope(&rope_painter, from, to, color, pluck_offset, fade);
 
                     // The eraser (a right-click is a stroke of length zero):
                     // the cable goes where the stroke crosses it.
@@ -910,7 +950,7 @@ impl SlimphonicApp {
                     - self.drag_cable_velocity * DRAG_CABLE_DAMPING;
                 self.drag_cable_velocity += accel * dt;
                 *visual_pos += self.drag_cable_velocity * dt;
-                draw_rope(&rope_painter, from, *visual_pos, color, 0.0);
+                draw_rope(&rope_painter, from, *visual_pos, color, 0.0, 1.0);
                 ctx.request_repaint();
             }
         } else if self.drag_cable_visual_pos.is_some() {
@@ -1659,6 +1699,37 @@ mod endpoint_click_tests {
         };
         let output = ctx.run(input, |ctx| app.draw_mixer(ctx));
         output.shapes.iter().map(|s| count(&s.shape)).sum()
+    }
+
+    /// A just-added route's rope shows for a moment even when its source is
+    /// not the focus track, and is gone after the fade.
+    #[test]
+    fn a_new_rope_shows_for_two_seconds_with_another_track_focused() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let a = app.add_track(InstrumentKind::Bus);
+        let b = app.add_track(InstrumentKind::Bus);
+        let c = app.add_track(InstrumentKind::Bus);
+        let (a_id, b_id) = (app.tracks[a].id, app.tracks[b].id);
+        for track in &mut app.tracks {
+            track.route_targets.clear();
+        }
+        app.select_track(c);
+        app.ui_time = 10.0;
+        assert_eq!(
+            rope_plugs(&mut app, &ctx),
+            0,
+            "no rope for an unfocused track"
+        );
+        assert!(app.connect_route(a_id, RouteTarget::Track(b_id), 0.0));
+        app.show_new_rope(a_id, RouteTarget::Track(b_id));
+        app.ui_time = 11.0;
+        rope_plugs(&mut app, &ctx);
+        assert_eq!(rope_plugs(&mut app, &ctx), 1, "shown at 1.0 s");
+        assert!(app.new_rope.is_some_and(|r| r.seeded));
+        app.ui_time = 12.1;
+        assert_eq!(rope_plugs(&mut app, &ctx), 0, "gone at 2.1 s");
+        assert!(app.new_rope.is_none());
     }
 
     /// A Collapsed track has no endpoint to depart from or arrive at, so

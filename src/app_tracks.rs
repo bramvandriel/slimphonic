@@ -375,11 +375,7 @@ impl SlimphonicApp {
         for track in &self.tracks {
             for claim in &track.midi_claims {
                 if let Some(index) = self.midi.devices().present_index_of(&claim.device) {
-                    claims.push((
-                        index,
-                        claim.half,
-                        Destination::recordable(track.track.clone(), None),
-                    ));
+                    claims.push((index, Destination::recordable(track.track.clone(), None)));
                 }
             }
         }
@@ -417,7 +413,7 @@ impl SlimphonicApp {
             return;
         };
         let mut claims = self.tracks[idx].midi_claims.clone();
-        if !crate::midi::routing::set_claim(&mut claims, &action.device, action.half, action.on) {
+        if !crate::midi::routing::set_claim(&mut claims, &action.device, action.on) {
             return;
         }
         self.as_one_undo_step(|app| app.tracks[idx].midi_claims = claims);
@@ -791,14 +787,11 @@ impl SlimphonicApp {
         chain: &effects::EffectChain,
         plugin: &AnyPluginInfo,
         at: Option<usize>,
-    ) {
+    ) -> Option<u64> {
         let checkpoint = self.snapshot_tracks();
-        if self
-            .load_effect(chain, &plugin.source(), plugin.name(), None, at)
-            .is_some()
-        {
-            self.push_app_undo_snapshot(checkpoint);
-        }
+        let (slot, _) = self.load_effect(chain, &plugin.source(), plugin.name(), None, at)?;
+        self.push_app_undo_snapshot(checkpoint);
+        Some(slot.id)
     }
 
     /// `add_effect_to_chain_at` by source, restoring `saved_state` if given

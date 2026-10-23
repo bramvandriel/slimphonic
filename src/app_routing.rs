@@ -227,6 +227,43 @@ impl SlimphonicApp {
         true
     }
 
+    /// Has the Mixer show the rope of a route just added, with its connect
+    /// wobble, for a moment even when `source_id` is not the focus track.
+    pub(crate) fn show_new_rope(&mut self, source_id: u64, target: RouteTarget) {
+        self.new_rope = Some(crate::NewRope {
+            source_id,
+            target,
+            since: self.ui_time,
+            seeded: false,
+        });
+    }
+
+    /// A track picked under "New sidechain input:" in an effect's wrapper:
+    /// adds the gain-0 route from `source_id` to `owner` (the slot's track
+    /// or Master) and sets the slot's sidechain source, as one undo step. A
+    /// loop is refused by `connect_route` and changes nothing.
+    pub(crate) fn add_sidechain_route(
+        &mut self,
+        slot: &std::sync::Arc<crate::effects::EffectSlot>,
+        owner: RouteTarget,
+        source_id: u64,
+    ) {
+        let checkpoint = self.snapshot_tracks();
+        let added = self.connect_route(source_id, owner, 0.0);
+        let routed = self
+            .tracks
+            .iter()
+            .any(|t| t.id == source_id && t.route_targets.iter().any(|e| e.target == owner));
+        if !routed {
+            return;
+        }
+        slot.set_sidechain_source(Some(source_id));
+        if added {
+            self.push_app_undo_snapshot(checkpoint);
+            self.show_new_rope(source_id, owner);
+        }
+    }
+
     /// Removes the connection from track `source_id` to `target`, if there
     /// is one; the caller owns the undo step. Returns whether one went.
     pub(crate) fn remove_route(&mut self, source_id: u64, target: RouteTarget) -> bool {

@@ -1279,7 +1279,7 @@ impl SlimphonicApp {
 /// submenu listing the ports to pick from.
 /// The Play/Pause button's glyph and hover text: Pause while the song plays
 /// (or counts in), Play while it is stopped or paused.
-/// What claims `device` in the device list: "<Track> (keys)" per claim.
+/// What claims `device` in the device list: the track names.
 fn claim_texts(tracks: &[crate::Track], device: &crate::midi::DeviceId) -> Vec<String> {
     tracks
         .iter()
@@ -1287,7 +1287,7 @@ fn claim_texts(tracks: &[crate::Track], device: &crate::midi::DeviceId) -> Vec<S
             t.midi_claims
                 .iter()
                 .filter(|c| &c.device == device)
-                .map(move |c| format!("{} ({})", t.name, c.half.id()))
+                .map(move |_| t.name.clone())
         })
         .collect()
 }

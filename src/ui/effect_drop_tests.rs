@@ -10,6 +10,7 @@ use super::{
     effect_drop_index, effect_drop_line_x, EFFECT_SLOT_HEADER_KNOB_PROBE_ID,
     EFFECT_SLOT_MENU_PROBE_ID, EFFECT_SLOT_RECTS_PROBE_ID,
 };
+use crate::app_tracks::EditorWindow;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::theme;
 use crate::{AnyPluginInfo, DragPayload, SlimphonicApp};
@@ -192,6 +193,38 @@ fn a_dropped_effect_lands_where_the_line_shows() {
         frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
         frame(&mut app, &ctx, vec![release(pos)]);
         assert_eq!(names(&app, idx), ["Delay", "Gate", "Delay", "Reverb"]);
+    });
+}
+
+/// A drop opens the new slot's editor (the one-editor policy closes any
+/// other); an add that names no position, as the "+" picker's does, does not.
+#[test]
+fn a_dropped_effect_opens_its_editor_and_an_appended_one_does_not() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_empty_instrument_track();
+        let chain = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
+        app.select_track(idx);
+        assert!(app.open_editors().is_empty(), "an add does not open");
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let rects = slot_rects(&ctx);
+        let pos = egui::pos2(
+            rects[0].left() + rects[0].width() * 0.7,
+            rects[0].center().y,
+        );
+        app.dragging = Some(DragPayload::Plugin(bundled(
+            "slimphonic_delay",
+            "delay.clap",
+        )));
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        frame(&mut app, &ctx, vec![release(pos)]);
+        let delay = chain.effects.snapshot()[1].clone();
+        assert_eq!(delay.display_name, "Delay");
+        assert_eq!(app.open_editors(), vec![EditorWindow::Effect(delay.id)]);
     });
 }
 

@@ -97,12 +97,11 @@ pub struct LoopRangeData {
     pub end: f32,
 }
 
-/// One MIDI claim as saved: the device's stable id and `"all"`, `"keys"`
-/// or `"pads"`.
+/// One MIDI claim as saved: the device's stable id. An older file's
+/// `"half"` key is ignored, so a keys or pads claim loads as the whole device.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MidiClaimData {
     pub device: String,
-    pub half: String,
 }
 
 #[derive(Serialize, Deserialize)]
