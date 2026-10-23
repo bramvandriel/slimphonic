@@ -264,6 +264,9 @@ impl SlimphonicApp {
         self.time_sig_den = 4;
         self.grid_division = 2;
         self.snap_enabled = true;
+        self.count_in = Default::default();
+        self.follow = Default::default();
+        self.follow_animation = None;
         self.song_loop = crate::loop_range::SongLoop::default();
         self.reset_transport_for_project();
         self.master_volume = DEFAULT_VOLUME;
@@ -324,6 +327,13 @@ impl SlimphonicApp {
         self.time_sig_den = meter.den;
         self.grid_division = project_file.grid_division;
         self.snap_enabled = project_file.snap_enabled;
+        self.count_in = crate::app_follow::CountIn {
+            on_record: project_file.count_in.on_record,
+            on_play: project_file.count_in.on_play,
+            bars: project_file.count_in.bars.clamp(1, 2),
+        };
+        self.follow = crate::app_follow::FollowMode::from_key(&project_file.follow);
+        self.follow_animation = None;
         self.song_loop = crate::loop_range::SongLoop {
             range: loop_range_from_data(project_file.loop_range, &mut warnings),
             ..Default::default()
@@ -1254,6 +1264,12 @@ impl SlimphonicApp {
             time_sig_den: self.time_sig_den,
             grid_division: self.grid_division,
             snap_enabled: self.snap_enabled,
+            count_in: project::CountInData {
+                on_record: self.count_in.on_record,
+                on_play: self.count_in.on_play,
+                bars: self.count_in.bars,
+            },
+            follow: self.follow.to_key().to_string(),
             loop_range: self.song_loop.range.map(|r| project::LoopRangeData {
                 start: r.start(),
                 end: r.end(),

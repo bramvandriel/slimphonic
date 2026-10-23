@@ -22,6 +22,7 @@ Paths are relative to `src/`.
 | `app_grouping/link_tests.rs` | Test-only: Linked Automation Tracks through the real app (Add Automation, restricted targets, drops, deletes). |
 | `app_grouping/tests.rs` | Test-only: Group Track grouping, ungrouping, dissolving, drops, delete dialog, mute/solo, shortcuts. |
 | `app_inputs.rs` | A Recording track's external input: connect/disconnect, async open, and each take's life (armed, timed, written, placed). |
+| `app_follow.rs` | Follow playhead (`FollowMode`, `follow_playhead_view` once per frame in `update()`) and the count-in rows (`CountIn`); saved in the project (`follow`, `count_in`), set from the Play button's right-click menu (`draw_play_menu`). |
 | `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme (`FIXED_KEYS`, also the F1 list): project, transport, selection, clip, view and undo keys; `split_selected_clip_at_playhead` and `quantize_selected_clip_start` live in `app_clips.rs`. |
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. |
@@ -186,6 +187,16 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   clock's tempo and Start/Continue/Stop/Song Position through the
   same transport paths as the Top menu (`start_transport_now`,
   `pause_transport`, `seek_transport` in `app_transport.rs`).
+- `app_follow.rs` — per-project, non-undoable view and transport choices from the
+  Play button's right-click menu. Follow: *Page* eases the Tracks pane's scroll
+  over 0.15 s so the playhead sits a third from the left when it leaves the view
+  (or wraps, or is seeked); *Smooth* pins it there every frame; a user scroll
+  cancels a running ease; stopping leaves the view. Count-in: On Record / On Play
+  and 1 or 2 bars, only with the metronome on (`toggle_playback` counts in when
+  `on_play`, or `on_record` with Record armed; `start_transport_for_recording` when
+  `on_record`). The metronome itself is mixed after the master chain at -6 dBFS
+  (`render_master`), delayed by the path plus chain latency so it lands with the
+  music; an export never has it.
 - `app_clip_preview.rs` — the standalone clip-audition transport
   (previewing a MIDI clip from the library/piano-roll independent
   of the song's own transport) — not to be confused with

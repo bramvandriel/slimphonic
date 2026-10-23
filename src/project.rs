@@ -24,6 +24,13 @@ pub struct ProjectFile {
     pub time_sig_den: u32,
     pub grid_division: u32,
     pub snap_enabled: bool,
+    /// Defaulted: the songs saved before the count-in rows and the follow
+    /// mode existed lack both (the one reason for a default here).
+    #[serde(default)]
+    pub count_in: CountInData,
+    /// "off", "page" or "smooth" (`app_follow::FollowMode`).
+    #[serde(default = "default_follow")]
+    pub follow: String,
     /// The song's loop range, `null` without one (`loop_range::LoopRange`;
     /// validated on load). Whether it is on isn't saved.
     pub loop_range: Option<LoopRangeData>,
@@ -44,6 +51,28 @@ pub struct ProjectFile {
     /// Hardware CCs bound to parameters (`midi_links.rs`).
     #[serde(default)]
     pub links: Vec<ControllerLinkData>,
+}
+
+/// The count-in choices as saved (`app_follow::CountIn`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CountInData {
+    pub on_record: bool,
+    pub on_play: bool,
+    pub bars: u32,
+}
+
+impl Default for CountInData {
+    fn default() -> Self {
+        Self {
+            on_record: true,
+            on_play: false,
+            bars: 1,
+        }
+    }
+}
+
+fn default_follow() -> String {
+    "off".to_string()
 }
 
 /// One controller link as saved: the device's stable id, the CC, the
@@ -749,6 +778,12 @@ mod tests {
             time_sig_den: 4,
             grid_division: 16,
             snap_enabled: false,
+            count_in: CountInData {
+                on_record: false,
+                on_play: true,
+                bars: 2,
+            },
+            follow: "smooth".to_string(),
             loop_range: Some(LoopRangeData {
                 start: 4.0,
                 end: 12.0,
@@ -932,6 +967,27 @@ mod tests {
         let read_back = read(&dir).unwrap();
         assert_eq!(read_back.project_name, "Test Song");
         assert_eq!(read_back.time_sig_num, 3);
+        assert_eq!(read_back.follow, "smooth");
+        assert_eq!(
+            read_back.count_in,
+            CountInData {
+                on_record: false,
+                on_play: true,
+                bars: 2
+            }
+        );
+        // A song saved before the count-in rows and the follow mode existed
+        // loads with the defaults.
+        let path = dir.join("project.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let object = json.as_object_mut().unwrap();
+        assert!(object.remove("count_in").is_some() && object.remove("follow").is_some());
+        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        let old = read(&dir).unwrap();
+        assert_eq!(old.count_in, CountInData::default());
+        assert_eq!(old.follow, "off");
+        write(&dir, &file).unwrap();
         assert_eq!(
             read_back.loop_range,
             Some(LoopRangeData {

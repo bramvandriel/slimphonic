@@ -14,11 +14,10 @@ use crate::time_signature::TimeSignature;
 pub(super) const METRONOME_ACCENT_HZ: f32 = 1200.0;
 pub(super) const METRONOME_REGULAR_HZ: f32 = 800.0;
 pub(super) const METRONOME_CLICK_SECONDS: f32 = 0.02;
-/// Peak linear gain of a click, mixed straight onto the master bus
-/// alongside every track (see `mix_callback`'s own "Mixed in first"
-/// comment on `PreviewPlayer` for the identical pattern) -- audible
-/// over a normal mix without dominating it. Not user-adjustable yet.
-pub(super) const METRONOME_GAIN: f32 = 0.35;
+/// Peak linear gain of a click (-6 dBFS), mixed onto the master bus after
+/// the master chain, so a master Limiter never ducks it. Not
+/// user-adjustable yet.
+pub(super) const METRONOME_GAIN: f32 = 0.5;
 
 /// The master bus's own metronome click generator: a one-shot fast-
 /// attack/exponential-decay sine burst, retriggered on every beat
@@ -34,7 +33,16 @@ pub(super) struct Metronome {
     pub(super) total: usize,
     pub(super) freq_hz: f32,
     pub(super) phase: f32,
+    /// Ring of the click's samples, read back `delay` frames later by
+    /// `delayed`. Allocated once, with the callback's scratch.
+    delay_line: Vec<f32>,
+    delay_pos: usize,
+    /// Frames of delayed click still to come out after `remaining` ran out.
+    pub(super) tail: usize,
 }
+
+/// The longest delay `delayed` keeps (a power of two, for the ring's mask).
+const DELAY_LINE_FRAMES: usize = 1 << 16;
 
 impl Metronome {
     pub(super) fn new() -> Self {
@@ -43,7 +51,27 @@ impl Metronome {
             total: 0,
             freq_hz: METRONOME_REGULAR_HZ,
             phase: 0.0,
+            delay_line: vec![0.0; DELAY_LINE_FRAMES],
+            delay_pos: 0,
+            tail: 0,
         }
+    }
+
+    /// Passes one click sample through the delay line: the sample from
+    /// `delay` frames ago (so a click lands with music that the master chain
+    /// delays by as much). Real-time safe: no allocation.
+    pub(super) fn delayed(&mut self, sample: f32, delay: usize) -> f32 {
+        let mask = DELAY_LINE_FRAMES - 1;
+        let delay = delay.min(mask);
+        if self.remaining > 0 {
+            self.tail = delay + 1;
+        } else {
+            self.tail = self.tail.saturating_sub(1);
+        }
+        self.delay_line[self.delay_pos & mask] = sample;
+        let out = self.delay_line[self.delay_pos.wrapping_sub(delay) & mask];
+        self.delay_pos = self.delay_pos.wrapping_add(1);
+        out
     }
 
     /// Starts a fresh click, discarding whatever's left of any previous
@@ -68,9 +96,12 @@ impl Metronome {
             return 0.0;
         }
         let pos = self.total - self.remaining;
-        // Decays to roughly -60dB by the click's own end (exp(-6.9) ~
-        // 1e-3): audibly gone, not an abrupt cutoff.
-        let decay = (-6.9 * pos as f32 / self.total.max(1) as f32).exp();
+        // The decay starts at the sine's first peak, so the click's peak is
+        // the gain itself (-6 dBFS), not a few tenths below it. Decays to
+        // roughly -60dB by the click's own end (exp(-6.9) ~ 1e-3): audibly
+        // gone, not an abrupt cutoff.
+        let first_peak = (sample_rate as f32 / (4.0 * self.freq_hz)) as usize;
+        let decay = (-6.9 * pos.saturating_sub(first_peak) as f32 / self.total.max(1) as f32).exp();
         let sample = self.phase.sin() * decay * METRONOME_GAIN;
         self.phase += std::f32::consts::TAU * self.freq_hz / sample_rate.max(1) as f32;
         self.remaining -= 1;
@@ -166,6 +197,16 @@ pub(super) fn count_in_samples(meter: TimeSignature, tempo_bpm: f64, sample_rate
     beats_to_sample(meter.quarters_per_bar(), tempo_bpm, sample_rate).max(1) as u32
 }
 
+/// `bars` bars of count-in (1 or 2), in samples.
+pub(super) fn count_in_total_samples(
+    meter: TimeSignature,
+    tempo_bpm: f64,
+    sample_rate: f64,
+    bars: u32,
+) -> u32 {
+    count_in_samples(meter, tempo_bpm, sample_rate).saturating_mul(bars.max(1))
+}
+
 /// The count-in's clicks in `[elapsed_before, elapsed_after)` samples from
 /// its own start, clicked like `clicks_in_segment` (one per beat unit, the
 /// first accented), as (frame offset into the block, accent).
@@ -175,13 +216,18 @@ pub(super) fn count_in_clicks(
     sample_rate: f64,
     elapsed_before: u32,
     elapsed_after: u32,
+    bars: u32,
     on_click: &mut impl FnMut(usize, bool),
 ) {
     let unit = meter.beat_unit();
-    for k in 0..meter.units_per_bar() {
+    let units_per_bar = meter.units_per_bar();
+    for k in 0..units_per_bar * bars.max(1) {
         let click_sample = beats_to_sample(k as f64 * unit, tempo_bpm, sample_rate).max(0) as u32;
         if click_sample >= elapsed_before && click_sample < elapsed_after {
-            on_click((click_sample - elapsed_before) as usize, k == 0);
+            on_click(
+                (click_sample - elapsed_before) as usize,
+                k % units_per_bar == 0,
+            );
         }
     }
 }
@@ -362,7 +408,7 @@ mod tests {
             let mut elapsed = 0;
             while elapsed < total {
                 let after = (elapsed + BLOCK as u32).min(total);
-                count_in_clicks(meter, tempo, SR, elapsed, after, &mut |off, accent| {
+                count_in_clicks(meter, tempo, SR, elapsed, after, 1, &mut |off, accent| {
                     got.push((elapsed + off as u32, accent))
                 });
                 elapsed = after;
@@ -373,5 +419,21 @@ mod tests {
                 .collect();
             assert_eq!(got, expected, "{num}/{den}");
         }
+    }
+
+    #[test]
+    fn a_two_bar_count_in_is_twice_the_samples_with_an_accent_per_bar() {
+        let tempo = 120.0;
+        let meter = TimeSignature::new(4, 4);
+        let one = count_in_total_samples(meter, tempo, SR, 1);
+        let two = count_in_total_samples(meter, tempo, SR, 2);
+        assert_eq!(two, 2 * one);
+        let mut got = Vec::new();
+        count_in_clicks(meter, tempo, SR, 0, two, 2, &mut |off, accent| {
+            got.push((off, accent))
+        });
+        assert_eq!(got.len(), 8);
+        let accents: Vec<usize> = (0..got.len()).filter(|&i| got[i].1).collect();
+        assert_eq!(accents, [0, 4]);
     }
 }

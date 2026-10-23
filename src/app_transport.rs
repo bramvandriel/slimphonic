@@ -137,12 +137,15 @@ impl SlimphonicApp {
         let Some(audio) = &self.audio else { return };
         if self.playing || audio.is_counting_in() {
             self.pause_transport();
-        } else if self.metronome_enabled {
-            // One bar of audible click before the song (and any armed
-            // Recording track) actually starts -- see `AudioEngine::
+        } else if self
+            .count_in
+            .on_play_press(self.metronome_enabled, self.recording)
+        {
+            // The project's bars of audible click before the song (and any
+            // armed Recording track) actually start -- see `AudioEngine::
             // start_count_in`; `update()`'s own `take_count_in_finished`
             // poll calls `begin_playing` once it's done.
-            audio.start_count_in();
+            audio.start_count_in(self.count_in.bars);
             self.transport_start.play_or_pause();
         } else {
             self.begin_playing();
@@ -772,6 +775,7 @@ mod stop_tests {
     fn stop_during_a_count_in() {
         let (mut app, driver) = app_on_fake();
         app.metronome_enabled = true;
+        app.count_in.on_play = true;
         app.click_ruler_at(3.0);
         app.toggle_playback();
         assert!(app.audio.as_ref().unwrap().is_counting_in());
@@ -786,6 +790,51 @@ mod stop_tests {
         app.stop_all();
         assert!(driver.pump(512));
         assert_eq!(engine_playhead(&app), 0.0);
+    }
+
+    /// Play counts in only when its row is on (or Record is on with the Record
+    /// row), and only with the metronome on.
+    #[test]
+    fn count_in_on_play_follows_the_rows_and_the_metronome() {
+        for (metronome, on_play, on_record, recording, expected) in [
+            (true, false, true, false, false),
+            (true, true, false, false, true),
+            (true, false, true, true, true),
+            (true, false, false, true, false),
+            (false, true, true, true, false),
+        ] {
+            let (mut app, _driver) = app_on_fake();
+            app.metronome_enabled = metronome;
+            app.count_in.on_play = on_play;
+            app.count_in.on_record = on_record;
+            app.recording = recording;
+            app.toggle_playback();
+            let counting = app.audio.as_ref().unwrap().is_counting_in();
+            assert_eq!(
+                counting, expected,
+                "metronome {metronome}, on_play {on_play}, on_record {on_record}, recording {recording}"
+            );
+        }
+    }
+
+    /// Starting a take counts in only with the Record row on and the metronome on.
+    #[test]
+    fn count_in_on_record_follows_its_row_and_the_metronome() {
+        for (metronome, on_record, expected) in [
+            (true, true, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let (mut app, _driver) = app_on_fake();
+            app.metronome_enabled = metronome;
+            app.count_in.on_record = on_record;
+            app.start_transport_for_recording();
+            assert_eq!(
+                app.audio.as_ref().unwrap().is_counting_in(),
+                expected,
+                "metronome {metronome}, on_record {on_record}"
+            );
+        }
     }
 
     /// A clip preview started while the song plays stops it like Stop

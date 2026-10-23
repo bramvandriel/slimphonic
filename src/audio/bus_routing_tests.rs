@@ -3696,3 +3696,93 @@ fn mix_callback_with_stem_taps_does_not_allocate() {
     );
     harness.collect_retired();
 }
+
+/// Scales everything by `gain`, standing in for a Limiter pulling a loud mix
+/// down by 12 dB.
+struct DuckingEffect {
+    gain: f32,
+}
+impl crate::effects::Effect for DuckingEffect {
+    fn process(&mut self, buffer: &mut [f32], _channels: usize, _sample_rate: u32) {
+        buffer.iter_mut().for_each(|s| *s *= self.gain);
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+fn master_slot(
+    effect: Box<dyn crate::effects::Effect>,
+    latency: u32,
+) -> Arc<crate::effects::EffectSlot> {
+    let slot = crate::effects::EffectSlot::new(
+        "Master test".to_string(),
+        crate::plugin_source::PluginSource::Ladspa {
+            path: std::path::PathBuf::new(),
+            index: 0,
+        },
+        Vec::new(),
+        effect,
+        None,
+    );
+    slot.latency.store(latency, Ordering::Relaxed);
+    slot
+}
+
+fn peak_dbfs(output: &[f32]) -> f32 {
+    let peak = output.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+    20.0 * peak.log10()
+}
+
+#[test]
+fn the_metronome_peaks_at_minus_six_dbfs_with_and_without_a_master_limiter() {
+    for ducked in [false, true] {
+        let harness = MixHarness::new(Vec::new());
+        if ducked {
+            harness
+                .master_effects
+                .edit(|slots| slots.push(master_slot(Box::new(DuckingEffect { gain: 0.25 }), 0)));
+        }
+        harness.playing.store(true, Ordering::Relaxed);
+        harness.metronome_enabled.store(true, Ordering::Relaxed);
+        let peak = peak_dbfs(&harness.render_frames(2048));
+        assert!(
+            (peak + 6.0).abs() < 0.1,
+            "click peak {peak} dBFS (master chain ducking: {ducked})"
+        );
+    }
+}
+
+#[test]
+fn the_metronome_click_lands_with_the_music_whatever_the_master_chain_latency() {
+    for latency in [0u32, 480] {
+        let onset = |metronome: bool| {
+            let track = impulse_track(1, 0);
+            let harness = MixHarness::new(vec![track.clone()]);
+            if latency > 0 {
+                harness.master_effects.edit(|slots| {
+                    let delay = LatencyEffect {
+                        history: std::iter::repeat_n(0.0, 2 * latency as usize).collect(),
+                    };
+                    slots.push(master_slot(Box::new(delay), latency))
+                });
+            }
+            harness.playing.store(true, Ordering::Relaxed);
+            harness
+                .metronome_enabled
+                .store(metronome, Ordering::Relaxed);
+            track.set_muted(metronome);
+            let output = harness.render_frames(2048);
+            output
+                .chunks(2)
+                .position(|f| f[0].abs() > 1e-6)
+                .expect("something sounds")
+        };
+        let music = onset(false);
+        let click = onset(true);
+        assert!(
+            music.abs_diff(click) <= 48,
+            "master latency {latency}: impulse at {music}, click at {click}"
+        );
+    }
+}

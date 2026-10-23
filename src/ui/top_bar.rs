@@ -12,7 +12,7 @@ use eframe::egui;
 use super::file_browser::{draw_folder_browser, FolderPick};
 use super::widgets::{
     daw_toggle_button, daw_toggle_button_painted, dialog_popup_with, scale_keyboard_picker_button,
-    undo_redo_request, vu_light_ui, KnobSize,
+    undo_redo_request, vu_light_ui, widget_state_scope, KnobSize, WidgetState,
 };
 use crate::midi_sync::{self, SyncChoice, SyncMode};
 use crate::{
@@ -186,10 +186,11 @@ impl SlimphonicApp {
                     // alignment with each other.
                     let transport_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
                     let off_fill = ui.visuals().widgets.inactive.bg_fill;
-                    if daw_toggle_button(ui, transport_button_size, false, icon, None, off_fill)
-                        .on_hover_text(hover)
-                        .clicked()
-                    {
+                    let play =
+                        daw_toggle_button(ui, transport_button_size, false, icon, None, off_fill)
+                            .on_hover_text(hover);
+                    play.context_menu(|ui| self.draw_play_menu(ui));
+                    if play.clicked() {
                         self.toggle_playback();
                     } else if space_toggled {
                         // Space while playing is the Stop button, not a Pause.
@@ -607,6 +608,45 @@ impl SlimphonicApp {
     /// The BPM field's right-click menu: Internal, or follow/send MIDI
     /// clock on a port (radio-style; a mode's own radio reuses its last
     /// port, its submenu picks one).
+    /// The Play button's right-click menu: how the Tracks pane follows the
+    /// playhead, and the project's count-in. Plain state saved with the
+    /// project, no undo step.
+    fn draw_play_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::app_follow::FollowMode;
+        for (mode, label) in [
+            (FollowMode::Off, "Follow playhead: Off"),
+            (FollowMode::Page, "Follow playhead: Page jump"),
+            (FollowMode::Smooth, "Follow playhead: Smooth scroll"),
+        ] {
+            if ui.radio(self.follow == mode, label).clicked() {
+                self.follow = mode;
+                self.follow_animation = None;
+                ui.close_menu();
+            }
+        }
+        ui.separator();
+        ui.label(egui::RichText::new("Count-in").weak())
+            .on_hover_text("Turn the metronome on to count in");
+        let metronome_on = self.metronome_enabled;
+        widget_state_scope(ui, WidgetState::active_if(metronome_on), |ui| {
+            let mut closes = false;
+            closes |= ui
+                .checkbox(&mut self.count_in.on_record, "On Record")
+                .changed();
+            closes |= ui.checkbox(&mut self.count_in.on_play, "On Play").changed();
+            for bars in [1, 2] {
+                let label = if bars == 1 { "1 bar" } else { "2 bars" };
+                if ui.radio(self.count_in.bars == bars, label).clicked() {
+                    self.count_in.bars = bars;
+                    closes = true;
+                }
+            }
+            if closes {
+                ui.close_menu();
+            }
+        });
+    }
+
     fn draw_sync_menu(&mut self, ui: &mut egui::Ui) {
         let settings = self.midi_sync.settings().clone();
         let mut choice = None;
@@ -1724,6 +1764,73 @@ mod cpu_popup_tests {
             .collect();
         rects.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
         rects
+    }
+
+    #[test]
+    fn the_play_buttons_menu_lists_the_follow_modes_and_the_count_in_rows_follow_the_metronome() {
+        crate::settings::with_temp_config_home(|| {
+            for metronome in [false, true] {
+                let ctx = crate::fonts::context();
+                let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+                app.metronome_enabled = metronome;
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 800.0));
+                let mut time = 0.0;
+                let mut frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+                    time += 0.05;
+                    let input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    };
+                    ctx.run(input, |ctx| app.draw_top_bar(ctx))
+                };
+                let output = frame(&mut app, Vec::new());
+                let play = transport_rects(&ctx, &output)[0].0.center();
+                let button = |button, pressed| egui::Event::PointerButton {
+                    pos: play,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(&mut app, vec![egui::Event::PointerMoved(play)]);
+                frame(&mut app, vec![button(egui::PointerButton::Secondary, true)]);
+                frame(
+                    &mut app,
+                    vec![button(egui::PointerButton::Secondary, false)],
+                );
+                let mut open = frame(&mut app, Vec::new());
+                for _ in 0..2 {
+                    open = frame(&mut app, Vec::new());
+                }
+                for label in [
+                    "Follow playhead: Off",
+                    "Follow playhead: Page jump",
+                    "Follow playhead: Smooth scroll",
+                    "Count-in",
+                    "On Record",
+                    "On Play",
+                    "1 bar",
+                    "2 bars",
+                ] {
+                    assert!(text_rect(&open, label).is_some(), "{label} is drawn");
+                }
+                let mut click = |app: &mut SlimphonicApp, label: &str, open: &egui::FullOutput| {
+                    let pos = text_rect(open, label).unwrap().center();
+                    let pressed = |pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    };
+                    frame(app, vec![egui::Event::PointerMoved(pos)]);
+                    frame(app, vec![pressed(true)]);
+                    frame(app, vec![pressed(false)]);
+                };
+                click(&mut app, "On Play", &open);
+                assert_eq!(app.count_in.on_play, metronome, "metronome {metronome}");
+            }
+        });
     }
 
     #[test]

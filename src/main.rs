@@ -12,6 +12,7 @@ mod app_clip_preview;
 mod app_clips;
 mod app_eraser;
 mod app_export;
+mod app_follow;
 mod app_grouping;
 mod app_inputs;
 mod app_keys;
@@ -1338,6 +1339,12 @@ struct SlimphonicApp {
     /// Horizontal zoom/pan of the lanes and ruler.
     tracks_visible_bars: f32,
     tracks_scroll_beats: f32,
+    /// Whether the Tracks pane follows the playhead, saved with the project
+    /// (`app_follow.rs`).
+    follow: app_follow::FollowMode,
+    follow_animation: Option<app_follow::FollowAnimation>,
+    /// When the metronome counts in, saved with the project.
+    count_in: app_follow::CountIn,
     /// The Tracks pane (CentralPanel) as last laid out in the root window: where a click
     /// closes the open plugin editor (`editor_close_requests`).
     tracks_pane_rect: egui::Rect,
@@ -1573,6 +1580,9 @@ impl SlimphonicApp {
             window_placements: Default::default(),
             tracks_visible_bars: audio::TIMELINE_BARS as f32,
             tracks_scroll_beats: 0.0,
+            follow: app_follow::FollowMode::Off,
+            follow_animation: None,
+            count_in: app_follow::CountIn::default(),
             tracks_pane_rect: egui::Rect::NOTHING,
             editor_opened_this_frame: false,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
@@ -2056,6 +2066,10 @@ impl eframe::App for SlimphonicApp {
         }
 
         self.refresh_track_layout();
+        self.follow_playhead_view();
+        if self.follow_animation.is_some() {
+            ctx.request_repaint();
+        }
         self.editor_opened_this_frame = false;
         self.update_eraser(ctx);
         self.draw_top_bar(ctx);

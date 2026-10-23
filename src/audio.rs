@@ -209,6 +209,8 @@ pub(crate) struct EngineShared {
     /// throughout, so nothing else (note scheduling, playhead advance,
     /// recording) starts early; only the click itself sounds.
     count_in_target_samples: AtomicU32,
+    /// Bars in the running count-in (`start_count_in`).
+    count_in_bars: AtomicU32,
     count_in_elapsed_samples: AtomicU32,
     /// Set once by the callback when a count-in finishes; the GUI polls
     /// and clears it (`take_count_in_finished`), then starts playback for
@@ -268,6 +270,7 @@ impl EngineShared {
             preview: PreviewPlayer::new(),
             metronome_enabled: AtomicBool::new(false),
             count_in_target_samples: AtomicU32::new(0),
+            count_in_bars: AtomicU32::new(1),
             count_in_elapsed_samples: AtomicU32::new(0),
             count_in_finished: AtomicBool::new(false),
             needs_rebuild: AtomicBool::new(false),
@@ -697,19 +700,22 @@ impl AudioEngine {
         self.shared.count_in_target_samples.load(Ordering::Relaxed) > 0
     }
 
-    /// Starts a one-bar count-in at the current tempo/time signature:
+    /// Starts a count-in of `bars` (1 or 2) at the current tempo/time signature:
     /// `playing` stays `false` (so nothing else starts early) while
     /// `mix_callback` clicks out the bar and counts down; once it
     /// finishes, `take_count_in_finished` reports it so the GUI can
     /// start playback for real. Ignores whatever `metronome_enabled` does
     /// after this point -- once started, a count-in always finishes on
     /// schedule rather than getting stuck if the toggle changes mid-way.
-    pub fn start_count_in(&self) {
+    pub fn start_count_in(&self, bars: u32) {
         if self.is_rendering() {
             return;
         }
         let tempo = self.shared.tempo_bpm.get().max(1.0) as f64;
-        let bar_samples = count_in_samples(self.shared.meter(), tempo, self.sample_rate as f64);
+        let bars = bars.clamp(1, 2);
+        let bar_samples =
+            count_in_total_samples(self.shared.meter(), tempo, self.sample_rate as f64, bars);
+        self.shared.count_in_bars.store(bars, Ordering::Relaxed);
         self.shared
             .count_in_elapsed_samples
             .store(0, Ordering::Relaxed);
@@ -1590,17 +1596,6 @@ fn mix_callback(
         },
         &shared.midi_clock_out,
     );
-    if !rendering {
-        render_metronome(
-            shared,
-            &mut scratch.metronome,
-            output,
-            out_channels,
-            sample_rate,
-            &clock,
-        );
-    }
-
     if scratch.track.len() != output.len() {
         scratch.track.resize(output.len(), 0.0);
     }
@@ -1960,7 +1955,11 @@ fn rescale_ratio(last: f32, tempo: f32, seeked: bool) -> Option<f64> {
     (!seeked && last.is_finite() && last != tempo).then(|| last as f64 / tempo as f64)
 }
 
-/// The metronome click, mixed onto `output`.
+/// The metronome click, mixed onto `output` after the master chain (a master
+/// Limiter never ducks it). The music of song sample `s` leaves the chain
+/// `master_path_latency + chain latency` frames late, so a playing click is
+/// delayed by the same (`Metronome::delayed`) to land with its beat; a
+/// count-in has no music to align with and is not.
 fn render_metronome(
     shared: &EngineShared,
     metronome: &mut Metronome,
@@ -1972,6 +1971,7 @@ fn render_metronome(
     let meter = shared.meter();
     let EngineShared {
         metronome_enabled,
+        count_in_bars,
         count_in_target_samples,
         count_in_elapsed_samples,
         count_in_finished,
@@ -1992,6 +1992,13 @@ fn render_metronome(
     // still ringing from a previous block carries through. A count-in bar
     // takes priority over clicking while playing (`playing` stays false
     // throughout a count-in, so the two never actually overlap).
+    let count_in_left = count_in_target_samples.load(Ordering::Relaxed);
+    let delay = if count_in_left > 0 {
+        0
+    } else {
+        (shared.master_path_latency.load(Ordering::Relaxed) as usize)
+            .saturating_add(shared.master_effects.total_latency_samples() as usize)
+    };
     let mut rendered = 0;
     let mut on_click = |offset: usize, accent: bool| {
         render_click(
@@ -2001,11 +2008,11 @@ fn render_metronome(
             sample_rate,
             rendered,
             offset,
+            delay,
         );
         rendered = offset;
         metronome.trigger(accent, sample_rate);
     };
-    let count_in_left = count_in_target_samples.load(Ordering::Relaxed);
     if count_in_left > 0 {
         let elapsed_before = count_in_elapsed_samples.load(Ordering::Relaxed);
         let elapsed_after = (elapsed_before + frame_count as u32).min(count_in_left);
@@ -2017,6 +2024,7 @@ fn render_metronome(
             sr64,
             elapsed_before,
             elapsed_after,
+            count_in_bars.load(Ordering::Relaxed),
             &mut on_click,
         );
         if elapsed_after >= count_in_left {
@@ -2046,6 +2054,7 @@ fn render_metronome(
         sample_rate,
         rendered,
         frame_count,
+        delay,
     );
 }
 
@@ -2057,12 +2066,14 @@ fn render_click(
     sample_rate: u32,
     from: usize,
     to: usize,
+    delay: usize,
 ) {
     for frame in from..to {
-        if metronome.remaining == 0 {
+        if metronome.remaining == 0 && metronome.tail == 0 {
             return;
         }
         let s = metronome.next_sample(sample_rate);
+        let s = metronome.delayed(s, delay);
         mix_preview_frame(output, out_channels, frame, s, s);
     }
 }
@@ -2874,6 +2885,7 @@ fn render_master(
     let CallbackScratch {
         sidechain: sidechain_scratch,
         routing: routing_scratch,
+        metronome,
         a_weighting: master_a_weighting,
         k_weighting: master_k_weighting,
         oversamplers,
@@ -2910,6 +2922,12 @@ fn render_master(
         &mut |source_id, scratch| copy_sidechain_tap(tracks, effective_latency, source_id, scratch),
     );
     DropoutCounters::add(&dropouts.lost_effect_lock, missed);
+
+    // The metronome: after the chain, before the pan and the clip. Not in an
+    // export.
+    if !clock.rendering {
+        render_metronome(shared, metronome, output, out_channels, sample_rate, clock);
+    }
 
     // Master pan, ramped (see `ramp_gain`).
     if out_channels >= 2 {
