@@ -292,6 +292,15 @@ follows only the host's scale, so plain JUCE plugins (RipplerX) want Auto;
 Surge XT adds its own first-run auto zoom on top of ours, so it opens too
 big at 1.5 on Auto: 100 % is the choice for it.
 
+A plugin that declines the scale (CLAP `set_scale` answers false; a VST3
+view without `IPlugViewContentScaleSupport`) but can resize is sized
+instead: at creation, natural size times the scale goes through the same
+`adjust_size`/`set_size` (`checkSizeConstraint`/`onSize`) rule as any resize
+and the applied size is the one reported (`scale_fallback_applied`; the scale
+pill's hover says so). One that can neither stays at 1x; a fixed-size CLAP GUI
+is never sent `set_size` (Odin 2 aborts on it). Floating CLAP windows are
+not sized by the host, so they get no fallback.
+
 ## Keys in a native GUI
 
 A docked GUI's companion window grabs keys from it over X11 (`embedded_gui::KeyGrab`):

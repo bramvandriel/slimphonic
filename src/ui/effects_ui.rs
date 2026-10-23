@@ -1178,6 +1178,20 @@ fn gui_scale_label(percent: Option<u16>) -> String {
     }
 }
 
+/// The scale pill's hover; `size_fallback` adds that this plugin ignores the
+/// host's scale and is sized by it instead.
+fn gui_scale_hover(display: f32, size_fallback: bool) -> String {
+    let mut text = format!(
+        "The scale this plugin draws its own window at, remembered for this \
+         plugin. Auto follows the display scale ({display} %); some plugins \
+         zoom on top of it themselves (Surge XT)."
+    );
+    if size_fallback {
+        text.push_str(" (scaled by size: this plugin ignores the host scale)");
+    }
+    text
+}
+
 /// What the wrapper bar's scale pill drew and picked.
 struct ScalePill {
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1202,6 +1216,7 @@ fn gui_scale_pill(
     native_shown: bool,
     layer: BarLayer,
     current: Option<u16>,
+    size_fallback: bool,
 ) -> Option<ScalePill> {
     if !native_shown {
         return None;
@@ -1218,11 +1233,7 @@ fn gui_scale_pill(
     let response = super::wrapper_overlay::hover_text(
         super::widgets::button_pill(ui, &gui_scale_label(current), open, width),
         layer,
-        format!(
-            "The scale this plugin draws its own window at, remembered for this \
-             plugin. Auto follows the display scale ({display} %); some plugins \
-             zoom on top of it themselves (Surge XT)."
-        ),
+        gui_scale_hover(display, size_fallback),
     );
     if response.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -2317,9 +2328,19 @@ fn draw_effect_editor_window(
                 if native_shown {
                     ui.add_space(WRAPPER_BAR_GAP);
                 }
-                gui_scale_picked =
-                    gui_scale_pill(ui, slot.id, native_shown, layer, gui_scale_choice)
-                        .and_then(|pill| pill.picked);
+                let size_fallback = native_shown
+                    && slot
+                        .with_native_gui_mut(|g| g.scale_fallback_applied())
+                        .unwrap_or(false);
+                gui_scale_picked = gui_scale_pill(
+                    ui,
+                    slot.id,
+                    native_shown,
+                    layer,
+                    gui_scale_choice,
+                    size_fallback,
+                )
+                .and_then(|pill| pill.picked);
                 if let Some(pill) = keyboard_pill(ui, native_shown, layer, keys.to_plugin, accent) {
                     if pill.clicked() {
                         keys_to_plugin_picked = Some(!keys.to_plugin);
@@ -4797,9 +4818,19 @@ fn draw_instrument_window(
                 if native_shown {
                     ui.add_space(WRAPPER_BAR_GAP);
                 }
-                gui_scale_picked =
-                    gui_scale_pill(ui, viewport_id, native_shown, layer, gui_scale_choice)
-                        .and_then(|pill| pill.picked);
+                let size_fallback = native_shown
+                    && track_handle
+                        .with_native_gui_mut(|g| g.scale_fallback_applied())
+                        .unwrap_or(false);
+                gui_scale_picked = gui_scale_pill(
+                    ui,
+                    viewport_id,
+                    native_shown,
+                    layer,
+                    gui_scale_choice,
+                    size_fallback,
+                )
+                .and_then(|pill| pill.picked);
                 external_window_button(ctx, ui, &NativeGuiAccess(&**track_handle), &slot_label);
                 if let Some(pill) = keyboard_pill(ui, native_shown, layer, keys_to_plugin, accent) {
                     if pill.clicked() {
@@ -8197,6 +8228,13 @@ mod gui_scale_tests {
         assert_eq!(native_gui_scale(Some(150), 1.0), 1.5);
     }
 
+    /// The pill's hover names the size fallback only when it was applied.
+    #[test]
+    fn the_scale_pill_hover_mentions_the_size_fallback_only_when_it_applied() {
+        assert!(!gui_scale_hover(150.0, false).contains("scaled by size"));
+        assert!(gui_scale_hover(150.0, true).contains("scaled by size: this plugin ignores"));
+    }
+
     /// The scale a wrapper creates the GUI at reaches the plugin's `set_scale`:
     /// the choice when there is one, the display scale for Auto.
     #[test]
@@ -8346,7 +8384,8 @@ mod gui_scale_tests {
                             );
                             ui.add_space(WRAPPER_BAR_GAP);
                             let pill =
-                                gui_scale_pill(ui, 1u64, true, BarLayer::Plain, Some(125)).unwrap();
+                                gui_scale_pill(ui, 1u64, true, BarLayer::Plain, Some(125), false)
+                                    .unwrap();
                             let keys =
                                 keyboard_pill(ui, true, BarLayer::Plain, true, egui::Color32::RED)
                                     .unwrap()
@@ -8588,7 +8627,7 @@ mod gui_scale_tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    pill = gui_scale_pill(ui, 1u64, true, layer, Some(100));
+                    pill = gui_scale_pill(ui, 1u64, true, layer, Some(100), false);
                 });
             },
         );
@@ -8711,7 +8750,7 @@ mod gui_scale_tests {
         let ctx = crate::fonts::context();
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(gui_scale_pill(ui, 1u64, false, BarLayer::Plain, None).is_none());
+                assert!(gui_scale_pill(ui, 1u64, false, BarLayer::Plain, None, false).is_none());
             });
         });
     }

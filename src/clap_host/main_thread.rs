@@ -843,6 +843,9 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
     fn can_resize(&mut self) -> bool {
         self.gui_can_resize()
     }
+    fn scale_fallback_applied(&mut self) -> bool {
+        self.gui.scale_fallback_applied()
+    }
     fn pump(&mut self) -> Option<std::time::Duration> {
         self.gui_pump()
     }

@@ -59,6 +59,11 @@ pub(crate) trait NativeGui: Send {
     fn can_resize(&mut self) -> bool {
         false
     }
+    /// Whether `create` sized the GUI by the scale (natural size times the
+    /// scale) because the plugin declines the host's scale but can resize.
+    fn scale_fallback_applied(&mut self) -> bool {
+        false
+    }
     /// Whether the embedded GUI's wrapper window has the keyboard focus
     /// (the wrapper itself or the plugin's window inside it). Called every
     /// frame the GUI shows; VST3 tells the view on a change (`onFocus`),

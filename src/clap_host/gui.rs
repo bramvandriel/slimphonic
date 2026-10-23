@@ -18,6 +18,9 @@ pub(super) struct ClapGui {
     /// returned `false` once (Vital logs a warning on every call while
     /// non-resizable). Set on create, reset on destroy.
     resize_confirmed_unsupported: bool,
+    /// The plugin declined `set_scale` but can resize, so `create` asked for
+    /// its natural size times the scale instead.
+    scale_fallback_applied: bool,
     /// The last size *requested*: an identical request skips the call
     /// (calling `set_size` 60x/s into a JUCE plugin contributed to audio
     /// stutter). Reset on create/destroy.
@@ -63,6 +66,7 @@ impl ClapGui {
             created: false,
             native_size: None,
             resize_confirmed_unsupported: false,
+            scale_fallback_applied: false,
             last_size: None,
             last_applied_size: None,
             visible: false,
@@ -162,8 +166,9 @@ impl ClapGui {
             self.created = true;
             self.floating = false;
             // Advisory on X11 (sizes stay physical pixels): a plugin that
-            // declines still draws, at 1x.
-            let _ = (gui.set_scale)(plugin_ptr, f64::from(pixels_per_point));
+            // declines still draws, at 1x, unless it can resize (below).
+            let scale_accepted = (gui.set_scale)(plugin_ptr, f64::from(pixels_per_point));
+            self.scale_fallback_applied = false;
             // The spec allows `set_size` on a resizable GUI only; Odin 2
             // (clap-helpers' strict checking) terminates the process
             // otherwise.
@@ -175,8 +180,31 @@ impl ClapGui {
             if !(gui.get_size)(plugin_ptr, &mut width, &mut height) {
                 return None;
             }
-            let size = (width.max(1), height.max(1));
+            let mut size = (width.max(1), height.max(1));
             self.native_size = Some(size);
+            // A plugin that ignores the scale but lets the host resize it is
+            // asked for its natural size times the scale, through the same
+            // `set_size` rule as any resize (never sent to a fixed GUI).
+            if !scale_accepted
+                && !self.resize_confirmed_unsupported
+                && (pixels_per_point - 1.0).abs() > 1e-3
+            {
+                let want = (
+                    (size.0 as f32 * pixels_per_point).round() as u32,
+                    (size.1 as f32 * pixels_per_point).round() as u32,
+                );
+                if let Some(applied) = self.set_size(plugin_ptr, want.0, want.1) {
+                    if applied != size {
+                        self.scale_fallback_applied = true;
+                        let (mut w, mut h) = (0u32, 0u32);
+                        let read = (gui.get_size)(plugin_ptr, &mut w, &mut h) && w > 0 && h > 0;
+                        size = if read { (w, h) } else { applied };
+                        self.native_size = Some(size);
+                        self.last_size = None;
+                        self.last_applied_size = None;
+                    }
+                }
+            }
             Some(size)
         }
     }
@@ -314,6 +342,12 @@ impl ClapGui {
         }
     }
 
+    /// Whether `create` sized the GUI by the scale because the plugin
+    /// declined `set_scale`.
+    pub(super) fn scale_fallback_applied(&self) -> bool {
+        self.scale_fallback_applied
+    }
+
     /// Whether the plugin lets the host resize its GUI (`can_resize`).
     pub(super) fn can_resize(&self, plugin_ptr: *const ClapPlugin) -> bool {
         let Some(gui_ext) = self.gui_ext else {
@@ -350,6 +384,7 @@ impl ClapGui {
         self.created = false;
         self.native_size = None;
         self.resize_confirmed_unsupported = false;
+        self.scale_fallback_applied = false;
         self.last_size = None;
         self.last_applied_size = None;
         self.visible = false;

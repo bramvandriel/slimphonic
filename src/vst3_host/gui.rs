@@ -94,6 +94,9 @@ pub(super) struct EditorView {
     /// The host chose a size before `attached` (fitting the first open on
     /// screen); `onSize` sends it once attached.
     size_on_attach: bool,
+    /// The view lacks content-scale support but can resize, so its size was
+    /// asked for as natural x scale.
+    scale_fallback_applied: bool,
     /// What `onFocus` last told the view.
     focused: bool,
 }
@@ -244,6 +247,7 @@ impl Vst3Gui {
         }
         self.editor.content_scale = Some(scale);
         let Some(support) = qi(view, &IID_IPLUG_VIEW_CONTENT_SCALE_SUPPORT) else {
+            self.scale_by_size(view, scale);
             return;
         };
         let vtbl = &*(*(support as *const *const IPlugViewContentScaleSupportVtbl));
@@ -251,6 +255,26 @@ impl Vst3Gui {
         release(support);
         if !self.sizing().attached.get() {
             self.read_view_size(view);
+        }
+    }
+
+    /// For a view that declines the content scale: when it can resize and
+    /// is not yet attached, its natural size times `scale` is asked for once
+    /// (`size_for`), to be sent by `embed`.
+    unsafe fn scale_by_size(&mut self, view: *mut c_void, scale: f32) {
+        if !self.editor.resizable || self.sizing().attached.get() || (scale - 1.0).abs() <= 1e-3 {
+            return;
+        }
+        self.read_view_size(view);
+        let Some(natural) = self.sizing().size.get() else {
+            return;
+        };
+        let want = (
+            (natural.0 as f32 * scale).round() as u32,
+            (natural.1 as f32 * scale).round() as u32,
+        );
+        if let Some(applied) = self.size_for(view, want, Some(natural)) {
+            self.editor.scale_fallback_applied = applied != natural;
         }
     }
 
@@ -705,6 +729,10 @@ impl crate::plugin_gui::NativeGui for Vst3Gui {
 
     fn can_resize(&mut self) -> bool {
         self.editor.resizable
+    }
+
+    fn scale_fallback_applied(&mut self) -> bool {
+        self.editor.scale_fallback_applied
     }
 
     fn query_latency(&mut self) -> u32 {

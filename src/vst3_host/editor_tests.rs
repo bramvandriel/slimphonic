@@ -257,10 +257,43 @@ fn the_content_scale_goes_out_before_the_size_is_read() {
     drop_all(&state, core, gui);
 
     let (state, core, mut gui) = with_view(FakeViewConfig::resizable((400, 300)));
-    assert_eq!(gui.create(1.5), Some((400, 300)));
+    gui.create(1.5);
     assert!(!view_calls(&state)
         .iter()
         .any(|c| c.starts_with("view.setContentScaleFactor")));
+    drop_all(&state, core, gui);
+}
+
+/// A resizable view that declines the content scale is asked for its
+/// natural size times the scale before `attached`, which then sends the
+/// one `onSize`; a fixed-size one, or scale 1, is left alone.
+#[test]
+fn a_resizable_view_without_content_scale_support_is_sized_by_the_scale() {
+    let (state, core, mut gui) = with_view(FakeViewConfig::resizable((400, 300)));
+    assert_eq!(gui.create(1.5), Some((600, 450)));
+    assert!(gui.scale_fallback_applied());
+    assert!(on_sizes(&state).is_empty(), "{:?}", view_calls(&state));
+    assert!(gui.embed(0));
+    let calls = view_calls(&state);
+    let check = calls
+        .iter()
+        .position(|c| c.starts_with("view.checkSizeConstraint"))
+        .expect("asked");
+    let attached = calls.iter().position(|c| c == "view.attached").unwrap();
+    assert!(check < attached, "{calls:?}");
+    assert_eq!(on_sizes(&state), ["view.onSize(600x450)"]);
+    drop_all(&state, core, gui);
+
+    let mut fixed = FakeViewConfig::resizable((400, 300));
+    fixed.resizable = false;
+    let (state, core, mut gui) = with_view(fixed);
+    assert_eq!(gui.create(1.5), Some((400, 300)));
+    assert!(!gui.scale_fallback_applied());
+    drop_all(&state, core, gui);
+
+    let (state, core, mut gui) = with_view(FakeViewConfig::resizable((400, 300)));
+    assert_eq!(gui.create(1.0), Some((400, 300)));
+    assert!(!gui.scale_fallback_applied());
     drop_all(&state, core, gui);
 }
 

@@ -105,6 +105,16 @@ pub(crate) struct FakeState {
     pub gui_calls: std::sync::Mutex<Vec<String>>,
     /// Every `clap.gui` `set_scale` factor, in order.
     pub gui_scales: std::sync::Mutex<Vec<f64>>,
+    /// `set_scale` answers false (a plugin that ignores the host's scale).
+    pub gui_declines_scale: AtomicBool,
+    /// `can_resize` answers true, and `set_size`/`adjust_size` accept the
+    /// request as asked.
+    pub gui_resizable: AtomicBool,
+    /// The sizing calls in order: "scale", "can_resize", "get_size",
+    /// "adjust_size WxH", "set_size WxH".
+    pub gui_size_calls: std::sync::Mutex<Vec<String>>,
+    /// The size a resizable GUI last accepted, which `get_size` then reports.
+    gui_applied_size: std::sync::Mutex<Option<(u32, u32)>>,
     /// The GUI embeds too (`create(x11, false)`, a 400x300 `get_size`,
     /// `set_parent` logged as "set_parent"), like a plugin docked in the
     /// wrapper.
@@ -698,6 +708,12 @@ fn log_gui(plugin: *const ClapPlugin, call: impl Into<String>) {
         .lock_ignore_poison()
         .push(call.into());
 }
+fn log_size(plugin: *const ClapPlugin, call: impl Into<String>) {
+    state(plugin)
+        .gui_size_calls
+        .lock_ignore_poison()
+        .push(call.into());
+}
 fn embeddable(plugin: *const ClapPlugin) -> bool {
     state(plugin).gui_embeddable.load(Ordering::Relaxed)
 }
@@ -735,29 +751,46 @@ unsafe extern "C" fn gui_destroy(plugin: *const ClapPlugin) {
 }
 unsafe extern "C" fn gui_set_scale(plugin: *const ClapPlugin, scale: f64) -> bool {
     log_gui(plugin, "scale");
+    log_size(plugin, "scale");
     state(plugin).gui_scales.lock_ignore_poison().push(scale);
-    true
+    !state(plugin).gui_declines_scale.load(Ordering::Relaxed)
 }
 unsafe extern "C" fn gui_size(
     plugin: *const ClapPlugin,
     width: *mut u32,
     height: *mut u32,
 ) -> bool {
+    log_size(plugin, "get_size");
     if !embeddable(plugin) {
         return false;
     }
-    *width = 400;
-    *height = 300;
+    let (w, h) = (*state(plugin).gui_applied_size.lock_ignore_poison()).unwrap_or((400, 300));
+    *width = w;
+    *height = h;
     true
-}
-unsafe extern "C" fn gui_no(_: *const ClapPlugin) -> bool {
-    false
 }
 unsafe extern "C" fn gui_hints(_: *const ClapPlugin, _: *mut ClapGuiResizeHints) -> bool {
     false
 }
-unsafe extern "C" fn gui_set_size(_: *const ClapPlugin, _: u32, _: u32) -> bool {
-    false
+unsafe extern "C" fn gui_can_resize(plugin: *const ClapPlugin) -> bool {
+    log_size(plugin, "can_resize");
+    state(plugin).gui_resizable.load(Ordering::Relaxed)
+}
+unsafe extern "C" fn gui_adjust_size(
+    plugin: *const ClapPlugin,
+    width: *mut u32,
+    height: *mut u32,
+) -> bool {
+    log_size(plugin, format!("adjust_size {}x{}", *width, *height));
+    state(plugin).gui_resizable.load(Ordering::Relaxed)
+}
+unsafe extern "C" fn gui_set_size(plugin: *const ClapPlugin, width: u32, height: u32) -> bool {
+    log_size(plugin, format!("set_size {width}x{height}"));
+    let resizable = state(plugin).gui_resizable.load(Ordering::Relaxed);
+    if resizable {
+        *state(plugin).gui_applied_size.lock_ignore_poison() = Some((width, height));
+    }
+    resizable
 }
 unsafe extern "C" fn gui_window(_: *const ClapPlugin, _: *const ClapWindow) -> bool {
     false
@@ -790,9 +823,9 @@ static GUI: ClapPluginGui = ClapPluginGui {
     destroy: gui_destroy,
     set_scale: gui_set_scale,
     get_size: gui_size,
-    can_resize: gui_no,
+    can_resize: gui_can_resize,
     get_resize_hints: gui_hints,
-    adjust_size: gui_size,
+    adjust_size: gui_adjust_size,
     set_size: gui_set_size,
     set_parent: gui_set_parent,
     set_transient: gui_window,
