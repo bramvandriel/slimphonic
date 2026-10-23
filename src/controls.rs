@@ -141,7 +141,7 @@ impl Preset {
     #[allow(dead_code)] // the Controls dialog (C5) draws the preset row
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Preset::Slimphonic => "Slimphonic",
+            Preset::Slimphonic => "Default",
             Preset::Ableton => "Ableton",
             Preset::FlStudio => "FL Studio",
             Preset::Bitwig => "Bitwig",

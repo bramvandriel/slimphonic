@@ -869,6 +869,14 @@ pub(crate) fn pill_width_for(ui: &egui::Ui, labels: &[&str]) -> f32 {
     pill_width_padded(ui, labels, &font, 2.0 * room, PILL_WIDTH)
 }
 
+/// Like [`pill_width_for`] but tighter: the base padding plus one breathing
+/// room in all (half per side), and no `PILL_WIDTH` floor, for dense rows.
+pub(crate) fn pill_width_tight(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+    let room = crate::fonts::text_breathing_room(ui.ctx(), &font);
+    pill_width_padded(ui, labels, &font, PILL_BASE_PAD + room, 0.0)
+}
+
 /// A row of `width`-wide [`button_pill`]s in the current layout, `lit` the one
 /// shown selected, `tips` the hover text of each (a shorter slice leaves
 /// the rest without). Returns the pill clicked this frame.

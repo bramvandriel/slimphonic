@@ -11,7 +11,7 @@ use crate::controls::{
     ALT_MOUSE_RESERVED_HERE,
 };
 use crate::ui::widgets::{
-    button_pill, checkbox_ui, dialog_popup_with, pill_width_for, popup_title, widget_state_scope,
+    button_pill, checkbox_ui, dialog_popup_with, pill_width_tight, popup_title, widget_state_scope,
     WidgetState,
 };
 use crate::SlimphonicApp;
@@ -22,6 +22,24 @@ pub(crate) const CONTROLS_POPUP: &str = "controls_popup";
 /// The hover on an Alt pill that cannot be picked.
 const ALT_RESERVED_HINT: &str = "Linux desktops reserve Alt with the mouse for moving windows; \
 tick \"Alt with the mouse works on this desktop\" below if yours does not";
+
+/// Just under the widest rows, the modifier rows (label and three
+/// "Double-click"-wide pills, about 552 in all), so no row wraps.
+const DIALOG_WIDTH: f32 = 540.0;
+
+/// The hover on the precision row's Alt pill where the desktop reserves Alt.
+const ALT_PRECISION_HINT: &str = "Alt works here: the precision modifier is read during a drag \
+or on a key press, after the desktop has taken the Alt press; the copy and selection modifiers \
+need Alt on the press itself";
+
+/// How a modifier row treats Alt.
+#[derive(Clone, Copy)]
+enum AltPolicy {
+    /// Acts on the press: Alt is unavailable where the desktop reserves it.
+    PressTime,
+    /// Acts after the press: Alt is always available.
+    AfterPress,
+}
 
 impl SlimphonicApp {
     /// The "Controls" button and its dialog; a change is installed as the
@@ -36,12 +54,12 @@ impl SlimphonicApp {
         let mut open = self.controls_popup_open;
         let id = egui::Id::new(CONTROLS_POPUP);
         let mut failed = None;
-        dialog_popup_with(ui, id, &mut open, &button, 560.0, |ui| {
+        dialog_popup_with(ui, id, &mut open, &button, DIALOG_WIDTH, |ui| {
             // The plain theme, not the popup's menu look: pills and labels,
             // not menu entries.
             *ui.style_mut() = (*ui.ctx().style()).clone();
             ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                ui.set_min_width(560.0);
+                ui.set_min_width(DIALOG_WIDTH);
                 popup_title(ui, "Controls");
                 let mut scheme = controls::current();
                 if draw_controls_dialog(ui, &mut scheme) {
@@ -67,7 +85,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
         ui.label("Preset");
         let mut labels: Vec<&str> = Preset::NAMED.iter().map(|p| p.label()).collect();
         labels.push(Preset::Custom.label());
-        let width = pill_width_for(ui, &labels);
+        let width = pill_width_tight(ui, &labels);
         let current = scheme.preset_of();
         for preset in Preset::NAMED {
             if button_pill(ui, preset.label(), current == preset, width)
@@ -87,7 +105,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
     });
     ui.add_space(6.0);
 
-    let option_width = pill_width_for(ui, &["Shift+click", "Double-click", "Shift+RMB"]);
+    let option_width = pill_width_tight(ui, &["Double-click"]);
     egui::Grid::new("controls_rows")
         .num_columns(2)
         .spacing([12.0, 6.0])
@@ -153,7 +171,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 "Drag-to-copy modifier",
                 "Hold it when a drag starts on a clip or note to drag a copy; on an edge it slips",
                 option_width,
-                true,
+                AltPolicy::PressTime,
                 |s| s.copy(),
                 |s, m| s.set_copy(m),
             );
@@ -164,7 +182,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 "Hold it on a click to toggle one track, clip or note; with Shift it selects a \
                  range; held when a box starts on empty space, the box adds to the selection",
                 option_width,
-                true,
+                AltPolicy::PressTime,
                 |s| s.select(),
                 |s, m| s.set_select(m),
             );
@@ -175,7 +193,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 "Hold it while dragging to ignore the grid, or for finer knob moves; it acts \
                  during the drag, so Alt works here even where the desktop reserves it",
                 option_width,
-                false,
+                AltPolicy::AfterPress,
                 |s| s.precision(),
                 |s, m| s.set_precision(m),
             );
@@ -213,21 +231,24 @@ fn modifier_row(
     label: &str,
     hint: &str,
     width: f32,
-    press_role: bool,
+    policy: AltPolicy,
     current: impl Fn(&Controls) -> Modifier,
     set: impl Fn(&mut Controls, Modifier),
 ) {
     ui.label(label).on_hover_text(hint);
     ui.horizontal(|ui| {
         for m in Modifier::ALL {
+            let press_role = matches!(policy, AltPolicy::PressTime);
             let available = !press_role || scheme.press_modifier_available(m);
             let lit = current(scheme) == m;
             widget_state_scope(ui, WidgetState::active_if(available), |ui| {
                 let pill = button_pill(ui, m.label(), lit, width);
-                let pill = if available {
-                    pill
-                } else {
+                let pill = if !available {
                     pill.on_hover_text(ALT_RESERVED_HINT)
+                } else if !press_role && m == Modifier::Alt && !scheme.alt_press_usable() {
+                    pill.on_hover_text(ALT_PRECISION_HINT)
+                } else {
+                    pill
                 };
                 if pill.clicked() {
                     set(scheme, m);
@@ -265,6 +286,7 @@ fn preset_hint(preset: Preset) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::widgets::{pill_width_for, text_width};
 
     /// Every text one frame painted, with its top-left.
     fn texts(output: &egui::FullOutput) -> Vec<(String, egui::Pos2)> {
@@ -432,8 +454,52 @@ mod tests {
             .memory(|m| m.area_rect(egui::Id::new(CONTROLS_POPUP)))
             .expect("the dialog drew");
         assert!(
-            (560.0..900.0).contains(&rect.width()),
+            (DIALOG_WIDTH..DIALOG_WIDTH + 340.0).contains(&rect.width()),
             "fits its rows, not the window: {rect:?}"
+        );
+    }
+
+    /// The tight pills are narrower than the generous ones, and the longest
+    /// label of the rows still fits.
+    #[test]
+    fn the_tight_pills_are_narrower_than_the_generous_ones() {
+        let ctx = crate::fonts::context();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let labels = ["Shift+click", "Double-click", "Shift+RMB"];
+                let old = pill_width_for(ui, &labels);
+                let tight = pill_width_tight(ui, &["Double-click"]);
+                assert!(tight < old, "{tight} < {old}");
+                for l in labels {
+                    assert!(text_width(ui, l, egui::TextStyle::Button) <= tight, "{l}");
+                }
+            });
+        });
+    }
+
+    /// Where the desktop reserves Alt the precision row's Alt pill says why
+    /// it is still available.
+    #[test]
+    fn the_precision_alt_pill_explains_itself_where_alt_is_reserved() {
+        if !ALT_MOUSE_RESERVED_HERE {
+            return;
+        }
+        let ctx = crate::fonts::context();
+        let mut scheme = Controls::default();
+        let alts: Vec<egui::Pos2> = frame(&ctx, &mut scheme, Vec::new())
+            .into_iter()
+            .filter(|(t, _)| t == "Alt")
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(alts.len(), 3);
+        let pos = alts[2] + egui::vec2(4.0, 4.0);
+        let mut drawn = Vec::new();
+        for _ in 0..6 {
+            drawn = frame(&ctx, &mut scheme, vec![egui::Event::PointerMoved(pos)]);
+        }
+        assert!(
+            drawn.iter().any(|(t, _)| t == ALT_PRECISION_HINT),
+            "{drawn:?}"
         );
     }
 }
