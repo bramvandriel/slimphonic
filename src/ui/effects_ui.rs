@@ -4318,6 +4318,7 @@ impl SlimphonicApp {
             let outcome = draw_instrument_window(ctx, track, &frame, window_placements);
             undo_events.extend(outcome.undo_events);
             space_toggled |= outcome.space_toggled;
+            self.keyboard_feed.absorb(outcome.keys);
             any_drumkit_drag_resolved |= outcome.drumkit_drag_resolved;
             if let Some(path) = outcome.generic_drop {
                 generic_sample_drops.push((track_index, path));
@@ -4431,6 +4432,9 @@ struct WindowOutcome {
     keys_to_plugin_picked: Option<bool>,
     /// The Generic tab's Reload and sleep checkbox.
     head_actions: GenericHeadActions,
+    /// The key events this editor's own window saw, for the app's one
+    /// computer-keyboard driver (`SlimphonicApp::apply_keyboard_events`).
+    keys: crate::computer_keyboard::KeyboardFeed,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -4671,6 +4675,9 @@ fn draw_instrument_window(
         // focus (this window was never clicked, so the main
         // window plausibly still has focus) must both still count.
         let this_focused = ctx.input(|i| i.focused);
+        outcome
+            .keys
+            .feed(ctx, keyboard_as_midi_enabled, this_focused);
         super::window_placement::note_window_focus(
             ctx,
             this_focused
@@ -4890,14 +4897,12 @@ fn draw_instrument_window(
         {
             outcome.space_toggled = true;
         }
-        // Computer-keyboard-as-MIDI wrapper passthrough: only
-        // meaningful while the plugin's own native GUI is
-        // embedded (a Generic-only instrument's wrapper is an
-        // ordinary egui viewport, already reachable through the
-        // main window's own handler with no X11 grab to
-        // manage). The grab also requires the global feature to
-        // be on -- otherwise keys would be grabbed away from
-        // the plugin for a feature that isn't even active.
+        // Computer-keyboard-as-MIDI wrapper passthrough. An egui wrapper's
+        // own key events feed the app's one driver (the `feed` above); the
+        // grab below exists only while a docked native GUI is embedded,
+        // and also requires the global feature to be on -- otherwise keys
+        // would be grabbed away from the plugin for a feature that isn't
+        // even active.
         match embedded_gui.as_mut() {
             Some(gui) => {
                 // Same signal `draw_native_gui_or_fallback` uses to

@@ -8,6 +8,8 @@ use egui::Key;
 struct Rig {
     app: SlimphonicApp,
     ctx: egui::Context,
+    /// Stands in for an instrument wrapper's viewport.
+    wrapper: egui::Context,
     time: f64,
     idx: usize,
 }
@@ -24,24 +26,55 @@ impl Rig {
         Rig {
             app,
             ctx,
+            wrapper: egui::Context::default(),
             time: 1.0,
             idx,
         }
     }
 
-    /// One egui frame carrying `events`, `dt` seconds after the last.
+    /// One egui frame carrying `events`, `dt` seconds after the last: the
+    /// main window (focused) feeds, then the driver applies.
     fn frame(&mut self, dt: f64, events: Vec<egui::Event>) {
+        self.windows(dt, (true, events), (false, Vec::new()), false);
+    }
+
+    /// One app frame with the main window and a wrapper viewport each
+    /// given (focused, events); `wrapper_text_focus` puts a focused
+    /// `TextEdit` in the wrapper.
+    fn windows(
+        &mut self,
+        dt: f64,
+        main: (bool, Vec<egui::Event>),
+        wrapper: (bool, Vec<egui::Event>),
+        wrapper_text_focus: bool,
+    ) {
         self.time += dt;
-        let raw = egui::RawInput {
+        let raw = |(focused, events): (bool, Vec<egui::Event>)| egui::RawInput {
             time: Some(self.time),
-            focused: true,
+            focused,
             events,
             ..Default::default()
         };
+        let (main_focused, wrapper_focused) = (main.0, wrapper.0);
+        let (main_raw, wrapper_raw) = (raw(main), raw(wrapper));
         let app = &mut self.app;
-        let _ = self
-            .ctx
-            .run(raw, |ctx| app.drive_computer_keyboard(ctx, true));
+        let enabled = app.keyboard_as_midi_enabled;
+        let _ = self.ctx.run(main_raw, |ctx| {
+            app.keyboard_feed.feed(ctx, enabled, main_focused);
+        });
+        let mut wrapper_feed = computer_keyboard::KeyboardFeed::default();
+        let mut text = String::new();
+        let _ = self.wrapper.run(wrapper_raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let response = ui.text_edit_singleline(&mut text);
+                if wrapper_text_focus {
+                    response.request_focus();
+                }
+            });
+            wrapper_feed.feed(ctx, enabled, wrapper_focused);
+        });
+        app.keyboard_feed.absorb(wrapper_feed);
+        app.apply_keyboard_events(&self.ctx);
     }
 
     fn quiet_frames(&mut self, count: usize) {
@@ -180,6 +213,95 @@ fn a_chord_released_with_shift_held_ends_all_three_notes() {
         rig.quiet_frames(10);
         let events = rig.drain();
         let expected = sorted(notes(&rig, &CHORD));
+        assert_eq!(offs(&events), expected);
+    });
+}
+
+#[test]
+fn keys_pressed_in_a_focused_wrapper_play_and_end_notes_while_the_main_window_is_unfocused() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new();
+        rig.windows(
+            0.016,
+            (false, vec![]),
+            (true, vec![key(Key::A, true, false)]),
+            false,
+        );
+        rig.windows(
+            0.3,
+            (false, vec![]),
+            (true, vec![key(Key::A, false, false)]),
+            false,
+        );
+        rig.windows(0.1, (false, vec![]), (true, vec![]), false);
+        let events = rig.drain();
+        let expected = notes(&rig, &[Key::A]);
+        assert_eq!(ons(&events), expected);
+        assert_eq!(offs(&events), expected);
+    });
+}
+
+#[test]
+fn a_focused_text_field_in_the_wrapper_blocks_its_keys() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new();
+        // The first frame gives the field focus; the key comes on the next.
+        rig.windows(0.016, (false, vec![]), (true, vec![]), true);
+        rig.windows(
+            0.016,
+            (false, vec![]),
+            (true, vec![key(Key::A, true, false)]),
+            true,
+        );
+        assert!(ons(&rig.drain()).is_empty());
+    });
+}
+
+#[test]
+fn a_key_pressed_in_the_main_window_and_released_in_the_wrapper_still_gets_its_note_off() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new();
+        rig.frame(0.016, vec![key(Key::A, true, false)]);
+        rig.windows(
+            0.1,
+            (false, vec![]),
+            (true, vec![key(Key::A, false, false)]),
+            false,
+        );
+        rig.windows(0.1, (false, vec![]), (true, vec![]), false);
+        let events = rig.drain();
+        assert_eq!(ons(&events), notes(&rig, &[Key::A]));
+        assert_eq!(offs(&events), notes(&rig, &[Key::A]));
+    });
+}
+
+#[test]
+fn a_key_pressed_in_the_wrapper_and_released_in_the_main_window_still_gets_its_note_off() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new();
+        rig.windows(
+            0.016,
+            (false, vec![]),
+            (true, vec![key(Key::A, true, false)]),
+            false,
+        );
+        rig.frame(0.1, vec![key(Key::A, false, false)]);
+        rig.quiet_frames(5);
+        let events = rig.drain();
+        assert_eq!(ons(&events), notes(&rig, &[Key::A]));
+        assert_eq!(offs(&events), notes(&rig, &[Key::A]));
+    });
+}
+
+#[test]
+fn every_held_note_is_released_when_no_window_is_focused() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new();
+        rig.frame(0.016, CHORD.iter().map(|k| key(*k, true, false)).collect());
+        rig.windows(0.016, (false, vec![]), (false, vec![]), false);
+        let events = rig.drain();
+        let expected = sorted(notes(&rig, &CHORD));
+        assert_eq!(ons(&events), expected);
         assert_eq!(offs(&events), expected);
     });
 }

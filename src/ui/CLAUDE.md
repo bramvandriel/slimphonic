@@ -351,7 +351,9 @@ conversation, not ad hoc descriptions like "the left panel":
   An editor window stays open until a click in the
   Tracks pane, Escape or another editor opening (`app_tracks.rs`'s
   editor policy; the host never grabs Escape from a docked native GUI, so Escape typed into it reaches the plugin
-  alone and not us). What the wrapper grabs from a docked GUI (`embedded_gui::KeyGrab`):
+  alone and not us). An egui wrapper (panel or Generic tab) feeds its own viewport's key
+  events to the app's one computer-keyboard driver (`KeyboardFeed`, applied once per frame in
+  `apply_keyboard_events`), so notes keep playing while it has the OS focus. What the wrapper grabs from a docked GUI (`embedded_gui::KeyGrab`):
   Ctrl+Space always, as the transport; bare Space, and the letters and digits while the
   computer keyboard plays notes, unless the bar's keyboard pill is selected ("typing here":
   `keyboard_pill`, a `button_pill` showing only the ⌨ glyph, lit in the owner's accent,

@@ -470,3 +470,72 @@ mod tests {
         assert!(note(Key::P, 11, KeyboardScale::Major).is_some());
     }
 }
+
+/// One key event a window handed to the computer-keyboard driver.
+#[derive(Clone, Copy, Debug)]
+pub struct FedKey {
+    pub key: Key,
+    pub pressed: bool,
+    pub repeat: bool,
+    /// Ctrl/Alt chords are shortcuts (undo, the snap toggle, ...), not notes.
+    pub chord: bool,
+}
+
+/// The key events every window of the app saw this frame: the main window
+/// and each instrument wrapper's viewport feed it, and the app applies it
+/// once per frame to its one `HeldKeys` table. A window that cannot play
+/// (unfocused, or a text field has the keys) feeds nothing, so a frame in
+/// which no window fed an eligible state releases every held note.
+#[derive(Default)]
+pub struct KeyboardFeed {
+    pub events: Vec<FedKey>,
+    /// Some window was focused with no text field taking the keys.
+    pub eligible: bool,
+    /// The latest `ctx` time any window reported.
+    pub time: f64,
+}
+
+impl KeyboardFeed {
+    /// Merges what another window fed.
+    pub fn absorb(&mut self, other: KeyboardFeed) {
+        self.events.extend(other.events);
+        self.eligible |= other.eligible;
+        self.time = self.time.max(other.time);
+    }
+
+    /// Collects `ctx`'s key events if this window may play: the toggle is
+    /// on, `window_focused` (the OS focus of the window `ctx` belongs to),
+    /// and no text field wants the keys. A docked native GUI's X11 grab
+    /// only runs while its companion window has the focus, when the
+    /// wrapper's viewport reports `focused == false`, so a key never
+    /// arrives by both paths.
+    pub fn feed(&mut self, ctx: &egui::Context, enabled: bool, window_focused: bool) {
+        self.time = self.time.max(ctx.input(|i| i.time));
+        if !(enabled && window_focused && !ctx.wants_keyboard_input()) {
+            return;
+        }
+        self.eligible = true;
+        let now = self.time;
+        ctx.input(|i| {
+            for event in &i.events {
+                let egui::Event::Key {
+                    physical_key: Some(key),
+                    pressed,
+                    repeat,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                crate::keys_trace!("event {event:?} at t={now:.3} focused={window_focused}");
+                self.events.push(FedKey {
+                    key: *key,
+                    pressed: *pressed,
+                    repeat: *repeat,
+                    chord: modifiers.command || modifiers.alt,
+                });
+            }
+        });
+    }
+}
