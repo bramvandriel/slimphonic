@@ -221,12 +221,25 @@ pub(crate) fn lit_handles_for_clip(
 /// another clip whose window overlaps the edited clip's first placement
 /// (`first_instance_of`, the reference), expanded exactly as playback
 /// expands it (`instance_notes`: trim, loop, stretched window) and shifted
-/// into the edited clip's own content beats.
+/// into the edited clip's own content beats. A track whose instrument names
+/// its notes (a Drum Kit) casts none: its pads are not pitches to line up with.
 pub(crate) fn ghost_clips_for(
     tracks: &[Track],
     midi_library: &[midi_clip::MidiClip],
     clip_id: u64,
     beats_per_bar: f32,
+) -> Vec<crate::piano_roll::GhostClip> {
+    ghost_clips_unless(tracks, midi_library, clip_id, beats_per_bar, |t| {
+        !t.track.note_names_cached().is_empty()
+    })
+}
+
+fn ghost_clips_unless(
+    tracks: &[Track],
+    midi_library: &[midi_clip::MidiClip],
+    clip_id: u64,
+    beats_per_bar: f32,
+    names_its_notes: impl Fn(&Track) -> bool,
 ) -> Vec<crate::piano_roll::GhostClip> {
     let Some(our) = first_instance_of(tracks, clip_id) else {
         return Vec::new();
@@ -235,6 +248,7 @@ pub(crate) fn ghost_clips_for(
     let our_end = our.start_beat + our.effective_length(midi_library, beats_per_bar);
     tracks
         .iter()
+        .filter(|t| !names_its_notes(t))
         .flat_map(|t| &t.midi_instances)
         .filter(|inst| inst.midi_id != clip_id)
         .filter(|inst| {
@@ -1503,6 +1517,25 @@ mod ghost_note_tests {
         ];
         let ghosts = ghost_clips_for(&tracks, &library, 1, 4.0);
         assert_eq!(ghost_starts(&ghosts), vec![3.0, 5.0]);
+    }
+
+    #[test]
+    fn a_track_naming_its_notes_casts_no_ghosts_but_the_others_still_do() {
+        let library = vec![
+            clip_with_notes(1, &[0.0]),
+            clip_with_notes(2, &[1.0]),
+            clip_with_notes(3, &[2.0]),
+        ];
+        let tracks = vec![
+            track_placing(1, 1, 0.0, PlacementLength::FollowsClip),
+            track_placing(2, 2, 0.0, PlacementLength::FollowsClip),
+            track_placing(3, 3, 0.0, PlacementLength::FollowsClip),
+        ];
+        // Track id 2 stands in for the Drum Kit.
+        let ghosts = ghost_clips_unless(&tracks, &library, 1, 4.0, |t| {
+            t.midi_instances[0].midi_id == 2
+        });
+        assert_eq!(ghost_starts(&ghosts), vec![2.0]);
     }
 
     #[test]

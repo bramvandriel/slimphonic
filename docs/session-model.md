@@ -299,6 +299,9 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   generator's phase and the clip loop as playback walks them, through
   `playing_trim` and `midi_clip::content_beat_at`); a generator's step
   marker follows the same mapper.
+  A clip's first open seeds its grid from the main grid but never coarser
+  than 1/4 (`MidiClip::seed_grid_on_first_open`; the 1/4 triplet becomes 6);
+  ghost notes skip tracks whose instrument names its notes (a Drum Kit).
 When a request only touches one of these domains (e.g. "fix MIDI
 clip renaming," "the Sample track loader," "undo isn't restoring
 X"), go straight to the matching `app_*.rs` file rather than

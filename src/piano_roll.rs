@@ -6,8 +6,8 @@ use std::collections::HashSet;
 mod edit_ops;
 
 use crate::midi_clip::{
-    note_name_in_key, note_name_override, MidiAutomationLane, MidiAutomationTarget, MidiClip,
-    MidiNote, UndoSnapshot,
+    note_name_in_key, note_name_override, pitch_class_name_in_key, MidiAutomationLane,
+    MidiAutomationTarget, MidiClip, MidiNote, UndoSnapshot,
 };
 use edit_ops::*;
 
@@ -797,6 +797,12 @@ fn draw_loop_ruler(
     (ruler_grid_rect, drag_started.then_some(before))
 }
 
+/// Whether a note's name fits inside its rect: at least 2 px taller and 4 px
+/// wider than the text.
+fn note_label_fits(rect: egui::Vec2, text: egui::Vec2) -> bool {
+    rect.y >= text.y + 2.0 && rect.x >= text.x + 4.0
+}
+
 /// Everything the note grid reads or writes, gathered so `draw_note_grid`
 /// can be a plain function; it unpacks back into the same names
 /// `draw_panel` itself uses.
@@ -1050,6 +1056,21 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             visuals.extreme_bg_color
         };
         grid_painter.rect_stroke(r, 2.0, egui::Stroke::new(1.0_f32, stroke_color));
+        let label = note_name_override(n.note, note_name_overrides)
+            .map(str::to_string)
+            .unwrap_or_else(|| pitch_class_name_in_key(n.note, note_key));
+        let galley = grid_painter.layout_no_wrap(
+            label,
+            egui::FontId::proportional(9.0),
+            crate::theme::palette().clip_text.gamma_multiply(0.7),
+        );
+        if note_label_fits(r.size(), galley.size()) {
+            grid_painter.with_clip_rect(r.intersect(grid_rect)).galley(
+                r.left_top() + egui::vec2(2.0, 1.0),
+                galley,
+                egui::Color32::WHITE,
+            );
+        }
     }
 
     let response = ui.interact(
@@ -2973,6 +2994,76 @@ mod pointer_and_key_tests {
             (true, false)
         );
         assert_eq!(label_in(None), (false, true));
+    }
+
+    #[test]
+    fn a_note_shows_its_name_inside_its_rect_and_a_pad_its_pad_name() {
+        use crate::computer_keyboard::KeyboardScale;
+        fn texts(shape: &egui::Shape, out: &mut Vec<(egui::Pos2, String)>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                egui::Shape::Text(t) => out.push((t.pos, t.galley.text().to_string())),
+                _ => {}
+            }
+        }
+        let ctx = crate::fonts::context();
+        let grid_labels =
+            |key: Option<crate::midi_clip::NoteKey>,
+             names: &[crate::clap_host::ClapNoteNameEntry]| {
+                let mut clip = MidiClip::new(1, "Keys".to_string());
+                clip.notes.push(note(1, 61, 0.0, 2.0));
+                clip.selected_notes.clear();
+                let mut snap_enabled = true;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 700.0),
+                    )),
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        draw_panel(
+                            ui,
+                            &mut clip,
+                            TimeSignature::COMMON,
+                            &[],
+                            None,
+                            &[],
+                            names,
+                            key,
+                            &mut snap_enabled,
+                            |_note: u8| false,
+                            |_pitch: u8, _vel: u8| {},
+                            |_pitch: u8| {},
+                        );
+                    });
+                });
+                let mut all = Vec::new();
+                out.shapes.iter().for_each(|c| texts(&c.shape, &mut all));
+                // Right of the key column: the note area, not the key labels.
+                all.into_iter()
+                    .filter(|(p, _)| p.x > 8.0 + KEY_COL_WIDTH)
+                    .map(|(_, t)| t)
+                    .collect::<Vec<_>>()
+            };
+        assert!(grid_labels(None, &[]).contains(&"C#".to_string()));
+        assert!(grid_labels(Some((1, KeyboardScale::Major)), &[]).contains(&"Db".to_string()));
+        let kick = [crate::clap_host::ClapNoteNameEntry {
+            name: "Kick".to_string(),
+            port: -1,
+            key: 61,
+            channel: -1,
+        }];
+        assert!(grid_labels(None, &kick).contains(&"Kick".to_string()));
+    }
+
+    #[test]
+    fn a_note_name_needs_room_in_its_rect() {
+        let text = egui::vec2(10.0, 11.0);
+        assert!(note_label_fits(egui::vec2(40.0, 14.0), text));
+        assert!(!note_label_fits(egui::vec2(40.0, 6.0), text));
+        assert!(!note_label_fits(egui::vec2(12.0, 14.0), text));
     }
 
     fn button(pressed: bool, pos: egui::Pos2) -> egui::Event {

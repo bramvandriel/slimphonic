@@ -157,10 +157,17 @@ impl MidiClip {
     }
 
     /// On the editor's first open, take the main window's grid so the two
-    /// agree; a later change in either stays local to it.
+    /// agree, but never coarser than 1/4 (a note grid of whole or half
+    /// notes is useless to edit on): a finer main grid (8, or a triplet 6 or
+    /// 12) is kept, the 1/4 triplet (3) becomes 6, anything coarser becomes
+    /// 4. A later change in either stays local to it.
     pub fn seed_grid_on_first_open(&mut self, daw_grid_division: u32) {
         if !self.grid_seeded {
-            self.grid_division = daw_grid_division;
+            self.grid_division = match daw_grid_division {
+                3 => 6,
+                d if d < 4 => 4,
+                d => d,
+            };
             self.grid_seeded = true;
         }
     }
@@ -174,7 +181,7 @@ impl MidiClip {
             show_piano_roll: true,
             default_length: 1.0,
             default_velocity: 100,
-            grid_division: 2, // until the first open seeds it from the main grid
+            grid_division: 4, // until the first open seeds it from the main grid
             grid_seeded: false,
             needs_scroll_reset: true,
             // 3x more zoomed in than the full song: the full span read as
@@ -615,6 +622,16 @@ pub(crate) fn note_name_in_key(note: u8, key: Option<NoteKey>) -> String {
     format!("{}{accidental}{octave}", LETTERS[letter])
 }
 
+/// `note_name_in_key` without the octave: "C#", "Db".
+pub(crate) fn pitch_class_name_in_key(note: u8, key: Option<NoteKey>) -> String {
+    let mut name = note_name_in_key(note, key);
+    name.truncate(
+        name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-')
+            .len(),
+    );
+    name
+}
+
 /// The inverse of `note_name`: "D#3", "C-1", "G9". Case-insensitive, flats
 /// ("Bb2") accepted as an input convenience; `None` for anything else or a
 /// result outside 0..=127.
@@ -763,6 +780,30 @@ mod tests {
             key,
             channel: -1,
         }
+    }
+
+    #[test]
+    fn a_pitch_class_name_drops_the_octave_and_keeps_the_key_spelling() {
+        use crate::computer_keyboard::KeyboardScale as S;
+        assert_eq!(pitch_class_name_in_key(61, None), "C#");
+        assert_eq!(pitch_class_name_in_key(61, Some((1, S::Major))), "Db");
+        assert_eq!(pitch_class_name_in_key(0, None), "C");
+    }
+
+    #[test]
+    fn the_first_open_seeds_the_grid_no_coarser_than_a_quarter() {
+        let seeded = |main: u32| {
+            let mut clip = MidiClip::new(1, "c".to_string());
+            clip.seed_grid_on_first_open(main);
+            clip.grid_division
+        };
+        let got: Vec<u32> = [1, 2, 4, 8, 3, 6].into_iter().map(seeded).collect();
+        assert_eq!(got, vec![4, 4, 4, 8, 6, 6]);
+        let mut clip = MidiClip::new(1, "c".to_string());
+        clip.seed_grid_on_first_open(8);
+        clip.grid_division = 2;
+        clip.seed_grid_on_first_open(4);
+        assert_eq!(clip.grid_division, 2, "a reopened clip keeps its own grid");
     }
 
     #[test]
