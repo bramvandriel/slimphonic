@@ -268,6 +268,33 @@ pub(crate) struct LastTouchedParameter {
     pub at: f64,
 }
 
+/// How many distinct touched parameters `RecentTouches` remembers.
+pub(crate) const RECENT_TOUCHES_CAP: usize = 16;
+
+/// The parameters the user touched lately, newest first, one entry per
+/// parameter (a re-touch moves it to the front). Only touches that
+/// resolved to a parameter are kept. Runtime only, never saved.
+#[derive(Default)]
+pub(crate) struct RecentTouches(std::collections::VecDeque<LastTouchedParameter>);
+
+impl RecentTouches {
+    pub fn push(&mut self, touch: LastTouchedParameter) {
+        let Some(id) = touch.id else { return };
+        self.0.retain(|t| t.id != Some(id));
+        self.0.push_front(touch);
+        self.0.truncate(RECENT_TOUCHES_CAP);
+    }
+
+    /// Newest first.
+    pub fn iter(&self) -> impl Iterator<Item = &LastTouchedParameter> {
+        self.0.iter()
+    }
+
+    pub fn retain(&mut self, keep: impl FnMut(&LastTouchedParameter) -> bool) {
+        self.0.retain(keep);
+    }
+}
+
 // Last-touched-parameter tracking. A thread-local mailbox drained once
 // per frame by `SlimphonicApp::update`. Track volume/pan already know
 // their `ParameterId` at the knob; a plugin's `EffectControl` is edited
@@ -510,5 +537,65 @@ mod target_filter_tests {
             [0, 3, 4, 6, 7, 8, 9, 10, 11],
             "Hidden (1), Read Only (2) and the flagless Steps (5) are out; the rest keep their index"
         );
+    }
+}
+
+#[cfg(test)]
+mod recent_touches_tests {
+    use super::*;
+
+    fn touch(n: usize) -> LastTouchedParameter {
+        LastTouchedParameter {
+            id: Some(ParameterId::PluginParam(ParameterOwner::MasterEffect(1), n)),
+            display_name: format!("p{n}"),
+            at: n as f64,
+        }
+    }
+
+    fn names(r: &RecentTouches) -> Vec<String> {
+        r.iter().map(|t| t.display_name.clone()).collect()
+    }
+
+    #[test]
+    fn a_retouch_moves_the_entry_to_the_front_without_duplicating_it() {
+        let mut r = RecentTouches::default();
+        r.push(touch(1));
+        r.push(touch(2));
+        r.push(touch(3));
+        r.push(touch(1));
+        assert_eq!(names(&r), ["p1", "p3", "p2"]);
+    }
+
+    #[test]
+    fn the_history_keeps_only_the_newest_sixteen() {
+        let mut r = RecentTouches::default();
+        for n in 0..RECENT_TOUCHES_CAP + 5 {
+            r.push(touch(n));
+        }
+        assert_eq!(r.iter().count(), RECENT_TOUCHES_CAP);
+        assert_eq!(
+            r.iter().next().unwrap().display_name,
+            format!("p{}", RECENT_TOUCHES_CAP + 4)
+        );
+    }
+
+    #[test]
+    fn a_touch_that_resolved_to_nothing_is_not_listed() {
+        let mut r = RecentTouches::default();
+        r.push(LastTouchedParameter {
+            id: None,
+            display_name: "?".into(),
+            at: 0.0,
+        });
+        assert_eq!(r.iter().count(), 0);
+    }
+
+    #[test]
+    fn retain_prunes_entries() {
+        let mut r = RecentTouches::default();
+        r.push(touch(1));
+        r.push(touch(2));
+        r.retain(|t| t.display_name != "p1");
+        assert_eq!(names(&r), ["p2"]);
     }
 }

@@ -636,6 +636,10 @@ impl SlimphonicApp {
         }) {
             self.last_touched_parameter = None;
         }
+        self.recent_touches.retain(|t| {
+            !t.id
+                .is_some_and(|crate::parameters::ParameterId::PluginParam(o, i)| matches(o, i))
+        });
         dropped
     }
 

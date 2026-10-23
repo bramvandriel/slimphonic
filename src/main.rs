@@ -1052,6 +1052,8 @@ struct SlimphonicApp {
     /// The last automatable parameter the user tweaked (see
     /// `parameters.rs`). Not yet surfaced in the UI.
     last_touched_parameter: Option<parameters::LastTouchedParameter>,
+    /// The last few distinct touched parameters, newest first (runtime only).
+    recent_touches: parameters::RecentTouches,
     /// Hardware CCs bound to parameters (`app_midi_links.rs`).
     links: Vec<midi_links::ControllerLink>,
     /// The links or the controls they point at changed: the controls'
@@ -1478,6 +1480,7 @@ impl SlimphonicApp {
             web_catalog,
             automation_target_names: Vec::new(),
             last_touched_parameter: None,
+            recent_touches: parameters::RecentTouches::default(),
             links: Vec::new(),
             links_dirty: false,
             linked_cc_dropped_reported: 0,
@@ -1839,6 +1842,34 @@ fn row_frame(
     response.response.rect
 }
 
+impl SlimphonicApp {
+    /// Moves the frame's pending touch (if any) into the last-touched value
+    /// and the recent history.
+    fn drain_touch_mailbox(&mut self) {
+        if let Some(pending) = parameters::take_pending_touch() {
+            let (id, display_name) = match pending {
+                parameters::PendingTouch::Resolved(id, display_name) => (Some(id), display_name),
+                parameters::PendingTouch::Control(weak, fallback_name) => match &self.audio {
+                    Some(audio) => parameters::resolve_control_touch(
+                        &self.tracks,
+                        &audio.master_effects,
+                        &weak,
+                        &fallback_name,
+                    ),
+                    None => (None, fallback_name),
+                },
+            };
+            let touch = parameters::LastTouchedParameter {
+                id,
+                display_name,
+                at: self.ui_time,
+            };
+            self.recent_touches.push(touch.clone());
+            self.last_touched_parameter = Some(touch);
+        }
+    }
+}
+
 impl eframe::App for SlimphonicApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         fonts::sync_button_padding(ctx);
@@ -1877,25 +1908,7 @@ impl eframe::App for SlimphonicApp {
         self.update_links();
         // Resolve a pending last-touched-parameter signal (see
         // `parameters.rs`).
-        if let Some(pending) = parameters::take_pending_touch() {
-            let (id, display_name) = match pending {
-                parameters::PendingTouch::Resolved(id, display_name) => (Some(id), display_name),
-                parameters::PendingTouch::Control(weak, fallback_name) => match &self.audio {
-                    Some(audio) => parameters::resolve_control_touch(
-                        &self.tracks,
-                        &audio.master_effects,
-                        &weak,
-                        &fallback_name,
-                    ),
-                    None => (None, fallback_name),
-                },
-            };
-            self.last_touched_parameter = Some(parameters::LastTouchedParameter {
-                id,
-                display_name,
-                at: self.ui_time,
-            });
-        }
+        self.drain_touch_mailbox();
         self.refresh_latency_caches();
         self.service_plugin_callbacks();
         self.retire_unseen_mini_curves(ctx.cumulative_pass_nr());

@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use eframe::egui;
 
 use super::list_click::{list_click, ListClick};
-use super::widgets::picker_popup_with;
+use super::widgets::{picker_popup_with, widget_state_scope, WidgetState};
 use crate::parameters::{Parameter, ParameterId, ParameterOwner};
 use crate::truncate_label;
 
@@ -84,7 +84,8 @@ fn first_and_last_part(display_name: &str) -> String {
 /// what the user asked for this frame (at most one action). `params` is
 /// the session's full parameter list, `targets` the track's current
 /// ones, `last_touched` the last knob the user moved anywhere,
-/// `linked_to` the parent of a Linked Automation Track.
+/// `recent` the last few, newest first (a linked track lists those in
+/// its parent's reach), `linked_to` the parent of a Linked Automation Track.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_automation_targets_popup(
     ui: &egui::Ui,
@@ -94,6 +95,7 @@ pub(crate) fn draw_automation_targets_popup(
     params: &[Parameter],
     targets: &[ParameterId],
     last_touched: Option<&(ParameterId, String)>,
+    recent: &[(ParameterId, String)],
     linked_to: Option<u64>,
 ) -> Option<AutomationTargetsAction> {
     let offered = offered_params(params, linked_to);
@@ -141,6 +143,7 @@ pub(crate) fn draw_automation_targets_popup(
                             &offered,
                             targets,
                             last_touched.filter(|_| linked_to.is_none()),
+                            &recent_for_picker(recent, linked_to),
                             linked_to.is_some(),
                         );
                     },
@@ -173,12 +176,33 @@ pub(crate) fn offered_params(params: &[Parameter], linked_to: Option<u64>) -> Ve
         .collect()
 }
 
+/// How many recent touches a linked track's picker lists.
+const RECENT_SHOWN: usize = 3;
+
+/// The recent touches (newest first) a track linked to `linked_to` may
+/// automate, at most `RECENT_SHOWN`. Empty for a free track, which has
+/// its single "Add last tweaked" button instead.
+fn recent_for_picker(
+    recent: &[(ParameterId, String)],
+    linked_to: Option<u64>,
+) -> Vec<&(ParameterId, String)> {
+    if linked_to.is_none() {
+        return Vec::new();
+    }
+    recent
+        .iter()
+        .filter(|(id, _)| crate::track_hierarchy::target_allowed(linked_to, *id))
+        .take(RECENT_SHOWN)
+        .collect()
+}
+
 fn draw_add_column(
     ui: &mut egui::Ui,
     state: &mut DialogState,
     params: &[&Parameter],
     targets: &[ParameterId],
     last_touched: Option<&(ParameterId, String)>,
+    recent: &[&(ParameterId, String)],
     linked: bool,
 ) -> Option<AutomationTargetsAction> {
     let mut action = None;
@@ -193,6 +217,24 @@ fn draw_add_column(
                 ui.weak("Linked automation track:\nits parent's parameters only");
             },
         );
+        if !recent.is_empty() {
+            ui.label("Recently tweaked");
+            for (id, name) in recent {
+                let taken = targets.contains(id);
+                let state = if taken {
+                    WidgetState::Inactive
+                } else {
+                    WidgetState::Active
+                };
+                let response = widget_state_scope(ui, state, |ui| {
+                    ui.add(egui::Button::new(first_and_last_part(name)))
+                })
+                .on_hover_text(if taken { "Already a target" } else { name });
+                if response.clicked() && !taken {
+                    action = Some(AutomationTargetsAction::Add(*id));
+                }
+            }
+        }
     } else {
         let last = last_touched.filter(|(id, _)| !targets.contains(id));
         let label = match last {
@@ -420,5 +462,24 @@ mod tests {
         );
         assert_eq!(first_and_last_part("Lead — Volume"), "Lead … Volume");
         assert_eq!(first_and_last_part("Volume"), "Volume");
+    }
+
+    fn param(owner: ParameterOwner, n: usize) -> ParameterId {
+        ParameterId::PluginParam(owner, n)
+    }
+
+    #[test]
+    fn the_picker_lists_the_newest_three_in_reach_and_none_for_a_free_track() {
+        let recent: Vec<(ParameterId, String)> = (0..6)
+            .map(|n| (param(ParameterOwner::Instrument(4), n), format!("p{n}")))
+            .chain([(param(ParameterOwner::TrackStrip(9), 0), "other".to_string())])
+            .collect();
+        let names: Vec<&str> = recent_for_picker(&recent, Some(4))
+            .iter()
+            .map(|(_, n)| n.as_str())
+            .collect();
+        assert_eq!(names, ["p0", "p1", "p2"], "newest first, capped at three");
+        assert!(recent_for_picker(&recent, None).is_empty());
+        assert!(recent_for_picker(&recent, Some(5)).is_empty());
     }
 }

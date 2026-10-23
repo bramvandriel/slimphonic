@@ -2635,6 +2635,13 @@ impl SlimphonicApp {
                 .last_touched_parameter
                 .as_ref()
                 .and_then(|t| t.id.map(|id| (id, t.display_name.clone())));
+            // The recently tweaked parameters (newest first), for a linked
+            // track's picker; each popup narrows them to its parent's.
+            let recent_touch_targets: Vec<(parameters::ParameterId, String)> = self
+                .recent_touches
+                .iter()
+                .filter_map(|t| t.id.map(|id| (id, t.display_name.clone())))
+                .collect();
 
             // A draggable indicator of where the view sits in the song.
             // Reserved as a bottom panel before the scroll area so it's pinned
@@ -2766,6 +2773,7 @@ impl SlimphonicApp {
                             next_automation_instance_id: self.next_automation_instance_id,
                             automation_target_params: &automation_target_params,
                             last_touched_target: last_touched_target.as_ref(),
+                            recent_touch_targets: &recent_touch_targets,
                             input_sources: &self.input_sources,
                             automated_strip_knobs: &automated_strip_knobs,
                             bound_input_picks: &bound_input_picks,

@@ -163,6 +163,8 @@ pub(super) struct RowCtx<'a> {
     pub next_automation_instance_id: u64,
     pub automation_target_params: &'a [parameters::Parameter],
     pub last_touched_target: Option<&'a (parameters::ParameterId, String)>,
+    /// Recent touches, newest first, unfiltered (the picker narrows them).
+    pub recent_touch_targets: &'a [(parameters::ParameterId, String)],
     pub input_sources: &'a [InputSource],
     /// The track knobs an Automation track targets, for their ring.
     pub automated_strip_knobs: &'a std::collections::HashSet<(u64, usize)>,
@@ -731,6 +733,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             row.automation_target_params,
             &track.automation_targets,
             row.last_touched_target,
+            row.recent_touch_targets,
             track.linked_to,
         );
         match action {

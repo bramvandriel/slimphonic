@@ -402,3 +402,32 @@ fn deleting_a_track_leaves_the_names_of_the_targets_on_it() {
         vec!["Verb — Delay — Time".to_string()]
     );
 }
+
+#[test]
+fn a_linked_tracks_recent_list_is_only_its_parents_touched_parameters() {
+    let mut app = fresh_app();
+    let synth = new_id(app.add_track(InstrumentKind::TriadicSynth), &app);
+    let other = new_id(app.add_track(InstrumentKind::Bus), &app);
+    let parents = ParameterId::PluginParam(ParameterOwner::Instrument(synth), 0);
+    let master = ParameterId::PluginParam(ParameterOwner::MasterEffect(1), 0);
+    for (id, name) in [
+        (parents, "Synth — Cutoff"),
+        (master, "Master — Gain"),
+        (volume(other), "Bus — Volume"),
+    ] {
+        parameters::record_resolved_touch(id, name.to_string());
+        app.drain_touch_mailbox();
+    }
+    let recent: Vec<(ParameterId, String)> = app
+        .recent_touches
+        .iter()
+        .filter_map(|t| t.id.map(|id| (id, t.display_name.clone())))
+        .collect();
+    assert_eq!(recent.len(), 3, "all three are in the history");
+    let ids: Vec<ParameterId> = recent
+        .iter()
+        .filter(|(id, _)| track_hierarchy::target_allowed(Some(synth), *id))
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(ids, vec![parents]);
+}
