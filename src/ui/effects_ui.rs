@@ -3653,6 +3653,7 @@ impl SlimphonicApp {
             .cloned()
             .collect();
         let mut edits = ChainEdits::default();
+        let mut background_clicked = false;
 
         // Matches the selected track row's highlight; Master gets no tint
         // (it has no name-derived color). Painted behind the header only.
@@ -3681,6 +3682,19 @@ impl SlimphonicApp {
             .resizable(false)
             .exact_height(panel_height)
             .show(ctx, |ui| {
+                // Registered before the header and the slots, so every widget
+                // drawn later wins its own click and this one only sees the
+                // pane's bare background.
+                let background = ui.interact(
+                    ui.max_rect(),
+                    ui.id().with("effects_background_click"),
+                    egui::Sense::click(),
+                );
+                if background.clicked_by(egui::PointerButton::Primary)
+                    && ui.input(|i| i.modifiers.is_none())
+                {
+                    background_clicked = true;
+                }
                 if let Some(bg) = panel_bg {
                     // A flat fill; `bg` is already near the plain background.
                     // Deliberately shorter than the header's own layout
@@ -3824,6 +3838,9 @@ impl SlimphonicApp {
                     None => {}
                 }
             });
+        if background_clicked {
+            self.left_tab = crate::ui::LeftTab::Effects;
+        }
         let chain_id = match &chain_owner {
             Some(ChainOwner::Master) => Some(crate::EffectChainId::Master),
             Some(ChainOwner::Track(_)) => shown_track_id.map(crate::EffectChainId::Track),

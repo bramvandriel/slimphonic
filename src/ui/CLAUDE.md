@@ -203,7 +203,8 @@ conversation, not ad hoc descriptions like "the left panel":
   lit in the parent's selected-row colour; nothing else in the row
   moves, and the drag's insertion line starts where the landing depth's
   bars end; there is no reorder handle, a track drags by its background,
-  name or an empty lane spot), two small
+  name or a Bus's placeholder lane, never from an empty lane of a track
+  with clips, which a later box selection takes), two small
   knobs side by side, Pan then Input gain (Instrument, and a Recording
   track with an input; every pan knob reads -100 % .. +100 %; the input stage, `audio::input_stage_gains`, the
   Mixer's `pan_law` normalized to unity at the center), name (a button —
@@ -274,7 +275,10 @@ conversation, not ad hoc descriptions like "the left panel":
   a bus, and (per `plans/D.Automation.md` section 5) a ring around a
   knob currently targeted by an Automation track.
 - **Filters & Effects** (`TopBottomPanel::bottom`, id `"bottom_panel"`,
-  `ui/effects_ui.rs`) — empty by default. When a track or Master is
+  `ui/effects_ui.rs`) — a plain click on its bare background switches the
+  Browser to Effects (as an empty lane click goes to Clips and the empty
+  header area below the last track to Instruments; selection never does).
+  Empty by default. When a track or Master is
   selected, shows its effect chain (LADSPA/CLAP slots, either format
   through the same `EffectChain`) plus a read-only summary of its
   current routing. Routing *management* (pulling/dropping cables) lives

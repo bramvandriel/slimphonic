@@ -22,7 +22,7 @@ fn selection_click(ui: &egui::Ui, i: usize, row: &mut RowCtx<'_>) {
 }
 
 /// Starts the track reorder drag from row `i`, pressed on its background,
-/// its name or an empty spot of its lane: a selected track carries the
+/// its name or a Bus's placeholder lane: a selected track carries the
 /// whole selection, an unselected one becomes the selection and moves
 /// alone. While dragging, an insertion line (or a Group header's
 /// highlight) shows where the tracks would land; they move on release
@@ -1101,7 +1101,7 @@ pub(super) fn draw_track_lane(
         if lane_response.clicked() {
             selection_click(ui, i, row);
         }
-        // All of it is empty lane: a drag moves the track.
+        // A Bus's placeholder lane is header-side: a drag moves the track.
         if lane_response.drag_started_by(egui::PointerButton::Primary) {
             start_track_drag(i, track.id, row);
         }
@@ -1393,6 +1393,9 @@ fn lane_clicks(
                         row.actions.place_loaded_at = Some((i, beat, loaded));
                     }
                 }
+                if ui.input(|inp| inp.modifiers.is_none()) {
+                    row.actions.browser_tab = Some(crate::ui::LeftTab::Clips);
+                }
                 selection_click(ui, i, row);
             }
         }
@@ -1500,7 +1503,7 @@ fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &mut RowCtx<
 
 /// A primary-button drag starting on the lane: classify the press once
 /// (automation point, then edge resize, then curve bend, then body drag
-/// or Ctrl+drag duplicate, then on empty lane a track drag) and remember
+/// or Ctrl+drag duplicate; an empty lane starts nothing) and remember
 /// it for `lane_drag_continue`.
 fn lane_drag_start(
     ui: &mut egui::Ui,
@@ -1688,12 +1691,10 @@ fn lane_drag_start(
                         None
                     }
                     Some(PressAction::Resize(state)) => Some(state),
-                    // Empty lane (no clip, edge, point or curve under the
-                    // press): the lowest priority, a track drag.
-                    None => {
-                        start_track_drag(i, track.id, row);
-                        None
-                    }
+                    // Empty lane: no drag. The track reorder grab lives on the
+                    // header side only, so a press here is free for a later
+                    // box selection.
+                    None => None,
                 };
                 // Always written, `None` included, so a body drag
                 // can't inherit stale resize state.

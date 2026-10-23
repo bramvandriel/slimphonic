@@ -385,3 +385,45 @@ fn selecting_an_automation_track_empties_the_pane() {
     frame(&mut app, &ctx, vec![]);
     assert_eq!(app.effects_pane_track_id, Some(bus_id));
 }
+
+/// A primary click at `pos` (press, release, idle frame).
+fn click_at(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+    frame(app, ctx, vec![egui::Event::PointerMoved(pos), press(pos)]);
+    frame(app, ctx, vec![release(pos)]);
+    frame(app, ctx, Vec::new());
+}
+
+/// A click on the pane's bare background steers the Browser to Effects,
+/// whether or not a chain is shown; a click on a slot does not.
+#[test]
+fn a_click_on_the_pane_background_switches_the_browser_to_effects() {
+    crate::settings::with_temp_config_home(|| {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let idx = app.add_empty_instrument_track();
+        let chain = app.tracks[idx].track.clone();
+        app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
+        app.select_track(idx);
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let slot = slot_rects(&ctx)[0];
+        let bottom = ctx.screen_rect().bottom();
+
+        app.left_tab = crate::ui::LeftTab::Samples;
+        click_at(&mut app, &ctx, grab(slot));
+        assert_eq!(app.left_tab, crate::ui::LeftTab::Samples, "a slot click");
+
+        let bare = egui::pos2(1100.0, bottom - 20.0);
+        click_at(&mut app, &ctx, bare);
+        assert_eq!(app.left_tab, crate::ui::LeftTab::Effects);
+
+        app.selection = crate::Selection::None;
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        app.left_tab = crate::ui::LeftTab::Samples;
+        click_at(&mut app, &ctx, bare);
+        assert_eq!(app.left_tab, crate::ui::LeftTab::Effects, "no chain shown");
+    });
+}

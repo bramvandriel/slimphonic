@@ -2521,6 +2521,20 @@ mod track_kind_tests {
     }
 
     #[test]
+    pub(crate) fn only_an_empty_click_steers_the_browser_tab() {
+        // Selection never moves the tab (above); the empty-space clicks that
+        // do are tested through the real panes in `ui/tracks.rs` (lanes and
+        // the headers below the last track) and `ui/effect_drop_tests.rs`
+        // (the Filters & Effects background).
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::Sampler);
+        app.left_tab = ui::LeftTab::Web;
+        app.click_track(idx, crate::track_selection::ClickMods::Plain);
+        assert_eq!(app.left_tab, ui::LeftTab::Web);
+    }
+
+    #[test]
     pub(crate) fn loading_a_real_instrument_resets_kind_to_instrument() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);

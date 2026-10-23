@@ -70,6 +70,10 @@ pub(super) struct TracksPaneActions {
     /// A click on empty lane space with a clip loaded into the cursor
     /// stamps another instance there.
     pub place_loaded_at: Option<(usize, f32, ClipRef)>,
+    /// An unmodified click on empty space steers the Browser: an empty
+    /// lane to Clips, the empty header area below the last track to
+    /// Instruments.
+    pub browser_tab: Option<crate::ui::LeftTab>,
     pub place_new_automation_at: Option<(usize, f32)>,
     pub remove_instance: Option<(usize, ClipKind, u64)>,
     /// "Change color" on a track's name button (the menu's targets).
@@ -180,6 +184,7 @@ impl SlimphonicApp {
             mut open_piano_roll_for,
             place_new_midi_at,
             place_loaded_at,
+            browser_tab,
             place_new_automation_at,
             remove_instance,
             set_track_color,
@@ -378,6 +383,9 @@ impl SlimphonicApp {
                     focus_viewport = Some(c.editor_viewport_id());
                 }
             }
+        }
+        if let Some(tab) = browser_tab {
+            self.left_tab = tab;
         }
         if let Some((idx, mods)) = click_track_idx {
             self.click_track(idx, mods);

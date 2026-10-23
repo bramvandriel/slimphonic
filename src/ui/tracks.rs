@@ -561,6 +561,22 @@ fn draw_below_tracks_drop_zones(
         });
     }
 
+    // Below the add row only: its button keeps its own click.
+    let bare_header = egui::Rect::from_min_max(
+        egui::pos2(header.left(), header.top().max(add_row.bottom())),
+        header.right_bottom(),
+    );
+    if bare_header.is_positive() {
+        let click = ui.interact(
+            bare_header,
+            ui.id().with("below_tracks_headers_click"),
+            egui::Sense::click(),
+        );
+        if click.clicked_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.is_none()) {
+            actions.browser_tab = Some(crate::ui::LeftTab::Instruments);
+        }
+    }
+
     let (Some(payload), Some(pos)) = (dragging, pointer_pos) else {
         return;
     };
@@ -5998,17 +6014,16 @@ mod central_panel_smoke_tests {
     enum Grip {
         Name,
         Background,
-        EmptyLane,
     }
 
-    const GRIPS: [Grip; 3] = [Grip::Name, Grip::Background, Grip::EmptyLane];
+    // An empty lane is no grip: it starts no reorder.
+    const GRIPS: [Grip; 2] = [Grip::Name, Grip::Background];
 
     fn grip_pos(probe: &TracksLayoutProbe, i: usize, grip: Grip) -> egui::Pos2 {
-        let (row, lane) = probe.rows[i];
+        let row = probe.rows[i].0;
         match grip {
             Grip::Name => name_pos(probe, i),
             Grip::Background => egui::pos2(row.left() + HEADER_GUTTER_WIDTH / 2.0, row.center().y),
-            Grip::EmptyLane => lane.center(),
         }
     }
 
@@ -6202,6 +6217,150 @@ mod central_panel_smoke_tests {
         assert_eq!(app.tracks[2].id, synth, "the track moved");
         assert!(!app.tracks[2].show_editor, "no editor");
         assert!(!app.track_rename.is(&synth), "no rename");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Where the empty lane of row `i` can be clicked: right of any clip.
+    fn empty_lane_pos(probe: &TracksLayoutProbe, i: usize) -> egui::Pos2 {
+        let lane = probe.rows[i].1;
+        egui::pos2(lane.right() - 40.0, lane.center().y)
+    }
+
+    #[test]
+    fn a_plain_click_on_an_empty_lane_switches_the_browser_to_clips() {
+        let (mut app, ctx, probe) = empty_instruments(2);
+        app.left_tab = crate::ui::LeftTab::Samples;
+        click(&mut app, &ctx, empty_lane_pos(&probe, 1));
+        assert_eq!(app.left_tab, crate::ui::LeftTab::Clips);
+    }
+
+    #[test]
+    fn a_click_on_a_clip_leaves_the_browser_tab_alone() {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        frame(&mut app, &ctx, Vec::new());
+        let centres = placement_centres(&mut app, &ctx);
+        app.left_tab = crate::ui::LeftTab::Samples;
+        click(&mut app, &ctx, centres[0]);
+        assert_eq!(app.left_tab, crate::ui::LeftTab::Samples);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_modified_click_on_an_empty_lane_leaves_the_browser_tab_alone() {
+        for modifiers in [egui::Modifiers::CTRL, egui::Modifiers::SHIFT] {
+            let (mut app, ctx, probe) = empty_instruments(2);
+            app.left_tab = crate::ui::LeftTab::Samples;
+            click_with(
+                &mut app,
+                &ctx,
+                empty_lane_pos(&probe, 1),
+                egui::PointerButton::Primary,
+                modifiers,
+            );
+            assert_eq!(app.left_tab, crate::ui::LeftTab::Samples);
+        }
+    }
+
+    #[test]
+    fn a_click_below_the_last_track_switches_the_browser_to_instruments() {
+        let (mut app, ctx, probe) = empty_instruments(2);
+        app.left_tab = crate::ui::LeftTab::Samples;
+        let pos = egui::pos2(probe.add_slot.left() + 5.0, probe.add_slot.bottom() + 100.0);
+        click(&mut app, &ctx, pos);
+        assert_eq!(app.left_tab, crate::ui::LeftTab::Instruments);
+    }
+
+    #[test]
+    fn a_header_background_click_selects_without_touching_the_browser_tab() {
+        let (mut app, ctx, probe) = empty_instruments(2);
+        app.left_tab = crate::ui::LeftTab::Samples;
+        let row = probe.rows[1].0;
+        click(&mut app, &ctx, egui::pos2(row.left() + 3.0, row.center().y));
+        assert_eq!(app.left_tab, crate::ui::LeftTab::Samples);
+        assert!(app.focus_track_idx().is_some(), "the click selected");
+    }
+
+    #[test]
+    fn the_add_track_button_opens_its_picker_without_touching_the_browser_tab() {
+        let (mut app, ctx, probe) = empty_instruments(1);
+        app.left_tab = crate::ui::LeftTab::Samples;
+        click(&mut app, &ctx, probe.add_slot.center());
+        assert_eq!(app.left_tab, crate::ui::LeftTab::Samples);
+        assert!(ctx.memory(|m| m.any_popup_open()), "the picker opened");
+        assert_eq!(app.tracks.len(), 1);
+    }
+
+    #[test]
+    fn a_primary_drag_from_an_empty_lane_reorders_nothing() {
+        let (mut app, ctx, probe) = empty_instruments(3);
+        let ids = app.track_order();
+        let start = empty_lane_pos(&probe, 0);
+        let end = empty_lane_pos(&probe, 2);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_at(
+            &mut app,
+            &ctx,
+            100.0,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        for step in 1..=10 {
+            let pos = start + (end - start) * (step as f32 / 10.0);
+            frame_at(
+                &mut app,
+                &ctx,
+                100.0 + step as f64 * 0.05,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+            assert!(
+                !matches!(app.dragging, Some(DragPayload::TrackReorder { .. })),
+                "no reorder drag"
+            );
+        }
+        frame_at(&mut app, &ctx, 101.0, vec![button(end, false)]);
+        assert_eq!(app.track_order(), ids);
+    }
+
+    #[test]
+    fn a_name_drag_still_reorders_and_a_right_drag_from_an_empty_lane_still_erases() {
+        let (mut app, ctx, probe) = empty_instruments(3);
+        let first = app.tracks[0].id;
+        drag(
+            &mut app,
+            &ctx,
+            name_pos(&probe, 0),
+            name_pos(&probe, 2),
+            1.0,
+        );
+        assert_eq!(app.tracks[2].id, first, "the name drag moved the track");
+
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        frame(&mut app, &ctx, Vec::new());
+        let centres = placement_centres(&mut app, &ctx);
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let before = placement_count(&app);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let from = empty_lane_pos(&probe, 0);
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(from), press(from, true)],
+        );
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(centres[0])]);
+        frame(&mut app, &ctx, vec![press(centres[0], false)]);
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(placement_count(&app), before - 1, "the clip was erased");
         let _ = std::fs::remove_file(path);
     }
 
@@ -6758,13 +6917,13 @@ mod central_panel_smoke_tests {
             egui::pos2(probe.rows[i].1.center().x, row.top() + row.height() * f)
         };
         let order = app.track_order();
-        drag(&mut app, &ctx, at(3, 0.5), at(0, 0.5), 0.2);
+        drag(&mut app, &ctx, name_pos(&probe, 3), at(0, 0.5), 0.2);
         assert_eq!(app.track_order(), order, "snapped back");
         assert!(app.app_undo_stack.is_empty());
         let message = app.status_message.clone().unwrap_or_default();
         assert!(message.starts_with("Can't link"), "{message}");
 
-        drag(&mut app, &ctx, at(2, 0.5), at(0, 0.5), 0.2);
+        drag(&mut app, &ctx, name_pos(&probe, 2), at(0, 0.5), 0.2);
         assert_eq!(app.track_order(), vec![ids[0], fits, ids[1], foreign]);
         let linked = app.tracks.iter().find(|t| t.id == fits).unwrap();
         assert_eq!(linked.parent_id, Some(ids[0]));
