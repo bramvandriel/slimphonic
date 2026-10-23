@@ -68,6 +68,9 @@ pub(super) struct TracksPaneActions {
         crate::app_clips::SelectedClipInstance,
         crate::track_selection::ClickMods,
     )>,
+    /// A finished box on the lanes: the tracks it spans, its beat range, and
+    /// whether it adds to the selection (the selection modifier) or replaces it.
+    pub box_select: Option<(Vec<u64>, (f32, f32), bool)>,
     /// A right-click on a track's name button (`Selection::right_click`).
     pub right_click_idx: Option<usize>,
     pub open_piano_roll_for: Option<u64>,
@@ -188,6 +191,7 @@ impl SlimphonicApp {
             focus_track_idx,
             click_track_idx,
             clip_click,
+            box_select,
             right_click_idx,
             mut open_piano_roll_for,
             place_new_midi_at,
@@ -398,6 +402,9 @@ impl SlimphonicApp {
         }
         if let Some((sel, mods)) = clip_click {
             self.click_clip(sel, mods);
+        }
+        if let Some((track_ids, (lo, hi), adds)) = box_select {
+            self.box_select_clips(&track_ids, lo, hi, adds);
         }
         if let Some((idx, mods)) = click_track_idx {
             self.click_track(idx, mods);

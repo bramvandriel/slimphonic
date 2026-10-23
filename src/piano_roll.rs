@@ -104,11 +104,6 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
 const ROW_H: f32 = 14.0;
 const KEY_COL_WIDTH: f32 = 44.0;
 const VELOCITY_LANE_HEIGHT: f32 = 64.0;
-/// How far the pointer must travel on empty grid space before a press
-/// becomes a box-select. egui's own click/drag split (6 px, or any press
-/// held past 0.8 s) turned a slightly sloppy click into a box-select that
-/// placed nothing; anything shorter than this still places a note.
-const BOX_SELECT_MIN_TRAVEL: f32 = 8.0;
 /// Velocity units per wheel notch (`velocity_scroll_targets`'s own
 /// callers). `1` read as sluggish against a 0-127 range -- reported
 /// live, asking for "5 times more responsive" against that original
@@ -131,12 +126,6 @@ const HIGH_NOTE: u8 = 127; // G9, the actual top of standard MIDI
 
 fn is_black_key(note: u8) -> bool {
     matches!(note % 12, 1 | 3 | 6 | 8 | 10)
-}
-
-/// Whether a primary drag on empty grid space from `press` to `cur` has
-/// travelled far enough to be a box-select rather than a click.
-fn is_box_select(press: egui::Pos2, cur: egui::Pos2) -> bool {
-    press.distance(cur) >= BOX_SELECT_MIN_TRAVEL
 }
 
 /// `notes` reordered so every selected note is drawn last -- an
@@ -1084,7 +1073,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         egui::Sense::click_and_drag(),
     );
     let drag_id = ui.id().with("piano_roll_drag_state");
-    let select_box_id = ui.id().with("piano_roll_select_box");
+    let select_box = crate::ui::SelectBox::new(ui.id().with("piano_roll_select_box"));
     // The selection modifier (`controls`): a click toggles a note, a box
     // toggles what it catches.
     let toggle_held = ui.input(|i| crate::controls::current().box_adds(&i.modifiers));
@@ -1257,27 +1246,19 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                             anchor_id,
                         }
                     };
-                    ui.memory_mut(|m| {
-                        m.data.insert_temp(drag_id, Some(state));
-                        m.data
-                            .insert_temp::<Option<egui::Pos2>>(select_box_id, None);
-                    });
+                    ui.memory_mut(|m| m.data.insert_temp(drag_id, Some(state)));
+                    select_box.cancel(ui.ctx());
                 } else {
                     // Empty space: start a box-select instead of
                     // moving/resizing anything.
-                    ui.memory_mut(|m| {
-                        m.data.insert_temp::<Option<DragState>>(drag_id, None);
-                        m.data.insert_temp(select_box_id, Some(pos));
-                    });
+                    ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
+                    select_box.press(ui.ctx(), pos);
                 }
             } else {
                 // A drag on the key column plays keys; it must not replay
                 // the previous note drag's state against the new delta.
-                ui.memory_mut(|m| {
-                    m.data.insert_temp::<Option<DragState>>(drag_id, None);
-                    m.data
-                        .insert_temp::<Option<egui::Pos2>>(select_box_id, None);
-                });
+                ui.memory_mut(|m| m.data.insert_temp::<Option<DragState>>(drag_id, None));
+                select_box.cancel(ui.ctx());
             }
         }
     }
@@ -1385,18 +1366,11 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         }
         // Live box-select rectangle, drawn every frame while dragging
         // on empty space.
-        if let Some(Some(anchor)) =
-            ui.memory(|m| m.data.get_temp::<Option<egui::Pos2>>(select_box_id))
+        if let Some(box_rect) = ui
+            .input(|i| i.pointer.interact_pos())
+            .and_then(|cur| select_box.drag_rect(ui.ctx(), cur))
         {
-            if let Some(cur) = ui
-                .input(|i| i.pointer.interact_pos())
-                .filter(|cur| is_box_select(anchor, *cur))
-            {
-                let box_rect = egui::Rect::from_two_pos(anchor, cur);
-                let highlight = crate::theme::palette().drag_drop_highlight;
-                grid_painter.rect_filled(box_rect, 0.0, highlight.gamma_multiply(0.15));
-                grid_painter.rect_stroke(box_rect, 0.0, egui::Stroke::new(1.0_f32, highlight));
-            }
+            crate::ui::SelectBox::paint(&grid_painter, box_rect);
         }
     }
 
@@ -1420,47 +1394,46 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             &mut preview_note_on,
             &mut preview_note_off,
         );
-        if let Some(Some(anchor)) =
-            ui.memory(|m| m.data.get_temp::<Option<egui::Pos2>>(select_box_id))
-        {
+        if let Some(anchor) = select_box.anchor(ui.ctx()) {
             let cur = ui.input(|i| i.pointer.interact_pos());
-            if cur.is_some_and(|cur| !is_box_select(anchor, cur)) {
+            let released = cur.map(|cur| select_box.release(ui.ctx(), cur));
+            match released {
                 // Too short for a box: it was a click on empty space.
-                empty_space_click = Some(anchor);
-            } else if let Some(cur) = cur {
-                let box_rect = egui::Rect::from_two_pos(anchor, cur);
-                // Any overlap with a note's rect selects it, not just its
-                // start point.
-                let hit_ids: Vec<u64> = notes
-                    .iter()
-                    .filter(|n| {
-                        let note_rect = egui::Rect::from_two_pos(
-                            egui::pos2(view.beat_to_x(grid_rect, n.start_beat), note_to_y(n.note)),
-                            egui::pos2(
-                                view.beat_to_x(grid_rect, n.start_beat + n.length_beats),
-                                note_to_y(n.note) + ROW_H,
-                            ),
-                        );
-                        box_rect.intersects(note_rect)
-                    })
-                    .map(|n| n.id)
-                    .collect();
-                if toggle_held {
-                    // A caught note that was already selected toggles out.
-                    for id in hit_ids {
-                        if !selected_notes.remove(&id) {
-                            selected_notes.insert(id);
+                Some(None) => empty_space_click = Some(anchor),
+                Some(Some(box_rect)) => {
+                    // Any overlap with a note's rect selects it, not just its
+                    // start point.
+                    let hit_ids: Vec<u64> = notes
+                        .iter()
+                        .filter(|n| {
+                            let note_rect = egui::Rect::from_two_pos(
+                                egui::pos2(
+                                    view.beat_to_x(grid_rect, n.start_beat),
+                                    note_to_y(n.note),
+                                ),
+                                egui::pos2(
+                                    view.beat_to_x(grid_rect, n.start_beat + n.length_beats),
+                                    note_to_y(n.note) + ROW_H,
+                                ),
+                            );
+                            box_rect.intersects(note_rect)
+                        })
+                        .map(|n| n.id)
+                        .collect();
+                    if toggle_held {
+                        // A caught note that was already selected toggles out.
+                        for id in hit_ids {
+                            if !selected_notes.remove(&id) {
+                                selected_notes.insert(id);
+                            }
                         }
+                    } else {
+                        selected_notes.clear();
+                        selected_notes.extend(hit_ids);
                     }
-                } else {
-                    selected_notes.clear();
-                    selected_notes.extend(hit_ids);
                 }
+                None => select_box.cancel(ui.ctx()),
             }
-            ui.memory_mut(|m| {
-                m.data
-                    .insert_temp::<Option<egui::Pos2>>(select_box_id, None)
-            });
         }
     }
 

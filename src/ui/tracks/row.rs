@@ -193,6 +193,8 @@ pub(super) struct RowCtx<'a> {
     /// The row being drawn's height, from the layout pass.
     pub row_height: f32,
     pub layout_config: crate::settings::TrackLayoutConfig,
+    /// The pane's one rubber-band box, armed by a drag from empty lane.
+    pub select_box: crate::ui::SelectBox,
     pub actions: &'a mut TracksPaneActions,
 }
 
@@ -1707,10 +1709,14 @@ fn lane_drag_start(
                         None
                     }
                     Some(PressAction::Resize(state)) => Some(state),
-                    // Empty lane: no drag. The track reorder grab lives on the
-                    // header side only, so a press here is free for a later
-                    // box selection.
-                    None => None,
+                    // Empty lane: the box selection starts here. The track
+                    // reorder grab lives on the header side only.
+                    None => {
+                        if let Some(press) = press_pos {
+                            row.select_box.press(ui.ctx(), press);
+                        }
+                        None
+                    }
                 };
                 // Always written, `None` included, so a body drag
                 // can't inherit stale resize state.

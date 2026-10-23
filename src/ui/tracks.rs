@@ -456,6 +456,8 @@ struct BelowTracksLayout {
     split_x: f32,
     /// For the beat under the pointer.
     ruler: egui::Rect,
+    /// The pane's box, armed by a drag from these lanes.
+    select_box: crate::ui::SelectBox,
 }
 
 /// The hint drawn in the empty lanes below the last track.
@@ -541,6 +543,7 @@ fn draw_below_tracks_drop_zones(
         visible,
         split_x,
         ruler,
+        select_box,
     } = layout;
     let lanes_bottom = visible.bottom();
     let lanes =
@@ -559,6 +562,23 @@ fn draw_below_tracks_drop_zones(
         draw_drop_hint(ui, wrap_width, EMPTY_HEADERS_HINT, |size| {
             empty_headers_hint_rect(header, add_row, size)
         });
+    }
+
+    // A drag from the empty lanes below the last track starts the pane's box.
+    if lanes.is_positive() {
+        let response = ui.interact(
+            lanes,
+            ui.id().with("below_tracks_lanes_drag"),
+            egui::Sense::click_and_drag(),
+        );
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(press) = ui
+                .input(|i| i.pointer.press_origin())
+                .or_else(|| response.interact_pointer_pos())
+            {
+                select_box.press(ui.ctx(), press);
+            }
+        }
     }
 
     // Below the add row only: its button keeps its own click.
@@ -601,6 +621,55 @@ fn draw_below_tracks_drop_zones(
     );
     if pointer_released {
         actions.drop_below_tracks = Some((drop, beat));
+    }
+}
+
+/// Paints the pane's box while it is being dragged (clipped to the lanes)
+/// and, on the primary release, queues the tracks and beats it spans. The
+/// box never touches the track selection.
+fn finish_box_select(
+    ctx: &egui::Context,
+    select_box: crate::ui::SelectBox,
+    lanes_area: egui::Rect,
+    rows: &[(u64, egui::Rect)],
+    view: TimelineView,
+    actions: &mut TracksPaneActions,
+) {
+    if select_box.anchor(ctx).is_none() {
+        return;
+    }
+    let Some(cur) = ctx.input(|i| i.pointer.interact_pos()) else {
+        return;
+    };
+    if ctx.input(|i| i.pointer.primary_released()) {
+        let adds = ctx.input(|i| crate::controls::current().box_adds(&i.modifiers));
+        if let Some(rect) = select_box.release(ctx, cur) {
+            let rect = rect.intersect(lanes_area);
+            let lane_x = egui::Rect::from_x_y_ranges(lanes_area.x_range(), 0.0..=1.0);
+            let ids = rows
+                .iter()
+                .filter(|(_, r)| r.top() < rect.bottom() && r.bottom() > rect.top())
+                .map(|(id, _)| *id)
+                .collect();
+            actions.box_select = Some((
+                ids,
+                (
+                    view.x_to_beat(lane_x, rect.left()),
+                    view.x_to_beat(lane_x, rect.right()),
+                ),
+                adds,
+            ));
+        }
+    } else if ctx.input(|i| !i.pointer.primary_down()) {
+        select_box.cancel(ctx);
+    } else if let Some(rect) = select_box.drag_rect(ctx, cur) {
+        let painter = ctx
+            .layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("tracks_select_box_layer"),
+            ))
+            .with_clip_rect(lanes_area);
+        crate::ui::SelectBox::paint(&painter, rect);
     }
 }
 
@@ -2692,6 +2761,9 @@ impl SlimphonicApp {
             // which reach past the scroll area's content.
             let mut add_row_rect: Option<egui::Rect> = None;
             let mut ruler_rect = egui::Rect::NOTHING;
+            let select_box = crate::ui::SelectBox::new(ui.id().with("tracks_select_box"));
+            // Every drawn row, for the box to find the tracks it spans.
+            let mut box_rows: Vec<(u64, egui::Rect)> = Vec::new();
             #[cfg(test)]
             let mut layout_probe = TracksLayoutProbe::default();
             let scroll_output =
@@ -2790,6 +2862,7 @@ impl SlimphonicApp {
                             eraser_click,
                             row_height: config.standard_height,
                             layout_config: config,
+                            select_box,
                             actions: &mut actions,
                         };
                         // Every row's place comes from the one layout pass the
@@ -2949,6 +3022,7 @@ impl SlimphonicApp {
                         }
                         add_row_rect = Some(add_rect);
                         ruler_rect = ruler;
+                        box_rows = row_rects;
                     });
             self.tracks_scroll_y = scroll_output.state.offset.y;
             // After the rows, so no lane's own hover cursor overrides it.
@@ -2968,11 +3042,19 @@ impl SlimphonicApp {
                         ),
                         split_x,
                         ruler: ruler_rect,
+                        select_box,
                     },
                     view,
                     pointer_pos,
                     pointer_released,
                 );
+            }
+            if let Some(split_x) = header_split_x {
+                let lanes_area = egui::Rect::from_min_max(
+                    egui::pos2(split_x, scroll_output.inner_rect.top()),
+                    egui::pos2(ruler_rect.right(), footer_rect.top()),
+                );
+                finish_box_select(ctx, select_box, lanes_area, &box_rows, view, &mut actions);
             }
             // Editor windows open halfway between the click and this area.
             if let Some(split_x) = header_split_x {
@@ -6930,6 +7012,173 @@ mod central_panel_smoke_tests {
             assert_eq!(app.clip_selection.len(), 2);
             assert_eq!(app.clip_selection_resolved().len(), 2);
             assert!(app.clip_rename.target().is_none(), "no rename");
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    /// A primary drag from `start` to `end` with `mods` held throughout.
+    fn drag_with(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        start: egui::Pos2,
+        end: egui::Pos2,
+        mods: egui::Modifiers,
+    ) {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: mods,
+        };
+        let run = |app: &mut SlimphonicApp, time: f64, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                time: Some(time),
+                modifiers: mods,
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.draw_central_panel(ctx);
+            });
+        };
+        let t0 = ctx.input(|i| i.time) + 1.0;
+        run(
+            app,
+            t0,
+            vec![egui::Event::PointerMoved(start), button(start, true)],
+        );
+        for step in 1..=20 {
+            let pos = start + (end - start) * (step as f32 / 20.0);
+            run(
+                app,
+                t0 + step as f64 * 0.05,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+        }
+        run(app, t0 + 1.1, vec![button(end, false)]);
+        run(app, t0 + 1.2, Vec::new());
+    }
+
+    /// The box that spans rows 2 and 3 of the populated app, from the empty
+    /// right of row 2 to the left edge of the Sampler clip in row 3.
+    fn box_over_rows_two_and_three(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+    ) -> (egui::Pos2, egui::Pos2) {
+        let spots = placement_centres(app, ctx);
+        let probe = layout_at(app, ctx, 1200.0);
+        let start = empty_lane_pos(&probe, 2);
+        // spots[1] is the Sampler clip (beats 1-3, track 2), spots[2] the
+        // Recording clip (beats 2-4, track 3): both reach right of the
+        // Sampler clip's centre.
+        (start, egui::pos2(spots[1].x, spots[2].y))
+    }
+
+    #[test]
+    fn a_box_from_an_empty_lane_selects_the_clips_it_overlaps_on_every_row() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let (start, end) = box_over_rows_two_and_three(&mut app, &ctx);
+            let tracks_before = app.selection.track_ids().to_vec();
+            drag_with(&mut app, &ctx, start, end, egui::Modifiers::NONE);
+            let mut rows: Vec<usize> = app
+                .clip_selection_resolved()
+                .iter()
+                .map(|(idx, _, _)| *idx)
+                .collect();
+            rows.sort();
+            assert_eq!(
+                rows,
+                vec![2, 3],
+                "the MIDI and automation clips are outside"
+            );
+            assert_eq!(
+                app.selection.track_ids(),
+                &tracks_before[..],
+                "tracks untouched"
+            );
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn a_box_with_the_selection_modifier_adds_to_the_selection() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let spots = placement_centres(&mut app, &ctx);
+            click(&mut app, &ctx, spots[0]);
+            assert_eq!(app.clip_selection.len(), 1);
+            let (start, end) = box_over_rows_two_and_three(&mut app, &ctx);
+            drag_with(&mut app, &ctx, start, end, egui::Modifiers::COMMAND);
+            let mut rows: Vec<usize> = app
+                .clip_selection_resolved()
+                .iter()
+                .map(|(idx, _, _)| *idx)
+                .collect();
+            rows.sort();
+            assert_eq!(rows, vec![0, 2, 3]);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn a_click_on_an_empty_lane_clears_the_clip_selection_and_steers_the_browser() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let spots = placement_centres(&mut app, &ctx);
+            click(&mut app, &ctx, spots[0]);
+            assert_eq!(app.clip_selection.len(), 1);
+            let probe = layout_at(&mut app, &ctx, 1200.0);
+            app.left_tab = crate::ui::LeftTab::Samples;
+            click(&mut app, &ctx, empty_lane_pos(&probe, 2));
+            assert!(app.clip_selection.is_empty());
+            assert_eq!(app.left_tab, crate::ui::LeftTab::Clips);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn a_box_starting_below_the_last_track_reaches_up_into_its_clip() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+            let samples = app.add_track(InstrumentKind::Sample);
+            let path = temp_wav("box_below_last_track", 44100, 44100);
+            app.create_sample_instance(samples, &path, 1.0);
+            app.selection = crate::Selection::None;
+            let ctx = crate::fonts::context();
+            let spots = placement_centres(&mut app, &ctx);
+            let probe = layout_at(&mut app, &ctx, 1200.0);
+            let start = egui::pos2(
+                probe.rows[0].1.right() - 40.0,
+                probe.add_slot.bottom() + 100.0,
+            );
+            drag_with(&mut app, &ctx, start, spots[0], egui::Modifiers::NONE);
+            assert_eq!(app.clip_selection.len(), 1);
+            assert!(
+                !matches!(app.dragging, Some(DragPayload::TrackReorder { .. })),
+                "no reorder drag"
+            );
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn a_box_drag_starts_no_track_reorder() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let order = app.track_order();
+            let (start, end) = box_over_rows_two_and_three(&mut app, &ctx);
+            drag_with(&mut app, &ctx, start, end, egui::Modifiers::NONE);
+            assert!(app.dragging.is_none());
+            assert_eq!(app.track_order(), order);
             let _ = std::fs::remove_file(path);
         });
     }

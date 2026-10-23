@@ -63,7 +63,7 @@ pub(crate) use top_bar::FolderPicker;
 pub(crate) use web_tab::WebTabState;
 pub(crate) use widgets::{apply_menu_style, shortcuts_window, ShortcutGroups};
 pub(crate) use widgets::{
-    draw_drag_ghost, picker_popup, select_all_text, undo_redo_controls, InlineRename,
+    draw_drag_ghost, picker_popup, select_all_text, undo_redo_controls, InlineRename, SelectBox,
 };
 // Most `widgets` items are reached by sibling `ui` submodules directly
 // (`super::widgets::{...}`) rather than through this re-export —

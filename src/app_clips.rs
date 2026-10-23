@@ -486,8 +486,24 @@ impl SlimphonicApp {
             return vec![to];
         };
         let (lo, hi) = (a0.min(b0), a1.max(b1));
+        let ids: Vec<u64> = self.tracks[ia.min(ib)..=ia.max(ib)]
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        let mut out = self.clips_in_beats(&ids, lo, hi);
+        // The clicked clip is always part of its own range.
+        if !out.contains(&to) {
+            out.push(to);
+        }
+        out
+    }
+
+    /// Every placement of any kind on the tracks `track_ids` (in track
+    /// order) whose span intersects the beats `lo..hi`.
+    fn clips_in_beats(&self, track_ids: &[u64], lo: f32, hi: f32) -> Vec<SelectedClipInstance> {
+        let libs = self.clip_libraries();
         let mut out = Vec::new();
-        for track in &self.tracks[ia.min(ib)..=ia.max(ib)] {
+        for track in self.tracks.iter().filter(|t| track_ids.contains(&t.id)) {
             let ids = track
                 .midi_instances
                 .iter()
@@ -517,11 +533,21 @@ impl SlimphonicApp {
                 }
             }
         }
-        // The clicked clip is always part of its own range.
-        if !out.contains(&to) {
-            out.push(to);
-        }
         out
+    }
+
+    /// A finished box on the Tracks lanes: the placements on `track_ids`
+    /// intersecting the beats `lo..hi` are added to the selection (`adds`)
+    /// or become it; an empty box clears it. Never touches the track
+    /// selection.
+    pub(crate) fn box_select_clips(&mut self, track_ids: &[u64], lo: f32, hi: f32, adds: bool) {
+        self.prune_clip_selection();
+        let hits = self.clips_in_beats(track_ids, lo, hi);
+        if adds {
+            self.clip_selection.extend(hits);
+        } else {
+            self.clip_selection.replace(hits);
+        }
     }
 
     /// Delete/Backspace in the Tracks pane: removes every selected
