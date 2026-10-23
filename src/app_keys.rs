@@ -48,12 +48,12 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
             ("F2 / Ctrl + R", "Rename the selected clip or tracks"),
             ("{rename}", "Rename the name under the pointer"),
             ("Ctrl + D", "Duplicate the selected clip right after itself"),
-            ("Ctrl + E", "Split the selected clip at the playhead"),
+            ("Ctrl + E", "Split the selected clips at the playhead"),
             (
                 "Alt + Q / Ctrl + U",
-                "Move the selected clip's start onto the grid",
+                "Move the selected clips' starts onto the grid",
             ),
-            ("Delete / Backspace", "Remove the selected clip"),
+            ("Delete / Backspace", "Remove the selected clips"),
             ("{copy}", "Drag a copy of a clip"),
             ("{snap}", "Ignore the grid while dragging"),
             (
@@ -155,18 +155,18 @@ impl SlimphonicApp {
             }
         }
         if plain && pressed(egui::Key::Escape) && self.dragging.is_none() {
-            self.selected_clip_instance = None;
+            self.clip_selection.clear();
         }
 
         // Clips.
         if self.dragging.is_none() {
             if ctrl && !shift && !alt && pressed(egui::Key::E) {
-                self.split_selected_clip_at_playhead();
+                self.split_selected_clips_at_playhead();
             }
             if (alt && !ctrl && !shift && pressed(egui::Key::Q))
                 || (ctrl && !shift && !alt && pressed(egui::Key::U))
             {
-                self.quantize_selected_clip_start();
+                self.quantize_selected_clips_start();
             }
         }
 
@@ -216,14 +216,14 @@ impl SlimphonicApp {
 
     /// Every track selected, the first the anchor and the last the focus.
     pub(crate) fn select_every_track(&mut self) {
-        self.selected_clip_instance = None;
+        self.clip_selection.clear();
         let order = self.track_order();
         self.selection = crate::Selection::all(&order);
     }
 
     /// No track and no clip selected.
     pub(crate) fn deselect_everything(&mut self) {
-        self.selected_clip_instance = None;
+        self.clip_selection.clear();
         self.selection = crate::Selection::None;
     }
 
@@ -398,11 +398,12 @@ mod tests {
         app.loaded_clip = Some(crate::app_clips::LoadedClip::new(crate::ClipRef::Midi(
             midi_id,
         )));
-        app.selected_clip_instance = Some(crate::app_clips::SelectedClipInstance {
-            track_id: app.tracks[synth].id,
-            kind: crate::ClipKind::Midi,
-            instance_id: inst,
-        });
+        app.clip_selection
+            .single(crate::app_clips::SelectedClipInstance {
+                track_id: app.tracks[synth].id,
+                kind: crate::ClipKind::Midi,
+                instance_id: inst,
+            });
         app.playhead_beats = 5.0;
         let depth = app.app_undo_stack.len();
         press(&mut app, &ctx, egui::Key::E, CTRL);
@@ -440,6 +441,39 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_e_splits_every_selected_clip_under_the_playhead_as_one_undo_step() {
+        let (mut app, ctx) = app();
+        let a = app.add_track(InstrumentKind::TriadicSynth);
+        let b = app.add_track(InstrumentKind::TriadicSynth);
+        let midi_id = app.create_midi_clip(Some(a));
+        app.create_midi_instance(a, midi_id, 4.0);
+        app.create_midi_instance(b, midi_id, 4.0);
+        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(crate::ClipRef::Midi(
+            midi_id,
+        )));
+        for idx in [a, b] {
+            let sel = crate::app_clips::SelectedClipInstance {
+                track_id: app.tracks[idx].id,
+                kind: crate::ClipKind::Midi,
+                instance_id: app.tracks[idx].midi_instances[0].id,
+            };
+            app.clip_selection.extend([sel]);
+        }
+        app.playhead_beats = 5.0;
+        let depth = app.app_undo_stack.len();
+        press(&mut app, &ctx, egui::Key::E, CTRL);
+        assert_eq!(app.tracks[a].midi_instances.len(), 2);
+        assert_eq!(app.tracks[b].midi_instances.len(), 2);
+        let resolved = app.clip_selection_resolved();
+        assert_eq!(resolved.len(), 2, "both right halves are selected");
+        assert!(resolved.iter().all(|(_, _, p)| p.start_beat == 5.0));
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        app.undo();
+        assert_eq!(app.tracks[a].midi_instances.len(), 1);
+        assert_eq!(app.tracks[b].midi_instances.len(), 1);
+    }
+
+    #[test]
     fn alt_q_moves_the_selected_clips_start_onto_the_grid() {
         let (mut app, ctx) = app();
         let synth = app.add_track(InstrumentKind::TriadicSynth);
@@ -449,11 +483,12 @@ mod tests {
         app.loaded_clip = Some(crate::app_clips::LoadedClip::new(crate::ClipRef::Midi(
             midi_id,
         )));
-        app.selected_clip_instance = Some(crate::app_clips::SelectedClipInstance {
-            track_id: app.tracks[synth].id,
-            kind: crate::ClipKind::Midi,
-            instance_id: inst,
-        });
+        app.clip_selection
+            .single(crate::app_clips::SelectedClipInstance {
+                track_id: app.tracks[synth].id,
+                kind: crate::ClipKind::Midi,
+                instance_id: inst,
+            });
         app.grid_division = 4;
         press(&mut app, &ctx, egui::Key::Q, egui::Modifiers::ALT);
         assert_eq!(

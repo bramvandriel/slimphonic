@@ -114,6 +114,24 @@ impl SlimphonicApp {
         }
     }
 
+    /// A right-click delete on a placement: the whole selection when it
+    /// is one of two or more selected, else just it (a sweep goes through
+    /// `erase_instance` and erases only what it crosses).
+    pub(crate) fn erase_clip_or_selection(
+        &mut self,
+        track_idx: usize,
+        kind: ClipKind,
+        instance_id: u64,
+    ) {
+        let removed = self.remove_selection_if_member(track_idx, kind, instance_id);
+        if removed == 0 {
+            self.erase_instance(track_idx, kind, instance_id);
+        } else if let Some(sweep) = self.eraser_sweep.as_mut() {
+            sweep.clips += removed;
+            sweep.undo_open = true;
+        }
+    }
+
     /// An interior automation point the stroke crossed (`clip_id`'s library
     /// clip, so every placement loses it, as the lane edit does).
     pub(crate) fn erase_automation_point(&mut self, clip_id: u64, point_id: u64) {

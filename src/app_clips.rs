@@ -14,6 +14,7 @@ use crate::automation::AutomationLibraryClip;
 use crate::clip_placement::{PlacedClip, Placement, PlacementLength};
 use crate::midi_clip::MidiClip;
 use crate::name_color;
+use crate::track_selection::ClickMods;
 use crate::ui::tracks::hit_test_body;
 use crate::{
     AutomationClipInstance, ClipKind, ClipRef, MidiClipInstance, SampleClipInstance,
@@ -412,38 +413,166 @@ impl SlimphonicApp {
         }
     }
 
-    /// The selected placement, while it still exists and a clip is
-    /// loaded into the cursor (clicking outside the Tracks pane unloads
-    /// it, and with it this selection).
+    /// The focus of the selected placements, while it still exists and a
+    /// clip is loaded into the cursor (clicking outside the Tracks pane
+    /// unloads it, and with it this selection).
     pub(crate) fn selected_clip_instance(&self) -> Option<(usize, SelectedClipInstance)> {
-        let sel = self.selected_clip_instance?;
+        let sel = self.clip_selection.focus()?;
         self.loaded_clip.as_ref()?;
         let idx = self.tracks.iter().position(|t| t.id == sel.track_id)?;
-        let track = &self.tracks[idx];
-        let exists = match sel.kind {
-            ClipKind::Midi => track.midi_instances.iter().any(|c| c.id == sel.instance_id),
-            ClipKind::Sample => track
-                .sample_instances
-                .iter()
-                .any(|c| c.id == sel.instance_id),
-            ClipKind::Automation => track
-                .automation_instances
-                .iter()
-                .any(|c| c.id == sel.instance_id),
-        };
-        exists.then_some((idx, sel))
+        self.placement_of(idx, sel.kind, sel.instance_id)?;
+        Some((idx, sel))
     }
 
-    /// Delete/Backspace in the Tracks pane: removes the selected placement
-    /// (never its library clip), as one undo step. False if nothing is
-    /// selected.
-    pub(crate) fn delete_selected_clip_instance(&mut self) -> bool {
-        let Some((idx, sel)) = self.selected_clip_instance() else {
-            return false;
+    /// Every selected placement that still exists, in selection order, as
+    /// (track index, the selection entry, its placement); stale ids are
+    /// skipped.
+    pub(crate) fn clip_selection_resolved(&self) -> Vec<(usize, SelectedClipInstance, Placement)> {
+        self.clip_selection
+            .iter()
+            .filter_map(|sel| {
+                let idx = self.tracks.iter().position(|t| t.id == sel.track_id)?;
+                let placement = self.placement_of(idx, sel.kind, sel.instance_id)?;
+                Some((idx, *sel, placement))
+            })
+            .collect()
+    }
+
+    /// Forgets the selected placements that no longer exist.
+    pub(crate) fn prune_clip_selection(&mut self) {
+        let live: Vec<SelectedClipInstance> = self
+            .clip_selection_resolved()
+            .into_iter()
+            .map(|(_, sel, _)| sel)
+            .collect();
+        self.clip_selection.retain(|sel| live.contains(sel));
+    }
+
+    /// What the clip keys act on: the resolved selection, empty while no
+    /// clip is loaded into the cursor (see `selected_clip_instance`).
+    fn live_selected_clips(&self) -> Vec<(usize, SelectedClipInstance, Placement)> {
+        if self.loaded_clip.is_none() || self.clip_selection.is_empty() {
+            return Vec::new();
+        }
+        self.clip_selection_resolved()
+    }
+
+    /// A click on placement `sel` with the selection modifiers applied.
+    pub(crate) fn click_clip(&mut self, sel: SelectedClipInstance, mods: ClickMods) {
+        self.prune_clip_selection();
+        let mut selection = std::mem::take(&mut self.clip_selection);
+        selection.click(sel, mods, |from, to| self.clip_range(from, to));
+        self.clip_selection = selection;
+    }
+
+    /// The placements in the box spanned by `from` and `to`: every track
+    /// between theirs (inclusive, top to bottom), the beats from the
+    /// earlier start to the later end, any kind whose span intersects.
+    fn clip_range(
+        &self,
+        from: SelectedClipInstance,
+        to: SelectedClipInstance,
+    ) -> Vec<SelectedClipInstance> {
+        let libs = self.clip_libraries();
+        let span_of = |sel: SelectedClipInstance| {
+            let track = self.tracks.iter().find(|t| t.id == sel.track_id)?;
+            let (start, len) = libs.span(track, sel.kind, sel.instance_id)?;
+            Some((start, start + len))
         };
-        self.remove_clip_instance(idx, sel.kind, sel.instance_id);
-        self.selected_clip_instance = None;
+        let pos = |sel: SelectedClipInstance| self.tracks.iter().position(|t| t.id == sel.track_id);
+        let (Some((a0, a1)), Some((b0, b1)), Some(ia), Some(ib)) =
+            (span_of(from), span_of(to), pos(from), pos(to))
+        else {
+            return vec![to];
+        };
+        let (lo, hi) = (a0.min(b0), a1.max(b1));
+        let mut out = Vec::new();
+        for track in &self.tracks[ia.min(ib)..=ia.max(ib)] {
+            let ids = track
+                .midi_instances
+                .iter()
+                .map(|c| (ClipKind::Midi, c.id))
+                .chain(
+                    track
+                        .sample_instances
+                        .iter()
+                        .map(|c| (ClipKind::Sample, c.id)),
+                )
+                .chain(
+                    track
+                        .automation_instances
+                        .iter()
+                        .map(|c| (ClipKind::Automation, c.id)),
+                );
+            for (kind, instance_id) in ids {
+                let Some((start, len)) = libs.span(track, kind, instance_id) else {
+                    continue;
+                };
+                if start < hi && start + len > lo {
+                    out.push(SelectedClipInstance {
+                        track_id: track.id,
+                        kind,
+                        instance_id,
+                    });
+                }
+            }
+        }
+        // The clicked clip is always part of its own range.
+        if !out.contains(&to) {
+            out.push(to);
+        }
+        out
+    }
+
+    /// Delete/Backspace in the Tracks pane: removes every selected
+    /// placement (never its library clip), as one undo step. False if
+    /// nothing is selected.
+    pub(crate) fn delete_selected_clips(&mut self) -> bool {
+        let members = self.live_selected_clips();
+        if members.is_empty() {
+            return false;
+        }
+        self.as_one_undo_step(|app| {
+            for (idx, sel, _) in members {
+                app.remove_clip_instance(idx, sel.kind, sel.instance_id);
+            }
+        });
+        self.clip_selection.clear();
         true
+    }
+
+    /// When placement `(track_idx, kind, id)` is one of two or more
+    /// selected, deletes the whole selection (one undo step) and returns
+    /// how many went; else 0 and nothing changes.
+    pub(crate) fn remove_selection_if_member(
+        &mut self,
+        track_idx: usize,
+        kind: ClipKind,
+        id: u64,
+    ) -> usize {
+        let count = self.live_selected_clips().len();
+        let member = self.clip_selection.len() >= 2
+            && count >= 2
+            && self.tracks.get(track_idx).is_some_and(|t| {
+                self.clip_selection.contains(&SelectedClipInstance {
+                    track_id: t.id,
+                    kind,
+                    instance_id: id,
+                })
+            });
+        if member && self.delete_selected_clips() {
+            count
+        } else {
+            0
+        }
+    }
+
+    /// The clip menu's Remove: the whole selection when the clicked
+    /// placement is one of two or more selected, else only it.
+    pub(crate) fn remove_clip_or_selection(&mut self, track_idx: usize, kind: ClipKind, id: u64) {
+        if self.remove_selection_if_member(track_idx, kind, id) == 0 {
+            self.remove_clip_instance(track_idx, kind, id);
+        }
     }
 
     /// Ctrl+D in the Tracks pane: an exact copy of the selected placement
@@ -480,14 +609,14 @@ impl SlimphonicApp {
         self.finish_duplicate_clip_instance(idx, new_id, copy);
         // No drop follows: this is not a drag's copy.
         self.duplicating_instance = None;
-        self.selected_clip_instance = Some(SelectedClipInstance {
+        self.clip_selection.single(SelectedClipInstance {
             instance_id: new_id,
             ..sel
         });
         true
     }
 
-    /// The selected placement's `Placement`, by kind.
+    /// A placement's `Placement`, by kind.
     fn placement_of(&self, track_idx: usize, kind: ClipKind, id: u64) -> Option<Placement> {
         let track = self.tracks.get(track_idx)?;
         Some(match kind {
@@ -541,17 +670,15 @@ impl SlimphonicApp {
         }
     }
 
-    /// Ctrl+E: the selected placement cut at the playhead. The original
-    /// keeps the left part (pinned); a copy takes the right (trimmed and
-    /// pinned) and becomes the selection; one undo step. False when nothing
-    /// is selected or the playhead is not strictly inside the placement.
-    pub(crate) fn split_selected_clip_at_playhead(&mut self) -> bool {
-        let Some((idx, sel)) = self.selected_clip_instance() else {
-            return false;
-        };
-        let Some(mut copy) = self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id) else {
-            return false;
-        };
+    /// What cutting placement `sel` (on track `idx`) at the playhead would
+    /// make: the left part's length, the right part's copy and its new
+    /// instance id. `None` when the playhead is not strictly inside it.
+    fn split_plan(
+        &self,
+        idx: usize,
+        sel: SelectedClipInstance,
+    ) -> Option<(f32, ClipInstanceCopy, u64)> {
+        let mut copy = self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)?;
         let beats_per_bar = self.bar_beats();
         let (new_id, start, length) = match &copy {
             ClipInstanceCopy::Midi(c) => (
@@ -572,7 +699,7 @@ impl SlimphonicApp {
         };
         let left = self.playhead_beats - start;
         if left <= 0.0 || left >= length {
-            return false;
+            return None;
         }
         let placement = match &mut copy {
             ClipInstanceCopy::Midi(c) => &mut c.placement,
@@ -582,37 +709,66 @@ impl SlimphonicApp {
         placement.start_beat = start + left;
         placement.trim_start += left;
         placement.length = PlacementLength::Pinned(length - left);
-        self.push_app_undo();
-        self.within_last_undo_step(|app| {
-            app.with_placement_mut(idx, sel.kind, sel.instance_id, |p| {
-                p.length = PlacementLength::Pinned(left);
-            });
-            app.finish_duplicate_clip_instance(idx, new_id, copy);
-            app.duplicating_instance = None;
-        });
-        self.selected_clip_instance = Some(SelectedClipInstance {
-            instance_id: new_id,
-            ..sel
+        Some((left, copy, new_id))
+    }
+
+    /// Ctrl+E: every selected placement the playhead is inside, cut there.
+    /// Each original keeps the left part (pinned); a copy takes the right
+    /// (trimmed and pinned). The right parts replace those placements in
+    /// the selection, the others stay; one undo step. False when nothing
+    /// was cut.
+    pub(crate) fn split_selected_clips_at_playhead(&mut self) -> bool {
+        let members = self.live_selected_clips();
+        if !members
+            .iter()
+            .any(|(idx, sel, _)| self.split_plan(*idx, *sel).is_some())
+        {
+            return false;
+        }
+        self.as_one_undo_step(|app| {
+            let mut after = Vec::with_capacity(members.len());
+            for (idx, sel, _) in members {
+                // Planned one at a time: the new id advances with each copy.
+                let Some((left, copy, new_id)) = app.split_plan(idx, sel) else {
+                    after.push(sel);
+                    continue;
+                };
+                app.with_placement_mut(idx, sel.kind, sel.instance_id, |p| {
+                    p.length = PlacementLength::Pinned(left);
+                });
+                app.finish_duplicate_clip_instance(idx, new_id, copy);
+                app.duplicating_instance = None;
+                after.push(SelectedClipInstance {
+                    instance_id: new_id,
+                    ..sel
+                });
+            }
+            app.clip_selection.replace(after);
         });
         true
     }
 
-    /// Alt+Q / Ctrl+U: the selected placement's start moved onto the snap
+    /// Alt+Q / Ctrl+U: every selected placement's start moved onto the snap
     /// grid (nearest line, never before beat 0); one undo step. False when
-    /// nothing is selected or it is on the grid already.
-    pub(crate) fn quantize_selected_clip_start(&mut self) -> bool {
-        let Some((idx, sel)) = self.selected_clip_instance() else {
-            return false;
-        };
-        let Some(placement) = self.placement_of(idx, sel.kind, sel.instance_id) else {
-            return false;
-        };
-        let snapped = crate::span_edit::snap(placement.start_beat, self.snap_grid(), true).max(0.0);
-        if (snapped - placement.start_beat).abs() < 1e-6 {
+    /// nothing is selected or all are on the grid already.
+    pub(crate) fn quantize_selected_clips_start(&mut self) -> bool {
+        let grid = self.snap_grid();
+        let moves: Vec<(usize, SelectedClipInstance, f32)> = self
+            .live_selected_clips()
+            .into_iter()
+            .filter_map(|(idx, sel, placement)| {
+                let snapped = crate::span_edit::snap(placement.start_beat, grid, true).max(0.0);
+                ((snapped - placement.start_beat).abs() >= 1e-6).then_some((idx, sel, snapped))
+            })
+            .collect();
+        if moves.is_empty() {
             return false;
         }
-        self.push_app_undo();
-        self.with_placement_mut(idx, sel.kind, sel.instance_id, |p| p.start_beat = snapped);
+        self.as_one_undo_step(|app| {
+            for (idx, sel, snapped) in moves {
+                app.with_placement_mut(idx, sel.kind, sel.instance_id, |p| p.start_beat = snapped);
+            }
+        });
         true
     }
 

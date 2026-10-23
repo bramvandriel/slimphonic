@@ -63,6 +63,11 @@ pub(super) struct TracksPaneActions {
     pub focus_track_idx: Option<usize>,
     /// A selecting click on a track, with its Shift/Ctrl/Cmd.
     pub click_track_idx: Option<(usize, crate::track_selection::ClickMods)>,
+    /// A click on a placed clip, with the selection modifiers.
+    pub clip_click: Option<(
+        crate::app_clips::SelectedClipInstance,
+        crate::track_selection::ClickMods,
+    )>,
     /// A right-click on a track's name button (`Selection::right_click`).
     pub right_click_idx: Option<usize>,
     pub open_piano_roll_for: Option<u64>,
@@ -180,6 +185,7 @@ impl SlimphonicApp {
             open_and_focus,
             focus_track_idx,
             click_track_idx,
+            clip_click,
             right_click_idx,
             mut open_piano_roll_for,
             place_new_midi_at,
@@ -387,6 +393,9 @@ impl SlimphonicApp {
         if let Some(tab) = browser_tab {
             self.left_tab = tab;
         }
+        if let Some((sel, mods)) = clip_click {
+            self.click_clip(sel, mods);
+        }
         if let Some((idx, mods)) = click_track_idx {
             self.click_track(idx, mods);
         } else if let Some(idx) = focus_track_idx {
@@ -418,7 +427,13 @@ impl SlimphonicApp {
                     track_idx,
                     kind,
                     instance_id,
-                } => self.erase_instance(track_idx, kind, instance_id),
+                } => {
+                    if self.eraser_stroke_is_click() {
+                        self.erase_clip_or_selection(track_idx, kind, instance_id);
+                    } else {
+                        self.erase_instance(track_idx, kind, instance_id);
+                    }
+                }
                 EraserHit::Point { clip_id, point_id } => {
                     self.erase_automation_point(clip_id, point_id)
                 }
@@ -583,7 +598,7 @@ impl SlimphonicApp {
                 self.start_clip_rename(menu.clip, name, Some(menu.rect));
             }
             Some(ClipMenuPick::Remove) => {
-                self.remove_clip_instance(menu.track_idx, menu.kind, menu.instance_id);
+                self.remove_clip_or_selection(menu.track_idx, menu.kind, menu.instance_id);
             }
             None => {}
         }

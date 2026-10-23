@@ -289,7 +289,7 @@ impl SlimphonicApp {
     /// lane), with Shift/Ctrl/Cmd applied. The tracks become what F2 /
     /// Ctrl+R and Delete act on, not a placement clicked before.
     pub(crate) fn click_track(&mut self, idx: usize, mods: crate::track_selection::ClickMods) {
-        self.selected_clip_instance = None;
+        self.clip_selection.clear();
         if let Some(track) = self.tracks.get(idx) {
             let order = self.track_order();
             self.selection = self.selection.click(track.id, mods, &order);

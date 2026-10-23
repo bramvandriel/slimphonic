@@ -89,6 +89,7 @@ mod published;
 mod routing_graph;
 mod rt_priority;
 mod sample_preview;
+mod selection;
 mod settings;
 #[allow(dead_code)]
 mod sndfile;
@@ -1285,9 +1286,9 @@ struct SlimphonicApp {
     /// space of a matching track places another instance. Cleared when
     /// attention leaves the Tracks pane. Not persisted.
     loaded_clip: Option<app_clips::LoadedClip>,
-    /// The placed clip last clicked on a lane; see
-    /// `SlimphonicApp::selected_clip_instance`. Not persisted.
-    selected_clip_instance: Option<app_clips::SelectedClipInstance>,
+    /// The placed clips selected on the lanes, the last-clicked one the
+    /// focus; see `SlimphonicApp::selected_clip_instance`. Not persisted.
+    clip_selection: selection::IdSelection<app_clips::SelectedClipInstance>,
 
     /// App-level undo/redo (structural actions); MIDI clips have their own.
     app_undo_stack: Vec<app_undo::AppSnapshot>,
@@ -1579,7 +1580,7 @@ impl SlimphonicApp {
             browser_active: true,
             dragging: None,
             loaded_clip: None,
-            selected_clip_instance: None,
+            clip_selection: Default::default(),
             app_undo_stack: Vec::new(),
             app_redo_stack: Vec::new(),
             app_undo_group_depth: 0,

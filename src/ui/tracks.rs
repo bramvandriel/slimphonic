@@ -1707,9 +1707,9 @@ fn draw_lane(
     // affordance) without this read-only rendering function needing an
     // interactive `egui::Response` of its own.
     pointer_pos: Option<egui::Pos2>,
-    // The placement a click selected on this lane (what Delete removes),
-    // outlined so it's clear which one that is.
-    selected_instance: Option<(ClipKind, u64)>,
+    // The placements selected on this lane (what Delete removes), each
+    // outlined so it's clear which ones those are.
+    selected_instances: &[(ClipKind, u64)],
     // Whether the row is tall enough for clip content (notes, waveforms,
     // automation curves); below that each clip is its coloured bar alone
     // (`track_layout::shows_clip_content`).
@@ -1887,33 +1887,35 @@ fn draw_lane(
         show_content,
     );
 
-    // The selected placement: outlined in the piano roll's "selected"
-    // colour, on top of whatever its own kind drew.
-    let selected_span = selected_instance.and_then(|(kind, id)| match kind {
-        ClipKind::Midi => midi_instances.iter().find(|c| c.id == id).map(|c| {
-            let len = c.effective_length(midi_library, bar_beats);
-            (c.start_beat, len)
-        }),
-        ClipKind::Sample => sample_instances
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| (c.start_beat, c.length_beats(sample_library, tempo_bpm))),
-        ClipKind::Automation => automation_instances
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| (c.start_beat, c.effective_length(automation_library))),
-    });
-    if let Some((start, len)) = selected_span {
-        let sel_rect = clip_box(
-            rect,
-            view.beat_to_x(rect, start),
-            view.beat_to_x(rect, start + len),
-        );
-        painter.rect_stroke(
-            sel_rect,
-            2.0,
-            egui::Stroke::new(2.0_f32, theme::palette().selected_note),
-        );
+    // The selected placements: outlined in the piano roll's "selected"
+    // colour, on top of whatever their own kind drew.
+    for &(kind, id) in selected_instances {
+        let selected_span = match kind {
+            ClipKind::Midi => midi_instances.iter().find(|c| c.id == id).map(|c| {
+                let len = c.effective_length(midi_library, bar_beats);
+                (c.start_beat, len)
+            }),
+            ClipKind::Sample => sample_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| (c.start_beat, c.length_beats(sample_library, tempo_bpm))),
+            ClipKind::Automation => automation_instances
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| (c.start_beat, c.effective_length(automation_library))),
+        };
+        if let Some((start, len)) = selected_span {
+            let sel_rect = clip_box(
+                rect,
+                view.beat_to_x(rect, start),
+                view.beat_to_x(rect, start + len),
+            );
+            painter.rect_stroke(
+                sel_rect,
+                2.0,
+                egui::Stroke::new(2.0_f32, theme::palette().selected_note),
+            );
+        }
     }
 
     draw_playhead(&painter, rect, playhead_beats, view, playing);
@@ -2466,7 +2468,7 @@ impl SlimphonicApp {
                     && (i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
             });
             if delete_pressed && !ctx.wants_keyboard_input() && self.dragging.is_none() {
-                self.delete_selected_clip_instance();
+                self.delete_selected_clips();
             }
             // Ctrl+D duplicates the selected placement right after itself
             // (a piano roll's own Ctrl+D acts on its notes in its window).
@@ -2771,7 +2773,7 @@ impl SlimphonicApp {
                             active_takes: &self.active_takes,
                             dragging: &mut self.dragging,
                             loaded_clip: &mut self.loaded_clip,
-                            selected_instance: &mut self.selected_clip_instance,
+                            selected_instance: &mut self.clip_selection,
                             track_rename: &mut self.track_rename,
                             track_rename_group: &mut self.track_rename_group,
                             group_menus: &group_menus,
@@ -6896,14 +6898,132 @@ mod central_panel_smoke_tests {
         frame_at(app, ctx, t0 + 0.5, Vec::new());
     }
 
-    /// A Ctrl+click (the selection modifier) on a placement, which has no
-    /// multi-selection, is a plain click: it selects, and never renames.
+    /// A Ctrl+click on each of `spots`' placements after a plain click on
+    /// the first: the selection, as the ids it holds.
+    fn select_placements(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        spots: &[egui::Pos2],
+        mods: egui::Modifiers,
+    ) {
+        click(app, ctx, spots[0]);
+        for pos in &spots[1..] {
+            click_with(app, ctx, *pos, egui::PointerButton::Primary, mods);
+        }
+    }
+
+    #[test]
+    fn a_ctrl_click_on_a_second_clip_selects_both() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let spots = placement_centres(&mut app, &ctx);
+            select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+            assert_eq!(app.clip_selection.len(), 2);
+            assert_eq!(app.clip_selection_resolved().len(), 2);
+            assert!(app.clip_rename.target().is_none(), "no rename");
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn a_ctrl_shift_click_selects_every_clip_in_the_box_between_two_clips() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let spots = placement_centres(&mut app, &ctx);
+            // spots: the MIDI clip (track 0), the Sampler clip (track 2, beats
+            // 1-3), the Recording clip (track 3, beats 2-4), the automation
+            // clip (track 4, beats 0-4).
+            click(&mut app, &ctx, spots[0]);
+            click_with(
+                &mut app,
+                &ctx,
+                spots[2],
+                egui::PointerButton::Primary,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            );
+            let tracks: Vec<usize> = app
+                .clip_selection_resolved()
+                .iter()
+                .map(|(idx, _, _)| *idx)
+                .collect();
+            assert_eq!(tracks.len(), 3, "{tracks:?}");
+            assert!(tracks.contains(&0) && tracks.contains(&2) && tracks.contains(&3));
+            assert!(
+                !tracks.contains(&4),
+                "the automation track is outside the box"
+            );
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn a_plain_click_on_another_clip_reduces_the_selection_to_it() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let spots = placement_centres(&mut app, &ctx);
+            select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+            assert_eq!(app.clip_selection.len(), 2);
+            click(&mut app, &ctx, spots[2]);
+            assert_eq!(app.clip_selection.len(), 1);
+            assert_eq!(app.selected_clip_instance().map(|(idx, _)| idx), Some(3));
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn delete_removes_every_selected_clip_as_one_undo_step() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let spots = placement_centres(&mut app, &ctx);
+            select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+            let before = placement_count(&app);
+            let depth = app.app_undo_stack.len();
+            frame(&mut app, &ctx, key(egui::Key::Delete));
+            assert_eq!(placement_count(&app), before - 2);
+            assert!(app.clip_selection.is_empty());
+            assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+            app.undo();
+            assert_eq!(placement_count(&app), before);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn the_clip_menus_remove_deletes_the_whole_selection_it_is_part_of() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let spots = placement_centres(&mut app, &ctx);
+            select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+            let before = placement_count(&app);
+            let (idx, sel, _) = app.clip_selection_resolved()[0];
+            app.remove_clip_or_selection(idx, sel.kind, sel.instance_id);
+            assert_eq!(placement_count(&app), before - 2);
+            app.undo();
+            assert_eq!(placement_count(&app), before);
+            // A clip outside the selection goes alone.
+            click(&mut app, &ctx, spots[0]);
+            let (idx, sel, _) = app.clip_selection_resolved()[0];
+            let other = app.tracks[3].sample_instances[0].id;
+            app.remove_clip_or_selection(3, ClipKind::Sample, other);
+            assert_eq!(placement_count(&app), before - 1);
+            assert!(app.clip_selection.contains(&sel), "{idx}");
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    /// A Ctrl+click (the selection modifier) on a placement, on an empty selection
+    /// selects it, and never renames.
     #[test]
     fn a_ctrl_click_on_a_placement_selects_it_without_renaming() {
         let (mut app, path) = populated_app();
         let ctx = crate::fonts::context();
         let pos = a_placement_pos(&mut app, &ctx);
-        app.selected_clip_instance = None;
+        app.clip_selection.clear();
         click_with(
             &mut app,
             &ctx,
@@ -6924,7 +7044,7 @@ mod central_panel_smoke_tests {
         let ctx = crate::fonts::context();
         let pos = a_placement_pos(&mut app, &ctx);
         let clip = selected_clip(&app);
-        app.selected_clip_instance = None;
+        app.clip_selection.clear();
         shift_click(&mut app, &ctx, pos);
         assert_eq!(app.clip_rename.target(), Some(&clip));
         let anchor = app.clip_rename_anchor.expect("anchored to the placement");

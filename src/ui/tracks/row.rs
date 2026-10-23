@@ -175,7 +175,8 @@ pub(super) struct RowCtx<'a> {
     pub will_record_midi: &'a std::collections::HashSet<u64>,
     pub dragging: &'a mut Option<DragPayload>,
     pub loaded_clip: &'a mut Option<crate::app_clips::LoadedClip>,
-    pub selected_instance: &'a mut Option<crate::app_clips::SelectedClipInstance>,
+    pub selected_instance:
+        &'a mut crate::selection::IdSelection<crate::app_clips::SelectedClipInstance>,
     pub track_rename: &'a mut InlineRename<u64>,
     pub track_rename_group: &'a mut Vec<u64>,
     pub group_menus: &'a crate::app_grouping::GroupMenus,
@@ -1371,9 +1372,10 @@ fn lane_clicks(
             }
         }
     } else if click.is_single() {
-        // Click one: select and load it onto the cursor (Ctrl/Cmd too: a
-        // placement has no multi-selection; the rename click selects it
-        // and renames, below). Click empty space: select, and stamp the loaded
+        // Click one: select and load it onto the cursor (the selection
+        // modifiers extend or toggle the set; the rename click selects it
+        // and renames, below). A press never changed the selection, so a
+        // drag of a selected clip can carry the set. Click empty space: select, and stamp the loaded
         // clip there if it's this lane's kind -- the one deliberate
         // exception to "a single click never creates content" (a new
         // clip is double-click's job).
@@ -1386,15 +1388,19 @@ fn lane_clicks(
                     clip,
                     copy: track.clip_instance_copy(lane_kind, instance_id),
                 });
-                *row.selected_instance = Some(crate::app_clips::SelectedClipInstance {
-                    track_id: track.id,
-                    kind: lane_kind,
-                    instance_id,
-                });
+                let mods = ui.input(|inp| crate::controls::current().click_mods(&inp.modifiers));
+                row.actions.clip_click = Some((
+                    crate::app_clips::SelectedClipInstance {
+                        track_id: track.id,
+                        kind: lane_kind,
+                        instance_id,
+                    },
+                    mods,
+                ));
                 row.actions.focus_track_idx = Some(i);
             }
             None => {
-                *row.selected_instance = None;
+                row.selected_instance.clear();
                 if let (Some(loaded), Some(beat)) = (row.loaded_clip.clone(), beat) {
                     if loaded.clip.kind() == lane_kind && can_place_here {
                         row.actions.place_loaded_at = Some((i, beat, loaded));
@@ -1933,6 +1939,15 @@ fn draw_lane_contents(
             ),
             None => std::borrow::Cow::Borrowed(&track.automation_instances),
         };
+    let selected_here: Vec<(ClipKind, u64)> = if row.loaded_clip.is_some() {
+        row.selected_instance
+            .iter()
+            .filter(|sel| sel.track_id == track.id)
+            .map(|sel| (sel.kind, sel.instance_id))
+            .collect()
+    } else {
+        Vec::new()
+    };
     draw_lane(
         ui.painter(),
         lane_rect,
@@ -1954,15 +1969,14 @@ fn draw_lane_contents(
         row.visual(track.id).tinted(),
         row.visuals,
         row.pointer_pos,
-        row.selected_instance
-            .filter(|sel| sel.track_id == track.id && row.loaded_clip.is_some())
-            .map(|sel| (sel.kind, sel.instance_id)),
+        &selected_here,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config),
     );
     // Where F2 / Ctrl+R's clip rename popup goes for the selected
     // placement.
     if let Some(sel) = row
         .selected_instance
+        .focus()
         .filter(|sel| sel.track_id == track.id && row.loaded_clip.is_some())
     {
         row.actions.selected_clip_rect =
