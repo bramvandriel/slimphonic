@@ -54,6 +54,9 @@ struct SettingsFile {
     keyboard_root: Option<u8>,
     #[serde(default)]
     keyboard_scale: Option<String>,
+    /// The octave the Z row starts in; missing means 4.
+    #[serde(default)]
+    keyboard_low_octave: Option<u8>,
     /// Per capture device (its source id): how much later than its
     /// reported latency its audio really arrives, in microseconds, so its
     /// takes land on the grid (`take_timing::device_delta`). Default 0;
@@ -699,30 +702,36 @@ pub(crate) fn save_midi_sync(sync: &crate::midi_sync::MidiSyncSettings) -> Resul
     write_settings_file(&file)
 }
 
-/// The remembered computer-keyboard root/scale, if either was ever
-/// saved and both parse cleanly -- a partially-corrupt or pre-upgrade
-/// settings file just falls back to the app's own defaults rather than
-/// erroring.
-pub(crate) fn load_computer_keyboard_root_scale(
-) -> Option<(u8, crate::computer_keyboard::KeyboardScale)> {
+/// The remembered computer-keyboard layout, if a root and scale were ever
+/// saved and both parse cleanly -- a partially-corrupt settings file just
+/// falls back to the app's own defaults rather than erroring. A file
+/// without the octave loads 4.
+pub(crate) fn load_keyboard_layout() -> Option<crate::computer_keyboard::KeyboardLayout> {
     let file = read_settings_or_default();
     let root = file.keyboard_root?;
     let scale = file
         .keyboard_scale
         .as_deref()
         .and_then(keyboard_scale_from_id)?;
-    Some((root, scale))
+    let mut layout = crate::computer_keyboard::KeyboardLayout {
+        root,
+        scale,
+        ..Default::default()
+    };
+    if let Some(octave) = file.keyboard_low_octave {
+        layout.set_low_octave(octave);
+    }
+    Some(layout)
 }
 
-/// Saves the computer-keyboard root/scale, leaving other settings
-/// untouched.
-pub(crate) fn save_computer_keyboard_root_scale(
-    root: u8,
-    scale: crate::computer_keyboard::KeyboardScale,
+/// Saves the computer-keyboard layout, leaving other settings untouched.
+pub(crate) fn save_keyboard_layout(
+    layout: crate::computer_keyboard::KeyboardLayout,
 ) -> Result<(), String> {
     let mut file = read_settings_for_update();
-    file.keyboard_root = Some(root);
-    file.keyboard_scale = Some(keyboard_scale_id(scale).to_string());
+    file.keyboard_root = Some(layout.root);
+    file.keyboard_scale = Some(keyboard_scale_id(layout.scale).to_string());
+    file.keyboard_low_octave = Some(layout.low_octave);
     write_settings_file(&file)
 }
 
@@ -922,17 +931,37 @@ mod tests {
     #[test]
     fn missing_computer_keyboard_settings_loads_as_none() {
         with_temp_config_home(|| {
-            assert_eq!(load_computer_keyboard_root_scale(), None);
+            assert_eq!(load_keyboard_layout(), None);
         });
     }
 
     #[test]
-    fn computer_keyboard_root_scale_round_trips_for_every_scale() {
+    fn computer_keyboard_layout_round_trips_for_every_scale() {
         with_temp_config_home(|| {
             for scale in crate::computer_keyboard::KeyboardScale::ALL {
-                save_computer_keyboard_root_scale(3, scale).expect("save should succeed");
-                assert_eq!(load_computer_keyboard_root_scale(), Some((3, scale)));
+                let layout = crate::computer_keyboard::KeyboardLayout {
+                    root: 3,
+                    scale,
+                    low_octave: 2,
+                };
+                save_keyboard_layout(layout).expect("save should succeed");
+                assert_eq!(load_keyboard_layout(), Some(layout));
             }
+        });
+    }
+
+    #[test]
+    fn a_keyboard_settings_file_without_an_octave_loads_octave_4() {
+        with_temp_config_home(|| {
+            let dir = settings_dir().unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("settings.json"),
+                r#"{"keyboard_root": 5, "keyboard_scale": "major"}"#,
+            )
+            .unwrap();
+            let layout = load_keyboard_layout().expect("root and scale are present");
+            assert_eq!((layout.root, layout.low_octave), (5, 4));
         });
     }
 

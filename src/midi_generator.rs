@@ -95,17 +95,19 @@ pub(crate) struct GeneratorInit {
 impl GeneratorInit {
     /// From the selector's values: its root is a pitch class, and the note the `Z` key
     /// plays (the scale's root) is the MIDI root.
-    pub(crate) fn from_keyboard(
-        pitch_class: u8,
-        scale: crate::computer_keyboard::KeyboardScale,
-    ) -> Self {
-        let root = crate::computer_keyboard::note_for_physical_key(
-            eframe::egui::Key::Z,
-            pitch_class,
-            scale,
-        )
-        .unwrap_or(60);
-        Self { root, scale }
+    pub(crate) fn from_keyboard(layout: crate::computer_keyboard::KeyboardLayout) -> Self {
+        // The generator's root is a pitch class: it stays in octave 4 whatever
+        // octave the keyboard's Z row starts in.
+        let octave_4 = crate::computer_keyboard::KeyboardLayout {
+            low_octave: 4,
+            ..layout
+        };
+        let root = crate::computer_keyboard::note_for_physical_key(eframe::egui::Key::Z, octave_4)
+            .unwrap_or(60);
+        Self {
+            root,
+            scale: layout.scale,
+        }
     }
 }
 
@@ -236,7 +238,11 @@ mod tests {
     #[test]
     fn the_keyboard_selector_gives_the_note_the_z_key_plays() {
         use crate::computer_keyboard::KeyboardScale;
-        let init = GeneratorInit::from_keyboard(2, KeyboardScale::NaturalMinor);
+        let init = GeneratorInit::from_keyboard(crate::computer_keyboard::KeyboardLayout {
+            root: 2,
+            scale: KeyboardScale::NaturalMinor,
+            low_octave: 2,
+        });
         assert_eq!(init.root, 62);
         assert_eq!(init.scale, KeyboardScale::NaturalMinor);
         let g = GeneratorKind::Schrittmacher.init_for(init);

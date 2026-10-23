@@ -411,7 +411,10 @@ impl MidiManager {
     /// `(index, short label, "C5 ↓")`. Note names are the first
     /// instrument live input reaches (the focus track's MIDI destination,
     /// `SlimphonicApp::live_input_targets`), if it has them.
-    pub fn device_activity(&self) -> Vec<(u16, String, String)> {
+    pub fn device_activity(
+        &self,
+        key: Option<crate::midi_clip::NoteKey>,
+    ) -> Vec<(u16, String, String)> {
         let events = self.last_events.lock_ignore_poison().clone();
         let overrides = self
             .targets
@@ -426,7 +429,7 @@ impl MidiManager {
             .map(|(index, note, is_on)| {
                 let label = crate::midi_clip::note_name_override(note, &overrides)
                     .map(str::to_string)
-                    .unwrap_or_else(|| crate::midi_clip::note_name(note));
+                    .unwrap_or_else(|| crate::midi_clip::note_name_in_key(note, key));
                 let text = format!("{label} {}", if is_on { "↓" } else { "↑" });
                 let device = self
                     .devices
@@ -439,8 +442,8 @@ impl MidiManager {
     }
 
     /// The most recent device's readout ("Port-0 C5 ↓").
-    pub fn last_event_text(&self) -> Option<String> {
-        self.device_activity()
+    pub fn last_event_text(&self, key: Option<crate::midi_clip::NoteKey>) -> Option<String> {
+        self.device_activity(key)
             .into_iter()
             .next()
             .map(|(_, device, text)| format!("{device} {text}").trim_start().to_string())
@@ -1006,9 +1009,9 @@ mod tests {
         let manager = MidiManager::new(egui::Context::default());
         let track = TrackHandle::new(1);
         manager.set_active_tracks(vec![track]);
-        assert_eq!(manager.last_event_text(), None);
+        assert_eq!(manager.last_event_text(None), None);
         manager.receive_from_for_test(2, &[0x90, 60, 100]);
-        let text = manager.last_event_text().unwrap();
+        let text = manager.last_event_text(None).unwrap();
         assert!(text.ends_with("↓"), "{text}");
     }
 }

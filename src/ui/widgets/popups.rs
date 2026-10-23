@@ -245,10 +245,9 @@ fn scale_keyboard_icon(
 /// comment).
 pub(crate) fn scale_keyboard_picker_button(
     ui: &mut egui::Ui,
-    root: &mut u8,
-    scale: &mut crate::computer_keyboard::KeyboardScale,
+    layout: &mut crate::computer_keyboard::KeyboardLayout,
 ) -> egui::Response {
-    let response = scale_keyboard_icon(ui, *root, *scale);
+    let response = scale_keyboard_icon(ui, layout.root, layout.scale);
     let response =
         response.on_hover_text("Computer keyboard root note and scale -- click to change");
     let open_id = response.id.with("scale_keyboard_popup_open");
@@ -266,8 +265,24 @@ pub(crate) fn scale_keyboard_picker_button(
             ui.label("Root note");
             ui.horizontal_wrapped(|ui| {
                 for (i, name) in NOTE_NAMES.iter().enumerate() {
-                    if ui.selectable_label(*root == i as u8, *name).clicked() {
-                        *root = i as u8;
+                    if ui.selectable_label(layout.root == i as u8, *name).clicked() {
+                        layout.root = i as u8;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.separator();
+            ui.label("Octave");
+            ui.horizontal(|ui| {
+                for octave in crate::computer_keyboard::KeyboardLayout::MIN_OCTAVE
+                    ..=crate::computer_keyboard::KeyboardLayout::MAX_OCTAVE
+                {
+                    if ui
+                        .selectable_label(layout.low_octave == octave, octave.to_string())
+                        .on_hover_text("The Z row starts at this octave (C4 = MIDI 60)")
+                        .clicked()
+                    {
+                        layout.set_low_octave(octave);
                     }
                 }
             });
@@ -282,10 +297,10 @@ pub(crate) fn scale_keyboard_picker_button(
                         .enumerate()
                     {
                         if ui
-                            .selectable_label(*scale == candidate, candidate.name())
+                            .selectable_label(layout.scale == candidate, candidate.name())
                             .clicked()
                         {
-                            *scale = candidate;
+                            layout.scale = candidate;
                         }
                         if i % 2 == 1 {
                             ui.end_row();
@@ -546,5 +561,67 @@ mod dialog_popup_tests {
         );
         frame(vec![press(false)], &mut open);
         assert!(open);
+    }
+}
+
+#[cfg(test)]
+mod scale_keyboard_picker_tests {
+    use super::*;
+    use crate::computer_keyboard::KeyboardLayout;
+    use crate::ui::panel_probe::find_text;
+
+    fn click(pos: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        vec![
+            vec![egui::Event::PointerMoved(pos)],
+            vec![button(true)],
+            vec![button(false)],
+        ]
+    }
+
+    #[test]
+    fn the_picker_lists_octave_between_root_note_and_scale_and_a_click_sets_it() {
+        let ctx = crate::fonts::context();
+        let mut layout = KeyboardLayout::default();
+        let frame = |events: Vec<egui::Event>, layout: &mut KeyboardLayout| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500.0, 500.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut icon = egui::Rect::NOTHING;
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    icon = scale_keyboard_picker_button(ui, layout).rect;
+                });
+            });
+            (out, icon)
+        };
+        let (_, icon) = frame(vec![], &mut layout);
+        for events in click(icon.center()) {
+            let _ = frame(events, &mut layout);
+        }
+        let _ = frame(vec![], &mut layout);
+        let (out, _) = frame(vec![], &mut layout);
+        let y = |text: &str| {
+            find_text(&out.shapes, text)
+                .unwrap_or_else(|| panic!("{text}"))
+                .top()
+        };
+        assert!(y("Root note") < y("Octave") && y("Octave") < y("Scale"));
+        let two = find_text(&out.shapes, "2").expect("an octave 2 label");
+        for events in click(two.center()) {
+            let _ = frame(events, &mut layout);
+        }
+        assert_eq!(layout.low_octave, 2);
+        assert_eq!(layout.root, 0, "only the octave changed");
     }
 }

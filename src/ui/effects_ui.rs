@@ -1283,19 +1283,19 @@ fn keyboard_pill(
 
 /// Plays a frame's grabbed letters and digits (`RoutedKeys::notes`) where the
 /// computer keyboard goes (`held_table` routes them as device 1), through its
-/// mapping (`keyboard`: root and scale). They are raw X11 events from the plugin GUI's own connection,
+/// mapping (`keyboard`: root, scale and octave). They are raw X11 events from the plugin GUI's own connection,
 /// where auto-repeat arrives as release+press pairs (`HeldKeys` absorbs them).
 fn play_grabbed_keys(
     ctx: &egui::Context,
     held: &mut crate::computer_keyboard::HeldKeys,
     notes: &[(egui::Key, bool)],
-    keyboard: (u8, crate::computer_keyboard::KeyboardScale),
+    keyboard: crate::computer_keyboard::KeyboardLayout,
     held_table: &crate::midi::KeyboardNotes,
 ) {
     let now = ctx.input(|i| i.time);
     for &(key, pressed) in notes {
         if pressed {
-            let note = crate::computer_keyboard::note_for_physical_key(key, keyboard.0, keyboard.1);
+            let note = crate::computer_keyboard::note_for_physical_key(key, keyboard);
             if let Some(note) = held.press(key, note) {
                 held_table.note_on(note, 100);
             }
@@ -4014,7 +4014,7 @@ impl SlimphonicApp {
                 ctx,
                 &mut self.effect_wrapper_held_notes,
                 notes,
-                (self.keyboard_root, self.keyboard_scale),
+                self.keyboard,
                 self.midi.keyboard(),
             );
         }
@@ -4060,8 +4060,7 @@ impl SlimphonicApp {
         let meter = self.time_sig();
         // For the wrapper's alphanumeric-keys-to-DAW passthrough.
         let keyboard_as_midi_enabled = self.keyboard_as_midi_enabled;
-        let keyboard_root = self.keyboard_root;
-        let keyboard_scale = self.keyboard_scale;
+        let keyboard_layout = self.keyboard;
         // `inner_rect`, not `outer_rect`, for the drag-position math below:
         // `outer_rect` includes the window manager's decorations (egui's
         // doc on `ViewportInfo::outer_rect`), while `hover_pos()` and every
@@ -4122,8 +4121,7 @@ impl SlimphonicApp {
             tempo_bpm,
             meter,
             keyboard_as_midi_enabled,
-            keyboard_root,
-            keyboard_scale,
+            keyboard_layout,
             main_window_focused: self.main_window_focused,
             browser_drag_active,
             dragging_wav_path,
@@ -4199,8 +4197,7 @@ struct InstrumentWindowFrame<'a> {
     tempo_bpm: f32,
     meter: crate::time_signature::TimeSignature,
     keyboard_as_midi_enabled: bool,
-    keyboard_root: u8,
-    keyboard_scale: crate::computer_keyboard::KeyboardScale,
+    keyboard_layout: crate::computer_keyboard::KeyboardLayout,
     main_window_focused: bool,
     /// A sample drag from the Browser is in flight, and its file.
     browser_drag_active: bool,
@@ -4253,8 +4250,7 @@ fn draw_instrument_window(
         tempo_bpm,
         meter,
         keyboard_as_midi_enabled,
-        keyboard_root,
-        keyboard_scale,
+        keyboard_layout,
         main_window_focused,
         browser_drag_active,
         ref dragging_wav_path,
@@ -4738,7 +4734,7 @@ fn draw_instrument_window(
                         ctx,
                         wrapper_keyboard_held_notes,
                         &routed.notes,
-                        (keyboard_root, keyboard_scale),
+                        keyboard_layout,
                         keyboard,
                     );
                 } else if !wrapper_keyboard_held_notes.is_empty() {
@@ -8098,12 +8094,8 @@ mod gui_scale_tests {
         let organ = app.add_empty_instrument_track();
         app.selection = crate::Selection::single(app.tracks[piano].id);
         app.midi.set_routes(app.live_routes());
-        let note = crate::computer_keyboard::note_for_physical_key(
-            egui::Key::Z,
-            app.keyboard_root,
-            app.keyboard_scale,
-        )
-        .unwrap();
+        let note =
+            crate::computer_keyboard::note_for_physical_key(egui::Key::Z, app.keyboard).unwrap();
 
         effect_keys(&mut app, 1.0, true, &[(egui::Key::Z, true)]);
         assert_eq!(

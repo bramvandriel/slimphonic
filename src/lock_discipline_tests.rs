@@ -217,7 +217,7 @@ fn gui_paths_complete_and_do_their_work_while_every_render_lock_is_held() {
             let mut names = Vec::new();
             s("note names", &mut || {
                 app.midi.set_active_tracks(vec![drums.clone()]);
-                let _ = app.midi.last_event_text();
+                let _ = app.midi.last_event_text(None);
                 names = drums.note_names_cached();
             });
             assert!(!names.is_empty(), "the Drum Kit's pad names are returned");

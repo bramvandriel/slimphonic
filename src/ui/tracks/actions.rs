@@ -920,8 +920,8 @@ pub(super) mod drop_below_tracks_tests {
         let kind = crate::midi_generator::GeneratorKind::Schrittmacher;
         let mut app = app();
         // D with the Minor (Aeolian) scale: the Z key plays D4, the bottom row's note.
-        app.keyboard_root = 2;
-        app.keyboard_scale = crate::computer_keyboard::KeyboardScale::NaturalMinor;
+        app.keyboard.root = 2;
+        app.keyboard.scale = crate::computer_keyboard::KeyboardScale::NaturalMinor;
         let idx = app.add_empty_instrument_track();
         let undo_depth = app.app_undo_stack.len();
         app.drop_on_track(idx, DragPayload::NewGenerator(kind), 6.1, true);

@@ -604,7 +604,7 @@ impl SlimphonicApp {
     /// What a new generator is tuned to: the root and scale the top bar's keyboard
     /// selector shows now.
     pub(crate) fn generator_init(&self) -> GeneratorInit {
-        GeneratorInit::from_keyboard(self.keyboard_root, self.keyboard_scale)
+        GeneratorInit::from_keyboard(self.keyboard)
     }
 
     /// A new library generator clip of `kind` with its Init parameters for `init`,

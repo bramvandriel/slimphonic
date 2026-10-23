@@ -523,9 +523,96 @@ pub(crate) const NOTE_NAMES: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
 
+/// The key a note is spelt in: the computer keyboard's root (pitch class) and scale.
+pub(crate) type NoteKey = (u8, crate::computer_keyboard::KeyboardScale);
+
+/// Sharps only, whatever the key (the readouts spell by the key now).
+#[cfg(test)]
 pub(crate) fn note_name(note: u8) -> String {
-    let octave = (note as i32 / 12) - 1;
-    format!("{}{octave}", NOTE_NAMES[note as usize % 12])
+    note_name_in_key(note, None)
+}
+
+const LETTERS: [char; 7] = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+const LETTER_PITCH: [i32; 7] = [0, 2, 4, 5, 7, 9, 11];
+
+/// The heptatonic scale whose spelling a scale takes: itself, its parent
+/// major/minor for the pentatonic and blues scales, none for whole tone.
+fn spelling_intervals(scale: crate::computer_keyboard::KeyboardScale) -> Option<&'static [i32]> {
+    use crate::computer_keyboard::KeyboardScale as S;
+    match scale {
+        S::MajorPentatonic | S::MajorBlues => Some(S::Major.intervals()),
+        S::MinorPentatonic => Some(S::NaturalMinor.intervals()),
+        S::WholeTone => None,
+        s => Some(s.intervals()),
+    }
+}
+
+/// Per pitch class: (letter index, accidental), `None` outside the key.
+type Spelling = [Option<(usize, i32)>; 12];
+
+/// Each pitch class's (letter index, accidental) in `key`, or `None` for a
+/// class outside the key. Degrees sit on consecutive letters from the root's
+/// letter; the root is spelt sharp or flat by whichever gives fewer
+/// accidentals (a tie takes sharps). `None` when the scale has no spelling or
+/// either root spelling would need a double accidental.
+fn key_spelling(key: NoteKey) -> Option<Spelling> {
+    let (root, scale) = key;
+    let intervals = spelling_intervals(scale)?;
+    let root = root as i32 % 12;
+    let natural = LETTER_PITCH.iter().position(|&p| p == root);
+    // Candidate root letters: a natural root has one; a black key can be
+    // the sharp of the letter below or the flat of the letter above.
+    let candidates: Vec<usize> = match natural {
+        Some(l) => vec![l],
+        None => {
+            let below = LETTER_PITCH.iter().position(|&p| p == root - 1)?;
+            vec![below, (below + 1) % 7]
+        }
+    };
+    let mut best: Option<(i32, Spelling)> = None;
+    for root_letter in candidates {
+        let mut table = [None; 12];
+        let mut cost = 0;
+        let mut valid = true;
+        for (degree, interval) in intervals.iter().enumerate() {
+            let letter = (root_letter + degree) % 7;
+            let pc = (root + interval).rem_euclid(12);
+            let mut acc = (pc - LETTER_PITCH[letter]).rem_euclid(12);
+            if acc > 6 {
+                acc -= 12;
+            }
+            if acc.abs() > 1 {
+                valid = false;
+                break;
+            }
+            cost += acc.abs();
+            table[pc as usize] = Some((letter, acc));
+        }
+        // Candidates run sharp first, so a strict `<` keeps sharps on a tie.
+        if valid && best.as_ref().is_none_or(|(c, _)| cost < *c) {
+            best = Some((cost, table));
+        }
+    }
+    best.map(|(_, table)| table)
+}
+
+/// `note`'s name, spelt for `key` (flats in a flat key) or in sharps for
+/// `None`, a note outside the key, and a scale with no key signature.
+pub(crate) fn note_name_in_key(note: u8, key: Option<NoteKey>) -> String {
+    let pc = note as usize % 12;
+    let spelled = key.and_then(key_spelling).and_then(|table| table[pc]);
+    let Some((letter, acc)) = spelled else {
+        let octave = (note as i32 / 12) - 1;
+        return format!("{}{octave}", NOTE_NAMES[pc]);
+    };
+    // The octave belongs to the letter (Cb4 is MIDI 59).
+    let octave = (note as i32 - acc).div_euclid(12) - 1;
+    let accidental = match acc {
+        1 => "#",
+        -1 => "b",
+        _ => "",
+    };
+    format!("{}{accidental}{octave}", LETTERS[letter])
 }
 
 /// The inverse of `note_name`: "D#3", "C-1", "G9". Case-insensitive, flats
@@ -577,6 +664,66 @@ pub(crate) fn note_name_override(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn name_in(root: u8, scale: crate::computer_keyboard::KeyboardScale, pc: i32) -> String {
+        let name = note_name_in_key(60 + pc as u8, Some((root, scale)));
+        name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-')
+            .to_string()
+    }
+
+    #[test]
+    fn note_names_are_spelt_by_the_key() {
+        use crate::computer_keyboard::KeyboardScale as S;
+        assert_eq!(name_in(2, S::Major, 1), "C#");
+        assert_eq!(name_in(1, S::Major, 1), "Db");
+        assert_eq!(name_in(5, S::Major, 10), "Bb");
+        assert_eq!(name_in(9, S::NaturalMinor, 8), "G#");
+        assert_eq!(name_in(4, S::Major, 3), "D#");
+        assert_eq!(name_in(0, S::Major, 1), "C#");
+        assert_eq!(name_in(1, S::Major, 0), "C");
+    }
+
+    #[test]
+    fn a_tie_between_sharp_and_flat_roots_takes_sharps() {
+        use crate::computer_keyboard::KeyboardScale as S;
+        assert_eq!(name_in(6, S::Major, 6), "F#");
+        assert_eq!(name_in(6, S::Major, 5), "E#");
+        assert_eq!(name_in(1, S::NaturalMinor, 1), "C#");
+    }
+
+    #[test]
+    fn whole_tone_and_pentatonic_scales_spell_like_their_key() {
+        use crate::computer_keyboard::KeyboardScale as S;
+        assert_eq!(name_in(1, S::WholeTone, 1), "C#");
+        assert_eq!(name_in(1, S::WholeTone, 3), "D#");
+        assert_eq!(name_in(1, S::MajorPentatonic, 1), "Db");
+        assert_eq!(name_in(5, S::MinorPentatonic, 10), "Bb");
+        assert_eq!(name_in(5, S::MajorBlues, 10), "Bb");
+    }
+
+    #[test]
+    fn note_name_stays_in_sharps_and_the_octave_follows_the_letter() {
+        use crate::computer_keyboard::KeyboardScale as S;
+        assert_eq!(note_name(61), "C#4");
+        assert_eq!(note_name_in_key(61, Some((1, S::Major))), "Db4");
+        assert_eq!(note_name_in_key(60, Some((1, S::HarmonicMinor))), "B#3");
+    }
+
+    #[test]
+    fn parse_note_name_reads_every_spelling_of_db_major_and_a_minor() {
+        use crate::computer_keyboard::KeyboardScale as S;
+        for key in [
+            (1, S::Major),
+            (9, S::NaturalMinor),
+            (6, S::Major),
+            (3, S::HarmonicMinor),
+        ] {
+            for n in 0..=127u8 {
+                let name = note_name_in_key(n, Some(key));
+                assert_eq!(parse_note_name(&name), Some(n), "{name} in {key:?}");
+            }
+        }
+    }
 
     #[test]
     fn parse_note_name_round_trips_note_name_for_every_note() {

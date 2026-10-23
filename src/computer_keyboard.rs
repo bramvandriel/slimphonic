@@ -134,11 +134,45 @@ const ROW_HIGH: [Key; 10] = [
     Key::P,
 ];
 
-/// The MIDI note a physical key currently means, given `root` (pitch
-/// class, 0=C..11=B) and `scale`, or `None` if the key isn't part of
-/// the three mapped rows or the resulting note would fall outside
-/// 0..=127.
-pub fn note_for_physical_key(key: Key, root: u8, scale: KeyboardScale) -> Option<u8> {
+/// What the keyboard rows play: the root (pitch class, 0=C..11=B), the
+/// scale, and the octave the `Z` row starts in (C4 = MIDI 60).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct KeyboardLayout {
+    pub root: u8,
+    pub scale: KeyboardScale,
+    pub low_octave: u8,
+}
+
+impl KeyboardLayout {
+    pub const MIN_OCTAVE: u8 = 1;
+    pub const MAX_OCTAVE: u8 = 5;
+    pub const DEFAULT_OCTAVE: u8 = 4;
+
+    /// Keeps the octave inside the range the picker offers.
+    pub fn set_low_octave(&mut self, octave: u8) {
+        self.low_octave = octave.clamp(Self::MIN_OCTAVE, Self::MAX_OCTAVE);
+    }
+}
+
+impl Default for KeyboardLayout {
+    fn default() -> Self {
+        Self {
+            root: 0,
+            scale: KeyboardScale::Major,
+            low_octave: KeyboardLayout::DEFAULT_OCTAVE,
+        }
+    }
+}
+
+/// The MIDI note a physical key currently means under `layout`, or `None`
+/// if the key isn't part of the three mapped rows or the resulting note
+/// would fall outside 0..=127.
+pub fn note_for_physical_key(key: Key, layout: KeyboardLayout) -> Option<u8> {
+    let KeyboardLayout {
+        root,
+        scale,
+        low_octave,
+    } = layout;
     let (row_index, col) = ROW_LOW
         .iter()
         .position(|k| *k == key)
@@ -149,7 +183,7 @@ pub fn note_for_physical_key(key: Key, root: u8, scale: KeyboardScale) -> Option
     let degree = col as i32;
     let octave_offset = (degree / intervals.len() as i32) * 12;
     let semitone = intervals[degree as usize % intervals.len()] + octave_offset;
-    let note = 60 + root as i32 + semitone + row_index * 12; // base octave: C4=60
+    let note = (low_octave as i32 + 1) * 12 + root as i32 + semitone + row_index * 12;
     (0..=127).contains(&note).then_some(note as u8)
 }
 
@@ -322,23 +356,59 @@ mod held_keys_tests {
 mod tests {
     use super::*;
 
+    fn note(key: Key, root: u8, scale: KeyboardScale) -> Option<u8> {
+        note_for_physical_key(
+            key,
+            KeyboardLayout {
+                root,
+                scale,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn z_at_octave_2_with_root_d_is_note_38_and_every_row_is_an_octave_up() {
+        let layout = KeyboardLayout {
+            root: 2,
+            scale: KeyboardScale::Major,
+            low_octave: 2,
+        };
+        assert_eq!(note_for_physical_key(Key::Z, layout), Some(38));
+        assert_eq!(note_for_physical_key(Key::A, layout), Some(50));
+        assert_eq!(note_for_physical_key(Key::Q, layout), Some(62));
+    }
+
+    #[test]
+    fn the_default_octave_is_4_and_keeps_c4_on_the_z_key() {
+        assert_eq!(
+            note_for_physical_key(Key::Z, KeyboardLayout::default()),
+            Some(60)
+        );
+    }
+
+    #[test]
+    fn the_octave_setter_clamps_to_1_through_5_and_high_notes_stay_none() {
+        let mut layout = KeyboardLayout::default();
+        layout.set_low_octave(9);
+        assert_eq!(layout.low_octave, 5);
+        layout.set_low_octave(0);
+        assert_eq!(layout.low_octave, 1);
+        layout.set_low_octave(5);
+        layout.root = 11;
+        layout.scale = KeyboardScale::MajorPentatonic;
+        // Octave 5 puts the top row's last key at MIDI 128.
+        assert_eq!(note_for_physical_key(Key::P, layout), None);
+    }
+
     #[test]
     fn leftmost_key_of_every_row_is_always_the_root() {
         for root in 0..12u8 {
             for scale in KeyboardScale::ALL {
                 let expected = 60 + root as i32;
-                assert_eq!(
-                    note_for_physical_key(Key::Z, root, scale),
-                    Some(expected as u8)
-                );
-                assert_eq!(
-                    note_for_physical_key(Key::A, root, scale),
-                    Some((expected + 12) as u8)
-                );
-                assert_eq!(
-                    note_for_physical_key(Key::Q, root, scale),
-                    Some((expected + 24) as u8)
-                );
+                assert_eq!(note(Key::Z, root, scale), Some(expected as u8));
+                assert_eq!(note(Key::A, root, scale), Some((expected + 12) as u8));
+                assert_eq!(note(Key::Q, root, scale), Some((expected + 24) as u8));
             }
         }
     }
@@ -347,7 +417,7 @@ mod tests {
     fn c_major_bottom_row_plays_c_d_e_f_g_a_b() {
         let notes: Vec<u8> = ROW_LOW
             .iter()
-            .map(|k| note_for_physical_key(*k, 0, KeyboardScale::Major).unwrap())
+            .map(|k| note(*k, 0, KeyboardScale::Major).unwrap())
             .collect();
         assert_eq!(notes, vec![60, 62, 64, 65, 67, 69, 71]);
     }
@@ -358,8 +428,8 @@ mod tests {
         // key index 5 must be scale degree 0 one octave up from key 0.
         let root = 0;
         let scale = KeyboardScale::MinorPentatonic;
-        let first = note_for_physical_key(ROW_MID[0], root, scale).unwrap();
-        let sixth = note_for_physical_key(ROW_MID[5], root, scale).unwrap();
+        let first = note(ROW_MID[0], root, scale).unwrap();
+        let sixth = note(ROW_MID[5], root, scale).unwrap();
         assert_eq!(sixth, first + 12);
     }
 
@@ -369,26 +439,17 @@ mod tests {
         // independent of which scale is picked -- so any scale proves
         // this; Major is as good as any.
         for key in ROW_LOW.iter().chain(ROW_MID.iter()).chain(ROW_HIGH.iter()) {
-            let c = note_for_physical_key(*key, 0, KeyboardScale::Major).unwrap();
-            let d = note_for_physical_key(*key, 2, KeyboardScale::Major).unwrap();
+            let c = note(*key, 0, KeyboardScale::Major).unwrap();
+            let d = note(*key, 2, KeyboardScale::Major).unwrap();
             assert_eq!(d, c + 2);
         }
     }
 
     #[test]
     fn keys_outside_the_three_rows_map_to_nothing() {
-        assert_eq!(
-            note_for_physical_key(Key::Num1, 0, KeyboardScale::Major),
-            None
-        );
-        assert_eq!(
-            note_for_physical_key(Key::Space, 0, KeyboardScale::Major),
-            None
-        );
-        assert_eq!(
-            note_for_physical_key(Key::Comma, 0, KeyboardScale::Major),
-            None
-        );
+        assert_eq!(note(Key::Num1, 0, KeyboardScale::Major), None);
+        assert_eq!(note(Key::Space, 0, KeyboardScale::Major), None);
+        assert_eq!(note(Key::Comma, 0, KeyboardScale::Major), None);
     }
 
     #[test]
@@ -406,6 +467,6 @@ mod tests {
         // whose top degree is 11: 60 + 11 + 11 + 24 = 106, still in
         // range -- but pushing further with wrap-around octaves must
         // clamp to None rather than wrapping/overflowing.
-        assert!(note_for_physical_key(Key::P, 11, KeyboardScale::Major).is_some());
+        assert!(note(Key::P, 11, KeyboardScale::Major).is_some());
     }
 }

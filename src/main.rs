@@ -1054,8 +1054,7 @@ struct SlimphonicApp {
     /// off") -- never persisted, so this is the value every session
     /// actually starts at, not just the first one.
     keyboard_as_midi_enabled: bool,
-    keyboard_root: u8,
-    keyboard_scale: computer_keyboard::KeyboardScale,
+    keyboard: computer_keyboard::KeyboardLayout,
     /// The keys sounding a note (`computer_keyboard::HeldKeys`). Never
     /// persisted.
     keyboard_held_notes: computer_keyboard::HeldKeys,
@@ -1421,7 +1420,7 @@ impl SlimphonicApp {
         audio: Option<audio::AudioEngine>,
         audio_error: Option<String>,
     ) -> Self {
-        let preferred_keyboard_root_scale = settings::load_computer_keyboard_root_scale();
+        let preferred_keyboard_layout = settings::load_keyboard_layout();
         // The control scheme is read everywhere through `controls::current()`;
         // installed once here, then by the Controls dialog on each change.
         controls::set_current(settings::load_controls());
@@ -1462,13 +1461,7 @@ impl SlimphonicApp {
             grid_division: 2,
             snap_enabled: true,
             keyboard_as_midi_enabled: true,
-            keyboard_root: preferred_keyboard_root_scale
-                .as_ref()
-                .map(|(root, _)| *root)
-                .unwrap_or(0),
-            keyboard_scale: preferred_keyboard_root_scale
-                .map(|(_, scale)| scale)
-                .unwrap_or(computer_keyboard::KeyboardScale::Major),
+            keyboard: preferred_keyboard_layout.unwrap_or_default(),
             keyboard_held_notes: Default::default(),
             effect_wrapper_held_notes: Default::default(),
             effect_wrapper_note_targets: Vec::new(),
@@ -1694,11 +1687,7 @@ impl SlimphonicApp {
                     // toggle, ...), not notes.
                     let chord = modifiers.command || modifiers.alt;
                     if *pressed && !*repeat && !chord {
-                        let note = computer_keyboard::note_for_physical_key(
-                            *key,
-                            self.keyboard_root,
-                            self.keyboard_scale,
-                        );
+                        let note = computer_keyboard::note_for_physical_key(*key, self.keyboard);
                         if let Some(note) = self.keyboard_held_notes.press(*key, note) {
                             self.midi.keyboard().note_on(note, 100);
                         }

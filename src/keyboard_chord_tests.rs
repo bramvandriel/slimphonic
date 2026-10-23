@@ -67,14 +67,7 @@ fn key(key: Key, pressed: bool, repeat: bool) -> egui::Event {
 
 fn notes(rig: &Rig, keys: &[Key]) -> Vec<u8> {
     keys.iter()
-        .map(|k| {
-            computer_keyboard::note_for_physical_key(
-                *k,
-                rig.app.keyboard_root,
-                rig.app.keyboard_scale,
-            )
-            .unwrap()
-        })
+        .map(|k| computer_keyboard::note_for_physical_key(*k, rig.app.keyboard).unwrap())
         .collect()
 }
 

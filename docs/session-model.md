@@ -57,7 +57,7 @@ Paths are relative to `src/`.
 | `automation.rs` | Automation data model and evaluation: library clips, instances and the audio thread's placed shapes. |
 | `automation_override.rs` | The automation-override epoch: a user-touched parameter is left alone for the rest of a pass; also in `docs/plugin-hosting.md`. |
 | `clip_placement.rs` | The one shape every placed clip shares: `Placement`, the `PlacedClip` trait, snapping and length rules. |
-| `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup and held-key tracking. |
+| `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup (`KeyboardLayout`: root, scale and the octave the Z row starts in, default 4, set in the picker and saved in settings) and held-key tracking. |
 | `controls.rs` | The control scheme (see "Controls"): five choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
 | `edit_history.rs` | A per-editor undo/redo over whole-state snapshots, shared by the piano roll and the automation editor. |
 | `load_safety.rs` | Loading untrusted content: `LoadWarnings` (primary) and `load_guarded` (`catch_unwind` backstop). |

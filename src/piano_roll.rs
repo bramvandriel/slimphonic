@@ -6,8 +6,8 @@ use std::collections::HashSet;
 mod edit_ops;
 
 use crate::midi_clip::{
-    note_name, note_name_override, MidiAutomationLane, MidiAutomationTarget, MidiClip, MidiNote,
-    UndoSnapshot,
+    note_name_in_key, note_name_override, MidiAutomationLane, MidiAutomationTarget, MidiClip,
+    MidiNote, UndoSnapshot,
 };
 use edit_ops::*;
 
@@ -820,6 +820,8 @@ struct NoteGridCtx<'a> {
     ghost_clips: &'a [GhostClip],
     playhead_beat: Option<f32>,
     note_name_overrides: &'a [crate::clap_host::ClapNoteNameEntry],
+    /// The key the key column spells its names in.
+    note_key: Option<crate::midi_clip::NoteKey>,
     is_note_active: &'a dyn Fn(u8) -> bool,
     preview_note_on: &'a mut dyn FnMut(u8, u8),
     preview_note_off: &'a mut dyn FnMut(u8),
@@ -853,6 +855,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         ghost_clips,
         playhead_beat,
         note_name_overrides,
+        note_key,
         is_note_active,
         mut preview_note_on,
         mut preview_note_off,
@@ -953,7 +956,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 egui::Align2::LEFT_TOP,
                 override_name
                     .map(str::to_string)
-                    .unwrap_or_else(|| note_name(note)),
+                    .unwrap_or_else(|| note_name_in_key(note, note_key)),
                 egui::FontId::proportional(9.0),
                 label_color,
             );
@@ -2184,6 +2187,7 @@ pub fn draw_panel(
     playhead_beat: Option<f32>,
     automation_library: &[crate::automation::AutomationLibraryClip],
     note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
+    note_key: Option<crate::midi_clip::NoteKey>,
     // The same persistent Snap toggle as the main timeline, by mutable
     // reference so the toolbar button flips the shared state.
     snap_enabled: &mut bool,
@@ -2403,6 +2407,7 @@ pub fn draw_panel(
                     ghost_clips,
                     playhead_beat,
                     note_name_overrides,
+                    note_key,
                     is_note_active: &is_note_active,
                     preview_note_on: &mut preview_note_on,
                     preview_note_off: &mut preview_note_off,
@@ -2669,6 +2674,7 @@ mod tests {
                         None,
                         &[],
                         &[],
+                        None,
                         &mut snap_enabled,
                         |_note: u8| false,
                         |_pitch: u8, _vel: u8| {},
@@ -2720,6 +2726,7 @@ mod tests {
                             Some(1.5),
                             &[],
                             &[],
+                            None,
                             &mut snap_enabled,
                             |_note: u8| false,
                             |_pitch: u8, _vel: u8| {},
@@ -2797,6 +2804,7 @@ mod tests {
                     None,
                     &[],
                     &[],
+                    None,
                     snap_enabled,
                     |_note: u8| false,
                     |_pitch: u8, _vel: u8| {},
@@ -2903,6 +2911,7 @@ mod pointer_and_key_tests {
                         None,
                         &[],
                         &[],
+                        None,
                         snap_enabled,
                         |_note: u8| false,
                         |pitch: u8, _vel: u8| ons.borrow_mut().push(pitch),
@@ -2912,6 +2921,58 @@ mod pointer_and_key_tests {
             });
             result
         }
+    }
+
+    #[test]
+    fn the_key_column_labels_its_c_rows_by_the_key() {
+        use crate::computer_keyboard::KeyboardScale;
+        let ctx = crate::fonts::context();
+        let mut clip = MidiClip::new(1, "Keys".to_string());
+        let mut label_in = |key: Option<crate::midi_clip::NoteKey>| -> (bool, bool) {
+            let mut snap_enabled = true;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            // The first pass lays out; the labels are the last pass's.
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_panel(
+                        ui,
+                        &mut clip,
+                        TimeSignature::COMMON,
+                        &[],
+                        None,
+                        &[],
+                        &[],
+                        key,
+                        &mut snap_enabled,
+                        |_note: u8| false,
+                        |_pitch: u8, _vel: u8| {},
+                        |_pitch: u8| {},
+                    );
+                });
+            });
+            fn painted(shape: &egui::Shape, text: &str) -> bool {
+                match shape {
+                    egui::Shape::Vec(v) => v.iter().any(|s| painted(s, text)),
+                    egui::Shape::Text(t) => t.galley.text() == text,
+                    _ => false,
+                }
+            }
+            let has = |text| out.shapes.iter().any(|c| painted(&c.shape, text));
+            (has("B#3"), has("C4"))
+        };
+        // The column labels only the C rows (and `clap.note-name` rows): in C#
+        // harmonic minor MIDI 60 is B#, in no key it is C.
+        assert_eq!(
+            label_in(Some((1, KeyboardScale::HarmonicMinor))),
+            (true, false)
+        );
+        assert_eq!(label_in(None), (false, true));
     }
 
     fn button(pressed: bool, pos: egui::Pos2) -> egui::Event {

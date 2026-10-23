@@ -2270,6 +2270,7 @@ impl SlimphonicApp {
                         playhead_beat,
                         automation_library,
                         &note_name_overrides,
+                        Some((self.keyboard.root, self.keyboard.scale)),
                         snap_enabled,
                         |note| lit.iter().any(|h| h.is_note_active(note)),
                         move |pitch, vel| {

@@ -343,17 +343,10 @@ impl SlimphonicApp {
                         "Play the selected track from the computer keyboard \
                              (QWERTYUIOP / ASDFGHJKL / ZXCVBNM, one octave per row)",
                     );
-                    let (root_before, scale_before) = (self.keyboard_root, self.keyboard_scale);
-                    scale_keyboard_picker_button(
-                        ui,
-                        &mut self.keyboard_root,
-                        &mut self.keyboard_scale,
-                    );
-                    if (self.keyboard_root, self.keyboard_scale) != (root_before, scale_before) {
-                        let _ = crate::settings::save_computer_keyboard_root_scale(
-                            self.keyboard_root,
-                            self.keyboard_scale,
-                        );
+                    let layout_before = self.keyboard;
+                    scale_keyboard_picker_button(ui, &mut self.keyboard);
+                    if self.keyboard != layout_before {
+                        let _ = crate::settings::save_keyboard_layout(self.keyboard);
                     }
 
                     if let Some(err) = &self.audio_error {
@@ -377,7 +370,10 @@ impl SlimphonicApp {
                     // right-most first, so this reads, left to right,
                     // "<pair readout> | C4 ↓".
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(event_text) = self.midi.last_event_text() {
+                        if let Some(event_text) = self
+                            .midi
+                            .last_event_text(Some((self.keyboard.root, self.keyboard.scale)))
+                        {
                             ui.monospace(event_text);
                             ui.separator();
                         }
@@ -704,7 +700,9 @@ impl SlimphonicApp {
     }
 
     fn draw_midi_devices_button(&mut self, ui: &mut egui::Ui) {
-        let activity = self.midi.device_activity();
+        let activity = self
+            .midi
+            .device_activity(Some((self.keyboard.root, self.keyboard.scale)));
         let any_present = self.midi.devices().listed().iter().any(|e| e.present);
         let text = match activity.first() {
             Some((_, device, note)) => format!("{device} {note}"),
