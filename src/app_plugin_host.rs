@@ -10,11 +10,12 @@ use crate::effects::EffectControl;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::plugin_gui::{PluginTrackInfo, RestartReport, TrackRole};
 use crate::plugin_readouts::ATTENTION_RESTART;
-use crate::{plugin_log, InstrumentSlot, SlimphonicApp, TrackKind};
+use crate::{name_color, plugin_log, InstrumentSlot, SlimphonicApp, Track, TrackKind};
 use clap_abi::{
     CLAP_PARAM_INDICATION_AUTOMATION_OVERRIDING, CLAP_PARAM_INDICATION_AUTOMATION_PLAYING,
     CLAP_PARAM_INDICATION_AUTOMATION_PRESENT,
 };
+use eframe::egui;
 use std::sync::atomic::AtomicU64;
 
 /// The longest a plugin's `request_callback` or `latency_changed` waits
@@ -226,16 +227,49 @@ impl SlimphonicApp {
         }
     }
 
+    /// Every track's colour with the parent's inherited (L2), in track order.
+    pub(crate) fn resolved_track_colors(&self) -> Vec<Option<egui::Color32>> {
+        let (pick, name) = (
+            |t: &Track| t.color_override,
+            |t: &Track| {
+                t.has_own_color()
+                    .then(|| name_color::color_for_name(&t.name))
+            },
+        );
+        self.tracks
+            .iter()
+            .map(|t| crate::track_hierarchy::resolved_color(&self.tracks, t.id, &pick, &name))
+            .collect()
+    }
+
+    /// Stores each track's parent's resolved colour, once per frame.
+    pub(crate) fn refresh_inherited_colors(&mut self) {
+        let resolved = self.resolved_track_colors();
+        let inherited: Vec<_> = self
+            .tracks
+            .iter()
+            .map(|t| {
+                let parent = t.parent_id.or(t.linked_to)?;
+                let idx = self.tracks.iter().position(|p| p.id == parent)?;
+                resolved[idx]
+            })
+            .collect();
+        for (t, color) in self.tracks.iter_mut().zip(inherited) {
+            t.inherited_color = color;
+        }
+    }
+
     /// Tells every hosted plugin (instrument and effect slots, Master's
     /// chain too) the name, color and kind of its track. Each plugin's
     /// main-thread half notifies it only on a change, so a rename, a
     /// recolor, a newly loaded plugin or a moved effect reaches the plugin
     /// within a frame; an unchanged frame costs one comparison per plugin.
     pub(crate) fn sync_plugin_track_info(&self) {
-        for track in &self.tracks {
+        let resolved = self.resolved_track_colors();
+        for (track, color) in self.tracks.iter().zip(resolved) {
             let info = PluginTrackInfo {
                 name: &track.name,
-                color: track.color(),
+                color,
                 role: if track.kind.is_bus_like() {
                     TrackRole::Bus
                 } else {
@@ -271,7 +305,7 @@ impl SlimphonicApp {
             .filter(|t| t.kind == TrackKind::Automation)
         {
             for target in &track.automation_targets {
-                automated.entry(*target).or_insert(track.color());
+                automated.entry(*target).or_insert(track.display_color());
             }
         }
         automated
@@ -510,5 +544,37 @@ mod tests {
         let second = seen(&app);
         assert_eq!(second.name, "Renamed");
         assert_eq!(second.color, Some(egui::Color32::from_rgb(1, 2, 3)));
+    }
+
+    /// A Group member is told its Group's colour, not its own name colour,
+    /// until the user gives it a pick.
+    #[test]
+    fn a_group_member_is_told_its_groups_colour() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let idx = app.add_track(InstrumentKind::TriadicSynth);
+        let id = app.tracks[idx].id;
+        let group = app.group_tracks(&[id]).expect("grouped");
+        let told = |app: &SlimphonicApp| {
+            app.tracks
+                .iter()
+                .find(|t| t.id == id)
+                .and_then(|t| {
+                    t.track
+                        .with_clap_main_thread(|main| main.track_info_for_test())
+                        .flatten()
+                })
+                .expect("the synth was told")
+                .color
+        };
+        app.sync_plugin_track_info();
+        let group_color = app.tracks.iter().find(|t| t.id == group).unwrap().color();
+        assert!(group_color.is_some());
+        assert_eq!(told(&app), group_color);
+        let pick = egui::Color32::from_rgb(9, 8, 7);
+        let idx = app.tracks.iter().position(|t| t.id == id).unwrap();
+        app.set_track_color(idx, Some(pick));
+        app.sync_plugin_track_info();
+        assert_eq!(told(&app), Some(pick));
     }
 }

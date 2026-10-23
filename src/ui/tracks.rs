@@ -825,7 +825,7 @@ fn selected_row_color(visuals: &egui::Visuals, track: &Track) -> egui::Color32 {
 }
 
 pub(crate) fn track_color(track: &Track) -> egui::Color32 {
-    track.color().unwrap_or(NEUTRAL_TRACK_COLOR)
+    track.display_color().unwrap_or(NEUTRAL_TRACK_COLOR)
 }
 
 /// What a track's "Change color" entry shows. Every kind offers it; a
@@ -834,7 +834,9 @@ fn track_color_menu(track: &Track) -> ColorMenu {
     ColorMenu {
         current: track_color(track),
         overridden: track.color_override.is_some(),
-        reset_label: if track.has_own_color() {
+        reset_label: if track.parent_id.is_some() || track.linked_to.is_some() {
+            RESET_TO_PARENT_COLOR
+        } else if track.has_own_color() {
             RESET_TO_NAME_COLOR
         } else {
             "Reset to default color"
@@ -962,6 +964,9 @@ const SWATCH_SIZE: f32 = 18.0;
 
 /// The reset entry's label where the colour otherwise comes from the name.
 pub(crate) const RESET_TO_NAME_COLOR: &str = "Reset to name color";
+
+/// The reset entry's label on a Group member or a linked automation track.
+const RESET_TO_PARENT_COLOR: &str = "Reset to parent colour";
 
 /// What the "Change color" entry shows for one item.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -6527,6 +6532,48 @@ mod central_panel_smoke_tests {
         let mut out = Vec::new();
         shapes.iter().for_each(|s| walk(&s.shape, &mut out));
         out
+    }
+
+    /// Mute lights `mute_active` for a user mute, the dimmer `mute_by_solo`
+    /// for a track only silenced by someone else's Solo.
+    #[test]
+    fn mute_shows_a_dimmer_red_when_only_another_tracks_solo_silences_it() {
+        let ctx = crate::fonts::context();
+        let frame_fills = |app: &mut SlimphonicApp| {
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 700.0),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.draw_central_panel(ctx);
+                },
+            );
+            let fills: Vec<_> = flat_shapes(&output.shapes)
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) => Some(r.fill),
+                    _ => None,
+                })
+                .collect();
+            (
+                fills.contains(&theme::palette().mute_active),
+                fills.contains(&theme::palette().mute_by_solo),
+            )
+        };
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let a = app.add_empty_instrument_track();
+        let b = app.add_empty_instrument_track();
+        assert_eq!(frame_fills(&mut app), (false, false), "neither");
+        app.tracks[a].muted = true;
+        assert_eq!(frame_fills(&mut app), (true, false), "user-muted");
+        app.tracks[a].muted = false;
+        app.tracks[b].solo = true;
+        app.recompute_daw_mutes();
+        assert_eq!(frame_fills(&mut app), (false, true), "solo-muted");
     }
 
     /// Select an Instrument inside a Group: the Group's row paints the dimmed

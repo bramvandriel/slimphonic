@@ -230,7 +230,11 @@ conversation, not ad hoc descriptions like "the left panel":
   (dimmed background, pill in the bright accent). A Group is Highlighted
   when a member is selected and it is not itself; the Mixer no longer
   tints rows by selection. A Group is coloured by its name like every
-  other kind (swatches override), and its disclosure triangle shows only
+  other kind (swatches override); a track under a parent (a Group member,
+  a Group in a Group, a Linked Automation Track) takes its parent's colour
+  unless it has its own pick (`track_hierarchy::resolved_color`,
+  `Track::display_color`; the menu's reset reads "Reset to parent colour"),
+  and its disclosure triangle shows only
   while it holds tracks. An Instrument, Samples or Bus track holding
   Linked Automation Tracks has the same triangle (`draw_fold_control`, at
   the Group's x, left of any input knobs; the folded count only where no

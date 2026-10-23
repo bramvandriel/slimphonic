@@ -1054,7 +1054,11 @@ fn draw_mute_solo(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowC
                         track.effective_muted(),
                         "M",
                         Some(MUTE_SOLO_FONT_SIZE),
-                        theme::palette().mute_active,
+                        if track.muted {
+                            theme::palette().mute_active
+                        } else {
+                            theme::palette().mute_by_solo
+                        },
                     )
                     .on_hover_text("Mute")
                     .clicked()

@@ -749,6 +749,9 @@ struct Track {
     /// Silenced because another track is soloed; recomputed by
     /// `recompute_daw_mutes`, not persisted.
     daw_muted: bool,
+    /// The parent's resolved colour (`track_hierarchy::resolved_color`), refreshed
+    /// once per frame by `SlimphonicApp::refresh_inherited_colors`.
+    inherited_color: Option<egui::Color32>,
     /// Solo is additive: several tracks can be soloed at once.
     solo: bool,
     /// The audio-engine side of this track; also the single source of
@@ -868,6 +871,15 @@ impl Track {
         })
     }
 
+    /// The colour as drawn and told to plugins: the user's pick, else the
+    /// parent's colour (a Group member, a linked automation track), else
+    /// `color()`.
+    pub(crate) fn display_color(&self) -> Option<egui::Color32> {
+        self.color_override
+            .or(self.inherited_color)
+            .or_else(|| self.color())
+    }
+
     fn new(name: &str, track: Arc<audio::TrackHandle>, id: u64) -> Self {
         Self {
             id,
@@ -881,6 +893,7 @@ impl Track {
             color_override: None,
             muted: false,
             daw_muted: false,
+            inherited_color: None,
             solo: false,
             track,
             slot: InstrumentSlot::Empty,
@@ -1887,6 +1900,7 @@ impl eframe::App for SlimphonicApp {
         self.poll_plugin_params();
         self.destroy_long_hidden_editors(self.ui_time);
         self.drain_plugin_log();
+        self.refresh_inherited_colors();
         self.sync_plugin_track_info();
         if self.hosts_any_plugin() {
             ctx.request_repaint_after(app_plugin_host::PLUGIN_SERVICE_INTERVAL);
@@ -2122,6 +2136,7 @@ impl eframe::App for SlimphonicApp {
         self.sync_routes_to_engine();
         // A Group's Mute or Solo reaches its members the same frame.
         self.recompute_daw_mutes();
+        self.refresh_inherited_colors();
         self.publish_midi_notes(beats_per_bar);
         for track in &mut self.tracks {
             track.track.set_muted(track.effective_muted());

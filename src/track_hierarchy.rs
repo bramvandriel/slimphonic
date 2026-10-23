@@ -95,6 +95,38 @@ pub(crate) fn ancestors<T: HierarchyNode>(nodes: &[T], id: u64) -> Vec<u64> {
     chain
 }
 
+/// `id`'s colour: its own pick, else its parent's resolved colour (the
+/// `parent_id`, or `linked_to` for a Linked Automation Track; a Group in a
+/// Group inherits too), else its own name colour, else `None` (neutral).
+/// `pick` and `name` read a node's two own colours.
+pub(crate) fn resolved_color<T: HierarchyNode, C: Copy>(
+    nodes: &[T],
+    id: u64,
+    pick: &impl Fn(&T) -> Option<C>,
+    name: &impl Fn(&T) -> Option<C>,
+) -> Option<C> {
+    fn walk<T: HierarchyNode, C: Copy>(
+        nodes: &[T],
+        id: u64,
+        pick: &impl Fn(&T) -> Option<C>,
+        name: &impl Fn(&T) -> Option<C>,
+        seen: &mut Vec<u64>,
+    ) -> Option<C> {
+        let node = find(nodes, id)?;
+        if seen.contains(&id) {
+            return None;
+        }
+        seen.push(id);
+        pick(node)
+            .or_else(|| {
+                let parent = node.parent_id().or(node.linked_to())?;
+                walk(nodes, parent, pick, name, seen)
+            })
+            .or_else(|| name(node))
+    }
+    walk(nodes, id, pick, name, &mut Vec::new())
+}
+
 /// How many levels below the top `id` sits (0 = top level): the
 /// indentation rendering's input (plan 1.9, `ui/tracks/indent.rs`).
 pub(crate) fn depth<T: HierarchyNode>(nodes: &[T], id: u64) -> usize {
@@ -472,6 +504,46 @@ pub(crate) mod tests {
             linked: Some(parent),
             targets: vec![on(parent)],
         }
+    }
+
+    /// Colours as small numbers: a pick table and a name table by id.
+    fn resolve(nodes: &[Node], id: u64, picks: &[(u64, u8)], names: &[(u64, u8)]) -> Option<u8> {
+        let look =
+            |table: &[(u64, u8)], n: &Node| table.iter().find(|(i, _)| *i == n.id).map(|(_, c)| *c);
+        resolved_color(nodes, id, &|n| look(picks, n), &|n| look(names, n))
+    }
+
+    #[test]
+    fn a_child_takes_its_parents_colour_unless_it_has_its_own_pick() {
+        // 1 Group (name colour 10) > 2 Instrument, 3 Instrument (pick 30),
+        // 4 Group; 5 Instrument (name 50) > 6 linked; 7 top-level Bus.
+        let mut nodes = vec![
+            top(1, TrackKind::Group),
+            top(2, TrackKind::Instrument),
+            top(3, TrackKind::Instrument),
+            top(4, TrackKind::Group),
+            top(5, TrackKind::Instrument),
+            linked(6, 5),
+            top(7, TrackKind::Bus),
+        ];
+        for n in &mut nodes[1..4] {
+            n.parent = Some(1);
+        }
+        let names = [(1, 10), (2, 20), (4, 40), (5, 50)];
+        let picks = [(3, 30)];
+        let of = |id| resolve(&nodes, id, &picks, &names);
+        assert_eq!(of(1), Some(10));
+        assert_eq!(of(2), Some(10), "a member takes the Group's colour");
+        assert_eq!(of(3), Some(30), "its own pick wins");
+        assert_eq!(of(4), Some(10), "a Group inside a Group inherits too");
+        assert_eq!(of(6), Some(50), "a linked track takes its host's colour");
+        assert_eq!(of(7), None, "a top-level Bus with no pick is neutral");
+        assert_eq!(resolve(&nodes, 2, &[(1, 99)], &names), Some(99));
+        assert_eq!(
+            resolve(&nodes, 2, &[], &[(2, 20)]),
+            Some(20),
+            "own name last"
+        );
     }
 
     fn ids(nodes: &[Node]) -> Vec<u64> {

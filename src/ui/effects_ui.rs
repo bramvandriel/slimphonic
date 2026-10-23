@@ -2828,7 +2828,7 @@ pub(crate) fn sidechain_picks(tracks: &[crate::Track]) -> Vec<SidechainPick> {
         .map(|t| SidechainPick {
             id: t.id,
             name: t.name.clone(),
-            color: t.color(),
+            color: t.display_color(),
             kind: t.kind,
             routes_to: t.route_targets.iter().map(|edge| edge.target).collect(),
         })

@@ -44,6 +44,8 @@ pub struct Palette {
     pub clip_fill: Color32,
     pub clip_text: Color32,
     pub mute_active: Color32,
+    /// Mute lit by someone else's Solo: `mute_active` at 0.6 lightness.
+    pub mute_by_solo: Color32,
     pub record_active: Color32,
     pub status_error: Color32,
     pub drag_drop_highlight: Color32,
@@ -77,11 +79,14 @@ fn hex_to_color32(hex: &str) -> Color32 {
 fn load() -> Palette {
     let raw: RawPalette =
         serde_json::from_str(PALETTE_JSON).expect("config/palette.json is malformed");
+    let mute_active = hex_to_color32(&raw.mute_active);
     Palette {
         playhead: hex_to_color32(&raw.playhead),
         clip_fill: hex_to_color32(&raw.clip_fill),
         clip_text: hex_to_color32(&raw.clip_text),
-        mute_active: hex_to_color32(&raw.mute_active),
+        mute_active,
+        // Derived, not a second hex, so the pair cannot drift apart.
+        mute_by_solo: crate::name_color::scale_lightness(mute_active, 0.6),
         record_active: hex_to_color32(&raw.record_active),
         status_error: hex_to_color32(&raw.status_error),
         drag_drop_highlight: hex_to_color32(&raw.drag_drop_highlight),
@@ -236,4 +241,33 @@ impl LoopRangeColors {
 
 pub fn loop_range_colors() -> LoopRangeColors {
     LoopRangeColors::from_playhead(palette().playhead)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use palette::{IntoColor, Oklch, Srgb};
+
+    fn oklch(c: Color32) -> Oklch {
+        let srgb = Srgb::new(
+            c.r() as f32 / 255.0,
+            c.g() as f32 / 255.0,
+            c.b() as f32 / 255.0,
+        );
+        srgb.into_color()
+    }
+
+    #[test]
+    fn mute_by_solo_is_the_mute_red_at_sixty_percent_lightness_with_the_same_hue() {
+        let (active, dim) = (oklch(palette().mute_active), oklch(palette().mute_by_solo));
+        let hue = (active.hue.into_degrees() - dim.hue.into_degrees()).abs();
+        // 8-bit rounding of a dark colour moves the hue by a few degrees.
+        assert!(hue.min(360.0 - hue) < 5.0, "hue moved by {hue}");
+        assert!(
+            (dim.l - active.l * 0.6).abs() < 0.04,
+            "{} vs {}",
+            dim.l,
+            active.l
+        );
+    }
 }
