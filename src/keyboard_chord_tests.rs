@@ -8,7 +8,7 @@ use egui::Key;
 struct Rig {
     app: SlimphonicApp,
     ctx: egui::Context,
-    /// Stands in for an instrument wrapper's viewport.
+    /// Stands in for an instrument or effect wrapper's viewport.
     wrapper: egui::Context,
     time: f64,
     idx: usize,
@@ -48,6 +48,19 @@ impl Rig {
         wrapper: (bool, Vec<egui::Event>),
         wrapper_text_focus: bool,
     ) {
+        self.windows_docked(dt, main, wrapper, wrapper_text_focus, false);
+    }
+
+    /// As `windows`, the wrapper being an effect wrapper that has a native
+    /// GUI docked when `docked`.
+    fn windows_docked(
+        &mut self,
+        dt: f64,
+        main: (bool, Vec<egui::Event>),
+        wrapper: (bool, Vec<egui::Event>),
+        wrapper_text_focus: bool,
+        docked: bool,
+    ) {
         self.time += dt;
         let raw = |(focused, events): (bool, Vec<egui::Event>)| egui::RawInput {
             time: Some(self.time),
@@ -71,7 +84,13 @@ impl Rig {
                     response.request_focus();
                 }
             });
-            wrapper_feed.feed(ctx, enabled, wrapper_focused);
+            crate::ui::effects_ui::feed_effect_wrapper_keys(
+                &mut wrapper_feed,
+                ctx,
+                enabled,
+                wrapper_focused,
+                docked,
+            );
         });
         app.keyboard_feed.absorb(wrapper_feed);
         app.apply_keyboard_events(&self.ctx);
@@ -303,5 +322,20 @@ fn every_held_note_is_released_when_no_window_is_focused() {
         let expected = sorted(notes(&rig, &CHORD));
         assert_eq!(ons(&events), expected);
         assert_eq!(offs(&events), expected);
+    });
+}
+
+#[test]
+fn an_effect_wrapper_with_a_docked_native_gui_feeds_no_keys_of_its_own() {
+    crate::settings::with_temp_config_home(|| {
+        let mut rig = Rig::new();
+        rig.windows_docked(
+            0.016,
+            (false, vec![]),
+            (true, vec![key(Key::A, true, false)]),
+            false,
+            true,
+        );
+        assert!(ons(&rig.drain()).is_empty());
     });
 }

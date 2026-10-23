@@ -2288,6 +2288,7 @@ fn draw_effect_editor_window(
     let mut new_sidechain_source = None;
     let mut playing_keys = false;
     let mut notes = Vec::new();
+    let mut keys_feed = crate::computer_keyboard::KeyboardFeed::default();
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
         window_placements.observe(
             placement_key,
@@ -2301,7 +2302,15 @@ fn draw_effect_editor_window(
             .as_mut()
             .map_or((false, false), |gui| (true, gui.has_input_focus()));
         let layer = BarLayer::for_wrapper(native_shown && gui_embedded, gui_focused);
-        super::window_placement::note_window_focus(ctx, ctx.input(|i| i.focused) || gui_focused);
+        let this_focused = ctx.input(|i| i.focused);
+        feed_effect_wrapper_keys(
+            &mut keys_feed,
+            ctx,
+            keys.keyboard_as_midi,
+            this_focused,
+            native_shown && gui_embedded,
+        );
+        super::window_placement::note_window_focus(ctx, this_focused || gui_focused);
         let level = super::window_placement::editor_window_level(ctx);
         let level_id = egui::Id::new("effect_window_level_sent").with(viewport_id);
         if ctx.memory(|m| m.data.get_temp::<egui::WindowLevel>(level_id)) != Some(level) {
@@ -2529,6 +2538,24 @@ fn draw_effect_editor_window(
         new_sidechain_source,
         playing_keys,
         notes,
+        keys: keys_feed,
+    }
+}
+
+/// Feeds an effect wrapper's own key events into the app's one keyboard
+/// feed, unless a native GUI is docked in it: that GUI's keys come through
+/// the X11 grab (`play_effect_wrapper_keys`) and must not be played twice.
+/// A key is owned by one path for its whole press, so a note held through
+/// the grab is never released through this feed.
+pub(crate) fn feed_effect_wrapper_keys(
+    feed: &mut crate::computer_keyboard::KeyboardFeed,
+    ctx: &egui::Context,
+    enabled: bool,
+    window_focused: bool,
+    native_gui_docked: bool,
+) {
+    if !native_gui_docked {
+        feed.feed(ctx, enabled, window_focused);
     }
 }
 
@@ -2559,6 +2586,8 @@ struct EffectWindowOutcome {
     playing_keys: bool,
     /// The letter and digit (key, pressed) events it grabbed for notes.
     notes: Vec<(egui::Key, bool)>,
+    /// The window's own key events for the computer-keyboard driver.
+    keys: crate::computer_keyboard::KeyboardFeed,
 }
 
 /// The wrapper bar's "Sidechain: [source]" dropdown: which track feeds
@@ -4087,6 +4116,7 @@ impl SlimphonicApp {
                 }
                 playing_keys |= outcome.playing_keys;
                 notes.extend(outcome.notes);
+                self.keyboard_feed.absorb(outcome.keys);
                 if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
                     undo_events.extend(events);
                 }
@@ -4138,6 +4168,7 @@ impl SlimphonicApp {
                 }
                 playing_keys |= outcome.playing_keys;
                 notes.extend(outcome.notes);
+                self.keyboard_feed.absorb(outcome.keys);
                 if let Some(events) = slot.with_clap_main_thread(|m| m.drain_undo_events()) {
                     undo_events.extend(events);
                 }
