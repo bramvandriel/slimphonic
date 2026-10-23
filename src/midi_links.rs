@@ -99,6 +99,11 @@ pub(crate) struct ControllerLink {
     pub cc: u8,
     pub target: ParameterId,
     pub mode: LinkMode,
+    /// The user picked `mode`; until then it is the detected one.
+    pub mode_overridden: bool,
+    /// Set by "Detect again": the next wiggle of this CC after this time
+    /// (`live_events::now_ns`) sets `mode`. Not saved.
+    pub redetect_after_ns: Option<u64>,
     /// False once the target's plugin was replaced or removed or its track
     /// deleted; the device being unplugged is not part of it.
     pub active: bool,
@@ -120,7 +125,6 @@ const DETECT_MIN_MESSAGES: usize = 4;
 /// cannot jump the knob.
 const MAX_STEPS: i32 = 8;
 const MOVED_WITHIN_NS: u64 = 1_000_000_000;
-const EXPIRES_AFTER_NS: u64 = 30_000_000_000;
 const HISTORY: usize = 8;
 
 /// Reads a wiggle's last values: relative when at least four messages and
@@ -211,12 +215,6 @@ impl LastMoved {
         self.len >= 2
     }
 
-    #[allow(dead_code)] // the tracker's own expiry; the GUI reads `LastMovedCc::expired`
-    /// 30 s without this CC moving.
-    pub(crate) fn expired(&self, now_ns: u64) -> bool {
-        now_ns.saturating_sub(self.last_ns) > EXPIRES_AFTER_NS
-    }
-
     pub(crate) fn snapshot(&self) -> LastMovedCc {
         LastMovedCc {
             device: self.device,
@@ -237,12 +235,6 @@ pub(crate) struct LastMovedCc {
     pub mode: LinkMode,
     /// When it last moved (`live_events::now_ns`).
     pub since_ns: u64,
-}
-
-impl LastMovedCc {
-    pub(crate) fn expired(&self, now_ns: u64) -> bool {
-        now_ns.saturating_sub(self.since_ns) > EXPIRES_AFTER_NS
-    }
 }
 
 #[cfg(test)]
@@ -323,14 +315,9 @@ mod tests {
     }
 
     #[test]
-    fn pending_pair_expires() {
+    fn the_last_moved_cc_is_recognised_by_its_address() {
         let mut cc = LastMoved::new(2, 0, 74, 10, 0);
         cc.push(11, 100);
-        assert!(!cc.expired(29 * SECOND));
-        assert!(cc.expired(31 * SECOND));
-        let seen = cc.snapshot();
-        assert!(!seen.expired(29 * SECOND));
-        assert!(seen.expired(31 * SECOND));
         assert!(cc.is(2, 0, 74) && !cc.is(2, 1, 74));
     }
 

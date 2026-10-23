@@ -821,6 +821,8 @@ impl SlimphonicApp {
                 cc: data.cc.min(127),
                 target,
                 mode,
+                mode_overridden: data.mode_overridden,
+                redetect_after_ns: None,
                 active: true,
             });
         }
@@ -1294,6 +1296,7 @@ impl SlimphonicApp {
                         cc: link.cc,
                         target: self.target_to_data(link.target)?,
                         mode: link.mode.id().to_string(),
+                        mode_overridden: link.mode_overridden,
                     })
                 })
                 .collect(),

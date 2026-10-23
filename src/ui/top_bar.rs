@@ -2,7 +2,7 @@
 //! port), the slim feedback row beneath it, and the New/Open folder-picker
 //! window those buttons launch.
 
-use super::links_ui::{draw_links_dialog, link_readout};
+use super::links_ui::{draw_link_readout, draw_links_dialog, link_readout};
 use super::widgets::popup_title;
 use crate::ui::icons;
 use std::path::PathBuf;
@@ -318,7 +318,7 @@ impl SlimphonicApp {
                     ui.separator();
 
                     self.draw_midi_devices_button(ui);
-                    self.draw_links_button(ui, &links_view, moved.is_some(), &mut link_action);
+                    self.draw_links_button(ui, &links_view, &mut link_action);
 
                     ui.separator();
 
@@ -381,12 +381,8 @@ impl SlimphonicApp {
                             ui.monospace(event_text);
                             ui.separator();
                         }
-                        let (text, full) = link_readout(touched.as_deref(), moved.as_deref());
-                        if full {
-                            ui.label(text);
-                        } else {
-                            ui.weak(text);
-                        }
+                        let readout = link_readout(moved.as_deref(), touched.as_deref());
+                        draw_link_readout(ui, &readout, true);
                     });
                     if let Some(msg) = &self.status_message {
                         ui.colored_label(theme::palette().status_error, msg);
@@ -689,7 +685,6 @@ impl SlimphonicApp {
         &mut self,
         ui: &mut egui::Ui,
         view: &super::links_ui::LinksView,
-        relink_available: bool,
         action: &mut Option<super::links_ui::LinkAction>,
     ) {
         let full = view.pending.is_some();
@@ -704,7 +699,7 @@ impl SlimphonicApp {
             self.links_popup_open = !self.links_popup_open;
         }
         let mut open = self.links_popup_open;
-        *action = draw_links_dialog(ui, &button, &mut open, view, relink_available);
+        *action = draw_links_dialog(ui, &button, &mut open, view);
         self.links_popup_open = open;
     }
 

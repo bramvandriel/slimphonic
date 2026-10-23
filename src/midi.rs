@@ -221,11 +221,9 @@ impl MidiManager {
         self.inbox.dropped.load(Ordering::Relaxed)
     }
 
-    /// The CC that moved last, if it did within the last 30 s; the
-    /// Link button's pending half.
+    /// The CC that moved last, for the session; the pending pair's CC half.
     pub(crate) fn last_moved_cc(&self) -> Option<LastMovedCc> {
-        let moved = (*self.inbox.moved.lock_ignore_poison())?;
-        (!moved.expired(crate::live_events::now_ns())).then_some(moved)
+        *self.inbox.moved.lock_ignore_poison()
     }
 
     /// Test hook: `tracks` as the whole pool, no claims.

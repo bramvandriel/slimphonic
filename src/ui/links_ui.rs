@@ -4,25 +4,27 @@
 
 use eframe::egui;
 
+use super::icons;
 use super::widgets::{dialog_popup_with, popup_title};
 use crate::midi_links::{ControllerLink, LinkMode, RelativeEncoding};
 use crate::parameters::{ParameterId, ParameterOwner};
-use crate::{InstrumentSlot, SlimphonicApp};
+use crate::SlimphonicApp;
 
 /// What the Links dialog asked for; applied after the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LinkAction {
     /// Link the pending pair with this mode.
     Add(LinkMode),
+    /// The user picked a mode: it stops following the detection.
     SetMode(usize, LinkMode),
-    /// Point link `index` at the pending CC.
-    Relink(usize),
+    /// Back to detecting the mode from the next wiggle of the knob.
+    Redetect(usize),
     Remove(usize),
 }
 
 /// The pending pair, as the dialog and the readout show it.
 pub(crate) struct PendingView {
-    pub text: String,
+    pub readout: LinkReadout,
     pub mode: LinkMode,
 }
 
@@ -32,6 +34,7 @@ pub(crate) struct LinkRowView {
     pub device_present: bool,
     pub active: bool,
     pub mode: LinkMode,
+    pub overridden: bool,
 }
 
 pub(crate) struct LinksView {
@@ -72,16 +75,49 @@ pub(crate) fn cc_label(device: &str, channel: u8, cc: u8) -> String {
     }
 }
 
-/// The readout of the two halves and whether both are present (a Link is possible).
-pub(crate) fn link_readout(param: Option<&str>, cc: Option<&str>) -> (String, bool) {
-    match (param, cc) {
-        (Some(p), Some(c)) => (format!("{p} ← {c}"), true),
-        (Some(p), None) => (format!("{p} ← turn a knob"), false),
-        (None, Some(c)) => (format!("move a parameter ← {c}"), false),
-        (None, None) => (
-            "Link: move a parameter and a hardware knob".to_string(),
-            false,
-        ),
+/// The two halves of the pair, hardware knob first.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LinkReadout {
+    pub cc: Option<String>,
+    pub param: Option<String>,
+}
+
+impl LinkReadout {
+    /// The texts left to right, each with whether it is greyed. Before any
+    /// knob was turned only the last tweaked parameter shows, no hint.
+    pub(crate) fn items(&self) -> Vec<(String, bool)> {
+        match (&self.cc, &self.param) {
+            (Some(c), Some(p)) => vec![(c.clone(), false), (p.clone(), false)],
+            (Some(c), None) => vec![(c.clone(), false), ("move a parameter".to_string(), true)],
+            (None, Some(p)) => vec![(format!("Last tweaked: {p}"), true)],
+            (None, None) => Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn link_readout(cc: Option<&str>, param: Option<&str>) -> LinkReadout {
+    LinkReadout {
+        cc: cc.map(str::to_string),
+        param: param.map(str::to_string),
+    }
+}
+
+/// Draws the items with a vertical separator between; `reversed` for a
+/// right-to-left layout, which adds the right-most first.
+pub(crate) fn draw_link_readout(ui: &mut egui::Ui, readout: &LinkReadout, reversed: bool) {
+    let mut items = readout.items();
+    if reversed {
+        items.reverse();
+    }
+    for (i, (text, weak)) in items.into_iter().enumerate() {
+        if i > 0 {
+            ui.separator();
+        }
+        if weak {
+            ui.weak(text);
+        } else {
+            ui.label(text);
+        }
     }
 }
 
@@ -103,13 +139,8 @@ impl SlimphonicApp {
         };
         match owner {
             ParameterOwner::TrackStrip(_) => None,
-            ParameterOwner::Instrument(id) => {
-                let track = self.tracks.iter().find(|t| t.id == id)?;
-                match &track.slot {
-                    InstrumentSlot::Plugin(handle) => Some(handle.display_name.clone()),
-                    InstrumentSlot::Empty => None,
-                }
-            }
+            // The track's name is the instrument's: no plugin name beside it.
+            ParameterOwner::Instrument(_) => None,
             ParameterOwner::TrackEffect(id, slot) => {
                 let track = self.tracks.iter().find(|t| t.id == id)?;
                 slot_name(&track.track.effects.snapshot(), slot)
@@ -152,14 +183,12 @@ impl SlimphonicApp {
             .map_or_else(|| "?".to_string(), |e| e.id.short_label().to_string())
     }
 
-    /// The two halves of the pair as text, each present while still fresh.
+    /// The two halves of the pair as text: the parameter and the CC.
     pub(crate) fn pending_texts(&self) -> (Option<String>, Option<String>) {
         let touched = self
             .last_touched_parameter
             .as_ref()
-            .filter(|t| {
-                t.id.is_some() && self.ui_time - t.at <= crate::app_midi_links::PENDING_SECS
-            })
+            .filter(|t| t.id.is_some())
             .and_then(|t| Some(self.target_text(t.id?, Some(&t.display_name))));
         let moved = self
             .midi
@@ -197,6 +226,8 @@ impl SlimphonicApp {
             cc: moved.cc,
             target,
             mode,
+            mode_overridden: false,
+            redetect_after_ns: None,
             active: true,
         });
         self.status_message = Some(format!("Linked {text} to {label} ({})", mode_label(mode)));
@@ -222,7 +253,7 @@ impl SlimphonicApp {
         let (touched, moved) = self.pending_texts();
         let pending = match (touched, moved, self.pending_link_pair()) {
             (Some(t), Some(m), Some((_, cc))) => Some(PendingView {
-                text: link_readout(Some(&t), Some(&m)).0,
+                readout: link_readout(Some(&m), Some(&t)),
                 mode: cc.mode,
             }),
             _ => None,
@@ -237,6 +268,7 @@ impl SlimphonicApp {
                 device_present: devices.present_index_of(&l.device).is_some(),
                 active: l.active,
                 mode: l.mode,
+                overridden: l.mode_overridden,
             })
             .collect();
         LinksView { pending, rows }
@@ -246,35 +278,19 @@ impl SlimphonicApp {
         match action {
             LinkAction::Add(mode) => self.link_pending_pair(Some(mode)),
             LinkAction::SetMode(i, mode) => self.set_link_mode(i, mode),
+            LinkAction::Redetect(i) => self.redetect_link_mode(i),
             LinkAction::Remove(i) => self.remove_link(i),
-            LinkAction::Relink(i) => {
-                if let Some(m) = self.midi.last_moved_cc() {
-                    if let Some(device) = self.midi.devices().entry(m.device).map(|e| e.id.clone())
-                    {
-                        self.relink(i, device, m.channel, m.cc);
-                    }
-                }
-            }
         }
     }
 }
 
-fn mode_combo(ui: &mut egui::Ui, salt: impl std::hash::Hash, mode: LinkMode) -> Option<LinkMode> {
-    let mut picked = None;
-    egui::ComboBox::from_id_salt(salt)
-        .width(170.0)
-        .selected_text(mode_label(mode))
-        .show_ui(ui, |ui| {
-            for candidate in LinkMode::ALL {
-                if ui
-                    .selectable_label(candidate == mode, mode_label(candidate))
-                    .clicked()
-                {
-                    picked = Some(candidate);
-                }
-            }
-        });
-    picked.filter(|m| *m != mode)
+/// A link row's mode as text: "(detected)" until the user picks one.
+pub(crate) fn mode_text(mode: LinkMode, overridden: bool) -> String {
+    if overridden {
+        mode_label(mode).to_string()
+    } else {
+        format!("{} (detected)", mode_label(mode))
+    }
 }
 
 /// The Links dialog below `anchor` while `open`; returns at most one action.
@@ -283,49 +299,21 @@ pub(crate) fn draw_links_dialog(
     anchor: &egui::Response,
     open: &mut bool,
     view: &LinksView,
-    relink_available: bool,
 ) -> Option<LinkAction> {
     let id = egui::Id::new("links_dialog");
     dialog_popup_with(ui, id, open, anchor, 420.0, |ui| {
         let mut action = None;
         *ui.style_mut() = (*ui.ctx().style()).clone();
         popup_title(ui, "Controller links");
-        // The pending combo's mode lives in memory until Link is pressed.
-        let pending_key = id.with("pending_mode");
-        match &view.pending {
-            Some(pending) => {
-                ui.horizontal(|ui| {
-                    ui.label(&pending.text);
-                });
-                ui.horizontal(|ui| {
-                    let chosen = ui
-                        .data(|d| d.get_temp::<LinkMode>(pending_key))
-                        .unwrap_or(pending.mode);
-                    if let Some(m) = mode_combo(ui, id.with("pending_combo"), chosen) {
-                        ui.data_mut(|d| d.insert_temp(pending_key, m));
-                    }
-                    let chosen = ui
-                        .data(|d| d.get_temp::<LinkMode>(pending_key))
-                        .unwrap_or(pending.mode);
-                    if ui.button("Add new link").clicked() {
-                        action = Some(LinkAction::Add(chosen));
-                        ui.data_mut(|d| d.remove::<LinkMode>(pending_key));
-                    }
-                });
-            }
-            None => {
-                ui.weak(link_readout(None, None).0);
-            }
-        }
-        ui.separator();
+        let menu_key = id.with("row_menu");
         if view.rows.is_empty() {
             ui.weak("No links yet");
         }
         for (i, row) in view.rows.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(&row.target);
-                ui.label("←");
+            let line = ui.horizontal(|ui| {
                 ui.label(&row.device);
+                ui.separator();
+                ui.label(&row.target);
                 if !row.device_present {
                     ui.weak("(not connected)");
                 }
@@ -333,22 +321,72 @@ pub(crate) fn draw_links_dialog(
                     ui.weak("(inactive: plugin changed)");
                 }
             });
-            ui.horizontal(|ui| {
+            let second = ui.horizontal(|ui| {
                 ui.add_space(16.0);
-                if let Some(m) = mode_combo(ui, id.with(("row_combo", i)), row.mode) {
-                    action = Some(LinkAction::SetMode(i, m));
-                }
-                if ui
-                    .add_enabled(relink_available, egui::Button::new("Relink"))
-                    .on_hover_text("Use the hardware knob you moved last")
-                    .clicked()
-                {
-                    action = Some(LinkAction::Relink(i));
-                }
+                ui.label(mode_text(row.mode, row.overridden));
                 if ui.button("Remove").clicked() {
                     action = Some(LinkAction::Remove(i));
                 }
             });
+            // A right-click on the row opens the mode menu; the scheme
+            // decides which click that is, and it never removes a link.
+            let rect = line.response.rect.union(second.response.rect);
+            let right_clicked = ui.input(|inp| {
+                inp.pointer.button_clicked(egui::PointerButton::Secondary)
+                    && inp.pointer.interact_pos().is_some_and(|p| rect.contains(p))
+                    && crate::controls::current().rmb_on_item(&inp.modifiers)
+                        == crate::controls::RmbAction::Menu
+            });
+            if right_clicked {
+                ui.data_mut(|d| d.insert_temp(menu_key, i));
+            }
+            let menu_open = ui.data(|d| d.get_temp::<usize>(menu_key)) == Some(i);
+            if menu_open {
+                let mut close = false;
+                let frame = egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    super::widgets::apply_menu_style(ui.style_mut());
+                    for candidate in LinkMode::ALL {
+                        let ticked = candidate == row.mode;
+                        let prefix = if ticked { icons::DONE } else { "\u{2003}" };
+                        if ui
+                            .button(format!("{prefix} {}", mode_label(candidate)))
+                            .clicked()
+                        {
+                            action = Some(LinkAction::SetMode(i, candidate));
+                            close = true;
+                        }
+                    }
+                    if ui.button("Detect again").clicked() {
+                        action = Some(LinkAction::Redetect(i));
+                        close = true;
+                    }
+                });
+                let (pressed_outside, escape) = ui.input(|inp| {
+                    let outside = inp
+                        .pointer
+                        .interact_pos()
+                        .is_some_and(|p| !frame.response.rect.contains(p));
+                    (
+                        inp.pointer.any_pressed() && outside,
+                        inp.key_pressed(egui::Key::Escape),
+                    )
+                });
+                if close || escape || pressed_outside {
+                    ui.data_mut(|d| d.remove::<usize>(menu_key));
+                }
+            }
+        }
+        ui.separator();
+        match &view.pending {
+            Some(pending) => {
+                ui.horizontal(|ui| draw_link_readout(ui, &pending.readout, false));
+                if ui.button("Add new link").clicked() {
+                    action = Some(LinkAction::Add(pending.mode));
+                }
+            }
+            None => {
+                ui.weak("Move a parameter and a hardware knob to add a link");
+            }
         }
         action
     })
@@ -360,23 +398,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn link_readout_names_both_halves() {
-        let (text, full) = link_readout(Some("Cutoff (Keys · Vital)"), Some("KeyStep CC 74"));
-        assert_eq!(text, "Cutoff (Keys · Vital) ← KeyStep CC 74");
-        assert!(full);
+    fn link_readout_names_the_knob_before_the_parameter() {
+        let r = link_readout(Some("KeyStep CC 74"), Some("Cutoff (Keys · Vital)"));
+        assert_eq!(
+            r.items(),
+            vec![
+                ("KeyStep CC 74".to_string(), false),
+                ("Cutoff (Keys · Vital)".to_string(), false)
+            ]
+        );
         assert_eq!(cc_label("KeyStep", 1, 74), "KeyStep CC 74 ch 2");
     }
 
     #[test]
-    fn link_readout_greys_the_missing_half() {
-        let (text, full) = link_readout(Some("Cutoff (Keys · Vital)"), None);
-        assert_eq!(text, "Cutoff (Keys · Vital) ← turn a knob");
-        assert!(!full);
-        let (text, full) = link_readout(None, Some("KeyStep CC 74"));
-        assert_eq!(text, "move a parameter ← KeyStep CC 74");
-        assert!(!full);
-        let (text, full) = link_readout(None, None);
-        assert!(text.starts_with("Link:") && !full);
+    fn link_readout_greys_the_missing_parameter_and_hints_nothing_before_a_knob_moved() {
+        let r = link_readout(Some("KeyStep CC 74"), None);
+        assert_eq!(r.items()[1], ("move a parameter".to_string(), true));
+        let r = link_readout(None, Some("Cutoff (Keys · Vital)"));
+        assert_eq!(
+            r.items(),
+            vec![("Last tweaked: Cutoff (Keys · Vital)".to_string(), true)]
+        );
+        assert!(link_readout(None, None).items().is_empty());
     }
 
     #[test]
@@ -384,6 +427,7 @@ mod tests {
         assert_eq!(owner_label(Some("Keys"), Some("Vital")), "Keys · Vital");
         assert_eq!(owner_label(Some("Keys"), Some("Reverb")), "Keys · Reverb");
         assert_eq!(owner_label(Some("Keys"), None), "Keys");
+        assert_eq!(mode_text(LinkMode::Absolute, true), "Absolute");
         assert_eq!(owner_label(None, Some("Limiter")), "Master · Limiter");
         assert_eq!(param_name("Keys — Vital — Cutoff"), "Cutoff");
         assert_eq!(param_name("Keys — Volume"), "Volume");
@@ -402,7 +446,6 @@ mod tests {
     use crate::parameters::{self, strip};
 
     const PAD_PORT: &str = "Pad:Pad MIDI 1 20:0";
-    const PAD: u16 = 2;
 
     fn app_with_pair() -> (SlimphonicApp, ParameterId) {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
@@ -423,8 +466,13 @@ mod tests {
                 at: app.ui_time,
             });
         }
-        app.midi.receive_from_for_test(PAD, &[0xB0, 74, 10]);
-        app.midi.receive_from_for_test(PAD, &[0xB0, 74, 20]);
+        let pad = app
+            .midi
+            .devices()
+            .index_of(&DeviceId::new("Pad:Pad MIDI 1"))
+            .expect("the pad is plugged");
+        app.midi.receive_from_for_test(pad, &[0xB0, 74, 10]);
+        app.midi.receive_from_for_test(pad, &[0xB0, 74, 20]);
         (app, target)
     }
 
@@ -527,12 +575,12 @@ mod tests {
             let out = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let anchor = ui.button("Links");
-                    draw_links_dialog(ui, &anchor, &mut open, &view, true);
+                    draw_links_dialog(ui, &anchor, &mut open, &view);
                 });
             });
             shapes = out.shapes;
         }
-        for text in ["Remove", "Relink", "Add new link", "Controller links"] {
+        for text in ["Remove", "Add new link", "Controller links"] {
             assert!(
                 crate::ui::panel_probe::find_text(&shapes, text).is_some(),
                 "{text} is drawn"
@@ -591,5 +639,168 @@ mod tests {
         let (_, knob_a, next_a) = knob_shapes(false);
         let (_, knob_b, next_b) = knob_shapes(true);
         assert_eq!((knob_a, next_a), (knob_b, next_b));
+    }
+
+    #[test]
+    fn an_instrument_parameter_shows_the_track_alone_and_an_effect_one_the_effect() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_empty_instrument_track();
+        let id = app.tracks[idx].id;
+        let name = app.tracks[idx].name.clone();
+        let instrument = ParameterId::PluginParam(ParameterOwner::Instrument(id), 0);
+        assert_eq!(
+            app.target_text(instrument, Some("X")),
+            format!("X ({name})")
+        );
+        assert_eq!(app.plugin_name_of(ParameterOwner::Instrument(id)), None);
+        assert_eq!(owner_label(Some("Keys"), Some("Reverb")), "Keys · Reverb");
+    }
+
+    #[test]
+    fn the_pending_pair_survives_two_minutes_and_loses_its_parameter_with_its_track() {
+        let (mut app, target) = app_with_pair();
+        app.ui_time += 120.0;
+        assert!(app.pending_link_pair().is_some());
+        let (touched, moved) = app.pending_texts();
+        assert!(touched.is_some() && moved.is_some());
+        let ParameterId::PluginParam(owner, _) = target;
+        app.drop_targets_matching(|o, _| o == owner);
+        assert!(app.pending_link_pair().is_none());
+        assert!(app.pending_texts().0.is_none());
+        assert!(app.pending_texts().1.is_some(), "the knob half stays");
+    }
+
+    fn dialog_shapes(app: &SlimphonicApp) -> Vec<egui::epaint::ClippedShape> {
+        let view = app.links_view();
+        let ctx = crate::fonts::context();
+        let mut open = true;
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            let out = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let anchor = ui.button("Links");
+                    draw_links_dialog(ui, &anchor, &mut open, &view);
+                });
+            });
+            shapes = out.shapes;
+        }
+        shapes
+    }
+
+    #[test]
+    fn the_dialog_lists_links_in_creation_order_then_the_pending_pair_then_add() {
+        let (mut app, target) = app_with_pair();
+        for cc in [73, 75] {
+            app.add_link(ControllerLink {
+                device: DeviceId::new("Pad:Pad MIDI 1"),
+                channel: 0,
+                cc,
+                target,
+                mode: LinkMode::Absolute,
+                mode_overridden: false,
+                redetect_after_ns: None,
+                active: true,
+            });
+        }
+        let shapes = dialog_shapes(&app);
+        let y = |text: &str| {
+            crate::ui::panel_probe::find_text(&shapes, text)
+                .unwrap_or_else(|| panic!("{text} is drawn"))
+                .center()
+                .y
+        };
+        // The pending pair is CC 74, listed below both links.
+        assert!(y("Pad MIDI 1 CC 73") < y("Pad MIDI 1 CC 75"));
+        assert!(y("Pad MIDI 1 CC 75") < y("Pad MIDI 1 CC 74"));
+        assert!(y("Pad MIDI 1 CC 74") < y("Add new link"));
+        assert!(crate::ui::panel_probe::find_text(&shapes, "Relink").is_none());
+    }
+
+    #[test]
+    fn a_rows_mode_reads_detected_until_overridden_and_a_right_click_pick_overrides_it() {
+        let (mut app, _) = app_with_pair();
+        press_ctrl_l(&mut app, false);
+        app.links[0].mode = LinkMode::Relative(RelativeEncoding::BinaryOffset);
+        let shapes = dialog_shapes(&app);
+        assert!(
+            crate::ui::panel_probe::find_text(&shapes, "Relative (offset) (detected)").is_some()
+        );
+
+        let ctx = crate::fonts::context();
+        let mut open = true;
+        let mut got = None;
+        let mut frame = |app: &SlimphonicApp,
+                         events: Vec<egui::Event>,
+                         modifiers: egui::Modifiers,
+                         got: &mut Option<LinkAction>| {
+            let view = app.links_view();
+            let input = egui::RawInput {
+                events,
+                modifiers,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let anchor = ui.button("Links");
+                    if let Some(a) = draw_links_dialog(ui, &anchor, &mut open, &view) {
+                        *got = Some(a);
+                    }
+                });
+            })
+        };
+        let none = egui::Modifiers::NONE;
+        frame(&app, vec![], none, &mut got);
+        let mut out = frame(&app, vec![], none, &mut got);
+        let rect =
+            crate::ui::panel_probe::find_text(&out.shapes, "Relative (offset) (detected)").unwrap();
+        let click = |pressed, modifiers| egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers,
+        };
+        // Whether a plain right-click opens the menu is the scheme's call;
+        // Shift+right-click is the other one.
+        let mods =
+            if crate::controls::current().rmb_on_item(&none) == crate::controls::RmbAction::Menu {
+                none
+            } else {
+                egui::Modifiers::SHIFT
+            };
+        frame(
+            &app,
+            vec![egui::Event::PointerMoved(rect.center())],
+            mods,
+            &mut got,
+        );
+        frame(&app, vec![click(true, mods)], mods, &mut got);
+        out = frame(&app, vec![click(false, mods)], mods, &mut got);
+        let sign = crate::ui::panel_probe::find_text(&out.shapes, "\u{2003} Relative (sign bit)")
+            .expect("the menu lists the modes");
+        assert!(crate::ui::panel_probe::find_text(&out.shapes, "Detect again").is_some());
+        frame(
+            &app,
+            vec![egui::Event::PointerMoved(sign.center())],
+            none,
+            &mut got,
+        );
+        let sign_click = |pressed| egui::Event::PointerButton {
+            pos: sign.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: none,
+        };
+        frame(&app, vec![sign_click(true)], none, &mut got);
+        frame(&app, vec![sign_click(false)], none, &mut got);
+        let picked = LinkMode::Relative(RelativeEncoding::SignBit);
+        assert_eq!(got, Some(LinkAction::SetMode(0, picked)));
+        app.apply_link_action(got.unwrap());
+        assert_eq!(app.links[0].mode, picked);
+        assert!(app.links[0].mode_overridden);
+        let shapes = dialog_shapes(&app);
+        assert!(crate::ui::panel_probe::find_text(&shapes, "Relative (sign bit)").is_some());
+        assert!(
+            crate::ui::panel_probe::find_text(&shapes, "Relative (sign bit) (detected)").is_none()
+        );
     }
 }

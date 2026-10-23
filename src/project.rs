@@ -85,6 +85,9 @@ pub struct ControllerLinkData {
     pub cc: u8,
     pub target: AutomationTargetData,
     pub mode: String,
+    /// The user picked the mode; absent in songs saved before it existed.
+    #[serde(default)]
+    pub mode_overridden: bool,
 }
 
 /// The loop range `[start, end)` in song beats.
@@ -956,6 +959,7 @@ mod tests {
                     param_index: 0,
                 },
                 mode: "absolute".to_string(),
+                mode_overridden: true,
             }],
         };
 
@@ -1186,5 +1190,22 @@ mod tests {
             read_back.plugin.state_path.as_deref(),
             Some("plugins/1_2.vst3state")
         );
+    }
+
+    #[test]
+    fn a_link_round_trips_its_override_and_a_song_without_the_key_loads_as_detected() {
+        let json = r#"{"device":"Pad","channel":0,"cc":74,
+            "target":{"owner":{"owner_kind":"TrackStrip","track_id":1},"param_index":0},"mode":"absolute"}"#;
+        let old: ControllerLinkData = serde_json::from_str(json).unwrap();
+        assert!(!old.mode_overridden);
+        let again: ControllerLinkData = serde_json::from_str(
+            &serde_json::to_string(&ControllerLinkData {
+                mode_overridden: true,
+                ..old
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(again.mode_overridden);
     }
 }

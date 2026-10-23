@@ -1441,3 +1441,6 @@ Added the same evening: a `manual-link` entry
   `midi_sync` on the registry, and
   `next_index` being max+1, which lets a forgotten highest-index device's index
   be reused.
+  Wilco unit W3 later revised the 30 s pending expiry (none now), Relink
+  (removed), the mode combo (text with a right-click override) and the Link
+  placement (links first, "Add new link" last).

@@ -630,6 +630,12 @@ impl SlimphonicApp {
             track.automation_targets = kept;
         }
         self.deactivate_links_matching(&matches);
+        // The pending pair's parameter half goes with its target.
+        if self.last_touched_parameter.as_ref().is_some_and(|t| {
+            t.id.is_some_and(|crate::parameters::ParameterId::PluginParam(o, i)| matches(o, i))
+        }) {
+            self.last_touched_parameter = None;
+        }
         dropped
     }
 

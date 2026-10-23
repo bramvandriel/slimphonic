@@ -13,9 +13,6 @@ use crate::midi_links::{
 use crate::parameters::{self, LastTouchedParameter, ParameterId, ParameterOwner};
 use crate::{AutomationClipInstance, SlimphonicApp, TrackKind};
 
-/// The last-touched parameter and the last-moved CC stay pending this long.
-pub(crate) const PENDING_SECS: f64 = 30.0;
-
 /// One linked knob's moves during the running take (Latch, plan 5.4): kept
 /// from its first move until Stop, when they become an automation clip.
 pub(crate) struct AutomationTake {
@@ -68,14 +65,12 @@ impl SlimphonicApp {
             .beat_at_ns(now_ns, self.tempo_bpm, audio.sample_rate)
     }
 
-    /// The two halves of the Link button: the parameter the user touched
-    /// last and the CC that moved last, both still fresh.
+    /// The pending pair: the parameter the user touched last and the CC
+    /// that moved last. Both stay for the session; the parameter goes when
+    /// its target does.
     pub(crate) fn pending_link_pair(&self) -> Option<(LastTouchedParameter, LastMovedCc)> {
         let touched = self.last_touched_parameter.as_ref()?;
         touched.id?;
-        if self.ui_time - touched.at > PENDING_SECS {
-            return None;
-        }
         let moved = self.midi.last_moved_cc()?;
         Some((touched.clone(), moved))
     }
@@ -96,33 +91,56 @@ impl SlimphonicApp {
         self.links_dirty = true;
     }
 
+    /// The user picked `mode`: it stays until "Detect again".
     pub(crate) fn set_link_mode(&mut self, index: usize, mode: LinkMode) {
-        if self.links.get(index).is_none_or(|l| l.mode == mode) {
-            return;
-        }
-        self.as_one_undo_step(|app| app.links[index].mode = mode);
-    }
-
-    /// Points link `index` at another CC of `device`.
-    pub(crate) fn relink(
-        &mut self,
-        index: usize,
-        device: crate::midi::DeviceId,
-        channel: u8,
-        cc: u8,
-    ) {
-        let Some(link) = self.links.get(index) else {
-            return;
-        };
-        if (&link.device, link.channel, link.cc) == (&device, channel, cc) {
+        if self
+            .links
+            .get(index)
+            .is_none_or(|l| l.mode == mode && l.mode_overridden)
+        {
             return;
         }
         self.as_one_undo_step(|app| {
             let link = &mut app.links[index];
-            link.device = device;
-            link.channel = channel;
-            link.cc = cc;
+            link.mode = mode;
+            link.mode_overridden = true;
+            link.redetect_after_ns = None;
         });
+    }
+
+    /// "Detect again": the link follows the detection of its knob's next wiggle.
+    pub(crate) fn redetect_link_mode(&mut self, index: usize) {
+        if let Some(link) = self.links.get_mut(index) {
+            link.mode_overridden = false;
+            link.redetect_after_ns = Some(crate::live_events::now_ns());
+        }
+    }
+
+    /// Applies a wiggle's detected mode to the links waiting for it; a link
+    /// stops waiting once its knob rests for a second.
+    fn follow_redetection(&mut self) {
+        if self.links.iter().all(|l| l.redetect_after_ns.is_none()) {
+            return;
+        }
+        let Some(moved) = self.midi.last_moved_cc() else {
+            return;
+        };
+        let now = crate::live_events::now_ns();
+        let devices = self.midi.devices();
+        for link in &mut self.links {
+            let Some(after) = link.redetect_after_ns else {
+                continue;
+            };
+            let same_knob = devices.present_index_of(&link.device) == Some(moved.device)
+                && (link.channel, link.cc) == (moved.channel, moved.cc);
+            if !same_knob || moved.since_ns <= after {
+                continue;
+            }
+            link.mode = moved.mode;
+            if now.saturating_sub(moved.since_ns) > 1_000_000_000 {
+                link.redetect_after_ns = None;
+            }
+        }
     }
 
     /// Turns off every link whose target `matches` (a plugin that is gone,
@@ -167,6 +185,7 @@ impl SlimphonicApp {
         if self.links_dirty {
             self.refresh_linked_flags();
         }
+        self.follow_redetection();
         while let Some(event) = self.midi.pop_linked_cc() {
             self.apply_linked_cc(event);
         }
@@ -462,6 +481,8 @@ mod tests {
             cc,
             target,
             mode,
+            mode_overridden: false,
+            redetect_after_ns: None,
             active: true,
         }
     }
@@ -701,12 +722,10 @@ mod tests {
         let target = volume_of(&app, idx);
         app.add_link(link(target, CC, LinkMode::Absolute));
         app.set_link_mode(0, LinkMode::Relative(RelativeEncoding::BinaryOffset));
-        app.relink(0, DeviceId::new(PAD_ID), 3, 7);
-        assert_eq!((app.links[0].channel, app.links[0].cc), (3, 7));
-        app.undo();
-        assert_eq!((app.links[0].channel, app.links[0].cc), (0, CC));
+        assert!(app.links[0].mode_overridden);
         app.undo();
         assert_eq!(app.links[0].mode, LinkMode::Absolute);
+        assert!(!app.links[0].mode_overridden);
         app.undo();
         assert!(app.links.is_empty());
         app.redo();
@@ -810,6 +829,8 @@ mod automation_record_tests {
             cc,
             target,
             mode: LinkMode::Absolute,
+            mode_overridden: false,
+            redetect_after_ns: None,
             active: true,
         }
     }

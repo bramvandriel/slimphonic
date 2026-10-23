@@ -559,7 +559,9 @@ A `midi_links::ControllerLink` binds one hardware CC (device, channel, cc)
 to a parameter (`target`), 1-to-N (one CC may drive several). Its `mode`
 is absolute (the knob jumps) or relative, in one of three encodings (two's
 complement, binary offset, sign bit; `detect_mode` guesses from a wiggle).
-Links are saved in the project (`ControllerLinkData`; inactive ones are
+The Links dialog shows the mode as text, "(detected)" until the user picks
+one from the row's right-click menu (`mode_overridden`, saved; the menu also
+has "Detect again", which lets the next wiggle of that knob set it). Links are saved in the project (`ControllerLinkData`; inactive ones are
 not), undoable, and go inactive when the target plugin is replaced or the
 track is deleted (`drop_targets_matching` calls `deactivate_links_matching`
 and says so in the Status bar); an unplugged device is not "inactive".
@@ -570,11 +572,14 @@ CC. Once a frame the GUI drains it and moves the knob with
 `parameters::apply_edit(control, percent, touch: false)`, in taper percent
 (a frequency knob sweeps equal octaves per step) and without taking "last
 touched". The same thread tracks the last-moved CC (a burst of two messages
-within a second); the last tweaked knob and that CC form the pending pair.
-The Status bar shows "param (track · plugin) ← device CC n", the Link
-button next to it (always) opens the Links dialog (the pending pair with
-Link, then every link with Remove / mode / Relink), and Ctrl+L links the
-pair at once. A linked knob carries a 4 px accent dot
+within a second); the last tweaked knob and that CC form the pending pair,
+and neither expires: the CC stays for the session, the parameter until its
+target is removed (`drop_targets_matching`). The Status bar shows "device CC n |
+param (track · plugin)" (an instrument parameter names the track alone; before
+any knob moved only "Last tweaked: param"), the Links button in the Top menu
+opens the Links dialog (every link in creation order with Remove and a
+right-click mode menu, then the pending pair with "Add new link" at the
+bottom; there is no Relink), and Ctrl+L links the pair at once. A linked knob carries a 4 px accent dot
 (`widgets::knob::draw_link_marker`).
 
 ## Controls
