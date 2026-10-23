@@ -65,6 +65,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("Up / Down", "Move the selection one semitone"),
             ("Left / Right", "Move the selection one grid step"),
+            ("{fine_nudge}", "Move the selection a fine step (1/48 beat)"),
             ("Ctrl + Up / Down", "Move the selection one octave"),
             ("Alt + Q", "Quantize selected notes' start to the grid"),
             ("Ctrl + G", "Glue touching/overlapping selected notes"),
@@ -321,10 +322,6 @@ pub struct PanelResult {
 /// edit retriggers it only when the set of pitches changes.
 const PREVIEW_HOLD_SECS: f64 = 0.35;
 
-/// A keyboard move has no grabbed note; cap its preview so a chord still
-/// reads as one without becoming a wall of sound.
-const MAX_KEYBOARD_PREVIEW_NOTES: usize = 4;
-
 /// The top toolbar: the clip's name field, the shortcuts help (button and
 /// F1), Grid/Snap, undo/redo and the ghost-notes toggle.
 fn draw_toolbar(
@@ -478,8 +475,8 @@ fn handle_edit_shortcuts(
             i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
         )
     });
-    let (up_pressed, down_pressed, left_pressed, right_pressed, octave_up, octave_down) =
-        ui.input(|i| {
+    let (up_pressed, down_pressed, left_pressed, right_pressed, octave_up, octave_down, fine) = ui
+        .input(|i| {
             let ctrl = i.modifiers.command;
             (
                 !ctrl && i.key_pressed(egui::Key::ArrowUp),
@@ -488,6 +485,7 @@ fn handle_edit_shortcuts(
                 i.key_pressed(egui::Key::ArrowRight),
                 ctrl && i.key_pressed(egui::Key::ArrowUp),
                 ctrl && i.key_pressed(egui::Key::ArrowDown),
+                crate::controls::current().precision().held(&i.modifiers),
             )
         });
 
@@ -581,7 +579,7 @@ fn handle_edit_shortcuts(
         pitch_delta.filter(|&d| selection_fits_pitch_shift(notes, selected_notes, d))
     {
         push_undo(notes, selected_notes, history);
-        let mut pitches = shift_selected_pitches(notes, selected_notes, delta);
+        let pitches = shift_selected_pitches(notes, selected_notes, delta);
         let edge = if delta > 0 {
             pitches.last()
         } else {
@@ -590,18 +588,25 @@ fn handle_edit_shortcuts(
         if let Some(&edge) = edge {
             scroll_to_reveal(ui, edge, viewport_h);
         }
-        pitches.truncate(MAX_KEYBOARD_PREVIEW_NOTES);
-        apply_preview(
-            &pitches,
-            *default_velocity,
-            sounding,
-            preview_note_on,
-            preview_note_off,
-        );
-        *release_at = now + PREVIEW_HOLD_SECS;
+        // Only a lone moved note sounds, the rule the mouse drag follows.
+        if pitches.len() == 1 {
+            apply_preview(
+                &pitches,
+                *default_velocity,
+                sounding,
+                preview_note_on,
+                preview_note_off,
+            );
+            *release_at = now + PREVIEW_HOLD_SECS;
+        }
     }
     if (left_pressed || right_pressed) && !selected_notes.is_empty() {
-        let step = 1.0 / *grid_division as f32;
+        // The precision modifier swaps the grid step for a fine one, unsnapped.
+        let step = if fine {
+            crate::span_edit::FINE_NUDGE_BEATS as f32
+        } else {
+            1.0 / *grid_division as f32
+        };
         let delta_beats = if right_pressed { step } else { -step };
         let fits = if left_pressed {
             notes
@@ -2895,6 +2900,7 @@ mod pointer_and_key_tests {
         ctx: egui::Context,
         time: f64,
         snap_enabled: bool,
+        modifiers: egui::Modifiers,
         ons: RefCell<Vec<u8>>,
     }
 
@@ -2904,6 +2910,7 @@ mod pointer_and_key_tests {
                 ctx: egui::Context::default(),
                 time: 0.0,
                 snap_enabled: true,
+                modifiers: egui::Modifiers::NONE,
                 ons: RefCell::new(Vec::new()),
             }
         }
@@ -2917,6 +2924,7 @@ mod pointer_and_key_tests {
                 )),
                 time: Some(self.time),
                 events,
+                modifiers: self.modifiers,
                 ..Default::default()
             };
             let mut result = PanelResult::default();
@@ -3072,6 +3080,17 @@ mod pointer_and_key_tests {
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn holding(m: crate::controls::Modifier) -> egui::Modifiers {
+        use crate::controls::Modifier;
+        egui::Modifiers {
+            shift: m == Modifier::Shift,
+            alt: m == Modifier::Alt,
+            ctrl: m == Modifier::Ctrl,
+            command: m == Modifier::Ctrl,
+            ..Default::default()
         }
     }
 
@@ -3269,6 +3288,38 @@ mod pointer_and_key_tests {
         assert_ne!(before[0], after[0], "the grabbed note must move");
         assert_eq!(before[1], after[1], "the other note stays put");
         assert!(!h.ons.borrow().is_empty(), "a lone moved note rings");
+    }
+
+    #[test]
+    fn arrow_up_rings_a_lone_selected_note_but_not_a_group() {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        clip.selected_notes = clip.notes.iter().map(|n| n.id).collect();
+        let before = pitches(&clip);
+        h.frame(&mut clip, vec![key(egui::Key::ArrowUp)]);
+        assert_eq!(pitches(&clip)[0], before[0] + 1, "the group moved");
+        assert!(h.ons.borrow().is_empty(), "a transposed group stays silent");
+
+        clip.selected_notes = [clip.notes[0].id].into_iter().collect();
+        h.frame(&mut clip, vec![key(egui::Key::ArrowUp)]);
+        assert_eq!(h.ons.borrow().len(), 1, "a lone transposed note rings");
+    }
+
+    #[test]
+    fn the_precision_modifier_nudges_notes_by_a_fine_step_and_plain_by_the_grid() {
+        let mut h = Harness::new();
+        let mut clip = two_clicked_notes(&mut h);
+        clip.selected_notes = [clip.notes[0].id].into_iter().collect();
+        let start = clip.notes[0].start_beat;
+        h.frame(&mut clip, vec![key(egui::Key::ArrowRight)]);
+        let grid = 1.0 / clip.grid_division as f32;
+        assert!((clip.notes[0].start_beat - (start + grid)).abs() < 1e-5);
+
+        let start = clip.notes[0].start_beat;
+        h.modifiers = holding(crate::controls::current().precision());
+        h.frame(&mut clip, vec![key(egui::Key::ArrowRight)]);
+        let fine = crate::span_edit::FINE_NUDGE_BEATS as f32;
+        assert!((clip.notes[0].start_beat - (start + fine)).abs() < 1e-5);
     }
 
     #[test]

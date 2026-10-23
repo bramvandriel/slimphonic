@@ -53,6 +53,11 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
                 "Alt + Q / Ctrl + U",
                 "Move the selected clips' starts onto the grid",
             ),
+            ("Left / Right", "Move the selected clips by a grid step"),
+            (
+                "{fine_nudge}",
+                "Move the selected clips by a fine step (1/48 beat)",
+            ),
             ("Delete / Backspace", "Remove the selected clips"),
             ("{copy}", "Drag a copy of a clip"),
             ("{snap}", "Ignore the grid while dragging"),
@@ -167,6 +172,20 @@ impl SlimphonicApp {
                 || (ctrl && !shift && !alt && pressed(egui::Key::U))
             {
                 self.quantize_selected_clips_start();
+            }
+            // The Browser reads the arrows itself while it has the keyboard.
+            if !self.browser_active && !self.clip_selection.is_empty() {
+                let fine = crate::controls::current().precision().held(&mods);
+                let step = if fine {
+                    crate::span_edit::FINE_NUDGE_BEATS as f32
+                } else {
+                    1.0 / self.grid_division as f32
+                };
+                if pressed(egui::Key::ArrowRight) {
+                    self.nudge_selected_clips(step);
+                } else if pressed(egui::Key::ArrowLeft) {
+                    self.nudge_selected_clips(-step);
+                }
             }
         }
 
@@ -471,6 +490,74 @@ mod tests {
         app.undo();
         assert_eq!(app.tracks[a].midi_instances.len(), 1);
         assert_eq!(app.tracks[b].midi_instances.len(), 1);
+    }
+
+    /// Two synth clips at `starts`, both selected, the Browser not active.
+    fn two_selected_clips(starts: [f32; 2]) -> (SlimphonicApp, egui::Context, [usize; 2]) {
+        let (mut app, ctx) = app();
+        let a = app.add_track(InstrumentKind::TriadicSynth);
+        let b = app.add_track(InstrumentKind::TriadicSynth);
+        let midi_id = app.create_midi_clip(Some(a));
+        app.create_midi_instance(a, midi_id, starts[0]);
+        app.create_midi_instance(b, midi_id, starts[1]);
+        for idx in [a, b] {
+            let sel = crate::app_clips::SelectedClipInstance {
+                track_id: app.tracks[idx].id,
+                kind: crate::ClipKind::Midi,
+                instance_id: app.tracks[idx].midi_instances[0].id,
+            };
+            app.clip_selection.extend([sel]);
+        }
+        app.browser_active = false;
+        app.grid_division = 4;
+        (app, ctx, [a, b])
+    }
+
+    fn start_of(app: &SlimphonicApp, idx: usize) -> f32 {
+        app.tracks[idx].midi_instances[0].placement.start_beat
+    }
+
+    #[test]
+    fn right_moves_the_selected_clips_by_a_grid_step_as_one_undo_step() {
+        let (mut app, ctx, [a, b]) = two_selected_clips([4.0, 6.0]);
+        let depth = app.app_undo_stack.len();
+        press(&mut app, &ctx, egui::Key::ArrowRight, egui::Modifiers::NONE);
+        assert_eq!((start_of(&app, a), start_of(&app, b)), (4.25, 6.25));
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        app.undo();
+        assert_eq!((start_of(&app, a), start_of(&app, b)), (4.0, 6.0));
+    }
+
+    #[test]
+    fn the_precision_modifier_with_right_moves_the_clips_by_a_fine_step() {
+        use crate::controls::Modifier;
+        let (mut app, ctx, [a, b]) = two_selected_clips([4.0, 6.0]);
+        let mods = match crate::controls::current().precision() {
+            Modifier::Shift => egui::Modifiers::SHIFT,
+            Modifier::Ctrl => egui::Modifiers::COMMAND,
+            Modifier::Alt => egui::Modifiers::ALT,
+        };
+        press(&mut app, &ctx, egui::Key::ArrowRight, mods);
+        let fine = crate::span_edit::FINE_NUDGE_BEATS as f32;
+        assert!((start_of(&app, a) - (4.0 + fine)).abs() < 1e-5);
+        assert!((start_of(&app, b) - (6.0 + fine)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn left_moves_nothing_when_a_selected_clip_is_at_the_start() {
+        let (mut app, ctx, [a, b]) = two_selected_clips([0.0, 6.0]);
+        let depth = app.app_undo_stack.len();
+        press(&mut app, &ctx, egui::Key::ArrowLeft, egui::Modifiers::NONE);
+        assert_eq!((start_of(&app, a), start_of(&app, b)), (0.0, 6.0));
+        assert_eq!(app.app_undo_stack.len(), depth, "no undo step");
+    }
+
+    #[test]
+    fn the_arrows_leave_the_clips_alone_while_the_browser_is_active() {
+        let (mut app, ctx, [a, _]) = two_selected_clips([4.0, 6.0]);
+        app.browser_active = true;
+        press(&mut app, &ctx, egui::Key::ArrowRight, egui::Modifiers::NONE);
+        assert_eq!(start_of(&app, a), 4.0);
     }
 
     #[test]

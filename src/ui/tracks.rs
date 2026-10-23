@@ -6993,6 +6993,31 @@ mod central_panel_smoke_tests {
     }
 
     #[test]
+    fn dragging_a_clip_edge_is_one_undo_step_that_restores_the_length() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let before = placement_spans(&mut app, &ctx);
+            let right_edge = placement_edge_points(&mut app, &ctx)[3];
+            let depth = app.app_undo_stack.len();
+            drag(
+                &mut app,
+                &ctx,
+                right_edge,
+                right_edge + egui::vec2(60.0, 0.0),
+                0.2,
+            );
+            let after = placement_spans(&mut app, &ctx);
+            assert!(after[1].1 > before[1].1 + 10.0, "the right edge moved out");
+            assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+            app.undo();
+            let restored = placement_spans(&mut app, &ctx);
+            assert_eq!(restored, before, "undo restores the length, others stay");
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
     fn the_clip_menus_remove_deletes_the_whole_selection_it_is_part_of() {
         crate::settings::with_temp_config_home(|| {
             let (mut app, path) = populated_app();

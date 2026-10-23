@@ -1829,7 +1829,11 @@ fn lane_drag_continue(
             .memory(|m| m.data.get_temp::<Option<InstanceDragState>>(resize_id))
             .flatten()
         {
-            if let (Some(press), Some(cur)) = (
+            if lane_response.drag_started_by(egui::PointerButton::Primary) {
+                // The checkpoint is taken before the first change; the delta
+                // is measured from the press, so skipping this frame loses none.
+                row.actions.clip_resize_begun = true;
+            } else if let (Some(press), Some(cur)) = (
                 ui.input(|inp| inp.pointer.press_origin()),
                 ui.input(|inp| inp.pointer.interact_pos()),
             ) {

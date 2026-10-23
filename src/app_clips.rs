@@ -772,6 +772,24 @@ impl SlimphonicApp {
         true
     }
 
+    /// Left/Right: every selected placement moved by `delta` beats, no
+    /// snap; all-or-nothing, so none passes beat 0; one undo step. False
+    /// when nothing is selected or the move does not fit.
+    pub(crate) fn nudge_selected_clips(&mut self, delta: f32) -> bool {
+        let members = self.clip_selection_resolved();
+        if members.is_empty() || members.iter().any(|(_, _, p)| p.start_beat + delta < -1e-4) {
+            return false;
+        }
+        self.as_one_undo_step(|app| {
+            for (idx, sel, _) in members {
+                app.with_placement_mut(idx, sel.kind, sel.instance_id, |p| {
+                    p.start_beat = (p.start_beat + delta).max(0.0)
+                });
+            }
+        });
+        true
+    }
+
     pub(crate) fn remove_clip_instance(&mut self, track_idx: usize, kind: ClipKind, id: u64) {
         match kind {
             ClipKind::Midi => self.remove_midi_instance(track_idx, id),

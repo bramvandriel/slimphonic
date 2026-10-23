@@ -528,6 +528,7 @@ pub(crate) fn shortcut_keys(keys: &str) -> String {
             scheme.describe(Intention::Eraser)
         ),
         "{menu}" => capitalized(&scheme.describe(Intention::ItemMenu)),
+        "{fine_nudge}" => format!("{} + Left / Right", scheme.precision().label()),
         other => other.to_string(),
     }
 }
@@ -883,11 +884,7 @@ mod tests {
 
     #[test]
     fn the_shared_current_scheme_is_the_default_until_set() {
+        // Never sets the process-wide scheme: other tests read it concurrently.
         assert_eq!(current(), Controls::default());
-        let mut c = Controls::preset(Preset::Bitwig);
-        c.set_rmb(RmbAction::Delete);
-        set_current(c);
-        assert_eq!(current(), c);
-        set_current(Controls::default());
     }
 }

@@ -87,6 +87,8 @@ pub(super) struct TracksPaneActions {
     /// A lane edit to a library automation clip's points; applying it
     /// needs `push_app_undo`.
     pub automation_point_edit: Option<AutomationPointEdit>,
+    /// A clip edge drag began: one undo checkpoint for the whole trim.
+    pub clip_resize_begun: bool,
     /// A placed sample clip was double-clicked: `(track_idx, sample_id)`.
     pub open_sampler_for: Option<(usize, u64)>,
     /// Long-press a placed instance: rename its library entry, the popup
@@ -196,6 +198,7 @@ impl SlimphonicApp {
             set_track_color,
             open_automation_editor_for,
             automation_point_edit,
+            clip_resize_begun,
             open_sampler_for,
             start_rename_clip,
             selected_clip_rect,
@@ -457,6 +460,9 @@ impl SlimphonicApp {
                     }
                 });
             }
+        }
+        if clip_resize_begun {
+            self.push_app_undo();
         }
         if let Some(edit) = automation_point_edit {
             match edit {
