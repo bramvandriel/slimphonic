@@ -158,6 +158,9 @@ pub(super) struct RowCtx<'a> {
     /// The dragged clip's length and grab offset, for the landing preview.
     pub dragging_clip_len: Option<f32>,
     pub dragging_grab_offset_beats: f32,
+    /// A drag of one placement of a selected set: the set, and the beats
+    /// the pane worked out this frame that every member moves by.
+    pub set_drag: Option<(&'a crate::app_clips::SetDragPlan, f32)>,
     pub next_midi_instance_id: u64,
     pub next_sample_instance_id: u64,
     pub next_automation_instance_id: u64,
@@ -1691,12 +1694,26 @@ fn lane_drag_start(
                             // fresh copy whose id is predicted here
                             // (a direct field read; the loop's borrow
                             // of `self.tracks` rules out a method on the app).
-                            if let Some(copy) = track.clip_instance_copy(lane_kind, id) {
-                                instance_id = match lane_kind {
-                                    ClipKind::Midi => row.next_midi_instance_id,
-                                    ClipKind::Sample => row.next_sample_instance_id,
-                                    ClipKind::Automation => row.next_automation_instance_id,
-                                };
+                            let pressed = crate::app_clips::SelectedClipInstance {
+                                track_id: track.id,
+                                kind: lane_kind,
+                                instance_id: id,
+                            };
+                            let predicted = match lane_kind {
+                                ClipKind::Midi => row.next_midi_instance_id,
+                                ClipKind::Sample => row.next_sample_instance_id,
+                                ClipKind::Automation => row.next_automation_instance_id,
+                            };
+                            if row.selected_instance.len() >= 2
+                                && row.selected_instance.contains(&pressed)
+                            {
+                                // Every selected clip is copied once the
+                                // actions apply; the pressed clip's copy
+                                // gets the first id.
+                                instance_id = predicted;
+                                row.actions.duplicate_set_to_create = Some(pressed);
+                            } else if let Some(copy) = track.clip_instance_copy(lane_kind, id) {
+                                instance_id = predicted;
                                 row.actions.duplicate_to_create = Some((i, instance_id, copy));
                             }
                         }
@@ -1900,12 +1917,31 @@ fn draw_lane_contents(
         }) if *source_track_idx == i => Some(*instance_id),
         _ => None,
     };
+    // A dragged set hides every member here; the shadows are drawn below.
+    let set_members: Vec<(ClipKind, u64)> = match row.set_drag {
+        Some((plan, _)) => plan
+            .members
+            .iter()
+            .filter(|(_, sel, _)| sel.track_id == track.id)
+            .map(|(_, sel, _)| (sel.kind, sel.instance_id))
+            .collect(),
+        None => Vec::new(),
+    };
+    let hidden = |kind: ClipKind, id: u64| set_members.contains(&(kind, id));
     let lane_instances: std::borrow::Cow<[MidiClipInstance]> = match dragging_this_instance {
         Some(hide_id) => std::borrow::Cow::Owned(
             track
                 .midi_instances
                 .iter()
-                .filter(|inst| inst.id != hide_id)
+                .filter(|inst| inst.id != hide_id && !hidden(ClipKind::Midi, inst.id))
+                .cloned()
+                .collect(),
+        ),
+        None if !set_members.is_empty() => std::borrow::Cow::Owned(
+            track
+                .midi_instances
+                .iter()
+                .filter(|inst| !hidden(ClipKind::Midi, inst.id))
                 .cloned()
                 .collect(),
         ),
@@ -1925,7 +1961,15 @@ fn draw_lane_contents(
             track
                 .sample_instances
                 .iter()
-                .filter(|inst| inst.id != hide_id)
+                .filter(|inst| inst.id != hide_id && !hidden(ClipKind::Sample, inst.id))
+                .cloned()
+                .collect(),
+        ),
+        None if !set_members.is_empty() => std::borrow::Cow::Owned(
+            track
+                .sample_instances
+                .iter()
+                .filter(|inst| !hidden(ClipKind::Sample, inst.id))
                 .cloned()
                 .collect(),
         ),
@@ -1946,7 +1990,15 @@ fn draw_lane_contents(
                 track
                     .automation_instances
                     .iter()
-                    .filter(|inst| inst.id != hide_id)
+                    .filter(|inst| inst.id != hide_id && !hidden(ClipKind::Automation, inst.id))
+                    .cloned()
+                    .collect(),
+            ),
+            None if !set_members.is_empty() => std::borrow::Cow::Owned(
+                track
+                    .automation_instances
+                    .iter()
+                    .filter(|inst| !hidden(ClipKind::Automation, inst.id))
                     .cloned()
                     .collect(),
             ),
@@ -1985,6 +2037,13 @@ fn draw_lane_contents(
         &selected_here,
         crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config),
     );
+    if let Some((_, delta)) = row.set_drag {
+        for (kind, id) in &set_members {
+            if let Some((start, len)) = row.libs.span(track, *kind, *id) {
+                draw_landing_preview(ui, row.view, lane_rect, start + delta, len);
+            }
+        }
+    }
     // Where F2 / Ctrl+R's clip rename popup goes for the selected
     // placement.
     if let Some(sel) = row
@@ -2140,6 +2199,33 @@ impl RowCtx<'_> {
     }
 }
 
+/// The shadow of a clip about to land at `start`, `len` beats long.
+fn draw_landing_preview(
+    ui: &egui::Ui,
+    view: TimelineView,
+    lane_rect: egui::Rect,
+    start: f32,
+    len: f32,
+) {
+    let x0 = view.beat_to_x(lane_rect, start);
+    let x1 = view.beat_to_x(lane_rect, start + len);
+    let preview_rect = egui::Rect::from_min_max(
+        egui::pos2(x0, lane_rect.top() + 2.0),
+        egui::pos2(x1, lane_rect.bottom() - 1.0),
+    );
+    let preview_painter = ui.painter().with_clip_rect(lane_rect);
+    preview_painter.rect_filled(
+        preview_rect,
+        2.0,
+        theme::palette().midi_clip_fill.gamma_multiply(0.55),
+    );
+    preview_painter.rect_stroke(
+        preview_rect,
+        2.0,
+        egui::Stroke::new(1.5_f32, theme::palette().midi_clip_fill),
+    );
+}
+
 /// Every drop onto one track row, resolved through [`tracks_drop_zone`]
 /// and [`row_drop_target`]. A track reorder is resolved over all rows
 /// at once (`draw_track_drop_indicator`).
@@ -2175,6 +2261,10 @@ pub(super) fn draw_row_drop_targets(
         _ => (false, 0.0),
     };
     let target = row.dragging.as_ref().and_then(|payload| {
+        // A set moves in time only, so any lane takes it.
+        if row.set_drag.is_some() && on_lane {
+            return Some(RowDropTarget::Lane);
+        }
         row_drop_target(
             track_kind,
             row.midi_lanes.contains(&track_id),
@@ -2199,23 +2289,7 @@ pub(super) fn draw_row_drop_targets(
                     row.snap_grid(),
                     row.effective_snap,
                 );
-                let x0 = row.view.beat_to_x(lane_rect, snapped);
-                let x1 = row.view.beat_to_x(lane_rect, snapped + len);
-                let preview_rect = egui::Rect::from_min_max(
-                    egui::pos2(x0, lane_rect.top() + 2.0),
-                    egui::pos2(x1, lane_rect.bottom() - 1.0),
-                );
-                let preview_painter = ui.painter().with_clip_rect(lane_rect);
-                preview_painter.rect_filled(
-                    preview_rect,
-                    2.0,
-                    theme::palette().midi_clip_fill.gamma_multiply(0.55),
-                );
-                preview_painter.rect_stroke(
-                    preview_rect,
-                    2.0,
-                    egui::Stroke::new(1.5_f32, theme::palette().midi_clip_fill),
-                );
+                draw_landing_preview(ui, row.view, lane_rect, snapped, len);
             }
         }
         Some(RowDropTarget::WholeRow) => {

@@ -2612,9 +2612,26 @@ impl SlimphonicApp {
                 tempo_bpm: self.tempo_bpm,
             };
 
+            // A drag of one placement of a selected set, for the rows' shadows.
+            let set_drag_plan = match &self.dragging {
+                Some(DragPayload::Instance {
+                    kind,
+                    source_track_idx,
+                    instance_id,
+                    grab_offset_beats,
+                }) => self.dragged_clip_set(
+                    *kind,
+                    *source_track_idx,
+                    *instance_id,
+                    *grab_offset_beats,
+                ),
+                _ => None,
+            };
             // The dragged instance's length, looked up before the row loop so
             // every row can draw an accurate landing preview.
             let dragging_clip_len: Option<f32> = match &self.dragging {
+                // The set's shadows replace the single landing preview.
+                _ if set_drag_plan.is_some() => None,
                 Some(DragPayload::Instance {
                     kind: ClipKind::Midi,
                     source_track_idx,
@@ -2840,6 +2857,12 @@ impl SlimphonicApp {
                             header_split_x: split_x,
                             dragging_clip_len,
                             dragging_grab_offset_beats,
+                            set_drag: set_drag_plan.as_ref().map(|plan| {
+                                let cursor_beat = pointer_pos
+                                    .map(|p| view.x_to_beat(ruler, p.x))
+                                    .unwrap_or(0.0);
+                                (plan, plan.delta(cursor_beat, snap_grid, effective_snap))
+                            }),
                             next_midi_instance_id: self.next_midi_instance_id,
                             next_sample_instance_id: self.next_sample_instance_id,
                             next_automation_instance_id: self.next_automation_instance_id,
@@ -8453,6 +8476,158 @@ mod central_panel_smoke_tests {
         drag(&mut app, &ctx, group, top, 0.2);
         assert_eq!(app.tracks[0].midi_instances.len(), 1);
         assert!(app.tracks[1].midi_instances.is_empty());
+    }
+
+    /// Three empty Instrument tracks with one 2-beat clip placed at each
+    /// `(track, start)`; the clips are returned as selection entries,
+    /// unselected, with a clip on the cursor.
+    fn clips_on_three_tracks(
+        placements: &[(usize, f32)],
+    ) -> (
+        SlimphonicApp,
+        egui::Context,
+        Vec<crate::app_clips::SelectedClipInstance>,
+    ) {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        app.grid_division = 4;
+        for _ in 0..3 {
+            app.add_empty_instrument_track();
+        }
+        let clip = place_closed_clip(&mut app, 0);
+        app.tracks[0].midi_instances.clear();
+        let mut sels = Vec::new();
+        for &(row, start) in placements {
+            app.create_midi_instance(row, clip, start);
+            let track_id = app.tracks[row].id;
+            let inst = app.tracks[row].midi_instances.last_mut().unwrap();
+            inst.placement.length = crate::clip_placement::PlacementLength::Pinned(2.0);
+            sels.push(crate::app_clips::SelectedClipInstance {
+                track_id,
+                kind: ClipKind::Midi,
+                instance_id: inst.id,
+            });
+        }
+        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(clip)));
+        app.selection = crate::Selection::None;
+        app.snap_enabled = true;
+        (app, crate::fonts::context(), sels)
+    }
+
+    fn midi_starts(app: &SlimphonicApp, row: usize) -> Vec<f32> {
+        app.tracks[row]
+            .midi_instances
+            .iter()
+            .map(|i| i.placement.start_beat)
+            .collect()
+    }
+
+    /// Presses at the middle of the clip starting at `from` on `row` and
+    /// drops with the cursor at beat `to` on `to_row`.
+    fn drag_clip(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        (row, from): (usize, f32),
+        (to_row, to): (usize, f32),
+        mods: egui::Modifiers,
+    ) {
+        let probe = layout_at(app, ctx, 1200.0);
+        let view = view_of(app);
+        let start = lane_point(&view, &probe, row, from + 1.0);
+        let end = lane_point(&view, &probe, to_row, to);
+        drag_with(app, ctx, start, end, mods);
+    }
+
+    #[test]
+    fn dragging_one_of_three_selected_clips_moves_all_three_in_one_undo_step() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (0, 12.0), (1, 8.0)]);
+            app.clip_selection.extend(sels);
+            let undo_depth = app.app_undo_stack.len();
+            drag_clip(&mut app, &ctx, (0, 4.0), (0, 7.0), egui::Modifiers::NONE);
+            assert_eq!(midi_starts(&app, 0), vec![6.0, 14.0]);
+            assert_eq!(midi_starts(&app, 1), vec![10.0]);
+            assert_eq!(app.clip_selection_resolved().len(), 3, "still selected");
+            assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+            app.undo();
+            assert_eq!(midi_starts(&app, 0), vec![4.0, 12.0]);
+            assert_eq!(midi_starts(&app, 1), vec![8.0]);
+        });
+    }
+
+    #[test]
+    fn a_set_dropped_on_another_tracks_row_moves_in_time_only() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (0, 12.0), (1, 8.0)]);
+            app.clip_selection.extend(sels);
+            drag_clip(&mut app, &ctx, (0, 4.0), (2, 7.0), egui::Modifiers::NONE);
+            assert_eq!(midi_starts(&app, 0), vec![6.0, 14.0]);
+            assert_eq!(midi_starts(&app, 1), vec![10.0]);
+            assert!(app.tracks[2].midi_instances.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_set_dragged_before_the_song_start_stops_with_its_earliest_clip_at_zero() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 1.0), (0, 8.0), (1, 4.0)]);
+            app.clip_selection.extend(sels);
+            // The clip at 8 is grabbed in its middle (cursor 9) and dragged to 1.
+            drag_clip(&mut app, &ctx, (0, 8.0), (0, 1.0), egui::Modifiers::NONE);
+            assert_eq!(midi_starts(&app, 0), vec![0.0, 7.0]);
+            assert_eq!(midi_starts(&app, 1), vec![3.0]);
+        });
+    }
+
+    #[test]
+    fn a_copy_drag_of_a_selected_set_moves_three_copies_and_selects_them() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (0, 12.0), (1, 8.0)]);
+            app.clip_selection.extend(sels.clone());
+            let undo_depth = app.app_undo_stack.len();
+            drag_clip(&mut app, &ctx, (0, 4.0), (0, 7.0), egui::Modifiers::COMMAND);
+            let mut row0 = midi_starts(&app, 0);
+            row0.sort_by(f32::total_cmp);
+            assert_eq!(row0, vec![4.0, 6.0, 12.0, 14.0], "originals stay");
+            let mut row1 = midi_starts(&app, 1);
+            row1.sort_by(f32::total_cmp);
+            assert_eq!(row1, vec![8.0, 10.0]);
+            let selected: Vec<_> = app.clip_selection.iter().copied().collect();
+            assert_eq!(selected.len(), 3);
+            assert!(selected.iter().all(|s| !sels.contains(s)), "the copies");
+            assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+            app.undo();
+            assert_eq!(midi_starts(&app, 0), vec![4.0, 12.0]);
+            assert_eq!(midi_starts(&app, 1), vec![8.0]);
+        });
+    }
+
+    #[test]
+    fn ctrl_d_on_two_selected_clips_copies_the_block_after_itself() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 0.0), (1, 1.0)]);
+            app.clip_selection.extend(sels.clone());
+            let undo_depth = app.app_undo_stack.len();
+            frame_ctrl_d(&mut app, &ctx);
+            assert_eq!(midi_starts(&app, 0), vec![0.0, 3.0]);
+            assert_eq!(midi_starts(&app, 1), vec![1.0, 4.0]);
+            let selected: Vec<_> = app.clip_selection.iter().copied().collect();
+            assert_eq!(selected.len(), 2);
+            assert!(selected.iter().all(|s| !sels.contains(s)), "the copies");
+            assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+        });
+    }
+
+    #[test]
+    fn dragging_an_unselected_clip_moves_only_it_and_selects_only_it() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 4.0), (0, 12.0), (1, 8.0)]);
+            app.clip_selection.extend(sels[..2].iter().copied());
+            drag_clip(&mut app, &ctx, (1, 8.0), (1, 11.0), egui::Modifiers::NONE);
+            assert_eq!(midi_starts(&app, 0), vec![4.0, 12.0]);
+            assert_eq!(midi_starts(&app, 1), vec![10.0]);
+            let selected: Vec<_> = app.clip_selection.iter().copied().collect();
+            assert_eq!(selected, vec![sels[2]]);
+        });
     }
 
     /// The Group's name button keeps the Group's own behaviour: a click

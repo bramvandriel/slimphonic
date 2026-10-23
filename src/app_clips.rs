@@ -186,6 +186,37 @@ pub(crate) struct SelectedClipInstance {
     pub instance_id: u64,
 }
 
+/// A drag of one placement out of a selection of several: the whole set
+/// moves in time by one delta, each on its own track.
+#[derive(Clone, Debug)]
+pub(crate) struct SetDragPlan {
+    pub members: Vec<(usize, SelectedClipInstance, Placement)>,
+    dragged_start: f32,
+    grab_offset_beats: f32,
+}
+
+impl SetDragPlan {
+    /// The beats every member moves by with the cursor at `cursor_beat`:
+    /// the dragged clip's snapped new start minus its old start (the rule
+    /// of `move_placed_clip`), clamped so the earliest member stays at or
+    /// after the song start.
+    pub(crate) fn delta(
+        &self,
+        cursor_beat: f32,
+        grid: crate::span_edit::SnapGrid,
+        snap: bool,
+    ) -> f32 {
+        let new_start =
+            crate::clip_placement::snapped_start(cursor_beat - self.grab_offset_beats, grid, snap);
+        let earliest = self
+            .members
+            .iter()
+            .map(|m| m.2.start_beat)
+            .fold(f32::INFINITY, f32::min);
+        (new_start - self.dragged_start).max(-earliest)
+    }
+}
+
 /// The clip on the cursor: its library clip, plus the exact placement it
 /// was loaded from when a click on a placement loaded it (so the next
 /// stamp repeats that trim and pinned length). A load from the Browser
@@ -208,6 +239,17 @@ pub(crate) enum ClipInstanceCopy {
     Midi(MidiClipInstance),
     Sample(SampleClipInstance),
     Automation(AutomationClipInstance),
+}
+
+impl ClipInstanceCopy {
+    /// Moves the copy's placement `by` beats later.
+    fn shift_start(&mut self, by: f32) {
+        match self {
+            Self::Midi(c) => c.placement.start_beat += by,
+            Self::Sample(c) => c.placement.start_beat += by,
+            Self::Automation(c) => c.placement.start_beat += by,
+        }
+    }
 }
 
 /// Read-only view of the three clip libraries. Built from direct field
@@ -601,45 +643,146 @@ impl SlimphonicApp {
         }
     }
 
-    /// Ctrl+D in the Tracks pane: an exact copy of the selected placement
-    /// (trim and pinned length included) abutting the original's end on
-    /// the same track, selected, as one undo step. False if nothing is
-    /// selected.
+    /// Ctrl+D in the Tracks pane: the selected placements (trim and pinned
+    /// length included) copied as a block right after themselves, each on
+    /// its own track at `start + block length` (the block runs from the
+    /// earliest start to the latest end; for one clip, that is "abutting
+    /// its end"). The copies become the selection, as one undo step. False
+    /// if nothing is selected.
     pub(crate) fn duplicate_selected_clip(&mut self) -> bool {
-        let Some((idx, sel)) = self.selected_clip_instance() else {
+        let members = self.live_selected_clips();
+        if members.is_empty() {
             return false;
-        };
-        let Some(mut copy) = self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id) else {
-            return false;
-        };
-        let beats_per_bar = self.bar_beats();
-        let (new_id, length) = match &mut copy {
-            ClipInstanceCopy::Midi(c) => (
-                self.next_midi_instance_id,
-                c.effective_length(&self.midi_library, beats_per_bar),
-            ),
-            ClipInstanceCopy::Sample(c) => (
-                self.next_sample_instance_id,
-                c.length_beats(&self.sample_library, self.tempo_bpm),
-            ),
-            ClipInstanceCopy::Automation(c) => (
-                self.next_automation_instance_id,
-                c.effective_length(&self.automation_library),
-            ),
-        };
-        match &mut copy {
-            ClipInstanceCopy::Midi(c) => c.placement.start_beat += length,
-            ClipInstanceCopy::Sample(c) => c.placement.start_beat += length,
-            ClipInstanceCopy::Automation(c) => c.placement.start_beat += length,
         }
-        self.finish_duplicate_clip_instance(idx, new_id, copy);
+        let spans: Vec<Option<(f32, f32)>> = {
+            let libs = self.clip_libraries();
+            members
+                .iter()
+                .map(|(idx, sel, _)| libs.span(&self.tracks[*idx], sel.kind, sel.instance_id))
+                .collect()
+        };
+        let earliest = spans
+            .iter()
+            .flatten()
+            .map(|(start, _)| *start)
+            .fold(f32::INFINITY, f32::min);
+        let latest = spans
+            .iter()
+            .flatten()
+            .map(|(start, len)| start + len)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let block = latest - earliest;
+        let copies = self.as_one_undo_step(|app| {
+            let mut copies = Vec::new();
+            for (idx, sel, _) in members {
+                let Some(mut copy) = app.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)
+                else {
+                    continue;
+                };
+                let new_id = app.next_instance_id(sel.kind);
+                copy.shift_start(block);
+                app.finish_duplicate_clip_instance(idx, new_id, copy);
+                copies.push(SelectedClipInstance {
+                    instance_id: new_id,
+                    ..sel
+                });
+            }
+            copies
+        });
         // No drop follows: this is not a drag's copy.
         self.duplicating_instance = None;
-        self.clip_selection.single(SelectedClipInstance {
-            instance_id: new_id,
-            ..sel
+        let any = !copies.is_empty();
+        self.clip_selection.replace(copies);
+        any
+    }
+
+    /// The id the next new placement of `kind` gets.
+    fn next_instance_id(&self, kind: ClipKind) -> u64 {
+        match kind {
+            ClipKind::Midi => self.next_midi_instance_id,
+            ClipKind::Sample => self.next_sample_instance_id,
+            ClipKind::Automation => self.next_automation_instance_id,
+        }
+    }
+
+    /// The set a drag of one placement moves: `Some` when it is one of two
+    /// or more selected placements that still exist.
+    pub(crate) fn dragged_clip_set(
+        &self,
+        kind: ClipKind,
+        source_idx: usize,
+        instance_id: u64,
+        grab_offset_beats: f32,
+    ) -> Option<SetDragPlan> {
+        let dragged = SelectedClipInstance {
+            track_id: self.tracks.get(source_idx)?.id,
+            kind,
+            instance_id,
+        };
+        let members = self.clip_selection_resolved();
+        if members.len() < 2 {
+            return None;
+        }
+        let dragged_start = members.iter().find(|m| m.1 == dragged)?.2.start_beat;
+        Some(SetDragPlan {
+            members,
+            dragged_start,
+            grab_offset_beats,
+        })
+    }
+
+    /// Moves every member of `plan` by `delta` beats on its own track, as
+    /// one undo step.
+    pub(crate) fn move_clip_set(&mut self, plan: &SetDragPlan, delta: f32) {
+        self.as_one_undo_step(|app| {
+            for (idx, sel, _) in &plan.members {
+                app.with_placement_mut(*idx, sel.kind, sel.instance_id, |p| {
+                    p.start_beat = (p.start_beat + delta).max(0.0)
+                });
+            }
         });
-        true
+    }
+
+    /// A copy-modifier press on one of several selected placements: every
+    /// selected placement is copied in place (the pressed one's copy gets
+    /// the first new id of its kind), the copies become the selection and
+    /// the drag that follows moves them. One undo step, which the drop
+    /// joins. Returns the pressed placement's copy id.
+    pub(crate) fn duplicate_selection_for_drag(
+        &mut self,
+        pressed: SelectedClipInstance,
+    ) -> Option<u64> {
+        let mut members: Vec<(usize, SelectedClipInstance)> = self
+            .clip_selection_resolved()
+            .into_iter()
+            .map(|(idx, sel, _)| (idx, sel))
+            .collect();
+        let pos = members.iter().position(|m| m.1 == pressed)?;
+        let first = members.remove(pos);
+        members.insert(0, first);
+        let copies = self.as_one_undo_step(|app| {
+            let mut copies = Vec::new();
+            for (idx, sel) in members {
+                let Some(copy) = app.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)
+                else {
+                    continue;
+                };
+                let new_id = app.next_instance_id(sel.kind);
+                app.finish_duplicate_clip_instance(idx, new_id, copy);
+                copies.push(SelectedClipInstance {
+                    instance_id: new_id,
+                    ..sel
+                });
+            }
+            copies
+        });
+        let pressed_copy = *copies.first()?;
+        self.duplicating_instance = Some((pressed_copy.kind, pressed_copy.instance_id));
+        // The pressed copy last: it is the focus.
+        let mut ordered = copies;
+        ordered.rotate_left(1);
+        self.clip_selection.replace(ordered);
+        Some(pressed_copy.instance_id)
     }
 
     /// A placement's `Placement`, by kind.

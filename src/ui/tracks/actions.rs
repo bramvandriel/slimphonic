@@ -102,6 +102,10 @@ pub(super) struct TracksPaneActions {
     /// Ctrl+drag off an instance: the copy's id is predicted during the
     /// loop so `self.dragging` can reference it the same frame.
     pub duplicate_to_create: Option<(usize, u64, ClipInstanceCopy)>,
+    /// Ctrl+drag off one of several selected placements: the row sees only
+    /// its own track, so the copies of the whole set are made when the
+    /// actions apply.
+    pub duplicate_set_to_create: Option<crate::app_clips::SelectedClipInstance>,
     pub change_instrument_action: Option<(usize, PickedInstrument)>,
     pub remove_track_idx: Option<usize>,
     /// Uniquifying a committed rename needs every other track's name.
@@ -207,6 +211,7 @@ impl SlimphonicApp {
             start_rename_clip,
             selected_clip_rect,
             duplicate_to_create,
+            duplicate_set_to_create,
             change_instrument_action,
             remove_track_idx,
             rename_commit,
@@ -520,6 +525,13 @@ impl SlimphonicApp {
         if let Some((track_idx, new_id, copy)) = duplicate_to_create {
             self.finish_duplicate_clip_instance(track_idx, new_id, copy);
         }
+        if let Some(pressed) = duplicate_set_to_create {
+            if let Some(copy_id) = self.duplicate_selection_for_drag(pressed) {
+                if let Some(DragPayload::Instance { instance_id, .. }) = &mut self.dragging {
+                    *instance_id = copy_id;
+                }
+            }
+        }
         if let Some(clip_id) = open_automation_editor_for {
             // Only one auto-focused editor at a time; other editors are left
             // as they were.
@@ -671,6 +683,26 @@ impl SlimphonicApp {
                 instance_id,
                 grab_offset_beats,
             } => {
+                // A placement of a selected set moves the whole set in time.
+                if let Some(plan) =
+                    self.dragged_clip_set(kind, source_track_idx, instance_id, grab_offset_beats)
+                {
+                    let delta = plan.delta(beat, self.snap_grid(), effective_snap);
+                    let move_set = |app: &mut Self| app.move_clip_set(&plan, delta);
+                    if self.duplicating_instance.take() == Some((kind, instance_id)) {
+                        self.within_last_undo_step(move_set);
+                    } else {
+                        move_set(self);
+                    }
+                    return;
+                }
+                let dragged_sel = self.tracks.get(source_track_idx).map(|t| {
+                    crate::app_clips::SelectedClipInstance {
+                        track_id: t.id,
+                        kind,
+                        instance_id,
+                    }
+                });
                 let beat = beat - grab_offset_beats;
                 let move_it = |app: &mut Self| match kind {
                     ClipKind::Midi => app.move_midi_instance(
@@ -700,6 +732,16 @@ impl SlimphonicApp {
                     self.within_last_undo_step(move_it);
                 } else {
                     move_it(self);
+                }
+                // Dragging a clip outside the selection makes it the selection.
+                if let (Some(sel), Some(track)) = (dragged_sel, self.tracks.get(idx)) {
+                    if !self.clip_selection.is_empty() && !self.clip_selection.contains(&sel) {
+                        self.clip_selection
+                            .single(crate::app_clips::SelectedClipInstance {
+                                track_id: track.id,
+                                ..sel
+                            });
+                    }
                 }
             }
             DragPayload::MidiFromLibrary(midi_id) => {
@@ -815,6 +857,13 @@ impl SlimphonicApp {
                 .and_then(|t| t.clip_instance_copy(kind, instance_id))
                 .is_some();
             if !exists {
+                return;
+            }
+            // A set moves in time only: a drop below the tracks cancels it.
+            if self
+                .dragged_clip_set(kind, source_track_idx, instance_id, 0.0)
+                .is_some()
+            {
                 return;
             }
             continues_duplicate = self.duplicating_instance == Some((kind, instance_id));
