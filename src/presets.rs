@@ -244,10 +244,7 @@ pub(crate) fn read_preset(path: &Path, expected_plugin_id: &str) -> Result<Prese
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let preset: PresetFile =
         serde_json::from_str(&text).map_err(|e| format!("it isn't a valid preset file ({e})"))?;
-    // User presets saved before the rename still name the old Triadic id.
-    let renamed_triadic = expected_plugin_id == crate::BUNDLED_TRIADIC_SYNTH_ID
-        && preset.plugin_id == "com.slimphonic.triwave_synth";
-    if preset.plugin_id != expected_plugin_id && !renamed_triadic {
+    if preset.plugin_id != expected_plugin_id {
         return Err(format!("it is a preset for {}", preset.plugin_id));
     }
     Ok(preset)
@@ -461,29 +458,6 @@ pub(crate) fn user_preset_dir(plugin_id: &str) -> PathBuf {
         .join("Presets")
         .join(short)
         .join("User")
-}
-
-/// Moves the User preset folder of the renamed Triadic Synth to its new
-/// name, once: only when the old folder exists and the new one does not.
-/// `None` when there was nothing to do.
-pub(crate) fn migrate_renamed_user_dir() -> Option<String> {
-    let new_dir = user_preset_dir(crate::BUNDLED_TRIADIC_SYNTH_ID);
-    migrate_renamed_dir_in(
-        new_dir.parent()?.parent()?,
-        "triwave_synth",
-        "triadic_synth",
-    )
-}
-
-fn migrate_renamed_dir_in(root: &Path, old: &str, new: &str) -> Option<String> {
-    let (from, to) = (root.join(old), root.join(new));
-    if !from.is_dir() || to.exists() {
-        return None;
-    }
-    Some(match std::fs::rename(&from, &to) {
-        Ok(()) => format!("Moved your Triadic presets to Presets/{new}"),
-        Err(e) => format!("Could not move your Triadic presets to Presets/{new}: {e}"),
-    })
 }
 
 /// Where Save actually writes, given the directory the currently loaded
@@ -839,48 +813,9 @@ mod tests {
     }
 
     #[test]
-    fn renamed_user_preset_folder_moves_once_and_never_over_an_existing_one() {
-        let root =
-            std::env::temp_dir().join(format!("slimphonic_preset_move_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("old/User")).unwrap();
-        std::fs::write(root.join("old/User/a.triadic"), "{}").unwrap();
-        assert!(migrate_renamed_dir_in(&root, "old", "new")
-            .unwrap()
-            .starts_with("Moved"));
-        assert!(root.join("new/User/a.triadic").is_file());
-        assert!(migrate_renamed_dir_in(&root, "old", "new").is_none());
-        std::fs::create_dir_all(root.join("old")).unwrap();
-        assert!(migrate_renamed_dir_in(&root, "old", "new").is_none());
-        assert!(root.join("old").is_dir());
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
     fn the_triadic_factory_folder_is_found_under_its_new_id() {
         let dir = factory_preset_dir("com.slimphonic.triadic_synth").unwrap();
         assert!(dir.ends_with("triadic_synth"));
         assert!(factory_preset_dir("com.slimphonic.triwave_synth").is_none());
-    }
-
-    #[test]
-    fn a_user_preset_saved_under_the_old_triadic_id_still_loads() {
-        let path = std::env::temp_dir().join(format!(
-            "slimphonic_old_id_preset_{}.triadic",
-            std::process::id()
-        ));
-        let text = std::fs::read_to_string(
-            factory_preset_dir("com.slimphonic.triadic_synth")
-                .unwrap()
-                .join("Init.triadic"),
-        )
-        .unwrap()
-        .replace(
-            "com.slimphonic.triadic_synth",
-            "com.slimphonic.triwave_synth",
-        );
-        std::fs::write(&path, text).unwrap();
-        assert!(load_preset(&path, "com.slimphonic.triadic_synth").is_some());
-        std::fs::remove_file(&path).ok();
     }
 }

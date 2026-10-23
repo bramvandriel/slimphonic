@@ -1469,7 +1469,6 @@ impl SlimphonicApp {
             settings_warnings.into_status_message("Settings file"),
             web_warnings.into_status_message("Web catalogue"),
             web_catalog.quarantine_notice(),
-            presets::migrate_renamed_user_dir(),
         ]
         .into_iter()
         .flatten()

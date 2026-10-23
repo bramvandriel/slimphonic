@@ -63,16 +63,6 @@ fn audio_input_to_data(binding: Option<&AudioInputBinding>) -> project::AudioInp
     }
 }
 
-/// The current id for a plugin id read from a project file. A table of
-/// the one renamed bundled id, so projects saved before the rename still
-/// find the Triadic Synth.
-fn modern_plugin_id(id: &str) -> &str {
-    match id {
-        "com.slimphonic.triwave_synth" => crate::BUNDLED_TRIADIC_SYNTH_ID,
-        other => other,
-    }
-}
-
 /// Which plugin a saved slot names, as the session model names it: the
 /// one place the project file's plugin formats are mapped.
 pub(crate) fn source_from_data(data: &project::PluginSourceData) -> PluginSource {
@@ -86,7 +76,7 @@ pub(crate) fn source_from_data(data: &project::PluginSourceData) -> PluginSource
             plugin_id,
         } => PluginSource::Clap {
             path: PathBuf::from(plugin_path),
-            plugin_id: modern_plugin_id(plugin_id).to_string(),
+            plugin_id: plugin_id.clone(),
         },
         project::PluginSourceData::Vst3 { so_path, class_id } => PluginSource::Vst3 {
             so_path: PathBuf::from(so_path),
@@ -3210,36 +3200,5 @@ mod plugin_state_round_trip_tests {
             app.graceful_shutdown_plugins();
             std::fs::remove_dir_all(&dir).ok();
         });
-    }
-}
-
-#[cfg(test)]
-mod renamed_plugin_id_tests {
-    use super::*;
-
-    #[test]
-    fn modern_plugin_id_maps_the_old_triadic_id_and_leaves_others_alone() {
-        assert_eq!(
-            modern_plugin_id("com.slimphonic.triwave_synth"),
-            "com.slimphonic.triadic_synth"
-        );
-        assert_eq!(
-            modern_plugin_id("com.slimphonic.sampler"),
-            "com.slimphonic.sampler"
-        );
-    }
-
-    #[test]
-    fn an_old_project_slot_naming_the_triwave_id_loads_as_the_triadic_synth() {
-        let data: project::PluginSourceData = serde_json::from_str(
-            r#"{"format":"Clap","plugin_path":"/x/triadic_synth.clap","plugin_id":"com.slimphonic.triwave_synth"}"#,
-        )
-        .unwrap();
-        match source_from_data(&data) {
-            PluginSource::Clap { plugin_id, .. } => {
-                assert_eq!(plugin_id, crate::BUNDLED_TRIADIC_SYNTH_ID)
-            }
-            _ => panic!("expected a CLAP source"),
-        }
     }
 }
