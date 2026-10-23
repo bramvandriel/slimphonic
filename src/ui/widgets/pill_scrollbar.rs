@@ -132,21 +132,9 @@ fn pill_rect(axis: ScrollAxis, rect: egui::Rect, pill: PillGeometry) -> egui::Re
     }
 }
 
-/// The entry index a click at `pos` would pick, for the hover text.
-fn entry_at(axis: ScrollAxis, rect: egui::Rect, entries: usize, pos: egui::Pos2) -> usize {
-    let track = track_length(axis, rect);
-    let pill = pill_geometry(track, Some(entries), 0.0);
-    let t = t_at(
-        track,
-        pill.length,
-        along(axis, rect, pos) - pill.length / 2.0,
-    );
-    ((t * (entries.max(1) - 1) as f32).round() as usize).min(entries.saturating_sub(1))
-}
-
 /// Draws the bar over `rect` (allocated by the caller) and lands its
 /// edits on `ctrl`. `describe` names a continuous value for the hover
-/// text; a stepped bar shows the label under the pointer.
+/// text; a stepped bar shows its current entry's label.
 pub(crate) fn control_pill_scrollbar(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -246,14 +234,10 @@ pub(crate) fn control_pill_scrollbar(
     painter.rect_filled(pill_rect(axis, rect, shown), rounding, pill_color);
 
     if response.hovered() || response.dragged() {
-        // A stepped bar names the entry a click would pick (the current
-        // one while dragging); a continuous one its value.
+        // A stepped bar names its current entry, a continuous one its value.
         let text = match steps {
             ScrollSteps::Stepped(labels) => {
-                let index = match response.hover_pos() {
-                    Some(pos) if !response.dragged() => entry_at(axis, rect, labels.len(), pos),
-                    _ => (ctrl.value.get() - ctrl.min()).round().max(0.0) as usize,
-                };
+                let index = (ctrl.value.get() - ctrl.min()).round().max(0.0) as usize;
                 labels.get(index).copied().unwrap_or("?").to_string()
             }
             ScrollSteps::Continuous => describe(ctrl.value.get()),
@@ -266,6 +250,8 @@ pub(crate) fn control_pill_scrollbar(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atomic_value::AtomicF32;
+    use std::sync::Arc;
 
     #[test]
     fn a_stepped_pill_is_one_entry_long_and_lands_at_both_ends() {
@@ -278,24 +264,47 @@ mod tests {
     }
 
     #[test]
-    fn a_click_picks_the_entry_under_the_pointer() {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 8.0));
-        for (x, entry) in [(1.0, 0), (19.0, 0), (21.0, 1), (50.0, 2), (99.0, 4)] {
-            assert_eq!(
-                entry_at(ScrollAxis::Horizontal, rect, 5, egui::pos2(x, 4.0)),
-                entry,
-                "x {x}"
-            );
+    fn a_stepped_bars_hover_names_the_current_entry_not_the_one_under_the_pointer() {
+        let ctx = egui::Context::default();
+        let ctrl = EffectControl::new("T".into(), Arc::new(AtomicF32::new(1.0)), 0.0, 4.0, 1.0);
+        let labels = ["a", "bee", "cee", "dee", "eee"];
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(100.0, 8.0));
+        // Entry 4's end of the bar, while the control holds entry 1.
+        let pointer = egui::pos2(108.0, 14.0);
+        let mut texts = Vec::new();
+        for frame in 0..6 {
+            let input = egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pointer)],
+                time: Some(frame as f64 * 0.5),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300.0, 200.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    control_pill_scrollbar(
+                        ui,
+                        egui::Id::new("bar"),
+                        rect,
+                        &ctrl,
+                        ScrollAxis::Horizontal,
+                        ScrollSteps::Stepped(&labels),
+                        |v| v.to_string(),
+                    );
+                });
+            });
+            let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+            while let Some(shape) = walk.pop() {
+                match shape {
+                    egui::Shape::Vec(v) => walk.extend(v),
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                    _ => {}
+                }
+            }
         }
-        // Vertical: the bottom is the first entry.
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(8.0, 100.0));
-        assert_eq!(
-            entry_at(ScrollAxis::Vertical, rect, 5, egui::pos2(4.0, 99.0)),
-            0
-        );
-        assert_eq!(
-            entry_at(ScrollAxis::Vertical, rect, 5, egui::pos2(4.0, 1.0)),
-            4
-        );
+        assert!(texts.iter().any(|t| t == "bee"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "eee"), "{texts:?}");
     }
 }

@@ -970,11 +970,38 @@ fn filter_type_row(ui: &mut egui::Ui, c: &[effects::EffectControl]) {
     });
 }
 
+/// Cutoff at the default (fully open) and the pitch where Keytrack 100 %
+/// follows the played note (C4).
+const CUTOFF_OPEN_HZ: f32 = 20_000.0;
+const CUTOFF_C4_HZ: f32 = 261.63;
+
+/// The Cutoff knob. A double-click resets to 20 kHz like any knob; one
+/// that finds it already there goes to C4 instead, so a band-pass
+/// follows the played note.
+fn cutoff_knob(ui: &mut egui::Ui, salt: impl std::hash::Hash, ctrl: &effects::EffectControl) {
+    ui.vertical(|ui| {
+        ui.label("cut");
+        let was_open = (ctrl.value.get() - CUTOFF_OPEN_HZ).abs() <= 0.5;
+        let knob = knob_control_ui(
+            ui,
+            egui::Id::new(salt),
+            ctrl,
+            KnobSize::M,
+            KnobFormat::Frequency,
+        );
+        if knob.double_clicked() && was_open {
+            crate::parameters::apply_user_edit(ctrl, CUTOFF_C4_HZ);
+        }
+        let knob = with_full_name(knob, "cut");
+        knob.on_hover_text("Double-click: 20 kHz, again: C4 (261.6 Hz)");
+    });
+}
+
 /// Cutoff, Resonance, Keytrack and Filter Mix, labelled above.
 fn filter_knob_row(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) {
     ui.horizontal(|ui| {
         if let Some(ctrl) = find(c, "Filter Cutoff") {
-            labeled_knob_m(ui, "cut", (salt, "cut"), ctrl, KnobFormat::Frequency);
+            cutoff_knob(ui, (salt, "cut"), ctrl);
         }
         if let Some(ctrl) = find(c, "Filter Resonance") {
             labeled_knob_m(ui, "res", (salt, "res"), ctrl, percent_of_control(ctrl));

@@ -1014,3 +1014,44 @@ fn bench_triadic_panel_frame() {
     h.control("Osc 2 Waveform").value.set(chaos(Kind::Henon));
     measure(&mut h, "animated (Duffing, Hénon, Saw)");
 }
+
+/// Where the Cutoff knob's face is: just under its "cut" label.
+fn cutoff_knob_centre(out: &egui::FullOutput) -> egui::Pos2 {
+    let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
+    while let Some(shape) = walk.pop() {
+        match shape {
+            egui::Shape::Vec(v) => walk.extend(v),
+            egui::Shape::Text(t) if t.galley.text() == "cut" => {
+                let label = t.galley.size();
+                return egui::pos2(
+                    t.pos.x + KnobSize::M.px() / 2.0,
+                    t.pos.y + label.y + 4.0 + KnobSize::M.px() / 2.0,
+                );
+            }
+            _ => {}
+        }
+    }
+    panic!("no cut label drawn");
+}
+
+#[test]
+fn a_double_click_on_cutoff_alternates_between_20_khz_and_c4_and_resets_from_elsewhere() {
+    let mut h = Harness::new();
+    h.frame(vec![]);
+    let out = h.frame(vec![]);
+    let at = cutoff_knob_centre(&out);
+    let cutoff = h.control("Filter Cutoff");
+    assert_eq!(cutoff.value.get(), 20_000.0);
+    let double = |h: &mut Harness| {
+        h.time += 1.0;
+        h.click(at);
+        h.click(at);
+    };
+    double(&mut h);
+    assert!((h.control("Filter Cutoff").value.get() - 261.63).abs() < 0.01);
+    double(&mut h);
+    assert_eq!(h.control("Filter Cutoff").value.get(), 20_000.0);
+    h.control("Filter Cutoff").value.set(1_000.0);
+    double(&mut h);
+    assert_eq!(h.control("Filter Cutoff").value.get(), 20_000.0);
+}

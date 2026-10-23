@@ -46,7 +46,7 @@ Paths are relative to `src/`.
 | `ui/top_bar.rs` | The Top menu (transport, tempo, signature, grid, buffer, MIDI device list), the Status bar (link readout and Link button) and the New/Open folder picker. |
 | `ui/tracks.rs` | The Tracks pane: track list, ruler, shared timeline, placed-clip drag and resize. |
 | `ui/transient_shaper_ui.rs` | Slim Transient Shaper's panel: scrolling scope, then Detect, Shape and Out panes. |
-| `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. |
+| `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. A double-click on Cutoff alternates 20 kHz and C4 (261.63 Hz). |
 | `ui/web_inspector.rs` | The Web catalogue inspector: one entry's details in its own OS window. |
 | `ui/web_tab.rs` | The Browser's Web tab: catalogue rows with install state, acting only through `WebCatalog` mutators. |
 | `ui/window_placement.rs` | Where an editor window opens: the one placement rule (`window_top_left`, `clamp_on_screen`). |
