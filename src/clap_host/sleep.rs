@@ -86,6 +86,7 @@ impl AudioSleep {
             return;
         }
         let hint = match status {
+            _ if readouts.keep_awake() => SleepHint::Continue,
             _ if notes_held && status != CLAP_PROCESS_SLEEP => SleepHint::Continue,
             CLAP_PROCESS_CONTINUE_IF_NOT_QUIET => SleepHint::ContinueIfNotQuiet,
             CLAP_PROCESS_TAIL => core

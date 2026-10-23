@@ -60,6 +60,9 @@ pub(crate) struct PluginPrefs {
     /// Plugins whose wrapper's keyboard pill is selected: letters, digits and Space go to the
     /// plugin's own GUI.
     keys_to_plugin: HashSet<PluginKey>,
+    /// Plugins that must not be put to sleep when silent (`plugin_sleep.rs`); the default,
+    /// sleeping allowed, needs no row.
+    never_sleep: HashSet<PluginKey>,
     /// Saved rows this build can't read (a key or a category from a newer build), written back
     /// unchanged so that build still has them.
     unread: settings::PluginPrefsState,
@@ -111,6 +114,7 @@ impl PluginPrefs {
             .filter_map(|(key, percent)| Some((PluginKey::parse(key)?, *percent)))
             .collect();
         self.keys_to_plugin = parse_keys(&saved.keys_to_plugin);
+        self.never_sleep = parse_keys(&saved.never_sleep);
         let unread = |keys: &[String]| -> Vec<String> {
             keys.iter()
                 .filter(|k| PluginKey::parse(k).is_none())
@@ -137,6 +141,7 @@ impl PluginPrefs {
                 .map(|(key, percent)| (key.clone(), *percent))
                 .collect(),
             keys_to_plugin: unread(&saved.keys_to_plugin),
+            never_sleep: unread(&saved.never_sleep),
         };
     }
 
@@ -167,6 +172,7 @@ impl PluginPrefs {
             categories,
             gui_scales,
             keys_to_plugin: sorted(&self.keys_to_plugin, &self.unread.keys_to_plugin),
+            never_sleep: sorted(&self.never_sleep, &self.unread.never_sleep),
         }
     }
 
@@ -319,6 +325,28 @@ impl PluginPrefs {
         }
         if on {
             self.keys_to_plugin.insert(key.clone());
+        }
+        self.save()
+    }
+
+    /// Whether the plugin may be put to sleep when silent (the wrapper's checkbox); on unless
+    /// the user turned it off.
+    pub(crate) fn may_sleep(&self, key: &PluginKey) -> bool {
+        !self.contains(&self.never_sleep, key)
+    }
+
+    /// Sets the plugin's sleep checkbox for both of its keys, saved at once.
+    pub(crate) fn set_may_sleep(&mut self, key: &PluginKey, on: bool) -> Result<(), String> {
+        let keys: Vec<PluginKey> = std::iter::once(key.clone())
+            .chain(self.aliases.alias(key))
+            .collect();
+        for k in &keys {
+            self.never_sleep.remove(k);
+            let text = k.to_string();
+            self.unread.never_sleep.retain(|t| *t != text);
+        }
+        if !on {
+            self.never_sleep.insert(key.clone());
         }
         self.save()
     }
@@ -487,6 +515,7 @@ mod tests {
                 .into(),
                 gui_scales: [("lv2:urn:z".to_string(), 125)].into(),
                 keys_to_plugin: vec!["lv2:urn:k".to_string()],
+                never_sleep: Vec::new(),
             };
             prefs.apply_saved(&saved);
             let plain = clap("org.q.r", &["instrument"]);
@@ -591,6 +620,30 @@ mod tests {
             assert!(crate::settings::load_plugin_prefs()
                 .keys_to_plugin
                 .is_empty());
+        });
+    }
+
+    /// The sleep checkbox is per plugin, saved under its key; sleeping is allowed by default
+    /// and an off setting holds for the plugin's other format.
+    #[test]
+    fn the_sleep_checkbox_is_saved_per_plugin_and_defaults_to_on() {
+        crate::settings::with_temp_config_home(|| {
+            let mut first = prefs();
+            let vst3 = surge_vst3("");
+            let clap = clap(SURGE_CLAP, &["instrument"]);
+            assert!(first.may_sleep(&clap.key()), "sleeping allowed by default");
+            first.set_may_sleep(&vst3.key(), false).unwrap();
+            assert!(!first.may_sleep(&clap.key()));
+            assert!(first.may_sleep(&clap_key("org.x.y")), "only that plugin");
+            let file = crate::settings::load_plugin_prefs();
+            assert_eq!(file.never_sleep, [vst3.key().to_string()]);
+
+            let mut restarted = prefs();
+            restarted.apply_saved(&file);
+            assert!(!restarted.may_sleep(&vst3.key()));
+            restarted.set_may_sleep(&clap.key(), true).unwrap();
+            assert!(restarted.may_sleep(&vst3.key()));
+            assert!(crate::settings::load_plugin_prefs().never_sleep.is_empty());
         });
     }
 

@@ -205,6 +205,14 @@ change (play, record, tempo, meter); VST3 has no `request_process` or
 flush request. Asleep, an effect outputs silence and an instrument adds
 nothing; a zero-sample param flush (bypass, save) still reaches it.
 
+The wrapper's Generic tab has a per-plugin-type "May be put to sleep when
+silent" checkbox (`PluginPrefs::may_sleep`, default on, saved at once under
+the plugin's key as `plugin_never_sleep`). Off, the instance's
+`PluginReadouts::keep_awake` is set (`set_may_sleep`, also at load from the
+prefs); both hosts' `after_block` then hand `may_sleep_after` a `Continue`
+hint (one relaxed load per block) and a plugin already asleep wakes in its
+next block.
+
 ## Parameter sync: plugin-side changes
 
 Part of the automation design (`docs/session-model.md`, "Automation"):

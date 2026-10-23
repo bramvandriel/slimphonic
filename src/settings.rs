@@ -87,6 +87,10 @@ struct SettingsFile {
     /// (`PluginKey` strings); every other plugin's go to the DAW.
     #[serde(default)]
     plugin_keys_to_plugin: Vec<String>,
+    /// Plugins whose wrapper's "May be put to sleep when silent" is off (`PluginKey`
+    /// strings); every other plugin may sleep.
+    #[serde(default)]
+    plugin_never_sleep: Vec<String>,
     /// The Export dialog's remembered choices.
     #[serde(default)]
     export: ExportSettings,
@@ -170,6 +174,7 @@ pub(crate) struct PluginPrefsState {
     pub categories: std::collections::BTreeMap<String, String>,
     pub gui_scales: std::collections::BTreeMap<String, u16>,
     pub keys_to_plugin: Vec<String>,
+    pub never_sleep: Vec<String>,
 }
 
 /// One plugin the Web tab installed: the files it placed (a `.clap`/`.vst3` file or bundle
@@ -625,6 +630,7 @@ pub(crate) fn load_plugin_prefs() -> PluginPrefsState {
         categories: file.plugin_categories,
         gui_scales: file.plugin_gui_scales,
         keys_to_plugin: file.plugin_keys_to_plugin,
+        never_sleep: file.plugin_never_sleep,
     }
 }
 
@@ -638,6 +644,7 @@ pub(crate) fn save_plugin_prefs(state: &PluginPrefsState) -> Result<(), String> 
     file.plugin_categories = state.categories.clone();
     file.plugin_gui_scales = state.gui_scales.clone();
     file.plugin_keys_to_plugin = state.keys_to_plugin.clone();
+    file.plugin_never_sleep = state.never_sleep.clone();
     write_settings_file(&file)
 }
 
@@ -903,6 +910,7 @@ mod tests {
                 categories: [("clap:com.example.b".to_string(), "fm".to_string())].into(),
                 gui_scales: [("vst3:00112233445566778899aabbccddeeff".to_string(), 125)].into(),
                 keys_to_plugin: vec!["clap:com.example.c".into()],
+                never_sleep: vec!["clap:com.example.d".into()],
             };
             save_plugin_prefs(&state).unwrap();
             assert_eq!(load_plugin_prefs(), state);

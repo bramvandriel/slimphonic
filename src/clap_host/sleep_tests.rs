@@ -177,6 +177,54 @@ fn a_continue_plugin_never_sleeps() {
     no_bad_calls(&fx_state);
 }
 
+/// The wrapper's "May be put to sleep when silent" off keeps a plugin that answers `SLEEP`
+/// processing; on, it sleeps again after a quiet second; a plugin asleep when it goes off
+/// wakes in the next block. An effect follows the same flag.
+#[test]
+fn the_sleep_flag_off_keeps_a_sleep_plugin_processing_and_wakes_a_sleeping_one() {
+    let (state, mut instrument) = synth(CLAP_PROCESS_SLEEP);
+    clap_instrument(&mut instrument)
+        .readouts
+        .set_may_sleep(false);
+    for _ in 0..QUIET_BLOCKS * 2 {
+        render(&mut instrument, &transport());
+    }
+    assert!(!asleep(&mut instrument), "kept awake");
+    assert_eq!(count(&state.stops), 0);
+    clap_instrument(&mut instrument)
+        .readouts
+        .set_may_sleep(true);
+    for _ in 0..QUIET_BLOCKS {
+        render(&mut instrument, &transport());
+    }
+    assert!(asleep(&mut instrument), "sleeps once allowed");
+
+    clap_instrument(&mut instrument)
+        .readouts
+        .set_may_sleep(false);
+    render(&mut instrument, &transport());
+    assert!(!asleep(&mut instrument), "woken in the next block");
+    for _ in 0..QUIET_BLOCKS * 2 {
+        render(&mut instrument, &transport());
+    }
+    assert!(!asleep(&mut instrument), "and stays awake");
+    no_bad_calls(&state);
+
+    let (fx_state, mut effect) = fx(CLAP_PROCESS_SLEEP);
+    effect
+        .as_any_mut()
+        .downcast_mut::<ClapEffect>()
+        .unwrap()
+        .readouts
+        .set_may_sleep(false);
+    for _ in 0..QUIET_BLOCKS * 2 {
+        process(&mut effect, &[0.0; BLOCK * 2]);
+    }
+    assert!(!effect_asleep(&mut effect));
+    assert_eq!(count(&fx_state.stops), 0);
+    no_bad_calls(&fx_state);
+}
+
 /// Puts the instrument to sleep (`SLEEP`: on its first quiet block).
 fn asleep_synth() -> (Arc<FakeState>, Box<dyn Instrument>) {
     let (state, mut instrument) = synth(CLAP_PROCESS_SLEEP);

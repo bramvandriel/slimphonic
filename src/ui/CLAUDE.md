@@ -364,8 +364,12 @@ conversation, not ad hoc descriptions like "the left panel":
   the slot's, in the Filters & Effects pane). Every Generic tab is one
   `draw_generic_panel`: the facts line (`ui/plugin_facts.rs`: format,
   version, licence; vendor and path on hover; bundled ids are MIT, the
-  rest from the catalogue entry whose ids include the plugin) with Test
-  Note at its right for instruments, a separator, then each parameter as
+  rest from the catalogue entry whose ids include the plugin; the loaded
+  instance's latency ends the line), then a row with "Reload plugin" (state
+  saved, a new instance with it under the same slot id, applied after the
+  frame by `reload_effect`/`reload_instrument`) and, for instruments, Test
+  Note, then the "May be put to sleep when silent" checkbox (per plugin type,
+  `docs/plugin-hosting.md`), a separator, then each parameter as
   a row (name left, a fixed slider+value column flush right, so the
   rails line up; the value box is one fixed width, sized for the
   Compressor's "82 % ~4.5:1" (`VALUE_BOX_SAMPLE`): numbers keep at most

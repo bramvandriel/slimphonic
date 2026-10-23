@@ -527,6 +527,9 @@ impl SlimphonicApp {
         if saved_state.is_none() || loaded.state_refused {
             apply_saved_params(&loaded.controls, params);
         }
+        let may_sleep = source
+            .key()
+            .is_none_or(|key| self.web_catalog.prefs.may_sleep(&key));
         let handle = Arc::new(InstrumentHandle {
             source: source.clone(),
             display_name: display_name.to_string(),
@@ -538,6 +541,7 @@ impl SlimphonicApp {
                 self.any_gui_destroyed_at = Some(self.ui_time);
             }
             track.track.set_instrument(Some(loaded.plugin));
+            track.track.instrument_readouts().set_may_sleep(may_sleep);
             track.slot = InstrumentSlot::Plugin(handle);
             if force_instrument_kind {
                 track.kind = TrackKind::Instrument;
@@ -859,7 +863,103 @@ impl SlimphonicApp {
             loaded.plugin,
             spectrum_tap,
         );
+        // Before the slot can be published, so the audio half never sleeps a plugin the
+        // user keeps awake.
+        let may_sleep = source
+            .key()
+            .is_none_or(|key| self.web_catalog.prefs.may_sleep(&key));
+        slot.readouts.set_may_sleep(may_sleep);
         Some((slot, loaded.state_refused))
+    }
+
+    /// The wrapper's "Reload plugin" for effect slot `slot_id` of chain `chain_id`: its state
+    /// is saved, a new instance made with it under the same slot id (automation, links and
+    /// the editor window find it as before) and swapped in; the old instance goes after the
+    /// swap. Not an undo step.
+    pub(crate) fn reload_effect(&mut self, chain_id: crate::EffectChainId, slot_id: u64) {
+        let Some(chain) = self.effect_chain(chain_id) else {
+            return;
+        };
+        let Some(old) = chain.snapshot().into_iter().find(|s| s.id == slot_id) else {
+            return;
+        };
+        let saved = self.capture_effect(&old);
+        let restored = crate::app_undo::RestoredEffect {
+            id: old.id,
+            source: old.source.clone(),
+            display_name: old.display_name.clone(),
+            bypassed: old.is_bypassed(),
+            sidechain_source: old.sidechain_source(),
+            params: saved.params,
+            state: saved.state,
+        };
+        let editor_was_open = old.show_editor.load(Ordering::Relaxed);
+        let tab = *old.wrapper_tab.lock_ignore_poison();
+        // The plugin's GUI goes before its companion window and before the instance.
+        if old.embedded_gui.lock_ignore_poison().is_some() {
+            self.any_gui_destroyed_at = Some(self.ui_time);
+        }
+        old.close_editor();
+        let Some(new) = self.rebuild_effect_slot(restored) else {
+            // The old instance stays; its editor comes back as it was.
+            old.show_editor.store(editor_was_open, Ordering::Relaxed);
+            return;
+        };
+        *new.wrapper_tab.lock_ignore_poison() = tab;
+        new.show_editor.store(editor_was_open, Ordering::Relaxed);
+        chain.edit(|slots| {
+            if let Some(at) = slots.iter().position(|s| s.id == slot_id) {
+                slots[at] = new.clone();
+            }
+        });
+        self.status_message = Some(format!("Reloaded {}", old.display_name));
+        drop(old);
+    }
+
+    /// The wrapper's "Reload plugin" for the instrument of track `track_id`: its state is
+    /// saved and loaded into a new instance on the same track; the editor stays open.
+    pub(crate) fn reload_instrument(&mut self, track_id: u64) {
+        let Some(idx) = self.tracks.iter().position(|t| t.id == track_id) else {
+            return;
+        };
+        let track = &self.tracks[idx];
+        let InstrumentSlot::Plugin(handle) = &track.slot else {
+            return;
+        };
+        let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
+        let state = track.track.save_instrument_state(heartbeat);
+        let params: Vec<(String, f32)> = handle
+            .controls
+            .iter()
+            .map(|ctl| (ctl.name().to_string(), ctl.value.get()))
+            .collect();
+        let source = handle.source.clone();
+        let display_name = handle.display_name.clone();
+        let sample_path = handle.sample_path.lock_ignore_poison().clone();
+        let (editor_was_open, tab) = (track.show_editor, track.wrapper_tab);
+        let force_instrument_kind = !track.kind.supports_sample_clips();
+        // Its first load already reported the sample's warnings.
+        let mut ignored = crate::load_safety::LoadWarnings::default();
+        let refused = self.load_instrument_onto_track(
+            idx,
+            &source,
+            &display_name,
+            &params,
+            sample_path.as_deref().map(|p| (p, &mut ignored)),
+            state.as_ref(),
+            force_instrument_kind,
+        );
+        let Some(refused) = refused else {
+            return;
+        };
+        let track = &mut self.tracks[idx];
+        track.wrapper_tab = tab;
+        track.show_editor = editor_was_open;
+        self.status_message = Some(if refused {
+            format!("{display_name} refused its saved state; loaded its saved parameter values.")
+        } else {
+            format!("Reloaded {display_name}")
+        });
     }
 
     /// The effect chain `id` names, if that track (or, for Master, a

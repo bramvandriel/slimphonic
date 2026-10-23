@@ -99,6 +99,10 @@ pub struct PluginReadouts {
     /// The audio half let the plugin sleep (`plugin_sleep.rs`): it is not
     /// processed until something wakes it. For the CPU popup.
     asleep: AtomicBool,
+    /// The user turned "May be put to sleep when silent" off for this plugin: the audio
+    /// half never lets it sleep and wakes it if it does. Inverted so the default is a
+    /// plugin that may sleep.
+    keep_awake: AtomicBool,
     /// The last blocks' applied gain, for a panel's scrolling scope.
     gain_ring: GainRing,
 }
@@ -450,6 +454,16 @@ impl PluginReadouts {
     /// Audio thread, when the audio half lets the plugin sleep or wakes it.
     pub fn set_asleep(&self, asleep: bool) {
         self.asleep.store(asleep, Ordering::Relaxed);
+    }
+
+    /// GUI thread: the per-plugin "May be put to sleep when silent" setting.
+    pub fn set_may_sleep(&self, may_sleep: bool) {
+        self.keep_awake.store(!may_sleep, Ordering::Relaxed);
+    }
+
+    /// Audio thread, once per block: the plugin must not sleep.
+    pub fn keep_awake(&self) -> bool {
+        self.keep_awake.load(Ordering::Relaxed)
     }
 
     /// Whether the plugin sleeps now (`plugin_sleep.rs`).

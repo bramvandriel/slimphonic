@@ -586,6 +586,20 @@ pub(crate) struct DrawnRows {
     pub rects: Vec<RowRects>,
     /// Module headers, in drawing order.
     pub headers: Vec<String>,
+    /// What the Generic tab's head asked for (`draw_generic_panel` fills it).
+    pub head: GenericHeadActions,
+    /// The parameter list's scroll area, where `generic_panel` drew it.
+    pub list: Option<egui::Rect>,
+}
+
+/// What the Generic tab's head decided this frame, applied by the caller after the frame
+/// (it needs `&mut self` beyond the borrowed track or slot).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GenericHeadActions {
+    /// "Reload plugin" was clicked.
+    pub reload: bool,
+    /// The sleep checkbox's new state, if it was toggled.
+    pub may_sleep: Option<bool>,
 }
 
 /// More visible controls than this start with their module headers closed.
@@ -1989,7 +2003,7 @@ fn draw_instrument_panel(
     force_generic: bool,
     facts: &PluginFacts,
     sampler_browse: &mut Option<PathBuf>,
-) {
+) -> GenericHeadActions {
     let kind = (!force_generic)
         .then(|| BundledInstrumentKind::from_plugin_id(handle.plugin_id()))
         .flatten();
@@ -2049,32 +2063,37 @@ fn draw_instrument_panel(
             let call_main = |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
                 track.with_native_gui_mut(|g| f(g));
             };
-            draw_generic_panel(
+            return draw_generic_panel(
                 ui,
                 &handle.controls,
                 None,
                 facts,
                 Some((track, test_note_held)),
+                !track.instrument_readouts().keep_awake(),
                 Some(&call_main),
                 menu_supported,
-            );
+            )
+            .head;
         }
     }
+    GenericHeadActions::default()
 }
 
 /// The Generic tab of every wrapper (CLAP or VST3 instrument, CLAP, VST3 or
-/// LADSPA effect): the facts line (and an instrument's Test Note button), a
-/// separator, then every parameter as one plain row in parameter order. Nothing
+/// LADSPA effect): the facts line, the Reload button (and an instrument's Test Note
+/// button), the sleep checkbox (`may_sleep` is its state), a separator, then every parameter as one plain row in parameter order. Nothing
 /// is matched by name, so the look is the same whatever it wraps; `header_knob`
 /// is the control an effect's header already shows. Plain on purpose: every text
 /// is the default light grey (`theme::plain_text_color`), only the sliders'
 /// handles keep the plugin's accent.
+#[allow(clippy::too_many_arguments)]
 fn draw_generic_panel(
     ui: &mut egui::Ui,
     controls: &[effects::EffectControl],
     header_knob: Option<usize>,
     facts: &PluginFacts,
     test_note: Option<(&crate::audio::TrackHandle, &mut bool)>,
+    may_sleep: bool,
     call_main: Option<MainThreadCall>,
     context_menu: bool,
 ) -> DrawnRows {
@@ -2085,14 +2104,32 @@ fn draw_generic_panel(
         // Generic tab).
         ui.horizontal(|ui| {
             draw_facts_line(ui, facts);
+        });
+        let mut head = GenericHeadActions::default();
+        ui.horizontal(|ui| {
+            if ui
+                .button("Reload plugin")
+                .on_hover_text("Save the plugin's state, make a new instance with it, same slot")
+                .clicked()
+            {
+                head.reload = true;
+            }
             if let Some((track, held)) = test_note {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    test_note_button(ui, track, held);
-                });
+                test_note_button(ui, track, held);
             }
         });
+        let mut checked = may_sleep;
+        if super::widgets::checkbox_ui(ui, &mut checked, "May be put to sleep when silent")
+            .on_hover_text("Off keeps the plugin processing even when it has nothing to play")
+            .changed()
+        {
+            head.may_sleep = Some(checked);
+        }
         ui.separator();
-        egui::ScrollArea::vertical()
+        // Not shrunk sideways: the bar stays at the panel's right edge when every module
+        // is collapsed.
+        let list = egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
             .show(ui, |ui| {
                 generic_control_list(
                     ui,
@@ -2101,8 +2138,11 @@ fn draw_generic_panel(
                     call_main,
                     context_menu,
                 )
-            })
-            .inner
+            });
+        let mut drawn = list.inner;
+        drawn.head = head;
+        drawn.list = Some(list.inner_rect);
+        drawn
     })
     .inner
 }
@@ -2233,6 +2273,7 @@ fn draw_effect_editor_window(
     let native_shown = effective_tab == crate::WrapperTab::Native && gui_supported;
     let mut gui_scale_picked = None;
     let mut keys_to_plugin_picked = None;
+    let mut head_actions = GenericHeadActions::default();
     let mut playing_keys = false;
     let mut notes = Vec::new();
     ctx.show_viewport_immediate(viewport_id, builder, |ctx, _class| {
@@ -2390,15 +2431,17 @@ fn draw_effect_editor_window(
                                 |f: &mut dyn FnMut(&mut dyn crate::plugin_gui::NativeGui)| {
                                     slot.with_native_gui_mut(|g| f(g));
                                 };
-                            draw_generic_panel(
+                            head_actions = draw_generic_panel(
                                 ui,
                                 &slot.controls,
                                 header_knob_index(&slot.controls),
                                 facts,
                                 None,
+                                !slot.readouts.keep_awake(),
                                 Some(&call_main),
                                 slot.context_menu_supported,
-                            );
+                            )
+                            .head;
                         }
                     },
                 );
@@ -2459,6 +2502,7 @@ fn draw_effect_editor_window(
         recorder_action,
         gui_scale_picked,
         keys_to_plugin_picked,
+        head_actions,
         playing_keys,
         notes,
     }
@@ -2483,6 +2527,8 @@ struct EffectWindowOutcome {
     gui_scale_picked: Option<Option<u16>>,
     /// The keyboard pill's new state, saved for the plugin by the caller.
     keys_to_plugin_picked: Option<bool>,
+    /// The Generic tab's Reload and sleep checkbox.
+    head_actions: GenericHeadActions,
     /// The window's grab takes the playing letters this frame.
     playing_keys: bool,
     /// The letter and digit (key, pressed) events it grabbed for notes.
@@ -3887,6 +3933,9 @@ impl SlimphonicApp {
         // The scale and keyboard pills' picks, saved after the loops.
         let mut scale_picks = Vec::new();
         let mut keys_picks = Vec::new();
+        // The Generic head's picks, applied after the loops.
+        let mut reload_slots = Vec::new();
+        let mut sleep_picks = Vec::new();
         // The letters the effect wrappers grabbed for notes, played after.
         let mut playing_keys = false;
         let mut notes = Vec::new();
@@ -3927,7 +3976,8 @@ impl SlimphonicApp {
                         &slot.source,
                         &self.available_plugins,
                         &self.web_catalog.catalog,
-                    ),
+                    )
+                    .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate),
                     slot.source
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
@@ -3940,6 +3990,12 @@ impl SlimphonicApp {
                 }
                 if let Some(on) = outcome.keys_to_plugin_picked {
                     keys_picks.push((slot.source.key(), on));
+                }
+                if outcome.head_actions.reload {
+                    reload_slots.push((crate::EffectChainId::Track(track.id), slot.id));
+                }
+                if let Some(on) = outcome.head_actions.may_sleep {
+                    sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
                 }
                 playing_keys |= outcome.playing_keys;
                 notes.extend(outcome.notes);
@@ -3968,7 +4024,8 @@ impl SlimphonicApp {
                         &slot.source,
                         &self.available_plugins,
                         &self.web_catalog.catalog,
-                    ),
+                    )
+                    .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate),
                     slot.source
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
@@ -3981,6 +4038,12 @@ impl SlimphonicApp {
                 }
                 if let Some(on) = outcome.keys_to_plugin_picked {
                     keys_picks.push((slot.source.key(), on));
+                }
+                if outcome.head_actions.reload {
+                    reload_slots.push((crate::EffectChainId::Master, slot.id));
+                }
+                if let Some(on) = outcome.head_actions.may_sleep {
+                    sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
                 }
                 playing_keys |= outcome.playing_keys;
                 notes.extend(outcome.notes);
@@ -3995,6 +4058,12 @@ impl SlimphonicApp {
         }
         for (key, on) in keys_picks {
             self.apply_keys_to_plugin_pick(key, on);
+        }
+        for (key, on, readouts) in sleep_picks {
+            self.apply_may_sleep_pick(key, on, &readouts);
+        }
+        for (chain, slot_id) in reload_slots {
+            self.reload_effect(chain, slot_id);
         }
 
         self.play_effect_wrapper_keys(ctx, playing_keys, &notes);
@@ -4066,6 +4135,23 @@ impl SlimphonicApp {
         }
     }
 
+    /// A wrapper's sleep checkbox was toggled for the plugin with `key`: remembered for the
+    /// plugin and applied to this instance at once (`readouts` is its audio half's flag).
+    fn apply_may_sleep_pick(
+        &mut self,
+        key: Option<crate::plugin_key::PluginKey>,
+        on: bool,
+        readouts: &crate::plugin_readouts::PluginReadouts,
+    ) {
+        readouts.set_may_sleep(on);
+        let Some(key) = key else {
+            return;
+        };
+        if let Err(e) = self.web_catalog.prefs.set_may_sleep(&key, on) {
+            self.status_message = Some(format!("Could not save the sleep setting: {e}"));
+        }
+    }
+
     /// Every track with `show_editor` gets its own OS window via egui's
     /// multi-viewport support.
     pub(crate) fn draw_instrument_windows(&mut self, ctx: &egui::Context) {
@@ -4130,8 +4216,12 @@ impl SlimphonicApp {
         let mut scale_picks = Vec::new();
         let mut keys_picks = Vec::new();
         let mut claim_actions = Vec::new();
+        // The Generic head's picks, applied after the loop.
+        let mut reload_tracks = Vec::new();
+        let mut sleep_picks = Vec::new();
         let claim_devices = claim_devices(self.midi.devices());
         let frame = InstrumentWindowFrame {
+            sample_rate: self.audio.as_ref().map(|a| a.sample_rate).unwrap_or(48_000),
             claim_devices: &claim_devices,
             sample_library: &self.sample_library,
             any_gui_destroyed_at,
@@ -4170,6 +4260,19 @@ impl SlimphonicApp {
             if let Some(on) = outcome.keys_to_plugin_picked {
                 keys_picks.push((track.slot.handle().and_then(|h| h.source.key()), on));
             }
+            if outcome.head_actions.reload {
+                reload_tracks.push(track.id);
+            }
+            if let Some(on) = outcome.head_actions.may_sleep {
+                let key = track.slot.handle().and_then(|h| h.source.key());
+                sleep_picks.push((key, on, track.track.instrument_readouts()));
+            }
+        }
+        for (key, on, readouts) in sleep_picks {
+            self.apply_may_sleep_pick(key, on, &readouts);
+        }
+        for id in reload_tracks {
+            self.reload_instrument(id);
         }
         for (key, pick) in scale_picks {
             self.apply_gui_scale_pick(ctx, key, pick);
@@ -4207,6 +4310,8 @@ impl SlimphonicApp {
 /// the loop over `self.tracks` borrows it (see `draw_instrument_windows`
 /// for why each is read where it is).
 struct InstrumentWindowFrame<'a> {
+    /// The engine's rate, for the facts line's latency.
+    sample_rate: u32,
     /// What the "Claim MIDI" list offers (`claim_devices`).
     claim_devices: &'a [ClaimDevice],
     sample_library: &'a [crate::SampleLibraryClip],
@@ -4251,6 +4356,8 @@ struct WindowOutcome {
     gui_scale_picked: Option<Option<u16>>,
     /// The keyboard pill's new state, saved for the plugin after the loop.
     keys_to_plugin_picked: Option<bool>,
+    /// The Generic tab's Reload and sleep checkbox.
+    head_actions: GenericHeadActions,
 }
 
 /// One track's instrument editor: its OS window (kept alive, invisible,
@@ -4280,6 +4387,7 @@ fn draw_instrument_window(
         keyboard,
         claim_devices: _,
         sample_library,
+        sample_rate,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -4420,13 +4528,15 @@ fn draw_instrument_window(
     let facts = slot
         .handle()
         .map(|h| plugin_facts(&h.source, plugins, catalog))
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .with_latency(track.track.instrument_latency(), sample_rate);
     let test_note_held = &mut track.test_note_held;
     let sampler_waveform_cache = &mut track.sampler_waveform_cache;
     let wrapper_tab = &mut track.wrapper_tab;
     let embedded_gui = &mut track.embedded_gui;
     let gui_hidden_since = &mut track.gui_hidden_since;
     let mut keys_to_plugin_picked = None;
+    let mut head_actions = GenericHeadActions::default();
     let wrapper_keyboard_held_notes = &mut track.wrapper_keyboard_held_notes;
     // The engine's handle, named apart from the GUI-side `track`.
     let track_handle = &track.track;
@@ -4659,7 +4769,7 @@ fn draw_instrument_window(
                             viewport_id,
                             &slot_label,
                             |ui| {
-                                draw_instrument_panel(
+                                head_actions = draw_instrument_panel(
                                     ui,
                                     handle,
                                     track_handle,
@@ -4781,6 +4891,7 @@ fn draw_instrument_window(
     outcome.generic_drop = generic_drag_resolved.or(sampler_browse);
     outcome.gui_scale_picked = gui_scale_picked;
     outcome.keys_to_plugin_picked = keys_to_plugin_picked;
+    outcome.head_actions = head_actions;
     outcome
 }
 
@@ -4835,6 +4946,68 @@ mod effect_owner_accent_tests {
             });
         }
         colour.expect("the open tab's label")
+    }
+
+    #[test]
+    fn reloading_an_effect_keeps_its_slot_id_its_editor_and_every_parameter_value() {
+        crate::settings::with_temp_config_home(|| {
+            // No engine: the parameter values reach the plugin by the offline flush, as a project
+            // save does.
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let bass = app.add_track_with_name("Bass".into());
+            let handle = app.tracks[bass].track.clone();
+            app.add_effect_to_chain(&handle.effects, &bundled_gate());
+            let old = handle.effects.snapshot()[0].clone();
+            old.show_editor.store(true, Ordering::Relaxed);
+            for (i, control) in old.controls.iter().enumerate() {
+                let range = control.range.clone();
+                let (lo, hi) = (range.min(), range.max());
+                control
+                    .value
+                    .set(lo + (hi - lo) * (0.3 + 0.1 * (i % 5) as f32));
+            }
+            let before: Vec<(String, f32)> = old
+                .controls
+                .iter()
+                .map(|c| (c.name().to_string(), c.value.get()))
+                .collect();
+            app.reload_effect(crate::EffectChainId::Track(app.tracks[bass].id), old.id);
+            let slots = handle.effects.snapshot();
+            assert_eq!(slots.len(), 1);
+            let new = &slots[0];
+            assert!(!Arc::ptr_eq(new, &old), "a new instance");
+            assert_eq!(new.id, old.id, "the same slot id");
+            assert!(
+                new.show_editor.load(Ordering::Relaxed),
+                "the editor stays open"
+            );
+            let after: Vec<(String, f32)> = new
+                .controls
+                .iter()
+                .map(|c| (c.name().to_string(), c.value.get()))
+                .collect();
+            assert_eq!(after.len(), before.len());
+            for ((name, was), (_, now)) in before.iter().zip(&after) {
+                assert!((was - now).abs() < 1e-4, "{name}: {was} became {now}");
+            }
+            assert_eq!(app.status_message.as_deref(), Some("Reloaded Gate"));
+        });
+    }
+
+    #[test]
+    fn a_plugin_the_user_keeps_awake_loads_with_the_sleep_flag_off() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_on_fake();
+            let gate = bundled_gate();
+            app.web_catalog
+                .prefs
+                .set_may_sleep(&gate.key(), false)
+                .unwrap();
+            let bass = app.add_track_with_name("Bass".into());
+            let handle = app.tracks[bass].track.clone();
+            app.add_effect_to_chain(&handle.effects, &gate);
+            assert!(handle.effects.snapshot()[0].readouts.keep_awake());
+        });
     }
 
     #[test]
@@ -6449,6 +6622,7 @@ mod generic_panel_tests {
                         header_knob,
                         &facts,
                         track.map(|t| (t, &mut held)),
+                        true,
                         None,
                         false,
                     );
@@ -6569,6 +6743,7 @@ mod generic_panel_tests {
                         None,
                         &facts,
                         Some((&track, &mut held)),
+                        true,
                         None,
                         false,
                     );
@@ -6605,18 +6780,20 @@ mod generic_panel_tests {
     }
 
     #[test]
-    fn the_facts_line_heads_the_generic_tab_with_test_note_at_its_right() {
-        let controls = named(&["A".to_string()]);
+    fn the_generic_head_runs_facts_then_reload_and_test_note_then_the_sleep_checkbox_then_the_list()
+    {
+        let controls = named(&["Alpha".to_string()]);
         let track = crate::audio::TrackHandle::new(1);
         let facts = PluginFacts {
             format: "CLAP",
             version: Some("1.3.4".into()),
             licence: Some("GPL-3.0".into()),
             ..PluginFacts::default()
-        };
+        }
+        .with_latency(512, 48_000);
         let ctx = crate::fonts::context();
         let mut held = false;
-        let mut found = None;
+        let mut rects: Vec<(String, egui::Rect)> = Vec::new();
         for frame in 0..2 {
             let input = egui::RawInput {
                 time: Some(frame as f64 * 0.05),
@@ -6624,20 +6801,19 @@ mod generic_panel_tests {
             };
             let out = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let bar = ui.max_rect();
                     draw_generic_panel(
                         ui,
                         &controls,
                         None,
                         &facts,
                         Some((&track, &mut held)),
+                        true,
                         None,
                         false,
                     );
-                    found = Some(bar);
                 });
             });
-            let rects: Vec<(String, egui::Rect)> = out
+            rects = out
                 .shapes
                 .iter()
                 .filter_map(|s| match &s.shape {
@@ -6648,28 +6824,84 @@ mod generic_panel_tests {
                     _ => None,
                 })
                 .collect();
-            if frame == 1 {
-                let button = rects
-                    .iter()
-                    .find(|(t, _)| t.contains("Test Note"))
-                    .unwrap()
-                    .1;
-                let line = rects
-                    .iter()
-                    .find(|(t, _)| t == "CLAP · 1.3.4 · GPL-3.0")
-                    .unwrap()
-                    .1;
-                let bar = found.unwrap();
-                // The facts line heads the tab at the left; Test Note sits at its right.
-                assert!(button.left() > line.right(), "{line:?} {button:?}");
-                assert!(line.left() >= bar.left(), "{line:?} {bar:?}");
-                assert!(button.right() <= bar.right(), "{button:?} {bar:?}");
-                assert!(
-                    (line.center().y - button.center().y).abs() <= 2.0,
-                    "{line:?} {button:?}"
-                );
-            }
         }
+        let find = |needle: &str| {
+            rects
+                .iter()
+                .find(|(t, _)| t.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} not drawn: {rects:?}"))
+                .1
+        };
+        let line = find("CLAP · 1.3.4 · GPL-3.0, latency 10.7 ms");
+        let reload = find("Reload plugin");
+        let test_note = find("Test Note");
+        let sleep = find("May be put to sleep when silent");
+        let alpha = find("Alpha");
+        assert!(reload.top() >= line.bottom(), "{line:?} above {reload:?}");
+        assert!(
+            test_note.left() > reload.right(),
+            "{reload:?} {test_note:?}"
+        );
+        assert!(
+            (reload.center().y - test_note.center().y).abs() <= 2.0,
+            "{reload:?} {test_note:?}"
+        );
+        assert!(sleep.top() >= reload.bottom(), "{reload:?} above {sleep:?}");
+        assert!(alpha.top() >= sleep.bottom(), "{sleep:?} above {alpha:?}");
+    }
+
+    #[test]
+    fn an_effects_generic_head_has_reload_and_the_checkbox_but_no_test_note() {
+        let controls = named(&["Alpha".to_string()]);
+        let (_, texts) = draw(&controls, None, None);
+        for wanted in ["Reload plugin", "May be put to sleep when silent"] {
+            assert!(texts.iter().any(|t| t == wanted), "{wanted}: {texts:?}");
+        }
+        assert!(!texts.iter().any(|t| t.contains("Test Note")), "{texts:?}");
+    }
+
+    #[test]
+    fn the_list_scrollbar_stays_at_the_panels_right_edge_with_every_module_collapsed() {
+        // More than `MODULES_OPEN_UP_TO` visible controls start with every module closed.
+        let names: Vec<String> = (0..MODULES_OPEN_UP_TO + 5)
+            .map(|i| format!("P{i}"))
+            .collect();
+        let controls = named(&names);
+        for control in &controls {
+            control.set_meta(effects::ControlMeta {
+                module: Arc::from("Stage"),
+                flags: effects::ControlFlags::DEFAULT,
+                step_count: 0,
+            });
+        }
+        let ctx = crate::fonts::context();
+        let facts = PluginFacts::default();
+        let mut bar = egui::Rect::NOTHING;
+        let mut list = egui::Rect::NOTHING;
+        for frame in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(460.0, 400.0),
+                )),
+                time: Some(frame as f64 * 0.05),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    bar = ui.max_rect();
+                    list = draw_generic_panel(ui, &controls, None, &facts, None, true, None, false)
+                        .list
+                        .unwrap();
+                });
+            });
+        }
+        let (_, texts) = draw(&controls, None, None);
+        assert!(!texts.iter().any(|t| t == "P0"), "collapsed: {texts:?}");
+        assert!(
+            (list.right() - bar.right()).abs() <= 0.5,
+            "the list spans the panel: {list:?} in {bar:?}"
+        );
     }
 
     #[test]
@@ -6907,6 +7139,7 @@ mod wrapper_consistency_tests {
                             None,
                             &facts,
                             Some((&track, &mut held)),
+                            true,
                             None,
                             false,
                         );
@@ -7091,7 +7324,9 @@ mod many_params_tests {
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        drawn = draw_generic_panel(ui, &controls, None, &facts, None, None, false);
+                        drawn = draw_generic_panel(
+                            ui, &controls, None, &facts, None, true, None, false,
+                        );
                     });
                 },
             );

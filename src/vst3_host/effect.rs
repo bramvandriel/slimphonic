@@ -247,6 +247,7 @@ impl Effect for Vst3Effect {
             // change (the queues just filled) or a transport change; else
             // it outputs silence, as it would for its quiet input.
             let woken = transport_changed
+                || self.core.processor_out.readouts().keep_awake()
                 || !self.lists.input.queues.is_empty()
                 || !effect_input_quiet(&buffer[..samples], sidechain);
             if !woken {

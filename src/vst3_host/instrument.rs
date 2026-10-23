@@ -392,7 +392,11 @@ impl Instrument for Vst3Instrument {
             // Asleep, it wakes for a note or MIDI point, a param change (the
             // queues just filled) or a transport change; else it adds
             // nothing.
-            if input_quiet && !transport_changed && self.lists.input.queues.is_empty() {
+            if input_quiet
+                && !transport_changed
+                && self.lists.input.queues.is_empty()
+                && !self.core.processor_out.readouts().keep_awake()
+            {
                 // Nothing was pending, so everything requested is delivered.
                 self.core.param_delivery.acknowledge(delivery_request);
                 return;

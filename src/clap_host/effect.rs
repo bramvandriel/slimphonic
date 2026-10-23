@@ -153,6 +153,7 @@ impl Effect for ClapEffect {
             // for, its own `request_process` or a transport change; else
             // it outputs silence, as it would for its quiet input.
             let woken = wake_requested
+                || self.readouts.keep_awake()
                 || !self.pending_events.is_empty()
                 || self.core.host_data.flush_forced.load(Ordering::Acquire)
                 || !effect_input_quiet(&buffer[..samples], sidechain);

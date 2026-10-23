@@ -309,6 +309,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             // events just queued), a flush the plugin asked for, its own
             // `request_process` or a transport change; else it stays silent.
             let woken = wake_requested
+                || self.readouts.keep_awake()
                 || !self.pending.is_empty()
                 || !self.pending_events.is_empty()
                 || self.core.host_data.flush_forced.load(Ordering::Acquire);

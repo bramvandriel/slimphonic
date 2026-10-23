@@ -15,7 +15,7 @@ use crate::AnyPluginInfo;
 const BUNDLED_ID_PREFIX: &str = "com.slimphonic.";
 const BUNDLED_LICENCE: &str = "MIT";
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct PluginFacts {
     /// The plugin's own name (descriptor or catalogue), first on the line.
     pub name: Option<String>,
@@ -26,6 +26,8 @@ pub(crate) struct PluginFacts {
     pub path: PathBuf,
     /// The format's `FormatSpec::facts_note`, for the hover.
     pub note: Option<&'static str>,
+    /// The plugin's reported latency, which the wrapper fills from the loaded instance.
+    pub latency_ms: Option<f32>,
 }
 
 fn non_empty(text: &str) -> Option<String> {
@@ -78,10 +80,17 @@ pub(crate) fn plugin_facts(
         vendor: scanned_or_entry(|p| p.vendor(), |e| &e.vendor),
         path: source.path().to_path_buf(),
         note: spec.facts_note,
+        latency_ms: None,
     }
 }
 
 impl PluginFacts {
+    /// These facts with the latency of `samples` at `sample_rate`.
+    pub(crate) fn with_latency(mut self, samples: u32, sample_rate: u32) -> Self {
+        self.latency_ms = Some(samples as f32 * 1000.0 / sample_rate.max(1) as f32);
+        self
+    }
+
     /// "Surge XT · CLAP · 1.3.4 · GPL-3.0"; a missing piece is left out, never replaced by
     /// a dash.
     pub(crate) fn line(&self) -> String {
@@ -90,7 +99,15 @@ impl PluginFacts {
         parts.push(self.format);
         parts.extend(self.version.as_deref());
         parts.extend(self.licence.as_deref());
-        parts.join(" · ")
+        let mut line = parts.join(" · ");
+        if let Some(ms) = self.latency_ms {
+            if ms > 0.0 {
+                line.push_str(&format!(", latency {ms:.1} ms"));
+            } else {
+                line.push_str(", latency 0 ms");
+            }
+        }
+        line
     }
 
     pub(crate) fn hover(&self) -> String {
@@ -209,6 +226,20 @@ mod tests {
             index: 0,
         };
         assert_eq!(plugin_facts(&ladspa, &[], &catalog()).line(), "LADSPA");
+    }
+
+    #[test]
+    fn the_line_ends_with_the_latency_when_it_is_known() {
+        let mut f = PluginFacts {
+            format: "CLAP",
+            version: Some("2.0".into()),
+            ..PluginFacts::default()
+        };
+        assert_eq!(f.line(), "CLAP · 2.0", "unchanged without a latency");
+        f = f.with_latency(512, 48_000);
+        assert_eq!(f.line(), "CLAP · 2.0, latency 10.7 ms");
+        f = f.with_latency(0, 48_000);
+        assert_eq!(f.line(), "CLAP · 2.0, latency 0 ms");
     }
 
     #[test]

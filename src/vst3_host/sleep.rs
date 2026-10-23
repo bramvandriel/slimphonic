@@ -84,6 +84,12 @@ impl AudioSleep {
         if self.never {
             return;
         }
+        // The user's "May be put to sleep when silent" off: one relaxed load per block.
+        let hint = if readouts.keep_awake() {
+            SleepHint::Continue
+        } else {
+            hint
+        };
         if self
             .tracker
             .may_sleep_after(hint, frames, sample_rate, input_quiet, output_quiet)

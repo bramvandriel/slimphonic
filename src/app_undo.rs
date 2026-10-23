@@ -171,11 +171,11 @@ struct EffectSnap {
 }
 
 /// What brings a removed slot's plugin back as it was.
-struct RemovedEffect {
+pub(crate) struct RemovedEffect {
     /// Its parameter values, for a plugin without a state (LADSPA) or one
     /// that refuses it.
-    params: Vec<(String, f32)>,
-    state: Option<SavedPluginState>,
+    pub params: Vec<(String, f32)>,
+    pub state: Option<SavedPluginState>,
 }
 
 /// A slot to bring back (`SlimphonicApp::rebuild_effect_slot`).
@@ -384,7 +384,7 @@ impl SlimphonicApp {
     /// What brings `slot` back once it has left its chain: its whole plugin
     /// state, with pending parameter changes delivered first like a
     /// project save, and its parameter values.
-    fn capture_effect(&self, slot: &crate::effects::EffectSlot) -> RemovedEffect {
+    pub(crate) fn capture_effect(&self, slot: &crate::effects::EffectSlot) -> RemovedEffect {
         let heartbeat = self.audio.as_ref().map(|a| a.heartbeat_counter());
         RemovedEffect {
             params: slot
