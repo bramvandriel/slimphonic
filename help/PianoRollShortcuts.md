@@ -6,7 +6,10 @@ plain Markdown so it's easy to read/diff outside the app too.
 This file is the source the F1 in-app help dialog is meant to mirror.
 It's mirrored by hand, not generated — the single source of truth is
 `SHORTCUTS` in `src/piano_roll.rs`. Whenever a shortcut is added, changed,
-or removed there, update this file to match in the same change.
+or removed there, update this file to match in the same change. Rows that
+name a modifier role (selection, copy, precision) or the right-click action
+follow the Controls dialog in the Top menu; the in-app list shows the
+current binding, this file the Slimphonic defaults.
 
 ## Navigation
 
@@ -20,7 +23,7 @@ or removed there, update this file to match in the same change.
 | Shortcut | Function |
 | -------- | -------- |
 | Click | Select a note, clearing any other selection |
-| Shift + Click | Toggle into / out of selection |
+| Selection modifier + Click (Ctrl by default) | Toggle into / out of selection |
 | Drag empty space | Box-select notes |
 | Ctrl + A | Select all notes |
 
@@ -44,9 +47,12 @@ or removed there, update this file to match in the same change.
 | Ctrl + G | Glue touching/overlapping selected notes |
 | Ctrl + L | Quick legato: stretch to the next selected (!) note |
 | Ctrl + U | Quick chop: split notes by the grid |
+| Copy modifier + drag (Ctrl by default) | Drag the selected notes as a copy |
+| Precision modifier + drag (Shift by default) | Ignore the grid while dragging |
 | Alt + V | Toggle ghost notes |
 | Ctrl + Shift + S / Alt + S | Toggle snap to grid (Cmd + Shift + S / Option + S on a Mac) |
-| Right-click / Right-drag | Delete note(s), clear selection |
+| Right-click / Right-drag (or with Shift, per the Controls dialog) | Delete note(s), clear selection |
+| The other right-click | A note's menu (Delete note) |
 | Delete / Backspace | Delete the whole selection |
 
 ## Undo & history

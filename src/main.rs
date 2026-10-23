@@ -1352,6 +1352,8 @@ struct SlimphonicApp {
     /// here rather than through egui's single global popup slot, which
     /// the nested combo boxes evict.
     audio_settings_popup_open: bool,
+    /// The Controls dialog (`ui/controls_ui.rs`).
+    controls_popup_open: bool,
     /// The MIDI device list popup (`dialog_popup_with`).
     midi_devices_popup_open: bool,
     /// The Links dialog (`dialog_popup_with`).
@@ -1570,6 +1572,7 @@ impl SlimphonicApp {
             editor_opened_this_frame: false,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             audio_settings_popup_open: false,
+            controls_popup_open: false,
             midi_devices_popup_open: false,
             links_popup_open: false,
             cpu_load_peak_hold: metering::PeakHold::new(

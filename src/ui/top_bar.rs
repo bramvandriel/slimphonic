@@ -304,6 +304,7 @@ impl SlimphonicApp {
                     ui.separator();
 
                     self.draw_audio_settings_button(ui);
+                    self.draw_controls_button(ui);
 
                     ui.separator();
 

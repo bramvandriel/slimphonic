@@ -14,6 +14,7 @@ mod audio_load;
 pub(crate) mod automation_targets_ui;
 pub(crate) mod automation_ui;
 mod compressor_ui;
+pub(crate) mod controls_ui;
 mod delay_ui;
 mod drumkit_ui;
 mod effects_ui;

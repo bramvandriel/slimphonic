@@ -17,6 +17,7 @@ Paths are relative to `src/`.
 | `ui/audio_load.rs` | Engine busy/calm state from the CPU light's load, published per frame so scopes can ease off. |
 | `ui/automation_targets_ui.rs` | The Automation track's targets dialog: an Element > Plugin > Parameter tree and the current targets. |
 | `ui/automation_ui.rs` | The automation clip editor window: ruler, fixed 0..100% grid, point and line editing. |
+| `ui/controls_ui.rs` | The Controls dialog (Top menu, beside Audio): the preset row and the five control-scheme choices, every pick through `controls.rs`'s setters, installed and saved at once; `capitalized` for `describe` phrases in sentences. |
 | `ui/compressor_ui.rs` | Slim Compressor's dedicated editor panel: graph as wide as the Compress pane, with a live level dot and the "auto +x.x dB" makeup (`DynamicsGraph::show_level_dot`/`show_makeup`, off for Gate and Limiter); a slower overlay drawing input (one filled area, `filled_area_mesh`) and output (a line) as peak level per column, the input aligned through the latency, and the gain in the accent, all on one 0..-48 dB axis, each a 3-point-smoothed polyline; columns are binned on the tap's absolute frame stamps (`amplitude_columns`), so a column's level never changes as it scrolls, only its x (`WaveformOverlay::amplitude`; Gate, Limiter and Saturation keep waveforms); panes Compress, Envelope, Sidechain (inactive without a source, `titled_pane_in_state`; Ignore Bass is the standard `toggle_pill`), Output. |
 | `ui/delay_ui.rs` | The Delay's dedicated editor panel (Time, Feedback, Filter, Character, Output). |
 | `ui/drumkit_ui.rs` | The Drum Kit's editor panel: a 4x4 pad grid coloured by choke group. |
@@ -121,12 +122,14 @@ conversation, not ad hoc descriptions like "the left panel":
 
 - **Top menu** (`TopBottomPanel::top`, id `"top_bar"`, `ui/top_bar.rs`)
   — full width. Global transport (Play/Pause, Stop, Record), tempo, time
-  signature, project name, and the **Audio** settings popup (Sample
+  signature, project name, the **Audio** settings popup (Sample
   Rate / Buffer — moved off the bar itself and into one button's popup
   so they don't crowd it; the master clip's own oversampling factor,
   a third control that used to live here too, is no longer user-
   facing — `audio::default_oversampling_factor` alone decides it now,
-  keyed off the project's sample rate). The CPU light is a button whose
+  keyed off the project's sample rate), and the **Controls** dialog
+  (`ui/controls_ui.rs`: the control scheme's preset row and five choices,
+  `plans/20261019.ControlSchemes.md`). The CPU light is a button whose
   dropdown is titled "CPU Load" with the engine's whole load at its right
   (`cpu_total_average`, the same one-second mean), then lists each plugin's load as its mean over the last second
   (`cpu_popup_rows`, `metering::WindowedAverage` on the per-frame peaks the

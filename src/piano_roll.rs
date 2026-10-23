@@ -30,7 +30,9 @@ pub struct GhostClip {
 }
 
 /// Every piano-roll shortcut, for the F1 help window and
-/// `help/PianoRollShortcuts.md` (kept in sync by hand).
+/// `help/PianoRollShortcuts.md` (kept in sync by hand). A key in braces
+/// follows the control scheme (`shortcut_keys`): the Controls dialog's
+/// words, not a fixed binding.
 pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Navigation",
@@ -44,7 +46,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "Selecting notes",
         &[
             ("Click", "Select a note, clearing any other selection"),
-            ("Ctrl + Click", "Toggle one note into/out of the selection"),
+            ("{select}", "Toggle one note into/out of the selection"),
             ("Drag empty space", "Box-select every note whose start falls inside"),
             ("Ctrl + A", "Select all notes"),
         ],
@@ -68,9 +70,12 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl + G", "Glue touching/overlapping selected notes"),
             ("Ctrl + L", "Quick legato: stretch to meet the next selected note"),
             ("Ctrl + U", "Quick chop: split by the grid"),
+            ("{copy}", "Drag the selected notes as a copy"),
+            ("{snap}", "Ignore the grid while dragging"),
             ("Alt + V", "Toggle ghost notes"),
             ("Ctrl + Shift + S / Alt + S", "Toggle snap to grid (Cmd + Shift + S / Option + S on a Mac); the same Snap as the Tracks pane"),
-            ("Right-click / Right-drag", "Delete whatever note(s) it touches, and clears the selection"),
+            ("{delete}", "Delete whatever note(s) it touches, and clears the selection"),
+            ("{menu}", "A note's menu (Delete note)"),
             ("Delete / Backspace", "Delete the whole selection"),
         ],
     ),
@@ -88,6 +93,26 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("Help", &[("F1", "Show/hide this shortcut list"), ("Esc", "Close this shortcut list")]),
 ];
+
+/// The keys column of one `SHORTCUTS` row: a brace token is the current
+/// scheme's binding for that intention (`controls::describe`).
+fn shortcut_keys(keys: &str) -> String {
+    use crate::controls::Intention;
+    use crate::ui::controls_ui::capitalized;
+    let scheme = crate::controls::current();
+    match keys {
+        "{select}" => capitalized(&scheme.describe(Intention::ToggleSelect)),
+        "{copy}" => capitalized(&scheme.describe(Intention::CopyDrag)),
+        "{snap}" => capitalized(&scheme.describe(Intention::SnapBypass)),
+        "{delete}" => format!(
+            "{} / {}",
+            capitalized(&scheme.describe(Intention::DeleteItem)),
+            scheme.describe(Intention::Eraser)
+        ),
+        "{menu}" => capitalized(&scheme.describe(Intention::ItemMenu)),
+        other => other.to_string(),
+    }
+}
 
 /// Draws the F1 shortcut-help overlay from `SHORTCUTS` — closes itself on
 /// Esc as well as the window's own close button/F1-again.
@@ -120,7 +145,7 @@ fn draw_shortcuts_help(ctx: &egui::Context, open: &mut bool) {
                         .spacing([16.0, 4.0])
                         .show(ui, |ui| {
                             for (keys, desc) in *rows {
-                                ui.label(egui::RichText::new(*keys).monospace());
+                                ui.label(egui::RichText::new(shortcut_keys(keys)).monospace());
                                 ui.label(*desc);
                                 ui.end_row();
                             }

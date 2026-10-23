@@ -649,7 +649,6 @@ pub(crate) fn load_controls() -> crate::controls::Controls {
 }
 
 /// Replaces the control scheme, leaving other settings untouched.
-#[allow(dead_code)] // the Controls dialog (C5) saves on every change
 pub(crate) fn save_controls(controls: &crate::controls::Controls) -> Result<(), String> {
     let mut file = read_settings_for_update();
     file.controls = Some(controls.to_setting());

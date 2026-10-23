@@ -293,14 +293,12 @@ impl Controls {
     pub(crate) fn select(&self) -> Modifier {
         self.select
     }
-    #[allow(dead_code)] // the dialog's current pill (C5)
     pub(crate) fn rmb(&self) -> RmbAction {
         self.rmb
     }
     pub(crate) fn rename(&self) -> RenameGesture {
         self.rename
     }
-    #[allow(dead_code)] // the dialog's checkbox (C5)
     pub(crate) fn alt_mouse_ok(&self) -> bool {
         self.alt_mouse_ok
     }
