@@ -1601,8 +1601,21 @@ pub(crate) fn draw_automation_instances(
     }
 }
 
-/// The rectangles of a miniature piano-roll silhouette: pitch mapped to
-/// the notes' own range so the contour reads, clipped to `clip_rect`.
+/// The lowest and highest pitch among `notes`, if any.
+fn pitch_range(notes: impl Iterator<Item = u8> + Clone) -> Option<(u8, u8)> {
+    Some((notes.clone().min()?, notes.max()?))
+}
+
+/// The pitch range a placed clip's silhouette maps over: the whole library
+/// clip's notes (not the placed window), at least an octave tall, so a trim
+/// or loop never moves a note's y and a few close notes stay in a band.
+fn library_silhouette_range(clip: &crate::midi_clip::MidiClip) -> Option<(u8, u8)> {
+    let (min, max) = pitch_range(clip.notes.iter().map(|n| n.note))?;
+    Some((min, max.max(min.saturating_add(12))))
+}
+
+/// The rectangles of a miniature piano-roll silhouette: pitch mapped over
+/// `range` (min, max) so the contour reads, clipped to `clip_rect`.
 /// `rect` is the lane rect the beats map onto. Shared by a placed clip and
 /// a running take.
 fn note_silhouette_rects(
@@ -1610,13 +1623,9 @@ fn note_silhouette_rects(
     rect: egui::Rect,
     clip_rect: egui::Rect,
     notes: &[crate::audio::PlacedMidiNote],
+    range: (u8, u8),
 ) -> Vec<egui::Rect> {
-    let (Some(min_note), Some(max_note)) = (
-        notes.iter().map(|n| n.note).min(),
-        notes.iter().map(|n| n.note).max(),
-    ) else {
-        return Vec::new();
-    };
+    let (min_note, max_note) = range;
     let note_span = (max_note as i32 - min_note as i32).max(1) as f32;
     let pad = 3.0_f32;
     let top = clip_rect.top() + pad;
@@ -1647,9 +1656,10 @@ fn draw_note_silhouette(
     rect: egui::Rect,
     clip_rect: egui::Rect,
     notes: &[crate::audio::PlacedMidiNote],
+    range: (u8, u8),
 ) {
     let note_color = clip_content_color();
-    for note_rect in note_silhouette_rects(view, rect, clip_rect, notes) {
+    for note_rect in note_silhouette_rects(view, rect, clip_rect, notes, range) {
         painter.rect_filled(note_rect, 0.5, note_color);
     }
 }
@@ -1775,10 +1785,14 @@ fn draw_lane(
         }
         // A miniature piano-roll silhouette: the notes actually playing
         // in this window (loop-tiling included), pitch mapped to this
-        // clip's own range so the contour reads. Skipped on slivers.
+        // clip's whole range so the contour reads and trimming leaves each
+        // note's y. Skipped on slivers.
         if show_content && clip_rect.width() > 10.0 {
-            let notes = instance_notes(inst, midi_library, bar_beats);
-            draw_note_silhouette(&painter, view, rect, clip_rect, &notes);
+            let range = source_clip.and_then(library_silhouette_range);
+            if let Some(range) = range {
+                let notes = instance_notes(inst, midi_library, bar_beats);
+                draw_note_silhouette(&painter, view, rect, clip_rect, &notes, range);
+            }
         }
 
         if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
@@ -3797,13 +3811,62 @@ mod midi_take_visual_tests {
             velocity: 100,
         };
         let notes = [note(60, 0.0), note(72, 1.0)];
-        let rects = note_silhouette_rects(view, lane, lane, &notes);
+        let rects = note_silhouette_rects(view, lane, lane, &notes, (60, 72));
         assert_eq!(rects.len(), 2);
         assert!(
             rects[1].center().y < rects[0].center().y,
             "higher pitch sits higher"
         );
-        assert!(note_silhouette_rects(view, lane, lane, &[]).is_empty());
+        assert!(note_silhouette_rects(view, lane, lane, &[], (60, 72)).is_empty());
+    }
+
+    #[test]
+    fn a_notes_silhouette_y_is_the_same_for_the_full_clip_and_a_trimmed_window() {
+        let view = TimelineView::new(16.0, 0.0, 4.0);
+        let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 40.0));
+        let note = |n, s| crate::audio::PlacedMidiNote {
+            note: n,
+            start_beat: s,
+            length_beats: 1.0,
+            velocity: 100,
+        };
+        let range = (48, 72);
+        let full = note_silhouette_rects(view, lane, lane, &[note(48, 0.0), note(72, 1.0)], range);
+        let top_half = note_silhouette_rects(view, lane, lane, &[note(72, 1.0)], range);
+        assert_eq!(top_half.len(), 1);
+        assert_eq!(top_half[0].center().y, full[1].center().y);
+    }
+
+    #[test]
+    fn a_clip_spanning_three_semitones_draws_in_the_lower_quarter_of_the_silhouette() {
+        let mut clip = crate::midi_clip::MidiClip::new(1, "Test".to_string());
+        for (i, n) in [60u8, 62, 63].into_iter().enumerate() {
+            clip.notes.push(crate::midi_clip::MidiNote {
+                id: i as u64 + 1,
+                note: n,
+                start_beat: i as f32,
+                length_beats: 1.0,
+                velocity: 100,
+            });
+        }
+        let range = library_silhouette_range(&clip).unwrap();
+        assert_eq!(range, (60, 72));
+        let view = TimelineView::new(16.0, 0.0, 4.0);
+        let lane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 40.0));
+        let notes: Vec<_> = clip
+            .notes
+            .iter()
+            .map(|n| crate::audio::PlacedMidiNote {
+                note: n.note,
+                start_beat: n.start_beat,
+                length_beats: 1.0,
+                velocity: 100,
+            })
+            .collect();
+        let rects = note_silhouette_rects(view, lane, lane, &notes, range);
+        // The drawable band is the lane less 3 px of padding top and bottom.
+        let quarter_line = lane.bottom() - 3.0 - (lane.height() - 6.0) / 4.0;
+        assert!(rects.iter().all(|r| r.center().y >= quarter_line - 0.01));
     }
 }
 
@@ -5145,6 +5208,59 @@ mod central_panel_smoke_tests {
         click(app, ctx, centre);
         let (_, sel) = app.selected_clip_instance().expect("selected");
         assert_eq!(sel.kind, ClipKind::Midi);
+    }
+
+    #[test]
+    fn a_click_on_a_trimmed_placement_then_an_empty_lane_stamps_its_exact_form() {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        select_trimmed_midi_placement(&mut app, &ctx);
+        assert!(app.loaded_clip.as_ref().is_some_and(|l| l.copy.is_some()));
+        // An empty stretch of the same lane, well right of the original.
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let view = view_of(&app);
+        let lane = probe.rows[0].1;
+        let pos = egui::pos2(view.beat_to_x(lane, 8.0), lane.center().y);
+        click(&mut app, &ctx, pos);
+        let list = &app.tracks[0].midi_instances;
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].placement.trim_start, 0.5);
+        assert_eq!(
+            list[1].placement.length,
+            crate::clip_placement::PlacementLength::Pinned(2.0)
+        );
+        let snapped = crate::clip_placement::snapped_start(
+            view.x_to_beat(lane, pos.x),
+            app.snap_grid(),
+            true,
+        );
+        assert_eq!(list[1].placement.start_beat, snapped);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_clip_loaded_from_the_browser_still_stamps_its_natural_form() {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let midi_id = app.tracks[0].midi_instances[0].midi_id;
+        app.tracks[0].midi_instances[0].placement.trim_start = 0.5;
+        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(midi_id)));
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let view = view_of(&app);
+        let lane = probe.rows[0].1;
+        click(
+            &mut app,
+            &ctx,
+            egui::pos2(view.beat_to_x(lane, 12.0), lane.center().y),
+        );
+        let list = &app.tracks[0].midi_instances;
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].placement.trim_start, 0.0);
+        assert_eq!(
+            list[1].placement.length,
+            crate::clip_placement::PlacementLength::FollowsClip
+        );
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

@@ -395,7 +395,9 @@ mod tests {
             .effective_length(&app.midi_library, app.bar_beats());
         assert!(length > 2.0, "{length}");
         // As a click on the placement leaves it: selected and loaded.
-        app.loaded_clip = Some(crate::ClipRef::Midi(midi_id));
+        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(crate::ClipRef::Midi(
+            midi_id,
+        )));
         app.selected_clip_instance = Some(crate::app_clips::SelectedClipInstance {
             track_id: app.tracks[synth].id,
             kind: crate::ClipKind::Midi,
@@ -444,7 +446,9 @@ mod tests {
         let midi_id = app.create_midi_clip(Some(synth));
         app.create_midi_instance(synth, midi_id, 4.3);
         let inst = app.tracks[synth].midi_instances[0].id;
-        app.loaded_clip = Some(crate::ClipRef::Midi(midi_id));
+        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(crate::ClipRef::Midi(
+            midi_id,
+        )));
         app.selected_clip_instance = Some(crate::app_clips::SelectedClipInstance {
             track_id: app.tracks[synth].id,
             kind: crate::ClipKind::Midi,

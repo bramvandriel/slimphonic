@@ -749,7 +749,7 @@ impl SlimphonicApp {
         if self.browser_selection.midi_clip == Some(midi_id) {
             self.browser_selection.midi_clip = None;
         }
-        if self.loaded_clip == Some(crate::ClipRef::Midi(midi_id)) {
+        if self.loaded_clip.as_ref().map(|l| l.clip) == Some(crate::ClipRef::Midi(midi_id)) {
             self.loaded_clip = None;
         }
     }
@@ -1696,10 +1696,10 @@ mod delete_tests {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let id = app.create_midi_clip(None);
         app.browser_selection.midi_clip = Some(id);
-        app.loaded_clip = Some(ClipRef::Midi(id));
+        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(id)));
         app.delete_midi_clip(id);
         assert_eq!(app.browser_selection.midi_clip, None);
-        assert_eq!(app.loaded_clip, None);
+        assert!(app.loaded_clip.is_none());
     }
 }
 

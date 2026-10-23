@@ -69,7 +69,7 @@ pub(super) struct TracksPaneActions {
     pub place_new_midi_at: Option<(usize, f32)>,
     /// A click on empty lane space with a clip loaded into the cursor
     /// stamps another instance there.
-    pub place_loaded_at: Option<(usize, f32, ClipRef)>,
+    pub place_loaded_at: Option<(usize, f32, crate::app_clips::LoadedClip)>,
     /// An unmodified click on empty space steers the Browser: an empty
     /// lane to Clips, the empty header area below the last track to
     /// Instruments.
@@ -623,7 +623,9 @@ impl SlimphonicApp {
                         );
                         // A dropped clip loads the cursor, same as clicking one.
                         if let Some(sample_id) = self.create_sample_instance(idx, &path, snapped) {
-                            self.loaded_clip = Some(ClipRef::Sample(sample_id));
+                            self.loaded_clip = Some(crate::app_clips::LoadedClip::new(
+                                ClipRef::Sample(sample_id),
+                            ));
                         }
                     }
                 } else if let Some(track) = self.tracks.get(idx) {
@@ -678,7 +680,7 @@ impl SlimphonicApp {
                 self.create_midi_instance(idx, midi_id, snapped);
                 // Same "loads the cursor" convenience as a fresh
                 // sample drop above — see `loaded_clip`.
-                self.loaded_clip = Some(ClipRef::Midi(midi_id));
+                self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(midi_id)));
             }
             // Imported and placed, one undo step; its piano roll stays closed.
             DragPayload::MidiFile(path) => {
@@ -692,7 +694,10 @@ impl SlimphonicApp {
                 let snapped =
                     crate::clip_placement::snapped_start(beat, self.snap_grid(), effective_snap);
                 match self.drop_midi_file(idx, &path, snapped) {
-                    Ok(midi_id) => self.loaded_clip = Some(ClipRef::Midi(midi_id)),
+                    Ok(midi_id) => {
+                        self.loaded_clip =
+                            Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(midi_id)))
+                    }
                     Err(e) => self.status_message = Some(e),
                 }
             }
@@ -705,13 +710,15 @@ impl SlimphonicApp {
                     app.create_midi_instance(idx, id, snapped);
                     id
                 });
-                self.loaded_clip = Some(ClipRef::Midi(midi_id));
+                self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(midi_id)));
             }
             DragPayload::AutomationFromLibrary(clip_id) => {
                 let snapped =
                     crate::clip_placement::snapped_start(beat, self.snap_grid(), effective_snap);
                 self.create_automation_instance(idx, clip_id, snapped);
-                self.loaded_clip = Some(ClipRef::Automation(clip_id));
+                self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
+                    clip_id,
+                )));
             }
             // An instrument plugin becomes the track's instrument; an
             // effect selects the track and appends to its chain.
@@ -951,7 +958,10 @@ pub(super) mod drop_below_tracks_tests {
         assert_eq!(track.midi_instances.len(), 1);
         assert_eq!(track.midi_instances[0].midi_id, clip.id);
         assert_eq!(track.midi_instances[0].start_beat, 6.0);
-        assert_eq!(app.loaded_clip, Some(ClipRef::Midi(clip.id)));
+        assert_eq!(
+            app.loaded_clip.as_ref().map(|l| l.clip),
+            Some(ClipRef::Midi(clip.id))
+        );
         assert_eq!(
             app.dragged_midi_name(&DragPayload::NewGenerator(kind)),
             "Schrittmacher"
@@ -1009,7 +1019,10 @@ pub(super) mod drop_below_tracks_tests {
             assert_eq!(track.midi_instances.len(), 1);
             assert_eq!(track.midi_instances[0].midi_id, clip.id);
             assert_eq!(track.midi_instances[0].start_beat, expected);
-            assert_eq!(app.loaded_clip, Some(ClipRef::Midi(clip.id)));
+            assert_eq!(
+                app.loaded_clip.as_ref().map(|l| l.clip),
+                Some(ClipRef::Midi(clip.id))
+            );
             app.undo();
             assert_eq!(app.midi_library.len(), clips, "the clip goes with the undo");
             assert!(app.tracks[idx].midi_instances.is_empty());

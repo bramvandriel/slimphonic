@@ -363,6 +363,12 @@ inventing a third way to shape new state.
   (`SlimphonicApp::resolve_automation_tracks`/`resolve_midi_automation`)
   rather than the audio thread ever touching GUI-side library/instance
   state directly.
+  The clip on the Tracks cursor (`loaded_clip`) is an
+  `app_clips::LoadedClip`: the library `ClipRef`, plus a
+  `ClipInstanceCopy` of the exact placement when a click on a placement
+  loaded it (a later click on an empty lane stamps that trim and pinned
+  length through `place_clip`); a load from the Browser has no copy and
+  stamps the natural form.
 
 ### The MIDI destination
 

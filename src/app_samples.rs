@@ -245,7 +245,9 @@ impl SlimphonicApp {
             RecorderPanelAction::LoadIntoCursor(path) => {
                 match self.find_or_create_sample_clip(&path) {
                     Ok(sample_id) => {
-                        self.loaded_clip = Some(ClipRef::Sample(sample_id));
+                        self.loaded_clip = Some(crate::app_clips::LoadedClip::new(
+                            ClipRef::Sample(sample_id),
+                        ));
                         self.status_message = Some(format!(
                             "Loaded {} — click a Sample track's lane to place it",
                             sample_display_name(&path)

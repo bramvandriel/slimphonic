@@ -185,7 +185,24 @@ pub(crate) struct SelectedClipInstance {
     pub instance_id: u64,
 }
 
+/// The clip on the cursor: its library clip, plus the exact placement it
+/// was loaded from when a click on a placement loaded it (so the next
+/// stamp repeats that trim and pinned length). A load from the Browser
+/// has no placement, so `copy` is `None` and a stamp is the natural form.
+#[derive(Clone)]
+pub(crate) struct LoadedClip {
+    pub clip: ClipRef,
+    pub copy: Option<ClipInstanceCopy>,
+}
+
+impl LoadedClip {
+    pub(crate) fn new(clip: ClipRef) -> Self {
+        Self { clip, copy: None }
+    }
+}
+
 /// A cloned placement of any kind, awaiting `finish_duplicate_clip_instance`.
+#[derive(Clone)]
 pub(crate) enum ClipInstanceCopy {
     Midi(MidiClipInstance),
     Sample(SampleClipInstance),
@@ -315,9 +332,38 @@ impl SlimphonicApp {
 
     /// Stamps another placement of `clip` on a track's lane at `beat`
     /// (snapped unless `snap` is false); the clip stays loaded.
-    pub(crate) fn place_clip(&mut self, track_idx: usize, clip: ClipRef, beat: f32, snap: bool) {
+    ///
+    /// A loaded clip that remembers its placement stamps that exact form
+    /// (trim and pinned length) as one undo step.
+    pub(crate) fn place_clip(
+        &mut self,
+        track_idx: usize,
+        loaded: LoadedClip,
+        beat: f32,
+        snap: bool,
+    ) {
         let start = crate::clip_placement::snapped_start(beat, self.snap_grid(), snap);
-        match clip {
+        if let Some(mut copy) = loaded.copy {
+            let new_id = match &mut copy {
+                ClipInstanceCopy::Midi(c) => {
+                    c.placement.start_beat = start;
+                    self.next_midi_instance_id
+                }
+                ClipInstanceCopy::Sample(c) => {
+                    c.placement.start_beat = start;
+                    self.next_sample_instance_id
+                }
+                ClipInstanceCopy::Automation(c) => {
+                    c.placement.start_beat = start;
+                    self.next_automation_instance_id
+                }
+            };
+            self.finish_duplicate_clip_instance(track_idx, new_id, copy);
+            // No drop follows: this is not a drag's copy.
+            self.duplicating_instance = None;
+            return;
+        }
+        match loaded.clip {
             ClipRef::Midi(id) => self.create_midi_instance(track_idx, id, start),
             ClipRef::Sample(id) => {
                 let path = self
@@ -371,7 +417,7 @@ impl SlimphonicApp {
     /// it, and with it this selection).
     pub(crate) fn selected_clip_instance(&self) -> Option<(usize, SelectedClipInstance)> {
         let sel = self.selected_clip_instance?;
-        self.loaded_clip?;
+        self.loaded_clip.as_ref()?;
         let idx = self.tracks.iter().position(|t| t.id == sel.track_id)?;
         let track = &self.tracks[idx];
         let exists = match sel.kind {
@@ -748,7 +794,7 @@ mod clip_kind_dispatch_tests {
         app.grid_division = 1;
         let track = app.add_track_with_name("Keys".into());
         let midi_id = app.create_midi_clip(Some(track));
-        app.place_clip(track, ClipRef::Midi(midi_id), 3.4, true);
+        app.place_clip(track, LoadedClip::new(ClipRef::Midi(midi_id)), 3.4, true);
         let inst = &app.tracks[track].midi_instances[0];
         assert_eq!(inst.start_beat, 3.5);
         let inst_id = inst.id;
@@ -774,7 +820,12 @@ mod clip_kind_dispatch_tests {
             .create_sample_instance(sample_track, &path, 0.0)
             .unwrap();
 
-        app.place_clip(sample_track, ClipRef::Sample(sample_id), 8.0, false);
+        app.place_clip(
+            sample_track,
+            LoadedClip::new(ClipRef::Sample(sample_id)),
+            8.0,
+            false,
+        );
         assert_eq!(app.tracks[sample_track].sample_instances.len(), 2);
 
         let original = app.tracks[sample_track].sample_instances[0].id;

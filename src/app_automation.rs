@@ -189,7 +189,7 @@ impl SlimphonicApp {
                 lane.instances.retain(|inst| inst.clip_id != clip_id);
             }
         }
-        if self.loaded_clip == Some(ClipRef::Automation(clip_id)) {
+        if self.loaded_clip.as_ref().map(|l| l.clip) == Some(ClipRef::Automation(clip_id)) {
             self.loaded_clip = None;
         }
         self.automation_rename.finish_if(&clip_id);
@@ -693,7 +693,9 @@ mod delete_automation_clip_tests {
         let target = crate::midi_clip::MidiAutomationTarget::ModWheel;
         app.add_midi_clip_automation_at(midi_id, target, 0.0, 4.0);
         let lane_clip = app.midi_library[0].automation_lanes[0].instances[0].clip_id;
-        app.loaded_clip = Some(ClipRef::Automation(lane_clip));
+        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
+            lane_clip,
+        )));
 
         let count = |app: &SlimphonicApp, id: u64| {
             app.tracks
@@ -721,7 +723,7 @@ mod delete_automation_clip_tests {
             0,
             "a MIDI clip's lane placement goes"
         );
-        assert_eq!(app.loaded_clip, None, "the cursor no longer stamps it");
+        assert!(app.loaded_clip.is_none(), "the cursor no longer stamps it");
 
         app.undo();
         app.undo();

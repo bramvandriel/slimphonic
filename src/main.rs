@@ -1256,7 +1256,7 @@ struct SlimphonicApp {
     /// A library clip "loaded into the cursor": a click on empty lane
     /// space of a matching track places another instance. Cleared when
     /// attention leaves the Tracks pane. Not persisted.
-    loaded_clip: Option<ClipRef>,
+    loaded_clip: Option<app_clips::LoadedClip>,
     /// The placed clip last clicked on a lane; see
     /// `SlimphonicApp::selected_clip_instance`. Not persisted.
     selected_clip_instance: Option<app_clips::SelectedClipInstance>,

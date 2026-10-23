@@ -174,7 +174,7 @@ pub(super) struct RowCtx<'a> {
     /// The Instrument and Group lanes that will record MIDI, no take yet.
     pub will_record_midi: &'a std::collections::HashSet<u64>,
     pub dragging: &'a mut Option<DragPayload>,
-    pub loaded_clip: &'a mut Option<ClipRef>,
+    pub loaded_clip: &'a mut Option<crate::app_clips::LoadedClip>,
     pub selected_instance: &'a mut Option<crate::app_clips::SelectedClipInstance>,
     pub track_rename: &'a mut InlineRename<u64>,
     pub track_rename_group: &'a mut Vec<u64>,
@@ -1378,7 +1378,10 @@ fn lane_clicks(
             .map(|pos| row.view.x_to_beat(lane_rect, pos.x));
         match beat.and_then(|beat| row.libs.hit(track, lane_kind, beat)) {
             Some((instance_id, clip)) => {
-                *row.loaded_clip = Some(clip);
+                *row.loaded_clip = Some(crate::app_clips::LoadedClip {
+                    clip,
+                    copy: track.clip_instance_copy(lane_kind, instance_id),
+                });
                 *row.selected_instance = Some(crate::app_clips::SelectedClipInstance {
                     track_id: track.id,
                     kind: lane_kind,
@@ -1388,8 +1391,8 @@ fn lane_clicks(
             }
             None => {
                 *row.selected_instance = None;
-                if let (Some(loaded), Some(beat)) = (*row.loaded_clip, beat) {
-                    if loaded.kind() == lane_kind && can_place_here {
+                if let (Some(loaded), Some(beat)) = (row.loaded_clip.clone(), beat) {
+                    if loaded.clip.kind() == lane_kind && can_place_here {
                         row.actions.place_loaded_at = Some((i, beat, loaded));
                     }
                 }
@@ -2030,7 +2033,9 @@ fn draw_lane_contents(
                 if crate::track_layout::shows_clip_content(lane_rect.height(), &row.layout_config)
                     && rect.width() > 10.0
                 {
-                    draw_note_silhouette(painter, row.view, lane_rect, rect, &notes);
+                    if let Some(range) = pitch_range(notes.iter().map(|n| n.note)) {
+                        draw_note_silhouette(painter, row.view, lane_rect, rect, &notes, range);
+                    }
                 }
             },
         );

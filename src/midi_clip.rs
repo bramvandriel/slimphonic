@@ -487,7 +487,7 @@ pub(crate) fn expand_notes(
             out.push(ExpandedNote {
                 note: n.note,
                 offset: seg.offset + (from - seg.content_start),
-                length_beats: end - from,
+                length_beats: end.min(seg.content_end) - from,
                 velocity: n.velocity,
             });
         }
@@ -1003,6 +1003,24 @@ mod loop_tests {
         assert_eq!(out.len(), 1, "only the cut-short first sounding: {out:?}");
         assert_eq!(out[0].offset, 0.0);
         assert_eq!(out[0].length_beats, 1.5);
+    }
+
+    #[test]
+    fn a_note_crossing_the_right_trim_is_cut_at_it() {
+        let notes = vec![note(1, 60, 2.0, 4.0)];
+        let out = expand_notes(&notes, 0.0, 3.0, None);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].offset, 2.0);
+        assert_eq!(out[0].length_beats, 1.0, "stops at the window end");
+    }
+
+    #[test]
+    fn a_note_crossing_a_loop_segments_end_is_cut_each_pass_and_still_starts_on_the_next() {
+        // Loop [4, 8): a note at 7 runs 3 beats, past the loop end.
+        let notes = vec![note(1, 64, 7.0, 3.0)];
+        let out = expand_notes(&notes, 4.0, 12.0, region(4.0, 8.0));
+        let cut: Vec<(f32, f32)> = out.iter().map(|n| (n.offset, n.length_beats)).collect();
+        assert_eq!(cut, vec![(3.0, 1.0), (7.0, 1.0), (11.0, 1.0)]);
     }
 
     #[test]

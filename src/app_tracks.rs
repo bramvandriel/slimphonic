@@ -2303,10 +2303,10 @@ mod app_instrument_flow_tests {
         let idx = app.add_track(InstrumentKind::Sampler);
         app.tracks[idx].show_editor = false; // add_track itself already opened it — start clean
 
-        app.loaded_clip = Some(ClipRef::Midi(1));
+        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(1)));
         app.open_editor_exclusively(idx);
         assert!(app.tracks[idx].show_editor);
-        assert_eq!(app.loaded_clip, None);
+        assert!(app.loaded_clip.is_none());
     }
 
     /// Opening a piano roll hides an open instrument editor.

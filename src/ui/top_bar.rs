@@ -424,7 +424,7 @@ impl SlimphonicApp {
                             _ => "drop on a track row or the + slot",
                         };
                         ui.weak(format!("Dragging {what} — {hint}"));
-                    } else if let Some(clip_ref) = self.loaded_clip {
+                    } else if let Some(clip_ref) = self.loaded_clip.as_ref().map(|l| l.clip) {
                         if let Some(name) = self.clip_libraries().name(clip_ref) {
                             ui.weak(format!(
                                 "Loaded: {name} — click a track to place another instance"
