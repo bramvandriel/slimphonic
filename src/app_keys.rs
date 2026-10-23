@@ -48,6 +48,12 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
             ("F2 / Ctrl + R", "Rename the selected clip or tracks"),
             ("{rename}", "Rename the name under the pointer"),
             ("Ctrl + D", "Duplicate the selected clip right after itself"),
+            ("Ctrl + C", "Copy the selected clips"),
+            ("Ctrl + X", "Cut the selected clips"),
+            (
+                "Ctrl + V",
+                "Paste at the playhead on the selected track, keeping the clips' row offsets",
+            ),
             ("Ctrl + E", "Split the selected clips at the playhead"),
             (
                 "Alt + Q / Ctrl + U",

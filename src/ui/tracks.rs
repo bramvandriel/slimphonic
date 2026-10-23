@@ -124,6 +124,22 @@ fn track_accepts_clip(
     })
 }
 
+/// Whether a track of `track_kind` can hold a placement of `kind`: the
+/// drop rule, reused by the clip paste.
+pub(crate) fn track_holds_clip_kind(
+    track_kind: crate::TrackKind,
+    accepts_midi: bool,
+    kind: ClipKind,
+) -> bool {
+    let payload = DragPayload::Instance {
+        kind,
+        source_track_idx: 0,
+        instance_id: 0,
+        grab_offset_beats: 0.0,
+    };
+    track_accepts_clip(track_kind, accepts_midi, &payload).unwrap_or(false)
+}
+
 /// What a drag over one track row lights up, and where its drop lands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowDropTarget {
@@ -2545,6 +2561,30 @@ impl SlimphonicApp {
                 ctx.input(|i| i.focused && i.modifiers.command && i.key_pressed(egui::Key::D));
             if duplicate_pressed && !ctx.wants_keyboard_input() && self.dragging.is_none() {
                 self.duplicate_selected_clip();
+            }
+            // Ctrl+C / X / V: the clip clipboard, main window only (a piano
+            // roll's own Ctrl+C/V act on its notes in its window).
+            let clipboard_key = |key| {
+                ctx.input(|i| i.focused && i.modifiers.command && i.key_pressed(key))
+            };
+            let (copy, cut, paste) = (
+                clipboard_key(egui::Key::C),
+                clipboard_key(egui::Key::X),
+                clipboard_key(egui::Key::V),
+            );
+            if (copy || cut || paste) && !ctx.wants_keyboard_input() && self.dragging.is_none() {
+                if copy {
+                    self.copy_selected_clips();
+                } else if cut {
+                    self.cut_selected_clips();
+                } else {
+                    let (pasted, skipped) = self.paste_clips_at_playhead();
+                    if skipped > 0 {
+                        self.status_message = Some(format!(
+                            "Pasted {pasted} clips, {skipped} skipped: no track of that kind at that row"
+                        ));
+                    }
+                }
             }
             let effective_snap = self.snap_enabled && !snap_bypass_held;
             let snap_grid = self.snap_grid();
@@ -8598,6 +8638,124 @@ mod central_panel_smoke_tests {
             app.undo();
             assert_eq!(midi_starts(&app, 0), vec![4.0, 12.0]);
             assert_eq!(midi_starts(&app, 1), vec![8.0]);
+        });
+    }
+
+    /// One frame with Ctrl held and `key` pressed.
+    fn frame_ctrl_key(app: &mut SlimphonicApp, ctx: &egui::Context, key: egui::Key) {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200.0, 700.0),
+            )),
+            modifiers: egui::Modifiers::COMMAND,
+            events: vec![event(true), event(false)],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.draw_central_panel(ctx);
+        });
+    }
+
+    /// Four Instrument tracks, clips at 2 (row 0) and 3 (row 1) selected.
+    fn two_clips_for_the_clipboard() -> (SlimphonicApp, egui::Context) {
+        let (mut app, ctx, sels) = clips_on_three_tracks(&[(0, 2.0), (1, 3.0)]);
+        app.add_empty_instrument_track();
+        app.clip_selection.extend(sels);
+        (app, ctx)
+    }
+
+    #[test]
+    fn ctrl_v_pastes_the_copied_block_at_the_playhead_on_the_selected_track_in_one_undo_step() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx) = two_clips_for_the_clipboard();
+            frame_ctrl_key(&mut app, &ctx, egui::Key::C);
+            app.playhead_beats = 8.0;
+            app.selection = crate::Selection::single(app.tracks[2].id);
+            let undo_depth = app.app_undo_stack.len();
+            frame_ctrl_key(&mut app, &ctx, egui::Key::V);
+            assert_eq!(midi_starts(&app, 2), vec![8.0]);
+            assert_eq!(midi_starts(&app, 3), vec![9.0]);
+            assert_eq!(midi_starts(&app, 0), vec![2.0], "the originals stay");
+            let selected: Vec<_> = app.clip_selection.iter().copied().collect();
+            assert_eq!(selected.len(), 2);
+            assert!(selected
+                .iter()
+                .all(|s| app.tracks[2].id == s.track_id || app.tracks[3].id == s.track_id));
+            assert_eq!(app.clip_selection_resolved().len(), 2, "live selection");
+            assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+            app.undo();
+            assert!(app.tracks[2].midi_instances.is_empty());
+            assert!(app.tracks[3].midi_instances.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_paste_row_that_cannot_hold_the_clip_is_skipped_and_reported() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx) = two_clips_for_the_clipboard();
+            app.tracks[3].kind = crate::TrackKind::Sample;
+            frame_ctrl_key(&mut app, &ctx, egui::Key::C);
+            app.playhead_beats = 8.0;
+            app.selection = crate::Selection::single(app.tracks[2].id);
+            frame_ctrl_key(&mut app, &ctx, egui::Key::V);
+            assert_eq!(midi_starts(&app, 2), vec![8.0]);
+            assert!(app.tracks[3].midi_instances.is_empty());
+            let message = app.status_message.clone().unwrap_or_default();
+            assert!(message.contains("1 skipped"), "{message}");
+        });
+    }
+
+    #[test]
+    fn ctrl_x_removes_the_originals_in_one_undo_step_and_the_paste_still_works() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx) = two_clips_for_the_clipboard();
+            let undo_depth = app.app_undo_stack.len();
+            frame_ctrl_key(&mut app, &ctx, egui::Key::X);
+            assert!(app.tracks[0].midi_instances.is_empty());
+            assert!(app.tracks[1].midi_instances.is_empty());
+            assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+            app.undo();
+            assert_eq!(midi_starts(&app, 0), vec![2.0]);
+            assert_eq!(midi_starts(&app, 1), vec![3.0]);
+            app.playhead_beats = 6.0;
+            app.selection = crate::Selection::None;
+            frame_ctrl_key(&mut app, &ctx, egui::Key::V);
+            assert_eq!(midi_starts(&app, 0), vec![2.0, 6.0]);
+            assert_eq!(midi_starts(&app, 1), vec![3.0, 7.0]);
+        });
+    }
+
+    #[test]
+    fn pasting_after_a_cut_with_no_track_selected_lands_on_the_source_rows() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx) = two_clips_for_the_clipboard();
+            frame_ctrl_key(&mut app, &ctx, egui::Key::X);
+            app.playhead_beats = 8.0;
+            app.selection = crate::Selection::None;
+            frame_ctrl_key(&mut app, &ctx, egui::Key::V);
+            assert_eq!(midi_starts(&app, 0), vec![8.0]);
+            assert_eq!(midi_starts(&app, 1), vec![9.0]);
+        });
+    }
+
+    #[test]
+    fn pasting_an_empty_clipboard_changes_nothing_and_takes_no_undo_step() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, ctx) = two_clips_for_the_clipboard();
+            app.clip_selection.clear();
+            app.selection = crate::Selection::single(app.tracks[2].id);
+            let undo_depth = app.app_undo_stack.len();
+            frame_ctrl_key(&mut app, &ctx, egui::Key::V);
+            assert_eq!(app.app_undo_stack.len(), undo_depth);
+            assert!(app.tracks[2].midi_instances.is_empty());
         });
     }
 

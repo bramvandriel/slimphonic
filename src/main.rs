@@ -1291,6 +1291,8 @@ struct SlimphonicApp {
     /// The placed clips selected on the lanes, the last-clicked one the
     /// focus; see `SlimphonicApp::selected_clip_instance`. Not persisted.
     clip_selection: selection::IdSelection<app_clips::SelectedClipInstance>,
+    /// Ctrl+C / Ctrl+X in the Tracks pane; runtime only.
+    clip_clipboard: Vec<app_clips::ClipboardClip>,
 
     /// App-level undo/redo (structural actions); MIDI clips have their own.
     app_undo_stack: Vec<app_undo::AppSnapshot>,
@@ -1584,6 +1586,7 @@ impl SlimphonicApp {
             dragging: None,
             loaded_clip: None,
             clip_selection: Default::default(),
+            clip_clipboard: Vec::new(),
             app_undo_stack: Vec::new(),
             app_redo_stack: Vec::new(),
             app_undo_group_depth: 0,

@@ -242,12 +242,44 @@ pub(crate) enum ClipInstanceCopy {
 }
 
 impl ClipInstanceCopy {
+    fn start_beat(&self) -> f32 {
+        match self {
+            Self::Midi(c) => c.placement.start_beat,
+            Self::Sample(c) => c.placement.start_beat,
+            Self::Automation(c) => c.placement.start_beat,
+        }
+    }
+
     /// Moves the copy's placement `by` beats later.
     fn shift_start(&mut self, by: f32) {
         match self {
             Self::Midi(c) => c.placement.start_beat += by,
             Self::Sample(c) => c.placement.start_beat += by,
             Self::Automation(c) => c.placement.start_beat += by,
+        }
+    }
+}
+
+/// One clip on the Ctrl+C clipboard: the placement, and where it sat
+/// relative to the block (earliest start, top-most row).
+#[derive(Clone)]
+pub(crate) struct ClipboardClip {
+    pub kind: ClipKind,
+    pub copy: ClipInstanceCopy,
+    pub offset_beats: f32,
+    pub row_offset: usize,
+    /// The block's top-most source track, where a paste lands when no track
+    /// is selected.
+    pub top_track_id: u64,
+}
+
+impl ClipInstanceCopy {
+    /// The library clip the copy places.
+    fn clip_ref(&self) -> ClipRef {
+        match self {
+            Self::Midi(c) => ClipRef::Midi(c.midi_id),
+            Self::Sample(c) => ClipRef::Sample(c.sample_id),
+            Self::Automation(c) => ClipRef::Automation(c.clip_id),
         }
     }
 }
@@ -694,6 +726,118 @@ impl SlimphonicApp {
         let any = !copies.is_empty();
         self.clip_selection.replace(copies);
         any
+    }
+
+    /// Ctrl+C: the selected placements onto the clip clipboard, with their
+    /// offsets from the block's earliest start and top-most row. Returns
+    /// how many; an empty selection leaves the clipboard alone.
+    pub(crate) fn copy_selected_clips(&mut self) -> usize {
+        let members = self.live_selected_clips();
+        if members.is_empty() {
+            return 0;
+        }
+        let earliest = members
+            .iter()
+            .map(|(_, _, p)| p.start_beat)
+            .fold(f32::INFINITY, f32::min);
+        let top = members.iter().map(|m| m.0).min().unwrap_or(0);
+        let top_track_id = self.tracks[top].id;
+        let clips: Vec<ClipboardClip> = members
+            .iter()
+            .filter_map(|(idx, sel, placement)| {
+                Some(ClipboardClip {
+                    kind: sel.kind,
+                    copy: self.tracks[*idx].clip_instance_copy(sel.kind, sel.instance_id)?,
+                    offset_beats: placement.start_beat - earliest,
+                    row_offset: idx - top,
+                    top_track_id,
+                })
+            })
+            .collect();
+        let count = clips.len();
+        if count > 0 {
+            self.clip_clipboard = clips;
+        }
+        count
+    }
+
+    /// Ctrl+X: copy, then remove the originals (one undo step). Returns
+    /// how many were cut.
+    pub(crate) fn cut_selected_clips(&mut self) -> usize {
+        let count = self.copy_selected_clips();
+        if count > 0 {
+            self.delete_selected_clips();
+        }
+        count
+    }
+
+    /// Ctrl+V: the clipboard's block pasted with its earliest start at the
+    /// playhead and its top row on the focus track (else the block's source
+    /// row, else the first row); each clip keeps its row offset. A clip
+    /// whose row is missing or cannot hold its kind is skipped. The copies
+    /// become the selection; one undo step. Returns (pasted, skipped).
+    pub(crate) fn paste_clips_at_playhead(&mut self) -> (usize, usize) {
+        if self.clip_clipboard.is_empty() {
+            return (0, 0);
+        }
+        let clips = self.clip_clipboard.clone();
+        let top_row = self
+            .focus_track_idx()
+            .or_else(|| {
+                self.tracks
+                    .iter()
+                    .position(|t| t.id == clips[0].top_track_id)
+            })
+            .unwrap_or(0);
+        let playhead = self.playhead_beats.max(0.0);
+        let targets: Vec<Option<usize>> = clips
+            .iter()
+            .map(|c| {
+                let row = top_row + c.row_offset;
+                let track = self.tracks.get(row)?;
+                let accepts_midi =
+                    crate::track_hierarchy::accepts_midi_clips(&self.tracks, track.id);
+                crate::ui::tracks::track_holds_clip_kind(track.kind, accepts_midi, c.kind)
+                    .then_some(row)
+            })
+            .collect();
+        let skipped = targets.iter().filter(|t| t.is_none()).count();
+        if skipped == clips.len() {
+            return (0, skipped);
+        }
+        let pasted = self.as_one_undo_step(|app| {
+            let mut pasted = Vec::new();
+            for (clip, row) in clips.into_iter().zip(targets) {
+                let Some(row) = row else { continue };
+                let mut copy = clip.copy;
+                // The copy still sits at its source start: put the block's
+                // earliest start on the playhead.
+                let new_id = app.next_instance_id(clip.kind);
+                let from = copy.start_beat();
+                let target = playhead + clip.offset_beats;
+                copy.shift_start(target - from);
+                let library = copy.clip_ref();
+                app.finish_duplicate_clip_instance(row, new_id, copy);
+                pasted.push((
+                    library,
+                    SelectedClipInstance {
+                        track_id: app.tracks[row].id,
+                        kind: clip.kind,
+                        instance_id: new_id,
+                    },
+                ));
+            }
+            pasted
+        });
+        self.duplicating_instance = None;
+        let count = pasted.len();
+        // A live selection needs a clip on the cursor.
+        if let Some((library, _)) = pasted.first() {
+            self.loaded_clip = Some(LoadedClip::new(*library));
+        }
+        self.clip_selection
+            .replace(pasted.into_iter().map(|(_, s)| s).collect());
+        (count, skipped)
     }
 
     /// The id the next new placement of `kind` gets.
