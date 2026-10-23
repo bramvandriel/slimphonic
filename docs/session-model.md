@@ -15,7 +15,7 @@ Paths are relative to `src/`.
 |---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport. |
-| `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate. |
+| `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection, the set edits and the clip clipboard. |
 | `app_eraser.rs` | The right-drag eraser (`controls::current().eraser`): the sweep's stroke per frame, the hits the panes report folded into one undo step, the Status bar count on release. |
 | `app_export.rs` | Export, session side: what blocks it, plugins into and out of offline mode around a render, starting and polling the render and the output pipeline (`export_pipeline.rs`). |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware drop, Add Automation. |
@@ -23,7 +23,7 @@ Paths are relative to `src/`.
 | `app_grouping/tests.rs` | Test-only: Group Track grouping, ungrouping, dissolving, drops, delete dialog, mute/solo, shortcuts. |
 | `app_inputs.rs` | A Recording track's external input: connect/disconnect, async open, and each take's life (armed, timed, written, placed). |
 | `app_follow.rs` | Follow playhead (`FollowMode`, `follow_playhead_view` once per frame in `update()`) and the count-in rows (`CountIn`); saved in the project (`follow`, `count_in`), set from the Play button's right-click menu (`draw_play_menu`). |
-| `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme (`FIXED_KEYS`, also the F1 list): project, transport, selection, clip, view and undo keys; `split_selected_clip_at_playhead` and `quantize_selected_clip_start` live in `app_clips.rs`. |
+| `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme (`FIXED_KEYS`, also the F1 list): project, transport, selection, clip, view and undo keys; `split_selected_clips_at_playhead` and `quantize_selected_clips_start` live in `app_clips.rs`. |
 | `app_inputs/alignment_tests.rs` | Test-only: frame-stamped takes on per-device captures, whole app on the fake backend and scripted capture devices. |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. |
 | `app_midi/claim_tests.rs` | Test-only: devices, claims and pool routing through the real app (two devices, pads to a Drum Kit, reconnect, save/load, undo). |
@@ -276,7 +276,8 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (move, remove, finish a Ctrl+drag duplicate), generic over
   `clip_placement::PlacedClip`; the kind-named entry points in
   `app_midi.rs`/`app_samples.rs`/`app_automation.rs` are one-line
-  wrappers over these.
+  wrappers over these. Also here: the clip multi-selection, the set
+  edits and the clipboard (see "Clip selection" below).
 - `app_plugin_host.rs` — per-frame host services for hosted plugins
   beyond their parameters: `service_plugin_callbacks` (each instance's
   `PluginReadouts` attention bits, one swap per instance: CLAP's
@@ -369,6 +370,57 @@ inventing a third way to shape new state.
   loaded it (a later click on an empty lane stamps that trim and pinned
   length through `place_clip`); a load from the Browser has no copy and
   stamps the natural form.
+
+  **Clip selection.** `app.clip_selection` is an
+  `selection::IdSelection<SelectedClipInstance>` (`SelectedClipInstance` =
+  track id, kind, instance id): the ids in click order with an anchor, the
+  last the focus. The validated getter keeps its old name,
+  `selected_clip_instance()`, and returns the focus (and loads it as
+  `loaded_clip`); `clip_selection_resolved()` yields every member that still
+  exists, dropping stale ids. The click rules are the control scheme's
+  (`click_mods`), the same four as `track_selection::Selection::click`
+  (Plain selects one, Toggle adds or removes, Range replaces by the clips
+  in the box between the anchor and the clicked clip, AddRange appends),
+  which stays its own code (Master and the hierarchy). The range box spans the
+  tracks between the two in `self.tracks` order and the beats from the
+  earlier start to the later end; clips whose span intersects it join. A
+  press on a clip never changes the selection (so a drag can carry the
+  set); the click, a release without travel, applies the rules, queued
+  through `actions.clip_click` since the range needs every track. An
+  unselected clip dragged on its own becomes the sole selection at the
+  drop, not at the press, so a toggle-click keeps working. Escape and Ctrl+Shift+A
+  clear it; a click on an empty lane clears it and still steers the Browser.
+
+  **Set edits.** A set moves in time only, every clip on its own track
+  (`SetDragPlan`, `move_clip_set`): the drop applies the dragged clip's
+  snapped delta to all, clamped so the earliest start stays at or above 0.
+  A copy-modifier drag copies every member at the press
+  (`duplicate_selection_for_drag`, through a `duplicate_set_to_create`
+  action since a row cannot read other tracks), the copies become the
+  selection and the drag moves them. Ctrl+D duplicates the block (earliest
+  start to latest end) right after itself, each copy on its own track, the
+  copies selected. Delete/Backspace, the clip menu's Remove and the
+  right-click delete (a clip inside a set of two or more removes the set),
+  Ctrl+E (`split_selected_clips_at_playhead`, each clip the playhead is
+  inside) and Alt+Q/Ctrl+U (`quantize_selected_clips_start`) act on every
+  member. Left/Right (`nudge_selected_clips`, from `app_keys.rs`, not while
+  the Browser has the keyboard) move the set by one grid step, or by
+  `span_edit::FINE_NUDGE_BEATS` (1/48 beat, unsnapped) with the precision
+  modifier; all-or-nothing, so none passes beat 0. Each of these is one undo
+  step (`as_one_undo_step`). A single selected clip keeps the plain drag,
+  track change included. Vertical moves of a set are not offered.
+
+  **Clipboard.** `app.clip_clipboard: Vec<ClipboardClip>` (kind, a
+  `ClipInstanceCopy`, the beat offset from the block's earliest start, the
+  row offset from the top-most source track, and that track's id), runtime
+  only, never saved. Ctrl+C fills it, Ctrl+X also deletes (one undo step).
+  Ctrl+V pastes the block at the playhead with the top-most clip on the
+  focus track and the others their row offsets below; a row that is missing
+  or cannot hold that kind skips its clip, and the Status bar speaks only
+  then, with the count. With no track selected a paste goes back onto the
+  source tracks by id while they exist. The pasted clips become the
+  selection, one undo step; the library clip is shared, as with Ctrl+D
+  ("Make unique" stays a menu action).
 
 ### The MIDI destination
 
@@ -507,7 +559,12 @@ mechanism (see `plans/D.Automation.md` for the full design):
   `Track::add_automation_target` (every target edit), a drop that links
   and `check_invariants`. When a plugin goes (a replaced instrument, a
   removed effect, a deleted track), every Automation track's targets on
-  it go too (`SlimphonicApp::plugin_removed`).
+  it go too (`SlimphonicApp::plugin_removed`). A linked track's targets
+  picker also has a "Recently tweaked" section above the tree: the touch
+  history (`parameters::RecentTouches`, newest first, one entry per
+  parameter, runtime only, 16 kept) filtered by `link_allows` to the
+  parent's reach, at most three (`recent_for_picker`); absent when none
+  qualify. A free track keeps its single "Add last tweaked" button.
 - **The user's input wins over automation for the rest of the pass**
   (`automation_override.rs`): once the user moves a parameter,
   automation leaves it alone until the song wraps (at the loop range's
@@ -608,7 +665,10 @@ never both renames and toggles (Shift+click rename gives way to double-click
 while Shift selects), and on Linux Alt stays off the press-time roles (copy,
 select) until the user ticks "Alt with the mouse works on this desktop",
 because the desktop's window-move grab eats Alt+press (Alt pressed mid-drag
-still reaches the app, so Alt may be the precision modifier anywhere).
+still reaches the app, so Alt may be the precision modifier anywhere). The
+precision modifier also picks the fine nudge: Left/Right move selected
+clips or notes by `span_edit::FINE_NUDGE_BEATS` (1/48 beat, unsnapped)
+instead of a grid step.
 
 Everything a pane decides asks the scheme, never a modifier directly:
 `controls::current()` (a static `RwLock`, read like the palette, set at
@@ -629,8 +689,9 @@ where right-click means the menu, a placed clip gets Open / Rename / Remove
 Fixed in every scheme: the keys (`app_keys.rs`, `FIXED_KEYS`, never a
 bare letter since the computer keyboard plays notes: Ctrl+N/O/S/Shift+S,
 Space, Home/End, Ctrl+Shift+R/F9 record, Ctrl+Shift+M metronome, Ctrl+A and
-Ctrl+Shift+A, Esc drops the clip selection, F2/Ctrl+R, Ctrl+D, Ctrl+E split
-at the playhead, Alt+Q/Ctrl+U quantize the clip's start, Delete, Ctrl++/=/-
+Ctrl+Shift+A, Esc drops the clip selection, F2/Ctrl+R, Ctrl+D, Ctrl+C/X/V
+(clip clipboard), Left/Right (nudge the selected clips), Ctrl+E split
+at the playhead, Alt+Q/Ctrl+U quantize the selected clips' starts, Delete, Ctrl++/=/-
 zoom, Ctrl+0 reset view, Ctrl+1/2/3 grid, Alt+S snap (Ctrl+Shift+S is Save
 As), Ctrl+T new track, Ctrl+G, Ctrl+L, F11, F1 the shortcuts window shared
 with the piano roll, `widgets::shortcuts_window`, whose brace rows read the

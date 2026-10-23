@@ -1087,6 +1087,45 @@ Letters are chronological. **Done** (`plans/done/`):
   clip start, Ctrl++/=/- and Ctrl+0 (reset view: zoom and heights),
   Ctrl+1/2/3 grid, Ctrl+T, F11, and F1 as a shared shortcuts window whose
   gesture rows read the scheme.
+- **20261023. Clip multi-selection** (`plans/20261023.ClipSelection.md`) —
+  item M of the Wilco feedback: clips on the Tracks pane get the selection and
+  editing gestures notes have on the piano roll. Decided: one generic
+  `selection::IdSelection<Id>` (ids in click order, an anchor, the control
+  scheme's four click rules) for clips, with no migration of the track
+  selection and notes keeping their `HashSet` (the piano roll shares the box
+  widget instead); a range click selects the clips whose span intersects the
+  box between the anchor and the clicked clip; a set moves in time only, each
+  clip on its own track, one snapped delta clamped at beat 0, one undo step;
+  a copy-drag copies the whole set; Ctrl+D duplicates the block right after
+  itself; Delete, Ctrl+E and Alt+Q/Ctrl+U act on the set; Ctrl+C/X/V keep
+  row offsets, paste at the playhead on the focus track and share the library
+  clip (Make unique stays a menu action). Shipped, one unit each: M1 the
+  selection core (66d3631); M2 the shared `ui/widgets/select_box.rs` and the
+  Tracks box (75a525a); M3 set drag, copy-drag and Ctrl+D (1856119); M4 the
+  clipboard (9f53802); M5 this entry and the docs.
+  Deviations worth remembering: the clip click is queued as `actions.clip_click`
+  because a range needs every track; a press never changes the selection, and
+  an unselected clip dragged alone becomes the sole selection at the drop so
+  a toggle-click survives; a set drag needs `SetDragPlan` and a
+  `duplicate_set_to_create` action (a row cannot read other tracks), every
+  lane is a drop target during it and the cursor-row preview is off; the
+  Tracks box is finished at pane level (`finish_box_select`) and a 6-8 px
+  press selects nothing and fires no click, left as is; `ClipboardClip` also
+  carries `top_track_id` so a paste after a cut finds the source rows; the
+  Status bar speaks only when a paste skipped a clip. Left out: vertical
+  moves of a clip set, selecting notes across clips, a track-selection
+  migration to `IdSelection`, a range rule for notes, "Make unique" on paste,
+  the Mixer.
+
+- **20261023. Live-check fixes after the Wilco plan** — Bram's checks of
+  2026-10-23: the arrow-key transpose of a group of notes is silent (only a lone note rings); trimming a clip is
+  one undo step; the precision modifier gives a fine nudge of 1/48 beat
+  (`span_edit::FINE_NUDGE_BEATS`) and Left/Right nudge selected clips and
+  notes (a1b9f65); the Controls dialog is narrower, its first preset is
+  called Default and the precision Alt pill explains why it works (cd8c156);
+  a linked Automation Track's target picker lists the last three tweaked
+  parameters in its parent's reach (`RecentTouches`, bb478d6).
+
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

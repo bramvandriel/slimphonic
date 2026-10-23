@@ -74,6 +74,7 @@ Paths are relative to `src/`.
 | `ui/widgets/param_curve.rs` | A free-drawn curve stored as plugin params (point count plus time/value/tension per slot). |
 | `ui/widgets/pill_scrollbar.rs` | A scrollbar bound to one plugin param: a pill in a dark gutter, stepped or continuous. |
 | `ui/widgets/popups.rs` | Picker and dialog popups, and the computer-keyboard root/scale picker. |
+| `ui/widgets/select_box.rs` | `SelectBox`: the rubber-band selection box (press, drag past 8 px, release as a click or a rect, paint), shared by the Tracks pane and the piano roll. |
 | `ui/widgets/shortcuts.rs` | The F1 shortcuts window the main window and the piano roll share (`shortcuts_window`): grouped rows, brace tokens read the control scheme. |
 | `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells: click cycles, right-click clears, drag sets velocity. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/widgets/tabs.rs` | The notebook tab strip: tabs open at the bottom on one baseline. |
@@ -130,7 +131,9 @@ conversation, not ad hoc descriptions like "the left panel":
   facing — `audio::default_oversampling_factor` alone decides it now,
   keyed off the project's sample rate), and the **Controls** dialog
   (`ui/controls_ui.rs`: the control scheme's preset row and five choices,
-  `plans/20261019.ControlSchemes.md`). The CPU light is a button whose
+  `plans/20261019.ControlSchemes.md`; its pills are tight, the preset row's
+  first preset is called "Default", and the precision Alt pill's hover explains
+  why Alt works for it). The CPU light is a button whose
   dropdown is titled "CPU Load" with the engine's whole load at its right
   (`cpu_total_average`, the same one-second mean), then lists each plugin's load as its mean over the last second
   (`cpu_popup_rows`, `metering::WindowedAverage` on the per-frame peaks the
@@ -433,6 +436,24 @@ step per sweep. The placed clip's menu (Open, Rename…, Remove) is
 press elsewhere or Escape closes; the piano roll's note menu is one
 entry, "Delete note". Never erased: tracks, library clips, the loop
 range, knobs.
+
+**Clip selection in the Tracks pane** (`docs/session-model.md`, "Clip
+selection"): a clip click follows `click_mods`; every selected clip gets the
+selected stroke in `draw_lane`. A press on an empty lane, or on the lanes
+area below the last track, arms the shared `widgets::select_box::SelectBox`;
+dragging past its 8 px travel paints the box clipped to the lanes and a
+release selects the clips whose row and span overlap it, across rows, the
+selection modifier (`box_adds`) adding. A shorter press is the ordinary
+empty-lane click and fires nothing else (the 6-8 px dead zone selects
+nothing); a box never starts a track reorder and never selects tracks.
+Dragging a clip of a set of two or more draws `RowCtx::set_drag`
+(the `SetDragPlan` and the frame's delta, computed once at pane level): every
+member is hidden on its row and its shadow drawn at `start + delta`, every
+lane is a drop target and the cursor-row preview is suppressed. Ctrl+C/X/V sit
+beside Ctrl+D in `ui/tracks.rs`, all behind `i.focused` and the same
+text-edit guards. In the piano roll the box is the same widget; the arrow
+keys transpose the selected notes and ring only a lone note, and the precision
+modifier with Left/Right nudges by `FINE_NUDGE_BEATS` instead of a grid step.
 
 ## `src/ui/` beyond the five regions
 

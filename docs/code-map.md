@@ -10,12 +10,12 @@ comment and its public items. "Area" is the document to read before changing it.
 |---|---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
 | `app_clip_preview.rs` | The standalone clip-audition transport: previewing a MIDI clip independent of the song transport. | `docs/session-model.md` |
-| `app_clips.rs` | Clip-placement operations shared by every kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate. | `docs/session-model.md` |
+| `app_clips.rs` | Clip-placement operations shared by every kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection (`clip_selection`), the set edits (move, copy-drag, Ctrl+D, delete, split, quantize, the Left/Right nudges) and the clip clipboard. | `docs/session-model.md` |
 | `app_eraser.rs` | The right-drag eraser: one sweep removes the placed clips, interior automation points and Mixer cables it crosses as one undo step, counted in the Status bar; a right-click is a stroke of length zero. | `docs/session-model.md` |
 | `app_export.rs` | Export's session side: the offline render's state, advanced for `ui/export_ui.rs`; the engine half is `audio::render`. | `docs/session-model.md` |
 | `app_follow.rs` | Follow playhead (Off, Page jump, Smooth scroll: the Tracks pane's scroll while playing) and the count-in choices; both per project, set from the Play button's right-click menu. | `docs/session-model.md` |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware track drop, Add Automation. | `docs/session-model.md` |
-| `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme, and the F1 shortcuts list (`FIXED_KEYS`). | `docs/session-model.md` |
+| `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme, and the F1 shortcuts list (`FIXED_KEYS`), including the Left/Right clip nudges; Ctrl+C/X/V live in `ui/tracks.rs` beside Ctrl+D, `split_selected_clips_at_playhead` and `quantize_selected_clips_start` in `app_clips.rs`. | `docs/session-model.md` |
 | `app_inputs.rs` | Model glue for a Recording track's external input: connect, async open, and each take's life from armed to placed. | `docs/session-model.md` |
 | `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. | `docs/session-model.md` |
 | `app_midi_links.rs` | Controller links on the session: a hardware CC bound to a parameter, drained per frame into knob moves, plus the Latch recorder. | `docs/session-model.md` |
@@ -64,7 +64,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `midi_sync.rs` | External tempo/transport sync over MIDI clock: internal, follow, and send modes. | `docs/session-model.md` |
 | `name_color.rs` | A stable OKLCH color derived purely from a name, so a clip's color matches everywhere. | `docs/session-model.md` |
 | `oversampling.rs` | Oversampled hard clipping for the master bus (2/4/8x halfband FIR up/down). | `src/audio/CLAUDE.md` |
-| `parameters.rs` | Uniform discovery, addressing and read/write of every automatable value (`PluginParam`, `list_parameters`). | `docs/plugin-hosting.md` |
+| `parameters.rs` | Uniform discovery, addressing and read/write of every automatable value (`PluginParam`, `list_parameters`); the touch history `RecentTouches`. | `docs/plugin-hosting.md` |
 | `param_mirror.rs` | The host's side of a hosted plugin's parameters, shared by CLAP and VST3: host value, applied value, per-block delivery. | `docs/plugin-hosting.md` |
 | `param_undo.rs` | Per-editor-window undo of a plugin's parameter values. | `docs/session-model.md` |
 | `piano_roll.rs` | The MIDI clip editor window: ghost clips, the shortcut table, F1 help (edit operations in `piano_roll/`). | `src/ui/CLAUDE.md` |
@@ -90,6 +90,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `routing_graph.rs` | The routing graph's one cycle check and the reroute a deleted Bus leaves behind. | `docs/session-model.md` |
 | `rt_priority.rs` | Real-time scheduling for audio threads and the per-thread denormal (FTZ/DAZ) mode. | `src/audio/CLAUDE.md` |
 | `sample_preview.rs` | Off-thread decoding for the Samples tab's preview, so arrow keys never wait on decode. | `docs/session-model.md` |
+| `selection.rs` | The generic `IdSelection<Id>`: ids in click order, an anchor, and the four click rules shared with `track_selection::ClickMods`; used by the clip selection. | `docs/session-model.md` |
 | `settings.rs` | App-level settings persisted across restarts, independent of any project. | `docs/session-model.md` |
 | `sndfile.rs` | The system libsndfile, dlopened: Export's FLAC, MP3 and Ogg encoder; the only file that names it. | `docs/session-model.md` |
 | `span_edit.rs` | Time-span editing shared by clips and piano-roll notes: grid snapping, minimum length, moving one edge. | `docs/session-model.md` |
