@@ -425,8 +425,13 @@ mod tests {
 
     const PAD_PORT: &str = "Pad:Pad MIDI 1 20:0";
     const PAD_ID: &str = "Pad:Pad MIDI 1";
-    /// The pad's registry index once plugged (1 is the computer keyboard).
-    const PAD: u16 = 2;
+    /// The pad's device index in `app`'s registry (see `send`).
+    fn pad(app: &SlimphonicApp) -> u16 {
+        app.midi
+            .devices()
+            .index_of(&DeviceId::new(PAD_ID))
+            .expect("the pad is plugged")
+    }
     const CC: u8 = 74;
 
     fn app_with_ports(ports: &[&str]) -> SlimphonicApp {
@@ -475,8 +480,11 @@ mod tests {
         ctl.value.set(ctl.range.value_at_percent(percent));
     }
 
+    /// A CC from the pad. Its device index comes from the registry, not a
+    /// constant: the registry starts from the user's own settings.json
+    /// when this test runs alone, and the pad then lands past their devices.
     fn send(app: &SlimphonicApp, cc: u8, value: u8) {
-        app.midi.receive_from_for_test(PAD, &[0xB0, cc, value]);
+        app.midi.receive_from_for_test(pad(app), &[0xB0, cc, value]);
     }
 
     /// One linked pad, one instrument track, routes synced.
@@ -584,7 +592,7 @@ mod tests {
         let idx = app.add_empty_instrument_track();
         let target = ParameterId::PluginParam(ParameterOwner::Instrument(app.tracks[idx].id), 0);
         app.add_link(link(target, CC, LinkMode::Absolute));
-        assert_eq!(app.live_routes().links, vec![(PAD, 0, CC)]);
+        assert_eq!(app.live_routes().links, vec![(pad(&app), 0, CC)]);
         app.instrument_changed(idx);
         assert!(!app.links[0].active);
         assert!(app.live_routes().links.is_empty());
@@ -601,7 +609,7 @@ mod tests {
         app.add_link(link(volume_of(&app, gone), CC + 1, LinkMode::Absolute));
         app.remove_track(gone);
         assert!(app.links[0].active && !app.links[1].active);
-        assert_eq!(app.live_routes().links, vec![(PAD, 0, CC)]);
+        assert_eq!(app.live_routes().links, vec![(pad(&app), 0, CC)]);
     }
 
     fn empty_dir(name: &str) -> std::path::PathBuf {
@@ -676,7 +684,7 @@ mod tests {
             );
             assert!(reopened.live_routes().links.is_empty());
             reopened.midi.plug_for_test(&[PAD_PORT]);
-            assert_eq!(reopened.live_routes().links, vec![(PAD, 0, CC)]);
+            assert_eq!(reopened.live_routes().links, vec![(pad(&reopened), 0, CC)]);
             sync(&reopened);
             let target = volume_of(&reopened, 0);
             send(&reopened, CC, 127);

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use eframe::egui;
 
 use super::effects_ui::AppDrag;
-use super::list_click::long_pressed;
+use super::list_click::{rename_click, ListClick};
 use super::widgets::db_format;
 use super::widgets::{adsr_cluster_format, draw_adsr_knob_cluster, AdsrLabels, ADSR_PARAM_NAMES};
 use super::widgets::{
@@ -1135,11 +1135,12 @@ fn draw_pad(
     }
     let sample_hint = pad_name(pad, names).unwrap_or("(empty)");
     let response = response.on_hover_text(format!(
-        "Pad {} — {sample_hint}\nClick to select. Long-press, F2 or Ctrl+R: rename. Drag a sample file here to load it.",
-        pad + 1
+        "Pad {} — {sample_hint}\nClick to select. {}: rename. Drag a sample file here to load it.",
+        pad + 1,
+        crate::controls::current().describe(crate::controls::Intention::Rename)
     ));
 
-    if long_pressed(ui, &response) {
+    if rename_click(ui, ListClick::of(&response), &response) {
         start_pad_rename(ui, handle, pad, names);
     }
 
@@ -1287,25 +1288,16 @@ mod pad_rename_tests {
         .unwrap_or_default()
     }
 
-    /// Shift is range selection everywhere; on a pad it is a plain click.
+    /// The rename click (Shift+click by default) renames a pad, seeded with
+    /// its real current name; a plain or Ctrl click only selects.
     #[test]
-    fn a_shift_click_or_plain_click_does_not_rename_a_pad() {
-        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+    fn a_shift_click_renames_the_pad_and_other_clicks_do_not() {
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::COMMAND] {
             let rename = pad_frames(&[(0.1, modifiers, Some(true)), (0.2, modifiers, Some(false))]);
             assert!(rename.target().is_none(), "{modifiers:?}");
         }
-    }
-
-    /// Long-press renames, seeded with the pad's real current name.
-    #[test]
-    fn a_long_press_renames_the_pad_seeded_with_its_name() {
-        let none = egui::Modifiers::NONE;
-        let rename = pad_frames(&[
-            (0.1, none, Some(true)),
-            (0.3, none, None),
-            (0.5, none, None),
-            (0.7, none, None),
-        ]);
+        let shift = egui::Modifiers::SHIFT;
+        let rename = pad_frames(&[(0.1, shift, Some(true)), (0.2, shift, Some(false))]);
         assert_eq!(rename.target(), Some(&0));
         assert_eq!(rename.buffer(), "Kick");
     }

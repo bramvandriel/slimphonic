@@ -416,28 +416,37 @@ impl Controls {
         self.copy.held(mods)
     }
 
-    /// How a click modifies the selection. With Ctrl as the selection
-    /// modifier this is today's mapping (Ctrl toggles, Shift ranges,
-    /// Ctrl+Shift adds a range); with Shift, Shift toggles and Ctrl+Shift
+    /// How a click modifies the selection. Shift alone ranges unless Shift
+    /// is taken, as the selection modifier or as the rename click; then
+    /// Ctrl+Shift ranges. With Ctrl selecting and a double-click renaming
+    /// this is the old mapping (Ctrl toggles, Shift ranges, Ctrl+Shift
+    /// adds a range); with Shift selecting, Shift toggles and Ctrl+Shift
     /// ranges; with Alt, Alt toggles and Shift ranges.
     pub(crate) fn click_mods(&self, mods: &egui::Modifiers) -> ClickMods {
         let toggle = self.select.held(mods);
-        let range = match self.select {
-            Modifier::Shift => mods.command && mods.shift,
-            _ => mods.shift,
+        let range = if self.shift_click_taken() {
+            mods.command && mods.shift
+        } else {
+            mods.shift
         };
         match (toggle, range) {
             (false, false) => ClickMods::Plain,
             (true, false) => ClickMods::Toggle,
             (false, true) => ClickMods::Range,
             (true, true) => {
-                if self.select == Modifier::Shift {
+                if self.shift_click_taken() {
                     ClickMods::Range
                 } else {
                     ClickMods::AddRange
                 }
             }
         }
+    }
+
+    /// Whether a Shift+click already means something (toggle, or rename),
+    /// so a range needs Ctrl+Shift.
+    fn shift_click_taken(&self) -> bool {
+        self.select == Modifier::Shift || self.rename == RenameGesture::ShiftClick
     }
 
     /// A box drawn from empty space adds to the selection instead of
@@ -483,14 +492,17 @@ impl Controls {
             Intention::FineAdjust => format!("{}-drag", self.precision.label()),
             Intention::CopyDrag => format!("{}-drag", self.copy.label()),
             Intention::ToggleSelect => format!("{}+click", self.select.label()),
-            Intention::RangeSelect => match self.select {
-                Modifier::Shift => "Ctrl+Shift+click".to_string(),
-                _ => "Shift+click".to_string(),
-            },
+            Intention::RangeSelect => {
+                if self.shift_click_taken() {
+                    "Ctrl+Shift+click".to_string()
+                } else {
+                    "Shift+click".to_string()
+                }
+            }
             Intention::AddBox => format!("{}-drag from empty space", self.select.label()),
             Intention::Rename => match self.rename {
-                RenameGesture::ShiftClick => "Shift+click (or F2)".to_string(),
-                RenameGesture::DoubleClick => "double-click (or F2)".to_string(),
+                RenameGesture::ShiftClick => "Shift+click, F2 or Ctrl+R".to_string(),
+                RenameGesture::DoubleClick => "double-click, F2 or Ctrl+R".to_string(),
             },
             Intention::DeleteItem => rmb_other.0.to_string(),
             Intention::ItemMenu => rmb_other.1.to_string(),
@@ -713,12 +725,19 @@ mod tests {
     }
 
     #[test]
-    fn default_click_mods_match_the_old_mapping() {
-        let c = Controls::default();
+    fn with_the_shift_click_rename_shift_alone_is_free_and_ctrl_shift_ranges() {
+        let c = Controls::default(); // rename Shift+click, select Ctrl
         assert_eq!(c.click_mods(&mods(false, false, false)), ClickMods::Plain);
         assert_eq!(c.click_mods(&mods(false, true, false)), ClickMods::Toggle);
-        assert_eq!(c.click_mods(&mods(true, false, false)), ClickMods::Range);
-        assert_eq!(c.click_mods(&mods(true, true, false)), ClickMods::AddRange);
+        assert_eq!(c.click_mods(&mods(true, false, false)), ClickMods::Plain);
+        assert_eq!(c.click_mods(&mods(true, true, false)), ClickMods::Range);
+        assert_eq!(c.describe(Intention::RangeSelect), "Ctrl+Shift+click");
+        // With a double-click renaming, the old mapping.
+        let mut d = c;
+        d.set_rename(RenameGesture::DoubleClick);
+        assert_eq!(d.click_mods(&mods(true, false, false)), ClickMods::Range);
+        assert_eq!(d.click_mods(&mods(true, true, false)), ClickMods::AddRange);
+        assert_eq!(d.describe(Intention::RangeSelect), "Shift+click");
     }
 
     #[test]
@@ -787,7 +806,7 @@ mod tests {
     fn describe_names_the_users_own_bindings() {
         let c = Controls::default();
         assert_eq!(c.describe(Intention::CopyDrag), "Ctrl-drag");
-        assert_eq!(c.describe(Intention::Rename), "Shift+click (or F2)");
+        assert_eq!(c.describe(Intention::Rename), "Shift+click, F2 or Ctrl+R");
         assert_eq!(c.describe(Intention::DeleteItem), "right-click");
         assert_eq!(c.describe(Intention::ItemMenu), "Shift+right-click");
         assert_eq!(c.describe(Intention::Eraser), "right-drag");

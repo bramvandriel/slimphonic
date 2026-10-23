@@ -14,7 +14,7 @@ mod ruler_tests;
 
 use super::audio_input_ui::{self, InputDialogAction};
 use super::generator_ui;
-use super::list_click::{list_click, long_pressed, ListClick};
+use super::list_click::{list_click, rename_click, rename_shift_click, ListClick};
 use super::timeline::{
     apply_timeline_pan, apply_timeline_zoom, draw_beat_grid, draw_horizontal_scrollbar,
     draw_playhead, draw_ruler, RulerCtx, TimelineView, OVERSCROLL_BARS,
@@ -3031,7 +3031,7 @@ impl SlimphonicApp {
     }
 
     /// The floating rename dialog for `clip_rename` (a placed instance's
-    /// long-press or F2 / Ctrl+R, or a Browser sample clip's Rename). A
+    /// rename click or F2 / Ctrl+R, or a Browser sample clip's Rename). A
     /// floating window because neither has a fixed on-screen slot to edit
     /// in and the rename is a library-level operation; for a placement it
     /// sits just above it.
@@ -5870,11 +5870,18 @@ mod central_panel_smoke_tests {
             egui::Modifiers::COMMAND,
         );
         assert_eq!(selected_rows(&app), vec![0, 2], "Ctrl/Cmd adds");
-        click_with(&mut app, &ctx, lane(4), primary, egui::Modifiers::SHIFT);
+        // Shift alone is the rename click in the default scheme: Ctrl+Shift ranges.
+        click_with(
+            &mut app,
+            &ctx,
+            lane(4),
+            primary,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        );
         assert_eq!(
             selected_rows(&app),
             vec![2, 3, 4],
-            "Shift ranges from the anchor"
+            "Ctrl+Shift ranges from the anchor"
         );
         assert_eq!(app.focus_track_idx(), Some(4));
         click_with(
@@ -6175,8 +6182,8 @@ mod central_panel_smoke_tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// A slow drag by the name (held well past the long-press delay) moves
-    /// the track without opening the editor or starting a rename.
+    /// A slow drag by the name moves the track without opening the editor
+    /// or starting a rename.
     #[test]
     fn a_slow_name_drag_never_opens_or_renames() {
         let (mut app, path) = populated_app();
@@ -6535,27 +6542,42 @@ mod central_panel_smoke_tests {
     }
 
     /// Holds the primary button at `pos` past the long-press delay.
-    fn long_press(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+    /// A Shift+click at `pos`, press and release on separate frames with
+    /// Shift held throughout, then a plain frame.
+    fn shift_click(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
+        let shift = egui::Modifiers::SHIFT;
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
-            modifiers: egui::Modifiers::NONE,
+            modifiers: shift,
         };
         let t0 = ctx.input(|i| i.time) + 1.0;
-        frame_at(app, ctx, t0, vec![egui::Event::PointerMoved(pos)]);
-        frame_at(app, ctx, t0 + 0.05, vec![button(true)]);
-        for step in 1..=7 {
-            frame_at(app, ctx, t0 + 0.05 + 0.1 * step as f64, Vec::new());
-        }
-        frame_at(app, ctx, t0 + 0.9, vec![button(false)]);
-        frame_at(app, ctx, t0 + 0.95, Vec::new());
+        let run = |app: &mut SlimphonicApp, time: f64, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                time: Some(time),
+                modifiers: shift,
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.draw_central_panel(ctx);
+            });
+        };
+        run(app, t0, vec![egui::Event::PointerMoved(pos)]);
+        run(app, t0 + 0.05, vec![button(true)]);
+        run(app, t0 + 0.1, vec![button(false)]);
+        frame_at(app, ctx, t0 + 0.5, Vec::new());
     }
 
-    /// Shift is range selection; on a placement (no multi-selection) it is
-    /// a plain click: it selects, and never renames.
+    /// A Ctrl+click (the selection modifier) on a placement, which has no
+    /// multi-selection, is a plain click: it selects, and never renames.
     #[test]
-    fn a_shift_click_on_a_placement_selects_it_without_renaming() {
+    fn a_ctrl_click_on_a_placement_selects_it_without_renaming() {
         let (mut app, path) = populated_app();
         let ctx = crate::fonts::context();
         let pos = a_placement_pos(&mut app, &ctx);
@@ -6565,23 +6587,23 @@ mod central_panel_smoke_tests {
             &ctx,
             pos,
             egui::PointerButton::Primary,
-            egui::Modifiers::SHIFT,
+            egui::Modifiers::COMMAND,
         );
         assert!(app.selected_clip_instance().is_some(), "selected");
         assert!(app.clip_rename.target().is_none(), "no rename");
         let _ = std::fs::remove_file(path);
     }
 
-    /// A long-press on a placement renames its library clip, the popup
-    /// just above the placement.
+    /// The rename click (Shift+click by default) on a placement renames its
+    /// library clip, the popup just above the placement.
     #[test]
-    fn a_long_press_on_a_placement_opens_the_clip_rename_just_above_it() {
+    fn a_shift_click_on_a_placement_opens_the_clip_rename_just_above_it() {
         let (mut app, path) = populated_app();
         let ctx = crate::fonts::context();
         let pos = a_placement_pos(&mut app, &ctx);
         let clip = selected_clip(&app);
         app.selected_clip_instance = None;
-        long_press(&mut app, &ctx, pos);
+        shift_click(&mut app, &ctx, pos);
         assert_eq!(app.clip_rename.target(), Some(&clip));
         let anchor = app.clip_rename_anchor.expect("anchored to the placement");
         assert!(anchor.contains(pos), "{anchor:?} holds {pos:?}");
@@ -6691,15 +6713,16 @@ mod central_panel_smoke_tests {
         assert!(app.track_rename.target().is_none());
     }
 
-    /// A long-press on any track kind's name renames that track.
+    /// The rename click (Shift+click by default) on any track kind's name
+    /// renames that track, selected or not.
     #[test]
-    fn a_long_press_on_every_track_kinds_name_renames_it() {
+    fn a_shift_click_on_every_track_kinds_name_renames_it() {
         let (mut app, path) = populated_app();
         let ctx = crate::fonts::context();
         let probe = layout_at(&mut app, &ctx, 1200.0);
         for i in 0..app.tracks.len() {
             let id = app.tracks[i].id;
-            long_press(&mut app, &ctx, name_pos(&probe, i));
+            shift_click(&mut app, &ctx, name_pos(&probe, i));
             assert!(
                 app.track_rename.is(&id),
                 "{:?} track {i}",

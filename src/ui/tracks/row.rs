@@ -36,7 +36,7 @@ fn start_track_drag(i: usize, track_id: u64, row: &mut RowCtx<'_>) {
 
 /// The name button also drags its track. Its own drag sense (rather than
 /// leaving the drag to the row background below) makes the name the
-/// dragged widget, so `long_pressed` sees the drag and never renames.
+/// dragged widget, so a drag is never read as a click (which could rename).
 fn name_drag(
     i: usize,
     track_id: u64,
@@ -652,7 +652,7 @@ fn draw_lost_targets_glyph(ui: &mut egui::Ui, track: &Track, name: &egui::Respon
 /// The name column: an inline rename field while renaming, otherwise the
 /// kind's name button (Automation: target picker; Recording: input
 /// dialog; Instrument/Bus/Samples: select-then-open) with its context
-/// menu and long-press-to-rename.
+/// menu and the rename click (`rename_click`).
 fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut RowCtx<'_>) {
     if row.track_rename.is(&track.id) {
         // `add_sized` centers only the TextEdit's box;
@@ -704,8 +704,11 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // always lands the popup open (never toggles
         // it closed), a click-again-once-selected
         // toggles it, same as before.
-        if !modified_click(ui, i, &name_response, row) {
-            let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
+        let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
+        if rename_click(ui, click, &name_response) {
+            row.track_rename.start(track.id, track.name.clone());
+            row.track_rename_group.clear();
+        } else if !modified_click(ui, i, &name_response, row) {
             match select_or_open(click, row.selection.is_sole(track.id)) {
                 SelectOpen::Open => {
                     row.actions.focus_track_idx = Some(i);
@@ -769,15 +772,10 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 |_ui| {},
             );
         }
-        let name_response = name_response.on_hover_text(match target_names.as_slice() {
+        name_response.on_hover_text(match target_names.as_slice() {
             [] => "Not connected — click to add automation targets".to_string(),
             names => format!("Automating:\n{}", names.join("\n")),
         });
-        // Long-press (without dragging) to rename, as every track kind.
-        if long_pressed(ui, &name_response) {
-            row.track_rename.start(track.id, track.name.clone());
-            row.track_rename_group.clear();
-        }
     } else if track.kind == crate::TrackKind::Recording {
         // A Recording track's name button opens the
         // input dialog once selected -- the same
@@ -800,8 +798,11 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         // Same select-then-open shape as every other
         // track kind's name button, via the shared
         // `select_or_open` helper.
-        if !modified_click(ui, i, &name_response, row) {
-            let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
+        let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
+        if rename_click(ui, click, &name_response) {
+            row.track_rename.start(track.id, track.name.clone());
+            row.track_rename_group.clear();
+        } else if !modified_click(ui, i, &name_response, row) {
             match select_or_open(click, row.selection.is_sole(track.id)) {
                 SelectOpen::Open => {
                     row.actions.focus_track_idx = Some(i);
@@ -865,7 +866,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             // column -- no extra options here anymore.
             |_ui| {},
         );
-        let name_response = name_response.on_hover_text(match &track.audio_input {
+        name_response.on_hover_text(match &track.audio_input {
             Some(binding) => {
                 let losses = track
                     .track
@@ -881,12 +882,6 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             }
             None => "Not connected — click to pick an input".to_string(),
         });
-        // Long-press (without dragging) to rename, same
-        // as every other track kind.
-        if long_pressed(ui, &name_response) {
-            row.track_rename.start(track.id, track.name.clone());
-            row.track_rename_group.clear();
-        }
     } else {
         // Instrument and Bus share the name button;
         // only an empty Instrument slot's highlight
@@ -904,8 +899,12 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         let is_empty_instrument = track.kind == crate::TrackKind::Instrument
             && matches!(track.slot, InstrumentSlot::Empty);
         let instrument_popup_id = egui::Id::new(("pick_instrument_popup", track.id));
-        if modified_click(ui, i, &name_response, row) {
-            // Shift/Ctrl/Cmd only change the selection.
+        let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
+        if rename_click(ui, click, &name_response) {
+            row.track_rename.start(track.id, track.name.clone());
+            row.track_rename_group.clear();
+        } else if modified_click(ui, i, &name_response, row) {
+            // A selection modifier only changes the selection.
         } else if is_empty_instrument {
             if name_response.clicked() {
                 row.actions.click_track_idx = Some((i, ClickMods::Plain));
@@ -921,7 +920,6 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
             // The reference select-then-open shape
             // every other track kind's name button
             // now also goes through.
-            let click = list_click(ui, egui::Id::new(("track_name", track.id)), &name_response);
             match select_or_open(click, row.selection.is_sole(track.id)) {
                 SelectOpen::Open => {
                     row.actions.focus_track_idx = Some(i);
@@ -1007,11 +1005,6 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                 }
             },
         );
-        // Long-press (without dragging) to rename.
-        if long_pressed(ui, &name_response) {
-            row.track_rename.start(track.id, track.name.clone());
-            row.track_rename_group.clear();
-        }
     }
 }
 
@@ -1285,7 +1278,7 @@ fn placement_screen_rect(
     (x1 > x0).then(|| egui::Rect::from_x_y_ranges(x0..=x1, lane_rect.top()..=lane_rect.bottom()))
 }
 
-/// Double-click, click, long-press and right-click on the lane.
+/// Double-click, click, the rename click and right-click on the lane.
 fn lane_clicks(
     ui: &mut egui::Ui,
     i: usize,
@@ -1374,9 +1367,9 @@ fn lane_clicks(
             }
         }
     } else if click.is_single() {
-        // Click one: select and load it onto the cursor (Shift/Ctrl/Cmd
-        // too: a placement has no multi-selection, and Shift never
-        // renames). Click empty space: select, and stamp the loaded
+        // Click one: select and load it onto the cursor (Ctrl/Cmd too: a
+        // placement has no multi-selection; the rename click selects it
+        // and renames, below). Click empty space: select, and stamp the loaded
         // clip there if it's this lane's kind -- the one deliberate
         // exception to "a single click never creates content" (a new
         // clip is double-click's job).
@@ -1404,9 +1397,11 @@ fn lane_clicks(
             }
         }
     }
-    // Long-press a placement: rename its library clip, the popup just
-    // above this placement.
-    if long_pressed(ui, lane_response) {
+    // The rename click on a placement renames its library clip, the popup
+    // just above this placement. A double-click opens the editor, so only
+    // the Shift+click form applies here (F2, Ctrl+R and the menu always
+    // rename).
+    if rename_shift_click(ui, lane_response) {
         let hit = lane_response.interact_pointer_pos().and_then(|pos| {
             row.libs
                 .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))

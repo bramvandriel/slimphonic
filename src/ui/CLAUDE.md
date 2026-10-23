@@ -28,7 +28,7 @@ Paths are relative to `src/`.
 | `ui/icons.rs` | The app's icon glyphs, named once, each checked to draw under the app's fonts. |
 | `ui/limiter_ui.rs` | The Limiter's editor panel, with LUFS metering. |
 | `ui/links_ui.rs` | The controller-link UI: the Status bar readout, the Links dialog and Ctrl+L; formats, draws, returns `LinkAction`s. |
-| `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`). |
+| `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`) and the scheme's rename click (`rename_click`, `rename_shift_click`). |
 | `ui/luthier_ui.rs` | Slim Luthier's dedicated panel: walnut and brass variant of the Triadic Synth vocabulary. |
 | `ui/mixer.rs` | The Mixer: one strip per track plus Master, pan/volume knobs, routing endpoints and rope cables. |
 | `ui/mod.rs` | The `ui` module root: declares each panel's submodule. |
@@ -433,7 +433,7 @@ id through `effects::BundledEffectKind` (`EffectSlot::bundled_kind`)
 and `effects_ui::BundledInstrumentKind` (a hosted third-party plugin,
 or `slimphonic_portable_gain`, falls back to a generic slider panel
 instead of getting one of these). Plus `list_click.rs` (per-item
-double-click for list rows and lanes, and the long-press rename),
+double-click for list rows and lanes, and the rename click),
 `automation_ui.rs` (the automation-lane editor, not a plugin panel)
 and `timeline.rs` (the shared waveform/timeline-view widget the
 Sampler/Recorder waveform editors and the track lanes are all built
@@ -1212,7 +1212,7 @@ control on top of it its own drag sense and ignore the drag there (the
 "drag guard" on Mute/Solo in `ui/tracks/row.rs`), and test it with a
 real drag (`a_drag_starting_on_mute_does_not_move_the_track`). The same
 rule makes the name button carry its own drag sense: that way its
-long-press sees the drag and never starts a rename.
+drag is never read as a click, so it never starts a rename.
 
 ## 20. Text, glyphs, scroll ids and drags: lessons from the 2026-10-09 visual pass
 

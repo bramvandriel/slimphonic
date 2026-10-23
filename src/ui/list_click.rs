@@ -8,8 +8,9 @@
 //! [`list_click`] instead, which only counts the second click when it hit
 //! the same item as the first.
 //!
-//! [`long_pressed`] is the press-and-hold that renames a row (Browser
-//! rows, track names).
+//! [`rename_click`] is the scheme's rename gesture on a row (Browser rows,
+//! track names, pads): a Shift+click or a double-click
+//! (`controls::rename_click`).
 
 /// What one frame's primary click on a list row means.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -72,35 +73,41 @@ pub(crate) fn list_click(ui: &egui::Ui, item: egui::Id, response: &egui::Respons
     })
 }
 
-/// Press-and-hold duration that triggers a rename, seconds.
-const LONG_PRESS_SECONDS: f64 = 0.5;
+impl ListClick {
+    /// `response`'s own click, for an item outside a tracked list (a pad,
+    /// a lane placement, a library heading): egui's pointer-global
+    /// double-click, good enough where no neighbour shares the spot.
+    pub(crate) fn of(response: &egui::Response) -> ListClick {
+        if response.double_clicked() {
+            ListClick::Double
+        } else if response.clicked() {
+            ListClick::Single
+        } else {
+            ListClick::None
+        }
+    }
+}
 
-/// Whether `response` has just been held for `LONG_PRESS_SECONDS` with the
-/// primary button, without dragging; true once per press. The press start
-/// lives in egui memory under the row's own id, so callers keep no state.
-/// `is_pointer_button_down_on` is button-agnostic and has no `_by`
-/// variant, so the primary button's global down-state stands in for it:
-/// otherwise a right-button hold (on the way to the context menu) or a
-/// middle-button pan would rename too.
-pub(crate) fn long_pressed(ui: &egui::Ui, response: &egui::Response) -> bool {
-    let held = response.is_pointer_button_down_on()
-        && ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary))
-        && !response.dragged_by(egui::PointerButton::Primary);
-    let key = response.id.with("slimphonic_long_press");
-    let now = ui.input(|i| i.time);
-    ui.ctx().data_mut(|d| {
-        if !held {
-            d.remove::<f64>(key);
-            return false;
-        }
-        let start = *d.get_temp_mut_or_insert_with(key, || now);
-        let fired = now - start >= LONG_PRESS_SECONDS;
-        if fired {
-            // Fired: nothing more until the button is released.
-            d.insert_temp(key, f64::INFINITY);
-        }
-        fired
-    })
+/// Whether `click` on `response` is the scheme's rename gesture
+/// (`controls::current().rename_click`): a Shift+click with no other
+/// modifier, or a double-click. F2 and Ctrl+R rename in every scheme
+/// (`widgets::inline_rename`), as does the item's menu.
+pub(crate) fn rename_click(ui: &egui::Ui, click: ListClick, response: &egui::Response) -> bool {
+    let _ = response;
+    let shift_click = click.is_single() && shift_alone(ui);
+    crate::controls::current().rename_click(shift_click, click.is_double())
+}
+
+/// `rename_click` for an item whose double-click has a job of its own (a
+/// placement opens its editor, a sample row adds a track): only the click
+/// form renames there, whatever the scheme.
+pub(crate) fn rename_shift_click(ui: &egui::Ui, response: &egui::Response) -> bool {
+    let shift_click = response.clicked() && shift_alone(ui);
+    crate::controls::current().rename_click(shift_click, false)
+}
+
+fn shift_alone(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.modifiers.shift && !i.modifiers.command && !i.modifiers.alt)
 }
 
 #[cfg(test)]
@@ -198,25 +205,34 @@ mod tests {
         assert_eq!(click(rect_b.center()).1, ListClick::Double);
     }
 
-    /// Holds `button` on a row for a second, frame by frame; returns how
-    /// many frames reported a long press.
-    fn hold(button: egui::PointerButton) -> usize {
+    /// Clicks a row with `modifiers` (press and release on separate
+    /// frames, twice for a double-click) and reports whether any frame was
+    /// the rename click under the default scheme (Shift+click).
+    fn click_renames(modifiers: egui::Modifiers, twice: bool) -> bool {
         let ctx = crate::fonts::context();
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 20.0));
         let pos = rect.center();
-        let mut fired = 0;
-        for frame in 0..12 {
-            let mut events = vec![egui::Event::PointerMoved(pos)];
-            if frame == 1 {
-                events.push(egui::Event::PointerButton {
-                    pos,
-                    button,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                });
-            }
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        let mut frames = vec![
+            vec![egui::Event::PointerMoved(pos)],
+            vec![button(true)],
+            vec![button(false)],
+        ];
+        if twice {
+            frames.push(vec![button(true)]);
+            frames.push(vec![button(false)]);
+        }
+        frames.push(Vec::new());
+        let mut renamed = false;
+        for (n, events) in frames.into_iter().enumerate() {
             let input = egui::RawInput {
-                time: Some(frame as f64 * 0.1),
+                time: Some(n as f64 * 0.05),
+                modifiers,
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(200.0, 200.0),
@@ -227,23 +243,23 @@ mod tests {
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     let row = ui.interact(rect, id("row"), egui::Sense::click_and_drag());
-                    fired += long_pressed(ui, &row) as usize;
+                    let click = list_click(ui, id("row"), &row);
+                    renamed |= rename_click(ui, click, &row);
                 });
             });
         }
-        fired
+        renamed
     }
 
     #[test]
-    fn a_primary_hold_long_presses_once() {
-        assert_eq!(hold(egui::PointerButton::Primary), 1);
-    }
-
-    /// A right-button hold opens the context menu on release; a middle one
-    /// pans. Neither renames.
-    #[test]
-    fn a_secondary_or_middle_hold_is_no_long_press() {
-        assert_eq!(hold(egui::PointerButton::Secondary), 0);
-        assert_eq!(hold(egui::PointerButton::Middle), 0);
+    fn a_shift_click_is_the_rename_click_and_other_clicks_are_not() {
+        assert!(click_renames(egui::Modifiers::SHIFT, false));
+        assert!(!click_renames(egui::Modifiers::NONE, false));
+        assert!(!click_renames(
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            false
+        ));
+        // A plain double-click renames only where the scheme says so.
+        assert!(!click_renames(egui::Modifiers::NONE, true));
     }
 }

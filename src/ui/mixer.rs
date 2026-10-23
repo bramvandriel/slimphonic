@@ -1625,7 +1625,12 @@ mod endpoint_click_tests {
         };
         assert_eq!(selected(&app), vec![a, c]);
         assert_eq!(app.focus_track_idx(), Some(c));
-        modified_click(&mut app, d, egui::Modifiers::SHIFT);
+        // Shift alone is the rename click in the default scheme: Ctrl+Shift ranges.
+        modified_click(
+            &mut app,
+            d,
+            egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        );
         assert_eq!(selected(&app), vec![c, d], "a range from the anchor");
         modified_click(&mut app, a, egui::Modifiers::NONE);
         assert_eq!(selected(&app), vec![a]);

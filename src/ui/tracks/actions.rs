@@ -294,7 +294,7 @@ impl SlimphonicApp {
         }
         if let Some((idx, candidate)) = rename_commit {
             // A menu Rename renames the selection it was opened on; a
-            // long-press or inline rename just this track. Never assigned
+            // the rename click or inline rename just this track. Never assigned
             // directly: two rows reading the same name after a rename
             // looked exactly like "an extra track got created".
             let group = std::mem::take(&mut self.track_rename_group);

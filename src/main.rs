@@ -1302,7 +1302,7 @@ struct SlimphonicApp {
     /// Inline rename of an Automation browser row.
     automation_rename: ui::InlineRename<u64>,
 
-    /// The clip rename popup (a placed instance's long-press or F2 /
+    /// The clip rename popup (a placed instance's rename click or F2 /
     /// Ctrl+R, a Browser sample clip's Rename); renames the library entry.
     clip_rename: ui::InlineRename<ClipRef>,
     /// The screen rect of the placement `clip_rename` was opened on: the
