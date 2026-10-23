@@ -301,6 +301,11 @@ pill's hover says so). One that can neither stays at 1x; a fixed-size CLAP GUI
 is never sent `set_size` (Odin 2 aborts on it). Floating CLAP windows are
 not sized by the host, so they get no fallback.
 
+A fresh native GUI is docked and mapped (the companion window) before the plugin's
+`set_parent`: baseview reads its ancestors' mapped state once, at window creation, and a
+companion mapped afterwards can be missed, so the plugin never draws (Portable Gain froze
+that way). A re-show maps a frame after the re-dock for the same reason.
+
 ## Keys in a native GUI
 
 A docked GUI's companion window grabs keys from it over X11 (`embedded_gui::KeyGrab`):

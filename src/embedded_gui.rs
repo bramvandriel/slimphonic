@@ -8,7 +8,8 @@
 //! (`wrapper_app_id`, set through `ViewportBuilder::with_app_id`, which
 //! winit writes to WM_CLASS before the window is first mapped), and
 //! `try_dock` finds the wrapper's X11 window by it and reparents the
-//! companion into it. Docked, the X server maps, unmaps, moves and stacks
+//! companion into it, and the host maps it before the plugin's `set_parent`
+//! (baseview reads its ancestors' mapped state once, at creation). Docked, the X server maps, unmaps, moves and stacks
 //! the GUI with its wrapper: the wrapper's visibility is the only thing
 //! that shows or hides it, whatever has focus, and a window drag can't
 //! make it lag or flicker.
@@ -286,6 +287,10 @@ mod linux {
         rect: Option<(i32, i32, u32, u32)>,
         /// Mapped: a `sync_rect` since the last hide.
         shown: bool,
+        /// The plugin's `set_parent` has been called on this window. Stays
+        /// set across a `hide` (the plugin stays parented; only the companion
+        /// is undocked).
+        plugin_parented: bool,
         /// The wrapper's X11 window, once `try_dock` found it.
         docked_in: Option<u32>,
         /// `try_dock` lookups so far; it gives up at `MAX_DOCK_ATTEMPTS`.
@@ -372,6 +377,7 @@ mod linux {
                 root,
                 rect: None,
                 shown: false,
+                plugin_parented: false,
                 docked_in: None,
                 dock_attempts: 0,
                 space_keycode,
@@ -447,6 +453,29 @@ mod linux {
 
         pub fn window_id(&self) -> u64 {
             self.win_id as u64
+        }
+
+        pub fn plugin_parented(&self) -> bool {
+            self.plugin_parented
+        }
+
+        pub fn set_plugin_parented(&mut self) {
+            self.plugin_parented = true;
+        }
+
+        /// One round trip, so the server has processed the requests sent so
+        /// far (a map, a reparent) before the plugin looks at the window tree.
+        pub fn flush_sync(&self) {
+            let _ = self
+                .conn
+                .get_geometry(self.win_id)
+                .map_err(|_| ())
+                .and_then(|cookie| cookie.reply().map_err(|_| ()));
+        }
+
+        /// Whether `try_dock` has reparented the companion into the wrapper.
+        pub fn is_docked(&self) -> bool {
+            self.docked_in.is_some()
         }
 
         /// Whether real X11 keyboard focus is inside this window's subtree
@@ -975,6 +1004,14 @@ impl EmbeddedPluginGui {
     }
     pub fn window_id(&self) -> u64 {
         0
+    }
+    pub fn plugin_parented(&self) -> bool {
+        false
+    }
+    pub fn set_plugin_parented(&mut self) {}
+    pub fn flush_sync(&self) {}
+    pub fn is_docked(&self) -> bool {
+        false
     }
     pub fn has_input_focus(&mut self) -> bool {
         false

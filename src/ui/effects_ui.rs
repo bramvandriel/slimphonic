@@ -1585,6 +1585,13 @@ fn plugin_wrapper_builder(
 /// `gui_hidden_since` (`Track::gui_hidden_since`) are the caller's per-slot
 /// storage. Must run inside a viewport built by `plugin_wrapper_builder`.
 ///
+/// A fresh embed docks and maps the companion window before the plugin's
+/// `set_parent` (`gui_embed`): baseview discovers its ancestors' mapped state
+/// once, at window creation, and only learns of later changes through events
+/// it selects on those ancestors, so a companion docked and mapped after that
+/// is easily missed and the plugin then never draws. Until then (a frame or
+/// two) the plugin is not called at all, as CLAP requires.
+///
 /// Once docked (`EmbeddedPluginGui::try_dock`), the GUI is shown exactly
 /// while its wrapper is: the X server maps and unmaps it with the
 /// wrapper, so nothing here reacts to focus or window moves.
@@ -1612,6 +1619,10 @@ fn draw_native_gui_or_fallback(
         // the Generic tab shows).
         if let Some(win) = embedded_gui.as_mut() {
             win.hide();
+            if !win.plugin_parented() {
+                draw_fallback(ui);
+                return;
+            }
             gui.gui_hide();
             gui_hidden_since.get_or_insert(ctx.input(|i| i.time));
             // Keep servicing the plugin's own event loop while merely
@@ -1645,21 +1656,45 @@ fn draw_native_gui_or_fallback(
     if embedded_gui.is_none() && cooldown_elapsed {
         let created = gui.gui_create(gui_scale, max_native_size(ctx));
         if let Some(native_size) = created {
-            if let Ok(win) = crate::embedded_gui::EmbeddedPluginGui::new() {
-                let ok = gui.gui_embed(win.window_id());
-                if ok {
-                    let mut win = win;
-                    win.set_waker(ctx);
-                    *embedded_gui = Some(win);
-                    // Snap to the plugin's preferred size once; a fixed
-                    // literal on later frames doesn't fight a manual resize
-                    // (egui only reacts to a changed value).
-                    let ppp = ctx.pixels_per_point();
-                    let target = wrapper_size_for_native(native_size, ppp);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
+            if let Ok(mut win) = crate::embedded_gui::EmbeddedPluginGui::new() {
+                win.set_waker(ctx);
+                *embedded_gui = Some(win);
+                // Snap to the plugin's preferred size once; a fixed
+                // literal on later frames doesn't fight a manual resize
+                // (egui only reacts to a changed value).
+                let ppp = ctx.pixels_per_point();
+                let target = wrapper_size_for_native(native_size, ppp);
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target));
+            }
+        }
+    }
+
+    // Parent the plugin into the companion only once the companion is docked
+    // and mapped (see the doc comment).
+    if let Some(win) = embedded_gui.as_mut() {
+        if !win.plugin_parented() {
+            let docked = win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id()));
+            if !docked && win.docking() {
+                // `try_dock` retries once per frame.
+                win.pump();
+                schedule_native_gui_service(ctx, Some(DOCK_RETRY_INTERVAL), DOCK_RETRY_INTERVAL);
+                return;
+            }
+            // Docked, or out of attempts and floating.
+            if let Some(native_size) = gui.gui_create(gui_scale, max_native_size(ctx)) {
+                let ppp = ctx.pixels_per_point();
+                let (w, h) = clamped_native_size(native_size, content_rect, ppp);
+                if let Some((x, y)) = companion_origin(ctx, docked, content_rect, ppp) {
+                    win.sync_rect(x, y, w, h);
                 }
-                // `ok == false`: `win`'s Drop destroys the companion window;
-                // falls through to the fallback panel.
+            }
+            win.flush_sync();
+            if gui.gui_embed(win.window_id()) {
+                win.set_plugin_parented();
+            } else {
+                // The companion's Drop destroys it; falls through to the
+                // fallback panel.
+                *embedded_gui = None;
             }
         }
     }
@@ -1677,10 +1712,13 @@ fn draw_native_gui_or_fallback(
         gui.gui_show();
         *gui_hidden_since = None;
 
-        // Docked before the first map, so the GUI never shows floating
-        // first; the lookup is by this viewport's unique app id.
         let ppp = ctx.pixels_per_point();
+        let was_docked = win.is_docked();
         let docked = win.try_dock(&crate::embedded_gui::wrapper_app_id(ctx.viewport_id()));
+        // baseview selects its events on the new parent only after it sees
+        // the ReparentNotify; mapping a frame after a re-dock lets it, so the
+        // map isn't lost.
+        let just_redocked = docked && !was_docked;
         // The wrapper, or the plugin's own window inside it, has the keys.
         let focused = ctx.input(|i| i.focused) || win.has_input_focus();
         gui.gui_set_focus(focused);
@@ -1706,23 +1744,15 @@ fn draw_native_gui_or_fallback(
         // Clamped to the content rect either way. Both calls are no-ops
         // while the size is unchanged, so a wrapper drag sends nothing.
         let native_size = gui.gui_create(gui_scale, max_native_size(ctx));
-        let content_w = (content_rect.width() * ppp).round() as u32;
-        let content_h = (content_rect.height() * ppp).round() as u32;
+        let (content_w, content_h) = content_px(content_rect, ppp);
         let applied_size = gui.gui_set_size(content_w.max(1), content_h.max(1));
         let (mut target_w, mut target_h) =
             applied_size.unwrap_or_else(|| native_size.unwrap_or((content_w, content_h)));
         target_w = target_w.min(content_w.max(1));
         target_h = target_h.min(content_h.max(1));
-        // Docked, the companion sits inside the wrapper; floating, it
-        // tracks the wrapper's screen position.
-        let origin = if docked {
-            Some(egui::Pos2::ZERO)
-        } else {
-            ctx.input(|i| i.viewport().inner_rect).map(|r| r.min)
-        };
-        if let Some(origin) = origin {
-            let x = ((origin.x + content_rect.min.x) * ppp).round() as i32;
-            let y = ((origin.y + content_rect.min.y) * ppp).round() as i32;
+        if just_redocked {
+            ctx.request_repaint();
+        } else if let Some((x, y)) = companion_origin(ctx, docked, content_rect, ppp) {
             win.sync_rect(x, y, target_w, target_h);
         }
         // The plugin didn't honor the resize and overflows: a visible
@@ -1758,6 +1788,45 @@ fn draw_native_gui_or_fallback(
     } else {
         draw_fallback(ui);
     }
+}
+
+/// The content rect in physical pixels.
+fn content_px(content_rect: egui::Rect, ppp: f32) -> (u32, u32) {
+    (
+        (content_rect.width() * ppp).round() as u32,
+        (content_rect.height() * ppp).round() as u32,
+    )
+}
+
+/// The plugin's native size, clamped to the content rect.
+fn clamped_native_size(native: (u32, u32), content_rect: egui::Rect, ppp: f32) -> (u32, u32) {
+    let (content_w, content_h) = content_px(content_rect, ppp);
+    (
+        native.0.min(content_w.max(1)),
+        native.1.min(content_h.max(1)),
+    )
+}
+
+/// Where the companion goes, in physical pixels: docked, it sits inside the
+/// wrapper; floating, it tracks the wrapper's screen position (`None` until
+/// that is known).
+fn companion_origin(
+    ctx: &egui::Context,
+    docked: bool,
+    content_rect: egui::Rect,
+    ppp: f32,
+) -> Option<(i32, i32)> {
+    let origin = if docked {
+        Some(egui::Pos2::ZERO)
+    } else {
+        ctx.input(|i| i.viewport().inner_rect).map(|r| r.min)
+    };
+    origin.map(|o| {
+        (
+            ((o.x + content_rect.min.x) * ppp).round() as i32,
+            ((o.y + content_rect.min.y) * ppp).round() as i32,
+        )
+    })
 }
 
 /// The app's own in-flight Browser-pane sample drag, as seen from *any*

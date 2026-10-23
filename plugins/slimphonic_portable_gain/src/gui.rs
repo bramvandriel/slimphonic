@@ -1,6 +1,12 @@
 //! The `clap.gui` implementation, the actual experiment. Scope: Linux/
 //! X11 embedding only, fixed size (`can_resize` is false), embedded
 //! only (no floating window).
+//!
+//! Scale: baseview opens the window at the logical size times the system
+//! scale, which is not the host's. The app therefore sets egui's zoom factor
+//! to `host scale / system scale` each frame (`wanted_zoom`), and
+//! egui-baseview resizes its window to match, so the window ends up at exactly
+//! the physical size reported to the host.
 
 use clap_abi::*;
 use raw_window_handle::{
@@ -10,10 +16,10 @@ use std::sync::Arc;
 
 /// Fixed window size in logical pixels — see this module's own
 /// top-of-file doc comment on why resizing is out of scope for now.
-/// `clap.gui` sizes on X11 are physical pixels and baseview opens its window
-/// (and draws) at this size times the display scale, so the size reported to the
-/// host is `physical_size`: reporting the logical one cropped the GUI by the
-/// scale (the "Drive"/"Output" labels fell off the edge at 1.5x).
+/// `clap.gui` sizes on X11 are physical pixels and the window is zoomed to
+/// this size times the host's scale (`wanted_zoom`), so the size reported to
+/// the host is `physical_size`: reporting the logical one cropped the GUI by
+/// the scale (the "Drive"/"Output" labels fell off the edge at 1.5x).
 const GUI_WIDTH: u32 = 260;
 const GUI_HEIGHT: u32 = 180;
 
@@ -23,6 +29,16 @@ fn physical_size(scale: f64) -> (u32, u32) {
         (GUI_WIDTH as f64 * scale).round() as u32,
         (GUI_HEIGHT as f64 * scale).round() as u32,
     )
+}
+
+/// egui's zoom factor that makes one point `host_scale` physical pixels, given
+/// that baseview already draws at `native_ppp` pixels per point.
+fn wanted_zoom(host_scale: f32, native_ppp: f32) -> f32 {
+    if native_ppp.is_finite() && native_ppp > 0.0 {
+        host_scale / native_ppp
+    } else {
+        host_scale
+    }
 }
 
 /// Wraps the raw X11 window id a host hands `set_parent`, so `baseview`
@@ -47,8 +63,9 @@ impl HasWindowHandle for ClapParentWindow {
 /// the embedded window.
 pub(crate) struct GuiState {
     window: Option<baseview::Window>,
-    /// The display scale the host last announced (`set_scale`), 1.0 until then.
-    scale: f64,
+    /// The display scale the host last announced (`set_scale`), 1.0 until
+    /// then; shared with the app, which zooms to it.
+    scale: Arc<AtomicF32>,
 }
 
 /// The egui app, reading/writing the plugin's live parameter atomics
@@ -56,10 +73,17 @@ pub(crate) struct GuiState {
 struct PortableGainApp {
     drive_db: Arc<AtomicF32>,
     output_db: Arc<AtomicF32>,
+    host_scale: Arc<AtomicF32>,
 }
 
 impl egui_baseview::App for PortableGainApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut egui_baseview::Frame) {
+        let native = ui.ctx().native_pixels_per_point().unwrap_or(1.0);
+        let want = wanted_zoom(self.host_scale.get(), native);
+        if want.is_finite() && want > 0.0 && (ui.ctx().zoom_factor() - want).abs() > 1e-3 {
+            ui.ctx().set_zoom_factor(want);
+        }
+
         ui.heading("Slim Portable Gain");
         ui.label("Experimental — same plugin, same GUI, any CLAP host.");
         ui.add_space(8.0);
@@ -140,7 +164,7 @@ unsafe extern "C" fn create(
         if gui.is_none() {
             *gui = Some(GuiState {
                 window: None,
-                scale: 1.0,
+                scale: Arc::new(AtomicF32::new(1.0)),
             });
         }
         true
@@ -156,11 +180,10 @@ unsafe extern "C" fn destroy(plugin: *const ClapPlugin) {
 
 unsafe extern "C" fn set_scale(plugin: *const ClapPlugin, scale: f64) -> bool {
     clap_abi::ffi_guard(false, || {
-        // baseview picks its own scale from the display; this one only decides
-        // the size reported to the host, which uses the same display scale.
+        // The size reported to the host, and what the app zooms to.
         match gui_of(plugin).as_mut() {
             Some(gui) if scale.is_finite() && scale > 0.0 => {
-                gui.scale = scale;
+                gui.scale.set(scale as f32);
                 true
             }
             _ => false,
@@ -177,7 +200,9 @@ unsafe extern "C" fn get_size(
         if width_out.is_null() || height_out.is_null() {
             return false;
         }
-        let scale = gui_of(plugin).as_ref().map_or(1.0, |g| g.scale);
+        let scale = gui_of(plugin)
+            .as_ref()
+            .map_or(1.0, |g| f64::from(g.scale.get()));
         (*width_out, *height_out) = physical_size(scale);
         true
     })
@@ -203,7 +228,9 @@ unsafe extern "C" fn adjust_size(
         if width.is_null() || height.is_null() {
             return false;
         }
-        let scale = gui_of(plugin).as_ref().map_or(1.0, |g| g.scale);
+        let scale = gui_of(plugin)
+            .as_ref()
+            .map_or(1.0, |g| f64::from(g.scale.get()));
         (*width, *height) = physical_size(scale);
         true
     })
@@ -236,6 +263,7 @@ unsafe extern "C" fn set_parent(plugin: *const ClapPlugin, window: *const ClapWi
         let app = PortableGainApp {
             drive_db: Arc::clone(&shared.drive_db),
             output_db: Arc::clone(&shared.output_db),
+            host_scale: Arc::clone(&gui.scale),
         };
         let settings = window_settings().with_parent(Some(&parent));
 
@@ -298,3 +326,22 @@ pub(crate) static GUI_EXT: ClapPluginGui = ClapPluginGui {
     show,
     hide,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wanted_zoom_divides_the_host_scale_by_the_system_scale() {
+        assert_eq!(wanted_zoom(1.5, 1.0), 1.5);
+        assert_eq!(wanted_zoom(1.5, 1.5), 1.0);
+        assert!((wanted_zoom(2.0, 1.25) - 1.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wanted_zoom_ignores_a_useless_system_scale() {
+        assert_eq!(wanted_zoom(1.5, 0.0), 1.5);
+        assert_eq!(wanted_zoom(1.5, f32::NAN), 1.5);
+        assert_eq!(wanted_zoom(1.5, f32::INFINITY), 1.5);
+    }
+}
