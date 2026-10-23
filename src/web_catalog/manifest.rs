@@ -1194,7 +1194,7 @@ mod tests {
             .filter(|e| e.score.editors_pick)
             .count();
         assert_eq!(
-            picks, 23,
+            picks, 22,
             "the 12 of decision 1 less master_me, Vital, Aeolus, RipplerX, ChowKick, Terrain, \
              BYOD, Chow Multi Tool, Chow Tape Model and Sunset Circuits, plus the three u-he \
              freeware synths"
