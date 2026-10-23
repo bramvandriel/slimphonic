@@ -1657,10 +1657,23 @@ mod arc_angles_tests {
 /// content ran) doesn't also scroll while a hovered widget uses the
 /// wheel. Every frame while hovered, since the smoothed delta trails a
 /// wheel notch by several frames after `raw_scroll_delta` is spent.
-/// Where a knob notes the pass in which it took a right-click for its value box.
+/// Where a knob notes the pass in which it took a right-click for its menu.
 const KNOB_RIGHT_CLICK_PASS_ID: &str = "knob_right_click_pass";
+/// Set by a knob menu's "Link to a hardware knob": the Status bar opens the
+/// Links dialog and clears it (`take_knob_link_request`).
+const KNOB_LINK_REQUEST_ID: &str = "knob_link_request";
 
-/// Whether a knob took this pass's right-click (its value box), so a
+/// Whether a knob's menu asked for the Links dialog since the last call.
+pub(crate) fn take_knob_link_request(ctx: &egui::Context) -> bool {
+    let id = egui::Id::new(KNOB_LINK_REQUEST_ID);
+    ctx.data_mut(|d| {
+        let asked = d.get_temp::<bool>(id).unwrap_or(false);
+        d.remove::<bool>(id);
+        asked
+    })
+}
+
+/// Whether a knob took this pass's right-click (its menu), so a
 /// container with a right-click menu of its own, an effect slot, leaves it
 /// to the knob. Ask after the knobs are drawn.
 pub(crate) fn knob_took_right_click(ctx: &egui::Context) -> bool {
@@ -1674,8 +1687,9 @@ pub(crate) fn claim_wheel(ui: &egui::Ui) {
 
 /// The interactive/drawing guts of a knob at an allocated `rect`, so
 /// `nested_knob_ui` can place two around one center. Drag/scroll adjust
-/// with a live popup, double-click resets, right-click opens a text box
-/// (Enter confirms, clamped; Escape leaves it), both at `popups`. `face`
+/// with a live popup, double-click resets, right-click opens the knob's
+/// menu (type a value in a text box, Enter confirms clamped and Escape
+/// leaves it; reset; link to a hardware knob), all at `popups`. `face`
 /// controls the paint only — see `KnobFace`.
 #[allow(clippy::too_many_arguments)]
 fn knob_at_rect(
@@ -1710,7 +1724,7 @@ fn knob_at_rect(
         claim_wheel(ui);
     }
 
-    // Double-click resets; manual entry is on right-click.
+    // Double-click resets; manual entry is in the right-click menu.
     if response.double_clicked() {
         *value = default.clamp(min, max);
         response.mark_changed();
@@ -1729,18 +1743,25 @@ fn knob_at_rect(
 
     let editing_id = id.with("editing");
     let buf_id = id.with("buf");
+    let menu_id = id.with("menu");
     if right_clicked {
         let pass = ui.ctx().cumulative_pass_nr();
         ui.memory_mut(|m| {
             m.data
                 .insert_temp(egui::Id::new(KNOB_RIGHT_CLICK_PASS_ID), pass);
-            m.data.insert_temp(editing_id, true);
-            m.data.insert_temp(buf_id, format.editable(*value));
+            match popups {
+                KnobPopups::Below => m.data.insert_temp(menu_id, true),
+                // Beside a docked native GUI the bar has no room for a
+                // menu (anything below it draws under the GUI): the box
+                // opens directly; double-click still resets.
+                KnobPopups::Left => {
+                    m.data.insert_temp(editing_id, true);
+                    m.data.insert_temp(buf_id, format.editable(*value));
+                }
+            }
         });
     }
 
-    let editing: bool = ui.memory(|m| m.data.get_temp(editing_id).unwrap_or(false));
-    let just_opened = right_clicked;
     let popup_area = |name: &str| {
         let area = egui::Area::new(id.with(name)).order(egui::Order::Foreground);
         match popups {
@@ -1757,6 +1778,51 @@ fn knob_at_rect(
             .inner_margin(egui::Margin::same(1.0))
             .shadow(egui::epaint::Shadow::NONE),
     };
+    // The menu, while open: a pick, Escape or a press elsewhere closes it.
+    let menu_open: bool = ui.memory(|m| m.data.get_temp(menu_id).unwrap_or(false));
+    let mut just_opened = right_clicked && matches!(popups, KnobPopups::Left);
+    if menu_open {
+        let mut close = false;
+        let area = popup_area("menu_area").show(ui.ctx(), |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                super::apply_menu_style(ui.style_mut());
+                if ui.button("Type value\u{2026}").clicked() {
+                    ui.memory_mut(|m| {
+                        m.data.insert_temp(editing_id, true);
+                        m.data.insert_temp(buf_id, format.editable(*value));
+                    });
+                    just_opened = true;
+                    close = true;
+                }
+                if ui.button("Reset to default").clicked() {
+                    *value = default.clamp(min, max);
+                    response.mark_changed();
+                    close = true;
+                }
+                if ui.button("Link to a hardware knob\u{2026}").clicked() {
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(egui::Id::new(KNOB_LINK_REQUEST_ID), true));
+                    close = true;
+                }
+            });
+        });
+        let menu_rect = area.response.rect;
+        let (pressed_outside, escape) = ui.input(|i| {
+            let outside = i
+                .pointer
+                .interact_pos()
+                .is_some_and(|p| !menu_rect.contains(p));
+            (
+                i.pointer.any_pressed() && outside,
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if close || escape || (pressed_outside && !right_clicked) {
+            ui.memory_mut(|m| m.data.insert_temp(menu_id, false));
+        }
+    }
+
+    let editing: bool = ui.memory(|m| m.data.get_temp(editing_id).unwrap_or(false));
     if editing {
         let mut buf: String = ui.memory(|m| m.data.get_temp(buf_id).unwrap_or_default());
         let mut close_editing = false;
@@ -1804,7 +1870,7 @@ fn knob_at_rect(
     let painter = ui.painter();
     let center = rect.center();
     let radius = rect.width() / 2.0 - 1.5;
-    let color = if response.dragged() || editing {
+    let color = if response.dragged() || editing || menu_open {
         ui.visuals().widgets.active.fg_stroke.color
     } else if response.hovered() {
         ui.visuals().widgets.hovered.fg_stroke.color
@@ -2605,12 +2671,86 @@ mod nested_right_click_tests {
         rects
     }
 
-    fn editing(ctx: &egui::Context, id: &str) -> bool {
+    fn flag(ctx: &egui::Context, id: &str, which: &str) -> bool {
         ctx.memory(|m| {
             m.data
-                .get_temp(egui::Id::new(id).with("editing"))
+                .get_temp(egui::Id::new(id).with(which))
                 .unwrap_or(false)
         })
+    }
+
+    fn menu_open(ctx: &egui::Context, id: &str) -> bool {
+        flag(ctx, id, "menu")
+    }
+
+    fn editing(ctx: &egui::Context, id: &str) -> bool {
+        flag(ctx, id, "editing")
+    }
+
+    fn left_click(ctx: &egui::Context, pos: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(ctx, vec![egui::Event::PointerMoved(pos)]);
+        frame(ctx, vec![button(true)]);
+        frame(ctx, vec![button(false)]);
+        frame(ctx, vec![]);
+    }
+
+    /// Where the menu entry starting with `text` was painted last frame
+    /// (a point just inside its label).
+    fn menu_entry_pos(ctx: &egui::Context, text: &str) -> egui::Pos2 {
+        fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with(text) => {
+                    Some(t.pos + egui::vec2(4.0, 4.0))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, text)),
+                _ => None,
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (mut outer, mut inner) = (0.5, 0.5);
+                let raw = KnobFormat::Raw {
+                    decimals: 2,
+                    suffix: "",
+                };
+                nested_knob_ui(
+                    ui,
+                    egui::Id::new("outer"),
+                    &mut outer,
+                    0.0,
+                    1.0,
+                    KnobSize::L,
+                    0.5,
+                    raw,
+                    egui::Id::new("inner"),
+                    &mut inner,
+                    0.0,
+                    1.0,
+                    KnobSize::S,
+                    0.5,
+                    raw,
+                    egui::Color32::RED,
+                );
+            });
+        });
+        output
+            .shapes
+            .iter()
+            .find_map(|s| find(&s.shape, text))
+            .unwrap_or_else(|| panic!("{text:?} was drawn"))
     }
 
     fn right_click(ctx: &egui::Context, pos: egui::Pos2) {
@@ -2626,23 +2766,57 @@ mod nested_right_click_tests {
         frame(ctx, vec![]);
     }
 
-    /// A right-click on the inner (tension) knob opens only its value box;
-    /// one on the outer knob's ring, outside the inner one, opens only the
-    /// outer box.
+    /// A right-click on the inner (tension) knob opens only its menu; one
+    /// on the outer knob's ring, outside the inner one, opens only the
+    /// outer menu.
     #[test]
-    fn a_right_click_on_the_inner_knob_opens_only_its_value_box() {
+    fn a_right_click_on_the_inner_knob_opens_only_its_menu() {
         let ctx = crate::fonts::context();
         let (outer, inner) = frame(&ctx, vec![]);
         assert!(outer.contains_rect(inner));
         right_click(&ctx, inner.center());
-        assert!(editing(&ctx, "inner"));
-        assert!(!editing(&ctx, "outer"));
+        assert!(menu_open(&ctx, "inner"));
+        assert!(!menu_open(&ctx, "outer"));
+        assert!(!editing(&ctx, "inner"), "the box waits for the menu's pick");
 
         let ctx = crate::fonts::context();
         let (outer, inner) = frame(&ctx, vec![]);
         let ring = egui::pos2(outer.center().x, (outer.top() + inner.top()) / 2.0);
         right_click(&ctx, ring);
-        assert!(editing(&ctx, "outer"));
+        assert!(menu_open(&ctx, "outer"));
+        assert!(!menu_open(&ctx, "inner"));
+    }
+
+    /// The menu's "Type value" opens the value box and closes the menu;
+    /// "Link to a hardware knob" leaves the request the Status bar reads;
+    /// a press elsewhere closes the menu with nothing picked.
+    #[test]
+    fn the_knob_menu_types_links_and_closes() {
+        let ctx = crate::fonts::context();
+        let (_, inner) = frame(&ctx, vec![]);
+        right_click(&ctx, inner.center());
+        assert!(menu_open(&ctx, "inner"));
+        left_click(&ctx, menu_entry_pos(&ctx, "Type value"));
+        assert!(!menu_open(&ctx, "inner"));
+        assert!(editing(&ctx, "inner"), "Type value opened the box");
+
+        let ctx = crate::fonts::context();
+        let (_, inner) = frame(&ctx, vec![]);
+        right_click(&ctx, inner.center());
+        assert!(!take_knob_link_request(&ctx));
+        left_click(&ctx, menu_entry_pos(&ctx, "Link to"));
+        assert!(!menu_open(&ctx, "inner"));
+        assert!(
+            take_knob_link_request(&ctx),
+            "the Links dialog was asked for"
+        );
+        assert!(!take_knob_link_request(&ctx), "asked once");
+
+        let ctx = crate::fonts::context();
+        let (outer, inner) = frame(&ctx, vec![]);
+        right_click(&ctx, inner.center());
+        left_click(&ctx, egui::pos2(outer.right() + 40.0, outer.top()));
+        assert!(!menu_open(&ctx, "inner"));
         assert!(!editing(&ctx, "inner"));
     }
 }

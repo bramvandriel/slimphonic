@@ -360,15 +360,16 @@ struct MixerFrame {
     selected_edges: Vec<RouteEdge>,
     /// A connection to add; the `f32` is its gain (`0.0` for a sidechain).
     new_connection: Option<(u64, RouteTarget, f32)>,
-    removed_connection: Option<(u64, RouteTarget)>,
+    /// The cables the eraser stroke crossed this frame (`app_eraser.rs`).
+    removed_connections: Vec<(u64, RouteTarget)>,
     new_edge_gains: Vec<(u64, RouteTarget, f32)>,
     /// A selecting click on a strip (Shift/Ctrl/Cmd applied afterwards).
     click_track_idx: Option<usize>,
     /// A cable pulled from a strip: that track becomes the focus.
     focus_track_idx: Option<usize>,
     select_master: bool,
-    /// A right-click this frame, checked against the drawn ropes.
-    secondary_click_pos: Option<egui::Pos2>,
+    /// This frame's eraser stroke, checked against the drawn ropes.
+    eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
 }
 
 impl SlimphonicApp {
@@ -418,21 +419,14 @@ impl SlimphonicApp {
         // route, `0.0` for "Sidechain to this track" (inaudible; the rope
         // dims).
         let new_connection: Option<(u64, RouteTarget, f32)> = None;
-        let removed_connection: Option<(u64, RouteTarget)> = None;
+        let removed_connections: Vec<(u64, RouteTarget)> = Vec::new();
         // A `Vec`: a track row and Master can both write in one frame, and
         // one slot let Master clobber the row's write.
         let new_edge_gains: Vec<(u64, RouteTarget, f32)> = Vec::new();
         let click_track_idx: Option<usize> = None;
         let focus_track_idx: Option<usize> = None;
         let select_master = false;
-        // A right-click this frame, checked against the drawn ropes after.
-        let secondary_click_pos = ctx.input(|i| {
-            if i.pointer.button_clicked(egui::PointerButton::Secondary) {
-                i.pointer.interact_pos()
-            } else {
-                None
-            }
-        });
+        let eraser_stroke = self.eraser_stroke;
 
         let mut frame = MixerFrame {
             any_vu_signal,
@@ -445,12 +439,12 @@ impl SlimphonicApp {
             selected_source_id,
             selected_edges,
             new_connection,
-            removed_connection,
+            removed_connections,
             new_edge_gains,
             click_track_idx,
             focus_track_idx,
             select_master,
-            secondary_click_pos,
+            eraser_stroke,
         };
 
         let mixer_panel_response = egui::SidePanel::right("mixer")
@@ -601,10 +595,8 @@ impl SlimphonicApp {
 
         self.draw_ropes(ctx, &mut frame);
 
-        if let Some((source_id, target)) = frame.removed_connection {
-            if let Some(track) = self.tracks.iter_mut().find(|c| c.id == source_id) {
-                track.route_targets.retain(|e| e.target != target);
-            }
+        for (source_id, target) in std::mem::take(&mut frame.removed_connections) {
+            self.erase_route(source_id, target);
             ctx.request_repaint();
         }
 
@@ -840,9 +832,14 @@ impl SlimphonicApp {
                     };
                     let belly = draw_rope(&rope_painter, from, to, color, pluck_offset);
 
-                    if let Some(pos) = frame.secondary_click_pos {
-                        if point_near_rope(pos, from, to, pluck_offset) {
-                            frame.removed_connection = Some(key);
+                    // The eraser (a right-click is a stroke of length zero):
+                    // the cable goes where the stroke crosses it.
+                    if let Some((a, b)) = frame.eraser_stroke {
+                        if crate::app_eraser::stroke_samples(a, b)
+                            .into_iter()
+                            .any(|pos| point_near_rope(pos, from, to, pluck_offset))
+                        {
+                            frame.removed_connections.push(key);
                         }
                     }
 
@@ -1338,7 +1335,10 @@ mod endpoint_click_tests {
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| app.draw_mixer(ctx));
+        let _ = ctx.run(input, |ctx| {
+            app.update_eraser(ctx);
+            app.draw_mixer(ctx);
+        });
     }
 
     fn click(app: &mut SlimphonicApp, ctx: &egui::Context, track_idx: usize) {
@@ -1488,6 +1488,60 @@ mod endpoint_click_tests {
         let pos = master_connector(&ctx);
         pick_entry(&mut app, &ctx, pos, 0);
         assert_eq!(master_edge(&app, a), None, "Master selected: no menu");
+    }
+
+    /// A right-button drag across a cable removes it (the eraser), one
+    /// undo step; a right-click on it is the same stroke of length zero.
+    #[test]
+    fn a_right_drag_across_a_cable_removes_it_as_one_undo_step() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let a = app.add_track(InstrumentKind::Bus);
+        let _b = app.add_track(InstrumentKind::Bus);
+        app.select_track(a);
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, Vec::new());
+        let a_id = app.tracks[a].id;
+        let from = ctx
+            .data(|d| {
+                d.get_temp::<std::collections::HashMap<u64, egui::Pos2>>(egui::Id::new(
+                    ENDPOINT_PROBE_ID,
+                ))
+            })
+            .and_then(|m| m.get(&a_id).copied())
+            .expect("track a's connector");
+        let to = master_connector(&ctx);
+        assert_eq!(
+            master_edge(&app, a),
+            Some(100.0),
+            "a new track feeds Master"
+        );
+        let depth = app.app_undo_stack.len();
+        // Sweep horizontally through the rope's belly, well either side.
+        let belly = sample_cubic_bezier(rope_bezier(from, to, 0.0), 2)[1];
+        let (start, end) = (belly - egui::vec2(40.0, 0.0), belly + egui::vec2(40.0, 0.0));
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(start), press(start, true)],
+        );
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(end)]);
+        frame(&mut app, &ctx, vec![press(end, false)]);
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(master_edge(&app, a), None, "the cable went");
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("1 cable removed (Ctrl+Z undoes)")
+        );
+        app.undo();
+        assert_eq!(master_edge(&app, a), Some(100.0), "undo brings it back");
     }
 
     /// The track connector's menu is the same shared code.

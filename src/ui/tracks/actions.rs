@@ -15,8 +15,38 @@ use crate::{
     SlimphonicApp,
 };
 
+/// What the eraser stroke crossed on a lane this frame (`app_eraser.rs`).
+pub(super) enum EraserHit {
+    Instance {
+        track_idx: usize,
+        kind: ClipKind,
+        instance_id: u64,
+    },
+    Point {
+        clip_id: u64,
+        point_id: u64,
+    },
+}
+
+/// A placed clip's right-click menu (where right-click means the menu):
+/// which placement, where it opened, and the placement's rect for the
+/// rename popup.
+#[derive(Clone, Debug)]
+pub(crate) struct ClipMenu {
+    pub track_idx: usize,
+    pub kind: ClipKind,
+    pub instance_id: u64,
+    pub clip: ClipRef,
+    pub pos: egui::Pos2,
+    pub rect: egui::Rect,
+}
+
 #[derive(Default)]
 pub(super) struct TracksPaneActions {
+    /// The eraser's hits this frame, in stroke order.
+    pub eraser_hits: Vec<EraserHit>,
+    /// A right-click on a placement opened its menu.
+    pub clip_menu: Option<ClipMenu>,
     /// The ruler's click, loop range gesture or range removal.
     pub ruler: crate::ui::timeline::RulerOutput,
     /// A drop released over a row: `(track_idx, lane rect)`.
@@ -136,6 +166,8 @@ impl SlimphonicApp {
         effective_snap: bool,
     ) -> Option<egui::ViewportId> {
         let TracksPaneActions {
+            eraser_hits,
+            clip_menu,
             ruler,
             drop_target,
             refused_midi_file_drop,
@@ -372,6 +404,22 @@ impl SlimphonicApp {
         if let Some((track_idx, kind, instance_id)) = remove_instance {
             self.remove_clip_instance(track_idx, kind, instance_id);
         }
+        for hit in eraser_hits {
+            match hit {
+                EraserHit::Instance {
+                    track_idx,
+                    kind,
+                    instance_id,
+                } => self.erase_instance(track_idx, kind, instance_id),
+                EraserHit::Point { clip_id, point_id } => {
+                    self.erase_automation_point(clip_id, point_id)
+                }
+            }
+        }
+        if clip_menu.is_some() {
+            self.clip_menu = clip_menu;
+        }
+        self.draw_clip_menu(ctx);
         if let Some((track_idx, pick)) = set_track_color {
             let color = pick.as_override();
             let targets: Vec<usize> = self
@@ -453,7 +501,86 @@ impl SlimphonicApp {
     }
 }
 
+/// What the placed clip's menu was asked.
+enum ClipMenuPick {
+    Open,
+    Rename,
+    Remove,
+}
+
 impl SlimphonicApp {
+    /// The placed clip's menu while `clip_menu` is set: Open (the clip's
+    /// own editor), Rename (the library clip, every placement follows)
+    /// and Remove (this placement). A press outside it or Escape closes
+    /// it; so does its placement going away.
+    fn draw_clip_menu(&mut self, ctx: &egui::Context) {
+        let Some(menu) = self.clip_menu.clone() else {
+            return;
+        };
+        let still_there = self
+            .tracks
+            .get(menu.track_idx)
+            .is_some_and(|t| t.placed_clip(menu.kind, menu.instance_id) == Some(menu.clip));
+        if !still_there {
+            self.clip_menu = None;
+            return;
+        }
+        let mut pick = None;
+        let area = egui::Area::new(egui::Id::new("placed_clip_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(menu.pos)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    crate::ui::widgets::apply_menu_style(ui.style_mut());
+                    ui.set_min_width(110.0);
+                    if ui.button("Open").clicked() {
+                        pick = Some(ClipMenuPick::Open);
+                    }
+                    if ui.button("Rename\u{2026}").clicked() {
+                        pick = Some(ClipMenuPick::Rename);
+                    }
+                    if ui.button("Remove").clicked() {
+                        pick = Some(ClipMenuPick::Remove);
+                    }
+                });
+            });
+        let menu_rect = area.response.rect;
+        let (pressed_outside, escape) = ctx.input(|i| {
+            let outside = i
+                .pointer
+                .interact_pos()
+                .is_some_and(|p| !menu_rect.contains(p));
+            (
+                i.pointer.any_pressed() && outside,
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if pick.is_some() || pressed_outside || escape {
+            self.clip_menu = None;
+        }
+        match pick {
+            Some(ClipMenuPick::Open) => match menu.clip {
+                ClipRef::Midi(id) => self.open_midi_clip_piano_roll(id),
+                ClipRef::Sample(id) => self.set_sample_editor_target(menu.track_idx, id),
+                ClipRef::Automation(id) => {
+                    self.loaded_clip = None;
+                    self.hide_all_instrument_editors();
+                    if let Some(c) = self.automation_library.iter_mut().find(|c| c.id == id) {
+                        c.open_editor(self.ui_time);
+                    }
+                }
+            },
+            Some(ClipMenuPick::Rename) => {
+                let name = self.clip_libraries().name(menu.clip).unwrap_or_default();
+                self.start_clip_rename(menu.clip, name, Some(menu.rect));
+            }
+            Some(ClipMenuPick::Remove) => {
+                self.remove_clip_instance(menu.track_idx, menu.kind, menu.instance_id);
+            }
+            None => {}
+        }
+    }
+
     /// A drop released on track `idx`'s row; `beat` is the (unsnapped)
     /// song beat under the pointer, on the lane's timeline.
     pub(crate) fn drop_on_track(

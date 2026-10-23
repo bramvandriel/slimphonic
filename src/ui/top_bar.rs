@@ -363,6 +363,9 @@ impl SlimphonicApp {
         let (touched, moved) = self.pending_texts();
         let links_view = self.links_view();
         let mut link_action = None;
+        if crate::ui::widgets::take_knob_link_request(ctx) {
+            self.links_popup_open = true;
+        }
         // A slim row for transient feedback, separate from the bottom panel.
         egui::TopBottomPanel::top("feedback_row")
             .exact_height(22.0)

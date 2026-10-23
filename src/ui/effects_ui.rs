@@ -8522,8 +8522,10 @@ mod gui_scale_tests {
     }
 
     /// Above a docked GUI the Mix knob's type-in box opens inside the bar, left
-    /// of the knob, and a typed value with Enter sets the control; otherwise
-    /// the box opens below the knob, as before.
+    /// of the knob, straight from the right-click (no room for the menu
+    /// there), and a typed value with Enter sets the control; otherwise the
+    /// right-click opens the knob's menu and its "Type value" opens the box
+    /// below the knob.
     #[test]
     fn the_header_knob_s_type_in_box_stays_in_the_bar_above_a_docked_gui() {
         let slot = probe_effect_slot("Fx", probe_controls_from([("Mix", 0.0, 100.0, 50.0)]));
@@ -8554,6 +8556,15 @@ mod gui_scale_tests {
                 BarLayer::Plain,
                 right_click(knob.center(), pressed),
             );
+        }
+        knob_bar_frame(&ctx, &slot, BarLayer::Plain, vec![]);
+        let menu_area = egui::Id::new(("header_knob", slot.id)).with("menu_area");
+        let menu = ctx.memory(|m| m.area_rect(menu_area)).expect("the menu");
+        assert!(menu.top() >= knob.bottom(), "the menu is below the knob");
+        // Its first entry, "Type value", a third of the way down.
+        let entry = egui::pos2(menu.left() + 12.0, menu.top() + menu.height() / 6.0);
+        for pressed in [true, false] {
+            knob_bar_frame(&ctx, &slot, BarLayer::Plain, press(entry, pressed));
         }
         knob_bar_frame(&ctx, &slot, BarLayer::Plain, vec![]);
         let shown = ctx.memory(|m| m.area_rect(edit_area)).expect("the box");

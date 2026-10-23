@@ -34,7 +34,8 @@ use crate::{
     SlimphonicApp, Track, HEADER_GUTTER_WIDTH, INPUT_KNOB_COL_WIDTH, INPUT_KNOB_GAP,
     INPUT_KNOB_SIZE, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS, RULER_HEIGHT,
 };
-use actions::TracksPaneActions;
+pub(crate) use actions::ClipMenu;
+use actions::{EraserHit, TracksPaneActions};
 use row::RowCtx;
 
 /// Which instance (if any) on this lane `beat` falls within, for any
@@ -2498,6 +2499,8 @@ impl SlimphonicApp {
             let will_record_midi = self.will_record_midi_lanes();
             // Field borrows (not `self.clip_libraries()`), so it can live
             // through the `self.tracks.iter_mut()` row loop below.
+            let eraser_stroke = self.eraser_stroke;
+            let eraser_click = self.eraser_stroke_is_click();
             let libs = ClipLibraries {
                 midi: &self.midi_library,
                 sample: &self.sample_library,
@@ -2740,6 +2743,8 @@ impl SlimphonicApp {
                             track_rename_group: &mut self.track_rename_group,
                             group_menus: &group_menus,
                             fold_members: &fold_members,
+                            eraser_stroke,
+                            eraser_click,
                             row_height: config.standard_height,
                             layout_config: config,
                             actions: &mut actions,
@@ -4350,6 +4355,7 @@ mod central_panel_smoke_tests {
             ..Default::default()
         };
         let _ = ctx.run(input, |ctx| {
+            app.update_eraser(ctx);
             app.draw_central_panel(ctx);
         });
     }
@@ -4785,6 +4791,152 @@ mod central_panel_smoke_tests {
         }
         assert_eq!(placement_count(&app), 0);
         assert_eq!(libraries(&app), before_libraries, "the library clips stay");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A right-button drag is the eraser: every placement it crosses goes,
+    /// one undo step for the whole sweep, the count in the Status bar.
+    #[test]
+    fn a_right_drag_sweeps_placements_away_as_one_undo_step() {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        frame(&mut app, &ctx, Vec::new());
+        let centres = placement_centres(&mut app, &ctx);
+        assert_eq!(centres.len(), 4);
+        let (before, depth) = (placement_count(&app), app.app_undo_stack.len());
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Press on the MIDI placement, sweep down over the two sample
+        // placements, release there.
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(centres[0]),
+                press(centres[0], true),
+            ],
+        );
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(centres[1])]);
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(centres[2])]);
+        frame(&mut app, &ctx, vec![press(centres[2], false)]);
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(placement_count(&app), before - 3, "three placements swept");
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("3 clips removed (Ctrl+Z undoes)")
+        );
+        app.undo();
+        assert_eq!(
+            placement_count(&app),
+            before,
+            "one undo brings them all back"
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Shift turns a right-click into the other action: with the default
+    /// scheme (right-click deletes) Shift+right-click opens the placement's
+    /// menu instead, whose Remove takes the placement and Escape closes.
+    #[test]
+    fn shift_right_click_opens_the_placement_menu_instead_of_deleting() {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        frame(&mut app, &ctx, Vec::new());
+        let centres = placement_centres(&mut app, &ctx);
+        let before = placement_count(&app);
+        let press = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        let shift_frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                modifiers: egui::Modifiers::SHIFT,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.update_eraser(ctx);
+                app.draw_central_panel(ctx);
+            });
+        };
+        let secondary = egui::PointerButton::Secondary;
+        shift_frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(centres[0]),
+                press(centres[0], secondary, true),
+            ],
+        );
+        shift_frame(&mut app, vec![press(centres[0], secondary, false)]);
+        shift_frame(&mut app, Vec::new());
+        assert_eq!(placement_count(&app), before, "nothing erased");
+        let menu = app.clip_menu.clone().expect("the menu opened");
+        assert_eq!(menu.clip, ClipRef::Midi(app.midi_library[0].id));
+
+        // Escape closes it.
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.clip_menu.is_none(), "Escape closed the menu");
+        // The frame after: egui hit-tests a press against last frame's
+        // widgets, and the menu was still drawn on the Escape frame.
+        frame(&mut app, &ctx, Vec::new());
+
+        // Again, then its Remove entry (the third, under the menu's top).
+        shift_frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(centres[0]),
+                press(centres[0], secondary, true),
+            ],
+        );
+        shift_frame(&mut app, vec![press(centres[0], secondary, false)]);
+        shift_frame(&mut app, Vec::new());
+        assert!(app.clip_menu.is_some());
+        let menu_rect = ctx
+            .memory(|m| m.area_rect(egui::Id::new("placed_clip_menu")))
+            .expect("the menu was drawn");
+        let remove = egui::pos2(
+            menu_rect.left() + 12.0,
+            menu_rect.top() + menu_rect.height() * 5.0 / 6.0,
+        );
+        let primary = egui::PointerButton::Primary;
+        let plain = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(remove), plain(remove, true)],
+        );
+        frame(&mut app, &ctx, vec![plain(remove, false)]);
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(
+            placement_count(&app),
+            before - 1,
+            "Remove took the placement"
+        );
+        assert!(app.clip_menu.is_none());
         let _ = std::fs::remove_file(path);
     }
 

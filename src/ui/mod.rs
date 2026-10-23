@@ -60,6 +60,7 @@ pub(crate) use timeline::{
 };
 pub(crate) use top_bar::FolderPicker;
 pub(crate) use web_tab::WebTabState;
+pub(crate) use widgets::apply_menu_style;
 pub(crate) use widgets::{
     draw_drag_ghost, picker_popup, select_all_text, undo_redo_controls, InlineRename,
 };

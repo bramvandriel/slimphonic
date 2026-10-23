@@ -10,6 +10,7 @@ mod fonts;
 mod app_automation;
 mod app_clip_preview;
 mod app_clips;
+mod app_eraser;
 mod app_export;
 mod app_grouping;
 mod app_inputs;
@@ -1220,6 +1221,13 @@ struct SlimphonicApp {
     /// also fired the still-selected Browser row.
     browser_active: bool,
     status_message: Option<String>,
+    /// The right-drag eraser's sweep in progress and this frame's stroke
+    /// segment, computed once per frame before the panes draw
+    /// (`app_eraser.rs`).
+    eraser_sweep: Option<app_eraser::EraserSweep>,
+    eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
+    /// The placed clip's right-click menu while open (`ui/tracks/actions.rs`).
+    clip_menu: Option<ui::tracks::ClipMenu>,
     /// When the status bar last reported a plugin restart
     /// (`app_plugin_host::RESTART_NOTICE_INTERVAL`).
     last_restart_notice: Option<std::time::Instant>,
@@ -1509,6 +1517,9 @@ impl SlimphonicApp {
             takes_held_off: std::collections::HashSet::new(),
             input_losses_seen: std::collections::HashMap::new(),
             status_message: (!start_up_message.is_empty()).then(|| start_up_message.join("  ")),
+            eraser_sweep: None,
+            eraser_stroke: None,
+            clip_menu: None,
             last_restart_notice: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
@@ -2036,6 +2047,7 @@ impl eframe::App for SlimphonicApp {
 
         self.refresh_track_layout();
         self.editor_opened_this_frame = false;
+        self.update_eraser(ctx);
         self.draw_top_bar(ctx);
         self.draw_file_browser(ctx);
         self.draw_mixer(ctx);

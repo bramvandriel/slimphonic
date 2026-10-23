@@ -11,6 +11,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
 | `app_clip_preview.rs` | The standalone clip-audition transport: previewing a MIDI clip independent of the song transport. | `docs/session-model.md` |
 | `app_clips.rs` | Clip-placement operations shared by every kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate. | `docs/session-model.md` |
+| `app_eraser.rs` | The right-drag eraser: one sweep removes the placed clips, interior automation points and Mixer cables it crosses as one undo step, counted in the Status bar; a right-click is a stroke of length zero. | `docs/session-model.md` |
 | `app_export.rs` | Export's session side: the offline render's state, advanced for `ui/export_ui.rs`; the engine half is `audio::render`. | `docs/session-model.md` |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware track drop, Add Automation. | `docs/session-model.md` |
 | `app_inputs.rs` | Model glue for a Recording track's external input: connect, async open, and each take's life from armed to placed. | `docs/session-model.md` |

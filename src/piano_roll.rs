@@ -1528,28 +1528,73 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         *release_at = now + PREVIEW_HOLD_SECS;
     }
 
-    // Right button: an eraser that deletes every note it drags over;
-    // pressing it always clears the selection.
-    let secondary_pressed_now =
-        ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
-    let secondary_down = ui.input(|i| i.pointer.button_down(egui::PointerButton::Secondary));
-    if secondary_down {
-        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-            if full_rect.contains(pos) {
-                let hit_idx = hit_test(pos, notes);
-                if secondary_pressed_now {
-                    // Only burn an undo slot if something will change.
-                    if !selected_notes.is_empty() || hit_idx.is_some() {
-                        push_undo(notes, selected_notes, history);
-                    }
-                    selected_notes.clear();
+    // Right button where right-click deletes (plain, or Shift where it
+    // opens the menu): an eraser that deletes every note it drags over;
+    // pressing it always clears the selection. Where it opens the menu,
+    // a press on a note opens a one-item menu for it.
+    let (secondary_pressed_now, eraser, pointer_pos) = ui.input(|i| {
+        let down = i.pointer.button_down(egui::PointerButton::Secondary);
+        (
+            i.pointer.button_pressed(egui::PointerButton::Secondary),
+            crate::controls::current().eraser(down, &i.modifiers),
+            i.pointer.interact_pos(),
+        )
+    });
+    let menu_id = ui.id().with("note_menu");
+    let mut menu_opened_now = false;
+    if let Some(pos) = pointer_pos.filter(|p| full_rect.contains(*p)) {
+        let hit_idx = hit_test(pos, notes);
+        if eraser {
+            if secondary_pressed_now {
+                // Only burn an undo slot if something will change.
+                if !selected_notes.is_empty() || hit_idx.is_some() {
+                    push_undo(notes, selected_notes, history);
                 }
-                if let Some(idx) = hit_idx {
-                    let id = notes[idx].id;
-                    notes.remove(idx);
-                    selected_notes.remove(&id);
-                }
+                selected_notes.clear();
             }
+            if let Some(idx) = hit_idx {
+                let id = notes[idx].id;
+                notes.remove(idx);
+                selected_notes.remove(&id);
+            }
+        } else if secondary_pressed_now {
+            if let Some(idx) = hit_idx {
+                ui.data_mut(|d| d.insert_temp(menu_id, (notes[idx].id, pos)));
+                menu_opened_now = true;
+            }
+        }
+    }
+    if let Some((note_id, pos)) = ui.data(|d| d.get_temp::<(u64, egui::Pos2)>(menu_id)) {
+        let mut close = notes.iter().all(|n| n.id != note_id);
+        let area = egui::Area::new(menu_id.with("area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    crate::ui::apply_menu_style(ui.style_mut());
+                    if ui.button("Delete note").clicked() {
+                        if let Some(idx) = notes.iter().position(|n| n.id == note_id) {
+                            push_undo(notes, selected_notes, history);
+                            notes.remove(idx);
+                            selected_notes.remove(&note_id);
+                        }
+                        close = true;
+                    }
+                });
+            });
+        let menu_rect = area.response.rect;
+        let (pressed_outside, escape) = ui.input(|i| {
+            let outside = i
+                .pointer
+                .interact_pos()
+                .is_some_and(|p| !menu_rect.contains(p));
+            (
+                i.pointer.any_pressed() && outside,
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        if close || escape || (pressed_outside && !menu_opened_now) {
+            ui.data_mut(|d| d.remove::<(u64, egui::Pos2)>(menu_id));
         }
     }
     held_key
@@ -2005,7 +2050,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                     }
                 }
             }
-            if lane_response.secondary_clicked() {
+            if lane_response.secondary_clicked() && crate::ui::automation_ui::rmb_deletes(ui) {
                 if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                     let beat = view.x_to_beat(lane_grid_rect, pos.x);
                     // An interior point under the click deletes just that

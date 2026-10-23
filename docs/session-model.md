@@ -16,6 +16,7 @@ Paths are relative to `src/`.
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport. |
 | `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate. |
+| `app_eraser.rs` | The right-drag eraser (`controls::current().eraser`): the sweep's stroke per frame, the hits the panes report folded into one undo step, the Status bar count on release. |
 | `app_export.rs` | Export, session side: what blocks it, plugins into and out of offline mode around a render, starting and polling the render and the output pipeline (`export_pipeline.rs`). |
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware drop, Add Automation. |
 | `app_grouping/link_tests.rs` | Test-only: Linked Automation Tracks through the real app (Add Automation, restricted targets, drops, deletes). |
@@ -247,6 +248,17 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   The Triadic Synth's factory presets (`assets/presets/triwave_synth/`)
   are Bram's: the generator in `presets/triadic_factory.rs` only adds new
   ones and missing params, never overwriting or deleting a file.
+- `app_eraser.rs` — the right-drag eraser: `update_eraser` computes this
+  frame's stroke once before the panes draw; the Tracks pane's lanes
+  (placed clips, interior automation points), the Mixer (cables) and the
+  piano roll (notes, its own) hit-test it and report through
+  `erase_instance`/`erase_automation_point`/`erase_route`, the first hit
+  opening the undo step the rest join (`within_last_undo_step`); the
+  count goes to the Status bar on release. It is on while
+  `controls::current().eraser(..)` holds: the right button alone where
+  right-click deletes, Shift+right where it opens the menu
+  (`rmb_on_item`), so a right-click is a stroke of length zero and the
+  two share one path.
 - `app_clips.rs` — the placement operations every clip kind shares
   (move, remove, finish a Ctrl+drag duplicate), generic over
   `clip_placement::PlacedClip`; the kind-named entry points in

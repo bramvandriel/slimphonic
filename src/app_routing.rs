@@ -227,6 +227,17 @@ impl SlimphonicApp {
         true
     }
 
+    /// Removes the connection from track `source_id` to `target`, if there
+    /// is one; the caller owns the undo step. Returns whether one went.
+    pub(crate) fn remove_route(&mut self, source_id: u64, target: RouteTarget) -> bool {
+        let Some(source) = self.tracks.iter_mut().find(|t| t.id == source_id) else {
+            return false;
+        };
+        let before = source.route_targets.len();
+        source.route_targets.retain(|e| e.target != target);
+        source.route_targets.len() != before
+    }
+
     /// The menu's Delete on the tracks at `indices` (their children go
     /// too): asks first when a Group among them holds tracks, or a Bus (or
     /// Group) among them still receives audio from a track that stays

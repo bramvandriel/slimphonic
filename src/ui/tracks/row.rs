@@ -182,6 +182,11 @@ pub(super) struct RowCtx<'a> {
     /// Each Group's count of tracks its fold hides away
     /// (`track_layout::fold_member_count`).
     pub fold_members: &'a HashMap<u64, usize>,
+    /// This frame's eraser stroke, and whether it is a click (its first
+    /// frame, no drag yet): a click removes an automation placement, a
+    /// sweep only its points (`app_eraser.rs`).
+    pub eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
+    pub eraser_click: bool,
     /// The row being drawn's height, from the layout pass.
     pub row_height: f32,
     pub layout_config: crate::settings::TrackLayoutConfig,
@@ -1118,6 +1123,7 @@ pub(super) fn draw_track_lane(
     let ids = LaneIds::new(&lane_response);
     lane_hover_cursor(ui, track, lane_rect, &lane_response, &ids, row);
     lane_clicks(ui, i, track, lane_rect, &lane_response, row);
+    lane_eraser(i, track, lane_rect, row);
     lane_drag_start(ui, i, track, lane_rect, &lane_response, &ids, row);
     lane_drag_continue(ui, track, lane_rect, &lane_response, &ids, row);
     draw_lane_contents(ui, i, track, lane_rect, row);
@@ -1413,44 +1419,86 @@ fn lane_clicks(
             }
         }
     }
-    // Right-click a placement: remove just it; the library clip and
-    // other placements are untouched (its colour and name live in the
-    // Browser's context menu). On an automation lane an interior point
-    // under the click wins, deleting only that point.
+    // Right-click a placement where right-click means the menu: its menu
+    // (Open, Rename, Remove). Where it means delete, the eraser took the
+    // press (`lane_eraser`): a click is a stroke of length zero.
     if lane_response.secondary_clicked() {
-        if let Some(pos) = lane_response.interact_pointer_pos() {
-            let point_hit = if lane_kind == ClipKind::Automation {
-                automation_instance_at(
-                    row.view,
-                    lane_rect,
-                    &track.automation_instances,
-                    row.libs.automation,
-                    pos,
-                )
-                .and_then(|(inst, clip, map)| {
-                    let beat_to_x = |t: f32| map.beat_to_x(t);
-                    let value_to_y = |v: f32| map.value_to_y(v);
-                    crate::ui::automation_ui::interior_point_near(
-                        &clip.points,
-                        &beat_to_x,
-                        &value_to_y,
-                        pos,
-                        crate::ui::automation_ui::LANE_POINT_HIT_RADIUS,
-                    )
-                    .map(|point_id| (inst.clip_id, point_id))
-                })
-            } else {
-                None
-            };
-            if let Some((clip_id, point_id)) = point_hit {
-                row.actions.automation_point_edit =
-                    Some(AutomationPointEdit::Delete { clip_id, point_id });
-            } else if let Some((instance_id, _)) =
+        let menu = ui.input(|inp| {
+            crate::controls::current().rmb_on_item(&inp.modifiers)
+                == crate::controls::RmbAction::Menu
+        });
+        if let Some(pos) = lane_response.interact_pointer_pos().filter(|_| menu) {
+            if let Some((instance_id, clip)) =
                 row.libs
                     .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
             {
-                row.actions.remove_instance = Some((i, lane_kind, instance_id));
+                let rect = placement_screen_rect(row, track, lane_kind, instance_id, lane_rect)
+                    .unwrap_or(egui::Rect::from_center_size(pos, egui::Vec2::ZERO));
+                row.actions.clip_menu = Some(ClipMenu {
+                    track_idx: i,
+                    kind: lane_kind,
+                    instance_id,
+                    clip,
+                    pos,
+                    rect,
+                });
             }
+        }
+    }
+}
+
+/// The eraser stroke over this lane: every placement it crosses goes. On
+/// an automation lane an interior point under the stroke goes instead,
+/// and the placement itself only on a click that hits no point, so a
+/// sweep through a curve thins it without taking the clip.
+fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &mut RowCtx<'_>) {
+    let Some((a, b)) = row.eraser_stroke else {
+        return;
+    };
+    let lane_kind = track.lane_clip_kind();
+    for pos in crate::app_eraser::stroke_samples(a, b) {
+        if !lane_rect.contains(pos) {
+            continue;
+        }
+        if lane_kind == ClipKind::Automation {
+            let point_hit = automation_instance_at(
+                row.view,
+                lane_rect,
+                &track.automation_instances,
+                row.libs.automation,
+                pos,
+            )
+            .and_then(|(inst, clip, map)| {
+                let beat_to_x = |t: f32| map.beat_to_x(t);
+                let value_to_y = |v: f32| map.value_to_y(v);
+                crate::ui::automation_ui::interior_point_near(
+                    &clip.points,
+                    &beat_to_x,
+                    &value_to_y,
+                    pos,
+                    crate::ui::automation_ui::LANE_POINT_HIT_RADIUS,
+                )
+                .map(|point_id| (inst.clip_id, point_id))
+            });
+            if let Some((clip_id, point_id)) = point_hit {
+                row.actions
+                    .eraser_hits
+                    .push(EraserHit::Point { clip_id, point_id });
+                continue;
+            }
+            if !row.eraser_click {
+                continue;
+            }
+        }
+        if let Some((instance_id, _)) =
+            row.libs
+                .hit(track, lane_kind, row.view.x_to_beat(lane_rect, pos.x))
+        {
+            row.actions.eraser_hits.push(EraserHit::Instance {
+                track_idx: i,
+                kind: lane_kind,
+                instance_id,
+            });
         }
     }
 }

@@ -2044,8 +2044,8 @@ mod pad_settings_tests {
             // Only a response drawn this frame counts.
             hold = ctx.read_response(hold_id);
         }
-        let editing = ctx.memory(|m| m.data.get_temp::<bool>(hold_id.with("editing")));
-        (pills, hold, editing.unwrap_or(false))
+        let menu = ctx.memory(|m| m.data.get_temp::<bool>(hold_id.with("menu")));
+        (pills, hold, menu.unwrap_or(false))
     }
 
     fn click_at(pos: egui::Pos2) -> Vec<Vec<egui::Event>> {
@@ -2092,7 +2092,7 @@ mod pad_settings_tests {
     }
 
     /// In Envelope the knobs are live: a wheel over Hold moves it and a
-    /// right-click opens its value editor.
+    /// right-click opens its menu (type a value, reset, link).
     #[test]
     fn envelope_knobs_work_in_envelope_mode() {
         let handle = probe_handle();
@@ -2119,10 +2119,10 @@ mod pad_settings_tests {
             vec![right_click(false)],
             vec![],
         ];
-        let (_, knob, editing) = pad_settings_frames(&handle, 4, events);
+        let (_, knob, menu) = pad_settings_frames(&handle, 4, events);
         assert!(knob.unwrap().enabled);
         assert!(hold.value.get() > 0.0, "the wheel moved it");
-        assert!(editing, "right-click opens the value editor");
+        assert!(menu, "right-click opens the knob's menu");
     }
     /// The envelope knobs are the selected pad's own, and their time knobs
     /// keep the taper `panel_knob_formats` seeds at load.
