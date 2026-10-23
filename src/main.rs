@@ -1369,6 +1369,8 @@ struct SlimphonicApp {
     /// The engine's whole CPU load, averaged the same way for the dropdown's
     /// title; reset when it closes.
     cpu_total_average: metering::WindowedAverage,
+    /// The CPU dropdown's memory row: last reading (MB) and when it was read.
+    memory_reading: Option<(Option<f64>, std::time::Instant)>,
     audio_error: Option<String>,
     midi: midi::MidiManager,
 
@@ -1585,6 +1587,7 @@ impl SlimphonicApp {
             ),
             plugin_cpu_averages: std::collections::HashMap::new(),
             cpu_total_average: metering::WindowedAverage::new(metering::CPU_AVERAGE_WINDOW_SECONDS),
+            memory_reading: None,
             audio,
             audio_error,
             midi,

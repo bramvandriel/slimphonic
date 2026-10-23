@@ -131,21 +131,48 @@ pub(crate) fn daw_toggle_button(
     font_size: Option<f32>,
     on_fill: egui::Color32,
 ) -> egui::Response {
-    let text_color = if on {
-        egui::Color32::WHITE
+    daw_toggle_button_painted(ui, button_size, on, on_fill, |painter, rect, color| {
+        let mut font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        if let Some(size) = font_size {
+            font.size = size;
+        }
+        let galley = painter.layout_no_wrap(glyph.to_owned(), font, color);
+        let at = egui::Align2::CENTER_CENTER.anchor_size(rect.center(), galley.size());
+        painter.galley(at.min, galley, color);
+    })
+}
+
+/// `daw_toggle_button` with a caller-painted glyph (`paint(painter, button rect, glyph
+/// colour)`). Always exactly `button_size`: a glyph wider than the button is clipped, never
+/// allowed to widen it, so a row of toggles keeps one size.
+pub(crate) fn daw_toggle_button_painted(
+    ui: &mut egui::Ui,
+    button_size: egui::Vec2,
+    on: bool,
+    on_fill: egui::Color32,
+    paint: impl FnOnce(&egui::Painter, egui::Rect, egui::Color32),
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(button_size, egui::Sense::click());
+    let visuals = *ui.style().interact(&response);
+    let (fill, color) = if on {
+        (on_fill, egui::Color32::WHITE)
+    } else if response.hovered() {
+        (visuals.bg_fill, ui.visuals().text_color())
     } else {
-        ui.visuals().text_color()
+        (
+            ui.visuals().widgets.inactive.bg_fill,
+            ui.visuals().text_color(),
+        )
     };
-    let fill = if on {
-        on_fill
-    } else {
-        ui.visuals().widgets.inactive.bg_fill
-    };
-    let mut text = egui::RichText::new(glyph).color(text_color);
-    if let Some(size) = font_size {
-        text = text.size(size);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter().with_clip_rect(rect);
+        painter.rect(rect, visuals.rounding, fill, visuals.bg_stroke);
+        paint(&painter, rect, color);
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(response.id.with("toggle_fill"), fill));
     }
-    ui.add_sized(button_size, egui::Button::new(text).fill(fill))
+    response
 }
 
 /// A small hand-painted round button (a `+`/`-` step) in `rect`, whose

@@ -11,7 +11,8 @@ use eframe::egui;
 
 use super::file_browser::{draw_folder_browser, FolderPick};
 use super::widgets::{
-    daw_toggle_button, dialog_popup_with, scale_keyboard_picker_button, vu_light_ui, KnobSize,
+    daw_toggle_button, daw_toggle_button_painted, dialog_popup_with, scale_keyboard_picker_button,
+    undo_redo_request, vu_light_ui, KnobSize,
 };
 use crate::midi_sync::{self, SyncChoice, SyncMode};
 use crate::{
@@ -120,6 +121,18 @@ const AUDIO_SETTINGS_POPUP: &str = "audio_settings_popup";
 /// Fixed, so the note readout inside it never shifts the buttons beside it.
 const MIDI_BUTTON_WIDTH: f32 = 150.0;
 
+/// The resident-pages field of `/proc/self/statm` (its second).
+fn parse_statm_resident_pages(text: &str) -> Option<u64> {
+    text.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn process_memory_mb() -> Option<f64> {
+    let pages = parse_statm_resident_pages(&std::fs::read_to_string("/proc/self/statm").ok()?)?;
+    // SAFETY: sysconf has no preconditions.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    (page > 0).then(|| pages as f64 * page as f64 / (1024.0 * 1024.0))
+}
+
 impl SlimphonicApp {
     pub(crate) fn draw_top_bar(&mut self, ctx: &egui::Context) {
         let top_bar_frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin {
@@ -128,6 +141,12 @@ impl SlimphonicApp {
             top: 10.0,
             bottom: 8.0,
         });
+        let (touched, moved) = self.pending_texts();
+        let links_view = self.links_view();
+        let mut link_action = None;
+        if crate::ui::widgets::take_knob_link_request(ctx) {
+            self.links_popup_open = true;
+        }
         egui::TopBottomPanel::top("top_bar")
             .frame(top_bar_frame)
             .show(ctx, |ui| {
@@ -136,29 +155,18 @@ impl SlimphonicApp {
 
                     ui.separator();
 
-                    // App-level undo/redo (Ctrl+Z / Ctrl+Y); each piano roll has its
-                    // own history. Words, not "↶"/"↷": clearer in a menu bar (the glyphs now
-                    // draw, via the font fallback). Fixed size so the pair
-                    // matches.
-                    let undo_redo_button_size = egui::vec2(44.0, ui.spacing().interact_size.y);
-                    ui.add_enabled_ui(!self.app_undo_stack.is_empty(), |ui| {
-                        if ui
-                            .add_sized(undo_redo_button_size, egui::Button::new(icons::UNDO))
-                            .on_hover_text("Undo (Ctrl+Z)")
-                            .clicked()
-                        {
-                            self.undo();
-                        }
-                    });
-                    ui.add_enabled_ui(!self.app_redo_stack.is_empty(), |ui| {
-                        if ui
-                            .add_sized(undo_redo_button_size, egui::Button::new(icons::REDO))
-                            .on_hover_text("Redo (Ctrl+Y)")
-                            .clicked()
-                        {
-                            self.redo();
-                        }
-                    });
+                    // App-level undo/redo; each piano roll has its own history. Ctrl+Z/Y
+                    // are handled in `main.rs`.
+                    match undo_redo_request(
+                        ui,
+                        !self.app_undo_stack.is_empty(),
+                        !self.app_redo_stack.is_empty(),
+                        false,
+                    ) {
+                        Some(crate::edit_history::UndoStep::Undo) => self.undo(),
+                        Some(crate::edit_history::UndoStep::Redo) => self.redo(),
+                        None => {}
+                    }
 
                     ui.separator();
 
@@ -177,8 +185,8 @@ impl SlimphonicApp {
                     // they'd resize slightly on every toggle and drift out of
                     // alignment with each other.
                     let transport_button_size = egui::vec2(28.0, ui.spacing().interact_size.y);
-                    if ui
-                        .add_sized(transport_button_size, egui::Button::new(icon))
+                    let off_fill = ui.visuals().widgets.inactive.bg_fill;
+                    if daw_toggle_button(ui, transport_button_size, false, icon, None, off_fill)
                         .on_hover_text(hover)
                         .clicked()
                     {
@@ -189,14 +197,20 @@ impl SlimphonicApp {
                     }
                     // Always enabled: also the way out of a hanging note or a
                     // ringing tail while stopped.
-                    if ui
-                        .add_sized(transport_button_size, egui::Button::new(icons::STOP))
-                        .on_hover_text(
-                            "Stop: back to the start position (a second Stop: to the \
+                    if daw_toggle_button(
+                        ui,
+                        transport_button_size,
+                        false,
+                        icons::STOP,
+                        None,
+                        off_fill,
+                    )
+                    .on_hover_text(
+                        "Stop: back to the start position (a second Stop: to the \
                              song start) and silences every instrument and effect \
                              (all notes off)",
-                        )
-                        .clicked()
+                    )
+                    .clicked()
                     {
                         self.stop_all();
                     }
@@ -223,33 +237,23 @@ impl SlimphonicApp {
                         ui.weak("Overdub")
                             .on_hover_text("Each loop pass adds to the same clip");
                     }
-                    // "♩" (a quarter note, the standard tempo-marking glyph
-                    // — "♩ = 120" — rather than a generic music note): a
-                    // metronome-shaped icon isn't in egui's bundled font
-                    // (confirmed by probing `Fonts::has_glyph` before
-                    // picking this one; see `StyleGuideAndTips.md` section
-                    // 2's "measure, don't guess" for why that matters after
-                    // the earlier tofu-glyph bug on this same row). Toggle
-                    // styling matches Snap's own "on" color (`daw_accent`,
-                    // the DAW's global `selection.bg_fill`) rather than
-                    // Record's red, so two lit buttons side by side still
-                    // read as two different things.
-                    // Painted, not a glyph: the click-on state tints the pendulum, so the
-                    // button keeps its idle fill (an accent fill would swallow the accent rod).
-                    let metronome = ui.add_sized(transport_button_size, egui::Button::new(""));
-                    let icon_rect = egui::Rect::from_center_size(
-                        metronome.rect.center(),
-                        egui::Vec2::splat(metronome.rect.height() - 8.0),
-                    );
-                    let text_color = ui.visuals().text_color();
-                    icons::paint_metronome(
-                        ui.painter(),
-                        icon_rect,
-                        icons::metronome_stroke(icon_rect, text_color),
-                        if self.metronome_enabled {
-                            theme::palette().daw_accent
-                        } else {
-                            text_color
+                    // Lit with the DAW accent (Snap's colour), not Record's red.
+                    let metronome = daw_toggle_button_painted(
+                        ui,
+                        transport_button_size,
+                        self.metronome_enabled,
+                        theme::palette().daw_accent,
+                        |painter, rect, color| {
+                            let icon_rect = egui::Rect::from_center_size(
+                                rect.center(),
+                                egui::Vec2::splat(rect.height() - 8.0),
+                            );
+                            icons::paint_metronome(
+                                painter,
+                                icon_rect,
+                                icons::metronome_stroke(icon_rect, color),
+                                color,
+                            );
                         },
                     );
                     if metronome
@@ -313,6 +317,7 @@ impl SlimphonicApp {
                     ui.separator();
 
                     self.draw_midi_devices_button(ui);
+                    self.draw_links_button(ui, &links_view, moved.is_some(), &mut link_action);
 
                     ui.separator();
 
@@ -361,12 +366,6 @@ impl SlimphonicApp {
                 });
             });
 
-        let (touched, moved) = self.pending_texts();
-        let links_view = self.links_view();
-        let mut link_action = None;
-        if crate::ui::widgets::take_knob_link_request(ctx) {
-            self.links_popup_open = true;
-        }
         // A slim row for transient feedback, separate from the bottom panel.
         egui::TopBottomPanel::top("feedback_row")
             .exact_height(22.0)
@@ -375,30 +374,13 @@ impl SlimphonicApp {
                     // Right-aligned and claimed first so the left-aligned
                     // messages get what's left; `right_to_left` adds the
                     // right-most first, so this reads, left to right,
-                    // "<pair readout> [Link] | C4 ↓".
+                    // "<pair readout> | C4 ↓".
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(event_text) = self.midi.last_event_text() {
                             ui.monospace(event_text);
                             ui.separator();
                         }
                         let (text, full) = link_readout(touched.as_deref(), moved.as_deref());
-                        // Always clickable (Bram): the dialog also lists and
-                        // edits the existing links, so it must open without
-                        // a pending pair.
-                        let button = ui.button("Link").on_hover_text(if full {
-                            "Link the last tweaked parameter to the hardware knob (Ctrl+L), \
-                             and manage every link"
-                        } else {
-                            "Manage controller links; move a parameter and a hardware knob \
-                             to link them (Ctrl+L)"
-                        });
-                        if button.clicked() {
-                            self.links_popup_open = !self.links_popup_open;
-                        }
-                        let mut open = self.links_popup_open;
-                        link_action =
-                            draw_links_dialog(ui, &button, &mut open, &links_view, moved.is_some());
-                        self.links_popup_open = open;
                         if full {
                             ui.label(text);
                         } else {
@@ -661,6 +643,31 @@ impl SlimphonicApp {
     /// The MIDI device list: the button reads the most recent device's
     /// note, the popup lists every known device with its enable box. Devices
     /// connect by themselves (`MidiManager::poll_hotplug`).
+    /// The Links button; its dialog lists and edits every link, so it opens without a pending
+    /// pair. Its action is applied by the caller after the panels are drawn.
+    fn draw_links_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &super::links_ui::LinksView,
+        relink_available: bool,
+        action: &mut Option<super::links_ui::LinkAction>,
+    ) {
+        let full = view.pending.is_some();
+        let button = ui.button("Links").on_hover_text(if full {
+            "Link the last tweaked parameter to the hardware knob (Ctrl+L), \
+             and manage every link"
+        } else {
+            "Manage controller links; move a parameter and a hardware knob \
+             to link them (Ctrl+L)"
+        });
+        if button.clicked() {
+            self.links_popup_open = !self.links_popup_open;
+        }
+        let mut open = self.links_popup_open;
+        *action = draw_links_dialog(ui, &button, &mut open, view, relink_available);
+        self.links_popup_open = open;
+    }
+
     fn draw_midi_devices_button(&mut self, ui: &mut egui::Ui) {
         let activity = self.midi.device_activity();
         let any_present = self.midi.devices().listed().iter().any(|e| e.present);
@@ -971,6 +978,18 @@ impl SlimphonicApp {
         }
     }
 
+    /// The process's resident memory, re-read at most once a second.
+    fn memory_reading_mb(&mut self) -> Option<f64> {
+        let now = std::time::Instant::now();
+        let stale = self
+            .memory_reading
+            .is_none_or(|(_, at)| now.duration_since(at).as_secs_f32() >= 1.0);
+        if stale {
+            self.memory_reading = Some((process_memory_mb(), now));
+        }
+        self.memory_reading.and_then(|(mb, _)| mb)
+    }
+
     /// The CPU light as a button: its dropdown breaks the aggregate down
     /// per plugin, sorted by load, each its mean over the last second
     /// (`cpu_popup_rows`); the means start over every time it opens.
@@ -1062,6 +1081,18 @@ impl SlimphonicApp {
                             });
                         }
                     });
+                ui.separator();
+                let memory = self.memory_reading_mb();
+                ui.horizontal(|ui| {
+                    ui.strong("Memory");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        match memory {
+                            Some(mb) => ui.label(format!("{mb:.0} MB")),
+                            None => ui.weak("unknown"),
+                        }
+                        .on_hover_text("Resident memory of this process");
+                    });
+                });
                 ui.separator();
                 self.draw_dropout_section(ui);
             },
@@ -1565,7 +1596,9 @@ mod quit_tests {
 
 #[cfg(test)]
 mod cpu_popup_tests {
-    use super::{cpu_popup_rows, PluginCpuReading};
+    use super::{cpu_popup_rows, parse_statm_resident_pages, PluginCpuReading};
+    use crate::theme;
+    use crate::ui::icons;
     use crate::SlimphonicApp;
     use eframe::egui;
     use std::collections::HashMap;
@@ -1656,6 +1689,134 @@ mod cpu_popup_tests {
         output.shapes.iter().find_map(|c| find(&c.shape, wanted))
     }
 
+    fn top_bar_frame(ctx: &egui::Context, app: &mut SlimphonicApp) -> egui::FullOutput {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 800.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| app.draw_top_bar(ctx))
+    }
+
+    /// Every filled rectangle the frame painted, with its fill.
+    fn filled_rects(output: &egui::FullOutput) -> Vec<(egui::Rect, egui::Color32)> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<(egui::Rect, egui::Color32)>) {
+            match shape {
+                egui::Shape::Rect(r) => out.push((r.rect, r.fill)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        output.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    /// The four transport buttons, left to right: the painted rects of the transport size.
+    fn transport_rects(
+        ctx: &egui::Context,
+        output: &egui::FullOutput,
+    ) -> Vec<(egui::Rect, egui::Color32)> {
+        let height = ctx.style().spacing.interact_size.y;
+        let mut rects: Vec<_> = filled_rects(output)
+            .into_iter()
+            .filter(|(r, _)| (r.width() - 28.0).abs() < 0.01 && (r.height() - height).abs() < 0.01)
+            .collect();
+        rects.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
+        rects
+    }
+
+    #[test]
+    fn the_four_transport_buttons_keep_one_size_whatever_is_on() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            for (playing, recording, metronome) in [
+                (false, false, false),
+                (true, false, false),
+                (false, true, false),
+                (false, false, true),
+                (true, true, true),
+            ] {
+                app.playing = playing;
+                app.recording = recording;
+                app.metronome_enabled = metronome;
+                let output = top_bar_frame(&ctx, &mut app);
+                let rects = transport_rects(&ctx, &output);
+                assert_eq!(
+                    rects.len(),
+                    4,
+                    "{playing} {recording} {metronome}: {rects:?}"
+                );
+                let top = rects[0].0.top();
+                assert!(
+                    rects.iter().all(|(r, _)| (r.top() - top).abs() < 0.01),
+                    "{rects:?}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn the_metronome_button_is_filled_with_the_accent_only_while_on() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            app.metronome_enabled = false;
+            let output = top_bar_frame(&ctx, &mut app);
+            let off = transport_rects(&ctx, &output)[3].1;
+            assert_eq!(off, ctx.style().visuals.widgets.inactive.bg_fill);
+            app.metronome_enabled = true;
+            let output = top_bar_frame(&ctx, &mut app);
+            assert_eq!(
+                transport_rects(&ctx, &output)[3].1,
+                theme::palette().daw_accent
+            );
+        });
+    }
+
+    #[test]
+    fn the_undo_pair_in_the_top_menu_is_the_compact_pair() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            let output = top_bar_frame(&ctx, &mut app);
+            let undo = text_rect(&output, icons::UNDO).expect("the Undo glyph");
+            let redo = text_rect(&output, icons::REDO).expect("the Redo glyph");
+            // The 44 px buttons put the glyphs 44+ px apart; the compact pair sits closer.
+            let gap = redo.center().x - undo.center().x;
+            assert!(gap < 44.0, "{gap}");
+        });
+    }
+
+    #[test]
+    fn the_resident_pages_are_the_second_statm_field() {
+        assert_eq!(
+            parse_statm_resident_pages("12345 678 90 1 0 2 0"),
+            Some(678)
+        );
+        assert_eq!(parse_statm_resident_pages("junk"), None);
+        assert_eq!(parse_statm_resident_pages("1 x 3"), None);
+        assert_eq!(parse_statm_resident_pages(""), None);
+    }
+
+    #[test]
+    fn the_links_button_follows_the_midi_devices_button_and_the_status_bar_has_none() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            let output = top_bar_frame(&ctx, &mut app);
+            let links = text_rect(&output, "Links").expect("the Links button");
+            let midi = text_rect(&output, "MIDI").expect("the MIDI devices button");
+            assert!(links.left() >= midi.right(), "{links:?} {midi:?}");
+            assert!((links.center().y - midi.center().y).abs() < 1.0);
+            assert!(
+                text_rect(&output, "Link").is_none(),
+                "no Link in the Status bar"
+            );
+        });
+    }
+
     /// The means are kept only while the popup is open: closing it forgets
     /// them, so the next open starts its window from nothing.
     #[test]
@@ -1719,6 +1880,8 @@ mod cpu_popup_tests {
                 app.cpu_total_average.mean().is_some(),
                 "the total's mean, while open"
             );
+            let memory = text_rect(&open, "Memory").expect("the Memory row");
+            assert!(total.bottom() < memory.top(), "{total:?} {memory:?}");
 
             // A click outside closes it.
             for events in click(egui::pos2(800.0, 700.0)) {

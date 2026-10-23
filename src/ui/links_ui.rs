@@ -307,7 +307,7 @@ pub(crate) fn draw_links_dialog(
                     let chosen = ui
                         .data(|d| d.get_temp::<LinkMode>(pending_key))
                         .unwrap_or(pending.mode);
-                    if ui.button("Link").clicked() {
+                    if ui.button("Add new link").clicked() {
                         action = Some(LinkAction::Add(chosen));
                         ui.data_mut(|d| d.remove::<LinkMode>(pending_key));
                     }
@@ -526,13 +526,13 @@ mod tests {
         for _ in 0..2 {
             let out = ctx.run(Default::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let anchor = ui.button("Link");
+                    let anchor = ui.button("Links");
                     draw_links_dialog(ui, &anchor, &mut open, &view, true);
                 });
             });
             shapes = out.shapes;
         }
-        for text in ["Remove", "Relink", "Link", "Controller links"] {
+        for text in ["Remove", "Relink", "Add new link", "Controller links"] {
             assert!(
                 crate::ui::panel_probe::find_text(&shapes, text).is_some(),
                 "{text} is drawn"
