@@ -467,10 +467,11 @@ impl AudioState {
             self.p[PARAM_FILTER_CUTOFF],
             self.p[PARAM_FILTER_FADE_IN_SEMITONES],
         );
+        let fade_raw = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / 12.0;
         let frames = self.steal_frames();
         let voice = &mut self.voices[idx];
         voice.env.retrigger();
-        voice.fade.start(fade_from);
+        voice.fade.start(fade_from, fade_raw);
         voice.comb_onset = 0.0;
         voice.ramp_velocity(velocity as f32, frames);
     }
@@ -483,6 +484,7 @@ impl AudioState {
             self.p[PARAM_FILTER_CUTOFF],
             self.p[PARAM_FILTER_FADE_IN_SEMITONES],
         );
+        let fade_raw = self.p[PARAM_FILTER_FADE_IN_SEMITONES] / 12.0;
         let filter_mix = filter_mix_fraction(self.p[PARAM_FILTER_MIX]);
         let filter_mode = FilterMode::from_value(self.p[PARAM_FILTER_TYPE]);
         let filter_makeup = self.filter_makeup(filter_mode);
@@ -532,7 +534,7 @@ impl AudioState {
         voice.chaos = [None; NUM_CHAOS_OSC];
         voice.fm_mean = [[1.0; 2]; NUM_CHAOS_OSC];
         voice.env.trigger();
-        voice.fade.start(fade_from);
+        voice.fade.start(fade_from, fade_raw);
         // The filter as it is set, fully in from the start: no switch.
         voice.filter_kind = filter_mode.kind();
         voice.filter_gate = 1.0;

@@ -165,6 +165,11 @@ pub struct FadeSettings {
 #[derive(Clone, Copy, Default)]
 pub struct CutoffFade {
     from_oct: f64,
+    /// The same start, unclamped: Fade In's semitones as octaves. The comb
+    /// sweeps its own tuning by this (`next_ratio`), which has nothing to
+    /// do with the filter's 20 Hz..22 kHz cutoff range; clamped against a
+    /// 20 kHz cutoff a +12 semitone fade would barely move the comb.
+    from_raw_oct: f64,
     elapsed: f32,
     releasing: bool,
 }
@@ -172,8 +177,9 @@ pub struct CutoffFade {
 impl CutoffFade {
     /// On note-on, from `from_oct` octaves off the cutoff
     /// ([`fade_octaves`] of Fade In's semitones).
-    pub fn start(&mut self, from_oct: f64) {
+    pub fn start(&mut self, from_oct: f64, from_raw_oct: f64) {
         self.from_oct = from_oct;
+        self.from_raw_oct = from_raw_oct;
         self.elapsed = 0.0;
         self.releasing = false;
     }
@@ -183,6 +189,7 @@ impl CutoffFade {
     pub fn release(&mut self, s: &FadeSettings) {
         if !self.releasing && s.fade_out_semitones != 0.0 {
             self.from_oct = self.offset_oct(s);
+            self.from_raw_oct = self.offset_raw_oct(s);
             self.elapsed = 0.0;
             self.releasing = true;
         }
@@ -235,13 +242,28 @@ impl CutoffFade {
     /// the cutoff), then advances by `dt`. A comb applies it to its tuning
     /// the way an SVF applies [`Self::next_hz`] to its cutoff.
     pub fn next_ratio(&mut self, s: &FadeSettings, dt: f32) -> f64 {
-        let oct = self.offset_oct(s);
+        let oct = self.offset_raw_oct(s);
         self.elapsed += dt;
         if oct == 0.0 {
             1.0
         } else {
             oct.exp2()
         }
+    }
+
+    /// The offset now in octaves, unclamped: the comb's own sweep (see
+    /// `from_raw_oct`); Fade Out's target is its semitones as octaves.
+    fn offset_raw_oct(&self, s: &FadeSettings) -> f64 {
+        let (_, progress) = self.target_and_progress(s);
+        let to = if self.releasing {
+            s.fade_out_semitones / 12.0
+        } else {
+            0.0
+        };
+        if progress == 1.0 {
+            return to;
+        }
+        self.from_raw_oct + (to - self.from_raw_oct) * progress
     }
 
     /// While `s` holds and the fade only advances, the Hz every
@@ -256,6 +278,37 @@ impl CutoffFade {
     /// [`Self::next_hz`] without its return value.
     pub fn advance(&mut self, dt: f32) {
         self.elapsed += dt;
+    }
+}
+
+#[cfg(test)]
+mod comb_ratio_tests {
+    use super::*;
+
+    /// The comb's ratio is the fade's semitones as octaves whatever the
+    /// cutoff: at a 20 kHz cutoff (the default) a +12 Fade In still starts
+    /// the comb an octave up and lands on its tuning.
+    #[test]
+    fn the_comb_ratio_ignores_the_cutoffs_own_range() {
+        let s = FadeSettings {
+            cutoff: 20_000.0,
+            fade_in_ms: 100.0,
+            fade_out_ms: 0.0,
+            fade_out_semitones: 0.0,
+        };
+        let mut fade = CutoffFade::default();
+        fade.start(fade_octaves(s.cutoff, 12.0), 1.0);
+        let first = fade.next_ratio(&s, 0.001);
+        assert!((first - 2.0).abs() < 1e-9, "{first}");
+        for _ in 0..200 {
+            fade.next_ratio(&s, 0.001);
+        }
+        assert_eq!(fade.next_ratio(&s, 0.001), 1.0);
+        // The SVF's own clamped path is untouched: it cannot start above
+        // the range's top.
+        let mut svf = CutoffFade::default();
+        svf.start(fade_octaves(s.cutoff, 12.0), 1.0);
+        assert!(svf.next_hz(&s, 0.001) <= FADE_RANGE_TOP_HZ);
     }
 }
 
@@ -355,7 +408,7 @@ mod tests {
     #[test]
     fn a_zero_semitone_cutoff_fade_is_the_cutoff_exactly() {
         let mut fade = CutoffFade::default();
-        fade.start(fade_octaves(1234.5, 0.0));
+        fade.start(fade_octaves(1234.5, 0.0), 0.0);
         let mut cutoff = 1234.5;
         for step in 0..2000 {
             if step == 300 {
@@ -391,7 +444,7 @@ mod tests {
             fade_out_semitones: -12.0,
         };
         let mut fade = CutoffFade::default();
-        fade.start(fade_octaves(1000.0, 24.0));
+        fade.start(fade_octaves(1000.0, 24.0), 2.0);
         assert!((fade.current_hz(&s(1000.0)) - 4000.0).abs() < 1e-9);
         for _ in 0..50 {
             fade.next_hz(&s(1000.0), 0.001);
