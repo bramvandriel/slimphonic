@@ -1656,6 +1656,7 @@ fn draw_lane(
     midi_library: &[crate::midi_clip::MidiClip],
     sample_instances: &[SampleClipInstance],
     sample_library: &[SampleLibraryClip],
+    tempo_bpm: f32,
     automation_instances: &[AutomationClipInstance],
     automation_library: &[automation::AutomationLibraryClip],
     // The track's own color (`track_color`): a placed MIDI clip's fill
@@ -1779,7 +1780,10 @@ fn draw_lane(
     // and that color lightened as the overview waveform.
     for inst in sample_instances {
         let x0 = view.beat_to_x(rect, inst.start_beat);
-        let x1 = view.beat_to_x(rect, inst.start_beat + inst.length_beats(sample_library));
+        let x1 = view.beat_to_x(
+            rect,
+            inst.start_beat + inst.length_beats(sample_library, tempo_bpm),
+        );
         if x1 <= rect.left() || x0 >= rect.right() {
             continue;
         }
@@ -1798,21 +1802,13 @@ fn draw_lane(
         // its box, border and name meanwhile.
         if let Some(lib_clip) = lib_clip.filter(|_| show_content) {
             if let Some(overview) = &lib_clip.overview {
-                if !overview.buckets.is_empty() && lib_clip.natural_length_beats > 0.0 {
+                if !overview.buckets.is_empty() && lib_clip.natural_length_secs > 0.0 {
                     let content_end_beats = lib_clip
-                        .natural_length_beats
-                        .min(inst.trim_start + inst.length_beats(sample_library));
+                        .natural_length_beats(tempo_bpm)
+                        .min(inst.trim_start + inst.length_beats(sample_library, tempo_bpm));
                     if content_end_beats > inst.trim_start {
                         let wave_color = name_color::lighten_toward_white(border, 0.55);
-                        // The overview's own real duration vs. the library
-                        // clip's beats gives seconds-per-beat without
-                        // needing the current tempo at all -- both sides
-                        // of the ratio were captured together, whatever
-                        // the tempo was at the time (see `app_samples::
-                        // duration_beats_from_overview`).
-                        let total_secs =
-                            overview.buckets.len() as f32 / overview.buckets_per_second.max(0.0001);
-                        let secs_per_beat = total_secs / lib_clip.natural_length_beats;
+                        let secs_per_beat = 60.0 / tempo_bpm.max(1.0);
                         draw_clip_waveform(
                             &painter,
                             view,
@@ -1866,7 +1862,7 @@ fn draw_lane(
         ClipKind::Sample => sample_instances
             .iter()
             .find(|c| c.id == id)
-            .map(|c| (c.start_beat, c.length_beats(sample_library))),
+            .map(|c| (c.start_beat, c.length_beats(sample_library, tempo_bpm))),
         ClipKind::Automation => automation_instances
             .iter()
             .find(|c| c.id == id)
@@ -2506,6 +2502,7 @@ impl SlimphonicApp {
                 sample: &self.sample_library,
                 automation: &self.automation_library,
                 beats_per_bar: beats_per_bar_val,
+                tempo_bpm: self.tempo_bpm,
             };
 
             // The dragged instance's length, looked up before the row loop so
@@ -2542,7 +2539,7 @@ impl SlimphonicApp {
                             .iter()
                             .find(|inst| inst.id == *instance_id)
                     })
-                    .map(|inst| inst.length_beats(&self.sample_library)),
+                    .map(|inst| inst.length_beats(&self.sample_library, self.tempo_bpm)),
                 Some(DragPayload::Instance {
                     kind: ClipKind::Automation,
                     source_track_idx,
@@ -4403,10 +4400,12 @@ mod central_panel_smoke_tests {
                 let length = c.effective_length(&app.midi_library, beats_per_bar);
                 (c.start_beat, length)
             });
-            let samples = track
-                .sample_instances
-                .iter()
-                .map(|c| (c.start_beat, c.length_beats(&app.sample_library)));
+            let samples = track.sample_instances.iter().map(|c| {
+                (
+                    c.start_beat,
+                    c.length_beats(&app.sample_library, app.tempo_bpm),
+                )
+            });
             let automation = track
                 .automation_instances
                 .iter()
@@ -7290,6 +7289,61 @@ mod central_panel_smoke_tests {
             (expanded - (standard + 38.0)).abs() < 0.01,
             "{standard} -> {expanded}: the waveform grows with its clip"
         );
+    }
+
+    /// The waveform is drawn at true playtime: an untrimmed sample clip
+    /// is 2 s of audio, so its box is 4 beats wide at 120 bpm and 2 beats
+    /// at 60, and the waveform fills the whole box both times.
+    #[test]
+    fn a_waveform_fills_its_untrimmed_clip_at_any_tempo() {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let track = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("waveform_fills_untrimmed", 44100, 88200);
+        app.create_sample_instance(track, &path, 0.0);
+        let _ = std::fs::remove_file(&path);
+        app.sample_library[0].natural_length_secs = 2.0;
+        app.sample_library[0].overview = Some(crate::waveform_overview::WaveformOverview {
+            channels: 2,
+            buckets_per_second: 100.0,
+            buckets: vec![[-1.0, 1.0, -1.0, 1.0]; 200],
+        });
+        let border = crate::app_clips::ClipColor::color(&app.sample_library[0]);
+        let wave = crate::name_color::lighten_toward_white(border, 0.55);
+        let ctx = crate::fonts::context();
+        for (tempo, beats) in [(120.0, 4.0), (60.0, 2.0)] {
+            app.tempo_bpm = tempo;
+            let (left, right, _) = placement_spans(&mut app, &ctx)[0];
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 700.0));
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.draw_central_panel(ctx);
+                },
+            );
+            assert!(
+                (app.tracks[track].sample_instances[0].length_beats(&app.sample_library, tempo)
+                    - beats)
+                    .abs()
+                    < 0.01
+            );
+            let xs: Vec<(f32, f32)> = flat_shapes(&output.shapes)
+                .iter()
+                .filter_map(|s| match s {
+                    egui::Shape::Rect(r) if r.fill == wave => Some((r.rect.left(), r.rect.right())),
+                    _ => None,
+                })
+                .collect();
+            assert!(!xs.is_empty(), "a waveform is drawn at {tempo} bpm");
+            let first = xs.iter().map(|x| x.0).fold(f32::INFINITY, f32::min);
+            let last = xs.iter().map(|x| x.1).fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                (first - left).abs() < 3.0 && (last - right).abs() < 3.0,
+                "{tempo} bpm: waveform {first}..{last} vs box {left}..{right}"
+            );
+        }
     }
 
     /// The fold control the last frame drew on track `id`: its area, the

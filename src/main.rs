@@ -275,14 +275,15 @@ struct SampleLibraryClip {
     id: u64,
     name: String,
     path: PathBuf,
-    /// Real playback duration in beats at the tempo it was first dropped
-    /// at; an instance may be resized past it (silence follows). An
+    /// Real playback duration in seconds, so an untrimmed instance keeps
+    /// its true length at any tempo (`natural_length_beats`); an instance
+    /// may be resized past it (silence follows). An
     /// exact decode from the container's own header when it reports a
     /// frame count (WAV/AIFF/MP4); otherwise a placeholder corrected
     /// once `overview` lands (`app_samples::poll_waveform_overviews`) --
-    /// already-placed instances keep whatever length they were pinned
-    /// at, so this correction never resizes anything on screen.
-    natural_length_beats: f32,
+    /// pinned instances keep their beats, so this correction never
+    /// resizes them.
+    natural_length_secs: f32,
     /// The fixed-density per-channel overview drawn inside each placed
     /// instance (`plans/20260919.WaveformLodAndInlineAutomation.md` Part
     /// A); `None` until the background worker's reply lands -- the clip
@@ -295,8 +296,8 @@ struct SampleLibraryClip {
 
 /// One placement of a library sample on a Sample or Recording track's
 /// lane, played through the track's hidden Sampler; `trim_start` becomes
-/// its "Start Offset". Its length is pinned from the drop (the sample's
-/// natural length), never following the library entry.
+/// its "Start Offset". Untrimmed it follows the sample's natural length
+/// (so the tempo); an edge drag pins it.
 #[derive(Clone)]
 struct SampleClipInstance {
     id: u64,
@@ -304,12 +305,19 @@ struct SampleClipInstance {
     placement: Placement,
 }
 
+impl SampleLibraryClip {
+    /// The natural length in beats at `tempo_bpm`.
+    fn natural_length_beats(&self, tempo_bpm: f32) -> f32 {
+        self.natural_length_secs * tempo_bpm / 60.0
+    }
+}
+
 impl SampleClipInstance {
-    fn length_beats(&self, sample_library: &[SampleLibraryClip]) -> f32 {
+    fn length_beats(&self, sample_library: &[SampleLibraryClip], tempo_bpm: f32) -> f32 {
         let natural = sample_library
             .iter()
             .find(|c| c.id == self.sample_id)
-            .map(|c| c.natural_length_beats)
+            .map(|c| c.natural_length_beats(tempo_bpm))
             .unwrap_or(0.0);
         self.placement.effective_length(natural)
     }
@@ -2196,11 +2204,12 @@ fn playing_trim(instance: &MidiClipInstance, clip: &crate::midi_clip::MidiClip) 
 fn desired_sample_for_track(
     sample_instances: &[SampleClipInstance],
     sample_library: &[SampleLibraryClip],
+    tempo_bpm: f32,
     playhead_beats: f32,
 ) -> Option<u64> {
     if let Some(inst) = sample_instances.iter().find(|inst| {
         playhead_beats >= inst.start_beat
-            && playhead_beats < inst.start_beat + inst.length_beats(sample_library)
+            && playhead_beats < inst.start_beat + inst.length_beats(sample_library, tempo_bpm)
     }) {
         return Some(inst.sample_id);
     }
@@ -2367,7 +2376,10 @@ mod desired_sample_for_track_tests {
     #[test]
     fn picks_the_clip_the_playhead_is_currently_inside() {
         let instances = vec![inst(1, 100, 0.0, 4.0), inst(2, 200, 4.0, 4.0)];
-        assert_eq!(desired_sample_for_track(&instances, &[], 5.0), Some(200));
+        assert_eq!(
+            desired_sample_for_track(&instances, &[], 120.0, 5.0),
+            Some(200)
+        );
     }
 
     #[test]
@@ -2378,14 +2390,17 @@ mod desired_sample_for_track_tests {
             inst(3, 300, 6.0, 2.0),
         ];
         // In a gap: the nearer upcoming clip (beat 6) wins.
-        assert_eq!(desired_sample_for_track(&instances, &[], 3.0), Some(300));
+        assert_eq!(
+            desired_sample_for_track(&instances, &[], 120.0, 3.0),
+            Some(300)
+        );
     }
 
     #[test]
     fn none_when_nothing_is_placed_at_or_after_the_playhead() {
         let instances = vec![inst(1, 100, 0.0, 2.0)];
         assert_eq!(
-            desired_sample_for_track(&instances, &[], 5.0),
+            desired_sample_for_track(&instances, &[], 120.0, 5.0),
             None,
             "nothing upcoming to prepare for — leave whatever's loaded alone"
         );
@@ -2393,7 +2408,7 @@ mod desired_sample_for_track_tests {
 
     #[test]
     fn none_on_an_empty_track() {
-        assert_eq!(desired_sample_for_track(&[], &[], 0.0), None);
+        assert_eq!(desired_sample_for_track(&[], &[], 120.0, 0.0), None);
     }
 }
 

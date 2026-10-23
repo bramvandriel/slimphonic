@@ -437,7 +437,7 @@ impl SlimphonicApp {
                 name: sld.name,
                 color_override,
                 path: abs_path.clone(),
-                natural_length_beats: sld.natural_length_beats,
+                natural_length_secs: sld.natural_length_secs,
                 // A derived cache, not persisted; recomputed off-thread
                 // (plans/20260919.WaveformLodAndInlineAutomation.md Part
                 // A) rather than decoded synchronously here, so opening a
@@ -1098,7 +1098,7 @@ impl SlimphonicApp {
                 name: clip.name.clone(),
                 color: clip.color_override.map(name_color::color_to_hex),
                 path: project::relative_to(&dir, &clip.path),
-                natural_length_beats: clip.natural_length_beats,
+                natural_length_secs: clip.natural_length_secs,
             })
             .collect();
 

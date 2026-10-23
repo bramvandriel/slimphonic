@@ -1184,7 +1184,7 @@ fn lane_hover_cursor(
                 } else if is_sample_track {
                     hit_test_edges(
                         &track.sample_instances,
-                        |inst| inst.length_beats(row.libs.sample),
+                        |inst| inst.length_beats(row.libs.sample, row.libs.tempo_bpm),
                         row.view,
                         lane_rect,
                         pos,
@@ -1605,7 +1605,7 @@ fn lane_drag_start(
                 ),
                 ClipKind::Sample => classify_press(
                     &track.sample_instances,
-                    |inst| inst.length_beats(row.libs.sample),
+                    |inst| inst.length_beats(row.libs.sample, row.libs.tempo_bpm),
                     row.view,
                     lane_rect,
                     press_pos,
@@ -1939,6 +1939,7 @@ fn draw_lane_contents(
         row.libs.midi,
         &lane_sample_instances,
         row.libs.sample,
+        row.libs.tempo_bpm,
         &lane_automation_instances,
         row.libs.automation,
         track_color(track),

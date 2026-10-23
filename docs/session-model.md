@@ -653,6 +653,11 @@ The loop range (`loop_range`, `null` without one; whether it is on isn't
 saved) is validated like one made on the ruler (`LoopRange::new`): one
 that isn't finite, starts before 0, ends at or before its start or is
 too short is dropped with a warning.
+A sample library entry stores its natural length in seconds
+(`natural_length_secs`, required): an untrimmed sample placement
+(`PlacementLength::FollowsClip`) is that long at any tempo
+(`SampleLibraryClip::natural_length_beats(tempo)`), and an edge drag pins
+it to beats like every other kind.
 The on-disk
 schema (`TrackData`, `MidiInstanceData`, `InstrumentData`, ...) is
 hand-written and explicitly field-mapped to/from the runtime session

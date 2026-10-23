@@ -201,6 +201,7 @@ pub(crate) struct ClipLibraries<'a> {
     pub sample: &'a [SampleLibraryClip],
     pub automation: &'a [AutomationLibraryClip],
     pub beats_per_bar: f32,
+    pub tempo_bpm: f32,
 }
 
 impl ClipLibraries<'_> {
@@ -253,7 +254,10 @@ impl ClipLibraries<'_> {
                     .sample_instances
                     .iter()
                     .find(|c| c.id == instance_id)?;
-                Some((inst.start_beat, inst.length_beats(self.sample)))
+                Some((
+                    inst.start_beat,
+                    inst.length_beats(self.sample, self.tempo_bpm),
+                ))
             }
             ClipKind::Automation => {
                 let inst = track
@@ -280,7 +284,7 @@ impl ClipLibraries<'_> {
                 let id = hit_test_body(
                     &track.sample_instances,
                     beat,
-                    |inst: &SampleClipInstance| inst.length_beats(self.sample),
+                    |inst: &SampleClipInstance| inst.length_beats(self.sample, self.tempo_bpm),
                 )?;
                 let inst = track.sample_instances.iter().find(|c| c.id == id)?;
                 Some((id, ClipRef::Sample(inst.sample_id)))
@@ -305,6 +309,7 @@ impl SlimphonicApp {
             sample: &self.sample_library,
             automation: &self.automation_library,
             beats_per_bar: self.bar_beats(),
+            tempo_bpm: self.tempo_bpm,
         }
     }
 
@@ -414,7 +419,7 @@ impl SlimphonicApp {
             ),
             ClipInstanceCopy::Sample(c) => (
                 self.next_sample_instance_id,
-                c.length_beats(&self.sample_library),
+                c.length_beats(&self.sample_library, self.tempo_bpm),
             ),
             ClipInstanceCopy::Automation(c) => (
                 self.next_automation_instance_id,
@@ -511,7 +516,7 @@ impl SlimphonicApp {
             ClipInstanceCopy::Sample(c) => (
                 self.next_sample_instance_id,
                 c.placement.start_beat,
-                c.length_beats(&self.sample_library),
+                c.length_beats(&self.sample_library, self.tempo_bpm),
             ),
             ClipInstanceCopy::Automation(c) => (
                 self.next_automation_instance_id,

@@ -50,6 +50,25 @@ pub(crate) fn effect_owner_accent(
     track.map(track_color).unwrap_or(visuals.selection.bg_fill)
 }
 
+/// The accent of an instrument's wrapper window: its track's colour, or
+/// for a Sample or Recording track (which has none of its own) the colour
+/// of the library clip its hidden Sampler holds.
+fn wrapper_accent(
+    track: &crate::Track,
+    sample_library: &[crate::SampleLibraryClip],
+) -> egui::Color32 {
+    use crate::app_clips::ClipColor;
+    if track.kind.supports_sample_clips() {
+        if let Some(clip) = track
+            .loaded_sample_id
+            .and_then(|id| sample_library.iter().find(|c| c.id == id))
+        {
+            return clip.color();
+        }
+    }
+    track_color(track)
+}
+
 /// Folds this frame's panel edits into the editor window's own undo
 /// history (`param_undo`), from that window's own input.
 fn observe_param_edits(
@@ -4098,6 +4117,7 @@ impl SlimphonicApp {
         let claim_devices = claim_devices(self.midi.devices());
         let frame = InstrumentWindowFrame {
             claim_devices: &claim_devices,
+            sample_library: &self.sample_library,
             any_gui_destroyed_at,
             tempo_bpm,
             meter,
@@ -4174,6 +4194,7 @@ impl SlimphonicApp {
 struct InstrumentWindowFrame<'a> {
     /// What the "Claim MIDI" list offers (`claim_devices`).
     claim_devices: &'a [ClaimDevice],
+    sample_library: &'a [crate::SampleLibraryClip],
     any_gui_destroyed_at: Option<f64>,
     tempo_bpm: f32,
     meter: crate::time_signature::TimeSignature,
@@ -4245,6 +4266,7 @@ fn draw_instrument_window(
         prefs,
         keyboard,
         claim_devices: _,
+        sample_library,
     } = frame;
     let mut outcome = WindowOutcome::default();
     // `with_native_gui_mut`: a blocking lock is fine, the audio
@@ -4279,7 +4301,7 @@ fn draw_instrument_window(
     // immutably; interleaving that with a later `&mut track.
     // some_field` borrow within the same expression doesn't
     // compile, even though the two are logically disjoint).
-    let accent = track_color(track);
+    let accent = wrapper_accent(track, sample_library);
     let slot_label = match &track.slot {
         InstrumentSlot::Empty => "Empty".to_string(),
         InstrumentSlot::Plugin(handle) => handle.display_name.clone(),
@@ -4817,6 +4839,42 @@ mod effect_owner_accent_tests {
             assert_ne!(picked, colour);
             app.tracks[bass].color_override = Some(picked);
             assert_eq!(open_tab_colour(&mut app, "Slimphonic"), picked);
+        });
+    }
+
+    #[test]
+    fn a_sample_tracks_wrapper_takes_its_loaded_clips_colour() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = app_on_fake();
+            let picked = egui::Color32::from_rgb(200, 30, 120);
+            app.sample_library.push(crate::SampleLibraryClip {
+                id: 7,
+                name: "Kick".into(),
+                path: "kick.wav".into(),
+                natural_length_secs: 1.0,
+                overview: None,
+                color_override: Some(picked),
+            });
+            let sample = app.add_track_with_name("Samples".into());
+            app.tracks[sample].kind = crate::TrackKind::Sample;
+            app.tracks[sample].loaded_sample_id = Some(7);
+            assert_eq!(
+                wrapper_accent(&app.tracks[sample], &app.sample_library),
+                picked
+            );
+            // A sample track with nothing loaded, or an instrument track
+            // whatever it names, keeps the track colour.
+            app.tracks[sample].loaded_sample_id = None;
+            assert_eq!(
+                wrapper_accent(&app.tracks[sample], &app.sample_library),
+                track_color(&app.tracks[sample])
+            );
+            let synth = app.add_track_with_name("Synth".into());
+            app.tracks[synth].loaded_sample_id = Some(7);
+            assert_eq!(
+                wrapper_accent(&app.tracks[synth], &app.sample_library),
+                track_color(&app.tracks[synth])
+            );
         });
     }
 

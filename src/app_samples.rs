@@ -11,35 +11,27 @@ use crate::{
     SampleClipInstance, SampleLibraryClip, SlimphonicApp, TrackKind,
 };
 
-/// A dropped/opened file's duration in beats at `tempo_bpm`, from the
-/// container header alone (no decode): exact when the format reports a
-/// frame count (WAV/AIFF/MP4), a placeholder otherwise, corrected once
-/// the worker's overview measures the real duration (`poll_waveform_
-/// overviews`) -- any already-placed instance's pinned length is
-/// unaffected either way (`clip_placement::PlacementLength::Pinned`
-/// ignores the library clip's own length entirely).
-fn natural_length_beats_from_header(decoder: &audio::AudioFileDecoder, tempo_bpm: f32) -> f32 {
+/// A dropped/opened file's duration in seconds, from the container
+/// header alone (no decode): exact when the format reports a frame count
+/// (WAV/AIFF/MP4), a placeholder otherwise, corrected once the worker's
+/// overview measures the real duration (`poll_waveform_overviews`).
+fn natural_length_secs_from_header(decoder: &audio::AudioFileDecoder) -> f32 {
     match (decoder.frame_count(), decoder.sample_rate()) {
         (Some(frames), Some(sample_rate)) if sample_rate > 0 => {
-            ((frames as f32 / sample_rate as f32) * tempo_bpm / 60.0).max(0.01)
+            (frames as f32 / sample_rate as f32).max(0.01)
         }
         _ => 0.01,
     }
 }
 
-/// A landed overview's own real duration (buckets / rate), in beats at
-/// `tempo_bpm` -- what corrects `natural_length_beats` once folding
-/// actually measures the file, regardless of whether the header-based
-/// guess above needed correcting or not.
-fn duration_beats_from_overview(
-    overview: &waveform_overview::WaveformOverview,
-    tempo_bpm: f32,
-) -> f32 {
+/// A landed overview's own real duration in seconds (buckets / rate):
+/// what corrects `natural_length_secs` once folding actually measures
+/// the file.
+fn duration_secs_from_overview(overview: &waveform_overview::WaveformOverview) -> f32 {
     if overview.buckets_per_second <= 0.0 || overview.buckets.is_empty() {
         return 0.01;
     }
-    let duration_secs = overview.buckets.len() as f32 / overview.buckets_per_second;
-    (duration_secs * tempo_bpm / 60.0).max(0.01)
+    (overview.buckets.len() as f32 / overview.buckets_per_second).max(0.01)
 }
 
 /// A track name from a sample's file name: strips the numeric-id-and-
@@ -115,13 +107,6 @@ impl SlimphonicApp {
                 return None;
             }
         };
-        let length_beats = self
-            .sample_library
-            .iter()
-            .find(|c| c.id == sample_id)
-            .map(|c| c.natural_length_beats)
-            .unwrap_or(0.01);
-
         let start_beat = start_beat.max(0.0);
         let id = self.next_sample_instance_id;
         self.next_sample_instance_id += 1;
@@ -129,12 +114,12 @@ impl SlimphonicApp {
             track.sample_instances.push(SampleClipInstance {
                 id,
                 sample_id,
-                // Pinned from the drop: a sample's length never follows
-                // its library entry.
+                // Untrimmed, so it follows the sample's true length at
+                // any tempo until an edge is dragged.
                 placement: crate::clip_placement::Placement {
                     start_beat,
                     trim_start: 0.0,
-                    length: crate::clip_placement::PlacementLength::Pinned(length_beats),
+                    length: crate::clip_placement::PlacementLength::FollowsClip,
                 },
             });
         }
@@ -156,6 +141,7 @@ impl SlimphonicApp {
                 crate::desired_sample_for_track(
                     &track.sample_instances,
                     &self.sample_library,
+                    self.tempo_bpm,
                     self.playhead_beats,
                 )
                 .filter(|&desired| track.loaded_sample_id != Some(desired))
@@ -166,6 +152,7 @@ impl SlimphonicApp {
             self.reload_sample_track_instrument(track_idx, sample_id);
         }
         let sample_library = &self.sample_library;
+        let tempo_bpm = self.tempo_bpm;
         for track in &self.tracks {
             if !track.kind.supports_sample_clips() {
                 continue;
@@ -176,12 +163,12 @@ impl SlimphonicApp {
                     .iter()
                     .map(|inst| audio::PlacedSampleNote {
                         start_beat: inst.start_beat,
-                        length_beats: inst.length_beats(sample_library),
+                        length_beats: inst.length_beats(sample_library, tempo_bpm),
                         trim_start_beats: inst.trim_start,
                         natural_length_beats: sample_library
                             .iter()
                             .find(|c| c.id == inst.sample_id)
-                            .map(|c| c.natural_length_beats)
+                            .map(|c| c.natural_length_beats(tempo_bpm))
                             .unwrap_or(0.0),
                     })
                     .collect(),
@@ -306,8 +293,8 @@ impl SlimphonicApp {
         }
         let decoder = audio::AudioFileDecoder::open(path)
             .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
-        let natural_length_beats = natural_length_beats_from_header(&decoder, self.tempo_bpm);
-        let id = self.push_new_sample_library_entry(path, natural_length_beats);
+        let natural_length_secs = natural_length_secs_from_header(&decoder);
+        let id = self.push_new_sample_library_entry(path, natural_length_secs);
         self.waveform_overview_worker
             .request(id, path.to_path_buf());
         Ok(id)
@@ -323,7 +310,7 @@ impl SlimphonicApp {
         path: &std::path::Path,
         overview: waveform_overview::WaveformOverview,
     ) -> u64 {
-        let natural_length_beats = duration_beats_from_overview(&overview, self.tempo_bpm);
+        let natural_length_secs = duration_secs_from_overview(&overview);
         let id = match self.existing_sample_clip_id(path) {
             // A take's path is always freshly generated (`take_writer::
             // take_file_name` bakes in a timestamp and take number), so
@@ -331,10 +318,10 @@ impl SlimphonicApp {
             // second call for the same path still ends up correct rather
             // than silently discarding the fresher overview.
             Some(id) => id,
-            None => self.push_new_sample_library_entry(path, natural_length_beats),
+            None => self.push_new_sample_library_entry(path, natural_length_secs),
         };
         if let Some(entry) = self.sample_library.iter_mut().find(|c| c.id == id) {
-            entry.natural_length_beats = natural_length_beats;
+            entry.natural_length_secs = natural_length_secs;
             entry.overview = Some(overview);
         }
         self.waveform_overview_worker.cancel(id);
@@ -352,7 +339,7 @@ impl SlimphonicApp {
     fn push_new_sample_library_entry(
         &mut self,
         path: &std::path::Path,
-        natural_length_beats: f32,
+        natural_length_secs: f32,
     ) -> u64 {
         let desired = sample_display_name(path);
         let name = make_unique_name(&desired, |n| {
@@ -365,7 +352,7 @@ impl SlimphonicApp {
             id,
             name,
             path: path.to_path_buf(),
-            natural_length_beats,
+            natural_length_secs,
             overview: None,
             color_override: None,
         });
@@ -373,22 +360,20 @@ impl SlimphonicApp {
     }
 
     /// Applies every waveform-overview reply that landed this frame:
-    /// corrects the library entry's `natural_length_beats` to the real,
+    /// corrects the library entry's `natural_length_secs` to the real,
     /// measured duration (a no-op past float noise for a header that
     /// already knew it; the actual correction for one that didn't -- see
-    /// `natural_length_beats_from_header`) and stores the overview
+    /// `natural_length_secs_from_header`) and stores the overview
     /// itself. A missing entry (deleted mid-flight) is just skipped, the
     /// same shape `poll_pending_input_connects` uses. Called once per
     /// frame from `update()`.
     pub(crate) fn poll_waveform_overviews(&mut self) {
-        let tempo_bpm = self.tempo_bpm;
         for (sample_id, result) in self.waveform_overview_worker.poll() {
             match result {
                 Ok(overview) => {
                     if let Some(entry) = self.sample_library.iter_mut().find(|c| c.id == sample_id)
                     {
-                        entry.natural_length_beats =
-                            duration_beats_from_overview(&overview, tempo_bpm);
+                        entry.natural_length_secs = duration_secs_from_overview(&overview);
                         entry.overview = Some(overview);
                     }
                 }
@@ -723,6 +708,26 @@ pub(crate) mod sample_clip_instance_tests {
     }
 
     #[test]
+    fn an_untrimmed_sample_clip_keeps_its_true_length_at_any_tempo_and_a_pinned_one_its_beats() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let idx = app.add_track(InstrumentKind::Sample);
+        let path = temp_wav("sample_tempo_follow", 44100, 88200); // 2 seconds
+        app.create_sample_instance(idx, &path, 0.0);
+        let _ = std::fs::remove_file(&path);
+        let clip = app.sample_library[0].clone();
+        assert!((clip.natural_length_secs - 2.0).abs() < 0.001);
+        assert!((clip.natural_length_beats(120.0) - 4.0).abs() < 0.001);
+        assert!((clip.natural_length_beats(60.0) - 2.0).abs() < 0.001);
+
+        let inst = &mut app.tracks[idx].sample_instances[0];
+        assert!((inst.length_beats(&app.sample_library, 120.0) - 4.0).abs() < 0.001);
+        assert!((inst.length_beats(&app.sample_library, 60.0) - 2.0).abs() < 0.001);
+        inst.placement.length = crate::clip_placement::PlacementLength::Pinned(3.0);
+        assert_eq!(inst.length_beats(&app.sample_library, 120.0), 3.0);
+        assert_eq!(inst.length_beats(&app.sample_library, 60.0), 3.0);
+    }
+
+    #[test]
     pub(crate) fn dropping_a_sample_on_a_sample_track_creates_a_clip_and_keeps_the_track_name() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
@@ -745,7 +750,7 @@ pub(crate) mod sample_clip_instance_tests {
         let clip = &app.tracks[idx].sample_instances[0];
         assert_eq!(clip.start_beat, 2.0);
         // 1 second at the default 120 BPM is exactly 2 beats.
-        let length = clip.length_beats(&app.sample_library);
+        let length = clip.length_beats(&app.sample_library, app.tempo_bpm);
         assert!(
             (length - 2.0).abs() < 0.01,
             "expected ~2 beats for a 1-second sample at 120 BPM, got {length}"
@@ -914,7 +919,7 @@ pub(crate) mod sample_clip_instance_tests {
             "position on the lane must be untouched"
         );
         assert_eq!(
-            inst.length_beats(&app.sample_library),
+            inst.length_beats(&app.sample_library, app.tempo_bpm),
             1.5,
             "the user's own resize must be untouched"
         );

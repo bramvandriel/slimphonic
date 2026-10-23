@@ -39,10 +39,9 @@ impl SlimphonicApp {
                 let midi_ends = track.midi_instances.iter().map(|inst| {
                     inst.start_beat + inst.effective_length(&self.midi_library, beats_per_bar)
                 });
-                let sample_ends = track
-                    .sample_instances
-                    .iter()
-                    .map(|inst| inst.start_beat + inst.length_beats(&self.sample_library));
+                let sample_ends = track.sample_instances.iter().map(|inst| {
+                    inst.start_beat + inst.length_beats(&self.sample_library, self.tempo_bpm)
+                });
                 let automation_ends = track.automation_instances.iter().filter_map(|inst| {
                     self.automation_library
                         .iter()

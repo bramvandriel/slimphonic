@@ -602,7 +602,9 @@ impl SlimphonicApp {
                     if let Some(instance_id) = hit_test_body(
                         &track.sample_instances,
                         beat,
-                        |inst: &SampleClipInstance| inst.length_beats(&self.sample_library),
+                        |inst: &SampleClipInstance| {
+                            inst.length_beats(&self.sample_library, self.tempo_bpm)
+                        },
                     ) {
                         self.replace_sample_instance_content(idx, instance_id, &path);
                     } else {

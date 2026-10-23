@@ -276,7 +276,7 @@ pub struct SampleLibraryData {
     /// Relative path (e.g. "samples/kick.wav") into the project folder,
     /// same convention as a Sampler instrument's own `sample_path`.
     pub path: String,
-    pub natural_length_beats: f32,
+    pub natural_length_secs: f32,
 }
 
 /// Where a placed clip of any kind sits: mirrors
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn an_absent_colour_reads_as_no_pick() {
         let data: SampleLibraryData = serde_json::from_str(
-            r#"{"id": 1, "name": "Kick", "path": "samples/kick.wav", "natural_length_beats": 1.0}"#,
+            r#"{"id": 1, "name": "Kick", "path": "samples/kick.wav", "natural_length_secs": 1.0}"#,
         )
         .unwrap();
         assert_eq!(data.color, None);
@@ -812,7 +812,7 @@ mod tests {
                 name: "Kick".to_string(),
                 color: Some("#12abef".to_string()),
                 path: "samples/kick.wav".to_string(),
-                natural_length_beats: 2.0,
+                natural_length_secs: 2.0,
             }],
             automation_library: vec![AutomationLibraryData {
                 id: 1,
@@ -1009,6 +1009,7 @@ mod tests {
         assert_eq!(read_back.sample_library.len(), 1);
         assert_eq!(read_back.sample_library[0].name, "Kick");
         assert_eq!(read_back.sample_library[0].path, "samples/kick.wav");
+        assert_eq!(read_back.sample_library[0].natural_length_secs, 2.0);
         assert_eq!(read_back.tracks.len(), 2);
         assert_eq!(read_back.links.len(), 1);
         assert_eq!(read_back.links[0].cc, 74);
