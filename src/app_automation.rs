@@ -1145,7 +1145,7 @@ mod automation_persistence_tests {
                 5 + usize::from(vst3_instrument_available),
                 "every track should survive reload"
             );
-            let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Plugin(h) if h.plugin_id().contains("triwave"))).expect("Triadic Synth track should survive reload");
+            let r_synth = reloaded.tracks.iter().find(|t| t.kind == TrackKind::Instrument && matches!(&t.slot, InstrumentSlot::Plugin(h) if h.plugin_id().contains("triadic"))).expect("Triadic Synth track should survive reload");
             let r_sampler =
                 reloaded.tracks.iter().find(|t| matches!(&t.slot, InstrumentSlot::Plugin(h) if h.plugin_id().contains("sampler"))).expect("Sampler track should survive reload");
             let r_bus = reloaded

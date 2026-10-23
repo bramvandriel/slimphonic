@@ -1110,7 +1110,7 @@ mod tests {
                 .and_then(|r| PluginCategory::from_id(&r.category))
         };
         assert_eq!(
-            category("clap:com.slimphonic.triwave_synth"),
+            category("clap:com.slimphonic.triadic_synth"),
             Some(PluginCategory::Subtractive)
         );
         assert_eq!(

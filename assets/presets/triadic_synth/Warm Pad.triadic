@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "plugin_id": "com.slimphonic.triwave_synth",
+  "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Slimphonic",
   "category": "Pad",
   "comment": "A saw and a five-voice Osc 3 stack under a slow low-pass that opens as the note swells. Play chords; the mod wheel does nothing here.",

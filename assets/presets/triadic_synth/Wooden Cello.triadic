@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "plugin_id": "com.slimphonic.triwave_synth",
+  "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Slimphonic",
   "category": "Strings",
   "comment": "A saw skewed toward a pulse and a block an octave down, bowed: the attack takes 140 ms, the C1 comb at a low Resonance gives the wooden body, a dark low-pass and a Duffing generator at Freedom 5 % for the bow's grit, and a slow, narrow vibrato.",

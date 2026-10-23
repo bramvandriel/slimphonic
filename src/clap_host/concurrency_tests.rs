@@ -14,7 +14,7 @@ use std::time::Duration;
 
 const SAMPLER_ID: &str = "com.slimphonic.sampler";
 const DRUMKIT_ID: &str = "com.slimphonic.drumkit";
-const TRIADIC_SYNTH_ID: &str = "com.slimphonic.triwave_synth";
+const TRIADIC_SYNTH_ID: &str = "com.slimphonic.triadic_synth";
 
 /// A Sampler `clap.state` blob carrying raw PCM (the host's own
 /// `load_sample` format: a frame count, then interleaved stereo `f32`): a

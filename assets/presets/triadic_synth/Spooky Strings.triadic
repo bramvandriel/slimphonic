@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "plugin_id": "com.slimphonic.triwave_synth",
+  "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Bram van Driel",
   "category": "Pad",
   "comment": "A seven-voice saw stack wide apart and a skewed triangle a fifth up, the Lorenz generatorwhispering underneath",

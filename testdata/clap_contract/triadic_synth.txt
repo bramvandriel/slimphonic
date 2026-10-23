@@ -1,4 +1,4 @@
-id com.slimphonic.triwave_synth
+id com.slimphonic.triadic_synth
 name Slim Triadic Synth
 features instrument
 extensions clap.audio-ports, clap.note-ports, clap.voice-info, clap.params

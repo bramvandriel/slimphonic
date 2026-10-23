@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "plugin_id": "com.slimphonic.triwave_synth",
+  "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Slimphonic",
   "category": "SFX",
   "comment": "Pink and brown noise through a resonant band-pass that follows the key: it rises as the gust builds and falls away on release, with a slow sway.",

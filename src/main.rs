@@ -431,7 +431,7 @@ const BUNDLED_TRIADIC_SYNTH_PATH: &str = concat!(
 );
 // Unchanged from the old "TriWave" name: a display rename doesn't move a
 // stable id.
-const BUNDLED_TRIADIC_SYNTH_ID: &str = "com.slimphonic.triwave_synth";
+const BUNDLED_TRIADIC_SYNTH_ID: &str = "com.slimphonic.triadic_synth";
 /// Slim Luthier, the physical-modelling string instrument. Found by the
 /// generic plugin scan like TriadicSynth (its directory is in
 /// `clap_host::scan_roots`); the path is for loading it
@@ -1469,6 +1469,7 @@ impl SlimphonicApp {
             settings_warnings.into_status_message("Settings file"),
             web_warnings.into_status_message("Web catalogue"),
             web_catalog.quarantine_notice(),
+            presets::migrate_renamed_user_dir(),
         ]
         .into_iter()
         .flatten()

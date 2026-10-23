@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "plugin_id": "com.slimphonic.triwave_synth",
+  "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Slimphonic",
   "category": "Keys",
   "comment": "A lightly skewed triangle with a two-voice saw stack for the strings' beating, roughened by the Rössler generator at Freedom 8 % through a little FM; the hammer is a low-pass that starts two and a half octaves up and settles in 300 ms, and the note dies away without sustain.",

@@ -724,7 +724,7 @@ static VOICE_INFO_EXT: ClapPluginVoiceInfo = ClapPluginVoiceInfo {
 
 /// Still the old "TriWave" id: a saved project finds its instrument by
 /// this id, so a rename must never change it.
-const PLUGIN_ID: &CStr = c"com.slimphonic.triwave_synth";
+const PLUGIN_ID: &CStr = c"com.slimphonic.triadic_synth";
 
 static PLUGIN_INFO: PluginInfo = PluginInfo {
     id: PLUGIN_ID,

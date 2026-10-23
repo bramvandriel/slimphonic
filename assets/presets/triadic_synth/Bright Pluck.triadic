@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "plugin_id": "com.slimphonic.triwave_synth",
+  "plugin_id": "com.slimphonic.triadic_synth",
   "author": "Bram van Driel",
   "category": "Pluck",
   "comment": "A saw and a three-voice stack; FM for brightness in the attack.",

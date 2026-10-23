@@ -1,6 +1,6 @@
 //! The Triadic Synth's factory presets: each one's parameter set, by
 //! parameter name, written as a `.triadic` preset file into
-//! `assets/presets/triwave_synth/` (every parameter explicit: the plugin's
+//! `assets/presets/triadic_synth/` (every parameter explicit: the plugin's
 //! own defaults, then the preset's settings over them), and a check that
 //! every committed preset renders a short phrase at a sane level through
 //! the real `.clap`.
@@ -10,14 +10,14 @@
 //! doesn't exist yet (an existing one is "kept"), never deletes, and never
 //! touches a file that isn't in this list.
 //!
-//! `SLIMPHONIC_PRESETS_OUT=assets/presets/triwave_synth cargo test
+//! `SLIMPHONIC_PRESETS_OUT=assets/presets/triadic_synth cargo test
 //! write_triadic_factory_presets -- --ignored --nocapture`
 //!
 //! After the synth gains a parameter, the migration adds it (at the
 //! synth's default, every other value and the key order kept) to every
 //! preset file in the folder, Bram's own included:
 //!
-//! `SLIMPHONIC_PRESETS_OUT=assets/presets/triwave_synth cargo test
+//! `SLIMPHONIC_PRESETS_OUT=assets/presets/triadic_synth cargo test
 //! add_missing_params_to_triadic_presets -- --ignored --nocapture`
 //!
 //! `SLIMPHONIC_PRESETS_WAV=<dir>` also writes each preset's phrase as a
@@ -709,7 +709,7 @@ fn synth() -> (Box<dyn Instrument>, Vec<EffectControl>) {
 }
 
 fn factory_dir() -> PathBuf {
-    presets::factory_preset_dir(ID).expect("assets/presets/triwave_synth")
+    presets::factory_preset_dir(ID).expect("assets/presets/triadic_synth")
 }
 
 /// `p` as a preset file: every control at the plugin's default, then the
