@@ -637,7 +637,8 @@ fn canvas_gestures(
     let model = canvas::model_of(controls, *string, workshop);
     let l = canvas::layout(&view, &model);
     let primary = egui::PointerButton::Primary;
-    let free = ui.input(|i| i.modifiers.shift);
+    // The precision modifier frees a drag from the canvas's snapping.
+    let free = ui.input(|i| !crate::controls::current().snap(true, &i.modifiers));
     let pressed_here = ui.input(|i| i.pointer.any_pressed()) && resp.hovered();
     if ui.input(|i| i.pointer.any_pressed()) && !resp.hovered() {
         state.focused = false;

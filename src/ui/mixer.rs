@@ -11,7 +11,6 @@ use crate::{
 
 use super::tracks::track_color;
 use crate::track_layout::HeightState;
-use crate::track_selection::ClickMods;
 
 /// Where the last frame drew each track's routing endpoint, for tests.
 #[cfg(test)]
@@ -560,7 +559,7 @@ impl SlimphonicApp {
         if frame.select_master {
             self.selection = crate::Selection::Master;
         } else if let Some(idx) = frame.click_track_idx {
-            let mods = ctx.input(|i| ClickMods::from_modifiers(i.modifiers));
+            let mods = ctx.input(|i| crate::controls::current().click_mods(&i.modifiers));
             self.click_track(idx, mods);
         } else if let Some(idx) = frame.focus_track_idx {
             self.focus_track(idx);

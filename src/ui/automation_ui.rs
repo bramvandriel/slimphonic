@@ -238,8 +238,9 @@ fn draw_automation_clip_editor(
         }
     });
     ui.separator();
-    // Alt bypasses snapping for one drag, as in the piano roll.
-    let snap = (*snap_enabled && !ui.input(|i| i.modifiers.alt))
+    // The precision modifier bypasses snapping for one drag, as in the piano roll.
+    let snap = ui
+        .input(|i| crate::controls::current().snap(*snap_enabled, &i.modifiers))
         .then(|| editor_snap_grid(clip.grid_division));
 
     let total_bars = (clip.length_beats / 4.0).max(1.0) + OVERSCROLL_BARS;

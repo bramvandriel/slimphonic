@@ -495,8 +495,14 @@ fn draw_shape_editor(
         time_range: (0.0, 1.0),
         end_times: EndPointTimes::Pinned,
         max_points: Some(MAX_SHAPE_POINTS),
-        snap: (snap_enabled(ui.ctx(), salt) && !ui.input(|i| i.modifiers.alt))
-            .then(|| grid.snap_grid()),
+        // `snap_enabled` reads the context's memory, so it stays outside the
+        // `input` closure (egui's Context is one lock: a `ctx.*` call inside
+        // `ui.input` deadlocks).
+        snap: {
+            let on = snap_enabled(ui.ctx(), salt);
+            ui.input(|i| crate::controls::current().snap(on, &i.modifiers))
+                .then(|| grid.snap_grid())
+        },
         min_time_gap: MIN_POINT_GAP,
         linked_end_values: true,
         wrap_period: (offset != 0.0).then_some(1.0),

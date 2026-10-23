@@ -14,9 +14,10 @@ use crate::ui::icons;
 use crate::ui::widgets::round_step_button;
 use std::collections::HashMap;
 
-/// A selecting click on row `i`: Shift adds the range, Ctrl/Cmd toggles.
+/// A selecting click on row `i`, classified by the control scheme (the
+/// selection modifier toggles, Shift adds the range).
 fn selection_click(ui: &egui::Ui, i: usize, row: &mut RowCtx<'_>) {
-    let mods = ClickMods::from_modifiers(ui.input(|inp| inp.modifiers));
+    let mods = ui.input(|inp| crate::controls::current().click_mods(&inp.modifiers));
     row.actions.click_track_idx = Some((i, mods));
 }
 
@@ -60,7 +61,7 @@ fn modified_click(
     if !response.clicked() {
         return false;
     }
-    let mods = ClickMods::from_modifiers(ui.input(|inp| inp.modifiers));
+    let mods = ui.input(|inp| crate::controls::current().click_mods(&inp.modifiers));
     if mods == ClickMods::Plain {
         return false;
     }
@@ -463,7 +464,7 @@ pub(super) fn collapsed_row_clicks(
         )
         .on_hover_text(track.name.as_str());
     if response.clicked() {
-        let mods = ClickMods::from_modifiers(ui.input(|inp| inp.modifiers));
+        let mods = ui.input(|inp| crate::controls::current().click_mods(&inp.modifiers));
         if mods == ClickMods::Plain && row.selection.contains(track.id) {
             row.actions.expand_collapsed = Some(track.id);
         } else {
@@ -1621,8 +1622,8 @@ fn lane_drag_start(
                         grab_offset_beats,
                     }) => {
                         let mut instance_id = id;
-                        if ui.input(|inp| inp.modifiers.command) {
-                            // Ctrl+drag: leave the original and drag a
+                        if ui.input(|inp| crate::controls::current().copy_drag(&inp.modifiers)) {
+                            // The copy modifier: leave the original and drag a
                             // fresh copy whose id is predicted here
                             // (a direct field read; the loop's borrow
                             // of `self.tracks` rules out a method on the app).

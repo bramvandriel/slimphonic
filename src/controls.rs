@@ -68,6 +68,7 @@ pub(crate) enum RmbAction {
 }
 
 impl RmbAction {
+    #[allow(dead_code)] // the right-click sites (C3)
     pub(crate) fn other(self) -> RmbAction {
         match self {
             RmbAction::Delete => RmbAction::Menu,
@@ -209,8 +210,10 @@ impl Default for Controls {
     }
 }
 
+#[allow(dead_code)] // the setters and the right-click, rename and help queries arrive with C3-C5
 impl Controls {
     /// The named column; `Custom` is the Slimphonic default.
+    #[allow(dead_code)] // the dialog (C5) picks presets
     pub(crate) fn preset(preset: Preset) -> Controls {
         let (precision, copy, select, rmb, rename) = match preset {
             Preset::Slimphonic | Preset::Custom => (
@@ -534,7 +537,7 @@ pub(crate) struct ControlsSetting {
 }
 
 impl Controls {
-    pub(crate) fn to_setting(&self) -> ControlsSetting {
+    pub(crate) fn to_setting(self) -> ControlsSetting {
         ControlsSetting {
             preset: self.preset_of().id().to_string(),
             precision: self.precision.id().to_string(),
@@ -716,14 +719,6 @@ mod tests {
         assert_eq!(c.click_mods(&mods(false, true, false)), ClickMods::Toggle);
         assert_eq!(c.click_mods(&mods(true, false, false)), ClickMods::Range);
         assert_eq!(c.click_mods(&mods(true, true, false)), ClickMods::AddRange);
-        assert_eq!(
-            c.click_mods(&mods(false, false, false)),
-            ClickMods::from_modifiers(mods(false, false, false))
-        );
-        assert_eq!(
-            c.click_mods(&mods(true, true, false)),
-            ClickMods::from_modifiers(mods(true, true, false))
-        );
     }
 
     #[test]

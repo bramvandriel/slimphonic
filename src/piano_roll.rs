@@ -44,7 +44,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "Selecting notes",
         &[
             ("Click", "Select a note, clearing any other selection"),
-            ("Shift + Click", "Toggle one note into/out of the selection"),
+            ("Ctrl + Click", "Toggle one note into/out of the selection"),
             ("Drag empty space", "Box-select every note whose start falls inside"),
             ("Ctrl + A", "Select all notes"),
         ],
@@ -755,7 +755,7 @@ fn draw_loop_ruler(
         .rect_filled(ruler_rect, 0.0, ui.visuals().faint_bg_color);
     let loop_color = crate::theme::palette().loop_point;
     let start_color = loop_start_color(loop_color);
-    let effective_snap = snap_enabled && !ui.input(|i| i.modifiers.alt);
+    let effective_snap = ui.input(|i| crate::controls::current().snap(snap_enabled, &i.modifiers));
     let grid = SnapGrid::new(grid_division, meter);
     let snapped = |beat: f32| crate::span_edit::snap(beat, grid, effective_snap).max(0.0);
     let before = (*loop_start, *loop_end);
@@ -1099,7 +1099,9 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     );
     let drag_id = ui.id().with("piano_roll_drag_state");
     let select_box_id = ui.id().with("piano_roll_select_box");
-    let shift_held = ui.input(|i| i.modifiers.shift);
+    // The selection modifier (`controls`): a click toggles a note, a box
+    // toggles what it catches.
+    let toggle_held = ui.input(|i| crate::controls::current().box_adds(&i.modifiers));
 
     // The key column plays its keys. Only its on-screen part counts: the
     // scroll area clips the rest.
@@ -1235,7 +1237,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                         // Ctrl+drag: leave the originals and drag fresh
                         // copies, which become the selection.
                         let mut anchor_id = n.id;
-                        if ui.input(|i| i.modifiers.command) {
+                        if ui.input(|i| crate::controls::current().copy_drag(&i.modifiers)) {
                             let mut new_ids = Vec::with_capacity(move_ids.len());
                             for old_id in &move_ids {
                                 if let Some(mut copy) =
@@ -1301,8 +1303,10 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 ui.input(|i| i.pointer.interact_pos()),
             ) {
                 let delta = cur - press;
-                // Alt disables snapping for the drag, read every frame.
-                let effective_snap = *snap_enabled && !ui.input(|i| i.modifiers.alt);
+                // The precision modifier bypasses snapping for the drag, read
+                // every frame so it works mid-drag.
+                let effective_snap =
+                    ui.input(|i| crate::controls::current().snap(*snap_enabled, &i.modifiers));
                 match state {
                     DragState::Resize {
                         notes: resize_notes,
@@ -1455,7 +1459,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                     })
                     .map(|n| n.id)
                     .collect();
-                if shift_held {
+                if toggle_held {
                     // A caught note that was already selected toggles out.
                     for id in hit_ids {
                         if !selected_notes.remove(&id) {
@@ -1480,7 +1484,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 if let Some(idx) = hit_test(pos, notes) {
                     *default_length = notes[idx].length_beats;
                     let id = notes[idx].id;
-                    if shift_held {
+                    if toggle_held {
                         if !selected_notes.remove(&id) {
                             selected_notes.insert(id);
                         }
@@ -1809,7 +1813,8 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             let lane = automation_lanes.iter().find(|l| l.target == *target);
             let empty_instances = Vec::new();
             let instances = lane.map(|l| &l.instances).unwrap_or(&empty_instances);
-            let effective_snap = *snap_enabled && !ui.input(|i| i.modifiers.alt);
+            let effective_snap =
+                ui.input(|i| crate::controls::current().snap(*snap_enabled, &i.modifiers));
             // Points snap in clip content beats, bars from content 0.
             let lane_grid = SnapGrid::new(*grid_division, meter);
 

@@ -2418,11 +2418,10 @@ impl SlimphonicApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             super::widgets::main_pane_header(ui, "Tracks");
 
-            // Alt disables grid snapping, read every frame so it toggles
-            // live mid-drag. The window manager's own Alt+drag gesture can't
-            // be suppressed from userspace; the fix is the desktop setting
-            // (GNOME: `mouse-button-modifier`).
-            let alt_held = ui.input(|inp| inp.modifiers.alt);
+            // The precision modifier (`controls`, Shift by default) bypasses
+            // grid snapping, read every frame so it toggles live mid-drag.
+            let snap_bypass_held =
+                ui.input(|inp| !crate::controls::current().snap(true, &inp.modifiers));
             // Main window only: a piano roll or automation editor window
             // gets its own key events (`grid_snap_controls`).
             super::timeline::apply_snap_shortcut(ctx, &mut self.snap_enabled);
@@ -2443,7 +2442,7 @@ impl SlimphonicApp {
             if duplicate_pressed && !ctx.wants_keyboard_input() && self.dragging.is_none() {
                 self.duplicate_selected_clip();
             }
-            let effective_snap = self.snap_enabled && !alt_held;
+            let effective_snap = self.snap_enabled && !snap_bypass_held;
             let snap_grid = self.snap_grid();
 
             // Ctrl+scroll zooms around the cursor, middle-drag pans; both

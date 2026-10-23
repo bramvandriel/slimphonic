@@ -78,7 +78,8 @@ pub(crate) fn row_visuals<T: HierarchyNode>(
         .collect()
 }
 
-/// How a selecting click was modified.
+/// How a selecting click was modified (`controls::Controls::click_mods`
+/// classifies it from the scheme's selection modifier).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ClickMods {
     /// Selects just the clicked track.
@@ -89,17 +90,6 @@ pub(crate) enum ClickMods {
     Range,
     /// Ctrl/Cmd+Shift: adds that range to the selection.
     AddRange,
-}
-
-impl ClickMods {
-    pub(crate) fn from_modifiers(modifiers: eframe::egui::Modifiers) -> Self {
-        match (modifiers.command, modifiers.shift) {
-            (false, false) => ClickMods::Plain,
-            (true, false) => ClickMods::Toggle,
-            (false, true) => ClickMods::Range,
-            (true, true) => ClickMods::AddRange,
-        }
-    }
 }
 
 impl Selection {
