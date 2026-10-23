@@ -860,6 +860,11 @@ mod drumkit_hosting_tests {
             "a pad renamed to a number keeps just that number"
         );
 
+        // Clear drops the loaded pad (and the renamed one) from the list.
+        assert!(main.clear_drum_pad(2));
+        assert!(main.clear_drum_pad(5));
+        assert!(main.note_names().is_empty());
+
         std::fs::remove_file(&wav).ok();
     }
 

@@ -2172,7 +2172,7 @@ fn draw_panel(
                 controls,
                 host: preset_host,
             };
-            preset_bar(ui, &target, salt);
+            preset_bar(ui, &target, salt, None);
             top_strip(ui, controls, readout, workshop);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -3283,7 +3283,7 @@ mod tests {
                 controls: &controls,
                 host: None,
             };
-            preset_bar(ui, &target, 0)
+            preset_bar(ui, &target, 0, None)
         });
         println!("preset bar: {:?}", bar.size());
         assert_eq!(

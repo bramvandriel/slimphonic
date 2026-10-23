@@ -193,6 +193,9 @@ struct SaveDraft {
 /// its state loads its Init state instead, which also resets what its
 /// params can't express.
 fn reset_to_init(ui: &egui::Ui, target: &PresetTarget<'_>, last_id: egui::Id) {
+    // The panel's own state (a browse dialog's status line) can't be reached
+    // from here: it takes this flag (`take_init_done`) on its next draw.
+    ui.memory_mut(|m| m.data.insert_temp(init_done_id(last_id), true));
     // Init is no preset: the name goes, with the undo step that restores it.
     replace_bar(ui, target, last_id, None);
     if presets::preset_carries_state(target.plugin_id) {
@@ -210,11 +213,30 @@ fn reset_to_init(ui: &egui::Ui, target: &PresetTarget<'_>, last_id: egui::Id) {
     }
 }
 
+fn init_done_id(last_id: egui::Id) -> egui::Id {
+    last_id.with("init_done")
+}
+
+/// Whether Init ran since the last call, for the bar `salt`: a panel clears
+/// what Init should leave blank (the Drum Kit's browse status lines).
+pub(crate) fn take_init_done(ui: &egui::Ui, salt: usize) -> bool {
+    let id = init_done_id(egui::Id::new((salt, "preset_last")));
+    ui.memory_mut(|m| m.data.remove_temp::<bool>(id))
+        .unwrap_or(false)
+}
+
 /// The Init/Load/Save bar itself. Returns the row's own rect so the
 /// panel can add its height back into its total measured size (it's
 /// drawn outside the `ScrollArea` whose own `content_size` that
 /// measurement otherwise relies on).
-pub(crate) fn preset_bar(ui: &mut egui::Ui, target: &PresetTarget<'_>, salt: usize) -> egui::Rect {
+///
+/// `extra` draws a panel's own button right after Save, a gap away.
+pub(crate) fn preset_bar(
+    ui: &mut egui::Ui,
+    target: &PresetTarget<'_>,
+    salt: usize,
+    extra: Option<&mut dyn FnMut(&mut egui::Ui)>,
+) -> egui::Rect {
     let plugin_id = target.plugin_id;
     // A plain `ui.memory().data` boolean, not `egui::Memory`'s own
     // single-slot `open_popup`/`is_popup_open`/`close_popup` -- see
@@ -295,6 +317,10 @@ pub(crate) fn preset_bar(ui: &mut egui::Ui, target: &PresetTarget<'_>, salt: usi
             });
         }
         draw_save_popup(ui, &save_resp, target, save_open_id, draft_id, last_id);
+        if let Some(extra) = extra {
+            ui.add_space(16.0);
+            extra(ui);
+        }
         // The loaded (or last saved) preset's name.
         let name = ui
             .memory(|m| m.data.get_temp::<LastPreset>(last_id))
@@ -1476,7 +1502,7 @@ mod tests {
         let mut action = Some(action);
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                preset_bar(ui, &target, BAR_SALT);
+                preset_bar(ui, &target, BAR_SALT, None);
                 if let Some(action) = action.take() {
                     action(ui, &target, egui::Id::new((BAR_SALT, "preset_last")));
                 }

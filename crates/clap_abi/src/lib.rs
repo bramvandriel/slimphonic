@@ -672,6 +672,10 @@ pub struct ClapPluginDrumkitPad {
     /// was empty in the state, or was loaded or cleared since. Main thread
     /// only.
     pub get_unloaded_path: unsafe extern "C" fn(*const ClapPlugin, u32, *mut u8, u32) -> u32,
+    /// Returns pad `pad_index` to its fresh state: no sample, no name
+    /// override (so `clap.note-name` drops it). `false` for a bad index.
+    /// Main thread only.
+    pub clear_pad: unsafe extern "C" fn(*const ClapPlugin, u32) -> bool,
 }
 
 // com.slimphonic.state-paths: a custom host extension (LV2's

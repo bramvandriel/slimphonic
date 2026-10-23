@@ -61,7 +61,7 @@ const ENVELOPE_SLOTS_PER_PAD: usize = 8;
 const TRANSIENTS_PARAM_ID: usize = ENVELOPE_BASE_ID + PAD_COUNT * ENVELOPE_SLOTS_PER_PAD;
 const PARAM_COUNT: usize = TRANSIENTS_PARAM_ID + 1;
 /// The Mode's values, in order (the plugin's `PadMode`).
-const MODE_NAMES: [&str; 3] = ["Run", "Gate", "Envelope"];
+const MODE_NAMES: [&str; 3] = ["Run", "Gate", "Env"];
 /// The Mode value that plays the pad's own envelope.
 const MODE_ENVELOPE: usize = 2;
 
@@ -130,6 +130,13 @@ fn choke_group_of(handle: &Arc<InstrumentHandle>, pad: usize) -> u8 {
 fn load_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize, path: &str) -> bool {
     track
         .with_clap_main_thread(|main| main.load_drum_pad(pad as u32, path))
+        .unwrap_or(false)
+}
+
+/// Empties `pad`: no sample, no name (the plugin's `clear_pad`).
+fn clear_pad(track: &Arc<crate::audio::TrackHandle>, pad: usize) -> bool {
+    track
+        .with_clap_main_thread(|main| main.clear_drum_pad(pad as u32))
         .unwrap_or(false)
 }
 
@@ -492,11 +499,29 @@ pub(crate) fn draw_panel(
         controls: &handle.controls,
         host: preset_host,
     };
-    super::preset_ui::preset_bar(ui, &target, Arc::as_ptr(handle) as usize);
+    let salt = Arc::as_ptr(handle) as usize;
+    let kit_dialog = browse_dialog(handle, "drumkit_kit_browser");
+    let sample_dialog = browse_dialog(handle, "drumkit_sample_browser");
+    // Init leaves no stale "Imported..." / "Loaded..." line behind.
+    if super::preset_ui::take_init_done(ui, salt) {
+        kit_dialog.clear_status(ui);
+        sample_dialog.clear_status(ui);
+    }
+    let mut kit_button = |ui: &mut egui::Ui| {
+        if plain_pill_button(ui, "Browse for more kits", 0.0).clicked() {
+            kit_dialog.toggle(ui);
+        }
+    };
+    super::preset_ui::preset_bar(ui, &target, salt, Some(&mut kit_button));
     ui.add_space(4.0);
+    draw_kit_browser_dialog(ui, track, &kit_dialog);
+    draw_sample_browser_dialog(ui, track, &sample_dialog, selected_pad);
     ui.horizontal(|ui| {
-        draw_kit_browser_button(ui, track);
-        draw_sample_browser_button(ui, track, selected_pad);
+        for dialog in [&kit_dialog, &sample_dialog] {
+            if let Some(status) = dialog.status(ui) {
+                ui.weak(status);
+            }
+        }
     });
     ui.add_space(4.0);
 
@@ -540,9 +565,10 @@ pub(crate) fn draw_panel(
         egui::Grid::new(("drumkit_grid", Arc::as_ptr(handle) as usize))
             .spacing([PAD_SPACING, PAD_SPACING])
             .show(ui, |ui| {
+                // Pad 1 is bottom-left, like an MPC.
                 for row in 0..4 {
                     for col in 0..4 {
-                        let pad = row * 4 + col;
+                        let pad = (3 - row) * 4 + col;
                         if draw_pad(ui, handle, track, pad, &drag, &names, selected_pad == pad) {
                             selected_pad = pad;
                         }
@@ -550,7 +576,7 @@ pub(crate) fn draw_panel(
                     ui.end_row();
                 }
             });
-        draw_pad_settings_pane(ui, handle, selected_pad);
+        draw_pad_settings_pane(ui, handle, track, selected_pad);
         draw_output_pane(ui, handle);
     });
     ui.memory_mut(|m| m.data.insert_temp(selected_id, selected_pad));
@@ -630,13 +656,18 @@ fn next_choke_group_selectable(handle: &Arc<InstrumentHandle>, pad: usize, used:
 /// The middle pane: the selected pad's Volume/Pan/Tune (one row of
 /// knobs), Choke Group, then its Mode as three pills (Run, Gate,
 /// Envelope) with the envelope's knobs below them in Envelope.
-fn draw_pad_settings_pane(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize) {
+fn draw_pad_settings_pane(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    pad: usize,
+) {
     titled_pane(
         ui,
         &pad_settings_title(pad),
         SIDE_PANE_HEIGHT,
         Some(OPTIONS_PANE_WIDTH),
-        |ui| pad_settings_contents(ui, handle, pad),
+        |ui| pad_settings_contents(ui, handle, track, pad),
     );
 }
 
@@ -645,7 +676,13 @@ fn pad_settings_title(pad: usize) -> String {
 }
 
 /// Split out so the height probe measures this exact content.
-fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad: usize) {
+fn pad_settings_contents(
+    ui: &mut egui::Ui,
+    handle: &Arc<InstrumentHandle>,
+    track: &Arc<crate::audio::TrackHandle>,
+    pad: usize,
+) {
+    let sample_dialog = browse_dialog(handle, "drumkit_sample_browser");
     draw_pad_mix_knobs(ui, handle, pad);
     ui.separator();
 
@@ -718,23 +755,46 @@ fn pad_settings_contents(ui: &mut egui::Ui, handle: &Arc<InstrumentHandle>, pad:
     ui.separator();
 
     // A build of the kit from before pads had a Mode has none to show.
-    if handle.controls.len() < PARAM_COUNT {
-        return;
-    }
-    draw_mode_pills(ui, &handle.controls[MODE_BASE_ID + pad]);
-    // The knobs only mean something in Envelope; they are drawn last, so
-    // nothing below them moves when they come and go.
-    if pad_mode(handle, pad) == MODE_ENVELOPE {
+    if handle.controls.len() >= PARAM_COUNT {
+        draw_mode_pills(ui, &handle.controls[MODE_BASE_ID + pad]);
+        // The knobs only mean something in Envelope. Out of it they are laid
+        // out invisibly, so the buttons below never move with the mode.
         let salt = egui::Id::new(("drumkit_pad_envelope", Arc::as_ptr(handle) as usize, pad));
-        draw_adsr_knob_cluster(
-            ui,
-            handle,
-            &envelope_indices(pad),
-            salt.value() as usize,
-            AdsrLabels::Short,
-            1.0,
-        );
+        let envelope = pad_mode(handle, pad) == MODE_ENVELOPE;
+        ui.scope(|ui| {
+            if !envelope {
+                ui.set_invisible();
+            }
+            draw_adsr_knob_cluster(
+                ui,
+                handle,
+                &envelope_indices(pad),
+                salt.value() as usize,
+                AdsrLabels::Short,
+                1.0,
+            );
+        });
     }
+    ui.separator();
+    ui.horizontal(|ui| {
+        if plain_pill_button(ui, "Browse", 0.0)
+            .on_hover_text(format!("Load a sample onto pad {}", pad + 1))
+            .clicked()
+        {
+            sample_dialog.toggle(ui);
+        }
+        if plain_pill_button(ui, "Clear", 0.0)
+            .on_hover_text(format!("Empty pad {}: no sample, no name", pad + 1))
+            .clicked()
+        {
+            let status = if clear_pad(track, pad) {
+                format!("Cleared pad {}.", pad + 1)
+            } else {
+                format!("Could not clear pad {}.", pad + 1)
+            };
+            sample_dialog.set_status(ui, status);
+        }
+    });
 }
 
 /// What each Mode pill says on hover, in `MODE_NAMES` order.
@@ -863,18 +923,19 @@ pub(crate) fn plain_pill_button(ui: &mut egui::Ui, text: &str, min_width: f32) -
     button_pill(ui, text, false, width)
 }
 
-/// The "Browse for a Drum Kit…" button and its folder browser dialog
-/// (`BrowseDialog`): clicking an `.sfz` or `.idf` imports its kit.
-fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHandle>) {
-    let dialog = BrowseDialog::new(ui, "drumkit_kit_browser");
-    ui.horizontal(|ui| {
-        if plain_pill_button(ui, "Browse for drum kit", 140.0).clicked() {
-            dialog.toggle(ui);
-        }
-        if let Some(status) = dialog.status(ui) {
-            ui.weak(status);
-        }
-    });
+/// A browse dialog's state, found from the kit rather than from a `Ui`:
+/// the panel, the preset bar's button and Pad Settings all reach it.
+fn browse_dialog(handle: &Arc<InstrumentHandle>, key: &str) -> BrowseDialog {
+    BrowseDialog::at(egui::Id::new((key, Arc::as_ptr(handle) as usize)))
+}
+
+/// The drum kit folder browser dialog (`BrowseDialog`), opened by "Browse
+/// for more kits": clicking an `.sfz` or `.idf` imports its kit.
+fn draw_kit_browser_dialog(
+    ui: &mut egui::Ui,
+    track: &Arc<crate::audio::TrackHandle>,
+    dialog: &BrowseDialog,
+) {
     // Salted with `track`'s pointer: two editors can each have this open.
     let viewport_id =
         egui::ViewportId::from_hash_of(("drumkit_kit_browser", Arc::as_ptr(track) as usize));
@@ -904,40 +965,15 @@ fn draw_kit_browser_button(ui: &mut egui::Ui, track: &Arc<crate::audio::TrackHan
     }
 }
 
-/// The sample browser button's label: it names the pad it loads onto by
-/// number, as the Pad Settings title does (a pad's name can be long and
-/// changes with its sample; the number never does).
-fn browse_sample_label(pad: usize) -> String {
-    format!("Browse for sample {}", pad + 1)
-}
-
-/// The "Browse for sample N" button, next to "Browse for a Drum Kit…":
-/// a file picker (`file_browser::draw_sample_picker`) that loads onto the
-/// selected pad, N; with drag and drop onto a pad, the way to load one.
-fn draw_sample_browser_button(
+/// The sample browser dialog, opened by Pad Settings' "Browse": a file
+/// picker (`file_browser::draw_sample_picker`) that loads onto the selected
+/// pad; with drag and drop onto a pad, the way to load one.
+fn draw_sample_browser_dialog(
     ui: &mut egui::Ui,
     track: &Arc<crate::audio::TrackHandle>,
+    dialog: &BrowseDialog,
     selected_pad: usize,
 ) {
-    let dialog = BrowseDialog::new(ui, "drumkit_sample_browser");
-    // As wide as the widest label (two digits; the face's digits share one
-    // width), so selecting another pad never moves what follows.
-    let widest = ui
-        .painter()
-        .layout_no_wrap(
-            browse_sample_label(PAD_COUNT - 1),
-            egui::TextStyle::Button.resolve(ui.style()),
-            egui::Color32::WHITE,
-        )
-        .size()
-        .x;
-    let min_width = widest + 2.0 * ui.spacing().button_padding.x;
-    if plain_pill_button(ui, &browse_sample_label(selected_pad), min_width).clicked() {
-        dialog.toggle(ui);
-    }
-    if let Some(status) = dialog.status(ui) {
-        ui.weak(status);
-    }
     // Salted with `track`'s pointer: two editors can each have this open.
     let viewport_id =
         egui::ViewportId::from_hash_of(("drumkit_sample_browser", Arc::as_ptr(track) as usize));
@@ -1415,7 +1451,7 @@ mod layout_tests {
                     0.0,
                     Some(OPTIONS_PANE_WIDTH),
                     |ui| {
-                        pad_settings_contents(ui, &handle, 0);
+                        pad_settings_contents(ui, &handle, &crate::audio::TrackHandle::new(1), 0);
                         ui.min_rect()
                     },
                 );
@@ -1687,7 +1723,9 @@ mod next_choke_group_selectable_tests {
             }
             let handle = handle_with_choke_groups(&groups);
             let ctx = crate::fonts::context();
-            let mut draw = |ui: &mut egui::Ui| pad_settings_contents(ui, &handle, 2);
+            let mut draw = |ui: &mut egui::Ui| {
+                pad_settings_contents(ui, &handle, &crate::audio::TrackHandle::new(1), 2)
+            };
             let out = accent_frame(&ctx, Vec::new(), &mut draw);
             let letter = name_color::choke_group_letter(4).to_string();
             let square = find_text(&out.shapes, &letter).expect("the next group's square");
@@ -1968,7 +2006,7 @@ mod pad_settings_tests {
         let handle = probe_handle();
         let texts = texts_with_pad_selected(&handle, 9);
         // Pane headings paint in capitals.
-        for want in ["Browse for sample 10", "PAD 10 SETTINGS", "volume"]
+        for want in ["Browse", "Clear", "PAD 10 SETTINGS", "volume"]
             .into_iter()
             .chain(MODE_NAMES)
         {
@@ -1990,7 +2028,6 @@ mod pad_settings_tests {
         for want in ["atk", "rel"] {
             assert!(texts.iter().any(|t| t == want), "{want:?} in {texts:?}");
         }
-        assert_eq!(browse_sample_label(0), "Browse for sample 1");
     }
 
     /// Pad Settings for `pad` drawn over a frame per entry of `frames`,
@@ -2014,7 +2051,7 @@ mod pad_settings_tests {
             };
             let out = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    pad_settings_contents(ui, handle, pad);
+                    pad_settings_contents(ui, handle, &crate::audio::TrackHandle::new(1), pad);
                 });
             });
             fn find(shape: &egui::Shape, text: &str) -> Option<egui::Rect> {
@@ -2062,7 +2099,7 @@ mod pad_settings_tests {
         let handle = probe_handle();
         let mode_of = |pad: usize| handle.controls[MODE_BASE_ID + pad].value.get();
         let (pills, hold, _) = pad_settings_frames(&handle, 9, []);
-        assert!(hold.is_none(), "no knobs in Run");
+        assert!(hold.is_none_or(|h| !h.enabled), "no live knobs in Run");
         for (index, pill) in pills.iter().enumerate().rev() {
             let (_, hold, _) = pad_settings_frames(&handle, 9, click_at(pill.center()));
             assert_eq!(mode_of(9), index as f32, "{}", MODE_NAMES[index]);
@@ -2073,14 +2110,17 @@ mod pad_settings_tests {
                 "no other pad's"
             );
             assert_eq!(
-                hold.is_some(),
+                hold.is_some_and(|h| h.enabled),
                 index == MODE_ENVELOPE,
                 "{}",
                 MODE_NAMES[index]
             );
         }
         let (_, hold, _) = pad_settings_frames(&handle, 2, []);
-        assert!(hold.is_none(), "pad 3's knobs aren't shown");
+        assert!(
+            hold.is_none_or(|h| !h.enabled),
+            "pad 3's knobs aren't shown"
+        );
     }
 
     /// In Envelope the knobs are live: a wheel over Hold moves it and a
@@ -2180,8 +2220,7 @@ mod pad_grid_tests {
     use crate::live_events::LiveEvent;
 
     /// The panel's pad tiles, in pad order: every painted rect a pad's
-    /// size, deduplicated (a pad's fill and outline share one), sorted by
-    /// row then column.
+    /// size, deduplicated (a pad's fill and outline share one), in pad order.
     fn pad_rects(out: &egui::FullOutput) -> Vec<egui::Rect> {
         fn walk(shape: &egui::Shape, found: &mut Vec<egui::Rect>) {
             match shape {
@@ -2199,7 +2238,13 @@ mod pad_grid_tests {
         let mut found = Vec::new();
         out.shapes.iter().for_each(|c| walk(&c.shape, &mut found));
         found.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
-        found
+        // Pad 1 is bottom-left: reorder the visual rows into pad order.
+        if found.len() != PAD_COUNT {
+            return found;
+        }
+        (0..PAD_COUNT)
+            .map(|pad| found[(3 - pad / 4) * 4 + pad % 4])
+            .collect()
     }
 
     /// One frame of the whole panel with `raw`, and the panel `Ui`'s id
@@ -2341,5 +2386,144 @@ mod pad_grid_tests {
         };
         panel_frame(&ctx, &handle, &track, raw, None);
         assert_eq!(selected_pad(&ctx, panel), Some(3), "an OS drop: pad 4");
+    }
+}
+
+#[cfg(test)]
+mod wilco_w15_tests {
+    use super::*;
+    use crate::ui::panel_probe::{accent_frame, find_text, hover_and_click};
+
+    fn texts_at(out: &egui::FullOutput, text: &str) -> Vec<egui::Rect> {
+        let mut found = Vec::new();
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Text(t) = shape {
+                    if t.galley.text() == text {
+                        found.push(egui::Rect::from_min_size(t.pos, t.galley.size()));
+                    }
+                }
+            });
+        }
+        found
+    }
+
+    /// Pad 1 is the bottom-left tile and pad 13 the top-left; the labels
+    /// (a plain number on an empty pad) sit in those tiles.
+    #[test]
+    fn pad_one_is_bottom_left_and_pad_thirteen_top_left() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let mut draw = |ui: &mut egui::Ui| {
+            draw_panel(ui, &handle, &track, None, None);
+        };
+        let ctx = crate::fonts::context();
+        let out = accent_frame(&ctx, Vec::new(), &mut draw);
+        let mut tiles = Vec::new();
+        for s in &out.shapes {
+            crate::ui::panel_probe::walk(&s.shape, &mut |shape| {
+                if let egui::Shape::Rect(r) = shape {
+                    if (r.rect.width() - PAD_SIZE).abs() < 0.01
+                        && (r.rect.height() - PAD_SIZE).abs() < 0.01
+                        && !tiles.contains(&r.rect)
+                    {
+                        tiles.push(r.rect);
+                    }
+                }
+            });
+        }
+        tiles.sort_by(|a, b| (a.min.y, a.min.x).partial_cmp(&(b.min.y, b.min.x)).unwrap());
+        assert_eq!(tiles.len(), PAD_COUNT);
+        let top_left = tiles[0];
+        let bottom_left = tiles[PAD_COUNT - 4];
+        assert!(texts_at(&out, "13")
+            .iter()
+            .any(|r| top_left.contains_rect(*r)));
+        assert!(texts_at(&out, "1")
+            .iter()
+            .any(|r| bottom_left.contains_rect(*r)));
+    }
+
+    /// "Browse for more kits" sits on the preset bar's row, right of Save.
+    #[test]
+    fn browse_for_more_kits_sits_right_of_save() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let ctx = crate::fonts::context();
+        let mut draw = |ui: &mut egui::Ui| {
+            draw_panel(ui, &handle, &track, None, None);
+        };
+        let out = accent_frame(&ctx, Vec::new(), &mut draw);
+        let save = find_text(&out.shapes, "Save").expect("Save");
+        let kits = find_text(&out.shapes, "Browse for more kits").expect("the kit button");
+        assert!(kits.min.x >= save.max.x + 16.0, "{save:?} {kits:?}");
+        assert!(
+            (kits.center().y - save.center().y).abs() < 4.0,
+            "{save:?} {kits:?}"
+        );
+    }
+
+    /// Init wipes the browse status lines a kit import left.
+    #[test]
+    fn init_clears_the_browse_status() {
+        let handle = probe_handle();
+        let track = crate::audio::TrackHandle::new(1);
+        let ctx = crate::fonts::context();
+        let mut first = true;
+        let mut draw = |ui: &mut egui::Ui| {
+            if std::mem::take(&mut first) {
+                browse_dialog(&handle, "drumkit_kit_browser")
+                    .set_status(ui, "Imported 3 pads.".to_string());
+            }
+            draw_panel(ui, &handle, &track, None, None);
+        };
+        let out = accent_frame(&ctx, Vec::new(), &mut draw);
+        assert!(find_text(&out.shapes, "Imported 3 pads.").is_some());
+        let init = find_text(&out.shapes, "Init").expect("Init");
+        hover_and_click(&ctx, init.center(), &mut draw);
+        let out = accent_frame(&ctx, Vec::new(), &mut draw);
+        assert!(find_text(&out.shapes, "Imported 3 pads.").is_none());
+    }
+
+    /// Clear empties the pad in the real plugin: no sample, no name in the
+    /// note-name list; Browse stays put when the Mode changes.
+    #[test]
+    fn clear_empties_the_pad_and_browse_does_not_move_with_the_mode() {
+        let mut app = crate::SlimphonicApp::new(crate::fonts::context(), None, None);
+        let idx = app.add_track_with_clap_plugin(
+            std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/plugins/slimphonic_drumkit/drumkit.clap"
+            )),
+            crate::BUNDLED_DRUMKIT_ID,
+            "Kit",
+        );
+        let crate::InstrumentSlot::Plugin(handle) = &app.tracks[idx].slot else {
+            panic!("expected a Clap slot");
+        };
+        let handle = handle.clone();
+        let track = app.tracks[idx].track.clone();
+        let wav = std::env::temp_dir().join(format!("slimphonic_w15_{}.wav", std::process::id()));
+        let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        wav_writer::write_wav_f32(&wav, 1, 48_000, &tone).unwrap();
+        assert!(load_pad(&track, 0, &wav.display().to_string()));
+        assert!(set_pad_name(&track, 0, "Boom"));
+        assert!(pad_name(0, &track.note_names_cached()).is_some());
+
+        let ctx = crate::fonts::context();
+        let mut draw = |ui: &mut egui::Ui| pad_settings_contents(ui, &handle, &track, 0);
+        let run = accent_frame(&ctx, Vec::new(), &mut draw);
+        let browse_run = find_text(&run.shapes, "Browse").expect("Browse");
+        handle.controls[MODE_BASE_ID]
+            .value
+            .set(MODE_ENVELOPE as f32);
+        let env = accent_frame(&ctx, Vec::new(), &mut draw);
+        assert_eq!(find_text(&env.shapes, "Browse"), Some(browse_run));
+        handle.controls[MODE_BASE_ID].value.set(0.0);
+
+        let clear = find_text(&run.shapes, "Clear").expect("Clear");
+        hover_and_click(&ctx, clear.center(), &mut draw);
+        assert_eq!(pad_name(0, &track.note_names_cached()), None);
+        std::fs::remove_file(&wav).ok();
     }
 }

@@ -333,6 +333,16 @@ impl BrowseDialog {
         }
     }
 
+    /// A dialog whose state lives under `id`, for a panel that reaches it
+    /// from more than one `Ui`.
+    pub(crate) fn at(id: egui::Id) -> Self {
+        Self { id }
+    }
+
+    pub(crate) fn clear_status(&self, ui: &egui::Ui) {
+        ui.memory_mut(|m| m.data.remove_temp::<String>(self.id.with("status")));
+    }
+
     pub(crate) fn is_open(&self, ui: &egui::Ui) -> bool {
         ui.memory(|m| m.data.get_temp::<bool>(self.id.with("open")))
             .unwrap_or(false)

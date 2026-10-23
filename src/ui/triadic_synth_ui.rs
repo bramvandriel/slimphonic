@@ -186,7 +186,7 @@ pub(crate) fn draw_triadic_synth_panel(
         controls: c,
         host: preset_host,
     };
-    let bar_rect = preset_bar(ui, &target, salt);
+    let bar_rect = preset_bar(ui, &target, salt, None);
     ui.add_space(ROW_GAP);
 
     let PanelLayout {

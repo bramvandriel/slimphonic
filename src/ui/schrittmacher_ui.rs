@@ -179,7 +179,7 @@ fn top_bars(
             controls: &[],
             host: Some(&host),
         };
-        preset_bar(ui, &target, clip.id as usize);
+        preset_bar(ui, &target, clip.id as usize, None);
     });
     #[cfg(test)]
     test_geometry::note(ui.ctx(), "bar1".to_string(), bar.response.rect);

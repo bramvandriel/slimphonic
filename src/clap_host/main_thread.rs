@@ -694,6 +694,20 @@ impl ClapMainThread {
         loaded
     }
 
+    /// Empties a pad: no sample, no name (the drum-pad extension; `false`
+    /// for other plugins).
+    pub fn clear_drum_pad(&mut self, pad_index: u32) -> bool {
+        let Some(ext) = self.core.drumkit_pad_ext else {
+            return false;
+        };
+        self.note_names = None;
+        let cleared = unsafe { ((*ext).clear_pad)(self.core.plugin_ptr, pad_index) };
+        if cleared {
+            self.core.host_changed_state();
+        }
+        cleared
+    }
+
     /// The pads whose sample the last `load_state` couldn't load (a
     /// missing or undecodable file), with the path the state named, via
     /// the drum-pad extension; empty for other plugins.

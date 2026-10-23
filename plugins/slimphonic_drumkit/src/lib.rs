@@ -1312,10 +1312,24 @@ unsafe extern "C" fn drumkit_pad_get_unloaded_path(
     })
 }
 
+unsafe extern "C" fn drumkit_pad_clear(plugin: *const ClapPlugin, pad_index: u32) -> bool {
+    clap_abi::ffi_guard(false, || {
+        if pad_index as usize >= PAD_COUNT {
+            return false;
+        }
+        Plugin::shared_of(plugin).clear_pad(pad_index as usize);
+        note_names_changed(plugin);
+        // A sleeping kit takes the emptied pad from its mailbox at once.
+        Plugin::request_process(plugin);
+        true
+    })
+}
+
 static DRUMKIT_PAD_EXT: ClapPluginDrumkitPad = ClapPluginDrumkitPad {
     load_pad: drumkit_pad_load,
     set_pad_name: drumkit_pad_set_name,
     get_unloaded_path: drumkit_pad_get_unloaded_path,
+    clear_pad: drumkit_pad_clear,
 };
 
 // clap.params
@@ -1826,6 +1840,10 @@ mod handoff_tests {
                 .map(|(_, name)| name)
         }
 
+        fn clear_pad(&self, pad: u32) -> bool {
+            unsafe { drumkit_pad_clear(self.ptr, pad) }
+        }
+
         fn set_pad_name(&self, pad: u32, name: &str) -> bool {
             unsafe { drumkit_pad_set_name(self.ptr, pad, name.as_ptr(), name.len() as u32) }
         }
@@ -1973,6 +1991,25 @@ mod handoff_tests {
         );
         assert!(plugin.set_pad_name(1, ""));
         assert_eq!(plugin.note_name(1), None, "no sample, no name: hidden");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Clearing a pad drops its sample and its name from the kit and from
+    /// `clap.note-name`, and refuses a bad index.
+    #[test]
+    fn clearing_a_pad_removes_its_sample_and_name() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("clear");
+        let kick = dir.join("kick.wav");
+        write_wav(&kick, 2_000, 12_000);
+        let kick = kick.to_str().unwrap().to_string();
+        let plugin = Plugin::new();
+        assert!(plugin.load_pad(3, &kick));
+        assert!(plugin.set_pad_name(3, "Boom"));
+        assert!(plugin.clear_pad(3));
+        assert_eq!(plugin.note_name(3), None);
+        assert!(plugin.note_names().is_empty());
+        assert!(!plugin.clear_pad(PAD_COUNT as u32));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
