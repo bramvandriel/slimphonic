@@ -96,8 +96,9 @@ Preset management"). The design, from its record (plan A and later):
   damping's loss at the fundamental made up so T60 is exact (measured
   within 0.4 %, -6 % where the ceiling bites). Filter Mix (new, 0-100 %,
   100) is dry to filtered for every type; LP/HP/BP at 100 are bit for bit
-  what they were. A comb ignores the filter's Fade knobs (Wilco
-  feedback Q23; the panel greys them in Comb modes): its wet share is Filter
+  what they were. The filter's Fade knobs sweep a comb's tuning
+  (its base frequency, by the same octave offset as an SVF's cutoff;
+  `CutoffFade::next_ratio`; Wilco feedback Q23): its wet share is Filter
   Mix with a fixed 5 ms linear onset from the note start
   (`dsp::COMB_ONSET_SECS`, `Voice::comb_onset`; the first sample is dry).
   After the comb, the LP as in LP mode (Cutoff,

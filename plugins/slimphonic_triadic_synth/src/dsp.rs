@@ -231,6 +231,19 @@ impl CutoffFade {
         hz
     }
 
+    /// The fade's offset as a frequency ratio (2^octaves, 1 when landed on
+    /// the cutoff), then advances by `dt`. A comb applies it to its tuning
+    /// the way an SVF applies [`Self::next_hz`] to its cutoff.
+    pub fn next_ratio(&mut self, s: &FadeSettings, dt: f32) -> f64 {
+        let oct = self.offset_oct(s);
+        self.elapsed += dt;
+        if oct == 0.0 {
+            1.0
+        } else {
+            oct.exp2()
+        }
+    }
+
     /// While `s` holds and the fade only advances, the Hz every
     /// [`Self::next_hz`] returns, if the fade has landed: progress only
     /// grows, so it stays at 1 and the offset is its target each time. A

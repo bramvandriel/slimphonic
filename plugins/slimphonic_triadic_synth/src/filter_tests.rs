@@ -200,33 +200,56 @@ fn filter_mix_runs_from_dry_to_filtered() {
     }
 }
 
-/// The comb ignores the Fade knobs: its wet share follows Filter Mix.
+/// The Fade knobs sweep a comb's base frequency like an SVF's cutoff: a
+/// positive Fade In starts that many semitones above the note's pitch (12
+/// is an octave up at a 1 kHz cutoff) and glides down to it over the Fade
+/// In time; at 0 semitones the comb sits at the note's pitch throughout.
 #[test]
-fn the_fades_do_not_change_a_comb() {
-    let base = comb(FILTER_C1, 75.0);
-    let faded = [
-        &base[..],
-        &[
-            Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, -48.0),
-            Ev::Param(PARAM_FILTER_FADE_IN_TIME, 300.0),
-            Ev::Param(PARAM_FILTER_FADE_OUT_SEMITONES, 48.0),
-            Ev::Param(PARAM_FILTER_FADE_OUT_TIME, 100.0),
-        ],
-    ]
-    .concat();
-    let release = |patch: &[Ev]| {
-        play(patch, 60, 150, |b| {
-            if b == 94 {
-                vec![(0, Ev::Off(60))]
-            } else {
-                Vec::new()
-            }
-        })
-        .0
+fn the_fades_sweep_the_combs_base_frequency() {
+    const NOTE: i16 = 48;
+    let f0 = note_hz(NOTE);
+    let patch = |semitones: f64| {
+        let setup = [
+            Ev::Param(PARAM_SUSTAIN, 1.0),
+            Ev::Param(PARAM_FILTER_CUTOFF, 1000.0),
+            Ev::Param(PARAM_FILTER_FADE_IN_SEMITONES, semitones),
+            Ev::Param(PARAM_FILTER_FADE_IN_TIME, 400.0),
+        ];
+        [&setup[..], &comb(FILTER_C1, 90.0)].concat()
     };
-    let (plain, with_fades) = (release(&base), release(&faded));
-    assert!(plain.iter().zip(&with_fades).all(|(a, b)| a == b));
-    assert!(plain.iter().any(|v| v.abs() > 0.01));
+    // The output's level at `hz` over a 1024-sample window.
+    let level_at = |x: &[f32], from: usize, hz: f64| {
+        let tail = &x[from..from + 1024];
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, v) in tail.iter().enumerate() {
+            let w = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / 1024.0).cos();
+            let ph = 2.0 * std::f64::consts::PI * hz * (from + i) as f64 / SR;
+            re += *v as f64 * w * ph.cos();
+            im += *v as f64 * w * ph.sin();
+        }
+        re.hypot(im)
+    };
+    // A comb at f0 passes f0's harmonics and notches halfway between them;
+    // one an octave up passes only every second harmonic, so the odd
+    // harmonics (f0 itself, 3 f0) fall in its notches.
+    let first_odd = |x: &[f32], from: usize| {
+        let odd = level_at(x, from, f0) + level_at(x, from, 3.0 * f0);
+        let even = level_at(x, from, 2.0 * f0) + level_at(x, from, 4.0 * f0);
+        odd / (odd + even)
+    };
+    let faded = hold(&patch(12.0), NOTE, 200);
+    let plain = hold(&patch(0.0), NOTE, 200);
+    // Right after the 5 ms onset (nearly an octave up) against 800 ms (landed, Fade In 400 ms).
+    let early = 240;
+    let late = 800 * 48;
+    assert!(
+        first_odd(&faded, early) < first_odd(&faded, late) - 0.15,
+        "an octave up at first, at the note's pitch after the fade"
+    );
+    assert!(
+        (first_odd(&plain, early) - first_odd(&plain, late)).abs() < 0.1,
+        "0 semitones: at the note's pitch from the start"
+    );
 }
 
 /// A comb's wet share is Filter Mix after a 5 ms onset from the note's

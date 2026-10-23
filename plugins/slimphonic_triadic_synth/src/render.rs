@@ -669,11 +669,11 @@ impl Voice {
                     }
                 }
                 FilterKind::Comb(_) => {
-                    // The cutoff fade doesn't sweep a comb's low-pass, and
-                    // the fades don't touch its wet share either.
-                    self.fade.advance(block.dt);
+                    // The fades sweep the comb's tuning, not its low-pass or
+                    // its wet share.
+                    let fade_ratio = self.fade.next_ratio(&block.fade, block.dt);
                     if let Some(settings) = &comb {
-                        let f0 = comb_freq * vibrato_ratio;
+                        let f0 = comb_freq * vibrato_ratio * fade_ratio;
                         let [comb_l, comb_r] =
                             self.comb.process(lines, settings, f0, [sample_l, sample_r]);
                         let wet = self.filter_mix as f32 * onset;

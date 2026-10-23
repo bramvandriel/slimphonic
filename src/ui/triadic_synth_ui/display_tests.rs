@@ -897,10 +897,10 @@ fn the_comb_buttons_follow_the_plugin() {
     assert_eq!((mix.min(), mix.max(), mix.default()), (0.0, 100.0, 100.0));
 }
 
-/// A comb ignores the Fade knobs, so their rows are drawn inactive (the
-/// grey look) in a Comb mode and active otherwise.
+/// The Fade knobs sweep a comb's tuning too, so their rows draw active
+/// (the same label colour) in a Comb mode as in an SVF mode.
 #[test]
-fn the_fade_rows_are_inactive_in_a_comb_mode() {
+fn the_fade_rows_are_active_in_a_comb_mode() {
     let mut h = Harness::new();
     let fade_text_colour = |out: &egui::FullOutput| {
         let mut walk: Vec<egui::Shape> = out.shapes.iter().map(|c| c.shape.clone()).collect();
@@ -922,10 +922,7 @@ fn the_fade_rows_are_inactive_in_a_comb_mode() {
     h.control("Filter Type").value.set(4.0);
     h.frame(vec![]);
     let comb = fade_text_colour(&h.frame(vec![]));
-    assert_ne!(active, comb, "the label greys in a comb mode");
-    h.control("Filter Type").value.set(2.0);
-    h.frame(vec![]);
-    assert_eq!(fade_text_colour(&h.frame(vec![])), active, "and returns");
+    assert_eq!(active, comb, "the label stays active in a comb mode");
 }
 
 /// The filter's rows fit the Output pane: the C2 button and the Mix knob
