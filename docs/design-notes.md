@@ -1052,6 +1052,35 @@ Letters are chronological. **Done** (`plans/done/`):
   against the 7 reported) and `Oversampler4x` holds one 2x-rate sample
   between its stages (exactly 11), so Saturation's reported latency is
   exact.
+- **20261019. Control schemes** (`plans/20261019.ControlSchemes.md`) — Bram's
+  ask: a compact settings menu for the mouse gestures, presets for the DAWs
+  his users come from, and right-drag as an eraser everywhere. Decided: one
+  `controls::Controls` of five choices (precision, copy and selection
+  modifiers; right-click deletes or opens the menu, Shift+right-click the
+  other; rename by Shift+click or double-click, F2 and Ctrl+R always) with
+  presets Slimphonic, Ableton, FL Studio, Bitwig, Cubase and Custom;
+  self-repairing rules instead of validation (precision and copy swap, Shift
+  never both renames and toggles, Alt off the press-time roles on Linux until
+  the user says Alt-drag works); one query API every gesture decision asks
+  through `controls::current()`, `describe` for help texts; a fixed set of
+  DAW-wide keys (section E of the plan) and no bare-letter shortcuts (the
+  keyboard plays notes). Shipped 2026-10-23, one unit each: C1 the model,
+  settings and presets; C2 every snap, selection-click and copy-drag site
+  onto the scheme (the piano roll's note toggle became the selection
+  modifier, Ctrl by default); C3 right-click and the eraser (`app_eraser.rs`,
+  the placed clip's menu, the knob's right-click menu, the note menu); C4 the
+  rename gesture (`list_click::rename_click` replaced the long-press;
+  Ctrl+Shift ranges where Shift+click renames; a second click on a selected
+  Browser clip row opens it); C5 the Controls dialog (`ui/controls_ui.rs`) and
+  `describe` in the piano roll's F1 help; C6 these docs. Deviations: a knob's
+  double-click still resets (typing a value is in its menu); beside a docked
+  native GUI the knob's right-click opens the value box directly (no room for
+  a menu); the placed clip and the Browser sample row rename on the click
+  form only, their double-click keeps its job; in a double-click-rename
+  preset a double-click on an already selected track name opens its editor
+  on the first click (the fixed second-click-opens rule). Next: the fixed
+  keys unit (Ctrl+0 reset view, Ctrl+Shift+S Save As, Ctrl+Y redo, Ctrl+T,
+  Ctrl+E, Home/End, F11, Ctrl+Shift+R / F9).
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

@@ -56,6 +56,7 @@ Paths are relative to `src/`.
 | `automation_override.rs` | The automation-override epoch: a user-touched parameter is left alone for the rest of a pass; also in `docs/plugin-hosting.md`. |
 | `clip_placement.rs` | The one shape every placed clip shares: `Placement`, the `PlacedClip` trait, snapping and length rules. |
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure key lookup and held-key tracking. |
+| `controls.rs` | The control scheme (see "Controls"): five choices, presets, the rules the setters keep, the gesture queries every pane asks through `controls::current()`. |
 | `edit_history.rs` | A per-editor undo/redo over whole-state snapshots, shared by the piano roll and the automation editor. |
 | `load_safety.rs` | Loading untrusted content: `LoadWarnings` (primary) and `load_guarded` (`catch_unwind` backstop). |
 | `lock_discipline_tests.rs` | Test-only: proof that the GUI never takes an audio lock and structural edits hold one only for a pointer swap. |
@@ -563,6 +564,46 @@ button next to it (always) opens the Links dialog (the pending pair with
 Link, then every link with Remove / mode / Relink), and Ctrl+L links the
 pair at once. A linked knob carries a 4 px accent dot
 (`widgets::knob::draw_link_marker`).
+
+## Controls
+
+The mouse gestures are one scheme, `controls::Controls`
+(`plans/20261019.ControlSchemes.md`): the *precision* modifier (bypass snap
+while dragging, fine knob moves), the *copy* modifier (a drag starting on a
+clip or note moves a copy), the *selection* modifier (a click toggles one
+item; held when a box starts on empty space, the box adds), the right-click
+action on a placed item (*delete* or *menu*; Shift+right-click does the
+other) and the rename gesture (*Shift+click* or *double-click*; F2 and
+Ctrl+R rename in every scheme, as does an item's menu). Presets spell the
+habits of Slimphonic (the default: Shift, Ctrl, Ctrl, delete, Shift+click),
+Ableton, FL Studio, Bitwig and Cubase; any edited row is Custom. The setters
+keep the rules: precision and copy differ (picking a taken key swaps), Shift
+never both renames and toggles (Shift+click rename gives way to double-click
+while Shift selects), and on Linux Alt stays off the press-time roles (copy,
+select) until the user ticks "Alt with the mouse works on this desktop",
+because the desktop's window-move grab eats Alt+press (Alt pressed mid-drag
+still reaches the app, so Alt may be the precision modifier anywhere).
+
+Everything a pane decides asks the scheme, never a modifier directly:
+`controls::current()` (a static `RwLock`, read like the palette, set at
+start-up from `settings::load_controls` and by the Controls dialog, which
+also saves) with `snap`, `fine`, `copy_drag`, `click_mods` (`ClickMods`:
+Shift alone ranges unless Shift is taken by selecting or renaming, then
+Ctrl+Shift ranges), `box_adds`, `rmb_on_item`, `eraser`, `rename_click` and
+`describe(Intention)`, which gives help texts and hovers the user's own
+binding ("Ctrl-drag", "Shift+click, F2 or Ctrl+R"). The rename gesture is
+one shared check, `ui::list_click::rename_click` (`rename_shift_click`
+where a double-click has a job of its own: a placed clip opens its editor,
+a Browser sample row adds a track). The right-button eraser is
+`app_eraser.rs`: one sweep, one undo step, the count in the Status bar;
+where right-click means the menu, a placed clip gets Open / Rename / Remove
+(`ui/tracks/actions.rs`), a note "Delete note", a knob always its menu
+(type a value, reset, link to a hardware knob). The dialog is
+`ui/controls_ui.rs`, the Controls button beside Audio in the Top menu.
+Fixed in every scheme: the keys (undo, Space, Delete, Ctrl+D, F2, Ctrl+R,
+the piano roll's chords), middle-drag pan, Ctrl+wheel zoom, a right-click on
+the loop range (removes it), the eraser's exemptions (tracks, library
+clips, the loop range, knobs, connectors).
 
 ## Project file format (`project.rs`)
 
