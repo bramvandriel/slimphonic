@@ -87,9 +87,10 @@ impl SlimphonicApp {
         // Names typed into an editor's Name field, committed after the loop.
         let mut renames: Vec<(u64, String)> = Vec::new();
         let window_placements = &mut self.window_placements;
+        // An LFO editor's output, applied after the loop that borrows the library.
+        let mut lfo_outputs: Vec<(u64, super::lfo_macher_ui::WindowOutput)> = Vec::new();
         for clip in &mut self.automation_library {
-            // A generated clip has no points to draw: the LFO editor has it.
-            if !clip.show_editor || clip.is_generated() {
+            if !clip.show_editor {
                 continue;
             }
             clip.seed_grid_on_first_open(daw_grid);
@@ -104,9 +105,21 @@ impl SlimphonicApp {
                 }
             }
             let viewport_id = egui::ViewportId::from_hash_of(("automation_editor", clip.id));
-            let size = egui::vec2(700.0, 320.0);
+            // A generated clip opens the LFO editor in place of the points editor.
+            let generated = clip.is_generated();
+            let (title, size) = if generated {
+                (
+                    format!("LFO-macher — {}", clip.name),
+                    super::lfo_macher_ui::measured_window_size(),
+                )
+            } else {
+                (
+                    format!("Automation — {}", clip.name),
+                    egui::vec2(700.0, 320.0),
+                )
+            };
             let builder = egui::ViewportBuilder::default()
-                .with_title(format!("Automation — {}", clip.name))
+                .with_title(title)
                 .with_inner_size(size)
                 .with_active(true);
             let placement_key = EditorWindow::Automation(clip.id);
@@ -123,7 +136,9 @@ impl SlimphonicApp {
                 );
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    if let Some(name) =
+                    if generated {
+                        lfo_outputs.push((clip.id, super::lfo_macher_ui::window_body(ui, clip)));
+                    } else if let Some(name) =
                         draw_automation_clip_editor(ui, clip, &mut snap_enabled, target_name)
                     {
                         renames.push((clip.id, name));
@@ -149,6 +164,9 @@ impl SlimphonicApp {
             }
         }
         self.snap_enabled = snap_enabled;
+        for (id, output) in lfo_outputs {
+            self.apply_lfo_window_output(id, output);
+        }
         for (id, name) in renames {
             if self.rename_automation_clip(id, &name).is_err() {
                 self.status_message = Some(format!("\"{}\" isn't a usable name.", name.trim()));
@@ -1688,6 +1706,45 @@ mod tests {
     #[test]
     fn a_double_click_on_the_line_adds_a_point() {
         assert_eq!(click_line_at(&[10.0, 10.0]), 3);
+    }
+
+    /// A generated clip opens the LFO editor in its window, not the points
+    /// editor, and what the editor returns reaches the app.
+    #[test]
+    fn a_generated_clip_opens_the_lfo_editor_window() {
+        let ctx = crate::fonts::context();
+        let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+        let id = app.create_generated_automation_clip(Default::default());
+        app.automation_library
+            .iter_mut()
+            .for_each(|c| c.show_editor = c.id == id);
+        let mut texts = String::new();
+        let mut run = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let full = ctx.run(input, |ctx| app.draw_automation_editor_windows(ctx));
+            texts = full
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("|");
+        };
+        run(&mut app, Vec::new());
+        assert!(
+            texts.contains("SHAPE") && texts.contains("LEVEL"),
+            "{texts}"
+        );
+        assert!(!texts.contains("Name"), "no points editor toolbar: {texts}");
     }
 
     /// The editor's Name field commits through `rename_automation_clip`:

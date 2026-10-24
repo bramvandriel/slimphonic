@@ -132,6 +132,73 @@ impl SlimphonicApp {
         }
     }
 
+    /// Applies the edits an LFO editor collected while its clip was borrowed:
+    /// `Instant` and `Begin` checkpoint the app undo and the clip's generator
+    /// history; `Continue` folds into the checkpoint a `Begin` made. Each edit
+    /// then drops the clip's renders and grows any placement its fades no
+    /// longer fit, inside the same undo step (the editor's own undo restores the
+    /// generator alone; the app's restores the grown lengths too).
+    pub(crate) fn apply_lfo_edits(&mut self, edits: Vec<crate::ui::lfo_macher_ui::LfoEdit>) {
+        use crate::midi_generator::GestureEdge;
+        for edit in edits {
+            let Some(index) = self
+                .automation_library
+                .iter()
+                .position(|c| c.id == edit.clip_id && c.is_generated())
+            else {
+                continue;
+            };
+            let clip_id = edit.clip_id;
+            let apply = |app: &mut Self, record: bool| {
+                let clip = &mut app.automation_library[index];
+                if record {
+                    if let Some(before) = clip.generator.clone() {
+                        clip.generator_history.push(before);
+                    }
+                }
+                clip.generator = Some(edit.lfo);
+                clip.forget_renders();
+                app.grow_instances_to_minimum(clip_id);
+            };
+            if edit.gesture == GestureEdge::Continue {
+                self.within_last_undo_step(|app| apply(app, false));
+            } else {
+                self.push_app_undo();
+                apply(self, true);
+            }
+        }
+    }
+
+    /// Applies a generator the editor's own undo or redo yielded: sets it with an
+    /// app checkpoint but leaves the clip's history alone (`EditHistory::undo`
+    /// and `redo` already did its bookkeeping).
+    pub(crate) fn set_lfo(&mut self, clip_id: u64, lfo: automation::lfo::LfoGenerator) {
+        let Some(index) = self
+            .automation_library
+            .iter()
+            .position(|c| c.id == clip_id && c.is_generated())
+        else {
+            return;
+        };
+        self.push_app_undo();
+        let clip = &mut self.automation_library[index];
+        clip.generator = Some(lfo);
+        clip.forget_renders();
+        self.grow_instances_to_minimum(clip_id);
+    }
+
+    /// Applies one frame of an LFO editor window.
+    pub(crate) fn apply_lfo_window_output(
+        &mut self,
+        clip_id: u64,
+        output: crate::ui::lfo_macher_ui::WindowOutput,
+    ) {
+        self.apply_lfo_edits(output.edits);
+        if let Some(lfo) = output.from_history {
+            self.set_lfo(clip_id, lfo);
+        }
+    }
+
     /// A generated clip's placements start their cycles at their own start,
     /// so none carries a trim; a file (or a recording that cut one) may have
     /// left one.
@@ -162,7 +229,6 @@ impl SlimphonicApp {
     /// the others, and neighbours the growth now overlaps, stay: an overlap
     /// is allowed and blended. A placement following the clip needs nothing
     /// (the clip's natural length is never below the minimum).
-    #[allow(dead_code)] // the LFO edit path calls it
     pub(crate) fn grow_instances_to_minimum(&mut self, clip_id: u64) {
         use crate::clip_placement::PlacementLength;
         let bar_beats = self.bar_beats();

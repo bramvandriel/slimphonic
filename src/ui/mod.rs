@@ -23,6 +23,7 @@ mod file_browser;
 mod gate_ui;
 pub(crate) mod generator_ui;
 pub(crate) mod icons;
+pub(crate) mod lfo_macher_ui;
 mod limiter_ui;
 pub(crate) mod links_ui;
 mod list_click;

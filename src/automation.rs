@@ -103,7 +103,6 @@ pub(crate) struct AutomationLibraryClip {
     /// (`points_for` is what plays).
     pub generator: Option<lfo::LfoGenerator>,
     /// The LFO editor's own undo history (the state before each edit).
-    #[allow(dead_code)] // read by the LFO editor
     pub generator_history: crate::edit_history::EditHistory<lfo::LfoGenerator>,
     /// The generator's renders, filled by `refresh_renders` before the
     /// resolvers run, so playing and drawing only read them.
@@ -302,7 +301,6 @@ impl AutomationLibraryClip {
     }
 
     /// Drops every render, after the generator was edited.
-    #[allow(dead_code)] // the LFO edit path clears them
     pub fn forget_renders(&mut self) {
         self.render_cache.clear();
     }

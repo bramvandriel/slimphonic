@@ -510,3 +510,110 @@ fn a_dirty_check_notices_an_edited_generator() {
         .depth = 20.0;
     assert_ne!(app.dirty_fingerprint(), before);
 }
+
+// Editing through `apply_lfo_edits`.
+
+use crate::midi_generator::GestureEdge;
+use crate::ui::lfo_macher_ui::LfoEdit;
+
+fn edit(clip_id: u64, lfo: LfoGenerator, gesture: GestureEdge) -> LfoEdit {
+    LfoEdit {
+        clip_id,
+        lfo,
+        gesture,
+    }
+}
+
+#[test]
+fn an_edit_that_lengthens_the_fades_grows_a_short_instance_inside_the_same_undo_step() {
+    let mut app = app();
+    let (track, id) = placed(&mut app, LfoGenerator::default(), 0.0);
+    app.tracks[track].automation_instances[0].placement.length = PlacementLength::Pinned(4.0);
+    let undo_depth = app.app_undo_stack.len();
+    app.apply_lfo_edits(vec![edit(id, faded(), GestureEdge::Instant)]);
+    assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one app step");
+    assert_eq!(
+        app.tracks[track].automation_instances[0].placement.length,
+        PlacementLength::Pinned(16.0)
+    );
+    assert_eq!(clip(&app, id).generator, Some(faded()));
+    assert!(clip(&app, id).generator_history.can_undo());
+    // The app's undo restores the generator and the length together.
+    app.undo();
+    assert_eq!(clip(&app, id).generator, Some(LfoGenerator::default()));
+    assert_eq!(
+        app.tracks[track].automation_instances[0].placement.length,
+        PlacementLength::Pinned(4.0)
+    );
+}
+
+#[test]
+fn the_editors_undo_restores_the_generator_but_not_the_grown_length() {
+    let mut app = app();
+    let (track, id) = placed(&mut app, LfoGenerator::default(), 0.0);
+    app.tracks[track].automation_instances[0].placement.length = PlacementLength::Pinned(4.0);
+    app.apply_lfo_edits(vec![edit(id, faded(), GestureEdge::Instant)]);
+    let previous = crate::ui::lfo_macher_ui::step_history(
+        app.automation_library
+            .iter_mut()
+            .find(|c| c.id == id)
+            .unwrap(),
+        crate::edit_history::UndoStep::Undo,
+    )
+    .unwrap();
+    app.set_lfo(id, previous);
+    assert_eq!(clip(&app, id).generator, Some(LfoGenerator::default()));
+    assert_eq!(
+        app.tracks[track].automation_instances[0].placement.length,
+        PlacementLength::Pinned(16.0),
+        "accepted: the editor's undo leaves the lengths alone"
+    );
+}
+
+#[test]
+fn a_drag_of_edits_is_one_undo_step_and_one_history_entry() {
+    let mut app = app();
+    let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
+    let undo_depth = app.app_undo_stack.len();
+    for (depth, gesture) in [
+        (60.0, GestureEdge::Begin),
+        (70.0, GestureEdge::Continue),
+        (80.0, GestureEdge::Continue),
+    ] {
+        let lfo = LfoGenerator {
+            depth,
+            ..LfoGenerator::default()
+        };
+        app.apply_lfo_edits(vec![edit(id, lfo, gesture)]);
+    }
+    assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
+    assert_eq!(clip(&app, id).generator.as_ref().unwrap().depth, 80.0);
+    app.undo();
+    assert_eq!(clip(&app, id).generator.as_ref().unwrap().depth, 50.0);
+}
+
+#[test]
+fn an_edit_for_a_drawn_or_missing_clip_is_ignored() {
+    let mut app = app();
+    let drawn = app.push_library_automation_clip(Vec::new(), 4.0);
+    app.apply_lfo_edits(vec![
+        edit(drawn, faded(), GestureEdge::Instant),
+        edit(999, faded(), GestureEdge::Instant),
+    ]);
+    assert!(!clip(&app, drawn).is_generated());
+    assert!(app.app_undo_stack.is_empty());
+}
+
+#[test]
+fn an_edit_makes_the_pre_pass_render_the_new_curve() {
+    let mut app = app();
+    let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
+    let before = clip(&app, id).points_for(16.0).to_vec();
+    let square = LfoGenerator {
+        shape: LfoShape::Square,
+        ..LfoGenerator::default()
+    };
+    app.apply_lfo_edits(vec![edit(id, square, GestureEdge::Instant)]);
+    app.refresh_generated_automation();
+    assert_ne!(clip(&app, id).points_for(16.0), &before[..]);
+}
