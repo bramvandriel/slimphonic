@@ -553,4 +553,59 @@ mod tests {
         app.midi_library[0].show_piano_roll = false;
         assert_eq!(app.open_play_range_band(), None, "the editor is closed");
     }
+
+    /// A one-bar generator clip placed over eight bars from `at`, its phase
+    /// as given.
+    fn placed_generator(
+        app: &mut SlimphonicApp,
+        at: f32,
+        phase: crate::midi_generator::Phase,
+    ) -> u64 {
+        use crate::midi_generator::{Generator, GeneratorKind};
+        let track = app.add_track(InstrumentKind::Sampler);
+        let clip = app.create_generator_clip(GeneratorKind::Schrittmacher, app.generator_init());
+        let c = app.midi_library.iter_mut().find(|c| c.id == clip).unwrap();
+        let Some(Generator::Schrittmacher(s)) = &mut c.generator else {
+            unreachable!()
+        };
+        s.phase = phase;
+        c.show_piano_roll = true;
+        app.create_midi_instance(track, clip, at);
+        app.tracks[track].midi_instances[0].length = PlacementLength::Pinned(32.0);
+        clip
+    }
+
+    #[test]
+    fn clip_play_on_a_generator_clip_spans_its_whole_placement_and_never_stops_at_the_end() {
+        use crate::midi_generator::Phase;
+        for (at, phase) in [
+            (16.0, Phase::ClipStart),
+            (16.0, Phase::SongBars),
+            (17.0, Phase::SongBars),
+        ] {
+            let (mut app, driver, _ctx) = app_on_fake();
+            let clip = placed_generator(&mut app, at, phase);
+            app.toggle_clip_play(clip);
+            let play = app.clip_play.as_ref().unwrap();
+            assert_eq!(play.mode, ClipPlayMode::SongDriven, "{at} {phase:?}");
+            assert_eq!(play.range, (0.0, 32.0));
+            assert!(!play.stop_at_end, "{at} {phase:?}");
+            assert_eq!(
+                app.audio.as_ref().unwrap().loop_push(),
+                ((at, at + 32.0), false),
+                "{at} {phase:?}"
+            );
+            // Eight bars at 120 BPM are 16 s; render past the span end.
+            for _ in 0..70 {
+                assert!(driver.pump(BEAT));
+            }
+            assert!(app.audio.as_ref().unwrap().is_playing(), "{at} {phase:?}");
+            let head = app.audio.as_ref().unwrap().playhead_beats();
+            assert!((at..at + 32.0).contains(&head), "wrapped, at {head}");
+
+            // Stop, then the main window's Play runs the song on: the flag is down.
+            app.stop_all();
+            assert!(!app.audio.as_ref().unwrap().loop_push().1);
+        }
+    }
 }

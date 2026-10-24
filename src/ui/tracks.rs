@@ -2184,18 +2184,18 @@ impl SlimphonicApp {
             .iter()
             .filter(|c| c.show_piano_roll)
             .map(|c| {
-                let audible = crate::clip_time::ClipTime::resolve(
+                let time = crate::clip_time::ClipTime::resolve(
                     tracks,
                     &self.midi_library,
                     c.id,
                     c.editor_instance,
                     meter.bar_beats(),
-                )
-                .audible();
+                );
                 (
                     c.id,
                     piano_roll::EditorTime {
-                        audible,
+                        audible: time.audible(),
+                        ruler_length: time.placement.map(|_| time.natural_length),
                         transport_playing,
                     },
                 )
@@ -2241,13 +2241,16 @@ impl SlimphonicApp {
                     .find(|t| t.midi_instances.iter().any(|i| i.midi_id == c.id))
                     .map(track_color)
                     .unwrap_or_else(|| ctx.style().visuals.selection.bg_fill);
+                // Clip play's cursor is placement-relative for a repeating clip, so
+                // while the song drives, the in-cycle song beat is the marker.
+                let song_beat = song_beat_for.get(&c.id).copied();
                 let preview_beat = preview_beat_for
-                    .filter(|(id, _)| *id == c.id)
+                    .filter(|(id, _)| *id == c.id && song_beat.is_none())
                     .map(|(_, beat)| beat);
                 (
                     c.id,
                     generator_ui::GeneratorPanelCtx {
-                        song_beat: song_beat_for.get(&c.id).copied(),
+                        song_beat,
                         preview_beat,
                         meter,
                         accent,

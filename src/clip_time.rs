@@ -6,6 +6,12 @@
 //! A loop-extended placement is audible in its first pass only (the first
 //! occurrence of the content after the placement start); later passes are
 //! repeats, not windows of their own.
+//!
+//! A placement that repeats its content by nature (a generator clip, whose
+//! natural length is one cycle, or a looped clip placed longer than its
+//! natural length) is instead the whole placement: the content axis is the
+//! placement itself, from 0 to its length, so clip play spans it and the
+//! engine's own wrap loops it, and a range selects a part of it.
 
 use crate::app_midi::first_instance_of;
 use crate::midi_clip::MidiClip;
@@ -75,6 +81,19 @@ impl ClipTime {
             playing_trim: crate::playing_trim(inst, clip),
             effective_length: inst.effective_length(library, beats_per_bar),
         });
+        let repeats = clip.generator.is_some()
+            || (clip.loop_region().is_some()
+                && placement.is_some_and(|p| p.effective_length > natural));
+        if let (true, Some(p)) = (repeats, placement) {
+            return Self {
+                placement: Some(ClipPlacement {
+                    playing_trim: 0.0,
+                    ..p
+                }),
+                natural_length: p.effective_length,
+                first_pass_limit: p.effective_length,
+            };
+        }
         let limit = match (placement, clip.loop_region()) {
             (Some(p), Some(r)) if p.playing_trim < r.end => natural.min(r.end),
             _ => natural,
@@ -133,6 +152,14 @@ mod tests {
     use super::*;
     use crate::clip_placement::{Placement, PlacementLength};
     use crate::MidiClipInstance;
+
+    /// A one-bar (4/4) Schrittmacher cycle.
+    fn generator_clip(id: u64) -> MidiClip {
+        let mut clip = MidiClip::new(id, "G".to_string());
+        clip.generator = Some(crate::midi_generator::GeneratorKind::Schrittmacher.init());
+        clip.loop_end = 4.0;
+        clip
+    }
 
     /// A clip whose last note ends at beat 8: two 4/4 bars natural.
     fn clip_8_beats(id: u64) -> MidiClip {
@@ -229,7 +256,7 @@ mod tests {
         clip.loop_end = 4.0;
         let tracks = [track_with(
             1,
-            &[(1, 5, 0.0, 0.0, PlacementLength::Pinned(16.0))],
+            &[(1, 5, 0.0, 0.0, PlacementLength::Pinned(6.0))],
         )];
         let t = resolve(&tracks, clip, None);
         assert_eq!(t.audible(), Some((0.0, 4.0)));
@@ -271,5 +298,46 @@ mod tests {
             let p = t.placement.expect("falls back");
             assert_eq!((p.track_id, p.instance_id), (1, 1), "{stale:?}");
         }
+    }
+
+    #[test]
+    fn a_generator_placement_is_audible_over_its_whole_length() {
+        let tracks = [track_with(
+            1,
+            &[(1, 5, 16.0, 0.0, PlacementLength::Pinned(32.0))],
+        )];
+        let t = resolve(&tracks, generator_clip(5), None);
+        assert_eq!(t.natural_length, 32.0);
+        assert_eq!(t.audible(), Some((0.0, 32.0)));
+        assert_eq!(t.content_to_song(20.0), Some(36.0));
+        assert_eq!(t.song_to_content(36.0), Some(20.0));
+        assert_eq!(t.song_to_content(48.0), None, "past the placement");
+    }
+
+    #[test]
+    fn a_looped_clip_placed_longer_than_its_length_is_audible_over_the_placement() {
+        let mut clip = clip_8_beats(5);
+        clip.loop_end = 4.0;
+        let tracks = [track_with(
+            1,
+            &[(1, 5, 4.0, 0.0, PlacementLength::Pinned(32.0))],
+        )];
+        let t = resolve(&tracks, clip, None);
+        assert_eq!(t.natural_length, 32.0);
+        assert_eq!(t.audible(), Some((0.0, 32.0)));
+        assert_eq!(t.content_to_song(20.0), Some(24.0));
+    }
+
+    #[test]
+    fn a_looped_clip_that_fits_its_placement_keeps_the_first_pass_rule() {
+        let mut clip = clip_8_beats(5);
+        clip.loop_end = 4.0;
+        let tracks = [track_with(
+            1,
+            &[(1, 5, 0.0, 0.0, PlacementLength::FollowsClip)],
+        )];
+        let t = resolve(&tracks, clip, None);
+        assert_eq!(t.natural_length, 8.0);
+        assert_eq!(t.audible(), Some((0.0, 4.0)));
     }
 }

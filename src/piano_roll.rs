@@ -2502,6 +2502,9 @@ pub struct EditorTime {
     /// The clip beats the editor's placement plays (`ClipTime::audible`);
     /// the rest is greyed. `None`: nothing is greyed.
     pub audible: Option<(f32, f32)>,
+    /// The ruler's length: the clip's, or the whole placement of a clip that
+    /// repeats (`ClipTime::natural_length`); `None` before it is placed.
+    pub ruler_length: Option<f32>,
     /// The song or the clip audition is playing.
     pub transport_playing: bool,
 }
@@ -2572,6 +2575,7 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> egui::Rect {
         play_range,
         editor_playhead,
     } = ctx;
+    let natural_length = time.ruler_length.unwrap_or(natural_length);
     let (row, _) = ui.allocate_exact_size(
         egui::vec2(content_width, crate::RULER_HEIGHT),
         egui::Sense::hover(),

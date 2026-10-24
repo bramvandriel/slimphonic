@@ -333,7 +333,9 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   clears them (and stops its clip play). `clip_time::ClipTime::resolve` maps
   the clip through that placement, else the earliest: `audible` is the
   content window the placement plays in its first pass (a loop-extended
-  placement counts its first occurrence only), `content_to_song` and
+  placement counts its first occurrence only, except that a placement that
+  repeats its content, a generator clip or a looped clip placed longer than
+  its length, is the whole placement: `natural_length` and `audible` span it), `content_to_song` and
   `song_to_content` map within it. The ruler is the Tracks pane's shared
   `timeline::draw_ruler`: clip-local bars from 1, content outside `audible`
   greyed, a drag on empty makes the range, edges and body resize and move
