@@ -45,7 +45,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `controls.rs` | The control scheme: the five choices (precision, copy and selection modifiers, right-click action, rename gesture) with presets and self-repairing rules; the one query API every gesture decision asks (`snap`, `click_mods`, `copy_drag`, `rmb_on_item`, `eraser`, `rename_click`, `describe`); `controls::current()`. | `docs/session-model.md` |
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure lookup from physical key to note. | `docs/session-model.md` |
 | `edit_history.rs` | A per-editor undo/redo history over whole-state snapshots, shared by the piano roll and the automation editor. | `docs/session-model.md` |
-| `effects.rs` | The format-neutral insert-effect chain (`Effect`, `EffectChain`, `EffectSlot`, `EffectControl`) for LADSPA, CLAP and VST3. | `docs/plugin-hosting.md` |
+| `effects.rs` | The format-neutral insert-effect chain (`Effect`, `EffectChain`, `EffectSlot`, `EffectControl`, `SlotSource`/`SlotInput`: a slot's sidechain and MIDI sources) for LADSPA, CLAP and VST3. | `docs/plugin-hosting.md` |
 | `embedded_gui.rs` | Embeds a hosted plugin's native X11 GUI (CLAP or VST3) into a borderless companion window. | `src/clap_host/CLAUDE.md` |
 | `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |
 | `fd_waker.rs` | One process-wide thread that wakes the GUI when a watched fd (companion X11 connection, plugin run-loop fd) is ready. | `docs/plugin-hosting.md` |
@@ -66,6 +66,8 @@ comment and its public items. "Area" is the document to read before changing it.
 | `midi_links.rs` | Controller links, the pure half: absolute or relative CC reading, percent per message, the last-moved CC tracker. | `docs/session-model.md` |
 | `midi_sync.rs` | External tempo/transport sync over MIDI clock: internal, follow, and send modes. | `docs/session-model.md` |
 | `name_color.rs` | A stable OKLCH color derived purely from a name, so a clip's color matches everywhere. | `docs/session-model.md` |
+| `note_input.rs` | `NoteInput`: an effect slot's delay queue that puts the notes of its MIDI source on the slot's own clock, and the held notes it ends on a break. | `src/audio/CLAUDE.md` |
+| `note_log.rs` | `TapEvent` and the `RecordingSink` decorator: the per-block log of the notes a track sends, for effects that take its MIDI. | `src/audio/CLAUDE.md` |
 | `oversampling.rs` | Oversampled hard clipping for the master bus (2/4/8x halfband FIR up/down). | `src/audio/CLAUDE.md` |
 | `parameters.rs` | Uniform discovery, addressing and read/write of every automatable value (`PluginParam`, `list_parameters`); the touch history `RecentTouches`. | `docs/plugin-hosting.md` |
 | `param_mirror.rs` | The host's side of a hosted plugin's parameters, shared by CLAP and VST3: host value, applied value, per-block delivery. | `docs/plugin-hosting.md` |
@@ -84,7 +86,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `plugin_readouts.rs` | Lock-free readouts a hosted plugin publishes for the GUI (gain reduction, sampler playhead, recorder status). | `src/audio/CLAUDE.md` |
 | `plugin_restart.rs` | A plugin's restart, format-neutral: suspend handshake, main-thread driver, restart-loop limiter. | `docs/plugin-hosting.md` |
 | `plugin_run_loop.rs` | The run loop a hosted plugin hooks timers and fds into, shared by CLAP and VST3. | `docs/plugin-hosting.md` |
-| `plugin_sleep.rs` | When a hosted plugin may sleep: the audio half stops calling `process` while the plugin needs nothing. | `docs/plugin-hosting.md` |
+| `plugin_sleep.rs` | When a hosted plugin may sleep: the audio half stops calling `process` while the plugin needs nothing; `HeldNotes`, shared with `note_input.rs`. | `docs/plugin-hosting.md` |
 | `plugin_source.rs` | `PluginSource` and `SavedPluginState`: a loaded plugin's identity and saved state, whatever its format. | `docs/plugin-hosting.md` |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, shared by every bundled instrument. | `docs/plugin-hosting.md` |
 | `midi_take.rs` | A MIDI take: what one track's recorder collects between its first note-on and Stop, and the pure rules around it. | `docs/session-model.md` |

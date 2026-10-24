@@ -20,6 +20,10 @@ Recording and input capture: `src/audio_input/CLAUDE.md`.
 | `audio/bus_routing_tests/sample_clip_tests.rs` | Test-only: sample clips through the bundled Sampler sounding from the right frame at starts, seeks, wraps. |
 | `audio/dropouts.rs` | `DropoutCounters`, `DropoutSnapshot`: every way the audio thread loses a block, counted. |
 | `audio/metronome.rs` | The master bus's metronome click generator and where its clicks fall in a block. |
+| `note_log.rs` | `TapEvent`, `RecordingSink`: the per-block log of the notes a track sends, for effects that take its MIDI. |
+| `note_input.rs` | `NoteInput`: a slot's cross-block delay queue that puts incoming notes on the slot's own clock, and the held notes it must end. |
+| `audio/bus_routing_tests/note_log_tests.rs` | Test-only: the per-track note log: contents, gating, a missed lock, overflow, no allocation. |
+| `audio/bus_routing_tests/note_alignment_tests.rs` | Test-only: a vocoder-shaped fake behind latency gets audio, sidechain and notes in the same frame; stop, mute, route, latency and bypass end held notes. |
 | `audio/preview.rs` | `PreviewPlayer` (Browser sample audition) and `PreviewStream` (streamed preview ring). |
 | `audio/schedule.rs` | `PlacedMidiNote`, `PlacedSampleNote`, `SortedNotes`: placed notes as the audio thread sees them; per-block scheduling. |
 | `audio/test_signal.rs` | Test signal whose every stretch names its source position, and `locate`, which finds that position in rendered audio. |
@@ -257,6 +261,24 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   (`sidechain_wait`, a real latency of that track), a faster one is
   delayed per slot (`stereo_delay.rs`). Master never waits; a late source
   there is counted (`sidechain_misaligned_blocks`).
+
+- **The note log** (`TrackHandle::note_out`, `note_log.rs`). While an effect
+  takes a track as its MIDI source (`note_listeners`, kept by the GUI) the
+  track's notes go through `RecordingSink`, a decorator implementing
+  `Instrument`, so `schedule_block`, `drain_live_events` and
+  `sweep_note_offs` kept their signatures; it forwards to the real
+  instrument and appends to a preallocated `Mutex<Vec<TapEvent>>`
+  (`NOTE_OUT_CAPACITY` 2048), cleared at the start of the track's render
+  (also when muted) and sorted by offset (insertion sort, no allocation).
+  An empty instrument slot, or a missed instrument lock, still logs the
+  song's clip notes through no instrument (live keys stay queued); an
+  unlistened track writes nothing. A receiving slot copies the log
+  (`copy_note_log`, `try_lock`, only from a track that routes to the slot's
+  owner, is not muted and is listened to) into its `NoteInput`, which
+  delays it by `slot_late`; a full log or queue drops and counts
+  `midi_events_dropped` (also on the `[smoke]` line). No allocation, no
+  blocking lock; `logging_a_block_allocates_nothing` and
+  `delivering_notes_to_a_slot_allocates_nothing` hold it.
 
 ## The engine's own files and neighbours
 

@@ -368,6 +368,12 @@ conversation, not ad hoc descriptions like "the left panel":
   the source (`add_slot_route`, one undo step), and the Mixer shows that rope with
   its connect wobble for 1.5 s, fading to 2.0 s, whoever has the focus (`new_rope`,
   also set by the Mixer's own connectors via `show_new_rope`).
+  An effect whose plugin has a note port also shows "MIDI in:" beside it, the same
+  picker (`draw_slot_source_picker(.., kind)`, `slot_source_rows(.., kind)`, one
+  predicate `offers(kind, track_kind)`, never a copy): Instrument tracks routed in,
+  under "New MIDI input:" the other Instrument tracks not downstream; no "(not routed)"
+  row (a pick lives only with its rope). A vocoder shows both. The Mixer is unchanged:
+  the rope is the route, dimmed at gain 0, and erasing it clears the pick.
   An instrument's bar has a "Claim MIDI: [summary]" dropdown between Generic and the menu and
   undo/redo buttons (`claim_devices`, `bar_picker`): one check per device (no keys/pads halves), each pick one undo step and closing the list (the track then hears only its claims;
   `docs/session-model.md`, "Live input").

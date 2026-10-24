@@ -113,6 +113,31 @@ An instrument's event list holds `INSTRUMENT_EVENT_HEADROOM` (twice
 LADSPA ignore expressions. Model and persistence: `docs/session-model.md`,
 "Per-note expressions".
 
+### Notes into an effect
+
+An effect with a note port (CLAP) or an active event input (VST3) can take
+the notes of another track (`docs/session-model.md`, "Cables carry MIDI").
+`Effect::set_notes(&[TapEvent])` is a pre-call like `set_transport`, once per
+block before `process` and only for a slot with a MIDI source or notes to
+end; no other trait method changed. The slot's `NoteInput` (`note_input.rs`)
+delays the source's notes by **the slot's own `slot_late`**, the number the
+chain also shifts `set_transport` by and aligns the sidechain to, through a
+preallocated cross-block queue (`NOTE_DELAY_CAPACITY` 4096), so audio,
+sidechain and notes coincide in the same frame however long the chains are
+(the acceptance test is `note_alignment_tests`). Anything that breaks the
+line between song and slot (Stop, seek, panic, a source or latency change,
+a bypass, a muted, unlistened or unrouted source) empties the queue and the
+next call to the plugin begins with note-offs for what it holds (`HeldNotes`;
+a dry-bypassed slot is not called, so they wait for its next call). Overflow
+of the queue or the block's list drops and counts `midi_events_dropped`.
+CLAP: `clap_host/note_events.rs` holds the note, expression and raw-MIDI
+conversions the instrument and the effect share; the effect pushes the
+notes with its params, before the sleep decision, so a note wakes a sleeping
+plugin, and a plugin holding a note does not sleep on a quiet input. VST3:
+notes go through the instrument's `EventListObj`; CC, pitch bend and
+expressions are not sent to a VST3 effect (it has no controller map).
+LADSPA: nothing.
+
 ## Restarts
 
 - **A plugin's restart takes no lock** (`plugin_restart.rs`, both

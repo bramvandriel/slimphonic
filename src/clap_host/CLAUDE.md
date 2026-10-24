@@ -34,6 +34,8 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/main_thread.rs` | `ClapMainThread`, the main-thread half of a hosted instance: GUI, params, state, latency, presets, context menu. |
 | `clap_host/mini_curve.rs` | `clap.mini-curve-display/3`: host hints (`axis_hints`) and `MiniCurve`, the curve a plugin renders for its slot. |
 | `clap_host/mini_curve_tests.rs` | Test-only: `clap.mini-curve-display/3`, host side, proven with `fake_plugin`. |
+| `clap_host/note_events.rs` | Notes, note expressions and raw MIDI as CLAP input events, shared by the instrument and an effect with a note port (`push_tap_events`). |
+| `clap_host/effect_notes_tests.rs` | Test-only: notes into a CLAP effect with a note port, against `fake_plugin`: offsets, wake from sleep, no port, MIDI dialect. |
 | `clap_host/params.rs` | CLAP param delivery on `ParamMirror` (`push_param_changes`, `control_meta`) and the rule for adopting the plugin's own changes. |
 | `clap_host/plugin_core.rs` | `ClapPluginCore`, one hosted instance shared by both halves: load, activation, warm-up block, state output, context menu. |
 | `clap_host/posix_fd_tests.rs` | Test-only: `clap.posix-fd-support`, host side: fds join the run loop, the waker flags the instance, `on_fd` is called. |
@@ -158,6 +160,12 @@ wrapper bar offers it now; it waits for a Browser preset drop or picker.
   velocity / 127 for a placed note or audition (64 default; it used to be 0, and a live key's note-off still is). A placed note queues up to five
   events, so the instrument's lists use `INSTRUMENT_EVENT_HEADROOM` (`events.rs`), twice
   `EVENT_HEADROOM`. Tests: `note_expression_tests.rs` against the fake plugin.
+- **An effect with a note port** (`ClapEffect::set_notes`, `has_note_port`,
+  `note_dialect`; both re-read through the restart handoff) is handed the
+  notes of its MIDI source (`docs/plugin-hosting.md`, "Notes into an
+  effect"): converted by `note_events.rs` after the params and before the
+  sleep decision, its event list sized for them, its `HeldNotes` keeping it
+  awake while a note is held.
 - **A plugin that says so sleeps** (`clap_host/sleep.rs`, `AudioSleep`
   in each audio half; the rules are `plugin_sleep.rs`, see
   `docs/plugin-hosting.md`, "Sleeping plugins"). After each block the

@@ -15,6 +15,7 @@ shared run loop and fd waker are described with CLAP in
 | `vst3_host/bus_layout.rs` | The VST3 bus model: `BusPlan` (`negotiate`, `activate_buses`) and preallocated `BusBuffers` handed to every `process`. |
 | `vst3_host/bus_tests.rs` | Test-only: the bus model against the fake plugin with configurable buses. |
 | `vst3_host/editor_tests.rs` | Test-only: the editor view's size, display scale, focus and keys against the fake plugin's view. |
+| `vst3_host/effect_notes_tests.rs` | Test-only: notes into a VST3 effect with an event input, against the fake plugin. |
 | `vst3_host/effect.rs` | `Vst3Effect`, the audio half of a hosted VST3 effect, and `instantiate`. |
 | `vst3_host/fake_plugin.rs` | Test-only: a VST3 plugin written in the test (combined or split, call log, failure injection), loaded via `load_from_factory`. |
 | `vst3_host/gui.rs` | `Vst3Gui`, the main-thread half: controller, view, and VST3's param adoption rule (`reconcile_with_controller`). |
@@ -293,3 +294,12 @@ XT Effects).
   instead of null, as mainstream hosts do, and do the same in every call
   path, not only the hot one (the scan's `initialize` and the warm-up
   block were the ones still passing null).
+
+- **Notes into an effect.** A `Vst3Effect` whose event input bus is active
+  (`BusPlan::event_in_on`, `has_event_in`; the slot's `has_note_port`)
+  receives `Effect::set_notes` as note-on/off in an `EventListObj` (the
+  instrument's type) instead of the empty list, clamped to the block and
+  sorted by the slot's `NoteInput`; CCs, pitch bend and expressions are not
+  sent (no controller map). A note wakes a sleeping plugin and a held one
+  keeps it awake. Format-neutral part: `docs/plugin-hosting.md`, "Notes
+  into an effect".

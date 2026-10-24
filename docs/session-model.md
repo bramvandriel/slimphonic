@@ -260,7 +260,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (`stash_outgoing_effect`; a deleted track's slots too), and a slot
   coming back is rebuilt under the same `EffectSlot::id`
   (`rebuild_effect_slot`, `EffectSlot::reuse_id`) with that state, its
-  bypass (applied after the state) and sidechain source; the Automation
+  bypass (applied after the state), sidechain source and MIDI source; the Automation
   tracks' targets on it come back with the snapshot's targets, so
   editor windows, placements and targets find it. The loop range is part of a
   snapshot; restoring it leaves the start position alone. Neither undo
@@ -277,7 +277,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `build_dirty_snapshot` plus every plugin's param values (not its
   read-only ones: a meter published as a param is the plugin's output)
   and dirty epoch and each effect chain (`chain_fingerprint`: order, plugin
-  identity, bypass, sidechain source; values and ids hashed directly,
+  identity, bypass, sidechain and MIDI source; values and ids hashed directly,
   no names), compared with the one `mark_saved` took at the last
   save/open. A user's preset load, editor undo of a state or Drum Kit
   pad load counts as a change (`ClapPluginCore::host_changed_state`); about 170 µs
@@ -555,6 +555,49 @@ and none checks `TrackKind::Group` itself:
 `accepts_midi_clips` is `!midi_destination(..).is_empty()`, and
 `SlimphonicApp::midi_destination_handles(id)` (`app_midi::
 destination_handles`) gives the live-event handles.
+
+### Cables carry MIDI (slot sources)
+
+**One route, one rope, all signals** (Bram, 2026-10-24). A Mixer cable from
+track A to track B carries A's audio, with the rope's gain, and makes A's
+MIDI available on B; there is no second rope kind, no MIDI flag on
+`RouteEdge`/`GraphRoutes`, and the cycle check is untouched. **The receiver
+picks:** an effect whose plugin declares a note input (CLAP note-ports, a
+VST3 active event input; `EffectSlot::has_note_port`, re-read after a
+restart, never true for LADSPA) shows a "MIDI in" dropdown on its wrapper bar,
+the Sidechain dropdown's twin. Only Instrument tracks are offered as
+sources in v1 (a Schrittmacher clip on one qualifies); Sample, Recording,
+Bus, Group and Automation tracks are not. Instruments are not offered MIDI
+from ropes in the interface; the code does not block it
+(`TapEvent::replay`'s test feeds an Instrument track from another's log).
+
+An effect slot has inputs from tracks: `EffectSlot::sidechain` and
+`EffectSlot::midi`, each a `SlotSource { id, cleared }` (`effects.rs`) with
+shared helpers (`get`, `set`, `disconnect_from`, `relink_target`,
+`fingerprint`) and two thin setters (`set_sidechain_source` keeps its extras:
+the `sidechain_delay` reset and the hidden follows-source param;
+`set_midi_source` bumps `midi_epoch` and makes the slot's `NoteInput`).
+`SlotInput::{Sidechain, Midi}` names the kind for `add_slot_route(kind, slot,
+owner, source)`, which adds the gain-0 route unless one exists, sets the
+source and is one undo step. Both ride the undo snapshot, the dirty
+fingerprint, track deletion (`disconnect_slot_sources_from`, relinked by
+undo while `cleared`) and the project file (`midi_source_track_id` beside
+`sidechain_source_track_id`, resolved with the sidechain's deferred list;
+a missing track is a load warning "effect <name>: MIDI source track <id>
+not found, cleared").
+
+**The rope is the route** for MIDI: `sync_midi_inputs`, run by
+`stage_routes` (every route commit, once a frame), clears any `midi` source
+whose track no longer routes to the slot's owner (flagged `cleared`, so
+undo of the eraser brings rope and pick back together; no undo step of its
+own) and keeps each source track's `note_listeners` count. The sidechain
+keeps its older rule (it survives a removed rope, "(not routed)").
+
+Engine side: `audio/CLAUDE.md` ("The note log") and `docs/plugin-hosting.md`
+("Notes into an effect"). Prepared for the later **MIDI send track**
+(hardware MIDI out, not built): `TapEvent` and `note_out` are
+consumer-agnostic; the send track's output thread reads a track's log the
+way a receiving slot does.
 
 ### Live input
 
@@ -896,7 +939,7 @@ schema pre-1.0 (see the root `CLAUDE.md`, "Established conventions") — a field
 required, not `#[serde(default)]`-guarded, unless there's a real reason
 for it to be optional. Each track saves its `id`, `parent_id` and
 `linked_to`, and every cross-reference (routes, automation targets,
-sidechain sources) names a track by id; an effect slot is still saved
+sidechain sources, effect MIDI sources) names a track by id; an effect slot is still saved
 by its position in the chain. On load a track keeps its saved id unless
 this session already used it or another track in the file took it
 first (then it gets a fresh one and references follow through a map);

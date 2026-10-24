@@ -1625,3 +1625,47 @@ Added the same evening: a `manual-link` entry
   pills were sized to their labels first, and its Time knob became
   `widgets::rate_control` (value in, value out, the raw float in egui memory),
   a pinned-size test holding the Delay's look.
+- **20261024. Cables carry MIDI** (`plans/20261024.MidiRoutes.md`, v3, built
+  in one go as R1a to R5) — Bram's ask: a vocoder (audio in plus MIDI in)
+  hosted as an effect. Decisions (Bram): one route, one rope, all signals
+  (no MIDI flag on routes, no second rope); the receiver picks, through a
+  "MIDI in" dropdown on the wrapper bar of an effect whose plugin declares a
+  note input (CLAP note-ports, VST3 active event bus), the Sidechain
+  dropdown's twin; instruments are not offered MIDI from ropes in the
+  interface (the code does not block it); only Instrument tracks are
+  sources in v1; hardware MIDI out is a later plan. Shape: `SlotSource {
+  id, cleared }` with `EffectSlot::sidechain` and `::midi` through undo,
+  fingerprint, deletion and the project file (`midi_source_track_id`); a
+  MIDI pick lives only with its rope (`sync_midi_inputs` on `stage_routes`
+  clears it, flagged so undo restores both); the source track logs its
+  notes per block (`note_log.rs`: `TapEvent`, the `RecordingSink`
+  decorator over `Instrument`, `TrackHandle::note_out`, written only while
+  `note_listeners > 0`, even with no instrument or a missed lock);
+  `Effect::set_notes` is a pre-call, no trait sweep. **The alignment rule
+  (mandatory):** a receiving slot delays the notes by exactly its own
+  `slot_late`, the number the chain shifts `set_transport` by and aligns the
+  sidechain to, through a preallocated cross-block queue (`note_input.rs`),
+  so audio, sidechain and notes coincide however long the chains are; a
+  Stop, seek, panic, source or latency change, bypass or a muted, unlistened
+  or unrouted source empties the queue and ends held notes with note-offs.
+  Counted overflow: `midi_events_dropped` (dropout popup and `[smoke]`).
+  Deviations from the plan: held notes use the existing
+  `plugin_sleep::HeldNotes` (given `drain`/`is_held`), tracked at the slot
+  (`NoteInput`) for the note-offs and again in each plugin half for the
+  sleep rules, not a new type in `clap_host/note_events.rs`, which holds the
+  shared conversions only; `copy_note_log` is a `TrackHandle` method (the
+  audio.rs wrapper adds the route, mute and listener checks); the chain
+  gained `process_with_notes` (`process` stays for tests); a note-off whose
+  note a flush already ended is not sent; `has_note_port` reaches the slot
+  through `NativeGui::has_note_input` after a restart rather than a field on
+  `RestartReport`; a VST3 effect gets notes only (no CC, bend or
+  expression); `SlotInput` names the kind for `add_slot_route` and the
+  picker. A missed instrument lock with a listened track no longer defers
+  that block's clip notes to a catch-up onset: the instrument loses them,
+  the log keeps them. Prepared for later, not built: the **MIDI send
+  track** (a track kind whose name pill opens an output picker, holding MIDI
+  clips and automation, ropes in, a Mixer connector only, mute without solo)
+  with a timed output thread reading a track's `note_out` the way a slot
+  does, stamping entries from the transport's wall-clock mapping with a
+  latency offset, notes-off on Stop and panic, and MIDI clock out; nothing
+  in the log or queue assumes the reader is an effect slot.
