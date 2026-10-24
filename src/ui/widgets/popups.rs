@@ -288,6 +288,28 @@ pub(crate) fn scale_keyboard_picker_button(
             });
             ui.add_space(4.0);
             ui.separator();
+            // Inline pills, not a ComboBox inside a dialog popup (lesson 6).
+            ui.horizontal(|ui| {
+                use crate::computer_keyboard::NoteSpelling;
+                ui.label("Note names:");
+                let width = pill_width_for(ui, &["Default", "By key"]);
+                if button_pill(ui, "Default", layout.spelling == NoteSpelling::Plain, width)
+                    .on_hover_text("The usual names: C, C#, D, D#, ...")
+                    .clicked()
+                {
+                    layout.spelling = NoteSpelling::Plain;
+                }
+                if button_pill(ui, "By key", layout.spelling == NoteSpelling::ByKey, width)
+                    .on_hover_text(
+                        "Spell notes by the root and scale: in C# minor the C row reads B#3",
+                    )
+                    .clicked()
+                {
+                    layout.spelling = NoteSpelling::ByKey;
+                }
+            });
+            ui.add_space(4.0);
+            ui.separator();
             ui.label("Scale");
             egui::Grid::new(response.id.with("scale_keyboard_scale_grid"))
                 .num_columns(2)

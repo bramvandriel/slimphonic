@@ -247,6 +247,7 @@ mod tests {
             root: 2,
             scale: KeyboardScale::NaturalMinor,
             low_octave: 2,
+            ..Default::default()
         });
         assert_eq!(init.root, 62);
         assert_eq!(init.scale, KeyboardScale::NaturalMinor);

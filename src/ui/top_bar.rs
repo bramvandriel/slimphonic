@@ -368,9 +368,8 @@ impl SlimphonicApp {
                     // right-most first, so this reads, left to right,
                     // "<pair readout> | C4 ↓".
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(event_text) = self
-                            .midi
-                            .last_event_text(Some((self.keyboard.root, self.keyboard.scale)))
+                        if let Some(event_text) =
+                            self.midi.last_event_text(self.keyboard.note_key())
                         {
                             ui.monospace(event_text);
                             ui.separator();
@@ -705,9 +704,7 @@ impl SlimphonicApp {
     }
 
     fn draw_midi_devices_button(&mut self, ui: &mut egui::Ui) {
-        let activity = self
-            .midi
-            .device_activity(Some((self.keyboard.root, self.keyboard.scale)));
+        let activity = self.midi.device_activity(self.keyboard.note_key());
         let any_present = self.midi.devices().listed().iter().any(|e| e.present);
         let text = match activity.first() {
             Some((_, device, note)) => format!("{device} {note}"),

@@ -57,6 +57,9 @@ struct SettingsFile {
     /// The octave the Z row starts in; missing means 4.
     #[serde(default)]
     keyboard_low_octave: Option<u8>,
+    /// "by_key" spells notes by the keyboard's root and scale; missing means plain names.
+    #[serde(default)]
+    keyboard_note_spelling: Option<String>,
     /// Per capture device (its source id): how much later than its
     /// reported latency its audio really arrives, in microseconds, so its
     /// takes land on the grid (`take_timing::device_delta`). Default 0;
@@ -728,6 +731,9 @@ pub(crate) fn load_keyboard_layout() -> Option<crate::computer_keyboard::Keyboar
     if let Some(octave) = file.keyboard_low_octave {
         layout.set_low_octave(octave);
     }
+    if file.keyboard_note_spelling.as_deref() == Some("by_key") {
+        layout.spelling = crate::computer_keyboard::NoteSpelling::ByKey;
+    }
     Some(layout)
 }
 
@@ -739,6 +745,13 @@ pub(crate) fn save_keyboard_layout(
     file.keyboard_root = Some(layout.root);
     file.keyboard_scale = Some(keyboard_scale_id(layout.scale).to_string());
     file.keyboard_low_octave = Some(layout.low_octave);
+    file.keyboard_note_spelling = Some(
+        match layout.spelling {
+            crate::computer_keyboard::NoteSpelling::Plain => "plain",
+            crate::computer_keyboard::NoteSpelling::ByKey => "by_key",
+        }
+        .to_string(),
+    );
     write_settings_file(&file)
 }
 
@@ -951,10 +964,14 @@ mod tests {
                     root: 3,
                     scale,
                     low_octave: 2,
+                    spelling: crate::computer_keyboard::NoteSpelling::ByKey,
                 };
                 save_keyboard_layout(layout).expect("save should succeed");
                 assert_eq!(load_keyboard_layout(), Some(layout));
             }
+            let plain = crate::computer_keyboard::KeyboardLayout::default();
+            save_keyboard_layout(plain).expect("save should succeed");
+            assert_eq!(load_keyboard_layout(), Some(plain));
         });
     }
 

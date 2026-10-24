@@ -141,6 +141,17 @@ pub struct KeyboardLayout {
     pub root: u8,
     pub scale: KeyboardScale,
     pub low_octave: u8,
+    pub spelling: NoteSpelling,
+}
+
+/// How note names are spelt everywhere (piano roll, Schrittmacher, readouts).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum NoteSpelling {
+    /// The usual DAW names: sharps only.
+    #[default]
+    Plain,
+    /// Spelt by the root and scale (`midi_clip::note_name_in_key`).
+    ByKey,
 }
 
 impl KeyboardLayout {
@@ -149,6 +160,15 @@ impl KeyboardLayout {
     pub const DEFAULT_OCTAVE: u8 = 4;
 
     /// Keeps the octave inside the range the picker offers.
+    /// The key every note name is spelt in: `None` (sharps) under `Plain`. The one place
+    /// the spelling choice is read, so every naming site follows it.
+    pub fn note_key(&self) -> Option<crate::midi_clip::NoteKey> {
+        match self.spelling {
+            NoteSpelling::Plain => None,
+            NoteSpelling::ByKey => Some((self.root, self.scale)),
+        }
+    }
+
     pub fn set_low_octave(&mut self, octave: u8) {
         self.low_octave = octave.clamp(Self::MIN_OCTAVE, Self::MAX_OCTAVE);
     }
@@ -160,6 +180,7 @@ impl Default for KeyboardLayout {
             root: 0,
             scale: KeyboardScale::Major,
             low_octave: KeyboardLayout::DEFAULT_OCTAVE,
+            spelling: NoteSpelling::Plain,
         }
     }
 }
@@ -172,6 +193,7 @@ pub fn note_for_physical_key(key: Key, layout: KeyboardLayout) -> Option<u8> {
         root,
         scale,
         low_octave,
+        ..
     } = layout;
     let (row_index, col) = ROW_LOW
         .iter()
@@ -368,11 +390,27 @@ mod tests {
     }
 
     #[test]
+    fn the_default_layout_spells_plain_and_by_key_follows_the_scale() {
+        use crate::midi_clip::note_name_in_key;
+        let mut layout = KeyboardLayout {
+            root: 1,
+            scale: KeyboardScale::HarmonicMinor,
+            ..Default::default()
+        };
+        assert_eq!(layout.spelling, NoteSpelling::Plain);
+        assert_eq!(note_name_in_key(60, layout.note_key()), "C4");
+        assert_eq!(note_name_in_key(48, layout.note_key()), "C3");
+        layout.spelling = NoteSpelling::ByKey;
+        assert_eq!(note_name_in_key(60, layout.note_key()), "B#3");
+    }
+
+    #[test]
     fn z_at_octave_2_with_root_d_is_note_38_and_every_row_is_an_octave_up() {
         let layout = KeyboardLayout {
             root: 2,
             scale: KeyboardScale::Major,
             low_octave: 2,
+            ..Default::default()
         };
         assert_eq!(note_for_physical_key(Key::Z, layout), Some(38));
         assert_eq!(note_for_physical_key(Key::A, layout), Some(50));
