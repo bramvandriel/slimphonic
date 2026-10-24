@@ -670,6 +670,14 @@ mechanism (see `plans/D.Automation.md` for the full design):
   parameter, runtime only, 16 kept) filtered by `link_allows` to the
   parent's reach, at most three (`recent_for_picker`); absent when none
   qualify. A free track keeps its single "Add last tweaked" button.
+- **Overlapping clips on one lane crossfade** (`automation/blend.rs`, LFO-macher
+  L1b; before it the first clip in the Vec won): each placed clip carries
+  `fade_in_beats`/`fade_out_beats`, worked out once on the GUI thread by
+  `PlacedAutomationTrack::new` (the one constructor both resolvers use; the
+  clips come out ordered by start), and `evaluate_track` takes the weighted
+  mean of the covering clips, the latest-starting one where every weight is 0.
+  A clip inside another fades in and out over its whole length, two clips
+  ending together end on the later one. The audio thread allocates nothing.
 - **The user's input wins over automation for the rest of the pass**
   (`automation_override.rs`): once the user moves a parameter,
   automation leaves it alone until the song wraps (at the loop range's

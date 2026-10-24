@@ -270,23 +270,21 @@ impl SlimphonicApp {
                                 tension: p.tension,
                             })
                             .collect();
-                        Some(automation::PlacedAutomationClip {
-                            start_beats: inst.start_beat,
-                            length_beats: inst.placement.effective_length(lib.length_beats),
+                        Some(automation::PlacedAutomationClip::new(
+                            inst.start_beat,
+                            inst.placement.effective_length(lib.length_beats),
                             points,
-                        })
+                        ))
                     })
                     .collect();
                 // One placed track per target: the audio thread's own
                 // shape is one target per entry, so a multi-target lane
-                // fans out here.
+                // fans out here, sharing the overlap ramps worked out once.
+                let lane = automation::PlacedAutomationTrack::new(None, clips);
                 track
                     .automation_targets
                     .iter()
-                    .map(|&target| automation::PlacedAutomationTrack {
-                        target: Some(target),
-                        clips: clips.clone(),
-                    })
+                    .map(|&target| lane.with_target(Some(target)))
                     .collect::<Vec<_>>()
             })
             .collect()
@@ -296,7 +294,13 @@ impl SlimphonicApp {
     /// instance's lanes flattened to absolute time and grouped by
     /// `(track_id, target)`, several instances folding into one entry.
     pub(crate) fn resolve_midi_automation(&self) -> Vec<automation::PlacedMidiAutomation> {
-        let mut result: Vec<automation::PlacedMidiAutomation> = Vec::new();
+        // Several instances fold into one entry per (recipient, target); the
+        // overlap ramps are worked out once the entry is complete.
+        let mut grouped: Vec<(
+            u64,
+            midi_clip::MidiAutomationTarget,
+            Vec<automation::PlacedAutomationClip>,
+        )> = Vec::new();
         for track in &self.tracks {
             // A clip's lanes go where its notes go: the track's MIDI
             // destination (every instrument below a Group).
@@ -328,36 +332,38 @@ impl SlimphonicApp {
                                     tension: p.tension,
                                 })
                                 .collect();
-                            Some(automation::PlacedAutomationClip {
+                            Some(automation::PlacedAutomationClip::new(
                                 start_beats,
-                                length_beats: inst.placement.effective_length(lib.length_beats),
+                                inst.placement.effective_length(lib.length_beats),
                                 points,
-                            })
+                            ))
                         })
                         .collect();
                     if placed_clips.is_empty() {
                         continue;
                     }
                     for &recipient in &recipients {
-                        match result
+                        match grouped
                             .iter_mut()
-                            .find(|p| p.track_id == recipient && p.target == lane.target)
+                            .find(|(id, target, _)| *id == recipient && *target == lane.target)
                         {
-                            Some(existing) => existing.track.clips.extend(placed_clips.clone()),
-                            None => result.push(automation::PlacedMidiAutomation {
-                                track_id: recipient,
-                                target: lane.target,
-                                track: automation::PlacedAutomationTrack {
-                                    target: None,
-                                    clips: placed_clips.clone(),
-                                },
-                            }),
+                            Some((_, _, clips)) => clips.extend(placed_clips.clone()),
+                            None => grouped.push((recipient, lane.target, placed_clips.clone())),
                         }
                     }
                 }
             }
         }
-        result
+        grouped
+            .into_iter()
+            .map(
+                |(track_id, target, clips)| automation::PlacedMidiAutomation {
+                    track_id,
+                    target,
+                    track: automation::PlacedAutomationTrack::new(None, clips),
+                },
+            )
+            .collect()
     }
 
     /// Same idea as `dragged_sample_name`, for a placed
@@ -1399,5 +1405,59 @@ mod clip_bound_automation_tests {
         // Well before the clip starts (session time), nothing has
         // happened yet.
         assert_eq!(automation::evaluate_track(&resolved[0].track, 5.0), None);
+    }
+
+    /// Two instances overlapping on a lane crossfade; clip-bound lanes merging
+    /// several instances do the same.
+    #[test]
+    pub(crate) fn overlapping_instances_resolve_to_a_crossfade() {
+        let ctx = egui::Context::default();
+        let mut app = SlimphonicApp::new(ctx, None, None);
+        let level = |app: &mut SlimphonicApp, value: f32| {
+            let id = app.create_automation_clip(4.0);
+            let lib = app
+                .automation_library
+                .iter_mut()
+                .find(|c| c.id == id)
+                .unwrap();
+            lib.points.iter_mut().for_each(|p| p.value = value);
+            id
+        };
+        let low = level(&mut app, 0.0);
+        let high = level(&mut app, 100.0);
+
+        let lane = app.add_automation_track();
+        app.create_automation_instance(lane, low, 0.0);
+        app.create_automation_instance(lane, high, 2.0);
+        let target = crate::parameters::ParameterId::PluginParam(
+            crate::parameters::ParameterOwner::TrackStrip(app.tracks[lane].id),
+            0,
+        );
+        app.tracks[lane].automation_targets = vec![target];
+        let resolved = app.resolve_automation_tracks();
+        assert_eq!(automation::evaluate_track(&resolved[0], 3.0), Some(50.0));
+
+        let track_idx = app.add_track(InstrumentKind::Sampler);
+        let midi_id = app.create_kept_midi_clip(Some(track_idx));
+        app.create_midi_instance(track_idx, midi_id, 0.0);
+        let instance = |id, clip_id, start| AutomationClipInstance {
+            id,
+            clip_id,
+            placement: crate::clip_placement::Placement::at(start),
+        };
+        let clip = app
+            .midi_library
+            .iter_mut()
+            .find(|c| c.id == midi_id)
+            .unwrap();
+        clip.automation_lanes.push(midi_clip::MidiAutomationLane {
+            target: midi_clip::MidiAutomationTarget::Cc(74),
+            instances: vec![instance(1, low, 0.0), instance(2, high, 2.0)],
+        });
+        let merged = app.resolve_midi_automation();
+        assert_eq!(
+            automation::evaluate_track(&merged[0].track, 3.0),
+            Some(50.0)
+        );
     }
 }

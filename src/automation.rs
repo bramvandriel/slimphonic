@@ -9,6 +9,8 @@
 //! travel, mapped through its taper (`effects::ControlRange::taper`) at
 //! write time.
 
+mod blend;
+
 use crate::parameters::ParameterId;
 
 /// One curve point — a beats-flavored wrapper over `curve::CurvePoint`.
@@ -341,11 +343,40 @@ pub(crate) struct PlacedAutomationClip {
     pub length_beats: f32,
     /// Absolute positions, sorted.
     pub points: Vec<AutomationPoint>,
+    /// The crossfade ramps where this clip overlaps another on its lane
+    /// (`blend`), set by `PlacedAutomationTrack::new`; 0 for a clip nothing
+    /// overlaps.
+    pub fade_in_beats: f32,
+    pub fade_out_beats: f32,
 }
 
 impl PlacedAutomationClip {
+    /// A clip nothing overlaps (its ramps are set by the track that holds it).
+    pub(crate) fn new(start_beats: f32, length_beats: f32, points: Vec<AutomationPoint>) -> Self {
+        Self {
+            start_beats,
+            length_beats,
+            points,
+            fade_in_beats: 0.0,
+            fade_out_beats: 0.0,
+        }
+    }
+
     fn end_beats(&self) -> f32 {
         self.start_beats + self.length_beats
+    }
+
+    /// The blend weight at `time_beats` (see `blend`).
+    fn weight(&self, time_beats: f32) -> f32 {
+        blend::weight(
+            self.start_beats,
+            self.end_beats(),
+            blend::Fades {
+                fade_in: self.fade_in_beats,
+                fade_out: self.fade_out_beats,
+            },
+            time_beats,
+        )
     }
 }
 
@@ -354,6 +385,33 @@ impl PlacedAutomationClip {
 pub(crate) struct PlacedAutomationTrack {
     pub target: Option<ParameterId>,
     pub clips: Vec<PlacedAutomationClip>,
+}
+
+impl PlacedAutomationTrack {
+    /// A lane's clips in start order (ties keep their order), each with the
+    /// crossfade ramps its overlaps give it. The one constructor the
+    /// resolvers use, so the ramps are worked out on the GUI thread and the
+    /// audio thread only reads them.
+    pub(crate) fn new(target: Option<ParameterId>, mut clips: Vec<PlacedAutomationClip>) -> Self {
+        clips.sort_by(|a, b| a.start_beats.total_cmp(&b.start_beats));
+        let spans: Vec<(f32, f32)> = clips
+            .iter()
+            .map(|c| (c.start_beats, c.end_beats()))
+            .collect();
+        for (clip, fades) in clips.iter_mut().zip(blend::overlap_fades(&spans)) {
+            clip.fade_in_beats = fades.fade_in;
+            clip.fade_out_beats = fades.fade_out;
+        }
+        Self { target, clips }
+    }
+
+    /// The same lane for another target (a multi-target lane fans out).
+    pub(crate) fn with_target(&self, target: Option<ParameterId>) -> Self {
+        Self {
+            target,
+            clips: self.clips.clone(),
+        }
+    }
 }
 
 /// One clip-bound automation lane, resolved to absolute time: which
@@ -367,14 +425,31 @@ pub(crate) struct PlacedMidiAutomation {
 }
 
 /// The track's value at `time_beats`, or `None` if no clip has covered
-/// any earlier position. Inside a clip its curve wins; between clips the
-/// last automated value holds.
+/// any earlier position. Inside a clip its curve wins; where clips overlap
+/// the lane crossfades between them (`blend`): the weighted mean of every
+/// covering clip's value, and the latest-starting covering clip where every
+/// weight is 0. Between clips the last automated value holds.
 pub(crate) fn evaluate_track(track: &PlacedAutomationTrack, time_beats: f32) -> Option<f32> {
-    if let Some(clip) = track
+    let (mut weighted, mut total) = (0.0_f32, 0.0_f32);
+    let mut latest = None;
+    for clip in track
         .clips
         .iter()
-        .find(|c| time_beats >= c.start_beats && time_beats < c.end_beats())
+        .filter(|c| time_beats >= c.start_beats && time_beats < c.end_beats())
     {
+        latest = Some(clip);
+        let weight = clip.weight(time_beats);
+        if weight > 0.0 {
+            if let Some(value) = evaluate_curve(&clip.points, time_beats) {
+                weighted += weight * value;
+                total += weight;
+            }
+        }
+    }
+    if total > 0.0 {
+        return Some(weighted / total);
+    }
+    if let Some(clip) = latest {
         return evaluate_curve(&clip.points, time_beats);
     }
     // The value the most recently ended clip held at its own end; a
@@ -565,11 +640,7 @@ mod tests {
         length_beats: f32,
         points: Vec<AutomationPoint>,
     ) -> PlacedAutomationClip {
-        PlacedAutomationClip {
-            start_beats,
-            length_beats,
-            points,
-        }
+        PlacedAutomationClip::new(start_beats, length_beats, points)
     }
 
     /// A placement trimmed short of its last point holds the curve's
@@ -748,5 +819,151 @@ mod tests {
             t += 0.01;
         }
         assert!(max_step < 2.0, "expected a smooth curve with no discontinuity, got a max per-sample step of {max_step}");
+    }
+
+    // Overlapping clips on one lane crossfade (`blend`).
+
+    /// A clip holding `value` for its whole span.
+    fn flat(start: f32, length: f32, value: f32) -> PlacedAutomationClip {
+        placed(
+            start,
+            length,
+            vec![
+                point(1, start, value, 0.0),
+                point(2, start + length, value, 0.0),
+            ],
+        )
+    }
+
+    fn lane(clips: Vec<PlacedAutomationClip>) -> PlacedAutomationTrack {
+        PlacedAutomationTrack::new(None, clips)
+    }
+
+    fn at(track: &PlacedAutomationTrack, t: f32) -> f32 {
+        evaluate_track(track, t).unwrap()
+    }
+
+    #[test]
+    fn two_overlapping_clips_cross_linearly_from_the_earlier_value_to_the_later() {
+        let track = lane(vec![flat(0.0, 4.0, 0.0), flat(2.0, 4.0, 100.0)]);
+        assert_eq!(at(&track, 1.0), 0.0);
+        assert_eq!(
+            at(&track, 2.0),
+            0.0,
+            "the earlier clip's value at the overlap start"
+        );
+        assert!((at(&track, 2.5) - 25.0).abs() < 1e-4);
+        assert!((at(&track, 3.0) - 50.0).abs() < 1e-4);
+        assert!(
+            (at(&track, 3.9999) - 100.0).abs() < 0.01,
+            "the later clip's at its end"
+        );
+        assert_eq!(at(&track, 5.0), 100.0);
+    }
+
+    #[test]
+    fn the_crossfade_does_not_depend_on_the_order_the_clips_were_given_in() {
+        let a = lane(vec![flat(0.0, 4.0, 0.0), flat(2.0, 4.0, 100.0)]);
+        let b = lane(vec![flat(2.0, 4.0, 100.0), flat(0.0, 4.0, 0.0)]);
+        for t in [0.5, 2.0, 2.7, 3.3, 5.0] {
+            assert_eq!(at(&a, t), at(&b, t), "at {t}");
+        }
+    }
+
+    #[test]
+    fn three_chained_clips_cross_at_each_joint() {
+        let track = lane(vec![
+            flat(0.0, 4.0, 0.0),
+            flat(3.0, 4.0, 100.0),
+            flat(6.0, 4.0, 0.0),
+        ]);
+        assert!((at(&track, 3.5) - 50.0).abs() < 1e-4);
+        assert_eq!(at(&track, 5.0), 100.0);
+        assert!((at(&track, 6.5) - 50.0).abs() < 1e-4);
+        assert_eq!(at(&track, 8.0), 0.0);
+    }
+
+    #[test]
+    fn five_chained_clips_never_jump() {
+        let clips = (0..5)
+            .map(|i| flat(i as f32 * 3.0, 4.0, if i % 2 == 0 { 0.0 } else { 100.0 }))
+            .collect();
+        let track = lane(clips);
+        let mut prev = at(&track, 0.0);
+        let mut t = 0.001;
+        while t < 15.99 {
+            let v = at(&track, t);
+            assert!((0.0..=100.0).contains(&v), "{v} at {t}");
+            assert!(
+                (v - prev).abs() < 0.2,
+                "a jump of {} at {t}",
+                (v - prev).abs()
+            );
+            prev = v;
+            t += 0.001;
+        }
+        assert!(
+            (at(&track, 3.5) - 50.0).abs() < 1e-3,
+            "mid-way through the first joint"
+        );
+    }
+
+    #[test]
+    fn a_clip_inside_another_blends_in_and_back_out_of_the_outer_one() {
+        let track = lane(vec![flat(0.0, 8.0, 0.0), flat(2.0, 2.0, 100.0)]);
+        assert_eq!(
+            at(&track, 2.0),
+            0.0,
+            "continuous where the inner clip starts"
+        );
+        assert!(at(&track, 3.0) > 10.0 && at(&track, 3.0) < 30.0);
+        assert!((at(&track, 3.9999) - 0.0).abs() < 0.01, "and where it ends");
+        assert_eq!(at(&track, 5.0), 0.0);
+    }
+
+    #[test]
+    fn clips_with_equal_spans_start_on_the_first_and_end_on_the_second() {
+        let track = lane(vec![flat(0.0, 4.0, 0.0), flat(0.0, 4.0, 100.0)]);
+        assert_eq!(at(&track, 0.0), 0.0);
+        assert!((at(&track, 2.0) - 50.0).abs() < 1e-4);
+        assert!((at(&track, 3.9999) - 100.0).abs() < 0.01);
+        assert_eq!(
+            at(&track, 4.0),
+            100.0,
+            "and the hold after continues from there"
+        );
+    }
+
+    #[test]
+    fn clips_that_only_touch_keep_the_step_between_them() {
+        let track = lane(vec![flat(0.0, 4.0, 0.0), flat(4.0, 4.0, 100.0)]);
+        assert_eq!(at(&track, 3.9999), 0.0);
+        assert_eq!(at(&track, 4.0), 100.0);
+    }
+
+    #[test]
+    fn where_every_weight_is_zero_the_latest_covering_clip_wins() {
+        let mut clip = flat(0.0, 4.0, 70.0);
+        clip.fade_in_beats = 2.0;
+        let track = PlacedAutomationTrack {
+            target: None,
+            clips: vec![clip],
+        };
+        assert_eq!(
+            at(&track, 0.0),
+            70.0,
+            "weight 0 at its own start, still its value"
+        );
+    }
+
+    #[test]
+    fn a_multi_target_lane_shares_the_ramps() {
+        let base = lane(vec![flat(0.0, 4.0, 0.0), flat(2.0, 4.0, 100.0)]);
+        let other = base.with_target(Some(crate::parameters::ParameterId::PluginParam(
+            crate::parameters::ParameterOwner::TrackStrip(1),
+            0,
+        )));
+        assert_eq!(other.clips, base.clips);
+        assert_eq!(at(&other, 3.0), at(&base, 3.0));
     }
 }

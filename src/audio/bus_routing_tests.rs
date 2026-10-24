@@ -354,6 +354,8 @@ fn midi_lane(
         track: crate::automation::PlacedAutomationTrack {
             target: None,
             clips: vec![crate::automation::PlacedAutomationClip {
+                fade_in_beats: 0.0,
+                fade_out_beats: 0.0,
                 start_beats: 0.0,
                 length_beats: last,
                 points: points
@@ -1511,6 +1513,8 @@ fn volume_automation(track_id: u64, percent: f32) -> crate::automation::PlacedAu
             0,
         )),
         clips: vec![crate::automation::PlacedAutomationClip {
+            fade_in_beats: 0.0,
+            fade_out_beats: 0.0,
             start_beats: 0.0,
             length_beats: 100.0,
             points: vec![point(1, 0.0), point(2, 100.0)],
@@ -2095,6 +2099,8 @@ fn plugin_param_automation_writes_into_the_targeted_effect_control() {
                 0,
             )),
             clips: vec![crate::automation::PlacedAutomationClip {
+                fade_in_beats: 0.0,
+                fade_out_beats: 0.0,
                 start_beats: 0.0,
                 length_beats: 4.0,
                 points: vec![
@@ -2180,6 +2186,8 @@ fn automation_sums_in_knob_travel_and_follows_a_log_taper() {
             index,
         )),
         clips: vec![crate::automation::PlacedAutomationClip {
+            fade_in_beats: 0.0,
+            fade_out_beats: 0.0,
             start_beats: 0.0,
             length_beats: 4.0,
             points: [0.0, 4.0]
@@ -2467,6 +2475,8 @@ fn mix_callback_does_not_allocate_or_free_on_first_block() {
                 0,
             )),
             clips: vec![crate::automation::PlacedAutomationClip {
+                fade_in_beats: 0.0,
+                fade_out_beats: 0.0,
                 start_beats: 0.0,
                 length_beats: 16.0,
                 points: vec![
@@ -2624,6 +2634,8 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
                 0,
             )),
             clips: vec![crate::automation::PlacedAutomationClip {
+                fade_in_beats: 0.0,
+                fade_out_beats: 0.0,
                 start_beats: 0.0,
                 length_beats: 8.0,
                 points: vec![
@@ -3459,6 +3471,8 @@ fn automation_moves_the_input_gain_and_pan_knobs() {
                 index,
             )),
             clips: vec![crate::automation::PlacedAutomationClip {
+                fade_in_beats: 0.0,
+                fade_out_beats: 0.0,
                 start_beats: 0.0,
                 length_beats: 100.0,
                 points: vec![point(1, 0.0), point(2, 100.0)],
