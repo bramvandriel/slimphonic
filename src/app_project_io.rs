@@ -237,10 +237,11 @@ impl SlimphonicApp {
         self.save_project()
     }
 
-    /// Everything a fresh `SlimphonicApp::new` starts with, for File > New:
-    /// no tracks, libraries or links, no project folder (the first Save asks
-    /// where), settings at their defaults, the transport stopped.
-    pub(crate) fn reset_to_blank_project(&mut self) {
+    /// Drops the open project's tracks, Master chain, MIDI, sample and automation libraries and
+    /// per-project UI state (selection, clipboard, links, touched
+    /// parameters), shared by File > New and Open so neither leaves the
+    /// other's leftovers.
+    fn clear_previous_project(&mut self) {
         // Editors first: a plugin editor is hidden before its plugin drops.
         self.close_editor();
         self.stop_clip_preview();
@@ -250,16 +251,13 @@ impl SlimphonicApp {
                 audio.remove_track(&track.track);
             }
         }
-        if let Some(audio) = &self.audio {
-            // Dropped after `edit` released the chain's lock, as `remove_effect` does.
-            let removed = audio.master_effects.edit(std::mem::take);
-            for slot in &removed {
-                slot.close_editor();
-            }
-            drop(removed);
-        }
+        self.clear_master_chain();
+        // By id: a removal still pending from the old project must not
+        // reach a loaded track.
         self.pending_track_removal.clear();
         self.midi_library.clear();
+        self.sample_library.clear();
+        self.automation_library.clear();
         self.links.clear();
         self.links_dirty = true;
         self.selection = crate::Selection::None;
@@ -269,6 +267,33 @@ impl SlimphonicApp {
         self.last_touched_parameter = None;
         self.recent_touches = Default::default();
         self.plugin_file_copies.clear();
+    }
+
+    /// Empties the Master effect chain: editors closed, the slots dropped
+    /// only after `edit` released the chain's lock, as `remove_effect` does.
+    fn clear_master_chain(&mut self) {
+        if let Some(audio) = &self.audio {
+            let removed = audio.master_effects.edit(std::mem::take);
+            for slot in &removed {
+                slot.close_editor();
+            }
+            drop(removed);
+        }
+    }
+
+    /// Everything a fresh `SlimphonicApp::new` starts with, for File > New:
+    /// no tracks, libraries or links, no project folder (the first Save asks
+    /// where), settings at their defaults, the transport stopped.
+    pub(crate) fn reset_to_blank_project(&mut self) {
+        self.clear_previous_project();
+        // Open raises these above the loaded ids; a blank project starts over.
+        self.next_track_id = 0;
+        self.next_midi_clip_id = 0;
+        self.next_midi_instance_id = 0;
+        self.next_sample_clip_id = 0;
+        self.next_sample_instance_id = 0;
+        self.next_automation_clip_id = 0;
+        self.next_automation_instance_id = 0;
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
         self.project_name = "Untitled Project".to_string();
@@ -311,16 +336,7 @@ impl SlimphonicApp {
         // just the last one (see load_safety.rs's own doc comment).
         let mut warnings = LoadWarnings::default();
 
-        for track in self.tracks.drain(..) {
-            if let Some(audio) = &self.audio {
-                audio.remove_track(&track.track);
-            }
-        }
-        // By id: a removal still pending from the old project must not
-        // reach a loaded track.
-        self.pending_track_removal.clear();
-        self.midi_library.clear();
-        self.selection = crate::Selection::None;
+        self.clear_previous_project();
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
 
@@ -1897,6 +1913,57 @@ mod save_as_tests {
             let back = reopened.audio.as_ref().unwrap().master_effects.snapshot();
             assert_eq!(back[0].sidechain_source(), Some(reopened.tracks[source].id));
             std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// Opening a project replaces the Master chain instead of stacking the
+    /// loaded slots under the old ones.
+    #[test]
+    fn opening_a_project_clears_the_master_effect_chain_first() {
+        crate::settings::with_temp_config_home(|| {
+            let on_fake = || {
+                let (backend, _driver) =
+                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+                let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+                SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+            };
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins/slimphonic_gate/gate.clap");
+            let info = Arc::new(
+                crate::clap_host::plugins_in_file(&path)
+                    .expect("the bundled gate scans")
+                    .remove(0),
+            );
+            let add_master_effect = |app: &mut SlimphonicApp| {
+                let master = app.audio.as_ref().unwrap().master_effects.clone();
+                app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(info.clone()));
+            };
+            let master_len =
+                |app: &SlimphonicApp| app.audio.as_ref().unwrap().master_effects.snapshot().len();
+
+            let mut empty = on_fake();
+            let empty_dir_path = empty_dir("master_chain_empty");
+            empty
+                .save_project_as(empty_dir_path.clone())
+                .expect("save empty");
+            let mut with_one = on_fake();
+            add_master_effect(&mut with_one);
+            let one_dir = empty_dir("master_chain_one");
+            with_one.save_project_as(one_dir.clone()).expect("save one");
+
+            let mut app = on_fake();
+            add_master_effect(&mut app);
+            assert_eq!(master_len(&app), 1);
+            app.open_project(empty_dir_path.clone())
+                .expect("open empty");
+            assert_eq!(master_len(&app), 0);
+
+            add_master_effect(&mut app);
+            app.open_project(one_dir.clone()).expect("open one");
+            assert_eq!(master_len(&app), 1);
+
+            std::fs::remove_dir_all(&empty_dir_path).ok();
+            std::fs::remove_dir_all(&one_dir).ok();
         });
     }
 
