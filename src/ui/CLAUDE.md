@@ -132,8 +132,8 @@ conversation, not ad hoc descriptions like "the left panel":
   keyed off the project's sample rate), and the **Controls** dialog
   (`ui/controls_ui.rs`: the control scheme's preset row and five choices,
   `plans/20261019.ControlSchemes.md`; its pills are tight, the preset row's
-  first preset is called "Default", and the precision Alt pill's hover explains
-  why Alt works for it). The CPU light is a button whose
+  first preset is called "Default", and all three Alt pills are greyed with one
+  hover until "Alt with the mouse works on this desktop" is ticked). The CPU light is a button whose
   dropdown is titled "CPU Load" with the engine's whole load at its right
   (`cpu_total_average`, the same one-second mean), then lists each plugin's load as its mean over the last second
   (`cpu_popup_rows`, `metering::WindowedAverage` on the per-frame peaks the

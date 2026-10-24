@@ -10,7 +10,7 @@
 //! The model keeps itself valid: the precision and copy modifiers both act
 //! during a drag, so they differ; Shift+click can rename or toggle a
 //! selection, never both; on Linux the desktop reserves Alt with the mouse,
-//! so Alt is not offered for the press-time roles (copy, select) until the
+//! so Alt is not offered for any role (precision, copy, select) until the
 //! user says it works here. A setter that would break a rule repairs the
 //! other side instead of refusing, so a dialog never shows an invalid state.
 
@@ -215,6 +215,13 @@ impl Controls {
     /// The named column; `Custom` is the Slimphonic default.
     #[allow(dead_code)] // the dialog (C5) picks presets
     pub(crate) fn preset(preset: Preset) -> Controls {
+        let mut c = Controls::preset_unrepaired(preset);
+        c.repair();
+        c
+    }
+
+    /// The column as the table spells it, Alt where the product uses it.
+    fn preset_unrepaired(preset: Preset) -> Controls {
         let (precision, copy, select, rmb, rename) = match preset {
             Preset::Slimphonic | Preset::Custom => (
                 Modifier::Shift,
@@ -259,27 +266,27 @@ impl Controls {
                 RenameGesture::DoubleClick,
             ),
         };
-        let mut c = Controls {
+        Controls {
             precision,
             copy,
             select,
             rmb,
             rename,
             alt_mouse_ok: false,
-        };
-        c.repair();
-        c
+        }
     }
 
-    /// The named preset these choices equal, else `Custom`.
+    /// The named preset these choices equal, else `Custom`. A preset whose
+    /// Alt was substituted on a reserving desktop is no longer that preset.
     pub(crate) fn preset_of(&self) -> Preset {
         Preset::NAMED
             .into_iter()
             .find(|p| {
-                let mut other = Controls::preset(*p);
-                other.alt_mouse_ok = self.alt_mouse_ok;
+                let mut raw = Controls::preset_unrepaired(*p);
+                raw.alt_mouse_ok = self.alt_mouse_ok;
+                let mut other = raw;
                 other.repair();
-                other == *self
+                other == raw && other == *self
             })
             .unwrap_or(Preset::Custom)
     }
@@ -303,13 +310,15 @@ impl Controls {
         self.alt_mouse_ok
     }
 
-    /// Whether Alt may be chosen for a role that acts on the mouse press
-    /// (copy, select): not on a reserving desktop without the user's say.
+    /// Whether Alt may be chosen for a modifier role (precision, copy,
+    /// select): not on a reserving desktop without the user's say. Precision
+    /// would technically work, being read mid-drag, but the dialog treats
+    /// the three rows alike (Bram, 2026-10-24).
     pub(crate) fn alt_press_usable(&self) -> bool {
         !ALT_MOUSE_RESERVED_HERE || self.alt_mouse_ok
     }
 
-    /// Whether `m` is offered for the copy and select rows.
+    /// Whether `m` is offered for the precision, copy and select rows.
     pub(crate) fn press_modifier_available(&self, m: Modifier) -> bool {
         m != Modifier::Alt || self.alt_press_usable()
     }
@@ -319,10 +328,12 @@ impl Controls {
         self.select != Modifier::Shift
     }
 
-    /// The precision modifier: it acts during a drag, so Alt works even on a
-    /// reserving desktop when pressed after the drag began. It must differ
-    /// from the copy modifier, which the copy row then gives up.
+    /// The precision modifier. It must differ from the copy modifier, which
+    /// the copy row then gives up.
     pub(crate) fn set_precision(&mut self, m: Modifier) {
+        if !self.press_modifier_available(m) {
+            return;
+        }
         if self.copy == m {
             self.copy = self.precision;
         }
@@ -369,10 +380,16 @@ impl Controls {
     }
 
     /// Re-establishes every rule after a change: precision and copy differ;
-    /// Alt leaves the press-time roles on a reserving desktop; Shift+click
+    /// Alt leaves every role on a reserving desktop; Shift+click
     /// cannot both rename and toggle.
     fn repair(&mut self) {
         if !self.alt_press_usable() {
+            if self.precision == Modifier::Alt {
+                self.precision = [Modifier::Shift, Modifier::Ctrl]
+                    .into_iter()
+                    .find(|m| *m != self.copy)
+                    .unwrap_or(Modifier::Shift);
+            }
             if self.copy == Modifier::Alt {
                 self.copy = [Modifier::Ctrl, Modifier::Shift]
                     .into_iter()
@@ -629,8 +646,12 @@ mod tests {
         if c.rename == RenameGesture::ShiftClick && c.select == Modifier::Shift {
             return Err("Shift+click both renames and toggles".to_string());
         }
-        if !c.alt_press_usable() && (c.copy == Modifier::Alt || c.select == Modifier::Alt) {
-            return Err("Alt offered for a press-time role on a reserving desktop".to_string());
+        if !c.alt_press_usable()
+            && (c.precision == Modifier::Alt
+                || c.copy == Modifier::Alt
+                || c.select == Modifier::Alt)
+        {
+            return Err("Alt offered for a role on a reserving desktop".to_string());
         }
         Ok(())
     }
@@ -682,7 +703,9 @@ mod tests {
         for p in Preset::NAMED {
             let c = Controls::preset(p);
             valid(&c).unwrap();
-            if c.alt_press_usable() || p != Preset::Cubase {
+            if c.alt_press_usable()
+                || !matches!(p, Preset::Ableton | Preset::FlStudio | Preset::Cubase)
+            {
                 assert_eq!(c.preset_of(), p, "{p:?}");
             }
         }
@@ -727,12 +750,9 @@ mod tests {
         if ALT_MOUSE_RESERVED_HERE {
             assert_eq!(c, before, "ignored without the user's say");
             c.set_precision(Modifier::Alt);
-            assert_eq!(
-                c.precision(),
-                Modifier::Alt,
-                "precision acts mid-drag: allowed"
-            );
+            assert_eq!(c, before, "precision is held to the same rule");
             c.set_alt_mouse_ok(true);
+            c.set_precision(Modifier::Alt);
             c.set_copy(Modifier::Alt);
             assert_eq!(c.copy(), Modifier::Alt);
             assert_eq!(
@@ -751,6 +771,25 @@ mod tests {
             assert_eq!(c.copy(), Modifier::Alt);
             assert_eq!(c.select(), Modifier::Alt);
         }
+    }
+
+    #[test]
+    fn presets_holding_alt_precision_get_a_substitute_on_a_reserving_desktop() {
+        if !ALT_MOUSE_RESERVED_HERE {
+            return;
+        }
+        let ableton = Controls::preset(Preset::Ableton);
+        assert_eq!(ableton.precision(), Modifier::Shift, "copy holds Ctrl");
+        valid(&ableton).unwrap();
+        let fl = Controls::preset(Preset::FlStudio);
+        assert_eq!(fl.precision(), Modifier::Ctrl, "copy holds Shift");
+        valid(&fl).unwrap();
+        let mut ok = Controls::preset(Preset::Ableton);
+        ok.set_alt_mouse_ok(true);
+        ok.set_precision(Modifier::Alt);
+        ok.set_alt_mouse_ok(false);
+        assert_ne!(ok.precision(), Modifier::Alt, "withdrawn say repairs it");
+        valid(&ok).unwrap();
     }
 
     #[test]

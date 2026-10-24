@@ -1126,7 +1126,10 @@ Letters are chronological. **Done** (`plans/done/`):
   notes (a1b9f65); the Controls dialog is narrower, its first preset is
   called Default and the precision Alt pill explains why it works (cd8c156);
   a linked Automation Track's target picker lists the last three tweaked
-  parameters in its parent's reach (`RecentTouches`, bb478d6).
+  parameters in its parent's reach (`RecentTouches`, bb478d6). Bram,
+  2026-10-24: the precision row's Alt pill is greyed like the other two until
+  "Alt with the mouse works on this desktop" is ticked (the explanatory hover
+  and the precision exception are gone).
 
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 

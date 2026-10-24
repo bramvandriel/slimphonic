@@ -662,10 +662,10 @@ habits of Slimphonic (the default: Shift, Ctrl, Ctrl, delete, Shift+click),
 Ableton, FL Studio, Bitwig and Cubase; any edited row is Custom. The setters
 keep the rules: precision and copy differ (picking a taken key swaps), Shift
 never both renames and toggles (Shift+click rename gives way to double-click
-while Shift selects), and on Linux Alt stays off the press-time roles (copy,
-select) until the user ticks "Alt with the mouse works on this desktop",
-because the desktop's window-move grab eats Alt+press (Alt pressed mid-drag
-still reaches the app, so Alt may be the precision modifier anywhere). The
+while Shift selects), and on Linux Alt stays off all three
+modifier rows (precision, copy, select; a preset's Alt precision gets the
+permutation substitute) until the user ticks "Alt with the mouse works on this
+desktop", because the desktop's window-move grab eats Alt+press. The
 precision modifier also picks the fine nudge: Left/Right move selected
 clips or notes by `span_edit::FINE_NUDGE_BEATS` (1/48 beat, unsnapped)
 instead of a grid step.

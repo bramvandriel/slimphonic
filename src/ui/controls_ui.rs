@@ -27,20 +27,6 @@ tick \"Alt with the mouse works on this desktop\" below if yours does not";
 /// "Double-click"-wide pills, about 552 in all), so no row wraps.
 const DIALOG_WIDTH: f32 = 540.0;
 
-/// The hover on the precision row's Alt pill where the desktop reserves Alt.
-const ALT_PRECISION_HINT: &str = "Alt works here: the precision modifier is read during a drag \
-or on a key press, after the desktop has taken the Alt press; the copy and selection modifiers \
-need Alt on the press itself";
-
-/// How a modifier row treats Alt.
-#[derive(Clone, Copy)]
-enum AltPolicy {
-    /// Acts on the press: Alt is unavailable where the desktop reserves it.
-    PressTime,
-    /// Acts after the press: Alt is always available.
-    AfterPress,
-}
-
 impl SlimphonicApp {
     /// The "Controls" button and its dialog; a change is installed as the
     /// current scheme and saved at once.
@@ -171,7 +157,6 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 "Drag-to-copy modifier",
                 "Hold it when a drag starts on a clip or note to drag a copy; on an edge it slips",
                 option_width,
-                AltPolicy::PressTime,
                 |s| s.copy(),
                 |s, m| s.set_copy(m),
             );
@@ -182,7 +167,6 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 "Hold it on a click to toggle one track, clip or note; with Shift it selects a \
                  range; held when a box starts on empty space, the box adds to the selection",
                 option_width,
-                AltPolicy::PressTime,
                 |s| s.select(),
                 |s, m| s.set_select(m),
             );
@@ -190,10 +174,8 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
                 ui,
                 scheme,
                 "Precision modifier (bypass snap, fine knobs)",
-                "Hold it while dragging to ignore the grid, or for finer knob moves; it acts \
-                 during the drag, so Alt works here even where the desktop reserves it",
+                "Hold it while dragging to ignore the grid, or for finer knob moves",
                 option_width,
-                AltPolicy::AfterPress,
                 |s| s.precision(),
                 |s, m| s.set_precision(m),
             );
@@ -222,7 +204,7 @@ pub(crate) fn draw_controls_dialog(ui: &mut egui::Ui, scheme: &mut Controls) -> 
 }
 
 /// One modifier row: the label, then a Shift / Ctrl / Alt pill; a pill the
-/// scheme cannot offer (Alt on a reserving desktop, for a press-time role)
+/// scheme cannot offer (Alt on a reserving desktop)
 /// is inactive with the reason on hover.
 #[allow(clippy::too_many_arguments)]
 fn modifier_row(
@@ -231,29 +213,27 @@ fn modifier_row(
     label: &str,
     hint: &str,
     width: f32,
-    policy: AltPolicy,
     current: impl Fn(&Controls) -> Modifier,
     set: impl Fn(&mut Controls, Modifier),
 ) {
     ui.label(label).on_hover_text(hint);
     ui.horizontal(|ui| {
         for m in Modifier::ALL {
-            let press_role = matches!(policy, AltPolicy::PressTime);
-            let available = !press_role || scheme.press_modifier_available(m);
+            let available = scheme.press_modifier_available(m);
             let lit = current(scheme) == m;
-            widget_state_scope(ui, WidgetState::active_if(available), |ui| {
+            let rect = widget_state_scope(ui, WidgetState::active_if(available), |ui| {
                 let pill = button_pill(ui, m.label(), lit, width);
-                let pill = if !available {
-                    pill.on_hover_text(ALT_RESERVED_HINT)
-                } else if !press_role && m == Modifier::Alt && !scheme.alt_press_usable() {
-                    pill.on_hover_text(ALT_PRECISION_HINT)
-                } else {
-                    pill
-                };
                 if pill.clicked() {
                     set(scheme, m);
                 }
+                pill.rect
             });
+            if !available {
+                // The inactive cover swallows the pill's own hover, so the
+                // reason hangs on a hover-only widget above it.
+                ui.interact(rect, ui.id().with((label, m.label())), egui::Sense::hover())
+                    .on_hover_text(ALT_RESERVED_HINT);
+            }
         }
     });
     ui.end_row();
@@ -393,13 +373,10 @@ mod tests {
             "the first Ctrl pill is the copy row's"
         );
         click_text(&ctx, &mut scheme, "FL Studio");
-        assert_eq!(scheme.preset_of(), Preset::FlStudio);
+        if !ALT_MOUSE_RESERVED_HERE {
+            assert_eq!(scheme.preset_of(), Preset::FlStudio);
+        }
         assert_eq!(scheme.rmb(), RmbAction::Delete);
-        assert_eq!(
-            scheme.precision(),
-            Modifier::Alt,
-            "Alt as precision needs no desktop say-so"
-        );
         assert_eq!(scheme.copy(), Modifier::Shift);
     }
 
@@ -477,29 +454,63 @@ mod tests {
         });
     }
 
-    /// Where the desktop reserves Alt the precision row's Alt pill says why
-    /// it is still available.
+    /// Where the desktop reserves Alt all three Alt pills are inert and say
+    /// why; ticking the checkbox makes them active.
     #[test]
-    fn the_precision_alt_pill_explains_itself_where_alt_is_reserved() {
+    fn every_alt_pill_is_inactive_while_alt_is_reserved() {
         if !ALT_MOUSE_RESERVED_HERE {
             return;
         }
         let ctx = crate::fonts::context();
         let mut scheme = Controls::default();
-        let alts: Vec<egui::Pos2> = frame(&ctx, &mut scheme, Vec::new())
-            .into_iter()
-            .filter(|(t, _)| t == "Alt")
-            .map(|(_, p)| p)
-            .collect();
-        assert_eq!(alts.len(), 3);
-        let pos = alts[2] + egui::vec2(4.0, 4.0);
-        let mut drawn = Vec::new();
-        for _ in 0..6 {
-            drawn = frame(&ctx, &mut scheme, vec![egui::Event::PointerMoved(pos)]);
+        let alts = |ctx: &egui::Context, scheme: &mut Controls| -> Vec<egui::Pos2> {
+            frame(ctx, scheme, Vec::new())
+                .into_iter()
+                .filter(|(t, _)| t == "Alt")
+                .map(|(_, p)| p)
+                .collect()
+        };
+        let positions = alts(&ctx, &mut scheme);
+        assert_eq!(positions.len(), 3);
+        for alt in positions.iter() {
+            let pos = *alt + egui::vec2(4.0, 4.0);
+            let mut drawn = Vec::new();
+            for _ in 0..6 {
+                drawn = frame(&ctx, &mut scheme, vec![egui::Event::PointerMoved(pos)]);
+            }
+            assert!(
+                drawn.iter().any(|(t, _)| t == ALT_RESERVED_HINT),
+                "{alt:?} {drawn:?}"
+            );
         }
-        assert!(
-            drawn.iter().any(|(t, _)| t == ALT_PRECISION_HINT),
-            "{drawn:?}"
-        );
+        let before = scheme;
+        for alt in &positions {
+            let pos = *alt + egui::vec2(4.0, 4.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&ctx, &mut scheme, vec![egui::Event::PointerMoved(pos)]);
+            frame(&ctx, &mut scheme, vec![button(true)]);
+            frame(&ctx, &mut scheme, vec![button(false)]);
+        }
+        assert_eq!(scheme, before, "the pills are inert");
+        scheme.set_alt_mouse_ok(true);
+        for (row, alt) in positions.iter().enumerate() {
+            let pos = *alt + egui::vec2(4.0, 4.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&ctx, &mut scheme, vec![egui::Event::PointerMoved(pos)]);
+            frame(&ctx, &mut scheme, vec![button(true)]);
+            frame(&ctx, &mut scheme, vec![button(false)]);
+            let got = [scheme.copy(), scheme.select(), scheme.precision()][row];
+            assert_eq!(got, Modifier::Alt, "row {row} active once ticked");
+        }
     }
 }
