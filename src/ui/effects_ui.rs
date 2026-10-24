@@ -2773,10 +2773,9 @@ fn draw_sidechain_picker(
     let combo_response = super::wrapper_overlay::hover_text(combo, layer, hover);
     // The source was cleared because its track was deleted; the badge
     // stays until the dropdown is next opened.
-    if slot.sidechain_source_cleared.load(Ordering::Relaxed) {
+    if slot.sidechain.cleared.load(Ordering::Relaxed) {
         if combo_response.clicked() {
-            slot.sidechain_source_cleared
-                .store(false, Ordering::Relaxed);
+            slot.sidechain.cleared.store(false, Ordering::Relaxed);
         } else {
             super::wrapper_overlay::hover_text(
                 ui.colored_label(warn, icons::WARNING),

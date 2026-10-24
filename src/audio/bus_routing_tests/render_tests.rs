@@ -850,7 +850,7 @@ fn a_sidechain_from_a_track_that_is_no_stem_still_reaches_the_stem_s_effect() {
     let (a, _) = add_track(&engine, vec![note(60, 0.0, 2.0)], 0.0, false);
     let (b, _) = add_track(&engine, vec![note(64, 1.0, 1.0)], 0.0, false);
     let slot = effect_slot(Box::new(DuckEffect), 0);
-    slot.sidechain_source.store(b.id(), Ordering::Relaxed);
+    slot.sidechain.id.store(b.id(), Ordering::Relaxed);
     a.effects.edit(|slots| slots.push(slot));
     let render_a = |engine: &mut AudioEngine, name: &str| {
         let dir = TempDir::new(name);
@@ -975,8 +975,7 @@ fn master_sidechain_rig(
     harness.commit_routes();
     let seen = Arc::new(Mutex::new(None));
     let slot = effect_slot(Box::new(SidechainRecorder(seen.clone())), 0);
-    slot.sidechain_source
-        .store(source(&track), Ordering::Relaxed);
+    slot.sidechain.id.store(source(&track), Ordering::Relaxed);
     harness.master_effects.edit(|slots| slots.push(slot));
     (harness, track, seen)
 }

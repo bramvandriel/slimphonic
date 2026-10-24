@@ -867,13 +867,63 @@ mod tests {
             let links = || {
                 slots().map(|slot| {
                     let cleared = slot
-                        .sidechain_source_cleared
+                        .sidechain
+                        .cleared
                         .load(std::sync::atomic::Ordering::Relaxed);
                     (slot.sidechain_source(), cleared)
                 })
             };
             for slot in slots() {
                 slot.set_sidechain_source(Some(source_id));
+            }
+
+            app.remove_track(source);
+            assert_eq!(links(), [(None, true); 2]);
+            app.undo();
+            assert_eq!(links(), [(Some(source_id), false); 2]);
+            app.redo();
+            assert_eq!(links(), [(None, true); 2]);
+            app.graceful_shutdown_plugins();
+        });
+    }
+
+    /// The MIDI source is the sidechain's twin through a track deletion:
+    /// cleared and flagged, linked again by undo, cleared again by redo.
+    #[test]
+    fn deleting_a_midi_source_clears_it_and_undo_relinks_it() {
+        crate::settings::with_temp_config_home(|| {
+            let (backend, _driver) =
+                crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+            let user = app.add_track(InstrumentKind::Bus);
+            let source = app.add_track(InstrumentKind::Bus);
+            let source_id = app.tracks[source].id;
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins/slimphonic_gate/gate.clap");
+            let info = std::sync::Arc::new(
+                crate::clap_host::plugins_in_file(&path)
+                    .expect("the bundled gate scans")
+                    .remove(0),
+            );
+            let master = app.audio.as_ref().unwrap().master_effects.clone();
+            let track = app.tracks[user].track.clone();
+            app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(info.clone()));
+            app.add_effect_to_chain(&track.effects, &crate::AnyPluginInfo::from_arc(info));
+            let slots = || {
+                [
+                    master.snapshot()[0].clone(),
+                    track.effects.snapshot()[0].clone(),
+                ]
+            };
+            let links = || {
+                slots().map(|slot| {
+                    let cleared = slot.midi.cleared.load(std::sync::atomic::Ordering::Relaxed);
+                    (slot.midi_source(), cleared)
+                })
+            };
+            for slot in slots() {
+                slot.set_midi_source(Some(source_id));
             }
 
             app.remove_track(source);
@@ -929,7 +979,8 @@ mod tests {
         rig.app.remove_track(idx(&rig.app, rig.b));
         assert_eq!(flag(), (None, 0.0));
         assert!(handle.effects.snapshot()[0]
-            .sidechain_source_cleared
+            .sidechain
+            .cleared
             .load(std::sync::atomic::Ordering::Relaxed));
         rig.app.graceful_shutdown_plugins();
     }

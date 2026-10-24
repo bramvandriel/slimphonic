@@ -165,6 +165,7 @@ struct EffectSnap {
     display_name: String,
     bypassed: bool,
     sidechain_source: Option<u64>,
+    midi_source: Option<u64>,
     /// Captured only when the slot leaves its chain (`stash_outgoing_effect`,
     /// `restore_chain`), never on every checkpoint: a plugin's state can be
     /// large.
@@ -186,6 +187,7 @@ pub(crate) struct RestoredEffect {
     pub display_name: String,
     pub bypassed: bool,
     pub sidechain_source: Option<u64>,
+    pub midi_source: Option<u64>,
     pub params: Vec<(String, f32)>,
     pub state: Option<SavedPluginState>,
 }
@@ -198,6 +200,7 @@ impl EffectSnap {
             display_name: slot.display_name.clone(),
             bypassed: slot.is_bypassed(),
             sidechain_source: slot.sidechain_source(),
+            midi_source: slot.midi_source(),
             removed: None,
         }
     }
@@ -213,6 +216,7 @@ impl EffectSnap {
             display_name: self.display_name,
             bypassed: self.bypassed,
             sidechain_source: self.sidechain_source,
+            midi_source: self.midi_source,
             params,
             state,
         }
@@ -453,17 +457,15 @@ impl SlimphonicApp {
         for entry in target {
             match live.iter().find(|s| s.id == entry.id) {
                 Some(slot) => {
-                    // A deleted track took this slot's sidechain source
-                    // with it (`disconnect_sidechains_from`); the checkpoint
-                    // brings the track back, so the link comes back too.
+                    // A deleted track took this slot's sources with it
+                    // (`disconnect_slot_sources_from`); the checkpoint
+                    // brings the track back, so the links come back too.
                     // Only then: a source picked after the checkpoint stays.
-                    let cleared = slot
-                        .sidechain_source_cleared
-                        .load(std::sync::atomic::Ordering::Relaxed);
-                    if cleared && slot.sidechain_source().is_none() {
-                        if let Some(source) = entry.sidechain_source {
-                            slot.set_sidechain_source(Some(source));
-                        }
+                    if let Some(source) = slot.sidechain.relink_target(entry.sidechain_source) {
+                        slot.set_sidechain_source(Some(source));
+                    }
+                    if let Some(source) = slot.midi.relink_target(entry.midi_source) {
+                        slot.set_midi_source(Some(source));
                     }
                     slots.push(slot.clone());
                 }
@@ -701,7 +703,7 @@ impl SlimphonicApp {
                 slot.close_editor();
             }
             track.track.set_input(None);
-            for name in self.disconnect_sidechains_from(track.id) {
+            for name in self.disconnect_slot_sources_from(track.id) {
                 self.status_message = Some(format!(
                     "Sidechain source for '{name}' was disconnected (its track was removed)."
                 ));
@@ -1038,16 +1040,16 @@ fn hash_plugin_state(
 
 /// An effect chain's share of the dirty fingerprint, the same for a
 /// track's chain and Master's: each slot in order (so a reorder counts),
-/// by its plugin's identity, bypass, sidechain source and plugin state.
+/// by its plugin's identity, bypass, sidechain and MIDI sources and plugin state.
 fn chain_fingerprint(hasher: &mut impl std::hash::Hasher, chain: &crate::effects::EffectChain) {
     use std::hash::Hash;
-    use std::sync::atomic::Ordering;
     chain.with_slots(|slots| {
         hasher.write_usize(slots.len());
         for slot in slots {
             slot.source.hash(hasher);
             hasher.write_u8(slot.is_bypassed() as u8);
-            hasher.write_u64(slot.sidechain_source.load(Ordering::Relaxed));
+            hasher.write_u64(slot.sidechain.fingerprint());
+            hasher.write_u64(slot.midi.fingerprint());
             hash_plugin_state(hasher, &slot.controls, slot.readouts.state_dirty_epoch());
         }
     });

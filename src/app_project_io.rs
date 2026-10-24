@@ -544,6 +544,7 @@ impl SlimphonicApp {
         // Same for an effect slot's sidechain source, resolved onto the
         // slot itself.
         let mut pending_sidechain_sources: Vec<(Arc<effects::EffectSlot>, u64)> = Vec::new();
+        let mut pending_midi_sources: Vec<(Arc<effects::EffectSlot>, u64)> = Vec::new();
         // A bound track's `Simple::new` reconnect must never happen on
         // this (GUI) thread -- queued here, kicked off in one pass once
         // every track exists (`app_inputs::reconnect_track_input`).
@@ -729,6 +730,9 @@ impl SlimphonicApp {
                         &dir,
                         &mut warnings,
                     ) {
+                        if let Some(source) = effect_data.midi_source_track_id {
+                            pending_midi_sources.push((slot.clone(), source));
+                        }
                         if let Some(source) = effect_data.sidechain_source_track_id {
                             pending_sidechain_sources.push((slot, source));
                         }
@@ -800,6 +804,9 @@ impl SlimphonicApp {
                 if let Some(slot) =
                     self.load_effect_onto_chain(&master_effects, effect_data, &dir, &mut warnings)
                 {
+                    if let Some(source) = effect_data.midi_source_track_id {
+                        pending_midi_sources.push((slot.clone(), source));
+                    }
                     if let Some(source) = effect_data.sidechain_source_track_id {
                         pending_sidechain_sources.push((slot, source));
                     }
@@ -863,6 +870,16 @@ impl SlimphonicApp {
                             .to_string(),
                     );
                 }
+            }
+        }
+
+        for (slot, source) in pending_midi_sources {
+            match track_ids.get(&source) {
+                Some(id) => slot.set_midi_source(Some(*id)),
+                None => warnings.push(format!(
+                    "effect {}: MIDI source track {source} not found, cleared",
+                    slot.display_name
+                )),
             }
         }
 
@@ -1203,6 +1220,7 @@ impl SlimphonicApp {
                     ),
                     bypassed: slot.is_bypassed(),
                     sidechain_source_track_id: slot.sidechain_source().filter(|&id| has_track(id)),
+                    midi_source_track_id: slot.midi_source().filter(|&id| has_track(id)),
                 })
                 .collect()
         };
@@ -1935,6 +1953,39 @@ mod save_as_tests {
             reopened.open_project(dir.clone()).expect("open");
             let back = reopened.audio.as_ref().unwrap().master_effects.snapshot();
             assert_eq!(back[0].sidechain_source(), Some(reopened.tracks[source].id));
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// The MIDI source rides beside the sidechain source, the same remap.
+    #[test]
+    fn a_master_effects_midi_source_survives_save_and_reload() {
+        crate::settings::with_temp_config_home(|| {
+            let on_fake = || {
+                let (backend, _driver) =
+                    crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+                let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+                SlimphonicApp::new(egui::Context::default(), Some(engine), None)
+            };
+            let mut app = on_fake();
+            app.add_track(InstrumentKind::Bus);
+            let source = app.add_track(InstrumentKind::Bus);
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("plugins/slimphonic_gate/gate.clap");
+            let info = crate::clap_host::plugins_in_file(&path)
+                .expect("the bundled gate scans")
+                .remove(0);
+            let master = app.audio.as_ref().unwrap().master_effects.clone();
+            app.add_effect_to_chain(&master, &crate::AnyPluginInfo::from_arc(Arc::new(info)));
+            master.snapshot()[0].set_midi_source(Some(app.tracks[source].id));
+
+            let dir = empty_dir("master_midi_source");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut reopened = on_fake();
+            reopened.open_project(dir.clone()).expect("open");
+            let back = reopened.audio.as_ref().unwrap().master_effects.snapshot();
+            assert_eq!(back[0].midi_source(), Some(reopened.tracks[source].id));
+            assert_eq!(back[0].sidechain_source(), None);
             std::fs::remove_dir_all(&dir).ok();
         });
     }

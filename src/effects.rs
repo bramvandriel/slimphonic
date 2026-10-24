@@ -6,9 +6,71 @@ use crate::lock::{AudioMutex, LockIgnorePoison, WouldBlock};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// `EffectSlot::sidechain_source` sentinel for "none". An atomic (read
-/// every block by the audio thread); real ids start at 0.
-pub const NO_SIDECHAIN_SOURCE: u64 = u64::MAX;
+/// `SlotSource::id` sentinel for "none". An atomic (read every block by
+/// the audio thread); real ids start at 0.
+pub const NO_SOURCE: u64 = u64::MAX;
+
+/// One of a slot's inputs taken from another track: which track, and
+/// whether a track deletion cleared it (the dropdown's warning badge, and
+/// what undo relinks). The slot has one per kind of input
+/// (`EffectSlot::sidechain`, `EffectSlot::midi`); the helpers here are the
+/// part they share, the per-kind extras live on `EffectSlot`.
+pub struct SlotSource {
+    /// The source track's id, or `NO_SOURCE`. Read every block.
+    pub id: AtomicU64,
+    /// Set when the source was cleared because its track was deleted.
+    pub cleared: AtomicBool,
+}
+
+impl SlotSource {
+    pub fn new() -> Self {
+        SlotSource {
+            id: AtomicU64::new(NO_SOURCE),
+            cleared: AtomicBool::new(false),
+        }
+    }
+
+    pub fn get(&self) -> Option<u64> {
+        let id = self.id.load(Ordering::Relaxed);
+        (id != NO_SOURCE).then_some(id)
+    }
+
+    /// Sets (or clears) the source and forgets any deletion badge.
+    pub fn set(&self, id: Option<u64>) {
+        self.id.store(id.unwrap_or(NO_SOURCE), Ordering::Relaxed);
+        self.cleared.store(false, Ordering::Relaxed);
+    }
+
+    /// For a track about to be deleted: clears this source if it is that
+    /// track and flags the deletion. Whether it did.
+    pub fn disconnect_from(&self, track_id: u64) -> bool {
+        if self.get() != Some(track_id) {
+            return false;
+        }
+        self.set(None);
+        self.cleared.store(true, Ordering::Relaxed);
+        true
+    }
+
+    /// Undo of a deletion: the source to set again, `saved` only if the
+    /// deletion cleared this source and nothing was picked since. The
+    /// caller sets it through the kind's own setter.
+    pub fn relink_target(&self, saved: Option<u64>) -> Option<u64> {
+        let cleared = self.cleared.load(Ordering::Relaxed);
+        saved.filter(|_| cleared && self.get().is_none())
+    }
+
+    /// The raw id, for the dirty fingerprint.
+    pub fn fingerprint(&self) -> u64 {
+        self.id.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for SlotSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// The convention a bundled plugin uses to follow the wrapper's Sidechain
 /// dropdown: a hidden, stepped param by this name, which
@@ -645,12 +707,12 @@ pub struct EffectSlot {
     /// budget; smoothed display-side. A bypassed slot writes nothing, so
     /// it reads 0.
     pub cpu_load: AtomicF32,
-    /// The track whose output feeds this slot's sidechain, or
-    /// `NO_SIDECHAIN_SOURCE`. Read every block.
-    pub sidechain_source: AtomicU64,
-    /// Set when the sidechain source was cleared because its track was
-    /// deleted (drives the sidechain dropdown's warning badge).
-    pub sidechain_source_cleared: AtomicBool,
+    /// The track whose output feeds this slot's sidechain (the cleared flag
+    /// drives the sidechain dropdown's warning badge).
+    pub sidechain: SlotSource,
+    /// The track whose notes this slot receives (a plugin with a note
+    /// port); it must also route to the slot's owner.
+    pub midi: SlotSource,
     /// Whether the plugin implements `clap.gui` x11 embedding, cached after
     /// the first check, so a transient `try_lock` miss can't read as "no
     /// GUI" and hide a native window for a frame (Vital flickers).
@@ -765,8 +827,8 @@ impl EffectSlot {
             gui_hidden_since: Mutex::new(None),
             param_undo: Mutex::default(),
             cpu_load: AtomicF32::new(0.0),
-            sidechain_source: AtomicU64::new(NO_SIDECHAIN_SOURCE),
-            sidechain_source_cleared: AtomicBool::new(false),
+            sidechain: SlotSource::new(),
+            midi: SlotSource::new(),
             gui_supported_cache: Default::default(),
             readouts,
             has_sidechain_port: AtomicBool::new(has_sidechain_port),
@@ -1010,8 +1072,16 @@ impl EffectSlot {
     }
 
     pub fn sidechain_source(&self) -> Option<u64> {
-        let id = self.sidechain_source.load(Ordering::Relaxed);
-        (id != NO_SIDECHAIN_SOURCE).then_some(id)
+        self.sidechain.get()
+    }
+
+    pub fn midi_source(&self) -> Option<u64> {
+        self.midi.get()
+    }
+
+    /// Sets (or clears) the track whose notes this slot receives.
+    pub fn set_midi_source(&self, id: Option<u64>) {
+        self.midi.set(id);
     }
 
     /// Sets (or clears) the track feeding this slot's sidechain, and
@@ -1022,10 +1092,7 @@ impl EffectSlot {
             let fresh = crate::audio::stereo_delay::StereoDelay::new();
             *self.sidechain_delay.lock_ignore_poison() = Some(fresh);
         }
-        self.sidechain_source
-            .store(id.unwrap_or(NO_SIDECHAIN_SOURCE), Ordering::Relaxed);
-        self.sidechain_source_cleared
-            .store(false, Ordering::Relaxed);
+        self.sidechain.set(id);
         if let Some(control) = self
             .controls
             .iter()

@@ -206,6 +206,8 @@ pub struct EffectSlotData {
     pub bypassed: bool,
     /// The sidechain source's track id.
     pub sidechain_source_track_id: Option<u64>,
+    /// The track whose notes the effect receives (a plugin with a note port).
+    pub midi_source_track_id: Option<u64>,
 }
 
 /// A route's destination, by track id.
@@ -1516,6 +1518,7 @@ mod tests {
             },
             bypassed: true,
             sidechain_source_track_id: Some(2),
+            midi_source_track_id: Some(3),
         };
         let json = serde_json::to_string(&slot).unwrap();
         let read_back: EffectSlotData = serde_json::from_str(&json).unwrap();
@@ -1534,6 +1537,7 @@ mod tests {
         assert_eq!(read_back.plugin.params, vec![("Mix".to_string(), 0.75)]);
         assert!(read_back.bypassed);
         assert_eq!(read_back.sidechain_source_track_id, Some(2));
+        assert_eq!(read_back.midi_source_track_id, Some(3));
         assert_eq!(
             read_back.plugin.state_path.as_deref(),
             Some("plugins/1_2.vst3state")

@@ -187,7 +187,7 @@ fn an_io_change_rewires_the_buses_and_the_sidechain_follows() {
         )
     );
     assert!(slot.has_sidechain_port());
-    assert_eq!(slot.sidechain_source.load(Ordering::Relaxed), 7, "kept");
+    assert_eq!(slot.sidechain.id.load(Ordering::Relaxed), 7, "kept");
 
     let side: Vec<f32> = (0..64).flat_map(|_| [0.25, -0.5]).collect();
     process(&slot, &mut vec![0.1; 2 * 64], Some(&side));

@@ -905,6 +905,7 @@ impl SlimphonicApp {
             display_name: old.display_name.clone(),
             bypassed: old.is_bypassed(),
             sidechain_source: old.sidechain_source(),
+            midi_source: old.midi_source(),
             params: saved.params,
             state: saved.state,
         };
@@ -1055,6 +1056,7 @@ impl SlimphonicApp {
         // both were saved together, so they agree.
         slot.set_bypassed(restored.bypassed);
         slot.set_sidechain_source(restored.sidechain_source);
+        slot.set_midi_source(restored.midi_source);
         Some(slot)
     }
 
@@ -1119,6 +1121,7 @@ impl SlimphonicApp {
         // state could say otherwise, leaving a plugin that follows the
         // choice (the Compressor) detecting a silent sidechain.
         slot.set_sidechain_source(None);
+        slot.set_midi_source(None);
         Some(slot)
     }
 
@@ -1470,7 +1473,7 @@ impl SlimphonicApp {
         }
         // Sidechain taps on the deleted track are cleared the same way, but
         // flagged: there's no cable to notice this by.
-        let cleared_sidechain_names = self.disconnect_sidechains_from(track.id);
+        let cleared_sidechain_names = self.disconnect_slot_sources_from(track.id);
         for name in cleared_sidechain_names {
             self.status_message = Some(format!(
                 "Sidechain source for '{name}' was disconnected (its track was deleted)."
@@ -1525,11 +1528,12 @@ impl SlimphonicApp {
         }
     }
 
-    /// Clears (and flags) every effect slot's sidechain tap on
-    /// `track_id`, Master's chain included, for a track about to go away;
-    /// returns the slots' names. Undo links a flagged slot again
-    /// (`restore_chain`).
-    pub(crate) fn disconnect_sidechains_from(&self, track_id: u64) -> Vec<String> {
+    /// Clears (and flags) every effect slot's sidechain tap and MIDI source
+    /// on `track_id`, Master's chain included, for a track about to go
+    /// away; returns the sidechain slots' names (the Status bar tells the
+    /// sidechain; a MIDI pick goes with its rope). Undo links a flagged
+    /// slot again (`restore_chain`).
+    pub(crate) fn disconnect_slot_sources_from(&self, track_id: u64) -> Vec<String> {
         let master = self.audio.as_ref().map(|a| a.master_effects.snapshot());
         let chains = self
             .tracks
@@ -1539,12 +1543,16 @@ impl SlimphonicApp {
         let mut cleared_sidechain_names: Vec<String> = Vec::new();
         for slots in chains {
             for slot in &slots {
-                if slot.sidechain_source() == Some(track_id) {
+                if slot.sidechain.get() == Some(track_id) {
+                    // Through the setter: the plugin follows the choice
+                    // (the hidden param); then the badge.
                     slot.set_sidechain_source(None);
-                    slot.sidechain_source_cleared
+                    slot.sidechain
+                        .cleared
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     cleared_sidechain_names.push(slot.display_name.clone());
                 }
+                slot.midi.disconnect_from(track_id);
             }
         }
         cleared_sidechain_names

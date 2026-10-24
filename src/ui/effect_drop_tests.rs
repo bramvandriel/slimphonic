@@ -145,7 +145,7 @@ fn a_dropped_effect_lands_where_the_line_shows() {
         app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
         app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_reverb", "reverb.clap"));
         let reverb = chain.effects.snapshot()[1].clone();
-        reverb.sidechain_source.store(77, Ordering::Relaxed);
+        reverb.sidechain.id.store(77, Ordering::Relaxed);
         let auto = app.add_automation_track();
         let target = ParameterId::PluginParam(
             ParameterOwner::TrackEffect(app.tracks[idx].id, reverb.id),
@@ -180,7 +180,7 @@ fn a_dropped_effect_lands_where_the_line_shows() {
         assert_eq!(names(&app, idx), ["Gate", "Delay", "Reverb"]);
         let moved = chain.effects.snapshot()[2].clone();
         assert_eq!(moved.id, reverb.id, "the Reverb is the same slot");
-        assert_eq!(moved.sidechain_source.load(Ordering::Relaxed), 77);
+        assert_eq!(moved.sidechain.id.load(Ordering::Relaxed), 77);
         assert_eq!(app.tracks[auto].automation_targets, vec![target]);
 
         // 30 % across the Gate: before it.
