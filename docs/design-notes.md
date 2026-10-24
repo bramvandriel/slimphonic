@@ -1529,3 +1529,18 @@ Added the same evening: a `manual-link` entry
   inside a piano roll included) closes the open one, and a still-empty new
   clip discards itself then, as on any close (a clip with automation lanes is
   not empty).
+
+- **20261024. Six Sines investigation: silence sleep, scratch memory, host-call
+  counters** (approved by Bram, 2026-10-24). Six Sines answers `CONTINUE` forever
+  and rendered ~100 us of silence per 256-frame block. An instrument with a plain
+  `CONTINUE`, no held note and no event for `QUIET_SECONDS` of quiet output now
+  sleeps as after `CONTINUE_IF_NOT_QUIET` (a departure from the CLAP contract:
+  free-running state stops while asleep; the "May be put to sleep" switch is the
+  escape hatch; effects unchanged). `bench_idle_sleep` on Six Sines, balanced power
+  profile: 98 us idle block before, 9-11 us after (the rest is the per-block scan of
+  every parameter's pending state, which a sleeping plugin still pays; a dirty flag
+  on the mirror would remove it); forbidden-sleep stays 82-100 us. Also served:
+  `clap.scratch-memory/1` (one 64-byte aligned buffer per instance, concurrency hint
+  above 1 refused) and per-instance counters of `request_flush`, `request_callback`,
+  `request_restart`, `params.rescan` and `request_process`, shown as rates in the
+  wrapper's facts line while non-zero.

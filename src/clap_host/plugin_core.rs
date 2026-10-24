@@ -148,12 +148,6 @@ pub(crate) struct ClapPluginCore {
     pub(super) param_indication_ext: Option<*const ClapPluginParamIndication>,
     /// `clap.posix-fd-support`'s `on_fd`, for the fds the plugin registers.
     pub(super) posix_fd_ext: Option<*const ClapPluginPosixFdSupport>,
-    /// Between a successful `activate` and its `deactivate`, and between
-    /// `start_processing` and `stop_processing`: a refused reactivation
-    /// leaves the plugin inactive, and `deactivate` is
-    /// `[main-thread & active]`, so neither the next reactivation nor the
-    /// drop may call it then.
-    lifecycle: crate::plugin_lifecycle::PluginLifecycle,
     /// The rate the plugin was last activated at, so a restart activates it
     /// at the same one.
     sample_rate: std::sync::atomic::AtomicU32,
@@ -203,7 +197,7 @@ impl ClapPluginCore {
     /// Whether the plugin is activated and processing, so the audio half
     /// may call `process` (after a refused `reactivate` it isn't).
     pub(super) fn is_processing(&self) -> bool {
-        self.lifecycle.is_processing()
+        self.host_data.lifecycle.is_processing()
     }
 
     /// The spec's full cycle for a new sample rate: `stop_processing` and
@@ -234,15 +228,18 @@ impl ClapPluginCore {
     pub(super) fn activate_and_start(&self, sample_rate: u32, max_block: usize) -> bool {
         debug_assert!(!self.is_processing(), "stopped before a reactivation");
         let plugin = unsafe { &*self.plugin_ptr };
-        self.lifecycle
+        self.host_data
+            .lifecycle
             .deactivate_if_active(|| unsafe { (plugin.deactivate)(self.plugin_ptr) });
+        // Deactivating releases the scratch memory (`clap.scratch-memory`).
+        self.host_data.scratch.release();
         // The audio-role thread gets the entry point and the pointer, not
         // `&ClapPlugin` (whose raw pointers aren't `Sync`).
         struct PluginPtr(*const ClapPlugin);
         // SAFETY: only the helper thread touches it, while this one waits.
         unsafe impl Send for PluginPtr {}
         let start = PluginPtr(self.plugin_ptr);
-        let started = self.lifecycle.activate_and_start(
+        let started = self.host_data.lifecycle.activate_and_start(
             || unsafe {
                 (plugin.activate)(self.plugin_ptr, sample_rate as f64, 1, max_block as u32)
             },
@@ -251,7 +248,7 @@ impl ClapPluginCore {
                 ((*start.0).start_processing)(start.0)
             },
         );
-        if self.lifecycle.is_activated() {
+        if self.host_data.lifecycle.is_activated() {
             self.sample_rate.store(sample_rate, Ordering::Relaxed);
         }
         started
@@ -265,7 +262,7 @@ impl ClapPluginCore {
     /// Whether the plugin is activated (a refused activation leaves it
     /// inactive).
     pub(super) fn is_activated(&self) -> bool {
-        self.lifecycle.is_activated()
+        self.host_data.lifecycle.is_activated()
     }
 
     /// The buffers for every audio port the plugin declares now, sized
@@ -372,14 +369,16 @@ impl ClapPluginCore {
     /// audio thread: the audio half suspending for a restart
     /// (`plugin_restart::RestartHandshake::audio_gate`).
     pub(super) fn stop_processing_here(&self) {
-        self.lifecycle
+        self.host_data
+            .lifecycle
             .stop_here(|| unsafe { ((*self.plugin_ptr).stop_processing)(self.plugin_ptr) });
     }
 
     /// Lets the plugin sleep: `stop_processing` on this thread, the audio
     /// thread, while it stays processing for the gate (`plugin_sleep.rs`).
     pub(super) fn sleep_here(&self) {
-        self.lifecycle
+        self.host_data
+            .lifecycle
             .sleep_here(|| unsafe { ((*self.plugin_ptr).stop_processing)(self.plugin_ptr) });
     }
 
@@ -387,19 +386,21 @@ impl ClapPluginCore {
     /// audio thread. `false` if it may not be called (it refused to start,
     /// which shuts the gate, or isn't processing).
     pub(super) fn wake_here(&self) -> bool {
-        self.lifecycle
+        self.host_data
+            .lifecycle
             .wake_here(|| unsafe { ((*self.plugin_ptr).start_processing)(self.plugin_ptr) })
     }
 
     /// Whether the audio half let the plugin sleep.
     pub(super) fn is_asleep(&self) -> bool {
-        self.lifecycle.is_asleep()
+        self.host_data.lifecycle.is_asleep()
     }
 
     /// `stop_processing`, if processing, on an audio-role thread. The
     /// caller guarantees nothing processes the plugin any more.
     pub(super) fn stop_processing(&self) {
-        self.lifecycle
+        self.host_data
+            .lifecycle
             .stop_as_role(|| unsafe { ((*self.plugin_ptr).stop_processing)(self.plugin_ptr) });
     }
 
@@ -665,7 +666,8 @@ impl Drop for ClapPluginCore {
             // No `entry.deinit()`: the library is shared and cached,
             // possibly backing other live instances (deinit-ing it here
             // caused test-suite segfaults).
-            self.lifecycle
+            self.host_data
+                .lifecycle
                 .deactivate_if_active(|| (plugin.deactivate)(self.plugin_ptr));
             (plugin.destroy)(self.plugin_ptr);
         }
@@ -768,6 +770,7 @@ pub(super) unsafe fn create_and_activate(
 
     // Before `start_processing`, so `ClapThreadCheckState` is final by the
     // time any audio-role thread can read it.
+    host_data.lifecycle = crate::plugin_lifecycle::PluginLifecycle::activated();
     host_data.thread_check.plugin_ptr = plugin_ptr;
     host_data.thread_check.thread_pool_exec =
         query_ext::<ClapPluginThreadPool>(plugin, plugin_ptr, CLAP_EXT_THREAD_POOL)
@@ -821,7 +824,6 @@ pub(super) unsafe fn create_and_activate(
             &[CLAP_EXT_PARAM_INDICATION, CLAP_EXT_PARAM_INDICATION_COMPAT],
         ),
         posix_fd_ext: query_ext(plugin, plugin_ptr, CLAP_EXT_POSIX_FD_SUPPORT),
-        lifecycle: crate::plugin_lifecycle::PluginLifecycle::activated(),
         sample_rate: std::sync::atomic::AtomicU32::new(sample_rate),
         max_block,
         default_stereo_output: false,
@@ -839,7 +841,7 @@ pub(super) unsafe fn create_and_activate(
     if !started {
         return Err(format!("{name} failed to start processing"));
     }
-    core.lifecycle.mark_started();
+    core.host_data.lifecycle.mark_started();
     // `clap.audio-ports` is `[main-thread]`: queried here, not inside the
     // audio role.
     let mut ports = unsafe { PortBuffers::query(core.plugin_ptr, max_block) };

@@ -23,8 +23,77 @@ pub struct EnvelopeReading {
     pub frames: u64,
 }
 
+/// Which host callbacks a plugin calls, counted by `HostCalls`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostCall {
+    Flush,
+    Callback,
+    Rescan,
+    Restart,
+    Process,
+}
+
+const HOST_CALL_KINDS: usize = 5;
+
+/// Counts of the plugin's host callbacks, for the wrapper's facts line: a plugin
+/// that calls `request_flush` or `request_callback` every block costs more than it
+/// seems. The callbacks (any thread, `process()` included) only `fetch_add`; the GUI
+/// turns the counts into per-second rates, once a second.
+#[derive(Default)]
+pub struct HostCalls {
+    counts: [AtomicU64; HOST_CALL_KINDS],
+    /// GUI thread only: when and at what counts the rates were last taken, and the rates.
+    watch: std::sync::Mutex<Option<HostCallWatch>>,
+}
+
+struct HostCallWatch {
+    at: std::time::Instant,
+    counts: [u64; HOST_CALL_KINDS],
+    rates: [u32; HOST_CALL_KINDS],
+}
+
+impl HostCalls {
+    /// Audio or any thread: one call of `kind` arrived.
+    pub fn note(&self, kind: HostCall) {
+        self.counts[kind as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn count(&self, kind: HostCall) -> u64 {
+        self.counts[kind as usize].load(Ordering::Relaxed)
+    }
+
+    /// GUI thread: the calls per second as of the last full second, in the order
+    /// flush, callback, rescan, restart, process; `None` while all are zero.
+    pub fn rates(&self) -> Option<[u32; HOST_CALL_KINDS]> {
+        self.rates_at(std::time::Instant::now())
+    }
+
+    fn rates_at(&self, now: std::time::Instant) -> Option<[u32; HOST_CALL_KINDS]> {
+        let counts: [u64; HOST_CALL_KINDS] =
+            std::array::from_fn(|i| self.counts[i].load(Ordering::Relaxed));
+        let mut watch = self.watch.lock().unwrap_or_else(|e| e.into_inner());
+        let w = watch.get_or_insert(HostCallWatch {
+            at: now,
+            counts,
+            rates: [0; HOST_CALL_KINDS],
+        });
+        let elapsed = now.saturating_duration_since(w.at).as_secs_f64();
+        if elapsed >= 1.0 {
+            w.rates = std::array::from_fn(|i| {
+                (counts[i].saturating_sub(w.counts[i]) as f64 / elapsed).round() as u32
+            });
+            w.at = now;
+            w.counts = counts;
+        }
+        w.rates.iter().any(|&r| r > 0).then_some(w.rates)
+    }
+}
+
 #[derive(Default)]
 pub struct PluginReadouts {
+    /// The plugin's host callbacks so far (`HostCalls`).
+    pub host_calls: HostCalls,
     /// `None` until a voice is active (stored as NaN).
     sampler_playhead: AtomicF32Opt,
     /// `None` when the plugin has no meter extension (stored as NaN).
@@ -742,6 +811,26 @@ impl DirtyParamCursor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn host_call_rates_cover_the_last_full_second_and_stay_quiet_at_zero() {
+        use super::{HostCall, HostCalls};
+        use std::time::{Duration, Instant};
+        let calls = HostCalls::default();
+        let t0 = Instant::now();
+        assert_eq!(calls.rates_at(t0), None);
+        for _ in 0..6 {
+            calls.note(HostCall::Callback);
+        }
+        calls.note(HostCall::Flush);
+        assert_eq!(calls.rates_at(t0 + Duration::from_millis(500)), None);
+        assert_eq!(
+            calls.rates_at(t0 + Duration::from_secs(2)),
+            Some([1, 3, 0, 0, 0])
+        );
+        assert_eq!(calls.count(HostCall::Flush), 1);
+        assert_eq!(calls.rates_at(t0 + Duration::from_secs(4)), None);
+    }
+
     use super::*;
 
     #[test]

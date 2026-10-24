@@ -6,6 +6,7 @@ use super::*;
 mod run_loop;
 mod unoffered;
 
+use crate::plugin_readouts::HostCall;
 use run_loop::{stderr_line, HOST_POSIX_FD_SUPPORT, HOST_TIMER_SUPPORT};
 use unoffered::{note_unoffered, UnofferedAsks};
 
@@ -133,6 +134,12 @@ pub(super) struct ClapHostData {
     /// changing and is re-rendered on a clock (`ClapMainThread::mini_curve`).
     /// Main thread only; atomic for `Sync`.
     pub(super) curve_dynamic: AtomicBool,
+    /// Between activation and deactivation, and start and stop of processing; shared
+    /// with `ClapPluginCore` so host callbacks can tell (`clap.scratch-memory`'s
+    /// `reserve` is refused while processing).
+    pub(super) lifecycle: crate::plugin_lifecycle::PluginLifecycle,
+    /// `clap.scratch-memory`'s buffer.
+    pub(super) scratch: super::scratch::ScratchMemory,
 }
 
 impl ClapHostData {
@@ -149,6 +156,8 @@ impl ClapHostData {
             process_requested: AtomicBool::new(false),
             unoffered: UnofferedAsks::new(),
             curve_dynamic: AtomicBool::new(false),
+            lifecycle: Default::default(),
+            scratch: Default::default(),
         }
     }
 
@@ -382,6 +391,7 @@ static HOST_THREAD_CHECK: ClapHostThreadCheck = ClapHostThreadCheck {
 unsafe extern "C" fn host_params_rescan(host: *const ClapHost, flags: u32) {
     let data = ClapHostData::of(host);
     data.guard.gate().check("clap_host_params.rescan");
+    data.readouts.host_calls.note(HostCall::Rescan);
     data.readouts
         .request_param_rescan(flags & !crate::plugin_readouts::RESCAN_CLEAR_PENDING);
 }
@@ -400,9 +410,9 @@ unsafe extern "C" fn host_params_clear(host: *const ClapHost, param_id: u32, fla
         .request_param_rescan(crate::plugin_readouts::RESCAN_CLEAR_PENDING);
 }
 unsafe extern "C" fn host_params_request_flush(host: *const ClapHost) {
-    ClapHostData::of(host)
-        .flush_forced
-        .store(true, Ordering::Release);
+    let data = ClapHostData::of(host);
+    data.readouts.host_calls.note(HostCall::Flush);
+    data.flush_forced.store(true, Ordering::Release);
 }
 static HOST_PARAMS: ClapHostParams = ClapHostParams {
     rescan: host_params_rescan,
@@ -858,6 +868,9 @@ pub(super) fn offered_extension(id: &[u8]) -> *const c_void {
         }
         b"clap.thread-check" => &HOST_THREAD_CHECK as *const ClapHostThreadCheck as *const c_void,
         b"clap.params" => &HOST_PARAMS as *const ClapHostParams as *const c_void,
+        b"clap.scratch-memory/1" => {
+            &super::scratch::HOST_SCRATCH_MEMORY as *const ClapHostScratchMemory as *const c_void
+        }
         b"clap.latency" => &HOST_LATENCY as *const ClapHostLatency as *const c_void,
         b"clap.tail" => &HOST_TAIL as *const ClapHostTail as *const c_void,
         b"clap.note-ports" => &HOST_NOTE_PORTS as *const ClapHostNotePorts as *const c_void,
@@ -903,6 +916,7 @@ pub(super) unsafe extern "C" fn clap_host_noop(_host: *const ClapHost) {}
 /// (`ClapHostData::process_requested`).
 pub(super) unsafe extern "C" fn host_request_process(host: *const ClapHost) {
     let data = &*((*host).host_data as *const ClapHostData);
+    data.readouts.host_calls.note(HostCall::Process);
     data.process_requested.store(true, Ordering::Release);
 }
 
@@ -911,6 +925,7 @@ pub(super) unsafe extern "C" fn host_request_process(host: *const ClapHost) {
 /// GUI's next frame services it (see `PLUGIN_SERVICE_INTERVAL`).
 pub(super) unsafe extern "C" fn host_request_callback(host: *const ClapHost) {
     let data = &*((*host).host_data as *const ClapHostData);
+    data.readouts.host_calls.note(HostCall::Callback);
     data.readouts
         .request_attention(crate::plugin_readouts::ATTENTION_CALLBACK);
 }
@@ -938,6 +953,7 @@ pub(super) unsafe fn run_requested_main_thread_callback(
 /// picks up a new latency.
 pub(super) unsafe extern "C" fn host_request_restart(host: *const ClapHost) {
     let data = &*((*host).host_data as *const ClapHostData);
+    data.readouts.host_calls.note(HostCall::Restart);
     data.readouts.request_attention(
         crate::plugin_readouts::ATTENTION_RESTART | crate::plugin_readouts::ATTENTION_LATENCY,
     );

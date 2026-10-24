@@ -40,6 +40,9 @@ parameter sync, the shared modules, diagnosing a segfault) is in
 | `clap_host/restart.rs` | A real `request_restart`: CLAP's cycle on the shared suspend handshake (`RestartHandoff`, `RestartResult`). |
 | `clap_host/restart_tests.rs` | Test-only: the restart handshake and audio-ports rescans against the fake plugin, through the engine on the fake backend. |
 | `clap_host/scan.rs` | Plugin search paths (`scan_roots`), the scan and its descriptors (`ClapPluginInfo`, category tables). |
+| `clap_host/scratch.rs` | `clap.scratch-memory/1`, host side: `ScratchMemory`, `reserve` on the main thread, `access` one atomic load. |
+| `clap_host/scratch_tests.rs` | Test-only: the scratch-memory extension against `fake_plugin`. |
+| `clap_host/host_call_tests.rs` | Test-only: the plugin's host callbacks counted in `PluginReadouts::host_calls`. |
 | `clap_host/sleep.rs` | `AudioSleep`: maps the process status onto the sleep rules (`stop_processing`, `start_processing`) for the audio halves. |
 | `clap_host/sleep_tests.rs` | Test-only: when a plugin sleeps, what wakes it, stop/start pairing, nothing lost, against the fake plugin. |
 | `clap_host/state_dirty_tests.rs` | Test-only: `clap.state`'s `mark_dirty` host side: counted in the dirty epoch, not during host loads or off the main thread. |
@@ -154,7 +157,10 @@ wrapper bar offers it now; it waits for a Browser preset drop or picker.
   status maps to a `SleepHint` (`TAIL` reads `clap.tail.get`, allowed on
   the audio thread, every such block, and is `ContinueIfNotQuiet` without
   the extension; while the instrument holds a note, `HeldNotes` kept from
-  the notes and MIDI it sends, only `SLEEP` counts); when the rules allow, the audio
+  the notes and MIDI it sends, only `SLEEP` counts; an instrument's plain
+  `CONTINUE` with an event-free block counts as `CONTINUE_IF_NOT_QUIET`, the
+  silence sleep that departs from the contract, see `sleep.rs`'s doc and
+  `docs/plugin-hosting.md`); when the rules allow, the audio
   half calls `stop_processing` itself and stops calling `process`: an
   instrument adds nothing, an effect writes silence over its (quiet)
   input, `steady_time` keeps counting. Before every block it records the

@@ -4156,7 +4156,8 @@ impl SlimphonicApp {
                         &self.available_plugins,
                         &self.web_catalog.catalog,
                     )
-                    .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate),
+                    .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate)
+                    .with_host_calls(slot.readouts.host_calls.rates()),
                     slot.source
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
@@ -4212,7 +4213,8 @@ impl SlimphonicApp {
                         &self.available_plugins,
                         &self.web_catalog.catalog,
                     )
-                    .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate),
+                    .with_latency(slot.latency.load(Ordering::Relaxed), sample_rate)
+                    .with_host_calls(slot.readouts.host_calls.rates()),
                     slot.source
                         .key()
                         .and_then(|key| self.web_catalog.prefs.gui_scale(&key)),
@@ -4727,7 +4729,8 @@ fn draw_instrument_window(
         .handle()
         .map(|h| plugin_facts(&h.source, plugins, catalog))
         .unwrap_or_default()
-        .with_latency(track.track.instrument_latency(), sample_rate);
+        .with_latency(track.track.instrument_latency(), sample_rate)
+        .with_host_calls(track.track.instrument_readouts().host_calls.rates());
     let test_note_held = &mut track.test_note_held;
     let sampler_waveform_cache = &mut track.sampler_waveform_cache;
     let wrapper_tab = &mut track.wrapper_tab;

@@ -808,6 +808,23 @@ pub struct ClapHostLatency {
     pub changed: unsafe extern "C" fn(*const ClapHost),
 }
 
+// clap.scratch-memory (draft in the vendored 1.2.10 headers, `ext/draft/scratch-memory.h`):
+// the host lends the plugin a buffer, valid during `process`. Host side only.
+
+pub const CLAP_EXT_SCRATCH_MEMORY: &[u8] = b"clap.scratch-memory/1\0";
+
+#[repr(C)]
+pub struct ClapHostScratchMemory {
+    /// `[main-thread & being-activated]`; `max_concurrency_hint` 0 is unspecified.
+    pub reserve: unsafe extern "C" fn(
+        *const ClapHost,
+        scratch_size_bytes: u32,
+        max_concurrency_hint: u32,
+    ) -> bool,
+    /// `[audio-thread]`: null if nothing was reserved.
+    pub access: unsafe extern "C" fn(*const ClapHost) -> *mut c_void,
+}
+
 // clap.tail: how long a plugin keeps producing sound after silence
 // (`>= INT32_MAX` is infinite). Queried like `clap.latency`.
 

@@ -5,6 +5,16 @@
 //! sending the plugin to sleep"). Meanwhile an instrument adds nothing, an
 //! effect outputs silence (its input is quiet too), and `steady_time` keeps
 //! counting the frames it slept through.
+//!
+//! One departure from the CLAP contract, instruments only: a plugin that
+//! answers `CLAP_PROCESS_CONTINUE` is taken to mean "keep going" by the spec,
+//! yet some (Six Sines) answer it forever and render ~100 us of silence per
+//! block. An instrument holding no note, handed no event, whose output has
+//! been quiet for `QUIET_SECONDS` in a row, therefore sleeps as after
+//! `CONTINUE_IF_NOT_QUIET`. A free-running state (an LFO, a drone, a
+//! self-oscillating filter) does not advance while it sleeps and starts over
+//! at the wake; the per-plugin "May be put to sleep" switch (`keep_awake`) is
+//! the escape hatch. Effects are left to the plugin's own status.
 
 use super::*;
 use crate::plugin_readouts::PluginReadouts;
@@ -69,6 +79,8 @@ impl AudioSleep {
     /// quiet checks run only for a status that needs them). `TAIL` from a
     /// plugin without `clap.tail` counts as `CONTINUE_IF_NOT_QUIET`; with
     /// `notes_held` (an instrument holding a note) neither may sleep.
+    /// `Some(idle)` makes `CONTINUE` count as `CONTINUE_IF_NOT_QUIET` for an instrument, with `idle`
+    /// whether this block held no note, MIDI or parameter event.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn after_block(
         &mut self,
@@ -78,6 +90,7 @@ impl AudioSleep {
         frames: usize,
         sample_rate: u32,
         notes_held: bool,
+        silence_sleep: Option<bool>,
         input_quiet: impl FnOnce() -> bool,
         output_quiet: impl FnOnce() -> bool,
     ) {
@@ -93,12 +106,18 @@ impl AudioSleep {
                 .tail()
                 .map_or(SleepHint::ContinueIfNotQuiet, SleepHint::Tail),
             CLAP_PROCESS_SLEEP => SleepHint::Sleep,
+            CLAP_PROCESS_CONTINUE if silence_sleep.is_some() => SleepHint::ContinueIfNotQuiet,
             _ => SleepHint::Continue,
         };
-        if self
-            .tracker
-            .may_sleep_after(hint, frames, sample_rate, input_quiet, output_quiet)
-        {
+        // A busy block (an event of any kind) is not an idle one for the silence rule only.
+        let idle = silence_sleep.unwrap_or(true) || status != CLAP_PROCESS_CONTINUE;
+        if self.tracker.may_sleep_after(
+            hint,
+            frames,
+            sample_rate,
+            move || idle && input_quiet(),
+            output_quiet,
+        ) {
             core.sleep_here();
             readouts.set_asleep(core.is_asleep());
         }

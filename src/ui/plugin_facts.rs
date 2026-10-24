@@ -28,6 +28,9 @@ pub(crate) struct PluginFacts {
     pub note: Option<&'static str>,
     /// The plugin's reported latency, which the wrapper fills from the loaded instance.
     pub latency_ms: Option<f32>,
+    /// The plugin's host callbacks per second (flush, callback, rescan, restart, process),
+    /// `None` while there are none (`PluginReadouts::host_calls`).
+    pub host_calls: Option<[u32; 5]>,
 }
 
 fn non_empty(text: &str) -> Option<String> {
@@ -81,6 +84,7 @@ pub(crate) fn plugin_facts(
         path: source.path().to_path_buf(),
         note: spec.facts_note,
         latency_ms: None,
+        host_calls: None,
     }
 }
 
@@ -88,6 +92,12 @@ impl PluginFacts {
     /// These facts with the latency of `samples` at `sample_rate`.
     pub(crate) fn with_latency(mut self, samples: u32, sample_rate: u32) -> Self {
         self.latency_ms = Some(samples as f32 * 1000.0 / sample_rate.max(1) as f32);
+        self
+    }
+
+    /// These facts with the plugin's host-call rates of the last second.
+    pub(crate) fn with_host_calls(mut self, rates: Option<[u32; 5]>) -> Self {
+        self.host_calls = rates;
         self
     }
 
@@ -107,6 +117,12 @@ impl PluginFacts {
                 line.push_str(", latency 0 ms");
             }
         }
+        if let Some([flush, callback, rescan, restart, process]) = self.host_calls {
+            line.push_str(&format!(
+                ", host calls/s: flush {flush}, callback {callback}, rescan {rescan}, \
+                 restart {restart}, process {process}"
+            ));
+        }
         line
     }
 
@@ -116,6 +132,15 @@ impl PluginFacts {
             lines.push(format!("Vendor: {vendor}"));
         }
         lines.extend(self.note.map(str::to_string));
+        if self.host_calls.is_some() {
+            lines.push(
+                "Host calls/s: how often the plugin asked the host, in the last second, for a \
+                 parameter flush (flush), a call on the main thread (callback), a parameter \
+                 rescan (rescan), a restart (restart) or processing (process). A plugin that \
+                 asks every block costs CPU on both sides."
+                    .to_string(),
+            );
+        }
         lines.push(format!("File: {}", self.path.display()));
         lines.join("\n")
     }
@@ -133,6 +158,22 @@ mod tests {
     use super::*;
     use crate::load_safety::LoadWarnings;
     use std::sync::Arc;
+
+    #[test]
+    fn host_call_rates_show_on_the_line_only_when_there_are_any() {
+        let facts = PluginFacts {
+            format: "CLAP",
+            ..PluginFacts::default()
+        };
+        assert_eq!(facts.line(), "CLAP");
+        assert!(!facts.hover().contains("Host calls/s"));
+        let busy = facts.with_host_calls(Some([0, 2, 0, 0, 0]));
+        assert_eq!(
+            busy.line(),
+            "CLAP, host calls/s: flush 0, callback 2, rescan 0, restart 0, process 0"
+        );
+        assert!(busy.hover().contains("Host calls/s"));
+    }
 
     fn clap_info(id: &str, path: &str, version: &str, vendor: &str) -> AnyPluginInfo {
         AnyPluginInfo::from_arc(Arc::new(crate::clap_host::ClapPluginInfo {

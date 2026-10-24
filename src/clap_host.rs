@@ -39,6 +39,7 @@ mod params;
 mod plugin_core;
 mod restart;
 mod scan;
+mod scratch;
 mod sleep;
 
 pub use effect::*;
@@ -129,6 +130,8 @@ unsafe fn query_ext_any<T>(
 mod bundled_plugin_tests;
 #[cfg(test)]
 mod bundled_sleep_tests;
+#[cfg(test)]
+mod host_call_tests;
 
 #[cfg(test)]
 mod plugin_param_drift_tests {

@@ -158,10 +158,12 @@ fn an_instrument_sleeps_after_a_quiet_second_and_a_note_wakes_it_on_its_frame() 
     no_bad_calls(&state);
 }
 
-/// A plugin that returns `CONTINUE` is never put to sleep, however quiet.
+/// An effect that returns `CONTINUE` is never put to sleep, however quiet; an instrument
+/// that does is, if it is loud (the silence rule needs a quiet output).
 #[test]
-fn a_continue_plugin_never_sleeps() {
+fn a_continue_effect_and_a_loud_continue_instrument_never_sleep() {
     let (state, mut instrument) = synth(CLAP_PROCESS_CONTINUE);
+    state.set_tone(0.5);
     for _ in 0..QUIET_BLOCKS * 4 {
         render(&mut instrument, &transport());
     }
@@ -175,6 +177,89 @@ fn a_continue_plugin_never_sleeps() {
     assert_eq!(count(&fx_state.stops), 0);
     no_bad_calls(&state);
     no_bad_calls(&fx_state);
+}
+
+/// Silence sleep: an instrument answering plain `CONTINUE` sleeps after a second of silent,
+/// event-free blocks, and not before.
+#[test]
+fn a_silent_continue_instrument_sleeps_after_a_second_and_not_before() {
+    let (state, mut instrument) = synth(CLAP_PROCESS_CONTINUE);
+    for block in 0..QUIET_BLOCKS - 1 {
+        render(&mut instrument, &transport());
+        assert!(!asleep(&mut instrument), "awake in block {block}");
+    }
+    render(&mut instrument, &transport());
+    assert!(asleep(&mut instrument), "asleep after a silent second");
+    assert_eq!(count(&state.stops), 1);
+    let processed = count(&state.processes);
+    render(&mut instrument, &transport());
+    assert_eq!(count(&state.processes), processed, "not processed asleep");
+    no_bad_calls(&state);
+}
+
+/// A note wakes a silence-sleeping instrument and is processed in that very block.
+#[test]
+fn a_note_wakes_a_silence_sleeping_instrument_and_is_processed_at_once() {
+    let (state, mut instrument) = synth(CLAP_PROCESS_CONTINUE);
+    for _ in 0..QUIET_BLOCKS {
+        render(&mut instrument, &transport());
+    }
+    assert!(asleep(&mut instrument));
+    let processed = count(&state.processes);
+    instrument.note_on_at(60, 127, 0, 17, false);
+    let woken = render(&mut instrument, &transport());
+    assert!(!asleep(&mut instrument));
+    assert_eq!(count(&state.processes), processed + 1);
+    assert_eq!(count(&state.starts), 2, "the load's start and the wake");
+    assert!(woken[..17 * 2].iter().all(|&s| s == 0.0));
+    assert!(woken[17 * 2..].iter().all(|&s| s == 1.0), "{woken:?}");
+    no_bad_calls(&state);
+}
+
+/// A parameter change is an event too: it wakes the sleeper and keeps a silent plugin awake.
+#[test]
+fn a_param_change_wakes_a_silence_sleeping_instrument() {
+    let (state, mut instrument) = synth(CLAP_PROCESS_CONTINUE);
+    for _ in 0..QUIET_BLOCKS {
+        render(&mut instrument, &transport());
+    }
+    assert!(asleep(&mut instrument));
+    assert!(clap_instrument(&mut instrument).set_param_by_name("P", 0.25));
+    render(&mut instrument, &transport());
+    assert!(!asleep(&mut instrument));
+    no_bad_calls(&state);
+}
+
+/// While a note is held (even a silent one) the plugin stays awake, and the sleep switch
+/// off keeps a silent `CONTINUE` instrument awake too.
+#[test]
+fn a_held_note_or_the_sleep_switch_off_keeps_a_silent_continue_instrument_awake() {
+    let (state, mut instrument) = synth(CLAP_PROCESS_CONTINUE);
+    instrument.note_on_at(60, 1, 0, 0, false);
+    state.note_level.store(0, Ordering::Relaxed);
+    for _ in 0..QUIET_BLOCKS * 3 {
+        render(&mut instrument, &transport());
+        state.note_level.store(0, Ordering::Relaxed);
+    }
+    assert!(!asleep(&mut instrument), "a held note");
+    instrument.note_off_at(60, 0, 0, 0, false);
+    state.note_level.store(0, Ordering::Relaxed);
+    clap_instrument(&mut instrument)
+        .readouts
+        .set_may_sleep(false);
+    for _ in 0..QUIET_BLOCKS * 3 {
+        render(&mut instrument, &transport());
+    }
+    assert!(!asleep(&mut instrument), "the switch is off");
+    assert_eq!(count(&state.stops), 0);
+    clap_instrument(&mut instrument)
+        .readouts
+        .set_may_sleep(true);
+    for _ in 0..QUIET_BLOCKS {
+        render(&mut instrument, &transport());
+    }
+    assert!(asleep(&mut instrument), "and sleeps once allowed");
+    no_bad_calls(&state);
 }
 
 /// The wrapper's "May be put to sleep when silent" off keeps a plugin that answers `SLEEP`

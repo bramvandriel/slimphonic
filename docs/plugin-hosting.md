@@ -187,6 +187,31 @@ a dry bypass (the plugin isn't called then), so a plugin catching up on a
 sleep from it (`SleepGap`) doesn't catch up on those. CLAP's side: `clap_host/
 sleep.rs`, in `src/clap_host/CLAUDE.md`.
 
+Silence sleep (2026-10-24, the Six Sines investigation): a CLAP *instrument*
+answering plain `CONTINUE` is treated as `ContinueIfNotQuiet` while its block
+carried no event at all (no note, MIDI, parameter change) and no note is held, so
+a plugin that renders ~100 us of silence per block forever (Six Sines) sleeps after
+`QUIET_SECONDS` of silence and wakes on the usual events. This departs from the
+CLAP contract, where `CONTINUE` means "keep going": a free-running state (an LFO,
+a drone, a self-oscillating filter) does not advance while the plugin sleeps and
+starts over at the wake. The per-plugin "May be put to sleep" switch
+(`keep_awake`) is the escape hatch. Effects keep the plugin's own status. The
+sleeping instrument still costs the per-block parameter scan
+(`ParamMirror::queue_pending`, about 9 us for Six Sines' parameter count).
+
+CLAP host extensions beyond the ones in `src/clap_host/CLAUDE.md`'s list:
+`clap.scratch-memory/1` (`clap_host/scratch.rs`): `reserve` is
+`[main-thread & being-activated]`, so it is refused while the plugin processes,
+for a `max_concurrency_hint` above 1 (one buffer per instance; the plugin may ask
+again for less) and above 64 MiB; the buffer is 64-byte aligned, uninitialised
+for the plugin, freed by the next deactivation; `access` is one atomic load of
+the buffer's pointer (null if none), no lock, no allocation. Every host
+callback the plugin makes that the GUI may care about (`request_flush`,
+`request_callback`, `request_restart`, `params.rescan`, `request_process`) is
+counted in `PluginReadouts::host_calls` (relaxed `fetch_add`, any thread); the
+wrapper's facts line turns the counts into per-second rates once a second, shown
+only while any is non-zero ("host calls/s: flush 0, callback 2, ...").
+
 VST3 (`vst3_host/sleep.rs`) has no process status, so the hint comes from
 `IAudioProcessor::getTailSamples`, read on the main thread at every
 (re)activation and restart cycle (`Vst3Core::tail_samples`):

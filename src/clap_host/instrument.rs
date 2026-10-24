@@ -304,6 +304,8 @@ impl crate::instrument::Instrument for ClapInstrument {
             &self.params,
             &mut self.in_flight,
         );
+        // No param event queued yet: notes and MIDI add theirs below, `pending` tells them.
+        let params_idle = self.pending_events.is_empty();
         if self.core.is_asleep() {
             // Asleep, it wakes for a note or MIDI event, a param change (the
             // events just queued), a flush the plugin asked for, its own
@@ -500,6 +502,7 @@ impl crate::instrument::Instrument for ClapInstrument {
             frame_count,
             sample_rate,
             self.held.any(),
+            Some(params_idle),
             || input_quiet,
             || {
                 ports
