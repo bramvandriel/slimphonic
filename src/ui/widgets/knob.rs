@@ -232,18 +232,18 @@ const STEPPED_TOP_MARGIN: f32 = 0.001;
 
 /// The top of a stepped knob's raw range for a control spanning
 /// `min..=max` in whole steps.
-fn stepped_raw_top(max: f32) -> f32 {
+pub(super) fn stepped_raw_top(max: f32) -> f32 {
     max + 1.0 - STEPPED_TOP_MARGIN
 }
 
 /// The whole step a raw stepped-knob position is on.
-fn stepped_value(raw: f32, min: f32, max: f32) -> f32 {
+pub(super) fn stepped_value(raw: f32, min: f32, max: f32) -> f32 {
     raw.floor().clamp(min, max)
 }
 
 /// Mid-step raw position for a whole `value`, where a re-seeded knob
 /// lands.
-fn stepped_raw_for(value: f32) -> f32 {
+pub(super) fn stepped_raw_for(value: f32) -> f32 {
     value + 0.5
 }
 
@@ -256,7 +256,7 @@ fn stepped_raw_for(value: f32) -> f32 {
 /// `nested_knob_ui` are the only callers that should ever use this —
 /// anything drawn outside a plugin panel (the Mixer's VU knobs, the
 /// Tracks-pane input-gain knob) stays unfilled, `None`, unaffected.
-const PLUGIN_KNOB_FILL: Option<egui::Color32> = Some(egui::Color32::BLACK);
+pub(super) const PLUGIN_KNOB_FILL: Option<egui::Color32> = Some(egui::Color32::BLACK);
 
 /// The stepped-knob dance `knob_control_ui`/`pan_knob_control_ui` both
 /// need for a `KnobFormat::is_stepped` control: the knob itself turns
@@ -287,24 +287,36 @@ fn stepped_knob_control(
     control: &effects::EffectControl,
     draw: impl FnOnce(&mut egui::Ui, &mut f32, f32, f32) -> egui::Response,
 ) -> (egui::Response, f32, f32) {
-    let raw_id = id.with("stepped_raw");
     let current = control.value.get();
-    let value = stepped_value(current, control.min(), control.max());
+    let (resp, value) = stepped_knob_value(ui, id, current, control.min(), control.max(), draw);
+    (resp, current, value)
+}
+
+/// [`stepped_knob_control`] over a plain value: the knob's raw position
+/// lives in `ui.memory` under `id`, and the whole step it is on comes
+/// back with the response. For a stepped knob that is not bound to an
+/// `EffectControl` (`rate_control`).
+pub(super) fn stepped_knob_value(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    current: f32,
+    min: f32,
+    max: f32,
+    draw: impl FnOnce(&mut egui::Ui, &mut f32, f32, f32) -> egui::Response,
+) -> (egui::Response, f32) {
+    let raw_id = id.with("stepped_raw");
+    let value = stepped_value(current, min, max);
     let mut raw: f32 = ui
         .memory(|m| m.data.get_temp(raw_id))
         .unwrap_or_else(|| stepped_raw_for(value));
-    if stepped_value(raw, control.min(), control.max()) != value {
+    if stepped_value(raw, min, max) != value {
         raw = stepped_raw_for(value);
     }
-    let top = stepped_raw_top(control.max());
-    let resp = draw(ui, &mut raw, control.min(), top);
-    raw = raw.clamp(control.min(), top);
+    let top = stepped_raw_top(max);
+    let resp = draw(ui, &mut raw, min, top);
+    raw = raw.clamp(min, top);
     ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
-    (
-        resp,
-        current,
-        stepped_value(raw, control.min(), control.max()),
-    )
+    (resp, stepped_value(raw, min, max))
 }
 
 /// Lands a widget's edit of `control` (`before` is the value the widget

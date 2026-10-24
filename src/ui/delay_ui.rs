@@ -19,8 +19,9 @@ use super::panel_probe::{
 };
 use super::widgets::toggle_pill;
 use super::widgets::{
-    control_pill_row, indexed_pills, knob_column, knob_control_ui, labeled_knob_control_sized,
-    pill_width_for, titled_pane, KnobFormat, KnobSize, PillLook, PANEL_ROW_GAP, PILL_SPACING,
+    commit_control_edit, control_pill_row, declare_knob_taper, draw_link_marker, indexed_pills,
+    labeled_knob_control_sized, pill_width_for, rate_control, titled_pane, KnobFormat, KnobSize,
+    PillLook, RateSpec, RateState, PANEL_ROW_GAP, PILL_SPACING,
 };
 use super::widgets::{ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -166,13 +167,11 @@ fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
     .0
 }
 
-/// One channel's Time knob: the same knob drives `time_control` (ms) or
-/// `division_control` (stepped) depending on `is_synced`, with a label
-/// showing the value in effect. In Sync mode the knob's own position
-/// stays continuous in `ui.memory()` (seeded from the last snapped
-/// value) and only the value sent to the plugin snaps; feeding the
-/// rounded value back made the knob jump between 13 positions. Accepted
-/// tradeoff: the raw position doesn't resync from an external write.
+/// One channel's Time knob: `widgets::rate_control` over the two
+/// `EffectControl`s, the ms Time while free and the stepped Div while
+/// synced, each committed the way `knob_control_ui` commits (latch,
+/// taper, link marker). The knob's continuous raw position lives in
+/// `ui.memory()` (lesson 4 of `src/ui/CLAUDE.md`).
 fn time_knob(
     ui: &mut egui::Ui,
     label: &str,
@@ -181,27 +180,47 @@ fn time_knob(
     division_control: &effects::EffectControl,
     is_synced: bool,
 ) {
-    knob_column(ui, label, KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR, |ui| {
-        let id = egui::Id::new(salt);
-        let value_text = if is_synced {
-            // Stepped through the shared core (`knob_control_ui`): the knob
-            // glides, the param gets whole divisions.
-            knob_control_ui(
-                ui,
-                id,
-                division_control,
-                KnobSize::L,
-                KnobFormat::StepLabels(&DIVISION_LABELS),
-            );
-            let idx = (division_control.value.get() as usize).min(DIVISION_LABELS.len() - 1);
-            DIVISION_LABELS[idx].to_string()
-        } else {
-            let ms = ms_format(0);
-            knob_control_ui(ui, id, time_control, KnobSize::L, ms);
-            format!("{:.0} ms", time_control.value.get())
-        };
-        ui.label(egui::RichText::new(value_text).small());
-    });
+    let spec = RateSpec {
+        labels: &DIVISION_LABELS,
+        division_default: division_control.default() as usize,
+        free_min: time_control.min(),
+        free_max: time_control.max(),
+        free_default: time_control.default(),
+        free_format: ms_format(0),
+        free_readout: |ms| format!("{ms:.0} ms"),
+        size: KnobSize::L,
+        column_width: KnobSize::L.px() * TIME_KNOB_WIDTH_FACTOR,
+    };
+    let before = RateState {
+        synced: is_synced,
+        division: division_control.value.get() as usize,
+        free: time_control.value.get(),
+    };
+    let active = if is_synced {
+        (division_control, KnobFormat::StepLabels(&DIVISION_LABELS))
+    } else {
+        (time_control, ms_format(0))
+    };
+    declare_knob_taper(active.0, active.1);
+    let out = rate_control(ui, egui::Id::new(salt), label, before, &spec);
+    let (control, was, now) = if is_synced {
+        // The control's own value, not `before.division`: a fractional one
+        // (a project load) is floored and written back plainly.
+        (
+            division_control,
+            division_control.value.get(),
+            out.state.division as f32,
+        )
+    } else {
+        (time_control, before.free, out.state.free)
+    };
+    commit_control_edit(control, &out.response, was, now);
+    draw_link_marker(
+        ui,
+        &out.response,
+        control,
+        Some(ui.visuals().selection.bg_fill),
+    );
 }
 
 /// Ping-Pong under the "Feedback" title: a single `toggle_pill` at its
@@ -510,6 +529,26 @@ mod width_ballooning_regression_probe {
                 assert!(width > crate::ui::widgets::PILL_WIDTH);
             });
         });
+    }
+
+    /// The Time pane and the whole panel keep the size they had before
+    /// the Time knob moved onto `widgets::rate_control` (measured then:
+    /// 140 x 130 in either mode, 326.8 x 259 with the safety margin).
+    #[test]
+    fn the_time_pane_and_the_panel_keep_their_measured_size() {
+        let controls = delay_controls();
+        for synced in [1.0f32, 0.0] {
+            find(&controls, "Sync").unwrap().value.set(synced);
+            let ctx = crate::fonts::context();
+            let mut size = egui::Vec2::ZERO;
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    size = draw_time_pane(ui, &controls, 1).size();
+                });
+            });
+            assert_eq!(size, egui::vec2(140.0, 130.0), "synced={synced}");
+        }
+        assert_eq!(measure_panel_size(), egui::vec2(326.8, 259.0));
     }
 
     /// Feedback and Filter must be exactly as high as Time; reproduces
