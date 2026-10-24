@@ -318,33 +318,33 @@ mod tests {
         let g = grid(1, 4, 4);
         // Left edge 3 beats out: a clip untrimmed at 4 can't move left.
         let mut r = range(4.0, 8.0);
-        let s = InstanceDragState::begin(&r, InstanceDragKind::ResizeLeft, r.length());
+        let s = InstanceDragState::begin(&r, InstanceDragKind::ResizeLeft, r.length(), None);
         apply_resize(std::slice::from_mut(&mut r), &s, -3.0, g, true);
         assert_eq!(
             (r.start(), r.end(), r.placement().trim_start),
             (1.0, 8.0, 0.0)
         );
         // ... and never before beat 0.
-        let s = InstanceDragState::begin(&r, InstanceDragKind::ResizeLeft, r.length());
+        let s = InstanceDragState::begin(&r, InstanceDragKind::ResizeLeft, r.length(), None);
         apply_resize(std::slice::from_mut(&mut r), &s, -5.0, g, true);
         assert_eq!((r.start(), r.end()), (0.0, 8.0));
 
         let mut clip = Clip {
             placement: Placement::at(4.0),
         };
-        let s = InstanceDragState::begin(&clip, InstanceDragKind::ResizeLeft, 4.0);
+        let s = InstanceDragState::begin(&clip, InstanceDragKind::ResizeLeft, 4.0, None);
         apply_resize(std::slice::from_mut(&mut clip), &s, -3.0, g, true);
         assert_eq!(clip.placement.start_beat, 4.0, "a clip stops at trim 0");
         assert_eq!(clip.placement.trim_start, 0.0);
 
         // Right edge: the cap a clip's caller passes doesn't hold the range.
         let r = range(0.0, 4.0);
-        let s = InstanceDragState::begin(&r, InstanceDragKind::ResizeRight, r.length());
+        let s = InstanceDragState::begin(&r, InstanceDragKind::ResizeRight, r.length(), None);
         assert_eq!(
             crate::clip_placement::resize_right_result(&s, 100.0, g, true, 4.0),
             104.0
         );
-        let s = InstanceDragState::begin(&clip, InstanceDragKind::ResizeRight, 4.0);
+        let s = InstanceDragState::begin(&clip, InstanceDragKind::ResizeRight, 4.0, None);
         assert_eq!(
             crate::clip_placement::resize_right_result(&s, 100.0, g, true, 4.0),
             4.0,
@@ -356,11 +356,11 @@ mod tests {
     fn the_range_keeps_the_clips_minimum() {
         let g = grid(4, 4, 4);
         let mut r = range(4.0, 8.0);
-        let s = InstanceDragState::begin(&r, InstanceDragKind::ResizeLeft, r.length());
+        let s = InstanceDragState::begin(&r, InstanceDragKind::ResizeLeft, r.length(), None);
         apply_resize(std::slice::from_mut(&mut r), &s, 10.0, g, true);
         assert_eq!((r.start(), r.end()), (7.75, 8.0));
         let mut r = range(4.0, 8.0);
-        let s = InstanceDragState::begin(&r, InstanceDragKind::ResizeRight, r.length());
+        let s = InstanceDragState::begin(&r, InstanceDragKind::ResizeRight, r.length(), None);
         apply_resize(std::slice::from_mut(&mut r), &s, -10.0, g, true);
         assert_eq!((r.start(), r.end()), (4.0, 4.25));
     }
@@ -390,6 +390,7 @@ mod tests {
             classify_press(
                 &ranges,
                 |r| r.length(),
+                |_| None,
                 view,
                 rect,
                 Some(egui::pos2(x, 10.0)),

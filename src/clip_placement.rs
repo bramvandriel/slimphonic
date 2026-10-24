@@ -114,15 +114,21 @@ pub(crate) struct InstanceDragState {
     pub orig_length: f32,
     /// `PlacedClip::has_content_bounds` of the instance at the press.
     pub content_bounded: bool,
+    /// The shortest this clip may be dragged to, in beats (0 for none): a
+    /// generator whose fades fill that much, so no edge shortens it below
+    /// what it needs. A clip already shorter keeps its length at most.
+    pub min_length: f32,
 }
 
 impl InstanceDragState {
     /// Captures `inst`'s geometry at the press; `natural_length` is its
-    /// library clip's own length.
+    /// library clip's own length and `min_length` the shortest it may be
+    /// dragged to (the library clip's call: the instance cannot know it).
     pub(crate) fn begin<T: PlacedClip>(
         inst: &T,
         kind: InstanceDragKind,
         natural_length: f32,
+        min_length: Option<f32>,
     ) -> Self {
         let p = inst.placement();
         Self {
@@ -132,7 +138,14 @@ impl InstanceDragState {
             orig_trim_start: p.trim_start,
             orig_length: p.effective_length(natural_length),
             content_bounded: inst.has_content_bounds(),
+            min_length: min_length.unwrap_or(0.0).max(0.0),
         }
+    }
+
+    /// The shortest length this drag may leave: the clip's minimum, or its
+    /// own length if that is already shorter (a drag never forces growth).
+    fn length_floor(&self) -> f32 {
+        self.min_length.min(self.orig_length)
     }
 }
 
@@ -154,6 +167,8 @@ pub(crate) fn resize_left_result(
         grid,
         snap_enabled,
     );
+    let end = state.orig_start_beat + state.orig_length;
+    let new_start = new_start.min(end - state.length_floor());
     if !state.content_bounded {
         return (
             new_start,
@@ -195,6 +210,7 @@ pub(crate) fn resize_right_result(
         snap_enabled,
         max_length,
     )
+    .max(state.length_floor())
 }
 
 /// Applies one frame of a resize drag to the instance `state` names:
@@ -280,6 +296,7 @@ mod placement_tests {
             orig_trim_start: trim,
             orig_length: length,
             content_bounded: true,
+            min_length: 0.0,
         }
     }
 
@@ -359,13 +376,75 @@ mod placement_tests {
             id: 1,
             placement: Placement::at(2.0),
         }];
-        let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeRight, 4.0);
+        let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeRight, 4.0, None);
         apply_resize(&mut list, &s, 2.0, g(2), true);
         assert_eq!(list[0].placement.length, PlacementLength::Pinned(6.0));
-        let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeLeft, 4.0);
+        let s = InstanceDragState::begin(&list[0], InstanceDragKind::ResizeLeft, 4.0, None);
         apply_resize(&mut list, &s, 1.0, g(2), true);
         assert_eq!(list[0].placement.start_beat, 3.0);
         assert_eq!(list[0].placement.trim_start, 1.0);
         assert_eq!(list[0].placement.length, PlacementLength::Pinned(5.0));
+    }
+
+    // The minimum length (a generator's fades): no edge shortens a clip below it.
+
+    fn state_with_min(
+        kind: InstanceDragKind,
+        start: f32,
+        length: f32,
+        min: f32,
+    ) -> InstanceDragState {
+        InstanceDragState {
+            min_length: min,
+            ..state(kind, start, 0.0, length)
+        }
+    }
+
+    #[test]
+    fn the_right_edge_stops_at_the_minimum_length() {
+        let s = state_with_min(InstanceDragKind::ResizeRight, 4.0, 8.0, 6.0);
+        assert_eq!(resize_right_result(&s, -7.0, g(2), true, f32::MAX), 6.0);
+        assert_eq!(resize_right_result(&s, -1.0, g(2), true, f32::MAX), 7.0);
+    }
+
+    #[test]
+    fn the_left_edge_stops_at_the_minimum_length_with_the_end_fixed() {
+        let s = state_with_min(InstanceDragKind::ResizeLeft, 4.0, 8.0, 6.0);
+        let (start, _, length) = resize_left_result(&s, 7.0, g(2), true);
+        assert_eq!((start, length), (6.0, 6.0));
+        let (start, _, length) = resize_left_result(&s, 1.0, g(2), true);
+        assert_eq!((start, length), (5.0, 7.0));
+    }
+
+    #[test]
+    fn a_clip_already_shorter_than_its_minimum_is_not_forced_to_grow() {
+        let s = state_with_min(InstanceDragKind::ResizeRight, 0.0, 3.0, 6.0);
+        assert_eq!(resize_right_result(&s, -2.0, g(2), true, f32::MAX), 3.0);
+        let s = state_with_min(InstanceDragKind::ResizeLeft, 0.0, 3.0, 6.0);
+        assert_eq!(resize_left_result(&s, 2.0, g(2), true), (0.0, 0.0, 3.0));
+    }
+
+    #[test]
+    fn begin_carries_the_minimum_and_none_means_unbounded() {
+        let inst = Placed(Placement::at(2.0));
+        let s = InstanceDragState::begin(&inst, InstanceDragKind::ResizeRight, 4.0, Some(3.0));
+        assert_eq!(s.min_length, 3.0);
+        let s = InstanceDragState::begin(&inst, InstanceDragKind::ResizeRight, 4.0, None);
+        assert_eq!(s.min_length, 0.0);
+        assert_eq!(resize_right_result(&s, -3.9, g(4), true, f32::MAX), 0.25);
+    }
+
+    struct Placed(Placement);
+    impl PlacedClip for Placed {
+        fn id(&self) -> u64 {
+            1
+        }
+        fn set_id(&mut self, _id: u64) {}
+        fn placement(&self) -> &Placement {
+            &self.0
+        }
+        fn placement_mut(&mut self) -> &mut Placement {
+            &mut self.0
+        }
     }
 }

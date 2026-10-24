@@ -417,15 +417,16 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
     // Primary only: a middle-drag starting on the ruler is a pan.
     if response.drag_started_by(egui::PointerButton::Primary) {
         if let Some(press) = ui.input(|i| i.pointer.press_origin()) {
-            let drag = match classify_press(&ranges, |r| r.length(), view, rect, Some(press)) {
-                Some(PressAction::Body {
-                    grab_offset_beats, ..
-                }) => RulerDrag::Move { grab_offset_beats },
-                Some(PressAction::Resize(state)) => RulerDrag::Resize(state),
-                None => RulerDrag::Create(RangeCreate {
-                    anchor: view.x_to_beat(rect, press.x),
-                }),
-            };
+            let drag =
+                match classify_press(&ranges, |r| r.length(), |_| None, view, rect, Some(press)) {
+                    Some(PressAction::Body {
+                        grab_offset_beats, ..
+                    }) => RulerDrag::Move { grab_offset_beats },
+                    Some(PressAction::Resize(state)) => RulerDrag::Resize(state),
+                    None => RulerDrag::Create(RangeCreate {
+                        anchor: view.x_to_beat(rect, press.x),
+                    }),
+                };
             ui.memory_mut(|m| m.data.insert_temp(drag_id, Some((drag, press.x))));
             out.range = Some(RangeGesture {
                 begin: true,

@@ -1636,6 +1636,7 @@ fn lane_drag_start(
                 ClipKind::Automation => classify_press(
                     &track.automation_instances,
                     |inst| inst.effective_length(row.libs.automation),
+                    |_| None,
                     row.view,
                     lane_rect,
                     press_pos,
@@ -1643,6 +1644,7 @@ fn lane_drag_start(
                 ClipKind::Sample => classify_press(
                     &track.sample_instances,
                     |inst| inst.length_beats(row.libs.sample, row.libs.tempo_bpm),
+                    |_| None,
                     row.view,
                     lane_rect,
                     press_pos,
@@ -1650,6 +1652,7 @@ fn lane_drag_start(
                 ClipKind::Midi => classify_press(
                     &track.midi_instances,
                     |inst| inst.effective_length(row.libs.midi, row.beats_per_bar),
+                    |_| None,
                     row.view,
                     lane_rect,
                     press_pos,

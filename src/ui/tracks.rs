@@ -810,6 +810,7 @@ pub(crate) enum PressAction {
 pub(crate) fn classify_press<T: PlacedClip>(
     instances: &[T],
     natural_length: impl Fn(&T) -> f32,
+    min_length: impl Fn(&T) -> Option<f32>,
     view: TimelineView,
     rect: egui::Rect,
     press_pos: Option<egui::Pos2>,
@@ -833,6 +834,7 @@ pub(crate) fn classify_press<T: PlacedClip>(
         inst,
         kind,
         natural_length(inst),
+        min_length(inst),
     )))
 }
 
@@ -4376,6 +4378,33 @@ mod automation_lane_tests {
         assert_eq!(crate::ui::automation_ui::snap_time(2.3, off), 2.3);
     }
 
+    /// An edge press carries the clip's minimum length into the drag state, so
+    /// the resize math can hold it; a clip without one carries none.
+    #[test]
+    fn an_edge_press_carries_the_clips_minimum_length() {
+        let view = TimelineView::new(100.0, 0.0, 1.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 40.0));
+        let library = vec![AutomationLibraryClip::new(1, "Test", 10.0)];
+        let inst = AutomationClipInstance {
+            id: 1,
+            clip_id: 1,
+            placement: crate::clip_placement::Placement::at(0.0),
+        };
+        let press = |min: Option<f32>| match classify_press(
+            std::slice::from_ref(&inst),
+            |inst: &AutomationClipInstance| inst.effective_length(&library),
+            |_| min,
+            view,
+            rect,
+            Some(egui::pos2(98.0, 20.0)),
+        ) {
+            Some(PressAction::Resize(state)) => state.min_length,
+            other => panic!("a right-edge press should resize, got {other:?}"),
+        };
+        assert_eq!(press(Some(8.0)), 8.0);
+        assert_eq!(press(None), 0.0);
+    }
+
     /// Segment-bend gesture priority (`plans/20260919.
     /// WaveformLodAndInlineAutomation.md` Part C): priority 2 (an edge)
     /// beats priority 3 (the curve) even when a press happens to sit on
@@ -4431,6 +4460,7 @@ mod automation_lane_tests {
         let action = classify_press(
             std::slice::from_ref(&inst),
             |inst: &AutomationClipInstance| inst.effective_length(&library),
+            |_| None,
             view,
             rect,
             Some(press),
@@ -4489,6 +4519,7 @@ mod automation_lane_tests {
         let action = classify_press(
             std::slice::from_ref(&inst),
             |inst: &AutomationClipInstance| inst.effective_length(&library),
+            |_| None,
             view,
             rect,
             Some(press),
