@@ -293,8 +293,14 @@ fn the_custom_curve_shows_only_for_the_custom_shape_and_is_edited_in_place() {
         super::test_geometry::find(&w.ctx, "curve").is_none(),
         "hidden for a sine"
     );
+    let outline = super::test_geometry::find(&w.ctx, "curve outline").expect("its outline");
     w.click("Custom");
     assert_eq!(w.lfo().shape, LfoShape::Custom);
+    assert_eq!(
+        super::test_geometry::find(&w.ctx, "curve"),
+        Some(outline),
+        "the curve fills the outline's place"
+    );
     // Drag the first interior point (the default curve's peak at a quarter) upward.
     let plot = super::test_geometry::find(&w.ctx, "curve").expect("the curve box");
     let peak = egui::pos2(
@@ -390,8 +396,30 @@ fn the_rate_and_level_panes_line_up() {
         .unwrap()
         .bottom();
     assert!(bipolar.top() > knobs_bottom, "under the knobs");
-    let knobs_middle = (w.knob("Centre").x + w.knob("Depth").x) / 2.0;
-    assert!((centre_x(bipolar) - knobs_middle).abs() < 2.0);
+    let level = super::test_geometry::find(&w.ctx, "pane:Level").unwrap();
+    let inner_middle = level.left() + (PANE_MARGIN * 1.5 + level.width() - PANE_MARGIN) / 2.0;
+    assert!(
+        (centre_x(bipolar) - inner_middle).abs() < 1.0,
+        "centred in the pane"
+    );
+    // Centre and Depth stand exactly as Rate and Phase do, each in its own pane.
+    let pane = |title: &str| {
+        super::test_geometry::find(&w.ctx, &format!("pane:{title}"))
+            .unwrap()
+            .left()
+    };
+    let rate = (
+        w.knob("Rate").x - pane("Rate"),
+        w.knob("Phase").x - pane("Rate"),
+    );
+    let level = (
+        w.knob("Centre").x - pane("Level"),
+        w.knob("Depth").x - pane("Level"),
+    );
+    assert!(
+        (rate.0 - level.0).abs() < 0.5 && (rate.1 - level.1).abs() < 0.5,
+        "{rate:?} {level:?}"
+    );
 }
 
 #[test]

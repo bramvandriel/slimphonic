@@ -269,7 +269,14 @@ fn shape_pane(ui: &mut egui::Ui, ed: &mut Editor, min_height: f32) -> (f32, egui
         if ed.working.shape == LfoShape::Custom {
             custom_curve(ui, ed, row_width);
         } else {
-            ui.allocate_exact_size(egui::vec2(row_width, CURVE_HEIGHT), egui::Sense::hover());
+            // Only the canvas's outline, so the pane keeps its height and shows where the
+            // curve appears.
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(row_width, CURVE_HEIGHT), egui::Sense::hover());
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), "curve outline".to_string(), rect);
+            let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+            ui.painter().rect_stroke(rect.shrink(0.5), 3.0, stroke);
         }
     })
 }
@@ -346,15 +353,16 @@ fn level_pane(
     equal_pane(ui, "Level", min_height, Some(width), |ui| {
         ui.vertical_centered(|ui| {
             ui.horizontal_top(|ui| {
-                let knobs = column_width(ui, "Centre", KnobSize::L)
-                    + ui.spacing().item_spacing.x
-                    + column_width(ui, "Depth", KnobSize::L);
+                // The Rate pane's two column widths: the knobs stand as Rate and Phase do.
+                let (centre_width, depth_width) = knob_pair_columns(ui);
+                let knobs = centre_width + ui.spacing().item_spacing.x + depth_width;
                 ui.add_space(((ui.available_width() - knobs) / 2.0).max(0.0));
                 let percent = KnobFormat::Percent {
                     hundred_percent_at: 100.0,
                 };
-                if let Some((value, edge)) = float_knob(
+                if let Some((value, edge)) = float_knob_in(
                     ui,
+                    centre_width,
                     ed.id("centre"),
                     "Centre",
                     ed.working.centre,
@@ -366,8 +374,9 @@ fn level_pane(
                 ) {
                     ed.change(edge, |l| l.centre = value);
                 }
-                if let Some((value, edge)) = float_knob(
+                if let Some((value, edge)) = float_knob_in(
                     ui,
+                    depth_width,
                     ed.id("depth"),
                     "Depth",
                     ed.working.depth,
@@ -946,6 +955,17 @@ fn rate_spec(ui: &egui::Ui) -> RateSpec {
     }
 }
 
+/// The widths of the Rate pane's two columns (Sync over Rate, Free over Phase), each as wide
+/// as its own knob or pill. The Level pane puts Centre and Depth in the same two widths, so
+/// both pairs of knobs stand the same distance apart.
+fn knob_pair_columns(ui: &egui::Ui) -> (f32, f32) {
+    let pill = pill_width_tight(ui, &["Sync", "Free"]);
+    (
+        pill.max(rate_spec(ui).column_width),
+        pill.max(column_width(ui, "Phase", KnobSize::L)),
+    )
+}
+
 /// Two columns: the Sync pill over the Rate knob, the Free pill over Phase,
 /// each knob centred under its pill.
 fn rate_pane(
@@ -999,8 +1019,9 @@ fn rate_pane(
         };
         // Each column as wide as its own knob: Rate centred under Sync, Phase under Free.
         let height = ui.available_height();
-        let rate_column = egui::vec2(pill.max(spec.column_width), height);
-        let phase_column = egui::vec2(pill.max(column_width(ui, "Phase", KnobSize::L)), height);
+        let (rate_width, phase_width) = knob_pair_columns(ui);
+        let rate_column = egui::vec2(rate_width, height);
+        let phase_column = egui::vec2(phase_width, height);
         let centred = egui::Layout::top_down(egui::Align::Center);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(rate_column, centred, |ui| {
@@ -1274,7 +1295,36 @@ fn float_knob(
     size: KnobSize,
     accent: egui::Color32,
 ) -> Option<(f32, GestureEdge)> {
-    knob_column(ui, label, column_width(ui, label, size), |ui| {
+    let width = column_width(ui, label, size);
+    float_knob_in(
+        ui,
+        width,
+        id,
+        label,
+        value,
+        (min, max),
+        default,
+        format,
+        size,
+        accent,
+    )
+}
+
+/// [`float_knob`] in a column `width` wide.
+#[allow(clippy::too_many_arguments)]
+fn float_knob_in(
+    ui: &mut egui::Ui,
+    width: f32,
+    id: egui::Id,
+    label: &str,
+    value: f32,
+    (min, max): (f32, f32),
+    default: f32,
+    format: KnobFormat,
+    size: KnobSize,
+    accent: egui::Color32,
+) -> Option<(f32, GestureEdge)> {
+    knob_column(ui, label, width, |ui| {
         let mut v = value;
         let response = knob_ui(
             ui,
