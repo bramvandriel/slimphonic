@@ -365,7 +365,7 @@ conversation, not ad hoc descriptions like "the left panel":
   labels are plain light grey (`bar_text`), buttons keep their own frames. Then the panel.
   An effect's bar has a "Sidechain:" dropdown: the tracks routed in, then under "New
   sidechain input:" every other audio track; picking one adds a gain-0 route and sets
-  the source (`add_sidechain_route`, one undo step), and the Mixer shows that rope with
+  the source (`add_slot_route`, one undo step), and the Mixer shows that rope with
   its connect wobble for 1.5 s, fading to 2.0 s, whoever has the focus (`new_rope`,
   also set by the Mixer's own connectors via `show_new_rope`).
   An instrument's bar has a "Claim MIDI: [summary]" dropdown between Generic and the menu and

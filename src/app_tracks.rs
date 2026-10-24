@@ -1965,6 +1965,53 @@ impl SlimphonicApp {
                 .set_master_gain(master_edge.map(|e| e.gain).unwrap_or(100.0));
             track.track.set_route_targets(to_tracks);
         }
+        self.sync_midi_inputs();
+    }
+
+    /// The rope is the route for MIDI: clears every slot's MIDI source whose
+    /// track no longer routes to the slot's owner (flagged, so undo of the
+    /// route's removal brings the pick back with it), and tells each source
+    /// track how many slots listen to it. Runs with every route commit.
+    pub(crate) fn sync_midi_inputs(&self) {
+        let routes_to = |source: u64, owner: RouteTarget| {
+            self.tracks
+                .iter()
+                .find(|t| t.id == source)
+                .is_some_and(|t| t.route_targets.iter().any(|e| e.target == owner))
+        };
+        let mut listeners: Vec<(u64, u32)> = Vec::new();
+        let mut visit = |owner: RouteTarget, slots: &[Arc<effects::EffectSlot>]| {
+            for slot in slots {
+                let Some(source) = slot.midi_source() else {
+                    continue;
+                };
+                if !routes_to(source, owner) {
+                    slot.midi.disconnect_from(source);
+                } else if let Some(entry) = listeners.iter_mut().find(|(id, _)| *id == source) {
+                    entry.1 += 1;
+                } else {
+                    listeners.push((source, 1));
+                }
+            }
+        };
+        for track in &self.tracks {
+            track
+                .track
+                .effects
+                .with_slots(|slots| visit(RouteTarget::Track(track.id), slots));
+        }
+        if let Some(audio) = &self.audio {
+            audio
+                .master_effects
+                .with_slots(|slots| visit(RouteTarget::Master, slots));
+        }
+        for track in &self.tracks {
+            let n = listeners
+                .iter()
+                .find(|(id, _)| *id == track.id)
+                .map_or(0, |(_, n)| *n);
+            track.track.set_note_listeners(n);
+        }
     }
 
     /// Puts the tracks in `order` (every track's id, top to bottom); ids

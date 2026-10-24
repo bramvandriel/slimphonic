@@ -160,6 +160,12 @@ impl Vst3Effect {
         self.buses.plan().sidechain > 0
     }
 
+    /// Whether the plugin has an active event input, which a routed
+    /// track's notes can be sent to.
+    pub fn has_event_in(&self) -> bool {
+        self.buses.plan().event_in_on
+    }
+
     pub(crate) fn take_gui_state(&mut self) -> Option<Box<Vst3Gui>> {
         self.gui.take()
     }

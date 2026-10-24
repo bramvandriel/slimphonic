@@ -238,30 +238,35 @@ impl SlimphonicApp {
         });
     }
 
-    /// A track picked under "New sidechain input:" in an effect's wrapper:
-    /// adds the gain-0 route from `source_id` to `owner` (the slot's track
-    /// or Master) and sets the slot's sidechain source, as one undo step. A
-    /// loop is refused by `connect_route` and changes nothing.
-    pub(crate) fn add_sidechain_route(
+    /// A track picked under "New sidechain input:" or "New MIDI input:" in
+    /// an effect's wrapper: adds the gain-0 route from `source_id` to
+    /// `owner` (the slot's track or Master) unless a route is there, and
+    /// sets the slot's source of `kind`, as one undo step. A loop is
+    /// refused by `connect_route` and changes nothing.
+    pub(crate) fn add_slot_route(
         &mut self,
+        kind: crate::effects::SlotInput,
         slot: &std::sync::Arc<crate::effects::EffectSlot>,
         owner: RouteTarget,
         source_id: u64,
     ) {
         let checkpoint = self.snapshot_tracks();
         let added = self.connect_route(source_id, owner, 0.0);
-        let routed = self
-            .tracks
-            .iter()
-            .any(|t| t.id == source_id && t.route_targets.iter().any(|e| e.target == owner));
-        if !routed {
+        if !self.routes_between(source_id, owner) {
             return;
         }
-        slot.set_sidechain_source(Some(source_id));
+        slot.set_source(kind, Some(source_id));
         if added {
             self.push_app_undo_snapshot(checkpoint);
             self.show_new_rope(source_id, owner);
         }
+    }
+
+    /// Whether a route `source_id` -> `target` exists.
+    pub(crate) fn routes_between(&self, source_id: u64, target: RouteTarget) -> bool {
+        self.tracks
+            .iter()
+            .any(|t| t.id == source_id && t.route_targets.iter().any(|e| e.target == target))
     }
 
     /// Removes the connection from track `source_id` to `target`, if there
@@ -887,6 +892,148 @@ mod tests {
         });
     }
 
+    fn gate_slot_on(
+        app: &mut SlimphonicApp,
+        chain: &crate::effects::EffectChain,
+    ) -> std::sync::Arc<crate::effects::EffectSlot> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("plugins/slimphonic_gate/gate.clap");
+        let info = crate::clap_host::plugins_in_file(&path)
+            .expect("the bundled gate scans")
+            .remove(0);
+        app.add_effect_to_chain(
+            chain,
+            &crate::AnyPluginInfo::from_arc(std::sync::Arc::new(info)),
+        );
+        chain.snapshot()[0].clone()
+    }
+
+    fn listeners(app: &SlimphonicApp, id: u64) -> u32 {
+        app.tracks[idx(app, id)].track.note_listeners()
+    }
+
+    /// Picking a track under "New MIDI input:" makes the gain-0 rope and
+    /// sets the pick as one undo step; undoing it takes the rope and, with
+    /// it, the pick.
+    #[test]
+    fn a_new_midi_input_makes_the_rope_and_one_undo_step() {
+        crate::settings::with_temp_config_home(|| {
+            let mut rig = rig();
+            let y_track = rig.app.tracks[idx(&rig.app, rig.y)].track.clone();
+            let slot = gate_slot_on(&mut rig.app, &y_track.effects);
+            rig.app.app_undo_stack.clear();
+            let depth = rig.app.app_undo_stack.len();
+
+            rig.app.add_slot_route(
+                crate::effects::SlotInput::Midi,
+                &slot,
+                RouteTarget::Track(rig.y),
+                rig.a,
+            );
+            rig.app.stage_routes();
+            assert_eq!(slot.midi_source(), Some(rig.a));
+            assert_eq!(slot.sidechain_source(), None, "the sidechain is untouched");
+            assert!(rig.app.routes_between(rig.a, RouteTarget::Track(rig.y)));
+            assert_eq!(listeners(&rig.app, rig.a), 1);
+            assert_eq!(rig.app.app_undo_stack.len(), depth + 1, "one step");
+
+            rig.app.undo();
+            assert!(!rig.app.routes_between(rig.a, RouteTarget::Track(rig.y)));
+            assert_eq!(slot.midi_source(), None, "the pick went with its rope");
+            assert_eq!(listeners(&rig.app, rig.a), 0);
+            rig.app.redo();
+            assert_eq!(slot.midi_source(), Some(rig.a), "redo brings both back");
+            assert_eq!(listeners(&rig.app, rig.a), 1);
+            rig.app.graceful_shutdown_plugins();
+        });
+    }
+
+    /// Erasing the rope (here `remove_route` under a checkpoint, what the
+    /// eraser does) clears the pick on the next route commit; one undo
+    /// brings the rope and the pick back.
+    #[test]
+    fn erasing_the_rope_clears_the_midi_pick_and_undo_restores_both() {
+        crate::settings::with_temp_config_home(|| {
+            let mut rig = rig();
+            let x_track = rig.app.tracks[idx(&rig.app, rig.x)].track.clone();
+            let slot = gate_slot_on(&mut rig.app, &x_track.effects);
+            // A -> X already exists at gain 100: the pick needs no new rope.
+            rig.app.add_slot_route(
+                crate::effects::SlotInput::Midi,
+                &slot,
+                RouteTarget::Track(rig.x),
+                rig.a,
+            );
+            rig.app.stage_routes();
+            assert_eq!(slot.midi_source(), Some(rig.a));
+            assert_eq!(listeners(&rig.app, rig.a), 1);
+
+            rig.app.push_app_undo();
+            assert!(rig.app.remove_route(rig.a, RouteTarget::Track(rig.x)));
+            rig.app.stage_routes();
+            assert_eq!(slot.midi_source(), None);
+            assert_eq!(listeners(&rig.app, rig.a), 0);
+
+            rig.app.undo();
+            assert!(rig.app.routes_between(rig.a, RouteTarget::Track(rig.x)));
+            assert_eq!(slot.midi_source(), Some(rig.a));
+            assert_eq!(listeners(&rig.app, rig.a), 1);
+            rig.app.graceful_shutdown_plugins();
+        });
+    }
+
+    /// A group edit's `set_routes` that leaves the source without a route
+    /// to the slot's track clears the pick the same way.
+    #[test]
+    fn set_routes_that_drops_the_rope_clears_the_midi_pick() {
+        crate::settings::with_temp_config_home(|| {
+            let mut rig = rig();
+            let x_track = rig.app.tracks[idx(&rig.app, rig.x)].track.clone();
+            let slot = gate_slot_on(&mut rig.app, &x_track.effects);
+            slot.set_midi_source(Some(rig.a));
+            rig.app.stage_routes();
+            assert_eq!(slot.midi_source(), Some(rig.a));
+
+            rig.app
+                .set_routes(vec![(rig.a, vec![edge(RouteTarget::Master, 100.0)])]);
+            assert_eq!(slot.midi_source(), None);
+            assert_eq!(listeners(&rig.app, rig.a), 0);
+            rig.app.graceful_shutdown_plugins();
+        });
+    }
+
+    /// Master's chain takes a MIDI input from a track that routes to
+    /// Master, and loses it with that route.
+    #[test]
+    fn a_master_effects_midi_pick_lives_and_dies_with_the_route_to_master() {
+        crate::settings::with_temp_config_home(|| {
+            let (backend, _driver) =
+                crate::audio_backend::fake::FakeBackend::new((48_000, 48_000), 0);
+            let engine = crate::audio::AudioEngine::with_backend(Box::new(backend)).unwrap();
+            let mut app = SlimphonicApp::new(egui::Context::default(), Some(engine), None);
+            let source = app.add_track(InstrumentKind::Bus);
+            let source_id = app.tracks[source].id;
+            let master = app.audio.as_ref().unwrap().master_effects.clone();
+            let slot = gate_slot_on(&mut app, &master);
+
+            app.add_slot_route(
+                crate::effects::SlotInput::Midi,
+                &slot,
+                RouteTarget::Master,
+                source_id,
+            );
+            app.stage_routes();
+            assert_eq!(slot.midi_source(), Some(source_id));
+            assert_eq!(app.tracks[source].track.note_listeners(), 1);
+
+            assert!(app.remove_route(source_id, RouteTarget::Master));
+            app.stage_routes();
+            assert_eq!(slot.midi_source(), None);
+            assert_eq!(app.tracks[source].track.note_listeners(), 0);
+            app.graceful_shutdown_plugins();
+        });
+    }
+
     /// The MIDI source is the sidechain's twin through a track deletion:
     /// cleared and flagged, linked again by undo, cleared again by redo.
     #[test]
@@ -899,6 +1046,9 @@ mod tests {
             let user = app.add_track(InstrumentKind::Bus);
             let source = app.add_track(InstrumentKind::Bus);
             let source_id = app.tracks[source].id;
+            // A pick lives only with its rope, to the track and to Master.
+            let user_id = app.tracks[user].id;
+            assert!(app.connect_route(source_id, RouteTarget::Track(user_id), 0.0));
             let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("plugins/slimphonic_gate/gate.clap");
             let info = std::sync::Arc::new(

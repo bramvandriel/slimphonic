@@ -198,7 +198,7 @@ impl SlimphonicApp {
         })
     }
 
-    fn set_routes(&mut self, routes: Vec<(u64, Vec<RouteEdge>)>) {
+    pub(crate) fn set_routes(&mut self, routes: Vec<(u64, Vec<RouteEdge>)>) {
         for (id, track_routes) in routes {
             if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
                 track.route_targets = track_routes;

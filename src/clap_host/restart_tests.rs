@@ -553,6 +553,34 @@ fn a_restart_rereads_the_note_dialect() {
     no_bad_calls(&synth);
 }
 
+/// An effect with a note input port says so on its slot, and a restart
+/// that drops the port takes the answer back; one without the extension
+/// never has it.
+#[test]
+fn a_slot_knows_whether_its_plugin_has_a_note_input_across_a_restart() {
+    let plain = fake(true, 0.0);
+    assert!(!slot_for(&plain).has_note_port());
+
+    let vocoder = fake(true, 0.0);
+    vocoder
+        .answers
+        .lock_ignore_poison()
+        .push(c"clap.note-ports");
+    vocoder
+        .note_dialects
+        .store(CLAP_NOTE_DIALECT_CLAP, Ordering::Relaxed);
+    let slot = slot_for(&vocoder);
+    assert!(slot.has_note_port());
+    assert!(slot.has_input(crate::effects::SlotInput::Midi));
+    assert!(!slot.has_input(crate::effects::SlotInput::Sidechain));
+
+    vocoder.no_note_input.store(true, Ordering::Relaxed);
+    vocoder.request_restart();
+    assert!(slot.service_restart(None).is_some());
+    assert!(!slot.has_note_port(), "the restart re-read the ports");
+    no_bad_calls(&vocoder);
+}
+
 /// The audio half's side of the handshake (acknowledging a suspend,
 /// installing a handoff, retiring the old ports) allocates and frees
 /// nothing.
@@ -593,6 +621,7 @@ fn the_audio_side_of_the_handshake_allocates_nothing() {
     hs.handoff.offer(Box::new(RestartHandoff {
         ports: core.query_ports(),
         note_dialect: CLAP_NOTE_DIALECT_CLAP,
+        has_note_port: false,
     }));
     hs.phase.store(RESUME, Ordering::Release);
     visit(&mut effect);

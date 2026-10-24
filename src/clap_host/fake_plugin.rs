@@ -111,6 +111,8 @@ pub(crate) struct FakeState {
     /// `supported_dialects` of the one note input port, answered with
     /// `clap.note-ports` in `answers`.
     pub note_dialects: std::sync::atomic::AtomicU32,
+    /// The note-ports extension, when answered, declares no input port.
+    pub no_note_input: AtomicBool,
     /// Added to every output sample, as `f32` bits.
     pub tone: std::sync::atomic::AtomicU32,
     /// Records into `events_seen` (off by default: pushing allocates, which
@@ -708,8 +710,8 @@ static AUDIO_PORTS: ClapPluginAudioPorts = ClapPluginAudioPorts {
     count: audio_ports_count,
     get: audio_ports_get,
 };
-unsafe extern "C" fn note_ports_count(_: *const ClapPlugin, is_input: bool) -> u32 {
-    u32::from(is_input)
+unsafe extern "C" fn note_ports_count(plugin: *const ClapPlugin, is_input: bool) -> u32 {
+    u32::from(is_input && !state(plugin).no_note_input.load(Ordering::Relaxed))
 }
 unsafe extern "C" fn note_ports_get(
     plugin: *const ClapPlugin,

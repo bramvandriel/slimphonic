@@ -76,6 +76,10 @@ pub struct TrackHandle {
     /// sidechain feed track is conventionally pulled to zero on its fader.
     /// Audio thread only.
     pub(super) sidechain_tap: Mutex<Vec<f32>>,
+    /// How many effect slots take this track as their MIDI source, kept by
+    /// the GUI (`SlimphonicApp::sync_midi_inputs`); the note log is written
+    /// only while it is above zero.
+    note_listeners: AtomicU32,
     /// Post-fader peak level in dBFS from the latest block, split by
     /// channel: the mixer paints these behind the Pan (left) and Gain
     /// (right) knobs respectively, so a genuinely stereo signal reads as
@@ -263,6 +267,7 @@ impl TrackHandle {
             // them once.
             received_input: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
             sidechain_tap: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
+            note_listeners: AtomicU32::new(0),
             level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             level_r_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             compensation_delay_l: Mutex::new(delay_line::DelayLine::new(
@@ -449,6 +454,16 @@ impl TrackHandle {
             .iter()
             .map(|(t, gain)| (Arc::downgrade(t), *gain))
             .collect();
+    }
+
+    /// How many effect slots take this track's notes (GUI-maintained).
+    #[cfg_attr(not(test), allow(dead_code))] // read by the note log
+    pub fn note_listeners(&self) -> u32 {
+        self.note_listeners.load(Ordering::Relaxed)
+    }
+
+    pub fn set_note_listeners(&self, n: u32) {
+        self.note_listeners.store(n, Ordering::Relaxed);
     }
 
     /// Stages whether this track also goes straight to Master.

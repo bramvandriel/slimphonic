@@ -66,6 +66,15 @@ impl SlotSource {
     }
 }
 
+/// Which of a slot's inputs from another track: the sidechain audio or the
+/// notes of a plugin with a note port.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SlotInput {
+    Sidechain,
+    #[cfg_attr(not(test), allow(dead_code))] // picked in the "MIDI in" dropdown
+    Midi,
+}
+
 impl Default for SlotSource {
     fn default() -> Self {
         Self::new()
@@ -727,6 +736,10 @@ pub struct EffectSlot {
     /// follows a CLAP restart that changes the plugin's ports
     /// (`service_restart`), so it is an atomic.
     pub has_sidechain_port: AtomicBool,
+    /// Whether the plugin has a note input (the wrapper bar's "MIDI in"
+    /// dropdown); follows a restart like `has_sidechain_port`. Never true
+    /// for LADSPA.
+    pub has_note_port: AtomicBool,
     // kept for a future Browser preset drop (Bram, 2026-10-18)
     #[allow(dead_code)]
     pub preset_load_supported: bool,
@@ -780,6 +793,7 @@ impl EffectSlot {
         let (
             readouts,
             has_sidechain_port,
+            has_note_port,
             preset_load_supported,
             context_menu_supported,
             native_gui,
@@ -793,6 +807,7 @@ impl EffectSlot {
             (
                 clap.readouts(),
                 clap.has_sidechain_port(),
+                clap.has_note_port(),
                 clap.preset_load_supported(),
                 clap.context_menu_supported(),
                 main,
@@ -804,9 +819,23 @@ impl EffectSlot {
             let gui = vst3.take_gui_state();
             let readouts = gui.as_ref().map(|g| g.readouts()).unwrap_or_default();
             let gui = gui.map(|g| g as Box<dyn crate::plugin_gui::NativeGui>);
-            (readouts, vst3.has_sidechain_port(), false, false, gui)
+            (
+                readouts,
+                vst3.has_sidechain_port(),
+                vst3.has_event_in(),
+                false,
+                false,
+                gui,
+            )
         } else {
-            (Arc::new(Default::default()), false, false, false, None)
+            (
+                Arc::new(Default::default()),
+                false,
+                false,
+                false,
+                false,
+                None,
+            )
         };
         let mut native_gui = native_gui;
         let latency = native_gui.as_mut().map_or(0, |gui| gui.query_latency());
@@ -832,6 +861,7 @@ impl EffectSlot {
             gui_supported_cache: Default::default(),
             readouts,
             has_sidechain_port: AtomicBool::new(has_sidechain_port),
+            has_note_port: AtomicBool::new(has_note_port),
             preset_load_supported,
             context_menu_supported,
             native_gui: Mutex::new(native_gui),
@@ -853,6 +883,12 @@ impl EffectSlot {
     /// Whether the plugin has a sidechain input now.
     pub fn has_sidechain_port(&self) -> bool {
         self.has_sidechain_port.load(Ordering::Relaxed)
+    }
+
+    /// Whether the plugin has a note input now.
+    #[cfg_attr(not(test), allow(dead_code))] // the dropdown's rows
+    pub fn has_note_port(&self) -> bool {
+        self.has_note_port.load(Ordering::Relaxed)
     }
 
     /// Main thread, once the per-frame pass took this slot's
@@ -943,6 +979,9 @@ impl EffectSlot {
         );
         self.has_sidechain_port
             .store(has_sidechain, Ordering::Relaxed);
+        if let Some(has_notes) = self.with_native_gui_mut(|gui| gui.has_note_input()) {
+            self.has_note_port.store(has_notes, Ordering::Relaxed);
+        }
         Some(report)
     }
 
@@ -1073,6 +1112,23 @@ impl EffectSlot {
 
     pub fn sidechain_source(&self) -> Option<u64> {
         self.sidechain.get()
+    }
+
+    /// Sets (or clears) the source of `kind` through its own setter.
+    pub fn set_source(&self, kind: SlotInput, id: Option<u64>) {
+        match kind {
+            SlotInput::Sidechain => self.set_sidechain_source(id),
+            SlotInput::Midi => self.set_midi_source(id),
+        }
+    }
+
+    /// Whether the plugin has a port the input of `kind` feeds.
+    #[cfg_attr(not(test), allow(dead_code))] // the dropdown's rows
+    pub fn has_input(&self, kind: SlotInput) -> bool {
+        match kind {
+            SlotInput::Sidechain => self.has_sidechain_port(),
+            SlotInput::Midi => self.has_note_port(),
+        }
     }
 
     pub fn midi_source(&self) -> Option<u64> {

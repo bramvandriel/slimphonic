@@ -23,6 +23,10 @@ pub struct ClapEffect {
     in_flight: InFlight,
     steady_time: i64,
     max_block: usize,
+    /// The first note input port's dialect, and whether the plugin has a
+    /// note input at all; a restart brings the new answers.
+    note_dialect: u32,
+    has_note_port: bool,
     /// Transport state set by `Effect::set_transport` each block and
     /// forwarded as the CLAP transport event (the Recorder arms itself
     /// on play).
@@ -327,6 +331,8 @@ impl ClapEffect {
     /// First thing on every path into the plugin.
     fn may_call_plugin(&mut self) -> bool {
         let ports = &mut self.ports;
+        let note_dialect = &mut self.note_dialect;
+        let has_note_port = &mut self.has_note_port;
         let sleep = &mut self.sleep;
         let readouts = &self.readouts;
         let core = &self.core;
@@ -334,6 +340,8 @@ impl ClapEffect {
             || core.stop_processing_here(),
             |handoff| {
                 std::mem::swap(ports, &mut handoff.ports);
+                *note_dialect = handoff.note_dialect;
+                *has_note_port = handoff.has_note_port;
                 // The restart left the plugin awake.
                 sleep.clear(readouts);
             },
@@ -360,6 +368,12 @@ impl ClapEffect {
     /// Whether the plugin declared a second (sidechain) input port.
     pub fn has_sidechain_port(&self) -> bool {
         self.ports.has_sidechain()
+    }
+
+    /// Whether the plugin declares a note input port, so a track's notes
+    /// can be routed to it.
+    pub fn has_note_port(&self) -> bool {
+        self.has_note_port
     }
 
     pub fn context_menu_supported(&self) -> bool {
@@ -498,6 +512,8 @@ pub(super) unsafe fn effect_from_core(
     let (params, controls) = enumerate_params(&mut core);
     let readouts = core.host_data.readouts.clone();
     let ports = core.take_ports();
+    let note_dialect = core.note_dialect();
+    let has_note_port = core.has_note_input();
     let core = Arc::new(core);
     let effect = ClapEffect {
         main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
@@ -508,6 +524,8 @@ pub(super) unsafe fn effect_from_core(
         params,
         steady_time: 0,
         max_block,
+        note_dialect,
+        has_note_port,
         transport: None,
         last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
         sleep: AudioSleep::default(),

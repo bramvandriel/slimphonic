@@ -148,6 +148,27 @@ fn latency_and_prefetch_changes_run_one_cycle_and_reread_the_latency() {
     }
 }
 
+/// A VST3 effect that declares an event input has a note port on its slot,
+/// and one that gains the bus in a `kIoChanged` restart gains it too.
+#[test]
+fn a_slot_has_a_note_port_when_the_effect_declares_an_event_input() {
+    let state = fake(true);
+    let slot = slot_for(&state);
+    assert!(!slot.has_note_port());
+
+    state.layout.lock().unwrap().event_in = 1;
+    state.request_restart(RESTART_IO_CHANGED);
+    assert!(serve(&slot).is_some());
+    assert!(slot.has_note_port(), "the event input is switched on");
+
+    let declared = fake(true);
+    declared.layout.lock().unwrap().event_in = 1;
+    assert!(
+        slot_for(&declared).has_note_port(),
+        "declared from the load"
+    );
+}
+
 /// `kIoChanged` renegotiates the buses inside the cycle (after
 /// `setActive(false)`, `activateBus` after `setupProcessing`) and hands
 /// the audio half new buffers: a sidechain bus the plugin now declares is

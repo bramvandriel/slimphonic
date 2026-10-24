@@ -24,6 +24,7 @@ use crate::plugin_restart::{
 pub(super) struct RestartHandoff {
     pub(super) ports: PortBuffers,
     pub(super) note_dialect: u32,
+    pub(super) has_note_port: bool,
 }
 
 /// The handshake's shared state, in `ClapPluginCore::restart`.
@@ -51,6 +52,7 @@ impl ClapPluginCore {
                 let started = self.activate_and_start(self.sample_rate(), self.max_block);
                 let mut ports = self.query_ports();
                 let note_dialect = self.note_dialect();
+                let has_note_port = self.has_note_input();
                 if started {
                     self.warm_up(&mut ports, self.max_block);
                 }
@@ -59,6 +61,7 @@ impl ClapPluginCore {
                     RestartHandoff {
                         ports,
                         note_dialect,
+                        has_note_port,
                     },
                     RestartResult {
                         started,

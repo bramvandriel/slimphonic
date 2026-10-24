@@ -150,6 +150,12 @@ pub(crate) trait NativeGui: Send {
     /// VST3 `getLatencySamples`, both main-thread calls). The audio thread
     /// reads the answer from an atomic the caller stores it in.
     fn query_latency(&mut self) -> u32;
+    /// Whether the plugin has a note input now (CLAP `note-ports`, VST3 an
+    /// active event input bus): what a MIDI source can be routed to.
+    /// Main thread; asked at load and after a restart.
+    fn has_note_input(&mut self) -> bool {
+        false
+    }
     /// `query_latency`, if the plugin announced a change or a poll is due
     /// (about 4 times a second); `None` otherwise. Once per GUI frame.
     fn latency_if_due(&mut self) -> Option<u32>;

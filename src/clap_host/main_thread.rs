@@ -900,6 +900,9 @@ impl crate::plugin_gui::NativeGui for ClapMainThread {
         self.last_latency_query = Some(std::time::Instant::now());
         self.core.latency()
     }
+    fn has_note_input(&mut self) -> bool {
+        self.core.has_note_input()
+    }
     fn set_track_info(&mut self, info: &crate::plugin_gui::PluginTrackInfo) {
         // SAFETY: main thread (this half's own contract); the reference
         // ends before the call into the plugin.

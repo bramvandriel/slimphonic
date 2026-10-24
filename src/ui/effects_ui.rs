@@ -4246,7 +4246,7 @@ impl SlimphonicApp {
         }
         apply_undo_events(self, undo_events);
         for (slot, owner, source) in new_sidechains {
-            self.add_sidechain_route(&slot, owner, source);
+            self.add_slot_route(crate::effects::SlotInput::Sidechain, &slot, owner, source);
         }
         for (key, pick) in scale_picks {
             self.apply_gui_scale_pick(ctx, key, pick);
@@ -5565,7 +5565,7 @@ mod sidechain_picker_tests {
         let (kick_id, bass_id) = (app.tracks[kick].id, app.tracks[bass].id);
         let target = RouteTarget::Track(bass_id);
 
-        app.add_sidechain_route(&slot, target, kick_id);
+        app.add_slot_route(crate::effects::SlotInput::Sidechain, &slot, target, kick_id);
         assert_eq!(slot.sidechain_source(), Some(kick_id));
         let edge = app.tracks[kick]
             .route_targets
@@ -5597,7 +5597,7 @@ mod sidechain_picker_tests {
         });
         app.tracks[kick].route_targets.clear();
         slot.set_sidechain_source(None);
-        app.add_sidechain_route(&slot, target, kick_id);
+        app.add_slot_route(crate::effects::SlotInput::Sidechain, &slot, target, kick_id);
         assert_eq!(slot.sidechain_source(), None, "a loop is refused");
     }
 

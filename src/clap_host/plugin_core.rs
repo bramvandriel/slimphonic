@@ -312,6 +312,17 @@ impl ClapPluginCore {
         }
     }
 
+    /// Whether the plugin declares a note input port (`clap.note-ports`);
+    /// without the extension it has none. `[main-thread]`.
+    pub(super) fn has_note_input(&self) -> bool {
+        // SAFETY: main thread; the plugin pointer lives as long as `self`.
+        unsafe {
+            let plugin = &*self.plugin_ptr;
+            query_ext::<ClapPluginNotePorts>(plugin, self.plugin_ptr, CLAP_EXT_NOTE_PORTS)
+                .is_some_and(|ext| ((*ext).count)(self.plugin_ptr, true) > 0)
+        }
+    }
+
     /// The audio ports' names, inputs then outputs. `[main-thread]`.
     pub(super) fn audio_port_names(&self) -> Vec<String> {
         // SAFETY: main thread; the plugin pointer lives as long as `self`.
