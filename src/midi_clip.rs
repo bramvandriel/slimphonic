@@ -141,9 +141,7 @@ impl MidiNote {
     }
 
     /// Sets the value at the note's start (clamped to the kind's range);
-    /// the default value removes the entry. The lane that edits it is the
-    /// next unit; until then only tests call it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// the default value removes the entry.
     pub fn set_expression(&mut self, kind: NoteExpressionKind, value: f32) {
         let (lo, hi) = kind.range();
         let value = if value.is_nan() {
@@ -249,9 +247,10 @@ pub struct MidiClip {
     /// `automation_library`, the same curve data a track-bound Automation
     /// track uses.
     pub automation_lanes: Vec<MidiAutomationLane>,
-    /// Which lane the bottom pane shows instead of Velocity (`None`).
-    /// Selecting an absent target creates an empty lane on demand.
-    pub active_automation_target: Option<MidiAutomationTarget>,
+    /// What the piano roll's bottom pane shows: a per-note value lane or one
+    /// clip-bound automation lane. Selecting an absent target creates an empty
+    /// lane on demand.
+    pub lower_lane: LowerLane,
     /// `Some` when the clip's content is computed: `notes`, `loop_start` (0) and
     /// `loop_end` (the cycle) are then a cache `rerender_generator` rewrites, and
     /// nothing else may edit them.
@@ -333,8 +332,29 @@ impl MidiAutomationTarget {
     }
 }
 
-/// The corner label for the velocity lane (no target).
-pub(crate) const VELOCITY_SHORT_LABEL: &str = "Vel";
+/// What the piano roll's bottom pane edits. Runtime state per clip, never saved.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub(crate) enum LowerLane {
+    #[default]
+    Velocity,
+    Release,
+    Expression(NoteExpressionKind),
+    Automation(MidiAutomationTarget),
+}
+
+impl LowerLane {
+    /// The corner label, short enough for the key column.
+    pub fn short_label(&self) -> String {
+        match self {
+            LowerLane::Velocity => "Vel".to_string(),
+            LowerLane::Release => "Rel".to_string(),
+            LowerLane::Expression(NoteExpressionKind::Pan) => "Pan".to_string(),
+            LowerLane::Expression(NoteExpressionKind::Tuning) => "Tune".to_string(),
+            LowerLane::Expression(NoteExpressionKind::Pressure) => "Press".to_string(),
+            LowerLane::Automation(t) => t.short_label(),
+        }
+    }
+}
 
 /// One clip-bound automation lane: its MIDI target and its clip-relative
 /// placements.
@@ -415,7 +435,7 @@ impl MidiClip {
             name_needs_focus: false,
             focus_until: None,
             automation_lanes: Vec::new(),
-            active_automation_target: None,
+            lower_lane: LowerLane::Velocity,
             generator: None,
             generator_meter: TimeSignature::COMMON,
             generator_history: crate::edit_history::EditHistory::new(),
@@ -927,7 +947,7 @@ mod tests {
 
     #[test]
     fn short_labels_fit_the_key_column() {
-        assert_eq!(VELOCITY_SHORT_LABEL, "Vel");
+        assert_eq!(LowerLane::Velocity.short_label(), "Vel");
         assert_eq!(MidiAutomationTarget::PitchBend.short_label(), "Pitch");
         assert_eq!(MidiAutomationTarget::ModWheel.short_label(), "Mod");
         assert_eq!(MidiAutomationTarget::Cc(11).short_label(), "CC 11");
@@ -1444,5 +1464,29 @@ mod loop_tests {
         assert!(r.start < r.end);
         let segs = content_segments(0.0, 64.0, Some(r));
         assert!(segs.len() <= 64 * 64 + 2, "bounded: {}", segs.len());
+    }
+}
+
+#[cfg(test)]
+mod lower_lane_tests {
+    use super::*;
+
+    #[test]
+    fn the_five_note_lanes_have_short_labels_that_fit_the_key_column() {
+        let labels: Vec<String> = [
+            LowerLane::Velocity,
+            LowerLane::Release,
+            LowerLane::Expression(NoteExpressionKind::Pan),
+            LowerLane::Expression(NoteExpressionKind::Tuning),
+            LowerLane::Expression(NoteExpressionKind::Pressure),
+        ]
+        .iter()
+        .map(LowerLane::short_label)
+        .collect();
+        assert_eq!(labels, ["Vel", "Rel", "Pan", "Tune", "Press"]);
+        assert_eq!(
+            LowerLane::Automation(MidiAutomationTarget::Cc(11)).short_label(),
+            "CC 11"
+        );
     }
 }

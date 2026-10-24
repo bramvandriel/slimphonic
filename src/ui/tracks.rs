@@ -2446,7 +2446,7 @@ impl SlimphonicApp {
                         finalized_renames.push((midi_id, name));
                     }
                     if let Some(beat) = panel_result.place_new_automation_at {
-                        if let Some(target) = clip.active_automation_target {
+                        if let crate::midi_clip::LowerLane::Automation(target) = clip.lower_lane {
                             place_new_midi_clip_automation.push((midi_id, target, beat));
                         }
                     }

@@ -6,8 +6,8 @@ use std::collections::HashSet;
 mod edit_ops;
 
 use crate::midi_clip::{
-    note_name_in_key, note_name_override, pitch_class_name_in_key, MidiAutomationLane,
-    MidiAutomationTarget, MidiClip, MidiNote, UndoSnapshot,
+    note_name_in_key, note_name_override, pitch_class_name_in_key, LowerLane, MidiAutomationLane,
+    MidiAutomationTarget, MidiClip, MidiNote, NoteExpressionKind, UndoSnapshot,
 };
 use edit_ops::*;
 
@@ -1600,7 +1600,7 @@ struct LowerLaneCtx<'a> {
     grid_division: &'a mut u32,
     snap_enabled: &'a mut bool,
     automation_lanes: &'a mut Vec<MidiAutomationLane>,
-    active_automation_target: &'a mut Option<MidiAutomationTarget>,
+    lower_lane: &'a mut LowerLane,
     automation_library: &'a [crate::automation::AutomationLibraryClip],
     result: &'a mut PanelResult,
     content_width: f32,
@@ -1608,6 +1608,251 @@ struct LowerLaneCtx<'a> {
     view: TimelineView,
     grid_bars: u32,
     meter: TimeSignature,
+}
+
+/// What one drag on a note-value lane started from: the note under the pointer
+/// and the start value of every note that moves with it.
+#[derive(Clone)]
+struct NoteLaneDrag {
+    dragged: u64,
+    dragged_start: f32,
+    starts: Vec<(u64, f32)>,
+}
+
+fn lane_range(lane: LowerLane) -> (f32, f32) {
+    match lane {
+        LowerLane::Expression(k) => k.range(),
+        _ => (0.0, 127.0),
+    }
+}
+
+fn lane_default(lane: LowerLane) -> f32 {
+    match lane {
+        LowerLane::Release => 64.0,
+        LowerLane::Expression(k) => k.default_value(),
+        _ => 0.0,
+    }
+}
+
+/// Pan and tuning draw from a centre line; the rest grow from the floor.
+fn lane_is_bipolar(lane: LowerLane) -> bool {
+    matches!(
+        lane,
+        LowerLane::Expression(NoteExpressionKind::Pan | NoteExpressionKind::Tuning)
+    )
+}
+
+fn lane_value(lane: LowerLane, n: &MidiNote) -> f32 {
+    match lane {
+        LowerLane::Release => n.release_velocity as f32,
+        LowerLane::Expression(k) => n.expression(k),
+        _ => n.velocity as f32,
+    }
+}
+
+fn set_lane_value(lane: LowerLane, n: &mut MidiNote, value: f32) {
+    let (lo, hi) = lane_range(lane);
+    let value = value.clamp(lo, hi);
+    match lane {
+        LowerLane::Release => n.release_velocity = value.round() as u8,
+        LowerLane::Expression(k) => n.set_expression(k, value),
+        _ => n.velocity = value.round() as u8,
+    }
+}
+
+/// The lane's value for a pointer height, snapped: 1/127 for the unipolar
+/// lanes, 0.05 for pan and whole semitones for tuning; `precise` frees pan and
+/// steps tuning in cents.
+fn lane_value_at(lane: LowerLane, y: f32, rect: egui::Rect, precise: bool) -> f32 {
+    let (lo, hi) = lane_range(lane);
+    let raw = if lane_is_bipolar(lane) {
+        ((rect.center().y - y) / (rect.height() * 0.5)).clamp(-1.0, 1.0) * hi
+    } else {
+        lo + ((rect.bottom() - y) / rect.height()).clamp(0.0, 1.0) * (hi - lo)
+    };
+    match lane {
+        LowerLane::Expression(NoteExpressionKind::Pan) if !precise => (raw * 20.0).round() / 20.0,
+        LowerLane::Expression(NoteExpressionKind::Pan) => raw,
+        LowerLane::Expression(NoteExpressionKind::Tuning) if precise => {
+            (raw * 100.0).round() / 100.0
+        }
+        LowerLane::Expression(NoteExpressionKind::Tuning) => raw.round(),
+        LowerLane::Expression(NoteExpressionKind::Pressure) => (raw * 127.0).round() / 127.0,
+        _ => raw.round(),
+    }
+}
+
+fn lane_readout(lane: LowerLane, value: f32) -> String {
+    match lane {
+        LowerLane::Release => format!("Rel {}", value.round() as i32),
+        LowerLane::Expression(NoteExpressionKind::Pan) => {
+            let percent = (value.abs() * 100.0).round() as i32;
+            match percent {
+                0 => "C".to_string(),
+                _ if value < 0.0 => format!("L {percent} %"),
+                _ => format!("R {percent} %"),
+            }
+        }
+        LowerLane::Expression(NoteExpressionKind::Tuning) => format!("{value:+.2} st"),
+        LowerLane::Expression(NoteExpressionKind::Pressure) => {
+            format!("Press {} %", (value * 100.0).round() as i32)
+        }
+        _ => format!("Vel {}", value.round() as i32),
+    }
+}
+
+/// The Release, Pan, Tuning and Pressure lanes: one value per note, drawn as a
+/// bar, dragged like the Velocity lane's. A drag on a selected note moves every
+/// selected note by the same delta; a double-click resets to the default.
+#[allow(clippy::too_many_arguments)]
+fn draw_note_value_lane(
+    ui: &mut egui::Ui,
+    lane: LowerLane,
+    lane_response: &egui::Response,
+    grid_rect: egui::Rect,
+    painter: &egui::Painter,
+    notes: &mut [MidiNote],
+    selected_notes: &HashSet<u64>,
+    history: &mut crate::edit_history::EditHistory<UndoSnapshot>,
+    view: TimelineView,
+    lane_height: f32,
+) {
+    let palette = crate::theme::palette();
+    let (lo, hi) = lane_range(lane);
+    let default = lane_default(lane);
+    let bipolar = lane_is_bipolar(lane);
+    let centre_y = grid_rect.center().y;
+    if bipolar {
+        painter.line_segment(
+            [
+                egui::pos2(grid_rect.left(), centre_y),
+                egui::pos2(grid_rect.right(), centre_y),
+            ],
+            egui::Stroke::new(1.0_f32, ui.visuals().weak_text_color()),
+        );
+    }
+    // Selected notes last so they draw over their neighbours.
+    let mut order: Vec<&MidiNote> = notes.iter().collect();
+    order.sort_by_key(|n| selected_notes.contains(&n.id));
+    for n in order {
+        let x = view.beat_to_x(grid_rect, n.start_beat);
+        if x < grid_rect.left() - 4.0 || x > grid_rect.right() + 4.0 {
+            continue;
+        }
+        let value = lane_value(lane, n);
+        let color = if selected_notes.contains(&n.id) {
+            palette.selection_fill
+        } else {
+            palette.clip_fill
+        };
+        let (base_y, y) = if bipolar {
+            (centre_y, centre_y - value / hi * lane_height * 0.5)
+        } else {
+            (
+                grid_rect.bottom(),
+                grid_rect.bottom() - (value - lo) / (hi - lo) * lane_height,
+            )
+        };
+        if value == default && matches!(lane, LowerLane::Expression(_)) {
+            // No bar to draw: a tick keeps the note's x visible.
+            painter.rect_filled(
+                egui::Rect::from_center_size(egui::pos2(x, base_y), egui::vec2(8.0, 2.0)),
+                0.0,
+                palette.ghost_note,
+            );
+            continue;
+        }
+        let bar = egui::Rect::from_x_y_ranges((x - 2.0)..=(x + 2.0), y.min(base_y)..=y.max(base_y));
+        painter.rect_filled(bar, 1.0, color);
+    }
+
+    let drag_id = ui.id().with("note_value_lane_drag");
+    let (pos, pressed, held, precise) = ui.input(|i| {
+        (
+            i.pointer.interact_pos(),
+            i.pointer.button_pressed(egui::PointerButton::Primary),
+            i.pointer.button_down(egui::PointerButton::Primary),
+            crate::controls::current().precision().held(&i.modifiers),
+        )
+    });
+    let note_under = |notes: &[MidiNote], x: f32| {
+        let beat = view.x_to_beat(grid_rect, x);
+        notes
+            .iter()
+            .rev()
+            .filter(|n| beat >= n.start_beat && beat < n.start_beat + n.length_beats)
+            .max_by_key(|n| selected_notes.contains(&n.id))
+            .map(|n| n.id)
+    };
+    // The notes a gesture on `id` reaches: the whole selection when `id` is in it.
+    let group = |notes: &[MidiNote], id: u64| -> Vec<(u64, f32)> {
+        let in_selection = selected_notes.contains(&id);
+        notes
+            .iter()
+            .filter(|n| n.id == id || (in_selection && selected_notes.contains(&n.id)))
+            .map(|n| (n.id, lane_value(lane, n)))
+            .collect()
+    };
+
+    if let Some(pos) = pos.filter(|p| p.x >= grid_rect.left()) {
+        if lane_response.double_clicked() {
+            if let Some(id) = note_under(notes, pos.x) {
+                push_undo(notes, selected_notes, history);
+                for (gid, _) in group(notes, id) {
+                    if let Some(n) = notes.iter_mut().find(|n| n.id == gid) {
+                        set_lane_value(lane, n, default);
+                    }
+                }
+            }
+            ui.memory_mut(|m| m.data.remove::<NoteLaneDrag>(drag_id));
+            return;
+        }
+        if pressed && lane_response.is_pointer_button_down_on() {
+            if let Some(id) = note_under(notes, pos.x) {
+                push_undo(notes, selected_notes, history);
+                let starts = group(notes, id);
+                let dragged_start = starts
+                    .iter()
+                    .find(|(gid, _)| *gid == id)
+                    .map_or(default, |(_, v)| *v);
+                let drag = NoteLaneDrag {
+                    dragged: id,
+                    dragged_start,
+                    starts,
+                };
+                ui.memory_mut(|m| m.data.insert_temp(drag_id, drag));
+            }
+        }
+    }
+    let Some(drag) = ui.memory(|m| m.data.get_temp::<NoteLaneDrag>(drag_id)) else {
+        return;
+    };
+    if !held {
+        ui.memory_mut(|m| m.data.remove::<NoteLaneDrag>(drag_id));
+        return;
+    }
+    let Some(pos) = pos else { return };
+    let target = lane_value_at(lane, pos.y, grid_rect, precise);
+    let delta = target - drag.dragged_start;
+    for (id, start) in &drag.starts {
+        if let Some(n) = notes.iter_mut().find(|n| n.id == *id) {
+            let v = if *id == drag.dragged {
+                target
+            } else {
+                start + delta
+            };
+            set_lane_value(lane, n, v);
+        }
+    }
+    if let Some(n) = notes.iter().find(|n| n.id == drag.dragged) {
+        ui.painter().text(
+            pos + egui::vec2(14.0, -16.0),
+            egui::Align2::LEFT_BOTTOM,
+            lane_readout(lane, lane_value(lane, n)),
+            egui::FontId::proportional(11.0),
+            ui.visuals().strong_text_color(),
+        );
+    }
 }
 
 /// The fixed strip under the note grid: its Vel/automation mode picker,
@@ -1623,7 +1868,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         grid_division,
         snap_enabled,
         automation_lanes,
-        active_automation_target,
+        lower_lane,
         automation_library,
         result,
         content_width,
@@ -1653,10 +1898,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
     // The pane's mode button, switching between Velocity and a
     // clip-bound automation lane.
     let mode_popup_id = ui.id().with("piano_roll_vel_mode_popup");
-    let mode_label = match active_automation_target {
-        None => crate::midi_clip::VELOCITY_SHORT_LABEL.to_string(),
-        Some(t) => t.short_label(),
-    };
+    let mode_label = lower_lane.short_label();
     let mode_button = ui.interact(
         lane_keys_rect,
         mode_popup_id.with("button"),
@@ -1676,37 +1918,39 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         ui.memory_mut(|m| m.toggle_popup(mode_popup_id));
     }
     crate::ui::picker_popup(ui, mode_popup_id, &mode_button, 120.0, |ui| {
-        if ui
-            .selectable_label(active_automation_target.is_none(), "Velocity")
-            .clicked()
-        {
-            *active_automation_target = None;
+        let note_lanes = [
+            (LowerLane::Velocity, "Velocity"),
+            (LowerLane::Release, "Release velocity"),
+            (LowerLane::Expression(NoteExpressionKind::Pan), "Pan"),
+            (LowerLane::Expression(NoteExpressionKind::Tuning), "Tuning"),
+            (
+                LowerLane::Expression(NoteExpressionKind::Pressure),
+                "Pressure",
+            ),
+        ];
+        for (lane, name) in note_lanes {
+            if ui.selectable_label(*lower_lane == lane, name).clicked() {
+                *lower_lane = lane;
+            }
         }
-        if ui
-            .selectable_label(
-                *active_automation_target == Some(MidiAutomationTarget::PitchBend),
-                "Pitch Bend",
-            )
-            .clicked()
-        {
-            *active_automation_target = Some(MidiAutomationTarget::PitchBend);
-            result.newly_selected_automation_target = Some(MidiAutomationTarget::PitchBend);
-        }
-        if ui
-            .selectable_label(
-                *active_automation_target == Some(MidiAutomationTarget::ModWheel),
-                "Mod Wheel",
-            )
-            .clicked()
-        {
-            *active_automation_target = Some(MidiAutomationTarget::ModWheel);
-            result.newly_selected_automation_target = Some(MidiAutomationTarget::ModWheel);
+        ui.separator();
+        for (target, name) in [
+            (MidiAutomationTarget::PitchBend, "Pitch Bend"),
+            (MidiAutomationTarget::ModWheel, "Mod Wheel"),
+        ] {
+            if ui
+                .selectable_label(*lower_lane == LowerLane::Automation(target), name)
+                .clicked()
+            {
+                *lower_lane = LowerLane::Automation(target);
+                result.newly_selected_automation_target = Some(target);
+            }
         }
         ui.separator();
         // The last selected CC, or 11 (Expression) by default. Mod Wheel (1) is its own
         // entry above, so the list skips it.
-        let current_cc = match active_automation_target {
-            Some(MidiAutomationTarget::Cc(n)) => Some(*n),
+        let current_cc = match lower_lane {
+            LowerLane::Automation(MidiAutomationTarget::Cc(n)) => Some(*n),
             _ => None,
         };
         let mut picked = None;
@@ -1758,7 +2002,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             }
         });
         if let Some(n) = picked {
-            *active_automation_target = Some(MidiAutomationTarget::Cc(n));
+            *lower_lane = LowerLane::Automation(MidiAutomationTarget::Cc(n));
             result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(n));
         }
     });
@@ -1786,8 +2030,20 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
         egui::Stroke::new(1.5_f32, egui::Color32::from_gray(90)),
     );
 
-    match active_automation_target {
-        None => {
+    match *lower_lane {
+        LowerLane::Release | LowerLane::Expression(_) => draw_note_value_lane(
+            ui,
+            *lower_lane,
+            &lane_response,
+            lane_grid_rect,
+            &lane_painter,
+            notes,
+            selected_notes,
+            history,
+            view,
+            lane_height,
+        ),
+        LowerLane::Velocity => {
             let accent = crate::theme::palette().clip_fill;
             let selected_color = crate::theme::palette().selection_fill;
             for n in notes_selected_last(notes, selected_notes) {
@@ -1878,7 +2134,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                 ui.memory_mut(|m| m.data.insert_temp(was_scrolling_id, scroll != 0.0));
             }
         }
-        Some(target) => {
+        LowerLane::Automation(target) => {
             // The clip-bound automation mini-timeline: clip-relative
             // instances from the shared library, drawn and edited with
             // the same primitives a Tracks-pane row's own automation
@@ -1893,7 +2149,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             // stays this lane's own plain drag-within-the-lane rather
             // than reusing the Tracks-pane's cross-track/Ctrl-duplicate
             // body drag.
-            let lane = automation_lanes.iter().find(|l| l.target == *target);
+            let lane = automation_lanes.iter().find(|l| l.target == target);
             let empty_instances = Vec::new();
             let instances = lane.map(|l| &l.instances).unwrap_or(&empty_instances);
             let effective_snap =
@@ -2223,7 +2479,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                     if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
                         let new_start =
                             (view.x_to_beat(lane_grid_rect, pos.x) - grab_offset_beats).max(0.0);
-                        if let Some(l) = automation_lanes.iter_mut().find(|l| l.target == *target) {
+                        if let Some(l) = automation_lanes.iter_mut().find(|l| l.target == target) {
                             if let Some(inst) = l.instances.iter_mut().find(|c| c.id == id) {
                                 inst.start_beat = new_start;
                             }
@@ -2480,7 +2736,7 @@ pub fn draw_panel(
         loop_start,
         loop_end,
         automation_lanes,
-        active_automation_target,
+        lower_lane,
         play_range,
         editor_playhead,
         ..
@@ -2501,7 +2757,7 @@ pub fn draw_panel(
     // automation curve gets the taller `AUTOMATION_LANE_HEIGHT` instead,
     // borrowing from the note grid's own share of the window (see that
     // constant's own doc comment).
-    let lane_height = if active_automation_target.is_some() {
+    let lane_height = if matches!(lower_lane, LowerLane::Automation(_)) {
         AUTOMATION_LANE_HEIGHT
     } else {
         VELOCITY_LANE_HEIGHT
@@ -2699,7 +2955,7 @@ pub fn draw_panel(
             grid_division: &mut *grid_division,
             snap_enabled: &mut *snap_enabled,
             automation_lanes: &mut *automation_lanes,
-            active_automation_target: &mut *active_automation_target,
+            lower_lane: &mut *lower_lane,
             automation_library,
             result: &mut result,
             content_width,
@@ -2988,11 +3244,18 @@ mod tests {
     #[test]
     fn hover_click_and_drag_sweep_survives_both_lower_lane_modes() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
-        for target in [None, Some(MidiAutomationTarget::ModWheel)] {
+        for target in [
+            LowerLane::Velocity,
+            LowerLane::Automation(MidiAutomationTarget::ModWheel),
+            LowerLane::Release,
+            LowerLane::Expression(NoteExpressionKind::Pan),
+            LowerLane::Expression(NoteExpressionKind::Tuning),
+            LowerLane::Expression(NoteExpressionKind::Pressure),
+        ] {
             let ctx = egui::Context::default();
             let mut clip = MidiClip::new(1, "Sweep".to_string());
             clip.notes = vec![note(90, 60, 0.0, 1.0), note(91, 64, 1.0, 2.0)];
-            clip.active_automation_target = target;
+            clip.lower_lane = target;
             let mut snap_enabled = true;
             let mut frame = |events: Vec<egui::Event>, clip: &mut MidiClip| {
                 let input = egui::RawInput {
@@ -4028,5 +4291,215 @@ mod vertical_middle_drag_scroll_id_tests {
             Some(injected),
             "an offset stored at the fixed (double-hashed) id must be the one the real ScrollArea actually reads"
         );
+    }
+}
+
+#[cfg(test)]
+mod note_value_lane_tests {
+    use super::edit_ops::tests::note;
+    use super::*;
+
+    struct Lane {
+        ctx: egui::Context,
+        notes: Vec<MidiNote>,
+        selected: HashSet<u64>,
+        history: crate::edit_history::EditHistory<UndoSnapshot>,
+        lane: LowerLane,
+        mods: egui::Modifiers,
+    }
+
+    /// The lane's grid: 100 px per beat from x = 100, 64 px tall from y = 100.
+    fn grid() -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(900.0, 164.0))
+    }
+
+    impl Lane {
+        fn new(lane: LowerLane) -> Self {
+            Lane {
+                ctx: egui::Context::default(),
+                notes: vec![note(1, 60, 0.0, 1.0), note(2, 64, 1.0, 1.0)],
+                selected: HashSet::new(),
+                history: crate::edit_history::EditHistory::new(),
+                lane,
+                mods: egui::Modifiers::NONE,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 300.0),
+                )),
+                modifiers: self.mods,
+                events,
+                ..Default::default()
+            };
+            let (notes, selected, history, lane) = (
+                &mut self.notes,
+                &self.selected,
+                &mut self.history,
+                self.lane,
+            );
+            let _ = self.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let response = ui.interact(
+                        grid(),
+                        ui.id().with("test_lane"),
+                        egui::Sense::click_and_drag(),
+                    );
+                    let painter = ui.painter().clone();
+                    draw_note_value_lane(
+                        ui,
+                        lane,
+                        &response,
+                        grid(),
+                        &painter,
+                        notes,
+                        selected,
+                        history,
+                        TimelineView::new(2.0, 0.0, 4.0),
+                        64.0,
+                    );
+                });
+            });
+        }
+
+        fn button(&self, pos: egui::Pos2, pressed: bool) -> egui::Event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: self.mods,
+            }
+        }
+
+        /// Presses at (x, y_from), drags to y_to and releases.
+        fn drag(&mut self, x: f32, y_from: f32, y_to: f32) {
+            let from = egui::pos2(x, y_from);
+            let to = egui::pos2(x, y_to);
+            self.frame(Vec::new());
+            self.frame(vec![
+                egui::Event::PointerMoved(from),
+                self.button(from, true),
+            ]);
+            self.frame(vec![egui::Event::PointerMoved(to)]);
+            self.frame(vec![self.button(to, false)]);
+        }
+
+        fn undo_steps(&mut self) -> usize {
+            let mut n = 0;
+            while self
+                .history
+                .undo(UndoSnapshot {
+                    notes: Vec::new(),
+                    selected: HashSet::new(),
+                    loop_markers: None,
+                })
+                .is_some()
+            {
+                n += 1;
+            }
+            n
+        }
+    }
+
+    /// Whichever modifier the control scheme gives the precision role.
+    fn precision_mods() -> egui::Modifiers {
+        use crate::controls::Modifier;
+        let held = crate::controls::current().precision();
+        egui::Modifiers {
+            shift: held == Modifier::Shift,
+            command: held == Modifier::Ctrl,
+            ctrl: held == Modifier::Ctrl,
+            alt: held == Modifier::Alt,
+            ..Default::default()
+        }
+    }
+
+    const PAN: LowerLane = LowerLane::Expression(NoteExpressionKind::Pan);
+    const TUNING: LowerLane = LowerLane::Expression(NoteExpressionKind::Tuning);
+    const PRESSURE: LowerLane = LowerLane::Expression(NoteExpressionKind::Pressure);
+
+    #[test]
+    fn a_pan_drag_snaps_to_twentieths_in_one_undo_step() {
+        let mut l = Lane::new(PAN);
+        // 14 px above the centre (132): 14 / 32 = 0.4375, snapped to 0.45.
+        l.drag(150.0, 150.0, 118.0);
+        assert_eq!(l.notes[0].expression(NoteExpressionKind::Pan), 0.45);
+        assert!(!l.notes[1].has_expression(NoteExpressionKind::Pan));
+        assert_eq!(l.undo_steps(), 1);
+    }
+
+    #[test]
+    fn the_precision_modifier_frees_the_pan_drag() {
+        let mut l = Lane::new(PAN);
+        l.mods = precision_mods();
+        l.drag(150.0, 150.0, 118.0);
+        assert_eq!(l.notes[0].expression(NoteExpressionKind::Pan), 0.4375);
+    }
+
+    #[test]
+    fn a_drag_on_a_selected_note_moves_every_selected_note_by_the_same_delta() {
+        let mut l = Lane::new(PAN);
+        l.selected = [1, 2].into_iter().collect();
+        l.notes[1].set_expression(NoteExpressionKind::Pan, -0.5);
+        // Note 1 goes from 0 to 0.5; note 2 follows by +0.5.
+        l.drag(150.0, 132.0, 116.0);
+        assert_eq!(l.notes[0].expression(NoteExpressionKind::Pan), 0.5);
+        assert_eq!(l.notes[1].expression(NoteExpressionKind::Pan), 0.0);
+        assert!(!l.notes[1].has_expression(NoteExpressionKind::Pan));
+    }
+
+    #[test]
+    fn tuning_snaps_to_whole_semitones_and_cents_with_the_precision_modifier() {
+        let mut l = Lane::new(TUNING);
+        // 4 px above the centre: 4 / 32 * 12 = 1.5 st, rounds to 2.
+        l.drag(150.0, 150.0, 128.0);
+        assert_eq!(l.notes[0].expression(NoteExpressionKind::Tuning), 2.0);
+        l.mods = precision_mods();
+        l.drag(150.0, 150.0, 129.0);
+        let cents = l.notes[0].expression(NoteExpressionKind::Tuning);
+        assert!((cents - 1.125).abs() < 0.0051, "{cents}");
+        assert_ne!(cents, cents.round());
+    }
+
+    #[test]
+    fn a_double_click_resets_a_bar_and_drops_the_entry() {
+        let mut l = Lane::new(PAN);
+        l.notes[0].set_expression(NoteExpressionKind::Pan, 0.5);
+        let pos = egui::pos2(150.0, 120.0);
+        l.frame(Vec::new());
+        l.frame(vec![egui::Event::PointerMoved(pos)]);
+        for _ in 0..2 {
+            l.frame(vec![l.button(pos, true)]);
+            l.frame(vec![l.button(pos, false)]);
+        }
+        assert!(!l.notes[0].has_expression(NoteExpressionKind::Pan));
+    }
+
+    #[test]
+    fn release_velocity_and_pressure_drags_set_their_values() {
+        let mut l = Lane::new(LowerLane::Release);
+        // 16 px of 64 up from the floor is a quarter of 127.
+        l.drag(150.0, 150.0, 148.0);
+        assert_eq!(l.notes[0].release_velocity, 32);
+        let mut l = Lane::new(PRESSURE);
+        l.drag(150.0, 150.0, 132.0);
+        let v = l.notes[0].expression(NoteExpressionKind::Pressure);
+        assert!((v - 0.5).abs() < 0.005, "{v}");
+        l.drag(150.0, 150.0, 170.0);
+        assert!(!l.notes[0].has_expression(NoteExpressionKind::Pressure));
+    }
+
+    #[test]
+    fn readouts_name_the_value_the_way_the_lane_shows_it() {
+        assert_eq!(lane_readout(LowerLane::Velocity, 100.0), "Vel 100");
+        assert_eq!(lane_readout(LowerLane::Release, 64.0), "Rel 64");
+        assert_eq!(lane_readout(PAN, -0.3), "L 30 %");
+        assert_eq!(lane_readout(PAN, 0.3), "R 30 %");
+        assert_eq!(lane_readout(PAN, 0.0), "C");
+        assert_eq!(lane_readout(TUNING, 2.0), "+2.00 st");
+        assert_eq!(lane_readout(PRESSURE, 0.45), "Press 45 %");
     }
 }
