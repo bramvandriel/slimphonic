@@ -1644,7 +1644,13 @@ Added the same evening: a `manual-link` entry
   tallest pane); Fade in/Fade out rows of an AHDSR-style knob, 0-8 bars in eighths,
   with the tension on top; the run view's middle line bright, a moved baseline
   fainter, cycle lines in the grid's grey, and Down's fade envelope on its moving
-  bottom.
+  bottom. **Second round, same day:** the Shape pane keeps the Custom curve's room
+  for every shape (no height change on Custom); the pane row ends exactly at the
+  example run's right edge (the Fade pane takes the rest, its knobs flush right),
+  won by Shape pills at the label plus 4 px a side, Sync/Free at `pill_width_tight`
+  with each Rate column its own knob's width, and the polarity pills back under
+  Centre and Depth in a pane as wide as Rate. The fade tension runs the other way
+  (positive swells early), the envelope drag and the Fade-in swell preset with it.
 - **20261024. Cables carry MIDI** (`plans/20261024.MidiRoutes.md`, v3, built
   in one go as R1a to R5) — Bram's ask: a vocoder (audio in plus MIDI in)
   hosted as an effect. Decisions (Bram): one route, one rope, all signals

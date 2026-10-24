@@ -310,9 +310,10 @@ fn the_custom_curve_shows_only_for_the_custom_shape_and_is_edited_in_place() {
     assert!(plot.left() <= *pills.start() && plot.right() >= *pills.end());
 }
 
-/// The four panes stand as tall as the tallest, and shrink together when it does.
+/// The four panes stand as tall as the tallest, and the Shape pane keeps the Custom curve's
+/// room for every shape, so picking Custom changes no height.
 #[test]
-fn every_pane_is_as_tall_as_the_tallest() {
+fn every_pane_is_as_tall_as_the_tallest_whatever_the_shape() {
     let heights = |w: &Window| {
         ["Shape", "Rate", "Level", "Fade"].map(|title| {
             super::test_geometry::find(&w.ctx, &format!("pane:{title}"))
@@ -334,13 +335,29 @@ fn every_pane_is_as_tall_as_the_tallest() {
         custom.iter().all(|h| (h - custom[0]).abs() < 0.5),
         "{custom:?}"
     );
+    assert_eq!(custom, plain, "Custom changes no height");
+}
+
+/// The pane row runs exactly as wide as the example run: the Fade pane takes the rest and
+/// still fits its knobs, and Level is as wide as Rate.
+#[test]
+fn the_pane_row_ends_where_the_example_run_does() {
+    let w = Window::new();
+    let find = |name: &str| super::test_geometry::find(&w.ctx, name).unwrap();
+    let view = find("view");
+    let pane = |title: &str| find(&format!("pane:{title}"));
+    assert!((pane("Shape").left() - view.left()).abs() < 0.5);
     assert!(
-        custom[0] > plain[0],
-        "the curve makes the row taller: {plain:?} {custom:?}"
+        (pane("Fade").right() - view.right()).abs() < 0.5,
+        "{:?} {view:?}",
+        pane("Fade")
     );
-    w.click("Sine");
-    w.frame(Vec::new());
-    assert_eq!(heights(&w), plain, "and it shrinks back");
+    assert!((pane("Level").width() - pane("Rate").width()).abs() < 0.5);
+    // Nothing spills: each fade knob is clear of its label and inside the pane.
+    for label in ["Fade in", "Fade out"] {
+        assert!(w.rect_of(label).right() < find(label).left(), "{label}");
+        assert!(find(label).right() <= pane("Fade").right() - PANE_MARGIN + 0.5);
+    }
 }
 
 /// The thumbnails stretch to the example run's width, edge to edge.
@@ -358,7 +375,8 @@ fn the_presets_row_is_as_wide_as_the_view() {
     );
 }
 
-/// The Rate knob stands centred under Sync, Phase under Free; the polarity pills stack.
+/// The Rate knob stands centred under Sync, Phase under Free; the polarity pills stack under
+/// Centre and Depth, centred in the pane.
 #[test]
 fn the_rate_and_level_panes_line_up() {
     let w = Window::new();
@@ -368,6 +386,12 @@ fn the_rate_and_level_panes_line_up() {
     let (bipolar, up, down) = (w.rect_of("Bipolar"), w.rect_of("Up"), w.rect_of("Down"));
     assert!(bipolar.bottom() <= up.top() && up.bottom() <= down.top());
     assert!((centre_x(bipolar) - centre_x(down)).abs() < 1.0);
+    let knobs_bottom = super::test_geometry::find(&w.ctx, "Centre")
+        .unwrap()
+        .bottom();
+    assert!(bipolar.top() > knobs_bottom, "under the knobs");
+    let knobs_middle = (w.knob("Centre").x + w.knob("Depth").x) / 2.0;
+    assert!((centre_x(bipolar) - knobs_middle).abs() < 2.0);
 }
 
 #[test]
@@ -904,7 +928,7 @@ fn dragging_the_fade_in_curve_bends_its_tension_in_one_undo_step() {
     let from = egui::pos2(x, y);
     w.drag(from, from - egui::vec2(0.0, 30.0), 6);
     let tension = w.lfo().fade_in_tension;
-    assert!(tension < -0.1, "dragging the curve up raises it: {tension}");
+    assert!(tension > 0.1, "dragging the curve up raises it: {tension}");
     assert_eq!(w.lfo().fade_out_tension, 0.0);
     assert_eq!(w.history_depth(), depth_before + 1, "one gesture, one step");
 }
@@ -925,7 +949,10 @@ fn dragging_the_fade_out_curve_bends_the_fade_outs_tension_and_the_knob_follows(
         view.bottom() - 62.5 / 100.0 * view.height(),
     );
     w.drag(from, from + egui::vec2(0.0, 30.0), 6);
-    assert!(w.lfo().fade_out_tension > 0.1, "dragging it down lowers it");
+    assert!(
+        w.lfo().fade_out_tension < -0.1,
+        "dragging it down lowers it"
+    );
     assert_eq!(w.lfo().fade_in_tension, 0.0);
     // The Fade pane's knob reads the same model value: a drag on the knob continues from it.
     let tension = w.lfo().fade_out_tension;

@@ -440,18 +440,20 @@ impl<'a> Wave<'a> {
 }
 
 /// The fade envelope's gain at `t` beats into a clip `length` long: 0 to 1 over the
-/// fade-in, 1 between, 1 to 0 over the fade-out, each shaped by its tension.
+/// fade-in, 1 between, 1 to 0 over the fade-out, each shaped by its tension: a positive
+/// tension swells early (the depth comes in fast, goes out late), a negative one holds
+/// back (`curve::eased` the other way round, Bram's feel for a fade knob).
 fn fade_gain(t: f64, length: f64, lfo: &LfoGenerator) -> f32 {
     let mut gain = 1.0;
     let fade_in = f64::from(lfo.fade_in_beats.max(0.0));
     if fade_in > 0.0 && t < fade_in {
-        gain *= curve::eased((t / fade_in) as f32, lfo.fade_in_tension);
+        gain *= curve::eased((t / fade_in) as f32, -lfo.fade_in_tension);
     }
     let fade_out = f64::from(lfo.fade_out_beats.max(0.0));
     if fade_out > 0.0 && t > length - fade_out {
         gain *= curve::eased(
             ((length - t) / fade_out).max(0.0) as f32,
-            lfo.fade_out_tension,
+            -lfo.fade_out_tension,
         );
     }
     gain
@@ -890,12 +892,12 @@ mod tests {
             "linear: half way in, half the depth",
         );
         assert!(
-            peak(&faded(1.0), 3.99) < 20.0,
-            "positive tension holds low first"
+            peak(&faded(-1.0), 3.99) < 20.0,
+            "negative tension holds low first"
         );
         assert!(
-            peak(&faded(-1.0), 3.99) > 80.0,
-            "negative tension rises early"
+            peak(&faded(1.0), 3.99) > 80.0,
+            "positive tension rises early"
         );
         assert_near(peak(&faded(0.0), 11.99), 100.0, "flat between the fades");
         assert_near(peak(&faded(0.0), 19.99), 50.0, "the fade-out mirrors it");

@@ -18,9 +18,9 @@ cycles, so a dense render is milliseconds and a resize drag re-renders every fra
 `Arc`, and the audio thread only ever sees ordinary placed points. `automation/blend.rs`
 crossfades overlapping clips (a fade can grow an instance into its neighbour). The
 editor is `ui/lfo_macher_ui.rs`: thumbnails (Init and six factory sounds) as wide as the
-example-run view, then the Shape (the Custom curve only for Custom; a click on Random
+example-run view, then the Shape (the Custom curve only for Custom, its room always kept; a click on Random
 hold or Perlin draws a new seed), Rate, Level and Fade panes, all as tall as the
-tallest; undo is Ctrl+Z/Ctrl+Y alone. Pulse width, Smooth and Steps are off the panel
+tallest, the row ending at the run view's right edge (Fade takes the rest); undo is Ctrl+Z/Ctrl+Y alone. A positive fade tension swells early. Pulse width, Smooth and Steps are off the panel
 (`shape_detail_knobs`, kept) but still in the model; Invert has no control (Phase does
 it). Its edits are `LfoEdit`s applied by `SlimphonicApp::apply_lfo_edits`.
 

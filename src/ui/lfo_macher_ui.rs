@@ -15,9 +15,9 @@ use super::timeline::{
     paint_grid_line, TimelineView,
 };
 use super::widgets::{
-    button_pill, knob_column, knob_ui, nested_knob_ui, pill_width_for, pill_width_tight,
-    rate_control, text_width, titled_pane, undo_redo_key_request, widget_state_scope, KnobFormat,
-    KnobSize, RateSpec, RateState, WidgetState, PANE_MARGIN,
+    button_pill, knob_column, knob_ui, nested_knob_ui, pill_width_for, pill_width_padded,
+    pill_width_tight, rate_control, text_width, titled_pane, undo_redo_key_request,
+    widget_state_scope, KnobFormat, KnobSize, RateSpec, RateState, WidgetState, PANE_MARGIN,
 };
 use crate::app_clips::ClipColor;
 use crate::automation::lfo::{
@@ -201,12 +201,14 @@ fn pane_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, ctx: &Pan
     let height: f32 = ui.memory(|m| m.data.get_temp(height_id)).unwrap_or(0.0);
     let needed = ui
         .horizontal_top(|ui| {
-            [
-                shape_pane(ui, ed, height),
-                rate_pane(ui, ed, accent, height),
-                level_pane(ui, ed, accent, height),
-                fade_pane(ui, ed, accent, ctx, height),
-            ]
+            let row_left = ui.cursor().left();
+            let shape = shape_pane(ui, ed, height);
+            let rate = rate_pane(ui, ed, accent, height);
+            let level = level_pane(ui, ed, accent, height, rate.1.width());
+            // The Fade pane takes the rest, so the row ends where the example run does.
+            let fade_width = row_left + VIEW_SIZE.x - ui.cursor().left();
+            let fade = fade_pane(ui, ed, accent, ctx, height, fade_width);
+            [shape.0, rate.0, level.0, fade.0]
         })
         .inner
         .into_iter()
@@ -217,27 +219,34 @@ fn pane_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, ctx: &Pan
     }
 }
 
-/// A titled pane at least `min_height` tall; the height its content needs.
+/// A titled pane at least `min_height` tall, `width` wide when given: the height its
+/// content needs, and the pane's rect.
 fn equal_pane(
     ui: &mut egui::Ui,
     title: &str,
     min_height: f32,
+    width: Option<f32>,
     add_contents: impl FnOnce(&mut egui::Ui),
-) -> f32 {
-    let (rect, content_bottom) = titled_pane(ui, title, min_height, None, |ui| {
+) -> (f32, egui::Rect) {
+    let (rect, content_bottom) = titled_pane(ui, title, min_height, width, |ui| {
         add_contents(ui);
         // The cursor, not the min rect: the pane stretches that to `min_height`.
         ui.cursor().top() - ui.spacing().item_spacing.y
     });
     #[cfg(test)]
     test_geometry::note(ui.ctx(), format!("pane:{title}"), rect);
-    content_bottom + PANE_MARGIN - rect.top()
+    (content_bottom + PANE_MARGIN - rect.top(), rect)
 }
 
-fn shape_pane(ui: &mut egui::Ui, ed: &mut Editor, min_height: f32) -> f32 {
-    equal_pane(ui, "Shape", min_height, |ui| {
+/// The eight shape pills and, under them, the Custom curve's room: the curve shows only
+/// for Custom, its room is kept for every shape so the pane does not change height.
+fn shape_pane(ui: &mut egui::Ui, ed: &mut Editor, min_height: f32) -> (f32, egui::Rect) {
+    equal_pane(ui, "Shape", min_height, None, |ui| {
         let labels: Vec<&str> = LfoShape::ALL.iter().map(|s| s.label()).collect();
-        let pill = pill_width_tight(ui, &labels);
+        // The widest label and 4 px a side: tighter than `pill_width_tight`, so the four
+        // panes fit under the example run.
+        let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+        let pill = pill_width_padded(ui, &labels, &font, 8.0, 0.0);
         for row in LfoShape::ALL.chunks(4) {
             ui.horizontal(|ui| {
                 for shape in row {
@@ -256,9 +265,11 @@ fn shape_pane(ui: &mut egui::Ui, ed: &mut Editor, min_height: f32) -> f32 {
                 }
             });
         }
+        let row_width = 4.0 * pill + 3.0 * ui.spacing().item_spacing.x;
         if ed.working.shape == LfoShape::Custom {
-            let row_width = 4.0 * pill + 3.0 * ui.spacing().item_spacing.x;
             custom_curve(ui, ed, row_width);
+        } else {
+            ui.allocate_exact_size(egui::vec2(row_width, CURVE_HEIGHT), egui::Sense::hover());
         }
     })
 }
@@ -323,58 +334,67 @@ fn shape_detail_knobs(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32)
     });
 }
 
-/// Centre and Depth, the polarity pills stacked beside them.
-fn level_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, min_height: f32) -> f32 {
-    equal_pane(ui, "Level", min_height, |ui| {
-        ui.horizontal_top(|ui| {
-            let percent = KnobFormat::Percent {
-                hundred_percent_at: 100.0,
-            };
-            if let Some((value, edge)) = float_knob(
-                ui,
-                ed.id("centre"),
-                "Centre",
-                ed.working.centre,
-                (0.0, 100.0),
-                50.0,
-                percent,
-                KnobSize::L,
-                accent,
-            ) {
-                ed.change(edge, |l| l.centre = value);
-            }
-            if let Some((value, edge)) = float_knob(
-                ui,
-                ed.id("depth"),
-                "Depth",
-                ed.working.depth,
-                (0.0, 100.0),
-                50.0,
-                percent,
-                KnobSize::L,
-                accent,
-            ) {
-                ed.change(edge, |l| l.depth = value);
-            }
-            let labels: Vec<&str> = Polarity::ALL.iter().map(|p| p.label()).collect();
-            let width = pill_width_for(ui, &labels);
-            ui.vertical(|ui| {
-                for polarity in Polarity::ALL {
-                    let hover = match polarity {
-                        Polarity::Bipolar => "The wave swings around the centre",
-                        Polarity::UnipolarUp => "The centre is the floor; the wave rises from it",
-                        Polarity::UnipolarDown => {
-                            "The centre is the ceiling; the wave falls from it"
-                        }
-                    };
-                    if button_pill(ui, polarity.label(), ed.working.polarity == polarity, width)
-                        .on_hover_text(hover)
-                        .clicked()
-                    {
-                        ed.change(GestureEdge::Instant, |l| l.polarity = polarity);
-                    }
+/// Centre and Depth, the polarity pills stacked under them, the pane `width` wide (the
+/// Rate pane's).
+fn level_pane(
+    ui: &mut egui::Ui,
+    ed: &mut Editor,
+    accent: egui::Color32,
+    min_height: f32,
+    width: f32,
+) -> (f32, egui::Rect) {
+    equal_pane(ui, "Level", min_height, Some(width), |ui| {
+        ui.vertical_centered(|ui| {
+            ui.horizontal_top(|ui| {
+                let knobs = column_width(ui, "Centre", KnobSize::L)
+                    + ui.spacing().item_spacing.x
+                    + column_width(ui, "Depth", KnobSize::L);
+                ui.add_space(((ui.available_width() - knobs) / 2.0).max(0.0));
+                let percent = KnobFormat::Percent {
+                    hundred_percent_at: 100.0,
+                };
+                if let Some((value, edge)) = float_knob(
+                    ui,
+                    ed.id("centre"),
+                    "Centre",
+                    ed.working.centre,
+                    (0.0, 100.0),
+                    50.0,
+                    percent,
+                    KnobSize::L,
+                    accent,
+                ) {
+                    ed.change(edge, |l| l.centre = value);
+                }
+                if let Some((value, edge)) = float_knob(
+                    ui,
+                    ed.id("depth"),
+                    "Depth",
+                    ed.working.depth,
+                    (0.0, 100.0),
+                    50.0,
+                    percent,
+                    KnobSize::L,
+                    accent,
+                ) {
+                    ed.change(edge, |l| l.depth = value);
                 }
             });
+            let labels: Vec<&str> = Polarity::ALL.iter().map(|p| p.label()).collect();
+            let pill = pill_width_for(ui, &labels);
+            for polarity in Polarity::ALL {
+                let hover = match polarity {
+                    Polarity::Bipolar => "The wave swings around the centre",
+                    Polarity::UnipolarUp => "The centre is the floor; the wave rises from it",
+                    Polarity::UnipolarDown => "The centre is the ceiling; the wave falls from it",
+                };
+                if button_pill(ui, polarity.label(), ed.working.polarity == polarity, pill)
+                    .on_hover_text(hover)
+                    .clicked()
+                {
+                    ed.change(GestureEdge::Instant, |l| l.polarity = polarity);
+                }
+            }
         });
     })
 }
@@ -437,7 +457,7 @@ fn factory_preset(index: usize) -> LfoGenerator {
         5 => LfoGenerator {
             depth: 90.0,
             fade_in_beats: 8.0,
-            fade_in_tension: 0.3,
+            fade_in_tension: -0.3,
             ..base
         },
         6 => LfoGenerator {
@@ -719,7 +739,8 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
     ui.memory_mut(|m| m.data.insert_temp(grab_id, grabbed));
     let tension_id = ed.id("view_tension");
     if let (Some(fade), true) = (grabbed, dragging) {
-        let delta = response.drag_delta().y * TENSION_PER_POINT;
+        // Up raises the curve: a positive tension swells early.
+        let delta = -response.drag_delta().y * TENSION_PER_POINT;
         let current = match fade {
             Fade::In => ed.working.fade_in_tension,
             Fade::Out => ed.working.fade_out_tension,
@@ -927,8 +948,13 @@ fn rate_spec(ui: &egui::Ui) -> RateSpec {
 
 /// Two columns: the Sync pill over the Rate knob, the Free pill over Phase,
 /// each knob centred under its pill.
-fn rate_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, min_height: f32) -> f32 {
-    equal_pane(ui, "Rate", min_height, |ui| {
+fn rate_pane(
+    ui: &mut egui::Ui,
+    ed: &mut Editor,
+    accent: egui::Color32,
+    min_height: f32,
+) -> (f32, egui::Rect) {
+    equal_pane(ui, "Rate", min_height, None, |ui| {
         let spec = rate_spec(ui);
         let id = ed.id("rate");
         let stash_id = id.with("other_mode");
@@ -946,7 +972,7 @@ fn rate_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, min_heig
             stash.1 = current;
         }
         ui.memory_mut(|m| m.data.insert_temp(stash_id, stash));
-        let pill = pill_width_for(ui, &["Sync", "Free"]);
+        let pill = pill_width_tight(ui, &["Sync", "Free"]);
         let mode_pill = |ui: &mut egui::Ui, ed: &mut Editor, to_synced: bool| {
             let (label, hover) = if to_synced {
                 ("Sync", "A cycle is a note length of the song's tempo")
@@ -971,14 +997,13 @@ fn rate_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, min_heig
             division: if synced { current as usize } else { stash.0 },
             free: if synced { stash.1 } else { current },
         };
-        let column = egui::vec2(
-            pill.max(spec.column_width)
-                .max(column_width(ui, "Phase", KnobSize::L)),
-            ui.available_height(),
-        );
+        // Each column as wide as its own knob: Rate centred under Sync, Phase under Free.
+        let height = ui.available_height();
+        let rate_column = egui::vec2(pill.max(spec.column_width), height);
+        let phase_column = egui::vec2(pill.max(column_width(ui, "Phase", KnobSize::L)), height);
         let centred = egui::Layout::top_down(egui::Align::Center);
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(column, centred, |ui| {
+            ui.allocate_ui_with_layout(rate_column, centred, |ui| {
                 mode_pill(ui, ed, true);
                 let out = rate_control(ui, id, "Rate", state, &spec);
                 #[cfg(test)]
@@ -994,7 +1019,7 @@ fn rate_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, min_heig
                     ed.change(edge, |l| l.rate = rate);
                 }
             });
-            ui.allocate_ui_with_layout(column, centred, |ui| {
+            ui.allocate_ui_with_layout(phase_column, centred, |ui| {
                 mode_pill(ui, ed, false);
                 let shape = ed.working.shape;
                 widget_state_scope(ui, WidgetState::active_if(!shape.is_random()), |ui| {
@@ -1075,7 +1100,9 @@ fn fade_row(
     ui.horizontal(|ui| {
         // A fixed label column, so both rows' knobs line up flush right.
         let text = ui.add(egui::Label::new(label).selectable(false));
-        ui.add_space((label_width - text.rect.width()).max(0.0));
+        // The knob flush right, at least a gap from the widest label.
+        let to_right = ui.available_width() - KnobSize::L.px();
+        ui.add_space(to_right.max(label_width - text.rect.width()));
         let raw_id = length_id.with("raw");
         let mut raw = ui
             .memory(|m| m.data.get_temp::<f32>(raw_id))
@@ -1134,14 +1161,17 @@ fn fade_row(
     });
 }
 
+/// Fade in over Fade out, `width` wide: the rest of the row, so its right edge is the
+/// example run's.
 fn fade_pane(
     ui: &mut egui::Ui,
     ed: &mut Editor,
     accent: egui::Color32,
     ctx: &PanelCtx,
     min_height: f32,
-) -> f32 {
-    equal_pane(ui, "Fade", min_height, |ui| {
+    width: f32,
+) -> (f32, egui::Rect) {
+    equal_pane(ui, "Fade", min_height, Some(width), |ui| {
         let label_width = ["Fade in", "Fade out"]
             .map(|l| text_width(ui, l, egui::TextStyle::Body))
             .into_iter()
