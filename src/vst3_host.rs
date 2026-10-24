@@ -161,6 +161,8 @@ mod bus_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
+mod effect_notes_tests;
+#[cfg(test)]
 pub(crate) mod fake_plugin;
 #[cfg(test)]
 mod host_object_tests;

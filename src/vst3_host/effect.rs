@@ -53,6 +53,13 @@ pub struct Vst3Effect {
     /// null (StyleGuideAndTips section 12; u-he's plugins read it
     /// unchecked).
     no_events: Box<EventListObj>,
+    /// The notes `set_notes` was handed for the coming block, in the
+    /// instrument's event-list type; sent when the plugin has an event
+    /// input, then cleared. Allocated once.
+    events: Box<EventListObj>,
+    /// The notes sent and not yet ended: a plugin holding one does not
+    /// sleep on a quiet input.
+    held: crate::plugin_sleep::HeldNotes,
     /// This block's transport (`set_transport`); sent with every block,
     /// stopped or not.
     ctx: ProcessContext,
@@ -97,6 +104,13 @@ impl Vst3Effect {
                 sample_rate: sample_rate as f64,
                 ..Default::default()
             },
+            events: Box::new(EventListObj {
+                vtbl: &EVENT_LIST_VTBL,
+                notes: Vec::with_capacity(
+                    crate::note_input::NOTE_BLOCK_CAPACITY + crate::note_input::RELEASE_ROOM,
+                ),
+            }),
+            held: Default::default(),
             transport: None,
             sleep: Default::default(),
         }
@@ -200,6 +214,42 @@ impl Effect for Vst3Effect {
         self.transport = Some(crate::plugin_sleep::TransportKey::of(transport));
     }
 
+    /// Notes only: a VST3 effect has no controller map for CCs, pitch
+    /// bend or note expressions (the instrument's table is for its own
+    /// GUI-learnt mapping), so those are not sent.
+    fn set_notes(&mut self, notes: &[crate::note_log::TapEvent]) {
+        use crate::note_log::TapKind;
+        self.events.notes.clear();
+        if !self.buses.plan().event_in_on {
+            return;
+        }
+        for (seq, event) in notes.iter().enumerate() {
+            let is_on = match event.kind {
+                TapKind::NoteOn => true,
+                TapKind::NoteOff => false,
+                _ => continue,
+            };
+            if self.events.notes.len() == self.events.notes.capacity() {
+                break;
+            }
+            let channel = event.channel & 0x0F;
+            if is_on {
+                self.held.note_on(channel, event.key);
+            } else {
+                self.held.note_off(channel, event.key);
+            }
+            self.events.notes.push(QueuedNote {
+                offset: event.offset_frames,
+                seq: seq as u32,
+                channel,
+                note: event.key,
+                velocity: event.a.clamp(0.0, 127.0) as u8,
+                is_on,
+                live: false,
+            });
+        }
+    }
+
     fn deliver_pending_params(&mut self) {
         // Not processed this block (bypassed): a zero-sample flush carries
         // the pending values; an inactive plugin is not called at all.
@@ -210,6 +260,7 @@ impl Effect for Vst3Effect {
         if self.may_call_plugin() {
             self.core.cycle_processing_here();
         }
+        self.held.clear();
     }
 
     fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
@@ -232,12 +283,20 @@ impl Effect for Vst3Effect {
         if !self.may_call_plugin() {
             self.core.param_delivery.acknowledge(delivery_request);
             self.sleep.clear(self.core.processor_out.readouts());
+            self.events.notes.clear();
+            self.held.clear();
             return;
         }
         let frame_count = (buffer.len() / channels).min(self.max_block);
         if frame_count == 0 {
+            self.events.notes.clear();
             return;
         }
+        let last_frame = frame_count as u32 - 1;
+        for n in self.events.notes.iter_mut() {
+            n.offset = n.offset.min(last_frame);
+        }
+        let had_notes = !self.events.notes.is_empty();
         let samples = frame_count * channels;
         let transport_changed = self.sleep.transport_changed(self.transport);
 
@@ -255,6 +314,7 @@ impl Effect for Vst3Effect {
             let woken = transport_changed
                 || self.core.processor_out.readouts().keep_awake()
                 || !self.lists.input.queues.is_empty()
+                || had_notes
                 || !effect_input_quiet(&buffer[..samples], sidechain);
             if !woken {
                 buffer[..samples].fill(0.0);
@@ -281,7 +341,7 @@ impl Effect for Vst3Effect {
             outputs: std::ptr::null_mut(),
             input_parameter_changes: std::ptr::null_mut(),
             output_parameter_changes: std::ptr::null_mut(),
-            input_events: self.no_events.as_mut() as *mut EventListObj as *mut c_void,
+            input_events: self.events.as_mut() as *mut EventListObj as *mut c_void,
             output_events: std::ptr::null_mut(),
             process_context: &mut self.ctx,
         };
@@ -293,13 +353,14 @@ impl Effect for Vst3Effect {
         self.params.commit(&mut self.in_flight);
         self.core.processor_out.collect(&mut self.lists.output);
         self.core.param_delivery.acknowledge(delivery_request);
+        self.events.notes.clear();
 
         self.buses.finish_block(frame_count);
         // `buffer` still holds the input here; the output goes in below.
         let hint = sleep::sleep_hint(
             self.core.tail_samples(),
             true,
-            false,
+            self.held.any(),
             self.buses.plan().event_out > 0,
         );
         let buses = &self.buses;
@@ -308,7 +369,7 @@ impl Effect for Vst3Effect {
             hint,
             frame_count,
             sample_rate,
-            || effect_input_quiet(&buffer[..samples], sidechain),
+            || !had_notes && effect_input_quiet(&buffer[..samples], sidechain),
             || {
                 let (out_l, out_r) = buses.main_out();
                 crate::plugin_sleep::is_quiet(&out_l[..frame_count])
