@@ -20,7 +20,7 @@ use super::panel_probe::{
 use super::widgets::toggle_pill;
 use super::widgets::{
     control_pill_row, indexed_pills, knob_column, knob_control_ui, labeled_knob_control_sized,
-    titled_pane, KnobFormat, KnobSize, PillLook, PANEL_ROW_GAP, PILL_SPACING, PILL_WIDTH,
+    pill_width_for, titled_pane, KnobFormat, KnobSize, PillLook, PANEL_ROW_GAP, PILL_SPACING,
 };
 use super::widgets::{ms_format, PERCENT_FORMAT};
 use crate::effects;
@@ -31,6 +31,15 @@ const DIVISION_LABELS: [&str; 13] = [
     "1/1", "1/2.", "1/2", "1/2T", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16",
     "1/16T",
 ];
+
+const SYNC_LABELS: [&str; 2] = ["Free", "Sync"];
+
+/// The Free/Sync pills' width: the widest label with the standard
+/// breathing room each side (the fixed `PILL_WIDTH` left both labels
+/// touching the pill's edges).
+fn sync_pill_width(ui: &egui::Ui) -> f32 {
+    pill_width_for(ui, &SYNC_LABELS)
+}
 
 /// Column width for "Time L"/"Time R" at `KnobSize::L`, measured.
 const TIME_KNOB_WIDTH_FACTOR: f32 = 1.7;
@@ -134,8 +143,8 @@ fn draw_time_pane(ui: &mut egui::Ui, c: &[effects::EffectControl], salt: usize) 
         control_pill_row(
             ui,
             sync,
-            &indexed_pills(&["Free", "Sync"]),
-            PILL_WIDTH,
+            &indexed_pills(&SYNC_LABELS),
+            sync_pill_width(ui),
             PILL_SPACING,
             PillLook::Neutral,
         );
@@ -475,6 +484,32 @@ mod width_ballooning_regression_probe {
             });
             assert!(width < 300.0, "{name} pane ballooned to {width}px in an ultra-wide row instead of sizing to its given fixed width");
         }
+    }
+
+    /// The Free/Sync pills are wider than the old fixed 26 px, wide enough
+    /// that each label has the standard breathing room either side.
+    #[test]
+    fn the_sync_pills_fit_their_labels_with_room_to_breathe() {
+        let ctx = crate::fonts::context();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let width = sync_pill_width(ui);
+                let font = egui::FontId::proportional(crate::UI_FONT_SIZE);
+                let room = crate::fonts::text_breathing_room(ui.ctx(), &font);
+                for label in SYNC_LABELS {
+                    let text = ui
+                        .painter()
+                        .layout_no_wrap(label.into(), font.clone(), egui::Color32::WHITE)
+                        .size()
+                        .x;
+                    assert!(
+                        width >= text + 2.0 * room,
+                        "{label} ({text}px) has no room in a {width}px pill"
+                    );
+                }
+                assert!(width > crate::ui::widgets::PILL_WIDTH);
+            });
+        });
     }
 
     /// Feedback and Filter must be exactly as high as Time; reproduces
