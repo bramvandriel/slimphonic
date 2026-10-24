@@ -6,8 +6,109 @@
 use crate::time_signature::TimeSignature;
 use std::collections::HashSet;
 
-/// One note within a `MidiClip`, in beats relative to the clip's start.
+/// A per-note expression the piano roll can set (CLAP note expressions).
+/// Release velocity is not one of these: it is a plain `MidiNote` field.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum NoteExpressionKind {
+    Pan,
+    Tuning,
+    Pressure,
+}
+
+impl NoteExpressionKind {
+    pub const ALL: [NoteExpressionKind; 3] = [
+        NoteExpressionKind::Pan,
+        NoteExpressionKind::Tuning,
+        NoteExpressionKind::Pressure,
+    ];
+
+    /// The neutral value: a note at it stores and sends nothing.
+    pub fn default_value(self) -> f32 {
+        0.0
+    }
+
+    /// The inclusive value range: pan -1 (left)..1 (right), tuning in
+    /// semitones, pressure 0..1.
+    pub fn range(self) -> (f32, f32) {
+        match self {
+            NoteExpressionKind::Pan => (-1.0, 1.0),
+            NoteExpressionKind::Tuning => (-12.0, 12.0),
+            NoteExpressionKind::Pressure => (0.0, 1.0),
+        }
+    }
+
+    /// The name the project file stores.
+    pub fn name(self) -> &'static str {
+        match self {
+            NoteExpressionKind::Pan => "pan",
+            NoteExpressionKind::Tuning => "tuning",
+            NoteExpressionKind::Pressure => "pressure",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.name() == name)
+    }
+}
+
+/// One value of a note expression, `offset_beats` from the note's start.
 #[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ExpressionPoint {
+    pub offset_beats: f32,
+    pub value: f32,
+}
+
+/// One expression of a note. Today every lane writes exactly one point at
+/// offset 0; a curve later is more points, sorted by offset, and nothing
+/// else changes shape. Always at least one point.
+#[derive(Clone, PartialEq, Debug)]
+pub struct NoteExpression {
+    pub kind: NoteExpressionKind,
+    pub points: Vec<ExpressionPoint>,
+}
+
+/// A note's expression values at its start: `None` where the note
+/// is at the default (nothing is sent).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct ExpressionValues {
+    pub pan: Option<f32>,
+    pub tuning: Option<f32>,
+    pub pressure: Option<f32>,
+}
+
+impl ExpressionValues {
+    /// Reads the value at the note's start of each expression `note` has.
+    pub fn of(note: &MidiNote) -> Self {
+        use NoteExpressionKind as K;
+        let get = |k| note.has_expression(k).then(|| note.expression(k));
+        Self {
+            pan: get(K::Pan),
+            tuning: get(K::Tuning),
+            pressure: get(K::Pressure),
+        }
+    }
+
+    /// The set expressions in a fixed order (pan, tuning, pressure).
+    pub fn for_each(&self, mut f: impl FnMut(NoteExpressionKind, f32)) {
+        use NoteExpressionKind as K;
+        for (kind, value) in [
+            (K::Pan, self.pan),
+            (K::Tuning, self.tuning),
+            (K::Pressure, self.pressure),
+        ] {
+            if let Some(v) = value {
+                f(kind, v);
+            }
+        }
+    }
+}
+
+/// The release velocity of a note nobody set: the MIDI convention for an
+/// unspecified note-off velocity.
+pub const DEFAULT_RELEASE_VELOCITY: u8 = 64;
+
+/// One note within a `MidiClip`, in beats relative to the clip's start.
+#[derive(Clone, PartialEq, Debug)]
 pub struct MidiNote {
     /// Stable identity independent of position in `notes`, so a selection
     /// survives edits elsewhere in the list.
@@ -17,6 +118,55 @@ pub struct MidiNote {
     pub length_beats: f32,
     /// Attack velocity, 0..=127.
     pub velocity: u8,
+    /// Note-off velocity, 0..=127; sent on the note-off and stored in the
+    /// SMF note-off.
+    pub release_velocity: u8,
+    /// Only the expressions that differ from their default (empty for most
+    /// notes).
+    pub expressions: Vec<NoteExpression>,
+}
+
+impl MidiNote {
+    /// The expression's value at the note's start, or its default.
+    pub fn expression(&self, kind: NoteExpressionKind) -> f32 {
+        self.expressions
+            .iter()
+            .find(|e| e.kind == kind)
+            .and_then(|e| e.points.first())
+            .map_or(kind.default_value(), |p| p.value)
+    }
+
+    pub fn has_expression(&self, kind: NoteExpressionKind) -> bool {
+        self.expressions.iter().any(|e| e.kind == kind)
+    }
+
+    /// Sets the value at the note's start (clamped to the kind's range);
+    /// the default value removes the entry. The lane that edits it is the
+    /// next unit; until then only tests call it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_expression(&mut self, kind: NoteExpressionKind, value: f32) {
+        let (lo, hi) = kind.range();
+        let value = if value.is_nan() {
+            kind.default_value()
+        } else {
+            value.clamp(lo, hi)
+        };
+        if value == kind.default_value() {
+            self.expressions.retain(|e| e.kind != kind);
+            return;
+        }
+        let point = ExpressionPoint {
+            offset_beats: 0.0,
+            value,
+        };
+        match self.expressions.iter_mut().find(|e| e.kind == kind) {
+            Some(e) => e.points = vec![point],
+            None => self.expressions.push(NoteExpression {
+                kind,
+                points: vec![point],
+            }),
+        }
+    }
 }
 
 /// A named, reusable region of MIDI notes in the project's library,
@@ -522,6 +672,8 @@ pub(crate) struct ExpandedNote {
     pub offset: f32,
     pub length_beats: f32,
     pub velocity: u8,
+    pub release_velocity: u8,
+    pub expressions: ExpressionValues,
 }
 
 /// Every note an instance plays: each [`content_segments`] stretch plays
@@ -553,6 +705,8 @@ pub(crate) fn expand_notes(
                 offset: seg.offset + (from - seg.content_start),
                 length_beats: end.min(seg.content_end) - from,
                 velocity: n.velocity,
+                release_velocity: n.release_velocity,
+                expressions: ExpressionValues::of(n),
             });
         }
     }
@@ -944,6 +1098,105 @@ mod tests {
 }
 
 #[cfg(test)]
+mod expression_tests {
+    use super::*;
+
+    fn plain() -> MidiNote {
+        MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 100,
+            release_velocity: DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_new_note_has_no_expressions_and_the_default_release_velocity() {
+        let n = plain();
+        assert_eq!(n.release_velocity, 64);
+        for kind in NoteExpressionKind::ALL {
+            assert!(!n.has_expression(kind));
+            assert_eq!(n.expression(kind), kind.default_value());
+        }
+    }
+
+    #[test]
+    fn setting_an_expression_stores_one_point_at_the_notes_start() {
+        let mut n = plain();
+        n.set_expression(NoteExpressionKind::Pan, -0.5);
+        assert_eq!(n.expression(NoteExpressionKind::Pan), -0.5);
+        assert_eq!(
+            n.expressions,
+            vec![NoteExpression {
+                kind: NoteExpressionKind::Pan,
+                points: vec![ExpressionPoint {
+                    offset_beats: 0.0,
+                    value: -0.5
+                }],
+            }]
+        );
+        n.set_expression(NoteExpressionKind::Pan, 0.25);
+        assert_eq!(n.expressions.len(), 1, "the same kind is replaced");
+        assert_eq!(n.expression(NoteExpressionKind::Pan), 0.25);
+    }
+
+    #[test]
+    fn setting_an_expression_to_its_default_removes_the_entry() {
+        let mut n = plain();
+        n.set_expression(NoteExpressionKind::Tuning, 2.0);
+        n.set_expression(NoteExpressionKind::Pressure, 0.5);
+        n.set_expression(NoteExpressionKind::Tuning, 0.0);
+        assert!(!n.has_expression(NoteExpressionKind::Tuning));
+        assert!(n.has_expression(NoteExpressionKind::Pressure));
+        assert_eq!(n.expressions.len(), 1);
+    }
+
+    #[test]
+    fn expression_values_clamp_to_the_kinds_range() {
+        let mut n = plain();
+        n.set_expression(NoteExpressionKind::Pan, 5.0);
+        n.set_expression(NoteExpressionKind::Tuning, -40.0);
+        n.set_expression(NoteExpressionKind::Pressure, -1.0);
+        assert_eq!(n.expression(NoteExpressionKind::Pan), 1.0);
+        assert_eq!(n.expression(NoteExpressionKind::Tuning), -12.0);
+        assert!(
+            !n.has_expression(NoteExpressionKind::Pressure),
+            "clamped to the default"
+        );
+        n.set_expression(NoteExpressionKind::Pan, f32::NAN);
+        assert!(
+            !n.has_expression(NoteExpressionKind::Pan),
+            "NaN is the default"
+        );
+    }
+
+    #[test]
+    fn a_cloned_note_carries_its_expressions_and_release_velocity() {
+        let mut n = plain();
+        n.set_expression(NoteExpressionKind::Pressure, 0.7);
+        n.release_velocity = 10;
+        let copy = n.clone();
+        assert_eq!(copy, n);
+        assert_eq!(copy.expression(NoteExpressionKind::Pressure), 0.7);
+    }
+
+    #[test]
+    fn expanded_notes_carry_the_expressions_as_plain_values() {
+        let mut n = plain();
+        n.set_expression(NoteExpressionKind::Tuning, 2.0);
+        n.release_velocity = 20;
+        let out = expand_notes(&[n], 0.0, 4.0, None);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].release_velocity, 20);
+        assert_eq!(out[0].expressions.tuning, Some(2.0));
+        assert_eq!(out[0].expressions.pan, None);
+    }
+}
+
+#[cfg(test)]
 mod loop_tests {
     use super::*;
 
@@ -958,6 +1211,8 @@ mod loop_tests {
             start_beat: start,
             length_beats: len,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         }
     }
 

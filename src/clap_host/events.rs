@@ -18,6 +18,7 @@ const MAX_QUEUED_EVENT_SIZE: usize = {
         std::mem::size_of::<ClapEventTransport>(),
         std::mem::size_of::<ClapEventParamValue>(),
         std::mem::size_of::<ClapEventNote>(),
+        std::mem::size_of::<ClapEventNoteExpression>(),
         std::mem::size_of::<ClapEventMidi>(),
     ];
     let mut max = 0;
@@ -34,6 +35,10 @@ const MAX_QUEUED_EVENT_SIZE: usize = {
 /// Events per block a plugin's lists are sized for beyond three per param
 /// (gesture begin, value, end): notes, MIDI and the transport. More only grows the list once.
 pub(super) const EVENT_HEADROOM: usize = 512;
+
+/// An instrument's headroom: a placed note queues up to five events (its
+/// note-on, three expressions, its note-off), so twice the effects' room.
+pub(super) const INSTRUMENT_EVENT_HEADROOM: usize = 2 * EVENT_HEADROOM;
 
 impl EventList {
     /// Room for `events` events, so a block's pushes don't grow it on the

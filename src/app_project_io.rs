@@ -376,6 +376,7 @@ impl SlimphonicApp {
             max_clip_id = max_clip_id.max(mld.id + 1);
             let abs = dir.join(&mld.midi_file);
             let automation_lanes_data = mld.automation_lanes;
+            let note_expressions_data = mld.note_expressions;
             let meter = self.time_sig();
             let smf = midi_file::read_smf(&abs);
             let mut clip = match (mld.generator, smf) {
@@ -402,8 +403,9 @@ impl SlimphonicApp {
                         contents.loop_start_beat.unwrap_or(0.0),
                         contents.loop_end_beat.unwrap_or(0.0),
                     );
-                    *clip.notes_mut() = contents
-                        .notes
+                    let mut smf_notes = contents.notes;
+                    smf_notes.sort_by_key(midi_file::order_key);
+                    *clip.notes_mut() = smf_notes
                         .into_iter()
                         .enumerate()
                         .map(|(i, n)| midi_clip::MidiNote {
@@ -412,9 +414,18 @@ impl SlimphonicApp {
                             start_beat: n.start_beat,
                             length_beats: n.length_beats,
                             velocity: n.velocity,
+                            release_velocity: n.release_velocity,
+                            expressions: Vec::new(),
                         })
                         .collect();
                     clip.next_note_id = clip.notes.len() as u64 + 1;
+                    let clip_name = clip.name.clone();
+                    project::apply_note_expressions(
+                        clip.notes_mut(),
+                        note_expressions_data,
+                        &clip_name,
+                        &mut warnings,
+                    );
                     clip
                 }
                 (None, Err(e)) => {
@@ -1059,8 +1070,16 @@ impl SlimphonicApp {
                     start_beat: n.start_beat,
                     length_beats: n.length_beats,
                     velocity: n.velocity,
+                    release_velocity: n.release_velocity,
                 })
                 .collect();
+            // The id each note has after a reload (see `NoteExpressionData`).
+            let mut load_order: Vec<usize> = (0..smf_notes.len()).collect();
+            load_order.sort_by_key(|&i| midi_file::order_key(&smf_notes[i]));
+            let mut loaded_id = std::collections::HashMap::new();
+            for (rank, &i) in load_order.iter().enumerate() {
+                loaded_id.insert(clip.notes[i].id, rank as u64 + 1);
+            }
             let loop_beats = clip.loop_region().map(|r| (r.start, r.end));
             midi_file::write_smf(
                 &path,
@@ -1103,6 +1122,11 @@ impl SlimphonicApp {
                 midi_file: project::relative_to(&dir, &path),
                 automation_lanes,
                 generator: clip.generator.as_ref().map(project::generator_to_data),
+                note_expressions: if clip.generator.is_some() {
+                    Vec::new()
+                } else {
+                    project::note_expressions_to_data(&clip.notes, |n| loaded_id[&n.id])
+                },
             });
         }
         // Removes whatever a rename or `delete_midi_clip` left behind —
@@ -2110,6 +2134,126 @@ mod save_as_tests {
             let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
             reopened.open_project(dir.clone()).expect("open");
             assert_eq!(reopened.midi_library[0].loop_markers(), (4.0, 12.0));
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    /// Notes saved out of start order come back numbered in the `.mid`'s
+    /// order, so the expressions are matched through the id the note will
+    /// have after the reload.
+    fn clip_with_expression_notes(app: &mut SlimphonicApp, track: usize) -> u64 {
+        use crate::midi_clip::{MidiNote, NoteExpressionKind as K};
+        let clip = app.create_midi_clip(Some(track));
+        let note = |id, pitch, start| MidiNote {
+            id,
+            note: pitch,
+            start_beat: start,
+            length_beats: 1.0,
+            velocity: 90,
+            release_velocity: 64,
+            expressions: Vec::new(),
+        };
+        let mut late = note(7, 67, 2.0);
+        late.set_expression(K::Pan, -0.5);
+        late.set_expression(K::Tuning, 2.0);
+        late.set_expression(K::Pressure, 0.3);
+        late.release_velocity = 100;
+        let mut early = note(3, 60, 0.0);
+        early.set_expression(K::Tuning, -1.5);
+        let plain = note(9, 64, 1.0);
+        app.midi_library[0].notes = vec![late, early, plain];
+        clip
+    }
+
+    #[test]
+    fn note_expressions_and_release_velocity_survive_save_and_reload_by_note() {
+        use crate::midi_clip::NoteExpressionKind as K;
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let synth = app.add_track(InstrumentKind::TriadicSynth);
+            let clip = clip_with_expression_notes(&mut app, synth);
+            app.create_midi_instance(synth, clip, 0.0);
+
+            let dir = empty_dir("note_expressions");
+            app.save_project_as(dir.clone()).expect("save as");
+            let file = project::read(&dir).unwrap();
+            let entries = &file.midi_library[0].note_expressions;
+            assert_eq!(
+                entries.len(),
+                4,
+                "three on one note, one on another: {entries:?}"
+            );
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            let msg = reopened.status_message.clone().unwrap_or_default();
+            assert!(!msg.contains("issues"), "a clean load: {msg:?}");
+            let notes = &reopened.midi_library[0].notes;
+            let by_pitch = |p: u8| notes.iter().find(|n| n.note == p).unwrap();
+            let late = by_pitch(67);
+            assert_eq!(late.expression(K::Pan), -0.5);
+            assert_eq!(late.expression(K::Tuning), 2.0);
+            assert_eq!(late.expression(K::Pressure), 0.3);
+            assert_eq!(late.release_velocity, 100);
+            assert_eq!(by_pitch(60).expression(K::Tuning), -1.5);
+            assert!(!by_pitch(60).has_expression(K::Pan));
+            let plain = by_pitch(64);
+            assert!(
+                plain.expressions.is_empty(),
+                "a note at the defaults stores nothing"
+            );
+            assert_eq!(plain.release_velocity, 64);
+            std::fs::remove_dir_all(&dir).ok();
+        });
+    }
+
+    #[test]
+    fn a_bad_note_expression_entry_is_reported_once_and_skipped() {
+        use crate::midi_clip::NoteExpressionKind as K;
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            let synth = app.add_track(InstrumentKind::TriadicSynth);
+            let clip = clip_with_expression_notes(&mut app, synth);
+            app.create_midi_instance(synth, clip, 0.0);
+            let dir = empty_dir("note_expressions_bad");
+            app.save_project_as(dir.clone()).expect("save as");
+            let mut file = project::read(&dir).unwrap();
+            let point = |value| project::ExpressionPointData {
+                offset_beats: 0.0,
+                value,
+            };
+            let entry = |note_id, kind: &str, points| project::NoteExpressionData {
+                note_id,
+                kind: kind.to_string(),
+                points,
+            };
+            // Note 1 is the earliest note (pitch 60), which already has a tuning.
+            file.midi_library[0].note_expressions = vec![
+                entry(1, "vibrato", vec![point(0.5)]),
+                entry(1, "pan", vec![point(4.0)]),
+                entry(1, "pressure", vec![]),
+                entry(99, "pan", vec![point(0.5)]),
+                entry(1, "pan", vec![point(0.25)]),
+            ];
+            project::write(&dir, &file).unwrap();
+
+            let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+            reopened.open_project(dir.clone()).expect("open");
+            let msg = reopened.status_message.clone().unwrap_or_default();
+            for needle in [
+                "vibrato",
+                "out of range",
+                "no usable points",
+                "doesn't exist",
+            ] {
+                assert_eq!(msg.matches(needle).count(), 1, "{needle}: {msg:?}");
+            }
+            let first = reopened.midi_library[0]
+                .notes
+                .iter()
+                .find(|n| n.note == 60)
+                .unwrap();
+            assert_eq!(first.expression(K::Pan), 0.25, "the one good entry applies");
+            assert!(!first.has_expression(K::Pressure));
             std::fs::remove_dir_all(&dir).ok();
         });
     }

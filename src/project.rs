@@ -312,6 +312,119 @@ pub struct MidiLibraryData {
     /// A generator clip's parameters; its `.mid` is then only an export of the
     /// rendered notes and the clip is rebuilt from these on load.
     pub generator: Option<GeneratorData>,
+    /// The notes' expressions (the `.mid` has no place for them), only for
+    /// notes that have any; matched to the notes by id on load. A file
+    /// without the field reads as none.
+    #[serde(default)]
+    pub note_expressions: Vec<NoteExpressionData>,
+}
+
+/// One expression of one note; see `midi_clip::NoteExpression`. `note_id`
+/// is the id the note has after the clip is loaded (the loader numbers the
+/// `.mid`'s notes in `midi_file::order_key` order), not its id in the
+/// session that saved it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct NoteExpressionData {
+    pub note_id: u64,
+    /// `NoteExpressionKind::name`: "pan", "tuning", "pressure".
+    pub kind: String,
+    pub points: Vec<ExpressionPointData>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct ExpressionPointData {
+    pub offset_beats: f32,
+    pub value: f32,
+}
+
+/// The expressions of `notes` as file entries, `saved_id` giving each note's
+/// id as the loader will number it.
+pub(crate) fn note_expressions_to_data(
+    notes: &[crate::midi_clip::MidiNote],
+    saved_id: impl Fn(&crate::midi_clip::MidiNote) -> u64,
+) -> Vec<NoteExpressionData> {
+    notes
+        .iter()
+        .flat_map(|n| {
+            let id = saved_id(n);
+            n.expressions.iter().map(move |e| NoteExpressionData {
+                note_id: id,
+                kind: e.kind.name().to_string(),
+                points: e
+                    .points
+                    .iter()
+                    .map(|p| ExpressionPointData {
+                        offset_beats: p.offset_beats,
+                        value: p.value,
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+/// Gives each note its entries from the file. An entry that names no note
+/// or kind, repeats a kind, has no points or holds a value outside the
+/// kind's range is reported once and skipped.
+pub(crate) fn apply_note_expressions(
+    notes: &mut [crate::midi_clip::MidiNote],
+    data: Vec<NoteExpressionData>,
+    clip_name: &str,
+    warnings: &mut LoadWarnings,
+) {
+    use crate::midi_clip::{ExpressionPoint, NoteExpression, NoteExpressionKind};
+    for d in data {
+        let Some(kind) = NoteExpressionKind::from_name(&d.kind) else {
+            warnings.push(format!(
+                "Clip \"{clip_name}\": unknown note expression \"{}\"; skipped.",
+                d.kind
+            ));
+            continue;
+        };
+        let (lo, hi) = kind.range();
+        let usable = d
+            .points
+            .iter()
+            .all(|p| p.offset_beats.is_finite() && p.offset_beats >= 0.0 && p.value.is_finite());
+        if d.points.is_empty() || !usable {
+            warnings.push(format!(
+                "Clip \"{clip_name}\": the {} expression of note {} has no usable points; skipped.",
+                d.kind, d.note_id
+            ));
+            continue;
+        }
+        if d.points.iter().any(|p| !(lo..=hi).contains(&p.value)) {
+            warnings.push(format!(
+                "Clip \"{clip_name}\": the {} expression of note {} is out of range ({lo} to {hi}); skipped.",
+                d.kind, d.note_id
+            ));
+            continue;
+        }
+        let Some(note) = notes.iter_mut().find(|n| n.id == d.note_id) else {
+            warnings.push(format!(
+                "Clip \"{clip_name}\": the {} expression names note {}, which doesn't exist; skipped.",
+                d.kind, d.note_id
+            ));
+            continue;
+        };
+        if note.has_expression(kind) {
+            warnings.push(format!(
+                "Clip \"{clip_name}\": note {} has {} twice; the second is skipped.",
+                d.note_id, d.kind
+            ));
+            continue;
+        }
+        let mut points: Vec<ExpressionPoint> = d
+            .points
+            .iter()
+            .map(|p| ExpressionPoint {
+                offset_beats: p.offset_beats,
+                value: p.value,
+            })
+            .collect();
+        points.sort_by(|a, b| a.offset_beats.total_cmp(&b.offset_beats));
+        note.expressions.push(NoteExpression { kind, points });
+    }
 }
 
 /// A generator's parameters, hand-mapped from `midi_generator::Generator`
@@ -797,6 +910,7 @@ mod tests {
                 name: "Bass Loop".to_string(),
                 midi_file: "midi/Bass Loop.mid".to_string(),
                 generator: None,
+                note_expressions: Vec::new(),
                 automation_lanes: vec![MidiAutomationLaneData {
                     target: MidiAutomationTargetData::Cc { number: 74 },
                     instances: vec![AutomationInstanceData {

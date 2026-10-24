@@ -46,7 +46,7 @@ pub(crate) struct ClipPlay {
     /// the pass must end in the MIDI-only stretch, not in an engine wrap.
     stop_at_end: bool,
     handles: Vec<Arc<audio::TrackHandle>>,
-    sounding: Vec<(u8, f32)>,
+    sounding: Vec<(u8, f32, u8)>,
     /// `SlimphonicApp::ui_time` of the last step.
     last_time: f64,
     /// Clip notes starting at or before this beat were already fired.
@@ -364,6 +364,8 @@ mod tests {
                 start_beat,
                 length_beats: 1.0,
                 velocity: 100,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
             })
             .collect();
         app.create_midi_instance(track, clip, at);

@@ -32,9 +32,9 @@ impl ClipPreview {
         }
     }
 
-    fn note_off(&self, pitch: u8) {
+    fn note_off(&self, pitch: u8, release: u8) {
         for handle in &self.handles {
-            handle.note_off(pitch);
+            handle.note_off_velocity(pitch, release);
         }
     }
 }
@@ -42,41 +42,47 @@ impl ClipPreview {
 /// Note-offs for the `sounding` notes whose end is at or before `beat`.
 pub(crate) fn release_ended(
     handles: &[Arc<TrackHandle>],
-    sounding: &mut Vec<(u8, f32)>,
+    sounding: &mut Vec<(u8, f32, u8)>,
     beat: f32,
 ) {
-    sounding.retain(|&(pitch, off_beat)| {
+    sounding.retain(|&(pitch, off_beat, release)| {
         let done = off_beat <= beat;
         if done {
             for handle in handles {
-                handle.note_off(pitch);
+                handle.note_off_velocity(pitch, release);
             }
         }
         !done
     });
 }
 
-/// Note-ons for the clip notes whose start `onset` accepts, remembered in
-/// `sounding` with their end beat.
+/// Note-ons for the clip notes whose start `onset` accepts, each followed
+/// by its expressions, remembered in `sounding` with their end beat and
+/// release velocity.
 pub(crate) fn start_notes(
     handles: &[Arc<TrackHandle>],
-    sounding: &mut Vec<(u8, f32)>,
+    sounding: &mut Vec<(u8, f32, u8)>,
     notes: &[MidiNote],
     onset: impl Fn(f32) -> bool,
 ) {
     for n in notes.iter().filter(|n| onset(n.start_beat)) {
         for handle in handles {
             handle.note_on(n.note, n.velocity);
+            for e in &n.expressions {
+                if let Some(p) = e.points.first() {
+                    handle.note_expression(n.note, e.kind, p.value);
+                }
+            }
         }
-        sounding.push((n.note, n.start_beat + n.length_beats));
+        sounding.push((n.note, n.start_beat + n.length_beats, n.release_velocity));
     }
 }
 
 /// Note-offs for everything in `sounding`, which it then empties.
-pub(crate) fn release_all(handles: &[Arc<TrackHandle>], sounding: &mut Vec<(u8, f32)>) {
-    for &(pitch, _) in sounding.iter() {
+pub(crate) fn release_all(handles: &[Arc<TrackHandle>], sounding: &mut Vec<(u8, f32, u8)>) {
+    for &(pitch, _, release) in sounding.iter() {
         for handle in handles {
-            handle.note_off(pitch);
+            handle.note_off_velocity(pitch, release);
         }
     }
     sounding.clear();
@@ -138,8 +144,8 @@ impl SlimphonicApp {
     /// `clip_preview`, if any is active. Safe to call unconditionally.
     pub(crate) fn stop_clip_preview(&mut self) {
         if let Some(preview) = self.clip_preview.take() {
-            for &(pitch, _) in &preview.sounding {
-                preview.note_off(pitch);
+            for &(pitch, _, release) in &preview.sounding {
+                preview.note_off(pitch, release);
             }
         }
     }
@@ -234,8 +240,8 @@ impl SlimphonicApp {
         if wrapped && !looping {
             // Reached the end with no loop point to repeat — stop
             // cleanly rather than wrapping back to the start.
-            for &(pitch, _) in &preview.sounding {
-                preview.note_off(pitch);
+            for &(pitch, _, release) in &preview.sounding {
+                preview.note_off(pitch, release);
             }
             self.clip_preview = None;
             return;
@@ -245,13 +251,15 @@ impl SlimphonicApp {
             for n in &clip.notes {
                 if n.start_beat > preview.cursor_beat && n.start_beat < loop_end {
                     preview.note_on(n.note, n.velocity);
-                    preview
-                        .sounding
-                        .push((n.note, n.start_beat + n.length_beats));
+                    preview.sounding.push((
+                        n.note,
+                        n.start_beat + n.length_beats,
+                        n.release_velocity,
+                    ));
                 }
             }
-            for &(pitch, _) in &preview.sounding {
-                preview.note_off(pitch);
+            for &(pitch, _, release) in &preview.sounding {
+                preview.note_off(pitch, release);
             }
             preview.sounding.clear();
         } else {
@@ -308,6 +316,79 @@ fn first_automation_placement(tracks: &[crate::Track], clip_id: u64) -> Option<f
         .filter(|inst| inst.clip_id == clip_id)
         .map(|inst| inst.start_beat)
         .min_by(f32::total_cmp)
+}
+
+#[cfg(test)]
+mod audition_expression_tests {
+    use super::*;
+    use crate::live_events::LiveEvent;
+    use crate::midi_clip::NoteExpressionKind;
+
+    /// The audition plays a clip's notes through the live ring: each
+    /// note-on is followed by its expressions, and the note-off carries the
+    /// note's release velocity; a note at the defaults adds no expression.
+    #[test]
+    fn the_audition_sends_expressions_after_the_note_on_and_the_release_velocity_on_the_note_off() {
+        let handle = TrackHandle::new(1);
+        let mut shaped = MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 100,
+            release_velocity: 90,
+            expressions: Vec::new(),
+        };
+        shaped.set_expression(NoteExpressionKind::Pan, 0.5);
+        shaped.set_expression(NoteExpressionKind::Pressure, 0.25);
+        let plain = MidiNote {
+            id: 2,
+            note: 64,
+            release_velocity: 64,
+            expressions: Vec::new(),
+            ..shaped.clone()
+        };
+        let handles = vec![handle.clone()];
+        let mut sounding = Vec::new();
+        start_notes(&handles, &mut sounding, &[shaped, plain], |_| true);
+        release_all(&handles, &mut sounding);
+
+        let mut events = Vec::new();
+        while let Some(e) = handle.pop_live_event() {
+            events.push(e);
+        }
+        assert_eq!(
+            events,
+            [
+                LiveEvent::NoteOn {
+                    note: 60,
+                    velocity: 100
+                },
+                LiveEvent::NoteExpression {
+                    note: 60,
+                    kind: NoteExpressionKind::Pan,
+                    value: 0.5
+                },
+                LiveEvent::NoteExpression {
+                    note: 60,
+                    kind: NoteExpressionKind::Pressure,
+                    value: 0.25
+                },
+                LiveEvent::NoteOn {
+                    note: 64,
+                    velocity: 100
+                },
+                LiveEvent::NoteOffVelocity {
+                    note: 60,
+                    velocity: 90
+                },
+                LiveEvent::NoteOffVelocity {
+                    note: 64,
+                    velocity: 64
+                },
+            ]
+        );
+    }
 }
 
 #[cfg(test)]

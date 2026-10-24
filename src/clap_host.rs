@@ -77,6 +77,8 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod live_host_ext_tests;
 #[cfg(test)]
+mod note_expression_tests;
+#[cfg(test)]
 mod posix_fd_tests;
 #[cfg(test)]
 mod state_dirty_tests;

@@ -163,6 +163,8 @@ fn range_notes_setup(playhead: u64) -> (MixHarness, NoteEvents) {
         start_beat,
         length_beats,
         velocity: 100,
+        release_velocity: 64,
+        expressions: Default::default(),
     };
     track.set_midi_notes(vec![
         note(60, 1.0, 0.25),
@@ -467,6 +469,8 @@ fn a_range_wrap_with_a_chase_does_not_allocate() {
         start_beat: 0.5,
         length_beats: 1.0,
         velocity: 100,
+        release_velocity: 64,
+        expressions: Default::default(),
     }]);
     let harness = MixHarness::new(vec![track.clone()]);
     harness.song_end_beats.set(4.0);

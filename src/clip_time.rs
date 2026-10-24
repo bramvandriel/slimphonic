@@ -143,6 +143,8 @@ mod tests {
             start_beat: 7.0,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
         clip
     }

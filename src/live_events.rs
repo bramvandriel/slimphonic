@@ -22,12 +22,33 @@ use std::cell::UnsafeCell;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LiveEvent {
-    NoteOn { note: u8, velocity: u8 },
-    NoteOff { note: u8 },
+    NoteOn {
+        note: u8,
+        velocity: u8,
+    },
+    NoteOff {
+        note: u8,
+    },
+    /// A note-off with a release velocity (a clip audition, which plays a
+    /// clip's notes through this ring).
+    NoteOffVelocity {
+        note: u8,
+        velocity: u8,
+    },
+    /// A note expression for the sounding `note`, sent right after its
+    /// note-on (a clip audition).
+    NoteExpression {
+        note: u8,
+        kind: crate::midi_clip::NoteExpressionKind,
+        value: f32,
+    },
     PitchBend(u16),
-    ControlChange { cc: u8, value: u8 },
+    ControlChange {
+        cc: u8,
+        value: u8,
+    },
 }
 
 /// Who produced a live event, for the recorder. `device` 0 is "not

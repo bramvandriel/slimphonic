@@ -2123,6 +2123,8 @@ fn draw_lane_contents(
                 start_beat: take.start_bar_beat + n.start_beat,
                 length_beats: n.length_beats.max(1.0 / 960.0),
                 velocity: n.velocity,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Default::default(),
             })
             .collect();
         draw_take_box(

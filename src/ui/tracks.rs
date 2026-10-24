@@ -3735,6 +3735,8 @@ mod midi_instance_drag_tests {
             start_beat: 0.0,
             length_beats: 9.0,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
         let midi_library = vec![clip];
         assert_eq!(
@@ -3753,6 +3755,8 @@ mod midi_instance_drag_tests {
             start_beat: 0.0,
             length_beats: 2.0,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
         let inst = instance_at(1, 100, 0.0, Some(3.0));
         let midi_library = vec![clip.clone()];
@@ -3768,6 +3772,8 @@ mod midi_instance_drag_tests {
             start_beat: 0.0,
             length_beats: 20.0,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
         let midi_library = vec![clip];
         assert_eq!(
@@ -4017,6 +4023,8 @@ mod midi_take_visual_tests {
             start_beat: s,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         };
         let notes = [note(60, 0.0), note(72, 1.0)];
         let rects = note_silhouette_rects(view, lane, lane, &notes, (60, 72));
@@ -4037,6 +4045,8 @@ mod midi_take_visual_tests {
             start_beat: s,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         };
         let range = (48, 72);
         let full = note_silhouette_rects(view, lane, lane, &[note(48, 0.0), note(72, 1.0)], range);
@@ -4055,6 +4065,8 @@ mod midi_take_visual_tests {
                 start_beat: i as f32,
                 length_beats: 1.0,
                 velocity: 100,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
             });
         }
         let range = library_silhouette_range(&clip).unwrap();
@@ -4069,6 +4081,8 @@ mod midi_take_visual_tests {
                 start_beat: n.start_beat,
                 length_beats: 1.0,
                 velocity: 100,
+                release_velocity: 64,
+                expressions: Default::default(),
             })
             .collect();
         let rects = note_silhouette_rects(view, lane, lane, &notes, range);

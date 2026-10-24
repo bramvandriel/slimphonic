@@ -251,6 +251,8 @@ pub(super) fn chop_notes(
                 start_beat: start,
                 length_beats: length.max(1e-3),
                 velocity: n.velocity,
+                release_velocity: n.release_velocity,
+                expressions: n.expressions.clone(),
             });
             start += step;
         }
@@ -284,6 +286,8 @@ pub(super) fn paste_notes(
             start_beat: n.start_beat + offset,
             length_beats: n.length_beats,
             velocity: n.velocity,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
     }
 }
@@ -363,6 +367,8 @@ pub(super) fn duplicate_notes(
             start_beat: n.start_beat + offset,
             length_beats: n.length_beats,
             velocity: n.velocity,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
     }
     *selected = new_selected;
@@ -393,6 +399,8 @@ pub(super) mod tests {
             start_beat: 3.6,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         }];
         quantize_notes(&mut notes, &HashSet::from([1]), grid);
         assert_eq!(notes[0].start_beat, 3.5);
@@ -469,6 +477,8 @@ pub(super) mod tests {
             start_beat: start,
             length_beats: len,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         }
     }
 

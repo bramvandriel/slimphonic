@@ -989,6 +989,8 @@ mod automation_persistence_tests {
                     start_beat: 0.0,
                     length_beats: 1.0,
                     velocity: 100,
+                    release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                    expressions: Vec::new(),
                 });
                 clip.next_note_id = 2;
             }

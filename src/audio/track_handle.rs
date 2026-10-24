@@ -50,6 +50,9 @@ pub struct TrackHandle {
     /// let a tempo change move the deadline behind the playhead and
     /// leave the note stuck on. `i64::MAX` = nothing scheduled.
     pub(super) scheduled_off_sample: [AtomicI64; 128],
+    /// Per pitch: the release velocity the scheduled note-off carries,
+    /// frozen with the deadline.
+    pub(super) scheduled_release: [AtomicU8; 128],
     /// The last `AudioEngine::reset_generation` this track's instrument was
     /// reset for (`apply_reset`). Written by whoever holds `instrument` for
     /// the reset: the audio thread, or `reset_offline` at shutdown.
@@ -250,6 +253,7 @@ impl TrackHandle {
             instrument: AudioMutex::new(None),
             active_notes: std::array::from_fn(|_| AtomicBool::new(false)),
             scheduled_off_sample: std::array::from_fn(|_| AtomicI64::new(i64::MAX)),
+            scheduled_release: std::array::from_fn(|_| AtomicU8::new(0)),
             reset_applied: AtomicU64::new(0),
             panic_applied: AtomicU64::new(0),
             effects: EffectChain::new(),
@@ -344,10 +348,19 @@ impl TrackHandle {
     }
 
     /// Freezes the note-off deadline for `note` — see `scheduled_off_sample`.
-    pub(super) fn schedule_note_off(&self, note: u8, due_at_sample: i64) {
+    pub(super) fn schedule_note_off(&self, note: u8, due_at_sample: i64, release_velocity: u8) {
         if let Some(cell) = self.scheduled_off_sample.get(note as usize) {
             cell.store(due_at_sample, Ordering::Relaxed);
         }
+        if let Some(cell) = self.scheduled_release.get(note as usize) {
+            cell.store(release_velocity, Ordering::Relaxed);
+        }
+    }
+    pub(super) fn scheduled_release_velocity(&self, note: u8) -> u8 {
+        self.scheduled_release
+            .get(note as usize)
+            .map(|c| c.load(Ordering::Relaxed))
+            .unwrap_or(0)
     }
     pub(super) fn clear_scheduled_note_off(&self, note: u8) {
         if let Some(cell) = self.scheduled_off_sample.get(note as usize) {
@@ -673,6 +686,28 @@ impl TrackHandle {
         );
     }
 
+    /// A clip audition's note-off, with the note's release velocity.
+    pub fn note_off_velocity(&self, note: u8, velocity: u8) {
+        self.mark_note_off(note);
+        self.live_events.push_from(
+            crate::live_events::LiveEvent::NoteOffVelocity { note, velocity },
+            crate::live_events::LiveSource::NONE,
+        );
+    }
+
+    /// A clip audition's note expression, sent right after its note-on.
+    pub fn note_expression(
+        &self,
+        note: u8,
+        kind: crate::midi_clip::NoteExpressionKind,
+        value: f32,
+    ) {
+        self.live_events.push_from(
+            crate::live_events::LiveEvent::NoteExpression { note, kind, value },
+            crate::live_events::LiveSource::NONE,
+        );
+    }
+
     /// Test hook: the oldest live event not yet drained by the callback.
     #[cfg(test)]
     pub(crate) fn pop_live_event(&self) -> Option<crate::live_events::LiveEvent> {
@@ -732,6 +767,12 @@ impl TrackHandle {
                     instrument.note_on_at(note, velocity, 0, offset, true)
                 }
                 LiveEvent::NoteOff { note } => instrument.note_off_at(note, 0, 0, offset, true),
+                LiveEvent::NoteOffVelocity { note, velocity } => {
+                    instrument.note_off_at(note, velocity, 0, offset, true)
+                }
+                LiveEvent::NoteExpression { note, kind, value } => {
+                    instrument.note_expression_at(note, 0, -1, kind, value, offset)
+                }
                 // The producer already latched `controller_override`, so the
                 // clip-bound lane stays quiet for the rest of the pass;
                 // forgetting its last send makes it re-assert once that ends.

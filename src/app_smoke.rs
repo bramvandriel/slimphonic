@@ -95,6 +95,8 @@ pub(crate) fn smoke_clip(id: u64) -> midi_clip::MidiClip {
             start_beat,
             length_beats,
             velocity,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
     }
     clip

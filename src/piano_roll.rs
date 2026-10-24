@@ -1193,7 +1193,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         if let Some(pos) = ui.input(|i| i.pointer.press_origin()) {
             if pos.x >= grid_rect.left() {
                 if let Some(idx) = hit_test(pos, notes) {
-                    let n = notes[idx];
+                    let n = notes[idx].clone();
                     let left_edge_x = view.beat_to_x(grid_rect, n.start_beat);
                     let right_edge_x = view.beat_to_x(grid_rect, n.start_beat + n.length_beats);
                     push_undo(notes, selected_notes, history);
@@ -1505,6 +1505,8 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
             start_beat: beat,
             length_beats: *default_length,
             velocity: *default_velocity,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
         apply_preview(
             &[note],

@@ -218,6 +218,8 @@ pub(crate) fn into_midi_notes(
                 start_beat: ticks_to_beats(n.start),
                 length_beats: ticks_to_beats(n.length),
                 velocity: n.velocity,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
             }
         })
         .collect()

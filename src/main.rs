@@ -206,7 +206,7 @@ struct ClipPreview {
     /// slightly negative so a note at beat 0 fires.
     cursor_beat: f32,
     /// Pitches sounding because of this preview, with their release beat.
-    sounding: Vec<(u8, f32)>,
+    sounding: Vec<(u8, f32, u8)>,
 }
 
 /// One placement of a library MIDI clip on a track's lane. Its position
@@ -2192,6 +2192,8 @@ fn instance_notes(
             start_beat: instance.start_beat + n.offset,
             length_beats: n.length_beats,
             velocity: n.velocity,
+            release_velocity: n.release_velocity,
+            expressions: n.expressions,
         })
         .collect()
 }
@@ -2252,6 +2254,8 @@ mod instance_notes_tests {
             start_beat: 0.0,
             length_beats: 4.0,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
         let midi_library = vec![clip];
         let inst = MidiClipInstance {
@@ -2288,6 +2292,8 @@ mod instance_notes_tests {
             start_beat: 0.0,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
         let midi_library = vec![clip];
         let inst = MidiClipInstance {
@@ -2316,6 +2322,8 @@ mod instance_notes_tests {
             start_beat: 0.0,
             length_beats: 4.0,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
         let midi_library = vec![clip];
         let inst = MidiClipInstance {
@@ -2349,6 +2357,8 @@ mod instance_notes_tests {
                 start_beat: start,
                 length_beats: 1.0,
                 velocity: 100,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
             });
         }
         let midi_library = vec![clip];

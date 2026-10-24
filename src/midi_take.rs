@@ -45,7 +45,10 @@ pub(crate) fn lane_target_for(event: &LiveEvent) -> Option<MidiAutomationTarget>
         LiveEvent::PitchBend(_) => Some(MidiAutomationTarget::PitchBend),
         LiveEvent::ControlChange { cc: 1, .. } => Some(MidiAutomationTarget::ModWheel),
         LiveEvent::ControlChange { cc, .. } => Some(MidiAutomationTarget::Cc(*cc)),
-        LiveEvent::NoteOn { .. } | LiveEvent::NoteOff { .. } => None,
+        LiveEvent::NoteOn { .. }
+        | LiveEvent::NoteOff { .. }
+        | LiveEvent::NoteOffVelocity { .. }
+        | LiveEvent::NoteExpression { .. } => None,
     }
 }
 
@@ -55,7 +58,10 @@ pub(crate) fn controller_percent(event: &LiveEvent) -> f32 {
     match event {
         LiveEvent::ControlChange { value, .. } => 100.0 * f32::from(*value) / 127.0,
         LiveEvent::PitchBend(value) => 100.0 * f32::from(*value) / 16383.0,
-        LiveEvent::NoteOn { .. } | LiveEvent::NoteOff { .. } => 0.0,
+        LiveEvent::NoteOn { .. }
+        | LiveEvent::NoteOff { .. }
+        | LiveEvent::NoteOffVelocity { .. }
+        | LiveEvent::NoteExpression { .. } => 0.0,
     }
 }
 
@@ -134,6 +140,8 @@ impl MidiTake {
             start_beat: start,
             length_beats: 0.0,
             velocity,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
     }
 

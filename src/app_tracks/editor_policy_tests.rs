@@ -196,6 +196,8 @@ fn clip_with_a_note(app: &mut SlimphonicApp, track: usize, beat: f32) -> u64 {
             start_beat: 0.0,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
     id
 }

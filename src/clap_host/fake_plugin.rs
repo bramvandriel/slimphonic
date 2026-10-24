@@ -19,6 +19,20 @@
 use super::*;
 use std::sync::atomic::AtomicUsize;
 
+/// One note event the fake plugin's `process` was handed (`FakeState::events_seen`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SeenNoteEvent {
+    pub event_type: u16,
+    pub time: u32,
+    pub note_id: i32,
+    pub channel: i16,
+    pub key: i16,
+    /// A note-on/off's velocity, or a note expression's value.
+    pub value: f64,
+    /// A note expression's id, else -1.
+    pub expression_id: i32,
+}
+
 /// What the fake plugin does and what it saw. Shared with the test.
 #[derive(Default)]
 pub(crate) struct FakeState {
@@ -99,6 +113,11 @@ pub(crate) struct FakeState {
     pub note_dialects: std::sync::atomic::AtomicU32,
     /// Added to every output sample, as `f32` bits.
     pub tone: std::sync::atomic::AtomicU32,
+    /// Records into `events_seen` (off by default: pushing allocates, which
+    /// the allocation-counting tests must not see).
+    pub record_events: AtomicBool,
+    /// Every note on/off and note expression `process` was handed, in order.
+    pub events_seen: std::sync::Mutex<Vec<SeenNoteEvent>>,
     /// Every `clap.gui` call, answered with `clap.gui` in `answers`: a GUI
     /// that only floats on X11 (its own window, never embedded). Logged as
     /// "create floating", "scale", "title <t>", "show", "hide", "destroy".
@@ -385,6 +404,38 @@ unsafe extern "C" fn process(plugin: *const ClapPlugin, process: *const ClapProc
     let events = &*p.in_events;
     for i in 0..(events.size)(events) {
         let header = &*(events.get)(events, i);
+        if header.space_id == CLAP_CORE_EVENT_SPACE_ID && s.record_events.load(Ordering::Relaxed) {
+            let seen = match header.event_type {
+                CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF => {
+                    let n = &*(header as *const ClapEventHeader as *const ClapEventNote);
+                    Some(SeenNoteEvent {
+                        event_type: header.event_type,
+                        time: header.time,
+                        note_id: n.note_id,
+                        channel: n.channel,
+                        key: n.key,
+                        value: n.velocity,
+                        expression_id: -1,
+                    })
+                }
+                CLAP_EVENT_NOTE_EXPRESSION => {
+                    let n = &*(header as *const ClapEventHeader as *const ClapEventNoteExpression);
+                    Some(SeenNoteEvent {
+                        event_type: header.event_type,
+                        time: header.time,
+                        note_id: n.note_id,
+                        channel: n.channel,
+                        key: n.key,
+                        value: n.value,
+                        expression_id: n.expression_id,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(seen) = seen {
+                s.events_seen.lock_ignore_poison().push(seen);
+            }
+        }
         if header.space_id != CLAP_CORE_EVENT_SPACE_ID
             || !matches!(header.event_type, CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF)
         {

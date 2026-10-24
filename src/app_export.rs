@@ -326,6 +326,8 @@ pub(crate) mod live_support {
             start_beat: 0.0,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         }]);
         let prep = app.prepare_render();
         let dir =

@@ -151,6 +151,13 @@ pub const CLAP_EVENT_NOTE_CHOKE: u16 = 2;
 /// Sent from a plugin once a voice's envelope fully finishes; the host
 /// doesn't read this back yet.
 pub const CLAP_EVENT_NOTE_END: u16 = 3;
+/// `clap_event_note_expression`: a per-note value (`ClapEventNoteExpression`).
+pub const CLAP_EVENT_NOTE_EXPRESSION: u16 = 4;
+/// `clap_note_expression` ids, `expression_id` of `ClapEventNoteExpression`.
+/// Pan 0..1 (0.5 centre), tuning in semitones, pressure 0..1.
+pub const CLAP_NOTE_EXPRESSION_PAN: i32 = 1;
+pub const CLAP_NOTE_EXPRESSION_TUNING: i32 = 2;
+pub const CLAP_NOTE_EXPRESSION_PRESSURE: i32 = 6;
 pub const CLAP_EVENT_TRANSPORT: u16 = 9;
 // Raw MIDI passthrough: a 3-byte message, the host's vehicle for
 // clip-bound CC/pitch-bend automation.
@@ -177,6 +184,17 @@ pub struct ClapEventNote {
     pub channel: i16,
     pub key: i16,
     pub velocity: f64,
+}
+
+#[repr(C)]
+pub struct ClapEventNoteExpression {
+    pub header: ClapEventHeader,
+    pub expression_id: i32,
+    pub note_id: i32,
+    pub port_index: i16,
+    pub channel: i16,
+    pub key: i16,
+    pub value: f64,
 }
 
 #[repr(C)]
@@ -1494,6 +1512,18 @@ mod layout_tests {
             [5, 6, 7, 8]
         );
         assert_eq!([CLAP_EVENT_IS_LIVE, CLAP_EVENT_DONT_RECORD], [1, 2]);
+        assert_eq!(
+            [
+                CLAP_EVENT_NOTE_EXPRESSION as i32,
+                CLAP_NOTE_EXPRESSION_PAN,
+                CLAP_NOTE_EXPRESSION_TUNING,
+                CLAP_NOTE_EXPRESSION_PRESSURE
+            ],
+            [4, 1, 2, 6]
+        );
+        assert_eq!(offset_of!(ClapEventNoteExpression, expression_id), 16);
+        assert_eq!(offset_of!(ClapEventNoteExpression, value), 32);
+        assert_eq!(size_of::<ClapEventNoteExpression>(), 40);
         assert_eq!(offset_of!(ClapEventParamGesture, param_id), 16);
         assert_eq!(size_of::<ClapEventParamGesture>(), 20);
     }

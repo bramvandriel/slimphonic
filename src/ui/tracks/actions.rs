@@ -1054,6 +1054,7 @@ pub(super) mod drop_below_tracks_tests {
             start_beat,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
         };
         crate::midi_file::write_smf(
             &path,

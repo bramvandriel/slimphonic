@@ -59,7 +59,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `loop_range.rs` | The song's loop range: a content-free placed clip on the timeline, and where Play starts. | `docs/session-model.md` |
 | `main.rs` | Type definitions (`SlimphonicApp`, `Track`, `TrackKind`, ...) and the top-level `eframe::App::update` glue. | `docs/session-model.md` |
 | `metering.rs` | Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, momentary LUFS, VU ballistics. | `src/audio/CLAUDE.md` |
-| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote`, clip-bound automation lanes, per-clip view state, the editor's runtime fields (placement, play range, playhead; not saved). | `docs/session-model.md` |
+| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (with release velocity and per-note expressions), clip-bound automation lanes, per-clip view state, the editor's runtime fields (placement, play range, playhead; not saved). | `docs/session-model.md` |
 | `midi_file.rs` | A minimal Standard MIDI File codec (Type 0) for round-tripping clips as real `.mid` files. | `docs/session-model.md` |
 | `midi_generator.rs` | MIDI generators: clip content computed from a small parameter set, with rendered notes as a cache. | `src/midi_generator/CLAUDE.md` |
 | `midi.rs` | `MidiManager`: several MIDI input devices via `midir` with hotplug, the computer keyboard as device 1, and the linked-CC divert. | `docs/session-model.md` |

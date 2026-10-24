@@ -290,12 +290,16 @@ fn a_stop_resets_every_instrument_on_the_next_block() {
             start_beat: 0.0,
             length_beats: 3.0,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
         PlacedMidiNote {
             note: 64,
             start_beat: 0.0,
             length_beats: 3.0,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
     ]);
     let harness = MixHarness::new(vec![track.clone()]);
@@ -679,12 +683,16 @@ fn loop_wrap_setup(playhead: u64) -> (MixHarness, NoteEvents) {
             start_beat: 0.0,
             length_beats: 0.5,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
         PlacedMidiNote {
             note: 64,
             start_beat: 1.5,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
     ]);
     let harness = MixHarness::new(vec![track]);
@@ -854,6 +862,8 @@ fn notes_are_delivered_with_their_sample_offset_inside_the_block() {
         length_beats: 80.0 / 24000.0,
         note: 60,
         velocity: 100,
+        release_velocity: 64,
+        expressions: Default::default(),
     }]);
     let harness = MixHarness::new(vec![track]);
     harness.playing.store(true, Ordering::Relaxed);
@@ -961,6 +971,8 @@ fn a_note_ending_mid_block_is_released_once_and_not_retriggered() {
         length_beats: 300.0 / 24000.0,
         note: 60,
         velocity: 100,
+        release_velocity: 64,
+        expressions: Default::default(),
     }]);
     let harness = MixHarness::new(vec![track]);
     harness.playing.store(true, Ordering::Relaxed);
@@ -990,12 +1002,16 @@ fn an_overlapping_same_pitch_retrigger_gets_off_then_on_at_the_new_onset() {
             length_beats: 300.0 / 24000.0,
             note: 60,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
         PlacedMidiNote {
             start_beat: 280.0 / 24000.0,
             length_beats: 2.0,
             note: 60,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
     ]);
     let harness = MixHarness::new(vec![track]);
@@ -1276,6 +1292,8 @@ fn starting_playback_mid_note_still_triggers_it() {
         velocity: 100,
         start_beat: 0.0,
         length_beats: 4.0,
+        release_velocity: 64,
+        expressions: Default::default(),
     }]);
 
     let harness = MixHarness::new(vec![track]);
@@ -1306,6 +1324,8 @@ fn mid_note_catch_up_does_not_repeat_on_later_blocks() {
         velocity: 100,
         start_beat: 0.0,
         length_beats: 4.0,
+        release_velocity: 64,
+        expressions: Default::default(),
     }]);
 
     let harness = MixHarness::new(vec![track]);
@@ -1808,12 +1828,16 @@ fn mix_callback_does_not_allocate_once_warmed_up() {
             start_beat: 0.0,
             length_beats: 0.5,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
         PlacedMidiNote {
             note: 64,
             start_beat: 1.5,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
     ]);
 
@@ -1927,6 +1951,8 @@ fn a_tempo_change_keeps_the_beat_position_and_note_ends() {
             velocity: 100,
             start_beat: 0.0,
             length_beats: length,
+            release_velocity: 64,
+            expressions: Default::default(),
         }]);
         let harness = MixHarness::new(vec![track]);
         harness.tempo_bpm.set(from as f32);
@@ -2420,6 +2446,8 @@ fn mix_callback_does_not_allocate_or_free_on_first_block() {
                 start_beat: k as f32 * 0.02,
                 length_beats: 0.05,
                 velocity: 100,
+                release_velocity: 64,
+                expressions: Default::default(),
             })
             .collect(),
     );
@@ -2583,6 +2611,8 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
                 start_beat: k as f32 * 0.5,
                 length_beats: 0.25,
                 velocity: 100,
+                release_velocity: 64,
+                expressions: Default::default(),
             })
             .collect()
     };
@@ -2734,6 +2764,8 @@ fn bench_song_tracks(new_track: impl Fn(u64) -> Arc<TrackHandle>) -> Vec<Arc<Tra
             start_beat: n.start_beat,
             length_beats: n.length_beats,
             velocity: n.velocity,
+            release_velocity: 64,
+            expressions: Default::default(),
         })
         .collect();
     let tracks: Vec<Arc<TrackHandle>> = (1..=8)
@@ -2867,6 +2899,8 @@ fn in_segment_keeps_every_note_the_full_scan_would_consider() {
                     _ => rand() * 0.5,
                 },
                 velocity: 100,
+                release_velocity: 64,
+                expressions: Default::default(),
             })
             .collect();
         let sorted = SortedNotes::new(notes.clone());
@@ -2902,18 +2936,24 @@ fn unsorted_notes_play_in_order() {
             start_beat: 1.0,
             length_beats: 0.1,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
         PlacedMidiNote {
             note: 60,
             start_beat: 0.0,
             length_beats: 0.1,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
         PlacedMidiNote {
             note: 64,
             start_beat: 0.5,
             length_beats: 0.1,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         },
     ]);
     let harness = MixHarness::new(vec![track]);
@@ -2946,6 +2986,8 @@ fn bench_note_scan() {
             start_beat: i as f32 * 0.25,
             length_beats: 0.2,
             velocity: 100,
+            release_velocity: 64,
+            expressions: Default::default(),
         })
         .collect();
     let tracks: Vec<Arc<TrackHandle>> = (1..=TRACKS)
@@ -3219,6 +3261,7 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
 mod engine_backend_tests;
 mod loop_range_tests;
 mod midi_capture_tests;
+mod note_expression_tests;
 mod render_tests;
 mod sample_clip_tests;
 mod sync_latency_tests;
@@ -3701,6 +3744,8 @@ fn mix_callback_with_stem_taps_does_not_allocate() {
         start_beat: 0.0,
         length_beats: 4.0,
         velocity: 100,
+        release_velocity: 64,
+        expressions: Default::default(),
     }]);
     let ids = [source.id(), bus.id()];
     let harness = MixHarness::new(vec![source, bus]);

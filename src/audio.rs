@@ -8,7 +8,9 @@ use crate::published::Published;
 use crate::take_timing::{TransportStampCell, TransportStamps};
 use crate::time_signature::TimeSignature;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering,
+};
 use std::sync::{Arc, Mutex};
 
 use crate::effects::EffectChain;
@@ -1352,8 +1354,8 @@ struct RoutingScratch {
     /// note-offs swept this block and the onsets found, each with its
     /// intra-block offset, emitted to the instrument only once both
     /// scans are done so their relative order can be fixed up first.
-    note_offs: Vec<(u8, u32)>,
-    note_ons: Vec<(u8, u8, u32)>,
+    note_offs: Vec<(u8, u8, u32)>,
+    note_ons: Vec<Onset>,
     /// This block's master-volume curve, one value per frame, ramped
     /// from where the previous block ended (see `ramp_gain`) — applied
     /// inside the direct-to-master sum so a master fader move doesn't

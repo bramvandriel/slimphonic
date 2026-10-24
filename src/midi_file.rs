@@ -23,10 +23,29 @@ pub struct SmfNote {
     pub start_beat: f32,
     pub length_beats: f32,
     pub velocity: u8,
+    /// The note-off's velocity; 64 for a note ended by a note-on with
+    /// velocity 0, which carries none.
+    pub release_velocity: u8,
 }
 
 fn beat_to_ticks(beat: f32) -> u32 {
     (beat.max(0.0) * TICKS_PER_QUARTER as f32).round() as u32
+}
+
+/// The order the loader numbers a clip's notes in, and the saver predicts:
+/// what survives a trip through the SMF's ticks (start, pitch, end,
+/// velocities), so the project file can name a note by the id it will have
+/// after loading.
+pub fn order_key(n: &SmfNote) -> (u32, u8, u32, u8, u8) {
+    let start = beat_to_ticks(n.start_beat);
+    let end = beat_to_ticks(n.start_beat + n.length_beats).max(start + 1);
+    (
+        start,
+        n.note,
+        end,
+        n.velocity.max(1),
+        n.release_velocity.min(127),
+    )
 }
 
 fn write_vlq(buf: &mut Vec<u8>, value: u32) {
@@ -97,7 +116,7 @@ pub fn write_smf(
         });
         events.push(Ev {
             tick: end,
-            bytes: vec![0x80, n.note, 0],
+            bytes: vec![0x80, n.note, n.release_velocity.min(127)],
         });
         last_end_beat = last_end_beat.max(n.start_beat + n.length_beats);
     }
@@ -379,12 +398,19 @@ pub fn read_smf(path: &Path) -> io::Result<(SmfContents, LoadWarnings)> {
                 if hi == 0x90 && vel > 0 {
                     active.insert(note, (tick, vel));
                 } else if hi == 0x80 || hi == 0x90 {
+                    // Note-on velocity 0 is a note-off with no velocity of its own.
+                    let release_velocity = if hi == 0x80 {
+                        vel
+                    } else {
+                        crate::midi_clip::DEFAULT_RELEASE_VELOCITY
+                    };
                     if let Some((start_tick, start_vel)) = active.remove(&note) {
                         notes.push(SmfNote {
                             note,
                             start_beat: start_tick as f32 / division as f32,
                             length_beats: (tick - start_tick).max(1) as f32 / division as f32,
                             velocity: start_vel,
+                            release_velocity,
                         });
                     }
                 }
@@ -498,18 +524,21 @@ mod tests {
                 start_beat: 0.0,
                 length_beats: 1.0,
                 velocity: 100,
+                release_velocity: 64,
             },
             SmfNote {
                 note: 64,
                 start_beat: 0.5,
                 length_beats: 0.5,
                 velocity: 80,
+                release_velocity: 64,
             },
             SmfNote {
                 note: 67,
                 start_beat: 1.0,
                 length_beats: 2.0,
                 velocity: 127,
+                release_velocity: 64,
             },
         ];
         write_smf(&path, &notes_in, 140.0, TimeSignature::COMMON, None).unwrap();
@@ -548,6 +577,45 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[test]
+    fn a_release_velocity_round_trips_through_the_note_off() {
+        let dir = std::env::temp_dir().join(format!("smf_test_release_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("release.mid");
+        let note = |pitch, start, release_velocity| SmfNote {
+            note: pitch,
+            start_beat: start,
+            length_beats: 1.0,
+            velocity: 90,
+            release_velocity,
+        };
+        let notes = vec![note(60, 0.0, 100), note(62, 2.0, 0), note(64, 4.0, 64)];
+        write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
+        let (contents, _) = read_smf(&path).unwrap();
+        let releases: Vec<(u8, u8)> = contents
+            .notes
+            .iter()
+            .map(|n| (n.note, n.release_velocity))
+            .collect();
+        assert_eq!(releases, [(60, 100), (62, 0), (64, 64)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A note-on with velocity 0 ends a note without saying how fast.
+    #[test]
+    fn a_note_ended_by_a_zero_velocity_note_on_releases_at_the_default() {
+        let events = [
+            0x00, 0x90, 60, 100, // note on
+            0x83, 0x60, 0x90, 60, 0, // 480 ticks later: note on, velocity 0
+            0x00, 0xFF, 0x2F, 0x00,
+        ];
+        let path = smf(&[0, 0, 0, 1, 0x01, 0xE0], &events);
+        let (contents, _) = read_smf(&path).unwrap();
+        assert_eq!(contents.notes.len(), 1);
+        assert_eq!(contents.notes[0].release_velocity, 64);
+        std::fs::remove_file(path).ok();
+    }
+
     /// A clip's loop point is stored as a standard Marker meta event
     /// (`FF 06`, text "loopEnd") and read back from it -- even past the
     /// last note, where the file is padded to cover it.
@@ -561,6 +629,7 @@ mod tests {
             start_beat: 0.0,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
         }];
         write_smf(
             &path,
@@ -651,6 +720,7 @@ mod tests {
             start_beat: 0.5,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
         }];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
         assert_eq!(
@@ -666,6 +736,7 @@ mod tests {
             start_beat: 3.0,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
         }];
         for (meter, quarters) in [((6, 8), 6), ((7, 8), 7), ((3, 2), 6)] {
             let ts = TimeSignature::new(meter.0, meter.1);
@@ -690,6 +761,7 @@ mod tests {
             start_beat: 0.0,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
         }];
         // FF 58 04 nn dd cc bb: dd is log2 of the denominator, cc the
         // MIDI clocks in one beat unit (12 for an eighth).
@@ -726,6 +798,7 @@ mod tests {
             start_beat: 0.0,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: 64,
         }];
         write_smf(&path, &notes, 120.0, TimeSignature::COMMON, None).unwrap();
 

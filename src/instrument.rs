@@ -92,6 +92,22 @@ pub trait Instrument: Send {
         let _ = (velocity, channel, offset_frames, live);
         self.note_off(note);
     }
+    /// A per-note expression (`value` in the kind's own range, see
+    /// `NoteExpressionKind::range`) for the note just started with
+    /// `note_on_at` at the same `offset_frames`. `note_id` is the id the
+    /// note-on carried, -1 for none. Default no-op: formats and plugins
+    /// without note expressions ignore it.
+    fn note_expression_at(
+        &mut self,
+        note: u8,
+        channel: u8,
+        note_id: i32,
+        kind: crate::midi_clip::NoteExpressionKind,
+        value: f32,
+        offset_frames: u32,
+    ) {
+        let _ = (note, channel, note_id, kind, value, offset_frames);
+    }
     /// A MIDI CC (clip-bound automation and hardware controllers).
     /// Default no-op.
     fn control_change(&mut self, _cc: u8, _value: u8) {}

@@ -10,6 +10,11 @@ pub struct PlacedMidiNote {
     pub start_beat: f32,
     pub length_beats: f32,
     pub velocity: u8,
+    /// The note-off's velocity, 0..=127.
+    pub release_velocity: u8,
+    /// The note's expressions, as plain `Copy` values so the audio thread
+    /// reads them without allocating.
+    pub expressions: crate::midi_clip::ExpressionValues,
 }
 
 /// One placed sample clip as the audio thread sees it. Triggers the
@@ -136,21 +141,35 @@ pub(super) fn block_offset(sample: i64, block_start: i64, frame_count: usize) ->
 #[allow(clippy::too_many_arguments)]
 pub(super) fn queue_onset(
     track: &TrackHandle,
-    note_offs: &mut Vec<(u8, u32)>,
-    note_ons: &mut Vec<(u8, u8, u32)>,
-    pitch: u8,
-    velocity: u8,
-    offset: u32,
+    note_offs: &mut Vec<(u8, u8, u32)>,
+    note_ons: &mut Vec<Onset>,
+    onset: Onset,
+    release_velocity: u8,
     end_sample: i64,
     segment: &Segment,
 ) {
+    let pitch = onset.pitch;
     let prior_due = track.scheduled_note_off_sample(pitch);
     if prior_due < i64::MAX {
-        note_offs.push((pitch, segment.offset_of(prior_due).min(offset)));
+        note_offs.push((
+            pitch,
+            track.scheduled_release_velocity(pitch),
+            segment.offset_of(prior_due).min(onset.offset),
+        ));
     }
     track.mark_note_on(pitch);
-    track.schedule_note_off(pitch, end_sample);
-    note_ons.push((pitch, velocity, offset));
+    track.schedule_note_off(pitch, end_sample, release_velocity);
+    note_ons.push(onset);
+}
+
+/// One note-on found by a block's scan, with the expressions that follow
+/// it. Plain `Copy` data, so queueing it never allocates.
+#[derive(Clone, Copy)]
+pub(super) struct Onset {
+    pub(super) pitch: u8,
+    pub(super) velocity: u8,
+    pub(super) offset: u32,
+    pub(super) expressions: crate::midi_clip::ExpressionValues,
 }
 
 /// One block's clip-note scheduling for one track, sample-accurate.
@@ -180,8 +199,8 @@ pub(super) fn queue_onset(
 pub(super) fn schedule_block(
     track: &TrackHandle,
     instrument: &mut dyn Instrument,
-    note_offs: &mut Vec<(u8, u32)>,
-    note_ons: &mut Vec<(u8, u8, u32)>,
+    note_offs: &mut Vec<(u8, u8, u32)>,
+    note_ons: &mut Vec<Onset>,
     base: i64,
     frames: usize,
     wrap_at: Option<u32>,
@@ -235,7 +254,13 @@ pub(super) fn schedule_block(
 fn end_scheduled_notes(track: &TrackHandle, instrument: &mut dyn Instrument, offset: u32) {
     for pitch in 0u8..128 {
         if track.scheduled_note_off_sample(pitch) < i64::MAX {
-            instrument.note_off_at(pitch, 0, 0, offset, false);
+            instrument.note_off_at(
+                pitch,
+                track.scheduled_release_velocity(pitch),
+                0,
+                offset,
+                false,
+            );
             track.mark_note_off(pitch);
             track.clear_scheduled_note_off(pitch);
         }
@@ -258,8 +283,8 @@ fn end_scheduled_notes(track: &TrackHandle, instrument: &mut dyn Instrument, off
 pub(super) fn schedule_segment(
     track: &TrackHandle,
     instrument: &mut dyn Instrument,
-    note_offs: &mut Vec<(u8, u32)>,
-    note_ons: &mut Vec<(u8, u8, u32)>,
+    note_offs: &mut Vec<(u8, u8, u32)>,
+    note_ons: &mut Vec<Onset>,
     seg_start: i64,
     seg_len: usize,
     offset_base: u32,
@@ -301,9 +326,13 @@ pub(super) fn schedule_segment(
                     track,
                     note_offs,
                     note_ons,
-                    note.note,
-                    note.velocity,
-                    offset,
+                    Onset {
+                        pitch: note.note,
+                        velocity: note.velocity,
+                        offset,
+                        expressions: note.expressions,
+                    },
+                    note.release_velocity,
                     end_sample,
                     &segment,
                 );
@@ -354,20 +383,29 @@ pub(super) fn schedule_segment(
                     track,
                     note_offs,
                     note_ons,
-                    SAMPLE_CLIP_TRIGGER_NOTE,
-                    127,
-                    offset,
+                    Onset {
+                        pitch: SAMPLE_CLIP_TRIGGER_NOTE,
+                        velocity: 127,
+                        offset,
+                        expressions: Default::default(),
+                    },
+                    0,
                     end_sample,
                     &segment,
                 );
             }
         }
     }
-    for &(pitch, offset) in note_offs.iter() {
-        instrument.note_off_at(pitch, 0, 0, offset, false);
+    for &(pitch, release, offset) in note_offs.iter() {
+        instrument.note_off_at(pitch, release, 0, offset, false);
     }
-    for &(pitch, velocity, offset) in note_ons.iter() {
-        instrument.note_on_at(pitch, velocity, 0, offset, false);
+    for on in note_ons.iter() {
+        instrument.note_on_at(on.pitch, on.velocity, 0, on.offset, false);
+        // Right behind the note-on, at its frame: the plugin applies them
+        // to the voice that note-on starts.
+        on.expressions.for_each(|kind, value| {
+            instrument.note_expression_at(on.pitch, 0, -1, kind, value, on.offset)
+        });
     }
 }
 
@@ -421,9 +459,10 @@ pub(super) fn sweep_note_offs(
     for pitch in 0u8..128 {
         let due_at = track.scheduled_note_off_sample(pitch);
         if due_at < i64::MAX && due_at < seg_end {
+            let release = track.scheduled_release_velocity(pitch);
             track.mark_note_off(pitch);
             track.clear_scheduled_note_off(pitch);
-            instrument.note_off_at(pitch, 0, 0, segment.offset_of(due_at), false);
+            instrument.note_off_at(pitch, release, 0, segment.offset_of(due_at), false);
         }
     }
 }

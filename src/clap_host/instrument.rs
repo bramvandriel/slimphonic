@@ -77,6 +77,15 @@ enum QueuedKind {
         on: bool,
     },
     Midi([u8; 3]),
+    /// A `CLAP_EVENT_NOTE_EXPRESSION` for the note on `key`; `value` is
+    /// already in CLAP's range for `expression_id`.
+    Expression {
+        key: u8,
+        channel: u8,
+        note_id: i32,
+        expression_id: i32,
+        value: f64,
+    },
 }
 
 /// Notes go to the first note input port: `port_index` is a port's position
@@ -182,6 +191,35 @@ impl crate::instrument::Instrument for ClapInstrument {
                 velocity,
                 channel: channel & 0x0F,
                 on: false,
+            },
+        );
+    }
+
+    fn note_expression_at(
+        &mut self,
+        note: u8,
+        channel: u8,
+        note_id: i32,
+        kind: crate::midi_clip::NoteExpressionKind,
+        value: f32,
+        offset_frames: u32,
+    ) {
+        use crate::midi_clip::NoteExpressionKind as K;
+        // CLAP's pan is 0..1 (0.5 centre); tuning is semitones, pressure 0..1.
+        let (expression_id, value) = match kind {
+            K::Pan => (CLAP_NOTE_EXPRESSION_PAN, (value as f64 + 1.0) / 2.0),
+            K::Tuning => (CLAP_NOTE_EXPRESSION_TUNING, value as f64),
+            K::Pressure => (CLAP_NOTE_EXPRESSION_PRESSURE, value as f64),
+        };
+        self.queue(
+            offset_frames,
+            false,
+            QueuedKind::Expression {
+                key: note,
+                channel: channel & 0x0F,
+                note_id,
+                expression_id,
+                value,
             },
         );
     }
@@ -405,6 +443,32 @@ impl crate::instrument::Instrument for ClapInstrument {
                             channel: channel as i16,
                             key: key as i16,
                             velocity: velocity as f64 / 127.0,
+                        });
+                    }
+                }
+                QueuedKind::Expression {
+                    key,
+                    channel,
+                    note_id,
+                    expression_id,
+                    value,
+                } => {
+                    // A MIDI-dialect port has no note expressions.
+                    if self.note_dialect != CLAP_NOTE_DIALECT_MIDI {
+                        self.pending_events.push(ClapEventNoteExpression {
+                            header: ClapEventHeader {
+                                size: std::mem::size_of::<ClapEventNoteExpression>() as u32,
+                                time,
+                                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                                event_type: CLAP_EVENT_NOTE_EXPRESSION,
+                                flags,
+                            },
+                            expression_id,
+                            note_id,
+                            port_index: NOTE_PORT_INDEX,
+                            channel: channel as i16,
+                            key: key as i16,
+                            value,
                         });
                     }
                 }
@@ -693,8 +757,8 @@ pub(super) unsafe fn instrument_from_core(
         last_process_status: AtomicI32::new(CLAP_PROCESS_CONTINUE),
         sleep: AudioSleep::default(),
         ports,
-        pending_events: EventList::with_capacity(params.len() * 3 + EVENT_HEADROOM),
-        pending: Vec::with_capacity(EVENT_HEADROOM),
+        pending_events: EventList::with_capacity(params.len() * 3 + INSTRUMENT_EVENT_HEADROOM),
+        pending: Vec::with_capacity(INSTRUMENT_EVENT_HEADROOM),
         in_flight: params.in_flight(),
         params,
         param_cells,

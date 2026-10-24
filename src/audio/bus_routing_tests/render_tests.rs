@@ -258,6 +258,8 @@ fn note(note: u8, start_beat: f32, length_beats: f32) -> PlacedMidiNote {
         start_beat,
         length_beats,
         velocity: 100,
+        release_velocity: 64,
+        expressions: Default::default(),
     }
 }
 

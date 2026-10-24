@@ -128,6 +128,8 @@ fn a_backend_block_neither_allocates_nor_frees_once_warmed_up() {
         start_beat: 0.0,
         length_beats: 0.5,
         velocity: 100,
+        release_velocity: 64,
+        expressions: Default::default(),
     }]);
     engine.set_song_end_beats(1.0);
     engine.set_playing(true);

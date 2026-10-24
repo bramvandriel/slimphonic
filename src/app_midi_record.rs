@@ -289,7 +289,7 @@ impl SlimphonicApp {
             .map(|n| MidiNote {
                 start_beat: n.start_beat + shift,
                 length_beats: n.length_beats.max(MIN_NOTE_BEATS),
-                ..*n
+                ..n.clone()
             })
             .collect();
         let name = crate::midi_take::take_name(
@@ -366,6 +366,8 @@ impl SlimphonicApp {
                 start_beat: take.start_bar_beat + n.start_beat,
                 length_beats: n.length_beats.max(MIN_NOTE_BEATS),
                 velocity: n.velocity,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Default::default(),
             })
             .collect()
     }

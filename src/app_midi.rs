@@ -263,6 +263,8 @@ fn ghost_clips_unless(
                     start_beat: n.start_beat,
                     length_beats: n.length_beats,
                     velocity: n.velocity,
+                    release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                    expressions: Vec::new(),
                 })
                 .collect(),
             transpose_beats: -our_anchor,
@@ -439,6 +441,8 @@ impl SlimphonicApp {
                 start_beat: n.start_beat,
                 length_beats: n.length_beats,
                 velocity: n.velocity,
+                release_velocity: n.release_velocity,
+                expressions: Vec::new(),
             })
             .collect();
         let id = self.push_library_midi_clip(desired, notes, Vec::new());
@@ -1110,6 +1114,8 @@ mod midi_instance_placement_tests {
                 start_beat: 100.0,
                 length_beats: 1.0,
                 velocity: 100,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
             });
         }
         app.create_midi_instance(idx, midi_id, 0.0);
@@ -1140,6 +1146,8 @@ mod midi_instance_placement_tests {
                 start_beat: 4.0,
                 length_beats: 1.0,
                 velocity: 100,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
             });
         }
         app.create_midi_instance(idx, midi_id, 0.0);
@@ -1271,6 +1279,8 @@ mod midi_default_naming_tests {
                 start_beat: 0.0,
                 length_beats: 1.0,
                 velocity: 100,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
             });
         }
 
@@ -1326,6 +1336,8 @@ mod midi_default_naming_tests {
                 start_beat: 4.0,
                 length_beats: 1.0,
                 velocity: 100,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
             });
         }
         app.create_midi_instance(idx, midi_id, 0.0);
@@ -1451,6 +1463,8 @@ mod ghost_note_tests {
                 start_beat,
                 length_beats: 0.5,
                 velocity: 100,
+                release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+                expressions: Vec::new(),
             });
         }
         clip
@@ -1580,6 +1594,8 @@ mod discarded_new_clip_undo_tests {
             start_beat: 0.0,
             length_beats: 1.0,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
     }
 
@@ -1794,6 +1810,8 @@ mod group_midi_tests {
             start_beat: 1.0,
             length_beats: 0.5,
             velocity: 100,
+            release_velocity: crate::midi_clip::DEFAULT_RELEASE_VELOCITY,
+            expressions: Vec::new(),
         });
         app.midi_library.push(clip);
         (app, group, a, b, 7)
