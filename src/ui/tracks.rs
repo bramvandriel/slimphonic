@@ -7366,6 +7366,42 @@ mod central_panel_smoke_tests {
     }
 
     #[test]
+    fn a_box_select_with_nothing_loaded_selects_and_delete_removes_the_clips() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            app.loaded_clip = None;
+            app.clip_selection.clear();
+            let ids: Vec<u64> = app.tracks.iter().map(|t| t.id).collect();
+            app.box_select_clips(&ids, 0.0, 16.0, false);
+            let n = app.clip_selection.len();
+            assert!(n >= 2, "the box caught clips");
+            assert!(app.loaded_clip.is_none());
+            assert_eq!(app.clip_selection_resolved().len(), n);
+            assert!(app.selected_clip_instance().is_some(), "focus is live");
+            let before = placement_count(&app);
+            frame(&mut app, &ctx, key(egui::Key::Delete));
+            assert_eq!(placement_count(&app), before - n);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn select_all_without_a_loaded_clip_is_deletable() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            app.loaded_clip = None;
+            app.select_all_clips();
+            assert!(app.loaded_clip.is_none());
+            assert!(app.selected_clip_instance().is_some());
+            frame(&mut app, &ctx, key(egui::Key::Delete));
+            assert_eq!(placement_count(&app), 0);
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
     fn dragging_a_clip_edge_is_one_undo_step_that_restores_the_length() {
         crate::settings::with_temp_config_home(|| {
             let (mut app, path) = populated_app();

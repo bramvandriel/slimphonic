@@ -487,12 +487,10 @@ impl SlimphonicApp {
         }
     }
 
-    /// The focus of the selected placements, while it still exists and a
-    /// clip is loaded into the cursor (clicking outside the Tracks pane
-    /// unloads it, and with it this selection).
+    /// The focus of the selected placements, while it still exists. The
+    /// selection is independent of the clip loaded on the cursor.
     pub(crate) fn selected_clip_instance(&self) -> Option<(usize, SelectedClipInstance)> {
         let sel = self.clip_selection.focus()?;
-        self.loaded_clip.as_ref()?;
         let idx = self.tracks.iter().position(|t| t.id == sel.track_id)?;
         self.placement_of(idx, sel.kind, sel.instance_id)?;
         Some((idx, sel))
@@ -520,15 +518,6 @@ impl SlimphonicApp {
             .map(|(_, sel, _)| sel)
             .collect();
         self.clip_selection.retain(|sel| live.contains(sel));
-    }
-
-    /// What the clip keys act on: the resolved selection, empty while no
-    /// clip is loaded into the cursor (see `selected_clip_instance`).
-    fn live_selected_clips(&self) -> Vec<(usize, SelectedClipInstance, Placement)> {
-        if self.loaded_clip.is_none() || self.clip_selection.is_empty() {
-            return Vec::new();
-        }
-        self.clip_selection_resolved()
     }
 
     /// A click on placement `sel` with the selection modifiers applied.
@@ -611,41 +600,10 @@ impl SlimphonicApp {
     }
 
     /// Ctrl+A: every placement of every kind on every track becomes the
-    /// clip selection; the track selection stays. The first member goes on
-    /// the cursor, since the clip keys act only on a selection with a clip
-    /// loaded (see `live_selected_clips`).
+    /// clip selection; the track selection stays.
     pub(crate) fn select_all_clips(&mut self) {
         let ids: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
         let all = self.clips_in_beats(&ids, f32::NEG_INFINITY, f32::INFINITY);
-        let library = all.first().and_then(|sel| {
-            let track = self.tracks.iter().find(|t| t.id == sel.track_id)?;
-            Some(match sel.kind {
-                ClipKind::Midi => ClipRef::Midi(
-                    track
-                        .midi_instances
-                        .iter()
-                        .find(|c| c.id == sel.instance_id)?
-                        .midi_id,
-                ),
-                ClipKind::Sample => ClipRef::Sample(
-                    track
-                        .sample_instances
-                        .iter()
-                        .find(|c| c.id == sel.instance_id)?
-                        .sample_id,
-                ),
-                ClipKind::Automation => ClipRef::Automation(
-                    track
-                        .automation_instances
-                        .iter()
-                        .find(|c| c.id == sel.instance_id)?
-                        .clip_id,
-                ),
-            })
-        });
-        if let Some(library) = library {
-            self.loaded_clip = Some(LoadedClip::new(library));
-        }
         self.clip_selection.replace(all);
     }
 
@@ -667,7 +625,7 @@ impl SlimphonicApp {
     /// placement (never its library clip), as one undo step. False if
     /// nothing is selected.
     pub(crate) fn delete_selected_clips(&mut self) -> bool {
-        let members = self.live_selected_clips();
+        let members = self.clip_selection_resolved();
         if members.is_empty() {
             return false;
         }
@@ -687,7 +645,7 @@ impl SlimphonicApp {
     /// its end"). The copies become the selection, as one undo step. False
     /// if nothing is selected.
     pub(crate) fn duplicate_selected_clip(&mut self) -> bool {
-        let members = self.live_selected_clips();
+        let members = self.clip_selection_resolved();
         if members.is_empty() {
             return false;
         }
@@ -737,7 +695,7 @@ impl SlimphonicApp {
     /// offsets from the block's earliest start and top-most row. Returns
     /// how many; an empty selection leaves the clipboard alone.
     pub(crate) fn copy_selected_clips(&mut self) -> usize {
-        let members = self.live_selected_clips();
+        let members = self.clip_selection_resolved();
         if members.is_empty() {
             return 0;
         }
@@ -836,7 +794,7 @@ impl SlimphonicApp {
         });
         self.duplicating_instance = None;
         let count = pasted.len();
-        // A live selection needs a clip on the cursor.
+        // The cursor carries the pasted clip so a click on empty lane stamps it.
         if let Some((library, _)) = pasted.first() {
             self.loaded_clip = Some(LoadedClip::new(*library));
         }
@@ -1036,7 +994,7 @@ impl SlimphonicApp {
     /// the selection, the others stay; one undo step. False when nothing
     /// was cut.
     pub(crate) fn split_selected_clips_at_playhead(&mut self) -> bool {
-        let members = self.live_selected_clips();
+        let members = self.clip_selection_resolved();
         if !members
             .iter()
             .any(|(idx, sel, _)| self.split_plan(*idx, *sel).is_some())
@@ -1072,7 +1030,7 @@ impl SlimphonicApp {
     pub(crate) fn quantize_selected_clips_start(&mut self) -> bool {
         let grid = self.snap_grid();
         let moves: Vec<(usize, SelectedClipInstance, f32)> = self
-            .live_selected_clips()
+            .clip_selection_resolved()
             .into_iter()
             .filter_map(|(idx, sel, placement)| {
                 let snapped = crate::span_edit::snap(placement.start_beat, grid, true).max(0.0);

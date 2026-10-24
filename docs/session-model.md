@@ -429,8 +429,9 @@ inventing a third way to shape new state.
   `selection::IdSelection<SelectedClipInstance>` (`SelectedClipInstance` =
   track id, kind, instance id): the ids in click order with an anchor, the
   last the focus. The validated getter keeps its old name,
-  `selected_clip_instance()`, and returns the focus (and loads it as
-  `loaded_clip`); `clip_selection_resolved()` yields every member that still
+  `selected_clip_instance()`, and returns the focus; the selection is independent of
+  `loaded_clip` (a click on a clip still loads it for stamping, but a box
+  select or Ctrl+A shows and acts on its clips with nothing loaded); `clip_selection_resolved()` yields every member that still
   exists, dropping stale ids. The click rules are the control scheme's
   (`click_mods`), the same four as `track_selection::Selection::click`
   (Plain selects one, Toggle adds or removes, Range replaces by the clips

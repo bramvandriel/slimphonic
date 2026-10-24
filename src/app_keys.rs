@@ -403,8 +403,8 @@ mod tests {
         assert_eq!(app.clip_selection.len(), 3);
         assert_eq!(app.selection, tracks_before, "the track selection stays");
         assert!(
-            app.loaded_clip.is_some(),
-            "the clip keys need a loaded clip"
+            app.loaded_clip.is_none(),
+            "the selection needs no loaded clip"
         );
         press(&mut app, &ctx, egui::Key::A, CTRL_SHIFT);
         assert!(app.clip_selection.is_empty());

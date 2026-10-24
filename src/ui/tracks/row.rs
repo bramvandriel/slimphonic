@@ -2008,15 +2008,12 @@ fn draw_lane_contents(
             ),
             None => std::borrow::Cow::Borrowed(&track.automation_instances),
         };
-    let selected_here: Vec<(ClipKind, u64)> = if row.loaded_clip.is_some() {
-        row.selected_instance
-            .iter()
-            .filter(|sel| sel.track_id == track.id)
-            .map(|sel| (sel.kind, sel.instance_id))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let selected_here: Vec<(ClipKind, u64)> = row
+        .selected_instance
+        .iter()
+        .filter(|sel| sel.track_id == track.id)
+        .map(|sel| (sel.kind, sel.instance_id))
+        .collect();
     draw_lane(
         ui.painter(),
         lane_rect,
@@ -2053,7 +2050,7 @@ fn draw_lane_contents(
     if let Some(sel) = row
         .selected_instance
         .focus()
-        .filter(|sel| sel.track_id == track.id && row.loaded_clip.is_some())
+        .filter(|sel| sel.track_id == track.id)
     {
         row.actions.selected_clip_rect =
             placement_screen_rect(row, track, sel.kind, sel.instance_id, lane_rect);
