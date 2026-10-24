@@ -1338,7 +1338,7 @@ library cannot touch `self`.** The generator editor is drawn while
 that same library. Section 16's rule applies to editor windows too: the
 panel returns deferred edits (`GeneratorEdit`, each carrying the whole
 new value so two changes in one frame compose) and
-`apply_generator_edits` applies them after the loop.
+`apply_generator_edits` applies them after the loop. The Schrittmacher's "Make MIDI clip" (right end of the action row, aligned to the rows pane width of the previous frame) is such an edit (`bake`); its note names go through `note_name_in_key` with the keyboard layout's key (`GeneratorPanelCtx.note_key`).
 
 **An integer knob keeps its raw float in egui memory or it never
 moves.** Length, Velocity and Offset knobs take whole numbers; feeding

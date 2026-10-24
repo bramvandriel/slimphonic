@@ -25,6 +25,9 @@ pub(crate) struct GeneratorPanelCtx {
     pub meter: crate::time_signature::TimeSignature,
     /// The colour the steps are drawn in: the placing track's.
     pub accent: egui::Color32,
+    /// The keyboard layout's root and scale, which spell every note name the way the
+    /// piano roll does (`midi_clip::note_name_in_key`).
+    pub note_key: Option<crate::midi_clip::NoteKey>,
 }
 
 impl GeneratorPanelCtx {
@@ -162,6 +165,7 @@ pub(crate) fn measured_window_size_in(ctx: egui::Context, kind: GeneratorKind) -
             preview_beat: None,
             meter: crate::time_signature::TimeSignature::COMMON,
             accent: ui.visuals().selection.bg_fill,
+            note_key: None,
         };
         draw_panel(ui, &clip, &panel_ctx).size
     });
@@ -186,6 +190,7 @@ mod tests {
             preview_beat: None,
             meter: crate::time_signature::TimeSignature::COMMON,
             accent: egui::Color32::WHITE,
+            note_key: None,
         };
         let egui_ctx = egui::Context::default();
         let _ = egui_ctx.run(Default::default(), |c| {
@@ -202,6 +207,7 @@ mod tests {
             preview_beat: Some(1.0),
             meter: crate::time_signature::TimeSignature::COMMON,
             accent: egui::Color32::WHITE,
+            note_key: None,
         };
         assert_eq!(ctx.marker_beat(), Some(1.0));
         let song_only = GeneratorPanelCtx {

@@ -48,16 +48,29 @@ pub(super) fn draw_panel(
         let metrics = Metrics::new(ui);
         out.history_step = top_bars(ui, clip, &mut editor, ctx, &mut out.status);
         let markers = playing_steps(&editor.working, ctx.marker_beat(), clip.loop_end, ctx.meter);
-        titled_pane(ui, "Rows", 0.0, None, |ui| {
+        let (rows, ()) = titled_pane(ui, "Rows", 0.0, None, |ui| {
             for (i, marker) in markers.into_iter().enumerate() {
                 draw_row(ui, &mut editor, i, &metrics, ctx, marker);
             }
         });
+        let id = rows_width_id(clip.id);
+        let before = ui.memory(|m| m.data.get_temp::<f32>(id));
+        if before != Some(rows.width()) {
+            ui.memory_mut(|m| m.data.insert_temp(id, rows.width()));
+            ui.ctx().request_repaint();
+        }
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), "rows".to_string(), rows);
     });
     // The scope's own rect: a `CentralPanel`'s `ui.min_rect()` is its whole space.
     out.size = drawn.response.rect.size();
     out.edits = editor.edits;
     out
+}
+
+/// Where the last frame's width of the rows pane is kept, for the action row above it.
+fn rows_width_id(clip_id: u64) -> egui::Id {
+    egui::Id::new(("schrittmacher_rows_width", clip_id))
 }
 
 /// The generator being edited this frame and the edits made to it so far.
@@ -86,8 +99,20 @@ impl Editor {
                 generator: Generator::Schrittmacher(self.working.clone()),
                 gesture,
                 bar_before: None,
+                bake: false,
             });
         }
+    }
+
+    /// "Make MIDI clip": the window bakes the clip after this frame.
+    fn bake(&mut self) {
+        self.edits.push(GeneratorEdit {
+            clip_id: self.clip_id,
+            generator: Generator::Schrittmacher(self.working.clone()),
+            gesture: GestureEdge::Instant,
+            bar_before: None,
+            bake: true,
+        });
     }
 
     fn change_row(
@@ -126,7 +151,10 @@ impl Metrics {
         let rates: Vec<&str> = Rate::ALL.iter().map(|r| r.label()).collect();
         Metrics {
             // The two boxes of the note selector: a pitch class and an octave digit.
-            note: widest(&["C#", "D#", "G#", "A#"]).ceil()
+            note: widest(&[
+                "C#", "D#", "G#", "A#", "Bb", "Eb", "Ab", "Db", "Gb", "B#", "E#",
+            ])
+            .ceil()
                 + width("8").ceil()
                 + 2.0 * padding.min(8.0)
                 + 10.0,
@@ -254,8 +282,9 @@ fn top_bars(
     test_geometry::note(ui.ctx(), "bar2".to_string(), bar.response.rect);
     let _ = bar;
 
+    let left = ui.cursor().min.x;
     let bar = ui.horizontal(|ui| {
-        let width = pill_width_for(ui, &["Clear all", "Invert all", "Randomize all"]);
+        let width = pill_width_for(ui, &["Clear all", "Invert all", "Randomize all", "Make MIDI clip"]);
         let button = |ui: &mut egui::Ui, text: &str, hover: &str| {
             ui.add_sized([width, TOGGLE_SIZE.y], egui::Button::new(text))
                 .on_hover_text(hover)
@@ -270,6 +299,29 @@ fn top_bars(
         if button(ui, "Randomize all", "A new random pattern in every row") {
             let mut rng = next_rng(ui.ctx(), ed.clip_id);
             ed.change(GestureEdge::Instant, |w| w.randomize_all(&mut rng));
+        }
+        // Right-aligned to the rows' right edge, which the previous frame measured (the
+        // scroll area gives a row no width of its own; lesson 1).
+        let row_width = ui
+            .memory(|m| m.data.get_temp::<f32>(rows_width_id(ed.clip_id)))
+            .unwrap_or(0.0);
+        let left_over = row_width - (ui.cursor().min.x - left);
+        let bake_width = width + ui.spacing().item_spacing.x;
+        if left_over > bake_width {
+            ui.add_space(left_over - width - ui.spacing().item_spacing.x);
+        }
+        #[cfg(test)]
+        test_geometry::note(
+            ui.ctx(),
+            "bake".to_string(),
+            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, TOGGLE_SIZE.y)),
+        );
+        if button(
+            ui,
+            "Make MIDI clip",
+            "Keep the notes as an ordinary MIDI clip and drop the Schrittmacher; the notes stay editable in the piano roll",
+        ) {
+            ed.bake();
         }
     });
     #[cfg(test)]
@@ -361,6 +413,7 @@ fn draw_row(
             row.note,
             NOTE_RANGE,
             note_size,
+            ctx.note_key,
         );
         if let Some((note, edge)) = picked {
             ed.change_row(i, edge, |r| r.note = note);

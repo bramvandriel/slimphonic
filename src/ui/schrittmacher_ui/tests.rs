@@ -43,6 +43,7 @@ impl Window {
                 preview_beat: None,
                 meter: TimeSignature::COMMON,
                 accent: egui::Color32::from_rgb(200, 120, 40),
+                note_key: None,
             },
             last: WindowOutput::default(),
             shown: String::new(),
@@ -331,6 +332,7 @@ fn clicking_a_step_in_gate_mode_still_edits_the_row() {
         generator: g,
         gesture: GestureEdge::Instant,
         bar_before: None,
+        bake: false,
     }]);
     w.plain(Vec::new());
     let bank = w.rect("bank2");
@@ -405,6 +407,7 @@ fn a_preset_load_is_one_edit_one_undo_step() {
                 generator,
                 gesture: GestureEdge::Instant,
                 bar_before: None,
+                bake: false,
             })
             .collect(),
     );
@@ -530,6 +533,7 @@ fn the_panel_fits_its_measured_size_and_never_balloons() {
                             preview_beat: None,
                             meter: TimeSignature::COMMON,
                             accent: ui.visuals().selection.bg_fill,
+                            note_key: None,
                         },
                     )
                     .size;
@@ -570,6 +574,7 @@ fn the_rows_set_the_width_and_the_preset_bar_has_room_for_a_name() {
                         preview_beat: None,
                         meter: TimeSignature::COMMON,
                         accent: egui::Color32::WHITE,
+                        note_key: None,
                     },
                 )
                 .size;
@@ -674,6 +679,7 @@ fn the_marker_follows_a_playing_song_through_the_first_placement_in_both_phases(
         generator: Generator::Schrittmacher(s.clone()),
         gesture: GestureEdge::Instant,
         bar_before: None,
+        bake: false,
     }]);
     let content = song_beat(&w.app, 9.5).unwrap();
     assert_eq!(content, 1.5, "9.5 mod 4");
@@ -962,4 +968,78 @@ fn undo_and_redo_of_a_schrittmacher_load_and_init_restore_the_preset_bar() {
     w.ctrl_y();
     assert_eq!(w.generator(), loaded);
     assert_eq!(crate::ui::preset_ui::bar_snapshot(&w.ctx), after_load);
+}
+
+#[test]
+fn make_midi_clip_bakes_the_rendered_notes_in_one_undo_step_and_undo_restores_the_generator() {
+    let mut w = Window::new();
+    let notes_before = w.clip().notes.clone();
+    let loop_before = (w.clip().loop_start, w.clip().loop_end);
+    assert!(!notes_before.is_empty());
+    let depth = w.app.app_undo_stack.len();
+
+    w.plain(Vec::new());
+    let bake = w.rect("bake").center();
+    w.plain(vec![egui::Event::PointerMoved(bake)]);
+    w.plain(vec![button(true, bake)]);
+    w.plain(vec![button(false, bake)]);
+
+    let clip = w.clip();
+    assert!(clip.generator.is_none());
+    assert_eq!(clip.notes, notes_before);
+    assert_eq!((clip.loop_start, clip.loop_end), loop_before);
+    assert_eq!(w.app.app_undo_stack.len(), depth + 1, "one app undo step");
+
+    w.app.undo();
+    assert!(
+        w.clip().generator.is_some(),
+        "undo brings the generator back"
+    );
+    assert_eq!(w.clip().notes, notes_before);
+}
+
+#[test]
+fn the_make_midi_clip_button_sits_at_the_far_right_of_the_action_row() {
+    let mut w = Window::new();
+    w.plain(Vec::new());
+    let bake = w.rect("bake");
+    let randomize_text = w
+        .text_at
+        .iter()
+        .find(|(t, _)| t == "Randomize all")
+        .unwrap()
+        .1;
+    assert!(
+        bake.left() > randomize_text.x + 40.0,
+        "{bake:?} vs {randomize_text:?}"
+    );
+    let rows = w.rect("rows");
+    assert!(
+        rows.right() - bake.right() >= 0.0 && rows.right() - bake.right() < 30.0,
+        "{bake:?} vs {rows:?}"
+    );
+}
+
+#[test]
+fn note_names_are_spelt_by_the_key() {
+    use crate::computer_keyboard::KeyboardScale;
+    let mut w = Window::new();
+    let key = (1, KeyboardScale::HarmonicMinor);
+    w.panel.note_key = Some(key);
+    w.plain(Vec::new());
+    let c_row = w
+        .generator()
+        .rows
+        .iter()
+        .find(|r| r.note % 12 == 0)
+        .map(|r| r.note);
+    let note = c_row.expect("the init has a C row");
+    let name = crate::midi_clip::note_name_in_key(note, Some(key));
+    let pitch = crate::midi_clip::pitch_class_name_in_key(note, Some(key));
+    assert_ne!(pitch, "C", "the key respells the C row");
+    assert!(
+        w.shown.contains(&pitch),
+        "{pitch} ({name}) not in {}",
+        w.shown
+    );
 }

@@ -34,6 +34,7 @@ fn edit(clip_id: u64, generator: Generator, gesture: GestureEdge) -> GeneratorEd
         generator,
         gesture,
         bar_before: None,
+        bake: false,
     }
 }
 

@@ -128,6 +128,9 @@ pub(crate) struct GeneratorEdit {
     /// The preset bar's state a preset load or Init replaced, if this edit is one:
     /// the history entry keeps it so undo brings the shown name back too.
     pub bar_before: Option<crate::ui::preset_ui::BarSnapshot>,
+    /// "Make MIDI clip": keep the rendered notes, drop the generator
+    /// (`SlimphonicApp::bake_generator`); `generator` is then unused.
+    pub bake: bool,
 }
 
 /// One entry of a generator editor's own undo: the generator before an edit and, for a
@@ -270,6 +273,7 @@ mod tests {
             generator: GeneratorKind::Schrittmacher.init(),
             gesture: GestureEdge::Begin,
             bar_before: None,
+            bake: false,
         };
         assert_eq!(e.clone().gesture, GestureEdge::Begin);
     }

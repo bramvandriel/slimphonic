@@ -175,7 +175,7 @@ pub(crate) fn control_note_selector(
     let range =
         ctrl.min().round().clamp(0.0, 127.0) as u8..=ctrl.max().round().clamp(0.0, 127.0) as u8;
     let note = ctrl.value.get().round().clamp(0.0, 127.0) as u8;
-    let (new, edge) = super::note_selector_edit(ui, id, note, range, size)?;
+    let (new, edge) = super::note_selector_edit(ui, id, note, range, size, None)?;
     parameters::apply_user_edit(ctrl, f32::from(new));
     Some(edge)
 }

@@ -681,6 +681,10 @@ impl SlimphonicApp {
             else {
                 continue;
             };
+            if edit.bake {
+                self.bake_generator(edit.clip_id);
+                continue;
+            }
             if edit.gesture == GestureEdge::Continue {
                 self.within_last_undo_step(|app| {
                     app.midi_library[index].generator = Some(edit.generator);
@@ -700,6 +704,24 @@ impl SlimphonicApp {
             clip.generator = Some(edit.generator);
             clip.rerender_generator(meter);
         }
+    }
+
+    /// "Make MIDI clip": the clip keeps its rendered notes and loop as plain content and
+    /// loses the generator and its history, in one app undo step. Its open editor then
+    /// draws the piano roll. The name stays as it is.
+    pub(crate) fn bake_generator(&mut self, clip_id: u64) {
+        let Some(index) = self
+            .midi_library
+            .iter()
+            .position(|c| c.id == clip_id && c.generator.is_some())
+        else {
+            return;
+        };
+        self.as_one_undo_step(|app| {
+            let clip = &mut app.midi_library[index];
+            clip.generator = None;
+            clip.generator_history = crate::edit_history::EditHistory::new();
+        });
     }
 
     /// Applies one frame of a generator editor window: its edits, then the generator its

@@ -7,7 +7,7 @@
 use std::ops::RangeInclusive;
 
 use super::*;
-use crate::midi_clip::NOTE_NAMES;
+use crate::midi_clip::{note_name_in_key, pitch_class_name_in_key, NoteKey, NOTE_NAMES};
 use crate::midi_generator::GestureEdge;
 
 /// The knob's drag pace: this share of the range per pixel.
@@ -28,10 +28,11 @@ impl Part {
         }
     }
 
-    fn text(self, note: u8) -> String {
+    /// The box's text, spelt by `key` exactly as the piano roll spells the note.
+    fn text(self, note: u8, key: Option<NoteKey>) -> String {
         match self {
-            Part::PitchClass => NOTE_NAMES[note as usize % 12].to_string(),
-            Part::Octave => octave_of(note).to_string(),
+            Part::PitchClass => pitch_class_name_in_key(note, key),
+            Part::Octave => octave_text(note, key),
         }
     }
 
@@ -55,15 +56,31 @@ fn octave_of(note: u8) -> i32 {
     i32::from(note) / 12 - 1
 }
 
+/// The octave `note_name_in_key` prints ("3" for B#3, which sounds as C4).
+fn octave_text(note: u8, key: Option<NoteKey>) -> String {
+    let name = note_name_in_key(note, key);
+    let at = name
+        .find(|c: char| c.is_ascii_digit() || c == '-')
+        .unwrap_or(name.len());
+    name[at..].to_string()
+}
+
 /// The note `text` makes in `part`'s box of `note`, if it is valid, within `range` and a
 /// change.
-fn typed(text: &str, part: Part, note: u8, range: &RangeInclusive<u8>) -> Option<u8> {
+fn typed(
+    text: &str,
+    part: Part,
+    note: u8,
+    range: &RangeInclusive<u8>,
+    key: Option<NoteKey>,
+) -> Option<u8> {
     let text = text.trim();
     let candidate = match part {
         Part::PitchClass => {
-            let pc = NOTE_NAMES
-                .iter()
-                .position(|name| name.eq_ignore_ascii_case(text))?;
+            let pc = (0..12u8).position(|pc| {
+                pitch_class_name_in_key(60 + pc, key).eq_ignore_ascii_case(text)
+                    || NOTE_NAMES[pc as usize].eq_ignore_ascii_case(text)
+            })?;
             (octave_of(note) + 1) * 12 + pc as i32
         }
         Part::Octave => {
@@ -72,8 +89,9 @@ fn typed(text: &str, part: Part, note: u8, range: &RangeInclusive<u8>) -> Option
             {
                 return None;
             }
-            let octave: i32 = text.parse().ok()?;
-            (octave + 1) * 12 + i32::from(note) % 12
+            // The octave as printed, so a B#3 types as 3 although it sounds in octave 4.
+            let wanted = text.trim_start_matches('+');
+            i32::from((0..=127u8).find(|&n| n % 12 == note % 12 && octave_text(n, key) == wanted)?)
         }
     };
     let candidate = u8::try_from(candidate).ok()?;
@@ -100,8 +118,9 @@ pub(crate) fn note_selector(
     note: u8,
     range: RangeInclusive<u8>,
     size: egui::Vec2,
+    key: Option<NoteKey>,
 ) -> Option<u8> {
-    note_selector_edit(ui, id, note, range, size).map(|(note, _)| note)
+    note_selector_edit(ui, id, note, range, size, key).map(|(note, _)| note)
 }
 
 /// [`note_selector`] with how the change was reached: a drag is one `Begin` then
@@ -112,6 +131,7 @@ pub(crate) fn note_selector_edit(
     note: u8,
     range: RangeInclusive<u8>,
     size: egui::Vec2,
+    key: Option<NoteKey>,
 ) -> Option<(u8, GestureEdge)> {
     let note = note.clamp(*range.start(), *range.end());
     let pitch_width = (size.x * 0.58).round();
@@ -124,10 +144,10 @@ pub(crate) fn note_selector_edit(
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.horizontal(|ui| {
             for (part, size) in [Part::PitchClass, Part::Octave].into_iter().zip(sizes) {
-                let event = part_box(ui, id.with(part.salt()), part, note, &range, size);
+                let event = part_box(ui, id.with(part.salt()), part, note, &range, size, key);
                 result = result.or(match event {
                     Some(BoxEvent::Typed(text)) => {
-                        typed(&text, part, note, &range).map(|n| (n, GestureEdge::Instant))
+                        typed(&text, part, note, &range, key).map(|n| (n, GestureEdge::Instant))
                     }
                     Some(BoxEvent::Steps(steps, edge)) => {
                         let moved = stepped(note, part, steps, &range);
@@ -149,8 +169,9 @@ fn part_box(
     note: u8,
     range: &RangeInclusive<u8>,
     size: egui::Vec2,
+    key: Option<NoteKey>,
 ) -> Option<BoxEvent> {
-    let shown = part.text(note);
+    let shown = part.text(note, key);
     let editing_id = id.with("editing");
     let fresh_id = id.with("fresh");
     let buffer_id = id.with("buffer");
@@ -271,22 +292,30 @@ mod tests {
     #[test]
     fn typed_pitch_classes_are_case_insensitive_and_keep_the_octave() {
         // D#3 is 51; typing "a" makes A3.
-        assert_eq!(typed("a", Part::PitchClass, 51, &RANGE), Some(57));
-        assert_eq!(typed(" c# ", Part::PitchClass, 51, &RANGE), Some(49));
-        assert_eq!(typed("H", Part::PitchClass, 51, &RANGE), None);
-        assert_eq!(typed("", Part::PitchClass, 51, &RANGE), None);
-        assert_eq!(typed("D#", Part::PitchClass, 51, &RANGE), None, "no change");
+        assert_eq!(typed("a", Part::PitchClass, 51, &RANGE, None), Some(57));
+        assert_eq!(typed(" c# ", Part::PitchClass, 51, &RANGE, None), Some(49));
+        assert_eq!(typed("H", Part::PitchClass, 51, &RANGE, None), None);
+        assert_eq!(typed("", Part::PitchClass, 51, &RANGE, None), None);
+        assert_eq!(
+            typed("D#", Part::PitchClass, 51, &RANGE, None),
+            None,
+            "no change"
+        );
     }
 
     #[test]
     fn typed_octaves_keep_the_pitch_class_and_stay_in_range() {
-        assert_eq!(typed("4", Part::Octave, 51, &RANGE), Some(63));
-        assert_eq!(typed("0", Part::Octave, 51, &RANGE), Some(15));
-        assert_eq!(typed("8", Part::Octave, 51, &RANGE), Some(111));
-        assert_eq!(typed("9", Part::Octave, 51, &RANGE), None, "above B8");
-        assert_eq!(typed("-1", Part::Octave, 51, &RANGE), None, "below C0");
-        assert_eq!(typed("x", Part::Octave, 51, &RANGE), None);
-        assert_eq!(typed("123", Part::Octave, 51, &RANGE), None);
+        assert_eq!(typed("4", Part::Octave, 51, &RANGE, None), Some(63));
+        assert_eq!(typed("0", Part::Octave, 51, &RANGE, None), Some(15));
+        assert_eq!(typed("8", Part::Octave, 51, &RANGE, None), Some(111));
+        assert_eq!(typed("9", Part::Octave, 51, &RANGE, None), None, "above B8");
+        assert_eq!(
+            typed("-1", Part::Octave, 51, &RANGE, None),
+            None,
+            "below C0"
+        );
+        assert_eq!(typed("x", Part::Octave, 51, &RANGE, None), None);
+        assert_eq!(typed("123", Part::Octave, 51, &RANGE, None), None);
     }
 
     #[test]
@@ -343,7 +372,7 @@ mod tests {
                     ui.add_space(ORIGIN.y - ui.cursor().top());
                     ui.horizontal(|ui| {
                         ui.add_space(ORIGIN.x - ui.cursor().left());
-                        out = note_selector_edit(ui, egui::Id::new("sel"), note, RANGE, SIZE);
+                        out = note_selector_edit(ui, egui::Id::new("sel"), note, RANGE, SIZE, None);
                     });
                 });
             });

@@ -2231,6 +2231,7 @@ impl SlimphonicApp {
         };
         // A generator editor's context, worked out here because the loop below holds the
         // library: the colour of the track placing it and where the song is in its content.
+        let note_key = Some((self.keyboard.root, self.keyboard.scale));
         let generator_ctxs: std::collections::HashMap<u64, generator_ui::GeneratorPanelCtx> = self
             .midi_library
             .iter()
@@ -2254,6 +2255,7 @@ impl SlimphonicApp {
                         preview_beat,
                         meter,
                         accent,
+                        note_key,
                     },
                 )
             })
@@ -2506,6 +2508,13 @@ impl SlimphonicApp {
             self.finalize_midi_clip_rename(id, &name);
         }
         for (clip_id, output) in generator_outputs {
+            // The same viewport now draws the piano roll, at its size.
+            if output.edits.iter().any(|e| e.bake) {
+                ctx.send_viewport_cmd_to(
+                    piano_roll_viewport_id(clip_id),
+                    egui::ViewportCommand::InnerSize(egui::vec2(700.0, 560.0)),
+                );
+            }
             self.apply_generator_window_output(clip_id, output);
         }
         for (midi_id, target, beat) in place_new_midi_clip_automation {

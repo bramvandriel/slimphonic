@@ -11,7 +11,7 @@ the generator primitive (`Generator`, `GeneratorKind`, `Phase`,
 parameters and the bar length) and its first kind: 8 rows of 16 steps,
 time in ticks at 24 per beat, the cycle the lcm of the rows' lengths
 capped at 16 bars, Pulse and Gate modes, per-row offset, the solo/mute
-law and the row operations (nudge, invert, randomize). The editor is
+law and the row operations (nudge, invert, randomize). "Make MIDI clip" (`GeneratorEdit.bake`, `SlimphonicApp::bake_generator`) keeps the rendered notes and loop, drops the generator and its history in one undo step, and the open window turns into the piano roll. The editor is
 `ui/generator_ui.rs` (dispatch by kind, `GeneratorPanelCtx`, the
 window's measured size, the history-driven undo) over
 `ui/schrittmacher_ui.rs` (the panel: three bars and eight rows; the

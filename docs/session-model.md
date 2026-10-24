@@ -144,7 +144,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `GeneratorEdit`s, each `Instant`, `Begin` or `Continue`: the
   first two open an undo step, `Continue` folds into it), `set_
   generator` (an undo/redo result, no new history entry) and
-  `rerender_generators` (after a time-signature change or a load).
+  `bake_generator` ("Make MIDI clip": notes kept, generator dropped, one undo step) and `rerender_generators` (after a time-signature change or a load).
 - `app_samples.rs` — the same library/instance lifecycle for Sample-
   track clips (`SampleLibraryClip`/`SampleClipInstance`), plus the
   Sampler/Recorder loading paths that create or reload one.
