@@ -115,6 +115,22 @@ impl HeldNotes {
         self.keys.iter().any(|&k| k != 0)
     }
 
+    pub(crate) fn is_held(&self, channel: u8, key: u8) -> bool {
+        self.keys[(channel & 0x0F) as usize] & (1u128 << (key & 0x7F)) != 0
+    }
+
+    /// Calls `f(channel, key)` for every held note and forgets them all.
+    pub(crate) fn drain(&mut self, mut f: impl FnMut(u8, u8)) {
+        for (channel, keys) in self.keys.iter_mut().enumerate() {
+            for key in 0..128u8 {
+                if *keys & (1u128 << key) != 0 {
+                    f(channel as u8, key);
+                }
+            }
+            *keys = 0;
+        }
+    }
+
     /// Follows one raw MIDI message: note-on (velocity 0 is an off),
     /// note-off, and all-notes-off (CC 120, 123).
     pub(crate) fn follow_midi(&mut self, data: [u8; 3]) {

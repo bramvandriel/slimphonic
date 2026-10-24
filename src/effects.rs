@@ -196,6 +196,12 @@ pub trait Effect: Send {
         _playhead_samples: u64,
     ) {
     }
+    /// Called before `process` in a block where the slot takes notes from
+    /// another track (`EffectSlot::midi`), with what falls due in it,
+    /// offsets relative to the block's start, in time order, aligned with
+    /// the audio (`note_input`). Default: ignored. A plugin with a note
+    /// port converts them and sends them with the block.
+    fn set_notes(&mut self, _notes: &[crate::note_log::TapEvent]) {}
     /// Downcast to the concrete type for format-specific calls.
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
     /// Audio thread, in a block where `process` isn't called (a bypassed
@@ -722,6 +728,17 @@ pub struct EffectSlot {
     /// The track whose notes this slot receives (a plugin with a note
     /// port); it must also route to the slot's owner.
     pub midi: SlotSource,
+    /// Bumped whenever the MIDI pick is set; the audio thread notices a
+    /// change of source (or a re-pick of the same one) by it.
+    pub midi_epoch: std::sync::atomic::AtomicU32,
+    /// The slot's notes in flight (the delay queue and the held notes),
+    /// made with the first MIDI pick. Audio thread `try_lock`s it; the GUI
+    /// only creates it.
+    pub note_input: Mutex<Option<Box<crate::note_input::NoteInput>>>,
+    /// The audio thread's last word on whether `note_input` still has
+    /// notes to end, so a slot without a pick and without notes in flight
+    /// is not even looked at.
+    pub note_input_busy: AtomicBool,
     /// Whether the plugin implements `clap.gui` x11 embedding, cached after
     /// the first check, so a transient `try_lock` miss can't read as "no
     /// GUI" and hide a native window for a frame (Vital flickers).
@@ -858,6 +875,9 @@ impl EffectSlot {
             cpu_load: AtomicF32::new(0.0),
             sidechain: SlotSource::new(),
             midi: SlotSource::new(),
+            midi_epoch: AtomicU32::new(0),
+            note_input: Mutex::new(None),
+            note_input_busy: AtomicBool::new(false),
             gui_supported_cache: Default::default(),
             readouts,
             has_sidechain_port: AtomicBool::new(has_sidechain_port),
@@ -883,6 +903,41 @@ impl EffectSlot {
     /// Whether the plugin has a sidechain input now.
     pub fn has_sidechain_port(&self) -> bool {
         self.has_sidechain_port.load(Ordering::Relaxed)
+    }
+
+    /// Audio thread, with the processor locked: hands the plugin the notes
+    /// that fall due in this block (`Effect::set_notes`).
+    fn feed_notes(
+        &self,
+        processor: &mut dyn Effect,
+        block: &crate::note_input::NoteBlock,
+        taps: &mut NoteTaps,
+    ) {
+        let Ok(mut guard) = self.note_input.try_lock_ignore_poison() else {
+            return;
+        };
+        let Some(input) = guard.as_mut() else {
+            return;
+        };
+        let due = input.block(block, &mut *taps.lookup, taps.dropped);
+        processor.set_notes(due);
+        self.note_input_busy.store(input.busy(), Ordering::Relaxed);
+    }
+
+    /// Audio thread, for a block the plugin is not called in (the slot
+    /// passes dry): what is queued is dropped, and the notes the plugin
+    /// holds end with the next call.
+    fn suspend_notes(&self) {
+        if self.midi.get().is_none() && !self.note_input_busy.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(mut guard) = self.note_input.try_lock_ignore_poison() else {
+            return;
+        };
+        if let Some(input) = guard.as_mut() {
+            input.flush();
+            self.note_input_busy.store(input.busy(), Ordering::Relaxed);
+        }
     }
 
     /// Whether the plugin has a note input now.
@@ -1138,6 +1193,13 @@ impl EffectSlot {
     /// Sets (or clears) the track whose notes this slot receives.
     pub fn set_midi_source(&self, id: Option<u64>) {
         self.midi.set(id);
+        self.midi_epoch.fetch_add(1, Ordering::Relaxed);
+        if id.is_some() {
+            let mut input = self.note_input.lock_ignore_poison();
+            if input.is_none() {
+                *input = Some(Box::new(crate::note_input::NoteInput::new()));
+            }
+        }
     }
 
     /// Sets (or clears) the track feeding this slot's sidechain, and
@@ -1650,6 +1712,25 @@ pub struct InputLateness {
     pub frames_since_wrap: u64,
 }
 
+/// What a chain needs to give its slots the notes of another track
+/// (`EffectChain::process_with_notes`).
+pub struct NoteTaps<'a> {
+    /// Fills the scratch with the block's notes of the track with that id
+    /// and says so; `false` when the track is gone, muted, not routed to
+    /// the chain's owner or its log was busy.
+    pub lookup: &'a mut dyn FnMut(u64, &mut Vec<crate::note_log::TapEvent>) -> bool,
+    /// `DropoutCounters::midi_events_dropped`.
+    pub dropped: &'a AtomicU64,
+    /// Changes on a Stop or a panic (`reset_generation + panic_generation`).
+    pub epoch: u64,
+    /// A seek was applied at the start of this block.
+    pub seeked: bool,
+}
+
+/// Counts drops nobody reads (a chain processed without notes).
+#[cfg(test)]
+static UNCOUNTED_DROPS: AtomicU64 = AtomicU64::new(0);
+
 impl InputLateness {
     /// An input that is on time (tests).
     #[cfg(test)]
@@ -1837,6 +1918,38 @@ impl EffectChain {
         }
     }
 
+    /// `process_with_notes` for a chain whose slots take no notes (tests).
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn process(
+        &self,
+        buffer: &mut [f32],
+        channels: usize,
+        sample_rate: u32,
+        transport: &crate::instrument::TransportInfo,
+        playhead_samples: u64,
+        lateness: InputLateness,
+        sidechain_scratch: &mut Vec<f32>,
+        sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> Option<u32>,
+    ) -> u32 {
+        self.process_with_notes(
+            buffer,
+            channels,
+            sample_rate,
+            transport,
+            playhead_samples,
+            lateness,
+            sidechain_scratch,
+            sidechain_lookup,
+            &mut NoteTaps {
+                lookup: &mut |_, _| false,
+                dropped: &UNCOUNTED_DROPS,
+                epoch: 0,
+                seeked: false,
+            },
+        )
+    }
+
     /// `sidechain_lookup(source_track_id, scratch)` fills `scratch` with
     /// that track's latest block and returns how late that block is
     /// against the song (`None` if it could not fill it); `scratch` is
@@ -1855,8 +1968,12 @@ impl EffectChain {
     /// one slot, passed the signal through dry), for the caller to add to
     /// `DropoutCounters::lost_effect_lock`; the chain itself holds no
     /// shared counter.
+    ///
+    /// A slot with a MIDI source gets that track's notes (`NoteTaps`),
+    /// delayed by its own `slot_late` like the transport and the sidechain
+    /// (`note_input`).
     #[allow(clippy::too_many_arguments)]
-    pub fn process(
+    pub fn process_with_notes(
         &self,
         buffer: &mut [f32],
         channels: usize,
@@ -1866,6 +1983,7 @@ impl EffectChain {
         lateness: InputLateness,
         sidechain_scratch: &mut Vec<f32>,
         sidechain_lookup: &mut dyn FnMut(u64, &mut Vec<f32>) -> Option<u32>,
+        taps: &mut NoteTaps,
     ) -> u32 {
         let mut missed = 0;
         if let Ok(slots) = self.slots.try_lock_audio() {
@@ -1879,6 +1997,9 @@ impl EffectChain {
             for slot in slots.iter() {
                 if slot.passes_dry() {
                     slot.deliver_pending_params();
+                    // The plugin is not called, so its notes end with the
+                    // next call.
+                    slot.suspend_notes();
                     continue;
                 }
                 let slot_late = late;
@@ -1895,6 +2016,20 @@ impl EffectChain {
                         let delayed =
                             transport.delayed(slot_late, sample_rate, lateness.frames_since_wrap);
                         processor.set_transport(&delayed, delayed.playhead_samples);
+                    }
+                    if slot.midi.get().is_some() || slot.note_input_busy.load(Ordering::Relaxed) {
+                        let block = crate::note_input::NoteBlock {
+                            source: slot.midi.get(),
+                            pick_epoch: slot.midi_epoch.load(Ordering::Relaxed),
+                            slot_late,
+                            frame_clock: transport.frame_clock,
+                            frames: buffer.len() / channels.max(1),
+                            playing: transport.playing,
+                            epoch: taps.epoch,
+                            seeked: taps.seeked,
+                            bypassed: slot.is_bypassed(),
+                        };
+                        slot.feed_notes(&mut **processor, &block, taps);
                     }
                     let source_late = slot
                         .sidechain_source()

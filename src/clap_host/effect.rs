@@ -1,6 +1,10 @@
 //! `ClapEffect`, the audio half of a hosted CLAP effect, and `instantiate`.
 
+use super::note_events::push_tap_events;
 use super::*;
+use crate::note_input::{NOTE_BLOCK_CAPACITY, RELEASE_ROOM};
+use crate::note_log::TapEvent;
+use crate::plugin_sleep::HeldNotes;
 
 /// The audio half of a hosted CLAP effect: non-interleaved per-port
 /// buffers, params delivered as `CLAP_EVENT_PARAM_VALUE` events. Every
@@ -27,6 +31,12 @@ pub struct ClapEffect {
     /// note input at all; a restart brings the new answers.
     note_dialect: u32,
     has_note_port: bool,
+    /// The notes `set_notes` was handed for the coming block; sent with it
+    /// and cleared. Allocated once.
+    notes: Vec<TapEvent>,
+    /// The notes sent and not yet ended: a plugin holding one does not
+    /// sleep on a quiet input (`AudioSleep::after_block`).
+    held: HeldNotes,
     /// Transport state set by `Effect::set_transport` each block and
     /// forwarded as the CLAP transport event (the Recorder arms itself
     /// on play).
@@ -64,6 +74,13 @@ impl Effect for ClapEffect {
         playhead_samples: u64,
     ) {
         self.transport = Some((*transport, playhead_samples));
+    }
+
+    fn set_notes(&mut self, notes: &[TapEvent]) {
+        // Never grows: the slot hands over at most `NOTE_BLOCK_CAPACITY`.
+        let room = self.notes.capacity() - self.notes.len();
+        self.notes
+            .extend_from_slice(&notes[..notes.len().min(room)]);
     }
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
@@ -108,6 +125,7 @@ impl Effect for ClapEffect {
         if self.may_call_plugin() {
             self.sleep.reset(&self.core);
         }
+        self.held.clear();
     }
 
     fn process(&mut self, buffer: &mut [f32], channels: usize, sample_rate: u32) {
@@ -128,10 +146,13 @@ impl Effect for ClapEffect {
         }
         if !self.may_call_plugin() {
             self.sleep.clear(&self.readouts);
+            self.notes.clear();
+            self.held.clear();
             return;
         }
         let frame_count = (buffer.len() / channels).min(self.max_block);
         if frame_count == 0 {
+            self.notes.clear();
             return;
         }
         let samples = frame_count * channels;
@@ -151,11 +172,25 @@ impl Effect for ClapEffect {
             &self.params,
             &mut self.in_flight,
         );
+        // Notes from another track go out with the params, before the
+        // sleep decision: a note wakes a sleeping plugin like a param does.
+        let had_notes = !self.notes.is_empty();
+        if self.has_note_port {
+            push_tap_events(
+                &mut self.pending_events,
+                &self.notes,
+                self.note_dialect,
+                frame_count as u32 - 1,
+                &mut self.held,
+            );
+        }
+        self.notes.clear();
         if self.core.is_asleep() {
             // Asleep, it wakes for input above the quiet line, a param
-            // change (the events just queued), a flush the plugin asked
-            // for, its own `request_process` or a transport change; else
-            // it outputs silence, as it would for its quiet input.
+            // change or a note (the events just queued), a flush the
+            // plugin asked for, its own `request_process` or a transport
+            // change; else it outputs silence, as it would for its quiet
+            // input.
             let woken = wake_requested
                 || self.readouts.keep_awake()
                 || !self.pending_events.is_empty()
@@ -280,9 +315,9 @@ impl Effect for ClapEffect {
             status,
             frame_count,
             sample_rate,
-            false,
+            self.held.any(),
             None,
-            || effect_input_quiet(&buffer[..samples], sidechain),
+            || !had_notes && effect_input_quiet(&buffer[..samples], sidechain),
             || {
                 ports
                     .main_out()
@@ -519,7 +554,17 @@ pub(super) unsafe fn effect_from_core(
         main_thread: Some(Box::new(ClapMainThread::new(core.clone(), params.clone()))),
         core,
         ports,
-        pending_events: EventList::with_capacity(params.len() * 3 + EVENT_HEADROOM),
+        pending_events: EventList::with_capacity(
+            params.len() * 3
+                + EVENT_HEADROOM
+                + if has_note_port {
+                    NOTE_BLOCK_CAPACITY
+                } else {
+                    0
+                },
+        ),
+        notes: Vec::with_capacity(NOTE_BLOCK_CAPACITY + RELEASE_ROOM),
+        held: HeldNotes::default(),
         in_flight: params.in_flight(),
         params,
         steady_time: 0,

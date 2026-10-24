@@ -473,7 +473,6 @@ impl TrackHandle {
     /// Copies this block's log into `scratch` (cleared first; no
     /// allocation once `scratch` has `NOTE_OUT_CAPACITY`). `false` when the
     /// log was busy: the receiver gets no notes this block.
-    #[cfg_attr(not(test), allow(dead_code))] // the receiving slot's read
     pub(super) fn copy_note_log(&self, scratch: &mut Vec<crate::note_log::TapEvent>) -> bool {
         let Ok(log) = self.note_out.try_lock_ignore_poison() else {
             return false;

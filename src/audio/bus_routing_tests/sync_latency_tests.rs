@@ -65,7 +65,11 @@ impl Effect for SidechainCopyEffect {
     }
 }
 
-fn slot_of(effect: Box<dyn Effect>, latency: u32, controls: Vec<EffectControl>) -> Arc<EffectSlot> {
+pub(super) fn slot_of(
+    effect: Box<dyn Effect>,
+    latency: u32,
+    controls: Vec<EffectControl>,
+) -> Arc<EffectSlot> {
     let slot = EffectSlot::new(
         "Test".to_string(),
         crate::plugin_source::PluginSource::Ladspa {
@@ -80,7 +84,7 @@ fn slot_of(effect: Box<dyn Effect>, latency: u32, controls: Vec<EffectControl>) 
     slot
 }
 
-fn latency_slot(latency: u32) -> Arc<EffectSlot> {
+pub(super) fn latency_slot(latency: u32) -> Arc<EffectSlot> {
     slot_of(
         Box::new(LatencyEffect {
             history: std::iter::repeat_n(0.0, 2 * latency as usize).collect(),
@@ -101,7 +105,7 @@ fn beat_click_slot() -> Arc<EffectSlot> {
 }
 
 /// A track with no instrument, its chain `slots`, out at unity.
-fn chain_track(id: u64, slots: Vec<Arc<EffectSlot>>) -> Arc<TrackHandle> {
+pub(super) fn chain_track(id: u64, slots: Vec<Arc<EffectSlot>>) -> Arc<TrackHandle> {
     let track = TrackHandle::new(id);
     track.set_output_gain(100.0);
     track.set_pan(50.0);

@@ -1,6 +1,7 @@
 //! `ClapInstrument`, the audio half of a hosted CLAP instrument, and
 //! `instantiate_instrument`.
 
+use super::note_events::*;
 use super::*;
 
 /// The audio half of a hosted CLAP instrument: no audio input, one
@@ -87,10 +88,6 @@ enum QueuedKind {
         value: f64,
     },
 }
-
-/// Notes go to the first note input port: `port_index` is a port's position
-/// in the `clap.note-ports` enumeration, not its id.
-const NOTE_PORT_INDEX: i16 = 0;
 
 impl ClapInstrument {
     #[cfg(test)]
@@ -204,13 +201,7 @@ impl crate::instrument::Instrument for ClapInstrument {
         value: f32,
         offset_frames: u32,
     ) {
-        use crate::midi_clip::NoteExpressionKind as K;
-        // CLAP's pan is 0..1 (0.5 centre); tuning is semitones, pressure 0..1.
-        let (expression_id, value) = match kind {
-            K::Pan => (CLAP_NOTE_EXPRESSION_PAN, (value as f64 + 1.0) / 2.0),
-            K::Tuning => (CLAP_NOTE_EXPRESSION_TUNING, value as f64),
-            K::Pressure => (CLAP_NOTE_EXPRESSION_PRESSURE, value as f64),
-        };
+        let (expression_id, value) = expression_to_clap(kind, value);
         self.queue(
             offset_frames,
             false,
@@ -412,39 +403,16 @@ impl crate::instrument::Instrument for ClapInstrument {
                     } else {
                         self.held.note_off(channel, key);
                     }
-                    if self.note_dialect == CLAP_NOTE_DIALECT_MIDI {
-                        let status = (if on { 0x90 } else { 0x80 }) | channel;
-                        self.pending_events.push(ClapEventMidi {
-                            header: ClapEventHeader {
-                                size: std::mem::size_of::<ClapEventMidi>() as u32,
-                                time,
-                                space_id: CLAP_CORE_EVENT_SPACE_ID,
-                                event_type: CLAP_EVENT_MIDI,
-                                flags,
-                            },
-                            port_index: NOTE_PORT_INDEX as u16,
-                            data: [status, key, velocity],
-                        });
-                    } else {
-                        self.pending_events.push(ClapEventNote {
-                            header: ClapEventHeader {
-                                size: std::mem::size_of::<ClapEventNote>() as u32,
-                                time,
-                                space_id: CLAP_CORE_EVENT_SPACE_ID,
-                                event_type: if on {
-                                    CLAP_EVENT_NOTE_ON
-                                } else {
-                                    CLAP_EVENT_NOTE_OFF
-                                },
-                                flags,
-                            },
-                            note_id: -1,
-                            port_index: NOTE_PORT_INDEX,
-                            channel: channel as i16,
-                            key: key as i16,
-                            velocity: velocity as f64 / 127.0,
-                        });
-                    }
+                    push_note(
+                        &mut self.pending_events,
+                        self.note_dialect,
+                        key,
+                        velocity,
+                        channel,
+                        on,
+                        time,
+                        flags,
+                    );
                 }
                 QueuedKind::Expression {
                     key,
@@ -453,38 +421,21 @@ impl crate::instrument::Instrument for ClapInstrument {
                     expression_id,
                     value,
                 } => {
-                    // A MIDI-dialect port has no note expressions.
-                    if self.note_dialect != CLAP_NOTE_DIALECT_MIDI {
-                        self.pending_events.push(ClapEventNoteExpression {
-                            header: ClapEventHeader {
-                                size: std::mem::size_of::<ClapEventNoteExpression>() as u32,
-                                time,
-                                space_id: CLAP_CORE_EVENT_SPACE_ID,
-                                event_type: CLAP_EVENT_NOTE_EXPRESSION,
-                                flags,
-                            },
-                            expression_id,
-                            note_id,
-                            port_index: NOTE_PORT_INDEX,
-                            channel: channel as i16,
-                            key: key as i16,
-                            value,
-                        });
-                    }
+                    push_expression(
+                        &mut self.pending_events,
+                        self.note_dialect,
+                        key,
+                        channel,
+                        note_id,
+                        expression_id,
+                        value,
+                        time,
+                        flags,
+                    );
                 }
                 QueuedKind::Midi(data) => {
                     self.held.follow_midi(data);
-                    self.pending_events.push(ClapEventMidi {
-                        header: ClapEventHeader {
-                            size: std::mem::size_of::<ClapEventMidi>() as u32,
-                            time,
-                            space_id: CLAP_CORE_EVENT_SPACE_ID,
-                            event_type: CLAP_EVENT_MIDI,
-                            flags,
-                        },
-                        port_index: 0,
-                        data,
-                    });
+                    push_midi(&mut self.pending_events, data, time, flags);
                 }
             }
         }

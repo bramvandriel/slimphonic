@@ -2512,6 +2512,17 @@ fn copy_sidechain_tap(
     Some(effective_latency.get(index).copied().unwrap_or(0))
 }
 
+/// Copies the source track's block of notes into the caller-owned
+/// scratch for a slot that takes them (no allocation once sized). `false`
+/// when the track is muted or unlistened (it wrote nothing, and a note it
+/// began must end) or its log was busy.
+fn copy_note_log(source: &TrackHandle, scratch: &mut Vec<crate::note_log::TapEvent>) -> bool {
+    if source.muted.load(Ordering::Relaxed) || source.note_listeners() == 0 {
+        return false;
+    }
+    source.copy_note_log(scratch)
+}
+
 /// Renders every track in `plan_routing`'s order: instrument, live
 /// input, routed-in audio, inserts, fader/pan, compensation, meters, then
 /// into master and the tracks it feeds.
@@ -2812,7 +2823,17 @@ fn render_tracks(
             .instrument_latency()
             .saturating_add(incoming_max_latency[i])
             .saturating_add(sidechain_wait[i]);
-        let missed = track.effects.process(
+        // The notes a slot takes from another track: only from a track
+        // that routes to this one (the rope is the route), is not muted
+        // and is listened to.
+        let routed_here = &out_edges[..];
+        let mut note_lookup = |source_id: u64, scratch: &mut Vec<crate::note_log::TapEvent>| {
+            let Some(src) = tracks.iter().position(|t| t.id() == source_id) else {
+                return false;
+            };
+            routed_here[src].contains(&i) && copy_note_log(&tracks[src], scratch)
+        };
+        let missed = track.effects.process_with_notes(
             track_scratch,
             out_channels,
             sample_rate,
@@ -2824,6 +2845,12 @@ fn render_tracks(
             },
             sidechain_scratch,
             &mut sidechain_lookup,
+            &mut crate::effects::NoteTaps {
+                lookup: &mut note_lookup,
+                dropped: &dropouts.midi_events_dropped,
+                epoch: reset_generation.wrapping_add(panic_generation),
+                seeked,
+            },
         );
         DropoutCounters::add(&dropouts.lost_effect_lock, missed);
 
@@ -2996,7 +3023,14 @@ fn render_master(
     // later than that is not waited for (nothing downstream needs the
     // alignment more than the mix does); the chain counts it.
     let effective_latency = &routing_scratch.effective_latency;
-    let missed = master_effects.process(
+    let to_master = &routing_scratch.direct_to_master;
+    let mut note_lookup = |source_id: u64, scratch: &mut Vec<crate::note_log::TapEvent>| {
+        let Some(src) = tracks.iter().position(|t| t.id() == source_id) else {
+            return false;
+        };
+        to_master.get(src).copied().unwrap_or(false) && copy_note_log(&tracks[src], scratch)
+    };
+    let missed = master_effects.process_with_notes(
         output,
         out_channels,
         sample_rate,
@@ -3008,6 +3042,12 @@ fn render_master(
         },
         sidechain_scratch,
         &mut |source_id, scratch| copy_sidechain_tap(tracks, effective_latency, source_id, scratch),
+        &mut crate::effects::NoteTaps {
+            lookup: &mut note_lookup,
+            dropped: &dropouts.midi_events_dropped,
+            epoch: clock.reset_generation.wrapping_add(clock.panic_generation),
+            seeked: clock.seeked,
+        },
     );
     DropoutCounters::add(&dropouts.lost_effect_lock, missed);
 

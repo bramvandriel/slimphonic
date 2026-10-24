@@ -3277,6 +3277,7 @@ fn a_reroute_and_a_track_removal_reach_the_audio_thread_together() {
 mod engine_backend_tests;
 mod loop_range_tests;
 mod midi_capture_tests;
+mod note_alignment_tests;
 mod note_expression_tests;
 mod note_log_tests;
 mod render_tests;

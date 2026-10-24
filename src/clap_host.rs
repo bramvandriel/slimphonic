@@ -33,6 +33,7 @@ mod instrument;
 mod library;
 mod main_thread;
 mod mini_curve;
+mod note_events;
 #[cfg(test)]
 pub(crate) use main_thread::ALL_RESCANS_LOGGED;
 mod params;
@@ -62,6 +63,8 @@ use sleep::AudioSleep;
 mod concurrency_tests;
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod effect_notes_tests;
 #[cfg(test)]
 mod ext_id_tests;
 #[cfg(test)]
