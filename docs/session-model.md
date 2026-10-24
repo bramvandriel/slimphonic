@@ -689,7 +689,7 @@ moved hardware knob), in every scheme. The dialog is
 `ui/controls_ui.rs`, the Controls button beside Audio in the Top menu.
 Fixed in every scheme: the keys (`app_keys.rs`, `FIXED_KEYS`, never a
 bare letter since the computer keyboard plays notes: Ctrl+N/O/S/Shift+S,
-Space, Home/End, Ctrl+Shift+R/F9 record, Ctrl+Shift+M metronome, Ctrl+A and
+Space, Home/End, Ctrl+Shift+R/F9 record, Ctrl+Shift+M metronome, Ctrl+A (every clip) and
 Ctrl+Shift+A, Esc drops the clip selection, F2/Ctrl+R, Ctrl+D, Ctrl+C/X/V
 (clip clipboard), Left/Right (nudge the selected clips), Ctrl+E split
 at the playhead, Alt+Q/Ctrl+U quantize the selected clips' starts, Delete, Ctrl++/=/-

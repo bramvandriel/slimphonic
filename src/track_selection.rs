@@ -93,19 +93,6 @@ pub(crate) enum ClickMods {
 }
 
 impl Selection {
-    /// Every track of `order` (top to bottom): the first is the anchor,
-    /// the last the focus; `None` for no tracks.
-    pub(crate) fn all(order: &[u64]) -> Self {
-        match (order.first(), order.last()) {
-            (Some(&first), Some(&last)) => Selection::Tracks(TrackSelection {
-                ids: order.to_vec(),
-                anchor: first,
-                focus: last,
-            }),
-            _ => Selection::None,
-        }
-    }
-
     /// Just `id`.
     pub(crate) fn single(id: u64) -> Self {
         Selection::Tracks(TrackSelection {

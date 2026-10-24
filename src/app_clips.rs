@@ -610,6 +610,45 @@ impl SlimphonicApp {
         out
     }
 
+    /// Ctrl+A: every placement of every kind on every track becomes the
+    /// clip selection; the track selection stays. The first member goes on
+    /// the cursor, since the clip keys act only on a selection with a clip
+    /// loaded (see `live_selected_clips`).
+    pub(crate) fn select_all_clips(&mut self) {
+        let ids: Vec<u64> = self.tracks.iter().map(|t| t.id).collect();
+        let all = self.clips_in_beats(&ids, f32::NEG_INFINITY, f32::INFINITY);
+        let library = all.first().and_then(|sel| {
+            let track = self.tracks.iter().find(|t| t.id == sel.track_id)?;
+            Some(match sel.kind {
+                ClipKind::Midi => ClipRef::Midi(
+                    track
+                        .midi_instances
+                        .iter()
+                        .find(|c| c.id == sel.instance_id)?
+                        .midi_id,
+                ),
+                ClipKind::Sample => ClipRef::Sample(
+                    track
+                        .sample_instances
+                        .iter()
+                        .find(|c| c.id == sel.instance_id)?
+                        .sample_id,
+                ),
+                ClipKind::Automation => ClipRef::Automation(
+                    track
+                        .automation_instances
+                        .iter()
+                        .find(|c| c.id == sel.instance_id)?
+                        .clip_id,
+                ),
+            })
+        });
+        if let Some(library) = library {
+            self.loaded_clip = Some(LoadedClip::new(library));
+        }
+        self.clip_selection.replace(all);
+    }
+
     /// A finished box on the Tracks lanes: the placements on `track_ids`
     /// intersecting the beats `lo..hi` are added to the selection (`adds`)
     /// or become it; an empty box clears it. Never touches the track

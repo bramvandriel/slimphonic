@@ -35,7 +35,7 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
     (
         "Selection",
         &[
-            ("Ctrl + A", "Select every track"),
+            ("Ctrl + A", "Select every clip"),
             ("Ctrl + Shift + A", "Deselect everything"),
             ("Esc", "Drop the clip selection"),
             ("{select}", "Toggle one track into or out of the selection"),
@@ -162,7 +162,7 @@ impl SlimphonicApp {
             if shift {
                 self.deselect_everything();
             } else {
-                self.select_every_track();
+                self.select_all_clips();
             }
         }
         if plain && pressed(egui::Key::Escape) && self.dragging.is_none() {
@@ -237,13 +237,6 @@ impl SlimphonicApp {
             &mut self.show_shortcuts_help,
             FIXED_KEYS,
         );
-    }
-
-    /// Every track selected, the first the anchor and the last the focus.
-    pub(crate) fn select_every_track(&mut self) {
-        self.clip_selection.clear();
-        let order = self.track_order();
-        self.selection = crate::Selection::all(&order);
     }
 
     /// No track and no clip selected.
@@ -395,17 +388,26 @@ mod tests {
     };
 
     #[test]
-    fn ctrl_a_selects_every_track_and_ctrl_shift_a_deselects() {
+    fn ctrl_a_selects_every_clip_and_ctrl_shift_a_deselects() {
         let (mut app, ctx) = app();
-        let a = app.add_track(InstrumentKind::Bus);
-        let b = app.add_track(InstrumentKind::Bus);
-        let c = app.add_track(InstrumentKind::Bus);
+        let a = app.add_track(InstrumentKind::TriadicSynth);
+        let b = app.add_track(InstrumentKind::TriadicSynth);
+        let lib = app.create_midi_clip(Some(a));
+        app.create_midi_instance(a, lib, 0.0);
+        app.create_midi_instance(a, lib, 8.0);
+        let lib_b = app.create_midi_clip(Some(b));
+        app.create_midi_instance(b, lib_b, 4.0);
         app.select_track(b);
+        let tracks_before = app.selection.clone();
         press(&mut app, &ctx, egui::Key::A, CTRL);
-        let ids: Vec<u64> = [a, b, c].iter().map(|&i| app.tracks[i].id).collect();
-        assert_eq!(app.selection.track_ids(), ids.as_slice());
-        assert_eq!(app.focus_track_idx(), Some(c), "the last is the focus");
+        assert_eq!(app.clip_selection.len(), 3);
+        assert_eq!(app.selection, tracks_before, "the track selection stays");
+        assert!(
+            app.loaded_clip.is_some(),
+            "the clip keys need a loaded clip"
+        );
         press(&mut app, &ctx, egui::Key::A, CTRL_SHIFT);
+        assert!(app.clip_selection.is_empty());
         assert_eq!(app.selection, crate::Selection::None);
     }
 

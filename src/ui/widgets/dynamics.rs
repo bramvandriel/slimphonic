@@ -886,8 +886,6 @@ pub(crate) const SCROLL_SCOPE_BUCKETS: usize = 384;
 pub(crate) const SCROLL_SCOPE_GAIN_RANGE_DB: f32 = 15.0;
 /// How far past the newest trace entry a bucket still takes its gain.
 const SCROLL_SCOPE_HOLD_FRAMES: u64 = 4096;
-/// The gain line's colour: light grey, clearly brighter than the peaks' fills.
-const SCROLL_SCOPE_GAIN_LINE: egui::Color32 = egui::Color32::from_gray(210);
 
 /// The GUI-side history behind [`dynamics_scroll_scope`]: per-bucket
 /// min/max of the tap's pre and post audio, filled each frame from
@@ -1041,7 +1039,7 @@ pub(crate) fn scope_line(
 /// The scrolling scope strip `height` high across the available width:
 /// the audio `tap` heard as a faint fill, what it produced in the accent,
 /// and `gain_trace` (the plugin's own applied gain, +-15 dB, 0 dB in the
-/// middle) as a light grey step line. `state` is the caller's history, kept between
+/// middle) as a step line in the panel's accent. `state` is the caller's history, kept between
 /// frames (`with_scroll_scope_state`).
 pub(crate) fn dynamics_scroll_scope(
     ui: &mut egui::Ui,
@@ -1068,11 +1066,12 @@ pub(crate) fn draw_scroll_scope(
         return;
     };
     let visuals = ui.visuals();
+    let accent = visuals.selection.bg_fill;
     let weak = visuals.weak_text_color();
     let faint = name_color::lighten_toward_white(visuals.panel_fill, 0.2);
     // The output in the plain grey every other plugin waveform uses (the
-    // dynamics scope's, the Sampler's), not the accent; the bright gain
-    // line stays the one highlight.
+    // dynamics scope's, the Sampler's), not the accent; the gain line, in
+    // the panel's accent, is the one highlight.
     let output = visuals.widgets.noninteractive.fg_stroke.color;
     waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.pre), faint);
     waveform_peaks_ui(ui, rect, &ScrollScopeState::padded(&state.post), output);
@@ -1097,11 +1096,11 @@ pub(crate) fn draw_scroll_scope(
             egui::pos2(rect.left() + x * rect.width(), y)
         })
         .collect();
-    // After the peaks, so the accent fill never hides it; a fixed light grey
-    // because the theme's strong text colour is too dim against the fill.
+    // After the peaks, so the waveforms never hide it. The accent is the
+    // knob arcs' colour inside the panel's `plugin_visuals` scope.
     ui.painter().add(egui::Shape::line(
         points,
-        egui::Stroke::new(1.5_f32, SCROLL_SCOPE_GAIN_LINE),
+        egui::Stroke::new(1.5_f32, accent),
     ));
 }
 
