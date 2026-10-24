@@ -1547,8 +1547,10 @@ Added the same evening: a `manual-link` entry
   free-running state stops while asleep; the "May be put to sleep" switch is the
   escape hatch; effects unchanged). `bench_idle_sleep` on Six Sines, balanced power
   profile: 98 us idle block before, 9-11 us after (the rest is the per-block scan of
-  every parameter's pending state, which a sleeping plugin still pays; a dirty flag
-  on the mirror would remove it); forbidden-sleep stays 82-100 us. Also served:
+  every parameter's pending state, which a sleeping plugin still pays) and 0.37 us
+  once the mirror got a dirty flag (writers raise it through a hook in `AtomicF32`,
+  a 128-block full scan is the net; mix_callback unchanged); forbidden-sleep stays
+  82-100 us. Also served:
   `clap.scratch-memory/1` (one 64-byte aligned buffer per instance, concurrency hint
   above 1 refused) and per-instance counters of `request_flush`, `request_callback`,
   `request_restart`, `params.rescan` and `request_process`, shown as rates in the

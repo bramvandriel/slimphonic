@@ -10,7 +10,7 @@
 //! it is compared against the host's controller mirror instead.
 
 use crate::atomic_value::AtomicF32;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Each param's host value (the atomics the `EffectControl`s hold, written
@@ -38,7 +38,18 @@ pub(crate) struct ParamMirror {
     /// Per param, `EffectControl::gesture_seq`: odd while a gesture is
     /// open, +1 on every open and close.
     gestures: Vec<Arc<AtomicU32>>,
+    /// Raised by every host-side write to a value (the hook inside
+    /// `AtomicF32`, attached in `with_gestures`) and by every gesture edge;
+    /// `queue_pending` walks the params only after taking it. Shared with
+    /// every clone and with the controls' atomics.
+    dirty: Arc<AtomicBool>,
 }
+
+/// How many blocks may pass without a walk even when nothing raised the
+/// flag. A net under a writer that forgot the flag (it then delays
+/// delivery by this long instead of losing it), not a licence to forget:
+/// every writer goes through the atomic's hook.
+const FULL_SCAN_INTERVAL_BLOCKS: u32 = 128;
 
 /// One thing a block sends the plugin for a param, in the order it must
 /// arrive: a gesture's begin, then the value, then the gesture's end.
@@ -60,6 +71,8 @@ pub(crate) struct InFlight {
     /// Per param, the `gesture_seq` the plugin has been told up to
     /// (committed blocks only).
     told: Vec<u32>,
+    /// Blocks since the last walk, for `FULL_SCAN_INTERVAL_BLOCKS`.
+    blocks_since_walk: u32,
 }
 
 impl ParamMirror {
@@ -78,10 +91,22 @@ impl ParamMirror {
     ) -> Self {
         debug_assert_eq!(values.len(), gestures.len());
         let delivered = values.iter().map(|v| AtomicF32::new(v.get())).collect();
+        // Atomics already tied to a mirror (a restart rebuilds one over the
+        // same controls) keep that flag, so both see every write.
+        let dirty = values
+            .iter()
+            .find_map(|v| v.dirty_flag())
+            .unwrap_or_else(|| Arc::new(AtomicBool::new(true)));
+        for v in &values {
+            v.attach_dirty(&dirty);
+        }
+        // The first block after a load scans.
+        dirty.store(true, Ordering::Release);
         Self {
             values,
             delivered,
             gestures,
+            dirty,
         }
     }
 
@@ -101,7 +126,14 @@ impl ParamMirror {
                 .iter()
                 .map(|g| g.load(Ordering::Acquire))
                 .collect(),
+            blocks_since_walk: 0,
         }
+    }
+
+    /// Raises the dirty flag: something the plugin should hear about
+    /// changed (a gesture edge; value writes raise it themselves).
+    pub(crate) fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Release);
     }
 
     /// Param `index`'s host value.
@@ -128,6 +160,10 @@ impl ParamMirror {
     /// across blocks yields only the first block's begin, and one that was
     /// closed and reopened in between none. Returns whether anything was
     /// sent. Never allocates.
+    ///
+    /// Walks only when a writer raised the dirty flag (or the one-second
+    /// net `FULL_SCAN_INTERVAL_BLOCKS` is due); a block with nothing written
+    /// costs one swap.
     pub(crate) fn queue_pending(
         &self,
         in_flight: &mut InFlight,
@@ -135,6 +171,14 @@ impl ParamMirror {
     ) -> bool {
         in_flight.values.clear();
         in_flight.gestures.clear();
+        // Taken before the reads below: a write landing during the walk
+        // raises it again for the next block.
+        let dirty = self.dirty.swap(false, Ordering::Acquire);
+        in_flight.blocks_since_walk = in_flight.blocks_since_walk.saturating_add(1);
+        if !dirty && in_flight.blocks_since_walk < FULL_SCAN_INTERVAL_BLOCKS {
+            return false;
+        }
+        in_flight.blocks_since_walk = 0;
         let mut any = false;
         for (i, value) in self.values.iter().enumerate() {
             let seq = self.gestures[i].load(Ordering::Acquire);
@@ -185,6 +229,10 @@ impl ParamMirror {
     /// end, if the gesture has closed since) rather than the plugin seeing
     /// an end for a gesture it never saw begin. Audio half only.
     pub(crate) fn discard(&self, in_flight: &mut InFlight) {
+        // The flag was taken for this block; the values stay pending.
+        if !in_flight.values.is_empty() || !in_flight.gestures.is_empty() {
+            self.mark_dirty();
+        }
         in_flight.values.clear();
         in_flight.gestures.clear();
     }
@@ -205,7 +253,7 @@ impl ParamMirror {
     /// own after a state load: otherwise the next block sends the host's
     /// pre-load value straight back and undoes the load.
     pub(crate) fn resync(&self, index: usize, value: f32) {
-        self.values[index].set(value);
+        self.values[index].set_unmarked(value);
         self.delivered[index].set(value);
     }
 }
@@ -277,7 +325,7 @@ fn adopt_value(
     if (current - sent).abs() > epsilon || (live - sent).abs() <= epsilon {
         return None;
     }
-    let exchange = || control.value.compare_exchange(current, live).ok();
+    let exchange = || control.value.compare_exchange_unmarked(current, live).ok();
     if latch {
         control.latched_for(exchange)?;
     } else {
@@ -372,6 +420,166 @@ mod tests {
         assert!(m.is_pending(0));
     }
 
+    fn count_events(m: &ParamMirror, in_flight: &mut InFlight) -> usize {
+        let mut n = 0;
+        m.queue_pending(in_flight, |_| n += 1);
+        n
+    }
+
+    #[test]
+    fn a_block_with_nothing_written_skips_the_walk() {
+        let m = mirror(&[0.2, 0.7]);
+        let mut in_flight = m.in_flight();
+        assert!(
+            !m.queue_pending(&mut in_flight, |_| {}),
+            "first block scans"
+        );
+        // A pending value the flag does not know about stays unseen...
+        m.value(1).set_unmarked(0.1);
+        assert_eq!(count_events(&m, &mut in_flight), 0, "walk skipped");
+        // ...until the safety net walks.
+        let mut blocks = 1;
+        while count_events(&m, &mut in_flight) == 0 {
+            blocks += 1;
+            assert!(
+                blocks <= FULL_SCAN_INTERVAL_BLOCKS as usize,
+                "net never walked"
+            );
+        }
+        assert!(blocks >= (FULL_SCAN_INTERVAL_BLOCKS / 2) as usize);
+    }
+
+    #[test]
+    fn a_knob_style_write_is_sent_by_the_next_block() {
+        let m = mirror(&[0.2, 0.7]);
+        let mut in_flight = m.in_flight();
+        assert_eq!(sent(&m, &mut in_flight), vec![]);
+        m.value(0).set(0.5);
+        assert_eq!(sent(&m, &mut in_flight), vec![(0, 0.5)]);
+        m.commit(&mut in_flight);
+        assert_eq!(sent(&m, &mut in_flight), vec![], "delivered once");
+    }
+
+    #[test]
+    fn a_resync_and_an_adoption_send_nothing() {
+        let m = mirror(&[0.2, 0.7]);
+        let mut in_flight = m.in_flight();
+        assert_eq!(sent(&m, &mut in_flight), vec![]);
+        m.resync(0, 0.9);
+        assert_eq!(count_events(&m, &mut in_flight), 0);
+        m.set_delivered(1, 0.3);
+        assert_eq!(count_events(&m, &mut in_flight), 0);
+        assert!(!m.queue_pending(&mut in_flight, |_| {}));
+    }
+
+    /// A control and a mirror over its atomic, past the first (always
+    /// scanning) block.
+    fn wired() -> (crate::effects::EffectControl, ParamMirror, InFlight) {
+        let control = crate::effects::EffectControl::new(
+            "p".into(),
+            Arc::new(AtomicF32::new(0.0)),
+            0.0,
+            100.0,
+            0.0,
+        );
+        let m = ParamMirror::with_gestures(
+            vec![control.value.clone()],
+            vec![control.gesture_seq.clone()],
+        );
+        let mut in_flight = m.in_flight();
+        assert!(!m.queue_pending(&mut in_flight, |_| {}));
+        (control, m, in_flight)
+    }
+
+    #[test]
+    fn a_knob_edit_through_apply_user_edit_is_sent() {
+        let (control, m, mut f) = wired();
+        crate::parameters::apply_user_edit(&control, 40.0);
+        assert_eq!(sent(&m, &mut f), vec![(0, 40.0)]);
+    }
+
+    /// A MIDI link moves a param through `apply_edit` without a touch; an
+    /// undo restores one through `apply_user_edit` (`param_undo::write`).
+    #[test]
+    fn a_link_move_through_apply_edit_is_sent() {
+        let (control, m, mut f) = wired();
+        crate::parameters::apply_edit(&control, 25.0, false);
+        assert_eq!(sent(&m, &mut f), vec![(0, 25.0)]);
+    }
+
+    #[test]
+    fn an_automation_write_is_sent_for_both_ways_automation_writes() {
+        let (control, m, mut f) = wired();
+        control.apply_automated_percent(50.0);
+        assert_eq!(sent(&m, &mut f), vec![(0, 50.0)]);
+        m.commit(&mut f);
+        control.cell().apply_automated_percent(80.0);
+        assert_eq!(sent(&m, &mut f), vec![(0, 80.0)]);
+    }
+
+    #[test]
+    fn a_preset_load_is_sent() {
+        let (control, m, mut f) = wired();
+        let preset = crate::presets::PresetFile::new(
+            "id",
+            String::new(),
+            String::new(),
+            String::new(),
+            [("p".to_string(), 70.0)].into(),
+        );
+        crate::presets::apply_preset(&preset, std::slice::from_ref(&control));
+        assert_eq!(sent(&m, &mut f), vec![(0, 70.0)]);
+    }
+
+    #[test]
+    fn a_gesture_with_no_value_change_sends_its_edges() {
+        let control = crate::effects::EffectControl::new(
+            "p".into(),
+            Arc::new(AtomicF32::new(0.5)),
+            0.0,
+            1.0,
+            0.5,
+        );
+        let m = ParamMirror::with_gestures(
+            vec![control.value.clone()],
+            vec![control.gesture_seq.clone()],
+        );
+        let mut in_flight = m.in_flight();
+        assert!(!m.queue_pending(&mut in_flight, |_| {}));
+        control.set_user_controlled(true);
+        let mut events = Vec::new();
+        assert!(m.queue_pending(&mut in_flight, |e| events.push(e)));
+        m.commit(&mut in_flight);
+        control.set_user_controlled(false);
+        assert!(m.queue_pending(&mut in_flight, |e| events.push(e)));
+        assert_eq!(
+            events,
+            vec![ParamEvent::GestureBegin(0), ParamEvent::GestureEnd(0)]
+        );
+    }
+
+    #[test]
+    fn a_discarded_block_scans_again_next_block() {
+        let m = mirror(&[0.3]);
+        let mut in_flight = m.in_flight();
+        m.value(0).set(0.9);
+        assert_eq!(sent(&m, &mut in_flight), vec![(0, 0.9)]);
+        m.discard(&mut in_flight);
+        assert_eq!(sent(&m, &mut in_flight), vec![(0, 0.9)]);
+    }
+
+    #[test]
+    fn a_mirror_rebuilt_over_the_same_atomics_shares_the_flag() {
+        let atomics = vec![Arc::new(AtomicF32::new(0.2))];
+        let first = ParamMirror::new(atomics.clone());
+        let second = ParamMirror::new(atomics.clone());
+        let mut in_flight = second.in_flight();
+        second.queue_pending(&mut in_flight, |_| {});
+        atomics[0].set(0.6);
+        assert_eq!(sent(&second, &mut in_flight), vec![(0, 0.6)]);
+        drop(first);
+    }
+
     #[test]
     fn queueing_and_committing_never_allocate() {
         let m = mirror(&[0.0; 8]);
@@ -393,6 +601,7 @@ mod tests {
         assert!(m.queue_pending(&mut in_flight, |_| n += 1));
         m.commit(&mut in_flight);
         gesture.store(2, Ordering::Release);
+        m.mark_dirty();
         assert!(m.queue_pending(&mut in_flight, |_| n += 1));
         m.discard(&mut in_flight);
         assert_eq!(counts(), before);
@@ -423,6 +632,7 @@ mod tests {
     /// What `EffectControl::set_user_controlled` does to the counter.
     fn open(m: &ParamMirror, i: usize) {
         m.gestures[i].fetch_add(1, Ordering::Release);
+        m.mark_dirty();
     }
 
     #[test]
@@ -505,6 +715,7 @@ mod tests {
         let mut f = m.in_flight();
         assert_eq!(events(&m, &mut f), vec![]);
         seq.store(2, Ordering::Release);
+        m.mark_dirty();
         assert_eq!(events(&m, &mut f), vec![End(0)]);
     }
 }

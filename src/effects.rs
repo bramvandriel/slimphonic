@@ -519,6 +519,8 @@ impl EffectControl {
         if (seq % 2 == 1) != controlled {
             self.gesture_seq
                 .store(seq.wrapping_add(1), Ordering::Release);
+            // A gesture edge is news for the plugin even if no value moves.
+            self.value.mark_dirty();
         }
         // Release, after the latch: an automation pass that sees the drag
         // over also sees the release's latch, so it can't write one value

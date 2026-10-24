@@ -212,8 +212,8 @@ CLAP contract, where `CONTINUE` means "keep going": a free-running state (an LFO
 a drone, a self-oscillating filter) does not advance while the plugin sleeps and
 starts over at the wake. The per-plugin "May be put to sleep" switch
 (`keep_awake`) is the escape hatch. Effects keep the plugin's own status. The
-sleeping instrument still costs the per-block parameter scan
-(`ParamMirror::queue_pending`, about 9 us for Six Sines' parameter count).
+sleeping instrument no longer pays the per-block parameter scan: see the
+mirror's dirty flag, below.
 
 CLAP host extensions beyond the ones in `src/clap_host/CLAUDE.md`'s list:
 `clap.scratch-memory/1` (`clap_host/scratch.rs`): `reserve` is
@@ -300,7 +300,19 @@ Part of the automation design (`docs/session-model.md`, "Automation"):
   pending value (`queue_pending`) and records it as delivered only once
   `process`/`flush` has applied it (`commit`); a CLAP block that
   returns `CLAP_PROCESS_ERROR` commits nothing (`discard`), so its
-  values go out again next block. A read in between,
+  values go out again next block.
+  `queue_pending` walks the params only after taking the mirror's dirty
+  flag, so a block with nothing written costs one swap. The flag lives
+  inside the controls' `AtomicF32` (`attach_dirty`, done by
+  `ParamMirror::with_gestures`): `set`, `swap` and a successful
+  `compare_exchange` raise it, as does a gesture edge
+  (`EffectControl::set_user_controlled`) and `discard`, so no writer
+  (knob, panel, link, automation, undo, preset) has a duty to remember it.
+  A value that comes FROM the plugin does not raise it (`resync`,
+  `set_delivered`, `set_unmarked`, `compare_exchange_unmarked` in
+  adoption). A walk also runs every `FULL_SCAN_INTERVAL_BLOCKS` (128)
+  blocks regardless: a net under a writer that bypasses the atomic, not a
+  licence to. A read in between,
   which still sees the plugin's old value, declines rather than
   adopting it and latching the override. A VST3 read with no processor
   output waiting comes off the controller (`Vst3Gui::live_param_value`),

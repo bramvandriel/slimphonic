@@ -47,7 +47,8 @@ shared run loop and fd waker are described with CLAP in
   `module_info`, `sleep`; `crates/vst3_abi`) (tests: `fake_plugin.rs`, an in-process fake VST3 plugin, combined or split, with a call log, failure injection, refcounts kept in its state, configurable buses, latency and tail, a one-shot voice played from each note-on's frame, restart requests from any thread or `process`, `IMidiMapping`, `IUnitInfo`, per-param step counts, flags and units, value text both ways, and an editor view (`IPlugView` with content-scale support, resizable or not, size constraints, a `resizeView` from inside `onSize`, keys consumed or not), loaded through `load_from_factory`, the seam under `load_vst3`; `crates/vst3_abi` has the `size_of`/`offset_of` layout tests) — a genuinely separate
   wrapper from `clap_host.rs` (COM/vtable ABI has nothing in common
   with CLAP's plain C structs), sharing only the `Effect`/`Instrument`
-  trait line above it, the param delivery (`param_mirror.rs`) and the
+  trait line above it, the param delivery (`param_mirror.rs`, which walks
+  params only while its dirty flag is raised) and the
   library opener (`plugin_library.rs`). Hosts both effects and instruments (note-on/
   off with channel, release velocity and `kIsLive`; CC and pitch bend as
   parameter points at their frame offsets through the `IMidiMapping`

@@ -254,7 +254,9 @@ wrapper bar offers it now; it waits for a Browser preset drop or picker.
   compare-exchange on the atomic, then `set_delivered`, or the next
   block sends the old value straight back to the plugin. The audio half
   records a value as delivered only after `process`/`flush` has applied
-  it (`ParamMirror::commit`, for CLAP and VST3 alike): recorded before,
+  it (`ParamMirror::commit`, for CLAP and VST3 alike; the per-block walk
+  runs only when a writer raised the mirror's dirty flag, see
+  `docs/plugin-hosting.md`): recorded before,
   a read in between sees the plugin's old value, adopts it and latches
   the automation override. VST3 reads the *controller*,
   which never sees what the processor is sent, so its adoption compares
