@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use crate::app_midi::make_unique_name;
+use crate::editor_window::EditorWindow;
 use crate::plugin_source::{PluginSource, SavedPluginState};
 use crate::{
     audio, clap_host, effects, parameters, project, vst3_host, AnyPluginInfo, InstrumentHandle,
@@ -92,14 +93,6 @@ fn apply_saved_params(controls: &[effects::EffectControl], params: &[(String, f3
 /// no attack fade or note-off release shapes the clip.
 fn hidden_sampler_params() -> [(String, f32); 1] {
     [("Envelope".to_string(), 0.0)]
-}
-
-/// The one plugin editor window that may be open: a track's instrument
-/// editor or an effect slot's (on a track's chain or Master's).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EditorWindow {
-    Instrument(u64),
-    Effect(u64),
 }
 
 /// An editor window's own report that Escape was pressed in it. The window
@@ -587,11 +580,18 @@ impl SlimphonicApp {
         slots
     }
 
-    /// The plugin editors currently open. The policy keeps this at one or
-    /// none; it is derived from the windows' own flags, so nothing can
+    /// The editor window currently open, of any kind. The policy keeps it at
+    /// one or none; it is derived from the windows' own flags, so nothing can
     /// drift from them.
     #[cfg(test)]
-    pub(crate) fn open_editors(&self) -> Vec<EditorWindow> {
+    pub(crate) fn open_editor_window(&self) -> Option<EditorWindow> {
+        self.open_editor_windows().into_iter().next()
+    }
+
+    /// Every editor window whose flag is set (more than one only between a
+    /// stray flag write and the next `open_editor`).
+    #[cfg(test)]
+    fn open_editor_windows(&self) -> Vec<EditorWindow> {
         let instruments = self
             .tracks
             .iter()
@@ -602,27 +602,31 @@ impl SlimphonicApp {
             .into_iter()
             .filter(|s| s.show_editor.load(Ordering::Relaxed))
             .map(|s| EditorWindow::Effect(s.id));
-        instruments.chain(effects).collect()
+        let piano_rolls = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll)
+            .map(|c| EditorWindow::PianoRoll(c.id));
+        let automation = self
+            .automation_library
+            .iter()
+            .filter(|c| c.show_editor)
+            .map(|c| EditorWindow::Automation(c.id));
+        instruments
+            .chain(effects)
+            .chain(piano_rolls)
+            .chain(automation)
+            .collect()
     }
 
-    /// The one way a plugin editor opens (Browser pick, track name button,
-    /// Filters & Effects slot, ...): every other editor, instrument or
-    /// effect, is hidden first, and the one open stays open until
-    /// `editor_close_requests` fires or another opens. A hide, so a closed
-    /// editor reopens as it was until `destroy_long_hidden_editors` frees it.
+    /// The one way an editor window opens (Browser pick, track name button,
+    /// Filters & Effects slot, clip menu, double-click on a lane, ...): every
+    /// other editor of any kind is closed first, and the one open stays open
+    /// until another opens, Escape, or the user closes it. A plugin editor is
+    /// only hidden, so it reopens as it was until `destroy_long_hidden_editors`
+    /// frees it. (`WebInspector` is a placement key only: nothing to open.)
     pub(crate) fn open_editor(&mut self, which: EditorWindow) {
-        let now = self.ui_time;
-        for track in &mut self.tracks {
-            if track.show_editor && which != EditorWindow::Instrument(track.id) {
-                track.hide_editor(now);
-            }
-        }
-        let slots = self.all_effect_slots();
-        for slot in &slots {
-            if slot.show_editor.load(Ordering::Relaxed) && which != EditorWindow::Effect(slot.id) {
-                slot.hide_editor(now);
-            }
-        }
+        self.close_editors_except(Some(which));
         match which {
             EditorWindow::Instrument(id) => {
                 if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
@@ -632,58 +636,88 @@ impl SlimphonicApp {
                 self.loaded_clip = None;
             }
             EditorWindow::Effect(id) => {
-                if let Some(slot) = slots.iter().find(|s| s.id == id) {
+                if let Some(slot) = self.all_effect_slots().iter().find(|s| s.id == id) {
                     slot.show_editor.store(true, Ordering::Relaxed);
                     // Bring it to the foreground even if already open.
                     *slot.focus_until.lock_ignore_poison() =
                         Some(self.ui_time + crate::VIEWPORT_FOCUS_RETRY_SECS);
                 }
             }
+            EditorWindow::PianoRoll(id) => {
+                self.loaded_clip = None;
+                let now = self.ui_time;
+                if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == id) {
+                    c.show_piano_roll = true;
+                    c.needs_scroll_reset = true;
+                    c.name_edit = c.name.clone();
+                    c.focus_until = Some(now + crate::VIEWPORT_FOCUS_RETRY_SECS);
+                }
+            }
+            EditorWindow::Automation(id) => {
+                self.loaded_clip = None;
+                let now = self.ui_time;
+                if let Some(c) = self.automation_library.iter_mut().find(|c| c.id == id) {
+                    c.open_editor(now);
+                }
+            }
+            EditorWindow::WebInspector(_) => {}
         }
-        self.editor_opened_this_frame = true;
     }
 
-    /// Hides whatever plugin editor is open (a hide, not a destroy).
+    /// Closes whatever editor is open, of any kind (a plugin editor is hidden,
+    /// not destroyed; a piano roll closes through `close_piano_roll`, which
+    /// also stops its clip play and discards a still-empty new clip).
     pub(crate) fn close_editor(&mut self) {
+        self.close_editors_except(None);
+    }
+
+    fn close_editors_except(&mut self, keep: Option<EditorWindow>) {
         let now = self.ui_time;
         for track in &mut self.tracks {
-            if track.show_editor {
+            if track.show_editor && keep != Some(EditorWindow::Instrument(track.id)) {
                 track.hide_editor(now);
             }
         }
         for slot in self.all_effect_slots() {
-            if slot.show_editor.load(Ordering::Relaxed) {
+            if slot.show_editor.load(Ordering::Relaxed)
+                && keep != Some(EditorWindow::Effect(slot.id))
+            {
                 slot.hide_editor(now);
             }
         }
+        let rolls: Vec<u64> = self
+            .midi_library
+            .iter()
+            .filter(|c| c.show_piano_roll && keep != Some(EditorWindow::PianoRoll(c.id)))
+            .map(|c| c.id)
+            .collect();
+        for id in rolls {
+            self.close_piano_roll(id);
+        }
+        let automation: Vec<u64> = self
+            .automation_library
+            .iter()
+            .filter(|c| c.show_editor && keep != Some(EditorWindow::Automation(c.id)))
+            .map(|c| c.id)
+            .collect();
+        for id in automation {
+            self.close_automation_editor(id);
+        }
     }
 
-    /// Whether this frame asks the open editor to close: exactly a primary
-    /// press inside the Tracks pane's rect in the root window, or Escape in
-    /// the root window. (Escape in an editor window is reported by the
-    /// window itself, `EditorEscape`; a click in the Browser, Mixer,
-    /// Filters & Effects pane, Top menu or Status bar, focus loss and a
-    /// click in another OS window never close it.) Escape is ignored while
-    /// a text field has the keyboard, where it cancels the edit.
+    /// Whether this frame's root-window input asks the open editor to close:
+    /// Escape, unless a text field has the keyboard, where it cancels the
+    /// edit. (Escape in an editor window is reported by the window itself,
+    /// `EditorEscape`. No click and no focus change ever closes an editor.)
     pub(crate) fn editor_close_requests(&self, ctx: &egui::Context) -> bool {
-        let click_in_tracks = ctx.input(|i| {
-            i.pointer.primary_pressed()
-                && i.pointer
-                    .interact_pos()
-                    .is_some_and(|p| self.tracks_pane_rect.contains(p))
-        });
-        let escape = !ctx.wants_keyboard_input()
-            && ctx.input(|i| i.focused && i.key_pressed(egui::Key::Escape));
-        click_in_tracks || escape
+        !ctx.wants_keyboard_input() && ctx.input(|i| i.focused && i.key_pressed(egui::Key::Escape))
     }
 
-    /// Run once per frame after the Tracks pane drew: applies
-    /// `editor_close_requests` and an Escape an editor window reported,
-    /// unless that very frame opened an editor (the click that opens one
-    /// from a track's name button lands inside the Tracks pane too).
+    /// Run once per frame after every window drew: applies
+    /// `editor_close_requests` and an Escape an editor window reported.
     pub(crate) fn apply_editor_close_policy(&mut self, ctx: &egui::Context, close: bool) {
         let escaped_in_editor = ctx.data_mut(|d| d.remove_temp::<bool>(EditorEscape::id()));
-        if (close || escaped_in_editor.unwrap_or(false)) && !self.editor_opened_this_frame {
+        if close || escaped_in_editor.unwrap_or(false) {
             self.close_editor();
         }
     }
@@ -747,18 +781,6 @@ impl SlimphonicApp {
                 slot.close_editor();
                 self.any_gui_destroyed_at = Some(now);
                 return;
-            }
-        }
-    }
-
-    /// Hides every open instrument editor. An editor stays open across a
-    /// click back to the main window; only opening another editor or
-    /// leaving the Tracks pane for an edit screen hides it.
-    pub(crate) fn hide_all_instrument_editors(&mut self) {
-        let now = self.ui_time;
-        for track in &mut self.tracks {
-            if track.show_editor {
-                track.hide_editor(now);
             }
         }
     }
@@ -3423,7 +3445,7 @@ mod undo_reuse_tests {
     #[test]
     fn undoing_a_clip_move_keeps_every_instrument_and_its_editor_state() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
-        let clip = app.create_midi_clip(None);
+        let clip = app.create_kept_midi_clip(None);
         let a = add_triadic(&mut app);
         let b = add_triadic(&mut app);
         // Picking B opened its editor and hid A's.
@@ -3617,7 +3639,7 @@ mod undo_reuse_tests {
             .track
             .with_clap_main_thread(|main| main.load_drum_pad(2, &wav.display().to_string()));
         assert_eq!(loaded, Some(true));
-        app.hide_all_instrument_editors();
+        app.close_editor();
 
         app.change_instrument_to_clap_plugin(
             idx,

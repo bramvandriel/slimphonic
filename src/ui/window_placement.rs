@@ -13,21 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-/// One editor window, keyed by what it edits rather than by its viewport,
-/// so an instrument swap (a new wrapper viewport) keeps the track's spot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum EditorWindow {
-    /// A track's instrument editor (a Sample track's hidden Sampler too).
-    Instrument(u64),
-    /// An effect slot's editor, by slot id.
-    Effect(u64),
-    /// A MIDI clip's piano roll, by clip id.
-    PianoRoll(u64),
-    /// An automation clip's editor, by clip id.
-    Automation(u64),
-    /// A Web catalogue entry's inspector, by `web_inspector::placement_key`'s hash of its id.
-    WebInspector(u64),
-}
+pub(crate) use crate::editor_window::EditorWindow;
 
 /// The top-left at which to open a window of `outer_size`: `remembered` if
 /// the user placed it before, else centred halfway between `cursor` and

@@ -392,10 +392,10 @@ mod tests {
         let (mut app, ctx) = app();
         let a = app.add_track(InstrumentKind::TriadicSynth);
         let b = app.add_track(InstrumentKind::TriadicSynth);
-        let lib = app.create_midi_clip(Some(a));
+        let lib = app.create_kept_midi_clip(Some(a));
         app.create_midi_instance(a, lib, 0.0);
         app.create_midi_instance(a, lib, 8.0);
-        let lib_b = app.create_midi_clip(Some(b));
+        let lib_b = app.create_kept_midi_clip(Some(b));
         app.create_midi_instance(b, lib_b, 4.0);
         app.select_track(b);
         let tracks_before = app.selection.clone();
@@ -415,7 +415,7 @@ mod tests {
     fn ctrl_e_splits_the_selected_clip_at_the_playhead_as_one_undo_step() {
         let (mut app, ctx) = app();
         let synth = app.add_track(InstrumentKind::TriadicSynth);
-        let midi_id = app.create_midi_clip(Some(synth));
+        let midi_id = app.create_kept_midi_clip(Some(synth));
         app.create_midi_instance(synth, midi_id, 4.0);
         let inst = app.tracks[synth].midi_instances[0].id;
         let length = app.tracks[synth].midi_instances[0]
@@ -472,7 +472,7 @@ mod tests {
         let (mut app, ctx) = app();
         let a = app.add_track(InstrumentKind::TriadicSynth);
         let b = app.add_track(InstrumentKind::TriadicSynth);
-        let midi_id = app.create_midi_clip(Some(a));
+        let midi_id = app.create_kept_midi_clip(Some(a));
         app.create_midi_instance(a, midi_id, 4.0);
         app.create_midi_instance(b, midi_id, 4.0);
         app.loaded_clip = Some(crate::app_clips::LoadedClip::new(crate::ClipRef::Midi(
@@ -505,7 +505,7 @@ mod tests {
         let (mut app, ctx) = app();
         let a = app.add_track(InstrumentKind::TriadicSynth);
         let b = app.add_track(InstrumentKind::TriadicSynth);
-        let midi_id = app.create_midi_clip(Some(a));
+        let midi_id = app.create_kept_midi_clip(Some(a));
         app.create_midi_instance(a, midi_id, starts[0]);
         app.create_midi_instance(b, midi_id, starts[1]);
         for idx in [a, b] {
@@ -572,7 +572,7 @@ mod tests {
     fn alt_q_moves_the_selected_clips_start_onto_the_grid() {
         let (mut app, ctx) = app();
         let synth = app.add_track(InstrumentKind::TriadicSynth);
-        let midi_id = app.create_midi_clip(Some(synth));
+        let midi_id = app.create_kept_midi_clip(Some(synth));
         app.create_midi_instance(synth, midi_id, 4.3);
         let inst = app.tracks[synth].midi_instances[0].id;
         app.loaded_clip = Some(crate::app_clips::LoadedClip::new(crate::ClipRef::Midi(

@@ -1786,7 +1786,12 @@ mod tests {
     fn short_song_app() -> SlimphonicApp {
         let mut app = test_app();
         let idx = app.add_track(crate::InstrumentKind::Bus);
-        app.add_midi_clip_at(idx, 0.0);
+        let clip = app.add_midi_clip_at(idx, 0.0);
+        app.midi_library
+            .iter_mut()
+            .find(|c| c.id == clip)
+            .unwrap()
+            .discard_if_closed_empty = false;
         assert!(app.song_length_beats() > 0.0);
         app
     }
@@ -2124,6 +2129,24 @@ mod tests {
             let leftovers = std::fs::read_dir(&out).map_or(0, |d| d.count());
             assert_eq!(leftovers, 0);
             assert!(app.audio.as_ref().unwrap().has_stream());
+            std::fs::remove_dir_all(&out).ok();
+        });
+    }
+
+    #[test]
+    fn starting_an_export_closes_an_open_piano_roll() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = short_song_app();
+            let clip = app.midi_library[0].id;
+            app.open_editor(crate::editor_window::EditorWindow::PianoRoll(clip));
+            assert!(app.open_editor_window().is_some());
+            let out = temp_out("closes-editor");
+            start_with(&mut app, &out, &[Family::Wav]);
+            click_export(&ctx, &mut app);
+            assert!(app.open_editor_window().is_none());
+            app.export_action_for_test(Action::CancelRun);
+            pump(&ctx, &mut app);
             std::fs::remove_dir_all(&out).ok();
         });
     }

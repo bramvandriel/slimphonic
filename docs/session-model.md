@@ -109,13 +109,26 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   GUI lifecycle (exclusive-open, a closed editor hidden, so it
   reopens as it was, and its GUI destroyed after 60 s hidden,
   `destroy_long_hidden_editors`; latency-cache refresh).
-  One policy for every plugin editor, instrument or effect
-  (`EditorWindow`, `open_editor`, `close_editor`,
-  `editor_close_requests`): at most one is open, it stays open, and it
-  closes only on a click in the Tracks pane, Escape (in the main window
-  or the editor) or another editor opening, never on a click in the
-  Browser, Mixer, Filters & Effects pane or Top menu, nor on focus
-  loss.
+  One policy for every editor window: an instrument's or effect's plugin
+  editor, a piano roll, an automation editor (`editor_window.rs`'s
+  `EditorWindow { Instrument, Effect, PianoRoll, Automation }`, which the
+  window placement also keys by, plus a `WebInspector` placement key the
+  policy never opens). At most one is open, and it stays open until a second
+  one opens (`open_editor(which)` is the one opener, for every kind: it
+  closes any other first, plugin editors by a hide, piano rolls by
+  `close_piano_roll`, automation editors by `close_automation_editor`; every
+  Browser, clip-menu, lane, `create_*_clip` and slot path goes through it),
+  until Escape (in the main window, unless a text field has the keyboard, or
+  in any editor window, which reports it with `EditorEscape` for
+  `apply_editor_close_policy`; a focused native plugin GUI keeps its Escape),
+  or until the user moves, hides or closes it. No click anywhere and no focus
+  change closes it. `close_editor()` closes the open one of any kind and is
+  also what Export's start calls. Structural closes stay (track or slot
+  removal, undo, project load, instrument swap, `destroy_long_hidden_editors`).
+  `open_editor_window()` derives the open one from the windows' own flags.
+  Anything that creates a clip closes the old editor before its undo
+  checkpoint (`create_midi_clip`, `add_automation_clip_at`): an empty new clip
+  discards itself on close, rewriting the history.
 - `app_midi.rs` — the MIDI clip/instance lifecycle (create, import,
   rename, clone, delete, place, move, remove) for `midi_clip::
   MidiClip`/`MidiClipInstance`. Also `first_instance_of`/

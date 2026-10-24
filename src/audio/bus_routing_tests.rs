@@ -3146,6 +3146,11 @@ fn automating_the_real_triadic_synth_turns_its_knobs() {
                 index,
             )];
         app.add_automation_clip_at(auto_idx, 0.0);
+        // The next clip's editor would otherwise discard this untouched one.
+        app.automation_library
+            .last_mut()
+            .unwrap()
+            .discard_if_closed_untouched = None;
     }
     for clip in &mut app.automation_library {
         for p in &mut clip.points {

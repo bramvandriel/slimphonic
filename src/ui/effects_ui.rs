@@ -3143,7 +3143,7 @@ impl crate::SlimphonicApp {
     pub(crate) fn take_slot_editor_request(&mut self, ctx: &egui::Context) {
         let id = ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::new(SLOT_EDITOR_REQUEST)));
         if let Some(id) = id {
-            self.open_editor(crate::app_tracks::EditorWindow::Effect(id));
+            self.open_editor(crate::editor_window::EditorWindow::Effect(id));
         }
     }
 }
@@ -4089,7 +4089,7 @@ impl SlimphonicApp {
             };
             // Only a drop names a position; the "+" picker appends and stays closed.
             if let (Some(id), Some(_)) = (added, at) {
-                self.open_editor(crate::app_tracks::EditorWindow::Effect(id));
+                self.open_editor(crate::editor_window::EditorWindow::Effect(id));
             }
         }
     }

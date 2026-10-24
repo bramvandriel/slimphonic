@@ -148,7 +148,7 @@ impl SlimphonicApp {
         self.metronome_enabled = false;
         // `add_track` opens the new instrument's editor; the smoke run
         // only plays.
-        self.hide_all_instrument_editors();
+        self.close_editor();
         Ok(())
     }
 

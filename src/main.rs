@@ -38,6 +38,7 @@ mod clock_drift;
 mod computer_keyboard;
 mod controls;
 mod edit_history;
+mod editor_window;
 mod effects;
 mod embedded_gui;
 // The Export dialog (plan unit E5) is the first caller.
@@ -1371,9 +1372,6 @@ struct SlimphonicApp {
     /// double-click or Enter acts.
     browser_selection: ui::BrowserSelection,
 
-    /// Previous frame's main-window focus, for rising-edge detection.
-    main_window_was_focused: bool,
-
     /// Shared scroll offset of the track list and the mixer.
     tracks_scroll_y: f32,
     /// The track rows' sizes, read from the settings at startup.
@@ -1392,12 +1390,6 @@ struct SlimphonicApp {
     follow_animation: Option<app_follow::FollowAnimation>,
     /// When the metronome counts in, saved with the project.
     count_in: app_follow::CountIn,
-    /// The Tracks pane (CentralPanel) as last laid out in the root window: where a click
-    /// closes the open plugin editor (`editor_close_requests`).
-    tracks_pane_rect: egui::Rect,
-    /// Set by `open_editor`, cleared at the start of each frame: the click that opens an
-    /// editor from the Tracks pane must not also close it.
-    editor_opened_this_frame: bool,
 
     /// `None` when no output device could be opened; the GUI still runs.
     audio: Option<audio::AudioEngine>,
@@ -1620,7 +1612,6 @@ impl SlimphonicApp {
             selected_clip_rect: None,
             sample_rename: Default::default(),
             sample_library_rename: Default::default(),
-            main_window_was_focused: true,
             tracks_scroll_y: 0.0,
             track_layout_config,
             track_layout: Default::default(),
@@ -1630,8 +1621,6 @@ impl SlimphonicApp {
             follow: app_follow::FollowMode::Off,
             follow_animation: None,
             count_in: app_follow::CountIn::default(),
-            tracks_pane_rect: egui::Rect::NOTHING,
-            editor_opened_this_frame: false,
             buffer_size_frames: audio.as_ref().and_then(|a| a.buffer_size_frames),
             audio_settings_popup_open: false,
             controls_popup_open: false,
@@ -2006,23 +1995,6 @@ impl eframe::App for SlimphonicApp {
             self.sent_window_title = title;
         }
 
-        // Clicking back onto the main window hides open piano rolls (a
-        // focus rising edge, so a just-opened window isn't closed).
-        // Instrument editors stay open on purpose.
-        let main_focused_now = ctx.input(|i| i.focused);
-        if main_focused_now && !self.main_window_was_focused {
-            let open_ids: Vec<u64> = self
-                .midi_library
-                .iter()
-                .filter(|c| c.show_piano_roll)
-                .map(|c| c.id)
-                .collect();
-            for id in open_ids {
-                self.close_piano_roll(id);
-            }
-        }
-        self.main_window_was_focused = main_focused_now;
-
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
 
         // App-level undo/redo, main window only (a piano roll has its own).
@@ -2054,6 +2026,7 @@ impl eframe::App for SlimphonicApp {
         // the same per-track live-event queue (`TrackHandle::note_on`/
         // `note_off`), so a real MIDI keyboard and this one coexist
         // with nothing to coordinate.
+        let main_focused_now = ctx.input(|i| i.focused);
         self.keyboard_feed
             .feed(ctx, self.keyboard_as_midi_enabled, main_focused_now);
 
@@ -2110,7 +2083,6 @@ impl eframe::App for SlimphonicApp {
         if self.follow_animation.is_some() {
             ctx.request_repaint();
         }
-        self.editor_opened_this_frame = false;
         self.update_eraser(ctx);
         self.draw_top_bar(ctx);
         self.draw_file_browser(ctx);
@@ -2119,7 +2091,7 @@ impl eframe::App for SlimphonicApp {
         self.take_slot_editor_request(ctx);
         let focus_viewport = self.draw_central_panel(ctx);
         self.draw_shortcuts_help(ctx);
-        // The one editor-close policy (`app_tracks.rs`): decided on this frame's root input,
+        // The one editor policy (`app_tracks.rs`): Escape in the root window is read here,
         // applied after every window drew, so an open this frame wins over it.
         let close_editor = self.editor_close_requests(ctx);
 

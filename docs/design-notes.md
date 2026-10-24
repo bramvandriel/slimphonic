@@ -1513,3 +1513,19 @@ Added the same evening: a `manual-link` entry
   Wilco unit W3 later revised the 30 s pending expiry (none now), Relink
   (removed), the mode combo (text with a right-click override) and the Link
   placement (links first, "Add new link" last).
+
+- **20261024. Window management: one editor stays open** (Bram's redesign,
+  approved 2026-10-24). At most one editor window is open, of any kind
+  (plugin instrument or effect editor, piano roll, automation editor); it stays
+  open until a second one is opened, and nothing else closes it behind the
+  user's back; Escape always closes it; the user's own move, hide and close
+  stay. One `EditorWindow` enum (`editor_window.rs`) serves the policy and the
+  window placement; one `open_editor` opens every kind. Removed: the
+  click-in-the-Tracks-pane close, the main-window focus rising edge that
+  closed piano rolls, `editor_opened_this_frame`. Two calls of Bram's: starting
+  an export still closes the open editor; a focused native plugin GUI keeps
+  Escape for itself. Supersedes the 2026-10-11 one-editor-window policy's
+  click-to-close. Consequence: opening any editor (adding an automation lane
+  inside a piano roll included) closes the open one, and a still-empty new
+  clip discards itself then, as on any close (a clip with automation lanes is
+  not empty).

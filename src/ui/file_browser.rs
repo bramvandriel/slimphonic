@@ -3232,10 +3232,7 @@ impl SlimphonicApp {
         }
 
         if let Some(id) = open_automation_id {
-            self.hide_all_instrument_editors();
-            if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
-                clip.open_editor(self.ui_time);
-            }
+            self.open_editor(crate::editor_window::EditorWindow::Automation(id));
         }
         if let Some(id) = delete_automation_id {
             self.delete_automation_clip(id);
@@ -3729,7 +3726,7 @@ mod clip_context_menu_tests {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         app.left_tab = LeftTab::Clips;
         let synth = app.add_track(InstrumentKind::TriadicSynth);
-        let midi_id = app.create_midi_clip(Some(synth));
+        let midi_id = app.create_kept_midi_clip(Some(synth));
         app.midi_library[0].name = "Keys".into();
         let samples = app.add_track(InstrumentKind::Sample);
         let path = temp_wav("browser_clip_menu", 44100, 4410);
@@ -4382,7 +4379,7 @@ mod rename_tests {
 
                 // A MIDI clip, then an automation clip.
                 app.left_tab = LeftTab::Clips;
-                let midi = app.create_midi_clip(None);
+                let midi = app.create_kept_midi_clip(None);
                 app.browser_selection.midi_clip = Some(midi);
                 frame(&mut app, &ctx, 0.1, mods, key_events(key, mods));
                 assert!(app.midi_rename.is(&midi), "{key:?}: the MIDI clip");
@@ -4420,7 +4417,7 @@ mod rename_tests {
             assert!(app.sample_rename.target().is_none());
 
             app.left_tab = LeftTab::Clips;
-            let midi = app.create_midi_clip(None);
+            let midi = app.create_kept_midi_clip(None);
             // Not the default "MIDI", which the group heading also reads.
             let name = "Keys".to_string();
             app.midi_library
@@ -4537,7 +4534,7 @@ mod rename_tests {
             );
 
             app.left_tab = LeftTab::Clips;
-            let midi = app.create_midi_clip(None);
+            let midi = app.create_kept_midi_clip(None);
             // Not the default "MIDI", which the group heading also reads.
             let name = "Keys".to_string();
             app.midi_library

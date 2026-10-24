@@ -1,23 +1,16 @@
-//! The plugin-editor window rule: at most one open, and it stays open until a click in the
-//! Tracks pane, Escape, or another editor opening.
+//! The editor-window rule: at most one open, of any kind, and it stays open until Escape or
+//! another editor opening. No click and no focus change closes it.
 
 use super::*;
 
-fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> egui::Rect {
-    egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
-}
-
-/// Browser left of x=200, Tracks pane 200..800 x 50..600, Mixer right of 800; the Top menu
-/// and Filters & Effects pane are the bands above and below the Tracks pane.
 fn app_with_layout() -> (SlimphonicApp, egui::Context) {
     let ctx = crate::fonts::context();
-    let mut app = SlimphonicApp::new(ctx.clone(), None, None);
-    app.tracks_pane_rect = rect(200.0, 50.0, 800.0, 600.0);
+    let app = SlimphonicApp::new(ctx.clone(), None, None);
     (app, ctx)
 }
 
-/// One root-window frame with a primary press at `pos`; what the policy answers.
-fn press_at(app: &SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) -> bool {
+/// One root-window frame with a primary press at `pos` (and the focus), then the policy.
+fn click_at(app: &mut SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) {
     let input = egui::RawInput {
         focused: true,
         events: vec![
@@ -33,7 +26,7 @@ fn press_at(app: &SlimphonicApp, ctx: &egui::Context, pos: egui::Pos2) -> bool {
     };
     let mut asked = false;
     let _ = ctx.run(input, |ctx| asked = app.editor_close_requests(ctx));
-    asked
+    app.apply_editor_close_policy(ctx, asked);
 }
 
 fn escape(app: &SlimphonicApp, ctx: &egui::Context, focused: bool) -> bool {
@@ -70,52 +63,32 @@ fn add_effect(app: &mut SlimphonicApp, track: usize) -> Arc<crate::effects::Effe
 }
 
 #[test]
-fn a_click_outside_the_tracks_pane_keeps_the_editor_open() {
+fn a_click_anywhere_keeps_the_editor_open_and_does_not_destroy_it() {
     let (mut app, ctx) = app_with_layout();
     let idx = app.add_track(InstrumentKind::TriadicSynth);
     let id = app.tracks[idx].id;
-    assert_eq!(app.open_editors(), vec![EditorWindow::Instrument(id)]);
-    for (name, pos) in [
-        ("Browser", egui::pos2(100.0, 300.0)),
-        ("Mixer", egui::pos2(900.0, 300.0)),
-        ("Filters & Effects", egui::pos2(500.0, 650.0)),
-        ("Top menu", egui::pos2(500.0, 10.0)),
-    ] {
-        assert!(
-            !press_at(&app, &ctx, pos),
-            "a click in the {name} asks nothing"
-        );
-        app.apply_editor_close_policy(&ctx, false);
-        assert_eq!(app.open_editors().len(), 1, "{name}");
-    }
-}
-
-#[test]
-fn a_click_in_the_tracks_pane_closes_the_editor_but_only_hides_it() {
-    let (mut app, ctx) = app_with_layout();
-    let idx = app.add_track(InstrumentKind::TriadicSynth);
     let handle = app.tracks[idx].track.clone();
     let generation = app.tracks[idx].editor_generation;
-    let asked = press_at(&app, &ctx, egui::pos2(500.0, 300.0));
-    assert!(asked);
-    app.editor_opened_this_frame = false;
-    app.apply_editor_close_policy(&ctx, asked);
-    assert!(app.open_editors().is_empty());
-    // Hidden, not destroyed: the same track and the same editor generation.
+    assert_eq!(app.open_editor_window(), Some(EditorWindow::Instrument(id)));
+    for pos in [
+        egui::pos2(100.0, 300.0),
+        egui::pos2(500.0, 300.0),
+        egui::pos2(900.0, 300.0),
+        egui::pos2(500.0, 10.0),
+    ] {
+        click_at(&mut app, &ctx, pos);
+        assert_eq!(app.open_editor_window(), Some(EditorWindow::Instrument(id)));
+    }
     assert!(Arc::ptr_eq(&app.tracks[idx].track, &handle));
     assert_eq!(app.tracks[idx].editor_generation, generation);
 }
 
 #[test]
-fn the_click_that_opens_an_editor_in_the_tracks_pane_does_not_close_it() {
+fn a_click_in_the_tracks_pane_keeps_the_editor_open() {
     let (mut app, ctx) = app_with_layout();
-    let idx = app.add_track(InstrumentKind::TriadicSynth);
-    app.close_editor();
-    let asked = press_at(&app, &ctx, egui::pos2(500.0, 300.0));
-    app.editor_opened_this_frame = false;
-    app.open_editor(EditorWindow::Instrument(app.tracks[idx].id));
-    app.apply_editor_close_policy(&ctx, asked);
-    assert_eq!(app.open_editors().len(), 1);
+    app.add_track(InstrumentKind::TriadicSynth);
+    click_at(&mut app, &ctx, egui::pos2(500.0, 300.0));
+    assert!(app.open_editor_window().is_some());
 }
 
 #[test]
@@ -127,16 +100,14 @@ fn escape_in_the_main_window_closes_it_and_an_unfocused_one_does_not() {
         "another window's Escape is not ours"
     );
     assert!(escape(&app, &ctx, true));
-    app.editor_opened_this_frame = false;
     app.apply_editor_close_policy(&ctx, true);
-    assert!(app.open_editors().is_empty());
+    assert!(app.open_editor_window().is_none());
 }
 
 #[test]
 fn escape_reported_by_the_editor_window_closes_it() {
     let (mut app, ctx) = app_with_layout();
     app.add_track(InstrumentKind::TriadicSynth);
-    app.editor_opened_this_frame = false;
     let input = egui::RawInput {
         focused: true,
         events: vec![egui::Event::Key {
@@ -150,7 +121,7 @@ fn escape_reported_by_the_editor_window_closes_it() {
     };
     let _ = ctx.run(input, EditorEscape::report_if_pressed);
     app.apply_editor_close_policy(&ctx, false);
-    assert!(app.open_editors().is_empty());
+    assert!(app.open_editor_window().is_none());
 }
 
 #[test]
@@ -159,14 +130,23 @@ fn opening_a_second_editor_replaces_the_first_across_instruments_and_effects() {
     let a = app.add_track(InstrumentKind::TriadicSynth);
     let b = app.add_track(InstrumentKind::TriadicSynth);
     let (id_a, id_b) = (app.tracks[a].id, app.tracks[b].id);
-    assert_eq!(app.open_editors(), vec![EditorWindow::Instrument(id_b)]);
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::Instrument(id_b))
+    );
 
     let slot = add_effect(&mut app, a);
     app.open_editor(EditorWindow::Effect(slot.id));
-    assert_eq!(app.open_editors(), vec![EditorWindow::Effect(slot.id)]);
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::Effect(slot.id))
+    );
 
     app.open_editor(EditorWindow::Instrument(id_a));
-    assert_eq!(app.open_editors(), vec![EditorWindow::Instrument(id_a)]);
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::Instrument(id_a))
+    );
     assert!(
         !slot.show_editor.load(Ordering::Relaxed),
         "hidden, not removed"
@@ -182,5 +162,160 @@ fn undo_never_opens_an_editor() {
     app.tracks[idx].name = "Changed".into();
     app.close_editor();
     app.undo();
-    assert!(app.open_editors().is_empty());
+    assert!(app.open_editor_window().is_none());
+}
+
+/// Escape pressed in one editor viewport, run through `report`, then the policy.
+fn escape_in_a_viewport(app: &mut SlimphonicApp, ctx: &egui::Context) {
+    let input = egui::RawInput {
+        focused: true,
+        events: vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(input, EditorEscape::report_if_pressed);
+    app.apply_editor_close_policy(ctx, false);
+}
+
+/// A note in a fresh clip, so closing its piano roll does not discard it.
+fn clip_with_a_note(app: &mut SlimphonicApp, track: usize, beat: f32) -> u64 {
+    let id = app.add_midi_clip_at(track, beat);
+    app.midi_library
+        .iter_mut()
+        .find(|c| c.id == id)
+        .unwrap()
+        .notes
+        .push(crate::midi_clip::MidiNote {
+            id: 1,
+            note: 60,
+            start_beat: 0.0,
+            length_beats: 1.0,
+            velocity: 100,
+        });
+    id
+}
+
+#[test]
+fn opening_a_piano_roll_closes_the_instrument_editor_and_the_reverse() {
+    let (mut app, _ctx) = app_with_layout();
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let track_id = app.tracks[idx].id;
+    let clip = clip_with_a_note(&mut app, idx, 0.0);
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::PianoRoll(clip))
+    );
+    assert!(
+        !app.tracks[idx].show_editor,
+        "the instrument editor was hidden"
+    );
+
+    app.open_editor(EditorWindow::Instrument(track_id));
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::Instrument(track_id))
+    );
+    assert!(
+        !app.midi_library[0].show_piano_roll,
+        "the piano roll closed"
+    );
+}
+
+#[test]
+fn opening_an_automation_editor_closes_a_piano_roll() {
+    let (mut app, _ctx) = app_with_layout();
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let clip = clip_with_a_note(&mut app, idx, 0.0);
+    let auto = app.create_automation_clip(4.0);
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::Automation(auto))
+    );
+    assert!(!app
+        .midi_library
+        .iter()
+        .any(|c| c.id == clip && c.show_piano_roll));
+
+    app.open_editor(EditorWindow::PianoRoll(clip));
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::PianoRoll(clip))
+    );
+    assert!(!app.automation_library.iter().any(|c| c.show_editor));
+}
+
+#[test]
+fn a_main_window_focus_change_keeps_a_piano_roll_open() {
+    let (mut app, ctx) = app_with_layout();
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let clip = clip_with_a_note(&mut app, idx, 0.0);
+    for focused in [false, true, false, true] {
+        let input = egui::RawInput {
+            focused,
+            ..Default::default()
+        };
+        let mut asked = false;
+        let _ = ctx.run(input, |ctx| asked = app.editor_close_requests(ctx));
+        app.apply_editor_close_policy(&ctx, asked);
+        assert_eq!(
+            app.open_editor_window(),
+            Some(EditorWindow::PianoRoll(clip))
+        );
+    }
+}
+
+#[test]
+fn escape_reported_by_the_piano_roll_closes_it() {
+    let (mut app, ctx) = app_with_layout();
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    clip_with_a_note(&mut app, idx, 0.0);
+    escape_in_a_viewport(&mut app, &ctx);
+    assert!(app.open_editor_window().is_none());
+}
+
+#[test]
+fn escape_reported_by_the_automation_editor_closes_it() {
+    let (mut app, ctx) = app_with_layout();
+    let auto = app.create_automation_clip(4.0);
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::Automation(auto))
+    );
+    escape_in_a_viewport(&mut app, &ctx);
+    assert!(app.open_editor_window().is_none());
+}
+
+#[test]
+fn creating_a_clip_opens_its_piano_roll_through_the_policy() {
+    let (mut app, _ctx) = app_with_layout();
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let slot = add_effect(&mut app, idx);
+    app.open_editor(EditorWindow::Effect(slot.id));
+    let clip = app.create_midi_clip(Some(idx));
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::PianoRoll(clip))
+    );
+    assert!(
+        !slot.show_editor.load(Ordering::Relaxed),
+        "the effect editor was hidden"
+    );
+}
+
+#[test]
+fn a_second_new_clip_closes_and_discards_the_first_empty_one() {
+    let (mut app, _ctx) = app_with_layout();
+    let idx = app.add_track(InstrumentKind::TriadicSynth);
+    let first = app.add_midi_clip_at(idx, 0.0);
+    let second = app.add_midi_clip_at(idx, 8.0);
+    assert!(app.midi_library.iter().all(|c| c.id != first));
+    assert_eq!(
+        app.open_editor_window(),
+        Some(EditorWindow::PianoRoll(second))
+    );
 }

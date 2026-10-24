@@ -10,7 +10,7 @@ use super::{
     effect_drop_index, effect_drop_line_x, EFFECT_SLOT_HEADER_KNOB_PROBE_ID,
     EFFECT_SLOT_MENU_PROBE_ID, EFFECT_SLOT_RECTS_PROBE_ID,
 };
-use crate::app_tracks::EditorWindow;
+use crate::editor_window::EditorWindow;
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::theme;
 use crate::{AnyPluginInfo, DragPayload, SlimphonicApp};
@@ -207,7 +207,7 @@ fn a_dropped_effect_opens_its_editor_and_an_appended_one_does_not() {
         let chain = app.tracks[idx].track.clone();
         app.add_effect_to_chain(&chain.effects, &bundled("slimphonic_gate", "gate.clap"));
         app.select_track(idx);
-        assert!(app.open_editors().is_empty(), "an add does not open");
+        assert!(app.open_editor_window().is_none(), "an add does not open");
         for _ in 0..2 {
             frame(&mut app, &ctx, Vec::new());
         }
@@ -224,7 +224,10 @@ fn a_dropped_effect_opens_its_editor_and_an_appended_one_does_not() {
         frame(&mut app, &ctx, vec![release(pos)]);
         let delay = chain.effects.snapshot()[1].clone();
         assert_eq!(delay.display_name, "Delay");
-        assert_eq!(app.open_editors(), vec![EditorWindow::Effect(delay.id)]);
+        assert_eq!(
+            app.open_editor_window(),
+            Some(EditorWindow::Effect(delay.id))
+        );
     });
 }
 

@@ -71,7 +71,7 @@ fn session() -> Session {
     let drums = app.tracks[drums_idx].track.clone();
     let sampler_idx = app.add_track(InstrumentKind::Sampler);
     let sampler = app.tracks[sampler_idx].track.clone();
-    app.hide_all_instrument_editors();
+    app.close_editor();
     Session {
         app,
         synth,

@@ -864,7 +864,7 @@ fn hidden_editor_live_reopens_the_same_gui() {
                              {companion:#x}, plugin window {plugin:#x}"
                         );
                         self.opened = Some((companion, plugin));
-                        self.app.as_mut().unwrap().hide_all_instrument_editors();
+                        self.app.as_mut().unwrap().close_editor();
                         self.hidden_at = ctx.input(|i| i.time);
                         self.go(Step::Hidden);
                     } else if since >= SHOW_FRAMES {

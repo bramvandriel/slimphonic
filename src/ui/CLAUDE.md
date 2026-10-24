@@ -363,9 +363,10 @@ conversation, not ad hoc descriptions like "the left panel":
   owner's: an instrument's track colour; for an effect, bundled or not, the colour of the
   track whose chain holds it, Master's selection accent on Master, the same one its slot
   uses (`effect_owner_accent`, read every frame, so a colour change shows next frame).
-  An editor window stays open until a click in the
-  Tracks pane, Escape or another editor opening (`app_tracks.rs`'s
-  editor policy; the host never grabs Escape from a docked native GUI, so Escape typed into it reaches the plugin
+  An editor window stays open until Escape or another editor opening
+  (piano rolls and automation editors too; no click or focus change closes it;
+  `app_tracks.rs`'s editor policy, `docs/session-model.md`; every editor
+  viewport ends its frame with `EditorEscape::report_if_pressed(ctx)`; the host never grabs Escape from a docked native GUI, so Escape typed into it reaches the plugin
   alone and not us). An egui wrapper, instrument or effect (panel or Generic tab), feeds its own viewport's key
   events to the app's one computer-keyboard driver (`KeyboardFeed`, applied once per frame in
   `apply_keyboard_events`), so notes keep playing while it has the OS focus. What the wrapper grabs from a docked GUI (`embedded_gui::KeyGrab`):

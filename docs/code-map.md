@@ -27,6 +27,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_routing.rs` | Routing edits on the session: adding a connection through the cycle check, and deleting tracks that Buses/Groups still use. | `docs/session-model.md` |
 | `app_samples.rs` | Sample clip/instance lifecycle and the Sampler/Recorder loading paths. | `docs/session-model.md` |
 | `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the dropout counters, closes normally. | `docs/session-model.md` |
+| `editor_window.rs` | The `EditorWindow` enum: what the one-open editor policy opens and what window placement keys by. | `docs/session-model.md` |
 | `app_tracks.rs` | Track and instrument/plugin lifecycle: add/remove/reorder, load instruments and effects, editor GUI lifecycle. | `docs/session-model.md` |
 | `app_transport.rs` | The main song transport: play/pause, stop, audio-callback watchdog, song and loop length helpers; `push_song_loop` pushes the Tracks range, or clip play's span while it runs. | `docs/session-model.md` |
 | `app_undo.rs` | App-level undo/redo: snapshot types and the snapshot, push and restore machinery. | `docs/session-model.md` |

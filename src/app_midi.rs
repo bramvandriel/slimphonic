@@ -4,13 +4,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::editor_window::EditorWindow;
+
 use crate::midi_generator::{Generator, GeneratorEdit, GeneratorInit, GeneratorKind, GestureEdge};
 #[cfg(test)]
 use crate::{audio, InstrumentKind};
-use crate::{
-    midi_clip, midi_file, DragPayload, MidiClipInstance, SlimphonicApp, Track,
-    VIEWPORT_FOCUS_RETRY_SECS,
-};
+use crate::{midi_clip, midi_file, DragPayload, MidiClipInstance, SlimphonicApp, Track};
 #[cfg(test)]
 use eframe::egui;
 
@@ -335,17 +334,28 @@ impl SlimphonicApp {
     /// `default_midi_clip_name`). The clip discards itself if its piano
     /// roll closes while still empty.
     pub(crate) fn create_midi_clip(&mut self, source_track: Option<usize>) -> u64 {
+        // Before the checkpoint: closing an empty new clip rewrites the undo history.
+        self.close_editor();
         self.push_app_undo();
-        self.hide_all_instrument_editors();
         let name = default_midi_clip_name(&self.tracks, &self.midi_library, source_track);
         let id = self.next_midi_clip_id;
         self.next_midi_clip_id += 1;
         let mut clip = midi_clip::MidiClip::new(id, name);
-        clip.show_piano_roll = true;
         clip.discard_if_closed_empty = true;
         clip.name_needs_focus = true;
-        clip.focus_until = Some(self.ui_time + VIEWPORT_FOCUS_RETRY_SECS);
         self.midi_library.push(clip);
+        self.open_editor(EditorWindow::PianoRoll(id));
+        id
+    }
+
+    /// `create_midi_clip` for a test that makes several clips and keeps them
+    /// all: an empty new clip is otherwise discarded when the next editor opens.
+    #[cfg(test)]
+    pub(crate) fn create_kept_midi_clip(&mut self, source_track: Option<usize>) -> u64 {
+        let id = self.create_midi_clip(source_track);
+        if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == id) {
+            clip.discard_if_closed_empty = false;
+        }
         id
     }
 
@@ -374,14 +384,13 @@ impl SlimphonicApp {
 
     fn import_midi_file_impl(&mut self, path: &Path) -> Result<u64, String> {
         let (contents, warnings) = read_midi_file(path)?;
+        self.close_editor();
         self.push_app_undo();
-        self.hide_all_instrument_editors();
         let id = self.add_imported_midi_clip(path, contents);
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == id) {
-            clip.show_piano_roll = true;
             clip.name_needs_focus = true;
-            clip.focus_until = Some(self.ui_time + VIEWPORT_FOCUS_RETRY_SECS);
         }
+        self.open_editor(EditorWindow::PianoRoll(id));
         if let Some(msg) = warnings.into_status_message(&format!("Imported {}", path.display())) {
             self.status_message = Some(msg);
         }
@@ -468,29 +477,14 @@ impl SlimphonicApp {
         id
     }
 
-    /// Opens `id`'s piano roll (the Clips browser's "activate"), closing
-    /// every other one via `close_piano_roll`.
+    /// Opens `id`'s piano roll (the Clips browser's "activate") through
+    /// `open_editor`, which closes every other editor.
     /// `from` is the placement (track id, instance id) the editor was
     /// opened from; the editor's ruler maps through it.
     pub(crate) fn open_midi_clip_piano_roll(&mut self, id: u64, from: Option<(u64, u64)>) {
-        // Opening an editor leaves the Tracks pane.
-        self.loaded_clip = None;
-        self.hide_all_instrument_editors();
-        let to_close: Vec<u64> = self
-            .midi_library
-            .iter()
-            .filter(|c| c.show_piano_roll && c.id != id)
-            .map(|c| c.id)
-            .collect();
-        for close_id in to_close {
-            self.close_piano_roll(close_id);
-        }
+        self.open_editor(EditorWindow::PianoRoll(id));
         if let Some(c) = self.midi_library.iter_mut().find(|c| c.id == id) {
-            c.show_piano_roll = true;
             c.editor_instance = from;
-            c.needs_scroll_reset = true;
-            c.name_edit = c.name.clone();
-            c.focus_until = Some(self.ui_time + VIEWPORT_FOCUS_RETRY_SECS);
         }
     }
 
@@ -520,7 +514,9 @@ impl SlimphonicApp {
             clip.editor_instance = None;
             clip.play_range = None;
             clip.editor_playhead = 0.0;
-            std::mem::take(&mut clip.discard_if_closed_empty) && clip.notes.is_empty()
+            std::mem::take(&mut clip.discard_if_closed_empty)
+                && clip.notes.is_empty()
+                && clip.automation_lanes.is_empty()
         } else {
             false
         };
@@ -887,8 +883,8 @@ mod midi_clip_naming_tests {
     pub(crate) fn live_rename_dedupes_against_the_library() {
         let ctx = egui::Context::default();
         let mut app = SlimphonicApp::new(ctx, None, None);
-        let id_a = app.create_midi_clip(None);
-        let id_b = app.create_midi_clip(None);
+        let id_a = app.create_kept_midi_clip(None);
+        let id_b = app.create_kept_midi_clip(None);
         let name_a = app
             .midi_library
             .iter()
@@ -1216,8 +1212,8 @@ mod midi_default_naming_tests {
         let idx = app.add_track(InstrumentKind::Sampler);
         let base_word = first_alphanumeric_word(&app.tracks[idx].name).unwrap();
 
-        let id1 = app.create_midi_clip(Some(idx));
-        let id2 = app.create_midi_clip(Some(idx));
+        let id1 = app.create_kept_midi_clip(Some(idx));
+        let id2 = app.create_kept_midi_clip(Some(idx));
         let name1 = app
             .midi_library
             .iter()
@@ -1693,18 +1689,22 @@ mod discarded_new_clip_undo_tests {
         assert_eq!(app.tracks[idx].midi_instances.len(), 1);
     }
 
-    /// The automation side shares the mechanism: two untouched new clips
-    /// whose editors are both open, closed in either order, leave nothing.
+    /// The automation side shares the mechanism: opening a second untouched
+    /// new clip closes (and so discards) the first, and neither leaves a step.
     #[test]
-    fn untouched_new_automation_clips_closed_out_of_order_leave_no_steps() {
+    fn untouched_new_automation_clips_opened_in_a_row_leave_no_steps() {
         let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
         let idx = app.add_automation_track();
         let depth = app.app_undo_stack.len();
         app.add_automation_clip_at(idx, 0.0);
         app.add_automation_clip_at(idx, 8.0);
-        let first = app.tracks[idx].automation_instances[0].clip_id;
-        let second = app.tracks[idx].automation_instances[1].clip_id;
-        app.close_automation_editor(first);
+        assert_eq!(
+            app.automation_library.len(),
+            1,
+            "the first went with its editor"
+        );
+        assert_eq!(app.tracks[idx].automation_instances.len(), 1);
+        let second = app.tracks[idx].automation_instances[0].clip_id;
         app.close_automation_editor(second);
         assert!(app.automation_library.is_empty());
         assert!(app.tracks[idx].automation_instances.is_empty());

@@ -3,6 +3,7 @@
 //! both into the audio thread's flattened shapes every frame.
 
 use crate::app_midi::make_unique_name;
+use crate::editor_window::EditorWindow;
 use crate::ui::automation_ui;
 use crate::{
     automation, midi_clip, AutomationClipInstance, ClipRef, DragPayload, SlimphonicApp, TrackKind,
@@ -21,11 +22,10 @@ impl SlimphonicApp {
     /// Creates a new library automation clip (a flat line) and opens its
     /// editor; the primitive `add_automation_clip_at` and project-load use.
     pub(crate) fn create_automation_clip(&mut self, length_beats: f32) -> u64 {
-        self.hide_all_instrument_editors();
+        // Closed before the clip exists: closing an untouched new clip rewrites the undo history.
+        self.close_editor();
         let id = self.push_library_automation_clip(Vec::new(), length_beats);
-        if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
-            clip.open_editor(self.ui_time);
-        }
+        self.open_editor(EditorWindow::Automation(id));
         id
     }
 
@@ -76,6 +76,8 @@ impl SlimphonicApp {
     /// touching the curve or the name takes it away again
     /// (`close_automation_editor`).
     pub(crate) fn add_automation_clip_at(&mut self, track_idx: usize, start_beat: f32) {
+        // Before this step's checkpoint: closing an untouched new clip rewrites the history.
+        self.close_editor();
         self.push_app_undo();
         let length_beats = self.bar_beats();
         let clip_id = self.create_automation_clip(length_beats);
@@ -111,7 +113,7 @@ impl SlimphonicApp {
     }
 
     /// `add_automation_clip_at` for a clip-bound lane: creates a library
-    /// clip, opens it and places it clip-relative on `midi_id`'s `target`
+    /// clip and places it clip-relative on `midi_id`'s `target`
     /// lane (created on first use). Called with one bar from a click, or the
     /// whole clip's length from `ensure_default_midi_clip_automation`.
     pub(crate) fn add_midi_clip_automation_at(
@@ -121,7 +123,8 @@ impl SlimphonicApp {
         start_beat: f32,
         length_beats: f32,
     ) {
-        let clip_id = self.create_automation_clip(length_beats);
+        // No editor opens: it would close the piano roll this lane lives in.
+        let clip_id = self.push_library_automation_clip(Vec::new(), length_beats);
         let instance_id = self.next_automation_instance_id;
         self.next_automation_instance_id += 1;
         if let Some(clip) = self.midi_library.iter_mut().find(|c| c.id == midi_id) {
@@ -1364,7 +1367,7 @@ mod clip_bound_automation_tests {
         let track_idx = app.add_track(InstrumentKind::Sampler);
         let track_id = app.tracks[track_idx].id;
 
-        let midi_id = app.create_midi_clip(Some(track_idx));
+        let midi_id = app.create_kept_midi_clip(Some(track_idx));
         app.create_midi_instance(track_idx, midi_id, 8.0);
 
         let lib_id = app.create_automation_clip(4.0);

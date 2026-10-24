@@ -137,6 +137,8 @@ impl SlimphonicApp {
                 if !ctx.wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Space)) {
                     space_pressed_for = Some(clip.id);
                 }
+                // Last, so a widget that wants Escape (the name field) took it first.
+                crate::app_tracks::EditorEscape::report_if_pressed(ctx);
             });
             if close_requested {
                 if let Some(name) = uncommitted_name(ctx, clip.id, &clip.name) {

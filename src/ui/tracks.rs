@@ -2495,6 +2495,8 @@ impl SlimphonicApp {
                         }
                     });
                 }
+                // Last, so a widget that wants Escape (a note-name field) took it first.
+                crate::app_tracks::EditorEscape::report_if_pressed(ctx);
             });
 
             if close_requested {
@@ -2527,10 +2529,7 @@ impl SlimphonicApp {
             self.ensure_default_midi_clip_automation(midi_id, target);
         }
         for id in open_midi_automation_editor_for {
-            self.hide_all_instrument_editors();
-            if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == id) {
-                clip.open_editor(now);
-            }
+            self.open_editor(crate::editor_window::EditorWindow::Automation(id));
         }
         for (midi_id, instance_id) in remove_midi_automation_instance {
             self.remove_midi_clip_automation_instance(midi_id, instance_id);
@@ -2562,8 +2561,6 @@ impl SlimphonicApp {
             ctx.input(|i| i.pointer.interact_pos())
         };
         let mut focus_viewport: Option<egui::ViewportId> = None;
-        // Every panel but this one is already placed, so what is left is the pane itself.
-        self.tracks_pane_rect = ctx.available_rect();
 
         egui::CentralPanel::default().show(ctx, |ui| {
             super::widgets::main_pane_header(ui, "Tracks");
@@ -4603,7 +4600,7 @@ mod central_panel_smoke_tests {
     fn populated_app() -> (SlimphonicApp, std::path::PathBuf) {
         let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
         let synth = app.add_track(InstrumentKind::TriadicSynth);
-        let midi_id = app.create_midi_clip(Some(synth));
+        let midi_id = app.create_kept_midi_clip(Some(synth));
         app.create_midi_instance(synth, midi_id, 0.0);
         app.add_empty_instrument_track();
         let samples = app.add_track(InstrumentKind::Sample);

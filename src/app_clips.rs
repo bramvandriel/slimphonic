@@ -1235,7 +1235,7 @@ mod clip_kind_dispatch_tests {
     fn hit_resolves_each_kind_to_its_own_library_clip() {
         let mut app = app();
         let midi_track = app.add_track_with_name("Keys".into());
-        let midi_id = app.create_midi_clip(Some(midi_track));
+        let midi_id = app.create_kept_midi_clip(Some(midi_track));
         app.create_midi_instance(midi_track, midi_id, 0.0);
 
         let sample_track = app.add_track(InstrumentKind::Sample);

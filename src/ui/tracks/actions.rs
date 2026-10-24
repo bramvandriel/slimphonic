@@ -395,7 +395,7 @@ impl SlimphonicApp {
             self.focus_track(idx);
             if let Some(c) = self.tracks.get(idx) {
                 if !matches!(c.slot, InstrumentSlot::Empty) {
-                    self.open_editor(crate::app_tracks::EditorWindow::Instrument(c.id));
+                    self.open_editor(crate::editor_window::EditorWindow::Instrument(c.id));
                 }
             }
             if let Some(c) = self.tracks.get(idx) {
@@ -533,11 +533,7 @@ impl SlimphonicApp {
         if let Some(clip_id) = open_automation_editor_for {
             // Only one auto-focused editor at a time; other editors are left
             // as they were.
-            self.loaded_clip = None;
-            self.hide_all_instrument_editors();
-            if let Some(c) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
-                c.open_editor(self.ui_time);
-            }
+            self.open_editor(crate::editor_window::EditorWindow::Automation(clip_id));
         }
         self.selected_clip_rect = selected_clip_rect;
         if let Some((clip_ref, name, anchor)) = start_rename_clip {
@@ -615,11 +611,7 @@ impl SlimphonicApp {
                 }
                 ClipRef::Sample(id) => self.set_sample_editor_target(menu.track_idx, id),
                 ClipRef::Automation(id) => {
-                    self.loaded_clip = None;
-                    self.hide_all_instrument_editors();
-                    if let Some(c) = self.automation_library.iter_mut().find(|c| c.id == id) {
-                        c.open_editor(self.ui_time);
-                    }
+                    self.open_editor(crate::editor_window::EditorWindow::Automation(id));
                 }
             },
             Some(ClipMenuPick::Rename) => {

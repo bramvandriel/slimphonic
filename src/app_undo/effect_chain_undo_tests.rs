@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use eframe::egui;
 
-use crate::app_tracks::EditorWindow;
 use crate::audio_backend::fake::FakeBackend;
 use crate::clap_host::test_probe_tests::probe_info;
+use crate::editor_window::EditorWindow;
 use crate::effects::{EffectChain, EffectSlot};
 use crate::parameters::{ParameterId, ParameterOwner};
 use crate::{AnyPluginInfo, EffectChainId, InstrumentKind, SlimphonicApp};
@@ -195,13 +195,16 @@ fn removing_an_effect_undoes_with_its_whole_state() {
             assert_eq!(app.tracks[auto].automation_targets, vec![target]);
             assert!(app.tracks[auto].lost_targets.is_empty());
             app.open_editor(EditorWindow::Effect(removed.id));
-            assert_eq!(app.open_editors(), vec![EditorWindow::Effect(removed.id)]);
+            assert_eq!(
+                app.open_editor_window(),
+                Some(EditorWindow::Effect(removed.id))
+            );
             assert!(back.show_editor.load(Ordering::Relaxed));
 
             app.redo();
             assert_eq!(names(chain), ["Reverb", "Delay"]);
             assert!(app.tracks[auto].automation_targets.is_empty());
-            assert!(app.open_editors().is_empty(), "its editor closed");
+            assert!(app.open_editor_window().is_none(), "its editor closed");
         }
     });
 }
