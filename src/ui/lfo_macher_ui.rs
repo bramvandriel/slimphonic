@@ -12,6 +12,10 @@ use eframe::egui;
 use super::automation_ui::{
     edit_curve_points, segment_screen_points, CurveEditRules, CurveMapping, EndPointTimes,
 };
+use super::timeline::{
+    apply_span_pan_gesture, apply_span_zoom_gesture, draw_beat_grid, draw_span_scrollbar,
+    TimelineView,
+};
 use super::widgets::{
     button_pill, knob_column, knob_ui, pill_width_for, rate_control, text_width, titled_pane,
     undo_redo_request, widget_state_scope, KnobFormat, KnobSize, RateSpec, RateState, WidgetState,
@@ -35,14 +39,23 @@ const MIN_POINT_GAP: f32 = 0.01;
 /// What the window knows that the panel cannot work out itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PanelCtx {
+    pub meter: crate::time_signature::TimeSignature,
+    /// The song's tempo: a free rate (Hz) is a number of beats per cycle at it.
+    pub bpm: f32,
+}
+
+impl PanelCtx {
     /// The meter's bar length in beats: the fades are set in whole bars.
-    pub bar_beats: f32,
+    fn bar_beats(&self) -> f32 {
+        self.meter.bar_beats()
+    }
 }
 
 impl Default for PanelCtx {
     fn default() -> Self {
         Self {
-            bar_beats: crate::time_signature::TimeSignature::COMMON.bar_beats(),
+            meter: crate::time_signature::TimeSignature::COMMON,
+            bpm: 120.0,
         }
     }
 }
@@ -124,6 +137,7 @@ pub(crate) fn draw_panel(
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
         out.history_step = top_bar(ui, clip);
         presets_row(ui, &mut ed, accent);
+        run_view(ui, &mut ed, accent, ctx);
         ui.horizontal_top(|ui| {
             shape_pane(ui, &mut ed, accent);
             rate_pane(ui, &mut ed, accent);
@@ -477,6 +491,338 @@ fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
     });
 }
 
+// ------------------------------------------------------------------------ the example run
+
+/// The example run's drawn size, and its scrollbar's height.
+const VIEW_SIZE: egui::Vec2 = egui::vec2(760.0, 124.0);
+const SCROLLBAR_HEIGHT: f32 = 8.0;
+/// The closest the view zooms in to, in beats.
+const MIN_VISIBLE_BEATS: f32 = 2.0;
+/// How near the pointer must be to a fade's envelope to grab it, in points.
+const ENVELOPE_GRAB: f32 = 7.0;
+/// Tension per point of vertical drag: a hundred points sweep the whole range.
+const TENSION_PER_POINT: f32 = 0.01;
+
+/// The three phases of the example run, in beats: the fade-in at its length rounded up to
+/// bars, a steady stretch of at least two cycles (rounded up to bars, at least one bar),
+/// and the fade-out likewise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RunLayout {
+    fade_in: f32,
+    steady: f32,
+    fade_out: f32,
+}
+
+impl RunLayout {
+    fn of(lfo: &LfoGenerator, bpm: f32, bar_beats: f32) -> Self {
+        let bars_up = |beats: f32| ((beats / bar_beats * 1e4).round() / 1e4).ceil().max(0.0);
+        let two_cycles = (2.0 * lfo.cycle_beats(bpm, bar_beats)) as f32;
+        Self {
+            fade_in: bars_up(lfo.fade_in_beats) * bar_beats,
+            steady: bars_up(two_cycles).max(1.0) * bar_beats,
+            fade_out: bars_up(lfo.fade_out_beats) * bar_beats,
+        }
+    }
+
+    fn total(&self) -> f32 {
+        self.fade_in + self.steady + self.fade_out
+    }
+}
+
+/// The run's render, memoised in egui memory: the same function the lane's clip uses
+/// (`lfo::render`), redone only when the settings, tempo, meter or run length change.
+fn run_points(
+    ctx: &egui::Context,
+    clip_id: u64,
+    lfo: &LfoGenerator,
+    panel: &PanelCtx,
+    total: f32,
+) -> std::sync::Arc<[AutomationPoint]> {
+    type Memo = ((u64, u32, u32, u32), std::sync::Arc<[AutomationPoint]>);
+    let id = egui::Id::new(("lfo_run_memo", clip_id));
+    let key = (
+        lfo.hash_key(),
+        total.to_bits(),
+        panel.bpm.to_bits(),
+        panel.bar_beats().to_bits(),
+    );
+    if let Some((memo_key, points)) = ctx.data(|d| d.get_temp::<Memo>(id)) {
+        if memo_key == key {
+            return points;
+        }
+    }
+    let points: std::sync::Arc<[AutomationPoint]> =
+        crate::automation::lfo::render(lfo, panel.bpm, panel.bar_beats(), total).into();
+    ctx.data_mut(|d| d.insert_temp::<Memo>(id, (key, points.clone())));
+    points
+}
+
+/// Which fade's envelope a drag grabbed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fade {
+    In,
+    Out,
+}
+
+/// The view's zoom and scroll, kept per clip in egui memory.
+#[derive(Clone, Copy, Debug)]
+struct ViewState {
+    visible: f32,
+    scroll: f32,
+    /// The run length the zoom was last fitted to: a view still showing all of it keeps
+    /// showing all of it as the run changes.
+    last_total: f32,
+}
+
+/// One full run as the clip would play it: the fade-in, a steady stretch and the fade-out,
+/// separated by vertical lines, with the bars grid, a faint line at each cycle and the fade
+/// envelopes in bright accent. Ctrl+scroll zooms, middle-drag and the scrollbar pan; dragging
+/// a fade's envelope bends that fade's tension, and the Fade pane's knob follows. The wave
+/// itself is not draggable.
+fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &PanelCtx) {
+    let lfo = ed.working.clone();
+    let bar = panel.bar_beats();
+    let layout = RunLayout::of(&lfo, panel.bpm, bar);
+    let total = layout.total();
+    let points = run_points(ui.ctx(), ed.clip_id, &lfo, panel, total);
+
+    let state_id = ed.id("view_state");
+    let mut state: ViewState = ui
+        .memory(|m| m.data.get_temp(state_id))
+        .unwrap_or(ViewState {
+            visible: total,
+            scroll: 0.0,
+            last_total: total,
+        });
+    if (state.visible - state.last_total).abs() < 1e-3 {
+        state.visible = total;
+    }
+    state.last_total = total;
+    state.visible = state.visible.clamp(MIN_VISIBLE_BEATS.min(total), total);
+    state.scroll = state.scroll.clamp(0.0, (total - state.visible).max(0.0));
+
+    let (rect, response) = ui.allocate_exact_size(VIEW_SIZE, egui::Sense::click_and_drag());
+    let (bar_rect, _) = ui.allocate_exact_size(
+        egui::vec2(VIEW_SIZE.x, SCROLLBAR_HEIGHT),
+        egui::Sense::hover(),
+    );
+    #[cfg(test)]
+    test_geometry::note(ui.ctx(), "view".to_string(), rect);
+    apply_span_zoom_gesture(
+        ui.ctx(),
+        rect,
+        total,
+        MIN_VISIBLE_BEATS.min(total),
+        &mut state.visible,
+        &mut state.scroll,
+    );
+    apply_span_pan_gesture(ui.ctx(), rect, total, state.visible, &mut state.scroll);
+    draw_span_scrollbar(
+        ui,
+        ("lfo_view_scrollbar", ed.clip_id),
+        bar_rect,
+        total,
+        state.visible,
+        &mut state.scroll,
+    );
+
+    let view = TimelineView::new(state.visible / bar, state.scroll, bar);
+    let x_of = |beat: f32| view.beat_to_x(rect, beat);
+    let y_of = |value: f32| rect.bottom() - value / 100.0 * rect.height();
+
+    // The fade envelopes, as screen polylines over each fade's actual length.
+    let envelope_line = |fade: Fade| -> Vec<egui::Pos2> {
+        let (from, to) = match fade {
+            Fade::In => (0.0, lfo.fade_in_beats.min(total)),
+            Fade::Out => ((total - lfo.fade_out_beats).max(0.0), total),
+        };
+        if to - from <= 0.0 {
+            return Vec::new();
+        }
+        (0..=32)
+            .map(|i| {
+                let t = from + (to - from) * i as f32 / 32.0;
+                egui::pos2(
+                    x_of(t),
+                    y_of(crate::automation::lfo::envelope(&lfo, t, total).0),
+                )
+            })
+            .collect()
+    };
+    let lines = [
+        (Fade::In, envelope_line(Fade::In)),
+        (Fade::Out, envelope_line(Fade::Out)),
+    ];
+
+    // Dragging a fade's envelope bends its tension.
+    let grab_id = ed.id("view_grab");
+    let mut grabbed: Option<Fade> = ui.memory(|m| m.data.get_temp(grab_id)).flatten();
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        // From where the button went down: the pointer has moved on by now.
+        let press = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| response.interact_pointer_pos());
+        grabbed = press.and_then(|pos| nearest_envelope(&lines, pos));
+    }
+    let dragging = response.dragged_by(egui::PointerButton::Primary) && grabbed.is_some();
+    if !dragging && !response.dragged() {
+        grabbed = None;
+    }
+    ui.memory_mut(|m| m.data.insert_temp(grab_id, grabbed));
+    let tension_id = ed.id("view_tension");
+    if let (Some(fade), true) = (grabbed, dragging) {
+        let delta = response.drag_delta().y * TENSION_PER_POINT;
+        let current = match fade {
+            Fade::In => ed.working.fade_in_tension,
+            Fade::Out => ed.working.fade_out_tension,
+        };
+        let new = (current + delta).clamp(-1.0, 1.0);
+        let changed = new != current;
+        let edge = track_gesture(ui, tension_id, true, changed);
+        if changed {
+            ed.change(edge, |l| match fade {
+                Fade::In => l.fade_in_tension = new,
+                Fade::Out => l.fade_out_tension = new,
+            });
+        }
+    } else {
+        track_gesture(ui, tension_id, false, false);
+    }
+    let hovered_fade = response
+        .hover_pos()
+        .and_then(|pos| nearest_envelope(&lines, pos));
+    if grabbed.is_some() || hovered_fade.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+
+    // Painting.
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
+    let faint = ui
+        .visuals()
+        .widgets
+        .noninteractive
+        .bg_stroke
+        .color
+        .gamma_multiply(0.6);
+    for level in [25.0, 50.0, 75.0] {
+        painter.hline(
+            rect.x_range(),
+            y_of(level),
+            egui::Stroke::new(0.5_f32, faint),
+        );
+    }
+    draw_beat_grid(
+        &painter,
+        rect,
+        &view,
+        (total / bar).ceil() as u32,
+        panel.meter,
+        1,
+        ui.visuals(),
+    );
+    let cycle = lfo.cycle_beats(panel.bpm, bar) as f32;
+    if cycle > 0.0 && (x_of(cycle) - x_of(0.0)).abs() > 6.0 {
+        let mut t = cycle;
+        while t < total {
+            let x = x_of(t);
+            painter.vline(
+                x,
+                rect.y_range(),
+                egui::Stroke::new(0.75_f32, accent.gamma_multiply(0.25)),
+            );
+            t += cycle;
+        }
+    }
+    let curve: Vec<egui::Pos2> = points
+        .iter()
+        .map(|p| egui::pos2(x_of(p.time_beats), y_of(p.value)))
+        .collect();
+    painter.add(egui::Shape::line(
+        curve,
+        egui::Stroke::new(1.75_f32, theme::palette().waveform_selected),
+    ));
+    for (fade, line) in &lines {
+        if line.len() < 2 {
+            continue;
+        }
+        let bright = grabbed == Some(*fade) || hovered_fade == Some(*fade);
+        painter.add(egui::Shape::line(
+            line.clone(),
+            egui::Stroke::new(if bright { 3.0_f32 } else { 2.0_f32 }, accent),
+        ));
+    }
+    // The phases' dividers and names.
+    let edges = [
+        (0.0, layout.fade_in, "fade in"),
+        (layout.fade_in, layout.fade_in + layout.steady, "steady"),
+        (layout.fade_in + layout.steady, total, "fade out"),
+    ];
+    let label_color = ui.visuals().weak_text_color();
+    for (i, (from, to, name)) in edges.iter().enumerate() {
+        if to - from <= 0.0 {
+            continue;
+        }
+        if i > 0 {
+            painter.vline(
+                x_of(*from),
+                rect.y_range(),
+                egui::Stroke::new(1.5_f32, label_color),
+            );
+        }
+        let (x0, x1) = (x_of(*from).max(rect.left()), x_of(*to).min(rect.right()));
+        if x1 - x0 > 60.0 {
+            painter.text(
+                egui::pos2((x0 + x1) / 2.0, rect.top() + 3.0),
+                egui::Align2::CENTER_TOP,
+                name,
+                egui::FontId::proportional(10.0),
+                label_color,
+            );
+        }
+    }
+    // The tension being set, beside the pointer.
+    if let (Some(fade), Some(pos)) = (grabbed.or(hovered_fade), response.hover_pos()) {
+        let tension = match fade {
+            Fade::In => lfo.fade_in_tension,
+            Fade::Out => lfo.fade_out_tension,
+        };
+        painter.text(
+            pos + egui::vec2(10.0, -12.0),
+            egui::Align2::LEFT_BOTTOM,
+            format!("curve {tension:+.2}"),
+            egui::FontId::proportional(11.0),
+            ui.visuals().text_color(),
+        );
+    }
+    ui.memory_mut(|m| m.data.insert_temp(state_id, state));
+}
+
+/// The fade whose envelope line passes within [`ENVELOPE_GRAB`] of `pos`, the nearer one.
+fn nearest_envelope(lines: &[(Fade, Vec<egui::Pos2>)], pos: egui::Pos2) -> Option<Fade> {
+    lines
+        .iter()
+        .filter_map(|(fade, line)| {
+            let distance = line
+                .windows(2)
+                .map(|w| distance_to_segment(pos, w[0], w[1]))
+                .fold(f32::INFINITY, f32::min);
+            (distance <= ENVELOPE_GRAB).then_some((*fade, distance))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(fade, _)| fade)
+}
+
+fn distance_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 <= f32::EPSILON {
+        return (p - a).length();
+    }
+    let t = (((p - a).dot(ab)) / len2).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length()
+}
+
 // -------------------------------------------------------------------------- the Rate pane
 
 /// The Rate pane's knob: the synced division or the free Hz, through `widgets::rate_control`.
@@ -656,7 +1002,7 @@ fn fade_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, ctx: &Pa
                 ed.id("fade_in"),
                 "Depth in",
                 ed.working.fade_in_beats,
-                ctx.bar_beats,
+                ctx.bar_beats(),
                 accent,
             ) {
                 ed.change(edge, |l| l.fade_in_beats = value);
@@ -681,7 +1027,7 @@ fn fade_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, ctx: &Pa
                 ed.id("fade_out"),
                 "Depth out",
                 ed.working.fade_out_beats,
-                ctx.bar_beats,
+                ctx.bar_beats(),
                 accent,
             ) {
                 ed.change(edge, |l| l.fade_out_beats = value);

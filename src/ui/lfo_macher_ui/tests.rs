@@ -15,6 +15,9 @@ struct Window {
     last: WindowOutput,
     /// Where the last frame painted each text, with its size.
     text_at: Vec<(String, egui::Rect)>,
+    /// Every straight line the last frame painted, with its stroke width.
+    segments: Vec<(egui::Pos2, egui::Pos2, f32)>,
+    panel: PanelCtx,
 }
 
 impl Window {
@@ -28,6 +31,8 @@ impl Window {
             clip_id,
             last: WindowOutput::default(),
             text_at: Vec::new(),
+            segments: Vec::new(),
+            panel: PanelCtx::default(),
         };
         window.frame(Vec::new());
         window
@@ -51,11 +56,22 @@ impl Window {
             .find(|c| c.id == self.clip_id)
             .unwrap();
         let mut output = WindowOutput::default();
+        let panel = self.panel;
         let full = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                output = window_body(ui, clip, &PanelCtx::default());
+                output = window_body(ui, clip, &panel);
             });
         });
+        self.segments = full
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::LineSegment { points, stroke } => {
+                    Some((points[0], points[1], stroke.width))
+                }
+                _ => None,
+            })
+            .collect();
         self.text_at = full
             .shapes
             .iter()
@@ -563,4 +579,254 @@ fn there_are_seven_thumbnails_each_a_different_valid_render() {
     assert_eq!(factory_preset(4).shape, LfoShape::RandomHold);
     assert!(factory_preset(5).fade_in_beats > 0.0);
     assert_eq!(factory_preset(0), LfoGenerator::default());
+}
+
+// The example run.
+
+fn lfo_with(f: impl FnOnce(&mut LfoGenerator)) -> LfoGenerator {
+    let mut lfo = LfoGenerator::default();
+    f(&mut lfo);
+    lfo
+}
+
+#[test]
+fn the_run_is_the_fades_rounded_up_to_bars_around_at_least_two_cycles() {
+    let layout = |lfo: &LfoGenerator, bpm| RunLayout::of(lfo, bpm, 4.0);
+    let plain = layout(&LfoGenerator::default(), 120.0);
+    assert_eq!(
+        plain,
+        RunLayout {
+            fade_in: 0.0,
+            steady: 8.0,
+            fade_out: 0.0
+        },
+        "two bar-long cycles"
+    );
+    let faded = layout(
+        &lfo_with(|l| {
+            l.fade_in_beats = 6.0;
+            l.fade_out_beats = 8.0;
+        }),
+        120.0,
+    );
+    assert_eq!(
+        (faded.fade_in, faded.steady, faded.fade_out),
+        (8.0, 8.0, 8.0)
+    );
+    assert_eq!(faded.total(), 24.0);
+    let fast = layout(&lfo_with(|l| l.rate = LfoRate::Synced(Division(12))), 120.0);
+    assert_eq!(fast.steady, 4.0, "two eighths still show a whole bar");
+    let slow = layout(&lfo_with(|l| l.rate = LfoRate::Synced(Division(1))), 120.0);
+    assert_eq!(slow.steady, 64.0, "two 8-bar cycles");
+    // A free rate depends on the tempo.
+    let hz = lfo_with(|l| l.rate = LfoRate::Hz(0.5));
+    assert_eq!(layout(&hz, 120.0).steady, 8.0, "4-beat cycles at 120 bpm");
+    assert_eq!(layout(&hz, 60.0).steady, 4.0, "2-beat cycles at 60 bpm");
+    assert_eq!(layout(&hz, 240.0).steady, 16.0, "8-beat cycles at 240 bpm");
+}
+
+#[test]
+fn the_view_draws_the_same_render_the_lane_plays() {
+    let ctx = crate::fonts::context();
+    let lfo = lfo_with(|l| {
+        l.fade_in_beats = 4.0;
+        l.shape = LfoShape::Triangle;
+    });
+    let panel = PanelCtx::default();
+    let total = RunLayout::of(&lfo, panel.bpm, 4.0).total();
+    let shown = run_points(&ctx, 1, &lfo, &panel, total);
+    assert_eq!(
+        &shown[..],
+        &crate::automation::lfo::render(&lfo, 120.0, 4.0, total)[..]
+    );
+    // A clip of that length plays those points.
+    let mut clip = AutomationLibraryClip::new_generated(1, "x", lfo.clone(), 4.0);
+    clip.refresh_renders(120.0, 4.0, &[total]);
+    assert_eq!(clip.points_for(total), &shown[..]);
+}
+
+#[test]
+fn the_memo_re_renders_only_when_something_it_depends_on_changed() {
+    let ctx = crate::fonts::context();
+    let lfo = LfoGenerator::default();
+    let panel = PanelCtx::default();
+    let a = run_points(&ctx, 1, &lfo, &panel, 8.0);
+    assert!(std::sync::Arc::ptr_eq(
+        &a,
+        &run_points(&ctx, 1, &lfo, &panel, 8.0)
+    ));
+    let moved = LfoGenerator {
+        depth: 10.0,
+        ..lfo.clone()
+    };
+    assert!(!std::sync::Arc::ptr_eq(
+        &a,
+        &run_points(&ctx, 1, &moved, &panel, 8.0)
+    ));
+    let fresh = run_points(&ctx, 1, &lfo, &panel, 8.0);
+    let tempo = PanelCtx { bpm: 90.0, ..panel };
+    assert!(!std::sync::Arc::ptr_eq(
+        &fresh,
+        &run_points(&ctx, 1, &lfo, &tempo, 8.0)
+    ));
+    let again = run_points(&ctx, 1, &lfo, &tempo, 8.0);
+    assert!(!std::sync::Arc::ptr_eq(
+        &again,
+        &run_points(&ctx, 1, &lfo, &panel, 12.0)
+    ));
+}
+
+#[test]
+fn vertical_lines_divide_the_three_phases() {
+    let mut w = Window::new();
+    w.app.apply_lfo_edits(vec![LfoEdit {
+        clip_id: w.clip_id,
+        lfo: lfo_with(|l| {
+            l.fade_in_beats = 8.0;
+            l.fade_out_beats = 8.0;
+        }),
+        gesture: GestureEdge::Instant,
+    }]);
+    w.frame(Vec::new());
+    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    // 8 + 8 + 8 beats across the view: the lines sit a third and two thirds across.
+    let at = |fraction: f32| view.left() + fraction * view.width();
+    for fraction in [1.0 / 3.0, 2.0 / 3.0] {
+        let found = w
+            .segments
+            .iter()
+            .any(|(a, b, width)| *width == 1.5 && a.x == b.x && (a.x - at(fraction)).abs() < 0.6);
+        assert!(
+            found,
+            "no divider at {fraction}: {:?}",
+            w.segments.iter().filter(|s| s.2 == 1.5).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn dragging_the_fade_in_curve_bends_its_tension_in_one_undo_step() {
+    let mut w = Window::new();
+    w.app.apply_lfo_edits(vec![LfoEdit {
+        clip_id: w.clip_id,
+        lfo: lfo_with(|l| l.fade_in_beats = 8.0),
+        gesture: GestureEdge::Instant,
+    }]);
+    w.frame(Vec::new());
+    let depth_before = w.history_depth();
+    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let total = 16.0; // 8 beats of fade-in, 8 steady
+                      // The envelope at the middle of the fade-in: depth 50 at half gain, centre 50.
+    let x = view.left() + 4.0 / total * view.width();
+    let y = view.bottom() - 62.5 / 100.0 * view.height();
+    let from = egui::pos2(x, y);
+    w.drag(from, from - egui::vec2(0.0, 30.0), 6);
+    let tension = w.lfo().fade_in_tension;
+    assert!(tension < -0.1, "dragging the curve up raises it: {tension}");
+    assert_eq!(w.lfo().fade_out_tension, 0.0);
+    assert_eq!(w.history_depth(), depth_before + 1, "one gesture, one step");
+}
+
+#[test]
+fn dragging_the_fade_out_curve_bends_the_fade_outs_tension_and_the_knob_follows() {
+    let mut w = Window::new();
+    w.app.apply_lfo_edits(vec![LfoEdit {
+        clip_id: w.clip_id,
+        lfo: lfo_with(|l| l.fade_out_beats = 8.0),
+        gesture: GestureEdge::Instant,
+    }]);
+    w.frame(Vec::new());
+    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    // 8 steady beats, then 8 of fade-out: its middle is at 12 of 16.
+    let from = egui::pos2(
+        view.left() + 12.0 / 16.0 * view.width(),
+        view.bottom() - 62.5 / 100.0 * view.height(),
+    );
+    w.drag(from, from + egui::vec2(0.0, 30.0), 6);
+    assert!(w.lfo().fade_out_tension > 0.1, "dragging it down lowers it");
+    assert_eq!(w.lfo().fade_in_tension, 0.0);
+    // The Fade pane's knob reads the same model value: a drag on the knob continues from it.
+    let tension = w.lfo().fade_out_tension;
+    let knob = w.knob("Out curve");
+    w.drag(knob, knob - egui::vec2(0.0, 10.0), 4);
+    assert!(w.lfo().fade_out_tension > tension - 0.5 && w.lfo().fade_out_tension != tension);
+}
+
+#[test]
+fn the_wave_itself_is_not_draggable() {
+    let mut w = Window::new();
+    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let before = (w.lfo(), w.history_depth());
+    // No fades: there is no envelope to grab; drag across the wave.
+    let from = view.center();
+    w.drag(from, from + egui::vec2(60.0, -30.0), 6);
+    assert_eq!((w.lfo(), w.history_depth()), before);
+}
+
+#[test]
+fn ctrl_scroll_zooms_the_view_and_a_middle_drag_pans_it() {
+    let mut w = Window::new();
+    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let state = |w: &Window| {
+        w.ctx
+            .memory(|m| {
+                m.data
+                    .get_temp::<ViewState>(egui::Id::new(("lfo_editor", "view_state", w.clip_id)))
+            })
+            .expect("the view keeps its state")
+    };
+    let fit = state(&w);
+    assert_eq!(fit.visible, fit.last_total, "fitted at first");
+    // Ctrl+scroll over the view.
+    let pos = view.center();
+    w.time += 0.05;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1400.0, 900.0),
+        )),
+        time: Some(w.time),
+        modifiers: egui::Modifiers::CTRL,
+        events: vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 120.0),
+                modifiers: egui::Modifiers::CTRL,
+            },
+        ],
+        ..Default::default()
+    };
+    let panel = w.panel;
+    let clip = w
+        .app
+        .automation_library
+        .iter_mut()
+        .find(|c| c.id == w.clip_id)
+        .unwrap();
+    let _ = w.ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            window_body(ui, clip, &panel);
+        });
+    });
+    w.frame(Vec::new());
+    let zoomed = state(&w);
+    assert!(zoomed.visible < fit.visible, "{zoomed:?}");
+    // Pan with the middle button.
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    w.frame(vec![egui::Event::PointerMoved(pos), press(pos, true)]);
+    w.frame(vec![egui::Event::PointerMoved(pos - egui::vec2(80.0, 0.0))]);
+    w.frame(vec![press(pos - egui::vec2(80.0, 0.0), false)]);
+    assert!(
+        state(&w).scroll > zoomed.scroll,
+        "{:?} then {:?}",
+        zoomed,
+        state(&w)
+    );
+    assert_eq!(w.history_depth(), 0, "viewing is not editing");
 }

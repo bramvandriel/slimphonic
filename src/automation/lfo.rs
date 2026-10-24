@@ -437,8 +437,8 @@ impl<'a> Wave<'a> {
     }
 }
 
-/// `depth` shaped by a fade over `fade` beats at the start (`from_start`)
-/// or end of a clip `length` long.
+/// The fade envelope's gain at `t` beats into a clip `length` long: 0 to 1 over the
+/// fade-in, 1 between, 1 to 0 over the fade-out, each shaped by its tension.
 fn fade_gain(t: f64, length: f64, lfo: &LfoGenerator) -> f32 {
     let mut gain = 1.0;
     let fade_in = f64::from(lfo.fade_in_beats.max(0.0));
@@ -453,6 +453,19 @@ fn fade_gain(t: f64, length: f64, lfo: &LfoGenerator) -> f32 {
         );
     }
     gain
+}
+
+/// The most the LFO reaches at `t` beats into a clip `length` long, and the least: the
+/// envelope the fades shape (the editor draws it and lets the fade curves be dragged).
+pub(crate) fn envelope(lfo: &LfoGenerator, t: f32, length: f32) -> (f32, f32) {
+    let depth = lfo.depth.clamp(0.0, 100.0) * fade_gain(f64::from(t), f64::from(length), lfo);
+    let centre = lfo.centre.clamp(0.0, 100.0);
+    let (top, bottom) = match lfo.polarity {
+        Polarity::Bipolar => (centre + depth / 2.0, centre - depth / 2.0),
+        Polarity::UnipolarUp => (centre + depth, centre),
+        Polarity::UnipolarDown => (centre, centre - depth),
+    };
+    (top.clamp(0.0, 100.0), bottom.clamp(0.0, 100.0))
 }
 
 /// The lane value at `t` beats into a clip `length` long.
@@ -901,6 +914,43 @@ mod tests {
         let silent = render(&faded(0.0), BPM, BAR, 24.0);
         assert_near(at(&silent, 0.0), 0.0, "no depth at the very start");
         assert_near(at(&silent, 24.0), 0.0, "nor at the very end");
+    }
+
+    #[test]
+    fn the_envelope_is_what_the_wave_swings_inside_and_follows_the_fades() {
+        let l = LfoGenerator {
+            fade_in_beats: 8.0,
+            fade_out_beats: 8.0,
+            ..lfo(LfoShape::Sine)
+        };
+        assert_eq!(
+            envelope(&l, 0.0, 24.0),
+            (50.0, 50.0),
+            "no depth at the start"
+        );
+        let (top, bottom) = envelope(&l, 4.0, 24.0);
+        assert!((top - 62.5).abs() < 1e-3 && (bottom - 37.5).abs() < 1e-3);
+        assert_eq!(envelope(&l, 12.0, 24.0), (75.0, 25.0));
+        assert_eq!(envelope(&l, 24.0, 24.0), (50.0, 50.0));
+        let up = LfoGenerator {
+            polarity: Polarity::UnipolarUp,
+            centre: 10.0,
+            depth: 30.0,
+            ..lfo(LfoShape::Sine)
+        };
+        assert_eq!(envelope(&up, 1.0, 8.0), (40.0, 10.0));
+        let down = LfoGenerator {
+            polarity: Polarity::UnipolarDown,
+            centre: 90.0,
+            ..up
+        };
+        assert_eq!(envelope(&down, 1.0, 8.0), (90.0, 60.0));
+        // The wave never leaves it.
+        let points = render(&l, BPM, BAR, 24.0);
+        for p in &points {
+            let (top, bottom) = envelope(&l, p.time_beats, 24.0);
+            assert!(p.value <= top + 0.6 && p.value >= bottom - 0.6, "{p:?}");
+        }
     }
 
     #[test]

@@ -87,7 +87,8 @@ impl SlimphonicApp {
         // Names typed into an editor's Name field, committed after the loop.
         let mut renames: Vec<(u64, String)> = Vec::new();
         let lfo_ctx = super::lfo_macher_ui::PanelCtx {
-            bar_beats: self.time_sig().bar_beats(),
+            meter: self.time_sig(),
+            bpm: self.tempo_bpm,
         };
         let window_placements = &mut self.window_placements;
         // An LFO editor's output, applied after the loop that borrows the library.
