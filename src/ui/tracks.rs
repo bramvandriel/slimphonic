@@ -2733,6 +2733,7 @@ impl SlimphonicApp {
                 }) => *grab_offset_beats,
                 _ => 0.0,
             };
+            let dragging_is_move = matches!(&self.dragging, Some(DragPayload::Instance { .. }));
             // Every automatable parameter for an automation track's "connect"
             // picker, computed before the row loop borrows `self.tracks`.
             // `master_effects` is `None` only without an audio engine.
@@ -2897,6 +2898,7 @@ impl SlimphonicApp {
                             header_split_x: split_x,
                             dragging_clip_len,
                             dragging_grab_offset_beats,
+                            dragging_is_move,
                             set_drag: set_drag_plan.as_ref().map(|plan| {
                                 let cursor_beat = pointer_pos
                                     .map(|p| view.x_to_beat(ruler, p.x))
@@ -5389,12 +5391,31 @@ mod central_panel_smoke_tests {
             list[1].placement.length,
             crate::clip_placement::PlacementLength::Pinned(2.0)
         );
-        let snapped = crate::clip_placement::snapped_start(
+        let snapped = crate::clip_placement::snapped_place(
             view.x_to_beat(lane, pos.x),
             app.snap_grid(),
             true,
         );
         assert_eq!(list[1].placement.start_beat, snapped);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn stamping_the_loaded_clip_at_sixty_percent_of_a_cell_lands_on_the_left_line() {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        let midi_id = app.tracks[0].midi_instances[0].midi_id;
+        app.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(midi_id)));
+        let probe = layout_at(&mut app, &ctx, 1200.0);
+        let view = view_of(&app);
+        let lane = probe.rows[0].1;
+        let step = app.snap_grid().step();
+        click(
+            &mut app,
+            &ctx,
+            egui::pos2(view.beat_to_x(lane, 12.0 + 0.6 * step), lane.center().y),
+        );
+        assert_eq!(app.tracks[0].midi_instances[1].placement.start_beat, 12.0);
         let _ = std::fs::remove_file(path);
     }
 

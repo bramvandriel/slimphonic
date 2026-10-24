@@ -90,6 +90,12 @@ pub(crate) fn snapped_start(beat: f32, grid: crate::span_edit::SnapGrid, snap: b
     crate::span_edit::snap(beat.max(0.0), grid, snap)
 }
 
+/// Where a clip newly placed (stamped or dropped) at `beat` lands: the
+/// left-biased `snap_place`, never before the song start.
+pub(crate) fn snapped_place(beat: f32, grid: crate::span_edit::SnapGrid, snap: bool) -> f32 {
+    crate::span_edit::snap_place(beat.max(0.0), grid, snap)
+}
+
 /// Which edge a resize drag grabbed.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum InstanceDragKind {

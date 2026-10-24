@@ -417,7 +417,7 @@ impl SlimphonicApp {
         beat: f32,
         snap: bool,
     ) {
-        let start = crate::clip_placement::snapped_start(beat, self.snap_grid(), snap);
+        let start = crate::clip_placement::snapped_place(beat, self.snap_grid(), snap);
         if let Some(mut copy) = loaded.copy {
             let new_id = match &mut copy {
                 ClipInstanceCopy::Midi(c) => {
@@ -1286,7 +1286,7 @@ mod clip_kind_dispatch_tests {
         app.grid_division = 1;
         let track = app.add_track_with_name("Keys".into());
         let midi_id = app.create_midi_clip(Some(track));
-        app.place_clip(track, LoadedClip::new(ClipRef::Midi(midi_id)), 3.4, true);
+        app.place_clip(track, LoadedClip::new(ClipRef::Midi(midi_id)), 3.6, true);
         let inst = &app.tracks[track].midi_instances[0];
         assert_eq!(inst.start_beat, 3.5);
         let inst_id = inst.id;

@@ -524,7 +524,11 @@ one snap rule: the nearest of the grid lines and the bar lines (beat-unit
 lines only where they are grid lines), so in 7/8 on a division of 1 or 3 the
 3.5 bar line catches, while every meter whose bars are grid lines (all /4,
 6/8, 12/8) snaps bit for bit as a plain grid; an edge may stop on such a bar
-line closer than one division (`min_length_from`/`min_length_to`). Frames:
+line closer than one division (`min_length_from`/`min_length_to`).
+Placing a new note or clip (piano-roll click, stamping the loaded clip, a
+Browser/file/generator drop and its landing preview) uses `snap_place`,
+left-biased: the cell's left line through two thirds of the cell; moves,
+trims, nudges and quantize keep nearest-line `snap`. Frames:
 song beats on the Tracks pane (`SlimphonicApp::snap_grid`), clip content beats
 in the piano roll (notes, quantize, loop markers), a placed automation clip's
 points in its lane's frame seen from its content 0

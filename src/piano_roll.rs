@@ -1461,7 +1461,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     // (with the last-used length and velocity). The undo snapshot is taken
     // first, so one Undo restores the selection too.
     if let Some(pos) = empty_space_click {
-        let beat = snap(
+        let beat = snap_place(
             view.x_to_beat(grid_rect, pos.x),
             SnapGrid::new(*grid_division, meter),
         );
@@ -2698,6 +2698,18 @@ mod tests {
         frame(vec![button(false, pos)], &mut clip);
         assert_eq!(clip.notes.len(), 2, "the click must place a note");
         assert!(clip.selected_notes.is_empty(), "and drop the old selection");
+    }
+
+    #[test]
+    fn a_note_clicked_in_at_sixty_percent_of_a_cell_takes_the_left_line_and_at_eighty_the_right() {
+        let grid = SnapGrid::new(4, TimeSignature::COMMON);
+        assert_eq!(snap_place(3.0 + 0.6 * 0.25, grid), 3.0);
+        assert_eq!(snap_place(3.0 + 0.8 * 0.25, grid), 3.25);
+        assert_eq!(
+            snap(3.0 + 0.6 * 0.25, grid),
+            3.25,
+            "a move still rounds to nearest"
+        );
     }
 
     #[test]

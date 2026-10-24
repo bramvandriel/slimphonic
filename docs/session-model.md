@@ -763,7 +763,9 @@ state the plugin takes wins over `params`, a refused one is a warning.
   unit, `TimeSignature` both halves as one value
   (`SlimphonicApp::time_sig`/`bar_beats`), `grid_lines` every timeline's bar,
   beat-unit and snap lines; the grid, snapping (`span_edit::SnapGrid`, bars
-  always in it), loop, song length, bar snapping, clip and generator lengths,
+  always in it; moves round to the nearest line, `snap`, while placing a
+  note or clip is left-biased, `snap_place`: the left line through two
+  thirds of a cell), loop, song length, bar snapping, clip and generator lengths,
   metronome, `.mid` export and both plugin transports all go through it)
 - `loop_range.rs` (the song's loop range, a `PlacedClip` with no content,
   `has_content_bounds` false, plus `RangeCreate` and the start position's pure

@@ -12,6 +12,11 @@ pub(super) fn snap(beat: f32, grid: SnapGrid) -> f32 {
     span_edit::snap(beat, grid, true).max(0.0)
 }
 
+/// Where a note clicked in at `beat` lands: the left-biased placement snap.
+pub(super) fn snap_place(beat: f32, grid: SnapGrid) -> f32 {
+    span_edit::snap_place(beat, grid, true).max(0.0)
+}
+
 /// New starts for notes being moved by `delta_beats` from their original
 /// `(id, start)`. One note snaps its own start to the grid. A group moves
 /// by one shared delta snapped to whole grid steps (from 0, so bar lines

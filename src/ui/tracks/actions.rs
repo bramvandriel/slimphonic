@@ -653,7 +653,7 @@ impl SlimphonicApp {
                     ) {
                         self.replace_sample_instance_content(idx, instance_id, &path);
                     } else {
-                        let snapped = crate::clip_placement::snapped_start(
+                        let snapped = crate::clip_placement::snapped_place(
                             beat,
                             self.snap_grid(),
                             effective_snap,
@@ -743,7 +743,7 @@ impl SlimphonicApp {
             }
             DragPayload::MidiFromLibrary(midi_id) => {
                 let snapped =
-                    crate::clip_placement::snapped_start(beat, self.snap_grid(), effective_snap);
+                    crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
                 self.create_midi_instance(idx, midi_id, snapped);
                 // Same "loads the cursor" convenience as a fresh
                 // sample drop above — see `loaded_clip`.
@@ -759,7 +759,7 @@ impl SlimphonicApp {
                     return;
                 }
                 let snapped =
-                    crate::clip_placement::snapped_start(beat, self.snap_grid(), effective_snap);
+                    crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
                 match self.drop_midi_file(idx, &path, snapped) {
                     Ok(midi_id) => {
                         self.loaded_clip =
@@ -771,7 +771,7 @@ impl SlimphonicApp {
             // The editor stays closed: a drop only places, a double-click opens.
             DragPayload::NewGenerator(kind) => {
                 let snapped =
-                    crate::clip_placement::snapped_start(beat, self.snap_grid(), effective_snap);
+                    crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
                 let midi_id = self.as_one_undo_step(|app| {
                     let id = app.create_generator_clip(kind, app.generator_init());
                     app.create_midi_instance(idx, id, snapped);
@@ -781,7 +781,7 @@ impl SlimphonicApp {
             }
             DragPayload::AutomationFromLibrary(clip_id) => {
                 let snapped =
-                    crate::clip_placement::snapped_start(beat, self.snap_grid(), effective_snap);
+                    crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
                 self.create_automation_instance(idx, clip_id, snapped);
                 self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
                     clip_id,
@@ -1079,7 +1079,7 @@ pub(super) mod drop_below_tracks_tests {
         let member = app.add_empty_instrument_track();
         let group = app.group_tracks(&[app.tracks[member].id]).unwrap();
         let group_idx = app.tracks.iter().position(|t| t.id == group).unwrap();
-        for (idx, beat, expected) in [(idx, 6.1, 6.0), (group_idx, 2.9, 3.0)] {
+        for (idx, beat, expected) in [(idx, 6.1, 6.0), (group_idx, 2.9, 2.75)] {
             let undo_depth = app.app_undo_stack.len();
             let clips = app.midi_library.len();
             app.drop_on_track(idx, DragPayload::MidiFile(path.clone()), beat, true);
@@ -1183,7 +1183,7 @@ pub(super) mod drop_below_tracks_tests {
         assert!(track.automation_targets.is_empty(), "no target yet");
         assert_eq!(track.automation_instances.len(), 1);
         assert_eq!(track.automation_instances[0].clip_id, clip_id);
-        assert_eq!(track.automation_instances[0].start_beat, 2.5);
+        assert_eq!(track.automation_instances[0].start_beat, 2.25);
         undo_removes_it(&mut app, idx);
     }
 

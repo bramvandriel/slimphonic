@@ -1129,7 +1129,9 @@ Letters are chronological. **Done** (`plans/done/`):
   parameters in its parent's reach (`RecentTouches`, bb478d6). Bram,
   2026-10-24: the precision row's Alt pill is greyed like the other two until
   "Alt with the mouse works on this desktop" is ticked (the explanatory hover
-  and the precision exception are gone).
+  and the precision exception are gone). Placing a note or clip with snap on
+  favours the left line (`span_edit::snap_place`, two thirds of a cell);
+  moves keep nearest rounding.
 
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 

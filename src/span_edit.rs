@@ -121,6 +121,25 @@ impl SnapGrid {
         nearest - self.offset
     }
 
+    /// `beat` on the grid line at or before it, unless it lies in the last
+    /// third of its cell (then the next line); a bar line at or before
+    /// `beat` also counts when it is later than that grid line.
+    fn snap_place(self, beat: f32) -> f32 {
+        if !self.unscaled() {
+            return self.in_quarters().snap_place(beat * self.scale) / self.scale;
+        }
+        let step = self.step() as f64;
+        let pos = (beat + self.offset) as f64;
+        // The epsilon keeps exactly two thirds on the left line.
+        let grid = ((pos / step + 1.0 / 3.0 - 1e-6).floor() * step) as f32;
+        if self.bars_on_grid() {
+            return grid - self.offset;
+        }
+        let bar = self.bar();
+        let bar_line = ((pos / bar).floor() * bar) as f32;
+        grid.max(bar_line) - self.offset
+    }
+
     /// The first snap point strictly after `beat` (more than
     /// `MIN_UNSNAPPED_SPAN` later, so float noise on a line isn't "after").
     fn next_point_after(self, beat: f32) -> f32 {
@@ -156,6 +175,18 @@ pub(crate) fn snap(beat: f32, grid: SnapGrid, enabled: bool) -> f32 {
         return beat;
     }
     grid.snap(beat)
+}
+
+/// Where a note or clip being *placed* at `beat` lands: like `snap`, but
+/// biased left. A click in the first two thirds of a cell takes the cell's
+/// left line, so placing a thing under the cursor rarely jumps ahead of
+/// where the eye is; moves of existing things keep `snap`'s nearest
+/// rounding so a drag feels symmetric.
+pub(crate) fn snap_place(beat: f32, grid: SnapGrid, enabled: bool) -> f32 {
+    if !enabled {
+        return beat;
+    }
+    grid.snap_place(beat)
 }
 
 /// The shortest a span may get anywhere: one grid division while
@@ -240,6 +271,36 @@ mod tests {
     fn plain_grid_snap(beat: f32, division: u32) -> f32 {
         let step = 1.0 / division.max(1) as f32;
         (beat / step).round() * step
+    }
+
+    #[test]
+    fn snap_place_takes_the_left_line_through_two_thirds_of_a_cell() {
+        // Quarter grid: a cell is 0.25 beat wide, so fractions scale by it.
+        let at = |fraction: f32| snap_place(2.0 + fraction * 0.25, FOUR, true);
+        assert_eq!(at(0.0), 2.0);
+        assert_eq!(at(0.3), 2.0);
+        assert_eq!(at(0.65), 2.0);
+        assert_eq!(at(0.7), 2.25);
+        assert_eq!(at(0.99), 2.25);
+        assert_eq!(
+            snap_place(2.0 + 0.25 * 2.0 / 3.0, FOUR, true),
+            2.0,
+            "exactly two thirds"
+        );
+        assert_eq!(snap_place(0.1, FOUR, false), 0.1, "off: untouched");
+        assert_eq!(snap_place(0.0, FOUR, true), 0.0);
+        assert_eq!(
+            snap_place(0.2, FOUR, true),
+            0.25,
+            "past two thirds of the first cell"
+        );
+    }
+
+    #[test]
+    fn snap_place_counts_a_bar_line_between_grid_lines() {
+        let seven_eight = grid(1, 7, 8);
+        assert_eq!(snap_place(3.6, seven_eight, true), 3.5);
+        assert_eq!(snap_place(3.4, seven_eight, true), 3.0);
     }
 
     #[test]

@@ -158,6 +158,9 @@ pub(super) struct RowCtx<'a> {
     /// The dragged clip's length and grab offset, for the landing preview.
     pub dragging_clip_len: Option<f32>,
     pub dragging_grab_offset_beats: f32,
+    /// Whether the drag moves an existing placement (nearest-line snap)
+    /// rather than placing a new one (left-biased).
+    pub dragging_is_move: bool,
     /// A drag of one placement of a selected set: the set, and the beats
     /// the pane worked out this frame that every member moves by.
     pub set_drag: Option<(&'a crate::app_clips::SetDragPlan, f32)>,
@@ -2284,11 +2287,12 @@ pub(super) fn draw_row_drop_targets(
             if let Some(len) = row.dragging_clip_len {
                 // Keep the grab point under the cursor.
                 let raw_beat = lane_beat - row.dragging_grab_offset_beats;
-                let snapped = crate::clip_placement::snapped_start(
-                    raw_beat,
-                    row.snap_grid(),
-                    row.effective_snap,
-                );
+                let place = if row.dragging_is_move {
+                    crate::clip_placement::snapped_start
+                } else {
+                    crate::clip_placement::snapped_place
+                };
+                let snapped = place(raw_beat, row.snap_grid(), row.effective_snap);
                 draw_landing_preview(ui, row.view, lane_rect, snapped, len);
             }
         }
