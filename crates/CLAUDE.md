@@ -125,7 +125,8 @@ plumbing on top of it), no `egui`, each independently `cargo test`-able:
   kept). Only the Transient Shaper uses it so far; anything that wants to
   process two bands separately and sum them without a seam should.
 - `curve` — the free-draw point+tension curve model automation and the
-  Wummsgeber envelope shape are both built from.
+  Wummsgeber envelope shape are both built from; `eased` is the tension law
+  alone, public for a ramp that is not a segment (the LFO-macher's fades).
 - `delay_line` — the circular-buffer/fractional-delay primitive behind
   the Delay plugin's own taps *and* the Reverb's FDN tank.
 - `dither` — TPDF dither, used by the Limiter's optional Dither toggle.

@@ -1573,3 +1573,55 @@ Added the same evening: a `manual-link` entry
   Out of scope: curves per note, the other CLAP expression kinds (volume,
   vibrato, expression, brightness), VST3 note expression, SMF export of
   expressions, recording expressions from MPE controllers.
+- **20261024. LFO-macher** (`plans/20261024.LfoMacher.md`, built in one go
+  as L-pre-a to L4) — Bram's ask: the Schrittmacher's sibling for
+  automation, a clip on an Automation track holding an LFO, longer or
+  shorter at will, a double-click opens its editor. Decision: the same
+  shape as the MIDI generator, a library `AutomationLibraryClip` with
+  `generator: Option<LfoGenerator>` (its `points` a flat stub, a render
+  cache beside it), not a fourth clip kind: lanes, Groups, undo, save and
+  the Browser stay the automation clip's own. `automation/lfo.rs` is pure
+  (`render(lfo, bpm, bar_beats, length)`: wave, steps, smooth, invert, fade
+  envelope, polarity, clamp, then thinned by a best-first Douglas-Peucker to
+  0.5 % of the lane and at most 4096 points); the layering is `lfo.rs` ->
+  `AutomationLibraryClip::points_for` -> the two resolvers ->
+  `PlacedAutomationTrack::new` (the crossfade ramps) -> audio, which never
+  knows a generator exists. Bram's calls (Q1-Q15): beat-synced plus a free Hz
+  mode (rendered at the project tempo, re-rendered on a tempo change), repeated
+  cycles, Sine / Triangle / Saw up / Saw down / Square / Random hold / Perlin
+  / Custom, any Automation lane, Depth in and Depth out with a tension each
+  (fixed lengths, so a clip accepts no length under their sum in whole bars),
+  Centre + Depth + Bipolar/Up/Down, defaults Sine, 1 bar, 50 %, 50 %, no
+  fades, six factory sounds as drawn thumbnails (no Load/Save), the editor
+  curve-on-top with an example run (fade-in, two steady cycles at least,
+  fade-out) whose fade envelopes drag. Left out on purpose: Delay, Cycles,
+  Convert to points, Load/Save, clip-bound lanes (a drop there is refused),
+  VST3-style per-voice modulation, relative modulation, a split of a
+  generated instance (refused with a Status bar line), a left trim (the left
+  edge moves the placement; cycles start at the placement). **Behaviour
+  change: overlapping automation clips on one lane now crossfade.** Before, the
+  first clip in the lane's Vec won where two overlapped; now each placed clip
+  carries `fade_in_beats`/`fade_out_beats` (`automation/blend.rs`, worked out
+  on the GUI thread in `PlacedAutomationTrack::new`) and `evaluate_track`
+  takes the weighted mean: two clips cross linearly from the earlier one's
+  value at the overlap start to the later one's at its end, three to five
+  chained clips are continuous at every joint, a clip inside another fades in
+  and out over its whole length, clips ending together end on the later one.
+  A project that overlapped clips sounds different now (smoother). Deviations
+  from the plan, all recorded: the template enum is `GeneratorTemplate`
+  (`Midi(GeneratorKind)` | `Lfo`) with a `GeneratorTarget`, not a
+  `GeneratorKind::Lfo`, so no MIDI path can be handed an LFO; `minimal_length`
+  is not a `PlacedClip` method (an instance cannot see its library clip):
+  `InstanceDragState::begin` takes the minimum from the caller and
+  `classify_press` gets a closure for it, a generated instance's resize state
+  loses its content bounds in `ui/tracks/row.rs`; `PlacedAutomationTrack::new`
+  did not exist and was added with `with_target` for the multi-target fan-out;
+  the clip-bound lane refusal is structural (the piano roll takes no library
+  drop; a drop on a non-Automation track gets a Status bar line); the run
+  view draws the render's polyline, not `paint_curve`'s per-point dots;
+  the free-rate knob needed `format_frequency` to show two decimals below
+  10 Hz; the Hz range is 0.01 to 20 on the Frequency taper and the division
+  list runs slowest first so a clockwise knob is faster. The Delay's Free/Sync
+  pills were sized to their labels first, and its Time knob became
+  `widgets::rate_control` (value in, value out, the raw float in egui memory),
+  a pinned-size test holding the Delay's look.

@@ -19,7 +19,7 @@ Paths are relative to `src/`.
 | `ui/automation_ui.rs` | The automation clip editor window: ruler, fixed 0..100% grid, point and line editing. |
 | `ui/controls_ui.rs` | The Controls dialog (Top menu, beside Audio): the preset row and the five control-scheme choices, every pick through `controls.rs`'s setters, installed and saved at once; `capitalized` for `describe` phrases in sentences. |
 | `ui/compressor_ui.rs` | Slim Compressor's dedicated editor panel: graph as wide as the Compress pane, with a live level dot and the "auto +x.x dB" makeup (`DynamicsGraph::show_level_dot`/`show_makeup`, off for Gate and Limiter); a slower overlay drawing input (one filled area, `filled_area_mesh`) and output (a line) as peak level per column, the input aligned through the latency, and the gain in the accent, all on one 0..-48 dB axis, each a 3-point-smoothed polyline; columns are binned on the tap's absolute frame stamps (`amplitude_columns`), so a column's level never changes as it scrolls, only its x (`WaveformOverlay::amplitude`; Gate, Limiter and Saturation keep waveforms); panes Compress, Envelope, Sidechain (inactive without a source, `titled_pane_in_state`; Ignore Bass is the standard `toggle_pill`), Output. |
-| `ui/delay_ui.rs` | The Delay's dedicated editor panel (Time, Feedback, Filter, Character, Output). |
+| `ui/delay_ui.rs` | The Delay's dedicated editor panel (Time, Feedback, Filter, Character, Output); the Time knob is `widgets::rate_control` through two `EffectControl`s, the Free/Sync pills sized to their labels. |
 | `ui/drumkit_ui.rs` | The Drum Kit's editor panel: a 4x4 pad grid coloured by choke group. |
 | `ui/effects_ui.rs` | The Filters & Effects pane, the effect-chain widget and the instrument/effect plugin wrapper windows. |
 | `ui/export_ui.rs` | The Export dialog: Render (range, tail, master/stems and the stem checklist), Format, Quality and Output panes, the progress footer and the done report; `ExportSettings` in `settings.rs`. |
@@ -27,6 +27,7 @@ Paths are relative to `src/`.
 | `ui/gate_ui.rs` | The Gate's editor panel: 12 params around the transfer-curve graph and meters. |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind, `GeneratorPanelCtx`, edits returned. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/icons.rs` | The app's icon glyphs, named once, each checked to draw under the app's fonts. |
+| `ui/lfo_macher_ui.rs` | The LFO-macher's editor panel: a row of seven preset thumbnails, the example-run view (fade-in, steady, fade-out; zoom, pan, draggable fade envelopes), then the Shape, Rate, Level and Fade panes; returns `LfoEdit`s, sized from its own measured layout. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/limiter_ui.rs` | The Limiter's editor panel, with LUFS metering. |
 | `ui/links_ui.rs` | The controller-link UI: the Status bar readout, the Links dialog and Ctrl+L; formats, draws, returns `LinkAction`s. |
 | `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`) and the scheme's rename click (`rename_click`, `rename_shift_click`). |
@@ -71,6 +72,7 @@ Paths are relative to `src/`.
 | `ui/widgets/mod.rs` | The widgets module root: re-exports the cross-panel widgets. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/widgets/panes.rs` | Panes, pane headings, pill buttons and rows, label-knob rows, the neutral checkbox. |
+| `ui/widgets/rate_control.rs` | The synced-or-free rate knob (a division from a table, or a free value) as a value-in, value-out widget: the Delay's Time knob and the LFO-macher's Rate. |
 | `ui/widgets/param_curve.rs` | A free-drawn curve stored as plugin params (point count plus time/value/tension per slot). |
 | `ui/widgets/pill_scrollbar.rs` | A scrollbar bound to one plugin param: a pill in a dark gutter, stepped or continuous. |
 | `ui/widgets/popups.rs` | Picker and dialog popups, and the computer-keyboard root/scale picker. |
@@ -94,6 +96,7 @@ Paths are relative to `src/`.
 | `ui/luthier_ui/top_view.rs` | The Luthier top view's gestures: palette row, canvas clicks, drags, scrolls, context menu, info line. |
 | `ui/native_gui_live_tests.rs` | Test-only, live (ignored; needs a display and the real Vital): a native plugin GUI docks and stays mapped in its wrapper. |
 | `ui/parametric_eq_ui/analyzer_tests.rs` | Test-only: the EQ analyzer draws continuously across the FFT crossover and band-width seams. |
+| `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input, the history and the window size. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/tracks/actions.rs` | The Tracks pane's deferred actions (`TracksPaneActions`) applied after the row loop. |
 | `ui/tracks/indent.rs` | The track hierarchy's indentation bars: one per level in the header gutter. |
@@ -164,9 +167,11 @@ conversation, not ad hoc descriptions like "the left panel":
   Tracks pane's separator line): Samples, Instruments (its "Discovered" grouped by
   `PluginCategory`, "Native" flat), Effects (grouped by CLAP category; a filter flattens
   both), Clips (every droppable library
-  clip, grouped `MIDI`, `MIDI generators` (the Schrittmacher template,
-  then the user's generator clips, each with the ▦ glyph) and
-  `Automation`; its `.mid` file rows import on a click, and drag onto an
+  clip, grouped `MIDI` (a configured Schrittmacher lists here with the ▦ glyph),
+  `Generators` (the two templates, "Schrittmacher (for MIDI)" and
+  "LFO-macher (for automation)"; the LFO one drags onto an Automation lane)
+  and `Automation` (a configured LFO-macher lists here with the ▦ glyph);
+  its `.mid` file rows import on a click, and drag onto an
   Instrument or Group lane to import and place, `DragPayload::MidiFile`) and Web (`ui/web_tab.rs`: the plugin
   catalogue, editor's picks first, "Show all" for the rest, a state
   label per row; free closed-source entries carry a small "closed source" badge and, under
@@ -1339,6 +1344,20 @@ that same library. Section 16's rule applies to editor windows too: the
 panel returns deferred edits (`GeneratorEdit`, each carrying the whole
 new value so two changes in one frame compose) and
 `apply_generator_edits` applies them after the loop. The Schrittmacher's "Make MIDI clip" (right end of the action row, aligned to the rows pane width of the previous frame) is such an edit (`bake`); its note names go through `note_name_in_key` with `KeyboardLayout::note_key()` (`GeneratorPanelCtx.note_key`), as the piano roll's do: sharps unless the picker's "Note names: By key" is chosen.
+
+**The LFO editor is the same shape, for an automation clip** (`lfo_macher_ui.rs`):
+`draw_automation_editor_windows` sends a generated clip to `lfo_macher_ui::window_body`
+instead of the points editor, the panel returns `LfoEdit`s and the history step, and
+`apply_lfo_window_output` applies them after the loop. Its knobs are not
+`EffectControl`s, so `float_knob`/`int_knob` read and return a value and
+`track_gesture` is called **every frame of a widget, changed or not**: the remembered
+"a drag's undo step is open" flag must end with the drag, or the next drag's first
+change reads as a `Continue` and folds into the last step. The example-run view
+classifies a press from `pointer.press_origin()` (the pointer has moved on by
+`drag_started`), draws the render as a polyline (a 4096-point render through
+`paint_curve` would be 4096 dots) and keeps its zoom in egui memory, fitted until the
+user zooms. Tests find knobs by the rect each records (`test_geometry`), not by
+guessing where a label's column puts them.
 
 **An integer knob keeps its raw float in egui memory or it never
 moves.** Length, Velocity and Offset knobs take whole numbers; feeding

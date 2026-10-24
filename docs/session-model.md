@@ -445,7 +445,10 @@ inventing a third way to shape new state.
   assert there is no generator and the editor dispatch (generator
   clips open `generator_ui`, never the piano roll) keeps hand edits off
   the cache; the phase (`Phase::ClipStart | SongBars`) is resolved in
-  `instance_notes` alone.
+  `instance_notes` alone. A fourth time, for automation, the LFO-macher
+  (`20261024`): an `AutomationLibraryClip` with `generator:
+  Option<LfoGenerator>` and a render cache, so lanes, Groups, undo and save stay the
+  automation clip's own (see "Automation" below).
 - **Library clip / instance split**, the same shape for MIDI clips,
   sample clips, and automation clips: a *library* entry (the actual
   content — `midi_clip::MidiClip`, `SampleLibraryClip`,
@@ -670,14 +673,44 @@ mechanism (see `plans/D.Automation.md` for the full design):
   parameter, runtime only, 16 kept) filtered by `link_allows` to the
   parent's reach, at most three (`recent_for_picker`); absent when none
   qualify. A free track keeps its single "Add last tweaked" button.
-- **Overlapping clips on one lane crossfade** (`automation/blend.rs`, LFO-macher
-  L1b; before it the first clip in the Vec won): each placed clip carries
+- **Overlapping clips on one lane crossfade** (`automation/blend.rs`; before the
+  LFO-macher the first clip in the Vec won): each placed clip carries
   `fade_in_beats`/`fade_out_beats`, worked out once on the GUI thread by
   `PlacedAutomationTrack::new` (the one constructor both resolvers use; the
   clips come out ordered by start), and `evaluate_track` takes the weighted
   mean of the covering clips, the latest-starting one where every weight is 0.
   A clip inside another fades in and out over its whole length, two clips
   ending together end on the later one. The audio thread allocates nothing.
+- **LFO-macher clips** (`automation/lfo.rs`, `ui/lfo_macher_ui.rs`, design record
+  `docs/design-notes.md` "20261024. LFO-macher"): an `AutomationLibraryClip` whose
+  `generator: Option<LfoGenerator>` is set is computed, not drawn, the same shape
+  as a generated MIDI clip. Its `points` are a flat stub nothing plays or edits;
+  `render_cache` holds `lfo::render(...)` at each length it is placed at, filled by
+  `SlimphonicApp::refresh_generated_automation` (a `&mut self` pre-pass at the top
+  of `update`, before the resolvers and the lanes, which only read
+  `AutomationLibraryClip::points_for(length)`) and dropped when the generator, the
+  tempo or the meter changes. The natural length is the longer of the fades' sum
+  (`LfoGenerator::minimal_length_beats`, whole bars) and four bars; an instance
+  following the clip follows it, a pinned one is lifted to the minimum by
+  `grow_instances_to_minimum` inside the edit's own undo step (the editor's undo
+  restores the generator alone, the app's both). A resize drag never goes under the
+  minimum (`InstanceDragState.min_length`, passed in by the lane through
+  `AutomationClipInstance::minimal_length`) and a generated instance's left edge moves
+  it, it never trims (`trim_start` stays 0, `pin_generated_instance_trims`). Every
+  point-editing path refuses a generated clip (`is_generated`, `editable_points`:
+  lane hit tests, the five `AutomationPointEdit` methods, the eraser's point hits,
+  the lane double-click, the piano roll's clip-bound lane); a split is refused with a
+  Status bar line. Placing: the Browser's Generators group drags `NewLfoMacher` onto
+  an Automation lane or below the tracks, an empty Automation lane's menu
+  (Shift+right-click with the default scheme) offers "New LFO-macher"
+  (`add_lfo_macher_at`, one undo step, the editor stays closed), a double-click on a
+  placed one opens the editor through `EditorWindow::Automation`. The editor returns
+  `LfoEdit { clip_id, lfo, gesture }`s from the viewport loop that borrows the library
+  and `apply_lfo_edits` applies them after it, as the Schrittmacher's edits are.
+  `project.rs` writes `LfoGeneratorData` (enums as strings, `points` omitted) and
+  validates it through `LoadWarnings` (`lfo_from_data`: an unknown name takes the
+  default, a NaN the default value, an out-of-range number is clamped, a bad custom
+  curve replaced, each reported once).
 - **The user's input wins over automation for the rest of the pass**
   (`automation_override.rs`): once the user moves a parameter,
   automation leaves it alone until the song wraps (at the loop range's

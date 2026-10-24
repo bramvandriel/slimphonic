@@ -1,9 +1,23 @@
-# MIDI generators
+# Generators (Schrittmacher and LFO-macher)
 
-A generator is a `MidiClip` with a brain, not a fourth clip kind: see
-`docs/session-model.md`, "Core data-model patterns", and the design
-record, `docs/design-notes.md`, "20261010. MIDI generators /
-Schrittmacher".
+A generator is a library clip with a brain, not a new clip kind: a
+`MidiClip` for the Schrittmacher, an `AutomationLibraryClip` for the
+LFO-macher. See `docs/session-model.md`, "Core data-model patterns" and
+"Automation", and the design records, `docs/design-notes.md`, "20261010. MIDI
+generators / Schrittmacher" and "20261024. LFO-macher". The Browser's
+Generators group lists both templates through `GeneratorTemplate`
+(`Midi(GeneratorKind)` | `Lfo`, each with its `GeneratorTarget`), kept apart from
+`GeneratorKind` so no MIDI path can be handed the LFO.
+
+**The LFO-macher** has the same layering: `automation/lfo.rs` is pure (`LfoGenerator`,
+`render(lfo, bpm, bar_beats, length)` -> points, shapes Sine, Triangle, Saw up, Saw
+down, Square, Random hold, Perlin, Custom; pipeline wave, steps, smooth, invert, fade
+envelope, polarity, clamp; thinned to 0.5 % and 4096 points), `AutomationLibraryClip::points_for`
+reads the render cache `refresh_generated_automation` fills, and the audio thread only
+ever sees ordinary placed points. `automation/blend.rs` crossfades overlapping clips
+(a fade can grow an instance into its neighbour). The editor is `ui/lfo_macher_ui.rs`:
+thumbnails (Init and six factory sounds), the example-run view, the Shape, Rate, Level
+and Fade panes; its edits are `LfoEdit`s applied by `SlimphonicApp::apply_lfo_edits`.
 
 **`src/midi_generator.rs`** and **`midi_generator/schrittmacher.rs`** —
 the generator primitive (`Generator`, `GeneratorKind`, `Phase`,
@@ -32,6 +46,11 @@ and phase as strings, steps as 16-character strings), validated into
 | `midi_generator/schrittmacher.rs` | Schrittmacher: 8 rows of up to 16 steps, own rate and length per row, solo/mute law, row operations. |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind and what every kind's panel shares. Also in `src/ui/CLAUDE.md`. |
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight rows. Also in `src/ui/CLAUDE.md`. |
+| `automation/lfo.rs` | The LFO-macher's model and pure renderer: `LfoGenerator`, `render`, `envelope`, the division table, point budget. |
+| `automation/blend.rs` | The overlap crossfade: each placed clip's fade-in and fade-out ramps and its weight. |
+| `ui/lfo_macher_ui.rs` | The LFO-macher editor panel: thumbnails, example-run view, Shape/Rate/Level/Fade panes, `LfoEdit`. Also in `src/ui/CLAUDE.md`. |
+| `ui/lfo_macher_ui/tests.rs` | Test-only: the LFO panel through real pointer input and undo. |
+| `ui/widgets/rate_control.rs` | The synced-or-free rate knob, value in and out; shared with the Delay. |
 | `ui/schrittmacher_ui/tests.rs` | Test-only: the Schrittmacher panel through real pointer input and undo. Also in `src/ui/CLAUDE.md`. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/ui/CLAUDE.md`. |
 | `ui/widgets/step_row.rs` | A step-sequencer row of velocity cells with click, right-click and drag editing. Also in `src/ui/CLAUDE.md`. |
