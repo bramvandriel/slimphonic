@@ -200,8 +200,18 @@ impl SlimphonicApp {
     /// Links the pending pair; the status line says what happened.
     pub(crate) fn link_pending_pair(&mut self, mode: Option<LinkMode>) {
         let Some((touched, moved)) = self.pending_link_pair() else {
-            self.status_message =
-                Some("Nothing to link: move a parameter and a hardware knob first".to_string());
+            let touched = self
+                .last_touched_parameter
+                .as_ref()
+                .is_some_and(|t| t.id.is_some());
+            self.status_message = Some(
+                if touched && self.midi.last_moved_cc().is_none() {
+                    "Nothing to link: move a hardware knob first, then pick Link again"
+                } else {
+                    "Nothing to link: move a parameter and a hardware knob first"
+                }
+                .to_string(),
+            );
             return;
         };
         let (Some(target), Some(device)) = (
@@ -514,6 +524,49 @@ mod tests {
             .status_message
             .as_deref()
             .is_some_and(|m| m.starts_with("Linked ")));
+    }
+
+    /// Asks for a link in one pass and draws the Top menu in the next, the
+    /// way a knob menu's Link entry and the frame loop do.
+    fn knob_menu_asks_for_a_link(app: &mut SlimphonicApp) {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            crate::ui::widgets::request_knob_link(ctx)
+        });
+        let _ = ctx.run(Default::default(), |ctx| app.draw_top_bar(ctx));
+    }
+
+    #[test]
+    fn a_knob_menu_link_request_links_the_touched_knob_to_the_last_moved_cc() {
+        let (mut app, target) = app_with_pair();
+        knob_menu_asks_for_a_link(&mut app);
+        assert_eq!(app.links.len(), 1);
+        assert_eq!((app.links[0].target, app.links[0].cc), (target, 74));
+        assert!(!app.links_popup_open, "no dialog opens");
+        assert!(app
+            .status_message
+            .as_deref()
+            .is_some_and(|m| m.starts_with("Linked ")));
+    }
+
+    #[test]
+    fn a_knob_menu_link_request_before_any_cc_moved_says_so_and_adds_nothing() {
+        let (mut app, _) = app_with_pair();
+        let mut fresh = SlimphonicApp::new(egui::Context::default(), None, None);
+        fresh.last_touched_parameter = app.last_touched_parameter.take();
+        knob_menu_asks_for_a_link(&mut fresh);
+        assert!(fresh.links.is_empty());
+        assert_eq!(
+            fresh.status_message.as_deref(),
+            Some("Nothing to link: move a hardware knob first, then pick Link again")
+        );
+        let mut bare = SlimphonicApp::new(egui::Context::default(), None, None);
+        knob_menu_asks_for_a_link(&mut bare);
+        assert!(bare.links.is_empty());
+        assert!(bare
+            .status_message
+            .as_deref()
+            .is_some_and(|m| m.starts_with("Nothing to link: move a parameter")));
     }
 
     #[test]

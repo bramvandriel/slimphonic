@@ -1153,7 +1153,7 @@ mod adsr_time_curve_tests {
 }
 
 /// A hand-drawn knob: drag or scroll to adjust (with a live value popup),
-/// double-click to reset to `default`, right-click to type a value.
+/// double-click to reset to `default`, right-click to type a value, Shift+right-click for the menu.
 /// `fill`: `None` leaves the face transparent (the pane background shows
 /// through — the Tracks-pane/Mixer style, `ring_accent: None` too); `Some
 /// (color)` paints an opaque disc first (every plugin-panel caller passes
@@ -1657,19 +1657,32 @@ mod arc_angles_tests {
 /// content ran) doesn't also scroll while a hovered widget uses the
 /// wheel. Every frame while hovered, since the smoothed delta trails a
 /// wheel notch by several frames after `raw_scroll_delta` is spent.
-/// Where a knob notes the pass in which it took a right-click for its menu.
+/// Where a knob notes the pass in which it took a right-click (its value box or menu).
 const KNOB_RIGHT_CLICK_PASS_ID: &str = "knob_right_click_pass";
-/// Set by a knob menu's "Link to a hardware knob": the Status bar opens the
-/// Links dialog and clears it (`take_knob_link_request`).
+/// Set by a knob menu's "Link to the last moved hardware knob" with the pass
+/// it was asked in; the Top menu links the pair and clears it
+/// (`take_knob_link_request`).
 const KNOB_LINK_REQUEST_ID: &str = "knob_link_request";
 
-/// Whether a knob's menu asked for the Links dialog since the last call.
+/// Asks the Top menu to link the last touched parameter with the last moved
+/// hardware knob.
+pub(crate) fn request_knob_link(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(KNOB_LINK_REQUEST_ID), pass));
+}
+
+/// Whether a knob's menu asked for a link since the last call. Only a later
+/// pass than the request's answers, so the app's per-frame touch drain has
+/// resolved the knob's own touch (recorded in the asking pass) by then.
 pub(crate) fn take_knob_link_request(ctx: &egui::Context) -> bool {
     let id = egui::Id::new(KNOB_LINK_REQUEST_ID);
-    ctx.data_mut(|d| {
-        let asked = d.get_temp::<bool>(id).unwrap_or(false);
-        d.remove::<bool>(id);
-        asked
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| match d.get_temp::<u64>(id) {
+        Some(asked) if asked < now => {
+            d.remove::<u64>(id);
+            true
+        }
+        _ => false,
     })
 }
 
@@ -1687,9 +1700,10 @@ pub(crate) fn claim_wheel(ui: &egui::Ui) {
 
 /// The interactive/drawing guts of a knob at an allocated `rect`, so
 /// `nested_knob_ui` can place two around one center. Drag/scroll adjust
-/// with a live popup, double-click resets, right-click opens the knob's
-/// menu (type a value in a text box, Enter confirms clamped and Escape
-/// leaves it; reset; link to a hardware knob), all at `popups`. `face`
+/// with a live popup, double-click resets, right-click opens the value box
+/// (Enter confirms clamped, Escape leaves it) and Shift+right-click the
+/// knob's menu (type a value; reset; link to the last moved hardware knob),
+/// all at `popups`. `face`
 /// controls the paint only — see `KnobFace`.
 #[allow(clippy::too_many_arguments)]
 fn knob_at_rect(
@@ -1724,7 +1738,7 @@ fn knob_at_rect(
         claim_wheel(ui);
     }
 
-    // Double-click resets; manual entry is in the right-click menu.
+    // Double-click resets; manual entry is the right-click box.
     if response.double_clicked() {
         *value = default.clamp(min, max);
         response.mark_changed();
@@ -1737,9 +1751,13 @@ fn knob_at_rect(
     // `contains_pointer`, which every overlapping widget reports): a
     // nested knob's inner (tension) knob covers part of the outer one, and
     // a right-click there is the inner knob's alone.
-    let right_clicked = super::takes_raw_input(ui)
-        && ui.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
-        && response.hovered();
+    let (secondary, shift) = ui.input(|i| {
+        (
+            i.pointer.button_clicked(egui::PointerButton::Secondary),
+            i.modifiers.shift,
+        )
+    });
+    let right_clicked = super::takes_raw_input(ui) && secondary && response.hovered();
 
     let editing_id = id.with("editing");
     let buf_id = id.with("buf");
@@ -1749,15 +1767,15 @@ fn knob_at_rect(
         ui.memory_mut(|m| {
             m.data
                 .insert_temp(egui::Id::new(KNOB_RIGHT_CLICK_PASS_ID), pass);
-            match popups {
-                KnobPopups::Below => m.data.insert_temp(menu_id, true),
-                // Beside a docked native GUI the bar has no room for a
-                // menu (anything below it draws under the GUI): the box
-                // opens directly; double-click still resets.
-                KnobPopups::Left => {
-                    m.data.insert_temp(editing_id, true);
-                    m.data.insert_temp(buf_id, format.editable(*value));
-                }
+            // A plain right-click types a value at once. Beside a docked
+            // native GUI the bar has no room for a menu (anything below it
+            // draws under the GUI), so Shift opens the box there too;
+            // double-click still resets.
+            if shift && matches!(popups, KnobPopups::Below) {
+                m.data.insert_temp(menu_id, true);
+            } else {
+                m.data.insert_temp(editing_id, true);
+                m.data.insert_temp(buf_id, format.editable(*value));
             }
         });
     }
@@ -1780,7 +1798,7 @@ fn knob_at_rect(
     };
     // The menu, while open: a pick, Escape or a press elsewhere closes it.
     let menu_open: bool = ui.memory(|m| m.data.get_temp(menu_id).unwrap_or(false));
-    let mut just_opened = right_clicked && matches!(popups, KnobPopups::Left);
+    let mut just_opened = right_clicked && !(shift && matches!(popups, KnobPopups::Below));
     if menu_open {
         let mut close = false;
         let area = popup_area("menu_area").show(ui.ctx(), |ui| {
@@ -1799,9 +1817,15 @@ fn knob_at_rect(
                     response.mark_changed();
                     close = true;
                 }
-                if ui.button("Link to a hardware knob\u{2026}").clicked() {
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(egui::Id::new(KNOB_LINK_REQUEST_ID), true));
+                if ui
+                    .button("Link to the last moved hardware knob")
+                    .on_hover_text("Links this knob to the hardware knob you moved last")
+                    .clicked()
+                {
+                    // The value stays; "changed" makes the calling wrapper
+                    // record this knob as the last touched parameter.
+                    response.mark_changed();
+                    request_knob_link(ui.ctx());
                     close = true;
                 }
             });
@@ -2629,7 +2653,16 @@ mod nested_right_click_tests {
     /// Draws one nested knob pair at a fixed spot and returns the two
     /// knobs' rects.
     fn frame(ctx: &egui::Context, events: Vec<egui::Event>) -> (egui::Rect, egui::Rect) {
+        frame_with(ctx, events, egui::Modifiers::NONE)
+    }
+
+    fn frame_with(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+    ) -> (egui::Rect, egui::Rect) {
         let input = egui::RawInput {
+            modifiers,
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(400.0, 300.0),
@@ -2754,16 +2787,25 @@ mod nested_right_click_tests {
     }
 
     fn right_click(ctx: &egui::Context, pos: egui::Pos2) {
+        right_click_with(ctx, pos, egui::Modifiers::NONE);
+    }
+
+    /// The gesture that opens the menu.
+    fn shift_right_click(ctx: &egui::Context, pos: egui::Pos2) {
+        right_click_with(ctx, pos, egui::Modifiers::SHIFT);
+    }
+
+    fn right_click_with(ctx: &egui::Context, pos: egui::Pos2, modifiers: egui::Modifiers) {
         let button = |pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Secondary,
             pressed,
-            modifiers: egui::Modifiers::NONE,
+            modifiers,
         };
-        frame(ctx, vec![egui::Event::PointerMoved(pos)]);
-        frame(ctx, vec![button(true)]);
-        frame(ctx, vec![button(false)]);
-        frame(ctx, vec![]);
+        frame_with(ctx, vec![egui::Event::PointerMoved(pos)], modifiers);
+        frame_with(ctx, vec![button(true)], modifiers);
+        frame_with(ctx, vec![button(false)], modifiers);
+        frame_with(ctx, vec![], modifiers);
     }
 
     /// A right-click on the inner (tension) knob opens only its menu; one
@@ -2774,7 +2816,7 @@ mod nested_right_click_tests {
         let ctx = crate::fonts::context();
         let (outer, inner) = frame(&ctx, vec![]);
         assert!(outer.contains_rect(inner));
-        right_click(&ctx, inner.center());
+        shift_right_click(&ctx, inner.center());
         assert!(menu_open(&ctx, "inner"));
         assert!(!menu_open(&ctx, "outer"));
         assert!(!editing(&ctx, "inner"), "the box waits for the menu's pick");
@@ -2782,19 +2824,29 @@ mod nested_right_click_tests {
         let ctx = crate::fonts::context();
         let (outer, inner) = frame(&ctx, vec![]);
         let ring = egui::pos2(outer.center().x, (outer.top() + inner.top()) / 2.0);
-        right_click(&ctx, ring);
+        shift_right_click(&ctx, ring);
         assert!(menu_open(&ctx, "outer"));
         assert!(!menu_open(&ctx, "inner"));
     }
 
+    /// A plain right-click opens the value box at once, with no menu.
+    #[test]
+    fn a_plain_right_click_on_a_knob_opens_the_value_box() {
+        let ctx = crate::fonts::context();
+        let (_, inner) = frame(&ctx, vec![]);
+        right_click(&ctx, inner.center());
+        assert!(editing(&ctx, "inner"));
+        assert!(!menu_open(&ctx, "inner"));
+    }
+
     /// The menu's "Type value" opens the value box and closes the menu;
-    /// "Link to a hardware knob" leaves the request the Status bar reads;
+    /// "Link to the last moved hardware knob" leaves the request the Top menu reads;
     /// a press elsewhere closes the menu with nothing picked.
     #[test]
     fn the_knob_menu_types_links_and_closes() {
         let ctx = crate::fonts::context();
         let (_, inner) = frame(&ctx, vec![]);
-        right_click(&ctx, inner.center());
+        shift_right_click(&ctx, inner.center());
         assert!(menu_open(&ctx, "inner"));
         left_click(&ctx, menu_entry_pos(&ctx, "Type value"));
         assert!(!menu_open(&ctx, "inner"));
@@ -2802,19 +2854,17 @@ mod nested_right_click_tests {
 
         let ctx = crate::fonts::context();
         let (_, inner) = frame(&ctx, vec![]);
-        right_click(&ctx, inner.center());
+        shift_right_click(&ctx, inner.center());
         assert!(!take_knob_link_request(&ctx));
-        left_click(&ctx, menu_entry_pos(&ctx, "Link to"));
+        left_click(&ctx, menu_entry_pos(&ctx, "Link to the last moved"));
         assert!(!menu_open(&ctx, "inner"));
-        assert!(
-            take_knob_link_request(&ctx),
-            "the Links dialog was asked for"
-        );
+        frame(&ctx, vec![]);
+        assert!(take_knob_link_request(&ctx), "the link was asked for");
         assert!(!take_knob_link_request(&ctx), "asked once");
 
         let ctx = crate::fonts::context();
         let (outer, inner) = frame(&ctx, vec![]);
-        right_click(&ctx, inner.center());
+        shift_right_click(&ctx, inner.center());
         left_click(&ctx, egui::pos2(outer.right() + 40.0, outer.top()));
         assert!(!menu_open(&ctx, "inner"));
         assert!(!editing(&ctx, "inner"));

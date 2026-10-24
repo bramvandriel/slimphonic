@@ -2046,6 +2046,14 @@ mod pad_settings_tests {
         let mut hold = None;
         for events in std::iter::once(vec![]).chain(frames) {
             let input = egui::RawInput {
+                // The held modifiers are the ones the test's click carries.
+                modifiers: events
+                    .iter()
+                    .find_map(|e| match e {
+                        egui::Event::PointerButton { modifiers, .. } => Some(*modifiers),
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
                 events,
                 ..Default::default()
             };
@@ -2124,7 +2132,7 @@ mod pad_settings_tests {
     }
 
     /// In Envelope the knobs are live: a wheel over Hold moves it and a
-    /// right-click opens its menu (type a value, reset, link).
+    /// Shift+right-click opens its menu (type a value, reset, link).
     #[test]
     fn envelope_knobs_work_in_envelope_mode() {
         let handle = probe_handle();
@@ -2138,7 +2146,7 @@ mod pad_settings_tests {
             pos: at,
             button: egui::PointerButton::Secondary,
             pressed,
-            modifiers: egui::Modifiers::NONE,
+            modifiers: egui::Modifiers::SHIFT,
         };
         let events = vec![
             vec![egui::Event::PointerMoved(at)],
@@ -2154,7 +2162,7 @@ mod pad_settings_tests {
         let (_, knob, menu) = pad_settings_frames(&handle, 4, events);
         assert!(knob.unwrap().enabled);
         assert!(hold.value.get() > 0.0, "the wheel moved it");
-        assert!(menu, "right-click opens the knob's menu");
+        assert!(menu, "Shift+right-click opens the knob's menu");
     }
     /// The envelope knobs are the selected pad's own, and their time knobs
     /// keep the taper `panel_knob_formats` seeds at load.

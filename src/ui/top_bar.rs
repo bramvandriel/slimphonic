@@ -145,7 +145,7 @@ impl SlimphonicApp {
         let links_view = self.links_view();
         let mut link_action = None;
         if crate::ui::widgets::take_knob_link_request(ctx) {
-            self.links_popup_open = true;
+            self.link_pending_pair(None);
         }
         egui::TopBottomPanel::top("top_bar")
             .frame(top_bar_frame)

@@ -66,7 +66,7 @@ Paths are relative to `src/`.
 | `ui/widgets/control_widgets.rs` | Widgets bound to one plugin param: choice pills, on/off pills, note selector, drag value. |
 | `ui/widgets/dynamics.rs` | The transfer-curve graph, gain-reduction meter and waveform overlay of Gate, Compressor, Limiter. |
 | `ui/widgets/inline_rename.rs` | `InlineRename`: the one in-place rename field every renamable thing uses. |
-| `ui/widgets/knob.rs` | The hand-drawn knob: drag, scroll, double-click resets, right-click menu (type a value, reset, link to a hardware knob; the box alone beside a docked GUI); `KnobSize`, `KnobFormat`, AHDSR cluster. |
+| `ui/widgets/knob.rs` | The hand-drawn knob: drag, scroll, double-click resets, right-click value box, Shift+right-click menu (type a value, reset, link to the last moved hardware knob; the box alone beside a docked GUI); `KnobSize`, `KnobFormat`, AHDSR cluster. |
 | `ui/widgets/mini_curve.rs` | A plugin's mini curve display as a strip across an effect slot. |
 | `ui/widgets/mod.rs` | The widgets module root: re-exports the cross-panel widgets. |
 | `ui/widgets/note_selector.rs` | A MIDI note picker of two boxes, pitch class and octave. Also in `src/midi_generator/CLAUDE.md`. |
@@ -417,12 +417,13 @@ conversation, not ad hoc descriptions like "the left panel":
 
 Knobs have no native widget — hand-drawn with `egui::Painter`
 (`ui/widgets/`), driven by drag or scroll-to-adjust; double-click
-resets to the default; right-click opens the knob's menu ("Type
-value…" for an exact value, "Reset to default", "Link to a hardware
-knob…", which opens the Links dialog through
-`take_knob_link_request`). Beside a docked native GUI
-(`KnobPopups::Left`) there is no room for the menu: right-click opens
-the value box directly.
+resets to the default; right-click types a value (the value box opens
+at once), Shift+right-click opens the knob's menu ("Type value…",
+"Reset to default", "Link to the last moved hardware knob", which marks
+the knob touched and, through `take_knob_link_request` one pass later,
+makes the Top menu link it at once). Beside a docked native GUI
+(`KnobPopups::Left`) there is no room for the menu: both gestures open
+the value box.
 
 **Right-click and the eraser** follow the control scheme
 (`controls.rs`, `plans/20261019.ControlSchemes.md`): on a placed clip,

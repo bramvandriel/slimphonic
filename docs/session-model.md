@@ -683,8 +683,9 @@ where a double-click has a job of its own: a placed clip opens its editor,
 a Browser sample row adds a track). The right-button eraser is
 `app_eraser.rs`: one sweep, one undo step, the count in the Status bar;
 where right-click means the menu, a placed clip gets Open / Rename / Remove
-(`ui/tracks/actions.rs`), a note "Delete note", a knob always its menu
-(type a value, reset, link to a hardware knob). The dialog is
+(`ui/tracks/actions.rs`), a note "Delete note", a knob its value box
+(Shift+right-click: its menu with type a value, reset, link to the last
+moved hardware knob), in every scheme. The dialog is
 `ui/controls_ui.rs`, the Controls button beside Audio in the Top menu.
 Fixed in every scheme: the keys (`app_keys.rs`, `FIXED_KEYS`, never a
 bare letter since the computer keyboard plays notes: Ctrl+N/O/S/Shift+S,

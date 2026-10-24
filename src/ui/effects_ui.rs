@@ -9130,6 +9130,14 @@ mod gui_scale_tests {
         let mut rects = (egui::Rect::NOTHING, egui::Rect::NOTHING);
         let _ = ctx.run(
             egui::RawInput {
+                // The held modifiers are the ones the test's click carries.
+                modifiers: events
+                    .iter()
+                    .find_map(|e| match e {
+                        egui::Event::PointerButton { modifiers, .. } => Some(*modifiers),
+                        _ => None,
+                    })
+                    .unwrap_or_default(),
                 events,
                 ..Default::default()
             },
@@ -9160,11 +9168,19 @@ mod gui_scale_tests {
         }
     }
 
+    fn shift_right_click(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+        let mut events = right_click(pos, pressed);
+        if let Some(egui::Event::PointerButton { modifiers, .. }) = events.last_mut() {
+            *modifiers = egui::Modifiers::SHIFT;
+        }
+        events
+    }
+
     /// Above a docked GUI the Mix knob's type-in box opens inside the bar, left
     /// of the knob, straight from the right-click (no room for the menu
-    /// there), and a typed value with Enter sets the control; otherwise the
-    /// right-click opens the knob's menu and its "Type value" opens the box
-    /// below the knob.
+    /// there), and a typed value with Enter sets the control; otherwise a
+    /// Shift+right-click opens the knob's menu and its "Type value" opens the
+    /// box below the knob.
     #[test]
     fn the_header_knob_s_type_in_box_stays_in_the_bar_above_a_docked_gui() {
         let slot = probe_effect_slot("Fx", probe_controls_from([("Mix", 0.0, 100.0, 50.0)]));
@@ -9193,7 +9209,7 @@ mod gui_scale_tests {
                 &ctx,
                 &slot,
                 BarLayer::Plain,
-                right_click(knob.center(), pressed),
+                shift_right_click(knob.center(), pressed),
             );
         }
         knob_bar_frame(&ctx, &slot, BarLayer::Plain, vec![]);
