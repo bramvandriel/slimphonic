@@ -67,8 +67,8 @@ Paths are relative to `src/`.
 | `midi/devices.rs` | The device registry: stable `DeviceId`s, indices never reused, enabled defaults, the pure hotplug diff. |
 | `midi/held.rs` | Which notes are down per device and channel and the tracks each went to, so a note-off follows its note-on. |
 | `midi/routing.rs` | Where a live event goes: `LiveRoutes` (pool and claims, built per frame), the MIDI thread's pure `route`. |
-| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote`, clip-bound automation lanes, note naming. |
-| `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes as real `.mid` files. |
+| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (release velocity, per-note expressions), `LowerLane`, clip-bound automation lanes, note naming. |
+| `midi_file.rs` | A minimal Standard MIDI File codec (`write_smf`, `read_smf`) for round-tripping clip notes (release velocity in the note-off) as real `.mid` files. |
 | `midi_links.rs` | Controller links, the pure half: CC reading (absolute or three relative encodings), percent per message, the last-moved CC tracker. |
 | `midi_take.rs` | A MIDI take and its pure rules: when it starts, bar bounds, the clip lane a controller feeds, naming. |
 | `midi_sync.rs` | External tempo/transport sync over MIDI clock: sync modes and settings (`SyncMode`, `MidiSyncSettings`). |
@@ -325,6 +325,51 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   `playing_trim` and `midi_clip::content_beat_at`); a generator's step
   marker follows the same mapper; with none of those it draws the
   editor's playhead.
+  **Per-note expressions** (note expressions plan, 2026-10-24). A
+  `MidiNote` carries `release_velocity: u8` (a plain field, always
+  present, `DEFAULT_RELEASE_VELOCITY` 64, the MIDI convention for an
+  unspecified note-off) and `expressions: Vec<NoteExpression>`, empty for
+  the common note. A `NoteExpression` is a `NoteExpressionKind` (`Pan`
+  -1..1 with 0 centre, `Tuning` -12..12 semitones, `Pressure` 0..1; the
+  kind's `range`/`default_value`) and a list of `ExpressionPoint`s
+  (`offset_beats` from the note start, `value`). Today every lane writes
+  one point at offset 0, so a curve per note is a later editor over the
+  same shape. A note at the neutral default stores no entry
+  (`set_expression` to it removes it) and sends no event, so most users
+  never meet them; copies and pastes carry them with the `MidiNote` clone.
+  *Persistence.* The SMF has no per-note expression, so `project.json`
+  holds `note_expressions` beside the clip (`project::NoteExpressionData`:
+  `note_id`, `kind` name, points), matched to notes by id on load; a file
+  without the field has none. The loader numbers the `.mid`'s notes 1..n in
+  `midi_file::order_key` order (start, pitch, end, velocities as they
+  survive the ticks), so the saver names each note by the id it will have
+  after a reload, not its session id. A bad entry (unknown kind, no
+  points, out of range) goes through `LoadWarnings` once and is skipped.
+  The release velocity travels in a real SMF note-off, not a note-on with
+  velocity 0. A generator clip saves no expressions (its notes are
+  rendered). *Playback.* A CLAP instrument gets one note-expression event
+  per expression right after the note-on, same frame offset, `note_id` -1
+  as the note-on carries (pan sent as `(pan + 1) / 2`, tuning in
+  semitones, pressure as is), and the note-off carries
+  `release_velocity / 127` (64 by default for a placed note; a live key's
+  note-off still sends 0). A
+  MIDI-dialect port drops the expressions; VST3 and LADSPA ignore them
+  (`Instrument::note_expression_at` defaults to a no-op). The audio path
+  stays allocation-free: `ExpressionValues` (fixed size) sits inside
+  `PlacedMidiNote`, `Onset` carries it with each scanned note-on, the
+  track handle keeps the pending release velocity per pitch
+  (`scheduled_release`), and an instrument's event list is sized with
+  `INSTRUMENT_EVENT_HEADROOM` for five events per note. The clip audition
+  and clip play's MIDI-only mode push the same through the live ring
+  (`LiveEvent::NoteExpression`, `NoteOffVelocity`); live keys carry none.
+  *The lane.* The piano roll's bottom pane is a `LowerLane`: Velocity,
+  Release, Pan, Tuning, Pressure, then the clip-automation targets.
+  Release and Pressure are unipolar bars like velocity (snap 1/127),
+  Pan and Tuning bipolar about a centre line (pan snaps to 0.05, tuning to
+  whole semitones; the precision modifier frees pan and steps tuning in
+  cents; pressure and release stay 1/127 regardless). A note at its
+  default draws a ghost tick, a double-click resets, one undo step per
+  gesture.
   **Piano roll play range.** A `MidiClip` carries three runtime fields,
   none of them saved, undoable or kept past the editor: `editor_instance`
   (the `(track_id, instance_id)` the roll was opened from;
@@ -335,7 +380,7 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   content window the placement plays in its first pass (a loop-extended
   placement counts its first occurrence only, except that a placement that
   repeats its content, a generator clip or a looped clip placed longer than
-  its length, is the whole placement: `natural_length` and `audible` span it), `content_to_song` and
+  its length, is the whole placement: `natural_length` and `audible` span it, so clip play loops the song over it and a range selects a part), `content_to_song` and
   `song_to_content` map within it. The ruler is the Tracks pane's shared
   `timeline::draw_ruler`: clip-local bars from 1, content outside `audible`
   greyed, a drag on empty makes the range, edges and body resize and move

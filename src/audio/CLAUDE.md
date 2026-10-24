@@ -83,6 +83,9 @@ Rules that actually hold in this codebase, not just aspirations:
   and per-frame GUI readouts (gain reduction, sampler playhead, recorder
   status) come from `plugin_readouts.rs` (atomics the plugin wrapper
   publishes after each `process`).
+- A placed note's expressions and release velocity are fixed-size `Copy` data on the audio
+  path (`ExpressionValues` in `PlacedMidiNote` and `Onset`, `scheduled_release`'s
+  `[AtomicU8; 128]` per pitch): no allocation, nothing new to free.
 - **Accepted residual risk, by the user's decision (2026-09-25):**
   replacing an instrument, or adding or removing an effect, *during
   playback* has a sub-microsecond window (the structural pointer swap) in

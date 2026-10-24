@@ -1159,7 +1159,10 @@ Letters are chronological. **Done** (`plans/done/`):
   up to one block past it; a range edited during clip play applies on the next
   Play; Q9 applies to any gesture that moves the range start while stopped.
   Out of scope: saving the range, per-instance ranges, a play-once mode for
-  the Tracks range, the automation editor.
+  the Tracks range, the automation editor. Afterwards (3bf6fbf, Bram's live
+  check): a placement that repeats its content (a generator clip, or a looped
+  clip placed longer than its length) is the whole placement for `ClipTime`,
+  so Space in a generator window loops the song over it.
 
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
@@ -1550,3 +1553,20 @@ Added the same evening: a `manual-link` entry
   above 1 refused) and per-instance counters of `request_flush`, `request_callback`,
   `request_restart`, `params.rescan` and `request_process`, shown as rates in the
   wrapper's facts line while non-zero.
+
+- **20261024. Per-note expressions** (`plans/20261024.NoteExpressions.md`) —
+  Bram's scope: build the foundation, with one value per note for pan, tuning,
+  pressure and release velocity; a curve per note later, so the model allows
+  points over the note's length; neutral defaults, since most users never look
+  at these (a default stores and sends nothing). Shipped: N1 model, SMF
+  release velocity, project file and CLAP playback (0098163), N2 the piano
+  roll's five-lane bottom pane (a02767f), N3 this entry and the docs. Deviations
+  from the plan's build log: the saver names notes by the id they get after a
+  reload (the loader numbers the `.mid`'s notes in `midi_file::order_key`
+  order, not the session ids); expression events carry `note_id` -1, as the
+  note-ons do; the release velocity on the wire is 64 by default where 0 was sent
+  before (a live key's note-off still sends 0); generator clips save no expressions;
+  pressure and release snap to 1/127 regardless of the precision modifier.
+  Out of scope: curves per note, the other CLAP expression kinds (volume,
+  vibrato, expression, brightness), VST3 note expression, SMF export of
+  expressions, recording expressions from MPE controllers.

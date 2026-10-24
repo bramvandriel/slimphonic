@@ -97,6 +97,22 @@ other real-time rules are in the root `CLAUDE.md`, "Architecture".
   main-thread half out of a fresh plugin (`EffectSlot::new`,
   `TrackHandle::set_instrument`).
 
+### Note expressions and release velocity
+
+`Instrument::note_expression_at` (default no-op) carries a placed note's
+per-note pan, tuning and pressure to the instrument right after
+`note_on_at`, same frame offset and note id. The CLAP host sends
+`CLAP_EVENT_NOTE_EXPRESSION` (`CLAP_NOTE_EXPRESSION_PAN` with
+`(pan + 1) / 2`, `TUNING` in semitones, `PRESSURE` 0..1), `note_id` -1 like
+its note-ons, only on a CLAP-dialect note port (a MIDI-dialect port drops
+them). `note_off_at`'s velocity is now the note's release velocity
+(`/ 127`; 64 by default) for a placed note or audition, where 0 was sent
+before; a live key's note-off still sends 0.
+An instrument's event list holds `INSTRUMENT_EVENT_HEADROOM` (twice
+`EVENT_HEADROOM`) because a placed note queues up to five events. VST3 and
+LADSPA ignore expressions. Model and persistence: `docs/session-model.md`,
+"Per-note expressions".
+
 ## Restarts
 
 - **A plugin's restart takes no lock** (`plugin_restart.rs`, both

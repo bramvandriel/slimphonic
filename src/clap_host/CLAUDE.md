@@ -151,6 +151,13 @@ wrapper bar offers it now; it waits for a Browser preset drop or picker.
   ABI (`clap_plugin_undo_delta`/`clap_plugin_undo_context`/`clap_host_
   undo`, no plain `clap_plugin_undo_t`) doesn't match what a plausible-
   sounding guess would produce.
+- **Note expressions ride right after the note-on.** `Instrument::note_expression_at`
+  queues a `QueuedKind::Expression`, sent as `CLAP_EVENT_NOTE_EXPRESSION` at the note-on's
+  offset with `note_id` -1 (pan mapped `(pan + 1) / 2` to CLAP's 0..1, tuning in semitones,
+  pressure 0..1); a MIDI-dialect port drops it. The note-off velocity is the note's release
+  velocity / 127 for a placed note or audition (64 default; it used to be 0, and a live key's note-off still is). A placed note queues up to five
+  events, so the instrument's lists use `INSTRUMENT_EVENT_HEADROOM` (`events.rs`), twice
+  `EVENT_HEADROOM`. Tests: `note_expression_tests.rs` against the fake plugin.
 - **A plugin that says so sleeps** (`clap_host/sleep.rs`, `AudioSleep`
   in each audio half; the rules are `plugin_sleep.rs`, see
   `docs/plugin-hosting.md`, "Sleeping plugins"). After each block the

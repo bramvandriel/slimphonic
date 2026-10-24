@@ -276,6 +276,13 @@ conversation, not ad hoc descriptions like "the left panel":
   A piano roll opens centred on the clip's first notes; an empty clip opens with the C of the
   keyboard's root octave (`app.keyboard.low_octave`, C4 = 60) as its bottom row, or of the lowest
   `clap.note-name` note's octave for a Drum Kit (`piano_roll::initial_bottom_note`).
+  The piano roll's bottom pane (`midi_clip::LowerLane`, picked in the key column's corner) shows
+  Vel, Rel, Pan, Tune, Press (the five per-note lanes, `draw_note_value_lane`) or one clip-automation
+  lane. Pan and Tune are bipolar bars about a centre line, the others unipolar; a note at its default
+  draws a ghost tick. The readout while dragging is `Vel 90`, `Rel 64`, `L 30 %`/`R 30 %`, `+2.00 st`,
+  `Press 40 %`. A drag on a selected note moves the whole selection by the same delta, an unselected
+  note alone; double-click resets; one undo step per gesture. Model and snaps: `docs/session-model.md`,
+  "Per-note expressions".
   A row that will record shows the armed pulse (`RowCtx::will_record`, audio or MIDI: an armed Recording
   track, or an Instrument/Group that is the focus or claims a device while Record is on, or has "Record
   now"); once a take runs it draws the growing take box (`take_box_rect`) and, for MIDI, the note
@@ -1373,5 +1380,5 @@ detector run on the GUI side that would lag the audio.
 
 A selected clip or note is outlined 1 px in `palette().selection_stroke` (the brightest
 grey, the clip-text tone); a selected note, its velocity bar and the selected EQ band
-fill with `selection_fill`. There is no yellow `selected_note` any more. The Tracks
+fill with `selection_fill` (the five note lanes' bars too). There is no yellow `selected_note` any more. The Tracks
 ruler's clip-range band is `daw_accent` at 0.35.

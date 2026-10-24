@@ -40,7 +40,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `automation.rs` | Automation data model and evaluation: library clips, instances, and the placed shapes the audio thread reads. | `docs/session-model.md` |
 | `clap_host.rs` | The hand-rolled CLAP host: `ClapEffect` and `ClapInstrument`, the host callbacks and extensions. | `src/clap_host/CLAUDE.md` |
 | `clip_placement.rs` | `Placement` and the `PlacedClip` trait: the one shape every placed clip shares for move, trim, hit-test, persist. | `docs/session-model.md` |
-| `clip_time.rs` | `ClipTime`: where a MIDI clip's beats sit in the song through one placement (the editor's, else the earliest): the audible first pass and the clip-beat/song-beat maps. | `docs/session-model.md` |
+| `clip_time.rs` | `ClipTime`: where a MIDI clip's beats sit in the song through one placement (the editor's, else the earliest): the audible first pass (the whole placement when it repeats its content: a generator or a looped clip placed longer) and the clip-beat/song-beat maps. | `docs/session-model.md` |
 | `clock_drift.rs` | Clock drift measurement between the output and each capture device (the no-JACK fallback). | `src/audio_input/CLAUDE.md` |
 | `controls.rs` | The control scheme: the five choices (precision, copy and selection modifiers, right-click action, rename gesture) with presets and self-repairing rules; the one query API every gesture decision asks (`snap`, `click_mods`, `copy_drag`, `rmb_on_item`, `eraser`, `rename_click`, `describe`); `controls::current()`. | `docs/session-model.md` |
 | `computer_keyboard.rs` | The scale-locked computer-keyboard-as-MIDI mapping: pure lookup from physical key to note. | `docs/session-model.md` |
@@ -50,9 +50,9 @@ comment and its public items. "Area" is the document to read before changing it.
 | `export_pipeline.rs` | Export's post stage: the render's temporary float master turned into the chosen files (WAV via `wav_writer`, the rest via `sndfile`). | `docs/session-model.md` |
 | `fd_waker.rs` | One process-wide thread that wakes the GUI when a watched fd (companion X11 connection, plugin run-loop fd) is ready. | `docs/plugin-hosting.md` |
 | `fonts.rs` | The app's fonts: DejaVu Sans Condensed, egui's emoji faces, DejaVu Sans Mono for code. | `src/ui/CLAUDE.md` |
-| `instrument.rs` | The format-neutral `Instrument` trait and `TransportInfo`, the per-block transport state. | `docs/plugin-hosting.md` |
+| `instrument.rs` | The format-neutral `Instrument` trait (notes, `note_expression_at`, CC) and `TransportInfo`, the per-block transport state. | `docs/plugin-hosting.md` |
 | `ladspa.rs` | The hand-rolled LADSPA host (effects only): scanning and instantiating as an `Effect`. | `docs/plugin-hosting.md` |
-| `live_events.rs` | Wait-free delivery of live note/controller events from the MIDI thread and GUI to the audio thread. | `src/audio/CLAUDE.md` |
+| `live_events.rs` | Wait-free delivery of live note/controller events from the MIDI thread and GUI to the audio thread, incl. `NoteOffVelocity` and `NoteExpression` for a clip audition. | `src/audio/CLAUDE.md` |
 | `load_safety.rs` | `LoadWarnings` and `load_guarded`: safe loading of foreign or untrusted content. | `docs/session-model.md` |
 | `lock_discipline_tests.rs` | Test-only: proves the GUI never takes an audio lock and structural edits hold one only for a pointer swap. | `src/audio/CLAUDE.md` |
 | `lock.rs` | Poison-tolerant `Mutex` access and `AudioMutex` (`try_lock_audio` / `lock_structural`). | `src/audio/CLAUDE.md` |
@@ -60,7 +60,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `main.rs` | Type definitions (`SlimphonicApp`, `Track`, `TrackKind`, ...) and the top-level `eframe::App::update` glue. | `docs/session-model.md` |
 | `metering.rs` | Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, momentary LUFS, VU ballistics. | `src/audio/CLAUDE.md` |
 | `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote` (with release velocity and per-note expressions), clip-bound automation lanes, per-clip view state, the editor's runtime fields (placement, play range, playhead; not saved). | `docs/session-model.md` |
-| `midi_file.rs` | A minimal Standard MIDI File codec (Type 0) for round-tripping clips as real `.mid` files. | `docs/session-model.md` |
+| `midi_file.rs` | A minimal Standard MIDI File codec (Type 0) for round-tripping clips as real `.mid` files; the note-off carries the release velocity; `order_key` is the loader's note order. | `docs/session-model.md` |
 | `midi_generator.rs` | MIDI generators: clip content computed from a small parameter set, with rendered notes as a cache. | `src/midi_generator/CLAUDE.md` |
 | `midi.rs` | `MidiManager`: several MIDI input devices via `midir` with hotplug, the computer keyboard as device 1, and the linked-CC divert. | `docs/session-model.md` |
 | `midi_links.rs` | Controller links, the pure half: absolute or relative CC reading, percent per message, the last-moved CC tracker. | `docs/session-model.md` |
@@ -88,7 +88,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `plugin_source.rs` | `PluginSource` and `SavedPluginState`: a loaded plugin's identity and saved state, whatever its format. | `docs/plugin-hosting.md` |
 | `presets.rs` | Preset persistence: one JSON file per preset, name-keyed params, shared by every bundled instrument. | `docs/plugin-hosting.md` |
 | `midi_take.rs` | A MIDI take: what one track's recorder collects between its first note-on and Stop, and the pure rules around it. | `docs/session-model.md` |
-| `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`. | `docs/session-model.md` |
+| `project.rs` | The on-disk project format: `project.json`, `samples/`, `midi/`; per-note expressions as `NoteExpressionData`. | `docs/session-model.md` |
 | `published.rs` | `Published<T>`: GUI-built values handed to the audio thread through a mailbox, with no shared lock. | `src/audio/CLAUDE.md` |
 | `routing_graph.rs` | The routing graph's one cycle check and the reroute a deleted Bus leaves behind. | `docs/session-model.md` |
 | `rt_priority.rs` | Real-time scheduling for audio threads and the per-thread denormal (FTZ/DAZ) mode. | `src/audio/CLAUDE.md` |
