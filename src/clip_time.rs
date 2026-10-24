@@ -96,8 +96,6 @@ impl ClipTime {
         (end > p.playing_trim).then_some((p.playing_trim, end))
     }
 
-    // Used by clip play (the next unit); tests cover it now.
-    #[cfg_attr(not(test), allow(dead_code))]
     /// The song beat clip beat `beat` plays at, if the placement plays it.
     pub(crate) fn content_to_song(&self, beat: f32) -> Option<f32> {
         let p = self.placement?;
@@ -107,13 +105,26 @@ impl ClipTime {
             .then_some(p.start_beat + (beat - p.playing_trim))
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     /// The clip beat this placement plays at `song_beat`, if it does.
     pub(crate) fn song_to_content(&self, song_beat: f32) -> Option<f32> {
         let p = self.placement?;
         let (start, end) = self.audible()?;
         let content = p.playing_trim + (song_beat - p.start_beat);
         (start..end).contains(&content).then_some(content)
+    }
+}
+
+impl ClipTime {
+    /// The song beats the placement plays of the clip-local `range`: the
+    /// part of it inside `audible`, `None` when they do not overlap.
+    pub(crate) fn song_span(&self, range: (f32, f32)) -> Option<(f32, f32)> {
+        let p = self.placement?;
+        let (start, end) = self.audible()?;
+        let (lo, hi) = (range.0.max(start), range.1.min(end));
+        (hi > lo).then_some((
+            p.start_beat + (lo - p.playing_trim),
+            p.start_beat + (hi - p.playing_trim),
+        ))
     }
 }
 

@@ -2194,7 +2194,8 @@ impl SlimphonicApp {
 
         // What each open editor's ruler needs: the part of the clip its
         // placement plays, and whether anything is playing.
-        let transport_playing = self.playing || self.clip_preview.is_some();
+        let transport_playing =
+            self.playing || self.clip_preview.is_some() || self.clip_play.is_some();
         let editor_time_map: std::collections::HashMap<u64, piano_roll::EditorTime> = self
             .midi_library
             .iter()
@@ -2222,7 +2223,8 @@ impl SlimphonicApp {
         let preview_beat_for = self
             .clip_preview
             .as_ref()
-            .map(|p| (p.clip_id, p.cursor_beat));
+            .map(|p| (p.clip_id, p.cursor_beat))
+            .or_else(|| self.clip_play_cursor());
         // Where the playing song is in each open clip's content, through a
         // placement on its resolved track first (`song_to_content_beat`).
         let song_beat_for: std::collections::HashMap<u64, f32> = if self.playing {
@@ -2480,7 +2482,7 @@ impl SlimphonicApp {
                 // Its own OS window, so the main window's Space check never
                 // sees this. Space stops the song, or plays it from the loop
                 // range's start, else from this clip's placement
-                // (`toggle_song_from_clip`); Ctrl+Space previews the clip alone.
+                // (`toggle_clip_play`); Ctrl+Space previews the clip alone.
                 if !ctx.wants_keyboard_input() {
                     ctx.input(|i| {
                         if i.key_pressed(egui::Key::Space) {
@@ -2538,7 +2540,7 @@ impl SlimphonicApp {
         if let Some(id) = ctrl_space_pressed_for {
             self.toggle_clip_preview(id);
         } else if let Some(id) = space_pressed_for {
-            self.toggle_song_from_clip(id);
+            self.toggle_clip_play(id);
         }
         for id in focus_retries {
             ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
@@ -2851,6 +2853,7 @@ impl SlimphonicApp {
             let mut box_rows: Vec<(u64, egui::Rect)> = Vec::new();
             #[cfg(test)]
             let mut layout_probe = TracksLayoutProbe::default();
+            let secondary_band = self.open_play_range_band();
             let scroll_output =
                 egui::ScrollArea::vertical()
                     .id_salt("tracks_scroll")
@@ -2885,6 +2888,7 @@ impl SlimphonicApp {
                                     greyed: &[],
                                     beat_ticks: false,
                                     max_beat: None,
+                                    secondary_band,
                                 },
                             );
                             ruler = ruler_rect;

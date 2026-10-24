@@ -239,6 +239,12 @@ impl LoopRangeColors {
     }
 }
 
+/// The Tracks ruler's second band: the song span an open piano roll's
+/// play range runs through, under the loop band.
+pub fn clip_range_band() -> Color32 {
+    palette().selected_note.gamma_multiply(0.35)
+}
+
 pub fn loop_range_colors() -> LoopRangeColors {
     LoopRangeColors::from_playhead(palette().playhead)
 }

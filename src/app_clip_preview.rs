@@ -4,6 +4,10 @@
 
 use eframe::egui;
 
+use std::sync::Arc;
+
+use crate::audio::TrackHandle;
+use crate::midi_clip::MidiNote;
 use crate::track_hierarchy::MAX_MIDI_DESTINATION;
 #[cfg(test)]
 use crate::InstrumentKind;
@@ -33,6 +37,49 @@ impl ClipPreview {
             handle.note_off(pitch);
         }
     }
+}
+
+/// Note-offs for the `sounding` notes whose end is at or before `beat`.
+pub(crate) fn release_ended(
+    handles: &[Arc<TrackHandle>],
+    sounding: &mut Vec<(u8, f32)>,
+    beat: f32,
+) {
+    sounding.retain(|&(pitch, off_beat)| {
+        let done = off_beat <= beat;
+        if done {
+            for handle in handles {
+                handle.note_off(pitch);
+            }
+        }
+        !done
+    });
+}
+
+/// Note-ons for the clip notes whose start `onset` accepts, remembered in
+/// `sounding` with their end beat.
+pub(crate) fn start_notes(
+    handles: &[Arc<TrackHandle>],
+    sounding: &mut Vec<(u8, f32)>,
+    notes: &[MidiNote],
+    onset: impl Fn(f32) -> bool,
+) {
+    for n in notes.iter().filter(|n| onset(n.start_beat)) {
+        for handle in handles {
+            handle.note_on(n.note, n.velocity);
+        }
+        sounding.push((n.note, n.start_beat + n.length_beats));
+    }
+}
+
+/// Note-offs for everything in `sounding`, which it then empties.
+pub(crate) fn release_all(handles: &[Arc<TrackHandle>], sounding: &mut Vec<(u8, f32)>) {
+    for &(pitch, _) in sounding.iter() {
+        for handle in handles {
+            handle.note_off(pitch);
+        }
+    }
+    sounding.clear();
 }
 
 impl SlimphonicApp {
@@ -66,6 +113,7 @@ impl SlimphonicApp {
     /// direction).
     pub(crate) fn start_clip_preview(&mut self, clip_id: u64) {
         self.stop_clip_preview();
+        self.stop_clip_play();
         self.stop_song_for_preview();
         let Some(track_id) = self.resolved_preview_track_id(clip_id) else {
             return;
@@ -109,44 +157,6 @@ impl SlimphonicApp {
         }
     }
 
-    /// Space in a piano roll or a generator window: stop the song if it
-    /// plays (or counts in); else play it from the loop range's start when
-    /// there is one, looping it (Bram: "it will then play the selected
-    /// piece"), or from this clip's first placement on its resolved track.
-    /// A clip no track places previews alone (`start_clip_preview`), range
-    /// or not: the song would not play it. The start position stays.
-    pub(crate) fn toggle_song_from_clip(&mut self, clip_id: u64) {
-        if self.stop_song_if_playing() {
-            return;
-        }
-        let placed = crate::app_midi::first_instance_of(&self.tracks, clip_id);
-        let Some(first) = placed.map(|i| i.start_beat) else {
-            self.start_clip_preview(clip_id);
-            return;
-        };
-        if let Some(range) = self.song_loop.active() {
-            self.play_song_from(range.start());
-            return;
-        }
-        let on_resolved = self
-            .resolved_preview_track_id(clip_id)
-            .and_then(|track_id| {
-                self.tracks
-                    .iter()
-                    .find(|c| c.id == track_id)
-                    .and_then(|c| {
-                        c.midi_instances
-                            .iter()
-                            .filter(|inst| inst.midi_id == clip_id)
-                            .min_by(|a, b| a.start_beat.total_cmp(&b.start_beat))
-                    })
-                    .map(|inst| inst.start_beat)
-            });
-        // A Group's clip previews on an instrument below it, which doesn't
-        // place the clip itself.
-        self.play_song_from(on_resolved.unwrap_or(first));
-    }
-
     /// Space in an automation clip editor: stop the song if it plays, else
     /// play it from the loop range's start when there is one, else from the
     /// clip's earliest placement on any track, or from the song's start
@@ -179,6 +189,7 @@ impl SlimphonicApp {
     /// position stays where it was.
     fn play_song_from(&mut self, start_beat: f32) {
         self.stop_clip_preview();
+        self.stop_clip_play();
         if let Some(audio) = &self.audio {
             audio.seek(start_beat);
             self.playhead_beats = start_beat;
@@ -244,29 +255,16 @@ impl SlimphonicApp {
             }
             preview.sounding.clear();
         } else {
-            preview.sounding.retain(|&(pitch, off_beat)| {
-                let done = off_beat <= cur_beat;
-                if done {
-                    for handle in &preview.handles {
-                        handle.note_off(pitch);
-                    }
-                }
-                !done
-            });
+            release_ended(&preview.handles, &mut preview.sounding, cur_beat);
         }
-        for n in &clip.notes {
-            let onset = if wrapped {
-                n.start_beat >= loop_start && n.start_beat <= cur_beat
+        let (handles, sounding) = (&preview.handles, &mut preview.sounding);
+        start_notes(handles, sounding, &clip.notes, |start| {
+            if wrapped {
+                start >= loop_start && start <= cur_beat
             } else {
-                n.start_beat > preview.cursor_beat && n.start_beat <= cur_beat
-            };
-            if onset {
-                preview.note_on(n.note, n.velocity);
-                preview
-                    .sounding
-                    .push((n.note, n.start_beat + n.length_beats));
+                start > preview.cursor_beat && start <= cur_beat
             }
-        }
+        });
         preview.cursor_beat = cur_beat;
         self.clip_preview = Some(preview);
         ctx.request_repaint();
@@ -432,7 +430,6 @@ mod editor_space_tests {
     use super::*;
     use crate::audio_backend::fake::{FakeBackend, FakeDriver};
     use crate::loop_range::LoopRange;
-    use crate::midi_generator::GeneratorKind;
 
     fn app_on_fake() -> (SlimphonicApp, FakeDriver) {
         let (backend, driver) = FakeBackend::new((48_000, 48_000), 0);
@@ -517,39 +514,6 @@ mod editor_space_tests {
         space_stops(app, driver, space);
     }
 
-    /// The piano roll: a clip placed on two tracks plays from its first
-    /// placement on its resolved track, not the earlier one elsewhere.
-    #[test]
-    fn piano_roll_space() {
-        let (mut app, driver) = app_on_fake();
-        let a = app.add_track(InstrumentKind::Sampler);
-        let b = app.add_track(InstrumentKind::Sampler);
-        let clip = app.create_midi_clip(Some(a));
-        app.create_midi_instance(a, clip, 4.0);
-        app.create_midi_instance(b, clip, 8.0);
-        app.midi_library
-            .iter_mut()
-            .find(|c| c.id == clip)
-            .unwrap()
-            .preview_track_id = Some(app.tracks[b].id);
-        check_placed(&mut app, &driver, 8.0, |app| {
-            app.toggle_song_from_clip(clip)
-        });
-    }
-
-    /// A generator window shares the piano roll's Space.
-    #[test]
-    fn generator_window_space() {
-        let (mut app, driver) = app_on_fake();
-        let idx = app.add_track(InstrumentKind::Sampler);
-        let kind = GeneratorKind::Schrittmacher;
-        let clip = app.create_generator_clip_from(kind, kind.init());
-        app.create_midi_instance(idx, clip, 12.0);
-        check_placed(&mut app, &driver, 12.0, |app| {
-            app.toggle_song_from_clip(clip)
-        });
-    }
-
     /// The automation clip editor: the same rule; unplaced and without a
     /// range it plays from the song start, as before.
     #[test]
@@ -583,10 +547,10 @@ mod editor_space_tests {
         app.create_midi_instance(idx, placed, 4.0);
         set_range(&mut app, 16.0, 24.0);
 
-        // An unplaced clip has no resolved track: its preview has nothing
-        // to play through, and the song stays stopped.
-        app.toggle_song_from_clip(unplaced);
+        // An unplaced clip has no resolved track: nothing to play through.
+        app.toggle_clip_play(unplaced);
         assert!(!app.playing, "an unplaced clip never plays the song");
+        assert!(app.clip_play.is_none());
 
         app.toggle_clip_preview(placed);
         assert!(!app.playing);

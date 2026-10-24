@@ -755,6 +755,37 @@ fn a_block_ending_exactly_on_the_loop_end_wraps_at_the_next_block_start() {
 }
 
 #[test]
+fn the_stop_flag_parks_the_playhead_on_the_loop_end_instead_of_wrapping() {
+    // A 2-beat loop is 48 000 samples; the setup block plays 512 of the 712 before the end.
+    let (harness, _events) = loop_wrap_setup(48_000 - 200 - 512);
+    harness.stop_at_loop_end.store(true, Ordering::Relaxed);
+    harness.render_frames(512);
+    assert!(
+        !harness.playing.load(Ordering::Relaxed),
+        "the block that crosses the end stops the transport"
+    );
+    assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 48_000);
+    harness.render_frames(512);
+    assert_eq!(
+        harness.playhead_samples.load(Ordering::Relaxed),
+        48_000,
+        "a stopped transport stays parked"
+    );
+}
+
+#[test]
+fn the_stop_flag_stops_a_block_that_starts_on_the_loop_end_without_playing_it() {
+    let (harness, _events) = loop_wrap_setup(48_000 - 1024);
+    harness.stop_at_loop_end.store(true, Ordering::Relaxed);
+    harness.render_frames(512);
+    assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 48_000);
+    assert!(harness.playing.load(Ordering::Relaxed));
+    harness.render_frames(512);
+    assert!(!harness.playing.load(Ordering::Relaxed));
+    assert_eq!(harness.playhead_samples.load(Ordering::Relaxed), 48_000);
+}
+
+#[test]
 fn a_loop_shortened_behind_the_playhead_cuts_at_offset_0_and_plays_from_0() {
     // 50 000 is inside the 4-beat loop, past the 2-beat one.
     let (harness, events) = loop_wrap_setup(50_000 - 512);

@@ -499,6 +499,13 @@ impl SlimphonicApp {
     /// piano roll closes is discarded, with every placement of it and the
     /// undo step that made it (`forget_discarded_clip`).
     pub(crate) fn close_piano_roll(&mut self, midi_id: u64) {
+        if self
+            .clip_play
+            .as_ref()
+            .is_some_and(|p| p.clip_id == midi_id)
+        {
+            self.stop_all();
+        }
         // A closed window can't keep auditioning through it — see
         // `ClipPreview`.
         if self

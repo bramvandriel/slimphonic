@@ -8,6 +8,7 @@ mod fonts;
 // `biquad`/`fft` are separate crates (shared with the plugins), not
 // modules here.
 mod app_automation;
+mod app_clip_play;
 mod app_clip_preview;
 mod app_clips;
 mod app_eraser;
@@ -1141,6 +1142,11 @@ struct SlimphonicApp {
     /// The piano roll's standalone clip audition, if running (see
     /// `step_clip_preview`).
     clip_preview: Option<ClipPreview>,
+    /// The piano roll's range playing in a loop (`app_clip_play.rs`).
+    clip_play: Option<app_clip_play::ClipPlay>,
+    /// The clip whose Stop just put its editor playhead at the start of
+    /// the play; a second Stop takes it to the range start.
+    clip_play_parked: Option<u64>,
     /// Per open piano roll (by clip id), the key-column key the mouse
     /// holds and the track that got its note-on, so the note-off reaches
     /// the same instrument (see `app_clip_preview::step_held_piano_key`).
@@ -1522,6 +1528,8 @@ impl SlimphonicApp {
             ui_time: 0.0,
             main_window_focused: true,
             clip_preview: None,
+            clip_play: None,
+            clip_play_parked: None,
             piano_keys_held: std::collections::HashMap::new(),
             any_gui_destroyed_at: None,
             midi_library: Vec::new(),
@@ -1895,6 +1903,7 @@ impl eframe::App for SlimphonicApp {
         self.window_placements
             .begin_frame(ui::window_placement::RootFrame::read(ctx));
         self.step_clip_preview(ctx);
+        self.step_clip_play(ctx);
         self.preview_decoder.set_context(ctx);
         self.poll_preview_decodes();
         self.waveform_overview_worker.set_context(ctx);

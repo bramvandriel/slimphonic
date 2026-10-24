@@ -10,6 +10,7 @@ comment and its public items. "Area" is the document to read before changing it.
 |---|---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
 | `app_clip_preview.rs` | The standalone clip-audition transport: previewing a MIDI clip independent of the song transport. | `docs/session-model.md` |
+| `app_clip_play.rs` | Clip play: Space in a piano roll loops the clip's play range, the song where the placement plays it and the clip's own notes where it does not. | `docs/session-model.md` |
 | `app_clips.rs` | Clip-placement operations shared by every kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection (`clip_selection`), the set edits (move, copy-drag, Ctrl+D, delete, split, quantize, the Left/Right nudges) and the clip clipboard. | `docs/session-model.md` |
 | `app_eraser.rs` | The right-drag eraser: one sweep removes the placed clips, interior automation points and Mixer cables it crosses as one undo step, counted in the Status bar; a right-click is a stroke of length zero. | `docs/session-model.md` |
 | `app_export.rs` | Export's session side: the offline render's state, advanced for `ui/export_ui.rs`; the engine half is `audio::render`. | `docs/session-model.md` |

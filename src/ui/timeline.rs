@@ -378,6 +378,9 @@ pub(crate) struct RulerCtx<'a> {
     /// A range gesture may not reach past this beat (the piano roll's
     /// clip length); `None` on the Tracks pane.
     pub max_beat: Option<f32>,
+    /// The song span an open piano roll's play range covers, drawn as a
+    /// second band under the loop range's; no handles, no gestures.
+    pub secondary_band: Option<(f32, f32)>,
 }
 
 /// The range's edge handles' radius: small, sitting on the ruler's floor
@@ -404,6 +407,7 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
         greyed,
         beat_ticks,
         max_beat,
+        secondary_band,
     } = ctx;
     let response = ui.interact(rect, ui.id().with("ruler"), egui::Sense::click_and_drag());
     let drag_id = response.id.with("range_drag");
@@ -489,6 +493,13 @@ pub(crate) fn draw_ruler(ui: &mut egui::Ui, rect: egui::Rect, ctx: RulerCtx<'_>)
             view.beat_to_x(rect, r.end()),
         )
     });
+    if let Some((from, to)) = secondary_band {
+        let band = egui::Rect::from_x_y_ranges(
+            view.beat_to_x(rect, from)..=view.beat_to_x(rect, to),
+            rect.y_range(),
+        );
+        painter.rect_filled(band, 0.0, theme::clip_range_band());
+    }
     if let Some((x0, x1)) = range_x {
         let band = egui::Rect::from_x_y_ranges(x0..=x1, rect.y_range());
         painter.rect_filled(band, 0.0, colors.band);
@@ -866,5 +877,75 @@ mod snap_shortcut_tests {
             modifiers: egui::Modifiers::ALT,
         };
         assert!(snap_shortcut_pressed(&[event]));
+    }
+}
+
+#[cfg(test)]
+mod ruler_band_tests {
+    use super::*;
+
+    /// Whether a rect filled with `color` was painted by one frame of the
+    /// ruler with the given second band.
+    fn band_painted(
+        secondary_band: Option<(f32, f32)>,
+        color: egui::Color32,
+    ) -> Option<egui::Rect> {
+        let ctx = egui::Context::default();
+        let visuals = egui::Visuals::dark();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 200.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 24.0));
+                let meter = TimeSignature::COMMON;
+                draw_ruler(
+                    ui,
+                    rect,
+                    RulerCtx {
+                        meter,
+                        total_bars: 8,
+                        view: TimelineView::new(8.0, 0.0, meter.bar_beats()),
+                        playhead_beats: 0.0,
+                        playing: false,
+                        visuals: &visuals,
+                        loop_range: None,
+                        grid: SnapGrid {
+                            division: 4,
+                            meter,
+                            offset: 0.0,
+                            scale: 1.0,
+                        },
+                        snap: true,
+                        greyed: &[],
+                        beat_ticks: false,
+                        max_beat: None,
+                        secondary_band,
+                    },
+                );
+            });
+        });
+        fn find(shape: &egui::Shape, color: egui::Color32) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, color)),
+                egui::Shape::Rect(r) if r.fill == color => Some(r.rect),
+                _ => None,
+            }
+        }
+        out.shapes.iter().find_map(|c| find(&c.shape, color))
+    }
+
+    #[test]
+    fn the_second_band_is_painted_over_its_beats_only_when_given() {
+        let color = theme::clip_range_band();
+        let band = band_painted(Some((8.0, 16.0)), color).expect("the band is painted");
+        // Eight bars across 800 px: 25 px a beat.
+        let (x0, x1) = (band.left(), band.right());
+        assert!((x1 - x0 - 8.0 * 25.0).abs() < 1.0, "{x0}..{x1}");
+        assert!(band_painted(None, color).is_none());
     }
 }

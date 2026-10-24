@@ -125,6 +125,9 @@ pub(crate) struct EngineShared {
     /// The loop range the GUI pushes every frame, `(0, song_end)` without
     /// one: playback wraps to its start.
     loop_range: AtomicLoopRange,
+    /// Clip play's tail: at the point the loop would wrap, stop with the
+    /// playhead parked on the loop end instead (`begin_block`).
+    stop_at_loop_end: AtomicBool,
     /// Master hard-clip oversampling factor (1/2/4/8, see `oversampling`).
     oversampling_factor: AtomicU32,
     /// The highest per-block share of the real-time budget since the GUI
@@ -243,6 +246,7 @@ impl EngineShared {
             time_sig_den: AtomicU32::new(4),
             song_end_beats: AtomicF32::new(total_beats(TimeSignature::COMMON)),
             loop_range: AtomicLoopRange::new(),
+            stop_at_loop_end: AtomicBool::new(false),
             oversampling_factor: AtomicU32::new(oversampling_factor),
             cpu_load: AtomicF32::new(0.0),
             master_volume: AtomicF32::new(100.0),
@@ -780,6 +784,19 @@ impl AudioEngine {
     /// (`LoopSamples::resolve`).
     pub fn set_loop_range(&self, start: f32, end: f32) {
         self.shared.loop_range.store(start, end);
+    }
+
+    /// While set, the transport stops where the loop would wrap, with the
+    /// playhead on the loop end (clip play, `app_clip_play.rs`).
+    pub fn set_stop_at_loop_end(&self, stop: bool) {
+        self.shared.stop_at_loop_end.store(stop, Ordering::Relaxed);
+    }
+
+    /// The loop range and the stop flag as last pushed, for tests.
+    #[cfg(test)]
+    pub(crate) fn loop_push(&self) -> ((f32, f32), bool) {
+        let range = AtomicLoopRange::unpack(self.shared.loop_range.load_bits());
+        (range, self.shared.stop_at_loop_end.load(Ordering::Relaxed))
     }
 
     /// Anything other than 1/2/4/8 acts as 1 (see `oversampling`).
@@ -1743,6 +1760,7 @@ fn begin_block(
         time_sig_den,
         song_end_beats,
         loop_range,
+        stop_at_loop_end,
         master_volume,
         pending_seek,
         reset_generation,
@@ -1765,7 +1783,7 @@ fn begin_block(
     // transport stopped and never schedules notes in the block it resets.
     let reset_generation = reset_generation.load(Ordering::Acquire);
     let panic_generation = panic_generation.load(Ordering::Acquire);
-    let is_playing = playing.load(Ordering::Relaxed);
+    let mut is_playing = playing.load(Ordering::Relaxed);
     let tempo = tempo_bpm.get().max(1.0);
     // `playhead_samples` has exactly one writer, this callback: a GUI
     // Stop/seek posts its beat here instead, converted at this block's
@@ -1841,7 +1859,7 @@ fn begin_block(
     }
     routing_scratch.last_loop_range = Some(range_key);
     routing_scratch.was_no_wrap = no_wrap;
-    let plan = if is_playing {
+    let mut plan = if is_playing {
         wrap_plan(
             base_sample,
             frame_count,
@@ -1860,6 +1878,29 @@ fn begin_block(
             latch: routing_scratch.wrap_to_range,
         }
     };
+    // Clip play past the audible content: where the loop would wrap, stop
+    // with the playhead parked on the end this pass heads for. A block that
+    // starts on the end plays nothing; a block that crosses it plays on
+    // (up to one block) and parks at the end.
+    if is_playing && plan.wrap_at.is_some() && stop_at_loop_end.load(Ordering::Relaxed) {
+        let end = if routing_scratch.wrap_to_range {
+            loop_samples.end
+        } else {
+            loop_samples.song_end
+        };
+        playing.store(false, Ordering::Relaxed);
+        if plan.wrap_at == Some(0) {
+            is_playing = false;
+        }
+        plan = WrapPlan {
+            wrap_at: None,
+            loop_start: plan.loop_start,
+            cycle_to_range: routing_scratch.wrap_to_range,
+            next_playhead: end,
+            latch: routing_scratch.wrap_to_range,
+        };
+        playhead_samples.store(end, Ordering::Relaxed);
+    }
     routing_scratch.wrap_to_range = plan.latch;
     let wrap_at = plan.wrap_at;
     // How long ago the loop wrapped, for the transport a latent path sees.

@@ -87,7 +87,7 @@ pub const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Playback",
         &[
-            ("Space", "Play the song, or stop it (like the Stop button) while it plays: from the loop range's start if there is one, else from this clip's first placement on its instrument"),
+            ("Space", "Play the selected range, or the clip, from the editor playhead in a loop (the song where the clip is placed, the clip's notes alone elsewhere); stops like the Stop button"),
             ("Ctrl + Space", "Play/stop just this clip, through its own instrument"),
             ("Click a piano key", "Play that note (or drum pad); drag along the keys to glide"),
         ],
@@ -2301,6 +2301,7 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> egui::Rect {
             greyed: &greyed,
             beat_ticks: true,
             max_beat: Some(natural_length),
+            secondary_band: None,
         },
     );
     // The range as it was before a gesture, for a create drag that falls

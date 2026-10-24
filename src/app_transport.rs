@@ -133,6 +133,7 @@ impl SlimphonicApp {
     pub(crate) fn toggle_playback(&mut self) {
         // The transport and a clip preview never run at once.
         self.stop_clip_preview();
+        self.stop_clip_play();
         let Some(audio) = &self.audio else { return };
         if self.playing || audio.is_counting_in() {
             self.pause_transport();
@@ -179,8 +180,13 @@ impl SlimphonicApp {
     pub(crate) fn push_song_loop(&self, audio: &audio::AudioEngine) {
         let song_end = self.loop_length_beats();
         audio.set_song_end_beats(song_end);
-        let (start, end) = self.song_loop.engine_range(song_end);
+        // Clip play loops its own span instead of the Tracks range.
+        let clip_play = self.clip_play.as_ref();
+        let (start, end) = clip_play
+            .and_then(|p| p.engine_span())
+            .unwrap_or_else(|| self.song_loop.engine_range(song_end));
         audio.set_loop_range(start, end);
+        audio.set_stop_at_loop_end(clip_play.is_some_and(|p| p.stops_at_end()));
     }
 
     /// The Tracks pane's reach in bars beyond its fixed minimum: the
@@ -207,6 +213,11 @@ impl SlimphonicApp {
     /// takes both to the song start (`TransportStart::stop`).
     pub(crate) fn stop_all(&mut self) {
         self.stop_clip_preview();
+        let clip_played = self.clip_play.is_some();
+        self.stop_clip_play();
+        if !clip_played {
+            self.stop_clip_play_again();
+        }
         self.midi.release_held_notes();
         let at = self.transport_start.stop();
         self.stop_transport_at(at);
@@ -219,7 +230,7 @@ impl SlimphonicApp {
     /// instrument, release tails included, and cancels a count-in in
     /// progress too (see `AudioEngine::stop_at`). Holds no Stop rule of
     /// its own: `stop_all` decides where.
-    fn stop_transport_at(&mut self, beat: f32) {
+    pub(crate) fn stop_transport_at(&mut self, beat: f32) {
         if let Some(audio) = &self.audio {
             audio.stop_at(beat);
         }
@@ -246,6 +257,7 @@ impl SlimphonicApp {
     /// project's range start, else the song start.
     pub(crate) fn reset_transport_for_project(&mut self) {
         self.stop_clip_preview();
+        self.stop_clip_play();
         self.loop_range_edit_before = None;
         self.transport_start = crate::loop_range::TransportStart::for_project(self.song_loop.range);
         self.stop_transport_at(self.transport_start.start_beat);
@@ -256,6 +268,7 @@ impl SlimphonicApp {
     /// from the playhead. Already playing, it only seeks.
     pub(crate) fn start_transport_now(&mut self, from_beat: Option<f32>) {
         self.stop_clip_preview();
+        self.stop_clip_play();
         let Some(audio) = &self.audio else { return };
         if audio.is_counting_in() {
             let at = from_beat.unwrap_or_else(|| audio.playhead_beats());
