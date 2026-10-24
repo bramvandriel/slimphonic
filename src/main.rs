@@ -368,8 +368,7 @@ impl AutomationClipInstance {
         let lfo = automation_library
             .iter()
             .find(|c| c.id == self.clip_id)?
-            .generator
-            .as_ref()?;
+            .generator()?;
         Some(lfo.minimal_length_beats(bar_beats))
     }
 }

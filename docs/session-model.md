@@ -728,12 +728,20 @@ mechanism (see `plans/D.Automation.md` for the full design):
   `docs/design-notes.md` "20261024. LFO-macher"): an `AutomationLibraryClip` whose
   `generator: Option<LfoGenerator>` is set is computed, not drawn, the same shape
   as a generated MIDI clip. Its `points` are a flat stub nothing plays or edits;
-  `render_cache` holds `lfo::render(...)` at each length it is placed at, filled by
-  `SlimphonicApp::refresh_generated_automation` (a `&mut self` pre-pass at the top
-  of `update`, before the resolvers and the lanes, which only read
-  `AutomationLibraryClip::points_for(length)`) and dropped when the generator, the
-  tempo or the meter changes. The natural length is the longer of the fades' sum
-  (`LfoGenerator::minimal_length_beats`, whole bars) and four bars; an instance
+  the generator is private behind `generator()`/`set_generator`, the one writer, which
+  drops the renders. `AutomationLibraryClip::points_for(length)` hands out an
+  `Arc<[AutomationPoint]>`: a generated clip renders a length the first time it is
+  asked (a `RefCell` cache of eight lengths, oldest dropped; so a lane drawn mid-drag
+  at a new length never shows the stub), a drawn clip shares its points as one copy
+  while they are unchanged. `SlimphonicApp::refresh_generated_automation` only tells
+  each generated clip the tempo and bar length (`set_render_tempo`; a change drops the
+  renders). The resolvers place that `Arc` as it is: a `PlacedAutomationClip`'s points
+  are clip-relative from `origin_beats` (the start less the trim), so a frame's lanes
+  copy nothing and an unchanged lane compares equal by pointer. The natural length
+  (the longer of the fades' sum, `LfoGenerator::minimal_length_beats` in whole bars,
+  and four bars) is set into `length_beats` when the clip is made or edited and kept
+  through a meter change; a saved length is loaded as it is, lifted (with a warning)
+  if it is shorter than the fades. An instance
   following the clip follows it, a pinned one is lifted to the minimum by
   `grow_instances_to_minimum` inside the edit's own undo step (the editor's undo
   restores the generator alone, the app's both). A resize drag never goes under the

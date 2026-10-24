@@ -1275,7 +1275,7 @@ pub(super) mod drop_below_tracks_tests {
         assert_eq!(app.automation_library.len(), 1);
         let clip = &app.automation_library[0];
         assert_eq!(clip.name, "LFO-macher 1");
-        assert_eq!(clip.generator, Some(Default::default()));
+        assert_eq!(clip.generator(), Some(&Default::default()));
         assert!(!clip.show_editor, "a drop places, it does not open");
         assert_eq!(app.tracks[idx].automation_instances[0].start_beat, 6.0);
         assert_eq!(

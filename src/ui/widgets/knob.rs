@@ -1520,7 +1520,7 @@ mod vu_clip_flicker_tests {
 /// so always the accent ring style; `accent` is required rather than
 /// `Option`.
 #[allow(clippy::too_many_arguments)]
-fn nested_knob_ui(
+pub(crate) fn nested_knob_ui(
     ui: &mut egui::Ui,
     outer_id: egui::Id,
     outer_value: &mut f32,

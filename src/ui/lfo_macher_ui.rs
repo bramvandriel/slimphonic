@@ -9,16 +9,15 @@ use std::sync::Mutex;
 
 use eframe::egui;
 
-use super::automation_ui::{
-    edit_curve_points, segment_screen_points, CurveEditRules, CurveMapping, EndPointTimes,
-};
+use super::automation_ui::{edit_curve_points, CurveEditRules, CurveMapping, EndPointTimes};
 use super::timeline::{
     apply_span_pan_gesture, apply_span_zoom_gesture, draw_beat_grid, draw_span_scrollbar,
-    TimelineView,
+    paint_grid_line, TimelineView,
 };
 use super::widgets::{
-    button_pill, knob_column, knob_ui, pill_width_for, rate_control, text_width, titled_pane,
-    undo_redo_request, widget_state_scope, KnobFormat, KnobSize, RateSpec, RateState, WidgetState,
+    button_pill, knob_column, knob_ui, nested_knob_ui, pill_width_for, pill_width_tight,
+    rate_control, text_width, titled_pane, undo_redo_key_request, widget_state_scope, KnobFormat,
+    KnobSize, RateSpec, RateState, WidgetState, PANE_MARGIN,
 };
 use crate::app_clips::ClipColor;
 use crate::automation::lfo::{
@@ -28,6 +27,7 @@ use crate::automation::{AutomationLibraryClip, AutomationPoint};
 use crate::edit_history::UndoStep;
 use crate::midi_generator::GestureEdge;
 use crate::theme;
+use crate::time_signature::GridLine;
 
 const GAP: f32 = 6.0;
 
@@ -124,7 +124,7 @@ pub(crate) fn draw_panel(
     ctx: &PanelCtx,
 ) -> PanelOutput {
     let mut out = PanelOutput::default();
-    let Some(lfo) = &clip.generator else {
+    let Some(lfo) = clip.generator() else {
         debug_assert!(false, "the LFO editor was opened on a drawn clip");
         return out;
     };
@@ -135,15 +135,10 @@ pub(crate) fn draw_panel(
     let drawn = ui.scope(|ui| {
         *ui.visuals_mut() = theme::plugin_visuals(accent);
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
-        out.history_step = top_bar(ui, clip);
+        out.history_step = history_keys(ui, clip);
         presets_row(ui, &mut ed, accent);
         run_view(ui, &mut ed, accent, ctx);
-        ui.horizontal_top(|ui| {
-            shape_pane(ui, &mut ed, accent);
-            rate_pane(ui, &mut ed, accent);
-            level_pane(ui, &mut ed, accent);
-            fade_pane(ui, &mut ed, accent, ctx);
-        });
+        pane_row(ui, &mut ed, accent, ctx);
     });
     // The scope's own rect: a `CentralPanel`'s `ui.min_rect()` is its whole space.
     out.size = drawn.response.rect.size();
@@ -176,123 +171,162 @@ pub(crate) fn step_history(
     clip: &mut AutomationLibraryClip,
     step: UndoStep,
 ) -> Option<LfoGenerator> {
-    let current = clip.generator.clone()?;
+    let current = clip.generator().cloned()?;
     match step {
         UndoStep::Undo => clip.generator_history.undo(current),
         UndoStep::Redo => clip.generator_history.redo(current),
     }
 }
 
-/// Undo and redo.
-fn top_bar(ui: &mut egui::Ui, clip: &AutomationLibraryClip) -> Option<UndoStep> {
-    ui.horizontal(|ui| {
-        let keys = !ui.ctx().wants_keyboard_input();
-        undo_redo_request(
-            ui,
-            clip.generator_history.can_undo(),
-            clip.generator_history.can_redo(),
-            keys,
-        )
-    })
-    .inner
+/// Undo and redo: Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z), no buttons.
+fn history_keys(ui: &egui::Ui, clip: &AutomationLibraryClip) -> Option<UndoStep> {
+    if ui.ctx().wants_keyboard_input() {
+        return None;
+    }
+    undo_redo_key_request(
+        ui,
+        clip.generator_history.can_undo(),
+        clip.generator_history.can_redo(),
+    )
 }
 
 // --------------------------------------------------------------------------- the panes
 
-fn shape_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
-    titled_pane(ui, "Shape", 0.0, None, |ui| {
+/// The four panes side by side, all as tall as the tallest: each reports the
+/// height its content needs, and the next frame gives every pane the largest
+/// (a frame later, so a pane that shrinks, the Shape pane leaving Custom, lets
+/// the row shrink too).
+fn pane_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, ctx: &PanelCtx) {
+    let height_id = ed.id("pane_height");
+    let height: f32 = ui.memory(|m| m.data.get_temp(height_id)).unwrap_or(0.0);
+    let needed = ui
+        .horizontal_top(|ui| {
+            [
+                shape_pane(ui, ed, height),
+                rate_pane(ui, ed, accent, height),
+                level_pane(ui, ed, accent, height),
+                fade_pane(ui, ed, accent, ctx, height),
+            ]
+        })
+        .inner
+        .into_iter()
+        .fold(0.0, f32::max);
+    if (needed - height).abs() > 0.5 {
+        ui.memory_mut(|m| m.data.insert_temp(height_id, needed));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// A titled pane at least `min_height` tall; the height its content needs.
+fn equal_pane(
+    ui: &mut egui::Ui,
+    title: &str,
+    min_height: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> f32 {
+    let (rect, content_bottom) = titled_pane(ui, title, min_height, None, |ui| {
+        add_contents(ui);
+        // The cursor, not the min rect: the pane stretches that to `min_height`.
+        ui.cursor().top() - ui.spacing().item_spacing.y
+    });
+    #[cfg(test)]
+    test_geometry::note(ui.ctx(), format!("pane:{title}"), rect);
+    content_bottom + PANE_MARGIN - rect.top()
+}
+
+fn shape_pane(ui: &mut egui::Ui, ed: &mut Editor, min_height: f32) -> f32 {
+    equal_pane(ui, "Shape", min_height, |ui| {
         let labels: Vec<&str> = LfoShape::ALL.iter().map(|s| s.label()).collect();
-        let pill = pill_width_for(ui, &labels);
+        let pill = pill_width_tight(ui, &labels);
         for row in LfoShape::ALL.chunks(4) {
             ui.horizontal(|ui| {
                 for shape in row {
                     if button_pill(ui, shape.label(), ed.working.shape == *shape, pill).clicked() {
-                        ed.change(GestureEdge::Instant, |l| l.shape = *shape);
+                        // A random shape draws a new sequence on every click.
+                        let seed = shape
+                            .is_random()
+                            .then(|| next_seed(ui.ctx(), ed.working.seed));
+                        ed.change(GestureEdge::Instant, |l| {
+                            l.shape = *shape;
+                            if let Some(seed) = seed {
+                                l.seed = seed;
+                            }
+                        });
                     }
                 }
             });
         }
-        let row_width = 4.0 * pill + 3.0 * ui.spacing().item_spacing.x;
-        custom_curve(ui, ed, row_width);
+        if ed.working.shape == LfoShape::Custom {
+            let row_width = 4.0 * pill + 3.0 * ui.spacing().item_spacing.x;
+            custom_curve(ui, ed, row_width);
+        }
+    })
+}
 
-        let shape = ed.working.shape;
-        ui.horizontal(|ui| {
-            let sizes = KnobSize::M;
-            widget_state_scope(
-                ui,
-                WidgetState::active_if(shape == LfoShape::Square),
-                |ui| {
-                    if let Some((value, edge)) = float_knob(
-                        ui,
-                        ed.id("pulse_width"),
-                        "Pulse width",
-                        ed.working.pulse_width,
-                        (5.0, 95.0),
-                        50.0,
-                        KnobFormat::Percent {
-                            hundred_percent_at: 100.0,
-                        },
-                        sizes,
-                        accent,
-                    ) {
-                        ed.change(edge, |l| l.pulse_width = value);
-                    }
-                },
-            );
-            widget_state_scope(ui, WidgetState::active_if(shape.has_smooth()), |ui| {
+/// Pulse width, Smooth and Steps: off the Shape pane for now (Bram, 2026-10-25),
+/// kept so they can come back; the model and the renderer still honour them.
+#[allow(dead_code)]
+fn shape_detail_knobs(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
+    let shape = ed.working.shape;
+    ui.horizontal(|ui| {
+        let sizes = KnobSize::M;
+        widget_state_scope(
+            ui,
+            WidgetState::active_if(shape == LfoShape::Square),
+            |ui| {
                 if let Some((value, edge)) = float_knob(
                     ui,
-                    ed.id("smooth"),
-                    "Smooth",
-                    ed.working.smooth,
-                    (0.0, 1.0),
-                    0.0,
+                    ed.id("pulse_width"),
+                    "Pulse width",
+                    ed.working.pulse_width,
+                    (5.0, 95.0),
+                    50.0,
                     KnobFormat::Percent {
-                        hundred_percent_at: 1.0,
+                        hundred_percent_at: 100.0,
                     },
                     sizes,
                     accent,
                 ) {
-                    ed.change(edge, |l| l.smooth = value);
+                    ed.change(edge, |l| l.pulse_width = value);
                 }
-            });
-            if let Some((value, edge)) = int_knob(
+            },
+        );
+        widget_state_scope(ui, WidgetState::active_if(shape.has_smooth()), |ui| {
+            if let Some((value, edge)) = float_knob(
                 ui,
-                ed.id("steps"),
-                "Steps",
-                ed.working.steps as i32,
-                (0, crate::automation::lfo::MAX_STEPS as i32),
-                0,
+                ed.id("smooth"),
+                "Smooth",
+                ed.working.smooth,
+                (0.0, 1.0),
+                0.0,
+                KnobFormat::Percent {
+                    hundred_percent_at: 1.0,
+                },
                 sizes,
                 accent,
             ) {
-                ed.change(edge, |l| l.steps = value as u32);
+                ed.change(edge, |l| l.smooth = value);
             }
         });
-        ui.horizontal(|ui| {
-            let width = pill_width_for(ui, &["Invert", "New seed"]);
-            if button_pill(ui, "Invert", ed.working.invert, width)
-                .on_hover_text("Turn the wave upside down")
-                .clicked()
-            {
-                ed.change(GestureEdge::Instant, |l| l.invert = !l.invert);
-            }
-            widget_state_scope(ui, WidgetState::active_if(shape.is_random()), |ui| {
-                if button_pill(ui, "New seed", false, width)
-                    .on_hover_text("Draw a different random sequence")
-                    .clicked()
-                {
-                    let seed = next_seed(ui.ctx(), ed.working.seed);
-                    ed.change(GestureEdge::Instant, |l| l.seed = seed);
-                }
-            });
-        });
+        if let Some((value, edge)) = int_knob(
+            ui,
+            ed.id("steps"),
+            "Steps",
+            ed.working.steps as i32,
+            (0, crate::automation::lfo::MAX_STEPS as i32),
+            0,
+            sizes,
+            accent,
+        ) {
+            ed.change(edge, |l| l.steps = value as u32);
+        }
     });
 }
 
-fn level_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
-    titled_pane(ui, "Level", 0.0, None, |ui| {
-        ui.horizontal(|ui| {
+/// Centre and Depth, the polarity pills stacked beside them.
+fn level_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, min_height: f32) -> f32 {
+    equal_pane(ui, "Level", min_height, |ui| {
+        ui.horizontal_top(|ui| {
             let percent = KnobFormat::Percent {
                 hundred_percent_at: 100.0,
             };
@@ -322,25 +356,27 @@ fn level_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
             ) {
                 ed.change(edge, |l| l.depth = value);
             }
-        });
-        let labels: Vec<&str> = Polarity::ALL.iter().map(|p| p.label()).collect();
-        let width = pill_width_for(ui, &labels);
-        ui.horizontal(|ui| {
-            for polarity in Polarity::ALL {
-                let hover = match polarity {
-                    Polarity::Bipolar => "The wave swings around the centre",
-                    Polarity::UnipolarUp => "The centre is the floor; the wave rises from it",
-                    Polarity::UnipolarDown => "The centre is the ceiling; the wave falls from it",
-                };
-                if button_pill(ui, polarity.label(), ed.working.polarity == polarity, width)
-                    .on_hover_text(hover)
-                    .clicked()
-                {
-                    ed.change(GestureEdge::Instant, |l| l.polarity = polarity);
+            let labels: Vec<&str> = Polarity::ALL.iter().map(|p| p.label()).collect();
+            let width = pill_width_for(ui, &labels);
+            ui.vertical(|ui| {
+                for polarity in Polarity::ALL {
+                    let hover = match polarity {
+                        Polarity::Bipolar => "The wave swings around the centre",
+                        Polarity::UnipolarUp => "The centre is the floor; the wave rises from it",
+                        Polarity::UnipolarDown => {
+                            "The centre is the ceiling; the wave falls from it"
+                        }
+                    };
+                    if button_pill(ui, polarity.label(), ed.working.polarity == polarity, width)
+                        .on_hover_text(hover)
+                        .clicked()
+                    {
+                        ed.change(GestureEdge::Instant, |l| l.polarity = polarity);
+                    }
                 }
-            }
+            });
         });
-    });
+    })
 }
 
 impl Editor {
@@ -418,7 +454,7 @@ fn factory_preset(index: usize) -> LfoGenerator {
 
 /// How long a stretch the thumbnails show, in beats: four bars of 4/4.
 const THUMB_BEATS: f32 = 16.0;
-const THUMB_SIZE: egui::Vec2 = egui::vec2(62.0, 30.0);
+const THUMB_HEIGHT: f32 = 30.0;
 
 /// Each preset's curve over [`THUMB_BEATS`] at 120 bpm, drawn small. Rendered once.
 fn thumbnail_points(index: usize) -> &'static [AutomationPoint] {
@@ -431,16 +467,21 @@ fn thumbnail_points(index: usize) -> &'static [AutomationPoint] {
     &all[index]
 }
 
-/// A row of small drawn curves, Init first: a click loads that sound as one edit. The one
-/// matching the clip's settings exactly is outlined.
+/// A row of small drawn curves, Init first, as wide as the example run below it: a click
+/// loads that sound as one edit. The one matching the clip's settings exactly is outlined.
 fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
+    let count = FACTORY_NAMES.len() as f32;
+    let thumb = egui::vec2(
+        (VIEW_SIZE.x - (count - 1.0) * ui.spacing().item_spacing.x) / count,
+        THUMB_HEIGHT,
+    );
     ui.horizontal(|ui| {
         for (i, name) in FACTORY_NAMES.iter().enumerate() {
             let preset = factory_preset(i);
             let current = ed.working == preset;
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                let (rect, response) = ui.allocate_exact_size(THUMB_SIZE, egui::Sense::click());
+                let (rect, response) = ui.allocate_exact_size(thumb, egui::Sense::click());
                 #[cfg(test)]
                 test_geometry::note(ui.ctx(), format!("preset:{name}"), rect);
                 let hovered = response.hovered();
@@ -471,7 +512,7 @@ fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
                     })
                     .collect();
                 painter.add(egui::Shape::line(line, egui::Stroke::new(1.25_f32, accent)));
-                let caption_width = THUMB_SIZE.x;
+                let caption_width = thumb.x;
                 ui.allocate_ui_with_layout(
                     egui::vec2(caption_width, 12.0),
                     egui::Layout::top_down(egui::Align::Center),
@@ -630,7 +671,12 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
     let x_of = |beat: f32| view.beat_to_x(rect, beat);
     let y_of = |value: f32| rect.bottom() - value / 100.0 * rect.height();
 
-    // The fade envelopes, as screen polylines over each fade's actual length.
+    // The fade envelopes, as screen polylines over each fade's actual length, on the side the
+    // wave moves: the bottom for Down, whose top is the flat ceiling.
+    let moving_side = |(top, bottom): (f32, f32)| match lfo.polarity {
+        Polarity::UnipolarDown => bottom,
+        Polarity::Bipolar | Polarity::UnipolarUp => top,
+    };
     let envelope_line = |fade: Fade| -> Vec<egui::Pos2> {
         let (from, to) = match fade {
             Fade::In => (0.0, lfo.fade_in_beats.min(total)),
@@ -644,7 +690,9 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
                 let t = from + (to - from) * i as f32 / 32.0;
                 egui::pos2(
                     x_of(t),
-                    y_of(crate::automation::lfo::envelope(&lfo, t, total).0),
+                    y_of(moving_side(crate::automation::lfo::envelope(
+                        &lfo, t, total,
+                    ))),
                 )
             })
             .collect()
@@ -705,11 +753,27 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         .bg_stroke
         .color
         .gamma_multiply(0.6);
-    for level in [25.0, 50.0, 75.0] {
+    for level in [25.0, 75.0] {
         painter.hline(
             rect.x_range(),
             y_of(level),
             egui::Stroke::new(0.5_f32, faint),
+        );
+    }
+    // The middle as bright as a bar line; the wave's own baseline fainter, while it is not
+    // where its polarity starts it (the centre for Bipolar, the floor for Up, the ceiling
+    // for Down).
+    let middle = ui.visuals().weak_text_color();
+    painter.hline(
+        rect.x_range(),
+        y_of(50.0),
+        egui::Stroke::new(1.0_f32, middle),
+    );
+    if let Some(level) = moved_baseline(&lfo) {
+        painter.hline(
+            rect.x_range(),
+            y_of(level),
+            egui::Stroke::new(1.0_f32, middle.gamma_multiply(0.45)),
         );
     }
     draw_beat_grid(
@@ -721,15 +785,17 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
         1,
         ui.visuals(),
     );
+    // A line at each cycle, in the beat grid's own grey.
     let cycle = lfo.cycle_beats(panel.bpm, bar) as f32;
     if cycle > 0.0 && (x_of(cycle) - x_of(0.0)).abs() > 6.0 {
         let mut t = cycle;
         while t < total {
-            let x = x_of(t);
-            painter.vline(
-                x,
+            paint_grid_line(
+                &painter,
+                x_of(t),
                 rect.y_range(),
-                egui::Stroke::new(0.75_f32, accent.gamma_multiply(0.25)),
+                GridLine::Beat,
+                ui.visuals(),
             );
             t += cycle;
         }
@@ -798,6 +864,18 @@ fn run_view(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, panel: &P
     ui.memory_mut(|m| m.data.insert_temp(state_id, state));
 }
 
+/// Where the wave's baseline sits, in lane percent, when it is not its polarity's default
+/// (Bipolar's centre at 50, Up's floor at 0, Down's ceiling at 100).
+fn moved_baseline(lfo: &LfoGenerator) -> Option<f32> {
+    let centre = lfo.centre.clamp(0.0, 100.0);
+    let default = match lfo.polarity {
+        Polarity::Bipolar => 50.0,
+        Polarity::UnipolarUp => 0.0,
+        Polarity::UnipolarDown => 100.0,
+    };
+    ((centre - default).abs() > 0.05).then_some(centre)
+}
+
 /// The fade whose envelope line passes within [`ENVELOPE_GRAB`] of `pos`, the nearer one.
 fn nearest_envelope(lines: &[(Fade, Vec<egui::Pos2>)], pos: egui::Pos2) -> Option<Fade> {
     lines
@@ -847,8 +925,10 @@ fn rate_spec(ui: &egui::Ui) -> RateSpec {
     }
 }
 
-fn rate_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
-    titled_pane(ui, "Rate", 0.0, None, |ui| {
+/// Two columns: the Sync pill over the Rate knob, the Free pill over Phase,
+/// each knob centred under its pill.
+fn rate_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, min_height: f32) -> f32 {
+    equal_pane(ui, "Rate", min_height, |ui| {
         let spec = rate_spec(ui);
         let id = ed.id("rate");
         let stash_id = id.with("other_mode");
@@ -866,195 +946,217 @@ fn rate_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
             stash.1 = current;
         }
         ui.memory_mut(|m| m.data.insert_temp(stash_id, stash));
-        let width = pill_width_for(ui, &["Sync", "Free"]);
-        ui.horizontal(|ui| {
-            for (label, to_synced, hover) in [
-                ("Sync", true, "A cycle is a note length of the song's tempo"),
-                (
-                    "Free",
-                    false,
-                    "A cycle is a number of Hz, at the song's tempo",
-                ),
-            ] {
-                if button_pill(ui, label, synced == to_synced, width)
-                    .on_hover_text(hover)
-                    .clicked()
-                    && synced != to_synced
-                {
-                    let rate = if to_synced {
-                        LfoRate::Synced(Division(stash.0))
-                    } else {
-                        LfoRate::Hz(stash.1)
-                    };
-                    ed.change(GestureEdge::Instant, |l| l.rate = rate);
-                }
+        let pill = pill_width_for(ui, &["Sync", "Free"]);
+        let mode_pill = |ui: &mut egui::Ui, ed: &mut Editor, to_synced: bool| {
+            let (label, hover) = if to_synced {
+                ("Sync", "A cycle is a note length of the song's tempo")
+            } else {
+                ("Free", "A cycle is a number of Hz, at the song's tempo")
+            };
+            if button_pill(ui, label, synced == to_synced, pill)
+                .on_hover_text(hover)
+                .clicked()
+                && synced != to_synced
+            {
+                let rate = if to_synced {
+                    LfoRate::Synced(Division(stash.0))
+                } else {
+                    LfoRate::Hz(stash.1)
+                };
+                ed.change(GestureEdge::Instant, |l| l.rate = rate);
             }
-        });
+        };
         let state = RateState {
             synced,
             division: if synced { current as usize } else { stash.0 },
             free: if synced { stash.1 } else { current },
         };
-        ui.horizontal(|ui| {
-            let out = rate_control(ui, id, "Rate", state, &spec);
-            #[cfg(test)]
-            test_geometry::note(ui.ctx(), "Rate".to_string(), out.response.rect);
-            let changed = out.state != state;
-            let edge = track_gesture(ui, id, out.response.dragged(), changed);
-            if changed {
-                let rate = if out.state.synced {
-                    LfoRate::Synced(Division(out.state.division))
-                } else {
-                    LfoRate::Hz(out.state.free)
-                };
-                ed.change(edge, |l| l.rate = rate);
-            }
-            let shape = ed.working.shape;
-            widget_state_scope(ui, WidgetState::active_if(!shape.is_random()), |ui| {
-                if let Some((value, edge)) = float_knob(
-                    ui,
-                    ed.id("phase"),
-                    "Phase",
-                    ed.working.phase_deg,
-                    (0.0, 360.0),
-                    0.0,
-                    KnobFormat::Raw {
-                        decimals: 0,
-                        suffix: "\u{b0}",
-                    },
-                    KnobSize::L,
-                    accent,
-                ) {
-                    ed.change(edge, |l| l.phase_deg = value);
+        let column = egui::vec2(
+            pill.max(spec.column_width)
+                .max(column_width(ui, "Phase", KnobSize::L)),
+            ui.available_height(),
+        );
+        let centred = egui::Layout::top_down(egui::Align::Center);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(column, centred, |ui| {
+                mode_pill(ui, ed, true);
+                let out = rate_control(ui, id, "Rate", state, &spec);
+                #[cfg(test)]
+                test_geometry::note(ui.ctx(), "Rate".to_string(), out.response.rect);
+                let changed = out.state != state;
+                let edge = track_gesture(ui, id, out.response.dragged(), changed);
+                if changed {
+                    let rate = if out.state.synced {
+                        LfoRate::Synced(Division(out.state.division))
+                    } else {
+                        LfoRate::Hz(out.state.free)
+                    };
+                    ed.change(edge, |l| l.rate = rate);
                 }
             });
+            ui.allocate_ui_with_layout(column, centred, |ui| {
+                mode_pill(ui, ed, false);
+                let shape = ed.working.shape;
+                widget_state_scope(ui, WidgetState::active_if(!shape.is_random()), |ui| {
+                    if let Some((value, edge)) = float_knob(
+                        ui,
+                        ed.id("phase"),
+                        "Phase",
+                        ed.working.phase_deg,
+                        (0.0, 360.0),
+                        0.0,
+                        KnobFormat::Raw {
+                            decimals: 0,
+                            suffix: "\u{b0}",
+                        },
+                        KnobSize::L,
+                        accent,
+                    ) {
+                        ed.change(edge, |l| l.phase_deg = value);
+                    }
+                });
+            });
         });
-    });
+    })
 }
 
 // -------------------------------------------------------------------------- the Fade pane
 
 /// The longest fade the knob offers, in bars.
-const MAX_FADE_BARS: f32 = 16.0;
+const MAX_FADE_BARS: f32 = 8.0;
+/// The fade knob's step, in bars.
+const FADE_STEP_BARS: f32 = 0.125;
 
-/// The beats a fade-knob position of `raw_bars` means: whole bars while `snap`, at most
+/// The bars a fade-knob position of `raw_bars` means: an eighth of a bar's step, at most
 /// [`MAX_FADE_BARS`].
-fn fade_beats_for(raw_bars: f32, snap: bool, bar_beats: f32) -> f32 {
-    let bars = if snap { raw_bars.round() } else { raw_bars };
-    bars.clamp(0.0, MAX_FADE_BARS) * bar_beats
+fn fade_bars(raw_bars: f32) -> f32 {
+    ((raw_bars / FADE_STEP_BARS).round() * FADE_STEP_BARS).clamp(0.0, MAX_FADE_BARS)
 }
 
-/// The fade-length knob: bars on the dial, bar-snapped unless the control scheme's precision
-/// modifier frees it, `beats` in and out. The unrounded knob position stays in egui memory
-/// (lesson 4), so a snapped drag glides.
-fn fade_length_knob(
+/// A fade length as the knob shows it: "0", "1.5", "2.375", no trailing zeros.
+fn fade_number(raw_bars: f32) -> String {
+    let text = format!("{:.3}", fade_bars(raw_bars));
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn fade_text(raw_bars: f32) -> String {
+    let number = fade_number(raw_bars);
+    let unit = if number == "1" { "bar" } else { "bars" };
+    format!("{number} {unit}")
+}
+
+/// One fade's row: its name on the left, its length knob on the right with the curve's
+/// tension as a small knob on top (the AHDSR Attack's shape). The length's unrounded
+/// position stays in egui memory (lesson 4), so a stepped drag glides.
+fn fade_row(
     ui: &mut egui::Ui,
-    id: egui::Id,
-    label: &str,
-    beats: f32,
+    ed: &mut Editor,
+    fade: Fade,
+    label_width: f32,
     bar_beats: f32,
     accent: egui::Color32,
-) -> Option<(f32, GestureEdge)> {
-    let snap = {
-        let mods = ui.input(|i| i.modifiers);
-        crate::controls::current().snap(true, &mods)
+) {
+    let (label, beats, tension, length_id, tension_id) = match fade {
+        Fade::In => (
+            "Fade in",
+            ed.working.fade_in_beats,
+            ed.working.fade_in_tension,
+            ed.id("fade_in"),
+            ed.id("fade_in_tension"),
+        ),
+        Fade::Out => (
+            "Fade out",
+            ed.working.fade_out_beats,
+            ed.working.fade_out_tension,
+            ed.id("fade_out"),
+            ed.id("fade_out_tension"),
+        ),
     };
-    let model = |raw: f32| fade_beats_for(raw, snap, bar_beats);
-    knob_column(ui, label, column_width(ui, label, KnobSize::M), |ui| {
-        let raw_id = id.with("raw");
+    ui.horizontal(|ui| {
+        // A fixed label column, so both rows' knobs line up flush right.
+        let text = ui.add(egui::Label::new(label).selectable(false));
+        ui.add_space((label_width - text.rect.width()).max(0.0));
+        let raw_id = length_id.with("raw");
         let mut raw = ui
             .memory(|m| m.data.get_temp::<f32>(raw_id))
-            .filter(|r| (model(*r) - beats).abs() < 1e-3)
+            .filter(|r| (fade_bars(*r) * bar_beats - beats).abs() < 1e-3)
             .unwrap_or(beats / bar_beats);
-        let response = knob_ui(
+        let mut bent = tension;
+        let (length, curve) = nested_knob_ui(
             ui,
-            id,
+            length_id,
             &mut raw,
             0.0,
             MAX_FADE_BARS,
-            KnobSize::M,
+            KnobSize::L,
             0.0,
-            KnobFormat::Raw {
-                decimals: if snap { 0 } else { 1 },
-                suffix: " bars",
+            KnobFormat::Mapped {
+                show: fade_text,
+                number: fade_number,
+                from_number: |bars| bars,
             },
-            Some(egui::Color32::BLACK),
-            Some(accent),
+            tension_id,
+            &mut bent,
+            -1.0,
+            1.0,
+            KnobSize::S,
+            0.0,
+            KnobFormat::Percent {
+                hundred_percent_at: 1.0,
+            },
+            accent,
         );
         ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
         #[cfg(test)]
-        test_geometry::note(ui.ctx(), label.to_string(), response.rect);
-        let new = model(raw);
+        {
+            test_geometry::note(ui.ctx(), label.to_string(), length.rect);
+            test_geometry::note(ui.ctx(), format!("{label} curve"), curve.rect);
+        }
+        let new = fade_bars(raw) * bar_beats;
         let changed = (new - beats).abs() > 1e-4;
-        let edge = track_gesture(ui, id, response.dragged(), changed);
-        changed.then_some((new, edge))
-    })
+        let edge = track_gesture(ui, length_id, length.dragged(), changed);
+        if changed {
+            ed.change(edge, |l| match fade {
+                Fade::In => l.fade_in_beats = new,
+                Fade::Out => l.fade_out_beats = new,
+            });
+        }
+        let changed = bent != tension;
+        let edge = track_gesture(ui, tension_id, curve.dragged(), changed);
+        if changed {
+            ed.change(edge, |l| match fade {
+                Fade::In => l.fade_in_tension = bent,
+                Fade::Out => l.fade_out_tension = bent,
+            });
+        }
+        length.on_hover_text(format!("{label}: how long the depth takes"));
+        curve.on_hover_text(format!("{label} curve"));
+    });
 }
 
-fn fade_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, ctx: &PanelCtx) {
-    titled_pane(ui, "Fade", 0.0, None, |ui| {
-        let tension = KnobFormat::Percent {
-            hundred_percent_at: 1.0,
-        };
-        ui.horizontal(|ui| {
-            if let Some((value, edge)) = fade_length_knob(
-                ui,
-                ed.id("fade_in"),
-                "Depth in",
-                ed.working.fade_in_beats,
-                ctx.bar_beats(),
-                accent,
-            ) {
-                ed.change(edge, |l| l.fade_in_beats = value);
-            }
-            if let Some((value, edge)) = float_knob(
-                ui,
-                ed.id("fade_in_tension"),
-                "In curve",
-                ed.working.fade_in_tension,
-                (-1.0, 1.0),
-                0.0,
-                tension,
-                KnobSize::M,
-                accent,
-            ) {
-                ed.change(edge, |l| l.fade_in_tension = value);
-            }
-        });
-        ui.horizontal(|ui| {
-            if let Some((value, edge)) = fade_length_knob(
-                ui,
-                ed.id("fade_out"),
-                "Depth out",
-                ed.working.fade_out_beats,
-                ctx.bar_beats(),
-                accent,
-            ) {
-                ed.change(edge, |l| l.fade_out_beats = value);
-            }
-            if let Some((value, edge)) = float_knob(
-                ui,
-                ed.id("fade_out_tension"),
-                "Out curve",
-                ed.working.fade_out_tension,
-                (-1.0, 1.0),
-                0.0,
-                tension,
-                KnobSize::M,
-                accent,
-            ) {
-                ed.change(edge, |l| l.fade_out_tension = value);
-            }
-        });
-    });
+fn fade_pane(
+    ui: &mut egui::Ui,
+    ed: &mut Editor,
+    accent: egui::Color32,
+    ctx: &PanelCtx,
+    min_height: f32,
+) -> f32 {
+    equal_pane(ui, "Fade", min_height, |ui| {
+        let label_width = ["Fade in", "Fade out"]
+            .map(|l| text_width(ui, l, egui::TextStyle::Body))
+            .into_iter()
+            .fold(0.0, f32::max)
+            + GAP;
+        fade_row(ui, ed, Fade::In, label_width, ctx.bar_beats(), accent);
+        fade_row(ui, ed, Fade::Out, label_width, ctx.bar_beats(), accent);
+    })
 }
 
 // ------------------------------------------------------------------------ the custom curve
 
-/// The Custom shape's one cycle: drawn always (the other shapes show it dimmed and inert),
-/// edited by `edit_curve_points` while the shape is Custom.
+/// The Custom shape's one cycle, shown only while the shape is Custom and edited in place
+/// by `edit_curve_points`.
 fn custom_curve(ui: &mut egui::Ui, ed: &mut Editor, width: f32) {
-    let editable = ed.working.shape == LfoShape::Custom;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CURVE_HEIGHT), egui::Sense::hover());
     #[cfg(test)]
     test_geometry::note(ui.ctx(), "curve".to_string(), rect);
@@ -1071,14 +1173,6 @@ fn custom_curve(ui: &mut egui::Ui, ed: &mut Editor, width: f32) {
     let x_to_time = |x: f32| ((x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0);
     let value_to_y = |v: f32| plot.bottom() - v * plot.height();
     let y_to_value = |y: f32| ((plot.bottom() - y) / plot.height().max(1.0)).clamp(0.0, 1.0);
-    if !editable {
-        let line = ui.visuals().weak_text_color();
-        for w in ed.working.custom.windows(2) {
-            let pts = segment_screen_points(&w[0], &w[1], &time_to_x, &value_to_y);
-            painter.add(egui::Shape::line(pts, egui::Stroke::new(1.5_f32, line)));
-        }
-        return;
-    }
     let mapping = CurveMapping {
         time_to_x: &time_to_x,
         x_to_time: &x_to_time,
@@ -1252,16 +1346,17 @@ pub(crate) fn measured_window_size() -> egui::Vec2 {
 /// panel margin, and `MEASURED_SIZE_SAFETY_MARGIN` against float slack.
 pub(crate) fn measured_window_size_in(ctx: egui::Context) -> egui::Vec2 {
     let content = super::panel_probe::probe_frame_in(ctx, |ui| {
-        let mut clip = AutomationLibraryClip::new_generated(
+        // The widest layout: every control in play.
+        let lfo = LfoGenerator {
+            shape: LfoShape::Custom,
+            ..LfoGenerator::default()
+        };
+        let clip = AutomationLibraryClip::new_generated(
             0,
             "probe",
-            LfoGenerator::default(),
+            lfo,
             crate::time_signature::TimeSignature::COMMON.bar_beats(),
         );
-        // The widest layout: every control in play.
-        if let Some(lfo) = clip.generator.as_mut() {
-            lfo.shape = LfoShape::Custom;
-        }
         draw_panel(ui, &clip, &PanelCtx::default()).size
     });
     content

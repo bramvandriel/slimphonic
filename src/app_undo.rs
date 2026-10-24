@@ -942,7 +942,7 @@ impl SlimphonicApp {
                             .iter()
                             .map(|p| (p.time_beats, p.value, p.tension))
                             .collect(),
-                        c.generator.as_ref().map(|g| g.hash_key()),
+                        c.generator().map(|g| g.hash_key()),
                     )
                 })
                 .collect(),

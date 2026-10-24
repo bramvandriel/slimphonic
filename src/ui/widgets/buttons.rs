@@ -73,14 +73,7 @@ pub(crate) fn undo_redo_request(
     keys: bool,
 ) -> Option<crate::edit_history::UndoStep> {
     use crate::edit_history::UndoStep;
-    let (undo_key, redo_key) = ui.input(|i| {
-        let ctrl = i.modifiers.command && keys;
-        (
-            ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-            (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z))
-                || (ctrl && i.key_pressed(egui::Key::Y)),
-        )
-    });
+    let (undo_key, redo_key) = undo_redo_keys(ui, keys);
     let (undo_clicked, redo_clicked) = ui
         .scope(|ui| {
             ui.spacing_mut().button_padding = UNDO_REDO_PADDING;
@@ -109,6 +102,36 @@ pub(crate) fn undo_redo_request(
     } else {
         None
     }
+}
+
+/// [`undo_redo_request`] without the buttons, for an editor that leaves undo
+/// to the keys alone.
+pub(crate) fn undo_redo_key_request(
+    ui: &egui::Ui,
+    can_undo: bool,
+    can_redo: bool,
+) -> Option<crate::edit_history::UndoStep> {
+    use crate::edit_history::UndoStep;
+    let (undo, redo) = undo_redo_keys(ui, true);
+    if undo && can_undo {
+        Some(UndoStep::Undo)
+    } else if redo && can_redo {
+        Some(UndoStep::Redo)
+    } else {
+        None
+    }
+}
+
+/// Ctrl+Z, and Ctrl+Y or Ctrl+Shift+Z, from this window's own input, when `keys`.
+fn undo_redo_keys(ui: &egui::Ui, keys: bool) -> (bool, bool) {
+    ui.input(|i| {
+        let ctrl = i.modifiers.command && keys;
+        (
+            ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+            (ctrl && i.modifiers.shift && i.key_pressed(egui::Key::Z))
+                || (ctrl && i.key_pressed(egui::Key::Y)),
+        )
+    })
 }
 
 /// A small on/off glyph button shared by the main window's own toggle-

@@ -15,17 +15,19 @@
 
 use super::{AutomationPoint, HOLD_BEATS};
 
-/// Most points one render returns; a faster or longer LFO is thinned to it.
-pub(crate) const MAX_POINTS: usize = 4096;
+/// Most points one render returns, a safety net only: a render over it is
+/// simplified again at twice the tolerance. Ordinary clips stay far below
+/// (a 1/16 sine over 32 bars is about 8000 points).
+pub(crate) const MAX_POINTS: usize = 1 << 17;
 
 /// How far the points may stray from the exact curve, in lane percent.
 const MAX_ERROR_PERCENT: f32 = 0.5;
 
-/// Samples per cycle the renderer looks at before thinning.
+/// Samples per cycle the renderer looks at before simplifying.
 const SAMPLES_PER_CYCLE: f64 = 48.0;
 
 /// The most samples one render looks at (a very long clip at a fast rate).
-const MAX_SAMPLES: usize = 200_000;
+const MAX_SAMPLES: usize = 1_000_000;
 
 /// The free-rate range in Hz.
 pub(crate) const HZ_RANGE: std::ops::RangeInclusive<f32> = 0.01..=20.0;
@@ -545,9 +547,11 @@ fn breakpoints(wave: &Wave, length: f64) -> Vec<f64> {
 }
 
 /// The points of `lfo` for a clip `length_beats` long at `bpm` in bars of
-/// `bar_beats`: at least two, from beat 0 to the length, thinned until no
-/// point is further than [`MAX_ERROR_PERCENT`] off the exact curve, and at
-/// most [`MAX_POINTS`]. Nothing repeats or loops: the length is explicit.
+/// `bar_beats`: at least two, from beat 0 to the length, simplified until no
+/// point is further than [`MAX_ERROR_PERCENT`] off the exact curve (and at
+/// most [`MAX_POINTS`]). Nothing repeats or loops: the length is explicit.
+/// Linear in the clip's cycles, so a drag that changes the length every frame
+/// can render every frame.
 pub(crate) fn render(
     lfo: &LfoGenerator,
     bpm: f32,
@@ -561,11 +565,18 @@ pub(crate) fn render(
     times.extend((0..=dense).map(|i| length * i as f64 / dense as f64));
     times.sort_by(f64::total_cmp);
     times.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    // The end takes the value just before it: a cycle starting exactly there
+    // would otherwise turn the last stretch into a slide to its first value.
     let samples: Vec<(f64, f32)> = times
         .iter()
-        .map(|&t| (t, value_at(&wave, t, length)))
+        .map(|&t| (t, value_at(&wave, t.min(length - 1e-9), length)))
         .collect();
-    let kept = thin(&samples, MAX_ERROR_PERCENT, MAX_POINTS);
+    let mut tolerance = MAX_ERROR_PERCENT;
+    let mut kept = simplify(&samples, tolerance);
+    while kept.len() > MAX_POINTS {
+        tolerance *= 2.0;
+        kept = simplify(&samples, tolerance);
+    }
     kept.iter()
         .enumerate()
         .map(|(i, &index)| AutomationPoint {
@@ -577,59 +588,36 @@ pub(crate) fn render(
         .collect()
 }
 
-/// Best-first Ramer-Douglas-Peucker on value error at equal time: the
-/// indices of the samples to keep (always the first and last), splitting the
-/// worst-fitting stretch first until every stretch is within `tolerance` or
-/// `max_points` are kept, so a render too dense for the cap loses its least
-/// important points first.
-fn thin(samples: &[(f64, f32)], tolerance: f32, max_points: usize) -> Vec<usize> {
-    use std::cmp::Reverse;
-    use std::collections::BinaryHeap;
+/// The indices of the samples a straight-line curve needs so every sample lies
+/// within `tolerance` of it (always the first and last): from each kept sample
+/// the run reaches the furthest sample whose line still passes every sample
+/// between within the tolerance. The slopes allowed so far form a cone that
+/// only narrows, so a run costs one pass over its samples.
+fn simplify(samples: &[(f64, f32)], tolerance: f32) -> Vec<usize> {
     let last = samples.len() - 1;
-    let mut keep = vec![false; samples.len()];
-    keep[0] = true;
-    keep[last] = true;
-    // The stretch (a, b)'s worst sample; among equals the one nearest the
-    // middle, so a square wave's many equal errors split in halves, not one
-    // sample at a time.
-    let worst_of = |a: usize, b: usize| -> Option<(f32, usize)> {
-        if b <= a + 1 {
-            return None;
-        }
-        let ((ta, va), (tb, vb)) = (samples[a], samples[b]);
-        let middle = (a + b) / 2;
-        let mut best = (0.0_f32, middle);
-        for (i, &(t, v)) in samples.iter().enumerate().take(b).skip(a + 1) {
-            let line = va + (vb - va) * ((t - ta) / (tb - ta)) as f32;
-            let error = (v - line).abs();
-            let closer = i.abs_diff(middle) < best.1.abs_diff(middle);
-            if error > best.0 + 1e-4 || (error >= best.0 - 1e-4 && closer && error > 0.0) {
-                best = (error, i);
+    let tolerance = f64::from(tolerance);
+    let mut kept = vec![0];
+    let mut anchor = 0;
+    while anchor < last {
+        let (ta, va) = (samples[anchor].0, f64::from(samples[anchor].1));
+        let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+        // The next sample always qualifies: no sample lies between.
+        let mut end = anchor + 1;
+        for (i, &(t, v)) in samples.iter().enumerate().skip(anchor + 1) {
+            let (dt, rise) = (t - ta, f64::from(v) - va);
+            if (low..=high).contains(&(rise / dt)) {
+                end = i;
+            }
+            low = low.max((rise - tolerance) / dt);
+            high = high.min((rise + tolerance) / dt);
+            if low > high {
+                break;
             }
         }
-        Some(best)
-    };
-    // Errors are non-negative, so their bits order like the values.
-    let mut heap: BinaryHeap<(u32, Reverse<usize>, usize, usize)> = BinaryHeap::new();
-    let push = |heap: &mut BinaryHeap<_>, a: usize, b: usize| {
-        if let Some((error, worst)) = worst_of(a, b) {
-            if error > tolerance {
-                heap.push((error.to_bits(), Reverse(worst), a, b));
-            }
-        }
-    };
-    push(&mut heap, 0, last);
-    let mut kept = 2;
-    while kept < max_points {
-        let Some((_, Reverse(worst), a, b)) = heap.pop() else {
-            break;
-        };
-        keep[worst] = true;
-        kept += 1;
-        push(&mut heap, a, worst);
-        push(&mut heap, worst, b);
+        kept.push(end);
+        anchor = end;
     }
-    (0..samples.len()).filter(|&i| keep[i]).collect()
+    kept
 }
 
 #[cfg(test)]
@@ -1007,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn a_very_fast_long_render_is_thinned_to_the_point_cap() {
+    fn a_very_fast_long_render_stays_under_the_point_cap() {
         let fast = LfoGenerator {
             rate: LfoRate::Synced(Division(18)),
             ..lfo(LfoShape::Square)
@@ -1016,6 +1004,109 @@ mod tests {
         assert!(points.len() <= MAX_POINTS, "{} points", points.len());
         assert!(points.len() > 100);
         assert_eq!(points.last().unwrap().time_beats, 256.0);
+    }
+
+    /// The largest gap between `lfo`'s render and its exact wave away from the
+    /// jumps (where the render's hold step lies between two fine samples).
+    fn worst_error(l: &LfoGenerator, length: f32) -> f32 {
+        let points = render(l, BPM, BAR, length);
+        let wave = Wave::new(l, BPM, BAR);
+        let n = 20_000;
+        (0..n)
+            .map(|i| f64::from(length) * f64::from(i) / f64::from(n))
+            .filter(|&t| {
+                let near_jump = |dt: f64| {
+                    (value_at(&wave, t + dt, f64::from(length))
+                        - value_at(&wave, t, f64::from(length)))
+                    .abs()
+                        > 5.0
+                };
+                !near_jump(0.01) && !near_jump(-0.01)
+            })
+            .map(|t| (value_at(&wave, t, f64::from(length)) - at(&points, t as f32)).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// A fast LFO over a long clip keeps its shape: cutting every render to 4096
+    /// points left a 1/32T sine over 16 bars 5 % of the lane off.
+    #[test]
+    fn a_fast_long_render_stays_within_the_tolerance() {
+        for (division, length) in [(15, 128.0), (18, 64.0)] {
+            let fast = LfoGenerator {
+                rate: LfoRate::Synced(Division(division)),
+                ..lfo(LfoShape::Sine)
+            };
+            let error = worst_error(&fast, length);
+            assert!(
+                error <= 2.0 * MAX_ERROR_PERCENT,
+                "division {division} over {length} beats: {error} % off"
+            );
+        }
+    }
+
+    #[test]
+    fn every_shape_stays_within_the_tolerance() {
+        for shape in LfoShape::ALL {
+            let error = worst_error(&lfo(shape), 32.0);
+            assert!(error <= 2.0 * MAX_ERROR_PERCENT, "{shape:?}: {error} % off");
+        }
+    }
+
+    /// A flat stretch is one segment however many samples it covers.
+    #[test]
+    fn a_flat_render_is_two_points() {
+        let flat = LfoGenerator {
+            depth: 0.0,
+            ..lfo(LfoShape::Sine)
+        };
+        assert_eq!(render(&flat, BPM, BAR, 512.0).len(), 2);
+    }
+
+    /// The render's cost for the dense cases a resize drag re-renders every frame.
+    /// `cargo test --release bench_lfo_render -- --ignored --nocapture`; 2026-10-25,
+    /// balanced profile: 1/32T sine over 16 bars 1.5 ms (45-110 ms before the cone
+    /// simplifier), 20 Hz sine over 128 bars 8 ms (0.9-2 s).
+    #[test]
+    #[ignore]
+    fn bench_lfo_render() {
+        let cases = [
+            ("sine 1 bar, 4 bars", lfo(LfoShape::Sine), 16.0),
+            (
+                "sine 1/32T, 16 bars",
+                LfoGenerator {
+                    rate: LfoRate::Synced(Division(18)),
+                    ..lfo(LfoShape::Sine)
+                },
+                64.0,
+            ),
+            (
+                "square 1/32T, 64 bars",
+                LfoGenerator {
+                    rate: LfoRate::Synced(Division(18)),
+                    ..lfo(LfoShape::Square)
+                },
+                256.0,
+            ),
+            (
+                "sine 20 Hz, 128 bars",
+                LfoGenerator {
+                    rate: LfoRate::Hz(20.0),
+                    ..lfo(LfoShape::Sine)
+                },
+                512.0,
+            ),
+        ];
+        for (name, l, length) in cases {
+            let start = std::time::Instant::now();
+            let mut points = 0;
+            for _ in 0..5 {
+                points = render(&l, BPM, BAR, length).len();
+            }
+            println!(
+                "{name}: {:?} a render, {points} points",
+                start.elapsed() / 5
+            );
+        }
     }
 
     #[test]

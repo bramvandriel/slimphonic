@@ -508,16 +508,40 @@ impl SlimphonicApp {
             let generator = ald
                 .generator
                 .map(|data| project::lfo_from_data(data, &ald.name, &mut warnings));
-            let mut clip =
-                automation::AutomationLibraryClip::new(ald.id, ald.name, ald.length_beats);
+            let mut clip = match generator {
+                Some(lfo) => {
+                    let bar_beats = self.bar_beats();
+                    let minimum = lfo.minimal_length_beats(bar_beats);
+                    let mut clip = automation::AutomationLibraryClip::new_generated(
+                        ald.id, ald.name, lfo, bar_beats,
+                    );
+                    // The saved length is the clip's own (a meter change keeps
+                    // it); one too short for its fades is lifted.
+                    let length = if ald.length_beats.is_finite() && ald.length_beats > 0.0 {
+                        if ald.length_beats < minimum {
+                            warnings.push(format!(
+                                "LFO-macher \"{}\": length {} beats is shorter than its fades, \
+                                 using {minimum}",
+                                clip.name, ald.length_beats
+                            ));
+                        }
+                        ald.length_beats.max(minimum)
+                    } else {
+                        clip.length_beats
+                    };
+                    clip.set_generated_length(length);
+                    clip.set_render_tempo(self.tempo_bpm, bar_beats);
+                    clip
+                }
+                None => {
+                    let mut clip =
+                        automation::AutomationLibraryClip::new(ald.id, ald.name, ald.length_beats);
+                    clip.points = points;
+                    clip.next_point_id = next_point_id;
+                    clip
+                }
+            };
             clip.color_override = color_override;
-            if generator.is_some() {
-                // The flat stub from `new` stays: the renders replace it.
-                clip.generator = generator;
-            } else {
-                clip.points = points;
-                clip.next_point_id = next_point_id;
-            }
             self.automation_library.push(clip);
         }
         self.next_automation_clip_id = max_automation_clip_id;
@@ -1178,7 +1202,7 @@ impl SlimphonicApp {
                     })
                     .collect(),
                 length_beats: clip.length_beats,
-                generator: clip.generator.as_ref().map(project::lfo_to_data),
+                generator: clip.generator().map(project::lfo_to_data),
             })
             .collect();
         // Tracks by id, effect slots by position. A target whose

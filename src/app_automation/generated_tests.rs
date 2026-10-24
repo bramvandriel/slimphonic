@@ -55,31 +55,40 @@ fn a_clips_natural_length_is_never_below_its_fades_minimum() {
     assert_eq!(clip(&app, id).length_beats, 24.0);
 }
 
+/// Any length is rendered the first time it is asked for, so a lane drawn in
+/// the frame a resize drag changed the length shows the curve, never the stub
+/// (the flicker of a dragged edge); asked again, the same copy comes back.
 #[test]
-fn the_pre_pass_renders_the_natural_and_every_placed_length() {
+fn a_generated_clip_renders_any_length_it_is_asked_for() {
     let mut app = app();
-    let (track, id) = placed(&mut app, LfoGenerator::default(), 0.0);
-    app.tracks[track].automation_instances[0].placement.length = PlacementLength::Pinned(6.0);
-    app.refresh_generated_automation();
+    let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let c = clip(&app, id);
-    let expected =
-        |len: f32| automation::lfo::render(c.generator.as_ref().unwrap(), 120.0, 4.0, len);
-    assert_eq!(c.points_for(6.0), &expected(6.0)[..]);
-    assert_eq!(c.points_for(16.0), &expected(16.0)[..]);
-    assert_eq!(
-        c.points_for(5.0),
-        &c.points[..],
-        "a length nobody placed falls back to the stub"
-    );
+    let expected = |len: f32| automation::lfo::render(c.generator().unwrap(), 120.0, 4.0, len);
+    for length in [6.0, 16.0, 5.25] {
+        let first = c.points_for(length);
+        assert_eq!(first[..], expected(length)[..], "{length}");
+        assert!(std::sync::Arc::ptr_eq(&first, &c.points_for(length)));
+    }
 }
 
 #[test]
-fn a_drawn_clip_plays_its_own_points() {
+fn a_drawn_clip_plays_its_own_points_shared_until_they_change() {
     let mut app = app();
     let id = app.push_library_automation_clip(Vec::new(), 4.0);
     let c = clip(&app, id);
-    assert_eq!(c.points_for(4.0), &c.points[..]);
+    let shared = c.points_for(4.0);
+    assert_eq!(shared[..], c.points[..]);
+    assert!(std::sync::Arc::ptr_eq(&shared, &c.points_for(4.0)));
     assert_eq!(c.editable_points(), &c.points[..]);
+    let c = app
+        .automation_library
+        .iter_mut()
+        .find(|c| c.id == id)
+        .unwrap();
+    c.points[0].value = 40.0;
+    let edited = c.points_for(4.0);
+    assert_eq!(edited[0].value, 40.0, "an edit is seen at once");
+    assert!(!std::sync::Arc::ptr_eq(&shared, &edited));
 }
 
 #[test]
@@ -93,34 +102,42 @@ fn a_tempo_change_renders_a_free_rate_again() {
     let before = clip(&app, id).points_for(16.0).to_vec();
     app.tempo_bpm = 60.0;
     app.refresh_generated_automation();
-    assert_ne!(clip(&app, id).points_for(16.0), &before[..]);
+    assert_ne!(clip(&app, id).points_for(16.0)[..], before[..]);
 }
 
+/// The natural length is set when the clip is made or edited, so a meter
+/// change moves no placement; the next edit sets it at the new meter.
 #[test]
-fn a_meter_change_follows_into_the_natural_length() {
+fn a_meter_change_keeps_the_clips_length_until_the_next_edit() {
     let mut app = app();
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     app.time_sig_num = 3;
     app.refresh_generated_automation();
+    assert_eq!(clip(&app, id).length_beats, 16.0);
+    let deeper = LfoGenerator {
+        depth: 80.0,
+        ..LfoGenerator::default()
+    };
+    app.apply_lfo_edits(vec![edit(id, deeper, GestureEdge::Instant)]);
     assert_eq!(clip(&app, id).length_beats, 12.0, "four bars of 3/4");
     assert_eq!(clip(&app, id).points.last().unwrap().time_beats, 12.0);
 }
 
 #[test]
-fn the_render_cache_keeps_at_most_eight_lengths() {
+fn the_render_cache_drops_the_oldest_length_past_eight() {
     let mut app = app();
-    let (track, id) = placed(&mut app, LfoGenerator::default(), 0.0);
-    for n in 0..12 {
-        app.create_automation_instance(track, id, 100.0 + 20.0 * n as f32);
-        let last = app.tracks[track].automation_instances.last_mut().unwrap();
-        last.placement.length = PlacementLength::Pinned(4.0 + n as f32);
-    }
-    app.refresh_generated_automation();
+    let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     let c = clip(&app, id);
-    let rendered = (0..12)
-        .filter(|n| c.points_for(4.0 + *n as f32) != &c.points[..])
-        .count();
-    assert!(rendered <= 8, "{rendered} lengths rendered");
+    let first = c.points_for(4.0);
+    let mut last = first.clone();
+    for n in 1..12 {
+        last = c.points_for(4.0 + n as f32);
+    }
+    assert!(std::sync::Arc::ptr_eq(&last, &c.points_for(15.0)));
+    assert!(
+        !std::sync::Arc::ptr_eq(&first, &c.points_for(4.0)),
+        "rendered again"
+    );
 }
 
 #[test]
@@ -138,13 +155,14 @@ fn a_generated_instance_resolves_to_its_render_at_the_instances_start() {
         (placed_clip.start_beats, placed_clip.length_beats),
         (8.0, 16.0)
     );
-    let render = clip(&app, id).points_for(16.0);
-    assert_eq!(placed_clip.points.len(), render.len());
-    assert!(placed_clip
-        .points
-        .iter()
-        .zip(render)
-        .all(|(a, r)| a.time_beats == r.time_beats + 8.0 && a.value == r.value));
+    // The render itself, shared, not a copy shifted to song time.
+    assert!(std::sync::Arc::ptr_eq(
+        &placed_clip.points,
+        &clip(&app, id).points_for(16.0)
+    ));
+    assert_eq!(placed_clip.origin_beats, 8.0);
+    let again = app.resolve_automation_tracks();
+    assert_eq!(again, resolved, "an unchanged lane compares equal");
     // A quarter into the first cycle the sine is at its peak.
     let peak = automation::evaluate_track(&resolved[0], 9.0).unwrap();
     assert!((peak - 75.0).abs() < 0.6, "{peak}");
@@ -180,7 +198,7 @@ fn growing_lifts_a_short_pinned_instance_and_leaves_the_rest() {
         .iter_mut()
         .find(|c| c.id == id)
         .unwrap()
-        .generator = Some(faded());
+        .set_generator(faded(), 4.0);
     app.grow_instances_to_minimum(id);
     let lengths: Vec<_> = app.tracks[track]
         .automation_instances
@@ -388,7 +406,7 @@ fn every_shape_survives_a_save_and_open_and_renders_the_same() {
             .iter()
             .find(|c| c.id == id)
             .unwrap();
-        assert_eq!(c.generator.as_ref(), Some(&lfo), "{shape:?}");
+        assert_eq!(c.generator(), Some(&lfo), "{shape:?}");
         assert!(c.is_generated());
         let original = clip(&app, id);
         assert_eq!(c.points_for(20.0), original.points_for(20.0), "{shape:?}");
@@ -422,7 +440,47 @@ fn a_hz_rate_and_a_custom_curve_survive_too() {
         .iter()
         .find(|c| c.id == id)
         .unwrap();
-    assert_eq!(c.generator.as_ref(), Some(&lfo));
+    assert_eq!(c.generator(), Some(&lfo));
+}
+
+/// The saved length is the clip's own, not re-derived at the file's meter.
+#[test]
+fn a_generated_clip_keeps_its_saved_length() {
+    let mut app = app();
+    let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
+    app.automation_library
+        .iter_mut()
+        .find(|c| c.id == id)
+        .unwrap()
+        .set_generated_length(20.0);
+    let reopened = saved_and_reopened(&mut app, "length");
+    assert_eq!(clip(&reopened, id).length_beats, 20.0);
+}
+
+/// A hand-edited file's clip too short for its fades is lifted, with a warning.
+#[test]
+fn a_saved_length_shorter_than_the_fades_is_lifted() {
+    let mut app = app();
+    let (_, id) = placed(&mut app, faded(), 0.0);
+    let dir = std::env::temp_dir().join(format!("slimphonic_lfo_short_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    app.save_project_as(dir.clone()).unwrap();
+    let file = dir.join("project.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    for entry in json["automation_library"].as_array_mut().unwrap() {
+        entry["length_beats"] = serde_json::json!(4.0);
+    }
+    std::fs::write(&file, json.to_string()).unwrap();
+    let mut reopened = SlimphonicApp::new(egui::Context::default(), None, None);
+    reopened.open_project(dir.clone()).expect("open");
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(clip(&reopened, id).length_beats, 16.0, "lifted to 2+2 bars");
+    assert!(reopened
+        .status_message
+        .as_deref()
+        .is_some_and(|m| m.contains("shorter than its fades")));
 }
 
 #[test]
@@ -500,14 +558,15 @@ fn a_dirty_check_notices_an_edited_generator() {
     let (_, id) = placed(&mut app, LfoGenerator::default(), 0.0);
     app.mark_saved();
     let before = app.dirty_fingerprint();
+    let deeper = LfoGenerator {
+        depth: 20.0,
+        ..LfoGenerator::default()
+    };
     app.automation_library
         .iter_mut()
         .find(|c| c.id == id)
         .unwrap()
-        .generator
-        .as_mut()
-        .unwrap()
-        .depth = 20.0;
+        .set_generator(deeper, 4.0);
     assert_ne!(app.dirty_fingerprint(), before);
 }
 
@@ -536,11 +595,11 @@ fn an_edit_that_lengthens_the_fades_grows_a_short_instance_inside_the_same_undo_
         app.tracks[track].automation_instances[0].placement.length,
         PlacementLength::Pinned(16.0)
     );
-    assert_eq!(clip(&app, id).generator, Some(faded()));
+    assert_eq!(clip(&app, id).generator(), Some(&faded()));
     assert!(clip(&app, id).generator_history.can_undo());
     // The app's undo restores the generator and the length together.
     app.undo();
-    assert_eq!(clip(&app, id).generator, Some(LfoGenerator::default()));
+    assert_eq!(clip(&app, id).generator(), Some(&LfoGenerator::default()));
     assert_eq!(
         app.tracks[track].automation_instances[0].placement.length,
         PlacementLength::Pinned(4.0)
@@ -562,7 +621,7 @@ fn the_editors_undo_restores_the_generator_but_not_the_grown_length() {
     )
     .unwrap();
     app.set_lfo(id, previous);
-    assert_eq!(clip(&app, id).generator, Some(LfoGenerator::default()));
+    assert_eq!(clip(&app, id).generator(), Some(&LfoGenerator::default()));
     assert_eq!(
         app.tracks[track].automation_instances[0].placement.length,
         PlacementLength::Pinned(16.0),
@@ -587,9 +646,9 @@ fn a_drag_of_edits_is_one_undo_step_and_one_history_entry() {
         app.apply_lfo_edits(vec![edit(id, lfo, gesture)]);
     }
     assert_eq!(app.app_undo_stack.len(), undo_depth + 1);
-    assert_eq!(clip(&app, id).generator.as_ref().unwrap().depth, 80.0);
+    assert_eq!(clip(&app, id).generator().unwrap().depth, 80.0);
     app.undo();
-    assert_eq!(clip(&app, id).generator.as_ref().unwrap().depth, 50.0);
+    assert_eq!(clip(&app, id).generator().unwrap().depth, 50.0);
 }
 
 #[test]
@@ -615,5 +674,5 @@ fn an_edit_makes_the_pre_pass_render_the_new_curve() {
     };
     app.apply_lfo_edits(vec![edit(id, square, GestureEdge::Instant)]);
     app.refresh_generated_automation();
-    assert_ne!(clip(&app, id).points_for(16.0), &before[..]);
+    assert_ne!(clip(&app, id).points_for(16.0)[..], before[..]);
 }

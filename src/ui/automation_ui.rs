@@ -872,6 +872,95 @@ pub(crate) fn segment_screen_points(
         .collect()
 }
 
+/// The curve through `points` between beats `visible.0` and `visible.1` as one
+/// polyline: a straight segment is its two ends, a bent one
+/// [`segment_screen_points`], and points sharing a pixel column fold to that
+/// column's first, lowest, highest and last. A dense render (thousands of
+/// points) so costs what the lane is wide, not what the clip holds.
+pub(crate) fn curve_polyline(
+    points: &[AutomationPoint],
+    visible: (f32, f32),
+    beat_to_x: &impl Fn(f32) -> f32,
+    value_to_y: &impl Fn(f32) -> f32,
+) -> Vec<egui::Pos2> {
+    let mut line = ColumnFold::default();
+    if points.len() < 2 {
+        return line.out;
+    }
+    let first = curve::segment_index(|i| points[i].time_beats, points.len(), visible.0);
+    line.push(egui::pos2(
+        beat_to_x(points[first].time_beats),
+        value_to_y(points[first].value),
+    ));
+    for w in points[first..].windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        if a.tension.abs() < 1e-6 || (b.time_beats - a.time_beats).abs() < 1e-4 {
+            line.push(egui::pos2(beat_to_x(b.time_beats), value_to_y(b.value)));
+        } else {
+            for p in segment_screen_points(a, b, beat_to_x, value_to_y)
+                .into_iter()
+                .skip(1)
+            {
+                line.push(p);
+            }
+        }
+        if b.time_beats > visible.1 {
+            break;
+        }
+    }
+    line.finish()
+}
+
+/// Folds a polyline's points per whole pixel column (see [`curve_polyline`]).
+#[derive(Default)]
+struct ColumnFold {
+    out: Vec<egui::Pos2>,
+    /// The open column: its first, lowest-y, highest-y and last point.
+    column: Option<[egui::Pos2; 4]>,
+}
+
+impl ColumnFold {
+    fn push(&mut self, p: egui::Pos2) {
+        match &mut self.column {
+            Some(c) if p.x.floor() == c[0].x.floor() => {
+                if p.y < c[1].y {
+                    c[1] = p;
+                }
+                if p.y > c[2].y {
+                    c[2] = p;
+                }
+                c[3] = p;
+            }
+            _ => {
+                self.close();
+                self.column = Some([p; 4]);
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        let Some([first, low, high, last]) = self.column.take() else {
+            return;
+        };
+        // In time order, so a rise draws up and a fall down.
+        let (a, b) = if low.x <= high.x {
+            (low, high)
+        } else {
+            (high, low)
+        };
+        for p in [first, a, b, last] {
+            if self.out.last() != Some(&p) {
+                self.out.push(p);
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<egui::Pos2> {
+        self.close();
+        self.out
+    }
+}
+
 fn distance_point_to_segment(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2) -> f32 {
     let ab = b - a;
     let len2 = ab.length_sq();
@@ -1189,6 +1278,49 @@ mod tests {
             value,
             tension: 0.0,
         }
+    }
+
+    /// A dense straight-line render costs at most four vertices per pixel
+    /// column, and each column keeps its extremes: a 2000-cycle square in a
+    /// 100 px lane still reaches top and bottom.
+    #[test]
+    fn a_dense_curve_folds_to_its_pixel_columns() {
+        let points: Vec<AutomationPoint> = (0..8000)
+            .map(|i| point(i, i as f32 * 0.01, if i % 4 < 2 { 0.0 } else { 100.0 }))
+            .collect();
+        let x = |t: f32| t * 100.0 / 80.0;
+        let y = |v: f32| 100.0 - v;
+        let line = curve_polyline(&points, (0.0, 80.0), &x, &y);
+        assert!(line.len() <= 4 * 101, "{} vertices", line.len());
+        assert!(line.iter().any(|p| p.y == 0.0) && line.iter().any(|p| p.y == 100.0));
+        assert!(line.windows(2).all(|w| w[0].x <= w[1].x), "in time order");
+    }
+
+    /// Only the visible stretch is walked, plus the segment either side.
+    #[test]
+    fn a_curve_is_drawn_from_just_before_to_just_after_the_view() {
+        let points: Vec<AutomationPoint> = (0..100)
+            .map(|i| point(i, i as f32, (i % 2) as f32 * 100.0))
+            .collect();
+        let x = |t: f32| t * 10.0;
+        let line = curve_polyline(&points, (40.5, 42.5), &x, &|v| v);
+        assert_eq!(line.first().unwrap().x, 400.0);
+        assert_eq!(line.last().unwrap().x, 430.0);
+    }
+
+    /// A bent segment keeps its curve; a straight one is its two ends.
+    #[test]
+    fn a_bent_segment_is_sampled_and_a_straight_one_is_not() {
+        let mut bent = [point(1, 0.0, 0.0), point(2, 10.0, 100.0)];
+        let x = |t: f32| t * 10.0;
+        let straight = curve_polyline(&bent, (0.0, 10.0), &x, &|v| v);
+        assert_eq!(straight.len(), 2);
+        bent[0].tension = 0.6;
+        let curved = curve_polyline(&bent, (0.0, 10.0), &x, &|v| v);
+        assert_eq!(
+            curved,
+            segment_screen_points(&bent[0], &bent[1], &x, &|v| v)
+        );
     }
 
     /// The editor snaps on its own 4/4 grid: with a quarter grid a point

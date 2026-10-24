@@ -27,7 +27,7 @@ Paths are relative to `src/`.
 | `ui/gate_ui.rs` | The Gate's editor panel: 12 params around the transfer-curve graph and meters. |
 | `ui/generator_ui.rs` | The generator clip's editor window: dispatch by kind, `GeneratorPanelCtx`, edits returned. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/icons.rs` | The app's icon glyphs, named once, each checked to draw under the app's fonts. |
-| `ui/lfo_macher_ui.rs` | The LFO-macher's editor panel: a row of seven preset thumbnails, the example-run view (fade-in, steady, fade-out; zoom, pan, draggable fade envelopes), then the Shape, Rate, Level and Fade panes; returns `LfoEdit`s, sized from its own measured layout. Also in `src/midi_generator/CLAUDE.md`. |
+| `ui/lfo_macher_ui.rs` | The LFO-macher's editor panel: a row of seven preset thumbnails as wide as the example-run view (fade-in, steady, fade-out; zoom, pan, draggable fade envelopes; a bright middle line and a fainter moved baseline), then the Shape, Rate, Level and Fade panes at one height; returns `LfoEdit`s, sized from its own measured layout. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/limiter_ui.rs` | The Limiter's editor panel, with LUFS metering. |
 | `ui/links_ui.rs` | The controller-link UI: the Status bar readout, the Links dialog and Ctrl+L; formats, draws, returns `LinkAction`s. |
 | `ui/list_click.rs` | Per-item double-click detection for list rows (`ClickTracker`, `ListClick`) and the scheme's rename click (`rename_click`, `rename_shift_click`). |
@@ -1360,10 +1360,21 @@ instead of the points editor, the panel returns `LfoEdit`s and the history step,
 "a drag's undo step is open" flag must end with the drag, or the next drag's first
 change reads as a `Continue` and folds into the last step. The example-run view
 classifies a press from `pointer.press_origin()` (the pointer has moved on by
-`drag_started`), draws the render as a polyline (a 4096-point render through
-`paint_curve` would be 4096 dots) and keeps its zoom in egui memory, fitted until the
-user zooms. Tests find knobs by the rect each records (`test_geometry`), not by
-guessing where a label's column puts them.
+`drag_started`), draws the render as a polyline (a dense render through
+`paint_curve` would be thousands of dots) and keeps its zoom in egui memory, fitted until
+the user zooms. Tests find knobs by the rect each records (`test_geometry`), not by
+guessing where a label's column puts them. Its panes share one height: each reports the
+height its content needs (the cursor, since `titled_pane` stretches the min rect to
+`min_height`) and the next frame gives all of them the largest, so the row also shrinks
+back. A fade knob is `nested_knob_ui` (the AHDSR Attack's shape: the length on the outer
+ring, the tension a small knob on top); a test grabs the ring off-centre, since the
+centre is the inner knob.
+
+**A lane draws a clip's curve with `automation_ui::curve_polyline`**: one polyline of the
+visible stretch, straight segments as their two ends, folded to each pixel column's
+first, lowest, highest and last point. Drawing every segment as its own
+`segment_screen_points` shape (25 vertices each) cost about 225,000 vertices a frame
+for one dense LFO clip.
 
 **An integer knob keeps its raw float in egui memory or it never
 moves.** Length, Velocity and Offset knobs take whole numbers; feeding

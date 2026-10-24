@@ -12,6 +12,9 @@
 mod blend;
 pub(crate) mod lfo;
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
 use crate::parameters::ParameterId;
 
 /// One curve point — a beats-flavored wrapper over `curve::CurvePoint`.
@@ -100,28 +103,40 @@ pub(crate) struct AutomationLibraryClip {
     pub discard_if_closed_untouched: Option<UntouchedClip>,
     /// The LFO-macher's parameters when this clip is computed instead of
     /// drawn; `points` is then a flat stub that nothing plays or edits
-    /// (`points_for` is what plays).
-    pub generator: Option<lfo::LfoGenerator>,
+    /// (`points_for` is what plays). Private: `set_generator` is the one
+    /// writer, so no edit can leave a stale render behind.
+    generator: Option<lfo::LfoGenerator>,
     /// The LFO editor's own undo history (the state before each edit).
     pub generator_history: crate::edit_history::EditHistory<lfo::LfoGenerator>,
-    /// The generator's renders, filled by `refresh_renders` before the
-    /// resolvers run, so playing and drawing only read them.
-    render_cache: Vec<RenderEntry>,
+    /// What `points_for` hands out, kept so a frame's resolvers and lanes
+    /// share one copy. GUI thread only.
+    render_cache: RefCell<RenderCache>,
 }
 
-/// One cached render of a generated clip, valid for exactly the tempo,
-/// bar length and generator it was made for.
+/// A generated clip's renders, valid for the generator, tempo and bar length
+/// they were made at (`set_generator` and `set_render_tempo` drop them), one
+/// per placed length; and a drawn clip's points as a shared copy.
 #[derive(Clone)]
-struct RenderEntry {
+struct RenderCache {
     bpm_bits: u32,
     bar_bits: u32,
-    lfo_hash: u64,
-    length_bits: u32,
-    points: std::sync::Arc<[AutomationPoint]>,
+    entries: Vec<(u32, Arc<[AutomationPoint]>)>,
+    drawn: Option<Arc<[AutomationPoint]>>,
 }
 
-/// Renders kept per generated clip: its natural length and a few placed
-/// lengths.
+impl Default for RenderCache {
+    fn default() -> Self {
+        Self {
+            bpm_bits: 120.0_f32.to_bits(),
+            bar_bits: 4.0_f32.to_bits(),
+            entries: Vec::new(),
+            drawn: None,
+        }
+    }
+}
+
+/// Renders kept per generated clip, the oldest dropped first: its natural
+/// length, the lengths it is placed at, and a resize drag's latest.
 const RENDER_CACHE_CAP: usize = 8;
 
 /// What a new automation clip looked like when it was made (see
@@ -200,20 +215,20 @@ impl AutomationLibraryClip {
             discard_if_closed_untouched: None,
             generator: None,
             generator_history: crate::edit_history::EditHistory::new(),
-            render_cache: Vec::new(),
+            render_cache: RefCell::default(),
         }
     }
 
-    /// A generated clip of `lfo`: its natural length is the longer of the
-    /// fades' minimum and four bars, and its points a flat stub.
+    /// A generated clip of `lfo` at its natural length (see `set_generator`),
+    /// its points a flat stub.
     pub fn new_generated(
         id: u64,
         name: impl Into<String>,
         lfo: lfo::LfoGenerator,
         bar_beats: f32,
     ) -> Self {
-        let mut clip = Self::new(id, name, lfo.natural_length_beats(bar_beats));
-        clip.generator = Some(lfo);
+        let mut clip = Self::new(id, name, 0.0);
+        clip.set_generator(lfo, bar_beats);
         clip
     }
 
@@ -222,6 +237,56 @@ impl AutomationLibraryClip {
     /// such a clip; it can still be selected, moved, duplicated and renamed.
     pub fn is_generated(&self) -> bool {
         self.generator.is_some()
+    }
+
+    /// The LFO computing this clip, if it is generated.
+    pub fn generator(&self) -> Option<&lfo::LfoGenerator> {
+        self.generator.as_ref()
+    }
+
+    /// Makes the clip computed by `lfo`, dropping the renders of the old one.
+    /// The clip's length becomes the natural one at this meter: the longer of
+    /// the fades' minimum and four bars. It is set here, at an edit, and kept
+    /// through a meter change, so a meter change moves no placement.
+    pub fn set_generator(&mut self, lfo: lfo::LfoGenerator, bar_beats: f32) {
+        let natural = lfo.natural_length_beats(bar_beats);
+        self.generator = Some(lfo);
+        self.render_cache.get_mut().entries.clear();
+        self.set_generated_length(natural);
+    }
+
+    /// Sets a generated clip's own length (a loaded one keeps its saved
+    /// length); its stub follows, as every library clip's points span it.
+    pub fn set_generated_length(&mut self, length: f32) {
+        if self.length_beats == length {
+            return;
+        }
+        self.length_beats = length;
+        self.points = vec![
+            AutomationPoint {
+                id: 1,
+                time_beats: 0.0,
+                value: 0.0,
+                tension: 0.0,
+            },
+            AutomationPoint {
+                id: 2,
+                time_beats: length,
+                value: 0.0,
+                tension: 0.0,
+            },
+        ];
+    }
+
+    /// Sets the tempo and bar length renders are made at; a change drops the
+    /// renders. Cheap when nothing changed (the app calls it every frame).
+    pub fn set_render_tempo(&mut self, bpm: f32, bar_beats: f32) {
+        let cache = self.render_cache.get_mut();
+        if cache.bpm_bits != bpm.to_bits() || cache.bar_bits != bar_beats.to_bits() {
+            cache.bpm_bits = bpm.to_bits();
+            cache.bar_bits = bar_beats.to_bits();
+            cache.entries.clear();
+        }
     }
 
     /// The points a hand may grab: the clip's own, none for a generated one.
@@ -234,74 +299,36 @@ impl AutomationLibraryClip {
     }
 
     /// The points a placement `length` beats long plays and draws, clip-
-    /// relative: the clip's own, or a generated clip's render at that length
-    /// (the stub until `refresh_renders` has made it).
-    pub fn points_for(&self, length: f32) -> &[AutomationPoint] {
-        let bits = length.to_bits();
-        self.render_cache
-            .iter()
-            .find(|e| e.length_bits == bits)
-            .map_or(&self.points[..], |e| &e.points[..])
-    }
-
-    /// Makes the render cache hold exactly the renders of the lengths in
-    /// `lengths` (plus the natural length) for this tempo and bar length:
-    /// stale ones go, missing ones are rendered.
-    pub fn refresh_renders(&mut self, bpm: f32, bar_beats: f32, lengths: &[f32]) {
+    /// relative and shared: a drawn clip's own (the same `Arc` while they are
+    /// unchanged, so a resolved lane compares by pointer), or a generated
+    /// clip's render at that length, made here on a miss. Rendering on demand
+    /// means a lane drawn mid-drag at a new length never shows the stub.
+    pub fn points_for(&self, length: f32) -> Arc<[AutomationPoint]> {
+        let mut cache = self.render_cache.borrow_mut();
         let Some(lfo) = &self.generator else {
-            return;
+            return match &cache.drawn {
+                Some(points) if points[..] == self.points[..] => points.clone(),
+                _ => {
+                    let points: Arc<[AutomationPoint]> = self.points.as_slice().into();
+                    cache.drawn = Some(points.clone());
+                    points
+                }
+            };
         };
-        let (hash, bpm_bits, bar_bits) = (lfo.hash_key(), bpm.to_bits(), bar_beats.to_bits());
-        self.render_cache
-            .retain(|e| e.lfo_hash == hash && e.bpm_bits == bpm_bits && e.bar_bits == bar_bits);
-        let wanted = std::iter::once(lfo.natural_length_beats(bar_beats))
-            .chain(lengths.iter().copied())
-            .filter(|l| *l > 0.0);
-        let mut kept: Vec<u32> = Vec::new();
-        for length in wanted {
-            if kept.len() >= RENDER_CACHE_CAP || kept.contains(&length.to_bits()) {
-                continue;
-            }
-            kept.push(length.to_bits());
-            if !self
-                .render_cache
-                .iter()
-                .any(|e| e.length_bits == length.to_bits())
-            {
-                self.render_cache.push(RenderEntry {
-                    bpm_bits,
-                    bar_bits,
-                    lfo_hash: hash,
-                    length_bits: length.to_bits(),
-                    points: lfo::render(lfo, bpm, bar_beats, length).into(),
-                });
-            }
+        let bits = length.to_bits();
+        if let Some((_, points)) = cache.entries.iter().find(|(l, _)| *l == bits) {
+            return points.clone();
         }
-        self.render_cache.retain(|e| kept.contains(&e.length_bits));
-        // The stub spans the natural length, as every library clip's points do.
-        let natural = lfo.natural_length_beats(bar_beats);
-        if self.length_beats != natural {
-            self.length_beats = natural;
-            self.points = vec![
-                AutomationPoint {
-                    id: 1,
-                    time_beats: 0.0,
-                    value: 0.0,
-                    tension: 0.0,
-                },
-                AutomationPoint {
-                    id: 2,
-                    time_beats: natural,
-                    value: 0.0,
-                    tension: 0.0,
-                },
-            ];
+        let (bpm, bar_beats) = (
+            f32::from_bits(cache.bpm_bits),
+            f32::from_bits(cache.bar_bits),
+        );
+        let points: Arc<[AutomationPoint]> = lfo::render(lfo, bpm, bar_beats, length).into();
+        if cache.entries.len() >= RENDER_CACHE_CAP {
+            cache.entries.remove(0);
         }
-    }
-
-    /// Drops every render, after the generator was edited.
-    pub fn forget_renders(&mut self) {
-        self.render_cache.clear();
+        cache.entries.push((bits, points.clone()));
+        points
     }
 }
 
@@ -469,9 +496,12 @@ const HOLD_BEATS: f32 = 1.0 / 960.0;
 pub(crate) struct PlacedAutomationClip {
     pub start_beats: f32,
     pub length_beats: f32,
-    /// Absolute positions, sorted; shared, so fanning a lane out to several
-    /// targets clones a pointer.
-    pub points: std::sync::Arc<[AutomationPoint]>,
+    /// The song beat the points' time 0 sits at: the placement's start less
+    /// its trim, so a placement shares its library clip's points as they are.
+    pub origin_beats: f32,
+    /// Sorted, relative to `origin_beats`; shared with the library clip
+    /// (`AutomationLibraryClip::points_for`) and across a lane's targets.
+    pub points: Arc<[AutomationPoint]>,
     /// The crossfade ramps where this clip overlaps another on its lane
     /// (`blend`), set by `PlacedAutomationTrack::new`; 0 for a clip nothing
     /// overlaps.
@@ -481,27 +511,43 @@ pub(crate) struct PlacedAutomationClip {
 
 impl PartialEq for PlacedAutomationClip {
     /// Shared points compare by pointer first: a lane resolved every frame
-    /// is compared with the last one, and most clips have not changed.
+    /// is compared with the last one, and its clips hand out the same `Arc`
+    /// while they are unchanged.
     fn eq(&self, other: &Self) -> bool {
         self.start_beats == other.start_beats
             && self.length_beats == other.length_beats
+            && self.origin_beats == other.origin_beats
             && self.fade_in_beats == other.fade_in_beats
             && self.fade_out_beats == other.fade_out_beats
-            && (std::sync::Arc::ptr_eq(&self.points, &other.points) || self.points == other.points)
+            && (Arc::ptr_eq(&self.points, &other.points) || self.points == other.points)
     }
 }
 
 impl PlacedAutomationClip {
-    /// A clip nothing overlaps (its ramps are set by the track that holds it).
+    #[cfg(test)]
+    /// A clip whose points are at song beats, nothing overlapping it (its
+    /// ramps are set by the track that holds it).
     pub(crate) fn new(
         start_beats: f32,
         length_beats: f32,
-        points: impl Into<std::sync::Arc<[AutomationPoint]>>,
+        points: impl Into<Arc<[AutomationPoint]>>,
+    ) -> Self {
+        Self::placed(start_beats, 0.0, length_beats, points.into())
+    }
+
+    /// A placement at `start_beats` trimmed by `trim_beats` of a clip whose
+    /// `points` are clip-relative.
+    pub(crate) fn placed(
+        start_beats: f32,
+        trim_beats: f32,
+        length_beats: f32,
+        points: Arc<[AutomationPoint]>,
     ) -> Self {
         Self {
             start_beats,
             length_beats,
-            points: points.into(),
+            origin_beats: start_beats - trim_beats,
+            points,
             fade_in_beats: 0.0,
             fade_out_beats: 0.0,
         }
@@ -509,6 +555,11 @@ impl PlacedAutomationClip {
 
     fn end_beats(&self) -> f32 {
         self.start_beats + self.length_beats
+    }
+
+    /// The curve's value at song beat `time_beats`.
+    fn value_at(&self, time_beats: f32) -> Option<f32> {
+        evaluate_curve(&self.points, time_beats - self.origin_beats)
     }
 
     /// The blend weight at `time_beats` (see `blend`).
@@ -585,7 +636,7 @@ pub(crate) fn evaluate_track(track: &PlacedAutomationTrack, time_beats: f32) -> 
         latest = Some(clip);
         let weight = clip.weight(time_beats);
         if weight > 0.0 {
-            if let Some(value) = evaluate_curve(&clip.points, time_beats) {
+            if let Some(value) = clip.value_at(time_beats) {
                 weighted += weight * value;
                 total += weight;
             }
@@ -595,7 +646,7 @@ pub(crate) fn evaluate_track(track: &PlacedAutomationTrack, time_beats: f32) -> 
         return Some(weighted / total);
     }
     if let Some(clip) = latest {
-        return evaluate_curve(&clip.points, time_beats);
+        return clip.value_at(time_beats);
     }
     // The value the most recently ended clip held at its own end; a
     // trimmed placement ends before its last point, so evaluate there
@@ -605,7 +656,7 @@ pub(crate) fn evaluate_track(track: &PlacedAutomationTrack, time_beats: f32) -> 
         .iter()
         .filter(|c| c.end_beats() <= time_beats)
         .max_by(|a, b| a.end_beats().total_cmp(&b.end_beats()))
-        .and_then(|c| evaluate_curve(&c.points, c.end_beats()))
+        .and_then(|c| c.value_at(c.end_beats()))
 }
 
 #[cfg(test)]

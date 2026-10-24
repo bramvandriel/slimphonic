@@ -1625,6 +1625,26 @@ Added the same evening: a `manual-link` entry
   pills were sized to their labels first, and its Time knob became
   `widgets::rate_control` (value in, value out, the raw float in egui memory),
   a pinned-size test holding the Delay's look.
+  **2026-10-25, Bram's first round.** Rendering: the best-first Douglas-Peucker
+  with a 4096-point cap was replaced by a one-pass cone simplifier (no cap below
+  2^17): the cap had put a 1/16 sine over 32 bars 1.8 % and a 1/32T one over 16
+  bars 5.3 % of the lane off, and the RDP took 45-110 ms for the latter (now
+  1.5 ms; `bench_lfo_render`). A cycle starting exactly at the clip's end no
+  longer turns the last 1/48 cycle into a slide. The flicker of a dragged edge was
+  the lane falling back to the stub at a length not rendered yet, plus a 25-vertex
+  shape per segment: `points_for` now renders on demand and returns a shared
+  `Arc`, placed clips keep clip-relative points (`origin_beats`), and lanes draw
+  `curve_polyline`. The natural length is stored at creation and edits, not
+  re-derived each frame, so a meter change moves no placement. Editor (Bram's
+  calls): no undo buttons (keys only); thumbnails as wide as the run view; Pulse
+  width, Smooth, Steps, Invert and New seed off the panel (a Random hold/Perlin
+  click draws a new seed; the three knobs' code kept); the Custom curve only for
+  Custom; all panes one height; Sync over Rate and Free over Phase; the polarity
+  pills stacked beside Centre and Depth (stacked under them, Level became the
+  tallest pane); Fade in/Fade out rows of an AHDSR-style knob, 0-8 bars in eighths,
+  with the tension on top; the run view's middle line bright, a moved baseline
+  fainter, cycle lines in the grid's grey, and Down's fade envelope on its moving
+  bottom.
 - **20261024. Cables carry MIDI** (`plans/20261024.MidiRoutes.md`, v3, built
   in one go as R1a to R5) — Bram's ask: a vocoder (audio in plus MIDI in)
   hosted as an effect. Decisions (Bram): one route, one rope, all signals

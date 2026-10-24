@@ -1549,7 +1549,7 @@ pub(crate) fn draw_automation_instances(
                 let clip = automation_library.iter().find(|c| c.id == inst.clip_id)?;
                 let length = inst.effective_length(automation_library);
                 let held =
-                    automation::evaluate_curve(clip.points_for(length), inst.trim_start + length)?;
+                    automation::evaluate_curve(&clip.points_for(length), inst.trim_start + length)?;
                 Some((
                     inst.start_beat,
                     inst.start_beat + length,
@@ -1622,18 +1622,20 @@ pub(crate) fn draw_automation_instances(
             // none, so it has no dots to grab or show.
             let shown = clip.points_for(length);
             let editable = clip.editable_points();
-            for w in shown.windows(2) {
-                let pts = super::automation_ui::segment_screen_points(
-                    &w[0],
-                    &w[1],
-                    &beat_to_x,
-                    &value_to_y,
-                );
-                clipped.add(egui::Shape::line(
-                    pts,
-                    egui::Stroke::new(1.0_f32, preview_color),
-                ));
-            }
+            let in_view = clipped.clip_rect();
+            let line = super::automation_ui::curve_polyline(
+                &shown,
+                (
+                    map.x_to_beat(in_view.left()),
+                    map.x_to_beat(in_view.right()),
+                ),
+                &beat_to_x,
+                &value_to_y,
+            );
+            clipped.add(egui::Shape::line(
+                line,
+                egui::Stroke::new(1.0_f32, preview_color),
+            ));
             // Interior dots only while the pointer is over this clip's own
             // box (Part B's hover affordance): at rest, a zoomed-out lane
             // full of tiny dots reads as noise, and the tight 3px hit

@@ -191,6 +191,7 @@ fn automation_on_a_slot_after_a_latent_effect_steps_on_the_beat() {
                 0,
             )),
             clips: vec![crate::automation::PlacedAutomationClip {
+                origin_beats: 0.0,
                 fade_in_beats: 0.0,
                 fade_out_beats: 0.0,
                 start_beats: 0.0,

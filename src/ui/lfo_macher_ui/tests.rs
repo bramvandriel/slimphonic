@@ -2,7 +2,7 @@
 //! generator, a drag is one undo step, and the editor's own undo steps it back.
 
 use super::*;
-use crate::automation::lfo::{LfoRate, MAX_STEPS};
+use crate::automation::lfo::LfoRate;
 use crate::SlimphonicApp;
 
 /// An LFO editor window driven through real `ctx.run` frames, applied to the app the way
@@ -15,8 +15,8 @@ struct Window {
     last: WindowOutput,
     /// Where the last frame painted each text, with its size.
     text_at: Vec<(String, egui::Rect)>,
-    /// Every straight line the last frame painted, with its stroke width.
-    segments: Vec<(egui::Pos2, egui::Pos2, f32)>,
+    /// Every straight line the last frame painted, with its stroke width and colour.
+    segments: Vec<(egui::Pos2, egui::Pos2, f32, egui::Color32)>,
     panel: PanelCtx,
 }
 
@@ -67,7 +67,11 @@ impl Window {
             .iter()
             .filter_map(|clipped| match &clipped.shape {
                 egui::Shape::LineSegment { points, stroke } => {
-                    Some((points[0], points[1], stroke.width))
+                    let color = match stroke.color {
+                        egui::epaint::ColorMode::Solid(color) => color,
+                        _ => egui::Color32::TRANSPARENT,
+                    };
+                    Some((points[0], points[1], stroke.width, color))
                 }
                 _ => None,
             })
@@ -141,7 +145,7 @@ impl Window {
     }
 
     fn lfo(&self) -> LfoGenerator {
-        self.clip().generator.clone().unwrap()
+        self.clip().generator().cloned().unwrap()
     }
 
     fn clip(&self) -> &AutomationLibraryClip {
@@ -194,47 +198,43 @@ fn the_polarity_pills_pick_the_side() {
     assert_eq!(w.lfo().polarity, Polarity::Bipolar);
 }
 
+/// Undo is the keys alone; Invert, New seed, Pulse width, Smooth and Steps are off the panel.
 #[test]
-fn invert_toggles() {
+fn the_removed_controls_are_not_drawn() {
     let mut w = Window::new();
-    w.click("Invert");
-    assert!(w.lfo().invert);
-    w.click("Invert");
-    assert!(!w.lfo().invert);
+    w.click("Square");
+    for gone in [
+        "Invert",
+        "New seed",
+        "Pulse width",
+        "Smooth",
+        "Steps",
+        crate::ui::icons::UNDO,
+        crate::ui::icons::REDO,
+    ] {
+        assert!(
+            w.text_at.iter().all(|(text, _)| text != gone),
+            "{gone} is still drawn"
+        );
+    }
 }
 
+/// Every click on Random hold or Perlin draws a new sequence, as one step each; another
+/// shape keeps the seed.
 #[test]
-fn new_seed_only_acts_on_the_random_shapes() {
+fn a_random_shape_draws_a_new_seed_on_every_click() {
     let mut w = Window::new();
     let seed = w.lfo().seed;
-    w.click("New seed");
-    assert_eq!(w.lfo().seed, seed, "inert for a sine");
-    w.click("Random hold");
-    w.click("New seed");
-    assert_ne!(w.lfo().seed, seed);
-    let second = w.lfo().seed;
-    w.click("New seed");
-    assert_ne!(w.lfo().seed, second);
-}
-
-#[test]
-fn pulse_width_and_smooth_are_inert_unless_they_mean_something() {
-    let mut w = Window::new();
-    let before = w.lfo();
-    let knob = w.knob("Pulse width");
-    w.drag(knob, knob - egui::vec2(0.0, 30.0), 6);
-    assert_eq!(
-        w.lfo().pulse_width,
-        before.pulse_width,
-        "a sine has no pulse width"
-    );
     w.click("Square");
-    let knob = w.knob("Pulse width");
-    w.drag(knob, knob - egui::vec2(0.0, 30.0), 6);
-    assert!(w.lfo().pulse_width > 50.0, "{}", w.lfo().pulse_width);
-    let smooth = w.knob("Smooth");
-    w.drag(smooth, smooth - egui::vec2(0.0, 30.0), 6);
-    assert!(w.lfo().smooth > 0.0);
+    assert_eq!(w.lfo().seed, seed);
+    w.click("Random hold");
+    let first = w.lfo().seed;
+    assert_ne!(first, seed);
+    w.click("Random hold");
+    assert_ne!(w.lfo().seed, first, "a click on the lit pill too");
+    w.click("Perlin");
+    assert_ne!(w.lfo().seed, first);
+    assert_eq!(w.history_depth(), 4);
 }
 
 #[test]
@@ -262,23 +262,6 @@ fn a_knob_drag_is_one_undo_step_and_the_editors_undo_steps_it_back() {
 }
 
 #[test]
-fn the_steps_knob_keeps_its_raw_position_and_writes_whole_numbers() {
-    let mut w = Window::new();
-    let knob = w.knob("Steps");
-    w.drag(knob, knob - egui::vec2(0.0, 40.0), 10);
-    let steps = w.lfo().steps;
-    assert!(steps > 0 && steps <= MAX_STEPS, "{steps}");
-    let raw: f32 = w
-        .ctx
-        .memory(|m| {
-            m.data
-                .get_temp(egui::Id::new(("lfo_editor", "steps", w.clip_id)).with("raw"))
-        })
-        .expect("the knob keeps its raw position");
-    assert_eq!(raw.round() as u32, steps);
-}
-
-#[test]
 fn centre_and_depth_edit_the_level() {
     let mut w = Window::new();
     let centre = w.knob("Centre");
@@ -296,25 +279,20 @@ fn an_edit_re_renders_and_an_undo_of_the_app_restores_the_generator() {
     let before = w.clip().points_for(16.0).to_vec();
     w.click("Triangle");
     w.app.refresh_generated_automation();
-    assert_ne!(w.clip().points_for(16.0), &before[..]);
+    assert_ne!(w.clip().points_for(16.0)[..], before[..]);
     w.app.undo();
     assert_eq!(w.lfo().shape, LfoShape::Sine);
     w.app.refresh_generated_automation();
-    assert_eq!(w.clip().points_for(16.0), &before[..]);
+    assert_eq!(w.clip().points_for(16.0)[..], before[..]);
 }
 
 #[test]
-fn the_custom_curve_is_edited_in_place_and_only_for_the_custom_shape() {
+fn the_custom_curve_shows_only_for_the_custom_shape_and_is_edited_in_place() {
     let mut w = Window::new();
-    let points = w.lfo().custom.len();
-    // Not the Custom shape: the curve is only drawn.
-    let curve = super::test_geometry::find(&w.ctx, "curve").expect("the curve box");
-    let peak = egui::pos2(
-        curve.left() + 4.0 + 0.25 * (curve.width() - 8.0),
-        curve.top() + 4.0,
+    assert!(
+        super::test_geometry::find(&w.ctx, "curve").is_none(),
+        "hidden for a sine"
     );
-    w.drag(peak, peak + egui::vec2(10.0, 12.0), 5);
-    assert_eq!(w.lfo().custom.len(), points);
     w.click("Custom");
     assert_eq!(w.lfo().shape, LfoShape::Custom);
     // Drag the first interior point (the default curve's peak at a quarter) upward.
@@ -327,6 +305,69 @@ fn the_custom_curve_is_edited_in_place_and_only_for_the_custom_shape() {
     let moved = w.lfo().custom[1];
     assert!(moved.time_beats > 0.25 && moved.value < 1.0, "{moved:?}");
     assert_eq!(w.history_depth(), 2, "the shape pick and the drag");
+    // The curve is as wide as the four shape pills above it.
+    let pills = w.rect_of("Sine").left()..=w.rect_of("Square").right();
+    assert!(plot.left() <= *pills.start() && plot.right() >= *pills.end());
+}
+
+/// The four panes stand as tall as the tallest, and shrink together when it does.
+#[test]
+fn every_pane_is_as_tall_as_the_tallest() {
+    let heights = |w: &Window| {
+        ["Shape", "Rate", "Level", "Fade"].map(|title| {
+            super::test_geometry::find(&w.ctx, &format!("pane:{title}"))
+                .unwrap_or_else(|| panic!("no {title} pane"))
+                .height()
+        })
+    };
+    let mut w = Window::new();
+    w.frame(Vec::new());
+    let plain = heights(&w);
+    assert!(
+        plain.iter().all(|h| (h - plain[0]).abs() < 0.5),
+        "{plain:?}"
+    );
+    w.click("Custom");
+    w.frame(Vec::new());
+    let custom = heights(&w);
+    assert!(
+        custom.iter().all(|h| (h - custom[0]).abs() < 0.5),
+        "{custom:?}"
+    );
+    assert!(
+        custom[0] > plain[0],
+        "the curve makes the row taller: {plain:?} {custom:?}"
+    );
+    w.click("Sine");
+    w.frame(Vec::new());
+    assert_eq!(heights(&w), plain, "and it shrinks back");
+}
+
+/// The thumbnails stretch to the example run's width, edge to edge.
+#[test]
+fn the_presets_row_is_as_wide_as_the_view() {
+    let w = Window::new();
+    let find = |name: &str| super::test_geometry::find(&w.ctx, name).unwrap();
+    let view = find("view");
+    let first = find(&format!("preset:{}", FACTORY_NAMES[0]));
+    let last = find(&format!("preset:{}", FACTORY_NAMES[6]));
+    assert!((first.left() - view.left()).abs() < 0.5);
+    assert!(
+        (last.right() - view.right()).abs() < 0.5,
+        "{last:?} {view:?}"
+    );
+}
+
+/// The Rate knob stands centred under Sync, Phase under Free; the polarity pills stack.
+#[test]
+fn the_rate_and_level_panes_line_up() {
+    let w = Window::new();
+    let centre_x = |r: egui::Rect| r.center().x;
+    assert!((w.knob("Rate").x - centre_x(w.rect_of("Sync"))).abs() < 1.0);
+    assert!((w.knob("Phase").x - centre_x(w.rect_of("Free"))).abs() < 1.0);
+    let (bipolar, up, down) = (w.rect_of("Bipolar"), w.rect_of("Up"), w.rect_of("Down"));
+    assert!(bipolar.bottom() <= up.top() && up.bottom() <= down.top());
+    assert!((centre_x(bipolar) - centre_x(down)).abs() < 1.0);
 }
 
 #[test]
@@ -490,42 +531,79 @@ fn phase_is_inert_for_the_random_shapes() {
 }
 
 #[test]
-fn a_fade_length_is_snapped_to_whole_bars_unless_the_precision_modifier_frees_it() {
-    assert_eq!(fade_beats_for(2.4, true, 4.0), 8.0);
-    assert_eq!(fade_beats_for(2.6, true, 4.0), 12.0);
-    assert!((fade_beats_for(2.4, false, 4.0) - 9.6).abs() < 1e-5);
-    assert_eq!(fade_beats_for(40.0, true, 4.0), 64.0, "at most 16 bars");
-    assert_eq!(fade_beats_for(-1.0, false, 3.0), 0.0);
+fn a_fade_length_steps_by_an_eighth_of_a_bar_up_to_eight_bars() {
+    assert_eq!(fade_bars(2.4), 2.375);
+    assert_eq!(fade_bars(2.44), 2.5);
+    assert_eq!(fade_bars(40.0), 8.0);
+    assert_eq!(fade_bars(-1.0), 0.0);
+    assert_eq!(fade_text(1.0), "1 bar");
+    assert_eq!(fade_text(2.4), "2.375 bars");
+    assert_eq!(fade_text(1.5), "1.5 bars");
+    assert_eq!(fade_text(0.0), "0 bars");
+}
+
+/// A point on a fade knob's outer ring, clear of the curve knob on top of it.
+fn fade_ring(w: &Window, label: &str) -> egui::Pos2 {
+    let knob = super::test_geometry::find(&w.ctx, label).unwrap_or_else(|| panic!("no {label}"));
+    egui::pos2(knob.left() + 3.0, knob.center().y)
 }
 
 #[test]
-fn the_depth_in_and_out_knobs_set_whole_bar_fades_in_one_step_per_drag() {
+fn the_fade_knobs_set_eighth_bar_fades_in_one_step_per_drag() {
     let mut w = Window::new();
-    let knob = w.knob("Depth in");
-    w.drag(knob, knob - egui::vec2(0.0, 25.0), 8);
+    let ring = fade_ring(&w, "Fade in");
+    w.drag(ring, ring - egui::vec2(0.0, 25.0), 8);
     let fade_in = w.lfo().fade_in_beats;
-    assert!(fade_in > 0.0 && (fade_in / 4.0).fract() == 0.0, "{fade_in}");
-    let knob = w.knob("Depth out");
-    w.drag(knob, knob - egui::vec2(0.0, 25.0), 8);
+    // An eighth of a 4/4 bar is half a beat.
+    assert!(fade_in > 0.0 && (fade_in / 0.5).fract() == 0.0, "{fade_in}");
+    let ring = fade_ring(&w, "Fade out");
+    w.drag(ring, ring - egui::vec2(0.0, 25.0), 8);
     let fade_out = w.lfo().fade_out_beats;
     assert!(
-        fade_out > 0.0 && (fade_out / 4.0).fract() == 0.0,
+        fade_out > 0.0 && (fade_out / 0.5).fract() == 0.0,
         "{fade_out}"
     );
     assert_eq!(w.history_depth(), 2);
-    // The window's growth rule reads these: the clip's minimum is both, in bars.
-    assert_eq!(w.lfo().minimal_length_beats(4.0), fade_in + fade_out);
+    assert_eq!(w.lfo().fade_in_tension, 0.0, "the ring is not the curve");
+    let raw: f32 = w
+        .ctx
+        .memory(|m| {
+            m.data
+                .get_temp(egui::Id::new(("lfo_editor", "fade_out", w.clip_id)).with("raw"))
+        })
+        .expect("the knob keeps its raw position");
+    assert_eq!(fade_bars(raw) * 4.0, fade_out);
 }
 
+/// The small knob on top of each fade knob bends that fade.
 #[test]
 fn the_curve_knobs_shape_each_fade() {
     let mut w = Window::new();
-    let knob = w.knob("In curve");
+    let knob = w.knob("Fade in curve");
     w.drag(knob, knob - egui::vec2(0.0, 25.0), 8);
     assert!(w.lfo().fade_in_tension > 0.0);
-    let knob = w.knob("Out curve");
+    assert_eq!(w.lfo().fade_in_beats, 0.0, "the length stays");
+    let knob = w.knob("Fade out curve");
     w.drag(knob, knob + egui::vec2(0.0, 25.0), 8);
     assert!(w.lfo().fade_out_tension < 0.0);
+}
+
+/// The fade knobs sit flush right of their labels, one under the other.
+#[test]
+fn the_fade_rows_put_the_label_left_and_the_knob_right() {
+    let w = Window::new();
+    let find = |name: &str| super::test_geometry::find(&w.ctx, name).unwrap();
+    let (fade_in, fade_out) = (find("Fade in"), find("Fade out"));
+    assert!(w.rect_of("Fade in").right() < fade_in.left());
+    assert!(
+        (fade_in.right() - fade_out.right()).abs() < 0.5,
+        "{fade_in:?} {fade_out:?} {:?} {:?}",
+        w.rect_of("Fade in"),
+        w.rect_of("Fade out")
+    );
+    assert!(fade_in.bottom() <= fade_out.top());
+    let pane = find("pane:Fade");
+    assert!(pane.right() - fade_in.right() < 2.0 * PANE_MARGIN);
 }
 
 #[test]
@@ -640,9 +718,8 @@ fn the_view_draws_the_same_render_the_lane_plays() {
         &crate::automation::lfo::render(&lfo, 120.0, 4.0, total)[..]
     );
     // A clip of that length plays those points.
-    let mut clip = AutomationLibraryClip::new_generated(1, "x", lfo.clone(), 4.0);
-    clip.refresh_renders(120.0, 4.0, &[total]);
-    assert_eq!(clip.points_for(total), &shown[..]);
+    let clip = AutomationLibraryClip::new_generated(1, "x", lfo.clone(), 4.0);
+    assert_eq!(clip.points_for(total)[..], shown[..]);
 }
 
 #[test]
@@ -692,16 +769,121 @@ fn vertical_lines_divide_the_three_phases() {
     // 8 + 8 + 8 beats across the view: the lines sit a third and two thirds across.
     let at = |fraction: f32| view.left() + fraction * view.width();
     for fraction in [1.0 / 3.0, 2.0 / 3.0] {
-        let found = w
-            .segments
-            .iter()
-            .any(|(a, b, width)| *width == 1.5 && a.x == b.x && (a.x - at(fraction)).abs() < 0.6);
+        let found = w.segments.iter().any(|(a, b, width, _)| {
+            *width == 1.5 && a.x == b.x && (a.x - at(fraction)).abs() < 0.6
+        });
         assert!(
             found,
             "no divider at {fraction}: {:?}",
             w.segments.iter().filter(|s| s.2 == 1.5).collect::<Vec<_>>()
         );
     }
+}
+
+/// The horizontal lines across the view at `level` percent, with their widths and colours.
+fn level_lines(w: &Window, level: f32) -> Vec<(f32, egui::Color32)> {
+    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    let y = view.bottom() - level / 100.0 * view.height();
+    w.segments
+        .iter()
+        .filter(|(a, b, _, _)| {
+            a.y == b.y && (a.y - y).abs() < 0.01 && (b.x - a.x) > 0.9 * view.width()
+        })
+        .map(|(_, _, width, color)| (*width, *color))
+        .collect()
+}
+
+/// The middle is a bright line; the baseline shows, fainter, only off its default place.
+#[test]
+fn the_view_marks_the_middle_and_a_moved_baseline() {
+    let mut w = Window::new();
+    let middle = level_lines(&w, 50.0);
+    assert_eq!(middle.len(), 1, "{middle:?}");
+    assert_eq!(middle[0].0, 1.0);
+    assert!(
+        level_lines(&w, 30.0).is_empty(),
+        "Bipolar at 50: no baseline"
+    );
+    let set = |w: &mut Window, f: fn(&mut LfoGenerator)| {
+        let lfo = lfo_with(f);
+        w.app.set_lfo(w.clip_id, lfo);
+        w.frame(Vec::new());
+    };
+    set(&mut w, |l| l.centre = 30.0);
+    let baseline = level_lines(&w, 30.0);
+    assert_eq!(baseline.len(), 1, "{baseline:?}");
+    assert_ne!(baseline[0].1, middle[0].1, "fainter than the middle");
+    set(&mut w, |l| {
+        l.polarity = Polarity::UnipolarUp;
+        l.centre = 0.0;
+    });
+    assert!(
+        level_lines(&w, 0.0).is_empty(),
+        "Up on the floor is its default"
+    );
+    set(&mut w, |l| {
+        l.polarity = Polarity::UnipolarDown;
+        l.centre = 80.0;
+    });
+    assert_eq!(level_lines(&w, 80.0).len(), 1, "Down's ceiling moved");
+}
+
+/// The cycle lines are the beat grid's grey, not the accent.
+#[test]
+fn no_line_in_the_view_is_drawn_in_the_accent() {
+    let mut w = Window::new();
+    w.app.set_lfo(
+        w.clip_id,
+        lfo_with(|l| l.rate = LfoRate::Synced(Division(9))),
+    );
+    w.frame(Vec::new());
+    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    // Full-height vertical lines inside the view; the grid's are grey, the accent is not.
+    let vertical: Vec<egui::Color32> = w
+        .segments
+        .iter()
+        .filter(|(a, b, _, _)| {
+            a.x == b.x && view.x_range().contains(a.x) && (b.y - a.y).abs() >= view.height() - 1.0
+        })
+        .map(|s| s.3)
+        .collect();
+    assert!(
+        vertical.len() > 4,
+        "the grid and the cycle lines: {vertical:?}"
+    );
+    let grey = |c: &egui::Color32| {
+        let [r, g, b, _] = c.to_array();
+        r.abs_diff(g) <= 6 && g.abs_diff(b) <= 6
+    };
+    assert!(vertical.iter().all(grey), "{vertical:?}");
+}
+
+/// With Down the fade envelope runs along the moving bottom, so a drag there bends it; the
+/// flat top holds nothing to grab.
+#[test]
+fn a_down_wave_draws_its_fade_envelope_along_the_bottom() {
+    let mut w = Window::new();
+    w.app.set_lfo(
+        w.clip_id,
+        lfo_with(|l| {
+            l.polarity = Polarity::UnipolarDown;
+            l.centre = 100.0;
+            l.fade_in_beats = 8.0;
+        }),
+    );
+    w.frame(Vec::new());
+    let view = super::test_geometry::find(&w.ctx, "view").expect("the view");
+    // Half-way into the fade-in the depth is half of 50: the bottom is at 75.
+    let x = view.left() + 4.0 / 16.0 * view.width();
+    let at = |level: f32| egui::pos2(x, view.bottom() - level / 100.0 * view.height());
+    w.drag(at(100.0), at(100.0) + egui::vec2(0.0, 30.0), 6);
+    assert_eq!(
+        w.lfo().fade_in_tension,
+        0.0,
+        "the flat top is not the envelope"
+    );
+    w.drag(at(75.0), at(75.0) + egui::vec2(0.0, 30.0), 6);
+    assert_ne!(w.lfo().fade_in_tension, 0.0, "the bottom is");
 }
 
 #[test]
@@ -747,7 +929,7 @@ fn dragging_the_fade_out_curve_bends_the_fade_outs_tension_and_the_knob_follows(
     assert_eq!(w.lfo().fade_in_tension, 0.0);
     // The Fade pane's knob reads the same model value: a drag on the knob continues from it.
     let tension = w.lfo().fade_out_tension;
-    let knob = w.knob("Out curve");
+    let knob = w.knob("Fade out curve");
     w.drag(knob, knob - egui::vec2(0.0, 10.0), 4);
     assert!(w.lfo().fade_out_tension > tension - 0.5 && w.lfo().fade_out_tension != tension);
 }
