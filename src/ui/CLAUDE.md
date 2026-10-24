@@ -228,6 +228,15 @@ conversation, not ad hoc descriptions like "the left panel":
   piano roll's loop handles) and a faint tint across every lane, after
   the grid and before the clips, all in `theme::loop_range_colors()`,
   derived from the palette's `playhead`.
+  The ruler is shared with the piano roll: `timeline::draw_ruler` takes a
+  `RulerCtx` (`greyed` spans for content the placement does not play,
+  `beat_ticks`, `max_beat`, and `secondary_band`, the second band the Tracks
+  ruler draws for an open piano roll's mapped play range in
+  `theme::clip_range_band()`). The piano roll adds only its adapter:
+  `draw_editor_ruler` builds the clip-local model (bars from 1) and
+  `apply_editor_ruler` writes the runtime `play_range`/`editor_playhead`
+  (no undo). The piano roll's playhead takes, in order, the clip-play
+  cursor, the audition cursor, the mapped song playhead, the editor playhead.
   A row has one of three visuals, `track_selection::row_visual`:
   Default, Highlighted (dimmed background, name pill unlit) and Selected
   (dimmed background, pill in the bright accent). A Group is Highlighted

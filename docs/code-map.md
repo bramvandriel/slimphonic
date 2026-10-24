@@ -9,7 +9,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | File | Owns | Area |
 |---|---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle (track-bound and clip-bound) and resolving both into the audio thread's flattened shapes each frame. | `docs/session-model.md` |
-| `app_clip_preview.rs` | The standalone clip-audition transport: previewing a MIDI clip independent of the song transport. | `docs/session-model.md` |
+| `app_clip_preview.rs` | The standalone clip-audition transport (Ctrl+Space): previewing a MIDI clip independent of the song transport; its `start_notes`/`release_ended`/`release_all` are shared with clip play. | `docs/session-model.md` |
 | `app_clip_play.rs` | Clip play: Space in a piano roll loops the clip's play range, the song where the placement plays it and the clip's own notes where it does not. | `docs/session-model.md` |
 | `app_clips.rs` | Clip-placement operations shared by every kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection (`clip_selection`), the set edits (move, copy-drag, Ctrl+D, delete, split, quantize, the Left/Right nudges) and the clip clipboard. | `docs/session-model.md` |
 | `app_eraser.rs` | The right-drag eraser: one sweep removes the placed clips, interior automation points and Mixer cables it crosses as one undo step, counted in the Status bar; a right-click is a stroke of length zero. | `docs/session-model.md` |
@@ -18,7 +18,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_grouping.rs` | Group Tracks on the session model: group, ungroup, dissolve, hierarchy-aware track drop, Add Automation. | `docs/session-model.md` |
 | `app_keys.rs` | The main window's DAW-wide keys, fixed in every control scheme, and the F1 shortcuts list (`FIXED_KEYS`), including the Left/Right clip nudges; Ctrl+C/X/V live in `ui/tracks.rs` beside Ctrl+D, `split_selected_clips_at_playhead` and `quantize_selected_clips_start` in `app_clips.rs`. | `docs/session-model.md` |
 | `app_inputs.rs` | Model glue for a Recording track's external input: connect, async open, and each take's life from armed to placed. | `docs/session-model.md` |
-| `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove. | `docs/session-model.md` |
+| `app_midi.rs` | MIDI clip/instance lifecycle: create, import, rename, clone, delete, place, move, remove; the piano roll opener carries the instance the editor maps through. | `docs/session-model.md` |
 | `app_midi_links.rs` | Controller links on the session: a hardware CC bound to a parameter, drained per frame into knob moves, plus the Latch recorder. | `docs/session-model.md` |
 | `app_midi_record.rs` | MIDI recording, GUI side: captured live events become per-track takes that Stop turns into library clips in one undo step. | `docs/session-model.md` |
 | `app_midi_sync.rs` | Session side of external MIDI clock sync: switching modes and applying a followed clock through the transport paths. | `docs/session-model.md` |
@@ -28,7 +28,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `app_samples.rs` | Sample clip/instance lifecycle and the Sampler/Recorder loading paths. | `docs/session-model.md` |
 | `app_smoke.rs` | Smoke-play mode (`SLIMPHONIC_SMOKE=1`): builds a tiny song, plays it, prints the dropout counters, closes normally. | `docs/session-model.md` |
 | `app_tracks.rs` | Track and instrument/plugin lifecycle: add/remove/reorder, load instruments and effects, editor GUI lifecycle. | `docs/session-model.md` |
-| `app_transport.rs` | The main song transport: play/pause, stop, audio-callback watchdog, song and loop length helpers. | `docs/session-model.md` |
+| `app_transport.rs` | The main song transport: play/pause, stop, audio-callback watchdog, song and loop length helpers; `push_song_loop` pushes the Tracks range, or clip play's span while it runs. | `docs/session-model.md` |
 | `app_undo.rs` | App-level undo/redo: snapshot types and the snapshot, push and restore machinery. | `docs/session-model.md` |
 | `app_web_catalog.rs` | The Web tab's session model: catalogue, install jobs per entry, entry status, install records in settings. | `src/web_catalog/CLAUDE.md` |
 | `atomic_value.rs` | `AtomicF32`: lock-free f32 storage shared between the GUI and the audio callback. | `src/audio/CLAUDE.md` |
@@ -58,7 +58,7 @@ comment and its public items. "Area" is the document to read before changing it.
 | `loop_range.rs` | The song's loop range: a content-free placed clip on the timeline, and where Play starts. | `docs/session-model.md` |
 | `main.rs` | Type definitions (`SlimphonicApp`, `Track`, `TrackKind`, ...) and the top-level `eframe::App::update` glue. | `docs/session-model.md` |
 | `metering.rs` | Allocation-free level metering: peak/RMS dBFS, A-weighted RMS, momentary LUFS, VU ballistics. | `src/audio/CLAUDE.md` |
-| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote`, clip-bound automation lanes, per-clip view state. | `docs/session-model.md` |
+| `midi_clip.rs` | A MIDI clip's data model: `MidiClip`, `MidiNote`, clip-bound automation lanes, per-clip view state, the editor's runtime fields (placement, play range, playhead; not saved). | `docs/session-model.md` |
 | `midi_file.rs` | A minimal Standard MIDI File codec (Type 0) for round-tripping clips as real `.mid` files. | `docs/session-model.md` |
 | `midi_generator.rs` | MIDI generators: clip content computed from a small parameter set, with rendered notes as a cache. | `src/midi_generator/CLAUDE.md` |
 | `midi.rs` | `MidiManager`: several MIDI input devices via `midir` with hotplug, the computer keyboard as device 1, and the linked-CC divert. | `docs/session-model.md` |

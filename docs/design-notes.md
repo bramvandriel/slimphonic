@@ -1133,6 +1133,28 @@ Letters are chronological. **Done** (`plans/done/`):
   favours the left line (`span_edit::snap_place`, two thirds of a cell);
   moves keep nearest rounding.
 
+- **20261024. Piano roll play range** (`plans/20261024.PianoRollRange.md`) —
+  the piano roll gets the Tracks pane's ruler with a selectable range, and
+  Space plays that range. Bram's eleven decisions: clip-local bars from 1; the
+  editor maps through the placement it was opened from, else the earliest;
+  an unplaced clip auditions (see deviations); content the placement does not
+  play may be selected, the song silent there and the clip's MIDI sounding;
+  a loop-extended placement counts its first occurrence; the roll's range
+  wins only while the roll has the focus; runtime only, cleared with the
+  editor; loops until Stop, which returns to where Play began and a second
+  Stop to the range start; a new selection moves the editor playhead to its
+  start while stopped; the Tracks playhead parks in the MIDI-only stretch;
+  the Tracks ruler shows the mapped span as a second band. Shipped: P1 the
+  `ClipTime` mapping and the shared ruler (9891c49), P2 clip play, the
+  engine's `stop_at_loop_end` flag and the second band (d1ea65d), P3 this
+  entry and the docs. Deviations: an unplaced clip cannot clip-play (Q3: no
+  track to sound through, Space is a no-op); the flag is also set when the
+  range starts before the audible part; a block crossing the span end plays
+  up to one block past it; a range edited during clip play applies on the next
+  Play; Q9 applies to any gesture that moves the range start while stopped.
+  Out of scope: saving the range, per-instance ranges, a play-once mode for
+  the Tracks range, the automation editor.
+
 - `CLAUDE-scaffolding-era.md` — the original CLAUDE.md, kept for history.
 
 **Open:**

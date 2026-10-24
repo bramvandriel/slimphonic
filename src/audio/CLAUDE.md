@@ -197,6 +197,11 @@ rules: those under "Real-time rules" above, plus these engine-only ones:
   without `kCycleActive`).
   MIDI clock out relocates to the range start at a wrap, and the
   metronome clicks the song's beat units on each side of a wrap.
+  `stop_at_loop_end` (`set_stop_at_loop_end`, a plain `AtomicBool`, read
+  Relaxed once per block, only where a wrap is due) turns that wrap into a
+  stop: the playhead parks on the range end and `playing` clears. Clip play
+  sets it when its range leaves the audible window; a block crossing the
+  end plays up to one block past it. No allocation, no lock.
 - **Render mode** (`audio/render.rs`, Export): `AudioEngine::
   begin_render(RenderJob)` drops the device stream, sets
   `EngineShared::render` (`RenderMode`, off for playback) and runs a fresh

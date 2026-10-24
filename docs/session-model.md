@@ -15,6 +15,7 @@ Paths are relative to `src/`.
 |---|---|
 | `app_automation.rs` | Automation clip/instance lifecycle for track-bound and clip-bound lanes; resolving both into the audio thread's shapes each frame. |
 | `app_clip_preview.rs` | The standalone clip-audition transport (`ClipPreview`), independent of the song transport. |
+| `app_clip_play.rs` | Clip play (`ClipPlay`): Space in a piano roll loops the clip's play range. |
 | `app_clips.rs` | Placement operations shared by every clip kind, generic over `PlacedClip`: move, remove, finish a Ctrl+drag duplicate; the clip multi-selection, the set edits and the clip clipboard. |
 | `app_eraser.rs` | The right-drag eraser (`controls::current().eraser`): the sweep's stroke per frame, the hits the panes report folded into one undo step, the Status bar count on release. |
 | `app_export.rs` | Export, session side: what blocks it, plugins into and out of offline mode around a render, starting and polling the render and the output pipeline (`export_pipeline.rs`). |
@@ -181,7 +182,14 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   retracted if nothing changed; the start position, and the playhead
   while not playing, follow the range start) and `remove_loop_range`.
   New and Open leave the transport stopped at the loaded range's
-  start, else 0.
+  start, else 0. `push_song_loop` pushes `song_loop.engine_range()`, or
+  clip play's mapped span while it runs (then also the engine's
+  `stop_at_loop_end` flag, `AudioEngine::set_stop_at_loop_end`: the
+  transport parks on the range end instead of wrapping); the Tracks
+  `song_loop` itself is untouched. The Tracks ruler draws a second band
+  for the mapped audible span of an open piano roll's play range
+  (`open_play_range_band`, `RulerCtx::secondary_band`,
+  `theme::clip_range_band`).
 - `app_midi_sync.rs` — external MIDI clock sync (the BPM field's
   right-click menu): switching mode/port, and applying a followed
   clock's tempo and Start/Continue/Stop/Song Position through the
@@ -201,14 +209,14 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   (previewing a MIDI clip from the library/piano-roll independent
   of the song's own transport) — not to be confused with
   `app_transport.rs`'s own, separate main transport. Also the
-  editors' Space (piano roll and generator window, `toggle_song_from_
-  clip`; the automation clip editor, `toggle_song_from_automation_
-  clip`): playing or counting in, it is the Stop button (`stop_all`); stopped, it plays the song
+  automation clip editor's Space (`toggle_song_from_automation_clip`):
+  playing or counting in, it is the Stop button (`stop_all`); stopped, it plays the song
   (no count-in, through `begin_playing`, the start position untouched)
   from the loop range's start when there is one, else from the clip's
-  first placement (on its resolved track for a MIDI clip; the song
-  start for an unplaced automation clip); an unplaced MIDI clip goes
-  to `start_clip_preview` instead. Ctrl+Space is the clip audition.
+  first placement (the song start for an unplaced automation clip).
+  Ctrl+Space is the clip audition. Its `start_notes`, `release_ended` and
+  `release_all` are shared with `app_clip_play.rs`.
+- `app_clip_play.rs` — clip play, Space in a focused piano roll: see "Piano roll play range" below.
 - `app_smoke.rs` — `SLIMPHONIC_SMOKE` mode: builds a tiny song in
   memory, plays it, reports the dropout counters and closes (the
   ritual's smoke run, see the root `CLAUDE.md`, "Established conventions").
@@ -294,12 +302,45 @@ S.MainRsRefactor.md`, a pure file move with no behavior change):
   lean on (`MidiClip`/`MidiNote`, `AutomationPoint`/curve
   evaluation, ...). `piano_roll.rs` is the MIDI clip editor, with its
   pure note operations in `piano_roll/edit_ops.rs`. It shows the clip
-  audition's cursor, else the playing song's playhead mapped into the
-  clip's content by `app_midi::song_to_content_beat` (a placement on
+  clip-play cursor, else the audition's cursor, else the playing song's
+  playhead mapped into the clip's content by `app_midi::song_to_content_beat` (a placement on
   the resolved track, a Group's included, first; the trim, a song-bars
   generator's phase and the clip loop as playback walks them, through
   `playing_trim` and `midi_clip::content_beat_at`); a generator's step
-  marker follows the same mapper.
+  marker follows the same mapper; with none of those it draws the
+  editor's playhead.
+  **Piano roll play range.** A `MidiClip` carries three runtime fields,
+  none of them saved, undoable or kept past the editor: `editor_instance`
+  (the `(track_id, instance_id)` the roll was opened from;
+  `open_midi_clip_piano_roll(id, from)`, the Browser and menu pass `None`),
+  `play_range` (clip-local beats) and `editor_playhead`; closing the editor
+  clears them (and stops its clip play). `clip_time::ClipTime::resolve` maps
+  the clip through that placement, else the earliest: `audible` is the
+  content window the placement plays in its first pass (a loop-extended
+  placement counts its first occurrence only), `content_to_song` and
+  `song_to_content` map within it. The ruler is the Tracks pane's shared
+  `timeline::draw_ruler`: clip-local bars from 1, content outside `audible`
+  greyed, a drag on empty makes the range, edges and body resize and move
+  it, right-click removes it, a click places the editor playhead (snapped,
+  Alt free), and a change of the range start places the playhead there while
+  stopped. No undo. Clip play (`app_clip_play.rs`, `ClipPlay`): Space in
+  the focused piano roll (`toggle_clip_play`) plays the range in a loop
+  until Stop, or with no range the editor playhead to the clip's end,
+  wrapping to bar 1. *SongDriven* where the content is placed: the song
+  transport plays and the engine's loop range is the mapped audible span
+  (pushed by `push_song_loop`; the Tracks `song_loop` is untouched); when
+  the range runs past the audible window the engine's `stop_at_loop_end`
+  flag parks the song on the end. *MidiOnly* where it is not: the song is
+  parked and the clip's notes fire on the track handle by wall clock
+  (`start_notes`/`release_ended`, as the audition does); at the range end
+  the cursor wraps to the range start, and entering audible content seeks
+  the song and resumes it. Stop returns the editor playhead to where Play
+  began, a second Stop to the range start (or bar 1; `clip_play_parked`).
+  Space in the main window stops clip play like it stops the audition;
+  Ctrl+Space stays the pure audition. Known limits: an unplaced clip cannot
+  clip-play (no track to sound through; Space is a no-op); a range edited
+  during clip play applies on the next Play; the engine may play up to one
+  block past the span end.
   A clip's first open seeds its grid from the main grid but never coarser
   than 1/4 (`MidiClip::seed_grid_on_first_open`; the 1/4 triplet becomes 6);
   ghost notes skip tracks whose instrument names its notes (a Drum Kit).
