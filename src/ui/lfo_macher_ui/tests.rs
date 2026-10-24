@@ -53,7 +53,7 @@ impl Window {
         let mut output = WindowOutput::default();
         let full = self.ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                output = window_body(ui, clip);
+                output = window_body(ui, clip, &PanelCtx::default());
             });
         });
         self.text_at = full
@@ -335,7 +335,7 @@ fn the_window_size_is_the_panels_own_measured_layout() {
     let mut panel = egui::Vec2::ZERO;
     let _ = ctx.run(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            panel = draw_panel(ui, &clip).size;
+            panel = draw_panel(ui, &clip, &PanelCtx::default()).size;
         });
     });
     assert!(
@@ -355,7 +355,7 @@ fn no_pane_balloons_in_an_ultra_wide_row() {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.set_width(width);
-                *out = draw_panel(ui, &clip).size;
+                *out = draw_panel(ui, &clip, &PanelCtx::default()).size;
             });
         });
     }
@@ -371,7 +371,7 @@ fn no_pane_balloons_in_an_ultra_wide_row() {
 fn every_pill_is_borderless() {
     let clip = AutomationLibraryClip::new_generated(1, "x", LfoGenerator::default(), 4.0);
     crate::ui::panel_probe::assert_pills_are_borderless(3, |ui| {
-        draw_panel(ui, &clip);
+        draw_panel(ui, &clip, &PanelCtx::default());
     });
 }
 
@@ -407,8 +407,160 @@ fn undo_and_redo_keys_ask_for_a_history_step() {
     let mut output = WindowOutput::default();
     let _ = w.ctx.run(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
-            output = window_body(ui, clip);
+            output = window_body(ui, clip, &PanelCtx::default());
         });
     });
     assert_eq!(output.from_history.map(|l| l.shape), Some(LfoShape::Sine));
+}
+
+// The Rate, Fade and presets.
+
+use crate::automation::lfo::Division;
+
+#[test]
+fn the_sync_and_free_pills_switch_the_rate_and_remember_the_other_value() {
+    let mut w = Window::new();
+    assert_eq!(w.lfo().rate, LfoRate::Synced(Division::BAR));
+    w.click("Free");
+    assert_eq!(w.lfo().rate, LfoRate::Hz(1.0));
+    // Turn the Hz up, go back and forth: each mode finds its own value again.
+    let knob = w.knob("Rate");
+    w.drag(knob, knob - egui::vec2(0.0, 30.0), 6);
+    let LfoRate::Hz(hz) = w.lfo().rate else {
+        panic!("free");
+    };
+    assert!(hz > 1.0 && hz <= 20.0, "{hz}");
+    w.click("Sync");
+    assert_eq!(w.lfo().rate, LfoRate::Synced(Division::BAR));
+    w.click("Free");
+    assert_eq!(w.lfo().rate, LfoRate::Hz(hz));
+}
+
+#[test]
+fn the_rate_knob_steps_whole_divisions_and_is_faster_clockwise() {
+    let mut w = Window::new();
+    let knob = w.knob("Rate");
+    w.drag(knob, knob - egui::vec2(0.0, 30.0), 6);
+    let LfoRate::Synced(division) = w.lfo().rate else {
+        panic!("synced");
+    };
+    assert!(
+        division.0 > Division::BAR.0,
+        "{division:?}: a higher index is a shorter cycle"
+    );
+    assert!(w.lfo().cycle_beats(120.0, 4.0) < 4.0);
+    let raw: f32 = w
+        .ctx
+        .memory(|m| {
+            m.data
+                .get_temp(egui::Id::new(("lfo_editor", "rate", w.clip_id)).with("stepped_raw"))
+        })
+        .expect("the knob keeps its raw position");
+    assert_eq!(raw.floor() as usize, division.0);
+    assert_eq!(w.history_depth(), 1, "one drag, one step");
+}
+
+#[test]
+fn phase_is_inert_for_the_random_shapes() {
+    let mut w = Window::new();
+    let knob = w.knob("Phase");
+    w.drag(knob, knob - egui::vec2(0.0, 30.0), 6);
+    assert!(w.lfo().phase_deg > 0.0);
+    w.click("Perlin");
+    let before = w.lfo().phase_deg;
+    let knob = w.knob("Phase");
+    w.drag(knob, knob - egui::vec2(0.0, 30.0), 6);
+    assert_eq!(w.lfo().phase_deg, before);
+}
+
+#[test]
+fn a_fade_length_is_snapped_to_whole_bars_unless_the_precision_modifier_frees_it() {
+    assert_eq!(fade_beats_for(2.4, true, 4.0), 8.0);
+    assert_eq!(fade_beats_for(2.6, true, 4.0), 12.0);
+    assert!((fade_beats_for(2.4, false, 4.0) - 9.6).abs() < 1e-5);
+    assert_eq!(fade_beats_for(40.0, true, 4.0), 64.0, "at most 16 bars");
+    assert_eq!(fade_beats_for(-1.0, false, 3.0), 0.0);
+}
+
+#[test]
+fn the_depth_in_and_out_knobs_set_whole_bar_fades_in_one_step_per_drag() {
+    let mut w = Window::new();
+    let knob = w.knob("Depth in");
+    w.drag(knob, knob - egui::vec2(0.0, 25.0), 8);
+    let fade_in = w.lfo().fade_in_beats;
+    assert!(fade_in > 0.0 && (fade_in / 4.0).fract() == 0.0, "{fade_in}");
+    let knob = w.knob("Depth out");
+    w.drag(knob, knob - egui::vec2(0.0, 25.0), 8);
+    let fade_out = w.lfo().fade_out_beats;
+    assert!(
+        fade_out > 0.0 && (fade_out / 4.0).fract() == 0.0,
+        "{fade_out}"
+    );
+    assert_eq!(w.history_depth(), 2);
+    // The window's growth rule reads these: the clip's minimum is both, in bars.
+    assert_eq!(w.lfo().minimal_length_beats(4.0), fade_in + fade_out);
+}
+
+#[test]
+fn the_curve_knobs_shape_each_fade() {
+    let mut w = Window::new();
+    let knob = w.knob("In curve");
+    w.drag(knob, knob - egui::vec2(0.0, 25.0), 8);
+    assert!(w.lfo().fade_in_tension > 0.0);
+    let knob = w.knob("Out curve");
+    w.drag(knob, knob + egui::vec2(0.0, 25.0), 8);
+    assert!(w.lfo().fade_out_tension < 0.0);
+}
+
+#[test]
+fn a_thumbnail_loads_its_sound_as_one_edit_and_init_resets() {
+    let mut w = Window::new();
+    let center = |w: &Window, name: &str| {
+        super::test_geometry::find(&w.ctx, &format!("preset:{name}"))
+            .unwrap_or_else(|| panic!("no thumbnail {name}"))
+            .center()
+    };
+    let at = center(&w, "Square gate 1/8");
+    w.click_at(at);
+    let lfo = w.lfo();
+    assert_eq!(lfo.shape, LfoShape::Square);
+    assert_eq!(lfo.polarity, Polarity::UnipolarUp);
+    assert_eq!(lfo, factory_preset(6));
+    assert_eq!(w.history_depth(), 1);
+    let at = center(&w, "Init");
+    w.click_at(at);
+    assert_eq!(w.lfo(), LfoGenerator::default());
+    assert_eq!(w.history_depth(), 2);
+    // Clicking the sound that is already loaded changes nothing.
+    let at = center(&w, "Init");
+    w.click_at(at);
+    assert_eq!(w.history_depth(), 2);
+}
+
+#[test]
+fn there_are_seven_thumbnails_each_a_different_valid_render() {
+    assert_eq!(FACTORY_NAMES.len(), 7);
+    let mut seen: Vec<Vec<AutomationPoint>> = Vec::new();
+    for (i, name) in FACTORY_NAMES.iter().enumerate() {
+        let points = thumbnail_points(i);
+        assert!(
+            points.len() >= 2 && points.iter().all(|p| (0.0..=100.0).contains(&p.value)),
+            "{i}"
+        );
+        assert!(
+            !seen.iter().any(|s| s == points),
+            "{name} repeats an earlier thumbnail"
+        );
+        seen.push(points.to_vec());
+    }
+    // The sounds are what their names say.
+    assert_eq!(
+        factory_preset(2).cycle_beats(120.0, 4.0),
+        0.5,
+        "Tremolo 1/8"
+    );
+    assert_eq!(factory_preset(3).shape, LfoShape::SawDown);
+    assert_eq!(factory_preset(4).shape, LfoShape::RandomHold);
+    assert!(factory_preset(5).fade_in_beats > 0.0);
+    assert_eq!(factory_preset(0), LfoGenerator::default());
 }

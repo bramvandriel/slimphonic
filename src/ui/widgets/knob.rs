@@ -975,10 +975,13 @@ fn step_knob_value(value: f32, min: f32, max: f32, frac_delta: f32, format: Knob
     }
 }
 
-/// "20 Hz", "640 Hz", "1.28 kHz", "12.8 kHz": whole Hz below 1 kHz, three
+/// "0.50 Hz", "20 Hz", "640 Hz", "1.28 kHz", "12.8 kHz": two decimals below
+/// 10 Hz (a sub-audio rate, the LFO-macher's), whole Hz below 1 kHz, three
 /// significant digits above.
 pub(crate) fn format_frequency(hz: f32) -> String {
-    if hz < 1000.0 {
+    if hz < 10.0 {
+        format!("{hz:.2} Hz")
+    } else if hz < 1000.0 {
         format!("{hz:.0} Hz")
     } else if hz < 10_000.0 {
         format!("{:.2} kHz", hz / 1000.0)
@@ -1060,6 +1063,7 @@ mod frequency_knob_tests {
 
     #[test]
     fn displays_hz_below_1k_and_khz_above() {
+        assert_eq!(format_frequency(0.5), "0.50 Hz");
         assert_eq!(format_frequency(20.0), "20 Hz");
         assert_eq!(format_frequency(640.0), "640 Hz");
         assert_eq!(format_frequency(1280.0), "1.28 kHz");

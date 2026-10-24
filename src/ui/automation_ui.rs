@@ -86,6 +86,9 @@ impl SlimphonicApp {
         let mut space_pressed_for: Option<u64> = None;
         // Names typed into an editor's Name field, committed after the loop.
         let mut renames: Vec<(u64, String)> = Vec::new();
+        let lfo_ctx = super::lfo_macher_ui::PanelCtx {
+            bar_beats: self.time_sig().bar_beats(),
+        };
         let window_placements = &mut self.window_placements;
         // An LFO editor's output, applied after the loop that borrows the library.
         let mut lfo_outputs: Vec<(u64, super::lfo_macher_ui::WindowOutput)> = Vec::new();
@@ -137,7 +140,10 @@ impl SlimphonicApp {
                 ctx.request_repaint();
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if generated {
-                        lfo_outputs.push((clip.id, super::lfo_macher_ui::window_body(ui, clip)));
+                        lfo_outputs.push((
+                            clip.id,
+                            super::lfo_macher_ui::window_body(ui, clip, &lfo_ctx),
+                        ));
                     } else if let Some(name) =
                         draw_automation_clip_editor(ui, clip, &mut snap_enabled, target_name)
                     {

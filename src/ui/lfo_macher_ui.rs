@@ -13,12 +13,14 @@ use super::automation_ui::{
     edit_curve_points, segment_screen_points, CurveEditRules, CurveMapping, EndPointTimes,
 };
 use super::widgets::{
-    button_pill, knob_column, knob_ui, pill_width_for, text_width, titled_pane, undo_redo_request,
-    widget_state_scope, KnobFormat, KnobSize, WidgetState,
+    button_pill, knob_column, knob_ui, pill_width_for, rate_control, text_width, titled_pane,
+    undo_redo_request, widget_state_scope, KnobFormat, KnobSize, RateSpec, RateState, WidgetState,
 };
 use crate::app_clips::ClipColor;
-use crate::automation::lfo::{LfoGenerator, LfoShape, Polarity};
-use crate::automation::AutomationLibraryClip;
+use crate::automation::lfo::{
+    Division, LfoGenerator, LfoRate, LfoShape, Polarity, DIVISION_LABELS, HZ_RANGE,
+};
+use crate::automation::{AutomationLibraryClip, AutomationPoint};
 use crate::edit_history::UndoStep;
 use crate::midi_generator::GestureEdge;
 use crate::theme;
@@ -29,6 +31,21 @@ const GAP: f32 = 6.0;
 const CURVE_HEIGHT: f32 = 64.0;
 /// A custom point's grab radius and the closest two may come, in phase.
 const MIN_POINT_GAP: f32 = 0.01;
+
+/// What the window knows that the panel cannot work out itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PanelCtx {
+    /// The meter's bar length in beats: the fades are set in whole bars.
+    pub bar_beats: f32,
+}
+
+impl Default for PanelCtx {
+    fn default() -> Self {
+        Self {
+            bar_beats: crate::time_signature::TimeSignature::COMMON.bar_beats(),
+        }
+    }
+}
 
 /// One edit from the editor, applied after the viewport loop.
 #[derive(Clone, PartialEq, Debug)]
@@ -88,7 +105,11 @@ impl Editor {
 }
 
 /// One frame of the editor for `clip`, which must be a generated clip.
-pub(crate) fn draw_panel(ui: &mut egui::Ui, clip: &AutomationLibraryClip) -> PanelOutput {
+pub(crate) fn draw_panel(
+    ui: &mut egui::Ui,
+    clip: &AutomationLibraryClip,
+    ctx: &PanelCtx,
+) -> PanelOutput {
     let mut out = PanelOutput::default();
     let Some(lfo) = &clip.generator else {
         debug_assert!(false, "the LFO editor was opened on a drawn clip");
@@ -102,9 +123,12 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, clip: &AutomationLibraryClip) -> Pan
         *ui.visuals_mut() = theme::plugin_visuals(accent);
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
         out.history_step = top_bar(ui, clip);
+        presets_row(ui, &mut ed, accent);
         ui.horizontal_top(|ui| {
             shape_pane(ui, &mut ed, accent);
+            rate_pane(ui, &mut ed, accent);
             level_pane(ui, &mut ed, accent);
+            fade_pane(ui, &mut ed, accent, ctx);
         });
     });
     // The scope's own rect: a `CentralPanel`'s `ui.min_rect()` is its whole space.
@@ -114,13 +138,17 @@ pub(crate) fn draw_panel(ui: &mut egui::Ui, clip: &AutomationLibraryClip) -> Pan
 }
 
 /// One frame of the editor window's body: the panel, then the history step it asked for.
-pub(crate) fn window_body(ui: &mut egui::Ui, clip: &mut AutomationLibraryClip) -> WindowOutput {
+pub(crate) fn window_body(
+    ui: &mut egui::Ui,
+    clip: &mut AutomationLibraryClip,
+    ctx: &PanelCtx,
+) -> WindowOutput {
     // Scrolls only if the user makes the window smaller than its measured size.
     let panel = egui::ScrollArea::both()
         .id_salt(("lfo_editor_scroll", clip.id))
         .auto_shrink([false, false])
         .drag_to_scroll(false)
-        .show(ui, |ui| draw_panel(ui, clip))
+        .show(ui, |ui| draw_panel(ui, clip, ctx))
         .inner;
     let from_history = panel.history_step.and_then(|step| step_history(clip, step));
     WindowOutput {
@@ -306,6 +334,373 @@ impl Editor {
     fn id(&self, what: &'static str) -> egui::Id {
         egui::Id::new(("lfo_editor", what, self.clip_id))
     }
+}
+
+// ------------------------------------------------------------------------- the presets
+
+/// The suggestion thumbnails: Init and the factory sounds, in the order they are listed.
+const FACTORY_NAMES: [&str; 7] = [
+    "Init",
+    "Slow sine sweep",
+    "Tremolo 1/8",
+    "Pump saw down 1/4",
+    "Random hold 1/16",
+    "Fade-in swell",
+    "Square gate 1/8",
+];
+
+/// Division indices of `DIVISION_LABELS` the presets use.
+const DIV_2_BARS: usize = 3;
+const DIV_EIGHTH: usize = 12;
+const DIV_QUARTER: usize = 9;
+const DIV_SIXTEENTH: usize = 15;
+
+/// Factory preset `index` (of [`FACTORY_NAMES`]).
+fn factory_preset(index: usize) -> LfoGenerator {
+    let base = LfoGenerator::default();
+    match index {
+        1 => LfoGenerator {
+            rate: LfoRate::Synced(Division(DIV_2_BARS)),
+            depth: 80.0,
+            ..base
+        },
+        2 => LfoGenerator {
+            rate: LfoRate::Synced(Division(DIV_EIGHTH)),
+            centre: 60.0,
+            depth: 60.0,
+            ..base
+        },
+        3 => LfoGenerator {
+            shape: LfoShape::SawDown,
+            rate: LfoRate::Synced(Division(DIV_QUARTER)),
+            polarity: Polarity::UnipolarDown,
+            centre: 100.0,
+            depth: 70.0,
+            ..base
+        },
+        4 => LfoGenerator {
+            shape: LfoShape::RandomHold,
+            rate: LfoRate::Synced(Division(DIV_SIXTEENTH)),
+            depth: 80.0,
+            ..base
+        },
+        5 => LfoGenerator {
+            depth: 90.0,
+            fade_in_beats: 8.0,
+            fade_in_tension: 0.3,
+            ..base
+        },
+        6 => LfoGenerator {
+            shape: LfoShape::Square,
+            rate: LfoRate::Synced(Division(DIV_EIGHTH)),
+            polarity: Polarity::UnipolarUp,
+            centre: 0.0,
+            depth: 100.0,
+            ..base
+        },
+        _ => base,
+    }
+}
+
+/// How long a stretch the thumbnails show, in beats: four bars of 4/4.
+const THUMB_BEATS: f32 = 16.0;
+const THUMB_SIZE: egui::Vec2 = egui::vec2(62.0, 30.0);
+
+/// Each preset's curve over [`THUMB_BEATS`] at 120 bpm, drawn small. Rendered once.
+fn thumbnail_points(index: usize) -> &'static [AutomationPoint] {
+    static ALL: std::sync::OnceLock<Vec<Vec<AutomationPoint>>> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        (0..FACTORY_NAMES.len())
+            .map(|i| crate::automation::lfo::render(&factory_preset(i), 120.0, 4.0, THUMB_BEATS))
+            .collect()
+    });
+    &all[index]
+}
+
+/// A row of small drawn curves, Init first: a click loads that sound as one edit. The one
+/// matching the clip's settings exactly is outlined.
+fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
+    ui.horizontal(|ui| {
+        for (i, name) in FACTORY_NAMES.iter().enumerate() {
+            let preset = factory_preset(i);
+            let current = ed.working == preset;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let (rect, response) = ui.allocate_exact_size(THUMB_SIZE, egui::Sense::click());
+                #[cfg(test)]
+                test_geometry::note(ui.ctx(), format!("preset:{name}"), rect);
+                let hovered = response.hovered();
+                let painter = ui.painter();
+                painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
+                if current || hovered {
+                    painter.rect_stroke(
+                        rect,
+                        3.0,
+                        egui::Stroke::new(
+                            1.5_f32,
+                            if current {
+                                accent
+                            } else {
+                                accent.gamma_multiply(0.5)
+                            },
+                        ),
+                    );
+                }
+                let plot = rect.shrink2(egui::vec2(3.0, 4.0));
+                let line: Vec<egui::Pos2> = thumbnail_points(i)
+                    .iter()
+                    .map(|p| {
+                        egui::pos2(
+                            plot.left() + p.time_beats / THUMB_BEATS * plot.width(),
+                            plot.bottom() - p.value / 100.0 * plot.height(),
+                        )
+                    })
+                    .collect();
+                painter.add(egui::Shape::line(line, egui::Stroke::new(1.25_f32, accent)));
+                let caption_width = THUMB_SIZE.x;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(caption_width, 12.0),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(*name).small().weak())
+                                .truncate()
+                                .selectable(false),
+                        );
+                    },
+                );
+                if response.on_hover_text(*name).clicked() {
+                    ed.change(GestureEdge::Instant, |l| *l = preset);
+                }
+            });
+        }
+    });
+}
+
+// -------------------------------------------------------------------------- the Rate pane
+
+/// The Rate pane's knob: the synced division or the free Hz, through `widgets::rate_control`.
+fn rate_spec(ui: &egui::Ui) -> RateSpec {
+    // The readout under the knob is the widest of the division names and "20.00 Hz".
+    let widest = DIVISION_LABELS
+        .iter()
+        .copied()
+        .chain(["20.00 Hz"])
+        .map(|t| text_width(ui, t, egui::TextStyle::Small))
+        .fold(0.0, f32::max);
+    RateSpec {
+        labels: &DIVISION_LABELS,
+        division_default: Division::BAR.0,
+        free_min: *HZ_RANGE.start(),
+        free_max: *HZ_RANGE.end(),
+        free_default: 1.0,
+        free_format: KnobFormat::Frequency,
+        free_readout: |hz| format!("{hz:.2} Hz"),
+        size: KnobSize::L,
+        column_width: (widest + 8.0).max(KnobSize::L.px() + 8.0),
+    }
+}
+
+fn rate_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
+    titled_pane(ui, "Rate", 0.0, None, |ui| {
+        let spec = rate_spec(ui);
+        let id = ed.id("rate");
+        let stash_id = id.with("other_mode");
+        // The value of the mode not in use, kept so toggling back finds it again.
+        let (synced, current) = match ed.working.rate {
+            LfoRate::Synced(d) => (true, d.0 as f32),
+            LfoRate::Hz(hz) => (false, hz),
+        };
+        let mut stash: (usize, f32) = ui
+            .memory(|m| m.data.get_temp(stash_id))
+            .unwrap_or((Division::BAR.0, 1.0));
+        if synced {
+            stash.0 = current as usize;
+        } else {
+            stash.1 = current;
+        }
+        ui.memory_mut(|m| m.data.insert_temp(stash_id, stash));
+        let width = pill_width_for(ui, &["Sync", "Free"]);
+        ui.horizontal(|ui| {
+            for (label, to_synced, hover) in [
+                ("Sync", true, "A cycle is a note length of the song's tempo"),
+                (
+                    "Free",
+                    false,
+                    "A cycle is a number of Hz, at the song's tempo",
+                ),
+            ] {
+                if button_pill(ui, label, synced == to_synced, width)
+                    .on_hover_text(hover)
+                    .clicked()
+                    && synced != to_synced
+                {
+                    let rate = if to_synced {
+                        LfoRate::Synced(Division(stash.0))
+                    } else {
+                        LfoRate::Hz(stash.1)
+                    };
+                    ed.change(GestureEdge::Instant, |l| l.rate = rate);
+                }
+            }
+        });
+        let state = RateState {
+            synced,
+            division: if synced { current as usize } else { stash.0 },
+            free: if synced { stash.1 } else { current },
+        };
+        ui.horizontal(|ui| {
+            let out = rate_control(ui, id, "Rate", state, &spec);
+            #[cfg(test)]
+            test_geometry::note(ui.ctx(), "Rate".to_string(), out.response.rect);
+            let changed = out.state != state;
+            let edge = track_gesture(ui, id, out.response.dragged(), changed);
+            if changed {
+                let rate = if out.state.synced {
+                    LfoRate::Synced(Division(out.state.division))
+                } else {
+                    LfoRate::Hz(out.state.free)
+                };
+                ed.change(edge, |l| l.rate = rate);
+            }
+            let shape = ed.working.shape;
+            widget_state_scope(ui, WidgetState::active_if(!shape.is_random()), |ui| {
+                if let Some((value, edge)) = float_knob(
+                    ui,
+                    ed.id("phase"),
+                    "Phase",
+                    ed.working.phase_deg,
+                    (0.0, 360.0),
+                    0.0,
+                    KnobFormat::Raw {
+                        decimals: 0,
+                        suffix: "\u{b0}",
+                    },
+                    KnobSize::L,
+                    accent,
+                ) {
+                    ed.change(edge, |l| l.phase_deg = value);
+                }
+            });
+        });
+    });
+}
+
+// -------------------------------------------------------------------------- the Fade pane
+
+/// The longest fade the knob offers, in bars.
+const MAX_FADE_BARS: f32 = 16.0;
+
+/// The beats a fade-knob position of `raw_bars` means: whole bars while `snap`, at most
+/// [`MAX_FADE_BARS`].
+fn fade_beats_for(raw_bars: f32, snap: bool, bar_beats: f32) -> f32 {
+    let bars = if snap { raw_bars.round() } else { raw_bars };
+    bars.clamp(0.0, MAX_FADE_BARS) * bar_beats
+}
+
+/// The fade-length knob: bars on the dial, bar-snapped unless the control scheme's precision
+/// modifier frees it, `beats` in and out. The unrounded knob position stays in egui memory
+/// (lesson 4), so a snapped drag glides.
+fn fade_length_knob(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    label: &str,
+    beats: f32,
+    bar_beats: f32,
+    accent: egui::Color32,
+) -> Option<(f32, GestureEdge)> {
+    let snap = {
+        let mods = ui.input(|i| i.modifiers);
+        crate::controls::current().snap(true, &mods)
+    };
+    let model = |raw: f32| fade_beats_for(raw, snap, bar_beats);
+    knob_column(ui, label, column_width(ui, label, KnobSize::M), |ui| {
+        let raw_id = id.with("raw");
+        let mut raw = ui
+            .memory(|m| m.data.get_temp::<f32>(raw_id))
+            .filter(|r| (model(*r) - beats).abs() < 1e-3)
+            .unwrap_or(beats / bar_beats);
+        let response = knob_ui(
+            ui,
+            id,
+            &mut raw,
+            0.0,
+            MAX_FADE_BARS,
+            KnobSize::M,
+            0.0,
+            KnobFormat::Raw {
+                decimals: if snap { 0 } else { 1 },
+                suffix: " bars",
+            },
+            Some(egui::Color32::BLACK),
+            Some(accent),
+        );
+        ui.memory_mut(|m| m.data.insert_temp(raw_id, raw));
+        #[cfg(test)]
+        test_geometry::note(ui.ctx(), label.to_string(), response.rect);
+        let new = model(raw);
+        let changed = (new - beats).abs() > 1e-4;
+        let edge = track_gesture(ui, id, response.dragged(), changed);
+        changed.then_some((new, edge))
+    })
+}
+
+fn fade_pane(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, ctx: &PanelCtx) {
+    titled_pane(ui, "Fade", 0.0, None, |ui| {
+        let tension = KnobFormat::Percent {
+            hundred_percent_at: 1.0,
+        };
+        ui.horizontal(|ui| {
+            if let Some((value, edge)) = fade_length_knob(
+                ui,
+                ed.id("fade_in"),
+                "Depth in",
+                ed.working.fade_in_beats,
+                ctx.bar_beats,
+                accent,
+            ) {
+                ed.change(edge, |l| l.fade_in_beats = value);
+            }
+            if let Some((value, edge)) = float_knob(
+                ui,
+                ed.id("fade_in_tension"),
+                "In curve",
+                ed.working.fade_in_tension,
+                (-1.0, 1.0),
+                0.0,
+                tension,
+                KnobSize::M,
+                accent,
+            ) {
+                ed.change(edge, |l| l.fade_in_tension = value);
+            }
+        });
+        ui.horizontal(|ui| {
+            if let Some((value, edge)) = fade_length_knob(
+                ui,
+                ed.id("fade_out"),
+                "Depth out",
+                ed.working.fade_out_beats,
+                ctx.bar_beats,
+                accent,
+            ) {
+                ed.change(edge, |l| l.fade_out_beats = value);
+            }
+            if let Some((value, edge)) = float_knob(
+                ui,
+                ed.id("fade_out_tension"),
+                "Out curve",
+                ed.working.fade_out_tension,
+                (-1.0, 1.0),
+                0.0,
+                tension,
+                KnobSize::M,
+                accent,
+            ) {
+                ed.change(edge, |l| l.fade_out_tension = value);
+            }
+        });
+    });
 }
 
 // ------------------------------------------------------------------------ the custom curve
@@ -521,7 +916,7 @@ pub(crate) fn measured_window_size_in(ctx: egui::Context) -> egui::Vec2 {
         if let Some(lfo) = clip.generator.as_mut() {
             lfo.shape = LfoShape::Custom;
         }
-        draw_panel(ui, &clip).size
+        draw_panel(ui, &clip, &PanelCtx::default()).size
     });
     content
         + egui::Vec2::splat(
