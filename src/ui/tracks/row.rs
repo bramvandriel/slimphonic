@@ -1474,6 +1474,13 @@ fn lane_clicks(
                     pos,
                     rect,
                 });
+            } else if lane_kind == ClipKind::Automation {
+                // Empty space on an Automation lane: the menu that starts a new LFO-macher.
+                row.actions.lane_menu = Some(crate::ui::tracks::LaneMenu {
+                    track_idx: i,
+                    beat: row.view.x_to_beat(lane_rect, pos.x).max(0.0),
+                    pos,
+                });
             }
         }
     }

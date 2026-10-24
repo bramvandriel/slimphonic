@@ -34,7 +34,7 @@ use crate::{
     HEADER_GUTTER_WIDTH, INPUT_KNOB_COL_WIDTH, INPUT_KNOB_GAP, INPUT_KNOB_SIZE, KNOB_SIZE,
     MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS, RULER_HEIGHT,
 };
-pub(crate) use actions::ClipMenu;
+pub(crate) use actions::{ClipMenu, LaneMenu};
 use actions::{EraserHit, TracksPaneActions};
 use row::RowCtx;
 
@@ -94,6 +94,15 @@ pub(crate) fn lane_click(
     list_click(ui, egui::Id::new((lane, target)), response)
 }
 
+#[cfg(test)]
+pub(crate) fn track_accepts_clip_for_test(
+    track_kind: crate::TrackKind,
+    accepts_midi: bool,
+    payload: &DragPayload,
+) -> Option<bool> {
+    track_accepts_clip(track_kind, accepts_midi, payload)
+}
+
 /// Whether a track of `track_kind` accepts a lane-drop of clip `payload`:
 /// Sample clips on Sample or Recording tracks, MIDI clips where
 /// `accepts_midi` (`track_hierarchy::accepts_midi_clips`), Automation clips
@@ -119,7 +128,8 @@ fn track_accepts_clip(
             kind: ClipKind::Automation,
             ..
         }
-        | DragPayload::AutomationFromLibrary(_) => track_kind == crate::TrackKind::Automation,
+        | DragPayload::AutomationFromLibrary(_)
+        | DragPayload::NewLfoMacher => track_kind == crate::TrackKind::Automation,
         _ => return None,
     })
 }
@@ -451,7 +461,9 @@ pub(crate) fn below_tracks_drop(
         DragPayload::MidiFromLibrary(_) | DragPayload::NewGenerator(_) if lanes => {
             Some(NewTrackDrop::EmptyInstrumentWithClip)
         }
-        DragPayload::AutomationFromLibrary(_) if lanes => Some(NewTrackDrop::AutomationWithClip),
+        DragPayload::AutomationFromLibrary(_) | DragPayload::NewLfoMacher if lanes => {
+            Some(NewTrackDrop::AutomationWithClip)
+        }
         DragPayload::Instance { kind, .. } if lanes => Some(match kind {
             ClipKind::Midi => NewTrackDrop::EmptyInstrumentWithClip,
             ClipKind::Sample => NewTrackDrop::SamplesTrackWithClip,
@@ -1667,10 +1679,15 @@ pub(crate) fn draw_automation_instances(
             }
         }
         if clip_rect.width() > 24.0 && clip_rect.height() > 9.0 {
+            let label = if clip.is_generated() {
+                format!("{} {}", crate::ui::icons::GENERATED, clip.name)
+            } else {
+                clip.name.clone()
+            };
             painter.text(
                 clip_rect.left_top() + egui::vec2(3.0, 1.0),
                 egui::Align2::LEFT_TOP,
-                &clip.name,
+                &label,
                 egui::FontId::proportional(9.0),
                 theme::palette().clip_text,
             );
@@ -2749,6 +2766,10 @@ impl SlimphonicApp {
                     .iter()
                     .find(|c| c.id == *clip_id)
                     .map(|c| c.length_beats),
+                Some(DragPayload::NewLfoMacher) => Some(
+                    crate::automation::lfo::LfoGenerator::default()
+                        .natural_length_beats(beats_per_bar_val),
+                ),
                 _ => None,
             };
             // Where inside the instance it was grabbed, so the preview keeps
@@ -5284,6 +5305,103 @@ mod central_panel_smoke_tests {
             "Remove took the placement"
         );
         assert!(app.clip_menu.is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Shift+right-click on an Automation lane's empty space opens the lane menu
+    /// (with the default scheme, plain right-click erases); its "New LFO-macher"
+    /// places a default LFO-macher there as one undo step, Escape closes it.
+    #[test]
+    fn the_automation_lanes_menu_starts_a_new_lfo_macher() {
+        let (mut app, path) = populated_app();
+        let ctx = crate::fonts::context();
+        frame(&mut app, &ctx, Vec::new());
+        let clip = *placement_centres(&mut app, &ctx)
+            .last()
+            .expect("the automation clip");
+        let empty = clip + egui::vec2(350.0, 0.0);
+        let automation = app
+            .tracks
+            .iter()
+            .position(|t| t.kind == crate::TrackKind::Automation)
+            .unwrap();
+        let secondary = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        let shift_frame = |app: &mut SlimphonicApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                events,
+                modifiers: egui::Modifiers::SHIFT,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.update_eraser(ctx);
+                app.draw_central_panel(ctx);
+            });
+        };
+        let open = |app: &mut SlimphonicApp| {
+            shift_frame(
+                app,
+                vec![egui::Event::PointerMoved(empty), secondary(empty, true)],
+            );
+            shift_frame(app, vec![secondary(empty, false)]);
+            shift_frame(app, Vec::new());
+        };
+        open(&mut app);
+        assert!(app.lane_menu.is_some(), "the menu opened");
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.lane_menu.is_none(), "Escape closed it");
+        frame(&mut app, &ctx, Vec::new());
+
+        open(&mut app);
+        let rect = ctx
+            .memory(|m| m.area_rect(egui::Id::new("automation_lane_menu")))
+            .expect("the menu was drawn");
+        let entry = rect.center();
+        let depth = app.app_undo_stack.len();
+        let plain = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(entry), plain(entry, true)],
+        );
+        frame(&mut app, &ctx, vec![plain(entry, false)]);
+        frame(&mut app, &ctx, Vec::new());
+        assert!(app.lane_menu.is_none());
+        let instances = &app.tracks[automation].automation_instances;
+        assert_eq!(instances.len(), 2);
+        let made = app
+            .automation_library
+            .iter()
+            .find(|c| c.id == instances[1].clip_id)
+            .unwrap();
+        assert!(
+            made.is_generated() && !made.show_editor,
+            "closed, a double-click opens it"
+        );
+        assert_eq!(app.app_undo_stack.len(), depth + 1, "one undo step");
         let _ = std::fs::remove_file(path);
     }
 
@@ -8715,6 +8833,33 @@ mod central_panel_smoke_tests {
             assert_eq!(open_piano_rolls(&app), vec![clip], "row {row}");
             assert_eq!(app.tracks[row].midi_instances.len(), 1, "no second clip");
         }
+    }
+
+    /// A double-click on a placed LFO-macher opens its editor (no point is added
+    /// to the stub curve); on empty space of the same lane it still starts a
+    /// drawn points clip.
+    #[test]
+    fn a_double_click_on_a_placed_lfo_macher_opens_its_editor() {
+        let mut app = SlimphonicApp::new(crate::fonts::context(), None, None);
+        let lane = app.add_automation_track();
+        let clip = app.create_generated_automation_clip(Default::default());
+        app.create_automation_instance(lane, clip, 0.0);
+        let ctx = crate::fonts::context();
+        frame(&mut app, &ctx, Vec::new());
+        let on_clip = placement_centres(&mut app, &ctx)[0];
+        let stub = app.automation_library[0].points.clone();
+        double_click(&mut app, &ctx, on_clip);
+        assert!(app.automation_library[0].show_editor, "the editor opened");
+        assert_eq!(app.automation_library[0].points, stub, "no point was added");
+        assert_eq!(app.automation_library.len(), 1);
+        let empty = on_clip + egui::vec2(500.0, 0.0);
+        double_click(&mut app, &ctx, empty);
+        assert_eq!(
+            app.automation_library.len(),
+            2,
+            "empty space made a drawn clip"
+        );
+        assert!(!app.automation_library[1].is_generated());
     }
 
     #[test]

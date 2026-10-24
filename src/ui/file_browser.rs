@@ -186,7 +186,8 @@ impl SlimphonicApp {
 
     /// A `Generators` template: no colour dot (its slot is kept so the
     /// names line up), no rename, clone or delete; dragging a Schrittmacher
-    /// onto an Instrument lane makes a new generator clip there.
+    /// onto an Instrument lane makes a new generator clip there, an LFO-macher
+    /// onto an Automation lane.
     fn draw_generator_template_row(&mut self, ui: &mut egui::Ui, kind: GeneratorTemplate) {
         ui.horizontal(|ui| {
             let (slot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -201,9 +202,10 @@ impl SlimphonicApp {
                 )
             });
             if response.drag_started() {
-                if let GeneratorTemplate::Midi(midi_kind) = kind {
-                    self.dragging = Some(DragPayload::NewGenerator(midi_kind));
-                }
+                self.dragging = Some(match kind {
+                    GeneratorTemplate::Midi(midi_kind) => DragPayload::NewGenerator(midi_kind),
+                    GeneratorTemplate::Lfo => DragPayload::NewLfoMacher,
+                });
             }
             if response.clicked() {
                 self.browser_selection.generator_template = Some(kind);
@@ -3042,7 +3044,12 @@ impl SlimphonicApp {
                     .find(|c| c.id == clip_id)
                     .map(ClipColor::color)
                     .unwrap_or_else(|| name_color::color_for_name(&name));
-                ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+                // A generated clip's dot is the ▦ glyph, as a generated MIDI clip's.
+                if self.automation_clip_is_generated(clip_id) {
+                    generated_glyph_in_slot(ui, dot_rect, dot_color);
+                } else {
+                    ui.painter().rect_filled(dot_rect, 2.0, dot_color);
+                }
 
                 let is_selected = self.browser_selection.automation_clip == Some(clip_id);
                 let response = selectable_row(ui, is_selected, self.browser_active, |ui| {
@@ -3848,6 +3855,55 @@ mod clip_context_menu_tests {
             app.dragging,
             Some(DragPayload::NewGenerator(GeneratorKind::Schrittmacher))
         ));
+    }
+
+    #[test]
+    fn dragging_the_lfo_template_starts_a_new_lfo_macher_drag() {
+        let mut app = app_with_a_generator_clip();
+        let ctx = crate::fonts::context();
+        let drawn = frame(&mut app, &ctx, Vec::new());
+        let start = drawn
+            .iter()
+            .find(|(t, _)| t == LFO_TEMPLATE)
+            .unwrap()
+            .1
+            .center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(start), press(true)],
+        );
+        for step in 1..=4 {
+            let pos = start + egui::vec2(20.0 * step as f32, 0.0);
+            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(pos)]);
+        }
+        assert!(matches!(app.dragging, Some(DragPayload::NewLfoMacher)));
+    }
+
+    #[test]
+    fn a_generated_automation_clip_lists_under_automation_with_the_glyph() {
+        let mut app = app_with_a_generator_clip();
+        let id = app.create_generated_automation_clip(Default::default());
+        let name = app
+            .automation_library
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .name
+            .clone();
+        let ctx = crate::fonts::context();
+        let drawn = frame(&mut app, &ctx, Vec::new());
+        let y_of = |label: &str| drawn.iter().find(|(t, _)| t == label).unwrap().1.top();
+        assert!(y_of("Automation") < y_of(&name), "listed under Automation");
+        // The drop and double-click texts are the plain automation row's.
+        let shown = right_click_row(&mut app, &name);
+        assert!(shown.iter().any(|t| t == "Delete"), "{shown:?}");
     }
 
     #[test]

@@ -13,9 +13,6 @@
 //! Cycles are counted from the clip's own start, so the phase never drifts
 //! from the tempo: a tempo change re-renders.
 
-// The editor and the library clip (next units) read the rest.
-#![allow(dead_code)]
-
 use super::{AutomationPoint, HOLD_BEATS};
 
 /// Most points one render returns; a faster or longer LFO is thinned to it.

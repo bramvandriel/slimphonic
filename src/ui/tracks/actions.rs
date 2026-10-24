@@ -41,6 +41,15 @@ pub(crate) struct ClipMenu {
     pub rect: egui::Rect,
 }
 
+/// The menu of a right-click on an Automation lane's empty space (where
+/// right-click means the menu): which lane and the beat under the pointer.
+#[derive(Clone, Debug)]
+pub(crate) struct LaneMenu {
+    pub track_idx: usize,
+    pub beat: f32,
+    pub pos: egui::Pos2,
+}
+
 #[derive(Default)]
 pub(super) struct TracksPaneActions {
     /// A right-button press in eraser mode landed on a lane: the clip selection ends.
@@ -49,6 +58,8 @@ pub(super) struct TracksPaneActions {
     pub eraser_hits: Vec<EraserHit>,
     /// A right-click on a placement opened its menu.
     pub clip_menu: Option<ClipMenu>,
+    /// A right-click on an Automation lane's empty space opened its menu.
+    pub lane_menu: Option<LaneMenu>,
     /// The ruler's click, loop range gesture or range removal.
     pub ruler: crate::ui::timeline::RulerOutput,
     /// A drop released over a row: `(track_idx, lane rect)`.
@@ -191,6 +202,7 @@ impl SlimphonicApp {
             clear_clip_selection,
             eraser_hits,
             clip_menu,
+            lane_menu,
             ruler,
             drop_target,
             refused_midi_file_drop,
@@ -455,7 +467,11 @@ impl SlimphonicApp {
         if clip_menu.is_some() {
             self.clip_menu = clip_menu;
         }
+        if lane_menu.is_some() {
+            self.lane_menu = lane_menu;
+        }
         self.draw_clip_menu(ctx);
+        self.draw_lane_menu(ctx, effective_snap);
         if let Some((track_idx, pick)) = set_track_color {
             let color = pick.as_override();
             let targets: Vec<usize> = self
@@ -543,6 +559,21 @@ impl SlimphonicApp {
     }
 }
 
+/// Whether a press outside `menu_rect` or Escape closes a menu drawn there.
+fn menu_dismissed(ctx: &egui::Context, menu_rect: egui::Rect) -> bool {
+    let (pressed_outside, escape) = ctx.input(|i| {
+        let outside = i
+            .pointer
+            .interact_pos()
+            .is_some_and(|p| !menu_rect.contains(p));
+        (
+            i.pointer.any_pressed() && outside,
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    pressed_outside || escape
+}
+
 /// What the placed clip's menu was asked.
 enum ClipMenuPick {
     Open,
@@ -586,18 +617,7 @@ impl SlimphonicApp {
                     }
                 });
             });
-        let menu_rect = area.response.rect;
-        let (pressed_outside, escape) = ctx.input(|i| {
-            let outside = i
-                .pointer
-                .interact_pos()
-                .is_some_and(|p| !menu_rect.contains(p));
-            (
-                i.pointer.any_pressed() && outside,
-                i.key_pressed(egui::Key::Escape),
-            )
-        });
-        if pick.is_some() || pressed_outside || escape {
+        if pick.is_some() || menu_dismissed(ctx, area.response.rect) {
             self.clip_menu = None;
         }
         match pick {
@@ -623,6 +643,37 @@ impl SlimphonicApp {
                 self.prune_clip_selection();
             }
             None => {}
+        }
+    }
+
+    /// The Automation lane's menu while `lane_menu` is set: "New LFO-macher"
+    /// places a default one where the lane was clicked (snapped like a drop).
+    fn draw_lane_menu(&mut self, ctx: &egui::Context, effective_snap: bool) {
+        let Some(menu) = self.lane_menu.clone() else {
+            return;
+        };
+        if self.tracks.get(menu.track_idx).map(|t| t.kind) != Some(crate::TrackKind::Automation) {
+            self.lane_menu = None;
+            return;
+        }
+        let mut picked = false;
+        let area = egui::Area::new(egui::Id::new("automation_lane_menu"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(menu.pos)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    crate::ui::widgets::apply_menu_style(ui.style_mut());
+                    ui.set_min_width(110.0);
+                    picked = ui.button("New LFO-macher").clicked();
+                });
+            });
+        if picked || menu_dismissed(ctx, area.response.rect) {
+            self.lane_menu = None;
+        }
+        if picked {
+            let snapped =
+                crate::clip_placement::snapped_place(menu.beat, self.snap_grid(), effective_snap);
+            self.add_lfo_macher_at(menu.track_idx, snapped);
         }
     }
 
@@ -779,6 +830,12 @@ impl SlimphonicApp {
                 });
                 self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Midi(midi_id)));
             }
+            // The editor stays closed here too.
+            DragPayload::NewLfoMacher => {
+                let snapped =
+                    crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
+                self.add_lfo_macher_at(idx, snapped);
+            }
             DragPayload::AutomationFromLibrary(clip_id) => {
                 let snapped =
                     crate::clip_placement::snapped_place(beat, self.snap_grid(), effective_snap);
@@ -898,6 +955,7 @@ impl SlimphonicApp {
                 (
                     NewTrackDrop::AutomationWithClip,
                     DragPayload::AutomationFromLibrary(_)
+                    | DragPayload::NewLfoMacher
                     | DragPayload::Instance {
                         kind: ClipKind::Automation,
                         ..
@@ -1186,6 +1244,76 @@ pub(super) mod drop_below_tracks_tests {
         assert_eq!(track.automation_instances[0].clip_id, clip_id);
         assert_eq!(track.automation_instances[0].start_beat, 2.25);
         undo_removes_it(&mut app, idx);
+    }
+
+    #[test]
+    fn the_lfo_macher_template_on_the_empty_lanes_makes_an_automation_track_with_one_placed() {
+        let mut app = app();
+        let idx = drop_as_one_step(
+            &mut app,
+            NewTrackDrop::AutomationWithClip,
+            DragPayload::NewLfoMacher,
+            2.4,
+            true,
+        );
+        let track = &app.tracks[idx];
+        assert_eq!(track.kind, TrackKind::Automation);
+        assert_eq!(track.automation_instances.len(), 1);
+        assert_eq!(track.automation_instances[0].start_beat, 2.25);
+        let clip = &app.automation_library[0];
+        assert!(clip.is_generated() && !clip.show_editor);
+        undo_removes_it(&mut app, idx);
+    }
+
+    #[test]
+    fn a_dropped_lfo_macher_template_places_a_generated_clip_as_one_closed_undo_step() {
+        let mut app = app();
+        let idx = app.add_automation_track();
+        let undo_depth = app.app_undo_stack.len();
+        app.drop_on_track(idx, DragPayload::NewLfoMacher, 6.1, true);
+        assert_eq!(app.app_undo_stack.len(), undo_depth + 1, "one undo step");
+        assert_eq!(app.automation_library.len(), 1);
+        let clip = &app.automation_library[0];
+        assert_eq!(clip.name, "LFO-macher 1");
+        assert_eq!(clip.generator, Some(Default::default()));
+        assert!(!clip.show_editor, "a drop places, it does not open");
+        assert_eq!(app.tracks[idx].automation_instances[0].start_beat, 6.0);
+        assert_eq!(
+            app.loaded_clip.as_ref().map(|l| l.clip),
+            Some(ClipRef::Automation(clip.id))
+        );
+        app.undo();
+        assert!(app.automation_library.is_empty());
+        assert!(app.tracks[idx].automation_instances.is_empty());
+    }
+
+    #[test]
+    fn the_lfo_macher_template_is_refused_on_any_other_kind_of_track() {
+        let mut app = app();
+        let idx = app.add_empty_instrument_track();
+        app.drop_on_track(idx, DragPayload::NewLfoMacher, 0.0, true);
+        assert!(app.automation_library.is_empty());
+        assert!(app
+            .status_message
+            .as_deref()
+            .unwrap()
+            .contains("Automation track"));
+        // And a track that is not an Automation track never lights up for it.
+        for kind in [TrackKind::Instrument, TrackKind::Sample, TrackKind::Bus] {
+            assert_eq!(
+                super::super::track_accepts_clip_for_test(kind, true, &DragPayload::NewLfoMacher),
+                Some(false),
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            super::super::track_accepts_clip_for_test(
+                TrackKind::Automation,
+                false,
+                &DragPayload::NewLfoMacher
+            ),
+            Some(true)
+        );
     }
 
     #[test]

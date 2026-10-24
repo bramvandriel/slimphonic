@@ -206,7 +206,6 @@ impl AutomationLibraryClip {
 
     /// A generated clip of `lfo`: its natural length is the longer of the
     /// fades' minimum and four bars, and its points a flat stub.
-    #[allow(dead_code)] // the LFO template drop makes these
     pub fn new_generated(
         id: u64,
         name: impl Into<String>,

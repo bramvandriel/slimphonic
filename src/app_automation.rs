@@ -55,7 +55,6 @@ impl SlimphonicApp {
     /// A new library clip computed by `lfo`, named "LFO-macher 1", "LFO-macher 2",
     /// ... and not opened. Does not checkpoint: the caller wraps it with the
     /// placement in one undo step.
-    #[allow(dead_code)] // the LFO template drop calls it
     pub(crate) fn create_generated_automation_clip(
         &mut self,
         lfo: automation::lfo::LfoGenerator,
@@ -72,6 +71,27 @@ impl SlimphonicApp {
                 id, name, lfo, bar_beats,
             ));
         id
+    }
+
+    /// A new LFO-macher with the default settings, placed on Automation track
+    /// `track_idx` at `start_beat`, its editor closed (a double-click opens it),
+    /// as one undo step. The Browser template's drop and the lane menu's "New
+    /// LFO-macher" both come here; any other kind of track refuses with a line
+    /// in the Status bar. Returns the clip's id.
+    pub(crate) fn add_lfo_macher_at(&mut self, track_idx: usize, start_beat: f32) -> Option<u64> {
+        if self.tracks.get(track_idx).map(|t| t.kind) != Some(TrackKind::Automation) {
+            self.status_message = Some("An LFO-macher goes on an Automation track.".to_string());
+            return None;
+        }
+        let clip_id = self.as_one_undo_step(|app| {
+            let id = app.create_generated_automation_clip(automation::lfo::LfoGenerator::default());
+            app.create_automation_instance(track_idx, id, start_beat);
+            id
+        });
+        self.loaded_clip = Some(crate::app_clips::LoadedClip::new(ClipRef::Automation(
+            clip_id,
+        )));
+        Some(clip_id)
     }
 
     /// Places `clip_id` on `track_idx`'s automation lane at `start_beat`
@@ -573,6 +593,7 @@ impl SlimphonicApp {
                 })
                 .map(|inst| inst.clip_id),
             DragPayload::AutomationFromLibrary(id) => Some(*id),
+            DragPayload::NewLfoMacher => return "LFO-macher".to_string(),
             _ => None,
         };
         clip_id

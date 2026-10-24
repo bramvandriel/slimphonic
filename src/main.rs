@@ -419,6 +419,9 @@ enum DragPayload {
     NewGenerator(crate::midi_generator::GeneratorKind),
     /// A fresh automation clip from the Clips browser.
     AutomationFromLibrary(u64),
+    /// The Browser's LFO-macher template dragged out: dropping on an
+    /// Automation lane makes a fresh generated clip and places it.
+    NewLfoMacher,
     Plugin(AnyPluginInfo),
     /// A track dragged by its row background, name or an empty lane spot:
     /// the grabbed track, which moves with the rest of the selection as
@@ -1298,6 +1301,8 @@ struct SlimphonicApp {
     eraser_stroke: Option<(egui::Pos2, egui::Pos2)>,
     /// The placed clip's right-click menu while open (`ui/tracks/actions.rs`).
     clip_menu: Option<ui::tracks::ClipMenu>,
+    /// The menu of a right-click on an Automation lane's empty space.
+    lane_menu: Option<ui::tracks::LaneMenu>,
     /// When the status bar last reported a plugin restart
     /// (`app_plugin_host::RESTART_NOTICE_INTERVAL`).
     last_restart_notice: Option<std::time::Instant>,
@@ -1598,6 +1603,7 @@ impl SlimphonicApp {
             eraser_sweep: None,
             eraser_stroke: None,
             clip_menu: None,
+            lane_menu: None,
             last_restart_notice: None,
             audio_last_heartbeat: 0,
             audio_last_heartbeat_seen_at: 0.0,
@@ -2096,7 +2102,8 @@ impl eframe::App for SlimphonicApp {
                     kind: ClipKind::Automation,
                     ..
                 }
-                | DragPayload::AutomationFromLibrary(_) => {
+                | DragPayload::AutomationFromLibrary(_)
+                | DragPayload::NewLfoMacher => {
                     format!("🔗 {}", self.dragged_automation_name(payload))
                 }
                 DragPayload::Plugin(plugin) if plugin.is_instrument() => {
