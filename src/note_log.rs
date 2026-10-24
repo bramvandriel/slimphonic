@@ -1,0 +1,272 @@
+//! A track's notes as the audio thread sends them, kept for one block so
+//! other tracks' effects can receive them: `TapEvent`, the log's entry
+//! (the one shape every consumer converts from), and `RecordingSink`, the
+//! `Instrument` decorator that fills the log while the scheduler and the
+//! live-event drain talk to it as to the instrument. Nothing here assumes
+//! the reader is an effect slot: a later MIDI send track reads the same
+//! log.
+
+use crate::instrument::{Instrument, TransportInfo};
+use crate::midi_clip::NoteExpressionKind;
+
+/// Entries a track's log holds per block, allocated once. An event past it
+/// is dropped and counted (`DropoutCounters::midi_events_dropped`).
+pub const NOTE_OUT_CAPACITY: usize = 2048;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TapKind {
+    /// `key`, `a` the velocity 0..127.
+    NoteOn,
+    /// `key`, `a` the release velocity 0..127.
+    NoteOff,
+    /// For the note `key` / `note_id`; `a` the value in the kind's range.
+    Expression(NoteExpressionKind),
+    /// `key` is the controller number, `a` the value 0..127.
+    ControlChange,
+    /// `a` is the 14-bit value, 8192 = centre.
+    PitchBend,
+}
+
+/// One event of a block, `offset_frames` into it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TapEvent {
+    pub kind: TapKind,
+    pub key: u8,
+    pub channel: u8,
+    /// -1 for none.
+    pub note_id: i32,
+    pub a: f32,
+    pub b: f32,
+    pub offset_frames: u32,
+}
+
+impl TapEvent {
+    /// Hands the event to `instrument` as the scheduler would have.
+    #[cfg(test)]
+    pub fn replay(&self, instrument: &mut dyn Instrument) {
+        match self.kind {
+            TapKind::NoteOn => instrument.note_on_at(
+                self.key,
+                self.a as u8,
+                self.channel,
+                self.offset_frames,
+                false,
+            ),
+            TapKind::NoteOff => instrument.note_off_at(
+                self.key,
+                self.a as u8,
+                self.channel,
+                self.offset_frames,
+                false,
+            ),
+            TapKind::Expression(kind) => instrument.note_expression_at(
+                self.key,
+                self.channel,
+                self.note_id,
+                kind,
+                self.a,
+                self.offset_frames,
+            ),
+            TapKind::ControlChange => instrument.control_change_at(
+                self.key,
+                self.a as u8,
+                self.channel,
+                self.offset_frames,
+                false,
+            ),
+            TapKind::PitchBend => {
+                instrument.pitch_bend_at(self.a as u16, self.channel, self.offset_frames, false)
+            }
+        }
+    }
+}
+
+/// Puts `log` in time order, events at one frame keeping the order they
+/// were sent in (an off before the on that follows it). Insertion sort:
+/// the log is nearly sorted already and this allocates nothing, which a
+/// stable `sort_by_key` would.
+pub fn sort_by_offset(log: &mut [TapEvent]) {
+    for i in 1..log.len() {
+        let mut j = i;
+        while j > 0 && log[j - 1].offset_frames > log[j].offset_frames {
+            log.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+}
+
+/// Forwards every note call to the instrument (when there is one) and
+/// appends it to the log. With no instrument (an empty slot, or its lock
+/// missed this block) the song's notes still reach the log, so a receiver
+/// never diverges from the song.
+pub struct RecordingSink<'a> {
+    inner: Option<&'a mut dyn Instrument>,
+    log: &'a mut Vec<TapEvent>,
+    /// Events the full log refused this block.
+    pub dropped: u32,
+    no_instrument: (),
+}
+
+impl<'a> RecordingSink<'a> {
+    /// `log` must have been allocated with `NOTE_OUT_CAPACITY`, so a push
+    /// below it never allocates.
+    pub fn new(inner: Option<&'a mut dyn Instrument>, log: &'a mut Vec<TapEvent>) -> Self {
+        RecordingSink {
+            inner,
+            log,
+            dropped: 0,
+            no_instrument: (),
+        }
+    }
+
+    fn push(&mut self, event: TapEvent) {
+        if self.log.len() < NOTE_OUT_CAPACITY {
+            self.log.push(event);
+        } else {
+            self.dropped += 1;
+        }
+    }
+
+    fn event(kind: TapKind, key: u8, channel: u8, a: f32, offset_frames: u32) -> TapEvent {
+        TapEvent {
+            kind,
+            key,
+            channel,
+            note_id: -1,
+            a,
+            b: 0.0,
+            offset_frames,
+        }
+    }
+}
+
+impl Instrument for RecordingSink<'_> {
+    fn note_on(&mut self, note: u8, velocity: u8) {
+        if let Some(inner) = self.inner.as_deref_mut() {
+            inner.note_on(note, velocity);
+        }
+        self.push(Self::event(TapKind::NoteOn, note, 0, velocity as f32, 0));
+    }
+
+    fn note_off(&mut self, note: u8) {
+        if let Some(inner) = self.inner.as_deref_mut() {
+            inner.note_off(note);
+        }
+        self.push(Self::event(TapKind::NoteOff, note, 0, 0.0, 0));
+    }
+
+    fn note_on_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {
+        if let Some(inner) = self.inner.as_deref_mut() {
+            inner.note_on_at(note, velocity, channel, offset_frames, live);
+        }
+        self.push(Self::event(
+            TapKind::NoteOn,
+            note,
+            channel,
+            velocity as f32,
+            offset_frames,
+        ));
+    }
+
+    fn note_off_at(&mut self, note: u8, velocity: u8, channel: u8, offset_frames: u32, live: bool) {
+        if let Some(inner) = self.inner.as_deref_mut() {
+            inner.note_off_at(note, velocity, channel, offset_frames, live);
+        }
+        self.push(Self::event(
+            TapKind::NoteOff,
+            note,
+            channel,
+            velocity as f32,
+            offset_frames,
+        ));
+    }
+
+    fn note_expression_at(
+        &mut self,
+        note: u8,
+        channel: u8,
+        note_id: i32,
+        kind: NoteExpressionKind,
+        value: f32,
+        offset_frames: u32,
+    ) {
+        if let Some(inner) = self.inner.as_deref_mut() {
+            inner.note_expression_at(note, channel, note_id, kind, value, offset_frames);
+        }
+        let mut event = Self::event(
+            TapKind::Expression(kind),
+            note,
+            channel,
+            value,
+            offset_frames,
+        );
+        event.note_id = note_id;
+        self.push(event);
+    }
+
+    fn control_change(&mut self, cc: u8, value: u8) {
+        if let Some(inner) = self.inner.as_deref_mut() {
+            inner.control_change(cc, value);
+        }
+        self.push(Self::event(TapKind::ControlChange, cc, 0, value as f32, 0));
+    }
+
+    fn pitch_bend(&mut self, value_14bit: u16) {
+        if let Some(inner) = self.inner.as_deref_mut() {
+            inner.pitch_bend(value_14bit);
+        }
+        self.push(Self::event(TapKind::PitchBend, 0, 0, value_14bit as f32, 0));
+    }
+
+    fn control_change_at(
+        &mut self,
+        cc: u8,
+        value: u8,
+        channel: u8,
+        offset_frames: u32,
+        live: bool,
+    ) {
+        if let Some(inner) = self.inner.as_deref_mut() {
+            inner.control_change_at(cc, value, channel, offset_frames, live);
+        }
+        self.push(Self::event(
+            TapKind::ControlChange,
+            cc,
+            channel,
+            value as f32,
+            offset_frames,
+        ));
+    }
+
+    fn pitch_bend_at(&mut self, value_14bit: u16, channel: u8, offset_frames: u32, live: bool) {
+        if let Some(inner) = self.inner.as_deref_mut() {
+            inner.pitch_bend_at(value_14bit, channel, offset_frames, live);
+        }
+        self.push(Self::event(
+            TapKind::PitchBend,
+            0,
+            channel,
+            value_14bit as f32,
+            offset_frames,
+        ));
+    }
+
+    /// Not a renderer: the engine renders the real instrument itself.
+    fn render(&mut self, _: &mut [f32], _: usize, _: u32, _: f32, _: f32, _: &TransportInfo) {}
+
+    fn reset(&mut self) {
+        if let Some(inner) = self.inner.as_deref_mut() {
+            inner.reset();
+        }
+    }
+
+    /// The instrument's own type when there is one (the scheduler's
+    /// Sampler downcast must find it); otherwise a unit, which matches no
+    /// downcast (the sink itself borrows, so it cannot be `Any`).
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        if self.inner.is_some() {
+            return self.inner.as_deref_mut().unwrap().as_any_mut();
+        }
+        &mut self.no_instrument
+    }
+}

@@ -66,6 +66,7 @@ mod midi_links;
 mod midi_sync;
 mod midi_take;
 mod name_color;
+mod note_log;
 mod oversampling;
 mod param_mirror;
 mod param_undo;

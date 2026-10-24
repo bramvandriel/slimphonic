@@ -76,6 +76,12 @@ pub struct TrackHandle {
     /// sidechain feed track is conventionally pulled to zero on its fader.
     /// Audio thread only.
     pub(super) sidechain_tap: Mutex<Vec<f32>>,
+    /// This block's notes as the track sent them (`note_log::RecordingSink`),
+    /// in time order, for the effects that take this track as their MIDI
+    /// source: cleared at the start of the track's render, filled during
+    /// it, read by receivers later in the same callback (the tap's twin).
+    /// Allocated once at `NOTE_OUT_CAPACITY`. Audio thread only.
+    pub(super) note_out: Mutex<Vec<crate::note_log::TapEvent>>,
     /// How many effect slots take this track as their MIDI source, kept by
     /// the GUI (`SlimphonicApp::sync_midi_inputs`); the note log is written
     /// only while it is above zero.
@@ -267,6 +273,7 @@ impl TrackHandle {
             // them once.
             received_input: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
             sidechain_tap: Mutex::new(Vec::with_capacity(crate::effects::MAX_BLOCK_FRAMES * 2)),
+            note_out: Mutex::new(Vec::with_capacity(crate::note_log::NOTE_OUT_CAPACITY)),
             note_listeners: AtomicU32::new(0),
             level_l_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
             level_r_dbfs_bits: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
@@ -456,8 +463,27 @@ impl TrackHandle {
             .collect();
     }
 
+    /// Starts this block's log empty (a muted track sends nothing).
+    pub(super) fn clear_note_log(&self) {
+        if let Ok(mut log) = self.note_out.try_lock_ignore_poison() {
+            log.clear();
+        }
+    }
+
+    /// Copies this block's log into `scratch` (cleared first; no
+    /// allocation once `scratch` has `NOTE_OUT_CAPACITY`). `false` when the
+    /// log was busy: the receiver gets no notes this block.
+    #[cfg_attr(not(test), allow(dead_code))] // the receiving slot's read
+    pub(super) fn copy_note_log(&self, scratch: &mut Vec<crate::note_log::TapEvent>) -> bool {
+        let Ok(log) = self.note_out.try_lock_ignore_poison() else {
+            return false;
+        };
+        scratch.clear();
+        scratch.extend_from_slice(&log);
+        true
+    }
+
     /// How many effect slots take this track's notes (GUI-maintained).
-    #[cfg_attr(not(test), allow(dead_code))] // read by the note log
     pub fn note_listeners(&self) -> u32 {
         self.note_listeners.load(Ordering::Relaxed)
     }

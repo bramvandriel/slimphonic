@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::effects::EffectChain;
 use crate::instrument::Instrument;
+use crate::note_log::{self, RecordingSink};
 
 mod dropouts;
 mod metronome;
@@ -2613,6 +2614,9 @@ fn render_tracks(
             }
         }
         track.effects.apply_panic(panic_generation);
+        // A muted or instrument-less track sends no notes; receivers read
+        // the log after this point.
+        track.clear_note_log();
         if track.muted.load(Ordering::Relaxed) {
             // Not processed, but its plugins still take pending params.
             track.deliver_pending_params();
@@ -2630,58 +2634,99 @@ fn render_tracks(
 
         // Instruments render regardless of transport so live input can be
         // monitored while stopped. Pan and fader apply further down, once.
-        if let Ok(mut instrument) = track.instrument.try_lock_audio() {
-            if let Some(instrument) = instrument.as_mut() {
-                // Live input first (a held key, the test-note
-                // button, a clip preview), regardless of transport; none
-                // reaches a render.
-                if rendering {
-                    track.live_events.discard_all();
-                } else {
-                    track.drain_live_events(instrument.as_mut(), &live_timing, &capture);
-                }
-                // Piano-roll/sample-clip playback, sample-accurate:
-                // every onset and note-off inside this block reaches
-                // the instrument with its own frame offset
-                // (`Instrument::note_on_at`/`note_off_at`).
-                if is_playing {
-                    let rechase = seeked || track.sample_reloaded.swap(false, Ordering::Acquire);
-                    schedule_block(
-                        track,
-                        instrument.as_mut(),
-                        note_offs,
-                        note_ons,
-                        effective_base as i64,
-                        frame_count,
-                        wrap_at,
-                        loop_start as i64,
-                        rechase,
-                        stop_offset,
-                        tempo64,
-                        sr64,
-                    );
-                }
-                let render_start = std::time::Instant::now();
-                // Unity here: the input stage's gain and pan ramp below,
-                // over the instrument and the live input together.
-                instrument.render(
-                    track_scratch,
-                    out_channels,
-                    sample_rate,
-                    1.0,
-                    1.0,
-                    &transport,
-                );
-                let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
-                if budget_secs > 0.0 {
-                    track.instrument_cpu_load.fetch_max(
-                        (render_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32,
-                    );
-                }
-            }
+        //
+        // The notes an instrument is sent (live keys first, then the
+        // clips') also go into the track's note log while an effect takes
+        // this track as its MIDI source; `RecordingSink` is the instrument
+        // to the scheduler and writes the log on the way through. Without
+        // an instrument, or with its lock missed, the clips' notes still
+        // reach the log, so a receiver follows the song.
+        let mut log = if track.note_listeners() > 0 {
+            track.note_out.try_lock_ignore_poison().ok()
         } else {
+            None
+        };
+        let mut feed_notes = |instrument: &mut dyn Instrument, live: bool| {
+            // Live input first (a held key, the test-note
+            // button, a clip preview), regardless of transport; none
+            // reaches a render.
+            if rendering {
+                track.live_events.discard_all();
+            } else if live {
+                track.drain_live_events(instrument, &live_timing, &capture);
+            }
+            // Piano-roll/sample-clip playback, sample-accurate:
+            // every onset and note-off inside this block reaches
+            // the instrument with its own frame offset
+            // (`Instrument::note_on_at`/`note_off_at`).
+            if is_playing {
+                let rechase = seeked || track.sample_reloaded.swap(false, Ordering::Acquire);
+                schedule_block(
+                    track,
+                    instrument,
+                    note_offs,
+                    note_ons,
+                    effective_base as i64,
+                    frame_count,
+                    wrap_at,
+                    loop_start as i64,
+                    rechase,
+                    stop_offset,
+                    tempo64,
+                    sr64,
+                );
+            }
+        };
+        let missed = match track.instrument.try_lock_audio() {
+            Ok(mut slot) => {
+                match (slot.as_mut(), log.as_deref_mut()) {
+                    (Some(instrument), None) => feed_notes(instrument.as_mut(), true),
+                    (instrument, Some(log)) => {
+                        let mut sink = RecordingSink::new(
+                            instrument.map(|i| i.as_mut() as &mut dyn Instrument),
+                            log,
+                        );
+                        feed_notes(&mut sink, true);
+                        DropoutCounters::add(&dropouts.midi_events_dropped, sink.dropped);
+                        note_log::sort_by_offset(log);
+                    }
+                    (None, None) => {}
+                }
+                if let Some(instrument) = slot.as_mut() {
+                    let render_start = std::time::Instant::now();
+                    // Unity here: the input stage's gain and pan ramp below,
+                    // over the instrument and the live input together.
+                    instrument.render(
+                        track_scratch,
+                        out_channels,
+                        sample_rate,
+                        1.0,
+                        1.0,
+                        &transport,
+                    );
+                    let budget_secs = frame_count as f64 / sample_rate.max(1) as f64;
+                    if budget_secs > 0.0 {
+                        track.instrument_cpu_load.fetch_max(
+                            (render_start.elapsed().as_secs_f64() / budget_secs * 100.0) as f32,
+                        );
+                    }
+                }
+                false
+            }
+            Err(_) => true,
+        };
+        if missed {
             DropoutCounters::add(&dropouts.lost_instrument_lock, 1);
+            // The live keys stay queued for the instrument; the clips'
+            // notes reach the log through no instrument.
+            if let Some(log) = log.as_deref_mut() {
+                let mut sink = RecordingSink::new(None, log);
+                feed_notes(&mut sink, false);
+                DropoutCounters::add(&dropouts.midi_events_dropped, sink.dropped);
+                note_log::sort_by_offset(log);
+            }
         }
+        drop(log);
 
         // Live external input (a bound Recording track, `plans/
         // 20260919.AudioInput.md`): mixed in on top of
