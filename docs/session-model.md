@@ -679,8 +679,8 @@ Ctrl+Shift ranges), `box_adds`, `rmb_on_item`, `eraser`, `rename_click` and
 `describe(Intention)`, which gives help texts and hovers the user's own
 binding ("Ctrl-drag", "Shift+click, F2 or Ctrl+R"). The rename gesture is
 one shared check, `ui::list_click::rename_click` (`rename_shift_click`
-where a double-click has a job of its own: a placed clip opens its editor,
-a Browser sample row adds a track). The right-button eraser is
+where a double-click has a job of its own: a placed clip opens its editor;
+a Browser sample row takes the full gesture, Enter adds its track). The right-button eraser is
 `app_eraser.rs`: one sweep, one undo step, the count in the Status bar;
 where right-click means the menu, a placed clip gets Open / Rename / Remove
 (`ui/tracks/actions.rs`), a note "Delete note", a knob its value box

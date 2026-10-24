@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 
-use super::list_click::{list_click, rename_click, rename_shift_click, ListClick};
+use super::list_click::{list_click, rename_click, ListClick};
 use super::tracks::{change_color_menu, ColorMenu, ColorPick, RESET_TO_NAME_COLOR};
 use super::widgets::{tab_strip, RenameEvent, TAB_STRIP_HEIGHT};
 use crate::app_clips::{ClipColor, ClipLibraries};
@@ -2043,8 +2043,8 @@ impl SlimphonicApp {
                 .to_string_lossy()
                 .to_string();
             let hover = format!(
-                "{name}\n\nClick: select and preview. Double-click or Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. {hint} or right-click: rename.",
-                hint = click_rename_hint()
+                "{name}\n\nClick: select and preview. Enter: add an instrument track with this sample. Drag onto a track: load into its sampler. {hint} or right-click: rename.",
+                hint = rename_hint()
             );
             self.draw_sample_file_row(ui, wav, order, indent, &name, &hover, scroll_to_selection);
         }
@@ -2105,13 +2105,8 @@ impl SlimphonicApp {
                 self.dragging = Some(DragPayload::Wav(wav.to_path_buf()));
             }
             let click = list_click(ui, egui::Id::new(("sample_row", wav)), &response);
-            if rename_shift_click(ui, &response) {
-                // A double-click adds a track here, so only the click form
-                // renames.
+            if rename_click(ui, click, &response) {
                 self.sample_rename.start(wav.to_path_buf(), name.clone());
-            } else if click.is_double() {
-                self.browser_selection.sample = Some(wav.to_path_buf());
-                self.add_instrument_track_with_sample(wav);
             } else if click.is_single() {
                 self.browser_selection.sample = Some(wav.to_path_buf());
                 self.preview_sample(wav);
@@ -4153,17 +4148,6 @@ fn rename_hint() -> String {
     crate::controls::current().describe(crate::controls::Intention::Rename)
 }
 
-/// The same for a row whose double-click has a job of its own, where only
-/// the click form renames.
-fn click_rename_hint() -> String {
-    let c = crate::controls::current();
-    if c.rename() == crate::controls::RenameGesture::ShiftClick {
-        c.describe(crate::controls::Intention::Rename)
-    } else {
-        "F2 or Ctrl+R".to_string()
-    }
-}
-
 /// One rename rule in the Browser: the scheme's rename click (Shift+click by
 /// default), F2 and Ctrl/Cmd+R rename; folders rename on disk with every
 /// reference.
@@ -4457,6 +4441,59 @@ mod rename_tests {
             press_row(&mut app, &ctx, "Sweep", 0.0, shift);
             assert_eq!(app.browser_selection.automation_clip, Some(automation));
             assert!(app.automation_rename.target().is_none());
+            let _ = std::fs::remove_dir_all(&f.root);
+        });
+    }
+
+    /// Two quick presses of the row labelled `label`, one frame apart.
+    fn double_click_row(app: &mut SlimphonicApp, ctx: &egui::Context, label: &str) {
+        let drawn = frame(app, ctx, 0.0, none(), Vec::new());
+        let pos = row_center(&drawn, label);
+        frame(app, ctx, 1.0, none(), vec![egui::Event::PointerMoved(pos)]);
+        for _ in 0..2 {
+            frame(app, ctx, 0.05, none(), vec![button(pos, true, none())]);
+            frame(app, ctx, 0.05, none(), vec![button(pos, false, none())]);
+        }
+        frame(app, ctx, 0.05, none(), Vec::new());
+    }
+
+    #[test]
+    fn a_double_click_on_a_sample_row_selects_it_and_adds_no_track() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            let f = fixture(&mut app, "dbl_no_add");
+            app.left_tab = LeftTab::Samples;
+            app.sample_libraries[0].expanded.insert(f.drums.clone());
+            let before = app.tracks.len();
+            double_click_row(&mut app, &ctx, "snare.wav");
+            assert_eq!(app.tracks.len(), before);
+            assert_eq!(
+                app.browser_selection.sample,
+                Some(f.drums.join("snare.wav"))
+            );
+            let _ = std::fs::remove_dir_all(&f.root);
+        });
+    }
+
+    #[test]
+    fn enter_on_a_selected_sample_adds_a_track_with_that_sample() {
+        crate::settings::with_temp_config_home(|| {
+            let ctx = crate::fonts::context();
+            let mut app = SlimphonicApp::new(ctx.clone(), None, None);
+            let f = fixture(&mut app, "enter_adds");
+            app.left_tab = LeftTab::Samples;
+            app.sample_libraries[0].expanded.insert(f.drums.clone());
+            press_row(&mut app, &ctx, "snare.wav", 0.0, none());
+            let before = app.tracks.len();
+            frame(
+                &mut app,
+                &ctx,
+                0.05,
+                none(),
+                key_events(egui::Key::Enter, none()),
+            );
+            assert_eq!(app.tracks.len(), before + 1);
             let _ = std::fs::remove_dir_all(&f.root);
         });
     }
