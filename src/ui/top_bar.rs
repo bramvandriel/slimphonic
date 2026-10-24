@@ -56,8 +56,6 @@ fn cpu_popup_rows(
 
 #[derive(Clone, Copy, PartialEq)]
 enum PickerMode {
-    /// Start a fresh, empty project in a folder.
-    New,
     /// Load a saved project.
     Open,
     /// Save everything currently open into a folder.
@@ -66,7 +64,7 @@ enum PickerMode {
     ExportFolder,
 }
 
-/// The folder-navigation window for New/Open/Save As, built in-app so
+/// The folder-navigation window for Open/Save As, built in-app so
 /// there's no GTK/Qt dialog dependency.
 pub(crate) struct FolderPicker {
     mode: PickerMode,
@@ -439,11 +437,18 @@ impl SlimphonicApp {
     }
 
     /// The File menu's actions, shared with the fixed keys (`app_keys.rs`).
+    /// New: a clean unsaved project at once, after the unsaved-work question.
     pub(crate) fn file_new(&mut self) {
-        self.folder_picker = Some(FolderPicker::new(
-            PickerMode::New,
-            self.project_dir.as_deref(),
-        ));
+        if self.has_unsaved_work() {
+            self.new_project_dialog_open = true;
+        } else {
+            self.start_blank_project();
+        }
+    }
+
+    fn start_blank_project(&mut self) {
+        self.reset_to_blank_project();
+        self.status_message = Some("New project.".to_string());
     }
 
     pub(crate) fn file_open(&mut self) {
@@ -473,12 +478,12 @@ impl SlimphonicApp {
     }
 
     /// The "File" dropdown: New/Open/Save/Export (a placeholder), then
-    /// the "Recent" list. New/Open use `FolderPicker`.
+    /// the "Recent" list. Open and Save As use `FolderPicker`.
     fn draw_file_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("File", |ui| {
             let shortcut = |text: &str| egui::Button::new(text);
             if ui
-                .add(shortcut("New…").shortcut_text("Ctrl+N"))
+                .add(shortcut("New").shortcut_text("Ctrl+N"))
                 .clicked()
             {
                 self.file_new();
@@ -1144,7 +1149,6 @@ impl SlimphonicApp {
         };
         let mode = picker.mode;
         let title = match mode {
-            PickerMode::New => "New Project — Choose an Empty Folder",
             PickerMode::Open => "Open Project",
             PickerMode::SaveAs => "Save Project As — Choose an Empty Folder",
             PickerMode::ExportFolder => "Export — Choose a Folder",
@@ -1170,12 +1174,11 @@ impl SlimphonicApp {
                 false,
                 Some("Click a folder marked (project) to select it, double-click to open it."),
             ),
-            PickerMode::New | PickerMode::SaveAs if target_is_project => (
+            PickerMode::SaveAs if target_is_project => (
                 "Use This Folder".to_string(),
                 false,
                 Some("This folder already holds a project — pick or create an empty one."),
             ),
-            PickerMode::New => ("Use This Folder".to_string(), true, None),
             PickerMode::SaveAs => (format!("Save Into \"{target_name}\""), true, None),
             PickerMode::ExportFolder => (format!("Export Into \"{target_name}\""), true, None),
         };
@@ -1233,12 +1236,6 @@ impl SlimphonicApp {
             Some(PickerAction::Confirm(dir)) => {
                 self.folder_picker = None;
                 match mode {
-                    PickerMode::New => {
-                        self.status_message = match self.start_new_project(dir) {
-                            Ok(()) => Some("Project ready.".to_string()),
-                            Err(e) => Some(e),
-                        };
-                    }
                     // open_project sets its own status_message on
                     // success (a plain "ready" or any load warnings) --
                     // only its Err case needs reporting here.
@@ -1257,7 +1254,13 @@ impl SlimphonicApp {
                         }
                     }
                     PickerMode::SaveAs => {
-                        self.status_message = match self.save_project_as(dir) {
+                        let saved = self.save_project_as(dir);
+                        let started = saved.is_ok() && std::mem::take(&mut self.new_after_save);
+                        self.status_message = match saved {
+                            Ok(_) if started => {
+                                self.start_blank_project();
+                                self.status_message.take()
+                            }
                             Ok(issues) => {
                                 Some(issues.unwrap_or_else(|| "Project saved.".to_string()))
                             }
@@ -1268,6 +1271,7 @@ impl SlimphonicApp {
             }
             Some(PickerAction::Cancel) => {
                 self.folder_picker = None;
+                self.new_after_save = false;
             }
             None => {}
         }
@@ -1539,6 +1543,50 @@ impl SlimphonicApp {
         }
     }
 
+    /// File > New with unsaved work asks first: Save (then the new project
+    /// starts; a never-saved project's Save opens Save As and starts it
+    /// once that saves), Don't save, or Cancel. Once per frame from `update()`.
+    pub(crate) fn draw_new_project_question(&mut self, ctx: &egui::Context) {
+        if !self.new_project_dialog_open {
+            return;
+        }
+        let message = match &self.project_dir {
+            Some(_) => format!(
+                "\"{}\" has unsaved changes. Start a new project anyway?",
+                self.project_name
+            ),
+            None => "This project has never been saved. Start a new project anyway?".to_string(),
+        };
+        let Some(answer) = crate::ui::confirm_modal(
+            ctx,
+            "New project",
+            &message,
+            &["Save", "Don't save", "Cancel"],
+            2,
+        ) else {
+            return;
+        };
+        self.new_project_dialog_open = false;
+        self.answer_new_project_question(answer);
+    }
+
+    fn answer_new_project_question(&mut self, answer: usize) {
+        match answer {
+            0 if self.project_dir.is_some() => match self.save_project() {
+                Ok(_) => self.start_blank_project(),
+                Err(e) => self.status_message = Some(format!("Save failed: {e}")),
+            },
+            0 => {
+                self.new_after_save = true;
+                self.file_save_as();
+                self.status_message =
+                    Some("Choose where to save the project; the new project starts after.".into());
+            }
+            1 => self.start_blank_project(),
+            _ => {}
+        }
+    }
+
     /// Closes the main window, past the unsaved-work question.
     fn quit_now(&mut self, ctx: &egui::Context) {
         self.quit_allowed = true;
@@ -1613,6 +1661,86 @@ mod quit_tests {
                 egui::WindowLevel::Normal
             )));
         assert!(cancels_close(&frame(&mut app, &ctx, true)), "asks again");
+    }
+
+    fn ask_frame(app: &mut SlimphonicApp, ctx: &egui::Context, key: Option<egui::Key>) {
+        let mut input = egui::RawInput::default();
+        if let Some(key) = key {
+            input.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            });
+        }
+        let _ = ctx.run(input, |ctx| app.draw_new_project_question(ctx));
+    }
+
+    #[test]
+    fn new_on_a_fresh_app_resets_at_once() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_empty_instrument_track();
+        app.project_dir = Some(std::env::temp_dir());
+        app.mark_saved();
+        app.file_new();
+        assert!(app.tracks.is_empty() && app.project_dir.is_none());
+        assert!(app.app_undo_stack.is_empty() && !app.new_project_dialog_open);
+        assert!(!app.has_unsaved_work());
+        assert_eq!(app.status_message.as_deref(), Some("New project."));
+    }
+
+    #[test]
+    fn new_with_unsaved_work_asks_and_cancel_keeps_everything() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        let ctx = egui::Context::default();
+        app.add_empty_instrument_track();
+        app.file_new();
+        assert!(app.new_project_dialog_open && app.tracks.len() == 1);
+        ask_frame(&mut app, &ctx, None);
+        ask_frame(&mut app, &ctx, Some(egui::Key::Escape));
+        assert!(!app.new_project_dialog_open);
+        assert_eq!(app.tracks.len(), 1);
+        assert!(app.has_unsaved_work());
+    }
+
+    #[test]
+    fn new_after_dont_save_resets_and_the_title_is_untitled() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_empty_instrument_track();
+        app.project_name = "Song".to_string();
+        app.file_new();
+        app.answer_new_project_question(1);
+        assert!(app.tracks.is_empty() && !app.has_unsaved_work());
+        assert_eq!(app.project_name, "Untitled Project");
+        assert!(app.project_dir.is_none());
+    }
+
+    #[test]
+    fn new_with_save_on_a_never_saved_project_opens_save_as_then_starts_it() {
+        crate::settings::with_temp_config_home(|| {
+            let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+            app.add_empty_instrument_track();
+            app.file_new();
+            app.answer_new_project_question(0);
+            assert!(app.folder_picker.is_some() && app.new_after_save);
+            assert_eq!(app.tracks.len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_reset_leaves_no_open_editor_and_no_clip_selection() {
+        let mut app = SlimphonicApp::new(egui::Context::default(), None, None);
+        app.add_empty_instrument_track();
+        let id = app.tracks[0].id;
+        app.open_editor(crate::editor_window::EditorWindow::Instrument(id));
+        let lib = app.create_kept_midi_clip(Some(0));
+        app.create_midi_instance(0, lib, 0.0);
+        app.select_all_clips();
+        assert!(!app.clip_selection.is_empty());
+        app.reset_to_blank_project();
+        assert!(app.clip_selection.is_empty() && app.tracks.is_empty());
+        assert!(app.clip_clipboard.is_empty() && app.loaded_clip.is_none());
     }
 
     #[test]

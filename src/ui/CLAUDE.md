@@ -43,7 +43,7 @@ Paths are relative to `src/`.
 | `ui/saturation_ui.rs` | The Saturation's panel: Character pills, curve view, custom curve. |
 | `ui/schrittmacher_ui.rs` | The Schrittmacher editor panel: preset bar, global controls, eight step rows. Also in `src/midi_generator/CLAUDE.md`. |
 | `ui/timeline.rs` | The timeline cluster shared by lanes and piano roll: `TimelineView`, zoom, pan, ruler, playhead. |
-| `ui/top_bar.rs` | The Top menu (transport, tempo, signature, grid, buffer, MIDI device list), the Status bar (link readout and Link button) and the New/Open folder picker. |
+| `ui/top_bar.rs` | The Top menu (transport, tempo, signature, grid, buffer, MIDI device list), the Status bar (link readout and Link button) and the Open/Save As folder picker (File > New needs none: it resets to a blank, unsaved project, asking first about unsaved work). |
 | `ui/tracks.rs` | The Tracks pane: track list, ruler, shared timeline, placed-clip drag and resize. |
 | `ui/transient_shaper_ui.rs` | Slim Transient Shaper's panel: scrolling scope, then Detect, Shape and Out panes. |
 | `ui/triadic_synth_ui.rs` | TriadicSynth's editor panel: an oscillator row per voice with display blocks and knobs. A double-click on Cutoff alternates 20 kHz and C4 (261.63 Hz). |

@@ -1323,6 +1323,10 @@ struct SlimphonicApp {
     export_dialog: Option<ui::export_ui::ExportDialog>,
     /// The "unsaved changes, quit anyway?" dialog is showing.
     quit_dialog_open: bool,
+    /// File > New is asking about unsaved work (`draw_new_project_question`).
+    new_project_dialog_open: bool,
+    /// The Save As the New question opened starts the new project once it saves.
+    new_after_save: bool,
     /// Why the last project open failed, shown in a dialog until
     /// dismissed (`report_open_failure`).
     open_failure: Option<String>,
@@ -1597,6 +1601,8 @@ impl SlimphonicApp {
             folder_picker: None,
             export_dialog: None,
             quit_dialog_open: false,
+            new_project_dialog_open: false,
+            new_after_save: false,
             open_failure: None,
             quit_allowed: false,
             last_saved_snapshot: None,
@@ -1877,6 +1883,7 @@ impl eframe::App for SlimphonicApp {
         fonts::set_probe_pixels_per_point(ctx.pixels_per_point());
         self.drive_smoke_run(ctx);
         self.handle_quit_request(ctx);
+        self.draw_new_project_question(ctx);
         self.draw_open_failure(ctx);
         // Finish a track removal deferred last frame (its editor viewport
         // needed a frame to close).

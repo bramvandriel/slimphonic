@@ -15,7 +15,7 @@ pub(crate) const FIXED_KEYS: crate::ui::ShortcutGroups = &[
     (
         "Project",
         &[
-            ("Ctrl + N", "New project (pick its folder)"),
+            ("Ctrl + N", "New project"),
             ("Ctrl + O", "Open a project"),
             ("Ctrl + S", "Save (a never-saved project asks where)"),
             ("Ctrl + Shift + S", "Save As"),

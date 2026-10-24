@@ -219,7 +219,7 @@ pub(crate) fn is_project_dir(dir: &std::path::Path) -> bool {
 
 impl SlimphonicApp {
     /// Saves everything currently open into `dir` and makes it this
-    /// project's folder -- nothing is cleared (unlike `start_new_project`).
+    /// project's folder -- nothing is cleared (unlike `reset_to_blank_project`).
     /// Refuses a folder that already holds a different project, so a
     /// Save As can never overwrite one. `Ok` as for `save_project`.
     pub(crate) fn save_project_as(&mut self, dir: PathBuf) -> Result<Option<String>, String> {
@@ -237,28 +237,44 @@ impl SlimphonicApp {
         self.save_project()
     }
 
-    pub(crate) fn start_new_project(&mut self, dir: PathBuf) -> Result<(), String> {
-        if is_project_dir(&dir) {
-            return Err("A project already exists in this folder — use Open instead.".to_string());
-        }
-        std::fs::create_dir_all(dir.join("samples")).map_err(|e| e.to_string())?;
-        std::fs::create_dir_all(dir.join("midi")).map_err(|e| e.to_string())?;
-
+    /// Everything a fresh `SlimphonicApp::new` starts with, for File > New:
+    /// no tracks, libraries or links, no project folder (the first Save asks
+    /// where), settings at their defaults, the transport stopped.
+    pub(crate) fn reset_to_blank_project(&mut self) {
+        // Editors first: a plugin editor is hidden before its plugin drops.
+        self.close_editor();
+        self.stop_clip_preview();
+        self.stop_clip_play();
         for track in self.tracks.drain(..) {
             if let Some(audio) = &self.audio {
                 audio.remove_track(&track.track);
             }
         }
+        if let Some(audio) = &self.audio {
+            // Dropped after `edit` released the chain's lock, as `remove_effect` does.
+            let removed = audio.master_effects.edit(std::mem::take);
+            for slot in &removed {
+                slot.close_editor();
+            }
+            drop(removed);
+        }
         self.pending_track_removal.clear();
         self.midi_library.clear();
         self.links.clear();
+        self.links_dirty = true;
         self.selection = crate::Selection::None;
+        self.clip_selection.clear();
+        self.clip_clipboard.clear();
+        self.loaded_clip = None;
+        self.last_touched_parameter = None;
+        self.recent_touches = Default::default();
+        self.plugin_file_copies.clear();
         self.app_undo_stack.clear();
         self.app_redo_stack.clear();
-        self.project_name = dir
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Untitled Project".to_string());
+        self.project_name = "Untitled Project".to_string();
+        self.project_dir = None;
+        self.last_saved_snapshot = None;
+        self.dirty = false;
         self.tempo_bpm = 120.0;
         self.time_sig_num = 4;
         self.time_sig_den = 4;
@@ -271,9 +287,6 @@ impl SlimphonicApp {
         self.reset_transport_for_project();
         self.master_volume = DEFAULT_VOLUME;
         self.master_pan = 50.0;
-        self.project_dir = Some(dir);
-
-        self.save_project().map(|_| ())
     }
 
     /// Loads a project from `dir` (must contain `project.json`), replacing
@@ -1984,13 +1997,10 @@ mod save_as_tests {
             assert!(reopened.transport_start.at_start_position);
             assert!(!reopened.playing);
 
-            let new_dir = empty_dir("loop_range_new");
-            std::fs::remove_dir_all(&new_dir).ok();
-            reopened.start_new_project(new_dir.clone()).expect("new");
+            reopened.reset_to_blank_project();
             assert_eq!(reopened.song_loop.range, None);
             assert_eq!(reopened.transport_start.start_beat, 0.0);
             std::fs::remove_dir_all(&dir).ok();
-            std::fs::remove_dir_all(&new_dir).ok();
         });
     }
 
