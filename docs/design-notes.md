@@ -1097,7 +1097,9 @@ Letters are chronological. **Done** (`plans/done/`):
   box between the anchor and the clicked clip; a set moves in time only, each
   clip on its own track, one snapped delta clamped at beat 0, one undo step;
   a copy-drag copies the whole set; Ctrl+D duplicates the block right after
-  itself; Delete, Ctrl+E and Alt+Q/Ctrl+U act on the set; Ctrl+C/X/V keep
+  itself; Delete, Ctrl+E and Alt+Q/Ctrl+U act on the set (a right-click delete
+  and the menu's Remove first did too; reversed by Bram, 2026-10-24: a
+  right-click acts on one clip, Del on the set); Ctrl+C/X/V keep
   row offsets, paste at the playhead on the focus track and share the library
   clip (Make unique stays a menu action). Shipped, one unit each: M1 the
   selection core (66d3631); M2 the shared `ui/widgets/select_box.rs` and the

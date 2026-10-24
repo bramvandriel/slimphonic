@@ -443,11 +443,7 @@ impl SlimphonicApp {
                     kind,
                     instance_id,
                 } => {
-                    if self.eraser_stroke_is_click() {
-                        self.erase_clip_or_selection(track_idx, kind, instance_id);
-                    } else {
-                        self.erase_instance(track_idx, kind, instance_id);
-                    }
+                    self.erase_instance(track_idx, kind, instance_id);
                 }
                 EraserHit::Point { clip_id, point_id } => {
                     self.erase_automation_point(clip_id, point_id)
@@ -623,7 +619,8 @@ impl SlimphonicApp {
                 self.start_clip_rename(menu.clip, name, Some(menu.rect));
             }
             Some(ClipMenuPick::Remove) => {
-                self.remove_clip_or_selection(menu.track_idx, menu.kind, menu.instance_id);
+                self.remove_clip_instance(menu.track_idx, menu.kind, menu.instance_id);
+                self.prune_clip_selection();
             }
             None => {}
         }

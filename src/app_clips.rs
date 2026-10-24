@@ -641,40 +641,6 @@ impl SlimphonicApp {
         true
     }
 
-    /// When placement `(track_idx, kind, id)` is one of two or more
-    /// selected, deletes the whole selection (one undo step) and returns
-    /// how many went; else 0 and nothing changes.
-    pub(crate) fn remove_selection_if_member(
-        &mut self,
-        track_idx: usize,
-        kind: ClipKind,
-        id: u64,
-    ) -> usize {
-        let count = self.live_selected_clips().len();
-        let member = self.clip_selection.len() >= 2
-            && count >= 2
-            && self.tracks.get(track_idx).is_some_and(|t| {
-                self.clip_selection.contains(&SelectedClipInstance {
-                    track_id: t.id,
-                    kind,
-                    instance_id: id,
-                })
-            });
-        if member && self.delete_selected_clips() {
-            count
-        } else {
-            0
-        }
-    }
-
-    /// The clip menu's Remove: the whole selection when the clicked
-    /// placement is one of two or more selected, else only it.
-    pub(crate) fn remove_clip_or_selection(&mut self, track_idx: usize, kind: ClipKind, id: u64) {
-        if self.remove_selection_if_member(track_idx, kind, id) == 0 {
-            self.remove_clip_instance(track_idx, kind, id);
-        }
-    }
-
     /// Ctrl+D in the Tracks pane: the selected placements (trim and pinned
     /// length included) copied as a block right after themselves, each on
     /// its own track at `start + block length` (the block runs from the

@@ -7338,25 +7338,24 @@ mod central_panel_smoke_tests {
     }
 
     #[test]
-    fn the_clip_menus_remove_deletes_the_whole_selection_it_is_part_of() {
+    fn the_clip_menus_remove_deletes_only_the_clicked_member() {
         crate::settings::with_temp_config_home(|| {
             let (mut app, path) = populated_app();
             let ctx = crate::fonts::context();
             let spots = placement_centres(&mut app, &ctx);
             select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
             let before = placement_count(&app);
-            let (idx, sel, _) = app.clip_selection_resolved()[0];
-            app.remove_clip_or_selection(idx, sel.kind, sel.instance_id);
-            assert_eq!(placement_count(&app), before - 2);
-            app.undo();
-            assert_eq!(placement_count(&app), before);
-            // A clip outside the selection goes alone.
-            click(&mut app, &ctx, spots[0]);
-            let (idx, sel, _) = app.clip_selection_resolved()[0];
-            let other = app.tracks[3].sample_instances[0].id;
-            app.remove_clip_or_selection(3, ClipKind::Sample, other);
+            let members = app.clip_selection_resolved();
+            let (idx, sel, _) = members[0];
+            let (_, kept, _) = members[1];
+            app.remove_clip_instance(idx, sel.kind, sel.instance_id);
+            app.prune_clip_selection();
             assert_eq!(placement_count(&app), before - 1);
-            assert!(app.clip_selection.contains(&sel), "{idx}");
+            assert!(!app.clip_selection.contains(&sel), "the removed clip left");
+            assert!(
+                app.clip_selection.contains(&kept),
+                "the other stays selected"
+            );
             let _ = std::fs::remove_file(path);
         });
     }

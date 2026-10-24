@@ -109,26 +109,9 @@ impl SlimphonicApp {
             return;
         }
         self.erase_in_sweep(|app| app.remove_clip_instance(track_idx, kind, instance_id));
+        self.prune_clip_selection();
         if let Some(sweep) = self.eraser_sweep.as_mut() {
             sweep.clips += 1;
-        }
-    }
-
-    /// A right-click delete on a placement: the whole selection when it
-    /// is one of two or more selected, else just it (a sweep goes through
-    /// `erase_instance` and erases only what it crosses).
-    pub(crate) fn erase_clip_or_selection(
-        &mut self,
-        track_idx: usize,
-        kind: ClipKind,
-        instance_id: u64,
-    ) {
-        let removed = self.remove_selection_if_member(track_idx, kind, instance_id);
-        if removed == 0 {
-            self.erase_instance(track_idx, kind, instance_id);
-        } else if let Some(sweep) = self.eraser_sweep.as_mut() {
-            sweep.clips += removed;
-            sweep.undo_open = true;
         }
     }
 

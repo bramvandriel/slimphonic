@@ -399,9 +399,9 @@ inventing a third way to shape new state.
   action since a row cannot read other tracks), the copies become the
   selection and the drag moves them. Ctrl+D duplicates the block (earliest
   start to latest end) right after itself, each copy on its own track, the
-  copies selected. Delete/Backspace, the clip menu's Remove and the
-  right-click delete (a clip inside a set of two or more removes the set),
-  Ctrl+E (`split_selected_clips_at_playhead`, each clip the playhead is
+  copies selected. Delete/Backspace removes the set; the clip menu's Remove
+  and the right-click delete take only the clicked clip (it leaves the
+  selection, the rest stay). Ctrl+E (`split_selected_clips_at_playhead`, each clip the playhead is
   inside) and Alt+Q/Ctrl+U (`quantize_selected_clips_start`) act on every
   member. Left/Right (`nudge_selected_clips`, from `app_keys.rs`, not while
   the Browser has the keyboard) move the set by one grid step, or by
