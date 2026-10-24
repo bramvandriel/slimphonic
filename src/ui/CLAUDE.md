@@ -1368,3 +1368,10 @@ then advances `head`; the GUI reads `head`, copies the slots, and
 re-reads `head` to drop any slot the audio thread lapped meanwhile
 (`gain_trace`). The value is the plugin's own number, not a second
 detector run on the GUI side that would lag the audio.
+
+## Selection visuals
+
+A selected clip or note is outlined 1 px in `palette().selection_stroke` (the brightest
+grey, the clip-text tone); a selected note, its velocity bar and the selected EQ band
+fill with `selection_fill`. There is no yellow `selected_note` any more. The Tracks
+ruler's clip-range band is `daw_accent` at 0.35.

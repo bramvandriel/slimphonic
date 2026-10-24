@@ -24,7 +24,8 @@ struct RawPalette {
     waveform_selected: String,
     active_note: String,
     midi_clip_fill: String,
-    selected_note: String,
+    selection_stroke: String,
+    selection_fill: String,
     ghost_note: String,
     loop_point: String,
     tracks_separator: String,
@@ -52,7 +53,10 @@ pub struct Palette {
     pub waveform_selected: Color32,
     pub active_note: Color32,
     pub midi_clip_fill: Color32,
-    pub selected_note: Color32,
+    /// The bright 1 px outline of a selected clip or note.
+    pub selection_stroke: Color32,
+    /// The muted fill of a selected note, its velocity bar and the selected EQ band.
+    pub selection_fill: Color32,
     pub ghost_note: Color32,
     pub loop_point: Color32,
     /// The Tracks pane's header/lane split (`ui::tracks`).
@@ -93,7 +97,8 @@ fn load() -> Palette {
         waveform_selected: hex_to_color32(&raw.waveform_selected),
         active_note: hex_to_color32(&raw.active_note),
         midi_clip_fill: hex_to_color32(&raw.midi_clip_fill),
-        selected_note: hex_to_color32(&raw.selected_note),
+        selection_stroke: hex_to_color32(&raw.selection_stroke),
+        selection_fill: hex_to_color32(&raw.selection_fill),
         ghost_note: hex_to_color32(&raw.ghost_note),
         loop_point: hex_to_color32(&raw.loop_point),
         tracks_separator: hex_to_color32(&raw.tracks_separator),
@@ -242,7 +247,7 @@ impl LoopRangeColors {
 /// The Tracks ruler's second band: the song span an open piano roll's
 /// play range runs through, under the loop band.
 pub fn clip_range_band() -> Color32 {
-    palette().selected_note.gamma_multiply(0.35)
+    palette().daw_accent.gamma_multiply(0.35)
 }
 
 pub fn loop_range_colors() -> LoopRangeColors {
@@ -261,6 +266,19 @@ mod tests {
             c.b() as f32 / 255.0,
         );
         srgb.into_color()
+    }
+
+    #[test]
+    fn the_palette_carries_the_selection_pair_and_no_selected_note() {
+        assert!(!PALETTE_JSON.contains("\"selected_note\""));
+        assert_eq!(
+            palette().selection_stroke,
+            Color32::from_rgb(0xDC, 0xE6, 0xF0)
+        );
+        assert_eq!(
+            palette().selection_fill,
+            Color32::from_rgb(0x6E, 0x8F, 0xB0)
+        );
     }
 
     #[test]

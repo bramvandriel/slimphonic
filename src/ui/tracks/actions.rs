@@ -43,6 +43,8 @@ pub(crate) struct ClipMenu {
 
 #[derive(Default)]
 pub(super) struct TracksPaneActions {
+    /// A right-button press in eraser mode landed on a lane: the clip selection ends.
+    pub clear_clip_selection: bool,
     /// The eraser's hits this frame, in stroke order.
     pub eraser_hits: Vec<EraserHit>,
     /// A right-click on a placement opened its menu.
@@ -186,6 +188,7 @@ impl SlimphonicApp {
         effective_snap: bool,
     ) -> Option<egui::ViewportId> {
         let TracksPaneActions {
+            clear_clip_selection,
             eraser_hits,
             clip_menu,
             ruler,
@@ -289,18 +292,12 @@ impl SlimphonicApp {
         }
         if let Some((idx, slot)) = change_instrument_action {
             match slot {
-                PickedInstrument::Bus => {
-                    self.change_instrument(idx, InstrumentKind::Bus);
-                }
-                PickedInstrument::Sample => {
-                    self.change_instrument(idx, InstrumentKind::Sample);
-                }
-                PickedInstrument::Recording => {
-                    self.change_instrument(idx, InstrumentKind::Recording);
-                }
                 // Never produced by `instrument_picker_ui`; a no-op rather than
                 // `unreachable!()` so a future mis-wiring can't crash the app.
-                PickedInstrument::EmptyInstrument
+                PickedInstrument::Bus
+                | PickedInstrument::Sample
+                | PickedInstrument::Recording
+                | PickedInstrument::EmptyInstrument
                 | PickedInstrument::Automation
                 | PickedInstrument::Group => {}
                 PickedInstrument::Plugin { source, name } => {
@@ -437,6 +434,9 @@ impl SlimphonicApp {
         }
         if let Some((track_idx, kind, instance_id)) = remove_instance {
             self.remove_clip_instance(track_idx, kind, instance_id);
+        }
+        if clear_clip_selection {
+            self.clip_selection.clear();
         }
         for hit in eraser_hits {
             match hit {

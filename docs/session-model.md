@@ -737,6 +737,12 @@ one shared check, `ui::list_click::rename_click` (`rename_shift_click`
 where a double-click has a job of its own: a placed clip opens its editor;
 a Browser sample row takes the full gesture, Enter adds its track). The right-button eraser is
 `app_eraser.rs`: one sweep, one undo step, the count in the Status bar;
+a right-button press in eraser mode on a Tracks lane also clears `clip_selection`
+(`TracksPaneActions::clear_clip_selection`), hit or miss; in menu mode it does not.
+A clip-bound CC lane is picked from the named list in `midi_clip.rs` (`NAMED_CCS`;
+Mod Wheel stays its own `ModWheel` target, Expression is the default); "Other CC..."
+takes the unnamed numbers `cc_is_automatable` allows (not 0, 6, 32, 38, 96-101, 120-127);
+`label()` is the long name, `short_label()` the lane corner's;
 where right-click means the menu, a placed clip gets Open / Rename / Remove
 (`ui/tracks/actions.rs`), a note "Delete note", a knob its value box
 (Shift+right-click: its menu with type a value, reset, link to the last

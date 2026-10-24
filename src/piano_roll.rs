@@ -1056,7 +1056,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
     }
 
     let accent = crate::theme::palette().clip_fill;
-    let selected_color = crate::theme::palette().selected_note;
+    let selected_color = crate::theme::palette().selection_fill;
     for n in notes_selected_last(notes, selected_notes) {
         let r = note_rect(n);
         if r.right() <= grid_rect.left() || r.left() >= grid_rect.right() {
@@ -1072,7 +1072,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
         };
         grid_painter.rect_filled(r, 2.0, fill);
         let stroke_color = if selected {
-            egui::Color32::WHITE
+            crate::theme::palette().selection_stroke
         } else {
             visuals.extreme_bg_color
         };
@@ -1130,7 +1130,7 @@ fn draw_note_grid(ui: &mut egui::Ui, ctx: NoteGridCtx<'_>) -> Option<u8> {
                 egui::vec2(KEY_COL_WIDTH, ROW_H),
             ),
             0.0,
-            crate::theme::palette().selected_note.gamma_multiply(0.8),
+            crate::theme::palette().selection_stroke.gamma_multiply(0.8),
         );
     }
 
@@ -1652,14 +1652,23 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
     // clip-bound automation lane.
     let mode_popup_id = ui.id().with("piano_roll_vel_mode_popup");
     let mode_label = match active_automation_target {
-        None => "Vel".to_string(),
-        Some(t) => t.label(),
+        None => crate::midi_clip::VELOCITY_SHORT_LABEL.to_string(),
+        Some(t) => t.short_label(),
     };
-    let mode_button = ui.put(
+    let mode_button = ui.interact(
         lane_keys_rect,
-        egui::Button::new(egui::RichText::new(mode_label).size(10.0))
-            .frame(false)
-            .fill(visuals.faint_bg_color),
+        mode_popup_id.with("button"),
+        egui::Sense::click(),
+    );
+    // Same left edge as the key names above, to leave the label the width.
+    ui.painter()
+        .rect_filled(lane_keys_rect, 0.0, visuals.faint_bg_color);
+    ui.painter().text(
+        egui::pos2(lane_keys_rect.left() + 4.0, lane_keys_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        mode_label,
+        egui::FontId::proportional(10.0),
+        visuals.text_color(),
     );
     if mode_button.clicked() {
         ui.memory_mut(|m| m.toggle_popup(mode_popup_id));
@@ -1692,25 +1701,64 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
             result.newly_selected_automation_target = Some(MidiAutomationTarget::ModWheel);
         }
         ui.separator();
-        // The last selected CC, or 11 (Expression) by default.
-        let mut cc_number = match active_automation_target {
-            Some(MidiAutomationTarget::Cc(n)) => *n,
-            _ => 11,
+        // The last selected CC, or 11 (Expression) by default. Mod Wheel (1) is its own
+        // entry above, so the list skips it.
+        let current_cc = match active_automation_target {
+            Some(MidiAutomationTarget::Cc(n)) => Some(*n),
+            _ => None,
         };
+        let mut picked = None;
+        for (n, name) in crate::midi_clip::NAMED_CCS.iter().filter(|(n, _)| *n != 1) {
+            if ui
+                .selectable_label(current_cc == Some(*n), format!("CC {n}  {name}"))
+                .clicked()
+            {
+                picked = Some(*n);
+            }
+        }
         ui.horizontal(|ui| {
-            let is_cc = matches!(active_automation_target, Some(MidiAutomationTarget::Cc(_)));
-            if ui.selectable_label(is_cc, "CC").clicked() {
-                *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
-                result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+            let other = current_cc.filter(|n| crate::midi_clip::cc_name(*n).is_none());
+            let mut number = other.unwrap_or(3);
+            if ui
+                .selectable_label(other.is_some(), "Other CC\u{2026}")
+                .on_hover_text(
+                    "Hidden: 0 and 32 Bank Select, 6 and 38 Data Entry, 96-101 RPN/NRPN \
+                 selects and increments, 120-127 channel mode messages.",
+                )
+                .clicked()
+                && other.is_none()
+            {
+                picked = Some(number);
             }
             if ui
-                .add(egui::DragValue::new(&mut cc_number).range(0..=127))
+                .add(egui::DragValue::new(&mut number).range(0..=127))
                 .changed()
             {
-                *active_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
-                result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(cc_number));
+                // Skip over the numbers that are hidden or already named.
+                let up = other.is_none_or(|o| number >= o);
+                while !crate::midi_clip::cc_is_automatable(number)
+                    || crate::midi_clip::cc_name(number).is_some()
+                {
+                    number = if up {
+                        number.saturating_add(1)
+                    } else {
+                        number.saturating_sub(1)
+                    };
+                    if number == 0 || number >= 127 {
+                        break;
+                    }
+                }
+                if crate::midi_clip::cc_is_automatable(number)
+                    && crate::midi_clip::cc_name(number).is_none()
+                {
+                    picked = Some(number);
+                }
             }
         });
+        if let Some(n) = picked {
+            *active_automation_target = Some(MidiAutomationTarget::Cc(n));
+            result.newly_selected_automation_target = Some(MidiAutomationTarget::Cc(n));
+        }
     });
 
     let lane_painter = ui.painter().with_clip_rect(lane_grid_rect);
@@ -1739,7 +1787,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
     match active_automation_target {
         None => {
             let accent = crate::theme::palette().clip_fill;
-            let selected_color = crate::theme::palette().selected_note;
+            let selected_color = crate::theme::palette().selection_fill;
             for n in notes_selected_last(notes, selected_notes) {
                 let x = view.beat_to_x(lane_grid_rect, n.start_beat);
                 if x < lane_grid_rect.left() - 4.0 || x > lane_grid_rect.right() + 4.0 {

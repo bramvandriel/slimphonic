@@ -1233,8 +1233,9 @@ impl SlimphonicApp {
         }
     }
 
-    /// Swaps a track's instrument and renames it to match ("Change
-    /// Instrument").
+    /// Swaps a track's instrument kind and renames it to match. No menu offers it any
+    /// more (Change Instrument lists plugins only); the kind-change tests drive it.
+    #[cfg(test)]
     pub(crate) fn change_instrument(&mut self, idx: usize, kind: InstrumentKind) {
         // Leaving Recording for anything else: a Samples track (or any
         // other kind) structurally has no bound input, so tear down a

@@ -943,7 +943,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
         }
         if is_empty_instrument {
             picker_popup(ui, instrument_popup_id, &name_response, 160.0, |ui| {
-                instrument_picker_ui(ui, row.available_plugins, false, |slot| {
+                instrument_picker_ui(ui, row.available_plugins, |slot| {
                     row.actions.change_instrument_action = Some((i, slot))
                 });
             });
@@ -988,7 +988,7 @@ fn draw_name_button(ui: &mut egui::Ui, i: usize, track: &mut Track, row: &mut Ro
                     crate::TrackKind::Instrument => {
                         ui.separator();
                         ui.menu_button("Change Instrument", |ui| {
-                            instrument_picker_ui(ui, row.available_plugins, true, |slot| {
+                            instrument_picker_ui(ui, row.available_plugins, |slot| {
                                 row.actions.change_instrument_action = Some((i, slot))
                             });
                         });
@@ -1441,6 +1441,15 @@ fn lane_clicks(
                     Some((clip, row.libs.name(clip).unwrap_or_default(), rect));
             }
         }
+    }
+    // A right-button press where right-click erases clears the clip selection, whether
+    // or not it hits a clip (the piano roll does the same for notes).
+    let erasing_press = ui.input(|inp| {
+        inp.pointer.button_pressed(egui::PointerButton::Secondary)
+            && crate::controls::current().eraser(true, &inp.modifiers)
+    });
+    if erasing_press && lane_response.hovered() {
+        row.actions.clear_clip_selection = true;
     }
     // Right-click a placement where right-click means the menu: its menu
     // (Open, Rename, Remove). Where it means delete, the eraser took the

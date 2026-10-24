@@ -1260,7 +1260,7 @@ fn draw_graph(
         let fill = if is_off {
             visuals.widgets.inactive.bg_fill
         } else if *selected == band {
-            palette.selected_note
+            palette.selection_fill
         } else {
             visuals.widgets.inactive.fg_stroke.color
         };

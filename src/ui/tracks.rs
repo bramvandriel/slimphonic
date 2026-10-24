@@ -30,9 +30,9 @@ use crate::{
     automation, blend_color, instance_notes, metering, name_color, parameters, piano_roll,
     piano_roll_viewport_id, row_frame, row_prefix_spacer, take_writer, theme, truncate_label,
     AnyPluginInfo, ArmState, AutomationClipInstance, ClipKind, ClipRef, DragPayload,
-    InstrumentKind, InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip,
-    SlimphonicApp, Track, HEADER_GUTTER_WIDTH, INPUT_KNOB_COL_WIDTH, INPUT_KNOB_GAP,
-    INPUT_KNOB_SIZE, KNOB_SIZE, MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS, RULER_HEIGHT,
+    InstrumentSlot, MidiClipInstance, SampleClipInstance, SampleLibraryClip, SlimphonicApp, Track,
+    HEADER_GUTTER_WIDTH, INPUT_KNOB_COL_WIDTH, INPUT_KNOB_GAP, INPUT_KNOB_SIZE, KNOB_SIZE,
+    MUTE_COL_WIDTH, NAME_COL_WIDTH, NAME_MAX_CHARS, RULER_HEIGHT,
 };
 pub(crate) use actions::ClipMenu;
 use actions::{EraserHit, TracksPaneActions};
@@ -854,33 +854,16 @@ enum PickedInstrument {
     },
 }
 
-/// The one instrument-picker menu: Bus/Sample/Recording quick-adds (when
-/// `show_bus_and_sample`), then every discovered instrument plugin in
+/// The one instrument-picker menu: every discovered instrument plugin in
 /// the Insts tab's order (both read `available_plugins` directly).
-/// Shared by a track's "Change Instrument" submenu (`true`) and an empty
-/// Instrument track's name button (`false`).
+/// Shared by a track's "Change Instrument" submenu and an empty
+/// Instrument track's name button.
 fn instrument_picker_ui(
     ui: &mut egui::Ui,
     available_plugins: &[AnyPluginInfo],
-    show_bus_and_sample: bool,
     mut on_pick: impl FnMut(PickedInstrument),
 ) {
     ui.set_min_width(160.0);
-    if show_bus_and_sample {
-        if ui.button(InstrumentKind::Bus.label()).clicked() {
-            on_pick(PickedInstrument::Bus);
-            ui.close_menu();
-        }
-        if ui.button(InstrumentKind::Sample.label()).clicked() {
-            on_pick(PickedInstrument::Sample);
-            ui.close_menu();
-        }
-        if ui.button(InstrumentKind::Recording.label()).clicked() {
-            on_pick(PickedInstrument::Recording);
-            ui.close_menu();
-        }
-        ui.separator();
-    }
     for plugin in available_plugins.iter().filter(|p| p.is_instrument()) {
         if ui.button(plugin.name()).clicked() {
             on_pick(PickedInstrument::Plugin {
@@ -1998,7 +1981,7 @@ fn draw_lane(
             painter.rect_stroke(
                 sel_rect,
                 2.0,
-                egui::Stroke::new(2.0_f32, theme::palette().selected_note),
+                egui::Stroke::new(1.0_f32, theme::palette().selection_stroke),
             );
         }
     }
@@ -3325,6 +3308,37 @@ mod row_drop_target_tests {
         )))
     }
 
+    #[test]
+    fn the_instrument_picker_lists_only_the_instrument_plugins() {
+        let plugin = |name: &str, feature: &str| {
+            crate::AnyPluginInfo::from_arc(std::sync::Arc::new(crate::clap_host::ClapPluginInfo {
+                path: format!("{name}.clap").into(),
+                plugin_id: name.into(),
+                name: name.into(),
+                vendor: String::new(),
+                features: vec![feature.into()],
+                ..Default::default()
+            }))
+        };
+        let plugins = vec![
+            plugin("Synth A", "instrument"),
+            plugin("Reverb", "audio-effect"),
+        ];
+        let ctx = crate::fonts::context();
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                instrument_picker_ui(ui, &plugins, |_| {});
+            });
+        });
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &clipped.shape {
+                texts.push(t.galley.text().to_string());
+            }
+        }
+        assert_eq!(texts, vec!["Synth A".to_string()]);
+    }
+
     /// An instrument plugin loads onto a track's instrument slot, which a
     /// Bus doesn't have; a Group takes it as a new member playing it.
     #[test]
@@ -4595,6 +4609,7 @@ mod automation_lane_tests {
 mod central_panel_smoke_tests {
     use super::*;
     use crate::app_samples::sample_clip_instance_tests::temp_wav;
+    use crate::InstrumentKind;
 
     /// One track of every kind, each lane holding a clip of its own kind.
     fn populated_app() -> (SlimphonicApp, std::path::PathBuf) {
@@ -7116,6 +7131,85 @@ mod central_panel_smoke_tests {
         for pos in &spots[1..] {
             click_with(app, ctx, *pos, egui::PointerButton::Primary, mods);
         }
+    }
+
+    /// A right-button click at `pos` with `mods` held, through the eraser's own per-frame pass.
+    fn right_click_with(
+        app: &mut SlimphonicApp,
+        ctx: &egui::Context,
+        pos: egui::Pos2,
+        mods: egui::Modifiers,
+    ) {
+        let secondary = egui::PointerButton::Secondary;
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: secondary,
+            pressed,
+            modifiers: mods,
+        };
+        let run = |app: &mut SlimphonicApp, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                modifiers: mods,
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.update_eraser(ctx);
+                app.draw_central_panel(ctx);
+            });
+        };
+        run(app, vec![egui::Event::PointerMoved(pos), press(true)]);
+        run(app, vec![press(false)]);
+        run(app, Vec::new());
+    }
+
+    #[test]
+    fn a_right_button_eraser_press_clears_the_clip_selection_hit_or_miss() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let spots = placement_centres(&mut app, &ctx);
+            select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+            assert_eq!(app.clip_selection.len(), 2);
+            let probe = layout_at(&mut app, &ctx, 1200.0);
+            right_click_with(
+                &mut app,
+                &ctx,
+                empty_lane_pos(&probe, 2),
+                egui::Modifiers::NONE,
+            );
+            assert!(app.clip_selection.is_empty(), "a miss clears it");
+
+            select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+            let before = placement_count(&app);
+            right_click_with(&mut app, &ctx, spots[2], egui::Modifiers::NONE);
+            assert_eq!(placement_count(&app), before - 1, "the hit clip is erased");
+            assert!(app.clip_selection.is_empty(), "and the selection ends");
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn a_shift_right_click_that_opens_the_menu_keeps_the_clip_selection() {
+        crate::settings::with_temp_config_home(|| {
+            let (mut app, path) = populated_app();
+            let ctx = crate::fonts::context();
+            let spots = placement_centres(&mut app, &ctx);
+            select_placements(&mut app, &ctx, &spots[..2], egui::Modifiers::COMMAND);
+            let probe = layout_at(&mut app, &ctx, 1200.0);
+            right_click_with(
+                &mut app,
+                &ctx,
+                empty_lane_pos(&probe, 2),
+                egui::Modifiers::SHIFT,
+            );
+            assert_eq!(app.clip_selection.len(), 2);
+            let _ = std::fs::remove_file(path);
+        });
     }
 
     #[test]

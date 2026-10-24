@@ -124,15 +124,67 @@ pub(crate) enum MidiAutomationTarget {
     ModWheel,
 }
 
+/// The picker's named controllers, in menu order. Mod Wheel (1) is listed too, but
+/// the picker offers it as its own `ModWheel` target, never as `Cc(1)`.
+pub(crate) const NAMED_CCS: [(u8, &str); 17] = [
+    (1, "Mod Wheel"),
+    (2, "Breath"),
+    (4, "Foot Controller"),
+    (5, "Portamento Time"),
+    (7, "Channel Volume"),
+    (10, "Pan"),
+    (11, "Expression"),
+    (64, "Sustain Pedal"),
+    (65, "Portamento On/Off"),
+    (66, "Sostenuto"),
+    (67, "Soft Pedal"),
+    (71, "Resonance (Timbre)"),
+    (72, "Release Time"),
+    (73, "Attack Time"),
+    (74, "Cutoff (Brightness)"),
+    (91, "Reverb Send"),
+    (93, "Chorus Send"),
+];
+
+/// The standard name of controller `n`, if the picker lists one.
+pub(crate) fn cc_name(n: u8) -> Option<&'static str> {
+    NAMED_CCS
+        .iter()
+        .find(|(c, _)| *c == n)
+        .map(|(_, name)| *name)
+}
+
+/// Whether a lane may drive controller `n`: not Bank Select (0, 32), Data Entry (6, 38),
+/// the RPN/NRPN selects and increments (96..=101) or channel mode messages (120..=127).
+pub(crate) fn cc_is_automatable(n: u8) -> bool {
+    !matches!(n, 0 | 6 | 32 | 38 | 96..=101 | 120..)
+}
+
 impl MidiAutomationTarget {
     pub fn label(&self) -> String {
         match self {
-            MidiAutomationTarget::Cc(n) => format!("CC {n}"),
+            MidiAutomationTarget::Cc(n) => match cc_name(*n) {
+                Some(name) => format!("CC {n} {name}"),
+                None => format!("CC {n}"),
+            },
             MidiAutomationTarget::PitchBend => "Pitch Bend".to_string(),
             MidiAutomationTarget::ModWheel => "Mod Wheel".to_string(),
         }
     }
+
+    /// The lane's corner label, short enough for the key column. The one place the
+    /// short names live.
+    pub fn short_label(&self) -> String {
+        match self {
+            MidiAutomationTarget::Cc(n) => format!("CC {n}"),
+            MidiAutomationTarget::PitchBend => "Pitch".to_string(),
+            MidiAutomationTarget::ModWheel => "Mod".to_string(),
+        }
+    }
 }
+
+/// The corner label for the velocity lane (no target).
+pub(crate) const VELOCITY_SHORT_LABEL: &str = "Vel";
 
 /// One clip-bound automation lane: its MIDI target and its clip-relative
 /// placements.
@@ -693,6 +745,39 @@ pub(crate) fn note_name_override(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cc_names_cover_the_picker_list_and_label_uses_them() {
+        assert_eq!(cc_name(11), Some("Expression"));
+        assert_eq!(cc_name(74), Some("Cutoff (Brightness)"));
+        assert_eq!(cc_name(3), None);
+        // The picker lists Expression, the default a fresh CC lane starts from.
+        assert!(NAMED_CCS.contains(&(11, "Expression")));
+        assert_eq!(MidiAutomationTarget::Cc(11).label(), "CC 11 Expression");
+        assert_eq!(MidiAutomationTarget::Cc(3).label(), "CC 3");
+    }
+
+    #[test]
+    fn bank_select_data_entry_rpn_and_channel_mode_ccs_are_not_automatable() {
+        for n in [0u8, 6, 32, 38]
+            .into_iter()
+            .chain(96..=101)
+            .chain(120..=127)
+        {
+            assert!(!cc_is_automatable(n), "CC {n}");
+        }
+        for n in [11u8, 74, 102, 1, 64] {
+            assert!(cc_is_automatable(n), "CC {n}");
+        }
+    }
+
+    #[test]
+    fn short_labels_fit_the_key_column() {
+        assert_eq!(VELOCITY_SHORT_LABEL, "Vel");
+        assert_eq!(MidiAutomationTarget::PitchBend.short_label(), "Pitch");
+        assert_eq!(MidiAutomationTarget::ModWheel.short_label(), "Mod");
+        assert_eq!(MidiAutomationTarget::Cc(11).short_label(), "CC 11");
+    }
 
     fn name_in(root: u8, scale: crate::computer_keyboard::KeyboardScale, pc: i32) -> String {
         let name = note_name_in_key(60 + pc as u8, Some((root, scale)));

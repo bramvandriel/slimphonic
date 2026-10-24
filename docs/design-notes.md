@@ -1132,6 +1132,12 @@ Letters are chronological. **Done** (`plans/done/`):
   and the precision exception are gone). Placing a note or clip with snap on
   favours the left line (`span_edit::snap_place`, two thirds of a cell);
   moves keep nearest rounding.
+  Bram's later live checks: a CC lane is picked from a named list
+  (`midi_clip::NAMED_CCS`, `cc_name`, `cc_is_automatable`; "Other CC..." for the
+  rest), the lane's corner label is the short form (`short_label`) at the key
+  names' left edge, a right-button eraser press clears the clip selection, and
+  selections draw 1 px `selection_stroke` with `selection_fill` instead of yellow.
+  Change Instrument lists only the instrument plugins.
 
 - **20261024. Piano roll play range** (`plans/20261024.PianoRollRange.md`) —
   the piano roll gets the Tracks pane's ruler with a selectable range, and

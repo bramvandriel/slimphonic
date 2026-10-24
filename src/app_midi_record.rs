@@ -610,7 +610,10 @@ mod midi_record_tests {
             .map(|l| l.target.label())
             .collect();
         targets.sort();
-        assert_eq!(targets, vec!["CC 74", "Mod Wheel", "Pitch Bend"]);
+        assert_eq!(
+            targets,
+            vec!["CC 74 Cutoff (Brightness)", "Mod Wheel", "Pitch Bend"]
+        );
         assert!(clip
             .automation_lanes
             .iter()
