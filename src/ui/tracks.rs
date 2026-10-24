@@ -2421,6 +2421,7 @@ impl SlimphonicApp {
                         editor_time_map.get(&midi_id).copied().unwrap_or_default(),
                         automation_library,
                         &note_name_overrides,
+                        self.keyboard.low_octave,
                         Some((self.keyboard.root, self.keyboard.scale)),
                         snap_enabled,
                         |note| lit.iter().any(|h| h.is_note_active(note)),

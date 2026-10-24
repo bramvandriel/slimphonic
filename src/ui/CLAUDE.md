@@ -273,6 +273,9 @@ conversation, not ad hoc descriptions like "the left panel":
   Removing the last instrument hides the lane but keeps the clips.
   A generator clip's lane box shows ▦ before its name; a double-click
   opens the generator's editor, never the piano roll.
+  A piano roll opens centred on the clip's first notes; an empty clip opens with the C of the
+  keyboard's root octave (`app.keyboard.low_octave`, C4 = 60) as its bottom row, or of the lowest
+  `clap.note-name` note's octave for a Drum Kit (`piano_roll::initial_bottom_note`).
   A row that will record shows the armed pulse (`RowCtx::will_record`, audio or MIDI: an armed Recording
   track, or an Instrument/Group that is the focus or claims a device while Record is on, or has "Record
   now"); once a take runs it draws the growing take box (`take_box_rect`) and, for MIDI, the note

@@ -2342,6 +2342,26 @@ fn draw_editor_ruler(ui: &mut egui::Ui, ctx: EditorRulerCtx<'_>) -> egui::Rect {
 /// `preview_note_on`/`off` ring edits through the resolved instrument;
 /// this module never touches audio state. Returns `Some(name)` when the
 /// name field wants a commit via `rename_midi_clip`.
+/// The scroll offset that puts `bottom`'s row at the viewport's bottom edge
+/// (0 when the viewport is taller than the rows above it).
+fn bottom_row_offset(bottom: u8, viewport_h: f32) -> f32 {
+    ((HIGH_NOTE as i32 - bottom as i32 + 1) as f32 * ROW_H - viewport_h).max(0.0)
+}
+
+/// The note whose row is the bottom of an empty clip's first view: the C of
+/// the lowest named note's octave, else of the keyboard's root octave
+/// (C4 = 60). `None` for a clip with notes, which centres on them instead.
+fn initial_bottom_note(notes_empty: bool, named: &[u8], root_octave: u8) -> Option<u8> {
+    if !notes_empty {
+        return None;
+    }
+    let c = match named.iter().min() {
+        Some(&low) => low / 12 * 12,
+        None => 12 * (root_octave as u32 + 1).min(10) as u8,
+    };
+    Some(c.max(LOW_NOTE))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw_panel(
     ui: &mut egui::Ui,
@@ -2352,6 +2372,8 @@ pub fn draw_panel(
     editor_time: EditorTime,
     automation_library: &[crate::automation::AutomationLibraryClip],
     note_name_overrides: &[crate::clap_host::ClapNoteNameEntry],
+    // The computer keyboard's lowest octave: where an empty clip's view opens.
+    root_octave: u8,
     note_key: Option<crate::midi_clip::NoteKey>,
     // The same persistent Snap toggle as the main timeline, by mutable
     // reference so the toolbar button flips the shared state.
@@ -2438,25 +2460,37 @@ pub fn draw_panel(
         .id_salt("piano_roll_scroll")
         .max_height(ui.available_height() - lane_height - 34.0);
     if *needs_scroll_reset {
-        // Center the initial view on the first notes, or G4 for an empty clip.
-        let center_note = notes
+        // Centre the initial view on the first notes. An empty clip opens with
+        // the C of the keyboard's root octave (or of the lowest named note's
+        // octave) as its bottom row.
+        let named: Vec<u8> = note_name_overrides
             .iter()
-            .map(|n| n.start_beat)
-            .fold(None, |min: Option<f32>, s| {
-                Some(min.map_or(s, |m| m.min(s)))
-            })
-            .map(|min_start| {
-                let first: Vec<u8> = notes
-                    .iter()
-                    .filter(|n| (n.start_beat - min_start).abs() < 1e-3)
-                    .map(|n| n.note)
-                    .collect();
-                (first.iter().map(|&n| n as u32).sum::<u32>() / first.len().max(1) as u32) as u8
-            })
-            .unwrap_or(67);
+            .filter(|e| (0..=127).contains(&e.key))
+            .map(|e| e.key as u8)
+            .collect();
         let viewport_h = ui.available_height();
-        let default_offset =
-            ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0).max(0.0);
+        let default_offset = if let Some(bottom) =
+            initial_bottom_note(notes.is_empty(), &named, root_octave)
+        {
+            bottom_row_offset(bottom, viewport_h)
+        } else {
+            let center_note = notes
+                .iter()
+                .map(|n| n.start_beat)
+                .fold(None, |min: Option<f32>, s| {
+                    Some(min.map_or(s, |m| m.min(s)))
+                })
+                .map(|min_start| {
+                    let first: Vec<u8> = notes
+                        .iter()
+                        .filter(|n| (n.start_beat - min_start).abs() < 1e-3)
+                        .map(|n| n.note)
+                        .collect();
+                    (first.iter().map(|&n| n as u32).sum::<u32>() / first.len().max(1) as u32) as u8
+                })
+                .unwrap_or(67);
+            ((HIGH_NOTE as i32 - center_note as i32) as f32 * ROW_H - viewport_h / 2.0).max(0.0)
+        };
         scroll_area = scroll_area.vertical_scroll_offset(default_offset);
         *needs_scroll_reset = false;
     }
@@ -2861,6 +2895,7 @@ mod tests {
                         EditorTime::default(),
                         &[],
                         &[],
+                        4,
                         None,
                         &mut snap_enabled,
                         |_note: u8| false,
@@ -2926,6 +2961,7 @@ mod tests {
                             EditorTime::default(),
                             &[],
                             &[],
+                            4,
                             None,
                             &mut snap_enabled,
                             |_note: u8| false,
@@ -3005,6 +3041,7 @@ mod tests {
                     EditorTime::default(),
                     &[],
                     &[],
+                    4,
                     None,
                     snap_enabled,
                     |_note: u8| false,
@@ -3116,6 +3153,7 @@ mod pointer_and_key_tests {
                         EditorTime::default(),
                         &[],
                         &[],
+                        4,
                         None,
                         snap_enabled,
                         |_note: u8| false,
@@ -3126,6 +3164,35 @@ mod pointer_and_key_tests {
             });
             result
         }
+    }
+
+    #[test]
+    fn an_empty_clip_opens_on_the_c_of_the_named_notes_lowest_octave() {
+        assert_eq!(
+            initial_bottom_note(true, &(36..=51).collect::<Vec<u8>>(), 4),
+            Some(36)
+        );
+        assert_eq!(initial_bottom_note(true, &[38, 40, 45], 4), Some(36));
+    }
+
+    #[test]
+    fn an_empty_clip_without_named_notes_opens_on_the_keyboards_root_octave() {
+        assert_eq!(initial_bottom_note(true, &[], 4), Some(60));
+        assert_eq!(initial_bottom_note(true, &[], 2), Some(36));
+    }
+
+    #[test]
+    fn a_clip_with_notes_keeps_the_centred_view() {
+        assert_eq!(initial_bottom_note(false, &[36, 37], 4), None);
+    }
+
+    #[test]
+    fn the_bottom_row_offset_puts_the_c_on_the_viewport_floor() {
+        let viewport_h = 10.0 * ROW_H;
+        let offset = bottom_row_offset(36, viewport_h);
+        let row_bottom = (HIGH_NOTE - 36 + 1) as f32 * ROW_H;
+        assert_eq!(row_bottom - offset, viewport_h);
+        assert_eq!(bottom_row_offset(HIGH_NOTE, 1000.0), 0.0, "never negative");
     }
 
     #[test]
@@ -3154,6 +3221,7 @@ mod pointer_and_key_tests {
                         EditorTime::default(),
                         &[],
                         &[],
+                        4,
                         key,
                         &mut snap_enabled,
                         |_note: u8| false,
@@ -3217,6 +3285,7 @@ mod pointer_and_key_tests {
                             EditorTime::default(),
                             &[],
                             names,
+                            4,
                             key,
                             &mut snap_enabled,
                             |_note: u8| false,
