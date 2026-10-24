@@ -3,6 +3,7 @@
 //! job), the effect-chain widget, and every instrument/effect editor
 //! pop-out window. The knob-cluster helpers live in `ui/widgets/`.
 
+use crate::effects::SlotInput;
 use crate::lock::LockIgnorePoison;
 use crate::ui::icons;
 use std::path::{Path, PathBuf};
@@ -2354,7 +2355,7 @@ fn draw_effect_editor_window(
     let mut gui_scale_picked = None;
     let mut keys_to_plugin_picked = None;
     let mut head_actions = GenericHeadActions::default();
-    let mut new_sidechain_source = None;
+    let mut new_slot_source: Option<(SlotInput, u64)> = None;
     let mut playing_keys = false;
     let mut notes = Vec::new();
     let mut keys_feed = crate::computer_keyboard::KeyboardFeed::default();
@@ -2425,10 +2426,15 @@ fn draw_effect_editor_window(
                     }
                 }
                 external_window_button(ctx, ui, &access, &slot.display_name);
-                if slot.has_sidechain_port() {
-                    ui.add_space(WRAPPER_BAR_GAP);
-                    new_sidechain_source =
-                        draw_sidechain_picker(ui, slot, owner, track_picker, layer);
+                for kind in [SlotInput::Sidechain, SlotInput::Midi] {
+                    if slot.has_input(kind) {
+                        ui.add_space(WRAPPER_BAR_GAP);
+                        if let Some(source) =
+                            draw_slot_source_picker(ui, slot, owner, track_picker, layer, kind)
+                        {
+                            new_slot_source = Some((kind, source));
+                        }
+                    }
                 }
                 if host_panel_shown {
                     ui.add_space(WRAPPER_BAR_GAP);
@@ -2604,7 +2610,7 @@ fn draw_effect_editor_window(
         gui_scale_picked,
         keys_to_plugin_picked,
         head_actions,
-        new_sidechain_source,
+        new_slot_source,
         playing_keys,
         notes,
         keys: keys_feed,
@@ -2649,8 +2655,9 @@ struct EffectWindowOutcome {
     keys_to_plugin_picked: Option<bool>,
     /// The Generic tab's Reload and sleep checkbox.
     head_actions: GenericHeadActions,
-    /// A track picked under "New sidechain input:" (its id), to route in.
-    new_sidechain_source: Option<u64>,
+    /// A track picked under "New sidechain input:" or "New MIDI input:"
+    /// (its id), to route in.
+    new_slot_source: Option<(SlotInput, u64)>,
     /// The window's grab takes the playing letters this frame.
     playing_keys: bool,
     /// The letter and digit (key, pressed) events it grabbed for notes.
@@ -2659,8 +2666,12 @@ struct EffectWindowOutcome {
     keys: crate::computer_keyboard::KeyboardFeed,
 }
 
-/// The wrapper bar's "Sidechain: [source]" dropdown: which track feeds
-/// this slot's sidechain. It lists the tracks routed into `owner`, then
+/// The wrapper bar's "Sidechain: [source]" or "MIDI in: [source]" dropdown
+/// (`kind`): which track feeds this slot's sidechain, or sends it notes.
+/// The MIDI one lists only Instrument tracks (a Schrittmacher on one
+/// qualifies), has no "(not routed)" row (a pick without its rope is
+/// cleared, `sync_midi_inputs`), and says "New MIDI input:". The sidechain
+/// one lists the tracks routed into `owner`, then
 /// under "New sidechain input:" every other track that could be routed in;
 /// picking one of those asks the caller (the return value) for a gain-0 route
 /// plus the source, since the picker cannot reach the app. A source that
@@ -2669,17 +2680,21 @@ struct EffectWindowOutcome {
 /// restores it), marked "(not routed)"; picking None or a routed track
 /// replaces it. The list is a bar picker on `layer`, so it shows above a
 /// docked plugin GUI.
-fn draw_sidechain_picker(
+fn draw_slot_source_picker(
     ui: &mut egui::Ui,
     slot: &Arc<effects::EffectSlot>,
     owner: crate::RouteTarget,
     picks: &[SidechainPick],
     layer: BarLayer,
+    kind: SlotInput,
 ) -> Option<u64> {
-    let options = sidechain_options(picks, owner);
-    let current = slot.sidechain_source();
-    let selection = sidechain_selection(picks, &options, current);
-    let rows = sidechain_rows(picks, owner, &selection);
+    let options = slot_source_options(picks, owner, kind);
+    let current = slot.input(kind).get();
+    let mut selection = sidechain_selection(picks, &options, current);
+    if let (SlotInput::Midi, SidechainSelection::NotRouted(_)) = (kind, &selection) {
+        selection = SidechainSelection::None;
+    }
+    let rows = slot_source_rows(picks, owner, kind, &selection);
     let warn = ui.visuals().warn_fg_color;
     let weak = ui.visuals().weak_text_color();
     let pick_text = |t: &SidechainPick| {
@@ -2696,8 +2711,12 @@ fn draw_sidechain_picker(
         SidechainSelection::Routed(t) => pick_text(t),
         SidechainSelection::NotRouted(t) => not_routed_text(t),
     };
-    ui.label(bar_text("Sidechain:"));
-    let popup_id = ui.make_persistent_id(("sidechain_source", slot.id));
+    let (label, popup_name, new_label) = match kind {
+        SlotInput::Sidechain => ("Sidechain:", "sidechain_source", "New sidechain input:"),
+        SlotInput::Midi => ("MIDI in:", "midi_source", "New MIDI input:"),
+    };
+    ui.label(bar_text(label));
+    let popup_id = ui.make_persistent_id((popup_name, slot.id));
     let open = ui.memory(|m| m.is_popup_open(popup_id));
     let combo = combo_button(ui, selected_text, open, SIDECHAIN_COMBO_WIDTH);
     if combo.clicked() {
@@ -2717,11 +2736,9 @@ fn draw_sidechain_picker(
             )
             .inert(),
             SidechainRow::Separator => PickerItem::separator(),
-            SidechainRow::NewLabel => PickerItem::new(
-                egui::RichText::new("New sidechain input:").color(weak),
-                false,
-            )
-            .inert(),
+            SidechainRow::NewLabel => {
+                PickerItem::new(egui::RichText::new(new_label).color(weak), false).inert()
+            }
         })
         .collect();
     let picked = super::wrapper_overlay::bar_picker(
@@ -2734,8 +2751,8 @@ fn draw_sidechain_picker(
     );
     let mut new_source = None;
     match picked.and_then(|i| rows.get(i)) {
-        Some(SidechainRow::None) => slot.set_sidechain_source(None),
-        Some(SidechainRow::Routed(t)) => slot.set_sidechain_source(Some(t.id)),
+        Some(SidechainRow::None) => slot.set_source(kind, None),
+        Some(SidechainRow::Routed(t)) => slot.set_source(kind, Some(t.id)),
         Some(SidechainRow::New(t)) => new_source = Some(t.id),
         _ => {}
     }
@@ -2756,8 +2773,13 @@ fn draw_sidechain_picker(
             }
         }
     }
-    let hover = match selection {
-        SidechainSelection::NotRouted(t) => format!(
+    let hover = match (kind, selection) {
+        (SlotInput::Midi, _) => "Instrument tracks routed into this one send it their \
+              notes, in step with its audio. A track under \"New MIDI input\" gets \
+              a silent (0 %) route into this one when picked; erasing the cable \
+              clears the choice."
+            .to_string(),
+        (_, SidechainSelection::NotRouted(t)) => format!(
             "{} still feeds this sidechain but is no longer routed into this \
              track. Route it in again in the Mixer, or pick another source.",
             t.name
@@ -3057,34 +3079,51 @@ fn sidechain_downstream(
     downstream
 }
 
-/// The sources the dropdown offers an effect on `owner` (a track or Master):
-/// the tracks routed into `owner` (any gain), in track order, except an Automation track
-/// (never audio) and any track `owner` also feeds, directly or through
+/// The sources the dropdown offers an effect on `owner` (a track or Master)
+/// for the input `kind`: the tracks routed into `owner` (any gain), in
+/// track order, that `offers` (the sidechain: any but an Automation track,
+/// which is never audio) and any track `owner` also feeds, directly or through
 /// buses -- a routing cycle that would loop `owner`'s own output back
 /// into its detector.
-fn sidechain_options(picks: &[SidechainPick], owner: crate::RouteTarget) -> Vec<&SidechainPick> {
+fn slot_source_options(
+    picks: &[SidechainPick],
+    owner: crate::RouteTarget,
+    kind: SlotInput,
+) -> Vec<&SidechainPick> {
     let downstream = sidechain_downstream(picks, owner);
     picks
         .iter()
         .filter(|t| t.routes_to.contains(&owner))
         .filter(|t| !downstream.contains(&crate::RouteTarget::Track(t.id)))
-        .filter(|t| t.kind != crate::TrackKind::Automation)
+        .filter(|t| offers(kind, t.kind))
         .collect()
+}
+
+/// Whether a track of `track_kind` can be a source of `kind`: the sidechain
+/// takes any audio-making track, MIDI only Instrument tracks (Sample and
+/// Recording tracks have hidden Sampler trigger notes; Groups are not
+/// offered in v1).
+fn offers(kind: SlotInput, track_kind: crate::TrackKind) -> bool {
+    match kind {
+        SlotInput::Sidechain => track_kind != crate::TrackKind::Automation,
+        SlotInput::Midi => track_kind == crate::TrackKind::Instrument,
+    }
 }
 
 /// The tracks that could become a new sidechain input of `owner`: every one
 /// that makes audio and is not routed in already, `owner` itself or
 /// downstream of it (a route from there would loop).
-fn sidechain_new_sources(
+fn slot_source_new(
     picks: &[SidechainPick],
     owner: crate::RouteTarget,
+    kind: SlotInput,
 ) -> Vec<&SidechainPick> {
     let downstream = sidechain_downstream(picks, owner);
     picks
         .iter()
         .filter(|t| !t.routes_to.contains(&owner))
         .filter(|t| !downstream.contains(&crate::RouteTarget::Track(t.id)))
-        .filter(|t| t.kind != crate::TrackKind::Automation)
+        .filter(|t| offers(kind, t.kind))
         .collect()
 }
 
@@ -3102,13 +3141,14 @@ enum SidechainRow<'a> {
     New(&'a SidechainPick),
 }
 
-fn sidechain_rows<'a>(
+fn slot_source_rows<'a>(
     picks: &'a [SidechainPick],
     owner: crate::RouteTarget,
+    kind: SlotInput,
     selection: &SidechainSelection<'a>,
 ) -> Vec<SidechainRow<'a>> {
     let mut rows = vec![SidechainRow::None];
-    let options = sidechain_options(picks, owner);
+    let options = slot_source_options(picks, owner, kind);
     rows.extend(options.iter().map(|&t| SidechainRow::Routed(t)));
     if let SidechainSelection::NotRouted(t) = selection {
         rows.push(SidechainRow::NotRouted(t));
@@ -3116,7 +3156,7 @@ fn sidechain_rows<'a>(
     if options.is_empty() {
         rows.push(SidechainRow::NoneYet);
     }
-    let new = sidechain_new_sources(picks, owner);
+    let new = slot_source_new(picks, owner, kind);
     if !new.is_empty() {
         rows.push(SidechainRow::Separator);
         rows.push(SidechainRow::NewLabel);
@@ -4116,7 +4156,7 @@ impl SlimphonicApp {
         // The letters the effect wrappers grabbed for notes, played after.
         let mut playing_keys = false;
         let mut notes = Vec::new();
-        let mut new_sidechains = Vec::new();
+        let mut new_slot_sources = Vec::new();
         let prefs = &self.web_catalog.prefs;
         let (keyboard_as_midi, main_window_focused) =
             (self.keyboard_as_midi_enabled, self.main_window_focused);
@@ -4176,8 +4216,9 @@ impl SlimphonicApp {
                 if let Some(on) = outcome.head_actions.may_sleep {
                     sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
                 }
-                if let Some(source) = outcome.new_sidechain_source {
-                    new_sidechains.push((
+                if let Some((kind, source)) = outcome.new_slot_source {
+                    new_slot_sources.push((
+                        kind,
                         slot.clone(),
                         crate::RouteTarget::Track(track.id),
                         source,
@@ -4233,8 +4274,8 @@ impl SlimphonicApp {
                 if let Some(on) = outcome.head_actions.may_sleep {
                     sleep_picks.push((slot.source.key(), on, slot.readouts.clone()));
                 }
-                if let Some(source) = outcome.new_sidechain_source {
-                    new_sidechains.push((slot.clone(), crate::RouteTarget::Master, source));
+                if let Some((kind, source)) = outcome.new_slot_source {
+                    new_slot_sources.push((kind, slot.clone(), crate::RouteTarget::Master, source));
                 }
                 playing_keys |= outcome.playing_keys;
                 notes.extend(outcome.notes);
@@ -4245,8 +4286,8 @@ impl SlimphonicApp {
             }
         }
         apply_undo_events(self, undo_events);
-        for (slot, owner, source) in new_sidechains {
-            self.add_slot_route(crate::effects::SlotInput::Sidechain, &slot, owner, source);
+        for (kind, slot, owner, source) in new_slot_sources {
+            self.add_slot_route(kind, &slot, owner, source);
         }
         for (key, pick) in scale_picks {
             self.apply_gui_scale_pick(ctx, key, pick);
@@ -5422,7 +5463,7 @@ mod sidechain_picker_tests {
     }
 
     fn ids(picks: &[SidechainPick], owner: u64) -> Vec<u64> {
-        sidechain_options(picks, RouteTarget::Track(owner))
+        slot_source_options(picks, RouteTarget::Track(owner), SlotInput::Sidechain)
             .iter()
             .map(|t| t.id)
             .collect()
@@ -5480,7 +5521,7 @@ mod sidechain_picker_tests {
             pick(1, TrackKind::Instrument, &[2]),
             pick(2, TrackKind::Instrument, &[]),
         ];
-        let options = sidechain_options(&routed, RouteTarget::Track(2));
+        let options = slot_source_options(&routed, RouteTarget::Track(2), SlotInput::Sidechain);
         assert_eq!(
             sidechain_selection(&routed, &options, Some(1)),
             SidechainSelection::Routed(&routed[0])
@@ -5489,7 +5530,7 @@ mod sidechain_picker_tests {
             pick(1, TrackKind::Instrument, &[]),
             pick(2, TrackKind::Instrument, &[]),
         ];
-        let options = sidechain_options(&unrouted, RouteTarget::Track(2));
+        let options = slot_source_options(&unrouted, RouteTarget::Track(2), SlotInput::Sidechain);
         assert!(options.is_empty());
         assert_eq!(
             sidechain_selection(&unrouted, &options, Some(1)),
@@ -5520,10 +5561,10 @@ mod sidechain_picker_tests {
             pick(6, TrackKind::Sample, &[]),
         ];
         let owner = RouteTarget::Track(5);
-        let options = sidechain_options(&picks, owner);
+        let options = slot_source_options(&picks, owner, SlotInput::Sidechain);
         let selection = sidechain_selection(&picks, &options, None);
         assert_eq!(
-            sidechain_rows(&picks, owner, &selection),
+            slot_source_rows(&picks, owner, SlotInput::Sidechain, &selection),
             vec![
                 SidechainRow::None,
                 SidechainRow::Routed(&picks[0]),
@@ -5536,7 +5577,7 @@ mod sidechain_picker_tests {
         );
         let owner = RouteTarget::Track(2);
         let selection = SidechainSelection::None;
-        let rows = sidechain_rows(&picks, owner, &selection);
+        let rows = slot_source_rows(&picks, owner, SlotInput::Sidechain, &selection);
         assert_eq!(rows[..2], [SidechainRow::None, SidechainRow::NoneYet]);
     }
 
@@ -5544,6 +5585,31 @@ mod sidechain_picker_tests {
     /// back on redo (the slot's source is not part of undo: it stays selected,
     /// shown "not routed", like any source whose cable is removed); a loop
     /// changes nothing.
+    /// The MIDI list is the same rows over Instrument tracks only.
+    #[test]
+    fn the_midi_rows_hold_only_instrument_tracks() {
+        let owner = RouteTarget::Track(9);
+        let picks = vec![
+            pick(1, TrackKind::Instrument, &[9]),
+            pick(2, TrackKind::Bus, &[9]),
+            pick(3, TrackKind::Sample, &[]),
+            pick(4, TrackKind::Instrument, &[]),
+            pick(5, TrackKind::Group, &[]),
+            pick(9, TrackKind::Bus, &[]),
+        ];
+        let selection = SidechainSelection::None;
+        assert_eq!(
+            slot_source_rows(&picks, owner, SlotInput::Midi, &selection),
+            [
+                SidechainRow::None,
+                SidechainRow::Routed(&picks[0]),
+                SidechainRow::Separator,
+                SidechainRow::NewLabel,
+                SidechainRow::New(&picks[3]),
+            ]
+        );
+    }
+
     #[test]
     fn a_new_sidechain_input_adds_a_silent_route_and_the_source_in_one_undo_step() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -5727,10 +5793,11 @@ mod sidechain_picker_tests {
         }
         route(&mut app, hats, pad, 100.0);
         let picks = sidechain_picks(&app.tracks);
-        let listed: Vec<u64> = sidechain_options(&picks, RouteTarget::Master)
-            .iter()
-            .map(|t| t.id)
-            .collect();
+        let listed: Vec<u64> =
+            slot_source_options(&picks, RouteTarget::Master, SlotInput::Sidechain)
+                .iter()
+                .map(|t| t.id)
+                .collect();
         assert_eq!(listed, vec![app.tracks[kick].id, app.tracks[pad].id]);
     }
 }
@@ -8889,6 +8956,18 @@ mod gui_scale_tests {
         layer: BarLayer,
         events: Vec<egui::Event>,
     ) -> (egui::Id, egui::Rect, egui::FullOutput) {
+        source_frame(ctx, slot, picks, layer, events, SlotInput::Sidechain)
+    }
+
+    /// `sidechain_frame` for either dropdown.
+    fn source_frame(
+        ctx: &egui::Context,
+        slot: &Arc<effects::EffectSlot>,
+        picks: &[SidechainPick],
+        layer: BarLayer,
+        events: Vec<egui::Event>,
+        kind: SlotInput,
+    ) -> (egui::Id, egui::Rect, egui::FullOutput) {
         let mut popup_id = egui::Id::NULL;
         let out = ctx.run(
             egui::RawInput {
@@ -8897,8 +8976,12 @@ mod gui_scale_tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    popup_id = ui.make_persistent_id(("sidechain_source", slot.id));
-                    draw_sidechain_picker(ui, slot, RouteTarget::Track(1), picks, layer);
+                    let name = match kind {
+                        SlotInput::Sidechain => "sidechain_source",
+                        SlotInput::Midi => "midi_source",
+                    };
+                    popup_id = ui.make_persistent_id((name, slot.id));
+                    draw_slot_source_picker(ui, slot, RouteTarget::Track(1), picks, layer, kind);
                 });
             },
         );
@@ -8921,6 +9004,85 @@ mod gui_scale_tests {
         }
         let (id, _, out) = sidechain_frame(ctx, slot, picks, layer, vec![]);
         (id, out)
+    }
+
+    /// A click on an Instrument track in the "MIDI in" list sets the MIDI
+    /// source, not the sidechain; a Sample track is not offered, and an
+    /// unrouted Instrument track sits under "New MIDI input:".
+    #[test]
+    fn the_midi_in_list_offers_instrument_tracks_and_sets_the_midi_source() {
+        let (slot, mut picks) = sidechain_setup();
+        picks.push(SidechainPick {
+            id: 4,
+            name: "Pad".to_string(),
+            color: None,
+            kind: crate::TrackKind::Instrument,
+            routes_to: vec![RouteTarget::Master],
+        });
+        picks.push(SidechainPick {
+            id: 5,
+            name: "Loops".to_string(),
+            color: None,
+            kind: crate::TrackKind::Sample,
+            routes_to: vec![RouteTarget::Track(1)],
+        });
+        let ctx = crate::fonts::context();
+        let open = |kind| {
+            let (_, combo, _) = source_frame(&ctx, &slot, &picks, DOCKED, vec![], kind);
+            for pressed in [true, false] {
+                source_frame(
+                    &ctx,
+                    &slot,
+                    &picks,
+                    DOCKED,
+                    press(combo.center(), pressed),
+                    kind,
+                );
+            }
+            let (id, _, out) = source_frame(&ctx, &slot, &picks, DOCKED, vec![], kind);
+            (id, out)
+        };
+        let (popup_id, out) = open(SlotInput::Midi);
+        assert!(text_rect(&out, "New MIDI input:").is_some());
+        assert!(text_rect(&out, "Kick").is_some(), "routed in");
+        assert!(text_rect(&out, "Pad").is_some(), "could be routed in");
+        assert!(
+            text_rect(&out, "Loops").is_none(),
+            "a Sample track sends no MIDI"
+        );
+        assert!(text_rect(&out, "New sidechain input:").is_none());
+        let kick = text_rect(&out, "Kick").unwrap().center();
+        for pressed in [true, false] {
+            source_frame(
+                &ctx,
+                &slot,
+                &picks,
+                DOCKED,
+                press(kick, pressed),
+                SlotInput::Midi,
+            );
+        }
+        assert_eq!(slot.midi_source(), Some(2));
+        assert_eq!(slot.sidechain_source(), None);
+        source_frame(&ctx, &slot, &picks, DOCKED, vec![], SlotInput::Midi);
+        assert!(!ctx.memory(|m| m.is_popup_open(popup_id)));
+
+        // The sidechain list still offers the Sample track.
+        let ctx2 = crate::fonts::context();
+        let (_, combo, _) =
+            source_frame(&ctx2, &slot, &picks, DOCKED, vec![], SlotInput::Sidechain);
+        for pressed in [true, false] {
+            source_frame(
+                &ctx2,
+                &slot,
+                &picks,
+                DOCKED,
+                press(combo.center(), pressed),
+                SlotInput::Sidechain,
+            );
+        }
+        let (_, _, out) = source_frame(&ctx2, &slot, &picks, DOCKED, vec![], SlotInput::Sidechain);
+        assert!(text_rect(&out, "Loops").is_some());
     }
 
     /// The colour `text` was laid out in.

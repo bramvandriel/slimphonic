@@ -71,7 +71,6 @@ impl SlotSource {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SlotInput {
     Sidechain,
-    #[cfg_attr(not(test), allow(dead_code))] // picked in the "MIDI in" dropdown
     Midi,
 }
 
@@ -941,7 +940,6 @@ impl EffectSlot {
     }
 
     /// Whether the plugin has a note input now.
-    #[cfg_attr(not(test), allow(dead_code))] // the dropdown's rows
     pub fn has_note_port(&self) -> bool {
         self.has_note_port.load(Ordering::Relaxed)
     }
@@ -1169,6 +1167,14 @@ impl EffectSlot {
         self.sidechain.get()
     }
 
+    /// The source of the input `kind`.
+    pub fn input(&self, kind: SlotInput) -> &SlotSource {
+        match kind {
+            SlotInput::Sidechain => &self.sidechain,
+            SlotInput::Midi => &self.midi,
+        }
+    }
+
     /// Sets (or clears) the source of `kind` through its own setter.
     pub fn set_source(&self, kind: SlotInput, id: Option<u64>) {
         match kind {
@@ -1178,7 +1184,6 @@ impl EffectSlot {
     }
 
     /// Whether the plugin has a port the input of `kind` feeds.
-    #[cfg_attr(not(test), allow(dead_code))] // the dropdown's rows
     pub fn has_input(&self, kind: SlotInput) -> bool {
         match kind {
             SlotInput::Sidechain => self.has_sidechain_port(),
