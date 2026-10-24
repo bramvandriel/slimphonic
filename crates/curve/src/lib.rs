@@ -49,8 +49,9 @@ pub struct CurvePoint {
 /// was itself fixed for earlier) -- unlike the plain quadratic warp
 /// this replaces, which could only ever bow gently. Both branches are
 /// monotonic on `t` in `0.0..=1.0` for every tension in `-1.0..=1.0`,
-/// preserving this module's own invariant (see its doc comment).
-fn eased(t: f32, tension: f32) -> f32 {
+/// preserving this module's own invariant (see its doc comment). Public so a
+/// caller shaping a ramp (a generator's fade) uses the same law as a segment.
+pub fn eased(t: f32, tension: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let tension = tension.clamp(-1.0, 1.0);
     let k = 2f32.powf(tension.abs() * 3.0);
@@ -113,6 +114,17 @@ pub fn segment_index(times: impl Fn(usize) -> f32, len: usize, t: f32) -> usize 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eased_runs_from_zero_to_one_for_every_tension() {
+        for tension in [-1.0, -0.4, 0.0, 0.7, 1.0] {
+            assert_eq!(eased(0.0, tension), 0.0);
+            assert_eq!(eased(1.0, tension), 1.0);
+            assert!(eased(0.5, tension) > 0.0 && eased(0.5, tension) < 1.0);
+        }
+        assert_eq!(eased(0.5, 0.0), 0.5);
+        assert!(eased(0.5, 1.0) < 0.5 && eased(0.5, -1.0) > 0.5);
+    }
 
     #[test]
     fn segment_index_matches_linear_scan() {

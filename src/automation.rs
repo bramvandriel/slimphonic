@@ -10,6 +10,7 @@
 //! write time.
 
 mod blend;
+pub(crate) mod lfo;
 
 use crate::parameters::ParameterId;
 
