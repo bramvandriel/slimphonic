@@ -31,8 +31,10 @@ use crate::time_signature::GridLine;
 
 const GAP: f32 = 6.0;
 
-/// The custom curve's plot, in points.
+/// The custom curve's plot, in points, until the Level pane has said where its pills end;
+/// and the least it may be.
 const CURVE_HEIGHT: f32 = 64.0;
+const MIN_CURVE_HEIGHT: f32 = 32.0;
 /// A custom point's grab radius and the closest two may come, in phase.
 const MIN_POINT_GAP: f32 = 0.01;
 
@@ -201,8 +203,8 @@ fn pane_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32, ctx: &Pan
     let height: f32 = ui.memory(|m| m.data.get_temp(height_id)).unwrap_or(0.0);
     let needed = ui
         .horizontal_top(|ui| {
-            let row_left = ui.cursor().left();
-            let shape = shape_pane(ui, ed, height);
+            let (row_left, row_top) = (ui.cursor().left(), ui.cursor().top());
+            let shape = shape_pane(ui, ed, height, row_top);
             let rate = rate_pane(ui, ed, accent, height);
             let level = level_pane(ui, ed, accent, height, rate.1.width());
             // The Fade pane takes the rest, so the row ends where the example run does.
@@ -239,8 +241,16 @@ fn equal_pane(
 }
 
 /// The eight shape pills and, under them, the Custom curve's room: the curve shows only
-/// for Custom, its room is kept for every shape so the pane does not change height.
-fn shape_pane(ui: &mut egui::Ui, ed: &mut Editor, min_height: f32) -> (f32, egui::Rect) {
+/// for Custom, its room is kept for every shape so the pane does not change height. The
+/// room ends where the Level pane's last pill does (last frame's, `level_floor`, below the
+/// row's top `row_top`), so both panes' contents end on one line.
+fn shape_pane(
+    ui: &mut egui::Ui,
+    ed: &mut Editor,
+    min_height: f32,
+    row_top: f32,
+) -> (f32, egui::Rect) {
+    let floor: Option<f32> = ui.memory(|m| m.data.get_temp(ed.id("level_floor")));
     equal_pane(ui, "Shape", min_height, None, |ui| {
         let labels: Vec<&str> = LfoShape::ALL.iter().map(|s| s.label()).collect();
         // The widest label and 4 px a side: tighter than `pill_width_tight`, so the four
@@ -266,13 +276,16 @@ fn shape_pane(ui: &mut egui::Ui, ed: &mut Editor, min_height: f32) -> (f32, egui
             });
         }
         let row_width = 4.0 * pill + 3.0 * ui.spacing().item_spacing.x;
+        let height = floor.map_or(CURVE_HEIGHT, |floor| {
+            (row_top + floor - ui.cursor().top()).max(MIN_CURVE_HEIGHT)
+        });
+        let size = egui::vec2(row_width, height);
         if ed.working.shape == LfoShape::Custom {
-            custom_curve(ui, ed, row_width);
+            custom_curve(ui, ed, size);
         } else {
             // Only the canvas's outline, so the pane keeps its height and shows where the
             // curve appears.
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(row_width, CURVE_HEIGHT), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             #[cfg(test)]
             test_geometry::note(ui.ctx(), "curve outline".to_string(), rect);
             let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -350,7 +363,8 @@ fn level_pane(
     min_height: f32,
     width: f32,
 ) -> (f32, egui::Rect) {
-    equal_pane(ui, "Level", min_height, Some(width), |ui| {
+    let mut floor = 0.0;
+    let pane = equal_pane(ui, "Level", min_height, Some(width), |ui| {
         ui.vertical_centered(|ui| {
             ui.horizontal_top(|ui| {
                 // The Rate pane's two column widths: the knobs stand as Rate and Phase do.
@@ -397,15 +411,25 @@ fn level_pane(
                     Polarity::UnipolarUp => "The centre is the floor; the wave rises from it",
                     Polarity::UnipolarDown => "The centre is the ceiling; the wave falls from it",
                 };
-                if button_pill(ui, polarity.label(), ed.working.polarity == polarity, pill)
-                    .on_hover_text(hover)
-                    .clicked()
-                {
+                let response =
+                    button_pill(ui, polarity.label(), ed.working.polarity == polarity, pill);
+                floor = response.rect.bottom();
+                #[cfg(test)]
+                test_geometry::note(
+                    ui.ctx(),
+                    format!("pill:{}", polarity.label()),
+                    response.rect,
+                );
+                if response.on_hover_text(hover).clicked() {
                     ed.change(GestureEdge::Instant, |l| l.polarity = polarity);
                 }
             }
         });
-    })
+    });
+    // Where the last pill ends, below the pane's top: the Shape pane's canvas ends there.
+    let floor_id = ed.id("level_floor");
+    ui.memory_mut(|m| m.data.insert_temp(floor_id, floor - pane.1.top()));
+    pane
 }
 
 impl Editor {
@@ -481,16 +505,19 @@ fn factory_preset(index: usize) -> LfoGenerator {
     }
 }
 
-/// How long a stretch the thumbnails show, in beats: four bars of 4/4.
-const THUMB_BEATS: f32 = 16.0;
+/// How long a stretch each thumbnail shows, in beats of 4/4, in [`FACTORY_NAMES`] order: a
+/// few cycles of its own rate, so a fast one is not a solid block (Init and the slow sweep
+/// two and one cycles, the eighth-note ones four, the 1/16 random sixteen steps); the
+/// Fade-in swell its whole four-bar rise.
+const THUMB_BEATS: [f32; 7] = [8.0, 8.0, 2.0, 4.0, 4.0, 16.0, 2.0];
 const THUMB_HEIGHT: f32 = 30.0;
 
-/// Each preset's curve over [`THUMB_BEATS`] at 120 bpm, drawn small. Rendered once.
+/// Each preset's curve over its [`THUMB_BEATS`] at 120 bpm, drawn small. Rendered once.
 fn thumbnail_points(index: usize) -> &'static [AutomationPoint] {
     static ALL: std::sync::OnceLock<Vec<Vec<AutomationPoint>>> = std::sync::OnceLock::new();
     let all = ALL.get_or_init(|| {
         (0..FACTORY_NAMES.len())
-            .map(|i| crate::automation::lfo::render(&factory_preset(i), 120.0, 4.0, THUMB_BEATS))
+            .map(|i| crate::automation::lfo::render(&factory_preset(i), 120.0, 4.0, THUMB_BEATS[i]))
             .collect()
     });
     &all[index]
@@ -535,7 +562,7 @@ fn presets_row(ui: &mut egui::Ui, ed: &mut Editor, accent: egui::Color32) {
                     .iter()
                     .map(|p| {
                         egui::pos2(
-                            plot.left() + p.time_beats / THUMB_BEATS * plot.width(),
+                            plot.left() + p.time_beats / THUMB_BEATS[i] * plot.width(),
                             plot.bottom() - p.value / 100.0 * plot.height(),
                         )
                     })
@@ -1207,8 +1234,8 @@ fn fade_pane(
 
 /// The Custom shape's one cycle, shown only while the shape is Custom and edited in place
 /// by `edit_curve_points`.
-fn custom_curve(ui: &mut egui::Ui, ed: &mut Editor, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CURVE_HEIGHT), egui::Sense::hover());
+fn custom_curve(ui: &mut egui::Ui, ed: &mut Editor, size: egui::Vec2) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     #[cfg(test)]
     test_geometry::note(ui.ctx(), "curve".to_string(), rect);
     let plot = rect.shrink(4.0);

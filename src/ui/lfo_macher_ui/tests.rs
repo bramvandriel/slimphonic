@@ -293,6 +293,8 @@ fn the_custom_curve_shows_only_for_the_custom_shape_and_is_edited_in_place() {
         super::test_geometry::find(&w.ctx, "curve").is_none(),
         "hidden for a sine"
     );
+    // The second frame: the canvas reaches down to where the Level pane ended last frame.
+    w.frame(Vec::new());
     let outline = super::test_geometry::find(&w.ctx, "curve outline").expect("its outline");
     w.click("Custom");
     assert_eq!(w.lfo().shape, LfoShape::Custom);
@@ -342,6 +344,22 @@ fn every_pane_is_as_tall_as_the_tallest_whatever_the_shape() {
         "{custom:?}"
     );
     assert_eq!(custom, plain, "Custom changes no height");
+}
+
+/// The Custom canvas (or its outline) ends on the line the Level pane's Down pill ends on.
+#[test]
+fn the_custom_canvas_ends_level_with_the_down_pill() {
+    let mut w = Window::new();
+    w.frame(Vec::new());
+    let find = |w: &Window, name: &str| super::test_geometry::find(&w.ctx, name).unwrap();
+    let down = find(&w, "pill:Down").bottom();
+    assert!((find(&w, "curve outline").bottom() - down).abs() < 0.5);
+    w.click("Custom");
+    assert!((find(&w, "curve").bottom() - down).abs() < 0.5);
+    assert!(
+        find(&w, "curve").height() > CURVE_HEIGHT,
+        "the taller Level pane gives it more room"
+    );
 }
 
 /// The pane row runs exactly as wide as the example run: the Fade pane takes the rest and
@@ -709,6 +727,22 @@ fn there_are_seven_thumbnails_each_a_different_valid_render() {
     assert_eq!(factory_preset(4).shape, LfoShape::RandomHold);
     assert!(factory_preset(5).fade_in_beats > 0.0);
     assert_eq!(factory_preset(0), LfoGenerator::default());
+    // Each thumbnail shows a handful of its own cycles, not a solid block: at most four
+    // (sixteen steps for the random hold); the Fade-in swell its whole rise.
+    for (i, name) in FACTORY_NAMES.iter().enumerate() {
+        let preset = factory_preset(i);
+        let cycles = THUMB_BEATS[i] / preset.cycle_beats(120.0, 4.0) as f32;
+        let most = if preset.shape.is_random() {
+            16.0
+        } else if preset.fade_in_beats > 0.0 {
+            f32::INFINITY
+        } else {
+            4.0
+        };
+        assert!((1.0..=most).contains(&cycles), "{name}: {cycles} cycles");
+        let last = thumbnail_points(i).last().unwrap().time_beats;
+        assert_eq!(last, THUMB_BEATS[i], "{name} fills its thumbnail");
+    }
 }
 
 // The example run.
