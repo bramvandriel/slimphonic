@@ -98,7 +98,32 @@ pub(crate) struct AutomationLibraryClip {
     /// like this discards it, as an empty new MIDI clip is
     /// (`close_automation_editor`). `None` for every other clip.
     pub discard_if_closed_untouched: Option<UntouchedClip>,
+    /// The LFO-macher's parameters when this clip is computed instead of
+    /// drawn; `points` is then a flat stub that nothing plays or edits
+    /// (`points_for` is what plays).
+    pub generator: Option<lfo::LfoGenerator>,
+    /// The LFO editor's own undo history (the state before each edit).
+    #[allow(dead_code)] // read by the LFO editor
+    pub generator_history: crate::edit_history::EditHistory<lfo::LfoGenerator>,
+    /// The generator's renders, filled by `refresh_renders` before the
+    /// resolvers run, so playing and drawing only read them.
+    render_cache: Vec<RenderEntry>,
 }
+
+/// One cached render of a generated clip, valid for exactly the tempo,
+/// bar length and generator it was made for.
+#[derive(Clone)]
+struct RenderEntry {
+    bpm_bits: u32,
+    bar_bits: u32,
+    lfo_hash: u64,
+    length_bits: u32,
+    points: std::sync::Arc<[AutomationPoint]>,
+}
+
+/// Renders kept per generated clip: its natural length and a few placed
+/// lengths.
+const RENDER_CACHE_CAP: usize = 8;
 
 /// What a new automation clip looked like when it was made (see
 /// `AutomationLibraryClip::discard_if_closed_untouched`).
@@ -174,7 +199,112 @@ impl AutomationLibraryClip {
             focus_until: None,
             color_override: None,
             discard_if_closed_untouched: None,
+            generator: None,
+            generator_history: crate::edit_history::EditHistory::new(),
+            render_cache: Vec::new(),
         }
+    }
+
+    /// A generated clip of `lfo`: its natural length is the longer of the
+    /// fades' minimum and four bars, and its points a flat stub.
+    #[allow(dead_code)] // the LFO template drop makes these
+    pub fn new_generated(
+        id: u64,
+        name: impl Into<String>,
+        lfo: lfo::LfoGenerator,
+        bar_beats: f32,
+    ) -> Self {
+        let mut clip = Self::new(id, name, lfo.natural_length_beats(bar_beats));
+        clip.generator = Some(lfo);
+        clip
+    }
+
+    /// Whether the clip is computed by an LFO. Every point-editing path
+    /// (lane hit tests, point drags, bends, the eraser, recording) refuses
+    /// such a clip; it can still be selected, moved, duplicated and renamed.
+    pub fn is_generated(&self) -> bool {
+        self.generator.is_some()
+    }
+
+    /// The points a hand may grab: the clip's own, none for a generated one.
+    pub fn editable_points(&self) -> &[AutomationPoint] {
+        if self.is_generated() {
+            &[]
+        } else {
+            &self.points
+        }
+    }
+
+    /// The points a placement `length` beats long plays and draws, clip-
+    /// relative: the clip's own, or a generated clip's render at that length
+    /// (the stub until `refresh_renders` has made it).
+    pub fn points_for(&self, length: f32) -> &[AutomationPoint] {
+        let bits = length.to_bits();
+        self.render_cache
+            .iter()
+            .find(|e| e.length_bits == bits)
+            .map_or(&self.points[..], |e| &e.points[..])
+    }
+
+    /// Makes the render cache hold exactly the renders of the lengths in
+    /// `lengths` (plus the natural length) for this tempo and bar length:
+    /// stale ones go, missing ones are rendered.
+    pub fn refresh_renders(&mut self, bpm: f32, bar_beats: f32, lengths: &[f32]) {
+        let Some(lfo) = &self.generator else {
+            return;
+        };
+        let (hash, bpm_bits, bar_bits) = (lfo.hash_key(), bpm.to_bits(), bar_beats.to_bits());
+        self.render_cache
+            .retain(|e| e.lfo_hash == hash && e.bpm_bits == bpm_bits && e.bar_bits == bar_bits);
+        let wanted = std::iter::once(lfo.natural_length_beats(bar_beats))
+            .chain(lengths.iter().copied())
+            .filter(|l| *l > 0.0);
+        let mut kept: Vec<u32> = Vec::new();
+        for length in wanted {
+            if kept.len() >= RENDER_CACHE_CAP || kept.contains(&length.to_bits()) {
+                continue;
+            }
+            kept.push(length.to_bits());
+            if !self
+                .render_cache
+                .iter()
+                .any(|e| e.length_bits == length.to_bits())
+            {
+                self.render_cache.push(RenderEntry {
+                    bpm_bits,
+                    bar_bits,
+                    lfo_hash: hash,
+                    length_bits: length.to_bits(),
+                    points: lfo::render(lfo, bpm, bar_beats, length).into(),
+                });
+            }
+        }
+        self.render_cache.retain(|e| kept.contains(&e.length_bits));
+        // The stub spans the natural length, as every library clip's points do.
+        let natural = lfo.natural_length_beats(bar_beats);
+        if self.length_beats != natural {
+            self.length_beats = natural;
+            self.points = vec![
+                AutomationPoint {
+                    id: 1,
+                    time_beats: 0.0,
+                    value: 0.0,
+                    tension: 0.0,
+                },
+                AutomationPoint {
+                    id: 2,
+                    time_beats: natural,
+                    value: 0.0,
+                    tension: 0.0,
+                },
+            ];
+        }
+    }
+
+    /// Drops every render, after the generator was edited.
+    #[allow(dead_code)] // the LFO edit path clears them
+    pub fn forget_renders(&mut self) {
+        self.render_cache.clear();
     }
 }
 
@@ -338,12 +468,13 @@ const HOLD_BEATS: f32 = 1.0 / 960.0;
 
 /// One placed automation clip, resolved to absolute time; rebuilt every
 /// frame.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct PlacedAutomationClip {
     pub start_beats: f32,
     pub length_beats: f32,
-    /// Absolute positions, sorted.
-    pub points: Vec<AutomationPoint>,
+    /// Absolute positions, sorted; shared, so fanning a lane out to several
+    /// targets clones a pointer.
+    pub points: std::sync::Arc<[AutomationPoint]>,
     /// The crossfade ramps where this clip overlaps another on its lane
     /// (`blend`), set by `PlacedAutomationTrack::new`; 0 for a clip nothing
     /// overlaps.
@@ -351,13 +482,29 @@ pub(crate) struct PlacedAutomationClip {
     pub fade_out_beats: f32,
 }
 
+impl PartialEq for PlacedAutomationClip {
+    /// Shared points compare by pointer first: a lane resolved every frame
+    /// is compared with the last one, and most clips have not changed.
+    fn eq(&self, other: &Self) -> bool {
+        self.start_beats == other.start_beats
+            && self.length_beats == other.length_beats
+            && self.fade_in_beats == other.fade_in_beats
+            && self.fade_out_beats == other.fade_out_beats
+            && (std::sync::Arc::ptr_eq(&self.points, &other.points) || self.points == other.points)
+    }
+}
+
 impl PlacedAutomationClip {
     /// A clip nothing overlaps (its ramps are set by the track that holds it).
-    pub(crate) fn new(start_beats: f32, length_beats: f32, points: Vec<AutomationPoint>) -> Self {
+    pub(crate) fn new(
+        start_beats: f32,
+        length_beats: f32,
+        points: impl Into<std::sync::Arc<[AutomationPoint]>>,
+    ) -> Self {
         Self {
             start_beats,
             length_beats,
-            points,
+            points: points.into(),
             fade_in_beats: 0.0,
             fade_out_beats: 0.0,
         }

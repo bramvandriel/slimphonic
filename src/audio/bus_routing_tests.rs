@@ -369,7 +369,8 @@ fn midi_lane(
                             tension: 0.0,
                         },
                     )
-                    .collect(),
+                    .collect::<Vec<_>>()
+                    .into(),
             }],
         },
     }
@@ -1517,7 +1518,7 @@ fn volume_automation(track_id: u64, percent: f32) -> crate::automation::PlacedAu
             fade_out_beats: 0.0,
             start_beats: 0.0,
             length_beats: 100.0,
-            points: vec![point(1, 0.0), point(2, 100.0)],
+            points: vec![point(1, 0.0), point(2, 100.0)].into(),
         }],
     }
 }
@@ -2116,7 +2117,8 @@ fn plugin_param_automation_writes_into_the_targeted_effect_control() {
                         value: 50.0,
                         tension: 0.0,
                     },
-                ],
+                ]
+                .into(),
             }],
         }]);
 
@@ -2492,7 +2494,8 @@ fn mix_callback_does_not_allocate_or_free_on_first_block() {
                         value: 90.0,
                         tension: 0.3,
                     },
-                ],
+                ]
+                .into(),
             }],
         }]);
     let mut scratch = BlockScratch::new(crate::effects::MAX_BLOCK_FRAMES);
@@ -2651,7 +2654,8 @@ fn publishing_while_rendering_never_allocates_on_the_audio_thread_and_every_chan
                         value,
                         tension: 0.0,
                     },
-                ],
+                ]
+                .into(),
             }],
         }]
     };
@@ -3475,7 +3479,7 @@ fn automation_moves_the_input_gain_and_pan_knobs() {
                 fade_out_beats: 0.0,
                 start_beats: 0.0,
                 length_beats: 100.0,
-                points: vec![point(1, 0.0), point(2, 100.0)],
+                points: vec![point(1, 0.0), point(2, 100.0)].into(),
             }],
         }
     };

@@ -52,6 +52,28 @@ impl SlimphonicApp {
         id
     }
 
+    /// A new library clip computed by `lfo`, named "LFO-macher 1", "LFO-macher 2",
+    /// ... and not opened. Does not checkpoint: the caller wraps it with the
+    /// placement in one undo step.
+    #[allow(dead_code)] // the LFO template drop calls it
+    pub(crate) fn create_generated_automation_clip(
+        &mut self,
+        lfo: automation::lfo::LfoGenerator,
+    ) -> u64 {
+        let id = self.next_automation_clip_id;
+        self.next_automation_clip_id += 1;
+        let name = (1u32..)
+            .map(|n| format!("LFO-macher {n}"))
+            .find(|candidate| self.automation_library.iter().all(|c| &c.name != candidate))
+            .expect("an unbounded counter always finds a free name");
+        let bar_beats = self.bar_beats();
+        self.automation_library
+            .push(automation::AutomationLibraryClip::new_generated(
+                id, name, lfo, bar_beats,
+            ));
+        id
+    }
+
     /// Places `clip_id` on `track_idx`'s automation lane at `start_beat`
     /// — mirrors `create_midi_instance`.
     pub(crate) fn create_automation_instance(
@@ -68,6 +90,104 @@ impl SlimphonicApp {
                 clip_id,
                 placement: crate::clip_placement::Placement::at(start_beat),
             });
+        }
+    }
+
+    /// Whether library clip `clip_id` is an LFO-macher's, whose points
+    /// nothing may edit by hand.
+    pub(crate) fn automation_clip_is_generated(&self, clip_id: u64) -> bool {
+        self.automation_library
+            .iter()
+            .any(|c| c.id == clip_id && c.is_generated())
+    }
+
+    /// Brings every generated clip's renders up to date for the current
+    /// tempo, bar length and the lengths it is placed at, ahead of the
+    /// resolvers and the lane drawing, which only read them. Cheap while
+    /// nothing changed: the generator's hash is compared and no render made.
+    pub(crate) fn refresh_generated_automation(&mut self) {
+        let (bpm, bar_beats) = (self.tempo_bpm, self.bar_beats());
+        for index in 0..self.automation_library.len() {
+            let clip = &self.automation_library[index];
+            let Some(natural) = clip
+                .generator
+                .as_ref()
+                .map(|g| g.natural_length_beats(bar_beats))
+            else {
+                continue;
+            };
+            let id = clip.id;
+            let on_tracks = self.tracks.iter().flat_map(|t| &t.automation_instances);
+            let in_midi = self
+                .midi_library
+                .iter()
+                .flat_map(|c| &c.automation_lanes)
+                .flat_map(|lane| &lane.instances);
+            let lengths: Vec<f32> = on_tracks
+                .chain(in_midi)
+                .filter(|inst| inst.clip_id == id)
+                .map(|inst| inst.placement.effective_length(natural))
+                .collect();
+            self.automation_library[index].refresh_renders(bpm, bar_beats, &lengths);
+        }
+    }
+
+    /// A generated clip's placements start their cycles at their own start,
+    /// so none carries a trim; a file (or a recording that cut one) may have
+    /// left one.
+    pub(crate) fn pin_generated_instance_trims(&mut self) {
+        let generated: Vec<u64> = self
+            .automation_library
+            .iter()
+            .filter(|c| c.is_generated())
+            .map(|c| c.id)
+            .collect();
+        let pin = |inst: &mut AutomationClipInstance| {
+            if generated.contains(&inst.clip_id) {
+                inst.placement.trim_start = 0.0;
+            }
+        };
+        for track in &mut self.tracks {
+            track.automation_instances.iter_mut().for_each(pin);
+        }
+        for clip in &mut self.midi_library {
+            for lane in &mut clip.automation_lanes {
+                lane.instances.iter_mut().for_each(pin);
+            }
+        }
+    }
+
+    /// Lifts every placement of generated clip `clip_id` that is shorter than
+    /// its fades need (`LfoGenerator::minimal_length_beats`) to that minimum;
+    /// the others, and neighbours the growth now overlaps, stay: an overlap
+    /// is allowed and blended. A placement following the clip needs nothing
+    /// (the clip's natural length is never below the minimum).
+    #[allow(dead_code)] // the LFO edit path calls it
+    pub(crate) fn grow_instances_to_minimum(&mut self, clip_id: u64) {
+        use crate::clip_placement::PlacementLength;
+        let bar_beats = self.bar_beats();
+        let Some(lfo) = self
+            .automation_library
+            .iter()
+            .find(|c| c.id == clip_id)
+            .and_then(|c| c.generator.as_ref())
+        else {
+            return;
+        };
+        let minimum = lfo.minimal_length_beats(bar_beats);
+        let natural = lfo.natural_length_beats(bar_beats);
+        let grow = |inst: &mut AutomationClipInstance| {
+            if inst.clip_id == clip_id && inst.placement.effective_length(natural) < minimum {
+                inst.placement.length = PlacementLength::Pinned(minimum);
+            }
+        };
+        for track in &mut self.tracks {
+            track.automation_instances.iter_mut().for_each(grow);
+        }
+        for clip in &mut self.midi_library {
+            for lane in &mut clip.automation_lanes {
+                lane.instances.iter_mut().for_each(grow);
+            }
         }
     }
 
@@ -260,8 +380,9 @@ impl SlimphonicApp {
                         // (a trimmed-away start lands before `start_beats`,
                         // which the curve evaluation handles) and the clip
                         // ends at the effective length.
-                        let points = lib
-                            .points
+                        let length = inst.placement.effective_length(lib.length_beats);
+                        let points: Vec<automation::AutomationPoint> = lib
+                            .points_for(length)
                             .iter()
                             .map(|p| automation::AutomationPoint {
                                 id: p.id,
@@ -272,7 +393,7 @@ impl SlimphonicApp {
                             .collect();
                         Some(automation::PlacedAutomationClip::new(
                             inst.start_beat,
-                            inst.placement.effective_length(lib.length_beats),
+                            length,
                             points,
                         ))
                     })
@@ -322,8 +443,9 @@ impl SlimphonicApp {
                                 .iter()
                                 .find(|c| c.id == inst.clip_id)?;
                             let start_beats = instance.start_beat + inst.start_beat;
-                            let points = lib
-                                .points
+                            let length = inst.placement.effective_length(lib.length_beats);
+                            let points: Vec<automation::AutomationPoint> = lib
+                                .points_for(length)
                                 .iter()
                                 .map(|p| automation::AutomationPoint {
                                     id: p.id,
@@ -334,7 +456,7 @@ impl SlimphonicApp {
                                 .collect();
                             Some(automation::PlacedAutomationClip::new(
                                 start_beats,
-                                inst.placement.effective_length(lib.length_beats),
+                                length,
                                 points,
                             ))
                         })
@@ -484,6 +606,9 @@ impl SlimphonicApp {
     /// WaveformLodAndInlineAutomation.md` Part B), then straight through
     /// to the same `insert_point` the editor's own double-click uses.
     pub(crate) fn insert_automation_point(&mut self, clip_id: u64, time_beats: f32, value: f32) {
+        if self.automation_clip_is_generated(clip_id) {
+            return;
+        }
         self.push_app_undo();
         if let Some(clip) = self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             clip.history.push(clip.points.clone());
@@ -505,6 +630,9 @@ impl SlimphonicApp {
         value: f32,
         first_frame: bool,
     ) {
+        if self.automation_clip_is_generated(clip_id) {
+            return;
+        }
         if first_frame {
             self.push_app_undo();
         }
@@ -530,6 +658,9 @@ impl SlimphonicApp {
         value: f32,
         first_frame: bool,
     ) {
+        if self.automation_clip_is_generated(clip_id) {
+            return;
+        }
         if first_frame {
             self.push_app_undo();
         }
@@ -555,6 +686,9 @@ impl SlimphonicApp {
         height_px: f32,
         first_frame: bool,
     ) {
+        if self.automation_clip_is_generated(clip_id) {
+            return;
+        }
         if first_frame {
             self.push_app_undo();
         }
@@ -573,6 +707,9 @@ impl SlimphonicApp {
     /// back off if `delete_point` turned out to be a no-op (mirrors
     /// `rename_automation_clip`'s own push-then-pop-on-failure shape).
     pub(crate) fn delete_automation_point(&mut self, clip_id: u64, point_id: u64) {
+        if self.automation_clip_is_generated(clip_id) {
+            return;
+        }
         self.push_app_undo();
         let deleted = match self.automation_library.iter_mut().find(|c| c.id == clip_id) {
             Some(clip) => {
@@ -1361,6 +1498,9 @@ mod automation_persistence_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod generated_tests;
 
 #[cfg(test)]
 mod clip_bound_automation_tests {

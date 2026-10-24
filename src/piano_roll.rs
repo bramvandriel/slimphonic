@@ -2199,7 +2199,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                         let beat_to_x = |t: f32| map.beat_to_x(t);
                         let value_to_y = |v: f32| map.value_to_y(v);
                         if let Some(hit) = crate::ui::automation_ui::classify_automation_press(
-                            &clip.points,
+                            clip.editable_points(),
                             map.window(),
                             &beat_to_x,
                             &value_to_y,
@@ -2208,7 +2208,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                             return Some((inst.id, hit.point_id, false));
                         }
                         crate::ui::automation_ui::end_point_near(
-                            &clip.points,
+                            clip.editable_points(),
                             map.window(),
                             &beat_to_x,
                             &value_to_y,
@@ -2223,7 +2223,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                             let beat_to_x = |t: f32| map.beat_to_x(t);
                             let value_to_y = |v: f32| map.value_to_y(v);
                             let near_curve = crate::ui::automation_ui::curve_distance(
-                                &clip.points,
+                                clip.editable_points(),
                                 &beat_to_x,
                                 &value_to_y,
                                 *pos,
@@ -2231,7 +2231,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                             near_curve
                                 .then(|| {
                                     crate::ui::automation_ui::segment_at(
-                                        &clip.points,
+                                        clip.editable_points(),
                                         map.window(),
                                         map.x_to_beat(pos.x),
                                     )
@@ -2361,7 +2361,7 @@ fn draw_lower_lane(ui: &mut egui::Ui, ctx: LowerLaneCtx<'_>) {
                         let beat_to_x = |t: f32| map.beat_to_x(t);
                         let value_to_y = |v: f32| map.value_to_y(v);
                         crate::ui::automation_ui::interior_point_near(
-                            &clip.points,
+                            clip.editable_points(),
                             &beat_to_x,
                             &value_to_y,
                             pos,

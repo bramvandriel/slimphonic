@@ -39,8 +39,9 @@ pub(crate) struct DirtySnapshot {
 }
 
 /// An automation clip as the dirty fingerprint sees it: id, name, length
-/// and points (time, value, tension).
-type AutomationClipFingerprint = (u64, String, f32, Vec<(f32, f32, f32)>);
+/// points (time, value, tension) and, for a generated clip, its generator's
+/// hash.
+type AutomationClipFingerprint = (u64, String, f32, Vec<(f32, f32, f32)>, Option<u64>);
 
 /// A placement's saved shape: referenced clip id, start, trim and pinned
 /// length.
@@ -939,6 +940,7 @@ impl SlimphonicApp {
                             .iter()
                             .map(|p| (p.time_beats, p.value, p.tension))
                             .collect(),
+                        c.generator.as_ref().map(|g| g.hash_key()),
                     )
                 })
                 .collect(),

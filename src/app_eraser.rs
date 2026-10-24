@@ -122,7 +122,7 @@ impl SlimphonicApp {
             .automation_library
             .iter()
             .find(|c| c.id == clip_id)
-            .is_some_and(|c| c.points.iter().any(|p| p.id == point_id));
+            .is_some_and(|c| c.editable_points().iter().any(|p| p.id == point_id));
         if !exists {
             return;
         }

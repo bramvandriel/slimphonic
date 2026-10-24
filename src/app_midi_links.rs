@@ -373,7 +373,7 @@ impl SlimphonicApp {
     /// Clears `[start, end)` of one Automation track's lane
     /// (`automation::replace_span`): placements are removed, shortened or
     /// split, never the library clips they share.
-    fn clear_automation_span(&mut self, track_idx: usize, start: f32, end: f32) {
+    pub(crate) fn clear_automation_span(&mut self, track_idx: usize, start: f32, end: f32) {
         let library = &self.automation_library;
         let spans: Vec<SpanInstance> = self.tracks[track_idx]
             .automation_instances
@@ -431,6 +431,9 @@ impl SlimphonicApp {
                 }
             }
         }
+        // A generated clip's cycles start at its own start; a piece left of
+        // the recording keeps no trim.
+        self.pin_generated_instance_trims();
     }
 }
 

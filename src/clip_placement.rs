@@ -142,6 +142,13 @@ impl InstanceDragState {
         }
     }
 
+    /// The same drag for a placement with no content behind its edges (a
+    /// generated clip): the left edge moves the placement, the trim stays.
+    pub(crate) fn without_content_bounds(mut self) -> Self {
+        self.content_bounded = false;
+        self
+    }
+
     /// The shortest length this drag may leave: the clip's minimum, or its
     /// own length if that is already shorter (a drag never forces growth).
     fn length_floor(&self) -> f32 {

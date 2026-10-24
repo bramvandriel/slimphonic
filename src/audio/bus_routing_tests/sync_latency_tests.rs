@@ -196,7 +196,8 @@ fn automation_on_a_slot_after_a_latent_effect_steps_on_the_beat() {
                     point(2, 1.0 - 1e-6, 0.0),
                     point(3, 1.0, 100.0),
                     point(4, 4.0, 100.0),
-                ],
+                ]
+                .into(),
             }],
         }]);
     harness.playing.store(true, Ordering::Relaxed);

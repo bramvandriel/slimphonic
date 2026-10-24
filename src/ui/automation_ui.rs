@@ -88,7 +88,8 @@ impl SlimphonicApp {
         let mut renames: Vec<(u64, String)> = Vec::new();
         let window_placements = &mut self.window_placements;
         for clip in &mut self.automation_library {
-            if !clip.show_editor {
+            // A generated clip has no points to draw: the LFO editor has it.
+            if !clip.show_editor || clip.is_generated() {
                 continue;
             }
             clip.seed_grid_on_first_open(daw_grid);

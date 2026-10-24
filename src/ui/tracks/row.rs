@@ -1246,7 +1246,7 @@ fn lane_hover_cursor(
                 let beat_to_x = |t: f32| map.beat_to_x(t);
                 let value_to_y = |v: f32| map.value_to_y(v);
                 let near_point = crate::ui::automation_ui::interior_point_near(
-                    &clip.points,
+                    clip.editable_points(),
                     &beat_to_x,
                     &value_to_y,
                     pos,
@@ -1254,7 +1254,7 @@ fn lane_hover_cursor(
                 )
                 .is_some()
                     || crate::ui::automation_ui::end_point_near(
-                        &clip.points,
+                        clip.editable_points(),
                         map.window(),
                         &beat_to_x,
                         &value_to_y,
@@ -1263,7 +1263,7 @@ fn lane_hover_cursor(
                     .is_some();
                 let near_curve = !near_point
                     && crate::ui::automation_ui::curve_distance(
-                        &clip.points,
+                        clip.editable_points(),
                         &beat_to_x,
                         &value_to_y,
                         pos,
@@ -1504,7 +1504,7 @@ fn lane_eraser(i: usize, track: &Track, lane_rect: egui::Rect, row: &mut RowCtx<
                 let beat_to_x = |t: f32| map.beat_to_x(t);
                 let value_to_y = |v: f32| map.value_to_y(v);
                 crate::ui::automation_ui::interior_point_near(
-                    &clip.points,
+                    clip.editable_points(),
                     &beat_to_x,
                     &value_to_y,
                     pos,
@@ -1605,7 +1605,7 @@ fn lane_drag_start(
                     let beat_to_x = |t: f32| map.beat_to_x(t);
                     let value_to_y = |v: f32| map.value_to_y(v);
                     if let Some(hit) = crate::ui::automation_ui::classify_automation_press(
-                        &clip.points,
+                        clip.editable_points(),
                         map.window(),
                         &beat_to_x,
                         &value_to_y,
@@ -1614,7 +1614,7 @@ fn lane_drag_start(
                         return Some((inst.id, hit.point_id, false));
                     }
                     crate::ui::automation_ui::end_point_near(
-                        &clip.points,
+                        clip.editable_points(),
                         map.window(),
                         &beat_to_x,
                         &value_to_y,
@@ -1633,14 +1633,30 @@ fn lane_drag_start(
             // reached when priority 1 (a point grab) above
             // didn't already win this press.
             let action = match lane_kind {
-                ClipKind::Automation => classify_press(
-                    &track.automation_instances,
-                    |inst| inst.effective_length(row.libs.automation),
-                    |_| None,
-                    row.view,
-                    lane_rect,
-                    press_pos,
-                ),
+                ClipKind::Automation => {
+                    let action = classify_press(
+                        &track.automation_instances,
+                        |inst| inst.effective_length(row.libs.automation),
+                        |inst| inst.minimal_length(row.libs.automation, row.beats_per_bar),
+                        row.view,
+                        lane_rect,
+                        press_pos,
+                    );
+                    // A generated clip has nothing behind its edges: the left
+                    // one moves the placement, it never trims.
+                    match action {
+                        Some(PressAction::Resize(state))
+                            if track
+                                .automation_instances
+                                .iter()
+                                .find(|i| i.id == state.instance_id)
+                                .is_some_and(|i| i.is_generated(row.libs.automation)) =>
+                        {
+                            Some(PressAction::Resize(state.without_content_bounds()))
+                        }
+                        other => other,
+                    }
+                }
                 ClipKind::Sample => classify_press(
                     &track.sample_instances,
                     |inst| inst.length_beats(row.libs.sample, row.libs.tempo_bpm),
@@ -1672,7 +1688,7 @@ fn lane_drag_start(
                             let beat_to_x = |t: f32| map.beat_to_x(t);
                             let value_to_y = |v: f32| map.value_to_y(v);
                             let near_curve = crate::ui::automation_ui::curve_distance(
-                                &clip.points,
+                                clip.editable_points(),
                                 &beat_to_x,
                                 &value_to_y,
                                 *pos,
@@ -1680,7 +1696,7 @@ fn lane_drag_start(
                             near_curve
                                 .then(|| {
                                     crate::ui::automation_ui::segment_at(
-                                        &clip.points,
+                                        clip.editable_points(),
                                         map.window(),
                                         map.x_to_beat(pos.x),
                                     )

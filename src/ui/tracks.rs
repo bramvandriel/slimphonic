@@ -1425,7 +1425,7 @@ pub(crate) fn classify_automation_double_click(
     let beat_to_x = |t: f32| map.beat_to_x(t);
     let value_to_y = |v: f32| map.value_to_y(v);
     if super::automation_ui::should_add_point_on_double_click(
-        &clip.points,
+        clip.editable_points(),
         &beat_to_x,
         &value_to_y,
         pos,
@@ -1536,7 +1536,8 @@ pub(crate) fn draw_automation_instances(
             .filter_map(|inst| {
                 let clip = automation_library.iter().find(|c| c.id == inst.clip_id)?;
                 let length = inst.effective_length(automation_library);
-                let held = automation::evaluate_curve(&clip.points, inst.trim_start + length)?;
+                let held =
+                    automation::evaluate_curve(clip.points_for(length), inst.trim_start + length)?;
                 Some((
                     inst.start_beat,
                     inst.start_beat + length,
@@ -1599,16 +1600,17 @@ pub(crate) fn draw_automation_instances(
             // real points/segments cropped to whatever's visible.
             // Clipped to the box since, unlike the editor's own full
             // grid, a segment can run off either edge once trimmed.
-            let map = AutomationLaneMap::new(
-                clip_rect,
-                inst.trim_start,
-                inst.effective_length(automation_library),
-            );
+            let length = inst.effective_length(automation_library);
+            let map = AutomationLaneMap::new(clip_rect, inst.trim_start, length);
             let beat_to_x = |t: f32| map.beat_to_x(t);
             let value_to_y = |v: f32| map.value_to_y(v);
             let preview_color = curve_color;
             let clipped = painter.with_clip_rect(clip_rect);
-            for w in clip.points.windows(2) {
+            // A generated clip plays its render; its hand-editable points are
+            // none, so it has no dots to grab or show.
+            let shown = clip.points_for(length);
+            let editable = clip.editable_points();
+            for w in shown.windows(2) {
                 let pts = super::automation_ui::segment_screen_points(
                     &w[0],
                     &w[1],
@@ -1634,7 +1636,7 @@ pub(crate) fn draw_automation_instances(
             let hovering = hover_pos.is_some();
             let hovered_point_id = hover_pos.and_then(|p| {
                 super::automation_ui::interior_point_near(
-                    &clip.points,
+                    editable,
                     &beat_to_x,
                     &value_to_y,
                     p,
@@ -1642,7 +1644,7 @@ pub(crate) fn draw_automation_instances(
                 )
                 .or_else(|| {
                     super::automation_ui::end_point_near(
-                        &clip.points,
+                        editable,
                         map.window(),
                         &beat_to_x,
                         &value_to_y,
@@ -1650,8 +1652,8 @@ pub(crate) fn draw_automation_instances(
                     )
                 })
             });
-            for (idx, point) in clip.points.iter().enumerate() {
-                let is_interior = idx != 0 && idx + 1 != clip.points.len();
+            for (idx, point) in editable.iter().enumerate() {
+                let is_interior = idx != 0 && idx + 1 != editable.len();
                 if is_interior && !hovering {
                     continue;
                 }

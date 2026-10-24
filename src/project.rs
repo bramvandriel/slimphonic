@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::automation::lfo::{self, Division, LfoGenerator, LfoRate, LfoShape, Polarity};
+use crate::automation::AutomationPoint;
 use crate::load_safety::LoadWarnings;
 use crate::midi_generator::schrittmacher::{
     Mode, Rate, Row, Schrittmacher, NOTE_RANGE, ROWS, STEPS,
@@ -495,12 +497,44 @@ pub struct AutomationLibraryData {
     pub name: String,
     /// As `TrackData::color`.
     pub color: Option<String>,
+    /// Left out for an LFO-macher's clip: its points are re-rendered on load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<AutomationPointData>,
     pub length_beats: f32,
+    /// Present for a clip computed by an LFO (`LfoGeneratorData`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generator: Option<LfoGeneratorData>,
+}
+
+/// See `automation::lfo::LfoGenerator`; enums are strings, validated on load.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LfoGeneratorData {
+    /// "sine" | "triangle" | "saw-up" | "saw-down" | "square" | "random-hold" |
+    /// "perlin" | "custom"
+    pub shape: String,
+    /// The Custom shape's one cycle: `time_beats` is the phase 0..1, `value` 0..1.
+    pub custom: Vec<AutomationPointData>,
+    /// A division label ("1 bar", "1/8T", ...) or "hz".
+    pub rate: String,
+    pub hz: f32,
+    pub phase_deg: f32,
+    pub centre: f32,
+    pub depth: f32,
+    /// "bipolar" | "up" | "down"
+    pub polarity: String,
+    pub invert: bool,
+    pub pulse_width: f32,
+    pub smooth: f32,
+    pub steps: u32,
+    pub fade_in_beats: f32,
+    pub fade_in_tension: f32,
+    pub fade_out_beats: f32,
+    pub fade_out_tension: f32,
+    pub seed: u64,
 }
 
 /// See `automation::AutomationPoint`.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AutomationPointData {
     pub id: u64,
     pub time_beats: f32,
@@ -723,6 +757,206 @@ pub fn cleanup_unused_plugin_state(
         }
     }
     removed
+}
+
+const LFO_SHAPES: [(&str, LfoShape); 8] = [
+    ("sine", LfoShape::Sine),
+    ("triangle", LfoShape::Triangle),
+    ("saw-up", LfoShape::SawUp),
+    ("saw-down", LfoShape::SawDown),
+    ("square", LfoShape::Square),
+    ("random-hold", LfoShape::RandomHold),
+    ("perlin", LfoShape::Perlin),
+    ("custom", LfoShape::Custom),
+];
+const LFO_POLARITIES: [(&str, Polarity); 3] = [
+    ("bipolar", Polarity::Bipolar),
+    ("up", Polarity::UnipolarUp),
+    ("down", Polarity::UnipolarDown),
+];
+const LFO_RATE_HZ: &str = "hz";
+
+pub(crate) fn lfo_to_data(lfo: &LfoGenerator) -> LfoGeneratorData {
+    let name_of = |shape: LfoShape| {
+        LFO_SHAPES
+            .iter()
+            .find(|(_, s)| *s == shape)
+            .map(|(n, _)| *n)
+    };
+    let polarity = LFO_POLARITIES
+        .iter()
+        .find(|(_, p)| *p == lfo.polarity)
+        .map(|(n, _)| *n);
+    let (rate, hz) = match lfo.rate {
+        LfoRate::Synced(division) => (division.label().to_string(), 1.0),
+        LfoRate::Hz(hz) => (LFO_RATE_HZ.to_string(), hz),
+    };
+    LfoGeneratorData {
+        shape: name_of(lfo.shape).unwrap_or("sine").to_string(),
+        custom: lfo
+            .custom
+            .iter()
+            .map(|p| AutomationPointData {
+                id: p.id,
+                time_beats: p.time_beats,
+                value: p.value,
+                tension: p.tension,
+            })
+            .collect(),
+        rate,
+        hz,
+        phase_deg: lfo.phase_deg,
+        centre: lfo.centre,
+        depth: lfo.depth,
+        polarity: polarity.unwrap_or("bipolar").to_string(),
+        invert: lfo.invert,
+        pulse_width: lfo.pulse_width,
+        smooth: lfo.smooth,
+        steps: lfo.steps,
+        fade_in_beats: lfo.fade_in_beats,
+        fade_in_tension: lfo.fade_in_tension,
+        fade_out_beats: lfo.fade_out_beats,
+        fade_out_tension: lfo.fade_out_tension,
+        seed: lfo.seed,
+    }
+}
+
+/// Validates a file's LFO into the runtime one: an unknown name takes the
+/// default, a NaN takes the default value and an out-of-range number is
+/// clamped, a bad custom curve is replaced by the default one; each problem
+/// is reported once, tagged with the clip's `name`.
+pub(crate) fn lfo_from_data(
+    d: LfoGeneratorData,
+    name: &str,
+    warnings: &mut LoadWarnings,
+) -> LfoGenerator {
+    let mut lfo = LfoGenerator::default();
+    let tag = |what: &str| format!("LFO-macher \"{name}\": {what}");
+    lfo.shape = LFO_SHAPES.iter().find(|(n, _)| *n == d.shape).map_or_else(
+        || {
+            warnings.push(tag(&format!("unknown shape \"{}\", using sine", d.shape)));
+            lfo.shape
+        },
+        |(_, s)| *s,
+    );
+    lfo.polarity = LFO_POLARITIES
+        .iter()
+        .find(|(n, _)| *n == d.polarity)
+        .map_or_else(
+            || {
+                warnings.push(tag(&format!(
+                    "unknown polarity \"{}\", using bipolar",
+                    d.polarity
+                )));
+                lfo.polarity
+            },
+            |(_, p)| *p,
+        );
+    let defaults = LfoGenerator::default();
+    let mut number = |value: f32, lo: f32, hi: f32, default: f32, what: &str| -> f32 {
+        lfo_number(value, (lo, hi), default, &tag(what), warnings)
+    };
+    lfo.phase_deg = number(d.phase_deg, 0.0, 360.0, defaults.phase_deg, "phase");
+    lfo.centre = number(d.centre, 0.0, 100.0, defaults.centre, "centre");
+    lfo.depth = number(d.depth, 0.0, 100.0, defaults.depth, "depth");
+    lfo.pulse_width = number(
+        d.pulse_width,
+        *lfo::PULSE_WIDTH_RANGE.start(),
+        *lfo::PULSE_WIDTH_RANGE.end(),
+        defaults.pulse_width,
+        "pulse width",
+    );
+    lfo.smooth = number(d.smooth, 0.0, 1.0, defaults.smooth, "smooth");
+    lfo.fade_in_beats = number(d.fade_in_beats, 0.0, MAX_FADE_BEATS, 0.0, "fade in");
+    lfo.fade_out_beats = number(d.fade_out_beats, 0.0, MAX_FADE_BEATS, 0.0, "fade out");
+    lfo.fade_in_tension = number(d.fade_in_tension, -1.0, 1.0, 0.0, "fade-in tension");
+    lfo.fade_out_tension = number(d.fade_out_tension, -1.0, 1.0, 0.0, "fade-out tension");
+    let hz = number(
+        d.hz,
+        *lfo::HZ_RANGE.start(),
+        *lfo::HZ_RANGE.end(),
+        1.0,
+        "rate in Hz",
+    );
+    lfo.rate = if d.rate == LFO_RATE_HZ {
+        LfoRate::Hz(hz)
+    } else if let Some(index) = lfo::DIVISION_LABELS.iter().position(|l| *l == d.rate) {
+        LfoRate::Synced(Division(index))
+    } else {
+        warnings.push(tag(&format!("unknown rate \"{}\", using 1 bar", d.rate)));
+        defaults.rate
+    };
+    lfo.invert = d.invert;
+    lfo.seed = d.seed;
+    lfo.steps = if d.steps > lfo::MAX_STEPS {
+        warnings.push(tag(&format!(
+            "steps {} clamped to {}",
+            d.steps,
+            lfo::MAX_STEPS
+        )));
+        lfo::MAX_STEPS
+    } else {
+        d.steps
+    };
+    match custom_from_data(&d.custom) {
+        Ok(points) => lfo.custom = points,
+        Err(why) => warnings.push(tag(&format!("custom curve {why}, using the default curve"))),
+    }
+    lfo
+}
+
+/// `value` within `range`, or `default` for a NaN, each with one warning.
+fn lfo_number(
+    value: f32,
+    range: (f32, f32),
+    default: f32,
+    what: &str,
+    warnings: &mut LoadWarnings,
+) -> f32 {
+    if !value.is_finite() {
+        warnings.push(format!("{what} is not a number, using {default}"));
+        return default;
+    }
+    let clamped = value.clamp(range.0, range.1);
+    if clamped != value {
+        warnings.push(format!("{what} {value} clamped to {clamped}"));
+    }
+    clamped
+}
+
+/// The longest fade a file may name; far past any clip, it only keeps an
+/// absurd number from reaching the renderer.
+const MAX_FADE_BEATS: f32 = 4096.0;
+
+/// A custom curve's points, or what is wrong with them.
+fn custom_from_data(data: &[AutomationPointData]) -> Result<Vec<AutomationPoint>, String> {
+    if !lfo::CUSTOM_POINTS.contains(&data.len()) {
+        return Err(format!(
+            "has {} points, expected {} to {}",
+            data.len(),
+            lfo::CUSTOM_POINTS.start(),
+            lfo::CUSTOM_POINTS.end()
+        ));
+    }
+    let sorted = data.windows(2).all(|w| w[0].time_beats < w[1].time_beats);
+    let in_range = data.iter().all(|p| {
+        (0.0..=1.0).contains(&p.time_beats)
+            && (0.0..=1.0).contains(&p.value)
+            && (-1.0..=1.0).contains(&p.tension)
+    });
+    let ids: std::collections::HashSet<u64> = data.iter().map(|p| p.id).collect();
+    if !sorted || !in_range || ids.len() != data.len() {
+        return Err("is out of order, out of range or repeats an id".to_string());
+    }
+    Ok(data
+        .iter()
+        .map(|p| AutomationPoint {
+            id: p.id,
+            time_beats: p.time_beats,
+            value: p.value,
+            tension: p.tension,
+        })
+        .collect())
 }
 
 const PHASE_CLIP_START: &str = "clip-start";
@@ -949,6 +1183,7 @@ mod tests {
                     },
                 ],
                 length_beats: 4.0,
+                generator: None,
             }],
             master_effects: Vec::new(),
             tracks: vec![

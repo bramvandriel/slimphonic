@@ -348,6 +348,28 @@ impl AutomationClipInstance {
             .unwrap_or(0.0);
         self.placement.effective_length(natural)
     }
+
+    /// Whether the clip placed here is an LFO-macher's.
+    fn is_generated(&self, automation_library: &[automation::AutomationLibraryClip]) -> bool {
+        automation_library
+            .iter()
+            .any(|c| c.id == self.clip_id && c.is_generated())
+    }
+
+    /// The shortest this placement may be dragged to: its generator's fades
+    /// in whole bars; none for a drawn clip.
+    fn minimal_length(
+        &self,
+        automation_library: &[automation::AutomationLibraryClip],
+        bar_beats: f32,
+    ) -> Option<f32> {
+        let lfo = automation_library
+            .iter()
+            .find(|c| c.id == self.clip_id)?
+            .generator
+            .as_ref()?;
+        Some(lfo.minimal_length_beats(bar_beats))
+    }
 }
 
 pub(crate) use plugin_format::{scan_all_plugins, AnyPluginInfo};
@@ -1929,6 +1951,8 @@ impl eframe::App for SlimphonicApp {
         if self.hosts_any_plugin() {
             ctx.request_repaint_after(app_plugin_host::PLUGIN_SERVICE_INTERVAL);
         }
+        // Before the resolvers and the lane drawing, which read the renders.
+        self.refresh_generated_automation();
         if let Some(audio) = &self.audio {
             // Frees, on this thread, whatever the audio thread replaced
             // since the last frame (see `published.rs`).

@@ -505,24 +505,20 @@ impl SlimphonicApp {
                 .collect();
             let next_point_id = points.iter().map(|p| p.id + 1).max().unwrap_or(1);
             let color_override = color_from_data(ald.color, &ald.name, &mut warnings);
-            self.automation_library
-                .push(automation::AutomationLibraryClip {
-                    color_override,
-                    id: ald.id,
-                    name: ald.name,
-                    points,
-                    length_beats: ald.length_beats,
-                    show_editor: false,
-                    next_point_id,
-                    needs_scroll_reset: true,
-                    visible_bars: 4.0,
-                    scroll_beats: 0.0,
-                    grid_division: 4,
-                    grid_seeded: false,
-                    history: crate::edit_history::EditHistory::new(),
-                    focus_until: None,
-                    discard_if_closed_untouched: None,
-                });
+            let generator = ald
+                .generator
+                .map(|data| project::lfo_from_data(data, &ald.name, &mut warnings));
+            let mut clip =
+                automation::AutomationLibraryClip::new(ald.id, ald.name, ald.length_beats);
+            clip.color_override = color_override;
+            if generator.is_some() {
+                // The flat stub from `new` stays: the renders replace it.
+                clip.generator = generator;
+            } else {
+                clip.points = points;
+                clip.next_point_id = next_point_id;
+            }
+            self.automation_library.push(clip);
         }
         self.next_automation_clip_id = max_automation_clip_id;
 
@@ -917,6 +913,7 @@ impl SlimphonicApp {
             }
         }
 
+        self.pin_generated_instance_trims();
         self.recompute_daw_mutes();
         let _ = crate::settings::remember_recent_project(&dir);
         self.project_dir = Some(dir);
@@ -1152,8 +1149,9 @@ impl SlimphonicApp {
                 id: clip.id,
                 name: clip.name.clone(),
                 color: clip.color_override.map(name_color::color_to_hex),
+                // A generated clip's points are a stub, re-rendered on load.
                 points: clip
-                    .points
+                    .editable_points()
                     .iter()
                     .map(|p| project::AutomationPointData {
                         id: p.id,
@@ -1163,6 +1161,7 @@ impl SlimphonicApp {
                     })
                     .collect(),
                 length_beats: clip.length_beats,
+                generator: clip.generator.as_ref().map(project::lfo_to_data),
             })
             .collect();
         // Tracks by id, effect slots by position. A target whose

@@ -262,6 +262,11 @@ impl LfoGenerator {
         ((fades / bar * 1e4).round() / 1e4).ceil() * bar
     }
 
+    /// The clip's own length: the fades' minimum or four bars, the longer.
+    pub(crate) fn natural_length_beats(&self, bar_beats: f32) -> f32 {
+        self.minimal_length_beats(bar_beats).max(4.0 * bar_beats)
+    }
+
     /// A key that changes whenever anything `render` reads does.
     pub(crate) fn hash_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};

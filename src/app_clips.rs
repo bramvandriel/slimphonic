@@ -955,6 +955,11 @@ impl SlimphonicApp {
         sel: SelectedClipInstance,
     ) -> Option<(f32, ClipInstanceCopy, u64)> {
         let mut copy = self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)?;
+        if matches!(&copy, ClipInstanceCopy::Automation(c) if c.is_generated(&self.automation_library))
+        {
+            // Its cycles start at its own start; a right half would restart them.
+            return None;
+        }
         let beats_per_bar = self.bar_beats();
         let (new_id, start, length) = match &copy {
             ClipInstanceCopy::Midi(c) => (
@@ -988,6 +993,20 @@ impl SlimphonicApp {
         Some((left, copy, new_id))
     }
 
+    /// Whether the playhead is inside generated placement `sel`, which a split
+    /// refuses (`split_plan`).
+    fn splits_generated_clip(&self, idx: usize, sel: SelectedClipInstance) -> bool {
+        let Some(ClipInstanceCopy::Automation(c)) =
+            self.tracks[idx].clip_instance_copy(sel.kind, sel.instance_id)
+        else {
+            return false;
+        };
+        let start = c.placement.start_beat;
+        c.is_generated(&self.automation_library)
+            && self.playhead_beats > start
+            && self.playhead_beats < start + c.effective_length(&self.automation_library)
+    }
+
     /// Ctrl+E: every selected placement the playhead is inside, cut there.
     /// Each original keeps the left part (pinned); a copy takes the right
     /// (trimmed and pinned). The right parts replace those placements in
@@ -999,6 +1018,12 @@ impl SlimphonicApp {
             .iter()
             .any(|(idx, sel, _)| self.split_plan(*idx, *sel).is_some())
         {
+            if members
+                .iter()
+                .any(|(idx, sel, _)| self.splits_generated_clip(*idx, *sel))
+            {
+                self.status_message = Some("A generated clip cannot be split yet.".to_string());
+            }
             return false;
         }
         self.as_one_undo_step(|app| {
